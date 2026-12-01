@@ -2340,6 +2340,19 @@ select.text-prompt-input { cursor: pointer; }
 .chat-chip:hover { color: var(--text-primary); }
 .chat-msg-listen::before { content: 'Listen'; }
 .chat-msg-listen.speaking::before { content: 'Stop'; }
+/* The message's time (chat.js chatMessageTimeNode, #1537): muted text, not a
+   chip, first in the column. Its label is CSS content from data attributes,
+   for the same reason as the chips'. Desktop: the date (older days only)
+   stacks over the time, so "Nov 24, 2025" fits the 64px gutter that one
+   line would overflow. */
+.chat-msg-time {
+  font-size: 10px; line-height: 1.25; color: var(--text-muted);
+  font-variant-numeric: tabular-nums; white-space: nowrap; padding: 3px 0 1px;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.chat-msg-time[data-date]::before { content: attr(data-date); display: block; }
+.chat-msg-time::after { content: attr(data-time); display: block; }
+.chat-user .chat-msg-time { text-align: right; }
 /* Desktop: beside the bubble, in the gutter its max-width leaves, so the chips
    never cover the text (a short bubble is narrower than a chip). The 6px gap
    and 2px drop are the stack's own padding, not offsets: the stack starts
@@ -2357,7 +2370,10 @@ select.text-prompt-input { cursor: pointer; }
 }
 @media (pointer: fine) {
   .chat-chip { opacity: 0; transition: opacity 0.12s; }
+  .chat-msg-time { opacity: 0; transition: opacity 0.12s; }
   .chat-msg:hover > .chat-msg-actions > .chat-chip,
+  .chat-msg:hover > .chat-msg-actions > .chat-msg-time,
+  .chat-msg-actions:focus-within > .chat-msg-time,
   .chat-code-block:hover > .chat-code-copy,
   .chat-chip:hover, .chat-chip:focus-visible, .chat-chip.copied, .chat-chip.speaking { opacity: 1; }
 }
@@ -2377,6 +2393,12 @@ select.text-prompt-input { cursor: pointer; }
     position: static; flex-direction: row; justify-content: flex-end; margin-top: 6px;
     padding: 0; /* the gutter's hover-bridge padding; in-flow there is no gap */
   }
+  /* One line, left of the chips; a tap shows the full date in its place. */
+  .chat-msg-time { align-self: center; padding: 0 2px; cursor: pointer; }
+  .chat-msg-time[data-date]::before { content: attr(data-date) ', '; display: inline; }
+  .chat-msg-time::after { display: inline; }
+  .chat-msg-time.full::before { content: attr(data-full); display: inline; }
+  .chat-msg-time.full::after { content: none; }
 }
 /* In-flow there, so no gutter to reserve. */
 @media (pointer: coarse) and (min-width: 721px) {
@@ -2387,7 +2409,7 @@ select.text-prompt-input { cursor: pointer; }
   .chat-msg .chat-code-block > pre { padding-top: 28px; }
 }
 @media (pointer: fine) and (max-width: 720px) {
-  .chat-msg-actions > .chat-chip { opacity: 1; }
+  .chat-msg-actions > .chat-chip, .chat-msg-actions > .chat-msg-time { opacity: 1; }
 }
 
 .chat-msg a, .chat-notice a, .chat-tool-result a {

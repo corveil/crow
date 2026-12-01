@@ -568,11 +568,11 @@ function appendChatEvent(st, log, ev) {
   let bubble = null;
   switch (ev.kind) {
     case 'user':
-      log.appendChild(chatBubble('user', ev.text));
+      log.appendChild(chatBubble('user', ev.text, ev.ts));
       pushChatHistory(st, ev.text);
       break;
     case 'assistant':
-      bubble = chatBubble('assistant', ev.text);
+      bubble = chatBubble('assistant', ev.text, ev.ts);
       log.appendChild(bubble);
       break;
     case 'tool_call': {
@@ -625,11 +625,19 @@ function appendChatEvent(st, log, ev) {
       }
       break;
     }
-    case 'turn_end':
+    case 'turn_end': {
       if (st.lastKind === 'turn_end') return null; // the harness can mark one turn twice
-      log.appendChild(el('div', 'chat-turn-end',
-        ev.duration_ms ? ('Done · ' + formatChatDuration(ev.duration_ms)) : 'Done'));
+      // Plain text and a title on the line itself: the SDK spike appends its
+      // cost with `textContent +=`, which would flatten a child element.
+      const bits = ['Done'];
+      if (ev.duration_ms) bits.push(formatChatDuration(ev.duration_ms));
+      const t = chatMessageTime(ev.ts);
+      if (t) bits.push(t.label);
+      const line = el('div', 'chat-turn-end', bits.join(' · '));
+      if (t) line.title = t.full;
+      log.appendChild(line);
       break;
+    }
     case 'notice':
       log.appendChild(appendLinkified(el('div', 'chat-notice'), ev.text || ''));
       break;
@@ -646,13 +654,52 @@ function formatChatDuration(ms) {
   return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
 }
 
+// When a message was written (#1537), from the event's `ts`: the transcript
+// line's ISO 8601 time, in UTC. Shown in local time: `time` alone for today,
+// with `date` for an older day (and the year for an older year). `label` is
+// the one-line form, `full` the long form for the tooltip. Null for a missing
+// or unparsable `ts` (the SDK spike's events, an older transcript), so that
+// message renders as it did before. `now` is injectable for tests.
+function chatMessageTime(ts, now) {
+  if (!ts) return null;
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return null;
+  const n = now || new Date();
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const today = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth()
+    && d.getDate() === n.getDate();
+  const date = today ? '' : d.toLocaleDateString(undefined, d.getFullYear() === n.getFullYear()
+    ? { month: 'short', day: 'numeric' }
+    : { month: 'short', day: 'numeric', year: 'numeric' });
+  const full = d.toLocaleString(undefined, { weekday: 'long', year: 'numeric', month: 'long',
+    day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  return { iso: d.toISOString(), date, time, label: date ? date + ', ' + time : time, full };
+}
+
+// The time in a bubble's chip column. Like the chips, its text is CSS content
+// from data attributes, never a text node, so Copy, a drag selection,
+// textContent and Listen never see it. On a phone, where a title tooltip
+// never shows, a tap swaps it for the full date (CSS limits that to the
+// in-flow row; the desktop gutter is too narrow for it).
+function chatMessageTimeNode(t) {
+  const n = document.createElement('time');
+  n.className = 'chat-msg-time';
+  n.setAttribute('datetime', t.iso);
+  n.title = t.full;
+  if (t.date) n.dataset.date = t.date;
+  n.dataset.time = t.time;
+  n.dataset.full = t.full;
+  n.onclick = () => n.classList.toggle('full');
+  return n;
+}
+
 // A message bubble: the rendered markdown in .chat-msg-body, plus a row of
-// chips (.chat-msg-actions): Copy hands back the *source* markdown
-// (CROW-1392) and Listen reads the rendered text aloud (assistant only,
-// #1488). The chips' labels are CSS content (no text nodes) and
-// user-select:none, so they never land in a hand-made selection or in
-// textContent.
-function chatBubble(role, text) {
+// chips (.chat-msg-actions): the time it was written (#1537, when the event
+// has a `ts`), Copy hands back the *source* markdown (CROW-1392) and Listen
+// reads the rendered text aloud (assistant only, #1488). The chips' labels
+// are CSS content (no text nodes) and user-select:none, so they never land in
+// a hand-made selection or in textContent.
+function chatBubble(role, text, ts) {
   const src = text || '';
   const b = el('div', 'chat-msg chat-' + role);
   const body = el('div', 'chat-msg-body');
@@ -661,6 +708,8 @@ function chatBubble(role, text) {
   b.appendChild(body);
   if (!src) return b;
   const actions = el('div', 'chat-msg-actions');
+  const t = chatMessageTime(ts);
+  if (t) actions.appendChild(chatMessageTimeNode(t));
   actions.appendChild(chatCopyButton('chat-chip chat-copy chat-msg-copy', 'Copy message as markdown', () => src));
   if (role === 'assistant' && chatSpeechSupported()) actions.appendChild(chatListenButton(body));
   b.appendChild(actions);
