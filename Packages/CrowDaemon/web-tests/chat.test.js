@@ -9,7 +9,7 @@ const epilogue = `
 ;globalThis.__t = {
   parseRoute, routeToHash,
   newChatState, applyChatPage, ensureChatDom, sendChatMessage, buildChatMarkdown,
-  chatSpeakableText, chatSpeechChunks, stopChatSpeech,
+  chatSpeakableText, chatSpeechChunks, stopChatSpeech, chatMessageTime,
   setChatAutoRead, chatAutoReadControl, chatAutoReadQueue,
   get chatAutoRead(){ return chatAutoRead; },
   set chatSpeechUnlocked(v){ chatSpeechUnlocked = v; },
@@ -222,6 +222,74 @@ check('fallback message Copy is the source', copied.pop() === 'Run **this**:\n\n
 fB.querySelector('.chat-code-copy').click();
 check('fallback code Copy is the block body', copied.pop() === 'make test');
 T.chatMd = T.buildChatMarkdown();
+
+console.log('timestamps (#1537)');
+{
+  // "now" is injected and every ts is built from local-time fields, so the
+  // checks hold in any timezone and at any time of day.
+  const at = (y, mo, d, h, mi) => new Date(y, mo, d, h, mi);
+  const NOW = at(2026, 10, 26, 18, 0);
+  const hm = (d) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const md = (d) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const sameDay = at(2026, 10, 26, 0, 5);
+  const t1 = T.chatMessageTime(sameDay.toISOString(), NOW);
+  check('today: time only', t1 && t1.date === '' && t1.time === hm(sameDay) && t1.label === hm(sameDay));
+  check('today: an ISO datetime and a full tooltip', t1.iso === sameDay.toISOString()
+    && t1.full.includes('2026') && t1.full.length > t1.label.length);
+  const yesterday = at(2026, 10, 25, 23, 59);
+  const t2 = T.chatMessageTime(yesterday.toISOString(), NOW);
+  check('an older day: date and time', t2.date === md(yesterday) && t2.label === md(yesterday) + ', ' + hm(yesterday));
+  const lastYear = at(2025, 10, 26, 18, 0);
+  const t3 = T.chatMessageTime(lastYear.toISOString(), NOW);
+  check('an older year: the date carries the year', /2025/.test(t3.date) && !/2026/.test(t3.date));
+  check('missing / empty / unparsable ts → null', T.chatMessageTime(undefined, NOW) === null
+    && T.chatMessageTime('', NOW) === null && T.chatMessageTime('not a date', NOW) === null);
+
+  const now = new Date();
+  const old = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 3, 15, 42);
+  const TSRC = 'Reply **here**.';
+  T.applyChatPage(st, { supported: true, reset: true, cursor: 6, path: '/t.jsonl', events: [
+    { kind: 'user', text: 'old one', ts: old.toISOString() },
+    { kind: 'assistant', text: TSRC, ts: now.toISOString() },
+    { kind: 'turn_end', duration_ms: 62000, ts: now.toISOString() },
+    { kind: 'user', text: 'no time' },
+    { kind: 'assistant', text: 'bad time', ts: 'garbage' },
+    { kind: 'turn_end', duration_ms: 1000, ts: 'garbage' },
+  ] });
+  const [tU, tU2] = [...log.querySelectorAll('.chat-user')];
+  const [tA, tA2] = [...log.querySelectorAll('.chat-assistant')];
+  const aTime = tA.querySelector(':scope > .chat-msg-actions > time.chat-msg-time');
+  check('assistant bubble: time first in the chip column', aTime
+    && tA.querySelector('.chat-msg-actions').firstElementChild === aTime);
+  check('today: data-time only, no data-date', aTime.dataset.time === hm(now) && !('date' in aTime.dataset));
+  check('datetime + title carry the full time', aTime.getAttribute('datetime') === now.toISOString()
+    && aTime.title === T.chatMessageTime(now.toISOString()).full);
+  const uTime = tU.querySelector('.chat-msg-actions > .chat-msg-time');
+  check('user bubble: an older day shows its date too', uTime && uTime.dataset.date === md(old)
+    && uTime.dataset.time === hm(old));
+  check('the time adds no text to the bubble (selection / textContent stay clean)',
+    !aTime.textContent && tA.textContent === tA.querySelector('.chat-msg-body').textContent);
+  check('Listen text never includes the time',
+    !T.chatSpeakableText(tA.querySelector('.chat-msg-body')).join(' ').includes(hm(now)));
+  copied.length = 0;
+  tA.querySelector('.chat-msg-copy').click();
+  check('Copy is still only the source markdown', copied.pop() === TSRC);
+  aTime.click();
+  check('a tap toggles the full date (phone)', aTime.classList.contains('full'));
+  aTime.click();
+  check('a second tap toggles it back', !aTime.classList.contains('full'));
+  const ends = [...log.querySelectorAll('.chat-turn-end')];
+  check('turn end shows when it ended', ends[0].textContent === 'Done · 1m 2s · ' + hm(now)
+    && ends[0].title === T.chatMessageTime(now.toISOString()).full);
+  check('no ts: bubbles render as before', !tU2.querySelector('.chat-msg-time')
+    && tU2.querySelector('.chat-msg-actions').children.length === 1);
+  check('unparsable ts: no time, no "Invalid Date"', !tA2.querySelector('.chat-msg-time')
+    && !/Invalid/.test(log.innerHTML));
+  check('unparsable ts: turn end as before', ends[1].textContent === 'Done · 1s' && !ends[1].title);
+  // The Listen checks below start from the log as it stands: leave it time-free.
+  T.applyChatPage(st, { supported: true, reset: true, cursor: 7, path: '/u.jsonl', events: [
+    { kind: 'assistant', text: 'Plain.' } ] });
+}
 
 console.log('listen');
 check('no Listen when speechSynthesis is missing (jsdom has none)', !log.querySelector('.chat-msg-listen'));

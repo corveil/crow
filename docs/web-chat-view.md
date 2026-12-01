@@ -62,6 +62,16 @@ Each message has one or two small buttons. On a desktop they sit beside the mess
 
 To select part of a message, drag over it (or triple-click a paragraph) on a desktop, or long-press on a phone.
 
+## Timestamps
+
+Each message shows when it was written, in your browser's local time and format (for example `3:42 PM`). It sits with Copy and Listen: beside the message when you hover on a desktop, in the row under the text on a phone.
+
+- A message from an earlier day shows its date as well (`Nov 24, 3:42 PM`), and one from an earlier year adds the year. On a desktop the date sits above the time.
+- Hover over the time for the full date and time. On a phone, tap the time to show the full date; tap again to go back.
+- The end-of-turn line shows when the turn ended: `Done · 1m 2s · 3:42 PM`.
+- The time comes from the transcript (the `ts` of each `get-session-transcript` event). A message without one, such as in the Agent SDK spike, shows no time.
+- Like the Copy and Listen labels, the time is never part of a text selection or of what Copy copies, and Listen and Auto-read never read it out.
+
 ## Auto-read
 
 **Auto-read**, beside **Terminal | Chat** in the session header, reads each new agent reply aloud as it arrives. It is off by default. The setting is kept per browser (in `localStorage`), so turning it on for your phone doesn't turn it on for your desktop. In a private window, or where site storage is blocked, it starts off on every visit. It shows only in Chat, and only in a browser with speech synthesis.
