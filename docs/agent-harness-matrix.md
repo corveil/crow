@@ -32,7 +32,7 @@ capabilities, update this table in the same PR.
 |---|---|---|---|---|---|---|---|
 | Binary token (`launchCommandToken`) | `claude` | `cursor-agent` ✅ (alias `agent` ⚠️ collides with grok-build) — identity-probed; a `cursor-agent` that Cursor switched to **Grok Build 2.0** (`update --channel grok`) is detected and shown disabled (CROW-1571) | `codex` | `opencode` | `grok` ⚠️ collision (`grok-cli`) — identity-probed | `agy` ✅ low collision | `muse` ⚠️ collision (Muse Sequencer) — identity-probed |
 | Registered at boot | **always** (default out of the box) | only if binary found | only if binary found | only if binary found | only if binary found | only if binary found | only if binary found |
-| Resume / continue | ✅ `--continue` | ✅ `--continue` (job/review restart, #829); `agent persist` evaluated and **declined** (CROW-1175 — TTY-detach, no-ops in `$TMUX`) | ✅ `resume --last` (provider change → fresh TUI on 0.166 and 0.167 via the startup-prompt watch, CROW-1425; ⚠️ **≥ 0.168 a provider change exits to the shell**, CROW-1521) | ⚠️ `--continue` re-enters TUI, no history | ✅ `-c`/`-r` (run-then-`-c`; job/review restart) | ⚠️ `-c` (machine-global most-recent; no per-run id, FR #7) | ⚠️ `muse resume` after `muse exec --prompt-file` (workspace-scoped; `--session-id` unused — needs-eval) |
+| Resume / continue | ✅ `--continue` | ✅ `--continue` (job/review restart, #829); `agent persist` evaluated and **declined** (CROW-1175 — TTY-detach, no-ops in `$TMUX`) | ✅ `resume <id>` of the session's own thread (recorded id, else newest same-cwd non-subagent rollout under the launch's provider, else fresh; CROW-1542). Was `resume --last`, which reopened subagent / other-worktree threads | ⚠️ `--continue` re-enters TUI, no history | ✅ `-c`/`-r` (run-then-`-c`; job/review restart) | ⚠️ `-c` (machine-global most-recent; no per-run id, FR #7) | ⚠️ `muse resume` after `muse exec --prompt-file` (workspace-scoped; `--session-id` unused — needs-eval) |
 | Remote control | ✅ native `--rc --name` | ⚠️ faked via `crow send` paste (`agent persist` is not native RC — CROW-1175) | ⚠️ faked via `crow send` paste (native `remote-control` unwired — see below; paste re-verified into the main composer on 0.172.0 with the TUI workspace on, CROW-1521) | ⚠️ faked via `crow send` paste | ⚠️ faked via `crow send` paste (native 2.0 `/remote` is machine-global, declined CROW-1573; native ACP `grok agent serve` deferred) | ✅ native session-scoped `--remote-control` on interactive launches (ADC-guarded, no `--name`; CROW-1428) | ⚠️ faked via `crow send` paste (no native RC) |
 | Auto-permission | ⚠️ `--permission-mode auto` (stalls on first extra-workdir Read ≥ 2.1.257, once per host; with `blockReadsOutsideWorkingDirectories` on, outside-path Bash asks ≥ 2.1.327, CROW-1523, and Crow warns at launch, CROW-1527; `--permission-prompts none` is print-mode only — declined CROW-1215; behind a gateway ≥ 2.1.319 needs the server-side check — Corveil forwards it, gateway launches export `CLAUDE_CODE_AUTO_MODE_SERVER=1`, CROW-1426) | ✅ `--force --approve-mcps` (Run Everything, #829; `--auto-review` declined — stalls on an approval card and loses to a persisted Run Everything, CROW-1345) | ✅ `-a never -s workspace-write` (`.job`, interactive); ⚠️ `.review` routes approvals to Auto-review (`approvals_reviewer=auto_review`, ≥ 0.166.0, CROW-1406), but the clone's folder-trust screen (once per PR) and Crow's unseeded hook-trust screen (per session, once trusted) still need a person | ⚠️ runtime-probed `--auto`, `.job` only | ✅ `--always-approve` + hard `--deny` (`rm -rf /` literals) on `.work`/`.job` when Crow Auto is on (CROW-1037); reviews stay human-gated | ✅ Auto mode via `--settings '{"agentMode":"auto"}'` on `.work`/`.job`/Manager (CROW-1427; `--mode auto` is a silent no-op on 1.5.5); reviews keep the user's mode; never `--dangerously-skip-permissions` | ⚠️ `--disable-approval` (sandbox stays; **never** `--yolo` / `--disable-sandbox`) on `.job`/`.review`/Manager when auto-perm is on |
 | Hooks transport | per-worktree `.claude/settings.local.json` | per-worktree `.cursor/hooks.json` (#829) | per-worktree `.codex/hooks.json` (CROW-1060; `config.toml` `[features] hooks = true` enables the subsystem) | per-worktree `.opencode/plugins/crow-hooks.js` (CROW-831; global `~/.config/opencode/plugins/` fallback self-suppresses) | per-worktree `.grok/hooks/crow.json` | per-worktree `.agents/hooks.json` (#860) | per-worktree `.muse/hooks.json` (Claude-compatible schema; **needs-eval** — JSON shape not confirmed against a real binary) |
@@ -271,10 +271,17 @@ managed-terminal command needs hook/env prep.
   paste into. `crow recreate-terminal` keeps relaunching with `--continue`.
   See the persist re-check row below.
 - **Codex:** review/job sessions read their prompt file on first launch, then
-  resume with `codex resume --last` on restart; `.work` also relaunches with
-  `codex resume --last` rather than dropping into a bare TUI
+  resume on restart; `.work` also resumes rather than dropping into a bare TUI
   (`OpenAICodexAgent.autoLaunchCommand`, #830 — the earlier MVP no-resume pin is
-  retired). **Manager cold-start** uses `codex resume <id>` when Crow has
+  retired). **Restarts resume by id (CROW-1542):** `codex resume <id>`, where
+  the id is the session's recorded `harnessConversationID` (hook capture), else
+  the newest rollout whose `session_meta` has this worktree's `cwd`, is not a
+  subagent (`source` `{"subagent":…}` / `{"internal":…}`, a non-`user`
+  `thread_source`, `parent_thread_id`, or `session_id` ≠ `id`), carries this
+  launch's `model_provider`, and was created after the Crow session
+  (`CodexSessionThread`). With none, a fresh TUI, never `--last`: `--last` is
+  Codex's pick, and it reopened the Guardian auto-review subagent's thread in
+  two worktrees and another worktree's thread in a third. **Manager cold-start** uses `codex resume <id>` when Crow has
   captured the thread, never cwd-scoped `resume --last` (CROW-1281) — but only
   when the rollout's recorded `model_provider` matches the launch's; otherwise
   (or when it can't be read) a fresh TUI, because Codex 0.166 refuses a
@@ -302,8 +309,8 @@ managed-terminal command needs hook/env prep.
   Bisected in a private tmux server on 0.167.1 (notice, both directions) and
   0.168.0 through 0.172.0. The Manager's by-id gate is unaffected (it already
   launches fresh on a mismatch). `-c features.tui_workspace=false` does not
-  help. The `resume --last` restarts need the same provider gate the Manager
-  has. That is a follow-up, not part of CROW-1521.
+  help. The `.work` / `.job` / `.review` restarts, which used `resume --last`,
+  got the same provider gate in CROW-1542 when they moved to resume by id.
 - **OpenCode:** review/job sessions run headless `opencode run "$prompt"` on
   first launch, then chain `; opencode --continue` to reopen the same session in
   the TUI on restart (`resumeTUICommand` / `firstLaunchChainedCommand`,
@@ -1289,8 +1296,9 @@ harness (CROW-439) — it's gated on the prompt-file convention, not on agent ki
   `.crow-review-prompt.md`) as the initial argv via
   `ShellLaunchArgs.evalPromptLaunch` — review inlines the `/crow-review-pr` skill
   body and runs interactively/human-gated, *not* `nil` (#830). `.work` launches
-  bare; restarts resume with `codex resume --last`
-  (`OpenAICodexAgent.autoLaunchCommand`).
+  bare; restarts resume the session's own thread with `codex resume <id>`, or
+  start fresh when it has none (`OpenAICodexAgent.autoLaunchCommand`,
+  `CodexSessionThread`, CROW-1542).
 - **OpenCode:** **run-then-`--continue`** — headless `opencode run "$prompt"`
   consumes the prompt reliably, then `; opencode --continue` opens the TUI with a
   fresh stdin so `crow send` keeps working (#547).
@@ -1496,15 +1504,14 @@ exhaustive, including the two Manager gateway writes noted below):
   stored terminal `command`, `config.toml` or `settings.local.json`. A Codex →
   Claude handoff builds a plain Claude command in a fresh pane (no Codex
   setting survives); Claude → Codex still clears the `ANTHROPIC_*` block. Off by
-  default; through 0.166 `resume --last` is provider-filtered (it opens fresh,
-  it doesn't error), so toggling routing makes the next `.work` restart open a
-  fresh thread. From 0.167.0 it finds the other provider's thread and opens it
-  read-only behind a `🔒` notice; the startup-prompt watch answers `n` (start
-  fresh), so the restart still opens a fresh thread (CROW-1425). Resume by id is
-  provider-checked too, and on 0.166 it *errors* on a mismatch, so a Codex
-  Manager whose stored thread was recorded under another provider launches a
-  fresh TUI instead (#1409). On 0.167 by id shows the same notice, and the
-  watch covers it if the gate guesses wrong.
+  default. Resume by id is provider-checked: on 0.166 it *errors* on a
+  mismatch, on 0.167 it opens a read-only `🔒` notice (the startup-prompt watch
+  answers `n`, CROW-1425), and from 0.168 it exits to the shell (CROW-1521). So
+  Crow resumes a thread only when it was recorded under the launch's provider:
+  a Codex Manager whose stored thread wasn't launches a fresh TUI (#1409), and a
+  `.work` / `.job` / `.review` restart picks an older same-provider thread in
+  its worktree or starts fresh (CROW-1542). Toggling routing therefore makes
+  the next restart open a fresh thread.
 - **OTEL telemetry env** — `AgentLaunch.prepareAgentLaunchText` prepends the
   `OTEL_*` exporter vars, gated on `agent.kind == .claudeCode` (Codex has no OTLP
   equivalent).

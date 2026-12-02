@@ -36,23 +36,20 @@ import CrowCore
 /// is wrong, `CodexStartupPromptWatcher` answers the notice with `n` (start
 /// fresh), so the outcome is the same either way.
 ///
-/// `resume --last` (`.work` / `.job` / `.review`) is not gated here. Through
-/// 0.166 it was provider-filtered: it skipped another provider's thread and
-/// opened a fresh TUI (verified in a pty against a scratch `CODEX_HOME`,
-/// 2026-11-05). From 0.167.0 it finds the cwd's newest thread whatever its
-/// provider, and a mismatch opens the same read-only notice (reproduced on
-/// 0.167.1, 2026-11-11, CROW-1425). Crow doesn't predict which thread `--last`
-/// will pick. The pane watch answers the notice with `n`, which gives the
-/// 0.166 outcome, a fresh TUI (`CodexStartupNotices`, screen 3). One
-/// difference remains: 0.166 could fall back to an older same-provider thread
-/// in that cwd, and 0.167 starts fresh instead.
+/// `.work` / `.job` / `.review` restarts used `resume --last`, which this gate
+/// didn't cover. Through 0.166 `--last` was provider-filtered: it skipped
+/// another provider's thread and opened a fresh TUI (verified in a pty against
+/// a scratch `CODEX_HOME`, 2026-11-05). From 0.167.0 it found the cwd's newest
+/// thread whatever its provider, and a mismatch opened the same read-only
+/// notice (reproduced on 0.167.1, 2026-11-11, CROW-1425), answered with `n` by
+/// the pane watch. From 0.168.0 / 0.169.0 a cross-provider resume fails before
+/// the notice ("Cannot change this thread's model provider", or
+/// `modelProviderNotConfigured`) and Codex exits 0 to the shell (CROW-1521).
 ///
-/// From 0.168.0 / 0.169.0 that recovery is gone (CROW-1521): a cross-provider
-/// resume fails before the notice ("Cannot change this thread's model
-/// provider", or `modelProviderNotConfigured`) and Codex exits 0 to the shell.
-/// The by-id gate here still prevents it for Managers. `resume --last` is
-/// ungated, so a restart after a routing toggle lands on a shell prompt until
-/// it gets the same gate.
+/// Since CROW-1542 those restarts resume by id too (`CodexSessionThread`), and
+/// the thread they pick must carry this launch's provider, so they get the
+/// same gate. Like 0.166's `--last`, they fall back to an older same-provider
+/// thread in that worktree when one exists, else a fresh TUI.
 public enum CodexThreadProvider {
     /// Codex's built-in provider id, used when `config.toml` names none.
     /// Rollouts recorded without a `model_provider` override carry `"openai"`.
@@ -177,27 +174,38 @@ public enum CodexThreadProvider {
     }
 }
 
-/// Lookups ``OpenAICodexAgent`` uses to decide a Manager's by-id resume.
-/// Injectable so tests never read the real `~/.codex`.
+/// Lookups ``OpenAICodexAgent`` uses to decide which thread a launch resumes:
+/// a Manager's by-id resume (CROW-1409) and a `.work` / `.job` / `.review`
+/// restart's (`CodexSessionThread`, CROW-1542). Injectable so tests never read
+/// the real `~/.codex`.
 public struct CodexThreadProviders: Sendable {
     /// Conversation id → the provider its rollout was recorded under, or nil
     /// when unknown (no rollout on disk, or no `model_provider` in it).
     public var recorded: @Sendable (String) -> String?
     /// The provider an unrouted launch uses (`config.toml`, else `openai`).
     public var configured: @Sendable () -> String
+    /// The rollout tree (`<codexHome>/sessions`) a `.work` / `.job` /
+    /// `.review` restart picks its thread from. Nil means none can be read,
+    /// so those restarts start a fresh thread.
+    public var sessionsDir: @Sendable () -> String?
 
+    /// `sessionsDir` defaults to none, so a test that only pins providers
+    /// never scans a real rollout tree.
     public init(
         recorded: @escaping @Sendable (String) -> String?,
-        configured: @escaping @Sendable () -> String
+        configured: @escaping @Sendable () -> String,
+        sessionsDir: @escaping @Sendable () -> String? = { nil }
     ) {
         self.recorded = recorded
         self.configured = configured
+        self.sessionsDir = sessionsDir
     }
 
     /// Reads `$CODEX_HOME` (else `~/.codex`) at call time.
     public static let live = CodexThreadProviders(
         recorded: { CodexThreadProvider.recordedProvider(conversationID: $0) },
-        configured: { CodexThreadProvider.configuredProvider() })
+        configured: { CodexThreadProvider.configuredProvider() },
+        sessionsDir: { CodexHome.sessionsDir() })
 }
 
 /// Locating and reading Codex rollout files.

@@ -29,10 +29,13 @@ struct OpenAICodexAgentTests {
             autoPermissionMode: false,
             telemetryPort: nil
         )
-        // Work sessions resume the most recent recorded thread on an app
-        // restart instead of reopening a blank TUI (#830) — prefer the absolute
-        // binary path when `findBinary()` resolves, otherwise the bare token.
-        #expect(cmd?.hasSuffix("codex -c check_for_update_on_startup=false resume --last --no-alt-screen\n") == true)
+        // Work sessions resume their own thread by id on an app restart
+        // (CROW-1542, `CodexSessionThreadTests`). This agent reads no rollout
+        // tree, so there is none and the restart is a fresh TUI, never
+        // `resume --last`. Prefer the absolute binary path when `findBinary()`
+        // resolves, otherwise the bare token.
+        #expect(cmd?.hasSuffix("codex -c check_for_update_on_startup=false --no-alt-screen\n") == true)
+        #expect(cmd?.contains("--last") == false)
         #expect(cmd?.contains(".crow-job-prompt.md") == false)
     }
 
@@ -47,7 +50,7 @@ struct OpenAICodexAgentTests {
             autoPermissionMode: false,
             telemetryPort: 4318
         )
-        #expect(cmd?.hasSuffix("codex -c check_for_update_on_startup=false resume --last --no-alt-screen\n") == true)
+        #expect(cmd?.hasSuffix("codex -c check_for_update_on_startup=false --no-alt-screen\n") == true)
         // No OTEL env-var prefix and no review/job prompt file should be
         // referenced for a plain work session.
         #expect(cmd?.contains("OTEL_") == false)
@@ -187,7 +190,9 @@ struct OpenAICodexAgentTests {
 
     @Test func autoLaunchCommandReviewSessionSubsequentLaunchResumes() {
         // After the review prompt has been dispatched, restarts resume the
-        // thread rather than re-running the whole review.
+        // thread rather than re-running the whole review. With no thread to
+        // resume (no rollout tree here) it is a fresh TUI, still without the
+        // prompt, and never `resume --last` (CROW-1542).
         var session = Session(name: "review", kind: .review, agentKind: .codex)
         session.reviewPromptDispatched = true
         let cmd = agent.autoLaunchCommand(
@@ -198,7 +203,8 @@ struct OpenAICodexAgentTests {
             telemetryPort: nil
         )
         #expect(cmd?.contains(".crow-review-prompt.md") == false)
-        #expect(cmd?.hasSuffix("resume --last --no-alt-screen\n") == true)
+        #expect(cmd?.hasSuffix(" --no-alt-screen\n") == true)
+        #expect(cmd?.contains("--last") == false)
     }
 
     @Test func autoLaunchCommandManagerSessionUnsupported() {
@@ -260,7 +266,8 @@ struct OpenAICodexAgentTests {
 
     @Test func autoLaunchCommandJobSessionSubsequentLaunch() {
         // After the initial prompt has been dispatched, restarts resume the
-        // prior (interactive) thread — plain `--last` (cwd-scoped) selects it.
+        // prior (interactive) thread by id, or start fresh when there is none
+        // (CROW-1542) — never `--last`.
         var session = Session(name: "job", kind: .job, agentKind: .codex)
         session.reviewPromptDispatched = true
         let cmd = agent.autoLaunchCommand(
@@ -272,7 +279,8 @@ struct OpenAICodexAgentTests {
         )
         #expect(cmd != nil)
         #expect(cmd?.contains(".crow-job-prompt.md") == false)
-        #expect(cmd?.hasSuffix("resume --last --no-alt-screen\n") == true)
+        #expect(cmd?.hasSuffix(" --no-alt-screen\n") == true)
+        #expect(cmd?.contains("--last") == false)
     }
 
     @Test func autoLaunchCommandJobSessionSubsequentLaunchKeepsAutoPermission() {
@@ -288,7 +296,7 @@ struct OpenAICodexAgentTests {
             autoPermissionMode: true,
             telemetryPort: nil
         )
-        #expect(cmd?.hasSuffix("resume --last --no-alt-screen -a never -s workspace-write\n") == true)
+        #expect(cmd?.hasSuffix(" --no-alt-screen -a never -s workspace-write\n") == true)
         #expect(cmd?.contains("danger-full-access") == false)
     }
 
@@ -347,7 +355,7 @@ struct OpenAICodexAgentTests {
             autoPermissionMode: false,
             telemetryPort: nil
         )
-        #expect(cmd == "/bin/sh -c check_for_update_on_startup=false resume --last --no-alt-screen\n")
+        #expect(cmd == "/bin/sh -c check_for_update_on_startup=false --no-alt-screen\n")
     }
 
     @Test func findBinaryIgnoresOverrideWhenPathMissing() {

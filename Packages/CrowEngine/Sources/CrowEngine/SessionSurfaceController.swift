@@ -549,7 +549,8 @@ final class SessionSurfaceController {
     ///     `rebuildAllSurfaces(forceRegister: true)` — the same
     ///     recreate-and-relaunch machinery the mid-run crash auto-recovery uses
     ///     (#588). Work / job / review relaunch through `launchAgent →
-    ///     agent.autoLaunchCommand` (cwd-scoped `--continue` / `resume --last`).
+    ///     agent.autoLaunchCommand` (cwd-scoped `--continue`; Codex resumes the
+    ///     session's own thread by id, CROW-1542).
     ///     Manager terminals relaunch with a command `rebuildAllSurfaces`
     ///     rebuilds from the session first (`refreshManagerLaunchCommands`,
     ///     CROW-1538): resume-by-id when a harness conversation id is persisted
