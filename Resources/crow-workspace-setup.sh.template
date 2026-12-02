@@ -1574,6 +1574,41 @@ launch_opencode() {
   create_agent_terminal "OpenCode" "$launch_cmd"
 }
 
+# Print " --permission-mode default" when the grok at $1 is a Grok Build 2.x
+# unified build, else nothing (CROW-1572). Grok 2.x opens a bare interactive
+# TUI in Auto-review, a classifier mode; 1.x opens it in ask, and the seeded
+# `.work` launch below has always relied on that. Mirrors Swift's
+# `GrokVersionProbe` (first whole MAJOR.MINOR.PATCH token of `grok --version`,
+# >= 2.0.0, a 2.0.0 pre-release doesn't count) and `GrokLaunchArgs.askModeFlag`.
+# Fail-closed: a missing binary, a hang (killed after 3s, like the Swift probe's
+# bound) or an unreadable banner prints nothing, which is today's 1.x line.
+grok_ask_mode_flag() {
+  local bin="$1" tmp pid watcher out word
+  local -a words=()
+  tmp=$(mktemp "${TMPDIR:-/tmp}/crow-grok-version.XXXXXX") || return 0
+  "$bin" --version </dev/null >"$tmp" 2>&1 &
+  pid=$!
+  ( sleep 3; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  watcher=$!
+  wait "$pid" 2>/dev/null
+  kill "$watcher" 2>/dev/null
+  wait "$watcher" 2>/dev/null
+  out=$(head -c 4096 "$tmp" 2>/dev/null)
+  rm -f "$tmp"
+  read -r -d '' -a words <<< "$out" || true
+  for word in ${words[@]+"${words[@]}"}; do
+    if [[ "$word" =~ ^[vV]?([0-9]+)\.([0-9]+)\.([0-9]+)(-([^+]+))?(\+.*)?$ ]]; then
+      local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
+      local pre="${BASH_REMATCH[5]}"
+      if (( 10#$major > 2 )) || { (( 10#$major == 2 )) && { (( 10#$minor > 0 || 10#$patch > 0 )) || [[ -z "$pre" ]]; }; }; then
+        printf '%s' " --permission-mode default"
+      fi
+      return 0
+    fi
+  done
+  return 0
+}
+
 launch_grok() {
   local prompt_path="$1"
   local override_bin="$2"
@@ -1612,14 +1647,22 @@ launch_grok() {
   # pastes it — exact parity with Swift's `GrokLaunchArgs.shellQuote`
   # (#861 review r10). No auto-permission flags (this path has never
   # emitted them; Crow Auto on `.work` is `autoLaunchCommand` / a restart).
+  #
+  # Grok Build 2.x (CROW-1572): `grok_ask_mode_flag` adds
+  # `--permission-mode default` before `--`, so the seeded TUI opens in ask as
+  # it does on 1.x instead of in 2.x's Auto-review. Empty on 1.x, which keeps
+  # this line byte-for-byte unchanged.
+  local ask_flag
+  ask_flag=$(grok_ask_mode_flag "$bin")
+  [[ -n "$ask_flag" ]] && log "grok is a 2.x unified build; seeding in ask mode (--permission-mode default)"
   local size
   size=$(wc -c < "$prompt_path" | tr -d '[:space:]')
   local launch_cmd
   if [[ "${size:-0}" -le 131072 ]]; then
-    launch_cmd="cd $(posix_quote "$WORKTREE_PATH") && $(eval_prompt_launch "$(posix_quote "$bin") --" "$prompt_path")"
+    launch_cmd="cd $(posix_quote "$WORKTREE_PATH") && $(eval_prompt_launch "$(posix_quote "$bin")$ask_flag --" "$prompt_path")"
   else
     log "Grok work seed is ${size} bytes (>128KiB); falling back to headless --prompt-file"
-    launch_cmd="cd $(posix_quote "$WORKTREE_PATH") && { $(posix_quote "$bin") --prompt-file $(posix_quote "$prompt_path"); $(posix_quote "$bin") -c; }"
+    launch_cmd="cd $(posix_quote "$WORKTREE_PATH") && { $(posix_quote "$bin")$ask_flag --prompt-file $(posix_quote "$prompt_path"); $(posix_quote "$bin")$ask_flag -c; }"
   fi
   create_agent_terminal "Grok Build" "$launch_cmd"
 }

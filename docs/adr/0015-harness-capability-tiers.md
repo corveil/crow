@@ -203,6 +203,31 @@ deliberate, documented gaps (full grid in the
 > `gh pr review` in the resumed TUI. The "one turn and exits" doc-comment
 > on `GrokLaunchArgs` is retired.
 >
+> **Amendment (2026-12-02, CROW-1572):** re-probed for Grok Build **2.0**, the
+> unified build that moves Grok onto Cursor's agent harness. The probe ran on
+> `grok 2.0.7 (11c359439e88, public 1.0.98) [unified]` and legacy `1.0.98`,
+> each with an isolated `HOME`/`GROK_HOME` in a private tmux server. The
+> operator's install was not touched. Grok **stays in the good tier**. Every
+> flag Crow uses is unchanged, the `.grok/hooks/crow.json` file and its nine
+> event names still load, and the `trusted_folders.toml` seed still skips the
+> trust prompt. `--deny` still wins over `--always-approve`, so **Crow Auto
+> stays `--always-approve` + `--deny`**. Grok's **Auto-review** (`--permission-mode
+> auto`) escalates a block to an approval card instead of ending it, so it is not
+> the honest analogue of Claude's auto mode, for the same reason Cursor's
+> `--auto-review` was declined (CROW-1345). `--sandbox disabled` is never used.
+> **One change:** a bare 2.x TUI opens in Auto-review, not ask. The Auto-off
+> line "still bare `grok`" from the CROW-1037 amendment would therefore have
+> handed Auto-off `.work`, every `.review` (whose resumed TUI holds the
+> human-gated `gh pr review`) and the Manager to a classifier. On 2.x those
+> launches now carry `--permission-mode default`, gated by a boot-time
+> `grok --version` probe (`GrokVersionProbe`; `setup.sh` has its own bounded
+> check). 1.x and an unreadable probe keep today's exact line. Legacy 1.0.98's
+> bundled guide documents the same Auto-review default; closing that for 1.0.9x
+> is a follow-up, because the brief pinned 1.x to its current line. The
+> matrix's Grok re-check rows hold the details: no ancestor walk for
+> `.claude/settings.local.json`, Cursor's own hook entries off by default, the
+> session dir's >255-byte slug+hash form, and `grok acp` being absent on macOS.
+>
 > **Amendment (2026-08-14, #1033):** a seventh harness — **Muse Code** (Meta's
 > `muse` CLI) — joined as an explicit **Tier-2 / experimental** target, the
 > same class as Antigravity (#860): a real, driveable CLI that lands below the

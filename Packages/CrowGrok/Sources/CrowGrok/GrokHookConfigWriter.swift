@@ -49,14 +49,23 @@ import CrowCore
 /// assumes project scope; if Grok walks up the tree, a Grok worker at
 /// `{devRoot}/{workspace}/…` could still inherit a Claude Manager's bearer from
 /// `{devRoot}/.claude/settings.local.json` regardless of the worktree-level clear
-/// (would apply equally to Codex — not Crow-specific). Unverifiable without
-/// `grok-build` source; confirm on the next mirror sync. Re-probe all of the
-/// above on each upstream mirror sync.
+/// (would apply equally to Codex — not Crow-specific). **Answered 2026-12-02
+/// (CROW-1572)** on grok 2.0.7 `[unified]` and 1.0.98 with `grok inspect
+/// --json`: a `.claude/settings.local.json` one level above the git root is
+/// *not* loaded, from the root or a subdirectory, so a worktree whose git root
+/// is the worktree doesn't inherit the devRoot file. The same probe showed
+/// global `~/.claude/settings.json` hooks still load, and Cursor's own flat
+/// `~/.cursor/hooks.json` entries don't run by default
+/// (`[features] cursor_hook_entries` is off). Claude-shaped matcher groups in a
+/// `.cursor/hooks.json` do run. This file, its location (`.grok/hooks/*.json`,
+/// trust-gated) and all nine `allEvents` names are unchanged on 2.x. Re-probe
+/// all of the above on each upstream bump.
 public struct GrokHookConfigWriter: HookConfigWriter {
 
     /// All hook event names we register. Every name is verified present in
-    /// `xai-grok-hooks/src/event.rs` (2026-07-25). `GrokSignalSource` handles
-    /// exactly this set.
+    /// `xai-grok-hooks/src/event.rs` (2026-07-25), and all nine load on grok
+    /// 2.0.7 `[unified]` / 1.0.98 (`grok inspect --json`, CROW-1572).
+    /// `GrokSignalSource` handles exactly this set.
     static let allEvents = [
         "SessionStart", "SessionEnd", "UserPromptSubmit",
         "PreToolUse", "PostToolUse", "PostToolUseFailure",

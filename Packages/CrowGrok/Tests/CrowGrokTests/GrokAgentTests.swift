@@ -338,6 +338,88 @@ struct GrokAgentTests {
         #expect(!cmd.contains("--prompt-file"))
     }
 
+    // MARK: - Grok Build 2.x ask-mode pin (CROW-1572)
+
+    /// The default agent is the 1.x / unreadable-probe agent: unpinned.
+    @Test func defaultAgentIsUnpinned() {
+        #expect(GrokAgent().pinAskPermissionMode == false)
+    }
+
+    private var pinned: GrokAgent { GrokAgent(pinAskPermissionMode: true) }
+
+    @Test func twoXWorkAutoOffLaunchesInAskMode() {
+        let cmd = pinned.autoLaunchCommand(
+            session: Session(name: "w", agentKind: .grok), worktreePath: "/tmp/wt",
+            remoteControlEnabled: false, autoPermissionMode: false, telemetryPort: nil)
+        #expect(cmd?.hasSuffix("' --permission-mode default\n") == true)
+        #expect(cmd?.contains("--always-approve") == false)
+        #expect(cmd?.contains("||") == false)
+    }
+
+    @Test func twoXWorkAutoOnKeepsAlwaysApproveAndDeny() {
+        let cmd = pinned.autoLaunchCommand(
+            session: Session(name: "w", agentKind: .grok), worktreePath: "/tmp/wt",
+            remoteControlEnabled: false, autoPermissionMode: true, telemetryPort: nil)
+        #expect(cmd?.contains("--always-approve --deny 'Bash(rm -rf /)'") == true)
+        #expect(cmd?.contains("--permission-mode auto") == false)
+        #expect(cmd?.hasSuffix(" --permission-mode default; }\n") == true)
+    }
+
+    /// Reviews stay human-gated on 2.x: both legs in ask even with review
+    /// Auto on, so the resumed TUI doesn't open in Auto-review.
+    @Test func twoXReviewPinsAskOnBothLegs() {
+        for auto in [false, true] {
+            let cmd = pinned.autoLaunchCommand(
+                session: Session(name: "r", kind: .review, agentKind: .grok), worktreePath: "/tmp/wt",
+                remoteControlEnabled: false, autoPermissionMode: auto, telemetryPort: nil)
+            #expect(cmd?.contains("--always-approve") == false)
+            #expect(cmd?.components(separatedBy: "--permission-mode default").count == 3)
+            #expect(cmd?.hasSuffix("' --permission-mode default -c\n") == true)
+        }
+        var resumed = Session(name: "r", kind: .review, agentKind: .grok)
+        resumed.reviewPromptDispatched = true
+        let cmd = pinned.autoLaunchCommand(
+            session: resumed, worktreePath: "/tmp/wt",
+            remoteControlEnabled: false, autoPermissionMode: false, telemetryPort: nil)
+        #expect(cmd?.hasSuffix("' --permission-mode default -c\n") == true)
+    }
+
+    @Test func twoXJobAutoOffPinsAskAutoOnDoesNot() {
+        let off = pinned.autoLaunchCommand(
+            session: Session(name: "j", kind: .job, agentKind: .grok), worktreePath: "/tmp/wt",
+            remoteControlEnabled: false, autoPermissionMode: false, telemetryPort: nil)
+        #expect(off?.contains("' --permission-mode default --prompt-file ") == true)
+        let on = pinned.autoLaunchCommand(
+            session: Session(name: "j", kind: .job, agentKind: .grok), worktreePath: "/tmp/wt",
+            remoteControlEnabled: false, autoPermissionMode: true, telemetryPort: nil)
+        #expect(on?.contains("' --always-approve --deny ") == true)
+        // Ask appears only in the exit-2 fallbacks, never beside the Auto flags.
+        #expect(on?.contains("' --permission-mode default --prompt-file ") == true)
+        #expect(on?.hasSuffix("' --permission-mode default -c; }\n") == true)
+        #expect(on?.contains("--permission-mode default --always-approve") == false)
+        #expect(on?.contains("--always-approve --permission-mode") == false)
+    }
+
+    @Test func twoXManagerPinsAsk() {
+        let first = pinned.managerLaunchCommand(
+            sessionName: "Manager 2", remoteControlEnabled: false,
+            autoPermissionMode: true, telemetryPort: nil)
+        #expect(first.hasSuffix("' --permission-mode default"))
+        let resumed = pinned.managerLaunchCommand(
+            sessionName: "Manager 2", remoteControlEnabled: false,
+            autoPermissionMode: false, telemetryPort: nil, conversationID: "grok-ses")
+        #expect(resumed.hasSuffix("' --permission-mode default -c"))
+    }
+
+    @Test func twoXSeededWorkLaunchPinsAsk() async throws {
+        let cmd = try await pinned.launchCommand(
+            sessionID: UUID(), worktreePath: "/tmp/wt", prompt: "do it", sessionKind: .work)
+        #expect(cmd.contains("--permission-mode default -- $(printf '%q'"))
+        let unpinned = try await GrokAgent().launchCommand(
+            sessionID: UUID(), worktreePath: "/tmp/wt", prompt: "do it", sessionKind: .work)
+        #expect(!unpinned.contains("--permission-mode"))
+    }
+
     // MARK: - Identity probe (CROW-911)
 
     /// A resolved binary whose `--help` lists grok-build's own flags is xAI's

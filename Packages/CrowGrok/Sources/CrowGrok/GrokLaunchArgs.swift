@@ -29,7 +29,8 @@ import CrowCore
 ///   headless leg exits non-zero, and — when the bounded auto flags are on —
 ///   **both** legs carry an `|| { [ $? -eq 2 ] && <bin> … }` fallback so a
 ///   *flag* rejection (clap usage error, exit 2 — upstream churn) degrades to
-///   "prompt consumed / TUI open at Grok's default `ask` policy" rather than
+///   "prompt consumed / TUI open in ask mode" (1.x's default; explicit
+///   `--permission-mode default` on 2.x, see `fallbackSuffix`) rather than
 ///   a lost prompt and a dead pane. Gated on exit 2, not any non-zero, so a
 ///   mid-turn failure or Ctrl-C doesn't re-run the job or reopen the pane
 ///   (see `headlessLeg` / `resumeLeg`).
@@ -50,7 +51,8 @@ import CrowCore
 /// `.job`s can `gh` / `git push` / `gh pr create` without a second in-TUI
 /// `/always-approve`. Hard `--deny` guards stay on: Grok's docs say deny wins
 /// over always-approve. Reviews stay human-gated (no auto flags). Auto off
-/// still launches bare `grok`.
+/// still launches bare `grok` on 1.x, and `grok --permission-mode default` on
+/// 2.x (see below).
 ///
 /// **Version-pinned re-check target (#859 / CROW-1037 / CROW-1144):** the #859
 /// probe (@ 2026-07-25) reported *no* `--permission-mode auto` and claimed
@@ -60,6 +62,18 @@ import CrowCore
 /// so re-probe `--always-approve`/`--yolo`, `--permission-mode`, `--allow`/
 /// `--deny`, `-p`/`--single`, `--prompt-file`, positional `[PROMPT]`, and
 /// `-c`/`-r` on each upstream sync.
+///
+/// **Grok Build 2.x unified (CROW-1572, re-probed on 2.0.7 / 1.0.98).** Every
+/// flag above is still accepted, with the same meaning, and the top-level flag
+/// list of `grok 2.0.7 [unified]` is identical to legacy `grok 1.0.98`'s (the
+/// unified build is cut from the same commit). `--deny` still wins over
+/// `--always-approve` (bundled permissions guide: *"Deny always wins over allow
+/// and over always-approve"*). One thing changed under Crow: a bare
+/// interactive TUI now opens in **Auto-review**, Grok's classifier mode, not
+/// ask. So when `GrokVersionProbe` reads a 2.x banner, every builder here takes
+/// `pinAskMode: true` and a launch with Crow Auto off carries
+/// `--permission-mode default` (`askModeFlag`). With `pinAskMode: false` (1.x,
+/// or an unreadable banner) each builder returns exactly today's line.
 public enum GrokLaunchArgs {
 
     /// Catastrophic-op hard denies applied whenever Crow Auto is on (`.work`
@@ -98,6 +112,37 @@ public enum GrokLaunchArgs {
         return out
     }
 
+    /// Ask mode, spelled explicitly (CROW-1572). Grok Build 2.x opens a bare
+    /// TUI in Auto-review, and a user's `[ui] permission_mode` or Claude
+    /// `defaultMode: bypassPermissions` can move it further; a CLI mode beats
+    /// all of them. `default` is a `--permission-mode` value on grok 1.0.5 too.
+    public static let askModeFlag = " --permission-mode default"
+
+    /// The permission flags for one launch leg (leading space), or `""`.
+    ///
+    /// - Crow Auto on: `autoPermissionSuffix` on every version.
+    /// - Crow Auto off on 2.x (`pinAskMode`): `askModeFlag`, so the session is
+    ///   human-gated as it is on 1.x rather than in Grok's Auto-review.
+    /// - Crow Auto off on 1.x or an unreadable version: `""`, today's line.
+    public static func permissionSuffix(autoPermissionMode: Bool, pinAskMode: Bool) -> String {
+        if autoPermissionMode { return autoPermissionSuffix(autoPermissionMode: true) }
+        return pinAskMode ? askModeFlag : ""
+    }
+
+    /// What an exit-2 (flag rejection) fallback relaunches with, or `nil` for
+    /// no fallback.
+    ///
+    /// Only the Auto flags get a fallback: they are the ones upstream has
+    /// churned. On 1.x it is the bare form (Grok's ask default). On 2.x a bare
+    /// relaunch would land in Auto-review, so it relaunches in ask mode
+    /// instead. An Auto-off 2.x leg (`askModeFlag` alone) gets none: if Grok
+    /// ever rejected `--permission-mode default`, a dead pane is honest and a
+    /// bare relaunch would quietly loosen the session to Auto-review.
+    static func fallbackSuffix(autoPermissionMode: Bool, pinAskMode: Bool) -> String? {
+        guard autoPermissionMode else { return nil }
+        return pinAskMode ? askModeFlag : ""
+    }
+
     /// Whether `prompt` is small enough to pass as a positional argv without
     /// risking `ARG_MAX`. Fail closed (`false`) is the headless fallback.
     public static func promptFitsArgv(_ prompt: String) -> Bool {
@@ -118,10 +163,11 @@ public enum GrokLaunchArgs {
     public static func interactiveSeedCommand(
         binary: String,
         promptPath: String,
-        autoPermissionMode: Bool = false
+        autoPermissionMode: Bool = false,
+        pinAskMode: Bool = false
     ) -> String {
         let bin = shellQuote(binary)
-        let flags = autoPermissionSuffix(autoPermissionMode: autoPermissionMode)
+        let flags = permissionSuffix(autoPermissionMode: autoPermissionMode, pinAskMode: pinAskMode)
         return ShellLaunchArgs.evalPromptLaunch(
             prefix: "\(bin)\(flags)",
             promptPath: promptPath,
@@ -147,16 +193,24 @@ public enum GrokLaunchArgs {
     /// **Not for `.work`.** Headless `--prompt-file` runs the whole task
     /// before exiting; chaining `-c` behind it is what stranded Grok work
     /// sessions with no TUI (CROW-1144). Use `interactiveSeedCommand`.
+    ///
+    /// On 2.x with Crow Auto off (`pinAskMode`), both legs carry
+    /// `--permission-mode default`. The headless leg already starts in ask, so
+    /// the flag there only overrides a user's `[ui] permission_mode`; the
+    /// resumed `-c` TUI is where it matters, because that is where a
+    /// `.review`'s `gh pr review` waits for a human (CROW-1572).
     public static func firstLaunchChainedCommand(
         binary: String,
         promptPath: String,
-        autoPermissionMode: Bool
+        autoPermissionMode: Bool,
+        pinAskMode: Bool = false
     ) -> String {
         let bin = shellQuote(binary)
         let quotedPath = shellQuote(promptPath)
-        let flags = autoPermissionSuffix(autoPermissionMode: autoPermissionMode)
-        return "\(headlessLeg(bin: bin, flags: flags, quotedPath: quotedPath))"
-            + "; \(resumeLeg(bin: bin, flags: flags))\n"
+        let flags = permissionSuffix(autoPermissionMode: autoPermissionMode, pinAskMode: pinAskMode)
+        let fallback = fallbackSuffix(autoPermissionMode: autoPermissionMode, pinAskMode: pinAskMode)
+        return "\(headlessLeg(bin: bin, flags: flags, quotedPath: quotedPath, fallbackFlags: fallback))"
+            + "; \(resumeLeg(bin: bin, flags: flags, fallbackFlags: fallback))\n"
     }
 
     /// Pick the `.work` seed shape: positional interactive TUI when the prompt
@@ -166,26 +220,30 @@ public enum GrokLaunchArgs {
         binary: String,
         promptPath: String,
         promptUTF8Count: Int,
-        autoPermissionMode: Bool = false
+        autoPermissionMode: Bool = false,
+        pinAskMode: Bool = false
     ) -> String {
         if promptUTF8Count <= argvPromptByteLimit {
             return interactiveSeedCommand(
                 binary: binary,
                 promptPath: promptPath,
-                autoPermissionMode: autoPermissionMode
+                autoPermissionMode: autoPermissionMode,
+                pinAskMode: pinAskMode
             )
         }
         return firstLaunchChainedCommand(
             binary: binary,
             promptPath: promptPath,
-            autoPermissionMode: autoPermissionMode
+            autoPermissionMode: autoPermissionMode,
+            pinAskMode: pinAskMode
         )
     }
 
     /// The headless prompt-consuming leg (`grok --prompt-file <p>`). Like
     /// `resumeLeg`, when the bounded flags are present it appends a fallback that
-    /// re-runs the *bare* form so an `--always-approve`/`--deny` rename/removal
-    /// still consumes the prompt at Grok's default `ask` policy — *more*
+    /// re-runs in ask mode (the bare form on 1.x, `--permission-mode default`
+    /// on 2.x) so an `--always-approve`/`--deny` rename/removal still consumes
+    /// the prompt in ask mode — *more*
     /// restrictive than the dropped `--always-approve` + `--deny`, so nothing
     /// is loosened — instead of the prompt being lost forever. That loss is
     /// permanent without this: `launchAgent` sets `reviewPromptDispatched = true`
@@ -198,10 +256,16 @@ public enum GrokLaunchArgs {
     /// it already edited/committed, risking duplicated work; `[ $? -eq 2 ]`
     /// restricts the retry to a genuine usage error, where nothing ran first. No
     /// fallback when flags are empty (`.work` Auto-off / `.review`).
-    static func headlessLeg(bin: String, flags: String, quotedPath: String) -> String {
+    ///
+    /// `fallbackFlags` is what the fallback relaunches with: `""` (bare, the
+    /// default and the 1.x behavior), `askModeFlag` on 2.x, or `nil` for no
+    /// fallback (2.x Auto off). See `fallbackSuffix`.
+    static func headlessLeg(
+        bin: String, flags: String, quotedPath: String, fallbackFlags: String? = ""
+    ) -> String {
         let flagged = "\(bin)\(flags) --prompt-file \(quotedPath)"
-        guard !flags.isEmpty else { return flagged }
-        return "\(flagged) || { [ $? -eq 2 ] && \(bin) --prompt-file \(quotedPath); }"
+        guard !flags.isEmpty, let fallbackFlags else { return flagged }
+        return "\(flagged) || { [ $? -eq 2 ] && \(bin)\(fallbackFlags) --prompt-file \(quotedPath); }"
     }
 
     /// Resume the last Grok session in the interactive TUI (`-c`/`--continue`).
@@ -210,11 +274,13 @@ public enum GrokLaunchArgs {
     /// policy. `binary` is shell-quoted (see `firstLaunchChainedCommand`).
     public static func resumeTUICommand(
         binary: String,
-        autoPermissionMode: Bool
+        autoPermissionMode: Bool,
+        pinAskMode: Bool = false
     ) -> String {
         let bin = shellQuote(binary)
-        let flags = autoPermissionSuffix(autoPermissionMode: autoPermissionMode)
-        return "\(resumeLeg(bin: bin, flags: flags))\n"
+        let flags = permissionSuffix(autoPermissionMode: autoPermissionMode, pinAskMode: pinAskMode)
+        let fallback = fallbackSuffix(autoPermissionMode: autoPermissionMode, pinAskMode: pinAskMode)
+        return "\(resumeLeg(bin: bin, flags: flags, fallbackFlags: fallback))\n"
     }
 
     /// The interactive-resume leg (`grok -c`). When the bounded auto-permission
@@ -233,23 +299,31 @@ public enum GrokLaunchArgs {
     /// so the pane reopens Grok instead of returning to the shell. `[ $? -eq 2 ]`
     /// fires only on a genuine flag rejection. No fallback when flags are empty
     /// (`.work` Auto-off / `.review`): a bare `grok -c` has no flags to reject
-    /// (#861 r12).
-    static func resumeLeg(bin: String, flags: String) -> String {
+    /// (#861 r12). `fallbackFlags` works as in `headlessLeg`.
+    static func resumeLeg(bin: String, flags: String, fallbackFlags: String? = "") -> String {
         let flagged = "\(bin)\(flags) -c"
-        guard !flags.isEmpty else { return flagged }
-        return "\(flagged) || { [ $? -eq 2 ] && \(bin) -c; }"
+        guard !flags.isEmpty, let fallbackFlags else { return flagged }
+        return "\(flagged) || { [ $? -eq 2 ] && \(bin)\(fallbackFlags) -c; }"
     }
 
     /// Interactive TUI launch — the unseeded `.work` path, where the user types
     /// their prompt directly into Grok. When Crow Auto is on, carries
     /// `--always-approve` + `--deny` and the same exit-2 flag-rejection
     /// fallback as the job legs, so an upstream `--always-approve` rename still
-    /// opens a TUI at Grok's default `ask` policy instead of a dead pane.
+    /// opens a TUI in ask mode instead of a dead pane.
     /// `binary` is shell-quoted (see `firstLaunchChainedCommand`).
-    public static func bareCommand(binary: String, autoPermissionMode: Bool = false) -> String {
+    ///
+    /// On 2.x (`pinAskMode`), Auto off is `grok --permission-mode default` with
+    /// no fallback, and Auto on falls back to that instead of a bare `grok`
+    /// (see `fallbackSuffix`).
+    public static func bareCommand(
+        binary: String, autoPermissionMode: Bool = false, pinAskMode: Bool = false
+    ) -> String {
         let bin = shellQuote(binary)
-        let flags = autoPermissionSuffix(autoPermissionMode: autoPermissionMode)
-        guard !flags.isEmpty else { return "\(bin)\n" }
-        return "\(bin)\(flags) || { [ $? -eq 2 ] && \(bin); }\n"
+        let flags = permissionSuffix(autoPermissionMode: autoPermissionMode, pinAskMode: pinAskMode)
+        guard !flags.isEmpty,
+              let fallback = fallbackSuffix(autoPermissionMode: autoPermissionMode, pinAskMode: pinAskMode)
+        else { return "\(bin)\(flags)\n" }
+        return "\(bin)\(flags) || { [ $? -eq 2 ] && \(bin)\(fallback); }\n"
     }
 }
