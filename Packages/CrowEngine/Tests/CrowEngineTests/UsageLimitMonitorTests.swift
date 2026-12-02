@@ -136,6 +136,23 @@ struct UsageLimitMonitorTests {
         f.rig.now = Self.reset.addingTimeInterval(1)
         f.monitor.tick()
         #expect(f.state.usageLimit == nil)
+        // Review of #1581: the `.waiting` the limit set is undone. Left as it
+        // was, with no notification and no `Stop`, readiness reads it as a
+        // permission prompt and the sidebar pulses Waiting.
+        #expect(f.state.activityState == .idle)
+        let fields = AgentStateReport.fields(
+            for: f.session, appState: f.appState, paneCommands: [f.terminal.id: "codex"], now: f.rig.now)
+        #expect(fields["agent_state"] == .string("idle"))
+    }
+
+    @Test func aRealPromptStaysWaitingWhenTheLimitEnds() {
+        let f = fixture()
+        f.monitor.tick()
+        f.state.pendingNotification = HookNotification(message: "Allow?", notificationType: "permission_prompt")
+        f.rig.now = Self.reset.addingTimeInterval(1)
+        f.monitor.tick()
+        #expect(f.state.usageLimit == nil)
+        #expect(f.state.activityState == .waiting)
     }
 
     @Test func clearsWhenTheAgentRunsAgainBeforeTheReset() {
@@ -207,6 +224,7 @@ struct UsageLimitMonitorTests {
         f.appState.sessions[0].agentKind = .claudeCode
         f.monitor.tick()
         #expect(f.state.usageLimit == nil)
+        #expect(f.state.activityState == .idle)
     }
 
     /// Review of #1581: the first read happens in `start`, before the loop's
@@ -218,6 +236,31 @@ struct UsageLimitMonitorTests {
         #expect(f.state.usageLimit != nil)
         f.coordinator.handle([f.failingChecks()])
         #expect(f.rig.delivered.isEmpty)
+    }
+
+    /// Review of #1581: `crowd` starts the monitor and keeps no reference to
+    /// it, so the loop must own it. A weak capture let it go as soon as
+    /// `start()` returned, after one tick.
+    @Test func theLoopKeepsTheMonitorAliveUntilStopped() async {
+        let f = fixture()
+        weak var started: UsageLimitMonitor?
+        do {
+            let monitor = UsageLimitMonitor(
+                appState: f.appState, autoRespond: f.coordinator,
+                io: .init(
+                    rolloutPath: { _ in nil }, readTail: { _ in nil },
+                    capture: { _ in nil }, sendKeys: { _, _ in },
+                    now: { Date() }, timeZone: .current))
+            monitor.start()
+            started = monitor
+        }
+        #expect(started != nil)
+        started?.stop()
+        // Cancelling wakes the loop's sleep; once the task ends it lets go.
+        for _ in 0..<100 where started != nil {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(started == nil)
     }
 
     @Test func aPastLimitReadAfterARestartIsNotShown() {

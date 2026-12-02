@@ -126,13 +126,19 @@ public final class UsageLimitMonitor {
     /// board poll's first refresh re-emits transitions for PRs that are
     /// already failing, and auto-respond holds them only if the limit is
     /// already known, so the daemon starts this before that poll.
+    ///
+    /// The loop holds the monitor strongly, the way the daemon's other polls
+    /// hold their controllers: `crowd` starts it and keeps no reference, so a
+    /// weak capture would end the loop as soon as this returns. ``stop()``
+    /// ends the loop and lets the monitor go.
     public func start() {
         loop?.cancel()
         tick()
-        loop = Task { [weak self] in
+        loop = Task { [self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(Self.tickInterval * 1_000_000_000))
-                self?.tick()
+                if Task.isCancelled { break }
+                tick()
             }
         }
     }
@@ -156,7 +162,8 @@ public final class UsageLimitMonitor {
         // account any more.
         for session in appState.sessions where session.agentKind != .codex {
             if let state = appState.existingHookState(for: session.id), state.usageLimit != nil {
-                state.usageLimit = nil
+                CrowLog.info("[UsageLimit] session=\(session.id.uuidString) cleared: no longer a Codex session")
+                Self.endLimit(on: state)
             }
         }
         // Sessions that went away (deleted, completed) keep nothing.
@@ -168,6 +175,19 @@ public final class UsageLimitMonitor {
             for id in autoRespond.sessionsWithHeldPrompts.subtracting(liveIDs) {
                 autoRespond.dropHeld(sessionID: id)
             }
+        }
+    }
+
+    /// Clear the limit and undo the `.waiting` that applying it set. Codex
+    /// fires no `Stop` for the limited turn, so nothing else moves activity on:
+    /// left `.waiting` with no notification and no stop stamp, readiness reads
+    /// it as a permission prompt (`waiting_permission`), MCP writes refuse and
+    /// the sidebar pulses Waiting. `.idle`, not `.done`, so a job stays open.
+    /// A real prompt (a pending notification) or a new turn keeps its state.
+    static func endLimit(on state: SessionHookState) {
+        state.usageLimit = nil
+        if state.activityState == .waiting, state.pendingNotification == nil {
+            state.activityState = .idle
         }
     }
 
@@ -184,7 +204,7 @@ public final class UsageLimitMonitor {
         let state = appState.hookState(for: session.id)
         if let current = state.usageLimit, Self.isOver(current, at: now) {
             CrowLog.info("[UsageLimit] session=\(session.id.uuidString) cleared: reset time passed")
-            state.usageLimit = nil
+            Self.endLimit(on: state)
         }
 
         // Read the limit: rollout first, pane only when there's no rollout.
@@ -236,7 +256,7 @@ public final class UsageLimitMonitor {
         case .clear:
             if let current = state.usageLimit {
                 CrowLog.info("[UsageLimit] session=\(sessionID.uuidString) cleared: the agent ran again (\(current.source.rawValue))")
-                state.usageLimit = nil
+                Self.endLimit(on: state)
             }
             probes[sessionID] = nil
             pickerDismissals[sessionID] = nil

@@ -451,7 +451,8 @@ public enum CrowDaemon {
         // poll, and `start` reads once before its first sleep: the poll's first
         // refresh re-emits transitions for PRs already failing (empty
         // `previousPRStatus` after a restart), and auto-respond holds them only
-        // if the limit is already known.
+        // if the limit is already known. Nothing here keeps the monitor: its
+        // loop holds it for the life of the daemon, like the other polls.
         if sessionService != nil {
             await MainActor.run {
                 UsageLimitMonitor(appState: appState, autoRespond: autoRespond).start()

@@ -372,6 +372,13 @@ T.debugMode = false;
   const row = T.sessionRow(limited);
   const ub = row.querySelector('.usage-limit-badge');
   check('row carries a usage-limit badge (text, not just color)', !!ub && ub.textContent === 'Usage limit');
+  check('the usage limit is said once, not again as an activity badge',
+    !row.querySelector('.activity-badge')
+    && (row.textContent.match(/Usage limit/g) || []).length === 1);
+  const asking = T.sessionRow({ ...limited, attention: 'permission_prompt' });
+  check('a permission prompt on a limited row still gets its activity badge',
+    asking.querySelector('.activity-badge')?.textContent === 'Permission'
+    && !!asking.querySelector('.usage-limit-badge'));
   check('row is not tinted as done', row.style.background !== 'var(--bg-done)');
   check('row accent is not the done green', row.style.borderLeftColor !== 'var(--green)');
   check('a permission prompt still wins over the usage limit',

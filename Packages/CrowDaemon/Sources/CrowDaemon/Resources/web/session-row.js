@@ -199,7 +199,8 @@ function sessionRow(s) {
   }
   // Usage limit (CROW-1541) as text, not just the dot's color: the web UI is
   // driven from a phone, where there's no hover.
-  if (s.status === 'active' && s.usage_limit) {
+  const showsUsageLimit = s.status === 'active' && !!s.usage_limit;
+  if (showsUsageLimit) {
     const ul = el('span', 'badge usage-limit-badge', usageLimitLabel(s.usage_limit));
     ul.title = (s.usage_limit.message || 'The agent hit its usage limit.')
       + '\nCrow holds automated prompts until it resets.';
@@ -250,7 +251,10 @@ function sessionRow(s) {
   }
   // Activity badge (Working/Waiting/Done/…) is redundant on managers — they
   // already show the trailing status dot, and the badge forces a second line.
-  if (ind.label && s.kind !== 'manager') {
+  // At a usage limit the indicator's label is the usage-limit badge's text, so
+  // it would say it twice; a permission prompt on top still gets its badge.
+  const labelIsUsageLimit = showsUsageLimit && !s.attention;
+  if (ind.label && s.kind !== 'manager' && !labelIsUsageLimit) {
     const activity = el('span', 'activity-badge', ind.label);
     activity.style.color = ind.color;
     badges.appendChild(activity);
