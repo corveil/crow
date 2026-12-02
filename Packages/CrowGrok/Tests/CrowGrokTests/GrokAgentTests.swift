@@ -57,9 +57,11 @@ struct GrokAgentTests {
     }
 
     @Test func autoLaunchCommandIgnoresTelemetryAndRemoteControl() {
-        // Grok has no OTEL exporter and no `--rc` flag — remote control is
-        // `crow send` typing into the TUI. Toggling these must not change the
-        // work launch text.
+        // Grok has no OTEL exporter and no `--rc` flag. Remote control is
+        // `crow send` pasting into the TUI (`TerminalRouter.send`, a tmux
+        // `paste-buffer`, not stdin), and Grok 2.0's machine-global `/remote`
+        // is declined (CROW-1573). Toggling these must not change the work
+        // launch text.
         let session = Session(name: "test", agentKind: .grok)
         let cmd = agent.autoLaunchCommand(
             session: session,
@@ -71,6 +73,42 @@ struct GrokAgentTests {
         #expect(cmd?.hasSuffix("grok'\n") == true)
         #expect(cmd?.contains("OTEL_") == false)
         #expect(cmd?.contains("--rc") == false)
+    }
+
+    /// Grok Build 2.0's native Remote Control (`/remote`) is declined
+    /// (CROW-1573). It has no launch flag, makes the whole machine the target,
+    /// and persists enrollment in `GROK_HOME`, so the Remote Control toggle
+    /// must never change a Grok launch line. RC on must equal RC off exactly,
+    /// for every kind, either Auto setting, and the Manager.
+    @Test func remoteControlToggleNeverChangesLaunchLine() {
+        for kind in [SessionKind.work, .job, .review] {
+            for auto in [false, true] {
+                let session = Session(name: "rc", kind: kind, agentKind: .grok)
+                let off = agent.autoLaunchCommand(
+                    session: session, worktreePath: "/tmp/wt",
+                    remoteControlEnabled: false, autoPermissionMode: auto, telemetryPort: nil
+                )
+                let on = agent.autoLaunchCommand(
+                    session: session, worktreePath: "/tmp/wt",
+                    remoteControlEnabled: true, autoPermissionMode: auto, telemetryPort: nil
+                )
+                #expect(off != nil)
+                #expect(on == off, "kind \(kind) auto \(auto)")
+                #expect(on?.contains("remote") == false, "kind \(kind) auto \(auto)")
+            }
+        }
+        for conversationID in [nil, "grok-ses"] as [String?] {
+            let off = agent.managerLaunchCommand(
+                sessionName: "Manager 2", remoteControlEnabled: false,
+                autoPermissionMode: false, telemetryPort: nil, conversationID: conversationID
+            )
+            let on = agent.managerLaunchCommand(
+                sessionName: "Manager 2", remoteControlEnabled: true,
+                autoPermissionMode: false, telemetryPort: nil, conversationID: conversationID
+            )
+            #expect(on == off)
+            #expect(!on.contains("remote"))
+        }
     }
 
     @Test func autoLaunchCommandJobSessionFirstLaunch() {

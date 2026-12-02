@@ -4,8 +4,11 @@ import CrowCore
 /// `CodingAgent` conformer for Grok Build (`xai-org/grok-build`, binary
 /// `grok`) — xAI's official Rust coding-agent harness. Structurally mirrors
 /// `OpenCodeAgent`: Grok runs an interactive TUI, so remote control is
-/// `crow send` typing into the TUI (the agent-agnostic stdin path in
-/// `SessionService`) rather than a launch flag. Seeded `.work` uses grok
+/// `crow send` pasting into the TUI (`TerminalRouter.send`, a tmux
+/// `paste-buffer` and not stdin; works for every agent) rather than a
+/// launch flag. Grok Build 2.0's native `/remote` is declined (CROW-1573):
+/// it has no launch flag, makes the whole machine the target, and persists
+/// its state in `GROK_HOME`. Seeded `.work` uses grok
 /// 1.0.5's positional `[PROMPT]` (interactive TUI from turn one);
 /// `.job`/`.review` keep run-then-continue because `--prompt-file` is
 /// single-turn *headless* and a "turn" is a full agentic loop (CROW-1144).
@@ -27,10 +30,13 @@ public struct GrokAgent: CodingAgent {
     /// Distinct from Claude's `"sparkles"`, Codex's `"terminal.fill"`,
     /// Cursor's `"cursorarrow.rays"`, and OpenCode's code-brackets glyph.
     public let iconSystemName: String = "bolt.fill"
-    /// TUI is remote-driven by `crow send`, so remote control is supported even
-    /// though the Phase-A adapter fakes it via stdin. Grok *does* have a native
-    /// ACP app-server (`grok agent serve` / `grok agent stdio`); wiring that as
-    /// real RC is deferred to Phase B (cf. Codex's experimental `remote-control`).
+    /// `true` because `crow send` drives the TUI: `TerminalRouter.send` is a tmux
+    /// `paste-buffer` + Enter into the pane, not stdin, and that still submits
+    /// on Grok Build 2.0.7. There is no native RC flag behind it. Grok 2.0's
+    /// `/remote` is declined because it targets the whole machine and persists
+    /// its enrollment in `GROK_HOME` (CROW-1573, the matrix's Remote control
+    /// section). Wiring the ACP agent server (`grok agent serve` /
+    /// `grok agent stdio`) as a structured channel is a separate, deferred item.
     public let supportsRemoteControl: Bool = true
     public let launchCommandToken: String = "grok"
     public let hookConfigWriter: any HookConfigWriter
@@ -94,8 +100,9 @@ public struct GrokAgent: CodingAgent {
             // which uses positional `[PROMPT]` so the TUI is steerable from
             // turn one (CROW-1144). No env prefix (Grok reads its creds from
             // its own config), no `-c` (MVP `.work` doesn't auto-resume), no
-            // remote-control flag (remote control is `crow send` typing into
-            // the TUI — agent-agnostic). Crow Auto maps to `--always-approve`
+            // remote-control flag (remote control is `crow send` pasting into
+            // the TUI, which works for every agent; Grok 2.0's machine-global
+            // `/remote` is declined, CROW-1573). Crow Auto maps to `--always-approve`
             // + hard `--deny` so a ticket that asks to open a PR can
             // `gh pr create` without a second in-TUI `/always-approve`
             // (CROW-1037). Auto off stays a bare `grok`.

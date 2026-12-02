@@ -599,6 +599,38 @@ deliberate, documented gaps (full grid in the
 > this ADR and the matrix cite now 308-redirects to `docs.grok.com/build/…`.
 > They are kept as the record of what was read at the time.
 
+> **Amendment (2026-12-02, CROW-1573):** Grok Build **2.0.5** added Remote
+> Control (`/remote`). The changelog doesn't say whether it is per session or
+> per machine. Probed on **2.0.7**, the unified feed's latest, from a
+> sha256-verified download in a private tmux server: two concurrent TUIs,
+> isolated `HOME`/`GROK_HOME`, signed out, nothing paired. It fails the
+> per-session test the CROW-1428 Antigravity wiring passed, so it is
+> **declined**, the same class as `codex remote-control` (CROW-1001):
+>
+> 1. **No launch flag.** It is a slash command only. It describes itself as
+>    *"Control this machine from your other devices"* and has no session label.
+> 2. **The machine is the target.** The `/remote` panel is "This computer",
+>    named after the hostname. One Grok window's worker holds the tunnel for
+>    the whole machine, and paired controllers use the agent-host daemon's
+>    `ListSessions` / `AttachSession` / `CreateSession`. So a phone reaches
+>    every Grok session on the box, and Crow's concurrent sessions can't be
+>    told apart or scoped.
+> 3. **Persisted state in `GROK_HOME`.** A signed-out *turn on* in one window
+>    failed. It still wrote `agent-host/remote-control-workspaces.json` naming
+>    **both** windows' worktrees. Enrollment, keys, the computer name and the
+>    pause switch live there too. A per-session `GROK_HOME` would also cut
+>    each session off from the user's login, the MCP mirror, folder trust and
+>    `-c` resume.
+>
+> `crow send` still drives 2.0.7 (`paste-buffer` + Enter submits), so the
+> badge stays on the paste path and `GrokLaunchArgs` doesn't change. Typing
+> `/remote` into the pane is not a way around this: it is the same
+> machine-global toggle. Needs a live check (signed-in login plus paired
+> device): whether a phone-steered turn fires `.grok/hooks/crow.json`.
+> Re-check if Grok ships a per-process RC flag or setting with a session
+> label that writes no enrollment state. Details are in the
+> [matrix](../agent-harness-matrix.md#remote-control).
+
 Until now, the *why* behind each gap lived only in scattered code comments —
 several of them **pinned to a specific upstream version** ("sync-only as of
 v0.139.0"). That makes the reasons easy to lose and, worse, easy to leave stale:
@@ -658,6 +690,12 @@ records the rationale for each gap here (verbatim reasons preserved from source)
    same TUI. The machine-global `agy remote-control start` OS service stays
    unwired, the same reject class as `codex app-server daemon`. Live state:
    the [harness matrix](../agent-harness-matrix.md#remote-control).*
+
+   *Grok Build 2.0's `/remote` (2.0.5+, probed on 2.0.7) is declined on the
+   same grounds (CROW-1573). It has no launch flag and makes the whole
+   computer the target: one window holds the tunnel for every Grok session on
+   the machine, and enrollment state persists in `GROK_HOME`. Grok stays on
+   the paste path, which still drives 2.0.7.*
 
 4. **Codex hooks were sync-only.** `CodexHookConfigWriter.asyncEvents` was
    empty: *"Codex's hook runtime is sync-only as of v0.139.0 — declaring
