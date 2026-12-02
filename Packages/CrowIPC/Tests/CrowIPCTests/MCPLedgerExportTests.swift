@@ -174,9 +174,14 @@ struct MCPLedgerExportTests {
     @Test("The exported writes are exactly the ones ADR 0019's amendment approves")
     func exportedWritesArePinned() {
         // Pinned on its own so a new write cannot hide inside a bigger snapshot
-        // edit. `todo-add` is capture only (CROW-1491). `todo-explore` and
-        // `todo-ticket` launch a Manager with dev-root permissions and need their
-        // own scope and ADR decision before they appear here.
+        // edit. `todo-add` is capture only (CROW-1491). Session writes (`send`,
+        // `answer-question`, `create-manager`, `work-on-issue`, `start-review`,
+        // `set-status`, `mark-in-review`) and Scratch dispatch (`todo-explore`,
+        // `todo-ticket`) prompt, start or move sessions; all but the two status
+        // writes reach or launch an agent with dev-root permissions.
+        // Each one is approved here only under ADR 0019's "session writes over
+        // MCP" amendment (CROW-1561), with the scope and guards it decides.
+        // Until that amendment is approved, none of them belongs in this set.
         let writes = Set(ParityLedger.rpcMethods.filter { $0.mcp.isExported && $0.isWrite }.map(\.method))
         #expect(writes == ["todo-add"])
         let writeScopes = Set(MCPScope.allCases.filter(\.isWrite))
