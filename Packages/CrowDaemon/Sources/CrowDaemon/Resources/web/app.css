@@ -2243,6 +2243,13 @@ select.text-prompt-input { cursor: pointer; }
 }
 .chat-status:empty { display: none; }
 .chat-status.busy, .chat-status.warn { padding: 4px 16px; }
+/* "Working…" (CROW-1548): the pulsing particle ball, ~32 px, and larger text
+   in the accent color, so a turn in flight is hard to miss. The ball is a
+   small pulse mark (data-brand-size="small" in brand-particles.js); until it
+   draws, and for good without WebGL, the cover's CSS dot beats in its place. */
+.chat-status.busy { gap: 8px; padding: 2px 16px 2px 10px; font-size: 13.5px; font-weight: 500; color: var(--accent); }
+.chat-working-mark { width: 32px; height: 32px; }
+.chat-working-mark > .conn-cover-dot { width: 16px; height: 16px; }
 .chat-status.warn { color: var(--orange); }
 /* Cold-cache notice above the composer (CROW-1499). */
 .chat-cold {

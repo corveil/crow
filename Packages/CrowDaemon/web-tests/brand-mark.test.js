@@ -15,7 +15,10 @@ const { WEB, loadClientSource } = require('./load-client');
 // - no WebGL → no canvas, the /brand.svg <img> stays;
 // - the Disconnected cover's mark (CROW-1471) mounts at boot and, on each
 //   appearance, pulses as a ball of particles that never forms the crow
-//   (CROW-1517), on the same WebGL context.
+//   (CROW-1517), on the same WebGL context;
+// - chat's "Working…" ball (CROW-1548) is one small pulse mark that survives
+//   renderChatStatus() clearing #chat-status, and restarts its beat only when
+//   a busy stretch begins.
 
 const epilogue = `
 ;globalThis.__t = {
@@ -25,6 +28,8 @@ const epilogue = `
   // Show or hide the Disconnected cover through the real syncDisconnectCover(),
   // skipping the 3 s grace (this fixture's setTimeout never fires).
   cover(up) { wsConnected = !up; if (up) disconnectCoverShown = true; syncDisconnectCover(); },
+  // Chat's status bar mid-turn (busy) or after a turn end (CROW-1548).
+  chatStatus(busy) { renderChatStatus({ supported: true, cursor: 1, terminalId: 'T', lastKind: busy ? 'assistant' : 'turn_end' }); },
 };
 `;
 const source = loadClientSource() + epilogue;
@@ -59,7 +64,7 @@ const COVER = (() => {
   return m[0].replace(/<!--[\s\S]*?-->/g, '') + '</div></div>';
 })();
 
-function boot({ webgl = true, reducedMotion = false, emptyState = true, cover = false } = {}) {
+function boot({ webgl = true, reducedMotion = false, emptyState = true, cover = false, chat = false } = {}) {
   const dom = new JSDOM(
     `<!doctype html><html><head>
        <link rel="icon" type="image/svg+xml" href="/brand.svg">
@@ -69,6 +74,7 @@ function boot({ webgl = true, reducedMotion = false, emptyState = true, cover = 
        <div id="sidebar"></div><div id="board"></div><div id="header"></div>
        ${emptyState ? '<div id="detail-empty"><div class="empty-brand brand-mark" id="empty-brand"><img src="/brand.svg" alt=""></div></div>' : ''}
        ${cover ? COVER : ''}
+       ${chat ? '<div id="chat-status" class="chat-status"></div>' : ''}
      </body></html>`,
     { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' });
   const { window } = dom;
@@ -110,9 +116,9 @@ function boot({ webgl = true, reducedMotion = false, emptyState = true, cover = 
   const T = ctx.__t;
   if (!T) { console.log('FATAL: epilogue did not run'); process.exit(2); }
   const runFrames = (now) => { const fs = frames.splice(0); for (const f of fs) f(now); return fs.length; };
-  // Cover runs: detach the sidebar mark the boot paint built, so the loop skips
-  // it and every recorded draw is the cover's.
-  if (cover) { const side = window.document.querySelector('#brand-img'); if (side) side.remove(); }
+  // Cover and chat runs: detach the sidebar mark the boot paint built, so the
+  // loop skips it and every recorded draw is the cover's (or chat's).
+  if (cover || chat) { const side = window.document.querySelector('#brand-img'); if (side) side.remove(); }
   return { window, T, gl, contexts, frames, runFrames, setReduced, brand: window.crowBrand };
 }
 
@@ -402,6 +408,83 @@ function finish() {
     check('app.css stills the dot under prefers-reduced-motion',
       /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.conn-cover-dot\s*\{\s*animation:\s*none/.test(css));
     check('app.css hides the dot once the WebGL ball is live', /\.brand-mark\.live > \.conn-cover-dot\s*\{[^}]*visibility:\s*hidden/.test(css));
+  }
+
+  console.log('\nChat "Working…": one small pulsing ball, reused across re-renders (CROW-1548):');
+  {
+    const b = boot({ chat: true, emptyState: false });
+    b.brand.setColor('gold');
+    b.runFrames(1000);
+    const doc = b.window.document;
+    const status = doc.getElementById('chat-status');
+    const before = b.contexts.webgl;
+    b.gl.length = 0;
+    b.T.chatStatus(true);
+    const host = status.querySelector('.chat-working-mark');
+    check('busy: a .brand-mark host in #chat-status, beside larger "Working…" text',
+      !!host && host.classList.contains('brand-mark') && status.classList.contains('busy')
+      && status.querySelector('.chat-working-label').textContent === 'Working…');
+    check('the old 12 px .action-spinner is gone', !status.querySelector('.action-spinner'));
+    check('a small pulse mark, hidden from screen readers (the text says it)',
+      host.getAttribute('data-brand-mode') === 'pulse' && host.getAttribute('data-brand-size') === 'small'
+      && host.getAttribute('aria-hidden') === 'true');
+    check('one new WebGL context, one canvas, the CSS dot kept as fallback',
+      b.contexts.webgl === before + 1 && host.querySelectorAll('canvas').length === 1
+      && !!host.querySelector('.conn-cover-dot'));
+    check('busy start pulses at once: a sphere frame (morph 0) with a beat',
+      draws(b.gl) === 1 && morphValues(b.gl).every((v) => v === 0)
+      && uniformValues(b.gl, 'uPulseAmp').some((v) => v > 0));
+    // Fixture host is 120 px at dpr 1: the big-mark tuning gives uPx 36.
+    check('small-mark tuning: bigger dots (uPx scaled past 2x) and "over" blending',
+      uniformValues(b.gl, 'uPx').some((v) => v > 120 * 0.30 * 2)
+      && b.gl.some(([, k]) => k === 'blendFuncSeparate'));
+    b.gl.length = 0;
+    for (let i = 0; i < 50; i++) b.T.chatStatus(true);
+    check('50 busy re-renders: same host, no new context, one canvas',
+      status.querySelector('.chat-working-mark') === host && b.contexts.webgl === before + 1
+      && host.querySelectorAll('canvas').length === 1);
+    check('re-renders mid-turn don\'t restart the beat (no extra draws)', draws(b.gl) === 0);
+    b.runFrames(b.window.performance.now() + 500);
+    check('the shared loop keeps it beating', uniformValues(b.gl, 'uPulseAmp').some((v) => v > 0) && b.frames.length === 1);
+    b.T.chatStatus(false);
+    check('idle: the ball is detached, status not busy', !host.isConnected && !status.classList.contains('busy'));
+    b.gl.length = 0;
+    b.T.chatStatus(true);
+    check('next turn: the same host comes back and pulses again on the same context',
+      status.querySelector('.chat-working-mark') === host && b.contexts.webgl === before + 1 && draws(b.gl) === 1);
+    b.gl.length = 0;
+    b.brand.setColor('pink');
+    check('follows the brandmark setting (palette re-uploaded in place)',
+      b.gl.filter(([, k]) => k === 'bufferSubData').length >= 2
+      && doc.documentElement.getAttribute('data-brand-color') === 'pink');
+  }
+
+  console.log('\nChat "Working…" with reduced motion: a still ball:');
+  {
+    const b = boot({ chat: true, emptyState: false, reducedMotion: true });
+    b.brand.setColor('gold');
+    b.runFrames(1000);
+    b.gl.length = 0;
+    b.T.chatStatus(true);
+    b.runFrames(2000);
+    check('drawn as a sphere with no beat', morphValues(b.gl).length > 0 && morphValues(b.gl).every((v) => v === 0)
+      && uniformValues(b.gl, 'uPulseAmp').every((v) => v === 0));
+    check('no loop left running', b.frames.length === 0);
+  }
+
+  console.log('\nChat "Working…" without WebGL: the CSS dot:');
+  {
+    const b = boot({ chat: true, emptyState: false, webgl: false });
+    b.T.chatStatus(true);
+    const host = b.window.document.querySelector('#chat-status .chat-working-mark');
+    check('no context, no canvas; the .conn-cover-dot pulse stands in',
+      b.contexts.webgl === 0 && !!host && !host.querySelector('canvas') && !!host.querySelector('.conn-cover-dot'));
+    const css = fs.readFileSync(WEB + 'app.css', 'utf8');
+    check('app.css sizes the ball ~32 px and shrinks the dot to fit',
+      /\.chat-working-mark\s*\{[^}]*width:\s*32px;\s*height:\s*32px/.test(css)
+      && /\.chat-working-mark > \.conn-cover-dot\s*\{[^}]*width:\s*16px/.test(css));
+    check('app.css: busy text larger, in the accent color',
+      /\.chat-status\.busy\s*\{[^}]*font-size:\s*13\.5px[^}]*color:\s*var\(--accent\)/.test(css));
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);
