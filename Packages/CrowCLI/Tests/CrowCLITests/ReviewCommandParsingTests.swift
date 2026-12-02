@@ -37,3 +37,43 @@ private let sampleUUID = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
     let parsed = try CrowCommand.parseAsRoot(["review", "restrip", "--session", sampleUUID])
     #expect(parsed is ReviewRestrip)
 }
+
+// `crow review body-dir` / `crow review post` (CROW-1543).
+
+private let prURL = "https://github.com/corveil/crow/pull/1582"
+
+@Test func reviewGroupRoutesBodyDirAndPost() throws {
+    #expect(try CrowCommand.parseAsRoot(["review", "body-dir", "--pr", prURL]) is ReviewBodyDir)
+    #expect(try CrowCommand.parseAsRoot([
+        "review", "post", "--pr", prURL, "--body-file", "/tmp/x/body.md", "--approve",
+    ]) is ReviewPost)
+}
+
+@Test func reviewBodyDirTakesAPRURLAndAnOptionalSession() throws {
+    let cmd = try ReviewBodyDir.parse(["--pr", prURL, "--session", sampleUUID])
+    #expect(cmd.pr == prURL && cmd.session == sampleUUID)
+    #expect(try ReviewBodyDir.parse(["--pr", prURL]).session == nil)
+    // An unset $CROW_SESSION_ID expands to "" — still a usable directory name.
+    #expect(try ReviewBodyDir.parse(["--pr", prURL, "--session", ""]).session == "")
+    #expect(throws: (any Error).self) { _ = try ReviewBodyDir.parse(["--pr", prURL, "--session", "nope"]) }
+    #expect(throws: (any Error).self) { _ = try ReviewBodyDir.parse([]) }
+    #expect(throws: (any Error).self) { _ = try ReviewBodyDir.parse(["--pr", "1582"]) }
+    #expect(throws: (any Error).self) {
+        _ = try ReviewBodyDir.parse(["--pr", "https://github.com/corveil/crow/issues/1543"])
+    }
+}
+
+@Test func reviewPostTakesExactlyOneVerdict() throws {
+    let base = ["--pr", prURL, "--body-file", "/tmp/x/body.md"]
+    #expect(try ReviewPost.parse(base + ["--approve"]).verdict == .approve)
+    #expect(try ReviewPost.parse(base + ["--request-changes"]).verdict == .requestChanges)
+    #expect(try ReviewPost.parse(base + ["--approve", "--check-only"]).checkOnly)
+    #expect(throws: (any Error).self) { _ = try ReviewPost.parse(base) }
+    #expect(throws: (any Error).self) { _ = try ReviewPost.parse(base + ["--approve", "--request-changes"]) }
+    // A Crow review is always a verdict.
+    #expect(throws: (any Error).self) { _ = try ReviewPost.parse(base + ["--comment"]) }
+    #expect(throws: (any Error).self) { _ = try ReviewPost.parse(["--pr", prURL, "--approve"]) }
+    #expect(throws: (any Error).self) {
+        _ = try ReviewPost.parse(["--pr", "acme/api#1", "--body-file", "/tmp/x/body.md", "--approve"])
+    }
+}

@@ -122,6 +122,8 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow resync-jira`](#crow-resync-jira) | Re-sync Jira ticket statuses from Crow session state |
 | [`crow retry-readiness`](#crow-retry-readiness) | Re-arm the readiness watch for a stuck terminal |
 | [`crow review`](#crow-review) | Act on a PR review session's clone |
+| [`crow review body-dir`](#crow-review-body-dir) | Make a private directory for one PR review's body |
+| [`crow review post`](#crow-review-post) | Check a review body against its PR and verdict, then post it with gh pr review |
 | [`crow review restrip`](#crow-review-restrip) | Remove PR-supplied harness config from a review session's clone |
 | [`crow select-session`](#crow-select-session) | Switch to a session |
 | [`crow send`](#crow-send) | Send text to a terminal |
@@ -2000,10 +2002,47 @@ The daemon applies this only to a terminal that timed out or never reached shell
 Act on a PR review session's clone.
 
 ```
-crow review <restrip>
+crow review <restrip|body-dir|post>
 ```
 
-Subcommands: [`restrip`](#crow-review-restrip).
+Subcommands: [`restrip`](#crow-review-restrip), [`body-dir`](#crow-review-body-dir), [`post`](#crow-review-post).
+
+---
+
+## `crow review body-dir`
+
+Make a private directory for one PR review's body.
+
+```
+crow review body-dir --pr <pr> [--session <session>]
+```
+
+Creates a new directory under $TMPDIR (mode 0700, random name) and records the PR in it. Write the review body to the printed body_file, then post it with `crow review post`, which refuses a body from any other PR's directory. Every review gets its own directory, so two reviews that overlap can't post each other's text.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--pr` | `<pr>` | yes | Pull request URL (https://<host>/<owner>/<repo>/pull/<N>) |
+| `--session` | `<session>` | no | Review session UUID, used in the directory name (usually "$CROW_SESSION_ID") |
+
+---
+
+## `crow review post`
+
+Check a review body against its PR and verdict, then post it with gh pr review.
+
+```
+crow review post --pr <pr> --body-file <body-file> --approve --request-changes [--check-only]
+```
+
+Posts only when the body file is the one `crow review body-dir` made for this PR, the body has exactly one `**Recommendation:** Approve` or `**Recommendation:** Request Changes` line matching the flag, and exactly one `**PR:** owner/repo#N` line naming this PR. Otherwise it prints `REFUSED to post:` and why, exits non-zero, calls nothing and keeps the file. After a successful post it removes the body directory.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--pr` | `<pr>` | yes | Pull request URL (https://<host>/<owner>/<repo>/pull/<N>) |
+| `--body-file` | `<body-file>` | yes | The body_file `crow review body-dir` printed |
+| `--approve` | — | yes | The verdict: --approve or --request-changes (never a comment) |
+| `--request-changes` | — | yes | The verdict: --approve or --request-changes (never a comment) |
+| `--check-only` | — | no | Run every check and print the result, but don't post |
 
 ---
 

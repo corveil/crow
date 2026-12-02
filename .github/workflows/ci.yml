@@ -167,9 +167,6 @@ jobs:
       - name: crow-diagnose source / dupes / ticket-standard check / filing (CROW-1415)
         run: bash skills/crow-diagnose/diagnose_test.sh
 
-      - name: crow-review-pr per-review body file / post guard (CROW-1543)
-        run: bash skills/crow-review-pr/post_guard_test.sh
-
       # jq 1.6 is still what some Macs resolve first (Homebrew), and it rejects
       # 1.7-only syntax such as a keyword used as an object key — which once
       # made `watch` release an unmerged wave. The runner's jq is newer, so run

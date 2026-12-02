@@ -84,9 +84,9 @@ func postingSkillExampleMatchesTheVerbFormat(_ pair: AttributionSkillPair) throw
 /// Bodies go through a file, never an inline `--body "…"` the shell expands.
 @Test func reviewAndTicketSkillsPassBodiesByFile() throws {
     let review = try read("skills/crow-review-pr/SKILL.md")
-    // CROW-1543: one guarded post, from this review's own body file.
-    #expect(review.contains("gh pr review \"$PR_URL\" \"$FLAG\" --body-file \"$BODY\""))
-    #expect(review.contains("FLAG='<--approve or --request-changes>'"))
+    // CROW-1543: posted by `crow review post` from this review's own body file.
+    #expect(review.contains("crow review post --pr \"<PR URL>\" --body-file \"<body_file>\" --approve"))
+    #expect(review.contains("crow review post --pr \"<PR URL>\" --body-file \"<body_file>\" --request-changes"))
     #expect(!review.contains("--body-file \"$TMPDIR/crow-review-body.md\""))
     #expect(!review.contains("--body \"YOUR_REVIEW_HERE\""))
 
