@@ -247,7 +247,10 @@ public enum ParityLedger {
             Polled by the web Chat view (chat.js) to tail a session's agent \
             transcript as chat events. The transcript file is already on disk for \
             CLI users; a verb would only reformat it.
-            """),
+            """,
+            // MCP's get_session_activity reads the tail (CROW-1559). Its own
+            // scope, not sessions:read: this is content, not metadata.
+            mcp: .read(scope: .transcriptsRead)),
         .read(
             "list-chat-commands",
             noCLI: """

@@ -2,8 +2,9 @@ import Foundation
 
 /// A capability an MCP caller may exercise (CROW-1004).
 ///
-/// Deliberately coarse and deliberately short. Three scopes read: sessions, the
-/// ticket/review boards, and the Scratch list. One scope writes: `todos:write`,
+/// Deliberately coarse and deliberately short. Four scopes read: sessions, the
+/// ticket/review boards, the Scratch list, and what agents said and did
+/// (`transcripts:read`, CROW-1559). One scope writes: `todos:write`,
 /// which adds a Scratch item and nothing else (CROW-1491, ADR 0019 amendment).
 /// There is no `prompt:send`, no `sessions:write`, no `todos:dispatch` and no
 /// `admin` — not "not yet implemented" but *not defined*, so a token cannot name
@@ -26,15 +27,34 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
     /// can do is leave junk items the operator drops, which is why this is the
     /// one write MCP carries.
     case todosWrite = "todos:write"
+    /// Read what a session's agent said and did: its recent transcript events,
+    /// the last prompt, the running tool and any open question (CROW-1559).
+    ///
+    /// Separate from `sessions:read` on purpose. Session metadata is names,
+    /// states and timestamps; a transcript holds file contents, command output
+    /// and pasted text (#1484). A grant someone approved for metadata must not
+    /// silently widen to content, so nothing implies this scope, the consent
+    /// page never pre-ticks it (``requiresExplicitConsent``), and existing
+    /// tokens and grants never gain it.
+    case transcriptsRead = "transcripts:read"
 
     /// Whether holding this scope lets a caller change Crow. The consent page
     /// never pre-ticks a write scope, and `MCPLedgerExportTests` requires a write
     /// method to be exported at a write scope and a read at a read scope.
     public var isWrite: Bool {
         switch self {
-        case .sessionsRead, .boardRead, .todosRead: false
+        case .sessionsRead, .boardRead, .todosRead, .transcriptsRead: false
         case .todosWrite: true
         }
+    }
+
+    /// Whether the operator has to tick this scope themselves on the OAuth
+    /// consent page. True for every write scope and for `transcripts:read`,
+    /// which reads content rather than metadata: a client that asks for every
+    /// scope it knows should not get either because the operator skimmed the
+    /// page and pressed Approve.
+    public var requiresExplicitConsent: Bool {
+        isWrite || self == .transcriptsRead
     }
 
     /// Sorted output everywhere (token listings, `tools/list` order, error text)

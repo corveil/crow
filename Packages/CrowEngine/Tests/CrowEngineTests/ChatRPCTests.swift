@@ -104,7 +104,8 @@ struct ChatRPCTests {
     /// holding `transcript`, plus handlers wired to `picker`.
     private func questionFixture(
         _ f: Fixture, transcript: String, picker: AskUserQuestionDriverTests.FakePicker,
-        agent: AgentKind = .claudeCode
+        agent: AgentKind = .claudeCode,
+        paneCommands: @escaping @MainActor @Sendable () -> [UUID: String]? = { nil }
     ) throws -> (Session, [String: CommandRouter.Handler]) {
         let session = Session(name: "ask", kind: .work, agentKind: agent)
         let cwd = f.tmp.appendingPathComponent("wt-\(session.id.uuidString)").path
@@ -118,7 +119,8 @@ struct ChatRPCTests {
         ]
         var roots = HarnessTranscriptLocator.Roots.live
         roots.claudeProjectsDir = projects.path
-        return (session, makeEngineChatHandlers(appState: f.appState, questionIO: picker.io, transcriptRoots: roots))
+        return (session, makeEngineChatHandlers(
+            appState: f.appState, questionIO: picker.io, transcriptRoots: roots, paneCommands: paneCommands))
     }
 
     private static let petCall = #"""
@@ -195,4 +197,36 @@ struct ChatRPCTests {
         #expect(plain["text"] == .string("plain"))
         #expect(plain["pastes"] == nil && plain["source"] == nil)
     }
+
+    // MARK: agent_state for MCP (CROW-1559)
+
+    @Test("get-session-transcript adds agent_state only when asked, and only then reads tmux")
+    func transcriptAgentStateIsOptIn() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        let reads = PaneReadCounter()
+        let picker = AskUserQuestionDriverTests.FakePicker([AskUserQuestionDriverTests.pet])
+        let (session, handlers) = try questionFixture(
+            f, transcript: Self.petCall, picker: picker, paneCommands: { reads.bump(); return nil })
+        let transcript = try #require(handlers["get-session-transcript"])
+
+        let plain = try await transcript(["session_id": .string(session.id.uuidString)])
+        #expect(plain["agent_state"] == nil)
+        #expect(reads.count == 0, "the Chat view's poll must not pay for a tmux read")
+
+        let asked = try await transcript([
+            "session_id": .string(session.id.uuidString), "include_agent_state": .bool(true),
+        ])
+        let state = try #require(asked["agent_state"])
+        #expect(state.stringValue.map { AgentReadinessState(rawValue: $0) != nil } ?? (state == .null))
+        #expect(reads.count == 1)
+        #expect(asked["supported"] == .bool(true))
+    }
+}
+
+private final class PaneReadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    func bump() { lock.withLock { n += 1 } }
+    var count: Int { lock.withLock { n } }
 }

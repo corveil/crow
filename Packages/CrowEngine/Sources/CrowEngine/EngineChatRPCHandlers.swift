@@ -14,10 +14,15 @@ import Foundation
 /// The first two are read-only. Input still goes through the terminal: `send`
 /// for messages, and `answer-question` only presses keys in the picker that is
 /// already waiting (or, as a fallback, dismisses it and sends a message).
+///
+/// `paneCommands` feeds `agent_state` when a `get-session-transcript` caller
+/// asks for it (MCP's `get_session_activity`, CROW-1559); tests pass a stub so
+/// nothing reads the live tmux server.
 @MainActor
 func makeEngineChatHandlers(
     appState: AppState, questionIO: AskUserQuestionDriver.IO = .live,
-    transcriptRoots: HarnessTranscriptLocator.Roots = .live
+    transcriptRoots: HarnessTranscriptLocator.Roots = .live,
+    paneCommands: @escaping @MainActor @Sendable () -> [UUID: String]? = { TerminalRouter.paneCurrentCommands() }
 ) -> [String: CommandRouter.Handler] {
     let capturedAppState = appState
     let handlers: [String: CommandRouter.Handler] = [
@@ -27,12 +32,24 @@ func makeEngineChatHandlers(
             }
             let cursorParam = params["cursor"]?.intValue
             let clientPath = params["path"]?.stringValue
-            let ctx = try await MainActor.run { try chatContext(capturedAppState, id) }
+            // Opt-in: the Chat view polls this every few seconds and has no use
+            // for it, and it costs a tmux read. MCP's get_session_activity asks,
+            // so a transcripts:read caller needn't also hold sessions:read.
+            let wantsAgentState = params["include_agent_state"]?.boolValue == true
+            let (ctx, agentState) = try await MainActor.run { () throws -> (ChatContext, JSONValue?) in
+                let ctx = try chatContext(capturedAppState, id)
+                guard wantsAgentState,
+                      let session = capturedAppState.sessions.first(where: { $0.id == id }) else { return (ctx, nil) }
+                let fields = AgentStateReport.fields(
+                    for: session, appState: capturedAppState, paneCommands: paneCommands())
+                return (ctx, fields["agent_state"] ?? .null)
+            }
             var base: [String: JSONValue] = [
                 "session_id": .string(idStr),
                 "agent_kind": .string(ctx.kind.rawValue),
                 "terminal_id": ctx.terminalID.map { .string($0.uuidString) } ?? .null,
             ]
+            if let agentState { base["agent_state"] = agentState }
             // File I/O stays off the MainActor (#892).
             guard let source = HarnessTranscriptLocator.chatSource(
                 kind: ctx.kind, conversationID: ctx.conversationID, cwd: ctx.cwd, roots: transcriptRoots) else {

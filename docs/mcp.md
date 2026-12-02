@@ -14,7 +14,7 @@ for one write: `add_todo`, behind the `todos:write` scope.
 ## What it can and cannot do
 
 **Read-only by default, and structurally so.** The tool catalog is a closed allowlist
-of nine tools: eight read tools over seven read RPC methods, plus `add_todo` over
+of ten tools: nine read tools over eight read RPC methods, plus `add_todo` over
 `todo-add`. There is no passthrough tool and no way to name an RPC method from the
 wire, so the local-only surfaces — gateways, the web password, MCP tokens themselves,
 `run-setup`, hook events, host-app launches, the Corveil CLI verify/reinstall
@@ -59,6 +59,7 @@ an app you approved with the web password.
 | `board:read` | `list_tickets`, `list_reviews` |
 | `todos:read` | `list_todos`, `get_todo` |
 | `todos:write` | `add_todo` — the only write scope |
+| `transcripts:read` | `get_session_activity` — what a session's agent said and did |
 
 There is no `sessions:write`, no `prompt:send`, no `todos:dispatch`, and no `admin` —
 not "not yet implemented" but *not defined*, so a token cannot name a capability the
@@ -67,6 +68,15 @@ server might later grow into.
 `crow mcp serve` serves every scope by default, `todos:write` included: a caller who
 can run it can already run `crow todo add`. Pass `--scope` to narrow it. A minted
 token or an OAuth grant gets `todos:write` only when you name it or tick it.
+
+`transcripts:read` is a read scope, but it reads **content**, not metadata: the
+agent's messages, the commands it ran and their output, and the text you typed to it.
+That can include file contents and pasted text. So it is opt-in in the same way as
+`todos:write`: `sessions:read` does not imply it, the consent page never ticks it for
+you, the web Settings "all" presets leave it out, and no token or grant minted before
+it existed gains it. A refresh cannot add it either; reconnect and tick it. `crow mcp
+serve` includes it by default, because a local caller can already read the
+transcript files.
 
 `tools/list` is **filtered by the presented token**, not merely enforced at call
 time: a `board:read` token never sees that the session tools exist. A
@@ -85,6 +95,7 @@ deny-after-call would still teach the model that they do.
 | `list_todos` | `todos:read` | Scratch items, with their provenance trail |
 | `get_todo` | `todos:read` | One Scratch item in full, by UUID |
 | `add_todo` | `todos:write` | Adds one Scratch item and returns it |
+| `get_session_activity` | `transcripts:read` | What one session's agent is doing: recent events, last prompt, running tool, open question |
 
 `list_stuck_sessions` is the one worth knowing about. It joins two payloads that are
 disjoint on their own — `list-sessions` carries the agent's activity and pending
@@ -138,6 +149,41 @@ not a Crow session, so the tool never passes `from_session`: the workspace comes
 the argument or the default, never from a Manager. Bad input — empty text, an
 unknown workspace or agent, no workspace resolving — comes back as a tool result with
 `isError: true` and the reason, so the model can fix it and retry.
+
+### `get_session_activity`
+
+| Argument | Type | |
+| --- | --- | --- |
+| `session_id` | string | Required. The session UUID from `list_sessions`. |
+| `turns` | integer | How many of the latest events to return in `recent`. 1–50, default 10. |
+
+It calls `get-session-transcript`, the RPC the web Chat view tails, with no cursor.
+That reads only the last 2 MiB of the transcript, so a long session costs the same as
+a short one, and the answer is bounded whatever the file holds. It returns:
+
+| Field | |
+| --- | --- |
+| `agent_state` | The same readiness `get_session` reports (`idle`, `working`, `waiting_permission`, …), or `null` |
+| `last_prompt` | `{text, ts}` of the latest prompt in the window, or `null` |
+| `recent` | The last `turns` events: `kind` (`user`, `assistant`, `tool_call`, `tool_result`, `turn_end`, `notice`), `text`, and `tool_name`, `tool_id`, `is_error`, `ts` where they apply |
+| `current_tool` | `{tool_name, tool_id, input, started_at}` of the latest tool call with no result yet, or `null` |
+| `pending_question` | `{tool_id, questions, asked_at}` of an `AskUserQuestion` waiting for an answer, or `null`. `questions` has the shape and option order the Chat view answers against |
+| `history_truncated` | `true` when the transcript is longer than the window, so older events are not in it |
+
+Text is cut at 2,000 characters and tool output at 500, never inside a character, and
+an event that was cut carries `truncated: true`. Pasted blocks are counted
+(`pasted_blocks`), not copied. A tool call counts as running only until its result,
+the end of the turn, or the next prompt, and the pairing runs over the whole window,
+not only `recent`, so a result just outside `recent` still closes its call.
+
+The local transcript `path`, its byte `cursor` and `format` are not returned, and if
+an event quotes the transcript's own path it reads `<transcript>`. Corveil gateway
+keys are redacted with the same key-shape pass log sync applies before upload
+(CROW-1484). Other secrets an agent printed are not: this is the agent's own output,
+which is why the scope is opt-in.
+
+Claude Code and Codex sessions only. For other agents, and for a session with no
+transcript yet, `supported` is `false` with a `reason`.
 
 ## Local client (stdio)
 
@@ -240,8 +286,9 @@ What happens when you add the connector:
    as a public client).
 3. It opens `/oauth/authorize` in your browser. Crow shows a consent page with the
    app's name, the host it will send you back to (`claude.ai`), and a checkbox per
-   scope. The read scopes the app asked for are ticked; `todos:write` sits under
-   **Allow it to change** and is never ticked for you, even when the app asks for it.
+   scope. The read scopes the app asked for are ticked, except `transcripts:read`,
+   which is listed with them but never ticked for you; `todos:write` sits under
+   **Allow it to change** and is never ticked for you either, even when the app asks for it.
    **You approve with Crow's web password.**
 4. Claude exchanges the code (PKCE `S256` is mandatory) at `/oauth/token` and gets a
    one-hour access token and a refresh token, which rotates every time it is used.
@@ -317,7 +364,8 @@ consent page with the web password and the scopes you want.
 
 Ask Claude on your phone "what's stuck in Crow?" and it calls `list_stuck_sessions`.
 If you ticked `todos:write`, "add 'retry flaky upload' to Crow Scratch" calls
-`add_todo`.
+`add_todo`. If you ticked `transcripts:read`, "what is crow-1559 doing?" calls
+`get_session_activity`.
 
 ### What a connected app holds
 

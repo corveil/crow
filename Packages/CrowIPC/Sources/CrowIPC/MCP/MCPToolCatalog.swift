@@ -63,6 +63,8 @@ public enum MCPToolCatalog {
     public static let all: [MCPTool] = [
         boardSummary, listSessions, getSession, listStuckSessions, listTickets, listReviews,
         listTodos, getTodo, addTodo,
+        // CROW-1559, transcripts:read. Defined in MCPSessionActivity.swift.
+        getSessionActivity,
     ]
 
     /// The tools a caller holding `scopes` may see and call.
