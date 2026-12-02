@@ -20,18 +20,22 @@ import Foundation
 ///
 ///   - the window is untagged and sits at the binding's saved index;
 ///   - its pane was started by Crow's shell wrapper (`pane_start_command`);
-///   - its `pane_current_path` is the terminal's `cwd`;
+///   - it was started in one of the directories the terminal could have been
+///     started in (`pane_start_path`; see `TmuxLegacyCandidate`);
 ///   - its `pane_pid` is the pid the wrapper wrote to this terminal's own log
 ///     (`crow-wrapper-<terminal UUID>.log`, line `start pid=N`). The wrapper
 ///     `exec`s the user's shell, so that pid is the pane's process for the
 ///     window's lifetime. This is the per-terminal fact; the others only say
-///     "a Crow window in this directory".
+///     "a Crow window started in this directory".
 ///   - no other terminal proves the same window.
 ///
 /// The terminal's stored `command` is deliberately not compared: Crow starts
 /// every window with the wrapper and types the command into the shell
 /// afterwards, so `pane_start_command` is the wrapper for every terminal and
-/// never equals `command`.
+/// never equals `command`. Nor is `pane_current_path` compared: it follows the
+/// foreground process, so a `cd` inside a live session would make a proven
+/// window fail, and a skip is permanent (the fallback register persists a
+/// `windowID`, which takes the row out of the migration for good).
 ///
 /// Nothing here kills, respawns or moves a window. A window that fails any
 /// check is left exactly as it is and the terminal gets a new window, which is
@@ -42,13 +46,17 @@ import Foundation
 public struct TmuxLegacyCandidate: Sendable, Equatable {
     public let terminalID: UUID
     public let binding: TmuxBinding
-    /// The terminal row's `cwd`.
-    public let cwd: String
+    /// Every directory the terminal's window may have been started in: its
+    /// `cwd`, plus any earlier cwd the caller knows of. An extra Manager's cwd
+    /// is moved out of the shared dev root on a later launch (CROW-1281), while
+    /// its pre-tag window keeps running where it started.
+    public let startDirectories: [String]
 
-    public init(terminalID: UUID, binding: TmuxBinding, cwd: String) {
+    public init(terminalID: UUID, binding: TmuxBinding, cwd: String, alsoStartedIn: [String] = []) {
         self.terminalID = terminalID
         self.binding = binding
-        self.cwd = cwd
+        var seen = Set<String>()
+        self.startDirectories = ([cwd] + alsoStartedIn).filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 }
 
@@ -63,7 +71,10 @@ struct TmuxWindowOrigin: Sendable, Equatable {
     let panePID: Int32?
     /// `#{pane_start_command}`, as tmux reports it (may be quoted).
     let startCommand: String
-    /// `#{pane_current_path}`.
+    /// `#{pane_start_path}`: the directory the window was created in. Fixed
+    /// for the window's life; this is what the proof compares.
+    let startPath: String
+    /// `#{pane_current_path}`: follows the foreground process. Logged only.
     let currentPath: String
 }
 
@@ -71,7 +82,8 @@ struct TmuxWindowOrigin: Sendable, Equatable {
 struct TmuxLegacyProbe: Sendable, Equatable {
     let terminalID: UUID
     let windowIndex: Int
-    let cwd: String
+    /// Candidate start directories, already resolved.
+    let directories: [String]
     /// The `start pid=` the wrapper logged for this terminal, if its log
     /// survives.
     let wrapperPID: Int32?
@@ -117,9 +129,10 @@ extension TmuxBackend {
                 decisions[id] = .skip(reason: "not_crow_window")
                 continue
             }
-            let cwd = lexicalPath(probe.cwd)
-            guard !cwd.isEmpty, cwd == lexicalPath(window.currentPath) else {
-                decisions[id] = .skip(reason: "cwd_mismatch")
+            let startPath = lexicalPath(window.startPath)
+            let directories = Set(probe.directories.map(lexicalPath).filter { !$0.isEmpty })
+            guard !startPath.isEmpty, directories.contains(startPath) else {
+                decisions[id] = .skip(reason: "start_path_mismatch")
                 continue
             }
             guard let loggedPID = probe.wrapperPID else {
@@ -217,12 +230,13 @@ extension TmuxBackend {
             probes.append(TmuxLegacyProbe(
                 terminalID: candidate.terminalID,
                 windowIndex: binding.windowIndex,
-                cwd: Self.resolvedPath(candidate.cwd),
+                directories: candidate.startDirectories.map(Self.resolvedPath),
                 wrapperPID: log.flatMap(Self.wrapperStartPID(fromLog:))))
         }
         let resolvedWindows = windows.map {
             TmuxWindowOrigin(index: $0.index, windowID: $0.windowID, tag: $0.tag, panePID: $0.panePID,
-                             startCommand: $0.startCommand, currentPath: Self.resolvedPath($0.currentPath))
+                             startCommand: $0.startCommand, startPath: Self.resolvedPath($0.startPath),
+                             currentPath: $0.currentPath)
         }
 
         var migrated: [UUID: String] = [:]
