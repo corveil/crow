@@ -168,6 +168,27 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
         'gh pr edit "$PR" --add-label "ci:full"'
 done
 
+# CROW-1543: every review writes its body to its own directory from
+# `crow review body-dir` and posts with `crow review post`, which checks the
+# body's `**PR:**` and `**Recommendation:**` lines against the target and flag
+# (`ReviewBodyPostTests` in CrowCore). A fixed `$TMPDIR/crow-review-body.md`
+# let overlapping reviews post each other's text. Each step is one `crow`
+# invocation, so the review clone's `Bash(crow *)` allow rule approves it
+# unattended. This pins the steps in both halves.
+# shellcheck disable=SC2016  # the needles are literal, not expansion
+for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.template; do
+    require "$f" \
+        "#### Write and post (CROW-1543)" \
+        'crow review body-dir --pr "<PR URL>" --session "$CROW_SESSION_ID"' \
+        'crow review post --pr "<PR URL>" --body-file "<body_file>" --approve' \
+        'crow review post --pr "<PR URL>" --body-file "<body_file>" --request-changes' \
+        "**PR:** [owner/repo#N"
+    if grep -Fq -- '--body-file "$TMPDIR/crow-review-body.md"' "$f"; then
+        echo "DRIFT: $f posts from the shared \$TMPDIR/crow-review-body.md (CROW-1543)" >&2
+        fail=1
+    fi
+done
+
 # CROW-1511: Step 3 spends the review on finding defects (three likeliest
 # production failures, checked), states findings rather than fixes, and
 # re-reviews the whole diff fresh. A finding disputed for two rounds goes to a

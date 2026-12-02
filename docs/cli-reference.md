@@ -2215,6 +2215,45 @@ The daemon removes the files, not the agent. Claude Code's sandbox blocks writes
 
 Returns `{"ok": true, "session_id": "...", "clone_path": "...", "removed": [...]}`. After removing, it checks every path again. If any is left, it exits non-zero with each path and the reason, and the review must stop.
 
+### `crow review body-dir`
+
+Make a private directory for one PR review's body (CROW-1543). The review skill writes the body to the printed `body_file`, then posts it with `crow review post`.
+
+```bash
+crow review body-dir --pr "https://github.com/corveil/crow/pull/1582" --session "$CROW_SESSION_ID"
+```
+
+| Flag        | Required | Description                                                     |
+| ----------- | -------- | --------------------------------------------------------------- |
+| `--pr`      | yes      | Pull request URL, `https://<host>/<owner>/<repo>/pull/<N>`       |
+| `--session` | no       | Review session UUID, used in the directory name (usually `$CROW_SESSION_ID`) |
+
+Returns `{"dir": "...", "body_file": ".../body.md", "target": "owner/repo#N"}`. The directory is created under `$TMPDIR` (or `/tmp`) with `mkdtemp`: mode 0700, a random suffix, named `crow-review-<owner>-<repo>-<N>-<session>.XXXXXX`. A `.crow-review-target` file inside records `owner/repo#N`, and that file, not the name, is what `crow review post` checks. Every session of the same user shares `$TMPDIR`, so a fixed body file let two overlapping reviews post each other's text. Runs locally; the daemon is not involved.
+
+### `crow review post`
+
+Check a review body against its PR and verdict, then post it with `gh pr review` (CROW-1543).
+
+```bash
+crow review post --pr "https://github.com/corveil/crow/pull/1582" --body-file "$TMPDIR/crow-review-corveil-crow-1582-<session>.AbC123/body.md" --request-changes
+crow review post --pr "https://github.com/corveil/crow/pull/1582" --body-file "<body_file>" --approve --check-only
+```
+
+| Flag                                | Required | Description                                          |
+| ----------------------------------- | -------- | ---------------------------------------------------- |
+| `--pr`                              | yes      | Pull request URL                                     |
+| `--body-file`                       | yes      | The `body_file` that `crow review body-dir` printed   |
+| `--approve` / `--request-changes`   | one      | The verdict. There is no comment-only form           |
+| `--check-only`                      | no       | Run every check and report, but don't post           |
+
+It posts only when:
+
+- the body file is `body.md` in a private directory owned by you, whose `.crow-review-target` names this PR (case-insensitive);
+- the body has exactly one line starting `**Recommendation:** Approve` or `**Recommendation:** Request Changes`, and it matches the flag;
+- the body has exactly one line `**PR:** owner/repo#N`, and it names this PR.
+
+Then it runs `gh pr review <url> <flag> --body-file <file>` with the `gh` on `PATH` and removes the body directory. It returns `{"ok": true, "posted": true, "target": "...", "flag": "...", "gh_output": "...", "body_dir_removed": true}`. A refused body prints `crow: REFUSED to post: <why>` to stderr, exits 1, never calls `gh`, and is kept. If `gh` fails, the body is kept too. Each call is one `crow` invocation, so the review clone's bundled `Bash(crow *)` allow rule approves it in an unattended review. Runs locally; the daemon is not involved.
+
 ### `crow create-manager`
 
 Create an additional Manager session, named with the lowest unused `Manager N` (or `--name`). Without `--name` and a prompt it is identical to the sidebar's `+` button.

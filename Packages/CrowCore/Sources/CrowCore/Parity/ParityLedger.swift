@@ -248,6 +248,9 @@ public enum ParityLedger {
         // Review clones (CROW-1492). The daemon removes PR-supplied harness
         // config from a review session's clone, outside the agent's sandbox.
         .write("review-restrip", cli: "review restrip"),
+        // `review body-dir` / `review post` (CROW-1543) are CLI-local, with no
+        // RPC and no ledger row: a private directory under the agent user's
+        // $TMPDIR and the agent's own `gh pr review`, behind `ReviewBodyPost`.
 
         // Terminals
         .write("new-terminal", cli: "new-terminal"),

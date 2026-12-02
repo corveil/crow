@@ -357,7 +357,11 @@ public enum QuickActionPrompts {
             reviewHint = "Post a fresh verdict with `\(cli) mr note`/approval per the crow-review-pr skill — never a bare comment."
         } else {
             syncHint = "Run `\(cli) pr checkout \(prURL)` to sync your local checkout to the author's latest head. \(restripHint)"
-            reviewHint = "Post a fresh verdict with `\(cli) pr review \(prURL) --request-changes` or `--approve` (never `--comment`), following the crow-review-pr skill's format and verdict rules."
+            // CROW-1543: the post goes through the skill's per-review body
+            // directory and `crow review post`, never a fixed `$TMPDIR` file
+            // that an overlapping review can overwrite. Both are single `crow`
+            // invocations, which the review clone's allow rules approve.
+            reviewHint = "Post a fresh verdict, `--request-changes` or `--approve` (never `--comment`), following the crow-review-pr skill's format and verdict rules, and post it through the skill's Step 5a Write and post: write the body to a new `crow review body-dir --pr \(prURL)` directory, then run `crow review post --pr \(prURL) --body-file <body_file> --request-changes` (or `--approve`), which runs `\(cli) pr review` only when the body's `**PR:**` and `**Recommendation:**` lines match. Never post a body from a fixed `$TMPDIR` file or with a bare `\(cli) pr review`."
         }
 
         // Same precedence as the kickoff section: the instructions add to the

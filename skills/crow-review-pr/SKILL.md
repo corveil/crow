@@ -189,7 +189,7 @@ A cross-tenant finding (see the floor under Grading discipline) is refute-checke
 
 ### Step 5: Post Review
 
-> **Dry run (`--no-post` / `--dry-run`):** if `POST=false`, render the full review body below to **stdout** and **stop** — do not run `gh pr review`, and do not add `ci:full`. The Step 5a guardrails still apply to the drafted body. Everything past this note assumes `POST=true`.
+> **Dry run (`--no-post` / `--dry-run`):** if `POST=false`, render the full review body below to **stdout** and **stop** — do not run `crow review post`, and do not add `ci:full`. The Step 5a guardrails still apply to the drafted body. Everything past this note assumes `POST=true`.
 
 Every Crow review must end with a verdict — **exactly one** of the two actions below. Comment-only reviews (`--comment` / `event: COMMENT`) are **not permitted**: they are ambiguous, don't move the PR forward, and effectively no-op the review.
 
@@ -201,6 +201,8 @@ Draft the review using this format:
 
 ```markdown
 ## Code & Security Review
+
+**PR:** [owner/repo#N — the PR this review is for]
 
 ### Critical Issues (if any)
 [List blocking issues that must be fixed]
@@ -239,7 +241,7 @@ Draft the review using this format:
 
 ### Step 5a: Pre-submit Guardrails (REQUIRED)
 
-Before running `gh pr review`, you **must** pass all three checks below on your draft body. If the target check or the verdict consistency check fails, **do not post** — stop and report what failed (which paths or verdict mismatched) so a human can intervene. A failed tenant effect check is a drafting error: fix the draft, then run all three checks again.
+Before running `crow review post`, you **must** pass all three checks below on your draft body. If the target check or the verdict consistency check fails, **do not post** — stop and report what failed (which paths or verdict mismatched) so a human can intervene. A failed tenant effect check is a drafting error: fix the draft, then run all three checks again.
 
 #### Target check
 
@@ -258,7 +260,7 @@ If the review cites no specific file paths (only general observations), this che
 
 #### Verdict consistency check
 
-The `**Recommendation:**` line in your draft body must agree with the `gh pr review` flag you will pass:
+The `**Recommendation:**` line in your draft body must agree with the flag you will pass to `crow review post`:
 
 | Body recommendation | Required flag |
 |---------------------|---------------|
@@ -266,6 +268,15 @@ The `**Recommendation:**` line in your draft body must agree with the `gh pr rev
 | `Request Changes` | `--request-changes` |
 
 A body that says **Approve** with `--request-changes` (or the reverse) ⇒ **do not post**. Report the mismatch.
+
+`crow review post` in **Write and post** below reads two lines of the body mechanically, so write them exactly like this: each on a line of its own, starting at the first column, and each **exactly once** in the body.
+
+| Line | Format |
+|------|--------|
+| Verdict | `**Recommendation:** Approve — driven by …` or `**Recommendation:** Request Changes — driven by …` (the words `Approve` / `Request Changes` exactly, in that case) |
+| Target | `**PR:** owner/repo#N`, the PR you are reviewing, and nothing else on the line |
+
+Don't repeat either line at the start of another line (pasting an earlier review into a code block, say): a second copy there makes `crow review post` refuse. A copy behind `> ` or other leading text is fine.
 
 #### Tenant effect check
 
@@ -276,17 +287,53 @@ The draft body must carry a `### Tenant effect` section that agrees with the ver
 - **"Yes" to "Can org A's row change org B's outcome?"** — or a cross-tenant finding anywhere in the body — needs a matching **Red** finding or a **Deferred (#N)** entry that names every deferral-bar item you checked. Otherwise ⇒ do not post. Grade it Red.
 - **A cross-tenant Red** follows the verdict rule like any Red: under a policy where Red blocks, the recommendation must be `Request Changes`.
 
-Only after **all three** checks pass, write the final body (footer included) to a file, e.g. `$TMPDIR/crow-review-body.md`, with your file-writing tool, and post it with exactly one of these two flags:
+Only after **all three** checks pass, write the final body and post it, following **Write and post** below.
 
-```bash
-# If approving:
-gh pr review "$PR" --approve --body-file "$TMPDIR/crow-review-body.md"
+#### Write and post (CROW-1543)
 
-# If requesting changes (also the default when uncertain):
-gh pr review "$PR" --request-changes --body-file "$TMPDIR/crow-review-body.md"
-```
+Every review writes its body to a directory of its own, made by `crow review body-dir`, and posts it with `crow review post`. Never write the body to a fixed name such as `$TMPDIR/crow-review-body.md`, and never post it with a bare `gh pr review`. Every session of the same user shares `$TMPDIR`, so two reviews that overlap can overwrite each other's file and post one PR's review, under its verdict, on another PR.
 
-Pass the body with `--body-file`, never inline with `--body "…"`: a review quotes code, and the shell would expand any `$(…)`, backtick or `$VAR` in it.
+Each step below is **one** Bash call with no `cd`, pipe or `&&`, so the review's `crow` allow rule approves it unattended. Like every `crow` call, run it with the sandbox disabled.
+
+1. Print the PR's URL:
+
+   ```bash
+   gh pr view "$PR" --json url --jq .url
+   ```
+
+   Its `owner/repo#N` (`https://github.com/corveil/crow/pull/12` → `corveil/crow#12`) is the body's `**PR:**` line.
+
+2. Make this review's body directory, with the URL from step 1:
+
+   ```bash
+   crow review body-dir --pr "<PR URL>" --session "$CROW_SESSION_ID"
+   ```
+
+   It prints `{"body_file": "…/body.md", "dir": "…", "target": "owner/repo#N"}`. The directory is new, private (0700), and records the PR it was made for.
+
+3. Write the final body (footer included) to that `body_file` with your file-writing tool. Use the path exactly as printed.
+
+4. Post it, with the same URL and the verdict's flag: `--approve` when approving, `--request-changes` when requesting changes (also the default when uncertain).
+
+   ```bash
+   crow review post --pr "<PR URL>" --body-file "<body_file>" --approve
+   ```
+
+   ```bash
+   crow review post --pr "<PR URL>" --body-file "<body_file>" --request-changes
+   ```
+
+   It runs `gh pr review <PR URL> <flag> --body-file <body_file>` only when:
+
+   - the body file is the one step 2 made for **this** PR;
+   - the body has exactly one `**Recommendation:**` line, and its verdict matches the flag;
+   - the body has exactly one `**PR:**` line, and it names this PR.
+
+   On success it prints `"posted" : true` and removes the directory. Otherwise it prints `REFUSED to post:` and why, exits non-zero, posts nothing, and keeps the file.
+
+   The body goes by file, never inline with `--body "…"`: a review quotes code, and the shell would expand any `$(…)`, backtick or `$VAR` in it.
+
+   If it refuses, **do not post** by any other route. Fix the body if the mistake is yours (a typo in the verdict or `**PR:**` line, a second copy of either) and run step 4 again. If the body file holds text you didn't write for this PR, stop and report it, with the path, so a human can look. A refused body is left in place for that.
 
 ### Step 5b: Attribution (REQUIRED)
 
@@ -314,7 +361,7 @@ If the command fails, or its output is not one line that starts with `[🐦‍�
 
 ### Step 5c: Add `ci:full` after an approve (CROW-1306)
 
-`ci:full` starts the label-gated suite on a repo whose required check is named `CI Gate` (ADR 0082). The approver's review session applies it. Run this step only after `gh pr review "$PR" --approve` exits 0.
+`ci:full` starts the label-gated suite on a repo whose required check is named `CI Gate` (ADR 0082). The approver's review session applies it. Run this step only after `crow review post … --approve` in Step 5a (**Write and post**, step 4) prints `"posted" : true`.
 
 - `--request-changes` does not add `ci:full`. Stop after that review posts.
 - `--no-post` / `--dry-run` (`POST=false`) does not add `ci:full`. Step 5 never posts, so this step does not run.

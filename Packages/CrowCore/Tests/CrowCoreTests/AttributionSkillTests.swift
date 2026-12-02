@@ -84,18 +84,20 @@ func postingSkillExampleMatchesTheVerbFormat(_ pair: AttributionSkillPair) throw
 /// Bodies go through a file, never an inline `--body "…"` the shell expands.
 @Test func reviewAndTicketSkillsPassBodiesByFile() throws {
     let review = try read("skills/crow-review-pr/SKILL.md")
-    #expect(review.contains("gh pr review \"$PR\" --approve --body-file"))
-    #expect(review.contains("gh pr review \"$PR\" --request-changes --body-file"))
+    // CROW-1543: posted by `crow review post` from this review's own body file.
+    #expect(review.contains("crow review post --pr \"<PR URL>\" --body-file \"<body_file>\" --approve"))
+    #expect(review.contains("crow review post --pr \"<PR URL>\" --body-file \"<body_file>\" --request-changes"))
+    #expect(!review.contains("--body-file \"$TMPDIR/crow-review-body.md\""))
     #expect(!review.contains("--body \"YOUR_REVIEW_HERE\""))
 
     let ticket = try read("skills/crow-create-ticket/SKILL.md")
-    #expect(ticket.contains("--body-file \"$TMPDIR/crow-ticket-body.md\""))
+    #expect(ticket.contains("--body-file \"$TMPDIR/crow-ticket-body-$CROW_SESSION_ID.md\""))
     #expect(!ticket.contains("--body \"BODY"))
     #expect(!ticket.contains("--description \"BODY"))
 
     for seed in attributionPRSeedSkills {
         let body = try read(seed.skill)
-        #expect(body.contains("gh pr create --title \"<summary>\" --body-file \"$TMPDIR/pr-body.md\""), "\(seed.name)")
+        #expect(body.contains("gh pr create --title \"<summary>\" --body-file \"$TMPDIR/pr-body-$CROW_SESSION_ID.md\""), "\(seed.name)")
     }
 }
 
