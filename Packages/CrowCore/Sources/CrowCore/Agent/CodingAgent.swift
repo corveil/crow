@@ -229,6 +229,17 @@ public protocol CodingAgent: Sendable {
     /// race.
     func verifyBinaryIdentity(atPath path: String) async -> Bool
 
+    /// `verifyBinaryIdentity` with a reason attached to a rejection, so the
+    /// boot log can say *why* a resolved binary isn't this agent rather than
+    /// only that it failed (CROW-1571). This is what `AgentDiscovery` calls.
+    ///
+    /// The default wraps `verifyBinaryIdentity` with no reason, so agents that
+    /// only override the `Bool` form keep their behaviour. Cursor overrides it:
+    /// a `cursor-agent` that Cursor's own `update --channel grok` (or its
+    /// background switch) has repointed at Grok Build is rejected with a reason
+    /// that names the switch-back command.
+    func identityVerdict(atPath path: String) async -> BinaryIdentityVerdict
+
     /// Build the full shell command (ending with `\n`) that auto-launches
     /// this agent in `worktreePath`. Returns `nil` when the agent can't be
     /// launched — typically because the binary is missing or the session
@@ -494,6 +505,11 @@ public extension CodingAgent {
     /// tokens (Grok Build, Cursor) so a foreign same-named binary is shown
     /// disabled instead of falsely active (CROW-911, CROW-989).
     func verifyBinaryIdentity(atPath path: String) async -> Bool { true }
+
+    /// Default verdict: the `Bool` probe, with no reason on a rejection.
+    func identityVerdict(atPath path: String) async -> BinaryIdentityVerdict {
+        await verifyBinaryIdentity(atPath: path) ? .confirmed : .rejected(reason: nil)
+    }
 
     /// Default Manager launch command: invoke the agent's CLI binary by
     /// name with no extra flags. The tmux terminal backend owns

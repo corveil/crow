@@ -41,7 +41,9 @@ public struct CursorAgent: CodingAgent {
     /// Cursor's CLI installs under **two** names for the same executable —
     /// `cursor-agent` and the generic `agent` — both symlinked into PATH from
     /// `~/.local/share/cursor-agent/versions/<v>/cursor-agent`. Crow prefers
-    /// `cursor-agent`, which has no known collision.
+    /// `cursor-agent`, which no *other* tool installs. Cursor itself can still
+    /// repoint it: its Grok channel switch (CROW-1571) links `cursor-agent` and
+    /// `agent` to Grok Build's `agent-host`, which `identityVerdict` catches.
     ///
     /// `agent` demonstrably does collide: **xAI's grok-build installs its own
     /// `~/.grok/bin/agent`**, and on a box with both, that one won the PATH walk.
@@ -65,7 +67,7 @@ public struct CursorAgent: CodingAgent {
 
     private let launcher: CursorLauncher
 
-    /// Runs the `--help` identity probe. Injectable so tests can stub the
+    /// Runs the `--help` / `--version` identity probe. Injectable so tests can stub the
     /// binary's output without spawning a real subprocess; production uses
     /// `ProcessShellRunner` (the same runner provider backends use).
     private let probeRunner: any ShellRunner
@@ -300,10 +302,19 @@ public struct CursorAgent: CodingAgent {
     /// `Usage: agent [options] …` (the binary reports its generic argv[0] name),
     /// so matching on "cursor-agent" there would reject every genuine install.
     ///
-    /// Verified against the installed `cursor-agent 2026.08.04-aaa8809`, and
-    /// checked negative against `grok 1.0.0` (grok-build's `agent`), whose help
-    /// carries none of them — it offers `--always-approve` / `--allow` / `--deny`
-    /// instead. ⚠️ Re-verify on each Cursor CLI baseline bump, alongside the
+    /// Verified against the installed `cursor-agent 2026.08.04-aaa8809` (and
+    /// again on `2026.10.22-27dcf5f`, CROW-1571), and checked negative against
+    /// `grok 1.0.0` (grok-build's `agent`), whose help carries none of them. It
+    /// offers `--always-approve` / `--allow` / `--deny` instead.
+    ///
+    /// These alone already reject the Grok Build 2.0 host that Cursor's
+    /// `update --channel grok` installs. Live `agent-host 2.0.7 --help` lists none
+    /// of them (CROW-1571 review), but the rejection gives no reason.
+    /// `identityVerdict` adds Grok checks that run first and say *why*
+    /// (`agent-host` symlink, `grokBuildHelpMarkers`), and keeps a `grok…`
+    /// `--version` backstop. The binary does contain `--trust` and
+    /// `CURSOR_API_KEY` as strings (in its docs and subcommands), so a future help
+    /// text could share these markers. ⚠️ Re-verify on each Cursor CLI baseline bump, alongside the
     /// launch flags in `CursorLaunchArgs` (they're the same upstream surface).
     /// If a rewrite ever drops all of them, the user's escape hatch is an
     /// explicit `defaults.binaries.cursor` pin, which bypasses this probe.
@@ -311,22 +322,117 @@ public struct CursorAgent: CodingAgent {
         "--approve-mcps", "--trust", "cursor_api_key", "cursor_api_endpoint",
     ]
 
+    /// Flags that only Grok Build's CLI carries: the same set `GrokAgent`
+    /// identity-probes for. Any one in `--help` means the binary is Grok Build,
+    /// whatever Cursor markers it also prints (CROW-1571).
+    ///
+    /// Live `agent-host 2.0.7 --help` (the "unified" host Cursor's
+    /// `update --channel grok` switches to) lists all four, and none of
+    /// Cursor's markers. So the plain marker probe already rejects it, but with no
+    /// reason. This check rejects it *as Grok Build*, so the boot log can name
+    /// the switch-back command. Because it runs before the Cursor markers, it
+    /// also wins if Grok's help ever shares one of them. Checked negative against
+    /// legacy `cursor-agent 2026.10.22-27dcf5f` and `2026.12.01-2cce722`
+    /// `--help`; present in `grok 1.0.67 --help`.
+    static let grokBuildHelpMarkers = [
+        "--prompt-file", "--prompt-json", "--permission-mode", "--always-approve",
+    ]
+
     /// Identity-probe the resolved binary before registration marks Cursor
     /// available (CROW-989). Only reached for a PATH/`fallbackCandidates` match:
     /// an explicit `defaults.binaries.cursor` pin is trusted without probing
     /// (`AgentDiscovery.evaluate`).
-    ///
-    /// `--help` only — every marker is a `--help` string, and Cursor's
-    /// `--version` prints a bare build stamp (`2026.08.04-aaa8809`) with no
-    /// vendor text, so a second spawn could never match and would only slow boot.
-    /// An empty result (a binary that prints nothing, or a probe timeout) matches
-    /// no marker and returns false.
     public func verifyBinaryIdentity(atPath path: String) async -> Bool {
-        await BinaryIdentityProbe.matches(
-            path: path,
-            args: ["--help"],
-            markers: Self.identityMarkers,
-            runner: probeRunner)
+        await identityVerdict(atPath: path) == .confirmed
+    }
+
+    /// The probe, with a reason when the binary turns out to be Grok Build.
+    ///
+    /// Cursor's CLI can now switch itself to Grok Build: `cursor-agent update
+    /// --channel grok`, or a background switch Cursor runs on its own behind a
+    /// server-side gate. The switch repoints `~/.local/bin/agent` (and usually
+    /// `cursor-agent`) at `$GROK_HOME/bin/agent-host`. The same token Crow
+    /// verified yesterday may now exec Grok, which takes none of
+    /// `CursorLaunchArgs`. Crow detects that and shows Cursor disabled with the
+    /// switch-back command. It does not map Cursor's flags onto Grok's: a
+    /// switched install reaches Crow through Grok Build's own adapter, which
+    /// picks Grok's flags.
+    ///
+    /// Checks, cheapest first; any Grok signal wins over the Cursor markers:
+    ///
+    /// 1. **Symlink target** (no spawn). The path resolves to a file named
+    ///    `agent-host…`, the layout Cursor's switch writes
+    ///    (`$GROK_HOME/bin/agent-host` → `../downloads/agent-host-<v>-<platform>`).
+    /// 2. **`--help`**. Empty output, a probe timeout or no Cursor marker is
+    ///    rejected with no reason, exactly as before. A Grok-only flag
+    ///    (`grokBuildHelpMarkers`) is rejected as Grok Build.
+    /// 3. **`--version`**, only when `--help` looks like Cursor. A line that
+    ///    starts with `grok` (case-insensitive) is Grok Build. Legacy Cursor
+    ///    prints a bare build stamp (`2026.10.22-27dcf5f`). Cursor's own switch
+    ///    code accepts an agent-host only when its `--version` reads
+    ///    `grok <v> (<hash>) [unified]` (live 2.0.7:
+    ///    `grok 2.0.7 (11c359439e88, public 1.0.98) [unified]`). This is a
+    ///    backstop for a Grok help text that shares Cursor's markers and carries
+    ///    no Grok-only flag. 2.0.7's top-level help is not such a text. A
+    ///    `--version` that fails or times out isn't evidence of Grok, so the
+    ///    `--help` verdict stands.
+    ///
+    /// A genuine legacy install costs two spawns (`--help` + `--version`) where
+    /// it used to cost one. Every other outcome keeps the one-spawn cost and the
+    /// verdict it had before.
+    public func identityVerdict(atPath path: String) async -> BinaryIdentityVerdict {
+        if Self.linksToGrokAgentHost(path) {
+            return .rejected(reason: Self.grokBuildReason("it links to Grok's agent-host"))
+        }
+        let help = await BinaryIdentityProbe.run(path, "--help", runner: probeRunner).lowercased()
+        if Self.grokBuildHelpMarkers.contains(where: { help.contains($0) }) {
+            return .rejected(reason: Self.grokBuildReason("its --help lists Grok Build flags"))
+        }
+        guard Self.identityMarkers.contains(where: { help.contains($0) }) else {
+            return .rejected(reason: nil)
+        }
+        let version = await BinaryIdentityProbe.run(path, "--version", runner: probeRunner)
+        if Self.reportsGrokVersion(version) {
+            return .rejected(reason: Self.grokBuildReason("its --version reports Grok Build"))
+        }
+        return .confirmed
+    }
+
+    /// `true` when some line of `--version` output starts with `grok`, compared
+    /// case-insensitively after trimming. Any line, not just the first: the
+    /// probe merges stderr, so a warning can print ahead of the version.
+    /// Tolerant on purpose: `grok 2.0.7 (…) [unified]` (what Cursor's switch
+    /// code expects) and a hypothetical `Grok Build 2.0.5` both match.
+    static func reportsGrokVersion(_ output: String) -> Bool {
+        output.split(whereSeparator: \.isNewline).contains { line in
+            line.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("grok")
+        }
+    }
+
+    /// `true` when `path`'s symlink (one hop, or fully resolved) lands on a file
+    /// named `agent-host…`: Grok Build's binary as Cursor's channel switch links
+    /// it. A genuine Cursor install resolves to
+    /// `~/.local/share/cursor-agent/versions/<v>/cursor-agent`, never this.
+    static func linksToGrokAgentHost(_ path: String) -> Bool {
+        var names: [String] = []
+        if let hop = try? FileManager.default.destinationOfSymbolicLink(atPath: path) {
+            names.append((hop as NSString).lastPathComponent)
+        }
+        names.append(URL(fileURLWithPath: path).resolvingSymlinksInPath().lastPathComponent)
+        return names.contains { $0.lowercased().hasPrefix("agent-host") }
+    }
+
+    /// The boot-log reason for a binary that turned out to be Grok Build.
+    /// Names the switch-back command from Cursor's own CLI (its switch notice
+    /// reads "`agent` runs the Grok CLI; `cursor-agent update --channel cursor`
+    /// switches back"). Doesn't suggest pinning *this* binary: a
+    /// `defaults.binaries.cursor` pin skips the probe and would launch Grok with
+    /// Cursor's flags.
+    static func grokBuildReason(_ evidence: String) -> String {
+        "it is Grok Build (\(evidence)), which doesn't take Cursor's launch flags. "
+            + "If Cursor's Grok channel switch did this, `cursor-agent update --channel cursor` "
+            + "switches back; otherwise use the Grok Build agent, or pin a legacy Cursor build "
+            + "via defaults.binaries.cursor"
     }
 
     /// The `cursor-agent` CLI writes each chat to a content-addressed SQLite store

@@ -80,6 +80,41 @@ struct AgentDiscoveryTests {
         ) -> String { "stub" }
     }
 
+    /// A stub that overrides only `identityVerdict` (the CROW-1571 seam), the
+    /// way `CursorAgent` does, rejecting every candidate with a per-path reason.
+    /// `StubAgent` above deliberately doesn't, so its cases run through the
+    /// protocol's default `Bool`-to-verdict bridge.
+    private struct ReasoningStubAgent: CodingAgent {
+        let kind: AgentKind = .cursor
+        var displayName: String { "ReasoningStub" }
+        var iconSystemName: String { "sparkles" }
+        var supportsRemoteControl: Bool { false }
+        var launchCommandToken: String { "stub" }
+        let hookConfigWriter: any HookConfigWriter = NoopHookConfigWriter()
+        let stateSignalSource: any StateSignalSource = NoopStateSignalSource()
+        var candidates: [ResolvedBinary]
+        var reasons: [String: String]
+
+        func resolveBinaryCandidates() -> [ResolvedBinary] { candidates }
+        func identityVerdict(atPath path: String) async -> BinaryIdentityVerdict {
+            .rejected(reason: reasons[path])
+        }
+        func autoLaunchCommand(
+            session: Session, worktreePath: String, remoteControlEnabled: Bool,
+            autoPermissionMode: Bool, telemetryPort: UInt16?
+        ) -> String? { nil }
+        func generatePrompt(
+            session: Session, worktrees: [SessionWorktree], ticketURL: String?,
+            provider: Provider?, codeProvider: Provider?
+        ) async -> String { "" }
+        func launchCommand(sessionID: UUID, worktreePath: String, prompt: String) async throws -> String { "" }
+        func managerLaunchCommand(
+            sessionName: String, remoteControlEnabled: Bool,
+            autoPermissionMode: Bool, telemetryPort: UInt16?,
+            conversationID: String?
+        ) -> String { "stub" }
+    }
+
     @Test func notFoundWhenBinaryDoesNotResolve() async {
         let agent = StubAgent(resolved: nil, identity: true)
         #expect(await AgentDiscovery.evaluate(agent) == .unavailableNotFound)
@@ -159,6 +194,38 @@ struct AgentDiscoveryTests {
         )
         #expect(await AgentDiscovery.evaluate(agent)
                 == .unavailableFailedProbe(path: "/Users/x/.grok/bin/agent"))
+    }
+
+    /// CROW-1571: the most-preferred candidate's own rejection reason rides
+    /// along with its path, so the boot log can say *why* (a `cursor-agent`
+    /// switched to Grok Build) instead of only "failed the identity probe".
+    /// A later candidate's reason is never paired with the first one's path.
+    @Test func failedProbeCarriesTheFirstCandidatesReason() async {
+        let candidates = [
+            ResolvedBinary(path: "/Users/x/.local/bin/cursor-agent", source: .path),
+            ResolvedBinary(path: "/Users/x/.local/bin/agent", source: .path),
+        ]
+        let agent = ReasoningStubAgent(candidates: candidates, reasons: [
+            "/Users/x/.local/bin/cursor-agent": "it is Grok Build",
+            "/Users/x/.local/bin/agent": "something else",
+        ])
+        #expect(await AgentDiscovery.evaluate(agent)
+                == .unavailableFailedProbe(path: "/Users/x/.local/bin/cursor-agent", reason: "it is Grok Build"))
+
+        let laterOnly = ReasoningStubAgent(candidates: candidates, reasons: [
+            "/Users/x/.local/bin/agent": "something else",
+        ])
+        #expect(await AgentDiscovery.evaluate(laterOnly)
+                == .unavailableFailedProbe(path: "/Users/x/.local/bin/cursor-agent", reason: nil))
+    }
+
+    /// An agent that only overrides the `Bool` probe gets the default verdict:
+    /// rejected with no reason, so its boot log line is unchanged.
+    @Test func boolOnlyProbeYieldsNoReason() async {
+        let agent = StubAgent(
+            resolved: ResolvedBinary(path: "/usr/bin/grok", source: .path), identity: false)
+        #expect(await AgentDiscovery.evaluate(agent)
+                == .unavailableFailedProbe(path: "/usr/bin/grok", reason: nil))
     }
 
     /// A healthy install still costs one probe: candidates are ordered

@@ -589,7 +589,7 @@ struct CursorAgentTests {
 
     @Test func identityProbeAcceptsCursorHelp() async {
         let agent = CursorAgent(probeRunner: FakeProbeRunner(
-            outputs: ["--help": Self.cursorHelp]))
+            outputs: ["--help": Self.cursorHelp, "--version": "2026.08.04-aaa8809"]))
         #expect(await agent.verifyBinaryIdentity(atPath: "/Users/x/.local/bin/cursor-agent"))
     }
 
@@ -609,13 +609,166 @@ struct CursorAgentTests {
         #expect(await agent.verifyBinaryIdentity(atPath: "/usr/local/bin/agent") == false)
     }
 
-    /// Cursor's `--version` is a bare build stamp with no vendor text, so it
-    /// could never match a marker; probing it would only cost a second spawn per
-    /// boot. `--help` is the only leg.
-    @Test func identityProbeOnlySpawnsHelp() async {
-        let runner = FakeProbeRunner(outputs: ["--version": "2026.08.04-aaa8809"])
-        _ = await CursorAgent(probeRunner: runner).verifyBinaryIdentity(atPath: "/bin/x")
+    /// A binary that prints nothing — or whose `--help` times out — is
+    /// rejected exactly as before CROW-1571: no reason, and no `--version`
+    /// spawn, since there's nothing Cursor-like to double-check.
+    @Test func failedHelpProbeKeepsTodaysBehaviour() async {
+        let runner = FakeProbeRunner(outputs: ["--version": "2026.10.22-27dcf5f"])
+        let verdict = await CursorAgent(probeRunner: runner).identityVerdict(atPath: "/bin/x")
+        #expect(verdict == .rejected(reason: nil))
         #expect(runner.probed.value == ["--help"])
+    }
+
+    // MARK: - Grok Build channel switch (CROW-1571)
+
+    /// A legacy-channel install (the audit host's real `2026.10.22-27dcf5f`)
+    /// stays Cursor. It now costs a second spawn: `--version` rules out a Grok
+    /// host whose `--help` happens to share Cursor's markers.
+    @Test func legacyChannelCursorStaysCursor() async {
+        let runner = FakeProbeRunner(outputs: [
+            "--help": Self.cursorHelp,
+            "--version": "2026.10.22-27dcf5f",
+        ])
+        let agent = CursorAgent(probeRunner: runner)
+        #expect(await agent.identityVerdict(atPath: "/Users/x/.local/bin/cursor-agent") == .confirmed)
+        #expect(await agent.verifyBinaryIdentity(atPath: "/Users/x/.local/bin/cursor-agent"))
+        #expect(runner.probed.value.prefix(2) == ["--help", "--version"])
+    }
+
+    /// The `--version` line Cursor's own switch code demands of the Grok host
+    /// (`^grok (\S+) \([^)]*\) \[unified\]$`), with the build stamp from the
+    /// `agent-host 2.0.7` binary. Matches the live 2.0.7 `--version`.
+    private static let grokUnifiedVersion = "grok 2.0.7 (11c359439e88, public 1.0.98) [unified]"
+
+    /// A Grok-channel `cursor-agent` whose `--help` carries **only** markers it
+    /// shares with Cursor (`--trust`, `CURSOR_API_KEY`). Hypothetical: live
+    /// 2.0.7 top-level help lists Grok-only flags instead (the case below), but
+    /// the binary carries these strings, so a later help could. The OR-matched markers
+    /// pass it; the `--version` line has to win.
+    @Test func grokChannelCursorAgentIsRejectedByVersion() async {
+        let sharedOnlyHelp = """
+            Usage: agent [OPTIONS] [PROMPT]
+                  --trust          Trust the current folder
+                  --api-key <KEY>  Cursor API key (or CURSOR_API_KEY)
+            """
+        let agent = CursorAgent(probeRunner: FakeProbeRunner(outputs: [
+            "--help": sharedOnlyHelp,
+            "--version": Self.grokUnifiedVersion,
+        ]))
+        guard case .rejected(let reason?) = await agent.identityVerdict(
+            atPath: "/Users/x/.local/bin/cursor-agent")
+        else { Issue.record("expected a rejection with a reason"); return }
+        #expect(reason.contains("--version reports Grok Build"))
+        #expect(reason.contains("cursor-agent update --channel cursor"))
+        #expect(await agent.verifyBinaryIdentity(atPath: "/Users/x/.local/bin/cursor-agent") == false)
+    }
+
+    /// A Grok-only flag in `--help` rejects on the first spawn, even with
+    /// Cursor markers alongside it.
+    @Test func grokOnlyHelpFlagWinsOverCursorMarkers() async {
+        let mixedHelp = Self.cursorHelp + "\n      --always-approve   Run without permission prompts"
+        let runner = FakeProbeRunner(outputs: ["--help": mixedHelp, "--version": "2026.10.22-27dcf5f"])
+        let verdict = await CursorAgent(probeRunner: runner).identityVerdict(atPath: "/bin/agent")
+        guard case .rejected(let reason?) = verdict else {
+            Issue.record("expected a rejection with a reason"); return
+        }
+        #expect(reason.contains("--help lists Grok Build flags"))
+        #expect(runner.probed.value == ["--help"])
+    }
+
+    /// grok-build's own `agent` (the CROW-989 collision) is still rejected,
+    /// and now with a reason, since its help carries `--always-approve`.
+    @Test func grokBuildAgentNowCarriesAReason() async {
+        let agent = CursorAgent(probeRunner: FakeProbeRunner(outputs: ["--help": Self.grokBuildHelp]))
+        guard case .rejected(let reason?) = await agent.identityVerdict(atPath: "/Users/x/.grok/bin/agent")
+        else { Issue.record("expected a rejection with a reason"); return }
+        #expect(reason.contains("Grok Build"))
+    }
+
+    /// A `--version` that fails or times out isn't evidence of Grok, so a
+    /// Cursor-looking `--help` still confirms (the pre-CROW-1571 verdict).
+    @Test func emptyVersionKeepsTheHelpVerdict() async {
+        let agent = CursorAgent(probeRunner: FakeProbeRunner(outputs: ["--help": Self.cursorHelp]))
+        #expect(await agent.identityVerdict(atPath: "/bin/cursor-agent") == .confirmed)
+    }
+
+    /// Tolerant on purpose: the "grok" prefix comes partly from secondary
+    /// sources, so match it case-insensitively on any line (the probe merges
+    /// stderr, which can print first). A legacy build stamp never matches.
+    @Test func versionCheckIsTolerant() {
+        #expect(CursorAgent.reportsGrokVersion(Self.grokUnifiedVersion))
+        #expect(CursorAgent.reportsGrokVersion("Grok Build 2.0.5"))
+        #expect(CursorAgent.reportsGrokVersion("  GROK 2.0.6 (abc) [unified]\n"))
+        #expect(CursorAgent.reportsGrokVersion("warning: stale lock\ngrok 2.0.7 (x) [unified]"))
+        #expect(CursorAgent.reportsGrokVersion("grok 1.0.67 (2fe064390d07) [stable]"))
+        #expect(!CursorAgent.reportsGrokVersion("2026.10.22-27dcf5f"))
+        #expect(!CursorAgent.reportsGrokVersion("2026.12.02-5c6ebdc"))
+        #expect(!CursorAgent.reportsGrokVersion(""))
+        #expect(!CursorAgent.reportsGrokVersion("cursor-agent 2026.10.22 (not grok)"))
+    }
+
+    /// The on-disk layout Cursor's switch writes (from its own
+    /// `agent-host-switch` code): `~/.local/bin/cursor-agent` →
+    /// `$GROK_HOME/bin/agent-host` → `../downloads/agent-host-<v>-<platform>`.
+    /// Caught with **no** spawn. The legacy layout
+    /// (`…/versions/<v>/cursor-agent`) isn't.
+    @Test func agentHostSymlinkIsRejectedWithoutSpawning() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("crow-1571-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        let grokHome = root.appendingPathComponent(".grok")
+        let downloads = grokHome.appendingPathComponent("downloads")
+        let grokBin = grokHome.appendingPathComponent("bin")
+        let localBin = root.appendingPathComponent(".local/bin")
+        let versions = root.appendingPathComponent(".local/share/cursor-agent/versions/2026.10.22-27dcf5f")
+        for dir in [downloads, grokBin, localBin, versions] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let hostBinary = downloads.appendingPathComponent("agent-host-2.0.7-macos-aarch64")
+        let legacyBinary = versions.appendingPathComponent("cursor-agent")
+        for file in [hostBinary, legacyBinary] {
+            fm.createFile(atPath: file.path, contents: Data("#!/bin/sh\n".utf8),
+                          attributes: [.posixPermissions: 0o755])
+        }
+        try fm.createSymbolicLink(atPath: grokBin.appendingPathComponent("agent-host").path,
+                                  withDestinationPath: "../downloads/agent-host-2.0.7-macos-aarch64")
+        let switched = localBin.appendingPathComponent("cursor-agent").path
+        try fm.createSymbolicLink(atPath: switched,
+                                  withDestinationPath: grokBin.appendingPathComponent("agent-host").path)
+        let legacy = localBin.appendingPathComponent("agent").path
+        try fm.createSymbolicLink(atPath: legacy, withDestinationPath: legacyBinary.path)
+
+        #expect(CursorAgent.linksToGrokAgentHost(switched))
+        #expect(!CursorAgent.linksToGrokAgentHost(legacy))
+        #expect(!CursorAgent.linksToGrokAgentHost(legacyBinary.path))
+
+        let runner = FakeProbeRunner(outputs: [
+            "--help": Self.cursorHelp, "--version": "2026.10.22-27dcf5f",
+        ])
+        let verdict = await CursorAgent(probeRunner: runner).identityVerdict(atPath: switched)
+        guard case .rejected(let reason?) = verdict else {
+            Issue.record("expected a rejection with a reason"); return
+        }
+        #expect(reason.contains("agent-host"))
+        #expect(runner.probed.value.isEmpty)
+    }
+
+    /// The reason must never suggest pinning the switched binary: a pin skips
+    /// the probe and would launch Grok with Cursor's flags.
+    @Test func grokReasonNamesTheSwitchBackCommand() {
+        let reason = CursorAgent.grokBuildReason("x")
+        #expect(reason.contains("`cursor-agent update --channel cursor`"))
+        #expect(reason.contains("legacy Cursor build"))
+    }
+
+    /// The Grok-only markers must be absent from real Cursor help, or the
+    /// exclusion would grey out every genuine install.
+    @Test func grokMarkersNeverAppearInRealCursorHelp() {
+        let help = Self.cursorHelp.lowercased()
+        for marker in CursorAgent.grokBuildHelpMarkers {
+            #expect(!help.contains(marker), "Grok marker \(marker) appears in Cursor's --help")
+        }
     }
 
     /// Every marker must be present in the real Cursor help — a marker that

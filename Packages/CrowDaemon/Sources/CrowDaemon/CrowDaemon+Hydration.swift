@@ -53,7 +53,10 @@ extension CrowDaemon {
             case .unavailableNotFound:
                 AgentRegistry.shared.registerKnown(agent, available: false)
                 log("\(agent.displayName) agent not found on PATH — shown disabled in the picker")
-            case .unavailableFailedProbe(let path):
+            case .unavailableFailedProbe(let path, let reason?):
+                AgentRegistry.shared.registerKnown(agent, available: false)
+                log("\(agent.displayName) binary at \(path) is not \(agent.displayName): \(reason) — shown disabled")
+            case .unavailableFailedProbe(let path, nil):
                 AgentRegistry.shared.registerKnown(agent, available: false)
                 log("\(agent.displayName) binary at \(path) failed the identity probe (likely a different tool sharing the name) — shown disabled; pin the real path via defaults.binaries.\(agent.kind.rawValue)")
             case .available(let path, _):
