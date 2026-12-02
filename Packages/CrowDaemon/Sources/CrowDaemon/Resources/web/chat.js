@@ -758,12 +758,15 @@ function chatCopyButton(className, label, getText) {
 // Listen (#1488): read an assistant bubble aloud with the browser's Web Speech
 // API: on the device, with no server, key or cost. One bubble speaks at a
 // time, and switching session or view, or leaving Chat, cancels it
-// (applyChatView). No `voice` is set, so the system default speaks; that
-// honours the enhanced / premium voices a user downloaded on iOS and macOS,
-// and means the asynchronously loaded voice list (`voiceschanged`) can't race
-// us. Spoken notifications (notifications.js crowVoice) share the one
-// speechSynthesis queue: a notification line waits behind a reply, and Stop
-// cancels anything queued.
+// (applyChatView). It speaks with the voice, rate and volume picked in
+// Settings → Notifications (#1549), through crowVoice.resolveSettings
+// (notifications.js), so a reply and the notification line after it sound like
+// one speaker. The voice is resolved as each reply starts, so a voice list that
+// loaded late and a setting changed since the last reply both apply. With no
+// voice picked, or one this device lacks, no `voice` is set and the system
+// default speaks, including the enhanced / premium voices a user downloaded on
+// iOS and macOS. Spoken notifications share the one speechSynthesis queue: a
+// notification line waits behind a reply, and Stop cancels anything queued.
 // ---------------------------------------------------------------------------
 // Chrome's Google voices silently stop a single utterance after ~15s, so a
 // reply is queued as chunks of at most this many characters (~12s of speech).
@@ -897,8 +900,15 @@ function startChatSpeech(btn, body) {
   if (!chunks.length) return false;
   const synth = window.speechSynthesis;
   const run = { btn, utterances: [] };
+  // One voice for the whole reply, read from the live settings now.
+  const cv = window.crowVoice;
+  const voice = cv && cv.resolveSettings ? cv.resolveSettings() : null;
   try {
-    for (const c of chunks) run.utterances.push(new window.SpeechSynthesisUtterance(c));
+    for (const c of chunks) {
+      const u = new window.SpeechSynthesisUtterance(c);
+      if (voice) cv.apply(u, voice);
+      run.utterances.push(u);
+    }
   } catch (_) { return false; }
   // The run ends without a cancel when its last chunk ends (then the next
   // auto-read reply starts), or when someone else cancelled the queue (a

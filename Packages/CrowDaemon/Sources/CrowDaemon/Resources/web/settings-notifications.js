@@ -318,7 +318,7 @@
       S.markDirty();
     };
     return S.field('Voice', sel,
-      'Voices come from this device (macOS: System Settings → Accessibility → Spoken Content to add more). Each device that has Crow open speaks with its own voices.');
+      'Voices come from this device (macOS: System Settings → Accessibility → Spoken Content to add more). Each device that has Crow open speaks with its own voices. Chat’s Listen, Auto-read and Follow read replies with this voice, rate and volume too.');
   }
   function voiceGlobalSection(body, n) {
     body.appendChild(S.group('Voice'));

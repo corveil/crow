@@ -425,6 +425,28 @@ const crowVoice = (() => {
       || voices.find((v) => v.name.toLowerCase() === lower) || null;
   }
   const clamp = (v, lo, hi, d) => (typeof v === 'number' && isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
+  // The voice, rate and volume to speak with, from { voiceName, rate, volume }.
+  // A name that matches nothing re-reads the list once: some browsers fill
+  // getVoices() without firing voiceschanged. Still no match, or no name, means
+  // no `voice`: the system default speaks, including the enhanced / premium
+  // voice a user set as the default on iOS and macOS.
+  function resolve(opts) {
+    opts = opts || {};
+    let voice = pickVoice(opts.voiceName);
+    if (!voice && opts.voiceName && synth) {
+      try { voices = synth.getVoices() || voices; } catch (_) { /* keep the old list */ }
+      voice = pickVoice(opts.voiceName);
+    }
+    return { voice, rate: clamp(opts.rate, 0.5, 2, 1), volume: clamp(opts.volume, 0, 1, 1) };
+  }
+  // Set a resolved voice on one utterance. `voice` / `lang` only when a voice
+  // matched; rate and volume always.
+  function apply(u, r) {
+    if (r.voice) { u.voice = r.voice; u.lang = r.voice.lang; }
+    u.rate = r.rate;
+    u.volume = r.volume;
+    return u;
+  }
   let inFlight = 0;
   // Chrome refuses speak() ('not-allowed') until the page has had a user
   // gesture. Once refused, report "blocked" so callers fall back to the chime
@@ -441,10 +463,7 @@ const crowVoice = (() => {
     if (inFlight >= 4 && !opts.force) return false;
     let u;
     try { u = new SpeechSynthesisUtterance(String(text)); } catch (_) { return false; }
-    const v = pickVoice(opts.voiceName);
-    if (v) { u.voice = v; u.lang = v.lang; }
-    u.rate = clamp(opts.rate, 0.5, 2, 1);
-    u.volume = clamp(opts.volume, 0, 1, 1);
+    apply(u, resolve(opts));
     inFlight++;
     const done = () => { inFlight = Math.max(0, inFlight - 1); };
     u.onend = done;
@@ -467,10 +486,21 @@ const crowVoice = (() => {
     voices: () => voices.slice(),
     onVoices(f) { listeners.push(f); },
     speak,
+    resolve,
+    apply,
+    // Settings → Notifications' voice, read live: chat speech (chat.js) uses
+    // it too, so a reply and the notification after it sound like one speaker.
+    resolveSettings: () => resolve(notificationVoiceOpts()),
     cancel() { if (synth) { try { synth.cancel(); } catch (_) {} } inFlight = 0; },
   };
 })();
 window.crowVoice = crowVoice;
+
+// The voice settings from Settings → Notifications, as crowVoice options.
+function notificationVoiceOpts() {
+  const N = uiConfig.notifications || {};
+  return { voiceName: N.voiceName, rate: N.voiceRate, volume: N.voiceVolume };
+}
 
 // Session names are slugs ("crow-1078-fix-tab"); read them as words.
 function speakable(s) {
@@ -554,7 +584,7 @@ function flushVoiceQueue() {
     groups.get(it.event).push(it.text);
   }
   const N = uiConfig.notifications || {};
-  const opts = { voiceName: N.voiceName, rate: N.voiceRate, volume: N.voiceVolume };
+  const opts = notificationVoiceOpts();
   for (const [event, texts] of groups) {
     let line;
     if (texts.length >= 3) {
@@ -588,12 +618,11 @@ function playEventSoundUngated(event, name) {
 // Bypasses gating/dedup (but uses the configured voice/rate/volume).
 window.crowTestVoice = function (event, key) {
   const k = key || (sessions[0] && sessions[0].id) || 'test';
-  const N = uiConfig.notifications || {};
   const evs = event ? [event] : ALL_EVENTS;
   for (const ev of evs) {
     const text = renderVoiceTemplate(voiceConfigFor(ev).template, voiceContext(ev, k));
     console.log('[crowVoice] test', ev, '→', JSON.stringify(text));
-    crowVoice.speak(text, { voiceName: N.voiceName, rate: N.voiceRate, volume: N.voiceVolume, force: true });
+    crowVoice.speak(text, Object.assign(notificationVoiceOpts(), { force: true }));
   }
 };
 // Settings preview: render a template against the selected (or first) session.
