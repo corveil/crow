@@ -290,6 +290,32 @@ struct UsageLimitMonitorTests {
         #expect(limit.resetsAt == Self.iso("2026-12-02T23:06:00Z"))
     }
 
+    /// Review of #1581: Codex leaves the banner up until the next turn. Read
+    /// after 6:06 PM its bare time rolls to tomorrow, which must not put the
+    /// limit back once its reset has passed: the held prompt goes out.
+    @Test func aPaneBannerLeftUpPastItsResetStaysCleared() {
+        let f = fixture(conversationID: nil)
+        f.rig.hasRollout = false
+        f.rig.pane = """
+            › Fix the build
+
+            ■ You’ve hit your usage limit. Try again at 6:06 PM.
+
+            › Ask Codex to do anything
+            """
+        f.monitor.tick()
+        #expect(f.state.usageLimit?.resetsAt == Self.iso("2026-12-02T23:06:00Z"))
+        f.coordinator.handle([f.failingChecks()])
+
+        f.rig.now = Self.iso("2026-12-02T23:07:00Z")
+        f.monitor.tick()
+        f.rig.now = Self.iso("2026-12-02T23:07:10Z")
+        f.monitor.tick()
+        #expect(f.state.usageLimit == nil)
+        #expect(f.state.activityState == .idle)
+        #expect(f.rig.delivered.count == 1)
+    }
+
     @Test func paneConversationAboutLimitsDoesNotFlipTheState() {
         let f = fixture(conversationID: nil)
         f.rig.hasRollout = false
@@ -411,19 +437,39 @@ struct UsageLimitMonitorTests {
         f.monitor.tick()
         #expect(f.rig.delivered.count == 1)
 
-        // The probe hits the limit again: held, and the next probe waits for
-        // the next step of the backoff (measured from the new limit).
+        // Review of #1581: the probe hits the limit again. It's held, and the
+        // backoff moves on instead of restarting: the next probe is 15 minutes
+        // after the first limit, not 5 after this one. A tick while the probe's
+        // turn runs (the rollout shows it started) doesn't reset it either.
+        f.rig.rollout += "\n" + #"{"timestamp":"2026-12-02T19:54:31Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t2"}}"#
+        f.rig.now = Self.iso("2026-12-02T19:54:31Z")
+        f.monitor.tick()
         f.rig.rollout += "\n" + Self.turn(
             "t2", startedAt: "2026-12-02T19:54:31Z", endedAt: "2026-12-02T19:54:32Z", limitResetsAt: 0)
         f.rig.now = Self.iso("2026-12-02T19:54:40Z")
         f.monitor.tick()
         #expect(f.coordinator.held[f.session.id]?.count == 1)
-        f.rig.now = Self.iso("2026-12-02T19:58:00Z")
-        f.monitor.tick()
+        #expect(f.state.usageLimit != nil)
+        for minute in ["19:59:40", "20:04:00"] {
+            f.rig.now = Self.iso("2026-12-02T\(minute)Z")
+            f.monitor.tick()
+        }
         #expect(f.rig.delivered.count == 1)
-        f.rig.now = Self.iso("2026-12-02T19:59:40Z")
+        f.rig.now = Self.iso("2026-12-02T20:04:20Z")
         f.monitor.tick()
         #expect(f.rig.delivered.count == 2)
+
+        // It fails again: the next step is 35 minutes after the first limit.
+        f.rig.rollout += "\n" + Self.turn(
+            "t3", startedAt: "2026-12-02T20:04:21Z", endedAt: "2026-12-02T20:04:22Z", limitResetsAt: 0)
+        f.rig.now = Self.iso("2026-12-02T20:04:30Z")
+        f.monitor.tick()
+        f.rig.now = Self.iso("2026-12-02T20:24:00Z")
+        f.monitor.tick()
+        #expect(f.rig.delivered.count == 2)
+        f.rig.now = Self.iso("2026-12-02T20:24:20Z")
+        f.monitor.tick()
+        #expect(f.rig.delivered.count == 3)
     }
 
     @Test func probeScheduleBacksOffThenSettlesHourly() {

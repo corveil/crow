@@ -108,6 +108,10 @@ public final class UsageLimitMonitor {
     private var lastApplied: [UUID: AgentUsageLimit] = [:]
     /// Probes made for the current limit without a reset time.
     private var probes: [UUID: Int] = [:]
+    /// When the backoff started: the first limit's `detectedAt`. A probe that
+    /// hits the limit again is a new turn (a new limit) but the same backoff,
+    /// so the schedule keeps counting from here.
+    private var probeAnchor: [UUID: Date] = [:]
     private var pickerDismissals: [UUID: Int] = [:]
     private var loop: Task<Void, Never>?
 
@@ -194,6 +198,7 @@ public final class UsageLimitMonitor {
     private func forget(_ id: UUID) {
         lastApplied[id] = nil
         probes[id] = nil
+        probeAnchor[id] = nil
         pickerDismissals[id] = nil
     }
 
@@ -258,7 +263,12 @@ public final class UsageLimitMonitor {
                 CrowLog.info("[UsageLimit] session=\(sessionID.uuidString) cleared: the agent ran again (\(current.source.rawValue))")
                 Self.endLimit(on: state)
             }
-            probes[sessionID] = nil
+            // A probe's own turn shows as running before it fails or settles:
+            // keep the backoff until the probe is confirmed.
+            if autoRespond?.inFlightDeliveredAt(sessionID: sessionID) == nil {
+                probes[sessionID] = nil
+                probeAnchor[sessionID] = nil
+            }
             pickerDismissals[sessionID] = nil
         case .limited(let reading):
             // Over already (a past turn's limit read back after a restart):
@@ -270,6 +280,11 @@ public final class UsageLimitMonitor {
             let previous = lastApplied[sessionID]
             let isNew = previous.map { !$0.isSameLimit(as: reading) } ?? true
             let limit = isNew ? reading : previous!
+            // The kept reading can be past its reset even when the fresh one
+            // isn't: a pane banner's bare "6:06 PM" read after 6:06 PM rolls to
+            // tomorrow. Codex leaves the banner up until the next turn, which
+            // the held prompt starts, so a limit over by time stays cleared.
+            if Self.isOver(limit, at: now) { return }
             // A prompt the agent accepted after the limit was hit means it is
             // running again (the rollout shows the new turn on the next pass).
             // Anything else that cleared the limit (a relaunch, `SessionStart`,
@@ -281,8 +296,16 @@ public final class UsageLimitMonitor {
             state.usageLimit = limit
             state.activityState = .waiting
             state.lastToolActivity = nil
-            if isNew {
+            // The probe Crow sent hit the limit again: a new turn, but the same
+            // backoff, so it moves on to the next step instead of restarting.
+            let probeFailed = isNew && limit.resetsAt == nil && probes[sessionID, default: 0] > 0
+                && autoRespond?.inFlightDeliveredAt(sessionID: sessionID).map { limit.detectedAt >= $0 } == true
+            if probeFailed {
+                pickerDismissals[sessionID] = nil
+                CrowLog.info("[UsageLimit] session=\(sessionID.uuidString) probe \(probes[sessionID, default: 0]) hit the usage limit again; backing off")
+            } else if isNew {
                 probes[sessionID] = nil
+                probeAnchor[sessionID] = limit.detectedAt
                 pickerDismissals[sessionID] = nil
                 let until = limit.resetsAt.map { ISO8601DateFormatter().string(from: $0) } ?? "unknown"
                 CrowLog.info("[UsageLimit] session=\(sessionID.uuidString) at its usage limit (\(limit.source.rawValue)); resets \(until)")
@@ -368,14 +391,16 @@ public final class UsageLimitMonitor {
         }
     }
 
-    /// Whether the next backoff probe is due for a limit with no reset time.
+    /// Whether the next backoff probe is due for a limit with no reset time:
+    /// 5, 15, 35 and 75 minutes after the backoff started, then hourly.
     func probeDue(sessionID: UUID, limit: AgentUsageLimit, now: Date) -> Bool {
         let done = probes[sessionID, default: 0]
         var elapsed: TimeInterval = 0
         for step in 0...done {
             elapsed += Self.probeDelays[min(step, Self.probeDelays.count - 1)]
         }
-        return now >= limit.detectedAt.addingTimeInterval(elapsed)
+        let anchor = probeAnchor[sessionID] ?? limit.detectedAt
+        return now >= anchor.addingTimeInterval(elapsed)
     }
 
     // MARK: - Rollout reads
