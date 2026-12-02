@@ -342,16 +342,62 @@ that cannot be undone. `mark-in-review` is allowed, because the operator would m
 the same board move by hand and can reverse it.
 
 **Tool shape, as `add_todo` does it.** Each tool builds the RPC params from a fixed
-set of keys and never forwards the rest:
+set of keys and never forwards the rest. The keys, as proposed:
 
-- `send_prompt` takes a session id, not a `terminal_id`, and targets only that
-  session's managed agent terminal. `send` addresses any terminal by id, and a
-  session's other terminals are plain shells.
-- `send_prompt` and `answer_question` reject control characters, and the text is
-  submitted once: an embedded newline must not become a second submission.
-- `create_manager` never forwards `from_session`, as `add_todo` doesn't, so a remote
-  caller cannot borrow a Manager's workspace tag.
-- The batch variants (`batch-work-on-issues`, `batch-start-review`) are not exported.
+| Tool | Accepts | Forwards to the RPC |
+| --- | --- | --- |
+| `send_prompt` | `session_id`, `text` | `send` with the session's agent `terminal_id` (resolved by the tool), the marked text, `raw: true` |
+| `answer_question` | `session_id`, `tool_id`, `answers` (`selected`, `other`) | `answer-question`, as given |
+| `create_manager` | `name`, `workspace`, `agent_kind`, `prompt` | `create-manager`, as given, never `from_session` |
+| `start_work` | `url`, `explore` | `work-on-issue`. `explore` switches the typed line to `/crow-workspace --explore <url>` (`RPCHandlerSupport.swift:51-55`) |
+| `start_review` | `url` | `start-review` |
+| `set_session_status` | `session_id`, `status`, `move_ticket` | `set-status`; or `mark-in-review` when `status` is `inReview` and `move_ticket` is true |
+
+`create_manager` never forwarding `from_session` matches `add_todo`: a remote caller
+cannot borrow a Manager's workspace tag. The batch variants (`batch-work-on-issues`,
+`batch-start-review`) are not exported.
+
+**How `create-manager` delivers the prompt today**, so the guards below are written
+against the real path. The handler writes the prompt to the explore brief file and
+passes that file's contents to the agent as argv, shell-quoted with `printf %q`
+(`LifecycleRPCHandlers.swift:69-74`, `ShellLaunchArgs.swift:62-69`); it is never
+pasted. Every new extra Manager has a workspace tag (the handler throws rather than
+create an untagged one), and a resolved tag puts `ManagerWorkspaceBrief` in front of
+the caller's prompt, so the caller's text is the follow-up after a `---` line, not the
+start of the argv (`ManagerWorkspaceBrief.swift:60-63`). An extra Manager requested at
+the dev root runs in `{devRoot}/.crow/managers/<uuid>/` (`ManagerIdentity.resolvedCwd`),
+and Claude gets `--add-dir {devRoot}` to see the real tree. So the threat holds as
+stated: the spawned agent has the dev root's permissions, whatever its cwd.
+
+**What `send_prompt` must do that `send` doesn't.** `send` was built for the local
+CLI, and four of its behaviors would defeat the guards in decision 3:
+
+- **Escape rewriting.** Unless `raw: true`, `send` turns the two characters `\` `n`
+  into a real newline, and `\` `t` into a tab (`EngineTerminalRPCHandlers.swift:382-388`,
+  pinned by `SendDeliveryTests.cliSendRewritesLiteralEscapes`). A control-character
+  check on the MCP argument never sees them. `send_prompt` always passes `raw: true`,
+  and also rejects the literal `\n` and `\t` sequences, so a later change to the
+  default cannot reopen the hole.
+- **Delivery to a shell.** `TmuxInput.sendText` (`TmuxInput.swift:28-84`) bracket-pastes
+  only when the pane's application has turned on bracketed paste. A shell that hasn't
+  gets the bare text, and a trailing newline becomes Enter. The managed terminal *is*
+  a shell once the agent has exited; `crow send "claude --continue"` is the documented
+  recovery (`EngineTerminalRPCHandlers.swift:407-409`). On that pane, a line that
+  starts `[via MCP: …]` still runs whatever follows `;`, `|` or `&&`. So `send_prompt`
+  refuses unless Crow's agent state shows the agent running in that pane. v1 also
+  rejects embedded newlines and other control characters: the tool appends the one
+  Enter itself, so a pane that turns back into a shell between the check and the
+  paste gets one line, not several. Multi-line prompts wait until delivery can confirm
+  a bracketed paste.
+- **Launch rewriting.** `send` treats text that launches the agent's binary as an
+  agent launch. `commandLaunchesToken` matches the binary after `;`, `&&`, `||`, `|`
+  or `/` (`AgentLaunch.swift:99-102`). A match writes hook config, and for Claude with
+  a telemetry port it rewrites the payload to `export … && <text>`
+  (`AgentLaunch.swift:67-76`), so the delivered text no longer starts with the 3b
+  prefix. `send_prompt` skips launch detection entirely: MCP text is never a launch.
+- **Any terminal.** `send` addresses any terminal by id, and a session's other
+  terminals are plain shells. `send_prompt` takes a session id and resolves the
+  agent terminal itself.
 
 **stdio defaults.** CROW-1491 had `crow mcp serve` serve every scope, because its
 caller can already run `crow todo add`. The same argument holds for capability: the
@@ -379,26 +425,53 @@ whole-store rewrite for every prompt. Not links either: they are URLs the UI ren
 as clickable chips, and a prompt isn't one. Revisit a store-backed audit list if the
 operator wants one in Settings → Web access beside the grant.
 
-**3b. Mark the text as remote.** Every `send_prompt` text, every `answer_question`
-free-text answer and every `create_manager` prompt starts with a fixed prefix,
-`[via MCP: <label>] `. *Limits:* the agent and the operator can't tell remote
-text from the operator's own. It also neutralizes the `!` and `/` leaders, because
-the delivered text never starts with them. *Caveats, stated so nobody over-trusts
-it:* the marking is a label, not an authentication. Anyone typing locally can forge
-it, and it says nothing about whether the text is benign. For an OAuth grant, the
-`<label>` would be the client's `client_name`, which the client chose itself
-(`MCPOAuthGrant.clientName`), so it is sanitized (no control characters or brackets)
-and capped (32 characters), with the grant's short id after it. Option indices an
-`answer_question` selects carry no text and can't be marked; 3a covers them.
-`start_work` and `start_review` send no caller text: `start_work` types a fixed
-`/crow-workspace <url>` line, and `start_review` sends nothing. **Recommendation:**
-adopt.
+**3b. Mark the text as remote.** Caller text reaches the agent behind a fixed
+prefix, `[via MCP: <label>] `. *Limits:* the agent and the operator can't tell remote
+text from the operator's own. Where the text is pasted into a running agent, it also
+neutralizes the `!` and `/` leaders, because the delivered text never starts with
+them. That holds only on the delivery path decision 2 requires of `send_prompt`
+(`raw: true`, agent pane only, no launch rewriting). Where the marking goes, per tool:
+
+- `send_prompt`: the start of the pasted text.
+- `answer_question`, picker path: the start of the free-text `other`. Option indices
+  carry no text and can't be marked; 3a covers them.
+- `answer_question`, fallback path: the start of the **whole** composed message.
+  When the picker can't be driven, `AskUserQuestionDriver` dismisses it and pastes
+  `AskUserQuestionPicker.fallbackMessage`: one `Header: <option labels>, <other>`
+  line per question, where the header (or the question text, if the header is blank)
+  is whatever the session's agent wrote (`AskUserQuestionPicker.swift:478-484`,
+  `AskUserQuestionDriver.swift:146-149`). Marking only `other` would leave the
+  message starting with agent-chosen text. `cleanedOther` already turns control
+  characters in `other` into spaces (`AskUserQuestionPicker.swift:450-457`), so the
+  hole is the composed message, not a newline inside `other`. The alternative is for
+  the MCP path to fail instead of falling back; marking keeps the tool working when
+  the picker misbehaves, so it is the recommendation.
+- `create_manager`: the start of the caller's follow-up after the `---` line. The
+  argv starts with Crow's workspace brief, so there is no leader to neutralize here;
+  the marking is for attribution.
+- `start_work` and `start_review` carry no caller text: `start_work` types a fixed
+  `/crow-workspace [--explore] <url>` line, and `start_review` types nothing. 3g
+  covers what their URLs can point at.
+
+*Caveats, stated so nobody over-trusts it:* the marking is a label, not an
+authentication. Anyone typing locally can forge it, and it says nothing about whether
+the text is benign. For an OAuth grant, the `<label>` would be the client's
+`client_name`, which the client chose itself (`MCPOAuthGrant.clientName`), so it is
+sanitized (no control characters or brackets) and capped (32 characters), with the
+grant's short id after it. **Recommendation:** adopt.
 
 **3c. Rate limits per grant.** *Limits:* the blast radius of a leaked token, or of a
 client stuck in a loop: how many agents it can start and how many prompts it can
 send before the operator notices. It does not limit the first prompt.
-**Recommendation:** adopt, in memory, keyed by token or grant id, reset when `crowd`
-restarts. Starting values: `sessions:spawn` 3 calls per hour per grant;
+**Recommendation:** adopt, in memory, reset when `crowd` restarts, counted over a
+wall-clock window. The bucket is the **credential the operator approved**, not the
+token that arrived: an OAuth grant's id for every access token issued under it, and
+the minted token's id for a minted token. An OAuth refresh appends a new access-token
+record each time (`MCPOAuthStore.swift:279-292`), and the grant stays alive on a
+30-day rolling refresh, so a bucket keyed by access token would start over at every
+refresh and turn "per grant" into "per hour-long token". stdio is not limited: its
+caller can run `crow send` directly, so a limit there would gate nothing. Starting
+values: `sessions:spawn` 3 calls per hour per grant;
 `sessions:prompt` 30 per hour per grant and 6 per minute per target session. Over the
 limit, the tool returns an error that names the limit, so a client can tell it apart
 from a failure. `sessions:status` needs none.
@@ -409,12 +482,16 @@ can't be prompted over MCP". `Session.locked` exists (`Session.swift:59`, set by
 reaper. Reusing it would mean that locking a job session to keep it would also
 silently block it from MCP, and that a session couldn't be both kept and promptable.
 **Recommendation:** a new per-session setting, **not** `locked`. Working name:
-`mcpWritesBlocked`. It defaults to false. Set to true, it makes `send_prompt`,
-`answer_question` and `set_session_status` refuse that session. It is settable from
-the web UI and the CLI over the local socket only: no MCP scope may change it, or a
-`sessions:status` grant could unblock a session for a `sessions:prompt` grant.
-*Limits:* which running agents a valid token can reach. It is the operator's way to
-keep a sensitive session out of reach without revoking the grant.
+`mcpWritesBlocked`. It defaults to false. Set to true, it makes every MCP write
+that would type into that session refuse: `send_prompt`, `answer_question` and
+`set_session_status` on the session itself, and `start_work` when the flag is set on
+the **primary** Manager, because `start_work` types its `/crow-workspace` line into
+the primary (`BoardRPCHandlers.swift:106-111`). Without that last rule the flag
+would not keep remote text out of the one session 3e is protecting. It is settable
+from the web UI and the CLI over the local socket only: no MCP scope may change it,
+or a `sessions:status` grant could unblock a session for a `sessions:prompt` grant.
+*Limits:* which running agents a valid token can type into. It is the operator's way
+to keep a sensitive session out of reach without revoking the grant.
 
 **3e. Whether `send_prompt` may target the primary Manager.** **Recommendation: no.**
 `send_prompt` refuses the session `00000000-0000-0000-0000-000000000000`, and allows
@@ -425,7 +502,8 @@ and auto-respond all type into, so remote text landing in the middle of one of i
 turns derails work the operator is watching. `create_manager` gives remote
 orchestration a fresh Manager with its own context and sidebar row instead.
 `start_work` still types into the primary, as `work-on-issue` always has, but only a
-fixed-shape `/crow-workspace <url>` line built from a validated URL.
+fixed-shape `/crow-workspace [--explore] <url>` line built from a URL that 3g limits,
+and it honors the primary's 3d opt-out.
 
 **3f. A Crow-side confirmation before a spawned agent runs** (raised in #1496).
 *Limits:* every spawn, completely, at the cost of a tap. **Recommendation: not in
@@ -438,10 +516,14 @@ a grant is ever misused.
 only that the URL is a well-formed http(s) URL. The page at that URL becomes the
 spawned Manager's brief, so a caller who can pick the URL can pick the instructions.
 `start_review` runs in a review clone, which Crow already treats as untrusted
-content, so it is the least dangerous spawn. *Limits:* prompt injection through a
-page the caller controls. **Recommendation:** adopt. Both tools accept only
-issue and PR URLs on hosts and repositories that a configured workspace already
-tracks, and refuse anything else.
+content, so it is the least dangerous spawn. But `start-review` doesn't even check
+the URL's shape: `Session.parseReviewPR` accepts any slash-separated string that
+ends in an integer (`Session.swift:364-370`), and the clone runs `gh repo clone` on
+the `owner/repo` it extracts. *Limits:* prompt injection through a page the caller
+controls, and clones of repositories the operator never chose. **Recommendation:**
+adopt. Both tools accept only issue and PR URLs on hosts and repositories that a
+configured workspace already tracks, and refuse anything else. The check lives in
+the tools: neither RPC supplies it.
 
 ### 4. How #1496 (`todos:dispatch`) relates
 
@@ -454,11 +536,19 @@ with dev-root permissions and a brief built from a Scratch item's text.
 
 **Recommendation: (b).**
 
-**Why.** The power is the same. A holder of `todos:write` plus a separate
-`todos:dispatch` can write an item and then explore it, which is `create_manager`
-with a prompt in two calls. Two scope names for one capability would give the consent
-page two checkboxes that mean the same thing, and an operator who ticks one and not
-the other would believe they had drawn a line that isn't there. Folding also settles
+**Why, including what (b) gives up.** Dispatch-only is a real, narrower grant. The
+dispatch RPCs launch from an item already on the board (`TodoRPCHandlers.swift:125-155`),
+so a holder of `todos:dispatch` without `todos:write` cannot choose the brief's text;
+it can only start work the board already holds. Option (a) keeps that line, and
+under (b) a client that only needs "explore this item" must hold `sessions:spawn`,
+which also lets it `create_manager` with any text. The case for (b) anyway: the line
+holds only while no remote client can write items, and the client this amendment is
+for, the operator's Claude connector, holds `todos:write` precisely so it can
+capture. A grant with both is `create_manager` with a prompt in two calls (write an
+item, then explore it), so for that grant a separate `todos:dispatch` checkbox would
+draw a line that isn't there. One "can start agents" scope says what such a grant
+can do. If the approver expects dispatch-only clients, such as a bot that may only
+start work already triaged onto the board, (a) is the better choice. Folding also settles
 #1496's open question about quoting the item text: the item text is caller-supplied
 prompt text like any other, so it gets the 3b marking, and dispatch calls count
 against the 3c spawn limit. #1496's implementation stays its own ticket, and its
