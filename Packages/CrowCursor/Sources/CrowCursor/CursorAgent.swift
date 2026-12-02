@@ -307,12 +307,14 @@ public struct CursorAgent: CodingAgent {
     /// `grok 1.0.0` (grok-build's `agent`), whose help carries none of them. It
     /// offers `--always-approve` / `--allow` / `--deny` instead.
     ///
-    /// ⚠️ **Necessary, not sufficient** since Grok Build 2.0 (CROW-1571). The
-    /// unified Grok host that Cursor's `update --channel grok` installs also
-    /// knows `--trust`, `CURSOR_API_KEY` and `CURSOR_API_ENDPOINT`, so an OR
-    /// match alone would accept it. `identityVerdict` therefore lets any Grok
-    /// signal (`grokBuildHelpMarkers`, a `grok…` `--version`, an `agent-host`
-    /// symlink) win over these. ⚠️ Re-verify on each Cursor CLI baseline bump, alongside the
+    /// These alone already reject the Grok Build 2.0 host that Cursor's
+    /// `update --channel grok` installs. Live `agent-host 2.0.7 --help` lists none
+    /// of them (CROW-1571 review), but the rejection gives no reason.
+    /// `identityVerdict` adds Grok checks that run first and say *why*
+    /// (`agent-host` symlink, `grokBuildHelpMarkers`), and keeps a `grok…`
+    /// `--version` backstop. The binary does contain `--trust` and
+    /// `CURSOR_API_KEY` as strings (in its docs and subcommands), so a future help
+    /// text could share these markers. ⚠️ Re-verify on each Cursor CLI baseline bump, alongside the
     /// launch flags in `CursorLaunchArgs` (they're the same upstream surface).
     /// If a rewrite ever drops all of them, the user's escape hatch is an
     /// explicit `defaults.binaries.cursor` pin, which bypasses this probe.
@@ -324,13 +326,14 @@ public struct CursorAgent: CodingAgent {
     /// identity-probes for. Any one in `--help` means the binary is Grok Build,
     /// whatever Cursor markers it also prints (CROW-1571).
     ///
-    /// Needed because the Cursor markers are OR-matched and Grok shares some of
-    /// them. Grok Build 2.0 (the "unified" host Cursor's `update --channel grok`
-    /// switches to) prints `--trust` and reads `CURSOR_API_KEY` /
-    /// `CURSOR_API_ENDPOINT`. Without this exclusion it would pass as Cursor and
-    /// then die on `--approve-mcps`, which it doesn't have. Checked negative
-    /// against legacy `cursor-agent 2026.10.22-27dcf5f --help` (none of these);
-    /// present in `grok 1.0.67 --help` and in the `agent-host 2.0.7` binary.
+    /// Live `agent-host 2.0.7 --help` (the "unified" host Cursor's
+    /// `update --channel grok` switches to) lists all four, and none of
+    /// Cursor's markers. So the plain marker probe already rejects it, but with no
+    /// reason. This check rejects it *as Grok Build*, so the boot log can name
+    /// the switch-back command. Because it runs before the Cursor markers, it
+    /// also wins if Grok's help ever shares one of them. Checked negative against
+    /// legacy `cursor-agent 2026.10.22-27dcf5f` and `2026.12.01-2cce722`
+    /// `--help`; present in `grok 1.0.67 --help`.
     static let grokBuildHelpMarkers = [
         "--prompt-file", "--prompt-json", "--permission-mode", "--always-approve",
     ]
@@ -367,7 +370,10 @@ public struct CursorAgent: CodingAgent {
     ///    starts with `grok` (case-insensitive) is Grok Build. Legacy Cursor
     ///    prints a bare build stamp (`2026.10.22-27dcf5f`). Cursor's own switch
     ///    code accepts an agent-host only when its `--version` reads
-    ///    `grok <v> (<hash>) [unified]`, so this is the definitive check. A
+    ///    `grok <v> (<hash>) [unified]` (live 2.0.7:
+    ///    `grok 2.0.7 (11c359439e88, public 1.0.98) [unified]`). This is a
+    ///    backstop for a Grok help text that shares Cursor's markers and carries
+    ///    no Grok-only flag. 2.0.7's top-level help is not such a text. A
     ///    `--version` that fails or times out isn't evidence of Grok, so the
     ///    `--help` verdict stands.
     ///

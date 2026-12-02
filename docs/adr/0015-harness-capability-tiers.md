@@ -554,16 +554,22 @@ deliberate, documented gaps (full grid in the
 > **Grok Build 2.0**. `cursor-agent update --channel grok` (or a background
 > switch Cursor runs without asking, behind a server-side gate) repoints
 > `~/.local/bin/agent`, `grok` and usually `cursor-agent` at Grok's
-> `$GROK_HOME/bin/agent-host`. That host shares `--trust`, `CURSOR_API_KEY`
-> and `CURSOR_API_ENDPOINT` with Cursor, which are three of the four OR-matched
-> identity markers, so CROW-989's probe would pass it. It has no
-> `--approve-mcps`, so the launch would then fail on parse.
+> `$GROK_HOME/bin/agent-host`. Its live 2.0.7 `--help` lists Grok's flags
+> (`--prompt-file`, `--prompt-json`, `--permission-mode`, `--always-approve`)
+> and none of Cursor's four markers, so CROW-989's probe already rejects it.
+> But the rejection is the generic "failed the identity probe; pin the real
+> path" line. That line is wrong advice here: pinning the switched binary skips
+> the probe and launches Grok with Cursor's `--approve-mcps`, which it lacks.
+> The binary does carry `--trust` and `CURSOR_API_KEY` as strings (docs,
+> subcommands), so a later help text could share Cursor's markers.
 >
 > **Decision: detect, don't emulate.** `CursorAgent.identityVerdict` rejects a
 > binary as Grok Build when it links to `agent-host…`, when its `--help` lists
 > a Grok-only flag (the `GrokAgent` marker set), or when its `--help` looks like
 > Cursor but its `--version` starts with `grok`. Any Grok signal beats the
-> Cursor markers. Cursor then shows disabled, and the boot log carries a reason
+> Cursor markers. The `--version` check is a backstop for a help text that
+> shares Cursor's markers; 2.0.7's top-level help is not such a text. Cursor
+> then shows disabled, and the boot log carries a reason
 > naming `cursor-agent update --channel cursor`. That reason travels as
 > `AgentAvailability.unavailableFailedProbe(reason:)` through a new
 > `CodingAgent.identityVerdict` seam, which defaults to the `Bool` probe for
@@ -580,11 +586,15 @@ deliberate, documented gaps (full grid in the
 > The bundle shows the symlink layout, the `grok-switch.json` record, the
 > background switch and its opt-out file, the switch-back command, and the
 > host `--version` format Cursor itself enforces
-> (`grok <v> (<hash>) [unified]`). Static only: the strings of the `agent-host`
-> **2.0.7** binary from the `x.ai/cli/unified` feed (checksum and Team ID
-> matched). It was not executed. **Needs a live check:** the real `--help` and
-> `--version` of a switched `cursor-agent`, and whether `GrokAgent`'s flags
-> drive a 2.0 host. The operator's install was not switched to get them.
+> (`grok <v> (<hash>) [unified]`). **Live (PR #1577 review):** a switched
+> `cursor-agent` that execs `agent-host` 2.0.7 prints
+> `grok 2.0.7 (11c359439e88, public 1.0.98) [unified]` for `--version`. Its
+> `--help` is as described above, and also lists the flags `GrokLaunchArgs`
+> passes (`--always-approve`, `--prompt-file`, `--deny`, `-c`/`--continue`).
+> A leftover Cursor CLI `2026.12.01-2cce722` prints a bare stamp and keeps all
+> four Cursor markers, so it stays Cursor. **Still open:** whether a Grok
+> session launched by `GrokAgent` behaves correctly end to end on a 2.0 host.
+> The operator's install was not switched by this PR.
 > Every `cursor.com/docs/cli*`, `/docs/hooks`, run-modes and permissions link
 > this ADR and the matrix cite now 308-redirects to `docs.grok.com/build/…`.
 > They are kept as the record of what was read at the time.

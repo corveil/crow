@@ -637,11 +637,13 @@ struct CursorAgentTests {
 
     /// The `--version` line Cursor's own switch code demands of the Grok host
     /// (`^grok (\S+) \([^)]*\) \[unified\]$`), with the build stamp from the
-    /// `agent-host 2.0.7` binary. Synthetic: the binary wasn't run.
+    /// `agent-host 2.0.7` binary. Matches the live 2.0.7 `--version`.
     private static let grokUnifiedVersion = "grok 2.0.7 (11c359439e88, public 1.0.98) [unified]"
 
     /// A Grok-channel `cursor-agent` whose `--help` carries **only** markers it
-    /// shares with Cursor (`--trust`, `CURSOR_API_KEY`). The OR-matched markers
+    /// shares with Cursor (`--trust`, `CURSOR_API_KEY`). Hypothetical: live
+    /// 2.0.7 top-level help lists Grok-only flags instead (the case below), but
+    /// the binary carries these strings, so a later help could. The OR-matched markers
     /// pass it; the `--version` line has to win.
     @Test func grokChannelCursorAgentIsRejectedByVersion() async {
         let sharedOnlyHelp = """
