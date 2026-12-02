@@ -4,9 +4,10 @@ import Foundation
 ///
 /// Deliberately coarse and deliberately short. Four scopes read: sessions, the
 /// ticket/review boards, the Scratch list, and what agents said and did
-/// (`transcripts:read`, CROW-1559). One scope writes: `todos:write`,
-/// which adds a Scratch item and nothing else (CROW-1491, ADR 0019 amendment).
-/// There is no `prompt:send`, no `sessions:write`, no `todos:dispatch` and no
+/// (`transcripts:read`, CROW-1559). Two scopes write: `todos:write`, which adds
+/// a Scratch item and nothing else (CROW-1491), and `sessions:prompt`, which
+/// types into an agent that is already running (CROW-1562), each under its own
+/// ADR 0019 amendment. There is no `sessions:write`, no `todos:dispatch` and no
 /// `admin` — not "not yet implemented" but *not defined*, so a token cannot name
 /// a capability the server might later grow into. Adding a scope, and above all
 /// a write scope, is a decision someone has to make in this file.
@@ -37,6 +38,18 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
     /// page never pre-ticks it (``requiresExplicitConsent``), and existing
     /// tokens and grants never gain it.
     case transcriptsRead = "transcripts:read"
+    /// Type text into a session's running agent: `send_prompt` and
+    /// `answer_question` (CROW-1562, ADR 0019 "session writes over MCP").
+    ///
+    /// The most dangerous scope MCP carries: the agent runs with dev-root
+    /// permissions, so one prompt from a holder can do anything the operator's
+    /// shell can. It is never pre-ticked on the consent page, a minted token
+    /// carrying it must expire (``requiresExpiry``), and `crow mcp serve`
+    /// serves it only when named (``servedByDefaultOverStdio``). Every call
+    /// also goes through crowd's MCP write guard: an audit line, a remote
+    /// marker on the text, a per-grant rate limit, the session's MCP opt-out,
+    /// and a check that the agent owns its pane.
+    case sessionsPrompt = "sessions:prompt"
 
     /// Whether holding this scope lets a caller change Crow. The consent page
     /// never pre-ticks a write scope, and `MCPLedgerExportTests` requires a write
@@ -44,8 +57,31 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
     public var isWrite: Bool {
         switch self {
         case .sessionsRead, .boardRead, .todosRead, .transcriptsRead: false
-        case .todosWrite: true
+        case .todosWrite, .sessionsPrompt: true
         }
+    }
+
+    /// Whether a token carrying this scope must expire: `crow mcp token mint
+    /// --no-expiry` (and the Settings "Never expires" choice) refuse it. True
+    /// for the scopes that reach an agent (ADR 0019, CROW-1561 decision 1). A
+    /// minted token is a string pasted into another service; one that reaches
+    /// an agent gets the expiry an OAuth grant already has.
+    public var requiresExpiry: Bool {
+        self == .sessionsPrompt
+    }
+
+    /// Whether `crow mcp serve` serves this scope when no `--scope` is given.
+    /// False for the scopes that reach an agent (ADR 0019, CROW-1561 decision
+    /// 2): a stdio client is an LLM application that may be reading untrusted
+    /// mail or web pages when it decides to call a tool, so the default is what
+    /// a casually configured client gets, and naming the scope costs one flag.
+    public var servedByDefaultOverStdio: Bool {
+        !requiresExpiry
+    }
+
+    /// What `crow mcp serve` serves with no `--scope`.
+    public static var stdioDefault: Set<MCPScope> {
+        Set(allCases.filter(\.servedByDefaultOverStdio))
     }
 
     /// Whether the operator has to tick this scope themselves on the OAuth
@@ -72,7 +108,8 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
         MCPScope(rawValue: raw.trimmingCharacters(in: .whitespaces))
     }
 
-    /// Every scope, as a set — what a local stdio caller gets by default.
+    /// Every scope, as a set. Not what `crow mcp serve` serves by default:
+    /// that is ``stdioDefault``.
     public static var all: Set<MCPScope> { Set(allCases) }
 }
 

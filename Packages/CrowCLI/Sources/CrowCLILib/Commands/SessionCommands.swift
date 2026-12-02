@@ -177,6 +177,33 @@ public struct SetLocked: ParsableCommand {
     }
 }
 
+/// Block or allow MCP writes into a session (CROW-1562, ADR 0019 CROW-1561
+/// 3d). No MCP tool can change this; only this verb and the web UI.
+public struct SetMCPWritesBlocked: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "set-mcp-writes-blocked",
+        abstract: "Block/allow MCP send_prompt and answer_question for a session",
+        discussion: """
+        With true, an MCP client holding sessions:prompt can't type into the \
+        session: send_prompt and answer_question refuse it. It doesn't touch \
+        `set-locked`, which only exempts a session from auto-cleanup.
+        """)
+    @Option(name: .long, help: "Session UUID") var session: String
+    @Argument(help: "Blocked state: true or false") var blocked: Bool
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(session, label: "session UUID")
+    }
+
+    public func run() throws {
+        let result = try rpc(
+            "set-mcp-writes-blocked", params: ["session_id": .string(session), "blocked": .bool(blocked)])
+        printJSON(result)
+    }
+}
+
 /// Deprecated alias for `set-locked` (renamed in CROW-573). Hidden from help but
 /// still accepted so existing scripts keep working.
 public struct SetPinned: ParsableCommand {

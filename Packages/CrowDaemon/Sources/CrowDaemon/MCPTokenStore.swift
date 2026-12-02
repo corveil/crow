@@ -93,17 +93,31 @@ enum MCPTokenStore {
         in records: [MCPTokenRecord],
         now: Date = Date()
     ) -> Set<MCPScope> {
-        guard !token.isEmpty else { return [] }
+        authenticate(token, in: records, now: now)?.scopes ?? []
+    }
+
+    /// The record a presented token matches and the scopes it confers now, or
+    /// nil when it matches none or confers nothing (expired, empty hash). The
+    /// record is what `/mcp` turns into an ``MCPCaller`` for the write guards
+    /// (CROW-1562): its id, grant id, name and prefix. Same constant-work loop
+    /// as ``scopes(for:in:now:)``.
+    static func authenticate(
+        _ token: String,
+        in records: [MCPTokenRecord],
+        now: Date = Date()
+    ) -> (record: MCPTokenRecord, scopes: Set<MCPScope>)? {
+        guard !token.isEmpty else { return nil }
         let candidate = hash(token)
-        var granted: Set<MCPScope> = []
+        var matched: (record: MCPTokenRecord, scopes: Set<MCPScope>)?
         for record in records {
             let matches = PasswordHash.constantTimeEqual(
                 Array(candidate.utf8), Array(record.hashB64.utf8))
             if matches {
-                granted = record.grantedScopes(now: now)
+                matched = (record, record.grantedScopes(now: now))
             }
         }
-        return granted
+        guard let matched, !matched.scopes.isEmpty else { return nil }
+        return matched
     }
 
     /// Extract the credential from an `Authorization` header.

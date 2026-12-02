@@ -291,7 +291,7 @@ console.log('\ncontext menu Lock — completed review (CROW-1304):');
   check('work session still offers Lock', work.some((it) => it.label === 'Lock'));
   const workLabels = work.filter((it) => !it.sep).map((it) => it.label);
   eq('work menu labels are unchanged', workLabels, [
-    'Pin to grid', 'Set org goal…', 'Mark as Completed', 'Lock', 'Switch agent…', 'Delete',
+    'Pin to grid', 'Set org goal…', 'Mark as Completed', 'Lock', 'Block MCP prompts', 'Switch agent…', 'Delete',
   ]);
   const calls = [];
   T.rpc = (method, params) => { calls.push({ method, params }); return Promise.resolve({}); };
@@ -300,6 +300,31 @@ console.log('\ncontext menu Lock — completed review (CROW-1304):');
   eq('Lock and Unlock call set-locked', calls, [
     { method: 'set-locked', params: { session_id: 'r-done', locked: true } },
     { method: 'set-locked', params: { session_id: 'r-arch', locked: false } },
+  ]);
+}
+
+console.log('\ncontext menu MCP prompts opt-out (CROW-1562):');
+{
+  const T = load();
+  const mcpItem = (its) => its.find((it) => /MCP prompts$/.test(it.label));
+  const work = T.sessionMenuItems(sess('w1', { kind: 'work', status: 'active' }));
+  check('work session offers Block MCP prompts', mcpItem(work)?.label === 'Block MCP prompts');
+  const blocked = T.sessionMenuItems(
+    sess('w2', { kind: 'work', status: 'active', mcp_writes_blocked: true }));
+  check('blocked session offers Allow MCP prompts', mcpItem(blocked)?.label === 'Allow MCP prompts');
+  const review = T.sessionMenuItems(sess('r1', { kind: 'review', status: 'active' }));
+  check('review session offers the switch', !!mcpItem(review));
+  const extra = T.sessionMenuItems(sess('m2', { kind: 'manager', is_primary_manager: false }));
+  check('extra Manager offers the switch', !!mcpItem(extra));
+  const primary = T.sessionMenuItems(sess('m1', { kind: 'manager', is_primary_manager: true }));
+  check('primary Manager offers the switch too (answer_question can reach it)', !!mcpItem(primary));
+  const calls = [];
+  T.rpc = (method, params) => { calls.push({ method, params }); return Promise.resolve({}); };
+  mcpItem(work).action();
+  mcpItem(blocked).action();
+  eq('the switch calls set-mcp-writes-blocked', calls, [
+    { method: 'set-mcp-writes-blocked', params: { session_id: 'w1', blocked: true } },
+    { method: 'set-mcp-writes-blocked', params: { session_id: 'w2', blocked: false } },
   ]);
 }
 

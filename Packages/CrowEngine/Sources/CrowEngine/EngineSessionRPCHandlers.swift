@@ -110,6 +110,8 @@ func makeEngineSessionHandlers(
                     "created_at": .string(fmt.string(from: s.createdAt)),
                     "updated_at": .string(fmt.string(from: s.updatedAt)),
                     "locked": .bool(s.locked),
+                    // The MCP write opt-out (CROW-1562).
+                    "mcp_writes_blocked": .bool(s.mcpWritesBlocked),
                     // Legacy alias (CROW-569 named this `pinned`); kept for
                     // one release so existing scripts keep working.
                     "pinned": .bool(s.locked),
@@ -175,6 +177,24 @@ func makeEngineSessionHandlers(
             let raw = params["agent_session"]?.stringValue
             return try await MainActor.run {
                 try AgentConversationRPC.findSession(agentSession: raw, in: capturedAppState.sessions)
+            }
+        },
+
+        // The per-session MCP opt-out (CROW-1562, ADR 0019 CROW-1561 3d).
+        // Reached by the CLI over the socket and the web UI over /rpc. No MCP
+        // tool calls it: the ledger row has no `mcp:` flag, and
+        // `MCPLedgerExportTests` pins that, so no grant can unblock a session.
+        "set-mcp-writes-blocked": { @Sendable params in
+            guard let idStr = params["session_id"]?.stringValue, let id = UUID(uuidString: idStr),
+                  let blocked = params["blocked"]?.boolValue else {
+                throw RPCError.invalidParams("session_id and blocked required")
+            }
+            return try await MainActor.run {
+                guard capturedAppState.sessions.contains(where: { $0.id == id }) else {
+                    throw RPCError.applicationError("Session not found")
+                }
+                capturedService.setMCPWritesBlocked(id: id, blocked: blocked)
+                return ["session_id": .string(idStr), "mcp_writes_blocked": .bool(blocked)]
             }
         },
 

@@ -574,6 +574,29 @@ struct MCPOAuthTests {
         }
     }
 
+    @Test("sessions:prompt is under Allow it to change, never pre-ticked, and in scopes_supported (CROW-1562)")
+    func consentNeverPreTicksPrompt() throws {
+        for requested: Set<MCPScope> in [[], [.sessionsPrompt], [.sessionsRead, .sessionsPrompt], MCPScope.all] {
+            let request = MCPOAuth.AuthorizationRequest(
+                client: client, redirectURI: client.redirectURIs[0], state: nil, codeChallenge: challenge,
+                requestedScopes: requested, resource: resource)
+            let html = MCPOAuthConsentPage.consent(request: request, consentID: "x")
+            #expect(html.contains(#"value="sessions:prompt">"#), "sessions:prompt is offered unticked")
+            #expect(!html.contains(#"value="sessions:prompt" checked"#))
+            let writeStart = try #require(html.range(of: "Allow it to change"))
+            let row = try #require(html.range(of: #"value="sessions:prompt""#))
+            #expect(row.lowerBound > writeStart.upperBound)
+            #expect(html.contains("runs with your permissions"))
+            // The closing hint must not contradict the checkbox above it.
+            #expect(!html.contains("can send a prompt"))
+            #expect(html.contains("lets the app type into your"))
+        }
+        let origin = try #require(MCPOAuthOrigin(scheme: "https", host: "crow.example.ts.net"))
+        #expect(origin.protectedResourceMetadata["scopes_supported"]?.arrayValue?
+            .contains(.string("sessions:prompt")) == true)
+        #expect(try MCPOAuth.parseScope("sessions:read sessions:prompt").get() == [.sessionsRead, .sessionsPrompt])
+    }
+
     @Test("transcripts:read is listed with the reads but never pre-ticked, even when asked for (CROW-1559)")
     func consentNeverPreTicksTranscripts() throws {
         for requested: Set<MCPScope> in [[], [.transcriptsRead], [.sessionsRead, .transcriptsRead], MCPScope.all] {

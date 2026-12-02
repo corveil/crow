@@ -32,10 +32,11 @@ import NIOCore
 ///
 /// ### What a token can reach
 ///
-/// Only `MCPToolCatalog` — a closed, read-only allowlist of five RPC methods. There
-/// is no passthrough, so the local-only surfaces (`gateway-*`, `web-password-*`,
-/// `mcp-token-*`, `run-setup`, `hook-event`, host-app open) are unreachable by
-/// construction rather than by a second denial list. `MCPLedgerExportTests` asserts
+/// Only `MCPToolCatalog` — a closed allowlist of RPC methods: reads, plus the writes
+/// ADR 0019's amendments name (see `docs/mcp.md`). There is no passthrough, so the
+/// local-only surfaces (`gateway-*`, `web-password-*`, `mcp-token-*`, `run-setup`,
+/// `hook-event`, host-app open) are unreachable by construction rather than by a
+/// second denial list. `MCPLedgerExportTests` asserts
 /// the export set and the local-only set are disjoint.
 enum MCPRoutes {
 
@@ -82,13 +83,17 @@ enum MCPRoutes {
                 return unauthorized("An Authorization: Bearer <token> header is required", origin: origin)
             }
             let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
-            let scopes = MCPTokenStore.scopes(for: presented, in: config.mcpTokens)
-            guard !scopes.isEmpty else {
+            guard let authenticated = MCPTokenStore.authenticate(presented, in: config.mcpTokens) else {
                 // One message for unknown, expired, and revoked. Distinguishing them
                 // would tell a probing caller whether a token was ever real.
                 return unauthorized(
                     "Invalid, expired, or revoked MCP token", origin: origin, invalidToken: true)
             }
+            let scopes = authenticated.scopes
+            // Who is calling, for the session-write guards (CROW-1562): the audit
+            // line, the remote marker and the rate limit, which is keyed on the
+            // OAuth grant (or minted token) rather than this hour-long token.
+            let caller = MCPCaller(record: authenticated.record)
 
             // 3. Body.
             guard let buffer = try? await request.body.collect(upTo: maxBodyBytes) else {
@@ -117,7 +122,7 @@ enum MCPRoutes {
             }
 
             // 5. Dispatch.
-            let outcome = await server.handle(mcpRequest, scopes: scopes) { method, params in
+            let outcome = await server.handle(mcpRequest, scopes: scopes, caller: caller) { method, params in
                 // Every method reaching here came from `MCPToolCatalog`, never from
                 // the wire. The synthetic id is required because the daemon's
                 // `JSONRPCRequest.id` is a non-optional Int; MCP correlates on its

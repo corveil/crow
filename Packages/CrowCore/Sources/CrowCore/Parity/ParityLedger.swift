@@ -130,8 +130,10 @@ public enum ParityLedger {
             RPCEntry(method: method, isWrite: true, coverage: .cli(path), mcp: mcp)
         }
 
-        public static func write(_ method: String, noCLI reason: String) -> RPCEntry {
-            RPCEntry(method: method, isWrite: true, coverage: .noCLI(reason: reason))
+        public static func write(
+            _ method: String, noCLI reason: String, mcp: MCPExposure = .none
+        ) -> RPCEntry {
+            RPCEntry(method: method, isWrite: true, coverage: .noCLI(reason: reason), mcp: mcp)
         }
     }
 
@@ -187,6 +189,10 @@ public enum ParityLedger {
         .read("find-session", cli: "find-session"),
         .write("set-status", cli: "set-status"),
         .write("set-locked", cli: "set-locked"),
+        // The per-session MCP opt-out (CROW-1562, ADR 0019 CROW-1561 3d). Never
+        // `mcp:`: no MCP scope may change it, or a grant could unblock a session
+        // for itself. `MCPLedgerExportTests` pins that.
+        .write("set-mcp-writes-blocked", cli: "set-mcp-writes-blocked"),
         .write("delete-session", cli: "delete-session"),
         .write("reorder-manager", cli: "reorder-manager"),
         .write("handoff-agent", cli: "handoff-agent"),
@@ -263,7 +269,9 @@ public enum ParityLedger {
             The web Chat view's question card (CROW-1512): types the operator's \
             answers to a Claude `AskUserQuestion` into the TUI picker. In a \
             terminal the operator answers the picker itself.
-            """),
+            """,
+            // MCP `answer_question` (CROW-1562), with the ADR 0019 CROW-1561 guards.
+            mcp: .write(scope: .sessionsPrompt)),
         // THROWAWAY SPIKE (CROW-1524, ADR 0033): Web Chat on the Claude Agent
         // SDK, off unless crowd starts with CROW_AGENT_SDK_SPIKE. Delete both
         // rows with the spike.
@@ -285,7 +293,9 @@ public enum ParityLedger {
         .write("recreate-terminal", cli: "recreate-terminal"),
         .write("relaunch-agent", cli: "relaunch-agent"),
         .write("rename-terminal", cli: "rename-terminal"),
-        .write("send", cli: "send"),
+        // MCP `send_prompt` (CROW-1562): the agent terminal only, with the ADR
+        // 0019 CROW-1561 guards and delivery rules (`mcp_origin`).
+        .write("send", cli: "send", mcp: .write(scope: .sessionsPrompt)),
 
         // Maintenance
         .write("launch-agent", cli: "launch-agent"),

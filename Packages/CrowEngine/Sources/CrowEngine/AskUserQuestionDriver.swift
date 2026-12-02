@@ -63,9 +63,21 @@ enum AskUserQuestionDriver {
     static let maxSteps = 80
     static let maxEscapes = 3
 
+    /// `fallbackPrefix` goes in front of the whole fallback message. MCP's
+    /// `answer_question` passes its remote marker (CROW-1562): the message
+    /// would otherwise start with a header the session's own agent wrote.
+    ///
+    /// `fallbackCheck`, when given, runs just before the fallback presses Esc
+    /// and again just before it pastes; a non-nil result is why the fallback
+    /// must stop, and the call fails with it. MCP passes its agent-pane and
+    /// opt-out checks here (CROW-1562): the picker may have run for a while,
+    /// and a pane that became a shell reads as "no picker", which is exactly
+    /// when the fallback would paste.
     static func answer(
-        terminalID: UUID, questions: [ChatQuestion], answers: [AskUserQuestionPicker.Answer], io: IO = .live
+        terminalID: UUID, questions: [ChatQuestion], answers: [AskUserQuestionPicker.Answer],
+        fallbackPrefix: String = "", fallbackCheck: (@MainActor @Sendable () -> String?)? = nil, io: IO = .live
     ) async throws -> Outcome {
+        let fallback = Fallback(prefix: fallbackPrefix, check: fallbackCheck)
         var expected = 0
         var started = false
         guard var screen = read(io, terminalID, questions) else {
@@ -81,7 +93,7 @@ enum AskUserQuestionDriver {
             case .fail(let reason):
                 // Never on screen, nothing pressed: leave the pane alone.
                 if !started && screen == .absent { throw Failure(message: reason) }
-                return try await fallBack(terminalID, questions, answers, reason: reason, io: io)
+                return try await fallBack(terminalID, questions, answers, reason: reason, fallback: fallback, io: io)
             case .step(let step):
                 do {
                     switch step.key {
@@ -89,20 +101,24 @@ enum AskUserQuestionDriver {
                     case .literal(let t): try io.typeText(terminalID, t)
                     }
                 } catch {
-                    return try await fallBack(terminalID, questions, answers, reason: "A key didn't reach the terminal: \(error)", io: io)
+                    return try await fallBack(
+                        terminalID, questions, answers, reason: "A key didn't reach the terminal: \(error)",
+                        fallback: fallback, io: io)
                 }
                 started = true
                 await io.sleep(keyGap)
                 guard let next = await waitFor(step.expect, terminalID, questions, answers, io) else {
                     return try await fallBack(
                         terminalID, questions, answers,
-                        reason: "The picker didn't respond as expected (\(describe(step.key))).", io: io)
+                        reason: "The picker didn't respond as expected (\(describe(step.key))).",
+                        fallback: fallback, io: io)
                 }
                 if case .left = step.expect { expected += 1 }
                 screen = next
             }
         }
-        return try await fallBack(terminalID, questions, answers, reason: "Too many key presses.", io: io)
+        return try await fallBack(
+            terminalID, questions, answers, reason: "Too many key presses.", fallback: fallback, io: io)
     }
 
     /// Nil when the pane can't be read: never mistaken for "no picker", so an
@@ -126,12 +142,27 @@ enum AskUserQuestionDriver {
         }
     }
 
+    /// What the caller adds to the fallback: a prefix for the message, and a
+    /// check that can stop it (see ``answer``).
+    private struct Fallback {
+        var prefix: String
+        var check: (@MainActor @Sendable () -> String?)?
+
+        @MainActor func refusal(_ reason: String, _ stage: String) -> Failure? {
+            guard let problem = check?() else { return nil }
+            return Failure(message: "\(reason) \(stage): \(problem)")
+        }
+    }
+
     /// Esc until the picker is gone, then send the answers as a message.
     private static func fallBack(
         _ id: UUID, _ questions: [ChatQuestion], _ answers: [AskUserQuestionPicker.Answer],
-        reason: String, io: IO
+        reason: String, fallback: Fallback, io: IO
     ) async throws -> Outcome {
         CrowLog.info("[AskUserQuestion] terminal=\(id): falling back to a message: \(reason)")
+        if let refused = fallback.refusal(reason, "Crow didn't dismiss the picker or send the answers") {
+            throw refused
+        }
         var closed = false
         for _ in 0..<maxEscapes {
             guard let screen = read(io, id, questions) else { await io.sleep(keyGap); continue }
@@ -143,7 +174,12 @@ enum AskUserQuestionDriver {
         guard closed else {
             throw Failure(message: "\(reason) Crow couldn't dismiss the picker either; answer it in the terminal.")
         }
-        let message = AskUserQuestionPicker.fallbackMessage(answers, for: questions)
+        // Checked again here, with no await between it and the paste: the Esc
+        // loop above waits on the screen.
+        if let refused = fallback.refusal(reason, "The picker was dismissed, but the answers were not sent") {
+            throw refused
+        }
+        let message = fallback.prefix + AskUserQuestionPicker.fallbackMessage(answers, for: questions)
         do {
             // Trailing newline = Enter after the bracketed paste, like `send`.
             try io.paste(id, message + "\n")

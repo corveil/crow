@@ -129,6 +129,17 @@ function prUrlForSession(s) {
   return live && live.url ? live.url : null;
 }
 
+// The per-session MCP opt-out (CROW-1562): an MCP client holding
+// sessions:prompt can't type into a session with this set. Only here and
+// `crow set-mcp-writes-blocked` change it; no MCP tool can.
+function mcpWritesMenuItem(s) {
+  const blocked = !!s.mcp_writes_blocked;
+  return {
+    label: blocked ? 'Allow MCP prompts' : 'Block MCP prompts',
+    action: () => sessionAction('set-mcp-writes-blocked', s.id, { blocked: !blocked }),
+  };
+}
+
 // Menu items mirror the desktop sessionContextMenu, gated by kind/status/provider/PR.
 function sessionMenuItems(s) {
   const items = [];
@@ -158,6 +169,9 @@ function sessionMenuItems(s) {
     if (!s.is_primary_manager) {
       items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
     }
+    // Every Manager gets the MCP opt-out (CROW-1562). send_prompt never
+    // reaches the primary, but answer_question can, so it needs the switch too.
+    items.push(mcpWritesMenuItem(s));
     items.push({ sep: true });
     items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
     return items;
@@ -172,6 +186,7 @@ function sessionMenuItems(s) {
       items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
     }
     items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
+    items.push(mcpWritesMenuItem(s));
     items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
     return items;
   }
@@ -187,6 +202,7 @@ function sessionMenuItems(s) {
   }
   if (hasPR) items.push({ label: 'Add label crow:merge to PR', action: () => sessionAction('add-merge-label', s.id) });
   items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
+  items.push(mcpWritesMenuItem(s));
   // Mid-session agent switch when credits run out (CROW-627).
   items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
   items.push({ sep: true });

@@ -45,6 +45,12 @@ enum MCPTokenRPC {
         if noExpiry, expiresInSeconds != nil {
             throw Invalid("no_expiry and expires_in_seconds are mutually exclusive")
         }
+        // A token that reaches an agent must expire (ADR 0019, CROW-1561
+        // decision 1). One rule for both doors: the CLI and Settings.
+        if noExpiry, let scope = scopes.sorted().first(where: \.requiresExpiry) {
+            throw Invalid(
+                "\(scope.rawValue) can't be minted without an expiry: a token that reaches an agent must expire. Drop --no-expiry, or use --expires-in")
+        }
         if let expiresInSeconds,
            expiresInSeconds < 1 || expiresInSeconds > MCPTokenWire.maxExpirySeconds {
             throw Invalid("expires_in_seconds must be between 1 and \(MCPTokenWire.maxExpirySeconds)")

@@ -86,15 +86,16 @@ struct MCPTokenWireTests {
 
     @Test("The scope vocabulary is exactly the set currently defined")
     func scopeVocabularyIsPinned() throws {
-        // No prompt:send, no sessions:write, no todos:dispatch, no admin — and
-        // adding one has to be a deliberate edit here, not a side effect of some
-        // other change. todos:write is the one write (CROW-1491).
+        // No sessions:write, no todos:dispatch, no admin — and adding one has
+        // to be a deliberate edit here, not a side effect of some other change.
+        // todos:write (CROW-1491) and sessions:prompt (CROW-1562) are the writes.
         #expect(Set(MCPScope.allCases.map(\.rawValue)) == [
-            "board:read", "sessions:read", "todos:read", "todos:write", "transcripts:read",
+            "board:read", "sessions:prompt", "sessions:read", "todos:read", "todos:write", "transcripts:read",
         ])
         #expect(try MCPTokenWire.parseScopes(["transcripts:read"]).get() == [.transcriptsRead])
-        #expect(MCPScope.allCases.filter(\.isWrite) == [.todosWrite])
+        #expect(MCPScope.allCases.filter(\.isWrite) == [.todosWrite, .sessionsPrompt])
         #expect(try MCPTokenWire.parseScopes(["todos:write"]).get() == [.todosWrite])
+        #expect(try MCPTokenWire.parseScopes(["sessions:prompt"]).get() == [.sessionsPrompt])
     }
 
     // MARK: - Redaction

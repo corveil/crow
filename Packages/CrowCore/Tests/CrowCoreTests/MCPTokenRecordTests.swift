@@ -116,6 +116,23 @@ struct MCPTokenRecordTests {
         }
     }
 
+    @Test("sessions:prompt is a write that must expire and that stdio serves only when named (CROW-1562)")
+    func sessionsPromptGuards() {
+        #expect(MCPScope.sessionsPrompt.rawValue == "sessions:prompt")
+        #expect(MCPScope.parse("sessions:prompt") == .sessionsPrompt)
+        #expect(MCPScope.sessionsPrompt.isWrite)
+        #expect(MCPScope.sessionsPrompt.requiresExplicitConsent)
+        #expect(MCPScope.sessionsPrompt.requiresExpiry)
+        #expect(!MCPScope.sessionsPrompt.servedByDefaultOverStdio)
+        #expect(!MCPScope.stdioDefault.contains(.sessionsPrompt))
+        // Every other scope keeps its CROW-1491 behavior: served by default,
+        // mintable without an expiry.
+        #expect(MCPScope.stdioDefault == MCPScope.all.subtracting([.sessionsPrompt]))
+        for scope in MCPScope.allCases where scope != .sessionsPrompt {
+            #expect(!scope.requiresExpiry)
+        }
+    }
+
     @Test("A stored token keeps exactly its scopes: none gains transcripts:read")
     func storedTokensDoNotWiden() throws {
         let json = #"{"id":"6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11","name":"old","prefix":"abcd1234","hashB64":"aGFzaA==","scopes":["sessions:read"],"createdAt":0}"#

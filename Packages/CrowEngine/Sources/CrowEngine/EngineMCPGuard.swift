@@ -1,0 +1,194 @@
+import CrowCore
+import CrowIPC
+import Foundation
+
+/// crowd's side of the ADR 0019 "session writes over MCP" guards (CROW-1561),
+/// built for `sessions:prompt` (CROW-1562) and meant for `sessions:spawn`
+/// (#1563) and `sessions:status` (#1564) too.
+///
+/// An RPC enters its MCP mode when its params carry `mcp_origin`
+/// (``MCPWriteOrigin``), which only the MCP tool layer sets. Every guard then
+/// runs here, in crowd, so `crow mcp serve` and `POST /mcp` meet the same
+/// checks, and the agent-pane check sits next to the paste. The pure pieces
+/// (marker, text rules, audit format, rate limiter, pane check) live in
+/// `CrowIPC/MCP/MCPWriteGuard.swift`; this file applies them to `AppState`.
+@MainActor
+enum EngineMCPGuard {
+
+    /// A guarded call crowd refused. The message reaches the MCP client as the
+    /// tool's error text, and the audit line as its outcome.
+    struct Refusal: Error, LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// The checks every guarded write into an existing session makes, in this
+    /// order: the rate limit admits the call, the session exists, and the
+    /// operator hasn't blocked the session from MCP writes (3d). The limit
+    /// comes first so every call that reaches here counts, refused or not,
+    /// including one naming a session that doesn't exist: a client looping on
+    /// a refusal, or on made-up ids, still runs out of budget.
+    static func admit(
+        origin: MCPWriteOrigin,
+        scope: MCPScope,
+        sessionID: UUID,
+        appState: AppState,
+        limiter: MCPRateLimiter
+    ) throws -> Session {
+        if let limited = limiter.admit(caller: origin.caller, scope: scope, sessionID: sessionID) {
+            throw Refusal(message: limited)
+        }
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
+            throw Refusal(message: "Session not found")
+        }
+        if session.mcpWritesBlocked {
+            throw Refusal(message:
+                "The operator has blocked MCP writes to this session (\(session.name)). They can unblock it in Crow.")
+        }
+        return session
+    }
+
+    /// The session's agent terminal and its agent state, or why text can't go
+    /// into it: the agent, not a shell, must own the pane (decision 2).
+    static func agentPane(
+        session: Session,
+        appState: AppState,
+        paneCommands: [UUID: String]?,
+        allowWaiting: Bool
+    ) throws -> (terminal: SessionTerminal, state: AgentReadinessState) {
+        let terminal = AgentStateReport.agentTerminal(for: session, appState: appState)
+        let state = AgentReadiness.state(
+            AgentStateReport.inputs(for: session, appState: appState, paneCommands: paneCommands))
+        let paneCommand = terminal.flatMap { paneCommands?[$0.id] }
+        if let refusal = MCPAgentPaneCheck.refusal(
+            state: state, paneCommand: paneCommand, allowWaiting: allowWaiting) {
+            throw Refusal(message: refusal)
+        }
+        // The check above returns a refusal for a nil state, and a session
+        // with an agent state has an agent terminal.
+        guard let terminal, let state else { throw Refusal(message: "This session has no agent terminal.") }
+        return (terminal, state)
+    }
+
+    /// Why a paste into the session's agent pane must not happen now, or nil:
+    /// the operator's opt-out and the agent-pane check, read fresh. For a
+    /// guarded write that pastes well after ``admit`` ran (`answer_question`'s
+    /// fallback, CROW-1562). It spends no rate limit: the call already did.
+    static func pasteRefusal(
+        sessionID: UUID, appState: AppState, paneCommands: [UUID: String]?
+    ) -> String? {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
+            return "The session is gone."
+        }
+        if session.mcpWritesBlocked {
+            return "The operator has blocked MCP writes to this session (\(session.name))."
+        }
+        do {
+            _ = try agentPane(session: session, appState: appState, paneCommands: paneCommands, allowWaiting: true)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Write the audit line (3a). One per call that reaches crowd.
+    nonisolated static func audit(
+        _ origin: MCPWriteOrigin,
+        sessionID: UUID?,
+        text: String?,
+        outcome: String,
+        extra: [(String, String)] = []
+    ) {
+        CrowLog.info(MCPAuditLine.format(
+            origin: origin, sessionID: sessionID, text: text, outcome: outcome, extra: extra))
+    }
+
+    /// The audit outcome for an error a guarded call threw.
+    nonisolated static func refusedOutcome(_ error: Error) -> String {
+        "refused: " + error.localizedDescription
+    }
+
+    // MARK: - send_prompt
+
+    /// `send` in its MCP mode (`send_prompt`).
+    ///
+    /// Differs from a local `send` in every way decision 2 lists: it takes no
+    /// terminal id and resolves the agent terminal itself; it never rewrites
+    /// `\n`/`\t` escapes and never treats the text as an agent launch (no hook
+    /// writes, no `export … &&` prefix); it refuses unless the agent owns the
+    /// pane; and it presses the one Enter itself after the marked text.
+    static func sendPrompt(
+        origin: MCPWriteOrigin,
+        params: [String: JSONValue],
+        appState: AppState,
+        limiter: MCPRateLimiter,
+        paneCommands: [UUID: String]?,
+        deliverText: (SessionTerminal, String) throws -> Void
+    ) throws -> [String: JSONValue] {
+        let sessionID = (params["session_id"]?.stringValue).flatMap(UUID.init(uuidString:))
+        let text = params["text"]?.stringValue
+        do {
+            guard let sessionID, let text else {
+                throw RPCError.invalidParams("session_id and text required")
+            }
+            if params["terminal_id"].map({ $0 != .null }) == true {
+                throw Refusal(message: "send_prompt reaches only the session's agent terminal; terminal_id isn't accepted")
+            }
+            if let problem = MCPPromptText.problem(text) { throw Refusal(message: problem) }
+            // 3e: the primary Manager is the shared one the operator,
+            // work-on-issue and auto-respond all type into.
+            if sessionID == AppState.managerSessionID {
+                throw Refusal(message: "send_prompt can't target the primary Manager.")
+            }
+            let session = try admit(
+                origin: origin, scope: .sessionsPrompt, sessionID: sessionID,
+                appState: appState, limiter: limiter)
+            if session.status == .completed || session.status == .archived {
+                throw Refusal(message: "The session is \(session.status.rawValue); send_prompt reaches only open sessions.")
+            }
+            let (terminal, state) = try agentPane(
+                session: session, appState: appState, paneCommands: paneCommands, allowWaiting: false)
+            let marker = MCPRemoteMarker.prefix(for: origin.caller)
+            do {
+                // The trailing newline is the one Enter (`send`'s convention).
+                try deliverText(terminal, marker + text + "\n")
+            } catch {
+                throw Refusal(message: "The text did not reach the terminal: \(error)")
+            }
+            audit(origin, sessionID: sessionID, text: text, outcome: "delivered")
+            return [
+                "sent": .bool(true),
+                "session_id": .string(sessionID.uuidString),
+                "agent_state": .string(state.rawValue),
+                "marked_as": .string(marker.trimmingCharacters(in: .whitespaces)),
+            ]
+        } catch {
+            audit(origin, sessionID: sessionID, text: text, outcome: refusedOutcome(error))
+            throw error
+        }
+    }
+
+    // MARK: - answer_question
+
+    /// The answers' free text as the audit line hashes it: every `other`,
+    /// joined. Option indices carry no text and are logged as they are.
+    nonisolated static func answerAuditFields(
+        _ answers: [AskUserQuestionPicker.Answer]
+    ) -> (text: String, extra: [(String, String)]) {
+        let text = answers.map { $0.other ?? "" }.joined(separator: "\n")
+        let selected = answers.map { "[" + $0.selected.map(String.init).joined(separator: ",") + "]" }.joined()
+        return (text, [("selected", selected)])
+    }
+
+    /// Mark each non-blank `other` (3b, picker path). Blank stays blank, so the
+    /// marker can't turn "no free text" into free text.
+    nonisolated static func marking(
+        _ answers: [AskUserQuestionPicker.Answer], caller: MCPCaller
+    ) -> [AskUserQuestionPicker.Answer] {
+        answers.map { answer in
+            guard let other = answer.other, AskUserQuestionPicker.cleanedOther(other) != nil else { return answer }
+            return AskUserQuestionPicker.Answer(
+                selected: answer.selected, other: MCPRemoteMarker.mark(other, caller: caller))
+        }
+    }
+}

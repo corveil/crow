@@ -256,6 +256,41 @@ struct AskUserQuestionDriverTests {
         #expect(p.pasted == ["Color: Blue\nToppings: Cheese, Basil, Ham\n"])
     }
 
+    @Test("fallbackCheck runs before Esc and again before the paste, and stops either (CROW-1562)")
+    func fallbackCheckStops() async throws {
+        let answers = [Answer(selected: [1]), Answer(selected: [0, 2])]
+        // Refused up front: the picker is left as it is, nothing is pasted.
+        let p1 = FakePicker([Self.color, Self.toppings])
+        p1.dropKey = "3"
+        do {
+            _ = try await AskUserQuestionDriver.answer(
+                terminalID: UUID(), questions: p1.questions, answers: answers,
+                fallbackCheck: { "the agent is not in its pane" }, io: p1.io)
+            Issue.record("expected the check to stop the fallback")
+        } catch let failure as AskUserQuestionDriver.Failure {
+            #expect(failure.message.contains("the agent is not in its pane"))
+        }
+        #expect(!p1.keys.contains("Escape"))
+        #expect(p1.pasted.isEmpty)
+
+        // Passes before Esc, fails before the paste (the pane changed while
+        // the picker closed): dismissed, but nothing is pasted.
+        let p2 = FakePicker([Self.color, Self.toppings])
+        p2.dropKey = "3"
+        var calls = 0
+        do {
+            _ = try await AskUserQuestionDriver.answer(
+                terminalID: UUID(), questions: p2.questions, answers: answers,
+                fallbackCheck: { @MainActor in calls += 1; return calls > 1 ? "blocked" : nil }, io: p2.io)
+            Issue.record("expected the check to stop the paste")
+        } catch let failure as AskUserQuestionDriver.Failure {
+            #expect(failure.message.contains("were not sent: blocked"))
+        }
+        #expect(calls == 2)
+        #expect(p2.keys.last == "Escape")
+        #expect(p2.pasted.isEmpty)
+    }
+
     @Test("a picker that won't close: the call fails and nothing is pasted")
     func cannotDismiss() async throws {
         let p = FakePicker([Self.color, Self.toppings])

@@ -678,6 +678,20 @@ public final class SessionService {
         }
     }
 
+    /// Block or unblock MCP writes into a session (CROW-1562, ADR 0019
+    /// CROW-1561 3d). Like `setLocked`, leaves `updatedAt` alone: it is a
+    /// setting, not activity, and must not reset the retention clock.
+    public func setMCPWritesBlocked(id: UUID, blocked: Bool) {
+        if let idx = appState.sessions.firstIndex(where: { $0.id == id }) {
+            appState.sessions[idx].mcpWritesBlocked = blocked
+        }
+        store.mutate { data in
+            if let idx = data.sessions.firstIndex(where: { $0.id == id }) {
+                data.sessions[idx].mcpWritesBlocked = blocked
+            }
+        }
+    }
+
     /// Set or clear the session's org-goal tag (#696, ADR 0008 follow-up 8).
     /// `nil` clears the tag back to untagged/neutral. The tag feeds
     /// `Session.alignmentWeight`, which is copied onto the analytics snapshot

@@ -1,3 +1,4 @@
+import CrowCore
 import Foundation
 
 /// Codex's **per-hook** trust identity, reproduced so Crow can pre-approve its

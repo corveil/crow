@@ -138,6 +138,21 @@ import Testing
     #expect(session.locked == false)
 }
 
+@Test func sessionMCPWritesBlockedDefaultsFalseAndRoundTrips() throws {
+    // CROW-1562: sessions persisted before the MCP opt-out decode unblocked,
+    // and a blocked session stays blocked across a save.
+    let json = #"{"id":"6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11","name":"old","status":"active","createdAt":0,"updatedAt":0}"#
+    let legacy = try JSONDecoder().decode(Session.self, from: Data(json.utf8))
+    #expect(legacy.mcpWritesBlocked == false)
+    #expect(legacy.locked == false)
+
+    var blocked = Session(name: "blocked")
+    blocked.mcpWritesBlocked = true
+    let decoded = try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(blocked))
+    #expect(decoded.mcpWritesBlocked)
+    #expect(decoded.locked == false, "the opt-out is not the retention lock")
+}
+
 @Test func sessionDecodesLegacyPinnedKeyAsLocked() throws {
     // A session locked under CROW-569 was persisted with the `pinned` key.
     // After the CROW-573 rename it must still decode as locked so users don't

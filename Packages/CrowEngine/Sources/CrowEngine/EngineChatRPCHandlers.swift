@@ -22,9 +22,57 @@ import Foundation
 func makeEngineChatHandlers(
     appState: AppState, questionIO: AskUserQuestionDriver.IO = .live,
     transcriptRoots: HarnessTranscriptLocator.Roots = .live,
-    paneCommands: @escaping @MainActor @Sendable () -> [UUID: String]? = { TerminalRouter.paneCurrentCommands() }
+    paneCommands: @escaping @MainActor @Sendable () -> [UUID: String]? = { TerminalRouter.paneCurrentCommands() },
+    mcpRateLimiter: MCPRateLimiter = .shared
 ) -> [String: CommandRouter.Handler] {
     let capturedAppState = appState
+
+    /// The Chat card's answer path, shared by the local and MCP callers.
+    /// `fallbackPrefix` goes in front of the whole fallback message, and
+    /// `fallbackCheck` can stop the fallback (``AskUserQuestionDriver/answer``).
+    @Sendable func answerQuestion(
+        id: UUID, toolID: String, answers: [AskUserQuestionPicker.Answer], fallbackPrefix: String,
+        fallbackCheck: (@MainActor @Sendable () -> String?)? = nil
+    ) async throws -> [String: JSONValue] {
+        let ctx = try await MainActor.run { try chatContext(capturedAppState, id) }
+        guard ctx.kind == .claudeCode else {
+            throw RPCError.applicationError("Only Claude sessions ask questions this way.")
+        }
+        guard let terminalID = ctx.terminalID else {
+            throw RPCError.applicationError("This session has no agent terminal.")
+        }
+        // The questions come from the transcript, not the client: the keys
+        // are planned against what the agent actually asked. File I/O stays
+        // off the MainActor (#892).
+        guard let source = HarnessTranscriptLocator.chatSource(
+            kind: ctx.kind, conversationID: ctx.conversationID, cwd: ctx.cwd, roots: transcriptRoots) else {
+            throw RPCError.applicationError("No transcript found for this session.")
+        }
+        let page = try ChatTranscript.read(path: source.path, format: source.format, cursor: nil)
+        if page.events.contains(where: { $0.kind == .toolResult && $0.toolID == toolID }) {
+            throw RPCError.applicationError("This question was already answered.")
+        }
+        guard let call = page.events.last(where: { $0.kind == .toolCall && $0.toolID == toolID }),
+              let questions = call.questions else {
+            throw RPCError.applicationError("That question isn't in the session's transcript.")
+        }
+        if let problem = AskUserQuestionPicker.validate(answers, for: questions) {
+            throw RPCError.invalidParams(problem)
+        }
+        do {
+            switch try await AskUserQuestionDriver.answer(
+                terminalID: terminalID, questions: questions, answers: answers,
+                fallbackPrefix: fallbackPrefix, fallbackCheck: fallbackCheck, io: questionIO) {
+            case .picker:
+                return ["delivered": .string("picker")]
+            case .fallback(let reason):
+                return ["delivered": .string("fallback"), "reason": .string(reason)]
+            }
+        } catch let failure as AskUserQuestionDriver.Failure {
+            throw RPCError.applicationError(failure.message)
+        }
+    }
+
     let handlers: [String: CommandRouter.Handler] = [
         "get-session-transcript": { @Sendable params in
             guard let idStr = params["session_id"]?.stringValue, let id = UUID(uuidString: idStr) else {
@@ -111,45 +159,50 @@ func makeEngineChatHandlers(
                   case .array(let rawAnswers)? = params["answers"] else {
                 throw RPCError.invalidParams("session_id, tool_id and answers required")
             }
-            let answers = try rawAnswers.map(parseQuestionAnswer)
-            let ctx = try await MainActor.run { try chatContext(capturedAppState, id) }
-            guard ctx.kind == .claudeCode else {
-                throw RPCError.applicationError("Only Claude sessions ask questions this way.")
+            var answers = try rawAnswers.map(parseQuestionAnswer)
+            // MCP `answer_question` (CROW-1562): the ADR 0019 CROW-1561 guards
+            // first, then the same planning and delivery as the Chat card,
+            // with the free text marked as remote (3b).
+            let origin: MCPWriteOrigin?
+            do { origin = try MCPWriteOrigin.from(params: params) } catch {
+                throw RPCError.invalidParams(error.localizedDescription)
             }
-            guard let terminalID = ctx.terminalID else {
-                throw RPCError.applicationError("This session has no agent terminal.")
+            guard let origin else {
+                return try await answerQuestion(id: id, toolID: toolID, answers: answers, fallbackPrefix: "")
             }
-            // The questions come from the transcript, not the client: the keys
-            // are planned against what the agent actually asked. File I/O stays
-            // off the MainActor (#892).
-            guard let source = HarnessTranscriptLocator.chatSource(
-                kind: ctx.kind, conversationID: ctx.conversationID, cwd: ctx.cwd, roots: transcriptRoots) else {
-                throw RPCError.applicationError("No transcript found for this session.")
-            }
-            let page = try ChatTranscript.read(path: source.path, format: source.format, cursor: nil)
-            if page.events.contains(where: { $0.kind == .toolResult && $0.toolID == toolID }) {
-                throw RPCError.applicationError("This question was already answered.")
-            }
-            guard let call = page.events.last(where: { $0.kind == .toolCall && $0.toolID == toolID }),
-                  let questions = call.questions else {
-                throw RPCError.applicationError("That question isn't in the session's transcript.")
-            }
-            if let problem = AskUserQuestionPicker.validate(answers, for: questions) {
-                throw RPCError.invalidParams(problem)
-            }
+            let audit = EngineMCPGuard.answerAuditFields(answers)
             do {
-                switch try await AskUserQuestionDriver.answer(
-                    terminalID: terminalID, questions: questions, answers: answers, io: questionIO) {
-                case .picker:
-                    return ["delivered": .string("picker")]
-                case .fallback(let reason):
-                    return ["delivered": .string("fallback"), "reason": .string(reason)]
+                try await MainActor.run {
+                    let session = try EngineMCPGuard.admit(
+                        origin: origin, scope: .sessionsPrompt, sessionID: id,
+                        appState: capturedAppState, limiter: mcpRateLimiter)
+                    _ = try EngineMCPGuard.agentPane(
+                        session: session, appState: capturedAppState,
+                        paneCommands: paneCommands(), allowWaiting: true)
                 }
-            } catch let failure as AskUserQuestionDriver.Failure {
-                throw RPCError.applicationError(failure.message)
+                answers = EngineMCPGuard.marking(answers, caller: origin.caller)
+                // The checks above ran before the picker; the fallback pastes
+                // after it, so it asks again right before it acts.
+                let result = try await answerQuestion(
+                    id: id, toolID: toolID, answers: answers,
+                    fallbackPrefix: MCPRemoteMarker.prefix(for: origin.caller),
+                    fallbackCheck: { @MainActor in
+                        EngineMCPGuard.pasteRefusal(
+                            sessionID: id, appState: capturedAppState, paneCommands: paneCommands())
+                    })
+                EngineMCPGuard.audit(
+                    origin, sessionID: id, text: audit.text,
+                    outcome: "delivered:" + (result["delivered"]?.stringValue ?? "?"), extra: audit.extra)
+                return result
+            } catch {
+                EngineMCPGuard.audit(
+                    origin, sessionID: id, text: audit.text,
+                    outcome: EngineMCPGuard.refusedOutcome(error), extra: audit.extra)
+                throw error
             }
         },
     ]
+
     return handlers
 }
 

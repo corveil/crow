@@ -21,6 +21,10 @@ public enum MCPOAuthConsentPage {
                 + "and open questions. This can include file contents and pasted text"
         case .todosWrite:
             return "Add items to the Scratch list. It cannot edit or drop items, or start work on them"
+        case .sessionsPrompt:
+            return "Type prompts into running sessions' agents and answer their questions. "
+                + "An agent runs with your permissions, so this can run commands, edit and push code "
+                + "in any repo here. Crow marks and logs each prompt and limits how many it takes"
         }
     }
 
@@ -89,8 +93,9 @@ public enum MCPOAuthConsentPage {
                 <button type="submit" name="decision" value="deny" class="secondary">Deny</button>
               </div>
             </form>
-            <p class="hint">The read scopes cannot change Crow. Nothing here can send a prompt, start or stop a
-            session, or change settings. Revoke access any time with
+            <p class="hint">The read scopes cannot change Crow. A box under "Allow it to change" grants only
+            what it says, and only if you tick it: <code>sessions:prompt</code> lets the app type into your
+            sessions' agents. Nothing here can start or stop a session, or change settings. Revoke access any time with
             <code>crow mcp token revoke</code> or Settings → Web access.</p>
             """, referrer: "same-origin")
     }
