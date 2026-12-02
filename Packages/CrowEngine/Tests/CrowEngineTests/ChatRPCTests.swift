@@ -352,6 +352,38 @@ struct ChatRPCTests {
         #expect(plain["pastes"] == nil && plain["source"] == nil)
     }
 
+    // MARK: compaction summary (CROW-1576)
+
+    @Test("get-session-transcript carries a compaction summary on its notice, and nothing extra elsewhere")
+    func transcriptEncodesCompactSummary() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        let summary = "This session is being continued.\n\n<system-reminder>x</system-reminder>\n## Next\nRun it."
+        let records: [[String: Any]] = [
+            ["type": "system", "subtype": "compact_boundary", "uuid": "bnd-1", "isSidechain": false],
+            ["type": "user", "isSidechain": false, "isCompactSummary": true, "parentUuid": "bnd-1",
+             "message": ["role": "user", "content": summary]],
+            ["type": "user", "isSidechain": false, "message": ["role": "user", "content": "plain"]],
+        ]
+        let lines = records.map {
+            String(decoding: try! JSONSerialization.data(withJSONObject: $0), as: UTF8.self)
+        }.joined(separator: "\n") + "\n"
+        let picker = AskUserQuestionDriverTests.FakePicker([])
+        let (session, handlers) = try questionFixture(f, transcript: lines, picker: picker)
+        let r = try await handlers["get-session-transcript"]!(["session_id": .string(session.id.uuidString)])
+        guard case .array(let events)? = r["events"], events.count == 2,
+              case .object(let notice) = events[0], case .object(let plain) = events[1] else {
+            Issue.record("expected two events, got \(String(describing: r["events"]))")
+            return
+        }
+        #expect(notice["kind"] == .string("notice"))
+        #expect(notice["text"] == .string("Conversation compacted"))
+        #expect(notice["compact_summary"] == .string(summary))
+        #expect(notice["compact_id"] == .string("bnd-1"))
+        #expect(plain["kind"] == .string("user"))
+        #expect(plain["compact_summary"] == nil && plain["compact_id"] == nil)
+    }
+
     // MARK: agent_state for MCP (CROW-1559)
 
     @Test("get-session-transcript adds agent_state only when asked, and only then reads tmux")

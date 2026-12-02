@@ -282,6 +282,10 @@ private func eventJSON(_ e: ChatEvent) -> JSONValue {
         o["pastes"] = .array(ps.map { .object(["text": .string($0.text), "offset": .int($0.offset)]) })
         if let src = e.source { o["source"] = .string(src) }
     }
+    // CROW-1576: likewise only when present, so a notice without a compaction
+    // summary encodes exactly as before.
+    if let v = e.compactSummary { o["compact_summary"] = .string(v) }
+    if let v = e.compactID { o["compact_id"] = .string(v) }
     return .object(o)
 }
 

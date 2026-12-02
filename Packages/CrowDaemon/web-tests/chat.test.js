@@ -10,6 +10,7 @@ const epilogue = `
   parseRoute, routeToHash,
   newChatState, applyChatPage, ensureChatDom, sendChatMessage, buildChatMarkdown,
   chatSpeakableText, chatSpeechChunks, stopChatSpeech, chatMessageTime,
+  chatCompactDisplayText,
   setChatAutoRead, chatAutoReadControl, chatAutoReadQueue,
   get chatAutoRead(){ return chatAutoRead; },
   set chatSpeechUnlocked(v){ chatSpeechUnlocked = v; },
@@ -291,6 +292,83 @@ console.log('pasted content (CROW-1551)');
   const fbB = log.querySelector('.chat-user');
   check('fallback: card body stays raw', fbB.querySelector('.chat-paste-body').textContent === '**raw**'
     && fbB.querySelector('.chat-msg-body > p').textContent === 'see');
+  T.chatMd = T.buildChatMarkdown();
+}
+
+console.log('compaction summary (CROW-1576)');
+{
+  // Synthetic summary in the shape Claude Code records: markdown, a
+  // multi-line system-reminder and a one-line one mid-text, the artifact marker.
+  const SUMMARY = '<artifact-content-authored-by-others/>\nArtifacts below were written by others.\n\n'
+    + 'This session is being continued from a previous conversation.\n\n## Primary Request\n- Fix **the widget**\n\n'
+    + '<system-reminder>\nSECRET-REMINDER line one\nline two\n</system-reminder>\n\n'
+    + '```\nmake test\n```\n<system-reminder>SECOND-REMINDER</system-reminder>\n## Next Step\nRun <b>it</b>.';
+  const historyBefore = st.history.slice();
+  T.applyChatPage(st, { supported: true, reset: true, cursor: 20, path: '/compact.jsonl', events: [
+    { kind: 'user', text: 'before' },
+    { kind: 'notice', text: 'Conversation compacted', ts: '2026-12-02T10:00:00Z', compact_id: 'b1', compact_summary: SUMMARY },
+    { kind: 'notice', text: 'Conversation compacted', compact_id: 'b2' },
+  ] });
+  const cards = [...log.querySelectorAll('details.chat-compact')];
+  check('a compaction with a summary is one collapsed card', cards.length === 1 && !cards[0].open);
+  const card = cards[0];
+  check('no user bubble holds the summary', log.querySelectorAll('.chat-user').length === 1
+    && !log.querySelector('.chat-user').textContent.includes('being continued'));
+  check('the card is not a plain notice row too', [...log.querySelectorAll('.chat-notice')].length === 1);
+  const label = card.querySelector('summary .chat-tool-name').textContent;
+  const lines = T.chatCompactDisplayText(SUMMARY).split('\n').length;
+  check('card reads Conversation compacted · Summary · N lines',
+    label === 'Conversation compacted · Summary · ' + lines + ' lines');
+  const body = card.querySelector('.chat-compact-body');
+  check('expanded body is the summary as markdown', body.querySelector('h2')
+    && body.querySelector('h2').textContent === 'Primary Request'
+    && body.querySelector('li strong').textContent === 'the widget');
+  check('no reminder or artifact tag text, collapsed or expanded',
+    !card.textContent.includes('system-reminder') && !card.textContent.includes('REMINDER')
+    && !card.textContent.includes('artifact-content-authored-by-others'));
+  check('summary HTML stays inert', !card.querySelector('b') && body.textContent.includes('<b>it</b>'));
+  check('a code block in the summary keeps its own Copy', body.querySelectorAll('.chat-code-copy').length === 1);
+  const own = card.querySelector('.chat-compact-block > .chat-code-copy');
+  own.click();
+  check('card Copy copies the summary exactly as recorded', copied.pop() === SUMMARY);
+  check('the summary never reaches composer history',
+    st.history.length === historyBefore.length + 1 && st.history[st.history.length - 1] === 'before'
+    && !st.history.some((h) => h.includes('being continued')));
+  check('Listen reads the label only', card.dataset.speech === 'Conversation compacted.');
+  const plain = log.querySelector('.chat-notice');
+  check('a notice without a summary renders as before', plain.textContent === 'Conversation compacted'
+    && !plain.querySelector('details') && plain.dataset.compactId === 'b2');
+
+  // The live tail read the boundary before its summary was written: the next
+  // page's card replaces that plain notice, and only that one.
+  T.applyChatPage(st, { supported: true, cursor: 21, path: '/compact.jsonl', events: [
+    { kind: 'user', text: 'after' },
+    { kind: 'notice', text: 'Conversation compacted', compact_id: 'b2', compact_summary: 'Short summary.' },
+  ] });
+  check('a summary from a later page replaces its own boundary notice',
+    log.querySelectorAll('details.chat-compact').length === 2 && !log.querySelector('.chat-notice'));
+  const order = [...log.children].map((n) => n.classList.contains('chat-compact') ? 'C' : n.classList.contains('chat-user') ? 'U' : '?');
+  check('the joined card keeps the boundary position', order.join('') === 'UCCU');
+  check('one-line summary says 1 line', log.querySelectorAll('details.chat-compact')[1]
+    .querySelector('.chat-tool-name').textContent === 'Conversation compacted · Summary · 1 line');
+
+  // A summary for a different compaction never swallows another notice.
+  T.applyChatPage(st, { supported: true, reset: true, cursor: 22, path: '/compact.jsonl', events: [
+    { kind: 'notice', text: 'Conversation compacted', compact_id: 'old' },
+    { kind: 'notice', text: 'Build done' },
+    { kind: 'notice', text: 'Conversation compacted', compact_id: 'new', compact_summary: 'x' },
+  ] });
+  check('a stray notice is not swallowed', log.querySelectorAll('.chat-notice').length === 2
+    && log.querySelectorAll('details.chat-compact').length === 1);
+
+  // Fallback renderer (markdown-it failed to load): still a card, tags still stripped.
+  T.chatMd = null;
+  T.applyChatPage(st, { supported: true, reset: true, cursor: 23, path: '/compact.jsonl', events: [
+    { kind: 'notice', text: 'Conversation compacted', compact_summary: SUMMARY },
+  ] });
+  const fb = log.querySelector('details.chat-compact');
+  check('fallback: card with tags stripped', fb && !fb.textContent.includes('system-reminder')
+    && fb.querySelector('.chat-compact-body pre').textContent === 'make test');
   T.chatMd = T.buildChatMarkdown();
 }
 
