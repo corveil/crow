@@ -156,38 +156,12 @@ final class SessionSurfaceController {
                     }
                 }
             } else {
-                // Manager terminal: rebuild its agent command to match the
-                // current remoteControlEnabled / managerAutoPermissionMode
-                // preferences AND the currently-configured Manager agent
-                // (CROW-433). Unlike worker sessions the Manager launches its
-                // agent directly as the shell command, so the stored string
-                // needs to be correct before preInitialize runs. Built via
-                // the shared `managerCommand(for:)` helper so the dispatch
-                // has one source. Rebuilds any non-empty existing command so
-                // a Cursor/Codex Manager (whose command never contained
-                // "claude") still gets refreshed across restarts.
-                //
-                // Reconcile the PRIMARY Manager's `agentKind` to Settings before
-                // the command rebuild. Extra Managers keep a one-shot "+" picker
-                // override (CROW-433 / #582) — flipping them here would pair a
-                // persisted Cursor chatId with a Claude `--resume` (CROW-1281).
-                // When the primary kind *does* change, drop the prior harness
-                // id the same way `handoffAgent` does (CROW-1281 review).
-                let configuredKind = appState.agentKind(for: .manager)
-                var reconciled = session
-                if SessionService.reconcilePrimaryManagerAgentKind(
-                    &reconciled, configuredKind: configuredKind) {
-                    if let idx = appState.sessions.firstIndex(where: { $0.id == session.id }) {
-                        appState.sessions[idx].agentKind = reconciled.agentKind
-                        appState.sessions[idx].harnessConversationID = reconciled.harnessConversationID
-                    }
-                    store.mutate { data in
-                        if let i = data.sessions.firstIndex(where: { $0.id == session.id }) {
-                            data.sessions[i].agentKind = reconciled.agentKind
-                            data.sessions[i].harnessConversationID = reconciled.harnessConversationID
-                        }
-                    }
-                }
+                // Manager terminal. Its launch command is rebuilt from the
+                // session in `rebuildAllSurfaces` → `refreshManagerLaunchCommands`
+                // (CROW-1538), the one path the app and `crowd` share. Here we
+                // only reconcile the primary's agent kind first, because the
+                // hook / gateway / trust writes below key off it.
+                let reconciled = reconcilePrimaryManagerAgentKind(session)
                 // Extra Managers that still share `{devRoot}` as cwd get an
                 // isolated identity directory so they no longer share one
                 // Claude project slug or one `settings.local.json` (CROW-1281).
@@ -211,7 +185,6 @@ final class SessionSurfaceController {
                     }
                 }
                 let managerCwd = terminals.first?.cwd
-                let rebuiltCommand = owner.managerCommand(for: reconciled, cwd: managerCwd)
                 // CROW-539: (re)write the Manager's hook config on every launch.
                 // The Manager terminal is adopted here, not recreated, so
                 // createManagerTerminal's hook write doesn't run — without this a
@@ -232,29 +205,6 @@ final class SessionSurfaceController {
                         if let extra = ManagerIdentity.additionalDirectory(
                             for: reconciled, cwd: managerCwd, devRoot: devRoot) {
                             ClaudeTrustSeeder.seedTrust(projectPath: extra)
-                        }
-                    }
-                }
-                // Remote-control bookkeeping reflects what the agent actually
-                // emitted — `supportsRemoteControl` is per-agent capability,
-                // but per-launch the Cursor Manager intentionally omits `--rc`
-                // even though Cursor reports the capability. Gate on the flag
-                // appearing in the built command so the RC badge and
-                // `/rename` injection don't fire for a Cursor Manager
-                // (CROW-433 review).
-                let rebuiltCarriesRC = ManagerSessionController
-                    .managerCommandCarriesRemoteControl(rebuiltCommand)
-                for i in terminals.indices {
-                    if terminals[i].command != nil {
-                        // Mutate in place rather than reconstructing the row:
-                        // the memberwise init drops tmuxBinding, which made the
-                        // Manager spawn a fresh window + claude every relaunch
-                        // instead of re-attaching to its live window (#374).
-                        terminals[i].command = rebuiltCommand
-                        if rebuiltCarriesRC {
-                            appState.remoteControlActiveTerminals.insert(terminals[i].id)
-                        } else {
-                            appState.remoteControlActiveTerminals.remove(terminals[i].id)
                         }
                     }
                 }
@@ -339,6 +289,11 @@ final class SessionSurfaceController {
     public func rebuildAllSurfaces(forceRegister: Bool = false) {
         // Wire BEFORE re-registering so the sentinel's .shellReady is never lost.
         wireTerminalReadiness()
+        // CROW-1538: before any window is registered, rebuild each Manager's
+        // launch command from its session as it is NOW. The per-terminal tasks
+        // below seed from `appState.terminals`, so this is the command a
+        // recreated Manager window runs.
+        refreshManagerLaunchCommands()
 
         for session in appState.sessions {
             guard var terminals = appState.terminals[session.id] else { continue }
@@ -403,6 +358,82 @@ final class SessionSurfaceController {
         }
     }
 
+    /// Rebuild every Manager terminal's launch command from its session's
+    /// current state — agent kind, name, `harnessConversationID`, cwd, and the
+    /// remote-control / auto-permission settings — via `managerCommand(for:cwd:)`
+    /// (CROW-1538). A Manager launches its agent directly as the window's
+    /// command, so a stored string goes stale the moment the agent `/clear`s,
+    /// `/resume`s or is renamed. Before this ran on the daemon's cold start,
+    /// `crowd` relaunched Managers from that stale string: a blank conversation
+    /// (no `--resume`), an old one (an outdated `--resume <id>`), or an old
+    /// `--name 'Manager 2'`. The new conversation's hooks then overwrote
+    /// `harnessConversationID`.
+    ///
+    /// Runs at the top of `rebuildAllSurfaces`, the path every relaunch takes
+    /// (the daemon's `takeOverTerminalSurfaces`, `restartTmuxServer`, and the
+    /// app's `hydrateState`), so the command is built at launch time and before
+    /// the agent starts. A Manager without a conversation id still gets a fresh
+    /// launch (the builder omits resume). Rows with no command (a plain shell)
+    /// are left alone. Changed commands are written back so `store.json` stays
+    /// truthful for anything that reads it. Work sessions are untouched.
+    @MainActor
+    func refreshManagerLaunchCommands() {
+        for original in appState.sessions where original.isManager {
+            guard var terminals = appState.terminals[original.id], !terminals.isEmpty else { continue }
+            let session = reconcilePrimaryManagerAgentKind(original)
+            var changed: [UUID: String] = [:]
+            for i in terminals.indices where terminals[i].command != nil {
+                let rebuilt = owner.managerCommand(for: session, cwd: terminals[i].cwd)
+                // Remote-control bookkeeping reflects what the command actually
+                // carries: a Cursor Manager omits `--rc` even though Cursor
+                // reports the capability (CROW-433 review).
+                if ManagerSessionController.managerCommandCarriesRemoteControl(rebuilt) {
+                    appState.remoteControlActiveTerminals.insert(terminals[i].id)
+                } else {
+                    appState.remoteControlActiveTerminals.remove(terminals[i].id)
+                }
+                guard terminals[i].command != rebuilt else { continue }
+                // In place, so tmuxBinding and every other field survive (#374).
+                terminals[i].command = rebuilt
+                changed[terminals[i].id] = rebuilt
+            }
+            guard !changed.isEmpty else { continue }
+            appState.terminals[session.id] = terminals
+            CrowLog.info("[CrowTelemetry manager:command_rebuilt session=\(session.id) terminals=\(changed.count)]")
+            store.mutate { data in
+                for i in data.terminals.indices {
+                    if let command = changed[data.terminals[i].id] {
+                        data.terminals[i].command = command
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reconcile the PRIMARY Manager's `agentKind` to Settings, in `appState`
+    /// and the store, and return the session as reconciled. Extra Managers keep
+    /// their one-shot "+" picker override (CROW-433 / #582) — flipping them would
+    /// pair a persisted Cursor chatId with a Claude `--resume` (CROW-1281). When
+    /// the primary's kind does change, the prior harness id is dropped, the same
+    /// way `handoffAgent` does (CROW-1281 review).
+    @MainActor
+    private func reconcilePrimaryManagerAgentKind(_ session: Session) -> Session {
+        var reconciled = session
+        guard SessionService.reconcilePrimaryManagerAgentKind(
+            &reconciled, configuredKind: appState.agentKind(for: .manager)) else { return session }
+        if let idx = appState.sessions.firstIndex(where: { $0.id == session.id }) {
+            appState.sessions[idx].agentKind = reconciled.agentKind
+            appState.sessions[idx].harnessConversationID = reconciled.harnessConversationID
+        }
+        store.mutate { data in
+            if let i = data.sessions.firstIndex(where: { $0.id == session.id }) {
+                data.sessions[i].agentKind = reconciled.agentKind
+                data.sessions[i].harnessConversationID = reconciled.harnessConversationID
+            }
+        }
+        return reconciled
+    }
+
     /// Cold-start terminal takeover for the headless daemon (CROW-747). Probes
     /// whether the tmux cockpit session survived, then restores accordingly:
     ///
@@ -418,9 +449,10 @@ final class SessionSurfaceController {
     ///     recreate-and-relaunch machinery the mid-run crash auto-recovery uses
     ///     (#588). Work / job / review relaunch through `launchAgent →
     ///     agent.autoLaunchCommand` (cwd-scoped `--continue` / `resume --last`).
-    ///     Manager terminals relaunch their stored `managerCommand`, which
-    ///     hydrate rebuilds with resume-by-id when a harness conversation id
-    ///     is persisted (CROW-1281) — never cwd-scoped `--continue`.
+    ///     Manager terminals relaunch with a command `rebuildAllSurfaces`
+    ///     rebuilds from the session first (`refreshManagerLaunchCommands`,
+    ///     CROW-1538): resume-by-id when a harness conversation id is persisted
+    ///     (CROW-1281), never cwd-scoped `--continue`.
     ///
     /// Correct against the warm-restart regression the ticket warns about:
     /// `forceRegister: true` is gated on the server actually being gone, so a

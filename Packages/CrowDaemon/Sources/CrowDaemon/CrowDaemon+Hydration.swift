@@ -99,7 +99,10 @@ extension CrowDaemon {
     /// worktrees, terminals, and links. Called at boot and by the live-reload
     /// poll when the desktop app writes `store.json`. (The app's fuller
     /// `SessionService.hydrateState` — hook state, migrations, agent wiring — is
-    /// AppKit-bound and out of scope for the daemon.)
+    /// AppKit-bound and out of scope for the daemon.) Terminal rows, Manager
+    /// launch commands included, are copied verbatim: a Manager's stored command
+    /// can be stale, so it is rebuilt from the session at relaunch time, in
+    /// `rebuildAllSurfaces` → `refreshManagerLaunchCommands` (CROW-1538).
     @MainActor
     static func reseed(_ appState: AppState, from store: JSONStore) {
         let data = store.data

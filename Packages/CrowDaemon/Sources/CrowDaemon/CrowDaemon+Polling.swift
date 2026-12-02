@@ -44,7 +44,10 @@ extension CrowDaemon {
                             // every agent are gone; recreate each persisted
                             // terminal's window and relaunch its session's agent
                             // (Claude `--continue`, Cursor/Codex/OpenCode
-                            // equivalents). On a warm crowd restart the windows
+                            // equivalents). Managers relaunch with a command
+                            // rebuilt from their current conversation id and
+                            // name, not the stored one (CROW-1538). On a warm
+                            // crowd restart the windows
                             // are still live and this adopts them in place —
                             // gated on the cockpit-alive probe so a live pane is
                             // never re-registered or double-launched.
