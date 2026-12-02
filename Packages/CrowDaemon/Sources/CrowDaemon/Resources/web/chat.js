@@ -1356,11 +1356,14 @@ function chatCompactCard(ev) {
   if (t) sum.title = t.full;
   d.appendChild(sum);
   const wrap = el('div', 'chat-code-block chat-compact-block');
-  // .chat-msg for the bubble markdown styles; no role class, so no chips or time.
-  const body = el('div', 'chat-msg chat-compact-body');
+  // The bubble's shape (chatBubble): .chat-msg holding the render target, so
+  // the `.chat-msg .md …` markdown rules match. No role class: no chips or time.
+  const frame = el('div', 'chat-msg chat-compact-body');
+  const body = el('div', 'chat-msg-body');
   renderChatMarkdown(body, shown);
   addChatCodeCopy(body);
-  wrap.appendChild(body);
+  frame.appendChild(body);
+  wrap.appendChild(frame);
   wrap.appendChild(chatCopyButton('chat-chip chat-copy chat-code-copy', 'Copy compaction summary', () => raw));
   d.appendChild(wrap);
   return d;

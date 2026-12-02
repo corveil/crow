@@ -320,6 +320,11 @@ console.log('compaction summary (CROW-1576)');
   check('card reads Conversation compacted · Summary · N lines',
     label === 'Conversation compacted · Summary · ' + lines + ' lines');
   const body = card.querySelector('.chat-compact-body');
+  // The bubble's DOM shape, so the `.chat-msg .md …` stylesheet applies.
+  check('the markdown root is a .md child of .chat-msg, as in a bubble',
+    body.classList.contains('chat-msg') && !body.classList.contains('md')
+    && body.querySelector(':scope > .chat-msg-body.md') && card.querySelector('.chat-msg .md h2')
+    && card.querySelector('.chat-msg .md .chat-code-block > pre'));
   check('expanded body is the summary as markdown', body.querySelector('h2')
     && body.querySelector('h2').textContent === 'Primary Request'
     && body.querySelector('li strong').textContent === 'the widget');
