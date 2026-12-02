@@ -975,6 +975,12 @@ public final class SessionHookState {
     /// not a sign the session outgrew its ticket, so it is not counted against
     /// the efficiency grade (ADR 0008). In memory only.
     public var crowCompactionRequestedAt: Date?
+    /// The agent stopped at its account's usage limit (CROW-1541). Shown on
+    /// the card instead of the hook state, reported as `usage_limit` and the
+    /// `usage_limited` agent state, and holds automated prompts until it
+    /// resets. In memory only: the monitor reads it back from the transcript
+    /// (or pane) on its first pass after a `crowd` restart.
+    public var usageLimit: AgentUsageLimit?
 
     public init() {}
 
@@ -1031,6 +1037,7 @@ public final class SessionHookState {
         lastToolActivity = nil
         hookEvents = []
         lastTopLevelStopAt = nil
+        usageLimit = nil
         // Every caller relaunches the agent right after (CROW-1475).
         agentLaunchPending = true
         agentLaunchedAt = Date()

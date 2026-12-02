@@ -572,6 +572,11 @@ func makeSessionHandlers(
                 if action == .fixConflicts { tracker?.clearAutoRebaseConflictHandoff(sessionID: id) }
                 return autoRespond.dispatchManual(action: action, sessionID: id)
             }
+            if result.isHeld, let reason = result.skipReason {
+                // CROW-1541: queued behind the agent's usage limit, not dropped.
+                return ["dispatched": .bool(false), "held": .bool(true),
+                        "action": .string(action.rawValue), "reason": .string(reason)]
+            }
             if let reason = result.skipReason {
                 return ["dispatched": .bool(false), "action": .string(action.rawValue), "reason": .string(reason)]
             }

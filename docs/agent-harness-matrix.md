@@ -1020,6 +1020,19 @@ CROW-1060. See [ADR 0015](adr/0015-harness-capability-tiers.md).
   `interruptThenUserPromptSubmitResumesWorking` /
   `interruptDoesNotUncompleteADoneTurn` /
   `steeredPromptMidTurnNeverCompletesBeforeStop`.
+  **Usage limit (CROW-1541).** A turn that fails at the account's usage limit
+  fires **no `Stop` and no `Interrupt`**, only `UserPromptSubmit` (captured on
+  0.166.0 against a local 429 `usage_limit_reached`), so no hook moves the
+  card. The rollout records it: `task_complete` with
+  `error.codex_error_info: "usage_limit_exceeded"`, after a `token_count` whose
+  exhausted `rate_limits` window carries `resets_at`. `UsageLimitMonitor` reads
+  that tail (the pane's `■ You’ve hit your usage limit…` cell only when no
+  rollout is found) and sets `usage_limit` / `agent_state: usage_limited`,
+  activity `.waiting`. The first limit also opens an "Approaching rate limits"
+  picker whose highlighted row switches the model, so a pasted prompt's Enter
+  changed the model and the prompt was lost: auto-respond now holds prompts
+  and sends them one at a time after the reset, pressing Esc on that picker
+  first. Other harnesses are not detected yet.
   **`instant_interrupt` (CROW-1344).** Codex turned this feature on by default
   in 0.162.0 (`#51812`). It changes how a steer lands, not whether `Stop`
   fires early. Each step gets a `preempt` token, and `watch_user_input` cancels

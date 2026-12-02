@@ -10,6 +10,8 @@ const { loadClientSource } = require('./load-client');
 const epilogue = `
 ;globalThis.__t = {
   sessionRow(s){ return sessionRow(s); },
+  activityIndicator(s){ return activityIndicator(s); },
+  usageLimitLabel(l, now){ return usageLimitLabel(l, now); },
   prStatusInline(pr, am, enabled, ar){ return prStatusInline(pr, am, enabled, ar); },
   reviewCard(r){ return reviewCard(r); },
   ICONS,
@@ -347,6 +349,37 @@ check('compacted with unknown size reads "compacted"', cb && cb.textContent === 
 cb = ctxBadgeOf({ tokens: 700000, large: true, cache_expired: true }, { kind: 'manager' });
 check('Manager rows show it too', !!cb);
 T.debugMode = false;
+
+// CROW-1541: a session at its usage limit says so, and never reads as Done.
+{
+  const local = (h, m, dayOffset) => {
+    const d = new Date(2026, 11, 2 + (dayOffset || 0), h, m, 0);
+    return d;
+  };
+  const now = local(14, 49);
+  const today = { since: local(14, 49).toISOString(), resets_at: local(18, 6).toISOString(), source: 'transcript' };
+  const tomorrow = { since: today.since, resets_at: local(18, 6, 1).toISOString(), source: 'transcript' };
+  const unknown = { since: today.since, resets_at: null, source: 'pane' };
+  check('reset today shows only the time',
+    /^Usage limit until 6:06\s?PM$/i.test(T.usageLimitLabel(today, now)));
+  check('reset on another day shows the date too',
+    /^Usage limit until Dec 3 6:06\s?PM$/i.test(T.usageLimitLabel(tomorrow, now)));
+  check('no reset time reads just "Usage limit"', T.usageLimitLabel(unknown, now) === 'Usage limit');
+
+  const limited = { ...SESSION, activity: 'done', usage_limit: unknown };
+  const ind = T.activityIndicator(limited);
+  check('indicator is the usage limit, not Done', ind.label === 'Usage limit' && ind.color === 'var(--red)');
+  const row = T.sessionRow(limited);
+  const ub = row.querySelector('.usage-limit-badge');
+  check('row carries a usage-limit badge (text, not just color)', !!ub && ub.textContent === 'Usage limit');
+  check('row is not tinted as done', row.style.background !== 'var(--bg-done)');
+  check('row accent is not the done green', row.style.borderLeftColor !== 'var(--green)');
+  check('a permission prompt still wins over the usage limit',
+    T.activityIndicator({ ...limited, attention: 'permission_prompt' }).label === 'Permission');
+  const plain = T.sessionRow({ ...SESSION, activity: 'done' });
+  check('without usage_limit, done rows keep their tint and no badge',
+    !plain.querySelector('.usage-limit-badge') && plain.style.background === 'var(--bg-done)');
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -30,16 +30,61 @@ public final class AutoRespondCoordinator {
     /// byte-identical for every caller that doesn't wire it.
     private let reviewInstructionsProvider: (String) -> String?
 
+    /// How a prompt reaches a terminal. Injected so tests can drive the
+    /// usage-limit hold without tmux.
+    public struct Delivery: Sendable {
+        public var canSend: @MainActor (SessionTerminal) -> Bool
+        public var deliver: @MainActor (SessionTerminal, String) throws -> Void
+
+        public init(
+            canSend: @escaping @MainActor (SessionTerminal) -> Bool,
+            deliver: @escaping @MainActor (SessionTerminal, String) throws -> Void
+        ) {
+            self.canSend = canSend
+            self.deliver = deliver
+        }
+
+        public static let live = Delivery(
+            canSend: { TerminalRouter.canSend($0) },
+            deliver: { try TerminalRouter.deliver($0, text: $1) })
+    }
+    private let delivery: Delivery
+
+    /// A prompt held back while the session's agent is at its usage limit
+    /// (CROW-1541). Text typed into a limited Codex is lost (the turn fails
+    /// again, or the rate-limit picker takes it), so it waits here and goes out
+    /// once, after the limit resets.
+    public struct HeldPrompt: Equatable, Sendable {
+        /// Dedupe key: one held prompt per kind and PR. A newer prompt with
+        /// the same key replaces the older one rather than queueing twice.
+        public var key: String
+        public var text: String
+        public var heldAt: Date
+        /// The head a held manual re-review was built against: recorded as
+        /// `lastReRequestedHeadSha` once it is actually delivered.
+        public var reReviewHeadSha: String?
+    }
+
+    /// Held prompts per session, oldest first.
+    public private(set) var held: [UUID: [HeldPrompt]] = [:]
+    /// The held prompt last delivered per session, until the monitor sees
+    /// whether the agent took it (``confirmInFlight(sessionID:)``) or hit the
+    /// limit again (``requeueInFlight(sessionID:)``). One at a time, so a
+    /// second prompt never steers the first one's turn.
+    public private(set) var inFlight: [UUID: (prompt: HeldPrompt, deliveredAt: Date)] = [:]
+
     public init(
         appState: AppState,
         providerManager: ProviderManager,
         settingsProvider: @escaping () -> AutoRespondSettings,
-        reviewInstructionsProvider: @escaping (String) -> String? = { _ in nil }
+        reviewInstructionsProvider: @escaping (String) -> String? = { _ in nil },
+        delivery: Delivery = .live
     ) {
         self.appState = appState
         self.providerManager = providerManager
         self.settingsProvider = settingsProvider
         self.reviewInstructionsProvider = reviewInstructionsProvider
+        self.delivery = delivery
     }
 
     public func handle(_ transitions: [PRStatusTransition]) {
@@ -74,15 +119,21 @@ public final class AutoRespondCoordinator {
             CrowLog.info("[AutoRespond] Skipping \(transition.kind.rawValue) for session \(transition.sessionID.uuidString): no managed terminal")
             return
         }
-        guard TerminalRouter.canSend(terminal) else {
+        guard delivery.canSend(terminal) else {
             CrowLog.info("[AutoRespond] Skipping \(transition.kind.rawValue) for session \(transition.sessionID.uuidString): terminal surface not initialized")
             return
         }
 
         let prompt = AutoRespondPrompts.build(for: transition, codeBackend: resolveCodeBackend(forSessionID: transition.sessionID))
+        if isUsageLimited(transition.sessionID) {
+            hold(HeldPrompt(
+                key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date()),
+                sessionID: transition.sessionID)
+            return
+        }
         CrowLog.info("[AutoRespond] Sending \(transition.kind.rawValue) prompt to terminal \(terminal.id.uuidString) (\(prompt.count) chars)")
         do {
-            try TerminalRouter.deliver(terminal, text: prompt)
+            try delivery.deliver(terminal, prompt)
         } catch {
             // CROW-1539: the terminal's window is gone or now another
             // session's, and the resolver refused to deliver. Log and skip.
@@ -119,7 +170,7 @@ public final class AutoRespondCoordinator {
             CrowLog.info("[QuickAction] Skipping \(action.rawValue) for session \(sessionID.uuidString): no managed terminal")
             return .noManagedTerminal
         }
-        guard TerminalRouter.canSend(terminal) else {
+        guard delivery.canSend(terminal) else {
             CrowLog.info("[QuickAction] Skipping \(action.rawValue) for session \(sessionID.uuidString): terminal surface not initialized")
             return .surfaceNotReady
         }
@@ -149,9 +200,17 @@ public final class AutoRespondCoordinator {
             lastReviewedHeadSha: diffAnchorSha,
             reviewInstructions: reviewInstructions
         )
+        if isUsageLimited(sessionID) {
+            let headSha = action == .reReview ? appState.prStatus[sessionID]?.headSha : nil
+            hold(HeldPrompt(
+                key: "\(action.rawValue)|\(prLink.url)", text: prompt, heldAt: Date(),
+                reReviewHeadSha: headSha?.isEmpty == false ? headSha : nil),
+                sessionID: sessionID)
+            return .heldForUsageLimit
+        }
         CrowLog.info("[QuickAction] Sending \(action.rawValue) prompt to terminal \(terminal.id.uuidString) (\(prompt.count) chars)")
         do {
-            try TerminalRouter.deliver(terminal, text: prompt)
+            try delivery.deliver(terminal, prompt)
         } catch {
             // CROW-1539: a stale binding (window gone or another session's)
             // refuses delivery. Report it as not ready rather than `.sent`.
@@ -164,11 +223,115 @@ public final class AutoRespondCoordinator {
         // this head if the agent stalls without posting a verdict.
         if action == .reReview,
            let headSha = appState.prStatus[sessionID]?.headSha,
-           !headSha.isEmpty,
-           let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }) {
-            appState.sessions[idx].lastReRequestedHeadSha = headSha
+           !headSha.isEmpty {
+            recordReReviewAnchor(headSha, sessionID: sessionID)
         }
         return .sent
+    }
+
+    private func recordReReviewAnchor(_ headSha: String, sessionID: UUID) {
+        if let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }) {
+            appState.sessions[idx].lastReRequestedHeadSha = headSha
+        }
+    }
+
+    // MARK: - Usage-limit hold (CROW-1541)
+
+    /// Whether the session's agent is at its usage limit right now.
+    func isUsageLimited(_ sessionID: UUID) -> Bool {
+        appState.existingHookState(for: sessionID)?.usageLimit != nil
+    }
+
+    /// Queue `prompt`, replacing a held prompt with the same key so a PR that
+    /// flips twice during the limit still gets one prompt. A prompt whose key
+    /// is already in flight is dropped as a duplicate.
+    func hold(_ prompt: HeldPrompt, sessionID: UUID) {
+        if inFlight[sessionID]?.prompt.key == prompt.key {
+            CrowLog.info("[AutoRespond] Not holding \(prompt.key) for session \(sessionID.uuidString): the same prompt is already in flight")
+            return
+        }
+        var queue = held[sessionID] ?? []
+        if let idx = queue.firstIndex(where: { $0.key == prompt.key }) {
+            queue[idx] = prompt
+        } else {
+            queue.append(prompt)
+        }
+        held[sessionID] = queue
+        CrowLog.info("[AutoRespond] Holding \(prompt.key) for session \(sessionID.uuidString): agent is at its usage limit (\(queue.count) held)")
+    }
+
+    public func hasHeldPrompts(sessionID: UUID) -> Bool {
+        !(held[sessionID] ?? []).isEmpty
+    }
+
+    /// Deliver the oldest held prompt and keep it in flight until the monitor
+    /// settles it. Returns false (and keeps it held) when there's nothing to
+    /// send, a prompt is already in flight, or the terminal can't take it.
+    @discardableResult
+    public func releaseNextHeld(sessionID: UUID, now: Date = Date()) -> Bool {
+        guard inFlight[sessionID] == nil,
+              var queue = held[sessionID], let next = queue.first else { return false }
+        guard let terminal = appState.terminals(for: sessionID).first(where: { $0.isManaged }),
+              delivery.canSend(terminal) else {
+            CrowLog.info("[AutoRespond] Usage limit lifted for session \(sessionID.uuidString), but its terminal can't take \(next.key) yet")
+            return false
+        }
+        do {
+            try delivery.deliver(terminal, next.text)
+        } catch {
+            CrowLog.info("[AutoRespond] Held \(next.key) for session \(sessionID.uuidString) not delivered: \(error)")
+            return false
+        }
+        queue.removeFirst()
+        held[sessionID] = queue.isEmpty ? nil : queue
+        inFlight[sessionID] = (next, now)
+        CrowLog.info("[AutoRespond] Delivered held \(next.key) to session \(sessionID.uuidString) after its usage limit (\(queue.count) still held)")
+        return true
+    }
+
+    /// When the in-flight prompt was delivered, if one is.
+    public func inFlightDeliveredAt(sessionID: UUID) -> Date? {
+        inFlight[sessionID]?.deliveredAt
+    }
+
+    /// The agent took the in-flight prompt: it is done, never re-sent.
+    public func confirmInFlight(sessionID: UUID) {
+        guard let flight = inFlight.removeValue(forKey: sessionID) else { return }
+        if let headSha = flight.prompt.reReviewHeadSha {
+            recordReReviewAnchor(headSha, sessionID: sessionID)
+        }
+        CrowLog.info("[AutoRespond] Session \(sessionID.uuidString) took held \(flight.prompt.key)")
+    }
+
+    /// The in-flight prompt hit the usage limit again, so the agent never ran
+    /// it: put it back at the front of the queue. A newer held prompt with the
+    /// same key wins.
+    public func requeueInFlight(sessionID: UUID) {
+        guard let flight = inFlight.removeValue(forKey: sessionID) else { return }
+        var queue = held[sessionID] ?? []
+        if !queue.contains(where: { $0.key == flight.prompt.key }) {
+            queue.insert(flight.prompt, at: 0)
+        }
+        held[sessionID] = queue
+        CrowLog.info("[AutoRespond] Held \(flight.prompt.key) for session \(sessionID.uuidString) hit the usage limit again; holding it")
+    }
+
+    /// Give up on the in-flight prompt without re-sending it: the agent never
+    /// acknowledged it, and a second paste could double it in the composer.
+    public func abandonInFlight(sessionID: UUID, reason: String) {
+        guard let flight = inFlight.removeValue(forKey: sessionID) else { return }
+        CrowLog.info("[AutoRespond] Not re-sending held \(flight.prompt.key) for session \(sessionID.uuidString): \(reason)")
+    }
+
+    /// Forget everything held for a session that no longer exists.
+    public func dropHeld(sessionID: UUID) {
+        held[sessionID] = nil
+        inFlight[sessionID] = nil
+    }
+
+    /// Sessions with anything held or in flight.
+    public var sessionsWithHeldPrompts: Set<UUID> {
+        Set(held.keys).union(inFlight.keys)
     }
 
     /// Resolve the `CodeBackend` to use for a session's prompt rendering.

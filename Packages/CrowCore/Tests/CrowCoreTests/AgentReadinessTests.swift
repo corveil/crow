@@ -99,6 +99,20 @@ struct AgentReadinessTests {
         #expect(s(.waiting, turnEnded: true) == .idle)
     }
 
+    /// CROW-1541: an agent at its usage limit can't take input, whatever its
+    /// hook state says, but an exited pane still reads as exited.
+    @Test func usageLimitedOverridesActivity() {
+        for activity in [AgentActivityState.idle, .done, .waiting, .working] {
+            #expect(state(.init(
+                hasAgentTerminal: true, readiness: .agentLaunched, paneCommand: "codex",
+                activity: activity, usageLimited: true)) == .usageLimited)
+        }
+        #expect(state(.init(
+            hasAgentTerminal: true, readiness: .agentLaunched, paneCommand: "zsh",
+            activity: .waiting, usageLimited: true)) == .exited)
+        #expect(AgentReadinessState.usageLimited.rawValue == "usage_limited")
+    }
+
     @Test func managerWithoutTrackedReadinessFollowsActivity() {
         #expect(state(.init(hasAgentTerminal: true, readiness: nil, paneCommand: "claude", activity: .working)) == .working)
     }
@@ -132,7 +146,7 @@ struct AgentReadinessTests {
 
     @Test func rawValuesMatchTheDocumentedContract() {
         #expect(AgentReadinessState.allCases.map(\.rawValue)
-            == ["starting", "idle", "working", "waiting_permission", "exited"])
+            == ["starting", "idle", "working", "waiting_permission", "usage_limited", "exited"])
     }
 
     // MARK: - Hook state bookkeeping

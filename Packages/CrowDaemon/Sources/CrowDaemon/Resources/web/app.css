@@ -247,6 +247,7 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
 /* CROW-1386: an extra Manager from before workspaces were required. */
 .workspace-badge-untagged { font-style: italic; opacity: 0.75; }
 .badge-closed { color: var(--purple); background: color-mix(in srgb, var(--purple) 14%, transparent); }
+.usage-limit-badge { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
 .row-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .pr-badge {
   display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 10px;

@@ -426,6 +426,10 @@ public enum MCPAgentPaneCheck {
                 : "The agent is waiting on a permission prompt or a question. Answer the question with answer_question, or the prompt in Crow."
         case .starting:
             return "The agent is still starting. Try again in a few seconds."
+        case .usageLimited:
+            // CROW-1541: Codex fails the turn again, or its rate-limit picker
+            // takes the text and Enter switches the model.
+            return "The agent is at its usage limit; text sent now would be lost. Try again after it resets (see usage_limit on get_session)."
         case .exited:
             return "The agent isn't running: its pane is at a shell. Relaunch it in Crow first."
         }

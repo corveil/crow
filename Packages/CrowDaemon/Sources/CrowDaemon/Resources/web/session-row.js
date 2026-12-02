@@ -11,12 +11,32 @@ function activityIndicator(s) {
   if (s.attention) {
     return { color: 'var(--orange)', pulse: true, label: s.attention === 'question' ? 'Question' : 'Permission' };
   }
+  // At its usage limit (CROW-1541): the agent can't take input until it
+  // resets, so say that instead of Done/Waiting.
+  if (s.usage_limit) {
+    return { color: 'var(--red)', label: usageLimitLabel(s.usage_limit) };
+  }
   switch (s.activity) {
     case 'working': return { color: 'var(--green)', pulse: true, label: 'Working' };
     case 'waiting': return { color: 'var(--orange)', pulse: true, label: 'Waiting' };
     case 'done': return { color: 'var(--accent)', label: 'Done' };
     default: return { color: 'var(--green)' };
   }
+}
+
+// `Usage limit until 6:06 PM` from `list-sessions` `usage_limit` (CROW-1541).
+// The date is added when the reset isn't today; with no reset time Crow
+// couldn't read one, so it says only `Usage limit`.
+function usageLimitLabel(limit, now) {
+  if (!limit) return '';
+  const at = limit.resets_at ? new Date(limit.resets_at) : null;
+  if (!at || isNaN(at.getTime())) return 'Usage limit';
+  const today = now || new Date();
+  const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const sameDay = at.toDateString() === today.toDateString();
+  return 'Usage limit until ' + (sameDay
+    ? time
+    : at.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + time);
 }
 
 // Context size for the sidebar (CROW-1493): `512k`, `1.2M`.
@@ -81,14 +101,16 @@ function sessionRow(s) {
   const ind = activityIndicator(s);
   // Left accent hue: amber for attention (permission/question), green for done,
   // neutral otherwise (mirrors the desktop rowBackgroundColor logic).
+  // A usage-limited session never reads as done (CROW-1541).
+  const done = s.activity === 'done' && !s.usage_limit;
   row.style.borderLeftColor = s.attention ? 'var(--orange)'
-    : (s.activity === 'done' ? 'var(--green)' : 'var(--border-subtle)');
+    : (s.usage_limit ? 'var(--red)' : (done ? 'var(--green)' : 'var(--border-subtle)'));
   // Full-card background tint by state, matching the desktop rowBackgroundColor
   // (orange tint on attention, green tint when done). Left unset when the row is
   // selected (single or multi) so the selected background wins (CROW-593).
   if (!multiSel && !(s.id === selectedId && !selectionMode)) {
     row.style.background = s.attention ? 'var(--attention-wash)'
-      : (s.activity === 'done' ? 'var(--bg-done)' : '');
+      : (done ? 'var(--bg-done)' : '');
   }
 
   // In multi-select mode a checkbox leads the row; the rest of the content is
@@ -174,6 +196,14 @@ function sessionRow(s) {
     const ws = el('span', 'badge workspace-badge workspace-badge-untagged', 'untagged');
     ws.title = 'No workspace — created before extra Managers required one. It uses the Manager gateway and ships no transcripts.';
     badges.appendChild(ws);
+  }
+  // Usage limit (CROW-1541) as text, not just the dot's color: the web UI is
+  // driven from a phone, where there's no hover.
+  if (s.status === 'active' && s.usage_limit) {
+    const ul = el('span', 'badge usage-limit-badge', usageLimitLabel(s.usage_limit));
+    ul.title = (s.usage_limit.message || 'The agent hit its usage limit.')
+      + '\nCrow holds automated prompts until it resets.';
+    badges.appendChild(ul);
   }
   if (s.is_explore) {
     const exp = el('span', 'explore-badge', 'Exploring');

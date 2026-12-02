@@ -12,7 +12,7 @@ crow select-session --session <uuid>            → {"session_id":"..."}
 crow list-sessions                              → {"sessions":[...]}
 crow get-session --session <uuid>               → {id, name, status, kind, ticket_url, agent_state, last_prompt_at, agent_terminal_id, ..., agent_conversations:[{id, agent_kind, started_at, last_active_at}], context:{tokens, max_tokens, idle_seconds, cache_ttl_seconds, cache_expired, large, compacted_at, …}|null}
 crow find-session --agent-session <id|prefix|transcript path> → {session_id, name, status, kind, agent_kind, conversation:{…}}  agent conversation id → Crow session
-crow wait --session <uuid> --until idle|working|waiting_permission|starting|exited [--timeout 60] → blocks; errors on exit/timeout
+crow wait --session <uuid> --until idle|working|waiting_permission|usage_limited|starting|exited [--timeout 60] → blocks; errors on exit/timeout
 crow set-status --session <uuid> active|paused|inReview|completed|archived
 crow set-locked --session <uuid> true|false     → exempt a session from (or return it to) the retention reaper
 crow set-mcp-writes-blocked --session <uuid> true|false   → block (or allow) MCP send_prompt/answer_question/set_session_status on it
@@ -240,7 +240,8 @@ crow send --session <uuid> --terminal <agent_terminal_id> --wait-ready --wait-ac
 
 The `crow send` command writes text to the terminal. Newlines in the text are converted to Enter keypresses. To submit a command, include a newline at the end of the text. The text goes in as one bracketed paste, so a multi-line message reaches an agent TUI whole. If it can't be delivered (unknown terminal, tmux failure), `crow send` errors instead of printing `"sent": true`.
 
-- `agent_state` (on `get-session` and `list-sessions`): `starting` (launched, no hook yet), `idle` (ready for input), `working`, `waiting_permission`, `exited`; `null` without an agent terminal. `last_prompt_at` is the last `UserPromptSubmit`.
+- `agent_state` (on `get-session` and `list-sessions`): `starting` (launched, no hook yet), `idle` (ready for input), `working`, `waiting_permission`, `usage_limited`, `exited`; `null` without an agent terminal. `last_prompt_at` is the last `UserPromptSubmit`.
+- `usage_limited` (with `usage_limit: {since, resets_at, source, message}`): the agent hit its account's usage limit (Codex). Don't `crow send` until `resets_at`: the text is lost (Codex's rate-limit picker can even take the Enter and switch the model). Crow holds auto-respond prompts and sends them once after the reset.
 - After `create-manager` or a relaunch, don't sleep or grep transcripts: `crow wait --until idle`, or `crow send --wait-ready` to paste only once the agent is idle. `--wait-ack` reports whether the agent picked the text up (`accepted`), and exits non-zero with `accepted: false` on timeout. Both flags need `--terminal` to be `agent_terminal_id`.
 - Sending to the agent terminal of a session whose `context` is `large` and `cache_expired` still sends, then prints `crow: warning: sent into a cold session: …` on stderr with the token count (CROW-1499). stdout stays pure JSON. Before waking a big idle session, check `context` in `get-session` and ask whether the message is worth a full cache rebuild.
 

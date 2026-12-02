@@ -540,6 +540,16 @@ public enum CrowDaemon {
         // pane to type into, so tmux-only like the jobs above; the setting is
         // re-read every tick and the whole pass is a no-op while it's off (the
         // default).
+        // Codex usage limits (CROW-1541): show the limit on the card instead of
+        // Done, and hold auto-respond prompts until it resets. Reads each Codex
+        // session's rollout (its pane as a fallback), so it needs tmux like the
+        // jobs above.
+        if sessionService != nil {
+            await MainActor.run {
+                UsageLimitMonitor(appState: appState, autoRespond: autoRespond).start()
+            }
+        }
+
         if sessionService != nil {
             let autoCompact = await MainActor.run {
                 AutoCompactController(

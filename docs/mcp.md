@@ -250,7 +250,8 @@ It refuses:
   or `working`, and tmux must report a non-shell command in the pane. A pane that is
   back at a shell, or one tmux can't report, is refused, because a shell would run the
   line. So is `waiting_permission`, because typed text would land in the permission
-  prompt or picker (use `answer_question` for a question);
+  prompt or picker (use `answer_question` for a question), and `usage_limited`
+  (CROW-1541), because an agent at its usage limit loses the text;
 - text with a newline, tab or other control character, or a literal `\n` or `\t`.
 
 Delivery differs from `crow send` on purpose. It never rewrites `\n`/`\t` escapes, and
