@@ -353,6 +353,90 @@ struct MCPOAuthTests {
         }
     }
 
+    // MARK: Consent origin (CROW-1550)
+
+    @Test("Behind a Host-only proxy the browser origin takes X-Forwarded-Proto; derive does not")
+    func browserOriginHostOnlyProxy() throws {
+        let browser = try #require(MCPOAuthOrigin.browserOrigin(
+            hostHeader: "abc123.ngrok-free.app", forwardedHost: nil, forwardedProto: "https",
+            peerIsLoopback: true))
+        #expect(browser.origin == "https://abc123.ngrok-free.app")
+        // The metadata's origin is unchanged.
+        let metadata = try #require(MCPOAuthOrigin.derive(
+            hostHeader: "abc123.ngrok-free.app", forwardedHost: nil, forwardedProto: "https",
+            peerIsLoopback: true))
+        #expect(metadata.origin == "http://abc123.ngrok-free.app")
+        // A default port in Host is dropped for the forwarded scheme.
+        let withPort = try #require(MCPOAuthOrigin.browserOrigin(
+            hostHeader: "abc123.ngrok-free.app:443", forwardedHost: nil, forwardedProto: "https",
+            peerIsLoopback: true))
+        #expect(withPort.origin == "https://abc123.ngrok-free.app")
+    }
+
+    @Test("The browser origin matches derive with X-Forwarded-Host, and ignores a remote peer's proto")
+    func browserOriginOtherwiseDerive() throws {
+        let funnel = try #require(MCPOAuthOrigin.browserOrigin(
+            hostHeader: "127.0.0.1:8787", forwardedHost: "crow.example.ts.net", forwardedProto: "https",
+            peerIsLoopback: true))
+        #expect(funnel.origin == "https://crow.example.ts.net")
+        let remote = try #require(MCPOAuthOrigin.browserOrigin(
+            hostHeader: "192.168.1.5:8787", forwardedHost: nil, forwardedProto: "https", peerIsLoopback: false))
+        #expect(remote.origin == "http://192.168.1.5:8787")
+        let local = try #require(MCPOAuthOrigin.browserOrigin(
+            hostHeader: "127.0.0.1:8787", forwardedHost: nil, forwardedProto: nil, peerIsLoopback: true))
+        #expect(local.origin == "http://127.0.0.1:8787")
+        #expect(MCPOAuthOrigin.browserOrigin(
+            hostHeader: #"evil.example", x="#, forwardedHost: nil, forwardedProto: "https",
+            peerIsLoopback: true) == nil)
+    }
+
+    @Test("An Origin header parses to scheme and host, default port dropped; anything else is nil")
+    func originHeaderParsing() {
+        #expect(MCPOAuthOrigin(originHeader: "https://Crow.Example.ts.net")?.origin == "https://crow.example.ts.net")
+        #expect(MCPOAuthOrigin(originHeader: "https://crow.example.ts.net:443")?.origin
+            == "https://crow.example.ts.net")
+        #expect(MCPOAuthOrigin(originHeader: "https://crow.example.ts.net:8443")?.origin
+            == "https://crow.example.ts.net:8443")
+        #expect(MCPOAuthOrigin(originHeader: "http://127.0.0.1:8787")?.origin == "http://127.0.0.1:8787")
+        for bad in ["null", "", "file:///etc", "https://a.example/path", "https://u@a.example",
+                    "https://a.example?x=1", "chrome-extension://abc"] {
+            #expect(MCPOAuthOrigin(originHeader: bad) == nil, "\(bad)")
+        }
+    }
+
+    @Test("Consent origin: same origin passes, foreign Origin is undecided, null needs Sec-Fetch-Site")
+    func consentOriginVerdicts() throws {
+        let expected = try #require(MCPOAuthOrigin(scheme: "https", host: "abc123.ngrok-free.app"))
+        func verdict(_ origin: String?, _ site: String?) -> MCPOAuth.ConsentOrigin {
+            MCPOAuth.consentOrigin(origin: origin, secFetchSite: site, expected: expected)
+        }
+        // A browser on the consent page.
+        #expect(verdict("https://abc123.ngrok-free.app", "same-origin") == .sameOrigin)
+        #expect(verdict("https://abc123.ngrok-free.app", nil) == .sameOrigin)
+        #expect(verdict("https://abc123.ngrok-free.app:443", "same-origin") == .sameOrigin)
+        // Chrome on a no-referrer page: null plus same-origin.
+        #expect(verdict("null", "same-origin") == .sameOrigin)
+        #expect(verdict("null", nil) == .foreign)
+        #expect(verdict("null", "none") == .foreign)
+        #expect(verdict("null", "cross-site") == .foreign)
+        // Sec-Fetch-Site cross-site / same-site loses, whatever the Origin.
+        #expect(verdict("https://abc123.ngrok-free.app", "cross-site") == .foreign)
+        #expect(verdict("https://abc123.ngrok-free.app", "same-site") == .foreign)
+        #expect(verdict(nil, "cross-site") == .foreign)
+        // A different scheme, host or port is not proven same-origin; the
+        // daemon's general origin rules then decide (they refuse evil.example).
+        #expect(verdict("https://evil.example", "same-origin") == .undecided)
+        #expect(verdict("http://abc123.ngrok-free.app", nil) == .undecided)
+        #expect(verdict("https://abc123.ngrok-free.app:8443", nil) == .undecided)
+        #expect(verdict("https://abc123.ngrok-free.app.evil.example", nil) == .undecided)
+        // No Origin at all: a native client, left to the general rules.
+        #expect(verdict(nil, nil) == .undecided)
+        #expect(verdict("", "same-origin") == .undecided)
+        // With no public origin known, only null + same-origin is proven.
+        #expect(MCPOAuth.consentOrigin(origin: "https://abc123.ngrok-free.app", secFetchSite: nil, expected: nil)
+            == .undecided)
+    }
+
     @Test("The 401 challenge points at the protected-resource metadata")
     func bearerChallenge() throws {
         let origin = try #require(MCPOAuthOrigin(scheme: "https", host: "crow.example.ts.net"))

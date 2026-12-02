@@ -132,6 +132,56 @@ public enum MCPOAuth {
         return nil
     }
 
+    // MARK: - Consent origin
+
+    /// What a consent POST's browser headers say about where it came from.
+    public enum ConsentOrigin: Equatable, Sendable {
+        /// The headers prove the post came from Crow's own consent page.
+        case sameOrigin
+        /// The headers prove it came from somewhere else: refuse it.
+        case foreign
+        /// Neither. The caller applies its general origin rules (in `crowd`,
+        /// `WebSocketOriginGuard`), which also admit a native client that sends
+        /// no `Origin` at all.
+        case undecided
+    }
+
+    /// Judge a consent POST by its `Origin` and `Sec-Fetch-Site` (CROW-1550).
+    ///
+    /// - A `Sec-Fetch-Site` of `cross-site` or `same-site` is foreign, whatever
+    ///   `Origin` says. Browsers set that header themselves and a page cannot.
+    /// - `Origin: null` is same-origin only with `Sec-Fetch-Site: same-origin`.
+    ///   Chrome sends exactly that pair for a form on a `Referrer-Policy:
+    ///   no-referrer` page, which the consent page was before this fix (and a tab
+    ///   opened before an upgrade still is). Without the header it is foreign: a
+    ///   sandboxed frame or a `data:` page sends `null` too.
+    /// - An `Origin` whose scheme and host (with any non-default port) equal
+    ///   `expected`, the origin the browser loaded the page from, is same-origin.
+    ///   This is what admits a proxy that forwards `Host` but no
+    ///   `X-Forwarded-Host`, such as ngrok by default.
+    /// - Anything else is undecided.
+    ///
+    /// The web password stays the real gate. This only keeps a foreign page from
+    /// spending password attempts and consent ids.
+    public static func consentOrigin(
+        origin: String?,
+        secFetchSite: String?,
+        expected: MCPOAuthOrigin?
+    ) -> ConsentOrigin {
+        let site = secFetchSite?.trimmingCharacters(in: .whitespaces).lowercased()
+        if site == "cross-site" || site == "same-site" { return .foreign }
+        guard let origin = origin?.trimmingCharacters(in: .whitespaces), !origin.isEmpty else {
+            return .undecided
+        }
+        if origin.lowercased() == "null" {
+            return site == "same-origin" ? .sameOrigin : .foreign
+        }
+        if let expected, let presented = MCPOAuthOrigin(originHeader: origin), presented == expected {
+            return .sameOrigin
+        }
+        return .undecided
+    }
+
     // MARK: - Form and query parsing
 
     /// Parse `application/x-www-form-urlencoded` (also used for query strings)
@@ -601,6 +651,47 @@ public struct MCPOAuthOrigin: Equatable, Sendable {
         }
         guard let host = hostHeader?.trimmingCharacters(in: .whitespaces), !host.isEmpty else { return nil }
         return MCPOAuthOrigin(scheme: "http", host: Self.strippingDefaultPort(host, scheme: "http"))
+    }
+
+    /// The origin a browser loaded Crow's pages from, which its `Origin` header
+    /// names on a same-origin form post (CROW-1550).
+    ///
+    /// This is `derive`'s origin, with one difference. A proxy that forwards
+    /// `Host` unchanged but adds no `X-Forwarded-Host` (ngrok's default) makes
+    /// `derive` fall back to `Host` with scheme `http`, while the browser is on
+    /// `https`. So when the peer is loopback, the scheme comes from
+    /// `X-Forwarded-Proto` here. Only the consent POST's origin check uses this;
+    /// the metadata keeps `derive`.
+    public static func browserOrigin(
+        hostHeader: String?,
+        forwardedHost: String?,
+        forwardedProto: String?,
+        peerIsLoopback: Bool
+    ) -> MCPOAuthOrigin? {
+        if peerIsLoopback, MCPOAuth.firstListValue(forwardedHost) == nil,
+           let proto = MCPOAuth.firstListValue(forwardedProto)?.lowercased(),
+           let host = hostHeader?.trimmingCharacters(in: .whitespaces), !host.isEmpty {
+            return MCPOAuthOrigin(scheme: proto, host: Self.strippingDefaultPort(host.lowercased(), scheme: proto))
+        }
+        return derive(
+            hostHeader: hostHeader, forwardedHost: forwardedHost,
+            forwardedProto: forwardedProto, peerIsLoopback: peerIsLoopback)
+    }
+
+    /// Parse a browser's `Origin` header (`scheme://host[:port]`), dropping a
+    /// default port so it compares equal to `derive`'s form. `nil` for `null`,
+    /// for anything with a path, userinfo, query or fragment, and for any scheme
+    /// but `http`/`https`.
+    public init?(originHeader: String) {
+        guard let components = URLComponents(string: originHeader.trimmingCharacters(in: .whitespaces)),
+              let scheme = components.scheme?.lowercased(),
+              var host = components.host?.lowercased(), !host.isEmpty,
+              components.user == nil, components.password == nil,
+              components.path.isEmpty, components.query == nil, components.fragment == nil
+        else { return nil }
+        if host.contains(":") && !host.hasPrefix("[") { host = "[\(host)]" }
+        let withPort = components.port.map { "\(host):\($0)" } ?? host
+        self.init(scheme: scheme, host: Self.strippingDefaultPort(withPort, scheme: scheme))
     }
 
     public var origin: String { "\(scheme)://\(host)" }
