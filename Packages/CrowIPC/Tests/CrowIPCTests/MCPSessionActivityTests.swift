@@ -172,6 +172,59 @@ struct MCPSessionActivityTests {
         #expect(first["text"]?.stringValue?.hasSuffix(family) == true)
     }
 
+    @Test("A pending question's strings are capped, its options kept in order, and it is flagged")
+    func pendingQuestionIsCapped() throws {
+        let huge = String(repeating: "q", count: 20_000)
+        let questions: JSONValue = .array([
+            .object([
+                "question": .string(huge),
+                "header": .string(String(repeating: "h", count: 1_000)),
+                "multi_select": .bool(true),
+                "options": .array([
+                    .object(["label": .string("Cat"), "description": .string(huge)]),
+                    .object(["label": .string(String(repeating: "l", count: 1_000)), "description": .string("woof")]),
+                ]),
+            ]),
+            Self.petQuestions.arrayValue![0],
+        ])
+        let out = activity(Self.rpc([
+            Self.event("tool_call", "q", tool: "AskUserQuestion", id: "toolu_big", extra: ["questions": questions]),
+        ]))
+        let pending = try #require(out["pending_question"]?.objectValue)
+        let qs = try #require(pending["questions"]?.arrayValue?.compactMap { $0.objectValue })
+        #expect(qs.count == 2)
+        let big = qs[0]
+        #expect(big["question"]?.stringValue?.count == MCPToolCatalog.maxActivityTextChars)
+        #expect(big["header"]?.stringValue?.count == MCPToolCatalog.maxQuestionShortChars)
+        #expect(big["multi_select"] == .bool(true))
+        #expect(big["truncated"] == .bool(true))
+        let options = try #require(big["options"]?.arrayValue?.compactMap { $0.objectValue })
+        #expect(options.map { $0["label"]?.stringValue?.prefix(3) } == ["Cat", "lll"], "order and indexes kept")
+        #expect(options[0]["description"]?.stringValue?.count == MCPToolCatalog.maxActivityToolResultChars)
+        #expect(options[1]["label"]?.stringValue?.count == MCPToolCatalog.maxQuestionShortChars)
+        #expect(options[1]["description"] == .string("woof"))
+        // The small question is untouched and not flagged.
+        #expect(JSONValue.object(qs[1]) == Self.petQuestions.arrayValue![0])
+
+        let bytes = try JSONEncoder().encode(JSONValue.object(out)).count
+        #expect(bytes < 10_000, "answer is \(bytes) bytes")
+    }
+
+    @Test("tool_id goes through the scrubber like every other string")
+    func toolIDIsScrubbed() throws {
+        let key = "sk-citadel-TESTTESTTEST"
+        let out = activity(Self.rpc([
+            Self.event("tool_call", "ls", tool: "Bash", id: "id-\(key)"),
+            Self.event("tool_call", "Which pet?", tool: "AskUserQuestion", id: "q-\(Self.transcriptPath)",
+                       extra: ["questions": Self.petQuestions]),
+        ]))
+        let text = String(decoding: try JSONEncoder().encode(JSONValue.object(out)), as: UTF8.self)
+        #expect(!text.contains(key))
+        #expect(!text.contains(Self.transcriptPath))
+        #expect(out["pending_question"]?.objectValue?["tool_id"]
+            == .string("q-\(MCPToolCatalog.transcriptPathPlaceholder)"))
+    }
+
     @Test("supported: false passes through with its reason and agent_state")
     func unsupportedPassesThrough() {
         var rpc: [String: JSONValue] = [

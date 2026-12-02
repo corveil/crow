@@ -140,7 +140,7 @@
 
     const scopeSel = el('select', 'st-select');
     for (const [value, label] of [
-      ['sessions:read board:read todos:read', 'all read scopes'],
+      ['sessions:read board:read todos:read', 'all read scopes but transcripts:read'],
       ['sessions:read', 'sessions:read only'],
       ['board:read', 'board:read only'],
       ['todos:read', 'todos:read only'],

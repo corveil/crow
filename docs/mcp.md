@@ -171,7 +171,10 @@ a short one, and the answer is bounded whatever the file holds. It returns:
 | `history_truncated` | `true` when the transcript is longer than the window, so older events are not in it |
 
 Text is cut at 2,000 characters and tool output at 500, never inside a character, and
-an event that was cut carries `truncated: true`. Pasted blocks are counted
+an event that was cut carries `truncated: true`. A pending question's strings are cut
+too (the question at 2,000, an option description at 500, a header or label at 200),
+keeping every question and option in order, and a question with anything cut carries
+`truncated: true`. Pasted blocks are counted
 (`pasted_blocks`), not copied. A tool call counts as running only until its result,
 the end of the turn, or the next prompt, and the pairing runs over the whole window,
 not only `recent`, so a result just outside `recent` still closes its call.

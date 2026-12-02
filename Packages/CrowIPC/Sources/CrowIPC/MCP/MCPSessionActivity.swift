@@ -168,7 +168,7 @@ extension MCPToolCatalog {
         o["text"] = .string(text)
         if cut { o["truncated"] = .bool(true) }
         if let v = event["tool_name"]?.stringValue { o["tool_name"] = .string(scrub.clean(v)) }
-        if let v = event["tool_id"]?.stringValue { o["tool_id"] = .string(v) }
+        if let v = event["tool_id"]?.stringValue { o["tool_id"] = .string(scrub.clean(v)) }
         if event["is_error"]?.boolValue == true { o["is_error"] = .bool(true) }
         if let v = event["ts"]?.stringValue { o["ts"] = .string(v) }
         if let v = event["duration_ms"]?.intValue { o["duration_ms"] = .int(v) }
@@ -190,7 +190,7 @@ extension MCPToolCatalog {
         let (text, cut) = cap(scrub.clean(event["text"]?.stringValue ?? ""), maxActivityTextChars)
         var o: [String: JSONValue] = [
             "tool_name": .string(scrub.clean(event["tool_name"]?.stringValue ?? "")),
-            "tool_id": event["tool_id"] ?? .null,
+            "tool_id": scrub.clean(event["tool_id"] ?? .null),
             "input": .string(text),
         ]
         if cut { o["truncated"] = .bool(true) }
@@ -198,16 +198,48 @@ extension MCPToolCatalog {
         return .object(o)
     }
 
-    /// `tool_id` and the questions exactly as `answer-question` plans against
-    /// them: the same parse, in the same order, so an option's position in
-    /// `options` is the index `answer-question`'s `selected` takes.
+    /// `tool_id` and the questions as `answer-question` plans against them:
+    /// the same parse, every question and option kept in the same order, so an
+    /// option's position in `options` is the index `answer-question`'s
+    /// `selected` takes. Only the strings are cut (the question at 2,000
+    /// characters, a description at 500, a header or label at 200), because
+    /// the model writes them and can put a whole file in one; a question with
+    /// anything cut carries `truncated: true`.
     private static func pendingQuestionJSON(_ event: [String: JSONValue], scrub: ActivityScrubber) -> JSONValue {
+        let questions = (event["questions"]?.arrayValue ?? []).map { questionJSON($0, scrub: scrub) }
         var o: [String: JSONValue] = [
-            "tool_id": event["tool_id"] ?? .null,
-            "questions": scrub.clean(event["questions"] ?? .array([])),
+            "tool_id": scrub.clean(event["tool_id"] ?? .null),
+            "questions": .array(questions),
         ]
         if let v = event["ts"]?.stringValue { o["asked_at"] = .string(v) }
         return .object(o)
+    }
+
+    static let maxQuestionShortChars = 200
+
+    private static func questionJSON(_ value: JSONValue, scrub: ActivityScrubber) -> JSONValue {
+        guard let q = value.objectValue else { return .null }
+        var cutAny = false
+        func capped(_ v: JSONValue?, _ limit: Int) -> JSONValue {
+            let (s, cut) = cap(scrub.clean(v?.stringValue ?? ""), limit)
+            if cut { cutAny = true }
+            return .string(s)
+        }
+        let options: [JSONValue] = (q["options"]?.arrayValue ?? []).map { option in
+            let o = option.objectValue ?? [:]
+            return .object([
+                "label": capped(o["label"], maxQuestionShortChars),
+                "description": capped(o["description"], maxActivityToolResultChars),
+            ])
+        }
+        var out: [String: JSONValue] = [
+            "question": capped(q["question"], maxActivityTextChars),
+            "header": capped(q["header"], maxQuestionShortChars),
+            "multi_select": .bool(q["multi_select"]?.boolValue == true),
+            "options": .array(options),
+        ]
+        if cutAny { out["truncated"] = .bool(true) }
+        return .object(out)
     }
 
     /// Cut `text` to `limit` characters. `Character` is a grapheme cluster, so
