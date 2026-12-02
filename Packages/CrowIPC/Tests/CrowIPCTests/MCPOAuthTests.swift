@@ -597,6 +597,29 @@ struct MCPOAuthTests {
         #expect(try MCPOAuth.parseScope("sessions:read sessions:prompt").get() == [.sessionsRead, .sessionsPrompt])
     }
 
+    @Test("sessions:status is under Allow it to change, never pre-ticked, says it can move the ticket, and is in scopes_supported (CROW-1564)")
+    func consentNeverPreTicksStatus() throws {
+        for requested: Set<MCPScope> in [[], [.sessionsStatus], [.sessionsRead, .sessionsStatus], MCPScope.all] {
+            let request = MCPOAuth.AuthorizationRequest(
+                client: client, redirectURI: client.redirectURIs[0], state: nil, codeChallenge: challenge,
+                requestedScopes: requested, resource: resource)
+            let html = MCPOAuthConsentPage.consent(request: request, consentID: "x")
+            #expect(html.contains(#"value="sessions:status">"#), "sessions:status is offered unticked")
+            #expect(!html.contains(#"value="sessions:status" checked"#))
+            let writeStart = try #require(html.range(of: "Allow it to change"))
+            let row = try #require(html.range(of: #"value="sessions:status""#))
+            #expect(row.lowerBound > writeStart.upperBound)
+            // ADR 0019 CROW-1561 decision 2: the consent text names the side
+            // effect seen outside Crow.
+            #expect(html.contains("GitHub, GitLab or Jira"))
+            #expect(html.contains("cannot complete, archive or delete a session"))
+        }
+        let origin = try #require(MCPOAuthOrigin(scheme: "https", host: "crow.example.ts.net"))
+        #expect(origin.protectedResourceMetadata["scopes_supported"]?.arrayValue?
+            .contains(.string("sessions:status")) == true)
+        #expect(try MCPOAuth.parseScope("sessions:status").get() == [.sessionsStatus])
+    }
+
     @Test("transcripts:read is listed with the reads but never pre-ticked, even when asked for (CROW-1559)")
     func consentNeverPreTicksTranscripts() throws {
         for requested: Set<MCPScope> in [[], [.transcriptsRead], [.sessionsRead, .transcriptsRead], MCPScope.all] {

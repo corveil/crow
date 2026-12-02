@@ -45,14 +45,16 @@ public struct MCPServe: ParsableCommand {
         `POST /mcp` with a token from `crow mcp token mint` instead.
 
         The surface is identical either way: nine read tools over ten read \
-        RPCs, plus three writes. add_todo (todos:write) adds a Scratch item and \
-        nothing else. send_prompt and answer_question (sessions:prompt) type \
+        RPCs, plus four writes. add_todo (todos:write) adds a Scratch item and \
+        nothing else. set_session_status (sessions:status) sets a work session \
+        to active, paused or inReview, and can move its ticket to In Review; it \
+        refuses completed, archived and Manager sessions. send_prompt and answer_question (sessions:prompt) type \
         into a running session's agent, behind crowd's MCP write guards: a \
         [via MCP: …] marker on the text, a crowd.log audit line, the session's \
         MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check. \
         get_session_activity reads agent transcripts and needs \
         transcripts:read, which no other scope implies. This command cannot \
-        create, delete or change the status of sessions, or touch config.
+        create, delete, complete or archive sessions, or touch config.
 
         sessions:prompt is not served by default: a stdio client is an LLM \
         application that may be reading untrusted mail or web pages when it \
@@ -198,7 +200,9 @@ public struct MCPTokenMint: ParsableCommand {
         todos:write lets the holder add Scratch items, and nothing else. \
         sessions:prompt lets the holder type prompts into running sessions' \
         agents, which run with your permissions; a token carrying it must \
-        expire, so --no-expiry refuses it. transcripts:read lets the holder read what \
+        expire, so --no-expiry refuses it. sessions:status lets the holder move \
+        work sessions between active, paused and inReview, and move a ticket to \
+        In Review on its board. transcripts:read lets the holder read what \
         session agents said and did, which can include file contents and pasted \
         text; name it only for a client that needs it.
 

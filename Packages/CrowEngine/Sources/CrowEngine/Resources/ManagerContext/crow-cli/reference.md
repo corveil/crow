@@ -15,7 +15,7 @@ crow find-session --agent-session <id|prefix|transcript path> → {session_id, n
 crow wait --session <uuid> --until idle|working|waiting_permission|starting|exited [--timeout 60] → blocks; errors on exit/timeout
 crow set-status --session <uuid> active|paused|inReview|completed|archived
 crow set-locked --session <uuid> true|false     → exempt a session from (or return it to) the retention reaper
-crow set-mcp-writes-blocked --session <uuid> true|false   → block (or allow) MCP send_prompt/answer_question into it
+crow set-mcp-writes-blocked --session <uuid> true|false   → block (or allow) MCP send_prompt/answer_question/set_session_status on it
 crow handoff-agent --session <uuid> --agent cursor [--note "..."] → {"session_id":"...","agent_kind":"...","terminal_id":"..."}
 crow delete-session --session <uuid>            → {"deleted":true}
 crow reorder-manager --session <uuid> (--before <uuid> | --after <uuid>) → {"session_id":"...","order":["..."]}
@@ -424,10 +424,10 @@ crow backfill upload --workspace NAME (--session UID … | --all-high-confidence
 
 ## MCP
 
-Crow's MCP surface (CROW-1004) — nine read tools over ten read RPCs, plus `add_todo` under `todos:write` (CROW-1491), so an MCP client can read the board and capture Scratch items without a Crow-launched session. `get_session_activity` (a session's recent transcript events, open tool call and pending question) needs `transcripts:read`, which no other scope implies (CROW-1559). `send_prompt` and `answer_question` under `sessions:prompt` (CROW-1562) type into a running session's agent, behind crowd's guards: a `[via MCP: …]` marker, a `[MCP write]` line in crowd.log, rate limits, the session's opt-out (`set-mcp-writes-blocked`) and an agent-in-pane check. No other writes. See `docs/mcp.md` and ADR 0019.
+Crow's MCP surface (CROW-1004) — nine read tools over ten read RPCs, plus `add_todo` under `todos:write` (CROW-1491), so an MCP client can read the board and capture Scratch items without a Crow-launched session. `get_session_activity` (a session's recent transcript events, open tool call and pending question) needs `transcripts:read`, which no other scope implies (CROW-1559). `send_prompt` and `answer_question` under `sessions:prompt` (CROW-1562) type into a running session's agent, behind crowd's guards: a `[via MCP: …]` marker, a `[MCP write]` line in crowd.log, rate limits, the session's opt-out (`set-mcp-writes-blocked`) and an agent-in-pane check. `set_session_status` under `sessions:status` (CROW-1564) sets a work session to `active`, `paused` or `inReview` (`move_ticket` calls `mark-in-review`), refuses `completed`, `archived`, Managers and opted-out sessions, and is audited but not rate limited. No other writes. See `docs/mcp.md` and ADR 0019.
 
 ```
-crow mcp serve [--scope sessions:read] [--scope board:read] [--scope todos:read] [--scope todos:write] [--scope transcripts:read] [--scope sessions:prompt]
+crow mcp serve [--scope sessions:read] [--scope board:read] [--scope todos:read] [--scope todos:write] [--scope transcripts:read] [--scope sessions:prompt] [--scope sessions:status]
                                                               → speaks MCP on stdin/stdout; for a LOCAL client, no token
 crow mcp token list                                           → {"tokens":[{id,name,prefix,scopes,created_at,expires_at,expired}],"count":N,
                                                                  "grants":[{id,kind:"oauth",client_name,client_id,redirect_uris,scopes,created_at,last_refreshed_at,refresh_expires_at,expired,active_access_tokens}],"grant_count":N}
@@ -439,7 +439,7 @@ crow mcp token revoke --id <uuid> | --name N                  → {"revoked":tru
 - **Two transports, two trust models.** `crow mcp serve` bridges stdio to the Unix socket with **no token** — a caller who can run it can already run every other `crow` verb. Off-box clients POST to `/mcp` with `Authorization: Bearer <token>`.
 - `mcp serve` is the one verb whose **stdout is not a single JSON object**: it streams framed JSON-RPC. Diagnostics go to stderr.
 - The three `token` verbs are **local-only** (like `gateway`/`web-password`) — a remote peer must not mint the credential that gates remote access. Settings → Web access has the same controls, local browser only.
-- Scopes are `sessions:read`, `board:read`, `todos:read`, `transcripts:read`, and the writes `todos:write` (`add_todo`) and `sessions:prompt` (`send_prompt`, `answer_question`). `tools/list` is filtered **by the token**, so a `board:read` client never learns the session tools exist.
+- Scopes are `sessions:read`, `board:read`, `todos:read`, `transcripts:read`, and the writes `todos:write` (`add_todo`), `sessions:prompt` (`send_prompt`, `answer_question`) and `sessions:status` (`set_session_status`). `tools/list` is filtered **by the token**, so a `board:read` client never learns the session tools exist.
 - `mcp serve` serves every scope **but `sessions:prompt`** by default; name it with `--scope` (naming any scope replaces the default set).
 - Expiry defaults to **90 days**; `--no-expiry` must be typed, and is refused with `sessions:prompt`. `--expires-in` needs a unit (`90d`, `12h`, `2w`) — a bare `90` is rejected as ambiguous.
 - The token is printed **once** and stored as a SHA-256 hash; there is no `--reveal`. A lost token is replaced, not recovered.

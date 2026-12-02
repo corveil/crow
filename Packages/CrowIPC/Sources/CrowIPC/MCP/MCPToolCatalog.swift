@@ -19,7 +19,8 @@ public struct MCPTool: Sendable {
     /// nobody approved for export, or call a write under a read scope.
     public let backingMethods: Set<String>
     /// The tool body. Most tools ignore the caller; a guarded write
-    /// (`sessions:prompt`, CROW-1562) forwards it to crowd as `mcp_origin`.
+    /// (`sessions:prompt`, CROW-1562; `sessions:status`, CROW-1564) forwards it
+    /// to crowd as `mcp_origin`.
     let body: @Sendable ([String: JSONValue], @escaping MCPInvoke, MCPCaller) async throws -> JSONValue
 
     /// A tool that doesn't need to know who is calling.
@@ -90,9 +91,11 @@ public struct MCPToolInputError: Error {
 /// the transport.
 ///
 /// Reads by default; writes only by name. Every tool reads except `add_todo`,
-/// which adds a Scratch item under `todos:write` (CROW-1491), and `send_prompt`
+/// which adds a Scratch item under `todos:write` (CROW-1491), `send_prompt`
 /// and `answer_question`, which type into a running agent under
-/// `sessions:prompt` (CROW-1562), each under its ADR 0019 amendment.
+/// `sessions:prompt` (CROW-1562), and `set_session_status`, which moves a work
+/// session along the board under `sessions:status` (CROW-1564), each under its
+/// ADR 0019 amendment.
 /// `MCPLedgerExportTests` fails the build if a write method is exported without
 /// `.write(scope:)` at a write scope, and pins the exported write set, so a second
 /// write tool is a reviewed edit to that test as well as to this file.
@@ -107,6 +110,8 @@ public enum MCPToolCatalog {
         getSessionActivity,
         // CROW-1562, sessions:prompt. Defined in MCPSessionPrompt.swift.
         sendPrompt, answerQuestion,
+        // CROW-1564, sessions:status. Defined in MCPSessionStatus.swift.
+        setSessionStatus,
     ]
 
     /// The tools a caller holding `scopes` may see and call.

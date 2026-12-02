@@ -204,7 +204,8 @@ extension MCPToolCatalog {
 
     /// The session id, canonicalized: crowd keys rate limits and the audit line
     /// on it, so two spellings of one UUID must not count as two sessions.
-    private static func promptSessionID(_ arguments: [String: JSONValue]) throws -> String {
+    /// Shared with `set_session_status` (CROW-1564).
+    static func promptSessionID(_ arguments: [String: JSONValue]) throws -> String {
         guard let raw = arguments["session_id"]?.stringValue, !raw.isEmpty else {
             throw MCPToolInputError("session_id is required")
         }

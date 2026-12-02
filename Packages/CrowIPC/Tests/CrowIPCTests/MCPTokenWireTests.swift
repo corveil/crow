@@ -88,14 +88,17 @@ struct MCPTokenWireTests {
     func scopeVocabularyIsPinned() throws {
         // No sessions:write, no todos:dispatch, no admin — and adding one has
         // to be a deliberate edit here, not a side effect of some other change.
-        // todos:write (CROW-1491) and sessions:prompt (CROW-1562) are the writes.
+        // todos:write (CROW-1491), sessions:prompt (CROW-1562) and
+        // sessions:status (CROW-1564) are the writes.
         #expect(Set(MCPScope.allCases.map(\.rawValue)) == [
-            "board:read", "sessions:prompt", "sessions:read", "todos:read", "todos:write", "transcripts:read",
+            "board:read", "sessions:prompt", "sessions:read", "sessions:status", "todos:read", "todos:write",
+            "transcripts:read",
         ])
         #expect(try MCPTokenWire.parseScopes(["transcripts:read"]).get() == [.transcriptsRead])
-        #expect(MCPScope.allCases.filter(\.isWrite) == [.todosWrite, .sessionsPrompt])
+        #expect(MCPScope.allCases.filter(\.isWrite) == [.todosWrite, .sessionsPrompt, .sessionsStatus])
         #expect(try MCPTokenWire.parseScopes(["todos:write"]).get() == [.todosWrite])
         #expect(try MCPTokenWire.parseScopes(["sessions:prompt"]).get() == [.sessionsPrompt])
+        #expect(try MCPTokenWire.parseScopes(["sessions:status"]).get() == [.sessionsStatus])
     }
 
     // MARK: - Redaction

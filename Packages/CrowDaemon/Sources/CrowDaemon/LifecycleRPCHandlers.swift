@@ -106,16 +106,18 @@ func makeLifecycleHandlers(
         // receipt behind, exactly as `mark-issue-done` orders it. Runs on the
         // daemon's own IssueTracker — a pure provider CLI call, fully headless.
         "mark-in-review": { params in
-            // Tracker guard first, matching `mark-issue-done`: a provider-less
-            // daemon reports the missing capability rather than quietly
-            // degrading to a status-only write — which is the exact half-action
-            // this verb spent the post-ADR-0010 window performing.
-            guard let tracker else {
-                throw DaemonRPCError.applicationError(
-                    "Marking a session in review requires a provider-configured daemon")
-            }
-            return try await mapRPCError {
-                let id = try SessionLifecycleRPC.sessionID(from: params)
+            // The session id is resolved after the tracker guard, so a
+            // provider-less daemon names the missing capability first.
+            @Sendable func markInReview(_ resolveID: () throws -> UUID) async throws -> [String: JSONValue] {
+                // Tracker guard first, matching `mark-issue-done`: a provider-less
+                // daemon reports the missing capability rather than quietly
+                // degrading to a status-only write — which is the exact half-action
+                // this verb spent the post-ADR-0010 window performing.
+                guard let tracker else {
+                    throw DaemonRPCError.applicationError(
+                        "Marking a session in review requires a provider-configured daemon")
+                }
+                let id = try resolveID()
                 // Preconditions (session, Manager, ticket, provider) and every
                 // provider failure surface as typed `SessionActionError`s — the
                 // tracker is the single source of truth for them, so there is
@@ -136,6 +138,21 @@ func makeLifecycleHandlers(
                         appState: appState, store: store, sessionService: sessionService)
                 }
                 return SessionLifecycleRPC.statusResult(id: id, status: .inReview, warning: warning)
+            }
+            // MCP `set_session_status` with `move_ticket` (CROW-1564): the same
+            // move, behind the ADR 0019 CROW-1561 guards, which run before the
+            // provider is called. See `EngineMCPGuard.setSessionStatus`.
+            let origin: MCPWriteOrigin?
+            do { origin = try MCPWriteOrigin.from(params: params) } catch {
+                throw DaemonRPCError.invalidParams(error.localizedDescription)
+            }
+            return try await mapRPCError {
+                if let origin {
+                    return try await EngineMCPGuard.setSessionStatus(
+                        origin: origin, rpc: "mark-in-review", params: params, appState: appState,
+                        apply: { id, _ in try await markInReview { id } })
+                }
+                return try await markInReview { try SessionLifecycleRPC.sessionID(from: params) }
             }
         },
         // Provider ticket transition (close / project-board move) run on the

@@ -130,6 +130,18 @@ struct MCPWriteGuardTests {
 
     // MARK: - Rate limits (3c)
 
+    @Test("sessions:status has no rate limit (CROW-1564)")
+    func statusIsNotLimited() {
+        #expect(MCPRateLimiter.policy(for: .sessionsStatus) == nil)
+        let limiter = MCPRateLimiter()
+        let session = UUID()
+        let now = Date()
+        for _ in 0..<100 {
+            #expect(limiter.admit(caller: Self.oauth, scope: .sessionsStatus, sessionID: session, now: now) == nil)
+        }
+        #expect(limiter.bucketCount == 0)
+    }
+
     @Test("sessions:prompt allows 30 an hour per grant")
     func perGrantLimit() {
         let limiter = MCPRateLimiter()

@@ -132,7 +132,7 @@ func makeSessionHandlers(
                         "agent_display_name": .string(CrowAttribution.agentDisplayName(for: session.agentKind)),
                         "locked": .bool(session.locked),
                         // The MCP write opt-out (CROW-1562); the web session
-                        // menu's "Block MCP prompts" item reads it.
+                        // menu's "Block MCP writes" item reads it.
                         "mcp_writes_blocked": .bool(session.mcpWritesBlocked),
                         "auto_merge": .bool(session.autoMergeEnabledAt != nil),
                         "ticket_title": session.ticketTitle.map { .string($0) } ?? .null,
@@ -416,24 +416,39 @@ func makeSessionHandlers(
         // running, so its side effects run and its newer state isn't clobbered;
         // handled locally only when the app is off (daemon owns the store then).
         "set-status": { params in
+            @Sendable func write(_ id: UUID, _ status: SessionStatus) async throws -> [String: JSONValue] {
+                try await MainActor.run {
+                    guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else {
+                        throw DaemonRPCError.applicationError("Session not found")
+                    }
+                    appState.sessions[idx].status = status
+                    appState.sessions[idx].updatedAt = Date()
+                    store.mutate { data in
+                        if let i = data.sessions.firstIndex(where: { $0.id == id }) {
+                            data.sessions[i].status = status
+                            data.sessions[i].updatedAt = Date()
+                        }
+                    }
+                    return ["session_id": .string(id.uuidString), "status": .string(status.rawValue)]
+                }
+            }
+            // MCP `set_session_status` (CROW-1564): the same write, behind the
+            // ADR 0019 CROW-1561 guards. See `EngineMCPGuard.setSessionStatus`.
+            let origin: MCPWriteOrigin?
+            do { origin = try MCPWriteOrigin.from(params: params) } catch {
+                throw DaemonRPCError.invalidParams(error.localizedDescription)
+            }
+            if let origin {
+                return try await mapRPCError {
+                    try await EngineMCPGuard.setSessionStatus(
+                        origin: origin, rpc: "set-status", params: params, appState: appState, apply: write)
+                }
+            }
             guard let idStr = params["session_id"]?.stringValue, let id = UUID(uuidString: idStr),
                   let statusStr = params["status"]?.stringValue, let status = SessionStatus(rawValue: statusStr) else {
                 throw DaemonRPCError.invalidParams("session_id and status required")
             }
-            return try await MainActor.run {
-                guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else {
-                    throw DaemonRPCError.applicationError("Session not found")
-                }
-                appState.sessions[idx].status = status
-                appState.sessions[idx].updatedAt = Date()
-                store.mutate { data in
-                    if let i = data.sessions.firstIndex(where: { $0.id == id }) {
-                        data.sessions[i].status = status
-                        data.sessions[i].updatedAt = Date()
-                    }
-                }
-                return ["session_id": .string(idStr), "status": .string(statusStr)]
-            }
+            return try await write(id, status)
         },
 
         // Lock/unlock a session (protects it from auto-cleanup). Mirrors

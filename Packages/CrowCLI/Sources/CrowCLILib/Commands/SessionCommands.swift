@@ -182,10 +182,11 @@ public struct SetLocked: ParsableCommand {
 public struct SetMCPWritesBlocked: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "set-mcp-writes-blocked",
-        abstract: "Block/allow MCP send_prompt and answer_question for a session",
+        abstract: "Block/allow MCP writes (send_prompt, answer_question, set_session_status) for a session",
         discussion: """
-        With true, an MCP client holding sessions:prompt can't type into the \
-        session: send_prompt and answer_question refuse it. It doesn't touch \
+        With true, no MCP client can type into the session or change its \
+        status: send_prompt and answer_question (sessions:prompt) and \
+        set_session_status (sessions:status) refuse it. It doesn't touch \
         `set-locked`, which only exempts a session from auto-cleanup.
         """)
     @Option(name: .long, help: "Session UUID") var session: String
