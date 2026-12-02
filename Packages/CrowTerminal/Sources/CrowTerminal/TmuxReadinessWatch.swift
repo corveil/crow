@@ -143,14 +143,20 @@ extension TmuxBackend {
 
         // Section 2: tmux state for this terminal's window
         lines.append("--- tmux state ---")
-        guard let windowIndex = bindings[id] else {
+        guard let ref = bindings[id] else {
             lines.append("no binding for terminal \(id) — window never created")
             lines.append("")
             return appendSentinelAndLog(id: id, sectionCap: sectionCap, lines: lines)
         }
-        let ctrl = controller
+        // CROW-1539: only inspect the window if it is still this terminal's.
+        guard let resolved = resolvedTargetIfLive(id: id, operation: "diagnostics") else {
+            lines.append("binding for terminal \(id) is stale (window \(ref.windowID), index \(ref.index) is gone or not this terminal's)")
+            lines.append("")
+            return appendSentinelAndLog(id: id, sectionCap: sectionCap, lines: lines)
+        }
+        let ctrl: TmuxController? = resolved.ctrl
         if let ctrl {
-            let target = "\(ctrl.sessionName):\(windowIndex)"
+            let target = resolved.target
             lines.append("target=\(target)")
 
             // pane_pid + pane_current_command — what's actually running in

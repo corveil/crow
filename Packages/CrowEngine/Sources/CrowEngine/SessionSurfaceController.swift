@@ -510,7 +510,13 @@ final class SessionSurfaceController {
         // register failure the old window stays live, so the terminal remains
         // degraded-but-live (still badged + recreatable) instead of unbound with
         // a dead pane. A brief duplicate-agent overlap is the accepted cost.
-        let oldIndex = terminal.tmuxBinding?.windowIndex
+        //
+        // CROW-1539: the old window is identified by its verified tmux window
+        // id, read now, while the binding still points at it — never by the
+        // persisted index, which may by now name another session's window.
+        // Nil when the terminal is unbound or its binding is stale; then the
+        // recreate just replaces the record and kills nothing.
+        let oldWindowID = TmuxBackend.shared.verifiedWindowID(for: terminalID)
         // Snapshot the readiness state we're about to re-arm so a failed register
         // can restore it — otherwise a managed terminal is left half-armed
         // pointing at a window that never got created.
@@ -557,7 +563,11 @@ final class SessionSurfaceController {
         // Replacement bound — persist the new window index, then drop the old
         // degraded window so its (now-duplicate) agent doesn't linger.
         applyRehydrationResult(sessionID: sessionID, original: seed, updated: updated)
-        if let oldIndex { TmuxBackend.shared.killWindow(index: oldIndex) }
+        // Re-verified at kill time: the replacement carries the same tag but a
+        // different window id, so only the old window can match.
+        if let oldWindowID {
+            TmuxBackend.shared.killWindow(windowID: oldWindowID, ifOwnedBy: terminalID)
+        }
         // Replacement window relaunches the agent. Drop the previous TUI's
         // SessionStart so Explore/Talk wait for the new one (CROW-1233 review).
         appState.resetHookStateForAgentRelaunch(sessionID: sessionID)
@@ -594,7 +604,14 @@ final class SessionSurfaceController {
                 // sentinel's `.shellReady` — otherwise wireTerminalReadiness
                 // would drive launchClaude and paste a *second* `claude
                 // --continue` into a pane where Claude is already running.
-                try TmuxBackend.shared.adoptTerminal(id: terminal.id, binding: binding, trackReadiness: false)
+                // CROW-1539: adopt only takes a window tagged with this
+                // terminal's id; a saved index holding someone else's (or an
+                // untagged) window throws, and we fall through to a fresh
+                // register below. The returned binding is the verified one.
+                let verified = try TmuxBackend.shared.adoptTerminal(
+                    id: terminal.id, binding: binding, trackReadiness: false)
+                var adopted = terminal
+                adopted.tmuxBinding = verified
                 // Adopted windows were born under whatever conf was live at the
                 // time, and `alternate-screen` is a per-WINDOW option that a
                 // `source-file` reload does NOT retrofit. Re-apply the agent
@@ -606,7 +623,7 @@ final class SessionSurfaceController {
                 // remains the immediate manual path).
                 let session = appState.sessions.first(where: { $0.id == terminal.sessionID })
                 if terminal.isAgentSurface(session: session) {
-                    TmuxBackend.shared.enableAlternateScreen(index: binding.windowIndex)
+                    TmuxBackend.shared.enableAlternateScreen(id: terminal.id)
                     // history-limit is frozen at birth. CROW-1008 clamped
                     // inline agents to 0; CROW-1010 retracted that (Cursor's
                     // transcript is real scrollback). A leftover 0-limit
@@ -677,7 +694,8 @@ final class SessionSurfaceController {
                         hookState.activityState = .done
                     }
                 }
-                return terminal  // binding unchanged → no redundant persist
+                // Persisted only if verification moved it (index or id).
+                return adopted
             } catch {
                 CrowLog.info("[SessionService] tmux adopt failed (\(error)) for \(terminal.id); creating a fresh window")
             }
@@ -841,17 +859,25 @@ final class SessionSurfaceController {
     ///     recognized agent windows after a one-pass grace, never a Manager).
     /// Idempotent; meant to run at takeover and on a periodic tick. crowd owns
     /// this because the desktop app is now a client (ADR 0007).
+    ///
+    /// "Gone" is decided by owner tag, not index (CROW-1539): a record whose
+    /// window died is dead even when another window has since taken its index.
+    /// See `TmuxBackend.terminalRecordIsAlive` for the pre-tagging rule.
     @MainActor
     public func reconcileTerminalSurfaces() {
-        let liveIndices = Set(TmuxBackend.shared.listCockpitWindows().map(\.index))
-        guard !liveIndices.isEmpty else { return }   // tmux read failed → don't prune blindly
+        guard let windows = TmuxBackend.shared.liveCockpitWindowIdentities(),
+              !windows.isEmpty else { return }   // tmux read failed → don't prune blindly
+        // Mid crash recovery the server is new and the rebuild tasks are still
+        // re-registering; a record not yet re-tagged is not dead (#588).
+        guard !appState.tmuxCrashRecovering else { return }
 
         // (1) Prune dead terminal records.
         var deadIDs: [UUID] = []
         for (sessionID, terminals) in appState.terminals {
             var alive: [SessionTerminal] = []
             for t in terminals {
-                if let idx = t.tmuxBinding?.windowIndex, !liveIndices.contains(idx) {
+                if let binding = t.tmuxBinding,
+                   !TmuxBackend.terminalRecordIsAlive(terminalID: t.id, binding: binding, in: windows) {
                     deadIDs.append(t.id)
                 } else {
                     alive.append(t)

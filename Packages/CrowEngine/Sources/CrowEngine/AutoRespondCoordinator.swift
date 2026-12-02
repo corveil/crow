@@ -81,7 +81,16 @@ public final class AutoRespondCoordinator {
 
         let prompt = AutoRespondPrompts.build(for: transition, codeBackend: resolveCodeBackend(forSessionID: transition.sessionID))
         CrowLog.info("[AutoRespond] Sending \(transition.kind.rawValue) prompt to terminal \(terminal.id.uuidString) (\(prompt.count) chars)")
-        TerminalRouter.send(terminal, text: prompt)
+        do {
+            try TerminalRouter.deliver(terminal, text: prompt)
+        } catch {
+            // CROW-1539: the terminal's window is gone or now another
+            // session's, and the resolver refused to deliver. Log and skip.
+            // The binding is dropped by that refusal, so a cooldown re-fire for
+            // this session stops at the `canSend` gate above instead of trying
+            // (or, before CROW-1539, succeeding) again.
+            CrowLog.info("[AutoRespond] Refused \(transition.kind.rawValue) for session \(transition.sessionID.uuidString): prompt not delivered to terminal \(terminal.id.uuidString): \(error)")
+        }
     }
 
     /// Manually dispatch a quick action triggered by a session-card button click.
@@ -141,7 +150,14 @@ public final class AutoRespondCoordinator {
             reviewInstructions: reviewInstructions
         )
         CrowLog.info("[QuickAction] Sending \(action.rawValue) prompt to terminal \(terminal.id.uuidString) (\(prompt.count) chars)")
-        TerminalRouter.send(terminal, text: prompt)
+        do {
+            try TerminalRouter.deliver(terminal, text: prompt)
+        } catch {
+            // CROW-1539: a stale binding (window gone or another session's)
+            // refuses delivery. Report it as not ready rather than `.sent`.
+            CrowLog.info("[QuickAction] Refused \(action.rawValue) for session \(sessionID.uuidString): prompt not delivered to terminal \(terminal.id.uuidString): \(error)")
+            return .surfaceNotReady
+        }
         // Advance the anchor only once the prompt is actually out, and only for
         // the in-place re-review — `lastReviewedHeadSha` stays where it is on
         // purpose so the kickoff guard's head-advance fallback stays armed for

@@ -80,8 +80,10 @@ public final class TmuxBackend {
     /// `shutdown()` call from the watchdog flow in PROD #5).
     var controller: TmuxController?
 
-    /// UUID → tmux window index for tabs registered with us.
-    var bindings: [UUID: Int] = [:]
+    /// UUID → the window each registered terminal is bound to. Keyed on the
+    /// stable `#{window_id}`, not the reusable index (CROW-1539); resolve a
+    /// target through `resolveBoundWindow`, never by reading this directly.
+    var bindings: [UUID: TmuxWindowRef] = [:]
 
     /// Agent-window indices seen orphaned on the previous reconcile pass — the
     /// one-pass grace so a window created mid-`new-terminal` (before its binding
@@ -281,6 +283,13 @@ public enum TmuxBackendError: Error, CustomStringConvertible {
     case unknownTerminal(UUID)
     case bindingMismatch(expected: String, actual: String)
     case windowNotFound(Int)
+    /// Adopt found the binding's index alive, but the window there is not
+    /// tagged for this terminal (another terminal's, or untagged). Never
+    /// adopted; the caller recreates (CROW-1539).
+    case windowMismatch(index: Int, owner: String)
+    /// The bound window is gone or now belongs to someone else. Nothing was
+    /// sent to it; the binding has been dropped (CROW-1539).
+    case staleBinding(UUID, reason: String)
     case serverCrashed
     case notConfigured
 
@@ -294,6 +303,10 @@ public enum TmuxBackendError: Error, CustomStringConvertible {
             return "TmuxBackend binding mismatch: expected \(expected), got \(actual)"
         case let .windowNotFound(index):
             return "TmuxBackend: no live window at index \(index)"
+        case let .windowMismatch(index, owner):
+            return "TmuxBackend: window at index \(index) is not this terminal's (owner: \(owner.isEmpty ? "untagged" : owner)); not adopting it"
+        case let .staleBinding(id, reason):
+            return "TmuxBackend: terminal \(id)'s tmux window is \(reason == "gone" ? "gone" : "now another terminal's"); nothing was delivered"
         case .serverCrashed:
             return "TmuxBackend: tmux server was not running (crashed or rebooted); cockpit was recreated empty"
         case .notConfigured:

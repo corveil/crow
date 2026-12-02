@@ -106,14 +106,28 @@ extension TmuxBackend {
         // callers keep passing the capability; list-terminals reads it from
         // AgentRegistry and forwards `uses_alternate_screen` to the client.
 
-        let windowIndex = try ctrl.newWindow(
+        let created = try ctrl.newWindowIdentified(
             name: name,
             cwd: cwd.isEmpty ? nil : cwd,
             env: env,
             command: wrapperPath,
             timeout: newWindowTimeout
         )
-        bindings[id] = windowIndex
+        let windowIndex = created.index
+        let target = ctrl.windowTarget(windowID: created.windowID)
+        // CROW-1539: tag the window with its owner before anything can bind to
+        // it. The tag is what adopt and every later send/select/kill verify,
+        // so an untagged window is useless to us: if tagging fails, kill the
+        // window we just made (addressed by its id, so it can only be ours)
+        // and fail the register rather than leave an unverifiable binding.
+        do {
+            try ctrl.tagWindow(windowID: created.windowID, terminalID: id)
+        } catch {
+            ctrl.killWindow(target: target)
+            reportIfTimeout(error)
+            throw error
+        }
+        bindings[id] = TmuxWindowRef(windowID: created.windowID, index: windowIndex)
         // CROW-1023: a freshly created window has not entered the alt buffer
         // yet, so forget any observation a prior tenant of this index left
         // behind (tmux reuses freed indices). Detection re-latches on the next
@@ -126,7 +140,7 @@ extension TmuxBackend {
         // shared history (#822). For inline renderers the option is inert but
         // still the source of truth for `agent_surface` on list-terminals.
         if agentSurface {
-            enableAlternateScreen(index: windowIndex)
+            enableAlternateScreen(target: target)
         }
 
         if trackReadiness {
@@ -142,14 +156,25 @@ extension TmuxBackend {
         return TmuxBinding(
             socketPath: ctrl.socketPath,
             sessionName: ctrl.sessionName,
-            windowIndex: windowIndex
+            windowIndex: windowIndex,
+            windowID: created.windowID
         )
     }
 
     /// Re-bind a terminal to a window that already exists in the live tmux
     /// server (e.g. on app restart with a long-lived session). No new
     /// window is created.
-    public func adoptTerminal(id: UUID, binding: TmuxBinding, trackReadiness: Bool) throws {
+    ///
+    /// Adopts only a window tagged with this terminal's UUID (CROW-1539). A
+    /// window merely sitting at the saved index is not enough: tmux reuses
+    /// indices, and on a cold start newly registered windows take the low
+    /// indices in order, so a saved index often names another session's
+    /// window. Untagged windows (from before tagging) are never adopted, for
+    /// the same reason; see `adoptDecision`. Returns the binding as verified,
+    /// with the live index and `windowID` filled in, so the caller can persist
+    /// it when it differs.
+    @discardableResult
+    public func adoptTerminal(id: UUID, binding: TmuxBinding, trackReadiness: Bool) throws -> TmuxBinding {
         let (ctrl, serverWasResurrected) = try ensureRunningServerReportingResurrection()
         guard ctrl.socketPath == binding.socketPath, ctrl.sessionName == binding.sessionName else {
             throw TmuxBackendError.bindingMismatch(
@@ -157,17 +182,26 @@ extension TmuxBackend {
                 actual: ctrl.socketPath + ":" + ctrl.sessionName
             )
         }
-        let liveIndices = try ctrl.listWindowIndices()
-        guard liveIndices.contains(binding.windowIndex) else {
+        let windows = try ctrl.listWindowIdentities()
+        let ref: TmuxWindowRef
+        switch Self.adoptDecision(terminalID: id, binding: binding, in: windows) {
+        case let .adopt(found):
+            ref = found
+        case _ where serverWasResurrected:
             // A binding exists but the server had to be respawned from
             // scratch: every window is gone, not just this one — the server
             // crashed (or the machine rebooted) since the binding was made.
             // Distinguish that from a single closed window (#588).
-            throw serverWasResurrected
-                ? TmuxBackendError.serverCrashed
-                : TmuxBackendError.windowNotFound(binding.windowIndex)
+            throw TmuxBackendError.serverCrashed
+        case let .occupied(index, tag):
+            CrowLog.info(
+                "[CrowTelemetry tmux:adopt_refused terminal=\(id) index=\(index) "
+                    + "owner=\(tag.isEmpty ? "untagged" : tag)] saved index holds a window this terminal does not own (CROW-1539)")
+            throw TmuxBackendError.windowMismatch(index: index, owner: tag)
+        case .missing:
+            throw TmuxBackendError.windowNotFound(binding.windowIndex)
         }
-        bindings[id] = binding.windowIndex
+        bindings[id] = ref
         // No sentinel re-fire on adoption — the wrapper's precmd already
         // touched the file when the original window was created.
         let sentinelPath = sentinelPath(for: id)
@@ -178,6 +212,10 @@ extension TmuxBackend {
         } else if trackReadiness {
             startReadinessWatch(id: id, sentinelPath: sentinelPath)
         }
+        var verified = binding
+        verified.windowIndex = ref.index
+        verified.windowID = ref.windowID
+        return verified
     }
 
     /// Bring `id`'s window into focus. Called by the UI when the user
@@ -194,15 +232,16 @@ extension TmuxBackend {
     /// leave tmux focused on the wrong window until the next `makeActive`
     /// (PR #658 review).
     public func makeActive(id: UUID) throws {
-        guard let windowIndex = bindings[id] else {
+        guard bindings[id] != nil else {
             throw TmuxBackendError.unknownTerminal(id)
         }
         // Already the selected window — skip the redundant `select-window`
         // subprocess (see `activeTerminalID`).
         if id == activeTerminalID { return }
         let start = Date()
+        let (ctrl, target) = try resolveBoundWindow(id: id, operation: "select")
         do {
-            try ensureRunningServer().selectWindow(index: windowIndex)
+            try ctrl.selectWindow(target: target)
         } catch {
             reportIfTimeout(error)
             throw error
@@ -218,24 +257,25 @@ extension TmuxBackend {
     }
 
     /// Destroy the tmux window backing `id` and forget the binding.
+    ///
+    /// Kills only a window the resolver verifies is `id`'s (CROW-1539). A
+    /// binding whose window is gone, or whose index/id now names another
+    /// terminal's window, is forgotten without killing anything — so closing
+    /// or recreating a stale terminal can never take down a live session. A
+    /// tmux failure during the check also kills nothing (the safe direction;
+    /// the orphan reaper collects a genuinely leaked window later).
     public func destroyTerminal(id: UUID) {
-        if let windowIndex = bindings[id] {
-            controller?.killWindow(index: windowIndex)
-            // CROW-1023: drop the alt-buffer latch on this path too — close-tab
-            // goes straight to `controller?.killWindow`, not `killWindow(index:)`,
-            // so the ADR's "cleared at kill" would otherwise not hold here. Prune
-            // + the register-time remove already cover a recycled index; this
-            // keeps every teardown path consistent (review).
-            observedAltBufferWindows.remove(windowIndex)
+        if let resolved = resolvedTargetIfLive(id: id, operation: "kill"),
+           let ref = bindings[id] {
+            resolved.ctrl.killWindow(target: resolved.target)
+            // CROW-1023: drop the alt-buffer latch on this path too, so a
+            // recycled index never inherits it (review).
+            observedAltBufferWindows.remove(ref.index)
         }
-        bindings.removeValue(forKey: id)
-        // Forget the active marker if this was the selected terminal, so a
-        // window index tmux later reuses can't be wrongly deduped away.
-        if activeTerminalID == id { activeTerminalID = nil }
-        // Cancel in-flight readiness watch Tasks so a 30s waiter doesn't
-        // fire `onReadinessChanged` against a stale id long after the tab
-        // is gone (issue #282).
-        readinessTasks.removeValue(forKey: id)?.forEach { $0.cancel() }
+        // Drop the binding and active marker, and cancel in-flight readiness
+        // watch Tasks so a 30s waiter doesn't fire `onReadinessChanged`
+        // against a stale id long after the tab is gone (issue #282).
+        forgetBinding(id: id)
         if let sentinelPath = sentinels.removeValue(forKey: id) {
             try? FileManager.default.removeItem(atPath: sentinelPath)
         }
@@ -252,14 +292,7 @@ extension TmuxBackend {
         catch { reportIfTimeout(error); return [] }
     }
 
-    /// Kill the cockpit window at `index`. Passthrough to the controller so
-    /// callers outside `TmuxBackend` (e.g. the CROW-804 terminal recreate in
-    /// `SessionService`) can drop a degraded window before re-registering a
-    /// fresh one. No-op when tmux is unavailable.
-    public func killWindow(index: Int) {
-        controller?.killWindow(index: index)
-        // CROW-1023: drop the alt-buffer latch for a killed index up front, so a
-        // recreate that reuses it starts inline until it re-enters the alt screen.
-        observedAltBufferWindows.remove(index)
-    }
+    // `killWindow(index:)` is gone (CROW-1539): a stored index is not an
+    // identity. Recreate drops the replaced window with
+    // `killWindow(windowID:ifOwnedBy:)`, which verifies the tag first.
 }

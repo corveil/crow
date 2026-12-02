@@ -17,15 +17,29 @@ public enum TerminalBackend: String, Codable, Sendable {
 /// Persisted alongside the terminal so the app can rebind to the same
 /// window across restart (when the user opts in to keeping the tmux
 /// server alive between Crow launches).
+///
+/// `windowIndex` alone is not an identity: tmux hands a freed index to the
+/// next new window, so an index can end up naming another session's window
+/// (CROW-1539). `windowID` is tmux's `#{window_id}` (`@N`), which is never
+/// reused while the server lives, and every window Crow creates is also tagged
+/// with the terminal's UUID in the `@crow_terminal_id` window option. Adopt and
+/// every send/select/kill check the tag, so neither field is trusted alone.
 public struct TmuxBinding: Codable, Sendable, Equatable {
     public let socketPath: String
     public let sessionName: String
+    /// Index at bind time. Kept for display and for stores written before
+    /// `windowID` existed. Never used alone to address a window.
     public var windowIndex: Int
+    /// tmux `#{window_id}` (`@N`). Nil in stores written before CROW-1539; a
+    /// binding without it is never adopted (its window carries no tag to prove
+    /// whose it is) and is recreated instead.
+    public var windowID: String?
 
-    public init(socketPath: String, sessionName: String, windowIndex: Int) {
+    public init(socketPath: String, sessionName: String, windowIndex: Int, windowID: String? = nil) {
         self.socketPath = socketPath
         self.sessionName = sessionName
         self.windowIndex = windowIndex
+        self.windowID = windowID
     }
 }
 

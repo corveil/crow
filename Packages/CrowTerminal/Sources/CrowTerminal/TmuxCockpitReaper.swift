@@ -59,7 +59,7 @@ extension TmuxBackend {
     @discardableResult
     public func reconcileOrphanWindows(keepWindowIndices: Set<Int>, agentWindowNames: Set<String>) -> Int {
         guard let ctrl = controller else { return 0 }
-        let keep = keepWindowIndices.union(bindings.values)
+        let keep = keepWindowIndices.union(bindings.values.map(\.index))
         let windows = listCockpitWindows()
         let previouslyOrphaned = orphanGraceWindows
         var stillOrphanedAgents: Set<Int> = []
@@ -93,7 +93,7 @@ extension TmuxBackend {
     @discardableResult
     public func reapUnboundCockpitWindows(keepWindowIndices: Set<Int>) -> Int {
         guard let ctrl = controller else { return 0 }
-        let keep = keepWindowIndices.union(bindings.values)
+        let keep = keepWindowIndices.union(bindings.values.map(\.index))
         let windows: [(index: Int, command: String)]
         do {
             windows = try ctrl.listWindowCommands()
