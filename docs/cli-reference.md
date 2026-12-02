@@ -2457,7 +2457,7 @@ Returns a per-session `results` list (each `uploaded` / `already` / `skipped` / 
 
 ## MCP Commands
 
-Crow serves an MCP surface so agent clients that speak MCP — Cowork, a Grok bot, Claude's connectors — can read the board without a Crow-launched session. Nine read tools over eight read RPCs, plus one write: `add_todo` (scope `todos:write`) adds a Scratch item and nothing else. `get_session_activity` reads agent transcripts and needs `transcripts:read`, which no other scope implies. There is no prompt-send, no session creation, and no config access. See [MCP](mcp.md) for client setup and the full tool list.
+Crow serves an MCP surface so agent clients that speak MCP — Cowork, a Grok bot, Claude's connectors — can read the board without a Crow-launched session. Nine read tools over ten read RPCs, plus one write: `add_todo` (scope `todos:write`) adds a Scratch item and nothing else. `get_session_activity` reads agent transcripts and needs `transcripts:read`, which no other scope implies. There is no prompt-send, no session creation, and no config access. See [MCP](mcp.md) for client setup and the full tool list.
 
 There are two transports, with two different trust models:
 

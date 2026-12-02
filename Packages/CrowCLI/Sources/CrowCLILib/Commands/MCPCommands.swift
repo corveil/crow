@@ -44,7 +44,7 @@ public struct MCPServe: ParsableCommand {
         other `crow` verb — a token would gate nothing. Remote clients use \
         `POST /mcp` with a token from `crow mcp token mint` instead.
 
-        The surface is identical either way: nine read tools over eight read \
+        The surface is identical either way: nine read tools over ten read \
         RPCs, plus add_todo (todos:write), which adds a Scratch item and nothing \
         else. get_session_activity reads agent transcripts and needs \
         transcripts:read, which no other scope implies. This command cannot send prompts, create or change sessions, or \

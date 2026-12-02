@@ -14,7 +14,7 @@ for one write: `add_todo`, behind the `todos:write` scope.
 ## What it can and cannot do
 
 **Read-only by default, and structurally so.** The tool catalog is a closed allowlist
-of ten tools: nine read tools over eight read RPC methods, plus `add_todo` over
+of ten tools: nine read tools over ten read RPC methods, plus `add_todo` over
 `todo-add`. There is no passthrough tool and no way to name an RPC method from the
 wire, so the local-only surfaces — gateways, the web password, MCP tokens themselves,
 `run-setup`, hook events, host-app launches, the Corveil CLI verify/reinstall

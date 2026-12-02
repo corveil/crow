@@ -1544,7 +1544,7 @@ Speaks MCP on stdin/stdout and forwards each tool call to the running `crowd` ov
 
 No token is needed. The socket is 0600 and reachable only from this machine, so a caller that can run this command could already run every other `crow` verb — a token would gate nothing. Remote clients use `POST /mcp` with a token from `crow mcp token mint` instead.
 
-The surface is identical either way: nine read tools over eight read RPCs, plus add_todo (todos:write), which adds a Scratch item and nothing else. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot send prompts, create or change sessions, or touch config.
+The surface is identical either way: nine read tools over ten read RPCs, plus add_todo (todos:write), which adds a Scratch item and nothing else. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot send prompts, create or change sessions, or touch config.
 
 Unlike every other `crow` verb, stdout here carries framed JSON-RPC rather than one JSON object — it is a transport, not a query. Diagnostics go to stderr.
 

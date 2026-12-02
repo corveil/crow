@@ -423,7 +423,7 @@ crow backfill upload --workspace NAME (--session UID … | --all-high-confidence
 
 ## MCP
 
-Crow's MCP surface (CROW-1004) — nine read tools over eight read RPCs, plus `add_todo` under `todos:write` (CROW-1491), so an MCP client can read the board and capture Scratch items without a Crow-launched session. `get_session_activity` (a session's recent transcript events, open tool call and pending question) needs `transcripts:read`, which no other scope implies (CROW-1559). No prompt-send, no other writes. See `docs/mcp.md` and ADR 0019.
+Crow's MCP surface (CROW-1004) — nine read tools over ten read RPCs, plus `add_todo` under `todos:write` (CROW-1491), so an MCP client can read the board and capture Scratch items without a Crow-launched session. `get_session_activity` (a session's recent transcript events, open tool call and pending question) needs `transcripts:read`, which no other scope implies (CROW-1559). No prompt-send, no other writes. See `docs/mcp.md` and ADR 0019.
 
 ```
 crow mcp serve [--scope sessions:read] [--scope board:read] [--scope todos:read] [--scope todos:write] [--scope transcripts:read]   → speaks MCP on stdin/stdout; for a LOCAL client, no token
