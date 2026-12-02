@@ -280,27 +280,50 @@ public enum MCPToolCatalog {
         return trimmed.lowercased().hasPrefix("file:")
     }
 
-    /// An absolute or home-relative path inside free text: a `/` or `~/` that
-    /// starts a word, up to the next space or closing quote. A quoted path (git
-    /// quotes them) runs to its closing quote, spaces and all. A `/` inside a URL
-    /// (`https://…`) or a branch (`feature/x`) does not start a word, so it is left
-    /// alone.
-    private static let pathPattern =
-        #"(?<=')(?:~/|/)[^'\n]+(?=')|(?<=")(?:~/|/)[^"\n]+(?=")|(?:^|(?<=[\s'"`(\[=]))(?:~/|/)[^\s'"`)\]]+"#
+    /// Paths inside free text, tried left to right, first alternative wins:
+    ///
+    /// 1. A non-`file:` URL (`https://…`), the only capture group, kept whole, so a
+    ///    `/` inside it (`?next=/dashboard`) is never taken for a path.
+    /// 2. A quoted path (git quotes them), up to its closing quote.
+    /// 3. An unquoted path that starts a word, through the end of its line. Paths
+    ///    can hold spaces (`git -C /Users/Example Name/dev status`, which is how a
+    ///    failed git command reaches an auto-rebase message), and nothing marks
+    ///    where such a path ends, so the rest of the line goes with it.
+    ///
+    /// A path is a `/` or `~/` followed by a non-space, or a `file:/…` URL. A `/`
+    /// that does not start a word (`feature/x`, `and/or`) or stands alone
+    /// (`ci / test`) is left alone.
+    private static let pathPattern = [
+        #"(\b(?!(?i:file):)[A-Za-z][A-Za-z0-9+.\-]*://[^\s'"`<>]*)"#,
+        #"(?<=')(?:(?i:file:)(?=/)|~/|/(?=\S))[^'\n]*(?=')"#,
+        #"(?<=")(?:(?i:file:)(?=/)|~/|/(?=\S))[^"\n]*(?=")"#,
+        #"(?:^|(?<=[\s'"`(\[=]))(?:(?i:file:)(?=/)|~/|/(?=\S))[^\n]*"#,
+    ].joined(separator: "|")
 
     /// `value` with every path in every string replaced by `<path>`.
     static func redactingPaths(_ value: JSONValue) -> JSONValue {
         switch value {
         case .string(let text):
+            guard text.contains("/") || text.lowercased().contains("file:") else { return value }
             // Built per call rather than held in a `static let`:
             // `NSRegularExpression` is not `Sendable` on every platform this
-            // package builds for, and only strings containing a `/` get here.
-            guard text.contains("/"), let regex = try? NSRegularExpression(pattern: pathPattern) else {
-                return value
+            // package builds for. Fails closed: a pattern that does not compile
+            // hides the whole string rather than passing a path through.
+            guard let regex = try? NSRegularExpression(pattern: pathPattern) else {
+                return .string("<path>")
             }
-            let range = NSRange(text.startIndex..., in: text)
-            return .string(regex.stringByReplacingMatches(
-                in: text, range: range, withTemplate: "<path>"))
+            let ns = NSString(string: text)
+            var out = ""
+            var cursor = 0
+            for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                out += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                out += match.range(at: 1).location != NSNotFound
+                    ? ns.substring(with: match.range)
+                    : "<path>"
+                cursor = match.range.location + match.range.length
+            }
+            out += ns.substring(from: cursor)
+            return .string(out)
         case .array(let items):
             return .array(items.map(redactingPaths))
         case .object(let fields):

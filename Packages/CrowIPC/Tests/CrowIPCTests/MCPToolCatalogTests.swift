@@ -416,7 +416,7 @@ struct MCPGetSessionTests {
         "links": .array([
             .object([
                 "id": .string("11111111-1111-4111-8111-111111111111"),
-                "label": .string("Issue #1"),
+                "label": .string("Issue #1 (notes: file:///Users/example/notes.md)"),
                 "url": .string("https://github.com/example/repo/issues/1"),
                 "type": .string("ticket"),
             ]),
@@ -472,7 +472,10 @@ struct MCPGetSessionTests {
                 "auto_merge_state": .object([
                     "phase": .string("enabled"),
                     "reason": .string("already-enabled"),
-                    "message": .string("Auto-merge is enabled."),
+                    // Unquoted, with a space in the home directory: the shape
+                    // `GitError.errorDescription` gives a failed git command.
+                    "message": .string(
+                        "Auto-merge is enabled. Last error: git -C /Users/Example Name/dev/repo status --porcelain"),
                     "permanent": .bool(false),
                 ]),
                 "auto_rebase_state": .object([
@@ -528,7 +531,7 @@ struct MCPGetSessionTests {
         let links = try #require(out["links"]?.arrayValue)
         #expect(links == [
             .object([
-                "label": .string("Issue #1"),
+                "label": .string("Issue #1 (notes: <path>"),
                 "url": .string("https://github.com/example/repo/issues/1"),
                 "type": .string("ticket"),
             ]),
@@ -574,6 +577,8 @@ struct MCPGetSessionTests {
         // The git error survives, with the path taken out of it.
         let message = out["auto_rebase_state"]?.objectValue?["message"]?.stringValue
         #expect(message == "Last error: fatal: Unable to create '<path>': File exists.")
+        #expect(out["auto_merge_state"]?.objectValue?["message"]?.stringValue
+            == "Auto-merge is enabled. Last error: git -C <path>")
     }
 
     @Test("A lower-case session id still finds the live row")
@@ -661,10 +666,23 @@ struct MCPGetSessionTests {
         #expect(redact("ci / test") == "ci / test")
         #expect(redact("and/or") == "and/or")
         #expect(redact("/Users/example/x") == "<path>")
-        #expect(redact("cd ~/dev/repo failed") == "cd <path> failed")
+        #expect(redact("cd ~/dev/repo failed") == "cd <path>")
         #expect(redact("error: \"/tmp/example/a b\"") == "error: \"<path>\"")
         #expect(redact("in '/Users/Example Name/dev' and /opt/x") == "in '<path>' and <path>")
-        #expect(redact("see (/var/log/x)") == "see (<path>)")
+        // An unquoted path runs to the end of its line: nothing marks where a
+        // path with a space in it ends (review on #1567).
+        #expect(redact("see (/var/log/x)") == "see (<path>")
+        #expect(redact("git -C /Users/example/dev/repo status --porcelain") == "git -C <path>")
+        #expect(redact("git -C /Users/Example Name/dev/repo status --porcelain") == "git -C <path>")
+        #expect(redact("first /Users/a b\nsecond line") == "first <path>\nsecond line")
+        // A file URL is a path, quoted or not; other URLs are kept whole, query and all.
+        #expect(redact("file:///Users/example/x") == "<path>")
+        #expect(redact("open FILE:///Users/Example Name/x now") == "open <path>")
+        #expect(redact("see 'file:///Users/example/x' here") == "see '<path>' here")
+        #expect(redact("https://example.com/cb?next=/dashboard") == "https://example.com/cb?next=/dashboard")
+        #expect(redact("PR https://github.com/example/repo/pull/1 then /tmp/x")
+            == "PR https://github.com/example/repo/pull/1 then <path>")
+        #expect(redact("could not read file: permission denied, a/b") == "could not read file: permission denied, a/b")
         #expect(MCPToolCatalog.redactingPaths(.int(3)) == .int(3))
     }
 

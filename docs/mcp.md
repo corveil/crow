@@ -106,8 +106,10 @@ session) fails the tool. `list-sessions-live` holds every session, and the tool 
 only the requested one's row. The PR fields are what Crow's board poll already has;
 the tool does not ask GitHub.
 
-No value is an absolute path. A link to a local file is left out, and a path inside a
-message (an auto-rebase failure quotes git's error) is replaced with `<path>`.
+No value is an absolute path. A link to a local file is left out, and a path or
+`file:` URL inside a message (an auto-rebase failure quotes git's error) is replaced
+with `<path>`. A quoted path ends at its closing quote; an unquoted one may contain
+spaces, so it takes the rest of its line with it. Other URLs are kept whole.
 
 `list_tickets` drops the issue `body`, the only unbounded field in that payload; one
 long issue would otherwise crowd the rest of the board out of the model's context.
