@@ -70,6 +70,21 @@ struct CodexSessionThreadTests {
         #expect(resume(fx, recorded: UUID().uuidString.lowercased()) == nil)
     }
 
+    /// A reverted thread's rollout is `rollout-<ts>-<threadId>_<rolloutId>.jsonl`.
+    /// The recorded id must still find it, so it keeps winning over a newer
+    /// eligible thread (review of #1583).
+    @Test func recordedIDFindsARevertedThreadsRollout() {
+        let fx = CodexRolloutFixture()
+        let own = fx.write(cwd: cwd, created: at(1), modified: at(5),
+                           revertedRolloutID: "019a0000-0000-7000-8000-0000000000aa")
+        fx.write(cwd: cwd, created: at(10), modified: at(20))
+        #expect(CodexRollout.path(conversationID: own, sessionsDir: fx.sessionsDir)?
+            .hasSuffix("-\(own)_019a0000-0000-7000-8000-0000000000aa.jsonl") == true)
+        #expect(resume(fx, recorded: own) == own)
+        // The Manager's provider read uses the same locator.
+        #expect(CodexThreadProvider.recordedProvider(conversationID: own, sessionsDir: fx.sessionsDir) == "openai")
+    }
+
     @Test func recordedIDWithNoRolloutFallsBackToTheScan() {
         let fx = CodexRolloutFixture()
         let own = fx.write(cwd: cwd, created: at(1))

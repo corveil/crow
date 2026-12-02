@@ -225,10 +225,15 @@ public enum CodexRollout {
                     let matches = files.filter { name in
                         // `rollout-<ts>-<uuid>.jsonl`: the uuid is the last five
                         // hyphen groups of the stem (`BackfillScanner.codexUID`).
+                        // A reverted thread's rollout is
+                        // `rollout-<ts>-<threadId>_<rolloutId>.jsonl` (codex-rs
+                        // `RolloutFileName::parse`, rust-v0.166.0): the thread
+                        // id is what precedes the `_`.
                         guard name.lowercased().hasPrefix("rollout-"),
                               name.hasSuffix(".jsonl") else { return false }
                         let stem = String(name.dropLast(".jsonl".count))
-                        let groups = stem.split(separator: "-")
+                        let threadPart = stem.split(separator: "_", maxSplits: 1).first.map(String.init) ?? stem
+                        let groups = threadPart.split(separator: "-")
                         guard groups.count >= 5 else { return false }
                         return groups.suffix(5).joined(separator: "-").lowercased() == wanted
                     }

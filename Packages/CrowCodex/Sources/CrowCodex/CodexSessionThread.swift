@@ -73,7 +73,8 @@ public enum CodexSessionThread {
     /// The most recently written eligible rollout for `cwd`, or nil.
     ///
     /// Candidates come from day directories on or after the day before
-    /// `notBefore` (local time, as Codex names them). They are ordered by file
+    /// `notBefore`. The day of slack covers the directory date being UTC or
+    /// local time. They are ordered by file
     /// modification time, newest first, which tracks Codex's own "last
     /// updated" since a resumed thread appends to its rollout. Only the first
     /// line of each is read, and the walk stops at the first eligible one.

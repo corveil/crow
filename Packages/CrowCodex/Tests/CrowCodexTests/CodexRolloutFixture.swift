@@ -47,7 +47,8 @@ final class CodexRolloutFixture {
         sessionID: String? = nil,
         parentThreadID: String? = nil,
         created: Date,
-        modified: Date? = nil
+        modified: Date? = nil,
+        revertedRolloutID: String? = nil
     ) -> String {
         var payload: [String: Any] = [
             "id": id,
@@ -73,7 +74,10 @@ final class CodexRolloutFixture {
             .appendingPathComponent(String(format: "%02d", c.day!))
         try! FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
         let stamp = Self.fileStamp.string(from: created)
-        let file = day.appendingPathComponent("rollout-\(stamp)-\(id).jsonl")
+        // A reverted thread's file appends `_<rolloutId>` (codex-rs
+        // `RolloutFileName`); `payload.id` stays the thread id.
+        let ids = revertedRolloutID.map { "\(id)_\($0)" } ?? id
+        let file = day.appendingPathComponent("rollout-\(stamp)-\(ids).jsonl")
         try! data.write(to: file)
         try! FileManager.default.setAttributes(
             [.modificationDate: modified ?? created], ofItemAtPath: file.path)
