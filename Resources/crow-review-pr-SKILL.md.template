@@ -347,7 +347,7 @@ Every review writes its body to a file of its own. Never use a fixed name such a
    lower() { printf '%s' "$*" | tr '[:upper:]' '[:lower:]'; }
    [ "$(lower "$named")" = "$(lower "$target")" ] || refuse "the body names '${named:-no PR}' but this review is for $target"
    gh pr review "$PR_URL" "$FLAG" --body-file "$BODY" || { echo "gh pr review failed; the body is kept at $BODY" >&2; exit 1; }
-   rm -rf -- "${BODY%/body.md}"
+   rm -f -- "$BODY"; rmdir -- "${BODY%/body.md}" 2>/dev/null
    echo "posted $FLAG on $target"
    )
    ```
