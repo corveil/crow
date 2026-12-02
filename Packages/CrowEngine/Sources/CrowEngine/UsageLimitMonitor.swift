@@ -279,6 +279,16 @@ public final class UsageLimitMonitor {
             // a pane banner's time stays anchored to when it first appeared.
             let previous = lastApplied[sessionID]
             let isNew = previous.map { !$0.isSameLimit(as: reading) } ?? true
+            // The pane can't tell turns apart, so a submit gives the same
+            // banner a new turn id, and its bare "6:06 PM" read after 6:06 PM
+            // rolls to tomorrow. Codex keeps the cell up until the new turn
+            // draws, so the same banner text as a limit that already reset is
+            // that limit, not a new one: leave it cleared. A real new limit
+            // carries the next window's time, so its text differs.
+            if isNew, let previous, previous.source == .pane, reading.source == .pane,
+               previous.message == reading.message, Self.isOver(previous, at: now) {
+                return
+            }
             let limit = isNew ? reading : previous!
             // The kept reading can be past its reset even when the fresh one
             // isn't: a pane banner's bare "6:06 PM" read after 6:06 PM rolls to

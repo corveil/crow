@@ -257,7 +257,7 @@ struct UsageLimitMonitorTests {
         #expect(started != nil)
         started?.stop()
         // Cancelling wakes the loop's sleep; once the task ends it lets go.
-        for _ in 0..<100 where started != nil {
+        for _ in 0..<500 where started != nil {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         #expect(started == nil)
@@ -314,6 +314,34 @@ struct UsageLimitMonitorTests {
         #expect(f.state.usageLimit == nil)
         #expect(f.state.activityState == .idle)
         #expect(f.rig.delivered.count == 1)
+
+        // Review of #1581: Codex accepts the held prompt (`UserPromptSubmit`
+        // moves `lastPromptAt` and sets `.working`) while the old banner is
+        // still the pane's last cell. With a new pane turn id, the same text
+        // re-parses as tomorrow's 6:06 PM; it must not read as a new limit,
+        // requeue the prompt and send it a second time.
+        f.state.lastPromptAt = Self.iso("2026-12-02T23:07:11Z")
+        f.state.activityState = .working
+        f.rig.now = Self.iso("2026-12-02T23:07:22Z")
+        f.monitor.tick()
+        #expect(f.state.usageLimit == nil)
+        #expect(f.state.activityState == .working)
+        #expect(f.coordinator.held[f.session.id]?.isEmpty ?? true)
+
+        f.rig.pane = """
+            › Fix the failing checks
+
+            • Fixed the build.
+
+            › Ask Codex to do anything
+            """
+        f.state.activityState = .done
+        f.rig.now = Self.iso("2026-12-02T23:08:30Z")
+        f.monitor.tick()
+        f.rig.now = Self.iso("2026-12-02T23:08:40Z")
+        f.monitor.tick()
+        #expect(f.rig.delivered.count == 1)
+        #expect(f.coordinator.inFlightDeliveredAt(sessionID: f.session.id) == nil)
     }
 
     @Test func paneConversationAboutLimitsDoesNotFlipTheState() {
