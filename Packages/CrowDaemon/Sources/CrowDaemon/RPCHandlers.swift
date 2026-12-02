@@ -78,7 +78,7 @@ func makeCommandRouter(
     handlers.merge(
         makeBoardHandlers(
             appState: appState, tracker: tracker,
-            sessionService: sessionService, reviewSerializer: reviewSerializer)
+            sessionService: sessionService, reviewSerializer: reviewSerializer, devRoot: devRoot)
     ) { existing, _ in existing }
     handlers.merge(
         makeSnapshotHandlers(

@@ -15,83 +15,94 @@ func makeLifecycleHandlers(
     tracker: IssueTracker?,
     devRoot: String
 ) -> [String: CommandRouter.Handler] {
+    // `create-manager`'s body, shared by the local verb and its MCP mode.
+    //
+    // Spawning a Manager forwards to the app when it's running (its
+    // SessionService is the source of truth), and runs on the daemon's own
+    // SessionService when the app is down — spawning a real tmux window +
+    // agent on the shared cockpit (ADR 0007; CROW-581, M-E2). Without tmux
+    // (sessionService == nil) it errors, as before.
+    let createManager: @Sendable ([String: JSONValue]) async throws -> [String: JSONValue] = { params in
+        guard let sessionService else {
+            throw DaemonRPCError.applicationError(
+                "Creating a manager requires tmux on the daemon host")
+        }
+        // `--name` / `--prompt` (CROW-1474). Validated here as well as in
+        // the CLI, so the web RPC and scripts get the same rules.
+        let requestedName: String?
+        let prompt: String?
+        do {
+            requestedName = try ManagerCreation.validatedName(optionalString(params, "name"))
+            prompt = try ManagerCreation.validatedPrompt(optionalString(params, "prompt"))
+        } catch let error as ManagerCreation.InvalidRequest {
+            throw DaemonRPCError.invalidParams(error.description)
+        }
+        let requestedAgentKind = params["agent_kind"]?.stringValue
+            .flatMap { $0.isEmpty ? nil : AgentKind(rawValue: $0) }
+        // Workspace tag (CROW-1382). Every new extra Manager has one
+        // (CROW-1386): explicit `workspace`, else the tagged Manager the
+        // request came from (`from_session`), else
+        // `defaults.managerWorkspace` — and if none resolves, this throws
+        // rather than creating an untagged Manager. This verb only ever
+        // creates an *extra* Manager; the primary is never tagged.
+        let requestedWorkspace = try optionalString(params, "workspace")
+        var context: String?
+        if let raw = try optionalString(params, "from_session"), let id = UUID(uuidString: raw) {
+            context = await MainActor.run {
+                appState.sessions.first { $0.id == id }?.managerWorkspaceTag?.uuidString
+            }
+        }
+        let tag = try await mapRPCError {
+            try ManagerWorkspaceTag.resolve(
+                requested: requestedWorkspace, context: context,
+                config: ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig())
+        }
+        return await MainActor.run {
+            // Named at creation, never renamed afterwards: a follow-up
+            // `renameSession` would paste `/rename` into the pane before
+            // the agent owns stdin and offset the seeded brief (CROW-1237).
+            let name = requestedName ?? ManagerCreation.defaultName(
+                existing: Set(appState.managerSessions.map(\.name)))
+            // The prompt goes the `todo explore` way: written to the
+            // explore brief file and passed as argv on first launch,
+            // never pasted (CROW-1327).
+            let id = sessionService.createManagerSession(
+                name: name, cwd: devRoot, agentKind: requestedAgentKind,
+                initialPrompt: prompt, workspaceID: tag.workspaceID)
+            let path = TodoRPC.explorePromptPath(sessionID: id)
+            let seeded = ManagerCreation.seeded(
+                promptGiven: prompt != nil,
+                briefWritten: FileManager.default.fileExists(atPath: path),
+                paneUp: appState.terminals[id]?.first != nil)
+            var result: [String: JSONValue] = [
+                "session_id": .string(id.uuidString),
+                "name": .string(name),
+                "workspace_id": .string(tag.workspaceID.uuidString),
+                "workspace_name": .string(tag.workspaceName),
+                "seeded": .bool(seeded),
+            ]
+            if prompt != nil, !seeded {
+                result["warning"] = .string(
+                    "The Manager launched without its prompt (\(path) was not written or the pane never appeared). "
+                    + "Once it is ready, `crow send` it a line such as \"Read and follow the instructions in <file>\" "
+                    + "(`crow list-terminals --session \(id.uuidString)` gives the terminal).")
+            }
+            return result
+        }
+    }
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
     // type-checker solver budget (CROW-1134).
     let handlers: [String: CommandRouter.Handler] = [
-        // Session/board actions — forward-only (need the app's coordinators).
-        // Spawning a Manager forwards to the app when it's running (its
-        // SessionService is the source of truth), and runs on the daemon's own
-        // SessionService when the app is down — spawning a real tmux window +
-        // agent on the shared cockpit (ADR 0007; CROW-581, M-E2). Without tmux
-        // (sessionService == nil) it errors, as before.
         "create-manager": { params in
-            guard let sessionService else {
-                throw DaemonRPCError.applicationError(
-                    "Creating a manager requires tmux on the daemon host")
+            // MCP `create_manager` (CROW-1563): a required, marked prompt and
+            // never `from_session`, rate limited and audited. See
+            // `EngineMCPGuard.createManager`.
+            if let origin = try daemonMCPOrigin(params) {
+                return try await EngineMCPGuard.createManager(
+                    origin: origin, params: params, limiter: .shared, create: createManager)
             }
-            // `--name` / `--prompt` (CROW-1474). Validated here as well as in
-            // the CLI, so the web RPC and scripts get the same rules.
-            let requestedName: String?
-            let prompt: String?
-            do {
-                requestedName = try ManagerCreation.validatedName(optionalString(params, "name"))
-                prompt = try ManagerCreation.validatedPrompt(optionalString(params, "prompt"))
-            } catch let error as ManagerCreation.InvalidRequest {
-                throw DaemonRPCError.invalidParams(error.description)
-            }
-            let requestedAgentKind = params["agent_kind"]?.stringValue
-                .flatMap { $0.isEmpty ? nil : AgentKind(rawValue: $0) }
-            // Workspace tag (CROW-1382). Every new extra Manager has one
-            // (CROW-1386): explicit `workspace`, else the tagged Manager the
-            // request came from (`from_session`), else
-            // `defaults.managerWorkspace` — and if none resolves, this throws
-            // rather than creating an untagged Manager. This verb only ever
-            // creates an *extra* Manager; the primary is never tagged.
-            let requestedWorkspace = try optionalString(params, "workspace")
-            var context: String?
-            if let raw = try optionalString(params, "from_session"), let id = UUID(uuidString: raw) {
-                context = await MainActor.run {
-                    appState.sessions.first { $0.id == id }?.managerWorkspaceTag?.uuidString
-                }
-            }
-            let tag = try await mapRPCError {
-                try ManagerWorkspaceTag.resolve(
-                    requested: requestedWorkspace, context: context,
-                    config: ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig())
-            }
-            return await MainActor.run {
-                // Named at creation, never renamed afterwards: a follow-up
-                // `renameSession` would paste `/rename` into the pane before
-                // the agent owns stdin and offset the seeded brief (CROW-1237).
-                let name = requestedName ?? ManagerCreation.defaultName(
-                    existing: Set(appState.managerSessions.map(\.name)))
-                // The prompt goes the `todo explore` way: written to the
-                // explore brief file and passed as argv on first launch,
-                // never pasted (CROW-1327).
-                let id = sessionService.createManagerSession(
-                    name: name, cwd: devRoot, agentKind: requestedAgentKind,
-                    initialPrompt: prompt, workspaceID: tag.workspaceID)
-                let path = TodoRPC.explorePromptPath(sessionID: id)
-                let seeded = ManagerCreation.seeded(
-                    promptGiven: prompt != nil,
-                    briefWritten: FileManager.default.fileExists(atPath: path),
-                    paneUp: appState.terminals[id]?.first != nil)
-                var result: [String: JSONValue] = [
-                    "session_id": .string(id.uuidString),
-                    "name": .string(name),
-                    "workspace_id": .string(tag.workspaceID.uuidString),
-                    "workspace_name": .string(tag.workspaceName),
-                    "seeded": .bool(seeded),
-                ]
-                if prompt != nil, !seeded {
-                    result["warning"] = .string(
-                        "The Manager launched without its prompt (\(path) was not written or the pane never appeared). "
-                        + "Once it is ready, `crow send` it a line such as \"Read and follow the instructions in <file>\" "
-                        + "(`crow list-terminals --session \(id.uuidString)` gives the terminal).")
-                }
-                return result
-            }
+            return try await createManager(params)
         },
         // Session-lifecycle verbs, shared by the web session menu and the `crow`
         // CLI (CROW-816).

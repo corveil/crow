@@ -4,8 +4,9 @@ Crow serves an MCP surface, so clients that speak the Model Context Protocol —
 Cowork, a Grok bot, Claude on the web, Desktop and mobile — can read the board, and
 capture Scratch items, without a Crow-launched agent session. It reads by default,
 and writes only behind named write scopes: `add_todo` behind `todos:write`,
-`send_prompt` and `answer_question` behind `sessions:prompt`, and
-`set_session_status` behind `sessions:status`.
+`send_prompt` and `answer_question` behind `sessions:prompt`, `set_session_status`
+behind `sessions:status`, and `create_manager`, `start_work` and `start_review`
+behind `sessions:spawn`.
 
 > **Scope.** This page is about `crowd` *serving* MCP. It is a different axis from
 > Crow *provisioning* MCP servers into coding agents, which Crow deliberately does
@@ -16,10 +17,11 @@ and writes only behind named write scopes: `add_todo` behind `todos:write`,
 ## What it can and cannot do
 
 **Read-only by default, and structurally so.** The tool catalog is a closed allowlist
-of thirteen tools: nine read tools over ten read RPC methods, plus four writes:
+of sixteen tools: nine read tools over ten read RPC methods, plus seven writes:
 `add_todo` over `todo-add`, `send_prompt` over `send`, `answer_question` over
-`answer-question`, and `set_session_status` over `set-status` and `mark-in-review`.
-There is no passthrough tool and no way to name an RPC method from the
+`answer-question`, `set_session_status` over `set-status` and `mark-in-review`,
+`create_manager` over `create-manager`, `start_work` over `work-on-issue`, and
+`start_review` over `start-review`. There is no passthrough tool and no way to name an RPC method from the
 wire, so the local-only surfaces — gateways, the web password, MCP tokens themselves,
 `run-setup`, hook events, host-app launches, the Corveil CLI verify/reinstall
 actions — are unreachable regardless of transport or scope.
@@ -38,20 +40,26 @@ every call through the guards in [`sessions:prompt`](#sessionsprompt-send_prompt
 below. They limit how much a holder can do and how invisibly; none of them stops the
 first prompt from a valid token. Who gets the scope does.
 
+**Starting an agent is the other one.** `create_manager` starts a new Manager briefed
+with the caller's prompt, `start_work` has the primary Manager set up a work session
+on an issue, and `start_review` starts a review of a pull request. Each new agent runs
+with your permissions, and each is a session you didn't start. `sessions:spawn` has
+the same credential rules as `sessions:prompt`, a tighter rate limit, and URL rules of
+its own: see [`sessions:spawn`](#sessionsspawn-create_manager-start_work-and-start_review).
+
 **Moving a session along the board runs no agent.** `set_session_status` sets a work
 session to `active`, `paused` or `inReview`, and with `move_ticket` also moves its
 ticket to In Review on GitHub, GitLab or Jira. It needs `sessions:status`, which the
 consent page never ticks for you. It can't complete, archive or delete a session, or
 touch a Manager; see [`sessions:status`](#sessionsstatus-set_session_status) below.
 
-Nothing here can create or delete a session, complete or archive one, or write config.
+Nothing here can delete a session, complete or archive one, or write config.
 That is deliberate and enforced by a build gate (`MCPLedgerExportTests`), not by
 convention: an exported write must be ledgered `.write(scope:)` at a write scope, and
 the set of exported writes is pinned. Each write is approved by an ADR 0019 amendment:
 [`todos:write`](adr/0019-read-only-mcp-server.md#amendment-mcp-writes-under-named-write-scopes-crow-1491)
 and [session writes](adr/0019-read-only-mcp-server.md#amendment-session-writes-over-mcp-crow-1561)
-(CROW-1561). The latter also decides `sessions:spawn` (start an agent); those tools
-aren't in this build. Config, settings and the other admin surfaces stay out.
+(CROW-1561). Config, settings and the other admin surfaces stay out.
 
 ## Transports
 
@@ -78,15 +86,16 @@ an app you approved with the web password.
 | `transcripts:read` | `get_session_activity` — what a session's agent said and did |
 | `sessions:prompt` | `send_prompt`, `answer_question` — type into a running agent |
 | `sessions:status` | `set_session_status` — move a work session between active, paused and in review |
+| `sessions:spawn` | `create_manager`, `start_work`, `start_review` — start a new agent |
 
 There is no `sessions:write`, no `todos:dispatch`, and no `admin` —
 not "not yet implemented" but *not defined*, so a token cannot name a capability the
 server might later grow into.
 
-`crow mcp serve` serves every scope but `sessions:prompt` by default, `todos:write`
-and `sessions:status` included: a caller who can run it can already run `crow todo
-add` and `crow set-status`. Pass `--scope` to
-narrow it, or to add `sessions:prompt`. A minted token or an OAuth grant gets a write
+`crow mcp serve` serves every scope but `sessions:prompt` and `sessions:spawn` by
+default, `todos:write` and `sessions:status` included: a caller who can run it can
+already run `crow todo add` and `crow set-status`. Pass `--scope` to narrow it, or to
+add `sessions:prompt` or `sessions:spawn`. A minted token or an OAuth grant gets a write
 scope only when you name it or tick it.
 
 `transcripts:read` is a read scope, but it reads **content**, not metadata: the
@@ -119,6 +128,9 @@ deny-after-call would still teach the model that they do.
 | `send_prompt` | `sessions:prompt` | Types one line into a session's agent and presses Enter |
 | `answer_question` | `sessions:prompt` | Answers the `AskUserQuestion` a Claude Code session is waiting on |
 | `set_session_status` | `sessions:status` | Sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket |
+| `create_manager` | `sessions:spawn` | Starts a new Manager with the caller's prompt and returns its id |
+| `start_work` | `sessions:spawn` | Has the primary Manager start a work (or explore) session on an issue |
+| `start_review` | `sessions:spawn` | Starts a review session on a GitHub pull request and returns its id |
 
 `list_stuck_sessions` is the one worth knowing about. It joins two payloads that are
 disjoint on their own — `list-sessions` carries the agent's activity and pending
@@ -315,6 +327,82 @@ Every call that reaches crowd writes the same `[MCP write]` audit line as
 carrying only `sessions:status` may be minted without an expiry, and `crow mcp serve`
 serves the scope by default.
 
+## `sessions:spawn`: `create_manager`, `start_work` and `start_review`
+
+The same amendment is the spec, and the same split applies: the tools shape arguments
+and add `mcp_origin`, and crowd runs the guards in the MCP mode of `create-manager`,
+`work-on-issue` and `start-review`.
+
+### `create_manager`
+
+| Argument | |
+| --- | --- |
+| `prompt` | Required. The new Manager's first message, at most 65,024 bytes. Newlines and tabs are fine; other control characters are not. |
+| `name` | Optional. The sidebar name. Default `Manager <N>`. |
+| `workspace` | Optional. The workspace to tag the Manager with. Default: `defaults.managerWorkspace`. |
+| `agent_kind` | Optional. `claude-code`, `codex`, `cursor`, `opencode`, `antigravity`, `grok` or `muse`. Default: yours. |
+
+It returns `{session_id, name, workspace_name, seeded, marked_as, warning?}`. It
+never sends `from_session`, so a caller can't borrow another Manager's workspace tag,
+and crowd refuses one that arrives anyway. The prompt rides the launch as argv, like
+`crow create-manager --prompt`: it is never pasted. Crow's workspace brief comes
+first, then a `---` line, then the prompt behind `[via MCP: <label> <id>] `.
+
+### `start_work`
+
+| Argument | |
+| --- | --- |
+| `url` | Required. An issue: `https://github.com/<owner>/<repo>/issues/<n>`, `https://<host>/<group>/<project>/-/issues/<n>` (GitLab) or `https://<site>/browse/<KEY>-<n>` (Jira). |
+| `explore` | Optional. `true` starts a read-only exploration session instead. |
+
+It types `/crow-workspace [--explore] <url>` into the **primary** Manager, as the
+board's Work button does, and returns `{ok, url, explore}`. The new session appears in
+`list_sessions` once the Manager has set it up. The primary doesn't have to be idle:
+like `work-on-issue`, a line typed while its agent is working is queued for the next
+turn. It refuses when you blocked the primary from MCP writes, and when the primary's
+agent isn't in its pane (at a shell, still starting, or waiting on a permission
+prompt or question), the same check `send_prompt` makes, because on a shell the line
+would run as a command.
+
+### `start_review`
+
+| Argument | |
+| --- | --- |
+| `url` | Required. A GitHub pull request: `https://github.com/<owner>/<repo>/pull/<n>`. |
+
+It clones the pull request and starts a review session, like `crow start-review`, and
+returns `{session_id, url}`. If a review of that pull request is already open, it
+returns that session's id.
+
+### URLs
+
+Both URL tools open only what your workspaces already track:
+
+- **GitHub**: a repository matching a GitHub workspace's always-include or
+  auto-review patterns (Settings → Workspaces), the same membership Crow uses to pick
+  a workspace's gateway.
+- **GitLab**: the same, on a GitLab workspace whose host is the URL's host.
+- **Jira**: a workspace whose tasks are on Jira, whose site is the URL's host, and
+  whose project key is the issue's.
+
+Crow then **rebuilds** the URL from the parts it checked: `https`, the host, the
+owner and repository (or group path, or project key) and an integer number. Only the
+rebuilt URL is typed or cloned. A query, a fragment, or a pull request's `/files` tab
+is dropped; a user name, password or port is refused, as is anything percent-encoded.
+So `https://github.com/acme/widgets/issues/1?;id` becomes
+`https://github.com/acme/widgets/issues/1`, and nothing after the number reaches a
+pane.
+
+### The guards
+
+| Guard | What it does |
+| --- | --- |
+| Rate limit | 3 starts an hour per grant, across the three tools, counted like `sessions:prompt`'s limit: per approved credential, in memory, every call that reaches crowd. stdio is not limited. |
+| Audit | One `[MCP write]` line per call. `create_manager` logs the new session and the prompt's length and SHA-256; `start_work` and `start_review` log the rebuilt URL. Outcomes are `created`, `typed`, `started` or `refused: <why>`. |
+| Marker | `create_manager`'s prompt only. `start_work` and `start_review` carry no caller text. |
+| Opt-out | **Block MCP writes** on the primary Manager also stops `start_work`. |
+| Credentials | As for `sessions:prompt`: never ticked for you, a minted token must expire, and `crow mcp serve` serves it only when named. |
+
 ## Local client (stdio)
 
 Point any MCP client at the `crow` binary:
@@ -336,8 +424,8 @@ Narrow it if the client only needs one half:
 { "command": "crow", "args": ["mcp", "serve", "--scope", "board:read"] }
 ```
 
-`sessions:prompt` is served only when named. Name every scope the client should get,
-since naming any replaces the default set:
+`sessions:prompt` and `sessions:spawn` are served only when named. Name every scope
+the client should get, since naming any replaces the default set:
 
 ```json
 { "command": "crow", "args": ["mcp", "serve", "--scope", "sessions:read", "--scope", "transcripts:read", "--scope", "sessions:prompt"] }
@@ -425,8 +513,8 @@ What happens when you add the connector:
    app's name, the host it will send you back to (`claude.ai`), and a checkbox per
    scope. The read scopes the app asked for are ticked, except `transcripts:read`,
    which is listed with them but never ticked for you; `todos:write`,
-   `sessions:prompt` and `sessions:status` sit under **Allow it to change** and are
-   never ticked for you either, even when the app asks for them.
+   `sessions:prompt`, `sessions:status` and `sessions:spawn` sit under **Allow it to
+   change** and are never ticked for you either, even when the app asks for them.
    **You approve with Crow's web password.**
 4. Claude exchanges the code (PKCE `S256` is mandatory) at `/oauth/token` and gets a
    one-hour access token and a refresh token, which rotates every time it is used.
@@ -506,7 +594,9 @@ If you ticked `todos:write`, "add 'retry flaky upload' to Crow Scratch" calls
 `get_session_activity`. With `sessions:prompt` as well, "answer crow-1559's question
 with option 1" calls `get_session_activity` and then `answer_question`, and "tell
 crow-1559 to run the tests and report" calls `send_prompt`. With `sessions:status`,
-"pause crow-1559" calls `set_session_status`.
+"pause crow-1559" calls `set_session_status`. With `sessions:spawn`, "start a Crow Manager to look into the flaky upload test" calls `create_manager`,
+"start work on corveil/crow#1600" calls `start_work`, and "review corveil/crow#1601"
+calls `start_review`.
 
 ### What a connected app holds
 

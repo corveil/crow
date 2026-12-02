@@ -159,6 +159,30 @@ struct MCPWriteGuardTests {
                               now: start.addingTimeInterval(3600)) == nil)
     }
 
+    @Test("sessions:spawn allows 3 an hour per grant, apart from sessions:prompt (CROW-1563)")
+    func spawnLimit() {
+        let limiter = MCPRateLimiter()
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        for i in 0..<3 {
+            #expect(limiter.admit(caller: Self.oauth, scope: .sessionsSpawn, sessionID: nil,
+                                  now: start.addingTimeInterval(Double(i) * 600)) == nil)
+        }
+        let refused = limiter.admit(caller: Self.oauth, scope: .sessionsSpawn, sessionID: nil,
+                                    now: start.addingTimeInterval(1800))
+        #expect(refused?.contains("sessions:spawn") == true)
+        #expect(refused?.contains("3 per hour per grant") == true)
+        // Its own bucket: prompts from the same grant are unaffected.
+        #expect(limiter.admit(caller: Self.oauth, scope: .sessionsPrompt, sessionID: UUID(),
+                              now: start.addingTimeInterval(1800)) == nil)
+        // stdio is never limited.
+        for _ in 0..<10 {
+            #expect(limiter.admit(caller: .stdio, scope: .sessionsSpawn, sessionID: nil, now: start) == nil)
+        }
+        // An hour after the first start, its slot frees up.
+        #expect(limiter.admit(caller: Self.oauth, scope: .sessionsSpawn, sessionID: nil,
+                              now: start.addingTimeInterval(3600)) == nil)
+    }
+
     @Test("sessions:prompt allows 6 a minute into one session")
     func perSessionLimit() {
         let limiter = MCPRateLimiter()

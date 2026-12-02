@@ -29,6 +29,10 @@ public enum MCPOAuthConsentPage {
             return "Move work sessions between active, paused and in review. Moving one to in review "
                 + "can also move its ticket to In Review on GitHub, GitLab or Jira. It cannot complete, "
                 + "archive or delete a session, or change a Manager. Crow logs each change"
+        case .sessionsSpawn:
+            return "Start new agents: a Manager with the app's own instructions, work on an issue, "
+                + "or a review of a pull request, in repos your workspaces track. Each runs with your "
+                + "permissions, like a prompt. Crow marks and logs each start and allows 3 an hour"
         }
     }
 
@@ -99,8 +103,9 @@ public enum MCPOAuthConsentPage {
             </form>
             <p class="hint">The read scopes cannot change Crow. A box under "Allow it to change" grants only
             what it says, and only if you tick it: <code>sessions:prompt</code> lets the app type into your
-            sessions' agents, and <code>sessions:status</code> lets it park a session or send it to review.
-            Nothing here can start, complete or delete a session, or change settings. Revoke access any time with
+            sessions' agents, <code>sessions:spawn</code> lets it start new ones, and
+            <code>sessions:status</code> lets it park a session or send it to review.
+            Nothing here can complete or delete a session, or change settings. Revoke access any time with
             <code>crow mcp token revoke</code> or Settings → Web access.</p>
             """, referrer: "same-origin")
     }

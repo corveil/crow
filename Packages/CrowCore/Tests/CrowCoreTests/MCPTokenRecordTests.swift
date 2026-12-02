@@ -125,10 +125,10 @@ struct MCPTokenRecordTests {
         #expect(MCPScope.sessionsPrompt.requiresExpiry)
         #expect(!MCPScope.sessionsPrompt.servedByDefaultOverStdio)
         #expect(!MCPScope.stdioDefault.contains(.sessionsPrompt))
-        // Every other scope keeps its CROW-1491 behavior: served by default,
-        // mintable without an expiry.
-        #expect(MCPScope.stdioDefault == MCPScope.all.subtracting([.sessionsPrompt]))
-        for scope in MCPScope.allCases where scope != .sessionsPrompt {
+        // Every scope that doesn't reach an agent keeps its CROW-1491
+        // behavior: served by default, mintable without an expiry.
+        #expect(MCPScope.stdioDefault == MCPScope.all.subtracting([.sessionsPrompt, .sessionsSpawn]))
+        for scope in MCPScope.allCases where scope != .sessionsPrompt && scope != .sessionsSpawn {
             #expect(!scope.requiresExpiry)
         }
     }
@@ -144,6 +144,17 @@ struct MCPTokenRecordTests {
         #expect(!MCPScope.sessionsStatus.requiresExpiry)
         #expect(MCPScope.sessionsStatus.servedByDefaultOverStdio)
         #expect(MCPScope.stdioDefault.contains(.sessionsStatus))
+    }
+
+    @Test("sessions:spawn carries the same credential rules as sessions:prompt (CROW-1563)")
+    func sessionsSpawnGuards() {
+        #expect(MCPScope.sessionsSpawn.rawValue == "sessions:spawn")
+        #expect(MCPScope.parse("sessions:spawn") == .sessionsSpawn)
+        #expect(MCPScope.sessionsSpawn.isWrite)
+        #expect(MCPScope.sessionsSpawn.requiresExplicitConsent)
+        #expect(MCPScope.sessionsSpawn.requiresExpiry)
+        #expect(!MCPScope.sessionsSpawn.servedByDefaultOverStdio)
+        #expect(!MCPScope.stdioDefault.contains(.sessionsSpawn))
     }
 
     @Test("A stored token keeps exactly its scopes: none gains transcripts:read")

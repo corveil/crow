@@ -4,7 +4,8 @@ import Foundation
 // The guards ADR 0019's "session writes over MCP" amendment (CROW-1561) puts
 // on every MCP write that reaches an agent. CROW-1562 builds them for
 // `sessions:prompt`; `sessions:status` (CROW-1564) and `sessions:spawn`
-// (#1563) reuse the same pieces rather than growing their own:
+// (CROW-1563, `MCPSessionSpawn.swift`) reuse the same pieces rather than
+// growing their own:
 //
 // - ``MCPCaller`` / ``MCPWriteOrigin``: who is calling, as the transport
 //   authenticated it, carried to crowd in the RPC's `mcp_origin` param.
@@ -303,12 +304,18 @@ public final class MCPRateLimiter: @unchecked Sendable {
     /// The starting values the amendment sets. `sessions:prompt`: 30 calls an
     /// hour per grant, and 6 a minute per grant into any one session.
     /// `sessions:status` has none (3c): no agent runs, so it is audited only.
+    /// `sessions:spawn`: 3 calls an hour per grant, whichever of its tools
+    /// (CROW-1563). A spawn has no target session to count against.
     public static func policy(for scope: MCPScope) -> Policy? {
         switch scope {
         case .sessionsPrompt:
             return Policy(
                 perCredential: Limit(count: 30, window: 3600, label: "30 per hour per grant"),
                 perTargetSession: Limit(count: 6, window: 60, label: "6 per minute per session"))
+        case .sessionsSpawn:
+            return Policy(
+                perCredential: Limit(count: 3, window: 3600, label: "3 per hour per grant"),
+                perTargetSession: nil)
         case .sessionsRead, .boardRead, .todosRead, .todosWrite, .transcriptsRead, .sessionsStatus:
             return nil
         }

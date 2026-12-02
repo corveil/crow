@@ -172,6 +172,7 @@ struct MCPLedgerExportTests {
                 "todo-add",
                 "send", "answer-question",
                 "set-status", "mark-in-review",
+                "create-manager", "work-on-issue", "start-review",
             ])
     }
 
@@ -185,13 +186,21 @@ struct MCPLedgerExportTests {
         // `set-status` and `mark-in-review` are `sessions:status` (CROW-1564),
         // approved by the same amendment for `active`, `paused` and `inReview`
         // on work sessions only: `completed` and `archived` feed the retention
-        // reaper and stay out. The amendment's spawn writes (`create-manager`,
-        // `work-on-issue`, `start-review` under `sessions:spawn`, #1563) join
-        // this set in their own pull request, with their guards.
+        // reaper and stay out. `create-manager`, `work-on-issue` and
+        // `start-review` are `sessions:spawn` (CROW-1563): they start a new
+        // agent, so they also get its URL rules and a tighter rate limit. The
+        // batch spawn variants stay out.
         let writes = Set(ParityLedger.rpcMethods.filter { $0.mcp.isExported && $0.isWrite }.map(\.method))
-        #expect(writes == ["todo-add", "answer-question", "send", "set-status", "mark-in-review"])
+        #expect(writes == [
+            "todo-add", "answer-question", "send", "set-status", "mark-in-review",
+            "create-manager", "work-on-issue", "start-review",
+        ])
         let writeScopes = Set(MCPScope.allCases.filter(\.isWrite))
-        #expect(writeScopes == [.todosWrite, .sessionsPrompt, .sessionsStatus])
+        #expect(writeScopes == [.todosWrite, .sessionsPrompt, .sessionsStatus, .sessionsSpawn])
+        let spawn = Set(ParityLedger.rpcMethods.filter { $0.mcp == .write(scope: .sessionsSpawn) }.map(\.method))
+        #expect(spawn == ["create-manager", "work-on-issue", "start-review"])
+        #expect(!MCPToolCatalog.exportedMethods.contains("batch-work-on-issues"))
+        #expect(!MCPToolCatalog.exportedMethods.contains("batch-start-review"))
     }
 
     @Test("No MCP scope can change a session's MCP opt-out")

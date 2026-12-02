@@ -42,6 +42,17 @@ func isSafeIssueURL(_ url: String) -> Bool {
     return !url.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
 }
 
+/// The caller of an MCP-originated write (CROW-1562/1563), or nil for a local
+/// call. A present but unreadable `mcp_origin` is refused, never read as "no
+/// origin" and run without the guards.
+func daemonMCPOrigin(_ params: [String: JSONValue]) throws -> MCPWriteOrigin? {
+    do {
+        return try MCPWriteOrigin.from(params: params)
+    } catch {
+        throw DaemonRPCError.invalidParams(error.localizedDescription)
+    }
+}
+
 /// The Manager slash-command the board / `crow:auto` / `crow:explore` watcher
 /// types to bootstrap a session (CROW-1149). `explore` selects the read-only
 /// seed (`/crow-workspace --explore` / `/crow-batch-workspace --explore`);
