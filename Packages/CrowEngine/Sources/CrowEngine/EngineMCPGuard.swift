@@ -23,10 +23,11 @@ enum EngineMCPGuard {
     }
 
     /// The checks every guarded write into an existing session makes, in this
-    /// order: the session exists, the rate limit admits the call (every call
-    /// that reaches here counts, refused or not, so a client looping on a
-    /// refusal still runs out of budget), and the operator hasn't blocked the
-    /// session from MCP writes (3d).
+    /// order: the rate limit admits the call, the session exists, and the
+    /// operator hasn't blocked the session from MCP writes (3d). The limit
+    /// comes first so every call that reaches here counts, refused or not,
+    /// including one naming a session that doesn't exist: a client looping on
+    /// a refusal, or on made-up ids, still runs out of budget.
     static func admit(
         origin: MCPWriteOrigin,
         scope: MCPScope,
@@ -34,11 +35,11 @@ enum EngineMCPGuard {
         appState: AppState,
         limiter: MCPRateLimiter
     ) throws -> Session {
-        guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
-            throw Refusal(message: "Session not found")
-        }
         if let limited = limiter.admit(caller: origin.caller, scope: scope, sessionID: sessionID) {
             throw Refusal(message: limited)
+        }
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
+            throw Refusal(message: "Session not found")
         }
         if session.mcpWritesBlocked {
             throw Refusal(message:
@@ -67,6 +68,27 @@ enum EngineMCPGuard {
         // with an agent state has an agent terminal.
         guard let terminal, let state else { throw Refusal(message: "This session has no agent terminal.") }
         return (terminal, state)
+    }
+
+    /// Why a paste into the session's agent pane must not happen now, or nil:
+    /// the operator's opt-out and the agent-pane check, read fresh. For a
+    /// guarded write that pastes well after ``admit`` ran (`answer_question`'s
+    /// fallback, CROW-1562). It spends no rate limit: the call already did.
+    static func pasteRefusal(
+        sessionID: UUID, appState: AppState, paneCommands: [UUID: String]?
+    ) -> String? {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
+            return "The session is gone."
+        }
+        if session.mcpWritesBlocked {
+            return "The operator has blocked MCP writes to this session (\(session.name))."
+        }
+        do {
+            _ = try agentPane(session: session, appState: appState, paneCommands: paneCommands, allowWaiting: true)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     /// Write the audit line (3a). One per call that reaches crowd.

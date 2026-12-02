@@ -265,6 +265,66 @@ struct ChatRPCTests {
         }
     }
 
+    /// What tmux reports for every pane, changeable mid-call.
+    @MainActor
+    private final class PaneCommand {
+        var command = "claude"
+        var reads = 0
+    }
+
+    @Test("Over MCP, a pane that turns into a shell during the picker stops the fallback paste")
+    func mcpFallbackRechecksPane() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        let picker = AskUserQuestionDriverTests.FakePicker([AskUserQuestionDriverTests.pet])
+        picker.dropKey = "2" // the driver falls back
+        let pane = PaneCommand()
+        let appState = f.appState
+        let (session, handlers) = try questionFixture(
+            f, transcript: Self.petCall, picker: picker,
+            paneCommands: {
+                pane.reads += 1
+                // The up-front check sees the agent; by the fallback it has exited.
+                let command = pane.reads > 1 ? "zsh" : pane.command
+                return Dictionary(uniqueKeysWithValues: appState.terminals.values.flatMap { $0 }.map { ($0.id, command) })
+            })
+        do {
+            _ = try await mcpAnswer(handlers, session, .array([.object(["selected": .array([.int(1)])])]))
+            Issue.record("expected the fallback to refuse")
+        } catch {
+            #expect(error.localizedDescription.contains("at a shell"), "\(error.localizedDescription)")
+        }
+        #expect(pane.reads >= 2, "read again at the fallback, not only up front")
+        #expect(picker.pasted.isEmpty, "nothing pasted into a shell")
+    }
+
+    @Test("Over MCP, blocking the session while the picker runs stops the fallback paste")
+    func mcpFallbackRechecksOptOut() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        let picker = AskUserQuestionDriverTests.FakePicker([AskUserQuestionDriverTests.pet])
+        picker.dropKey = "2"
+        let pane = PaneCommand()
+        let appState = f.appState
+        let (session, handlers) = try questionFixture(
+            f, transcript: Self.petCall, picker: picker,
+            paneCommands: {
+                pane.reads += 1
+                // The operator presses Block MCP prompts after the up-front check.
+                if pane.reads > 1, let i = appState.sessions.firstIndex(where: { $0.name == "ask" }) {
+                    appState.sessions[i].mcpWritesBlocked = true
+                }
+                return Dictionary(uniqueKeysWithValues: appState.terminals.values.flatMap { $0 }.map { ($0.id, "claude") })
+            })
+        do {
+            _ = try await mcpAnswer(handlers, session, .array([.object(["selected": .array([.int(1)])])]))
+            Issue.record("expected the fallback to refuse")
+        } catch {
+            #expect(error.localizedDescription.contains("blocked MCP writes"), "\(error.localizedDescription)")
+        }
+        #expect(picker.pasted.isEmpty)
+    }
+
     // MARK: pasted content (CROW-1551)
 
     @Test("get-session-transcript carries a paste's body and the raw source only when there is one")

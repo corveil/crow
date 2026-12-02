@@ -317,7 +317,7 @@ console.log('\ncontext menu MCP prompts opt-out (CROW-1562):');
   const extra = T.sessionMenuItems(sess('m2', { kind: 'manager', is_primary_manager: false }));
   check('extra Manager offers the switch', !!mcpItem(extra));
   const primary = T.sessionMenuItems(sess('m1', { kind: 'manager', is_primary_manager: true }));
-  check('primary Manager has no switch (send_prompt never reaches it)', !mcpItem(primary));
+  check('primary Manager offers the switch too (answer_question can reach it)', !!mcpItem(primary));
   const calls = [];
   T.rpc = (method, params) => { calls.push({ method, params }); return Promise.resolve({}); };
   mcpItem(work).action();

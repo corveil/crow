@@ -93,8 +93,9 @@ public enum MCPOAuthConsentPage {
                 <button type="submit" name="decision" value="deny" class="secondary">Deny</button>
               </div>
             </form>
-            <p class="hint">The read scopes cannot change Crow. Nothing here can send a prompt, start or stop a
-            session, or change settings. Revoke access any time with
+            <p class="hint">The read scopes cannot change Crow. A box under "Allow it to change" grants only
+            what it says, and only if you tick it: <code>sessions:prompt</code> lets the app type into your
+            sessions' agents. Nothing here can start or stop a session, or change settings. Revoke access any time with
             <code>crow mcp token revoke</code> or Settings → Web access.</p>
             """, referrer: "same-origin")
     }

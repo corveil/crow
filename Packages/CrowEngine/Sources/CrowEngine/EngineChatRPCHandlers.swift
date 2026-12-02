@@ -28,9 +28,11 @@ func makeEngineChatHandlers(
     let capturedAppState = appState
 
     /// The Chat card's answer path, shared by the local and MCP callers.
-    /// `fallbackPrefix` goes in front of the whole fallback message.
+    /// `fallbackPrefix` goes in front of the whole fallback message, and
+    /// `fallbackCheck` can stop the fallback (``AskUserQuestionDriver/answer``).
     @Sendable func answerQuestion(
-        id: UUID, toolID: String, answers: [AskUserQuestionPicker.Answer], fallbackPrefix: String
+        id: UUID, toolID: String, answers: [AskUserQuestionPicker.Answer], fallbackPrefix: String,
+        fallbackCheck: (@MainActor @Sendable () -> String?)? = nil
     ) async throws -> [String: JSONValue] {
         let ctx = try await MainActor.run { try chatContext(capturedAppState, id) }
         guard ctx.kind == .claudeCode else {
@@ -60,7 +62,7 @@ func makeEngineChatHandlers(
         do {
             switch try await AskUserQuestionDriver.answer(
                 terminalID: terminalID, questions: questions, answers: answers,
-                fallbackPrefix: fallbackPrefix, io: questionIO) {
+                fallbackPrefix: fallbackPrefix, fallbackCheck: fallbackCheck, io: questionIO) {
             case .picker:
                 return ["delivered": .string("picker")]
             case .fallback(let reason):
@@ -179,9 +181,15 @@ func makeEngineChatHandlers(
                         paneCommands: paneCommands(), allowWaiting: true)
                 }
                 answers = EngineMCPGuard.marking(answers, caller: origin.caller)
+                // The checks above ran before the picker; the fallback pastes
+                // after it, so it asks again right before it acts.
                 let result = try await answerQuestion(
                     id: id, toolID: toolID, answers: answers,
-                    fallbackPrefix: MCPRemoteMarker.prefix(for: origin.caller))
+                    fallbackPrefix: MCPRemoteMarker.prefix(for: origin.caller),
+                    fallbackCheck: { @MainActor in
+                        EngineMCPGuard.pasteRefusal(
+                            sessionID: id, appState: capturedAppState, paneCommands: paneCommands())
+                    })
                 EngineMCPGuard.audit(
                     origin, sessionID: id, text: audit.text,
                     outcome: "delivered:" + (result["delivered"]?.stringValue ?? "?"), extra: audit.extra)

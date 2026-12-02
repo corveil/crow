@@ -587,6 +587,9 @@ struct MCPOAuthTests {
             let row = try #require(html.range(of: #"value="sessions:prompt""#))
             #expect(row.lowerBound > writeStart.upperBound)
             #expect(html.contains("runs with your permissions"))
+            // The closing hint must not contradict the checkbox above it.
+            #expect(!html.contains("can send a prompt"))
+            #expect(html.contains("lets the app type into your"))
         }
         let origin = try #require(MCPOAuthOrigin(scheme: "https", host: "crow.example.ts.net"))
         #expect(origin.protectedResourceMetadata["scopes_supported"]?.arrayValue?

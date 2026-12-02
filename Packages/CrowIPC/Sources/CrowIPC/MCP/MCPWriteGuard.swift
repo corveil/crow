@@ -316,8 +316,14 @@ public final class MCPRateLimiter: @unchecked Sendable {
     /// The daemon's limiter. Tests make their own.
     public static let shared = MCPRateLimiter()
 
+    /// One bucket's recent calls, and the window they count over.
+    private struct Bucket {
+        var window: TimeInterval
+        var times: [Date]
+    }
+
     private let lock = NSLock()
-    private var hits: [String: [Date]] = [:]
+    private var hits: [String: Bucket] = [:]
     private let policyFor: @Sendable (MCPScope) -> Policy?
 
     public init(policy: @escaping @Sendable (MCPScope) -> Policy? = MCPRateLimiter.policy(for:)) {
@@ -341,16 +347,35 @@ public final class MCPRateLimiter: @unchecked Sendable {
 
         lock.lock()
         defer { lock.unlock() }
+        prune(now)
         for (key, limit) in buckets {
-            let recent = (hits[key] ?? []).filter { now.timeIntervalSince($0) < limit.window }
-            hits[key] = recent
+            let recent = (hits[key]?.times ?? []).filter { now.timeIntervalSince($0) < limit.window }
             if recent.count >= limit.count {
                 let retry = recent.first.map { max(1, Int((limit.window - now.timeIntervalSince($0)).rounded(.up))) } ?? 1
                 return "Rate limit reached for \(scope.rawValue): \(limit.label). Try again in \(retry)s."
             }
         }
-        for (key, _) in buckets { hits[key, default: []].append(now) }
+        for (key, limit) in buckets {
+            let recent = (hits[key]?.times ?? []).filter { now.timeIntervalSince($0) < limit.window }
+            hits[key] = Bucket(window: limit.window, times: recent + [now])
+        }
         return nil
+    }
+
+    /// Drop buckets with no call left in their window. The per-session key
+    /// takes any session id a caller names, real or not, so without this the
+    /// table would grow for as long as crowd runs.
+    private func prune(_ now: Date) {
+        hits = hits.filter { _, bucket in
+            bucket.times.last.map { now.timeIntervalSince($0) < bucket.window } ?? false
+        }
+    }
+
+    /// How many buckets are held (tests).
+    var bucketCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return hits.count
     }
 
     /// Forget everything (tests).

@@ -177,6 +177,21 @@ struct MCPWriteGuardTests {
         #expect(limiter.admit(caller: other, scope: .sessionsPrompt, sessionID: session, now: now) == nil)
     }
 
+    @Test("Buckets with nothing left in their window are dropped, so made-up session ids don't pile up")
+    func prunesIdleBuckets() {
+        let limiter = MCPRateLimiter()
+        let start = Date(timeIntervalSince1970: 4_000_000)
+        for _ in 0..<5 {
+            _ = limiter.admit(caller: Self.oauth, scope: .sessionsPrompt, sessionID: UUID(), now: start)
+        }
+        #expect(limiter.bucketCount == 6, "one per grant, one per session")
+        // A minute on, the per-session buckets have expired; the grant's hasn't.
+        _ = limiter.admit(caller: Self.oauth, scope: .sessionsPrompt, sessionID: nil, now: start.addingTimeInterval(61))
+        #expect(limiter.bucketCount == 1)
+        _ = limiter.admit(caller: .stdio, scope: .sessionsPrompt, sessionID: nil, now: start.addingTimeInterval(7200))
+        #expect(limiter.bucketCount == 1, "stdio never touches the table")
+    }
+
     @Test("stdio is never limited, and scopes with no policy aren't either")
     func unlimited() {
         let limiter = MCPRateLimiter()

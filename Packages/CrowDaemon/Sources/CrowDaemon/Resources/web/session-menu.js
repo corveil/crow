@@ -168,10 +168,10 @@ function sessionMenuItems(s) {
     // primary Manager stays on Settings + restart, so it never gets this item.
     if (!s.is_primary_manager) {
       items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
-      // MCP's send_prompt never reaches the primary Manager, so only extra
-      // Managers need the switch.
-      items.push(mcpWritesMenuItem(s));
     }
+    // Every Manager gets the MCP opt-out (CROW-1562). send_prompt never
+    // reaches the primary, but answer_question can, so it needs the switch too.
+    items.push(mcpWritesMenuItem(s));
     items.push({ sep: true });
     items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
     return items;

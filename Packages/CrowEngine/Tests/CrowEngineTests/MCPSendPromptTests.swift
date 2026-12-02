@@ -212,6 +212,14 @@ struct MCPSendPromptTests {
         #expect(f.pane.received.count == 7)
     }
 
+    @Test("A call naming a session that doesn't exist still spends the grant's budget")
+    func unknownSessionsCount() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        for _ in 0..<30 { await expectRefused(f, session: UUID(), containing: "Session not found") }
+        await expectRefused(f, containing: "30 per hour per grant")
+    }
+
     // MARK: - Opt-out setter
 
     @Test("set-mcp-writes-blocked sets and persists the opt-out, and get-session reports it")

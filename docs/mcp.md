@@ -249,7 +249,11 @@ against the question in the transcript, not the client's copy. It returns
 question, a question not in the transcript, an answer that doesn't fit the question,
 or a non-Claude session comes back as a tool error (`isError: true`) with crowd's
 message. It refuses a blocked session and one whose agent isn't in its pane, like
-`send_prompt`, but it accepts `waiting_permission`.
+`send_prompt`, but it accepts `waiting_permission`. Unlike `send_prompt` it can reach
+the primary Manager, whose session menu has the opt-out too. If it falls back to a
+message, it reads the opt-out and the pane again just before it dismisses the picker
+and again just before it pastes, and refuses rather than paste into a session you
+blocked meanwhile or a pane that has gone back to a shell.
 
 ### The guards
 
@@ -257,7 +261,7 @@ message. It refuses a blocked session and one whose agent isn't in its pane, lik
 | --- | --- |
 | Marker | Caller text reaches the agent behind `[via MCP: <label> <id>] `. The label is the token's name or the OAuth client's name with control characters and brackets removed, capped at 32 characters. The id is the first 8 characters of the grant's (or minted token's) id. `crow mcp serve` marks `[via MCP: stdio] `. For `send_prompt` it starts the pasted text, so a prompt never starts with `!` (bash mode) or `/` (a slash command). For `answer_question` it starts each free-text `other`, and, if the picker can't be driven, the whole fallback message. Option indices carry no text. The marker is a label, not authentication: anyone typing locally can forge it. |
 | Audit | One `crowd.log` line per call that reaches crowd, tagged `[MCP write]`: tool, outcome (`delivered` or `refused: <why>`), session, transport, the grant or token id, the access token's id, the label, the token prefix, and the text's length and SHA-256. Never the text itself, which is in the agent's transcript. |
-| Rate limit | 30 calls an hour per grant, and 6 a minute per grant into one session, counted in memory and reset when `crowd` restarts. The bucket is the credential you approved (the OAuth grant, or the minted token), not the access token, which an OAuth refresh replaces hourly. Every call that reaches crowd counts, refused or not. Over the limit the tool error names it: `Rate limit reached for sessions:prompt: 6 per minute per session. Try again in 42s.` stdio is not limited. |
+| Rate limit | 30 calls an hour per grant, and 6 a minute per grant into one session, counted in memory and reset when `crowd` restarts. The bucket is the credential you approved (the OAuth grant, or the minted token), not the access token, which an OAuth refresh replaces hourly. Every call that reaches crowd counts, refused or not, including one that names a session that doesn't exist. Over the limit the tool error names it: `Rate limit reached for sessions:prompt: 6 per minute per session. Try again in 42s.` stdio is not limited. |
 | Opt-out | `crow set-mcp-writes-blocked --session <uuid> true`, or **Block MCP prompts** in the web UI's session menu, makes both tools refuse that session. Only those two can change it; no MCP scope can. It is separate from `set-locked`. |
 | Agent in pane | As above. |
 
