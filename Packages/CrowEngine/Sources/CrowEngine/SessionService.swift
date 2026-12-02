@@ -141,6 +141,14 @@ public final class SessionService {
     /// Production reads the live pointer. Tests point it at a temp directory,
     /// so a relocation never writes under the user's tree (ADR 0012).
     var managerDevRoot: () -> String? = { ConfigStore.loadDevRoot() }
+    /// The `crow` path a Manager launch bakes into its hook config and hook
+    /// ownership snapshot. Production resolves the stable link, which can
+    /// create or retarget `{devRoot}/.claude/bin/crow` or
+    /// `~/.local/share/crow/bin/crow`. Tests return a fixed path, so a Manager
+    /// launch never touches those live links (ADR 0012, CROW-1538 review).
+    var managerCrowBinary: () -> String? = {
+        ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
+    }
     /// Called when a Claude auto-mode launch finds
     /// `permissions.blockReadsOutsideWorkingDirectories` on (CROW-1527). The
     /// daemon wires it to the `claudeOutsideReadsBlocked` notification. Nil in

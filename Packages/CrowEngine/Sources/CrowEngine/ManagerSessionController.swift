@@ -326,7 +326,7 @@ final class ManagerSessionController {
             other.hookConfigWriter.removeHookConfig(worktreePath: dirPath)
         }
         guard let agent = AgentRegistry.shared.agent(for: session.agentKind),
-              let crowPath = ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot()) else { return }
+              let crowPath = owner.managerCrowBinary() else { return }
         do {
             try agent.hookConfigWriter.writeHookConfig(
                 worktreePath: dirPath,
@@ -726,8 +726,7 @@ final class ManagerSessionController {
             agentKind: session.agentKind, sessionKind: session.kind, sessionID: session.id,
             worktreePath: cwd,
             ownership: SessionService.HookOwnership.snapshot(
-                appState,
-                crowPath: ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())))
+                appState, crowPath: owner.managerCrowBinary()))
         // CROW-402: write the Manager gateway env block to {devRoot}/.claude so
         // manual `claude` re-runs in this terminal inherit the same routing. The
         // Manager's cwd is the devRoot. #861 review r17/r18 (Yellow 2): the env can

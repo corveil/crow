@@ -446,8 +446,7 @@ final class SessionSurfaceController {
                 agentKind: session.agentKind, sessionKind: session.kind, sessionID: session.id,
                 worktreePath: cwd,
                 ownership: SessionService.HookOwnership.snapshot(
-                    appState,
-                    crowPath: ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())))
+                    appState, crowPath: owner.managerCrowBinary()))
             if session.agentKind == .claudeCode,
                let extra = ManagerIdentity.additionalDirectory(
                     for: session, cwd: cwd, devRoot: owner.managerDevRoot()) {

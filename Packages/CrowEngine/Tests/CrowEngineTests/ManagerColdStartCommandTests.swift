@@ -66,7 +66,9 @@ struct ManagerColdStartCommandTests {
     ///
     /// `devRoot` stands in for the live dev-root pointer, so a relocated extra
     /// Manager lands under the test's temp tree. Nil (the default) relocates
-    /// nothing.
+    /// nothing. The hook config's `crow` is `fakeCrow(storeDir)`, never the
+    /// resolved stable link, so no launch creates or retargets the live
+    /// `.claude/bin/crow` or `~/.local/share/crow/bin/crow`.
     private func coldStart(
         storeDir: URL,
         managerKind: AgentKind? = nil,
@@ -88,6 +90,8 @@ struct ManagerColdStartCommandTests {
         }
         let service = SessionService(store: store, appState: appState, hostBridge: NoopHostBridge())
         service.managerDevRoot = { devRoot }
+        let crow = Self.fakeCrow(storeDir)
+        service.managerCrowBinary = { crow }
         let launches = LaunchRecorder()
         service.managerLaunchPreparer = { [unowned service] session, cwd in
             launches.prepared.append((session.agentKind, session.id, cwd))
@@ -98,6 +102,21 @@ struct ManagerColdStartCommandTests {
         }
         #expect(service.takeOverTerminalSurfaces(), "no live cockpit → recreate + relaunch")
         return Boot(service: service, appState: appState, store: store, launches: launches)
+    }
+
+    /// A `crow` path inside the test's temp tree. Nothing is created there:
+    /// the hook writers only bake the path into a command.
+    private static func fakeCrow(_ storeDir: URL) -> String {
+        storeDir.deletingLastPathComponent().appendingPathComponent("bin/crow").path
+    }
+
+    /// The `.codex/hooks.json` a Codex Manager launch wrote in `cwd`, as text
+    /// with JSON's escaped slashes undone, so paths can be matched.
+    private func codexHooks(in cwd: String) -> String? {
+        let path = (cwd as NSString).appendingPathComponent(".codex/hooks.json")
+        return FileManager.default.contents(atPath: path)
+            .flatMap { String(data: $0, encoding: .utf8) }?
+            .replacingOccurrences(of: "\\/", with: "/")
     }
 
     private func command(_ boot: Boot, _ terminalID: UUID, sessionID: UUID) -> String? {
@@ -349,6 +368,10 @@ struct ManagerColdStartCommandTests {
         #expect(env["ANTHROPIC_BASE_URL"] == nil)
         #expect(settings["permissions"] != nil)
 
+        // Codex's hook config was written for real, against the test's `crow`.
+        let hooks = try #require(codexHooks(in: devRoot.path))
+        #expect(hooks.contains(Self.fakeCrow(storeDir)))
+
         // The registered command is Codex's, fresh: switching kinds drops the
         // Claude conversation id, which Codex cannot resume.
         let reconciled = try #require(boot.appState.sessions.first { $0.id == primary.id })
@@ -416,6 +439,10 @@ struct ManagerColdStartCommandTests {
         // Codex hook config was written there.
         #expect(try Data(contentsOf: settingsURL) == before)
         #expect(!FileManager.default.fileExists(atPath: devRoot.appendingPathComponent(".codex").path))
+        // The hook config went to the identity dir, against the test's `crow`.
+        let hooks = try #require(codexHooks(in: isolated))
+        #expect(hooks.contains(Self.fakeCrow(storeDir)))
+        #expect(hooks.contains(extra.id.uuidString))
 
         // The relaunch runs in the identity dir, and the move is persisted.
         #expect(boot.appState.terminals(for: extra.id).first?.cwd == isolated)
