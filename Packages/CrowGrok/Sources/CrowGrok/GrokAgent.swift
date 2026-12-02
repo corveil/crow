@@ -49,6 +49,14 @@ public struct GrokAgent: CodingAgent {
     /// uses `ProcessShellRunner` (the same runner provider backends use).
     private let probeRunner: any ShellRunner
 
+    /// Whether launches with Crow Auto off carry `--permission-mode default`
+    /// (CROW-1572). `true` only when `GrokVersionProbe` read a 2.x unified
+    /// banner at boot, where a bare TUI opens in Auto-review rather than ask.
+    /// Defaults to `false`, which is today's exact launch line for grok 1.x and
+    /// for an unreadable or timed-out version probe. `crowd` re-registers the
+    /// agent with the probe's verdict (`CrowDaemon`, next to the Codex probe).
+    public let pinAskPermissionMode: Bool
+
     /// Last-resort search paths for the `grok` binary, used only when the
     /// configured `BinaryOverrides` and a PATH walk both miss (CROW-484).
     ///
@@ -70,11 +78,13 @@ public struct GrokAgent: CodingAgent {
     public init(
         hookConfigWriter: any HookConfigWriter = GrokHookConfigWriter(),
         stateSignalSource: any StateSignalSource = GrokSignalSource(),
-        probeRunner: any ShellRunner = ProcessShellRunner()
+        probeRunner: any ShellRunner = ProcessShellRunner(),
+        pinAskPermissionMode: Bool = false
     ) {
         self.hookConfigWriter = hookConfigWriter
         self.stateSignalSource = stateSignalSource
         self.probeRunner = probeRunner
+        self.pinAskPermissionMode = pinAskPermissionMode
         self.launcher = GrokLauncher()
     }
 
@@ -105,10 +115,13 @@ public struct GrokAgent: CodingAgent {
             // `/remote` is declined, CROW-1573). Crow Auto maps to `--always-approve`
             // + hard `--deny` so a ticket that asks to open a PR can
             // `gh pr create` without a second in-TUI `/always-approve`
-            // (CROW-1037). Auto off stays a bare `grok`.
+            // (CROW-1037). Auto off stays a bare `grok` on 1.x; on 2.x it is
+            // `grok --permission-mode default`, because a bare 2.x TUI opens
+            // in Auto-review (CROW-1572).
             return GrokLaunchArgs.bareCommand(
                 binary: grokPath,
-                autoPermissionMode: autoPermissionMode
+                autoPermissionMode: autoPermissionMode,
+                pinAskMode: pinAskPermissionMode
             )
         case .job, .review:
             // Unattended: first launch runs the prompt file headlessly, then
@@ -123,6 +136,8 @@ public struct GrokAgent: CodingAgent {
             // don't prompt in Grok's default mode — and the human approves the
             // final `gh pr review` post in the resumed TUI). `.job` Auto is
             // `--always-approve` + `--deny`, same as `.work` (CROW-1037).
+            // On 2.x the human gate needs `--permission-mode default` on the
+            // resumed TUI, which otherwise opens in Auto-review (CROW-1572).
             // Review prompts are agent-aware: SessionService.buildReviewPrompt
             // inlines the crow-review-pr SKILL body (Grok has no Crow
             // slash-command engine).
@@ -136,12 +151,14 @@ public struct GrokAgent: CodingAgent {
                 return GrokLaunchArgs.firstLaunchChainedCommand(
                     binary: grokPath,
                     promptPath: promptPath,
-                    autoPermissionMode: autoForJob
+                    autoPermissionMode: autoForJob,
+                    pinAskMode: pinAskPermissionMode
                 )
             }
             return GrokLaunchArgs.resumeTUICommand(
                 binary: grokPath,
-                autoPermissionMode: autoForJob
+                autoPermissionMode: autoForJob,
+                pinAskMode: pinAskPermissionMode
             )
         case .manager:
             // Manager sessions never auto-launch an agent — Crow drives them
@@ -183,7 +200,8 @@ public struct GrokAgent: CodingAgent {
             worktreePath: worktreePath,
             prompt: prompt,
             binary: launchBinary() ?? "grok",
-            seedInteractively: true
+            seedInteractively: true,
+            pinAskMode: pinAskPermissionMode
         )
     }
 
@@ -202,7 +220,8 @@ public struct GrokAgent: CodingAgent {
             worktreePath: worktreePath,
             prompt: prompt,
             binary: launchBinary() ?? "grok",
-            seedInteractively: sessionKind == .work || sessionKind == .manager
+            seedInteractively: sessionKind == .work || sessionKind == .manager,
+            pinAskMode: pinAskPermissionMode
         )
     }
 
@@ -223,7 +242,12 @@ public struct GrokAgent: CodingAgent {
         // Grok has no resume-by-id flag (`-c` is last-in-cwd). Extra Managers
         // isolate their cwd (CROW-1281), so `-c` after a captured conversation
         // is cwd-safe; a missing id is a first launch — bare TUI.
+        //
+        // On 2.x the Manager is pinned to ask mode like every other non-Auto
+        // launch (CROW-1572): a bare 2.x TUI would otherwise open in
+        // Auto-review. 1.x keeps the bare line.
         let bin = GrokLaunchArgs.shellQuote(launchBinary() ?? "grok")
+            + (pinAskPermissionMode ? GrokLaunchArgs.askModeFlag : "")
         if HarnessConversationID.sanitize(conversationID) != nil {
             return "\(bin) -c"
         }
@@ -258,6 +282,12 @@ public struct GrokAgent: CodingAgent {
     /// launch flags), so re-verify these markers on each sync. If a rewrite ever
     /// drops all of them, the user's escape hatch is an explicit
     /// `defaults.binaries.grok` pin, which bypasses this probe entirely.
+    ///
+    /// Re-verified on `grok 2.0.7 [unified]` and `grok 1.0.98` (CROW-1572):
+    /// all four markers are in both `--help` outputs, and none of Cursor's
+    /// markers (`--approve-mcps`, `--trust`, `cursor_api_key`,
+    /// `cursor_api_endpoint`) is, so the two probes stay disjoint even though
+    /// 2.x accepts Cursor's flag aliases. Unchanged here.
     static let identityMarkers = [
         "--prompt-file", "--prompt-json", "--permission-mode", "--always-approve",
     ]

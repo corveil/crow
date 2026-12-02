@@ -6,6 +6,7 @@ import Glibc
 #endif
 import CrowCore
 import CrowCodex
+import CrowGrok
 import CrowEngine
 import CrowProvider
 import CrowGit
@@ -158,6 +159,26 @@ public enum CrowDaemon {
                         asyncHooksSupported: codexAsyncHooks.supported),
                     autoReviewSupported: codexAutoReview),
                 available: true)
+        }
+
+        // Ask the installed `grok` for its version (CROW-1572). Grok Build 2.x
+        // (the unified build) opens a bare interactive TUI in Auto-review, a
+        // classifier mode, so on 2.x every launch with Crow Auto off carries
+        // `--permission-mode default` to stay human-gated. Fail-closed: no
+        // Grok, no binary, a hang, or an unreadable banner keep today's 1.x
+        // launch line. `launchBinary()` (discovery's verified path) rather
+        // than `findBinary()`, because `grok` collides with
+        // `superagent-ai/grok-cli` and discovery may have probed past an
+        // impostor. Probed once at boot, like the Codex probe above.
+        if let grokBinary = AgentRegistry.shared.agent(for: .grok)?.launchBinary() {
+            let grokPin = await GrokVersionProbe.probe(binaryPath: grokBinary)
+            log("Grok: \(grokPin.logLine)")
+            if grokPin.pinsAskMode {
+                // Same in-place re-registration as Codex: `agent(for:)` was
+                // non-nil only because Grok is available.
+                AgentRegistry.shared.registerKnown(
+                    GrokAgent(pinAskPermissionMode: true), available: true)
+            }
         }
 
         // Refresh the dev-root scaffold — bundled skills, CLAUDE.md,

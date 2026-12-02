@@ -94,6 +94,10 @@ public actor GrokLauncher {
     /// `.review` handoff), always use the chained form — unattended, and
     /// review inlines a skill body too large for argv.
     ///
+    /// `pinAskMode` (Grok Build 2.x, `GrokAgent.pinAskPermissionMode`) adds
+    /// `--permission-mode default` so the seeded TUI opens in ask mode rather
+    /// than 2.x's Auto-review default (CROW-1572). `false` is today's line.
+    ///
     /// `binary` is the resolved `grok` path — the caller passes
     /// `GrokAgent.findBinary()`, which is override-aware (`defaults.binaries.grok`)
     /// + fallback-candidate-aware. `grok` is a collision-prone token (community
@@ -107,7 +111,8 @@ public actor GrokLauncher {
         worktreePath: String,
         prompt: String,
         binary: String = "grok",
-        seedInteractively: Bool = true
+        seedInteractively: Bool = true,
+        pinAskMode: Bool = false
     ) throws -> String {
         let tmpDir = FileManager.default.temporaryDirectory
         let promptPath = tmpDir.appendingPathComponent("crow-grok-\(sessionID.uuidString)-prompt.md")
@@ -119,7 +124,8 @@ public actor GrokLauncher {
             let inner = GrokLaunchArgs.workSeedCommand(
                 binary: binary,
                 promptPath: promptPath.path,
-                promptUTF8Count: prompt.utf8.count
+                promptUTF8Count: prompt.utf8.count,
+                pinAskMode: pinAskMode
             ).trimmingCharacters(in: .newlines)
             // Interactive eval is a single statement (like Cursor/Claude);
             // the chained ARG_MAX fallback is two statements, so brace-group it.
@@ -131,7 +137,8 @@ public actor GrokLauncher {
         let inner = GrokLaunchArgs.firstLaunchChainedCommand(
             binary: binary,
             promptPath: promptPath.path,
-            autoPermissionMode: false
+            autoPermissionMode: false,
+            pinAskMode: pinAskMode
         ).trimmingCharacters(in: .newlines)
         return cd + "{ \(inner); }\n"
     }

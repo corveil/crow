@@ -205,4 +205,105 @@ struct GrokLaunchArgsTests {
         #expect(cmd == "'grok' --prompt-file '/tmp/p.md'; 'grok' -c\n")
         #expect(!cmd.contains("_CROW_P="))
     }
+
+    // MARK: - Grok Build 2.x ask-mode pin (CROW-1572)
+
+    /// `pinAskMode: false` is the 1.x / unreadable-version path: every builder
+    /// must return exactly the line it returned before CROW-1572.
+    @Test func pinAskModeFalseIsTodaysLineForEveryBuilder() {
+        for auto in [false, true] {
+            #expect(GrokLaunchArgs.bareCommand(binary: "grok", autoPermissionMode: auto, pinAskMode: false)
+                == GrokLaunchArgs.bareCommand(binary: "grok", autoPermissionMode: auto))
+            #expect(GrokLaunchArgs.resumeTUICommand(binary: "grok", autoPermissionMode: auto, pinAskMode: false)
+                == GrokLaunchArgs.resumeTUICommand(binary: "grok", autoPermissionMode: auto))
+            #expect(GrokLaunchArgs.firstLaunchChainedCommand(
+                binary: "grok", promptPath: "/p.md", autoPermissionMode: auto, pinAskMode: false)
+                == GrokLaunchArgs.firstLaunchChainedCommand(
+                    binary: "grok", promptPath: "/p.md", autoPermissionMode: auto))
+            #expect(GrokLaunchArgs.interactiveSeedCommand(
+                binary: "grok", promptPath: "/p.md", autoPermissionMode: auto, pinAskMode: false)
+                == GrokLaunchArgs.interactiveSeedCommand(
+                    binary: "grok", promptPath: "/p.md", autoPermissionMode: auto))
+            #expect(GrokLaunchArgs.permissionSuffix(autoPermissionMode: auto, pinAskMode: false)
+                == GrokLaunchArgs.autoPermissionSuffix(autoPermissionMode: auto))
+        }
+        // The literal 1.x lines, pinned.
+        #expect(GrokLaunchArgs.bareCommand(binary: "grok", pinAskMode: false) == "'grok'\n")
+        #expect(GrokLaunchArgs.resumeTUICommand(binary: "grok", autoPermissionMode: false, pinAskMode: false)
+            == "'grok' -c\n")
+        #expect(GrokLaunchArgs.firstLaunchChainedCommand(
+            binary: "grok", promptPath: "/p.md", autoPermissionMode: false, pinAskMode: false)
+            == "'grok' --prompt-file '/p.md'; 'grok' -c\n")
+    }
+
+    @Test func askModeFlagIsPermissionModeDefault() {
+        #expect(GrokLaunchArgs.askModeFlag == " --permission-mode default")
+        #expect(GrokLaunchArgs.permissionSuffix(autoPermissionMode: false, pinAskMode: true)
+            == " --permission-mode default")
+        // Crow Auto on is the same bounded flags on 2.x: `--always-approve` and
+        // `--deny` both still exist and deny still wins.
+        #expect(GrokLaunchArgs.permissionSuffix(autoPermissionMode: true, pinAskMode: true)
+            == GrokLaunchArgs.autoPermissionSuffix(autoPermissionMode: true))
+    }
+
+    /// 2.x Auto off: ask mode, and no fallback. A bare relaunch would open in
+    /// Auto-review, which is looser than what Crow asked for.
+    @Test func twoXBareCommandAutoOffPinsAskWithoutFallback() {
+        #expect(GrokLaunchArgs.bareCommand(binary: "grok", autoPermissionMode: false, pinAskMode: true)
+            == "'grok' --permission-mode default\n")
+    }
+
+    /// 2.x Auto on: the exit-2 fallback relaunches in ask, never bare.
+    @Test func twoXBareCommandAutoOnFallsBackToAsk() {
+        let cmd = GrokLaunchArgs.bareCommand(binary: "grok", autoPermissionMode: true, pinAskMode: true)
+        #expect(cmd.hasPrefix("'grok' --always-approve --deny "))
+        #expect(cmd.hasSuffix(" || { [ $? -eq 2 ] && 'grok' --permission-mode default; }\n"))
+    }
+
+    /// The `.review` / Auto-off `.job` shape on 2.x: both legs in ask, so the
+    /// resumed TUI's `gh pr review` still waits for a human.
+    @Test func twoXChainedCommandAutoOffPinsBothLegs() {
+        let cmd = GrokLaunchArgs.firstLaunchChainedCommand(
+            binary: "grok", promptPath: "/p.md", autoPermissionMode: false, pinAskMode: true)
+        #expect(cmd == "'grok' --permission-mode default --prompt-file '/p.md'"
+            + "; 'grok' --permission-mode default -c\n")
+    }
+
+    @Test func twoXChainedCommandAutoOnFallsBackToAskOnBothLegs() {
+        let cmd = GrokLaunchArgs.firstLaunchChainedCommand(
+            binary: "grok", promptPath: "/p.md", autoPermissionMode: true, pinAskMode: true)
+        #expect(cmd.contains(" || { [ $? -eq 2 ] && 'grok' --permission-mode default --prompt-file '/p.md'; }"))
+        #expect(cmd.hasSuffix(" || { [ $? -eq 2 ] && 'grok' --permission-mode default -c; }\n"))
+        #expect(cmd.components(separatedBy: "--always-approve").count - 1 == 2)
+    }
+
+    @Test func twoXResumeTUICommandPinsAsk() {
+        #expect(GrokLaunchArgs.resumeTUICommand(binary: "grok", autoPermissionMode: false, pinAskMode: true)
+            == "'grok' --permission-mode default -c\n")
+    }
+
+    /// The flag sits before `--`, so it stays a flag and the seed stays the
+    /// positional interactive prompt.
+    @Test func twoXInteractiveSeedPutsAskFlagBeforeEndOfOptions() {
+        let cmd = GrokLaunchArgs.interactiveSeedCommand(
+            binary: "grok", promptPath: "/tmp/p.md", pinAskMode: true)
+        #expect(cmd == "_CROW_P=$(< '/tmp/p.md'); "
+            + "eval \"'grok' --permission-mode default -- $(printf '%q' \"$_CROW_P\")\"\n")
+    }
+
+    @Test func twoXWorkSeedFallbackChainPinsAsk() {
+        let cmd = GrokLaunchArgs.workSeedCommand(
+            binary: "grok", promptPath: "/tmp/p.md",
+            promptUTF8Count: GrokLaunchArgs.argvPromptByteLimit + 1, pinAskMode: true)
+        #expect(cmd == "'grok' --permission-mode default --prompt-file '/tmp/p.md'"
+            + "; 'grok' --permission-mode default -c\n")
+    }
+
+    @Test func legFallbackFlagsNilMeansNoFallback() {
+        #expect(GrokLaunchArgs.resumeLeg(bin: "'grok'", flags: " --permission-mode default", fallbackFlags: nil)
+            == "'grok' --permission-mode default -c")
+        #expect(GrokLaunchArgs.headlessLeg(
+            bin: "'grok'", flags: " --permission-mode default", quotedPath: "'/p.md'", fallbackFlags: nil)
+            == "'grok' --permission-mode default --prompt-file '/p.md'")
+    }
 }
