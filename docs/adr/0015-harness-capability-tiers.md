@@ -26,7 +26,7 @@ deliberate, documented gaps (full grid in the
 > **Amendment (2026-07-28, #890):** Cursor's `--trust` — omitted by the original
 > gap audit as headless-only (§3a) under the "honest gap over faked capability"
 > principle in **Alternatives considered** below — **went interactive in Cursor
-> CLI 2026.07.20** ([changelog](https://cursor.com/docs/cli/changelog)), confirmed
+> CLI 2026.07.20** ([changelog](https://cursor.com/docs/cli/changelog); since 2026-12 a 308 to `docs.grok.com`, CROW-1571), confirmed
 > against `agent 2026.07.23` (its `--help` lists `--trust` as a general flag with
 > no headless-only qualifier and no `--print` gating). So it is now wired as a
 > bounded, per-launch **workspace-trust seed** (`CursorLaunchArgs.trustSuffix`,
@@ -549,6 +549,45 @@ deliberate, documented gaps (full grid in the
 >
 > No launch change. `--permission-mode auto` stays the Claude Auto-permission
 > path, ⚠️ with the residuals above.
+>
+> **Amendment (2026-12-02, CROW-1571):** Cursor's CLI was folded into
+> **Grok Build 2.0**. `cursor-agent update --channel grok` (or a background
+> switch Cursor runs without asking, behind a server-side gate) repoints
+> `~/.local/bin/agent`, `grok` and usually `cursor-agent` at Grok's
+> `$GROK_HOME/bin/agent-host`. That host shares `--trust`, `CURSOR_API_KEY`
+> and `CURSOR_API_ENDPOINT` with Cursor, which are three of the four OR-matched
+> identity markers, so CROW-989's probe would pass it. It has no
+> `--approve-mcps`, so the launch would then fail on parse.
+>
+> **Decision: detect, don't emulate.** `CursorAgent.identityVerdict` rejects a
+> binary as Grok Build when it links to `agent-host…`, when its `--help` lists
+> a Grok-only flag (the `GrokAgent` marker set), or when its `--help` looks like
+> Cursor but its `--version` starts with `grok`. Any Grok signal beats the
+> Cursor markers. Cursor then shows disabled, and the boot log carries a reason
+> naming `cursor-agent update --channel cursor`. That reason travels as
+> `AgentAvailability.unavailableFailedProbe(reason:)` through a new
+> `CodingAgent.identityVerdict` seam, which defaults to the `Bool` probe for
+> every other agent. Mapping Run Everything onto Grok's bypass flags was
+> rejected as brittle. A switched install reaches Crow as **Grok Build**
+> through the `grok` link the switch writes, under `GrokAgent`'s own probe and
+> flag choices (CROW-1037). A legacy-channel install
+> (`2026.10.22-27dcf5f`) stays Cursor, now at the cost of one extra
+> `--version` spawn at boot.
+>
+> **What is first-party and what isn't.** First-party: the Grok changelog
+> (2.0.5, 2026-11-30) and Cursor's own shipped CLI bundle
+> (`2026.12.02-5c6ebdc`, `src/agent-host-switch/*`, read statically, not run).
+> The bundle shows the symlink layout, the `grok-switch.json` record, the
+> background switch and its opt-out file, the switch-back command, and the
+> host `--version` format Cursor itself enforces
+> (`grok <v> (<hash>) [unified]`). Static only: the strings of the `agent-host`
+> **2.0.7** binary from the `x.ai/cli/unified` feed (checksum and Team ID
+> matched). It was not executed. **Needs a live check:** the real `--help` and
+> `--version` of a switched `cursor-agent`, and whether `GrokAgent`'s flags
+> drive a 2.0 host. The operator's install was not switched to get them.
+> Every `cursor.com/docs/cli*`, `/docs/hooks`, run-modes and permissions link
+> this ADR and the matrix cite now 308-redirects to `docs.grok.com/build/…`.
+> They are kept as the record of what was read at the time.
 
 Until now, the *why* behind each gap lived only in scattered code comments —
 several of them **pinned to a specific upstream version** ("sync-only as of
@@ -779,7 +818,7 @@ that will close them (Cursor/Codex/OpenCode launchers are written but
 
 ## References
 
-- Issue: [#827](https://github.com/corveil/crow/issues/827); persist re-check: [#1175](https://github.com/corveil/crow/issues/1175); `--permission-prompts none` re-check: [#1215](https://github.com/corveil/crow/issues/1215); Cursor `--auto-review` re-check: [#1345](https://github.com/corveil/crow/issues/1345); Antigravity Auto mode re-check: [#1427](https://github.com/corveil/crow/issues/1427)
+- Issue: [#827](https://github.com/corveil/crow/issues/827); Cursor → Grok Build channel detection: [#1571](https://github.com/corveil/crow/issues/1571); persist re-check: [#1175](https://github.com/corveil/crow/issues/1175); `--permission-prompts none` re-check: [#1215](https://github.com/corveil/crow/issues/1215); Cursor `--auto-review` re-check: [#1345](https://github.com/corveil/crow/issues/1345); Antigravity Auto mode re-check: [#1427](https://github.com/corveil/crow/issues/1427)
 - Related ADRs: [0014](./0014-pluggable-coding-agent-adapter.md) (the adapter),
   [0004](./0004-manager-auto-permission-mode.md) (`--permission-mode auto`),
   [0011](./0011-agent-handoff-preserves-session-not-chat.md) (handoff)

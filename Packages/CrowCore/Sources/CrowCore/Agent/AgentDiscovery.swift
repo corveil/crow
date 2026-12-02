@@ -7,8 +7,9 @@ public enum AgentAvailability: Sendable, Equatable {
     /// The binary resolved via PATH/fallback but **failed the identity probe** —
     /// a different tool sharing the launch token (e.g. `superagent-ai/grok-cli`
     /// standing in for `xai-org/grok-build`). `path` is the impostor, for the
-    /// log line (CROW-911).
-    case unavailableFailedProbe(path: String)
+    /// log line (CROW-911). `reason` is the agent's explanation when it has one
+    /// (CROW-1571: a `cursor-agent` switched to Grok Build), else `nil`.
+    case unavailableFailedProbe(path: String, reason: String? = nil)
     /// The binary resolved and is genuinely this agent. `viaOverride` is `true`
     /// when it came from an explicit `defaults.binaries.<kind>` pin (which is
     /// authoritative and bypasses the identity probe).
@@ -69,14 +70,19 @@ public enum AgentDiscovery {
         if first.source == .override {
             return .available(path: first.path, viaOverride: true)
         }
-        for candidate in candidates {
-            if await agent.verifyBinaryIdentity(atPath: candidate.path) {
+        var firstReason: String?
+        for (index, candidate) in candidates.enumerated() {
+            switch await agent.identityVerdict(atPath: candidate.path) {
+            case .confirmed:
                 return .available(path: candidate.path, viaOverride: false)
+            case .rejected(let reason):
+                if index == 0 { firstReason = reason }
             }
         }
         // Report the most-preferred candidate as the impostor: it's the one the
         // pre-CROW-1058 walk would have launched, so it's the path the operator
-        // needs named in the boot log.
-        return .unavailableFailedProbe(path: first.path)
+        // needs named in the boot log. Its own reason goes with it, so the log
+        // never pairs one path with another candidate's explanation.
+        return .unavailableFailedProbe(path: first.path, reason: firstReason)
     }
 }

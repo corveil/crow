@@ -30,7 +30,7 @@ capabilities, update this table in the same PR.
 
 | Dimension | Claude Code | Cursor | Codex | OpenCode | Grok Build | Antigravity (Tier-2) | Muse Code (Tier-2) |
 |---|---|---|---|---|---|---|---|
-| Binary token (`launchCommandToken`) | `claude` | `cursor-agent` ✅ (alias `agent` ⚠️ collides with grok-build) — identity-probed | `codex` | `opencode` | `grok` ⚠️ collision (`grok-cli`) — identity-probed | `agy` ✅ low collision | `muse` ⚠️ collision (Muse Sequencer) — identity-probed |
+| Binary token (`launchCommandToken`) | `claude` | `cursor-agent` ✅ (alias `agent` ⚠️ collides with grok-build) — identity-probed; a `cursor-agent` that Cursor switched to **Grok Build 2.0** (`update --channel grok`) is detected and shown disabled (CROW-1571) | `codex` | `opencode` | `grok` ⚠️ collision (`grok-cli`) — identity-probed | `agy` ✅ low collision | `muse` ⚠️ collision (Muse Sequencer) — identity-probed |
 | Registered at boot | **always** (default out of the box) | only if binary found | only if binary found | only if binary found | only if binary found | only if binary found | only if binary found |
 | Resume / continue | ✅ `--continue` | ✅ `--continue` (job/review restart, #829); `agent persist` evaluated and **declined** (CROW-1175 — TTY-detach, no-ops in `$TMUX`) | ✅ `resume --last` (provider change → fresh TUI on 0.166 and 0.167 via the startup-prompt watch, CROW-1425; ⚠️ **≥ 0.168 a provider change exits to the shell**, CROW-1521) | ⚠️ `--continue` re-enters TUI, no history | ✅ `-c`/`-r` (run-then-`-c`; job/review restart) | ⚠️ `-c` (machine-global most-recent; no per-run id, FR #7) | ⚠️ `muse resume` after `muse exec --prompt-file` (workspace-scoped; `--session-id` unused — needs-eval) |
 | Remote control | ✅ native `--rc --name` | ⚠️ faked via `crow send` paste (`agent persist` is not native RC — CROW-1175) | ⚠️ faked via `crow send` paste (native `remote-control` unwired — see below; paste re-verified into the main composer on 0.172.0 with the TUI workspace on, CROW-1521) | ⚠️ faked via `crow send` paste | ⚠️ faked via `crow send` paste (native ACP `grok agent serve` deferred) | ✅ native session-scoped `--remote-control` on interactive launches (ADC-guarded, no `--name`; CROW-1428) | ⚠️ faked via `crow send` paste (no native RC) |
@@ -135,7 +135,7 @@ managed-terminal command needs hook/env prep.
   on PATH, `agent` resolved to grok-build, so Crow built a Cursor command and ran
   Grok's binary, which died on the first flag it lacks
   (`error: unexpected argument '--force' found`) — CROW-989, the risk CROW-484
-  accepted actually firing. Four defenses now:
+  accepted actually firing. Five defenses now:
   - **Preferred-name-first PATH walk.** `resolveBinary()` is *token-major*: every
     PATH entry is searched for `cursor-agent` before any is searched for `agent`
     (`BinaryTokenResolver.firstOnPath`), so resolution depends on the name rather
@@ -171,6 +171,28 @@ managed-terminal command needs hook/env prep.
     `command not found`, never the wrong agent. Alias-free agents (every other
     harness) are unaffected by the narrowing but still get the pin, which matters
     now that discovery may probe past a first candidate.
+  - **Grok channel switch detection** (CROW-1571). Cursor's CLI can now switch
+    *itself* to Grok Build 2.0: `cursor-agent update --channel grok`, or a
+    background switch Cursor runs on its own when a server-side gate opens
+    (signed in, not headless, at most 3 attempts 24 h apart). The switch repoints
+    `~/.local/bin/agent`, `grok` and usually `cursor-agent` at
+    `$GROK_HOME/bin/agent-host`, so the unambiguous token can exec Grok too.
+    Grok Build 2.0's `--help` shares `--trust` and `CURSOR_API_KEY` /
+    `CURSOR_API_ENDPOINT` with Cursor, so the OR-matched markers alone would
+    pass it; it has no `--approve-mcps`, so the launch would then fail.
+    `CursorAgent.identityVerdict` lets any Grok signal win: a symlink that
+    resolves to `agent-host…` (no spawn), a Grok-only flag in `--help`
+    (`--prompt-file`, `--prompt-json`, `--permission-mode`, `--always-approve`,
+    the `GrokAgent` markers), or, when `--help` looks like Cursor, a
+    `--version` line starting with `grok` (case-insensitive). Cursor is then
+    shown disabled and the boot log names the switch-back command
+    (`cursor-agent update --channel cursor`). Crow does **not** map Cursor's
+    Run Everything or `chatId` resume onto Grok flags. A switched install can
+    still surface as **Grok Build** through the `grok` link the switch creates,
+    under `GrokAgent`'s own probe and flags (whether those flags drive a 2.0
+    host is a live check, below). A legacy install now costs two spawns (`--help` + `--version`);
+    a failed or timed-out `--help` is rejected exactly as before, and a failed
+    `--version` keeps the `--help` verdict.
 - **Grok's token is `grok`, which collides** with the community
   `superagent-ai/grok-cli` (also installs `grok`). Registration **identity-probes**
   a bare PATH/fallback match — `grok --help` (then `--version`), matched against
@@ -1358,13 +1380,18 @@ exhaustive, including the two Manager gateway writes noted below):
   and Antigravity reviews already use, and consistent with Claude, whose
   `shouldSeedFolderTrust` has always returned `true` for `.review`. **Interactive
   since Cursor CLI 2026.07.20**
-  ([changelog](https://cursor.com/docs/cli/changelog)); verified against `agent
+  ([changelog](https://cursor.com/docs/cli/changelog), now a 308 to Grok Build's docs, see below); verified against `agent
   2026.08.04` — `agent --trust` under a pty with no `--print` writes
   `~/.cursor/projects/<slug>/.workspace-trusted` with `"trustMethod": "cli-flag"`,
   the same marker the dialog writes on accept. Its `--help` also drops the
   "(headless mode only)" qualifier the
   [param reference](https://cursor.com/docs/cli/reference/parameters) still
-  carries. **Workspace trust only** — not `--yolo`; auto-permission stays in the
+  carried. Since 2026-12 every `cursor.com/docs/cli*`, `/docs/hooks`,
+  `/docs/agent/security/run-modes` and `/docs/reference/permissions` link
+  308-redirects to `docs.grok.com/build/…`: the hooks page is now "Agents Window
+  hooks", and the param reference lands on an unrelated self-hosted *worker*
+  reference. The links in this doc are kept as the record of what was read when,
+  not as live Cursor docs (CROW-1571). **Workspace trust only** — not `--yolo`; auto-permission stays in the
   separate `--force --approve-mcps`.
 - **AI-gateway env** — two mechanisms for the workspace's `ANTHROPIC_BASE_URL` /
   `ANTHROPIC_CUSTOM_HEADERS` (CROW-402): `ClaudeHookConfigWriter.writeGatewayEnv`
@@ -1678,7 +1705,8 @@ against current upstream CLIs.
 | **Entire Grok flag set** — hooks event names, `-p`/`--single`, `--prompt-file`, positional `[PROMPT]`, `-c`/`-r`, `--allow`/`--deny`, `--permission-mode`, `--trust`, `/rename` | grok **1.0.5** (2026-08-27); originally `xai-org/grok-build` **@ 2026-07-25** (periodic mirror of xAI's monorepo, **PRs closed** → churn likely) | `GrokAgent` / `GrokLaunchArgs` / `GrokHookConfigWriter` / `GrokSignalSource` | 2026-08-27 (CROW-1144) — `--help` on 1.0.5: positional = interactive seed; `-p`/`--prompt-file` = single-turn headless. Re-probe the positional-vs-headless split on each bump |
 | Grok session-log layout + directory-name encoding — `<$GROK_HOME or ~/.grok>/sessions/<url-encoded-cwd>/<uuid>/chat_history.jsonl`, dir name = abs cwd percent-encoded over the RFC 3986 **unreserved** set (`/`→`%2F`, dashes preserved — *not* `NON_ALPHANUMERIC`, which would escape them) | `xai-org/grok-build` (same closed upstream mirror → churn likely); layout captured on a real tree in **#1090 (2026-08-21)** | `GrokAgent.logSources` / `GrokSessionDir` / `GrokHome` · `BackfillScanner.reconstructGrok` | 2026-08-24 (CROW-1098) — a mismatched encoding silently collects nothing (never misattributes); re-confirm the dash-preserving scheme on a Grok version bump |
 | Grok `grok` binary collides with community `superagent-ai/grok-cli` | **Identity probe** at registration (`grok --help`/`--version` vs grok-build flag markers) greys out the foreign `grok`; explicit `defaults.binaries.grok` pin bypasses it. Decision is pure `AgentDiscovery.evaluate`; probe markers (`--prompt-file`, `--prompt-json`, `--permission-mode`, `--always-approve`) are the same upstream flag set as the row above — re-verify together | `GrokAgent.identityMarkers` / `verifyBinaryIdentity` · `AgentDiscovery.evaluate` | 2026-07-26 (CROW-911) |
-| Cursor's legacy `agent` alias collides with grok-build's `~/.grok/bin/agent` (fired in the field) | Prefer the unambiguous **`cursor-agent`** via a token-major PATH walk (order-independent), plus the same **identity probe** on a bare `agent` match. Markers (`--approve-mcps`, `--trust`, `CURSOR_API_KEY`, `CURSOR_API_ENDPOINT`) are the flags this adapter passes — re-verify with `CursorLaunchArgs` on each Cursor CLI baseline bump. CROW-1058 then closed the two gaps that let it fire again: discovery **probes every** candidate instead of stopping at the first (so a genuine `cursor-agent` behind grok-build's `agent` still registers), and launch reads the **verified path** (`launchBinary()` / `VerifiedBinaries`) instead of re-walking PATH — with the unverified fallback narrowed to the unambiguous `cursor-agent`, never the alias | `CursorAgent.identityMarkers` / `verifyBinaryIdentity` · `BinaryTokenResolver` · `BinaryIdentityProbe` · `VerifiedBinaries` / `launchBinary()` | 2026-08-19 (CROW-1058) — Cursor CLI baseline `2026.08.04-aaa8809` |
+| Cursor's legacy `agent` alias collides with grok-build's `~/.grok/bin/agent` (fired in the field) | Prefer the unambiguous **`cursor-agent`** via a token-major PATH walk (order-independent), plus the same **identity probe** on a bare `agent` match. Markers (`--approve-mcps`, `--trust`, `CURSOR_API_KEY`, `CURSOR_API_ENDPOINT`) are the flags this adapter passes; since CROW-1571 they are necessary but not sufficient, since Grok Build 2.0 shares three of them (row below) — re-verify with `CursorLaunchArgs` on each Cursor CLI baseline bump. CROW-1058 then closed the two gaps that let it fire again: discovery **probes every** candidate instead of stopping at the first (so a genuine `cursor-agent` behind grok-build's `agent` still registers), and launch reads the **verified path** (`launchBinary()` / `VerifiedBinaries`) instead of re-walking PATH — with the unverified fallback narrowed to the unambiguous `cursor-agent`, never the alias | `CursorAgent.identityMarkers` / `verifyBinaryIdentity` · `BinaryTokenResolver` · `BinaryIdentityProbe` · `VerifiedBinaries` / `launchBinary()` | 2026-08-19 (CROW-1058) — Cursor CLI baseline `2026.08.04-aaa8809` |
+| Cursor CLI switched to **Grok Build 2.0** ("unified" channel): `agent` / `cursor-agent` exec Grok's `agent-host`, which shares `--trust` / `CURSOR_API_KEY` / `CURSOR_API_ENDPOINT` with Cursor but has no `--approve-mcps` | **First-party** (Cursor CLI `2026.12.02-5c6ebdc` bundle, `src/agent-host-switch/*`, read statically): the switch links `~/.local/bin/{agent,grok,cursor-agent}` → `$GROK_HOME/bin/agent-host` → `../downloads/agent-host-<v>-<platform>`, records `<cursor config>/grok-switch.json`, accepts the host only if `--version` matches `^grok (\S+) \([^)]*\) \[unified\]$` (Team ID `5Y6N3AJ54S`), and prints "`agent` runs the Grok CLI; `cursor-agent update --channel cursor` switches back". A **background** switch (`grok-switch-background.json`) runs without the user asking when the server gate `cli_grok_host_background_switch` is open; it is skipped headless/CI and by `grok-switch-opt-out.json`. Feed `x.ai/cli/unified` was at **2.0.7**; that `agent-host` binary's strings carry `--trust`, `CURSOR_API_KEY`, `--prompt-file`, `--permission-mode`, `--always-approve` and no `--approve-mcps`. Grok changelog (2.0.5, 2026-11-30) is the announcement. **Needs live check:** the real `--help` / `--version` of a switched `cursor-agent` (not run: Crow never switches the operator's install), and whether `GrokAgent`'s flags drive a 2.0 host | `CursorAgent.identityVerdict` / `grokBuildHelpMarkers` / `reportsGrokVersion` / `linksToGrokAgentHost` · `AgentDiscovery` (`unavailableFailedProbe(reason:)`) | 2026-12-02 (CROW-1571) — legacy baseline `cursor-agent 2026.10.22-27dcf5f` still Cursor |
 | Cursor `agent persist` (keep running after disconnect) is TTY-detach via a **second tmux server**, not a missing `--continue` and not native RC — **declined** | **min: Cursor CLI ≥ 2026.08.26** (changelog: Persistent sessions); probed `cursor-agent 2026.08.31-4057e58` (`agent persist --help` + bundled `./src/persistence/persistent-session.ts`). Persist is `tmux -L cursor-agent -f /dev/null`, `new-session -d` with `destroy-unattached off`; `/detach` is `tmux detach-client` and requires `CURSOR_AGENT_PERSIST_SESSION` + `$TMUX`. **If `$TMUX` is already set, persist forwards argv to a normal `agent` launch** — Crow always launches inside tmux (ADR 0001), so persist as a Crow launch command would never persist. `persist list`/`stop` are machine-global on that named server (names `cursor-<slug>-<hash>-<n>-<rand>`, not Crow UUIDs). `crow send` still needs an attached TUI. `crow recreate-terminal` keeps `--continue` | `CursorAgent.autoLaunchCommand` / `managerLaunchCommand` (deliberately omit `persist`) | 2026-09-02 (CROW-1175) — **declined**. Re-check only if persist starts *from inside* `$TMUX` without nesting, addresses sessions by an id Crow can scope, and stays paste-drivable while detached |
 | Cursor `--auto-review` (Auto-review / Smart Auto run mode) — a classifier block ends in an approval card, and a persisted Run Everything overrides the flag — **declined** | Documented in [Run Modes](https://cursor.com/docs/agent/security/run-modes) + [permissions](https://cursor.com/docs/reference/permissions) (`autoRun`); delete-approval behavior **≥ 2026.10.08**; probed `cursor-agent 2026.10.22-27dcf5f` in a private tmux server. With `approvalMode: allowlist` (isolated `CURSOR_CONFIG_DIR`) the footer reads **Auto-review**, and the classifier blocked sibling `git worktree add`, `rm -rf build/*`, and `git push` to `main` onto a "Run this command?" card. A plain feature-branch push ran in a fresh session but was blocked later in a session whose context had primed the classifier. `crow list-sessions` (Unix socket) ran. `gh pr review` ran, but via the user's `Shell(gh)` allowlist, not the classifier. With the user's real config (`approvalMode: "unrestricted"`) the same `--auto-review` launch shows **Run Everything** (observed; the flag does not override the persisted mode). `<clone>/.cursor/permissions.json` is covered by the review-clone `.cursor/` strip | `CursorLaunchArgs.autoPermissionSuffix` (deliberately omit `--auto-review`) | 2026-10-27 (CROW-1345) — **declined**; `--force --approve-mcps` stays on every kind. Re-check only if a blocked call can end as a TUI *denial* (not an approval card) **and** the flag overrides a persisted `approvalMode` |
 | Grok **`--permission-mode auto` now exists** — the #859 probe reported it absent; current docs show it *and* `--always-approve`. Crow Auto maps to `--always-approve` + `--deny` on `.work`/`.job` (CROW-1037): Grok's classifier `auto` still gates `gh pr create`, which is not Claude-equivalent. Reviews stay human-gated. Re-probe `--always-approve`/`--yolo` with the rest of the flag set | Grok mirror **@ 2026-07-25** | `GrokLaunchArgs.autoPermissionSuffix` | 2026-08-15 (CROW-1037; was 2026-07-26) |

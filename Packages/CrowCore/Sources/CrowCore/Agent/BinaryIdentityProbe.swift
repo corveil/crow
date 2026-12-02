@@ -91,6 +91,15 @@ public enum BinaryIdentityProbe {
     }
 }
 
+/// The outcome of `CodingAgent.identityVerdict`: the resolved binary is this
+/// agent, or it isn't, optionally with a one-line reason for the boot log
+/// (CROW-1571). The reason is Crow's own wording, never the probed binary's
+/// output, which stays substring-matched only and is never logged.
+public enum BinaryIdentityVerdict: Sendable, Equatable {
+    case confirmed
+    case rejected(reason: String?)
+}
+
 /// A cross-platform (no Darwin `os`) resume-once guard for `BinaryIdentityProbe.run`'s
 /// race: `claim()` returns `true` exactly once — for the first of the run and
 /// timeout tasks to finish — so the continuation is resumed a single time. An
