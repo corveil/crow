@@ -131,6 +131,9 @@ func makeSessionHandlers(
                         "agent_kind": .string(session.agentKind.rawValue),
                         "agent_display_name": .string(CrowAttribution.agentDisplayName(for: session.agentKind)),
                         "locked": .bool(session.locked),
+                        // The MCP write opt-out (CROW-1562); the web session
+                        // menu's "Block MCP prompts" item reads it.
+                        "mcp_writes_blocked": .bool(session.mcpWritesBlocked),
                         "auto_merge": .bool(session.autoMergeEnabledAt != nil),
                         "ticket_title": session.ticketTitle.map { .string($0) } ?? .null,
                         "ticket_url": session.ticketURL.map { .string($0) } ?? .null,

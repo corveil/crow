@@ -18,7 +18,45 @@ public struct MCPTool: Sendable {
     /// `MCPLedgerExportTests`, so a tool cannot quietly start calling a method
     /// nobody approved for export, or call a write under a read scope.
     public let backingMethods: Set<String>
-    public let run: @Sendable ([String: JSONValue], @escaping MCPInvoke) async throws -> JSONValue
+    /// The tool body. Most tools ignore the caller; a guarded write
+    /// (`sessions:prompt`, CROW-1562) forwards it to crowd as `mcp_origin`.
+    let body: @Sendable ([String: JSONValue], @escaping MCPInvoke, MCPCaller) async throws -> JSONValue
+
+    /// A tool that doesn't need to know who is calling.
+    public init(
+        name: String, title: String, description: String, inputSchema: JSONValue,
+        scope: MCPScope, backingMethods: Set<String>,
+        run: @escaping @Sendable ([String: JSONValue], @escaping MCPInvoke) async throws -> JSONValue
+    ) {
+        self.init(
+            name: name, title: title, description: description, inputSchema: inputSchema,
+            scope: scope, backingMethods: backingMethods,
+            runAs: { arguments, invoke, _ in try await run(arguments, invoke) })
+    }
+
+    /// A tool that acts on the caller's behalf: crowd's MCP write guard needs
+    /// the authenticated caller for its audit line, remote marker and rate
+    /// limit (CROW-1562, ADR 0019 CROW-1561).
+    public init(
+        name: String, title: String, description: String, inputSchema: JSONValue,
+        scope: MCPScope, backingMethods: Set<String>,
+        runAs: @escaping @Sendable ([String: JSONValue], @escaping MCPInvoke, MCPCaller) async throws -> JSONValue
+    ) {
+        self.name = name
+        self.title = title
+        self.description = description
+        self.inputSchema = inputSchema
+        self.scope = scope
+        self.backingMethods = backingMethods
+        self.body = runAs
+    }
+
+    /// Run the tool. `caller` defaults to a local stdio caller.
+    public func run(
+        _ arguments: [String: JSONValue], _ invoke: @escaping MCPInvoke, caller: MCPCaller = .stdio
+    ) async throws -> JSONValue {
+        try await body(arguments, invoke, caller)
+    }
 
     public var definitionJSON: JSONValue {
         .object([
@@ -52,7 +90,9 @@ public struct MCPToolInputError: Error {
 /// the transport.
 ///
 /// Reads by default; writes only by name. Every tool reads except `add_todo`,
-/// which adds a Scratch item under `todos:write` (CROW-1491, ADR 0019 amendment).
+/// which adds a Scratch item under `todos:write` (CROW-1491), and `send_prompt`
+/// and `answer_question`, which type into a running agent under
+/// `sessions:prompt` (CROW-1562), each under its ADR 0019 amendment.
 /// `MCPLedgerExportTests` fails the build if a write method is exported without
 /// `.write(scope:)` at a write scope, and pins the exported write set, so a second
 /// write tool is a reviewed edit to that test as well as to this file.
@@ -65,6 +105,8 @@ public enum MCPToolCatalog {
         listTodos, getTodo, addTodo,
         // CROW-1559, transcripts:read. Defined in MCPSessionActivity.swift.
         getSessionActivity,
+        // CROW-1562, sessions:prompt. Defined in MCPSessionPrompt.swift.
+        sendPrompt, answerQuestion,
     ]
 
     /// The tools a caller holding `scopes` may see and call.

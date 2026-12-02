@@ -57,6 +57,14 @@ public struct Session: Identifiable, Codable, Sendable {
     // `false`; the decoder also reads the legacy `pinned` key so sessions locked
     // under CROW-569 stay locked after upgrade.
     public var locked: Bool
+    // The operator's per-session opt-out from MCP writes that type into it
+    // (CROW-1562, ADR 0019 "session writes over MCP" 3d): `send_prompt` and
+    // `answer_question` refuse a session with this set. Deliberately not
+    // `locked`, which means "keep it from the retention reaper": a session can
+    // be kept and promptable, or blocked and reapable. Set only by
+    // `set-mcp-writes-blocked` (the web UI and the CLI); no MCP tool can change
+    // it, or one grant could unblock a session for another. Defaults to false.
+    public var mcpWritesBlocked: Bool
     // Agent wall-clock lifecycle stamps (#692, ADR 0008 follow-up 4), recorded
     // from `SessionStart`/`SessionEnd` hook arrival. DISPLAY-ONLY context:
     // telemetry's `SessionAnalytics.activeTimeSeconds` is the authoritative
@@ -317,6 +325,7 @@ public struct Session: Identifiable, Codable, Sendable {
         lastReRequestedHeadSha: String? = nil,
         autoMergeEnabledAt: Date? = nil,
         locked: Bool = false,
+        mcpWritesBlocked: Bool = false,
         agentSessionStartedAt: Date? = nil,
         agentSessionEndedAt: Date? = nil,
         orgGoal: String? = nil,
@@ -345,6 +354,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.lastReRequestedHeadSha = lastReRequestedHeadSha
         self.autoMergeEnabledAt = autoMergeEnabledAt
         self.locked = locked
+        self.mcpWritesBlocked = mcpWritesBlocked
         self.agentSessionStartedAt = agentSessionStartedAt
         self.agentSessionEndedAt = agentSessionEndedAt
         self.orgGoal = orgGoal
@@ -403,6 +413,7 @@ public struct Session: Identifiable, Codable, Sendable {
         harnessConversationHistory = try container.decodeIfPresent(
             [HarnessConversationRef].self, forKey: .harnessConversationHistory) ?? []
         launchedGateway = try container.decodeIfPresent(LaunchedGateway.self, forKey: .launchedGateway)
+        mcpWritesBlocked = try container.decodeIfPresent(Bool.self, forKey: .mcpWritesBlocked) ?? false
         // CROW-573 renamed `pinned` → `locked`. Prefer the new key, but fall
         // back to the legacy `pinned` key so sessions locked under CROW-569
         // remain locked after upgrade.

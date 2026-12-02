@@ -20,6 +20,7 @@ public struct CrowCommand: ParsableCommand {
             FindSession.self,
             SetStatus.self,
             SetLocked.self,
+            SetMCPWritesBlocked.self,
             SetPinned.self,
             MarkInReview.self,
             CompleteSession.self,

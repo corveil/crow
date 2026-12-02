@@ -45,10 +45,18 @@ public struct MCPServe: ParsableCommand {
         `POST /mcp` with a token from `crow mcp token mint` instead.
 
         The surface is identical either way: nine read tools over ten read \
-        RPCs, plus add_todo (todos:write), which adds a Scratch item and nothing \
-        else. get_session_activity reads agent transcripts and needs \
-        transcripts:read, which no other scope implies. This command cannot send prompts, create or change sessions, or \
-        touch config.
+        RPCs, plus three writes. add_todo (todos:write) adds a Scratch item and \
+        nothing else. send_prompt and answer_question (sessions:prompt) type \
+        into a running session's agent, behind crowd's MCP write guards: a \
+        [via MCP: …] marker on the text, a crowd.log audit line, the session's \
+        MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check. \
+        get_session_activity reads agent transcripts and needs \
+        transcripts:read, which no other scope implies. This command cannot \
+        create, delete or change the status of sessions, or touch config.
+
+        sessions:prompt is not served by default: a stdio client is an LLM \
+        application that may be reading untrusted mail or web pages when it \
+        decides to call a tool. Name it with --scope to serve it.
 
         Unlike every other `crow` verb, stdout here carries framed JSON-RPC rather \
         than one JSON object — it is a transport, not a query. Diagnostics go to \
@@ -59,8 +67,10 @@ public struct MCPServe: ParsableCommand {
     @Option(
         name: .long,
         help: """
-        Limit the served tools to these scopes (repeatable). Defaults to all \
-        scopes: \(MCPScope.allCases.map(\.rawValue).sorted().joined(separator: ", ")).
+        Serve the tools of these scopes (repeatable). Defaults to \
+        \(MCPScope.stdioDefault.map(\.rawValue).sorted().joined(separator: ", ")). \
+        \(MCPScope.allCases.filter { !$0.servedByDefaultOverStdio }.map(\.rawValue).sorted().joined(separator: ", ")) \
+        is served only when named.
         """)
     public var scope: [String] = []
 
@@ -76,7 +86,9 @@ public struct MCPServe: ParsableCommand {
     public func run() throws {
         let scopes: Set<MCPScope>
         if scope.isEmpty {
-            scopes = MCPScope.all
+            // Not every scope: the ones that reach an agent are served only
+            // when named (ADR 0019, CROW-1561 decision 2).
+            scopes = MCPScope.stdioDefault
         } else {
             // `validate()` already rejected anything unknown.
             scopes = Set((try? MCPTokenWire.parseScopes(scope).get()) ?? [])
@@ -183,8 +195,10 @@ public struct MCPTokenMint: ParsableCommand {
           crow mcp token mint --name grok-bot --scope board:read
           crow mcp token mint --name capture-bot --scope todos:read --scope todos:write
 
-        todos:write is the only write scope: it lets the holder add Scratch \
-        items, and nothing else. transcripts:read lets the holder read what \
+        todos:write lets the holder add Scratch items, and nothing else. \
+        sessions:prompt lets the holder type prompts into running sessions' \
+        agents, which run with your permissions; a token carrying it must \
+        expire, so --no-expiry refuses it. transcripts:read lets the holder read what \
         session agents said and did, which can include file contents and pasted \
         text; name it only for a client that needs it.
 
@@ -223,6 +237,13 @@ public struct MCPTokenMint: ParsableCommand {
         }
         if noExpiry, expiresIn != nil {
             throw ValidationError("--no-expiry and --expires-in are mutually exclusive")
+        }
+        // crowd refuses this too (`MCPTokenRPC.mint`); checking here gives the
+        // message before a round trip.
+        if noExpiry,
+           let scope = ((try? MCPTokenWire.parseScopes(scope).get()) ?? []).sorted().first(where: \.requiresExpiry) {
+            throw ValidationError(
+                "\(scope.rawValue) can't be minted with --no-expiry: a token that reaches an agent must expire")
         }
         if let expiresIn, MCPTokenWire.parseDuration(expiresIn) == nil {
             throw ValidationError(

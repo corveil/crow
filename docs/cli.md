@@ -127,6 +127,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow send`](#crow-send) | Send text to a terminal |
 | [`crow set-goal`](#crow-set-goal) | Set or clear the org-goal tag on a session |
 | [`crow set-locked`](#crow-set-locked) | Lock/unlock a session to protect it from auto-cleanup |
+| [`crow set-mcp-writes-blocked`](#crow-set-mcp-writes-blocked) | Block/allow MCP send_prompt and answer_question for a session |
 | [`crow set-pinned`](#crow-set-pinned) | Deprecated alias for set-locked |
 | [`crow set-session-active`](#crow-set-session-active) | Return a session to active |
 | [`crow set-status`](#crow-set-status) | Set session status |
@@ -1544,13 +1545,15 @@ Speaks MCP on stdin/stdout and forwards each tool call to the running `crowd` ov
 
 No token is needed. The socket is 0600 and reachable only from this machine, so a caller that can run this command could already run every other `crow` verb — a token would gate nothing. Remote clients use `POST /mcp` with a token from `crow mcp token mint` instead.
 
-The surface is identical either way: nine read tools over ten read RPCs, plus add_todo (todos:write), which adds a Scratch item and nothing else. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot send prompts, create or change sessions, or touch config.
+The surface is identical either way: nine read tools over ten read RPCs, plus three writes. add_todo (todos:write) adds a Scratch item and nothing else. send_prompt and answer_question (sessions:prompt) type into a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot create, delete or change the status of sessions, or touch config.
+
+sessions:prompt is not served by default: a stdio client is an LLM application that may be reading untrusted mail or web pages when it decides to call a tool. Name it with --scope to serve it.
 
 Unlike every other `crow` verb, stdout here carries framed JSON-RPC rather than one JSON object — it is a transport, not a query. Diagnostics go to stderr.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
-| `--scope` | `<scope>` _(repeatable)_ | no | Limit the served tools to these scopes (repeatable). Defaults to all scopes: board:read, sessions:read, todos:read, todos:write, transcripts:read. |
+| `--scope` | `<scope>` _(repeatable)_ | no | Serve the tools of these scopes (repeatable). Defaults to board:read, sessions:read, todos:read, todos:write, transcripts:read. sessions:prompt is served only when named. |
 
 ---
 
@@ -1593,14 +1596,14 @@ crow mcp token mint --name grok-bot --scope board:read
 crow mcp token mint --name capture-bot --scope todos:read --scope todos:write
 ```
 
-todos:write is the only write scope: it lets the holder add Scratch items, and nothing else. transcripts:read lets the holder read what session agents said and did, which can include file contents and pasted text; name it only for a client that needs it.
+todos:write lets the holder add Scratch items, and nothing else. sessions:prompt lets the holder type prompts into running sessions' agents, which run with your permissions; a token carrying it must expire, so --no-expiry refuses it. transcripts:read lets the holder read what session agents said and did, which can include file contents and pasted text; name it only for a client that needs it.
 
 Expiry defaults to 90 days. Pass --expires-in to choose another, or --no-expiry for a token that never expires — which has to be typed, because an off-box credential that never lapses is a decision, not a default.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--name` | `<name>` | yes | A label for this token, e.g. "grok-bot" |
-| `--scope` | `<scope>` _(repeatable)_ | no | Capability to grant (repeatable). One of: board:read, sessions:read, todos:read, todos:write, transcripts:read. |
+| `--scope` | `<scope>` _(repeatable)_ | no | Capability to grant (repeatable). One of: board:read, sessions:prompt, sessions:read, todos:read, todos:write, transcripts:read. |
 | `--expires-in` | `<expires-in>` | no | Lifetime — a number with a unit: s (seconds), m (minutes), h (hours), d (days), w (weeks) — e.g. 90d. Defaults to 90d. |
 | `--no-expiry` | — | no | Mint a token that never expires (mutually exclusive with --expires-in) |
 
@@ -2087,6 +2090,23 @@ crow set-locked --session <session> <locked>
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
 | _(positional)_ | `<locked>` | yes | Locked state: true or false |
+
+---
+
+## `crow set-mcp-writes-blocked`
+
+Block/allow MCP send_prompt and answer_question for a session.
+
+```
+crow set-mcp-writes-blocked --session <session> <blocked>
+```
+
+With true, an MCP client holding sessions:prompt can't type into the session: send_prompt and answer_question refuse it. It doesn't touch `set-locked`, which only exempts a session from auto-cleanup.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| _(positional)_ | `<blocked>` | yes | Blocked state: true or false |
 
 ---
 

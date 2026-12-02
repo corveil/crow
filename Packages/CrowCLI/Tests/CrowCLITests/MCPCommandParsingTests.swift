@@ -115,6 +115,29 @@ struct MCPCommandParsingTests {
         ])
     }
 
+    @Test("--no-expiry is refused with sessions:prompt: a token that reaches an agent must expire (CROW-1562)")
+    func noExpiryRefusesPrompt() throws {
+        expectRejected([
+            "mcp", "token", "mint", "--name", "pager", "--scope", "sessions:read",
+            "--scope", "sessions:prompt", "--no-expiry",
+        ])
+        let command = try parse([
+            "mcp", "token", "mint", "--name", "pager", "--scope", "sessions:prompt", "--expires-in", "7d",
+        ])
+        #expect(command is MCPTokenMint)
+    }
+
+    @Test("set-mcp-writes-blocked takes a session UUID and true or false (CROW-1562)")
+    func setMCPWritesBlocked() throws {
+        let id = UUID().uuidString
+        let command = try #require(
+            try parse(["set-mcp-writes-blocked", "--session", id, "true"]) as? SetMCPWritesBlocked)
+        #expect(command.session == id)
+        #expect(command.blocked)
+        expectRejected(["set-mcp-writes-blocked", "--session", "not-a-uuid", "true"])
+        expectRejected(["set-mcp-writes-blocked", "--session", id])
+    }
+
     @Test("--no-expiry alone is accepted")
     func mintNoExpiry() throws {
         let mint = try #require(

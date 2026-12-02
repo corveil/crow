@@ -1,6 +1,6 @@
 # 0019 — MCP is a third client, not a mirror of the RPC surface
 
-- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) proposed, awaiting approval by @dhilgaertner.
+- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562.
 - **Date:** 2026-08-13
 - **Deciders:** @dhilgaertner
 
@@ -226,17 +226,16 @@ token holder inject a prompt into an agent that can run anything. It needs its o
 scope (for example `todos:dispatch`) and its own amendment. Editing, parking and
 dropping items over MCP wait until capture has seen use. No other write scope is
 defined.
-(CROW-1561 proposes that decision; see
+(CROW-1561 decides it; see
 [the amendment below](#amendment-session-writes-over-mcp-crow-1561).)
 
 ## Amendment: session writes over MCP (CROW-1561)
 
-**Status of this amendment:** proposed, awaiting approval by @dhilgaertner. It takes
-effect when he approves it on the pull request that introduces it; that pull request
-does not auto-merge. Each numbered decision below gives the options, a
-recommendation and the reason, so each one can be accepted or changed on its own.
-Until it is approved, nothing here is decided, and no tool, scope or ledger row
-changes.
+**Status of this amendment:** accepted. @dhilgaertner approved it on #1566, and that
+approval adopted every recommendation below. Each numbered decision still gives the
+options, the recommendation and the reason. CROW-1562 implements `sessions:prompt`
+and the shared guards; #1563 (`sessions:spawn`) and #1564 (`sessions:status`) build
+on them.
 
 **Context.** With a Claude connector on `/mcp`, the operator can read the board from
 a phone. What they asked for next is to act on it: "send commands to sessions, like
@@ -642,7 +641,8 @@ could reach it.
 - Ticket: [corveil/crow#1004](https://github.com/corveil/crow/issues/1004); amendments
   [#1465](https://github.com/corveil/crow/issues/1465) (OAuth),
   [#1491](https://github.com/corveil/crow/issues/1491) (`todos:write`) and
-  [#1561](https://github.com/corveil/crow/issues/1561) (session writes, proposed)
+  [#1561](https://github.com/corveil/crow/issues/1561) (session writes, accepted;
+  `sessions:prompt` implemented by [#1562](https://github.com/corveil/crow/issues/1562))
 - Related ADRs: [0002](./0002-unix-socket-cli-architecture.md) (the Unix socket and
   its trust model), [0007](./0007-linux-ci-swift.md) (why the export gate lives in
   `CrowIPC`), [0009](./0009-crowd-sole-authority-clients-only.md) (crowd is the sole

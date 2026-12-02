@@ -170,24 +170,36 @@ struct MCPLedgerExportTests {
                 "list-tickets", "list-reviews",
                 "todo-list", "todo-get",
                 "todo-add",
+                "send", "answer-question",
             ])
     }
 
     @Test("The exported writes are exactly the ones ADR 0019's amendment approves")
     func exportedWritesArePinned() {
         // Pinned on its own so a new write cannot hide inside a bigger snapshot
-        // edit. `todo-add` is capture only (CROW-1491). Session writes (`send`,
-        // `answer-question`, `create-manager`, `work-on-issue`, `start-review`,
-        // `set-status`, `mark-in-review`) and Scratch dispatch (`todo-explore`,
-        // `todo-ticket`) prompt, start or move sessions; all but the two status
-        // writes reach or launch an agent with dev-root permissions.
-        // Each one is approved here only under ADR 0019's "session writes over
-        // MCP" amendment (CROW-1561), with the scope and guards it decides.
-        // Until that amendment is approved, none of them belongs in this set.
+        // edit. `todo-add` is capture only (CROW-1491). `send` and
+        // `answer-question` are `sessions:prompt` (CROW-1562), approved by ADR
+        // 0019's "session writes over MCP" amendment (CROW-1561) with the
+        // guards it decides: they reach an agent with dev-root permissions.
+        // The amendment's other writes (`create-manager`, `work-on-issue`,
+        // `start-review` under `sessions:spawn`, #1563; `set-status`,
+        // `mark-in-review` under `sessions:status`, #1564) each join this set
+        // in their own pull request, with their guards.
         let writes = Set(ParityLedger.rpcMethods.filter { $0.mcp.isExported && $0.isWrite }.map(\.method))
-        #expect(writes == ["todo-add"])
+        #expect(writes == ["todo-add", "answer-question", "send"])
         let writeScopes = Set(MCPScope.allCases.filter(\.isWrite))
-        #expect(writeScopes == [.todosWrite])
+        #expect(writeScopes == [.todosWrite, .sessionsPrompt])
+    }
+
+    @Test("No MCP scope can change a session's MCP opt-out")
+    func mcpOptOutIsNeverExported() {
+        // ADR 0019 CROW-1561 3d: if any scope could clear `mcpWritesBlocked`,
+        // a sessions:status grant could unblock a session for a sessions:prompt
+        // grant. Only the CLI and the web UI set it.
+        let entry = ledgerByMethod["set-mcp-writes-blocked"]
+        #expect(entry != nil, "the opt-out setter has a ledger row")
+        #expect(entry?.mcp == ParityLedger.MCPExposure.none)
+        #expect(!MCPToolCatalog.exportedMethods.contains("set-mcp-writes-blocked"))
     }
 
     @Test("Tool names are unique and MCP-legal")

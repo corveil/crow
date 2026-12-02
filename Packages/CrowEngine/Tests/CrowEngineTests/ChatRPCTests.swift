@@ -105,7 +105,8 @@ struct ChatRPCTests {
     private func questionFixture(
         _ f: Fixture, transcript: String, picker: AskUserQuestionDriverTests.FakePicker,
         agent: AgentKind = .claudeCode,
-        paneCommands: @escaping @MainActor @Sendable () -> [UUID: String]? = { nil }
+        paneCommands: @escaping @MainActor @Sendable () -> [UUID: String]? = { nil },
+        limiter: MCPRateLimiter = MCPRateLimiter()
     ) throws -> (Session, [String: CommandRouter.Handler]) {
         let session = Session(name: "ask", kind: .work, agentKind: agent)
         let cwd = f.tmp.appendingPathComponent("wt-\(session.id.uuidString)").path
@@ -120,7 +121,8 @@ struct ChatRPCTests {
         var roots = HarnessTranscriptLocator.Roots.live
         roots.claudeProjectsDir = projects.path
         return (session, makeEngineChatHandlers(
-            appState: f.appState, questionIO: picker.io, transcriptRoots: roots, paneCommands: paneCommands))
+            appState: f.appState, questionIO: picker.io, transcriptRoots: roots, paneCommands: paneCommands,
+            mcpRateLimiter: limiter))
     }
 
     private static let petCall = #"""
@@ -169,6 +171,98 @@ struct ChatRPCTests {
         let (s3, h3) = try questionFixture(f, transcript: Self.petCall, picker: picker, agent: .codex)
         await #expect(throws: RPCError.self) { _ = try await self.answer(h3, s3, one) }
         #expect(picker.keys.isEmpty)
+    }
+
+    // MARK: answer-question over MCP (CROW-1562)
+
+    private static let grant = UUID(uuidString: "1A2B3C4D-0000-0000-0000-000000000001")!
+    private static let mcpCaller = MCPCaller(
+        kind: .oauth, credentialID: grant, tokenID: UUID(), label: "Claude", tokenPrefix: "AbCd1234")
+
+    private func mcpAnswer(
+        _ handlers: [String: CommandRouter.Handler], _ session: Session, _ answers: JSONValue
+    ) async throws -> [String: JSONValue] {
+        try await handlers["answer-question"]!([
+            "session_id": .string(session.id.uuidString), "tool_id": .string("toolu_pet"), "answers": answers,
+            MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: Self.mcpCaller, tool: "answer_question").json,
+        ])
+    }
+
+    /// The agent owns its pane: tmux reports `claude` for every terminal.
+    private func agentPane(_ f: Fixture) -> @MainActor @Sendable () -> [UUID: String]? {
+        let appState = f.appState
+        return {
+            Dictionary(uniqueKeysWithValues: appState.terminals.values.flatMap { $0 }.map { ($0.id, "claude") })
+        }
+    }
+
+    @Test("Over MCP, free text typed into the picker carries the remote marker")
+    func mcpAnswerMarksOther() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        let picker = AskUserQuestionDriverTests.FakePicker([AskUserQuestionDriverTests.pet])
+        let (session, handlers) = try questionFixture(
+            f, transcript: Self.petCall, picker: picker, paneCommands: agentPane(f))
+        let r = try await mcpAnswer(handlers, session, .array([.object(["other": .string("Hamster")])]))
+        #expect(r["delivered"] == .string("picker"))
+        #expect(picker.answers == ["Which pet?": "[via MCP: Claude 1a2b3c4d] Hamster"])
+        // Option indices carry no text and stay unmarked.
+        let picker2 = AskUserQuestionDriverTests.FakePicker([AskUserQuestionDriverTests.pet])
+        let (s2, h2) = try questionFixture(f, transcript: Self.petCall, picker: picker2, paneCommands: agentPane(f))
+        _ = try await mcpAnswer(h2, s2, .array([.object(["selected": .array([.int(1)])])]))
+        #expect(picker2.answers == ["Which pet?": "Dog"])
+    }
+
+    @Test("Over MCP, the fallback message is marked as a whole, not only its free text")
+    func mcpAnswerMarksFallback() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        let picker = AskUserQuestionDriverTests.FakePicker([AskUserQuestionDriverTests.pet])
+        picker.dropKey = "2" // the Dog pick never shows, so the driver falls back
+        let (session, handlers) = try questionFixture(
+            f, transcript: Self.petCall, picker: picker, paneCommands: agentPane(f))
+        let r = try await mcpAnswer(handlers, session, .array([.object(["selected": .array([.int(1)])])]))
+        #expect(r["delivered"] == .string("fallback"))
+        #expect(picker.pasted == ["[via MCP: Claude 1a2b3c4d] Pet: Dog\n"])
+    }
+
+    @Test("Over MCP, a blocked session, a shell pane and the rate limit refuse before any key")
+    func mcpAnswerGuards() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        let one: JSONValue = .array([.object(["selected": .array([.int(0)])])])
+
+        let p1 = AskUserQuestionDriverTests.FakePicker([AskUserQuestionDriverTests.pet])
+        let (s1, h1) = try questionFixture(f, transcript: Self.petCall, picker: p1, paneCommands: agentPane(f))
+        let idx = try #require(f.appState.sessions.firstIndex { $0.id == s1.id })
+        f.appState.sessions[idx].mcpWritesBlocked = true
+        await #expect(throws: (any Error).self) { _ = try await self.mcpAnswer(h1, s1, one) }
+        #expect(p1.keys.isEmpty)
+        // The Chat card (no mcp_origin) is not affected by the MCP opt-out.
+        _ = try await answer(h1, s1, one)
+        #expect(p1.answers == ["Which pet?": "Cat"])
+
+        let p2 = AskUserQuestionDriverTests.FakePicker([AskUserQuestionDriverTests.pet])
+        let (s2, h2) = try questionFixture(
+            f, transcript: Self.petCall, picker: p2, paneCommands: { nil })
+        await #expect(throws: (any Error).self) { _ = try await self.mcpAnswer(h2, s2, one) }
+        #expect(p2.keys.isEmpty)
+
+        let limiter = MCPRateLimiter(policy: { _ in
+            MCPRateLimiter.Policy(
+                perCredential: nil,
+                perTargetSession: MCPRateLimiter.Limit(count: 1, window: 60, label: "1 per minute per session"))
+        })
+        let p3 = AskUserQuestionDriverTests.FakePicker([AskUserQuestionDriverTests.pet])
+        let (s3, h3) = try questionFixture(
+            f, transcript: Self.petCall, picker: p3, paneCommands: agentPane(f), limiter: limiter)
+        _ = try await mcpAnswer(h3, s3, one)
+        do {
+            _ = try await mcpAnswer(h3, s3, one)
+            Issue.record("expected the rate limit")
+        } catch {
+            #expect(error.localizedDescription.contains("1 per minute per session"))
+        }
     }
 
     // MARK: pasted content (CROW-1551)

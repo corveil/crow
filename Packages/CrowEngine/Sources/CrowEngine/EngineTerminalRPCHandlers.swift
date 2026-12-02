@@ -22,7 +22,11 @@ func makeEngineTerminalHandlers(
     // server; production always goes through `TerminalRouter.deliver`.
     deliverText: @escaping @MainActor @Sendable (SessionTerminal, String) throws -> Void = {
         try TerminalRouter.deliver($0, text: $1)
-    }
+    },
+    // `send_prompt`'s agent-pane check (CROW-1562) reads each pane's
+    // foreground command; tests stub it, as they stub delivery.
+    paneCommands: @escaping @MainActor @Sendable () -> [UUID: String]? = { TerminalRouter.paneCurrentCommands() },
+    mcpRateLimiter: MCPRateLimiter = .shared
 ) -> [String: CommandRouter.Handler] {
     let capturedAppState = appState
     let capturedStore = store
@@ -372,6 +376,20 @@ func makeEngineTerminalHandlers(
         },
 
         "send": { @Sendable params in
+            // MCP `send_prompt` (CROW-1562): a different delivery path, with
+            // every ADR 0019 CROW-1561 guard. See `EngineMCPGuard.sendPrompt`.
+            let origin: MCPWriteOrigin?
+            do { origin = try MCPWriteOrigin.from(params: params) } catch {
+                throw RPCError.invalidParams(error.localizedDescription)
+            }
+            if let origin {
+                return try await MainActor.run {
+                    try EngineMCPGuard.sendPrompt(
+                        origin: origin, params: params, appState: capturedAppState,
+                        limiter: mcpRateLimiter, paneCommands: paneCommands(),
+                        deliverText: deliverText)
+                }
+            }
             guard let sessionIDStr = params["session_id"]?.stringValue,
                   let sessionID = UUID(uuidString: sessionIDStr),
                   let terminalIDStr = params["terminal_id"]?.stringValue,

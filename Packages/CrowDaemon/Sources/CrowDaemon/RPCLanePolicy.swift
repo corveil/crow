@@ -44,6 +44,7 @@ enum RPCLanePolicy {
         "select-session": .on("session_id"),
         "set-status": .on("session_id"),
         "set-locked": .on("session_id"),
+        "set-mcp-writes-blocked": .on("session_id"),
         "set-pinned": .on("session_id"),
         "delete-session": .on("session_id"),
         "handoff-agent": .on("session_id"),

@@ -21,6 +21,10 @@ public enum MCPOAuthConsentPage {
                 + "and open questions. This can include file contents and pasted text"
         case .todosWrite:
             return "Add items to the Scratch list. It cannot edit or drop items, or start work on them"
+        case .sessionsPrompt:
+            return "Type prompts into running sessions' agents and answer their questions. "
+                + "An agent runs with your permissions, so this can run commands, edit and push code "
+                + "in any repo here. Crow marks and logs each prompt and limits how many it takes"
         }
     }
 

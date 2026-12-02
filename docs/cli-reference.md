@@ -189,6 +189,22 @@ crow set-pinned --session <uuid> true   # deprecated alias, still accepted
 
 `crow set-pinned` is a deprecated alias kept working for existing scripts (the field was renamed in CROW-573). It is hidden from `crow --help` and takes the same arguments — prefer `set-locked`.
 
+### `crow set-mcp-writes-blocked`
+
+Block MCP clients from typing into a session (CROW-1562). With `true`, the MCP tools `send_prompt` and `answer_question` (scope `sessions:prompt`) refuse the session, whatever grant calls them. Use it to keep a sensitive session out of reach without revoking a connector. No MCP tool can change it; the web UI's **Block MCP prompts** / **Allow MCP prompts** session-menu item is the other way to set it. It is independent of `set-locked`, which only exempts a session from cleanup.
+
+```bash
+crow set-mcp-writes-blocked --session <uuid> true
+crow set-mcp-writes-blocked --session <uuid> false
+```
+
+| Arg / Flag               | Required | Description       |
+| ------------------------ | -------- | ----------------- |
+| `--session`              | yes      | Session UUID      |
+| *(positional)* `BLOCKED` | yes      | `true` or `false` |
+
+Returns `{"session_id": "…", "mcp_writes_blocked": true}`. `get-session` reports the setting as `mcp_writes_blocked`.
+
 ### Session lifecycle verbs
 
 The session row/menu actions from the web UI, as CLI verbs. Each maps 1:1 onto the RPC method of the same name, so the CLI and the browser drive a session through its lifecycle by exactly the same path. All five take only `--session`.
@@ -2457,7 +2473,7 @@ Returns a per-session `results` list (each `uploaded` / `already` / `skipped` / 
 
 ## MCP Commands
 
-Crow serves an MCP surface so agent clients that speak MCP — Cowork, a Grok bot, Claude's connectors — can read the board without a Crow-launched session. Nine read tools over ten read RPCs, plus one write: `add_todo` (scope `todos:write`) adds a Scratch item and nothing else. `get_session_activity` reads agent transcripts and needs `transcripts:read`, which no other scope implies. There is no prompt-send, no session creation, and no config access. See [MCP](mcp.md) for client setup and the full tool list.
+Crow serves an MCP surface so agent clients that speak MCP — Cowork, a Grok bot, Claude's connectors — can read the board without a Crow-launched session. Nine read tools over ten read RPCs, plus three writes: `add_todo` (scope `todos:write`) adds a Scratch item and nothing else, and `send_prompt` and `answer_question` (scope `sessions:prompt`) type into a running session's agent, behind crowd's MCP write guards (a remote marker, an audit line, rate limits, the session's opt-out and an agent-in-pane check). `get_session_activity` reads agent transcripts and needs `transcripts:read`, which no other scope implies. There is no session creation, no status change, and no config access. See [MCP](mcp.md) for client setup and the full tool list.
 
 There are two transports, with two different trust models:
 
@@ -2476,6 +2492,7 @@ Speaks MCP on stdin/stdout, forwarding each tool call to the running `crowd` ove
 ```bash
 crow mcp serve
 crow mcp serve --scope board:read          # narrow the served tools
+crow mcp serve --scope sessions:read --scope transcripts:read --scope sessions:prompt   # sessions:prompt only when named
 ```
 
 ```json
@@ -2484,7 +2501,7 @@ crow mcp serve --scope board:read          # narrow the served tools
 
 | Flag      | Required | Description                                                    |
 | --------- | -------- | -------------------------------------------------------------- |
-| `--scope` | no       | Limit served tools (repeatable). Defaults to every scope, `todos:write` included. |
+| `--scope` | no       | Serve these scopes' tools (repeatable). Defaults to every scope but `sessions:prompt`, `todos:write` included. `sessions:prompt` is served only when named. |
 
 No token is needed: a caller that can run this could already run every other `crow` verb, so a token would gate nothing. Unlike every other verb, **stdout carries framed JSON-RPC** rather than one JSON object — it is a transport, not a query. Diagnostics go to stderr.
 
@@ -2497,14 +2514,15 @@ crow mcp token mint --name grok-bot --scope board:read
 crow mcp token mint --name cowork --scope sessions:read --scope board:read --expires-in 30d
 crow mcp token mint --name ci --scope board:read --no-expiry
 crow mcp token mint --name capture-bot --scope todos:read --scope todos:write   # may add Scratch items
+crow mcp token mint --name pager --scope transcripts:read --scope sessions:prompt --expires-in 7d   # may prompt agents; must expire
 ```
 
 | Flag           | Required | Description                                                          |
 | -------------- | -------- | -------------------------------------------------------------------- |
 | `--name`       | yes      | A label for the token, e.g. `grok-bot`                                |
-| `--scope`      | yes      | `sessions:read`, `board:read`, `todos:read` or `todos:write` (repeatable; at least one). `todos:write` is the only write scope. |
+| `--scope`      | yes      | `sessions:read`, `board:read`, `todos:read`, `todos:write`, `transcripts:read` or `sessions:prompt` (repeatable; at least one). `todos:write` and `sessions:prompt` are the write scopes. |
 | `--expires-in` | no       | Lifetime: `30s`, `45m`, `12h`, `90d`, `2w`. Defaults to `90d`.        |
-| `--no-expiry`  | no       | Mint a token that never expires (mutually exclusive with the above)   |
+| `--no-expiry`  | no       | Mint a token that never expires (mutually exclusive with the above). Refused with `sessions:prompt`: a token that reaches an agent must expire. |
 
 The token is printed **once** and stored only as a SHA-256 hash, so it cannot be recovered — losing it means minting another and revoking the old one. A bare `--expires-in 90` is rejected rather than guessed: seconds and days differ by seven orders of magnitude in what a leaked token buys.
 

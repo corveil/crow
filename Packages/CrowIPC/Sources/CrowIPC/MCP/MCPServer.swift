@@ -60,9 +60,12 @@ public struct MCPServer: Sendable {
     /// Guidance handed to the model alongside the tool list.
     static let instructions = """
         Crow orchestrates AI coding sessions across git worktrees. This server \
-        reports on sessions, tickets, reviews and the Scratch list, but cannot \
-        create, modify or message sessions. Its one write, add_todo (todos:write), \
-        only captures a Scratch item for the operator to triage. Start with \
+        reports on sessions, tickets, reviews and the Scratch list. It cannot \
+        create, delete or change the status of sessions. add_todo (todos:write) \
+        captures a Scratch item for the operator to triage. With sessions:prompt, \
+        send_prompt types one line into a running session's agent and \
+        answer_question answers the question it is waiting on; Crow marks that \
+        text as coming over MCP and logs who sent it. Start with \
         get_board_summary for the shape of the board, list_stuck_sessions for what \
         needs a human, and get_session for one session's detail. With \
         transcripts:read, get_session_activity shows what a session's agent is \
@@ -76,10 +79,12 @@ public struct MCPServer: Sendable {
 
     // MARK: - Entry point
 
-    /// Handle one raw JSON message.
+    /// Handle one raw JSON message. `caller` is who the transport
+    /// authenticated; guarded writes forward it to crowd (CROW-1562).
     public func handle(
         _ data: Data,
         scopes: Set<MCPScope>,
+        caller: MCPCaller = .stdio,
         invoke: @escaping MCPInvoke
     ) async -> MCPOutcome {
         guard let request = MCPRequest.decode(data) else {
@@ -88,7 +93,7 @@ public struct MCPServer: Sendable {
                 code: MCPProtocol.ErrorCode.parseError,
                 message: "Malformed JSON-RPC request"))
         }
-        return await handle(request, scopes: scopes, invoke: invoke)
+        return await handle(request, scopes: scopes, caller: caller, invoke: invoke)
     }
 
     /// Handle one decoded request. Split out so the HTTP transport can validate
@@ -96,6 +101,7 @@ public struct MCPServer: Sendable {
     public func handle(
         _ request: MCPRequest,
         scopes: Set<MCPScope>,
+        caller: MCPCaller = .stdio,
         invoke: @escaping MCPInvoke
     ) async -> MCPOutcome {
         let era = MCPProtocol.era(of: request)
@@ -132,7 +138,7 @@ public struct MCPServer: Sendable {
             return .reply(.result(id: request.id, result))
 
         case "tools/call":
-            return await callTool(request, era: era, scopes: scopes, invoke: invoke)
+            return await callTool(request, era: era, scopes: scopes, caller: caller, invoke: invoke)
 
         default:
             return .unknownMethod(.error(
@@ -186,6 +192,7 @@ public struct MCPServer: Sendable {
         _ request: MCPRequest,
         era: MCPProtocol.Era,
         scopes: Set<MCPScope>,
+        caller: MCPCaller,
         invoke: @escaping MCPInvoke
     ) async -> MCPOutcome {
         guard let name = request.params["name"]?.stringValue else {
@@ -206,7 +213,7 @@ public struct MCPServer: Sendable {
 
         let arguments = request.params["arguments"]?.objectValue ?? [:]
         do {
-            let value = try await tool.run(arguments, invoke)
+            let value = try await tool.run(arguments, invoke, caller: caller)
             return .reply(.result(id: request.id, toolResult(value, era: era)))
         } catch let error as MCPToolInputError {
             // Actionable: the model can fix an argument and retry, so this is a tool
