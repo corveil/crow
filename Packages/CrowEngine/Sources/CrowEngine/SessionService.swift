@@ -130,6 +130,25 @@ public final class SessionService {
     /// Opens the tmux window for every terminal `prepareTerminal` registers.
     /// Tests replace it to record what each launch path asked for (CROW-1404).
     var terminalRegistrar: TerminalRegistrar = { try SessionService.registerWithTmux($0) }
+    /// Replaces `SessionSurfaceController.prepareManagerLaunch` (hook config,
+    /// folder trust, gateway env) when a Manager is relaunched through
+    /// `rebuildAllSurfaces` (CROW-1538). Nil runs the real writes. Tests set
+    /// it so a cold start never writes the user's trust stores or MCP bridges,
+    /// or resolves the live Manager gateway (ADR 0012).
+    var managerLaunchPreparer: (@MainActor (Session, String) -> Void)?
+    /// The development root `rebuildAllSurfaces` moves a shared-cwd extra
+    /// Manager out of, and builds its `--add-dir` from (CROW-1281, CROW-1538).
+    /// Production reads the live pointer. Tests point it at a temp directory,
+    /// so a relocation never writes under the user's tree (ADR 0012).
+    var managerDevRoot: () -> String? = { ConfigStore.loadDevRoot() }
+    /// The `crow` path a Manager launch bakes into its hook config and hook
+    /// ownership snapshot. Production resolves the stable link, which can
+    /// create or retarget `{devRoot}/.claude/bin/crow` or
+    /// `~/.local/share/crow/bin/crow`. Tests return a fixed path, so a Manager
+    /// launch never touches those live links (ADR 0012, CROW-1538 review).
+    var managerCrowBinary: () -> String? = {
+        ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
+    }
     /// Called when a Claude auto-mode launch finds
     /// `permissions.blockReadsOutsideWorkingDirectories` on (CROW-1527). The
     /// daemon wires it to the `claudeOutsideReadsBlocked` notification. Nil in

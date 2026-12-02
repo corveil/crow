@@ -156,108 +156,12 @@ final class SessionSurfaceController {
                     }
                 }
             } else {
-                // Manager terminal: rebuild its agent command to match the
-                // current remoteControlEnabled / managerAutoPermissionMode
-                // preferences AND the currently-configured Manager agent
-                // (CROW-433). Unlike worker sessions the Manager launches its
-                // agent directly as the shell command, so the stored string
-                // needs to be correct before preInitialize runs. Built via
-                // the shared `managerCommand(for:)` helper so the dispatch
-                // has one source. Rebuilds any non-empty existing command so
-                // a Cursor/Codex Manager (whose command never contained
-                // "claude") still gets refreshed across restarts.
-                //
-                // Reconcile the PRIMARY Manager's `agentKind` to Settings before
-                // the command rebuild. Extra Managers keep a one-shot "+" picker
-                // override (CROW-433 / #582) — flipping them here would pair a
-                // persisted Cursor chatId with a Claude `--resume` (CROW-1281).
-                // When the primary kind *does* change, drop the prior harness
-                // id the same way `handoffAgent` does (CROW-1281 review).
-                let configuredKind = appState.agentKind(for: .manager)
-                var reconciled = session
-                if SessionService.reconcilePrimaryManagerAgentKind(
-                    &reconciled, configuredKind: configuredKind) {
-                    if let idx = appState.sessions.firstIndex(where: { $0.id == session.id }) {
-                        appState.sessions[idx].agentKind = reconciled.agentKind
-                        appState.sessions[idx].harnessConversationID = reconciled.harnessConversationID
-                    }
-                    store.mutate { data in
-                        if let i = data.sessions.firstIndex(where: { $0.id == session.id }) {
-                            data.sessions[i].agentKind = reconciled.agentKind
-                            data.sessions[i].harnessConversationID = reconciled.harnessConversationID
-                        }
-                    }
-                }
-                // Extra Managers that still share `{devRoot}` as cwd get an
-                // isolated identity directory so they no longer share one
-                // Claude project slug or one `settings.local.json` (CROW-1281).
-                // Must run before hook writes and the command rebuild.
-                let devRoot = ConfigStore.loadDevRoot()
-                if reconciled.id != AppState.managerSessionID, let root = devRoot {
-                    for i in terminals.indices {
-                        let isolated = ManagerIdentity.resolvedCwd(
-                            requested: terminals[i].cwd,
-                            sessionID: reconciled.id,
-                            isPrimary: false,
-                            devRoot: root)
-                        guard isolated != terminals[i].cwd else { continue }
-                        ManagerIdentity.prepareDirectory(at: isolated, orchestrationRoot: root)
-                        terminals[i].cwd = isolated
-                        store.mutate { data in
-                            if let ti = data.terminals.firstIndex(where: { $0.id == terminals[i].id }) {
-                                data.terminals[ti].cwd = isolated
-                            }
-                        }
-                    }
-                }
-                let managerCwd = terminals.first?.cwd
-                let rebuiltCommand = owner.managerCommand(for: reconciled, cwd: managerCwd)
-                // CROW-539: (re)write the Manager's hook config on every launch.
-                // The Manager terminal is adopted here, not recreated, so
-                // createManagerTerminal's hook write doesn't run — without this a
-                // Manager whose terminal predates the hooks never emits events and
-                // its card never lights up. Write to the terminal's own cwd so an
-                // additional Manager running outside the dev root is covered too.
-                // Gateway env follows the same cwd (CROW-1281 extra-Manager
-                // isolation); 0o600 re-apply stays last.
-                if let managerCwd {
-                    owner.writeManagerHookConfig(for: reconciled, dirPath: managerCwd)
-                    owner.writeManagerGatewayEnv(
-                        managerKind: reconciled.agentKind, dirPath: managerCwd,
-                        sessionID: reconciled.id, workspaceTag: reconciled.managerWorkspaceTag)
-                    // CROW-600: pre-trust the Manager's cwd so a fresh identity
-                    // dir (or a new devRoot) doesn't block on the trust dialog.
-                    if reconciled.agentKind == .claudeCode {
-                        ClaudeTrustSeeder.seedTrust(projectPath: managerCwd)
-                        if let extra = ManagerIdentity.additionalDirectory(
-                            for: reconciled, cwd: managerCwd, devRoot: devRoot) {
-                            ClaudeTrustSeeder.seedTrust(projectPath: extra)
-                        }
-                    }
-                }
-                // Remote-control bookkeeping reflects what the agent actually
-                // emitted — `supportsRemoteControl` is per-agent capability,
-                // but per-launch the Cursor Manager intentionally omits `--rc`
-                // even though Cursor reports the capability. Gate on the flag
-                // appearing in the built command so the RC badge and
-                // `/rename` injection don't fire for a Cursor Manager
-                // (CROW-433 review).
-                let rebuiltCarriesRC = ManagerSessionController
-                    .managerCommandCarriesRemoteControl(rebuiltCommand)
-                for i in terminals.indices {
-                    if terminals[i].command != nil {
-                        // Mutate in place rather than reconstructing the row:
-                        // the memberwise init drops tmuxBinding, which made the
-                        // Manager spawn a fresh window + claude every relaunch
-                        // instead of re-attaching to its live window (#374).
-                        terminals[i].command = rebuiltCommand
-                        if rebuiltCarriesRC {
-                            appState.remoteControlActiveTerminals.insert(terminals[i].id)
-                        } else {
-                            appState.remoteControlActiveTerminals.remove(terminals[i].id)
-                        }
-                    }
-                }
+                // Manager terminal. Everything its relaunch needs — moving a
+                // shared-cwd extra into its identity directory, the primary's
+                // agent-kind reconcile, hook config, folder trust, gateway env
+                // and the launch command — happens in `rebuildAllSurfaces` →
+                // `refreshManagerLaunchCommands` (CROW-1538), the one path the
+                // app and `crowd` share.
             }
             appState.terminals[session.id] = terminals
 
@@ -339,6 +243,11 @@ final class SessionSurfaceController {
     public func rebuildAllSurfaces(forceRegister: Bool = false) {
         // Wire BEFORE re-registering so the sentinel's .shellReady is never lost.
         wireTerminalReadiness()
+        // CROW-1538: before any window is registered, rebuild each Manager's
+        // launch command from its session as it is NOW. The per-terminal tasks
+        // below seed from `appState.terminals`, so this is the command a
+        // recreated Manager window runs.
+        refreshManagerLaunchCommands()
 
         for session in appState.sessions {
             guard var terminals = appState.terminals[session.id] else { continue }
@@ -403,6 +312,176 @@ final class SessionSurfaceController {
         }
     }
 
+    /// Rebuild every Manager terminal's launch command from its session's
+    /// current state — agent kind, name, `harnessConversationID`, cwd, and the
+    /// remote-control / auto-permission settings — via `managerCommand(for:cwd:)`
+    /// (CROW-1538). A Manager launches its agent directly as the window's
+    /// command, so a stored string goes stale the moment the agent `/clear`s,
+    /// `/resume`s or is renamed. Before this ran on the daemon's cold start,
+    /// `crowd` relaunched Managers from that stale string: a blank conversation
+    /// (no `--resume`), an old one (an outdated `--resume <id>`), or an old
+    /// `--name 'Manager 2'`. The new conversation's hooks then overwrote
+    /// `harnessConversationID`.
+    ///
+    /// Runs at the top of `rebuildAllSurfaces`, the path every relaunch takes
+    /// (the daemon's `takeOverTerminalSurfaces`, `restartTmuxServer`, and the
+    /// app's `hydrateState`), so the command is built at launch time and before
+    /// the agent starts. A Manager without a conversation id still gets a fresh
+    /// launch (the builder omits resume). Rows with no command (a plain shell)
+    /// are left alone. Changed commands are written back so `store.json` stays
+    /// truthful for anything that reads it. Work sessions are untouched.
+    ///
+    /// Each Manager that runs an agent first gets `prepareManagerLaunch` for
+    /// its reconciled kind (hook config, folder trust, gateway env), so a
+    /// primary switched to another harness while `crowd` was down relaunches
+    /// with that harness's writes, not the previous one's (CROW-1538 review).
+    ///
+    /// Before any of that, an extra Manager whose stored cwd is still the
+    /// shared `{devRoot}` moves into its identity directory (CROW-1281), and the
+    /// new cwd is persisted. Otherwise its launch writes would land in the
+    /// primary's `.claude/settings.local.json`, last writer wins (ADR 0028).
+    @MainActor
+    func refreshManagerLaunchCommands() {
+        let devRoot = owner.managerDevRoot()
+        for original in appState.sessions where original.isManager {
+            guard var terminals = appState.terminals[original.id], !terminals.isEmpty else { continue }
+            let session = reconcilePrimaryManagerAgentKind(original)
+            let moved = relocateSharedManagerCwd(session, terminals: &terminals, devRoot: devRoot)
+            var changed: [UUID: String] = [:]
+            var prepared: Set<String> = []
+            for i in terminals.indices where terminals[i].command != nil {
+                let cwd = terminals[i].cwd
+                if prepared.insert(cwd).inserted {
+                    if let preparer = owner.managerLaunchPreparer {
+                        preparer(session, cwd)
+                    } else {
+                        prepareManagerLaunch(session, cwd: cwd)
+                    }
+                }
+                let rebuilt = owner.managerCommand(for: session, cwd: cwd, devRoot: devRoot)
+                // Remote-control bookkeeping reflects what the command actually
+                // carries: a Cursor Manager omits `--rc` even though Cursor
+                // reports the capability (CROW-433 review).
+                if ManagerSessionController.managerCommandCarriesRemoteControl(rebuilt) {
+                    appState.remoteControlActiveTerminals.insert(terminals[i].id)
+                } else {
+                    appState.remoteControlActiveTerminals.remove(terminals[i].id)
+                }
+                guard terminals[i].command != rebuilt else { continue }
+                // In place, so tmuxBinding and every other field survive (#374).
+                terminals[i].command = rebuilt
+                changed[terminals[i].id] = rebuilt
+            }
+            guard !changed.isEmpty || !moved.isEmpty else { continue }
+            appState.terminals[session.id] = terminals
+            if !changed.isEmpty {
+                CrowLog.info("[CrowTelemetry manager:command_rebuilt session=\(session.id) terminals=\(changed.count)]")
+            }
+            store.mutate { data in
+                for i in data.terminals.indices {
+                    let id = data.terminals[i].id
+                    if let cwd = moved[id] { data.terminals[i].cwd = cwd }
+                    if let command = changed[id] { data.terminals[i].command = command }
+                }
+            }
+        }
+    }
+
+    /// Move an extra Manager's terminals that still sit at the shared
+    /// `{devRoot}` into its identity directory (CROW-1281), in place, and
+    /// return the new cwd per moved terminal for the caller to persist. The
+    /// primary and any cwd that is already its own stay put
+    /// (`ManagerIdentity.resolvedCwd`). Runs before the launch writes and the
+    /// command rebuild, which both depend on the cwd.
+    @MainActor
+    private func relocateSharedManagerCwd(
+        _ session: Session, terminals: inout [SessionTerminal], devRoot: String?
+    ) -> [UUID: String] {
+        guard session.id != AppState.managerSessionID, let devRoot else { return [:] }
+        var moved: [UUID: String] = [:]
+        for i in terminals.indices {
+            let isolated = ManagerIdentity.resolvedCwd(
+                requested: terminals[i].cwd, sessionID: session.id,
+                isPrimary: false, devRoot: devRoot)
+            guard isolated != terminals[i].cwd else { continue }
+            ManagerIdentity.prepareDirectory(at: isolated, orchestrationRoot: devRoot)
+            terminals[i].cwd = isolated
+            moved[terminals[i].id] = isolated
+        }
+        if !moved.isEmpty {
+            CrowLog.info("[CrowTelemetry manager:cwd_isolated session=\(session.id) terminals=\(moved.count)]")
+        }
+        return moved
+    }
+
+    /// What a Manager launch writes besides its command, for the agent that
+    /// will actually start (CROW-1538 review). Same writes, same order as
+    /// `createManagerTerminal`; before this they ran on relaunch only from
+    /// the app's `hydrateState`, which `crowd` never enters:
+    ///
+    /// 1. Hook config in `cwd` (CROW-539) and the agent's MCP bridge sync. It
+    ///    first removes other agents' hook configs there, except Claude's:
+    ///    that removal is wholesale and would take a user's own dev-root
+    ///    hooks with it, so a prior Claude Manager's hook entries stay (the
+    ///    known limitation in `writeManagerHookConfig`, #861).
+    /// 2. Folder trust for the agent's own store (CROW-600: Claude, Codex,
+    ///    Grok), plus the `--add-dir` root of an isolated extra Claude Manager.
+    /// 3. Gateway env last, so its 0o600 re-apply is the final write. A Claude
+    ///    Manager gets its gateway; a Grok/Codex Manager, which compat-loads
+    ///    `.claude/settings.local.json`, gets it cleared so a prior Claude
+    ///    Manager's bearer doesn't linger (#861).
+    ///
+    /// `seedTrust` replaces step 2 in tests, which must not write the user's
+    /// global trust stores (ADR 0012).
+    @MainActor
+    func prepareManagerLaunch(
+        _ session: Session, cwd: String,
+        seedTrust: (@MainActor (Session, String) -> Void)? = nil
+    ) {
+        owner.writeManagerHookConfig(for: session, dirPath: cwd)
+        if let seedTrust {
+            seedTrust(session, cwd)
+        } else {
+            SessionService.prepareWorktreeForAgentLaunch(
+                agentKind: session.agentKind, sessionKind: session.kind, sessionID: session.id,
+                worktreePath: cwd,
+                ownership: SessionService.HookOwnership.snapshot(
+                    appState, crowPath: owner.managerCrowBinary()))
+            if session.agentKind == .claudeCode,
+               let extra = ManagerIdentity.additionalDirectory(
+                    for: session, cwd: cwd, devRoot: owner.managerDevRoot()) {
+                ClaudeTrustSeeder.seedTrust(projectPath: extra)
+            }
+        }
+        owner.writeManagerGatewayEnv(
+            managerKind: session.agentKind, dirPath: cwd,
+            sessionID: session.id, workspaceTag: session.managerWorkspaceTag)
+    }
+
+    /// Reconcile the PRIMARY Manager's `agentKind` to Settings, in `appState`
+    /// and the store, and return the session as reconciled. Extra Managers keep
+    /// their one-shot "+" picker override (CROW-433 / #582) — flipping them would
+    /// pair a persisted Cursor chatId with a Claude `--resume` (CROW-1281). When
+    /// the primary's kind does change, the prior harness id is dropped, the same
+    /// way `handoffAgent` does (CROW-1281 review).
+    @MainActor
+    private func reconcilePrimaryManagerAgentKind(_ session: Session) -> Session {
+        var reconciled = session
+        guard SessionService.reconcilePrimaryManagerAgentKind(
+            &reconciled, configuredKind: appState.agentKind(for: .manager)) else { return session }
+        if let idx = appState.sessions.firstIndex(where: { $0.id == session.id }) {
+            appState.sessions[idx].agentKind = reconciled.agentKind
+            appState.sessions[idx].harnessConversationID = reconciled.harnessConversationID
+        }
+        store.mutate { data in
+            if let i = data.sessions.firstIndex(where: { $0.id == session.id }) {
+                data.sessions[i].agentKind = reconciled.agentKind
+                data.sessions[i].harnessConversationID = reconciled.harnessConversationID
+            }
+        }
+        return reconciled
+    }
+
     /// Cold-start terminal takeover for the headless daemon (CROW-747). Probes
     /// whether the tmux cockpit session survived, then restores accordingly:
     ///
@@ -418,9 +497,10 @@ final class SessionSurfaceController {
     ///     recreate-and-relaunch machinery the mid-run crash auto-recovery uses
     ///     (#588). Work / job / review relaunch through `launchAgent →
     ///     agent.autoLaunchCommand` (cwd-scoped `--continue` / `resume --last`).
-    ///     Manager terminals relaunch their stored `managerCommand`, which
-    ///     hydrate rebuilds with resume-by-id when a harness conversation id
-    ///     is persisted (CROW-1281) — never cwd-scoped `--continue`.
+    ///     Manager terminals relaunch with a command `rebuildAllSurfaces`
+    ///     rebuilds from the session first (`refreshManagerLaunchCommands`,
+    ///     CROW-1538): resume-by-id when a harness conversation id is persisted
+    ///     (CROW-1281), never cwd-scoped `--continue`.
     ///
     /// Correct against the warm-restart regression the ticket warns about:
     /// `forceRegister: true` is gated on the server actually being gone, so a
@@ -645,7 +725,8 @@ final class SessionSurfaceController {
                 // Adoption skips launchClaude, so re-apply its two UI-affecting
                 // side effects here (#367). Gate on trackReadiness — true only for
                 // managed work terminals, exactly the set launchClaude handles —
-                // so the Manager (whose RC is seeded in hydrateState) is untouched.
+                // so the Manager (whose RC is seeded beforehand by
+                // `refreshManagerLaunchCommands`, CROW-1538) is untouched.
                 if trackReadiness {
                     // Re-write the adopted session's OWN hook config so its hooks
                     // still route back to the correct session if the config was
@@ -929,8 +1010,8 @@ final class SessionSurfaceController {
     /// scratch. Manual recovery for a wedged/leaked cockpit session (#375):
     /// kills the server — every pane's claude included — then re-registers a
     /// fresh window and relaunches claude for every persisted terminal across
-    /// all sessions (Manager via its stored command, work sessions via
-    /// `claude --continue`). The destructive teardown is guarded by a
+    /// all sessions (Manager via a command `rebuildAllSurfaces` rebuilds from
+    /// the session first, CROW-1538; work sessions via `claude --continue`). The destructive teardown is guarded by a
     /// confirmation alert in `AppDelegate.restartTmuxServer`.
     @MainActor
     public func restartTmuxServer() {
