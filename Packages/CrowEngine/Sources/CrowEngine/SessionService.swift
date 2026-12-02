@@ -130,6 +130,12 @@ public final class SessionService {
     /// Opens the tmux window for every terminal `prepareTerminal` registers.
     /// Tests replace it to record what each launch path asked for (CROW-1404).
     var terminalRegistrar: TerminalRegistrar = { try SessionService.registerWithTmux($0) }
+    /// Replaces `SessionSurfaceController.prepareManagerLaunch` (hook config,
+    /// folder trust, gateway env) when a Manager is relaunched through
+    /// `rebuildAllSurfaces` (CROW-1538). Nil runs the real writes. Tests set
+    /// it so a cold start never writes the user's trust stores or MCP bridges,
+    /// or resolves the live Manager gateway (ADR 0012).
+    var managerLaunchPreparer: (@MainActor (Session, String) -> Void)?
     /// Called when a Claude auto-mode launch finds
     /// `permissions.blockReadsOutsideWorkingDirectories` on (CROW-1527). The
     /// daemon wires it to the `claudeOutsideReadsBlocked` notification. Nil in
