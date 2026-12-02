@@ -247,7 +247,37 @@ final class SessionSurfaceController {
         // launch command from its session as it is NOW. The per-terminal tasks
         // below seed from `appState.terminals`, so this is the command a
         // recreated Manager window runs.
+        // The cwds before the refresh below moves an extra Manager out of the
+        // shared dev root (CROW-1281): a pre-tag window is still running where
+        // it started, and the migration proves it by that directory.
+        let cwdsBeforeRefresh = Dictionary(
+            appState.terminals.values.flatMap { $0 }.map { ($0.id, $0.cwd) },
+            uniquingKeysWith: { first, _ in first })
         refreshManagerLaunchCommands()
+        // CROW-1565: on a warm rebuild, tag each pre-CROW-1539 window that
+        // provably belongs to its terminal, so the tag-only adopt below takes
+        // it in place instead of registering a second window running the same
+        // conversation. Synchronous and before any per-terminal task, so every
+        // candidate is decided together (a window two terminals claim goes to
+        // neither). Then log the windows still untagged: the tasks below never
+        // tag an existing window, so nothing will own them and the operator
+        // has to close them by hand. Neither call kills a window.
+        if !forceRegister {
+            let devRoot = owner.managerDevRoot()
+            var legacy: [TmuxLegacyCandidate] = []
+            for session in appState.sessions {
+                for terminal in appState.terminals[session.id] ?? [] {
+                    guard let binding = terminal.tmuxBinding else { continue }
+                    legacy.append(TmuxLegacyCandidate(
+                        terminalID: terminal.id, binding: binding, cwd: terminal.cwd,
+                        alsoStartedIn: Self.legacyStartDirectories(
+                            cwd: terminal.cwd, cwdBeforeRefresh: cwdsBeforeRefresh[terminal.id],
+                            session: session, devRoot: devRoot)))
+                }
+            }
+            TmuxBackend.shared.migrateLegacyWindows(legacy)
+            TmuxBackend.shared.reportUntaggedCockpitWindows()
+        }
 
         for session in appState.sessions {
             guard var terminals = appState.terminals[session.id] else { continue }
@@ -310,6 +340,29 @@ final class SessionSurfaceController {
                 }
             }
         }
+    }
+
+    /// Directories a terminal's pre-tag window may have been started in,
+    /// besides its current `cwd` (CROW-1565 review). The migration proves a
+    /// window by `pane_start_path`, which never moves, while an extra Manager's
+    /// stored cwd does: `relocateSharedManagerCwd` moves it from the shared dev
+    /// root into the Manager's identity directory (CROW-1281), either in this
+    /// rebuild (`cwdBeforeRefresh` still holds the dev root) or on an earlier
+    /// restart whose adopt kept the old window running in the dev root. So a
+    /// cwd that is exactly where relocation sends this Manager also accepts
+    /// the dev root. The wrapper-pid proof still has to match.
+    nonisolated static func legacyStartDirectories(
+        cwd: String, cwdBeforeRefresh: String?, session: Session, devRoot: String?
+    ) -> [String] {
+        var directories: [String] = []
+        if let before = cwdBeforeRefresh, before != cwd { directories.append(before) }
+        if session.isManager, session.id != AppState.managerSessionID, let devRoot,
+           ManagerIdentity.resolvedCwd(requested: devRoot, sessionID: session.id,
+                                       isPrimary: false, devRoot: devRoot) == cwd,
+           !directories.contains(devRoot) {
+            directories.append(devRoot)
+        }
+        return directories
     }
 
     /// Rebuild every Manager terminal's launch command from its session's

@@ -106,12 +106,14 @@ extension TmuxBackend {
     /// terminal's UUID is ever adopted, wherever it sits: the persisted index
     /// and id are hints, not proof.
     ///
-    /// An **untagged** window is never adopted, even at the binding's exact
-    /// index. Windows created before CROW-1539 carry no tag, and an untagged
-    /// window at a saved index is exactly what a cold start or an index reuse
-    /// produces. Without the tag nothing tells the two apart, so the binding is
-    /// treated as stale and the terminal recreated. The cost is one recreate
-    /// per terminal on the first restart after upgrading.
+    /// An **untagged** window is never adopted here, even at the binding's
+    /// exact index: an untagged window at a saved index is exactly what a cold
+    /// start or an index reuse produces, and the index alone can't tell those
+    /// from the terminal's own pre-CROW-1539 window. Takeover runs
+    /// `migrateLegacyWindows` first, which tags a pre-1539 window only when the
+    /// wrapper's logged pid, the start command and the cwd prove it is this
+    /// terminal's (CROW-1565); this decision then adopts it by tag like any
+    /// other. An untagged window that couldn't be proven is `.occupied`.
     ///
     /// When several windows carry the tag (a recreate that crashed between
     /// registering the new window and killing the old one), the persisted
@@ -134,9 +136,10 @@ extension TmuxBackend {
     /// made tag-aware by CROW-1539). A record is alive when a live window
     /// carries its tag. A record from before tagging (`windowID == nil`) is
     /// also kept while its old index holds an *untagged* window: that may
-    /// still be its window, waiting for takeover to recreate it, and pruning
-    /// it then would drop a terminal that is about to come back. A legacy
-    /// record whose index holds another terminal's tagged window is dead.
+    /// still be its window, waiting for takeover to migrate (CROW-1565) or
+    /// recreate it, and pruning it then would drop a terminal that is about to
+    /// come back. A legacy record whose index holds another terminal's tagged
+    /// window is dead.
     nonisolated public static func terminalRecordIsAlive(
         terminalID: UUID, binding: TmuxBinding, in windows: [TmuxLiveWindow]
     ) -> Bool {
