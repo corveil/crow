@@ -20,6 +20,8 @@ Extra Managers whose requested cwd is `{devRoot}` get an isolated project direct
 
 Work session `--continue` / `resume --last` in unique worktrees is unchanged.
 
+> **Amendment — CROW-1542 (2026-12-02):** Codex work, job and review sessions now resume by id too. `resume --last` is Codex's pick (the cwd's most recently updated thread), and in practice it reopened the Guardian auto-review **subagent** thread, or a thread recorded for another worktree. A restart resumes the session's recorded `harnessConversationID` when its rollout has this worktree's `cwd`, is not a subagent and carries the launch's `model_provider`. Otherwise Crow picks the newest such rollout created since the session started (`CodexSessionThread`). With none it starts a fresh thread rather than falling back to `--last`. Claude's `--continue` in a unique worktree is unchanged.
+
 ## Consequences
 
 - Managers that have emitted at least one hook survive reboot with the same transcript.

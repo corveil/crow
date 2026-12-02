@@ -32,7 +32,7 @@ capabilities, update this table in the same PR.
 |---|---|---|---|---|---|---|---|
 | Binary token (`launchCommandToken`) | `claude` | `cursor-agent` ✅ (alias `agent` ⚠️ collides with grok-build) — identity-probed; a `cursor-agent` that Cursor switched to **Grok Build 2.0** (`update --channel grok`) is detected and shown disabled (CROW-1571) | `codex` | `opencode` | `grok` ⚠️ collision (`grok-cli`) — identity-probed | `agy` ✅ low collision | `muse` ⚠️ collision (Muse Sequencer) — identity-probed |
 | Registered at boot | **always** (default out of the box) | only if binary found | only if binary found | only if binary found | only if binary found | only if binary found | only if binary found |
-| Resume / continue | ✅ `--continue` | ✅ `--continue` (job/review restart, #829); `agent persist` evaluated and **declined** (CROW-1175 — TTY-detach, no-ops in `$TMUX`) | ✅ `resume --last` (provider change → fresh TUI on 0.166 and 0.167 via the startup-prompt watch, CROW-1425; ⚠️ **≥ 0.168 a provider change exits to the shell**, CROW-1521) | ⚠️ `--continue` re-enters TUI, no history | ✅ `-c`/`-r` (run-then-`-c`; job/review restart) | ⚠️ `-c` (machine-global most-recent; no per-run id, FR #7) | ⚠️ `muse resume` after `muse exec --prompt-file` (workspace-scoped; `--session-id` unused — needs-eval) |
+| Resume / continue | ✅ `--continue` | ✅ `--continue` (job/review restart, #829); `agent persist` evaluated and **declined** (CROW-1175 — TTY-detach, no-ops in `$TMUX`) | ✅ `resume <id>` of the session's own thread (recorded id, else newest same-cwd non-subagent rollout under the launch's provider, else fresh; CROW-1542). Was `resume --last`, which reopened subagent / other-worktree threads | ⚠️ `--continue` re-enters TUI, no history | ✅ `-c`/`-r` (run-then-`-c`; job/review restart) | ⚠️ `-c` (machine-global most-recent; no per-run id, FR #7) | ⚠️ `muse resume` after `muse exec --prompt-file` (workspace-scoped; `--session-id` unused — needs-eval) |
 | Remote control | ✅ native `--rc --name` | ⚠️ faked via `crow send` paste (`agent persist` is not native RC — CROW-1175) | ⚠️ faked via `crow send` paste (native `remote-control` unwired — see below; paste re-verified into the main composer on 0.172.0 with the TUI workspace on, CROW-1521) | ⚠️ faked via `crow send` paste | ⚠️ faked via `crow send` paste (native 2.0 `/remote` is machine-global, declined CROW-1573; native ACP `grok agent serve` deferred) | ✅ native session-scoped `--remote-control` on interactive launches (ADC-guarded, no `--name`; CROW-1428) | ⚠️ faked via `crow send` paste (no native RC) |
 | Auto-permission | ⚠️ `--permission-mode auto` (stalls on first extra-workdir Read ≥ 2.1.257, once per host; with `blockReadsOutsideWorkingDirectories` on, outside-path Bash asks ≥ 2.1.327, CROW-1523, and Crow warns at launch, CROW-1527; `--permission-prompts none` is print-mode only — declined CROW-1215; behind a gateway ≥ 2.1.319 needs the server-side check — Corveil forwards it, gateway launches export `CLAUDE_CODE_AUTO_MODE_SERVER=1`, CROW-1426) | ✅ `--force --approve-mcps` (Run Everything, #829; `--auto-review` declined — stalls on an approval card and loses to a persisted Run Everything, CROW-1345) | ✅ `-a never -s workspace-write` (`.job`, interactive); ⚠️ `.review` routes approvals to Auto-review (`approvals_reviewer=auto_review`, ≥ 0.166.0, CROW-1406), but the clone's folder-trust screen (once per PR) and Crow's unseeded hook-trust screen (per session, once trusted) still need a person | ⚠️ runtime-probed `--auto`, `.job` only | ✅ `--always-approve` + hard `--deny` (`rm -rf /` literals) on `.work`/`.job` when Crow Auto is on (CROW-1037); reviews stay human-gated | ✅ Auto mode via `--settings '{"agentMode":"auto"}'` on `.work`/`.job`/Manager (CROW-1427; `--mode auto` is a silent no-op on 1.5.5); reviews keep the user's mode; never `--dangerously-skip-permissions` | ⚠️ `--disable-approval` (sandbox stays; **never** `--yolo` / `--disable-sandbox`) on `.job`/`.review`/Manager when auto-perm is on |
 | Hooks transport | per-worktree `.claude/settings.local.json` | per-worktree `.cursor/hooks.json` (#829) | per-worktree `.codex/hooks.json` (CROW-1060; `config.toml` `[features] hooks = true` enables the subsystem) | per-worktree `.opencode/plugins/crow-hooks.js` (CROW-831; global `~/.config/opencode/plugins/` fallback self-suppresses) | per-worktree `.grok/hooks/crow.json` | per-worktree `.agents/hooks.json` (#860) | per-worktree `.muse/hooks.json` (Claude-compatible schema; **needs-eval** — JSON shape not confirmed against a real binary) |
@@ -75,7 +75,8 @@ Legend: ✅ full · ⚠️ partial / faked / unverified · ❌ not supported.
 > for flags, min versions, and closing approaches.
 >
 > **[#830](https://github.com/corveil/crow/issues/830) (Codex) landed** — the
-> Codex cells above now reflect shipped state: `resume --last`, bounded
+> Codex cells above now reflect shipped state: resume on restart (`resume
+> --last` then; by id since CROW-1542), bounded
 > `-a never -s workspace-write` on interactive `.job` launches, MCP mirror from
 > `~/.claude.json`, and
 > per-worktree **project-trust** seeding (`CodexTrustSeeder`). Review uses the
@@ -271,10 +272,17 @@ managed-terminal command needs hook/env prep.
   paste into. `crow recreate-terminal` keeps relaunching with `--continue`.
   See the persist re-check row below.
 - **Codex:** review/job sessions read their prompt file on first launch, then
-  resume with `codex resume --last` on restart; `.work` also relaunches with
-  `codex resume --last` rather than dropping into a bare TUI
+  resume on restart; `.work` also resumes rather than dropping into a bare TUI
   (`OpenAICodexAgent.autoLaunchCommand`, #830 — the earlier MVP no-resume pin is
-  retired). **Manager cold-start** uses `codex resume <id>` when Crow has
+  retired). **Restarts resume by id (CROW-1542):** `codex resume <id>`, where
+  the id is the session's recorded `harnessConversationID` (hook capture), else
+  the newest rollout whose `session_meta` has this worktree's `cwd`, is not a
+  subagent (`source` `{"subagent":…}` / `{"internal":…}`, a non-`user`
+  `thread_source`, `parent_thread_id`, or `session_id` ≠ `id`), carries this
+  launch's `model_provider`, and was created after the Crow session
+  (`CodexSessionThread`). With none, a fresh TUI, never `--last`: `--last` is
+  Codex's pick, and it reopened the Guardian auto-review subagent's thread in
+  two worktrees and another worktree's thread in a third. **Manager cold-start** uses `codex resume <id>` when Crow has
   captured the thread, never cwd-scoped `resume --last` (CROW-1281) — but only
   when the rollout's recorded `model_provider` matches the launch's; otherwise
   (or when it can't be read) a fresh TUI, because Codex 0.166 refuses a
@@ -283,10 +291,12 @@ managed-terminal command needs hook/env prep.
   by-id resume now *find* a thread recorded under another `model_provider` and
   open it read-only behind a `🔒` notice (`c continue in new chat · n start
   fresh · esc other chats`) with the composer disabled. A `crow send` there is
-  dropped, or fires a shortcut. `CodexStartupPromptWatcher` answers `n`, so a
-  `.work` / `.job` / `.review` restart or a `crow recreate-terminal` still lands
-  on a fresh composer, as on 0.166 (CROW-1425; see Startup prompts). The
-  Manager's provider gate still skips the notice when it can.
+  dropped, or fires a shortcut. Crow no longer runs `--last`, and every resume
+  it launches (Manager, `.work` / `.job` / `.review` restart, `crow
+  recreate-terminal`) drops a thread recorded under another provider before
+  launch (CROW-1409, CROW-1542), so it doesn't reach the notice.
+  `CodexStartupPromptWatcher` still answers `n` as the backstop when that gate
+  guesses wrong on 0.167 (CROW-1425; see Startup prompts).
   **Provider changes on ≥ 0.168.0 regress (CROW-1521).** The notice is gone
   for both directions Crow hits. A resume now loads the thread's *saved*
   provider and validates it first (`ConfigManager::load_for_resume`,
@@ -302,8 +312,8 @@ managed-terminal command needs hook/env prep.
   Bisected in a private tmux server on 0.167.1 (notice, both directions) and
   0.168.0 through 0.172.0. The Manager's by-id gate is unaffected (it already
   launches fresh on a mismatch). `-c features.tui_workspace=false` does not
-  help. The `resume --last` restarts need the same provider gate the Manager
-  has. That is a follow-up, not part of CROW-1521.
+  help. The `.work` / `.job` / `.review` restarts, which used `resume --last`,
+  got the same provider gate in CROW-1542 when they moved to resume by id.
 - **OpenCode:** review/job sessions run headless `opencode run "$prompt"` on
   first launch, then chain `; opencode --continue` to reopen the same session in
   the TUI on restart (`resumeTUICommand` / `firstLaunchChainedCommand`,
@@ -649,7 +659,7 @@ describes what the UI claims, not what Crow can do.
   Codex usage, not just Crow's), so it stays out.
   **`.review` approvals go to Codex's Auto-review reviewer (CROW-1406).** With
   `reviewAutoPermissionMode` on and Codex **≥ 0.166.0**, the review launch (fresh
-  and `resume --last`) carries root-level `-c approval_policy=on-request -c
+  and the `resume <id>` restart) carries root-level `-c approval_policy=on-request -c
   approvals_reviewer=auto_review -c sandbox_mode=workspace-write`
   (`OpenAICodexAgent.autoReviewConfigOverrides`). These are the same three keys
   Codex's own `--approve-for-me` sets. The model asks to run a `gh` call that
@@ -1289,8 +1299,9 @@ harness (CROW-439) — it's gated on the prompt-file convention, not on agent ki
   `.crow-review-prompt.md`) as the initial argv via
   `ShellLaunchArgs.evalPromptLaunch` — review inlines the `/crow-review-pr` skill
   body and runs interactively/human-gated, *not* `nil` (#830). `.work` launches
-  bare; restarts resume with `codex resume --last`
-  (`OpenAICodexAgent.autoLaunchCommand`).
+  bare; restarts resume the session's own thread with `codex resume <id>`, or
+  start fresh when it has none (`OpenAICodexAgent.autoLaunchCommand`,
+  `CodexSessionThread`, CROW-1542).
 - **OpenCode:** **run-then-`--continue`** — headless `opencode run "$prompt"`
   consumes the prompt reliably, then `; opencode --continue` opens the TUI with a
   fresh stdin so `crow send` keeps working (#547).
@@ -1350,7 +1361,7 @@ reproduced on 0.167.1 the same way, with two dummy providers (CROW-1425).
 |---|---|---|
 | **Update available** (`update_prompt.rs`). Default highlight is *Update now*, which runs `npm install -g @openai/codex` | `version.json` names a newer release, and **no prompt was passed on argv** (`lib.rs` skips it then). So it blocks Managers and every `resume`, not seeded launches | Suppressed by a per-run key: `-c check_for_update_on_startup=false` (`CodexStartupNotices.configOverrides`), on every Crow Codex launch: `OpenAICodexAgent` (all kinds, fresh and resume, Manager), `CodexLauncher` (handoff), `setup.sh` `launch_codex`. Verified: with a pending `9.9.9`, the bare launch shows the screen and the override opens straight to the composer. It also stops Codex's in-session "new version" notice |
 | **Model migration** (`model_migration.rs`, *"Meet GPT-6 Sol … 1. Try new model / 2. Use existing model"*) | The server's model catalog gives the current model an `upgrade`. Shown **with or without** a prompt on argv | **No key exists.** `startup_prompts.rs` skips it only when `notice.model_migrations[<current>] == <target>` (or for the two retired `hide_gpt5_1…` slugs). Both slugs come from the catalog fetched at startup, so no override can be written in advance (verified: `-c notice.model_migrations.crow-old=crow-new` suppresses only that exact pair). Crow reads the pane instead (`CodexStartupPromptWatcher`) and presses `2`, then Enter, which keeps the current model. Codex writes the ack to `config.toml` itself, as it would for the operator |
-| **Read-only provider notice** (0.167.x only: from 0.168.0 / 0.169.0 the resume exits instead, CROW-1521; `chatwidget/provider_error.rs`, openai/codex#58202). `🔒  Continue in a new chat` / *"This chat uses A, but Codex now uses B, so this chat is read-only."*, or `🔒  Model provider unavailable` / *"This chat uses model provider “crow-corveil”, which is no longer configured."*, over `c continue in new chat · n start fresh · esc other chats` | A resume (`resume --last` or by id) opens a thread recorded under a `model_provider` the launch can't continue. For Crow that means toggling `--codex-upstream` routing: on gives the mismatch title, off gives *unavailable*, because the per-run `crow-corveil` provider is gone. The composer is disabled, so typed text never lands. Letters other than `c` / `n` are dropped | **No key exists** (the provider comes from the thread). The watch presses `n` (*start fresh*), which reproduced on 0.167.1 as a clean composer with the launch's flags (`-a never -s workspace-write` included), the outcome 0.166 gave on its own. Not `c`, which fills the new composer with a draft of the old transcript that a later `crow send` would be appended to. The policy titles (`Model provider blocked by policy`, no `c` shortcut) are answered the same way |
+| **Read-only provider notice** (0.167.x only: from 0.168.0 / 0.169.0 the resume exits instead, CROW-1521; `chatwidget/provider_error.rs`, openai/codex#58202). `🔒  Continue in a new chat` / *"This chat uses A, but Codex now uses B, so this chat is read-only."*, or `🔒  Model provider unavailable` / *"This chat uses model provider “crow-corveil”, which is no longer configured."*, over `c continue in new chat · n start fresh · esc other chats` | A resume (by id; `resume --last` before CROW-1542) opens a thread recorded under a `model_provider` the launch can't continue. For Crow that means toggling `--codex-upstream` routing: on gives the mismatch title, off gives *unavailable*, because the per-run `crow-corveil` provider is gone. The composer is disabled, so typed text never lands. Letters other than `c` / `n` are dropped | **No key exists** (the provider comes from the thread). The watch presses `n` (*start fresh*), which reproduced on 0.167.1 as a clean composer with the launch's flags (`-a never -s workspace-write` included), the outcome 0.166 gave on its own. Not `c`, which fills the new composer with a draft of the old transcript that a later `crow send` would be appended to. The policy titles (`Model provider blocked by policy`, no `c` shortcut) are answered the same way |
 
 The watch is armed wherever a Codex launch is typed into a pane (grep the
 `armAgentStartupChecks` call sites, CROW-1527), keyed on the `check_for_update_on_startup` override
@@ -1496,15 +1507,14 @@ exhaustive, including the two Manager gateway writes noted below):
   stored terminal `command`, `config.toml` or `settings.local.json`. A Codex →
   Claude handoff builds a plain Claude command in a fresh pane (no Codex
   setting survives); Claude → Codex still clears the `ANTHROPIC_*` block. Off by
-  default; through 0.166 `resume --last` is provider-filtered (it opens fresh,
-  it doesn't error), so toggling routing makes the next `.work` restart open a
-  fresh thread. From 0.167.0 it finds the other provider's thread and opens it
-  read-only behind a `🔒` notice; the startup-prompt watch answers `n` (start
-  fresh), so the restart still opens a fresh thread (CROW-1425). Resume by id is
-  provider-checked too, and on 0.166 it *errors* on a mismatch, so a Codex
-  Manager whose stored thread was recorded under another provider launches a
-  fresh TUI instead (#1409). On 0.167 by id shows the same notice, and the
-  watch covers it if the gate guesses wrong.
+  default. Resume by id is provider-checked: on 0.166 it *errors* on a
+  mismatch, on 0.167 it opens a read-only `🔒` notice (the startup-prompt watch
+  answers `n`, CROW-1425), and from 0.168 it exits to the shell (CROW-1521). So
+  Crow resumes a thread only when it was recorded under the launch's provider:
+  a Codex Manager whose stored thread wasn't launches a fresh TUI (#1409), and a
+  `.work` / `.job` / `.review` restart picks an older same-provider thread in
+  its worktree or starts fresh (CROW-1542). Toggling routing therefore makes
+  the next restart open a fresh thread.
 - **OTEL telemetry env** — `AgentLaunch.prepareAgentLaunchText` prepends the
   `OTEL_*` exporter vars, gated on `agent.kind == .claudeCode` (Codex has no OTLP
   equivalent).
@@ -1737,7 +1747,7 @@ against current upstream CLIs.
 | Codex Auto-review reviewer on `.review` (`-c approval_policy=on-request -c approvals_reviewer=auto_review -c sandbox_mode=workspace-write`) | codex-cli **0.166.0** (gate `CodexVersionProbe.minimumAutoReviewVersion`; `ApprovalsReviewer` in `protocol/src/config_types.rs` takes `auto_review` with `guardian_subagent` as an alias; `routes_approval_policy_to_guardian` needs `OnRequest`/`Granular`) | `OpenAICodexAgent.autoReviewConfigOverrides` / `shouldStripCodexReviewClone` | 2026-11-11 (CROW-1406) — **wired**. Source read at `rust-v0.166.0` plus a private-tmux probe (`/status` = "Workspace (Approve for me)", fresh and `resume --last`, over a persisted `never`/`user`/`danger-full-access` user config). Two startup screens remain on a review clone: folder trust (once per clone dir) and "Hooks need review" for Crow's own per-session `.codex/hooks.json` once the folder is trusted. Re-check whether a Codex release adds a way past folder trust that does not load project config. Re-check that `--approve-for-me` still expands to these three keys, and whether the minimum can drop below 0.166.0 |
 | Codex `config.toml` hook key renamed `codex_hooks` → `hooks` | Codex **v0.139.0+** | `CodexHookConfigWriter.installGlobalTomlConfig` | 2026-07-24 |
 | Codex startup prompts: `check_for_update_on_startup=false` hides the update screen; the model-migration screen has no key, so the pane watch answers *Use existing model* by its exact bottom rows | codex-cli **0.166.0** (`rust-v0.166.0`: `updates.rs`, `app/startup_prompts.rs`, `model_migration.rs`) | `CodexStartupNotices` / `CodexStartupPromptWatcher` / `setup.sh` `launch_codex` | 2026-11-25 (CROW-1521, codex-cli **0.172.0**: labels, hint and update suppression unchanged, inline, TUI workspace on; first verified 2026-11-05, CROW-1410). Re-check on each bump: the option labels, the `enter/esc confirm` hint, and whether a generic `notice.*` hide key has appeared (then prefer it to the watch) |
-| Codex 0.167 cross-provider resume: `resume --last` (and by id) opens another provider's thread read-only behind a `🔒` notice; the pane watch answers `n` (start fresh) by the notice's footer + title | codex-cli **0.167.0** (openai/codex#58202, `chatwidget/provider_error.rs`); reproduced on **0.167.1** | `CodexStartupNotices` (`providerNoticeTitles`, footer) / `CodexStartupPromptWatcher` | 2026-11-25 (CROW-1521) — **regressed on ≥ 0.168.0**: the notice no longer appears. Routing on fails from 0.168.0 ("Cannot change this thread's model provider"), routing off from 0.169.0 (`modelProviderNotConfigured`); Codex exits 0 to the shell (`ConfigManager::load_for_resume`). The watch still covers 0.167.x; ≥ 0.168 needs a provider gate on `resume --last` (follow-up). First verified 2026-11-11 (CROW-1425). Re-check on each bump: the three titles, the `c continue in new chat · n start fresh · esc other chats` hint and that `n` still starts fresh without Enter, and whether `resume --last` regains provider filtering (then the watch is only a backstop) |
+| Codex 0.167 cross-provider resume: `resume --last` (and by id) opens another provider's thread read-only behind a `🔒` notice; the pane watch answers `n` (start fresh) by the notice's footer + title | codex-cli **0.167.0** (openai/codex#58202, `chatwidget/provider_error.rs`); reproduced on **0.167.1** | `CodexStartupNotices` (`providerNoticeTitles`, footer) / `CodexStartupPromptWatcher` | 2026-11-25 (CROW-1521) — **regressed on ≥ 0.168.0**: the notice no longer appears. Routing on fails from 0.168.0 ("Cannot change this thread's model provider"), routing off from 0.169.0 (`modelProviderNotConfigured`); Codex exits 0 to the shell (`ConfigManager::load_for_resume`). The watch still covers 0.167.x. ≥ 0.168 is covered by the provider gate: since CROW-1542 `.work` / `.job` / `.review` restarts resume by id under the same gate as the Manager (CROW-1409) and no longer run `--last`. First verified 2026-11-11 (CROW-1425). Re-check on each bump: the three titles, the `c continue in new chat · n start fresh · esc other chats` hint and that `n` still starts fresh without Enter, and that the by-id provider gate still keeps Crow's launches off the notice (the watch is the backstop) |
 | Codex reuses Claude's hook engine (`ClaudeHooksEngine`, byte-compatible schemas) | verified against **codex 0.123.0** | `CodexSignalSource` | 2026-07-24 |
 | Claude background-recap subagent must not elevate state | Claude Code **≥ 2.1.108** (`awaySummaryEnabled`) | `ClaudeHookSignalSource` | 2026-07-24 |
 | Claude auto-mode extra-workdir Read prompt can stall unattended sessions; no honest pre-answer | Claude Code **≥ 2.1.257** (`permissions.blockReadsOutsideWorkingDirectories` is a *block*, not a skip) | `ClaudeLaunchArgs` | 2026-09-02 (CROW-1176) — changelog-specified for `--permission-mode auto`. Working dirs = launch cwd + `--add-dir` + `permissions.additionalDirectories`. Crow worktree / review clone / Manager `{devRoot}` each have a different outside-set (sibling checkouts, `$TMPDIR`, `$HOME` for `gh` creds). No per-launch allow; `--dangerously-skip-permissions` / `bypassPermissions` would also drop the same-release Containment Escape rule (brittle-reject). `skipAutoPermissionPrompt` is a different notice. Installed probe binary was **2.1.232** (below the pin) so a live Crow-tmux PTY pass on ≥ 2.1.257 remains a human re-check. `--permission-prompts none` (2.1.259) is **not** that allow: it is deny-not-allow and print-mode only — declined CROW-1215 (next row). **Re-checked 2026-11-25 (CROW-1523) on 2.1.332** against 2.1.327's working-directory and `blockReadsOutsideWorkingDirectories` changes. A private-tmux PTY pass ran from a `.job` worktree, a review clone and the Manager `{devRoot}`, with hooks off. Under Crow's defaults, every outside Read (sibling checkout, `$TMPDIR`, `$HOME`), outside `cat`, `git -C <sibling>` and `$TMPDIR` Write was accepted: no ask, no deny. The prompt is **once per host**: the binary gates it on `~/.claude.json` `hasSeenAutoModeOutsideReadPrompt`, and its block choice persists `blockReadsOutsideWorkingDirectories: true` to `~/.claude/settings.json`. The first-time dialog wasn't redrawn live: the flag was already set here, and a fresh `CLAUDE_CONFIG_DIR` isn't signed in. With the block setting on, Read-tool calls outside are **denied** (the Manager's scaffolded `Read` allow doesn't help), and Bash naming an outside path gets an **ask** even over an allow rule. That is a stall for unattended sessions. Crow now warns at launch when the setting is on (`ClaudeOutsideReadsBlock`, `claudeOutsideReadsBlocked` notification, [#1527](https://github.com/corveil/crow/issues/1527)); it never changes it. Re-check if a release changes the one-time gate or the block choice, or if a Bash ask under the block setting becomes a denial |

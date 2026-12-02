@@ -10,8 +10,12 @@ import Testing
 @Suite("Codex Auto-review on .review")
 struct CodexAutoReviewTests {
 
-    private static let gated = OpenAICodexAgent(autoReviewSupported: true)
-    private static let ungated = OpenAICodexAgent()
+    /// No rollout tree, so a restart never reads the real `~/.codex`
+    /// (CROW-1542); with no thread to resume it relaunches fresh.
+    private static let noRollouts = CodexThreadProviders(
+        recorded: { _ in nil }, configured: { "openai" })
+    private static let gated = OpenAICodexAgent(threadProviders: noRollouts, autoReviewSupported: true)
+    private static let ungated = OpenAICodexAgent(threadProviders: noRollouts)
 
     private static func review(dispatched: Bool) -> Session {
         var session = Session(name: "review", kind: .review, agentKind: .codex)
@@ -59,10 +63,12 @@ struct CodexAutoReviewTests {
     }
 
     @Test func reviewResumeCarriesReviewerAheadOfTheSubcommand() {
-        // Root-level `-c`, before `resume`, the same place the gateway route goes.
+        // Root-level `-c`, before `resume`, the same place the gateway route
+        // goes. The by-id resume form is pinned in `CodexSessionThreadTests`;
+        // with no thread the restart is fresh and keeps the same prefix.
         let cmd = Self.launch(Self.gated, Self.review(dispatched: true), auto: true)
         #expect(cmd.hasSuffix(
-            "codex\(CodexStartupNotices.configOverrides)\(OpenAICodexAgent.autoReviewConfigOverrides) resume --last \(OpenAICodexAgent.inlineRenderingFlag)\n"))
+            "codex\(CodexStartupNotices.configOverrides)\(OpenAICodexAgent.autoReviewConfigOverrides) \(OpenAICodexAgent.inlineRenderingFlag)\n"))
     }
 
     @Test func autoPermissionOffKeepsTheHumanGatedReview() {
@@ -89,7 +95,7 @@ struct CodexAutoReviewTests {
         let route = CodexGatewayArgs.Route(baseURL: "https://gw.example/v1", upstream: "openai_api")
         let cmd = Self.launch(Self.gated, Self.review(dispatched: true), auto: true, gatewayRoute: route)
         let gateway = CodexGatewayArgs.configOverrides(route)
-        #expect(cmd.contains(gateway + OpenAICodexAgent.autoReviewConfigOverrides + " resume --last"))
+        #expect(cmd.contains(gateway + OpenAICodexAgent.autoReviewConfigOverrides + " " + OpenAICodexAgent.inlineRenderingFlag))
     }
 
     // MARK: - Other kinds never take the reviewer

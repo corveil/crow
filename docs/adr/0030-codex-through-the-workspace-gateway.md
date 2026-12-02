@@ -137,7 +137,9 @@ fresh TUI and logs one line naming both providers (`CodexThreadProvider`).
 `resume --last` (`.work` / `.job` / `.review` restarts) is unchanged and still
 behaves as force 2 says on 0.166.0: it skips another provider's thread and opens
 a fresh TUI rather than erroring (same scratch setup). The restart-continuity
-consequence above still applies to those paths.
+consequence above still applies to those paths. *(Superseded for those
+restarts by CROW-1542: they resume by id, through the same provider gate, and
+never run `resume --last`. See the ADR 0028 amendment.)*
 
 ### Amendment — CROW-1425 (2026-11-11): Codex 0.167 resumes across providers
 

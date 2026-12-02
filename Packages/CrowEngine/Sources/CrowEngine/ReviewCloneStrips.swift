@@ -21,7 +21,7 @@ extension ReviewSessionController {
     /// clone dir, and the dir is reused for every review of that PR. After that,
     /// the review skill's `gh pr checkout` (or a head-advancing re-review)
     /// restores the PR head's `.codex/config.toml`, and a warm `crowd` restart's
-    /// `resume --last` would load it. Crow's per-launch `-c` keys outrank the
+    /// `resume` would load it. Crow's per-launch `-c` keys outrank the
     /// project layer for the keys they set, but not for the ones they leave
     /// alone. A hostile `[auto_review] policy` / `extra_policy` /
     /// `experimental_policy_template` would rewrite the Auto-review reviewer's

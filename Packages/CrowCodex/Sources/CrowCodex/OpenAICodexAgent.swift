@@ -8,9 +8,10 @@ import CrowCore
 /// once `CodexVersionProbe` has run) and no `--rc` launch flag (remote driving
 /// is the shared `crow send` paste path; see `supportsRemoteControl`).
 ///
-/// `codex` 0.141.0 closed the early-MVP gaps (#830): restarts now `codex
-/// resume --last` (cwd-scoped by default — `--all` is what disables cwd
-/// filtering), unattended `.job` sessions launch the interactive TUI with
+/// `codex` 0.141.0 closed the early-MVP gaps (#830): restarts resume the
+/// session's own thread by id (`codex resume <id>`, picked by
+/// `CodexSessionThread`, CROW-1542; it was `resume --last` until that
+/// reopened subagent and other-worktree threads), unattended `.job` sessions launch the interactive TUI with
 /// approval off and the sandbox bounded (`codex -a never -s workspace-write
 /// "$(cat …)"`) — deliberately *not* headless `codex exec`, which is one-shot
 /// and would drop a multi-prompt job's typed follow-ups into the shell — and
@@ -108,7 +109,7 @@ public struct OpenAICodexAgent: CodingAgent {
     ///   Codex's `Interrupt` hook to `.waiting` (CROW-1177), so a tripped
     ///   breaker can't look like a finished review.
     ///
-    /// Root-level, so they reach `resume --last` the same way the gateway
+    /// Root-level, so they reach `resume <id>` the same way the gateway
     /// overrides do. Per-launch `-c` outranks the user's and the project's
     /// `config.toml`, so the user's global Codex config is never written. Only
     /// managed requirements (an organization policy) outrank it.
@@ -132,9 +133,10 @@ public struct OpenAICodexAgent: CodingAgent {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/codex").path,
     ]
 
-    /// How a Manager launch learns which provider its stored thread was
-    /// recorded under and which one it will use (CROW-1409). Live reads
-    /// `$CODEX_HOME`; tests inject fixed answers.
+    /// How a launch learns which provider a stored thread was recorded under,
+    /// which one it will use (CROW-1409), and where the rollouts a restart
+    /// picks its thread from live (CROW-1542). Live reads `$CODEX_HOME`; tests
+    /// inject fixed answers and a scratch sessions dir.
     public let threadProviders: CodexThreadProviders
 
     public init(
@@ -181,39 +183,40 @@ public struct OpenAICodexAgent: CodingAgent {
         let codexPath = Self.launchPrefix(binary: launchBinary(), gatewayRoute: gatewayRoute)
         // CROW-1319: render inline on every path (see `inlineRenderingFlag`).
         // A fresh launch takes the flag after the binary; a resume takes it
-        // after `resume --last`, whose arguments flatten Codex's TUI options.
+        // after `resume <id>`, whose arguments flatten Codex's TUI options.
         let codex = "\(codexPath) \(Self.inlineRenderingFlag)"
-        let resumeLast = "\(codexPath) resume --last \(Self.inlineRenderingFlag)"
+        // CROW-1542: a restart resumes the session's own thread by id, never
+        // `resume --last`. `--last` is Codex's pick (the cwd's most recently
+        // updated thread) and reopened the Guardian auto-review subagent's
+        // thread, or a thread recorded for another worktree. With no eligible
+        // thread the restart starts fresh. Computed only on restart branches.
+        func relaunch(_ prefix: String) -> String {
+            guard let id = sessionThreadID(
+                session: session, worktreePath: worktreePath, gatewayRoute: gatewayRoute)
+            else { return "\(prefix) \(Self.inlineRenderingFlag)" }
+            return "\(prefix) resume \(Self.shellQuoted(id)) \(Self.inlineRenderingFlag)"
+        }
 
         switch session.kind {
         case .work:
             // App-restart / terminal-recovery path (`autoLaunchCommand` only
             // fires for restored terminals — brand-new `.work` sessions are
             // seeded by `launch_codex` in `crow-workspace/setup.sh` via
-            // `--command`). Resume the most recent recorded thread instead of
-            // reopening a blank TUI (#830 — the "no `--continue` in MVP" pin is
-            // gone). `--last` is cwd-scoped (`--all` is the flag that *disables*
-            // cwd filtering), so it selects this worktree's own thread; and when
-            // no thread exists yet (fresh/pruned worktree, or Codex was opened
-            // but never took a turn) `codex resume --last` gracefully opens a new
-            // interactive TUI rather than erroring — verified against 0.141.0 in
-            // a pty, so no `|| codex` fallback is needed (#843 review round 3).
-            // Provider changes (routing toggled, CROW-1407): through 0.166,
-            // `--last` skipped a thread recorded under another `model_provider`
-            // and opened a fresh TUI. From 0.167.0 it finds that thread and
-            // opens it read-only behind a `🔒` notice waiting on `c` / `n` /
-            // `Esc`. The startup-prompt watch answers `n` (start fresh), so a
-            // restart still lands on a fresh composer (CROW-1425,
-            // `CodexStartupNotices`). This applies to the `.job` / `.review`
-            // restarts below as well. From 0.168.0 / 0.169.0 there is no
-            // notice: the resume errors and Codex exits 0 to the shell
-            // (CROW-1521; see `CodexThreadProvider`).
+            // `--command`). Resume this session's thread instead of reopening
+            // a blank TUI (#830 — the "no `--continue` in MVP" pin is gone).
+            // The thread is the recorded `harnessConversationID`, else the
+            // worktree's newest eligible rollout (same cwd, not a subagent,
+            // this launch's `model_provider`), else none and a fresh TUI
+            // (`CodexSessionThread`, CROW-1542). The provider check is the
+            // Manager's gate (CROW-1409): from 0.168.0 / 0.169.0 a
+            // cross-provider resume exits 0 to the shell (CROW-1521). This
+            // applies to the `.job` / `.review` restarts below as well.
             // No env prefix (Codex has no OTEL equivalent), and no `--rc` —
             // Codex ships no such flag, so `remoteControlEnabled` never changes
             // the launch text even though `supportsRemoteControl` is `true`
             // (the badge tracks the `crow send` paste path, CROW-1001).
             // Mirrors Claude's `--continue`.
-            return "\(resumeLast)\n"
+            return "\(relaunch(codexPath))\n"
         case .job:
             if !session.reviewPromptDispatched {
                 // First launch: feed `.crow-job-prompt.md` as the initial
@@ -251,17 +254,18 @@ public struct OpenAICodexAgent: CodingAgent {
                     prefix: codex,
                     promptPath: promptPath)
             }
-            // Subsequent restarts resume the prior thread — interactive, so
-            // plain `--last` (cwd-scoped) selects it. Carry the same bounded
+            // Subsequent restarts resume the prior thread by id (interactive;
+            // fresh when there is none, CROW-1542). Carry the same bounded
             // auto-permission flags when they're on, so an unattended job
             // resumed after a crowd/app restart doesn't stall at Codex's default
             // approval policy (#843 review round 4 — `codex resume` accepts
             // `-a`/`-s`). `.work` resumes without them (it isn't auto-driven);
             // `.review` carries its own reviewer keys instead (CROW-1406).
+            let restart = relaunch(codexPath)
             if autoPermissionMode {
-                return "\(resumeLast) -a never -s workspace-write\n"
+                return "\(restart) -a never -s workspace-write\n"
             }
-            return "\(resumeLast)\n"
+            return "\(restart)\n"
         case .review:
             // Review sessions inline `.crow-review-prompt.md` (the expanded
             // `/crow-review-pr` skill), exactly like Cursor/OpenCode — the skill
@@ -299,7 +303,7 @@ public struct OpenAICodexAgent: CodingAgent {
                     prefix: "\(codexPath)\(reviewer) \(Self.inlineRenderingFlag)",
                     promptPath: promptPath)
             }
-            return "\(codexPath)\(reviewer) resume --last \(Self.inlineRenderingFlag)\n"
+            return "\(relaunch("\(codexPath)\(reviewer)"))\n"
         case .manager:
             // Manager sessions never auto-launch an agent — Crow drives them
             // externally. Matches `CursorAgent`'s `.manager` contract.
@@ -400,8 +404,7 @@ public struct OpenAICodexAgent: CodingAgent {
         // startup-prompt watch answers it if the gate guesses wrong (CROW-1425).
         let codexPath = Self.launchPrefix(binary: launchBinary(), gatewayRoute: gatewayRoute)
         if let id = resumableThreadID(conversationID, gatewayRoute: gatewayRoute) {
-            let quoted = "'" + id.replacingOccurrences(of: "'", with: "'\\''") + "'"
-            return "\(codexPath) resume \(quoted) \(Self.inlineRenderingFlag)"
+            return "\(codexPath) resume \(Self.shellQuoted(id)) \(Self.inlineRenderingFlag)"
         }
         return "\(codexPath) \(Self.inlineRenderingFlag)"
     }
@@ -423,6 +426,25 @@ public struct OpenAICodexAgent: CodingAgent {
             return nil
         }
         return id
+    }
+
+    /// The thread a `.work` / `.job` / `.review` restart resumes, or nil for a
+    /// fresh thread (CROW-1542, `CodexSessionThread`). Nil too when no rollout
+    /// tree is configured (`threadProviders.sessionsDir`).
+    func sessionThreadID(
+        session: Session, worktreePath: String, gatewayRoute: CodexGatewayArgs.Route?
+    ) -> String? {
+        guard let sessionsDir = threadProviders.sessionsDir() else { return nil }
+        let provider = CodexThreadProvider.launchProvider(
+            route: gatewayRoute, configured: threadProviders.configured)
+        return CodexSessionThread.resumeID(
+            recorded: session.harnessConversationID, cwd: worktreePath,
+            notBefore: session.createdAt, provider: provider, sessionsDir: sessionsDir)
+    }
+
+    /// `'…'` for the shell, with embedded single quotes escaped.
+    static func shellQuoted(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     /// Codex TUI exposes `/rename` for the current thread (CROW-629).
