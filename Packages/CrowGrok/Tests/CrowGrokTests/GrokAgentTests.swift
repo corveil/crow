@@ -57,9 +57,11 @@ struct GrokAgentTests {
     }
 
     @Test func autoLaunchCommandIgnoresTelemetryAndRemoteControl() {
-        // Grok has no OTEL exporter and no `--rc` flag — remote control is
-        // `crow send` typing into the TUI. Toggling these must not change the
-        // work launch text.
+        // Grok has no OTEL exporter and no `--rc` flag. Remote control is
+        // `crow send` pasting into the TUI (`TerminalRouter.send`, a tmux
+        // `paste-buffer`, not stdin), and Grok 2.0's machine-global `/remote`
+        // is declined (CROW-1573). Toggling these must not change the work
+        // launch text.
         let session = Session(name: "test", agentKind: .grok)
         let cmd = agent.autoLaunchCommand(
             session: session,

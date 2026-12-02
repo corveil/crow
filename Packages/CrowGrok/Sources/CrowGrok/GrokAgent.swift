@@ -30,10 +30,13 @@ public struct GrokAgent: CodingAgent {
     /// Distinct from Claude's `"sparkles"`, Codex's `"terminal.fill"`,
     /// Cursor's `"cursorarrow.rays"`, and OpenCode's code-brackets glyph.
     public let iconSystemName: String = "bolt.fill"
-    /// TUI is remote-driven by `crow send`, so remote control is supported even
-    /// though the Phase-A adapter fakes it via stdin. Grok *does* have a native
-    /// ACP app-server (`grok agent serve` / `grok agent stdio`); wiring that as
-    /// real RC is deferred to Phase B (cf. Codex's experimental `remote-control`).
+    /// `true` because `crow send` drives the TUI: `TerminalRouter.send` is a tmux
+    /// `paste-buffer` + Enter into the pane, not stdin, and that still submits
+    /// on Grok Build 2.0.7. There is no native RC flag behind it. Grok 2.0's
+    /// `/remote` is declined because it targets the whole machine and persists
+    /// its enrollment in `GROK_HOME` (CROW-1573, the matrix's Remote control
+    /// section). Wiring the ACP agent server (`grok agent serve` /
+    /// `grok agent stdio`) as a structured channel is a separate, deferred item.
     public let supportsRemoteControl: Bool = true
     public let launchCommandToken: String = "grok"
     public let hookConfigWriter: any HookConfigWriter
