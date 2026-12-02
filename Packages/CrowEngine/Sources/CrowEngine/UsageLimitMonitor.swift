@@ -121,9 +121,14 @@ public final class UsageLimitMonitor {
         self.io = io
     }
 
-    /// Run ``tick()`` every ``tickInterval`` until cancelled.
+    /// Read once now, then run ``tick()`` every ``tickInterval`` until
+    /// cancelled. The first pass is synchronous: after a `crowd` restart the
+    /// board poll's first refresh re-emits transitions for PRs that are
+    /// already failing, and auto-respond holds them only if the limit is
+    /// already known, so the daemon starts this before that poll.
     public func start() {
         loop?.cancel()
+        tick()
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(Self.tickInterval * 1_000_000_000))
@@ -146,6 +151,13 @@ public final class UsageLimitMonitor {
         }
         for session in live {
             check(session, now: now)
+        }
+        // A session handed off to another harness isn't limited by Codex's
+        // account any more.
+        for session in appState.sessions where session.agentKind != .codex {
+            if let state = appState.existingHookState(for: session.id), state.usageLimit != nil {
+                state.usageLimit = nil
+            }
         }
         // Sessions that went away (deleted, completed) keep nothing.
         let liveIDs = Set(live.map(\.id))
@@ -204,7 +216,9 @@ public final class UsageLimitMonitor {
 
         apply(reading, sessionID: session.id, state: state, now: now)
         settleInFlight(sessionID: session.id, state: state, rollout: rollout, now: now)
-        releaseIfDue(sessionID: session.id, terminalID: terminal.id, state: state, now: now)
+        releaseIfDue(
+            sessionID: session.id, terminalID: terminal.id, state: state,
+            limitIsOver: limitIsOver(reading, sessionID: session.id, now: now), now: now)
     }
 
     private enum Reading {
@@ -226,22 +240,35 @@ public final class UsageLimitMonitor {
             }
             probes[sessionID] = nil
             pickerDismissals[sessionID] = nil
-        case .limited(let limit):
+        case .limited(let reading):
             // Over already (a past turn's limit read back after a restart):
             // nothing to show. A live one that runs out is cleared in `check`.
-            if Self.isOver(limit, at: now) { return }
-            // Already applied (and maybe since cleared by a hook): keep the
-            // first reading, so a pane banner's time stays anchored to when
-            // it first appeared.
-            if let previous = lastApplied[sessionID], previous.isSameLimit(as: limit) { return }
+            if Self.isOver(reading, at: now) { return }
+            if let current = state.usageLimit, current.isSameLimit(as: reading) { return }
+            // A re-read of the limit already seen keeps the first reading, so
+            // a pane banner's time stays anchored to when it first appeared.
+            let previous = lastApplied[sessionID]
+            let isNew = previous.map { !$0.isSameLimit(as: reading) } ?? true
+            let limit = isNew ? reading : previous!
+            // A prompt the agent accepted after the limit was hit means it is
+            // running again (the rollout shows the new turn on the next pass).
+            // Anything else that cleared the limit (a relaunch, `SessionStart`,
+            // a late `PostToolUse`) leaves it in force: put it back. Codex runs
+            // `UserPromptSubmit` synchronously before the turn's request, so the
+            // limited turn's own prompt always lands before `detectedAt`.
+            if let prompted = state.lastPromptAt, prompted > limit.detectedAt { return }
             lastApplied[sessionID] = limit
-            probes[sessionID] = nil
-            pickerDismissals[sessionID] = nil
             state.usageLimit = limit
             state.activityState = .waiting
             state.lastToolActivity = nil
-            let until = limit.resetsAt.map { ISO8601DateFormatter().string(from: $0) } ?? "unknown"
-            CrowLog.info("[UsageLimit] session=\(sessionID.uuidString) at its usage limit (\(limit.source.rawValue)); resets \(until)")
+            if isNew {
+                probes[sessionID] = nil
+                pickerDismissals[sessionID] = nil
+                let until = limit.resetsAt.map { ISO8601DateFormatter().string(from: $0) } ?? "unknown"
+                CrowLog.info("[UsageLimit] session=\(sessionID.uuidString) at its usage limit (\(limit.source.rawValue)); resets \(until)")
+            } else {
+                CrowLog.info("[UsageLimit] session=\(sessionID.uuidString) still at its usage limit; restored after a clear")
+            }
         }
     }
 
@@ -275,9 +302,23 @@ public final class UsageLimitMonitor {
         }
     }
 
+    /// Whether this pass has positive evidence the limit is over: the agent
+    /// ran a later turn, or the limit's reset time passed. A cleared
+    /// ``SessionHookState/usageLimit`` alone is not evidence (a relaunch or a
+    /// `SessionStart` clears it too), and nothing read is not either.
+    private func limitIsOver(_ reading: Reading, sessionID: UUID, now: Date) -> Bool {
+        switch reading {
+        case .clear: return true
+        case .limited(let limit): return Self.isOver(lastApplied[sessionID] ?? limit, at: now)
+        case .none: return lastApplied[sessionID].map { Self.isOver($0, at: now) } ?? false
+        }
+    }
+
     /// Send the next held prompt once the limit is over (or a probe is due),
     /// the agent isn't mid-turn or blocked, and nothing is in flight.
-    private func releaseIfDue(sessionID: UUID, terminalID: UUID, state: SessionHookState, now: Date) {
+    private func releaseIfDue(
+        sessionID: UUID, terminalID: UUID, state: SessionHookState, limitIsOver: Bool, now: Date
+    ) {
         guard let autoRespond, autoRespond.hasHeldPrompts(sessionID: sessionID),
               autoRespond.inFlightDeliveredAt(sessionID: sessionID) == nil else { return }
         var probing = false
@@ -286,6 +327,8 @@ public final class UsageLimitMonitor {
             // set here is live: only a backoff probe may go.
             guard limit.resetsAt == nil, probeDue(sessionID: sessionID, limit: limit, now: now) else { return }
             probing = true
+        } else if !limitIsOver {
+            return
         }
         guard state.activityState != .working, state.pendingNotification == nil else { return }
 

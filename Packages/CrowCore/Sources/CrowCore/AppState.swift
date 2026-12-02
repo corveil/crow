@@ -1037,7 +1037,9 @@ public final class SessionHookState {
         lastToolActivity = nil
         hookEvents = []
         lastTopLevelStopAt = nil
-        usageLimit = nil
+        // `usageLimit` stays: the account is still limited after a relaunch
+        // (CROW-1541). The usage-limit monitor clears it on a new turn, at
+        // the reset time, or when the session leaves Codex.
         // Every caller relaunches the agent right after (CROW-1475).
         agentLaunchPending = true
         agentLaunchedAt = Date()

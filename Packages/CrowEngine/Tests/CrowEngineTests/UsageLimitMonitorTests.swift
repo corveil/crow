@@ -147,14 +147,77 @@ struct UsageLimitMonitorTests {
         #expect(f.state.usageLimit == nil)
     }
 
-    @Test func aHookClearIsNotUndoneByReReadingTheSameLimit() {
+    /// Review of #1581: a clear that proves nothing about the account (a
+    /// relaunch's reset, `SessionStart`, a late `PostToolUse`) must not let
+    /// the next pass paste a held prompt while the rollout still ends on the
+    /// limit. The limit is put back, and the prompt stays held.
+    @Test func aClearWithoutANewTurnIsRestoredAndKeepsHolding() {
         let f = fixture()
         f.monitor.tick()
-        // `hook-event` clears it on activity (e.g. UserPromptSubmit) before
-        // the rollout moves.
+        f.coordinator.handle([f.failingChecks()])
+        // What `resetForAgentRelaunch` / a `SessionStart` leave behind, with
+        // the limit cleared as the old hook handler did.
         f.state.usageLimit = nil
+        f.state.activityState = .idle
+        f.monitor.tick()
+        #expect(f.state.usageLimit?.resetsAt == Self.reset)
+        #expect(f.state.activityState == .waiting)
+        #expect(f.rig.delivered.isEmpty)
+        #expect(f.coordinator.held[f.session.id]?.count == 1)
+    }
+
+    @Test func aRelaunchKeepsTheLimit() {
+        let f = fixture()
+        f.monitor.tick()
+        f.state.resetForAgentRelaunch()
+        #expect(f.state.usageLimit != nil)
+    }
+
+    @Test func onlyANewTurnsHooksClearTheLimit() {
+        #expect(AgentUsageLimit.clearingHookEvents == ["UserPromptSubmit", "PreToolUse"])
+    }
+
+    @Test func aPromptAcceptedAfterTheLimitIsNotUndoneButHoldsUntilTheTurnShows() {
+        let f = fixture()
+        f.monitor.tick()
+        f.coordinator.handle([f.failingChecks()])
+        // The operator typed a prompt and Codex accepted it (`UserPromptSubmit`
+        // clears the limit) before the rollout shows the new turn.
+        f.state.lastPromptAt = Self.iso("2026-12-02T19:55:00Z")
+        f.state.usageLimit = nil
+        f.state.activityState = .done
+        f.rig.now = Self.iso("2026-12-02T19:55:05Z")
         f.monitor.tick()
         #expect(f.state.usageLimit == nil)
+        // Not proof the limit is over yet: nothing is sent.
+        #expect(f.rig.delivered.isEmpty)
+
+        // The new turn ran to completion: now the held prompt goes.
+        f.rig.rollout += "\n" + Self.turn(
+            "t2", startedAt: "2026-12-02T19:55:00Z", endedAt: "2026-12-02T19:56:00Z")
+        f.rig.now = Self.iso("2026-12-02T19:56:10Z")
+        f.monitor.tick()
+        #expect(f.rig.delivered.count == 1)
+    }
+
+    @Test func handingOffToAnotherHarnessClearsTheLimit() {
+        let f = fixture()
+        f.monitor.tick()
+        #expect(f.state.usageLimit != nil)
+        f.appState.sessions[0].agentKind = .claudeCode
+        f.monitor.tick()
+        #expect(f.state.usageLimit == nil)
+    }
+
+    /// Review of #1581: the first read happens in `start`, before the loop's
+    /// first sleep, so a restart's first board refresh is already held.
+    @Test func startReadsBeforeItsFirstSleep() {
+        let f = fixture()
+        f.monitor.start()
+        defer { f.monitor.stop() }
+        #expect(f.state.usageLimit != nil)
+        f.coordinator.handle([f.failingChecks()])
+        #expect(f.rig.delivered.isEmpty)
     }
 
     @Test func aPastLimitReadAfterARestartIsNotShown() {

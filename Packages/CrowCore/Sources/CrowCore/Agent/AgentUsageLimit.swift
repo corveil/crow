@@ -11,8 +11,9 @@ import Foundation
 /// first turn did. Crow records the limit here, shows it on the card instead
 /// of the hook state, and holds automated prompts until ``resetsAt``.
 ///
-/// Set by the engine's usage-limit monitor, cleared when the agent is active
-/// again (any hook that marks real activity) or when ``resetsAt`` passes.
+/// Set by the engine's usage-limit monitor, cleared when the agent starts a
+/// new turn (``clearingHookEvents``, or a newer turn in the transcript) or
+/// when ``resetsAt`` passes. A relaunch keeps it: the account is still limited.
 public struct AgentUsageLimit: Codable, Sendable, Equatable {
     /// Where the limit was read from.
     public enum Source: String, Codable, Sendable {
@@ -65,10 +66,12 @@ public struct AgentUsageLimit: Codable, Sendable, Equatable {
         source == other.source && turnID == other.turnID && message == other.message
     }
 
-    /// Hook events that prove the agent is running again, so the limit is
-    /// over even before ``resetsAt``. `UserPromptSubmit` counts: if the new
-    /// turn hits the limit too, the monitor reads it again within a tick.
+    /// Hook events that prove the agent started a new turn, so the limit is
+    /// over even before ``resetsAt``. If that turn hits the limit too, the
+    /// monitor reads it again within a tick. `SessionStart` (a relaunch or
+    /// resume), `Stop` and a late async `PostToolUse` prove nothing about the
+    /// account's limit, so they leave it set.
     public static let clearingHookEvents: Set<String> = [
-        "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionStart",
+        "UserPromptSubmit", "PreToolUse",
     ]
 }
