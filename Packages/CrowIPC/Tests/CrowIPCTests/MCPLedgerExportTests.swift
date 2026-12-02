@@ -171,6 +171,7 @@ struct MCPLedgerExportTests {
                 "todo-list", "todo-get",
                 "todo-add",
                 "send", "answer-question",
+                "set-status", "mark-in-review",
             ])
     }
 
@@ -181,14 +182,16 @@ struct MCPLedgerExportTests {
         // `answer-question` are `sessions:prompt` (CROW-1562), approved by ADR
         // 0019's "session writes over MCP" amendment (CROW-1561) with the
         // guards it decides: they reach an agent with dev-root permissions.
-        // The amendment's other writes (`create-manager`, `work-on-issue`,
-        // `start-review` under `sessions:spawn`, #1563; `set-status`,
-        // `mark-in-review` under `sessions:status`, #1564) each join this set
-        // in their own pull request, with their guards.
+        // `set-status` and `mark-in-review` are `sessions:status` (CROW-1564),
+        // approved by the same amendment for `active`, `paused` and `inReview`
+        // on work sessions only: `completed` and `archived` feed the retention
+        // reaper and stay out. The amendment's spawn writes (`create-manager`,
+        // `work-on-issue`, `start-review` under `sessions:spawn`, #1563) join
+        // this set in their own pull request, with their guards.
         let writes = Set(ParityLedger.rpcMethods.filter { $0.mcp.isExported && $0.isWrite }.map(\.method))
-        #expect(writes == ["todo-add", "answer-question", "send"])
+        #expect(writes == ["todo-add", "answer-question", "send", "set-status", "mark-in-review"])
         let writeScopes = Set(MCPScope.allCases.filter(\.isWrite))
-        #expect(writeScopes == [.todosWrite, .sessionsPrompt])
+        #expect(writeScopes == [.todosWrite, .sessionsPrompt, .sessionsStatus])
     }
 
     @Test("No MCP scope can change a session's MCP opt-out")

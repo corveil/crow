@@ -82,7 +82,8 @@
     body.appendChild(S.group('MCP access tokens'));
     body.appendChild(el('div', 'st-perm-status',
       'MCP for off-box clients at POST /mcp. Every scope reads except todos:write, which '
-      + 'only adds Scratch items, and sessions:prompt, which types into running agents: '
+      + 'only adds Scratch items, sessions:status, which moves work sessions between active, paused '
+      + 'and in review, and sessions:prompt, which types into running agents: '
       + 'mint that one with `crow mcp token mint`, and it must expire. transcripts:read reads what session agents said and did '
       + '(it can include file contents), so the "all" presets leave it out; pick it by name. '
       + 'Local clients need no token — '
@@ -147,6 +148,7 @@
       ['todos:read', 'todos:read only'],
       ['todos:read todos:write', 'todos:read + todos:write (add Scratch items)'],
       ['sessions:read transcripts:read', 'sessions:read + transcripts:read (what agents are doing)'],
+      ['sessions:read sessions:status', 'sessions:read + sessions:status (park or send to review)'],
       ['sessions:read board:read todos:read todos:write', 'all but transcripts:read, including todos:write'],
     ]) {
       const opt = el('option', null, label);

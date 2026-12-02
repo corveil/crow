@@ -187,7 +187,10 @@ public enum ParityLedger {
         .read("list-sessions", cli: "list-sessions", mcp: .read(scope: .sessionsRead)),
         .read("get-session", cli: "get-session", mcp: .read(scope: .sessionsRead)),
         .read("find-session", cli: "find-session"),
-        .write("set-status", cli: "set-status"),
+        // MCP `set_session_status` (CROW-1564): `active`, `paused` or `inReview`
+        // on a work session only, with the ADR 0019 CROW-1561 guards
+        // (`mcp_origin`). `completed` and `archived` stay out.
+        .write("set-status", cli: "set-status", mcp: .write(scope: .sessionsStatus)),
         .write("set-locked", cli: "set-locked"),
         // The per-session MCP opt-out (CROW-1562, ADR 0019 CROW-1561 3d). Never
         // `mcp:`: no MCP scope may change it, or a grant could unblock a session
@@ -217,7 +220,9 @@ public enum ParityLedger {
                 """),
 
         // Session lifecycle
-        .write("mark-in-review", cli: "mark-in-review"),
+        // MCP `set_session_status` with `move_ticket` (CROW-1564): also moves
+        // the ticket on the provider's board, with the same guards as `set-status`.
+        .write("mark-in-review", cli: "mark-in-review", mcp: .write(scope: .sessionsStatus)),
         .write("complete-session", cli: "complete-session"),
         .write("set-session-active", cli: "set-session-active"),
         .write("mark-issue-done", cli: "mark-issue-done"),

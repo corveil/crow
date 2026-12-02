@@ -642,7 +642,8 @@ could reach it.
   [#1465](https://github.com/corveil/crow/issues/1465) (OAuth),
   [#1491](https://github.com/corveil/crow/issues/1491) (`todos:write`) and
   [#1561](https://github.com/corveil/crow/issues/1561) (session writes, accepted;
-  `sessions:prompt` implemented by [#1562](https://github.com/corveil/crow/issues/1562))
+  `sessions:prompt` implemented by [#1562](https://github.com/corveil/crow/issues/1562),
+  `sessions:status` by [#1564](https://github.com/corveil/crow/issues/1564))
 - Related ADRs: [0002](./0002-unix-socket-cli-architecture.md) (the Unix socket and
   its trust model), [0007](./0007-linux-ci-swift.md) (why the export gate lives in
   `CrowIPC`), [0009](./0009-crowd-sole-authority-clients-only.md) (crowd is the sole

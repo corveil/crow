@@ -3,8 +3,8 @@ import CrowIPC
 import Foundation
 
 /// crowd's side of the ADR 0019 "session writes over MCP" guards (CROW-1561),
-/// built for `sessions:prompt` (CROW-1562) and meant for `sessions:spawn`
-/// (#1563) and `sessions:status` (#1564) too.
+/// built for `sessions:prompt` (CROW-1562), used by `sessions:status`
+/// (CROW-1564) and meant for `sessions:spawn` (#1563) too.
 ///
 /// An RPC enters its MCP mode when its params carry `mcp_origin`
 /// (``MCPWriteOrigin``), which only the MCP tool layer sets. Every guard then
@@ -13,7 +13,7 @@ import Foundation
 /// (marker, text rules, audit format, rate limiter, pane check) live in
 /// `CrowIPC/MCP/MCPWriteGuard.swift`; this file applies them to `AppState`.
 @MainActor
-enum EngineMCPGuard {
+public enum EngineMCPGuard {
 
     /// A guarded call crowd refused. The message reaches the MCP client as the
     /// tool's error text, and the audit line as its outcome.
@@ -189,6 +189,68 @@ enum EngineMCPGuard {
             guard let other = answer.other, AskUserQuestionPicker.cleanedOther(other) != nil else { return answer }
             return AskUserQuestionPicker.Answer(
                 selected: answer.selected, other: MCPRemoteMarker.mark(other, caller: caller))
+        }
+    }
+
+    // MARK: - set_session_status
+
+    /// What `set_session_status` may set (ADR 0019, CROW-1561 decision 2).
+    /// `completed` and `archived` are what the retention reaper deletes, so
+    /// setting one over MCP would schedule a deletion nobody can take back.
+    nonisolated static let mcpSettableStatuses: Set<SessionStatus> = [.active, .paused, .inReview]
+
+    /// `set-status` or `mark-in-review` in its MCP mode (`set_session_status`,
+    /// CROW-1564).
+    ///
+    /// Runs the guards, then `apply`, which is the RPC's ordinary write, and
+    /// writes one audit line either way. The guards: the session id and status
+    /// are well formed and the status is `active`, `paused` or `inReview`
+    /// (`mark-in-review` always means `inReview`); the target isn't a Manager,
+    /// the primary or any other, since a Manager has no board status; and
+    /// ``admit``'s checks (the session exists and the operator hasn't blocked it
+    /// from MCP writes). `sessions:status` has no rate limit, so ``admit``
+    /// spends nothing. Everything `apply` throws (a provider that couldn't move
+    /// the ticket, say) is audited as a refusal and reaches the caller as is.
+    public nonisolated static func setSessionStatus(
+        origin: MCPWriteOrigin,
+        rpc: String,
+        params: [String: JSONValue],
+        appState: AppState,
+        limiter: MCPRateLimiter = .shared,
+        apply: @Sendable (UUID, SessionStatus) async throws -> [String: JSONValue]
+    ) async throws -> [String: JSONValue] {
+        let sessionID = (params["session_id"]?.stringValue).flatMap(UUID.init(uuidString:))
+        let rawStatus = rpc == "mark-in-review" ? SessionStatus.inReview.rawValue : params["status"]?.stringValue
+        var extra: [(String, String)] = [("rpc", rpc), ("status", rawStatus ?? "-")]
+        do {
+            guard let sessionID else { throw RPCError.invalidParams("session_id required") }
+            guard let rawStatus, let status = SessionStatus(rawValue: rawStatus) else {
+                throw RPCError.invalidParams("status must be active, paused or inReview")
+            }
+            guard mcpSettableStatuses.contains(status) else {
+                throw Refusal(message:
+                    "set_session_status can't set \(status.rawValue): Crow deletes \(status.rawValue) sessions "
+                        + "after the retention period, so only the operator sets it.")
+            }
+            if sessionID == AppState.managerSessionID {
+                throw Refusal(message: "set_session_status can't change the primary Manager.")
+            }
+            try await MainActor.run {
+                let session = try admit(
+                    origin: origin, scope: .sessionsStatus, sessionID: sessionID,
+                    appState: appState, limiter: limiter)
+                if session.isManager {
+                    throw Refusal(message:
+                        "set_session_status can't change a Manager session (\(session.name)): Managers have no board status.")
+                }
+            }
+            let result = try await apply(sessionID, status)
+            if result["warning"] != nil { extra.append(("ticket", "not moved")) }
+            audit(origin, sessionID: sessionID, text: nil, outcome: "applied", extra: extra)
+            return result
+        } catch {
+            audit(origin, sessionID: sessionID, text: nil, outcome: refusedOutcome(error), extra: extra)
+            throw error
         }
     }
 }

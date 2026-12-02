@@ -133,6 +133,19 @@ struct MCPTokenRecordTests {
         }
     }
 
+    @Test("sessions:status is a write the consent page never ticks, served over stdio and mintable without expiry (CROW-1564)")
+    func sessionsStatusGuards() {
+        #expect(MCPScope.sessionsStatus.rawValue == "sessions:status")
+        #expect(MCPScope.parse("sessions:status") == .sessionsStatus)
+        #expect(MCPScope.sessionsStatus.isWrite)
+        #expect(MCPScope.sessionsStatus.requiresExplicitConsent)
+        // ADR 0019 CROW-1561 decision 1: no agent runs, so neither the expiry
+        // rule nor the stdio opt-in of the prompting scopes applies.
+        #expect(!MCPScope.sessionsStatus.requiresExpiry)
+        #expect(MCPScope.sessionsStatus.servedByDefaultOverStdio)
+        #expect(MCPScope.stdioDefault.contains(.sessionsStatus))
+    }
+
     @Test("A stored token keeps exactly its scopes: none gains transcripts:read")
     func storedTokensDoNotWiden() throws {
         let json = #"{"id":"6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11","name":"old","prefix":"abcd1234","hashB64":"aGFzaA==","scopes":["sessions:read"],"createdAt":0}"#

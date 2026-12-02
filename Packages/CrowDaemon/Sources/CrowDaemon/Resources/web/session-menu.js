@@ -129,13 +129,14 @@ function prUrlForSession(s) {
   return live && live.url ? live.url : null;
 }
 
-// The per-session MCP opt-out (CROW-1562): an MCP client holding
-// sessions:prompt can't type into a session with this set. Only here and
-// `crow set-mcp-writes-blocked` change it; no MCP tool can.
+// The per-session MCP opt-out (CROW-1562): with this set, no MCP client can
+// type into the session (sessions:prompt) or change its status
+// (sessions:status, CROW-1564). Only here and `crow set-mcp-writes-blocked`
+// change it; no MCP tool can.
 function mcpWritesMenuItem(s) {
   const blocked = !!s.mcp_writes_blocked;
   return {
-    label: blocked ? 'Allow MCP prompts' : 'Block MCP prompts',
+    label: blocked ? 'Allow MCP writes' : 'Block MCP writes',
     action: () => sessionAction('set-mcp-writes-blocked', s.id, { blocked: !blocked }),
   };
 }

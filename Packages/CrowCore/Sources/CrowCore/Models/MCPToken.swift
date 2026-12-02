@@ -4,10 +4,11 @@ import Foundation
 ///
 /// Deliberately coarse and deliberately short. Four scopes read: sessions, the
 /// ticket/review boards, the Scratch list, and what agents said and did
-/// (`transcripts:read`, CROW-1559). Two scopes write: `todos:write`, which adds
-/// a Scratch item and nothing else (CROW-1491), and `sessions:prompt`, which
-/// types into an agent that is already running (CROW-1562), each under its own
-/// ADR 0019 amendment. There is no `sessions:write`, no `todos:dispatch` and no
+/// (`transcripts:read`, CROW-1559). Three scopes write: `todos:write`, which
+/// adds a Scratch item and nothing else (CROW-1491), `sessions:prompt`, which
+/// types into an agent that is already running (CROW-1562), and
+/// `sessions:status`, which moves a session along the board (CROW-1564), each
+/// under its ADR 0019 amendment. There is no `sessions:write`, no `todos:dispatch` and no
 /// `admin` — not "not yet implemented" but *not defined*, so a token cannot name
 /// a capability the server might later grow into. Adding a scope, and above all
 /// a write scope, is a decision someone has to make in this file.
@@ -50,6 +51,18 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
     /// marker on the text, a per-grant rate limit, the session's MCP opt-out,
     /// and a check that the agent owns its pane.
     case sessionsPrompt = "sessions:prompt"
+    /// Move a work session between `active`, `paused` and `inReview`:
+    /// `set_session_status` (CROW-1564, ADR 0019 "session writes over MCP").
+    ///
+    /// Board state, not an agent: no text reaches one, so it is the same risk
+    /// class as capture. Still a write the consent page never ticks, and its own
+    /// scope, so a grant meant for tidying the board never also prompts. Two
+    /// side effects keep it from being "board state only": `inReview` with
+    /// `move_ticket` also moves the ticket on GitHub, GitLab or Jira, and the
+    /// tool refuses `completed` and `archived`, which schedule a deletion the
+    /// retention reaper can't undo. Served by `crow mcp serve` by default and
+    /// mintable without expiry; not rate limited, but every call is audited.
+    case sessionsStatus = "sessions:status"
 
     /// Whether holding this scope lets a caller change Crow. The consent page
     /// never pre-ticks a write scope, and `MCPLedgerExportTests` requires a write
@@ -57,7 +70,7 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
     public var isWrite: Bool {
         switch self {
         case .sessionsRead, .boardRead, .todosRead, .transcriptsRead: false
-        case .todosWrite, .sessionsPrompt: true
+        case .todosWrite, .sessionsPrompt, .sessionsStatus: true
         }
     }
 

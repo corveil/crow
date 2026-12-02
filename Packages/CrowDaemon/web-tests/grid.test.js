@@ -291,7 +291,7 @@ console.log('\ncontext menu Lock — completed review (CROW-1304):');
   check('work session still offers Lock', work.some((it) => it.label === 'Lock'));
   const workLabels = work.filter((it) => !it.sep).map((it) => it.label);
   eq('work menu labels are unchanged', workLabels, [
-    'Pin to grid', 'Set org goal…', 'Mark as Completed', 'Lock', 'Block MCP prompts', 'Switch agent…', 'Delete',
+    'Pin to grid', 'Set org goal…', 'Mark as Completed', 'Lock', 'Block MCP writes', 'Switch agent…', 'Delete',
   ]);
   const calls = [];
   T.rpc = (method, params) => { calls.push({ method, params }); return Promise.resolve({}); };
@@ -303,15 +303,15 @@ console.log('\ncontext menu Lock — completed review (CROW-1304):');
   ]);
 }
 
-console.log('\ncontext menu MCP prompts opt-out (CROW-1562):');
+console.log('\ncontext menu MCP writes opt-out (CROW-1562, CROW-1564):');
 {
   const T = load();
-  const mcpItem = (its) => its.find((it) => /MCP prompts$/.test(it.label));
+  const mcpItem = (its) => its.find((it) => /MCP writes$/.test(it.label));
   const work = T.sessionMenuItems(sess('w1', { kind: 'work', status: 'active' }));
-  check('work session offers Block MCP prompts', mcpItem(work)?.label === 'Block MCP prompts');
+  check('work session offers Block MCP writes', mcpItem(work)?.label === 'Block MCP writes');
   const blocked = T.sessionMenuItems(
     sess('w2', { kind: 'work', status: 'active', mcp_writes_blocked: true }));
-  check('blocked session offers Allow MCP prompts', mcpItem(blocked)?.label === 'Allow MCP prompts');
+  check('blocked session offers Allow MCP writes', mcpItem(blocked)?.label === 'Allow MCP writes');
   const review = T.sessionMenuItems(sess('r1', { kind: 'review', status: 'active' }));
   check('review session offers the switch', !!mcpItem(review));
   const extra = T.sessionMenuItems(sess('m2', { kind: 'manager', is_primary_manager: false }));
