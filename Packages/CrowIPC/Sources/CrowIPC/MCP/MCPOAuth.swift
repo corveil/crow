@@ -132,6 +132,116 @@ public enum MCPOAuth {
         return nil
     }
 
+    // MARK: - Consent origin
+
+    /// What a consent POST's browser headers say about where it came from.
+    public enum ConsentOrigin: Equatable, Sendable {
+        /// The headers prove the post came from Crow's own consent page.
+        case sameOrigin
+        /// The headers prove it came from somewhere else: refuse it.
+        case foreign
+        /// Neither. The caller applies its general origin rules (in `crowd`,
+        /// `WebSocketOriginGuard`), which also admit a native client that sends
+        /// no `Origin` at all.
+        case undecided
+    }
+
+    /// How a consent POST reached `crowd`, which decides how much its `Host` and
+    /// forwarded headers can be trusted.
+    public struct ConsentTransport: Equatable, Sendable {
+        /// The origin the browser loaded the consent page from, when the request
+        /// came through an HTTPS proxy on loopback (`X-Forwarded-For` present,
+        /// `X-Forwarded-Proto: https`); `nil` for a direct connection.
+        public let proxiedBrowserOrigin: MCPOAuthOrigin?
+        /// A direct connection from a loopback peer whose `Host` is a loopback
+        /// name (`127.0.0.1`, `localhost`, `::1`), any port.
+        public let isDirectLoopback: Bool
+
+        public init(proxiedBrowserOrigin: MCPOAuthOrigin?, isDirectLoopback: Bool) {
+            self.proxiedBrowserOrigin = proxiedBrowserOrigin
+            self.isDirectLoopback = isDirectLoopback
+        }
+
+        /// Classify a request from its headers and peer.
+        public init(
+            hostHeader: String?,
+            forwardedHost: String?,
+            forwardedFor: String?,
+            forwardedProto: String?,
+            peerIsLoopback: Bool
+        ) {
+            let proxied = peerIsLoopback
+                && MCPOAuth.firstListValue(forwardedFor) != nil
+                && MCPOAuth.firstListValue(forwardedProto)?.lowercased() == "https"
+            if proxied {
+                self.init(
+                    proxiedBrowserOrigin: MCPOAuthOrigin.browserOrigin(
+                        hostHeader: hostHeader, forwardedHost: forwardedHost,
+                        forwardedProto: forwardedProto, peerIsLoopback: peerIsLoopback),
+                    isDirectLoopback: false)
+            } else {
+                let direct = peerIsLoopback && MCPOAuth.firstListValue(forwardedFor) == nil
+                self.init(
+                    proxiedBrowserOrigin: nil,
+                    isDirectLoopback: direct && MCPOAuth.isLoopbackHostHeader(hostHeader))
+            }
+        }
+    }
+
+    /// Judge a consent POST by its `Origin` and `Sec-Fetch-Site` (CROW-1550).
+    ///
+    /// - A `Sec-Fetch-Site` of `cross-site` or `same-site` is foreign, whatever
+    ///   `Origin` says. Browsers set that header themselves and a page cannot.
+    /// - Through an HTTPS proxy, an `Origin` whose scheme and host (with any
+    ///   non-default port) equal the page's browser origin is same-origin. This
+    ///   is what admits a proxy that forwards `Host` but no `X-Forwarded-Host`,
+    ///   such as ngrok by default, which `WebSocketOriginGuard` cannot recognise.
+    /// - `Origin: null` with `Sec-Fetch-Site: same-origin` is same-origin through
+    ///   an HTTPS proxy, or on a direct connection whose `Host` is loopback.
+    ///   Chrome sends that pair for a form on a `no-referrer` page, which a tab
+    ///   opened before this fix still is. Anywhere else `null` is foreign: a
+    ///   sandboxed frame or a `data:` page sends it too.
+    /// - Anything else is undecided, so the caller's general rules decide.
+    ///
+    /// A direct connection's `Host` is never taken as the page's origin: a
+    /// browser that reached `crowd` under another name (DNS rebinding, or any
+    /// name that resolves to it) would otherwise pass. Through a proxy that
+    /// cannot happen, because the proxy serves only its own name, and a script
+    /// cannot add `X-Forwarded-*` to a form post or a no-cors request.
+    ///
+    /// The web password stays the real gate. This only keeps a foreign page from
+    /// spending password attempts and consent ids.
+    public static func consentOrigin(
+        origin: String?,
+        secFetchSite: String?,
+        transport: ConsentTransport
+    ) -> ConsentOrigin {
+        let site = secFetchSite?.trimmingCharacters(in: .whitespaces).lowercased()
+        if site == "cross-site" || site == "same-site" { return .foreign }
+        guard let origin = origin?.trimmingCharacters(in: .whitespaces), !origin.isEmpty else {
+            return .undecided
+        }
+        let trusted = transport.proxiedBrowserOrigin != nil || transport.isDirectLoopback
+        if origin.lowercased() == "null" {
+            return site == "same-origin" && trusted ? .sameOrigin : .foreign
+        }
+        if let expected = transport.proxiedBrowserOrigin,
+           let presented = MCPOAuthOrigin(originHeader: origin), presented == expected {
+            return .sameOrigin
+        }
+        return .undecided
+    }
+
+    /// Whether a `Host` header names a loopback host (`127.0.0.1`, `localhost`,
+    /// `::1`), with or without a port.
+    static func isLoopbackHostHeader(_ hostHeader: String?) -> Bool {
+        guard let raw = hostHeader?.trimmingCharacters(in: .whitespaces), !raw.isEmpty,
+              let host = URLComponents(string: "http://\(raw)")?.host?.lowercased()
+        else { return false }
+        let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return ["127.0.0.1", "localhost", "::1"].contains(bare)
+    }
+
     // MARK: - Form and query parsing
 
     /// Parse `application/x-www-form-urlencoded` (also used for query strings)
@@ -601,6 +711,47 @@ public struct MCPOAuthOrigin: Equatable, Sendable {
         }
         guard let host = hostHeader?.trimmingCharacters(in: .whitespaces), !host.isEmpty else { return nil }
         return MCPOAuthOrigin(scheme: "http", host: Self.strippingDefaultPort(host, scheme: "http"))
+    }
+
+    /// The origin a browser loaded Crow's pages from, which its `Origin` header
+    /// names on a same-origin form post (CROW-1550).
+    ///
+    /// This is `derive`'s origin, with one difference. A proxy that forwards
+    /// `Host` unchanged but adds no `X-Forwarded-Host` (ngrok's default) makes
+    /// `derive` fall back to `Host` with scheme `http`, while the browser is on
+    /// `https`. So when the peer is loopback, the scheme comes from
+    /// `X-Forwarded-Proto` here. Only the consent POST's origin check uses this;
+    /// the metadata keeps `derive`.
+    public static func browserOrigin(
+        hostHeader: String?,
+        forwardedHost: String?,
+        forwardedProto: String?,
+        peerIsLoopback: Bool
+    ) -> MCPOAuthOrigin? {
+        if peerIsLoopback, MCPOAuth.firstListValue(forwardedHost) == nil,
+           let proto = MCPOAuth.firstListValue(forwardedProto)?.lowercased(),
+           let host = hostHeader?.trimmingCharacters(in: .whitespaces), !host.isEmpty {
+            return MCPOAuthOrigin(scheme: proto, host: Self.strippingDefaultPort(host.lowercased(), scheme: proto))
+        }
+        return derive(
+            hostHeader: hostHeader, forwardedHost: forwardedHost,
+            forwardedProto: forwardedProto, peerIsLoopback: peerIsLoopback)
+    }
+
+    /// Parse a browser's `Origin` header (`scheme://host[:port]`), dropping a
+    /// default port so it compares equal to `derive`'s form. `nil` for `null`,
+    /// for anything with a path, userinfo, query or fragment, and for any scheme
+    /// but `http`/`https`.
+    public init?(originHeader: String) {
+        guard let components = URLComponents(string: originHeader.trimmingCharacters(in: .whitespaces)),
+              let scheme = components.scheme?.lowercased(),
+              var host = components.host?.lowercased(), !host.isEmpty,
+              components.user == nil, components.password == nil,
+              components.path.isEmpty, components.query == nil, components.fragment == nil
+        else { return nil }
+        if host.contains(":") && !host.hasPrefix("[") { host = "[\(host)]" }
+        let withPort = components.port.map { "\(host):\($0)" } ?? host
+        self.init(scheme: scheme, host: Self.strippingDefaultPort(withPort, scheme: scheme))
     }
 
     public var origin: String { "\(scheme)://\(host)" }
