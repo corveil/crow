@@ -464,11 +464,66 @@ struct MCPOAuthRoutesTests {
     }
 
     private func viaNgrok(_ raw: TestClient, _ uri: String, method: HTTPRequest.Method,
-                          headers: HTTPFields, body: ByteBuffer? = nil) async throws -> TestClient.Response {
+                          headers: HTTPFields, body: ByteBuffer? = nil,
+                          authority: String = MCPOAuthRoutesTests.ngrokHost) async throws -> TestClient.Response {
         var headers = headers
         headers[.connection] = "keep-alive"
         return try await raw.execute(
-            TestClient.Request(uri, method: method, authority: Self.ngrokHost, headers: headers, body: body))
+            TestClient.Request(uri, method: method, authority: authority, headers: headers, body: body))
+    }
+
+    @Test("A direct connection under another Host (DNS rebinding) is refused, even same-origin with the password")
+    func directForeignHostRefused() async throws {
+        let devRoot = try tempDevRoot()
+        try await makeApp(devRoot: devRoot).test(.live) { client in
+            let clientID = try await register(client)
+            try await withNgrokConnection(client) { raw in
+                // No X-Forwarded-*: the browser reached crowd directly as evil.example.
+                let page = try await viaNgrok(
+                    raw, authorizeURI(clientID: clientID, pkce: makePKCE(), resource: "http://evil.example/mcp"),
+                    method: .get, headers: [:], authority: "evil.example")
+                #expect(page.status == .ok)
+                let pageBody = try #require(page.body)
+                let consent = try consentID(String(buffer: pageBody))
+                for origin in ["http://evil.example", "null"] {
+                    let submit = try await viaNgrok(
+                        raw, "/oauth/authorize", method: .post,
+                        headers: browserForm(
+                            origin: origin, fetchSite: "same-origin",
+                            base: [.contentType: "application/x-www-form-urlencoded"]),
+                        body: form(approvePairs(consent)), authority: "evil.example")
+                    #expect(submit.status == .forbidden, "\(origin)")
+                    #expect(submit.headers[.location] == nil, "\(origin)")
+                }
+            }
+        }
+    }
+
+    @Test("A direct local browser's Origin: null with Sec-Fetch-Site: same-origin is accepted")
+    func directLocalNullOriginAccepted() async throws {
+        let devRoot = try tempDevRoot()
+        try await makeApp(devRoot: devRoot).test(.live) { client in
+            let clientID = try await register(client)
+            // The live client sends Host: localhost and no forwarding headers.
+            let consent = try await client.execute(
+                uri: authorizeURI(clientID: clientID, pkce: makePKCE(), resource: "http://localhost/mcp"),
+                method: .get, headers: [:]
+            ) { response in
+                #expect(response.status == .ok)
+                return try consentID(String(buffer: response.body))
+            }
+            try await client.execute(
+                uri: "/oauth/authorize", method: .post,
+                headers: browserForm(
+                    origin: "null", fetchSite: "same-origin",
+                    base: [.contentType: "application/x-www-form-urlencoded"]),
+                body: form(approvePairs(consent))
+            ) { response in
+                #expect(response.status == .found)
+                let code = try query(response.headers[.location])["code"]
+                #expect(code?.isEmpty == false)
+            }
+        }
     }
 
     @Test("Through ngrok (Host, no X-Forwarded-Host), a browser's approval redirects with a code")
@@ -633,6 +688,10 @@ struct MCPOAuthRoutesTests {
             ) { response in
                 #expect(response.status == .ok)
                 #expect(response.headers[HTTPField.Name("referrer-policy")!] == "same-origin")
+                // A meta policy would replace the header's, so it must agree.
+                let html = String(buffer: response.body)
+                #expect(html.contains(#"<meta name="referrer" content="same-origin">"#))
+                #expect(!html.contains("no-referrer"))
             }
             // A wrong password re-shows the form: still same-origin.
             let consent = try await openConsent(client, clientID: clientID, pkce: pkce)
@@ -644,6 +703,7 @@ struct MCPOAuthRoutesTests {
             ) { response in
                 #expect(response.status == .forbidden)
                 #expect(response.headers[HTTPField.Name("referrer-policy")!] == "same-origin")
+                #expect(String(buffer: response.body).contains(#"<meta name="referrer" content="same-origin">"#))
             }
             // A refusal has no form.
             try await client.execute(
@@ -653,6 +713,7 @@ struct MCPOAuthRoutesTests {
             ) { response in
                 #expect(response.status == .forbidden)
                 #expect(response.headers[HTTPField.Name("referrer-policy")!] == "no-referrer")
+                #expect(String(buffer: response.body).contains(#"<meta name="referrer" content="no-referrer">"#))
             }
         }
     }

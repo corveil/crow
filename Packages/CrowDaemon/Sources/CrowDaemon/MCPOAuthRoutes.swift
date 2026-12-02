@@ -316,26 +316,29 @@ enum MCPOAuthRoutes {
     /// Whether a consent POST came from Crow's own consent page (CROW-1550).
     ///
     /// `MCPOAuth.consentOrigin` settles what a browser's headers prove: a
-    /// `Sec-Fetch-Site` of `cross-site` or `same-site` is refused; `Origin: null`
-    /// passes only with `Sec-Fetch-Site: same-origin`; an `Origin` equal to the
-    /// page's own origin passes, including behind a proxy that forwards `Host`
-    /// without `X-Forwarded-Host` (ngrok). Anything else falls to
-    /// `WebSocketOriginGuard`, unchanged, which still admits a native client with
-    /// no `Origin`, loopback origins and the `X-Forwarded-Host` match.
+    /// `Sec-Fetch-Site` of `cross-site` or `same-site` is refused. Through an
+    /// HTTPS proxy, an `Origin` equal to the page's own origin passes, including
+    /// a proxy that forwards `Host` without `X-Forwarded-Host` (ngrok).
+    /// `Origin: null` passes only with `Sec-Fetch-Site: same-origin`, and only
+    /// through such a proxy or on a direct connection with a loopback `Host`.
+    /// Anything else falls to `WebSocketOriginGuard`, unchanged, which still
+    /// admits a native client with no `Origin`, loopback origins, the bound host
+    /// and the `X-Forwarded-Host` match.
     static func consentPostIsSameOrigin(
         _ request: Request, _ context: CrowHTTPContext, boundHost: String
     ) -> Bool {
         let peerIsLoopback = WebAuthGuard.isLoopbackPeer(context.remoteAddress)
         let forwardedHost = request.headers[HTTPField.Name("x-forwarded-host")!]
-        let expected = MCPOAuthOrigin.browserOrigin(
+        let transport = MCPOAuth.ConsentTransport(
             hostHeader: request.head.authority,
             forwardedHost: forwardedHost,
+            forwardedFor: request.headers[HTTPField.Name("x-forwarded-for")!],
             forwardedProto: request.headers[HTTPField.Name("x-forwarded-proto")!],
             peerIsLoopback: peerIsLoopback)
         switch MCPOAuth.consentOrigin(
             origin: request.headers[.origin],
             secFetchSite: request.headers[HTTPField.Name("sec-fetch-site")!],
-            expected: expected) {
+            transport: transport) {
         case .sameOrigin:
             return true
         case .foreign:
@@ -413,7 +416,9 @@ enum MCPOAuthRoutes {
     /// `no-referrer`. Under `no-referrer` a browser sends `Origin: null` on the
     /// form's POST, even to its own origin, and the origin check could never tell
     /// the approval apart from a foreign one (CROW-1550). `same-origin` still
-    /// sends no referrer anywhere else, claude.ai included.
+    /// sends no referrer anywhere else, claude.ai included. The HTML's own
+    /// `<meta name="referrer">` (`MCPOAuthConsentPage`) says the same, because a
+    /// meta policy replaces the header's.
     private static func page(
         _ html: String, status: HTTPResponse.Status, redirectURI: String? = nil, isConsentForm: Bool = false
     ) -> Response {

@@ -88,7 +88,7 @@ public enum MCPOAuthConsentPage {
             <p class="hint">The read scopes cannot change Crow. Nothing here can send a prompt, start or stop a
             session, or change settings. Revoke access any time with
             <code>crow mcp token revoke</code> or Settings → Web access.</p>
-            """)
+            """, referrer: "same-origin")
     }
 
     /// The page shown when a web password has not been set. Consent is the only
@@ -136,14 +136,18 @@ public enum MCPOAuthConsentPage {
         }.joined()
     }
 
-    private static func page(title: String, body: String) -> String {
+    /// `referrer` is `same-origin` for the consent form and `no-referrer`
+    /// everywhere else. A `<meta name="referrer">` replaces the policy the
+    /// response header set, so it must agree with `MCPOAuthRoutes`: under
+    /// `no-referrer` a browser posts the form with `Origin: null` (CROW-1550).
+    private static func page(title: String, body: String, referrer: String = "no-referrer") -> String {
         """
         <!doctype html>
         <html lang="en">
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta name="referrer" content="no-referrer">
+        <meta name="referrer" content="\(referrer)">
         <title>\(escape(title))</title>
         <style>
         :root { color-scheme: light dark; --bg: #f6f6f4; --fg: #1d1d1b; --muted: #6b6b66; --card: #fff;

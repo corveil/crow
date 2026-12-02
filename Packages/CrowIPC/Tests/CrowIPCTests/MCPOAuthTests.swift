@@ -404,37 +404,100 @@ struct MCPOAuthTests {
         }
     }
 
-    @Test("Consent origin: same origin passes, foreign Origin is undecided, null needs Sec-Fetch-Site")
+    @Test("Consent transport: only an HTTPS proxy on loopback yields a browser origin")
+    func consentTransportClassification() throws {
+        let ngrok = MCPOAuth.ConsentTransport(
+            hostHeader: "abc123.ngrok-free.app", forwardedHost: nil, forwardedFor: "160.79.104.10",
+            forwardedProto: "https", peerIsLoopback: true)
+        #expect(ngrok.proxiedBrowserOrigin?.origin == "https://abc123.ngrok-free.app")
+        #expect(!ngrok.isDirectLoopback)
+        let funnel = MCPOAuth.ConsentTransport(
+            hostHeader: "127.0.0.1:8787", forwardedHost: "crow.example.ts.net", forwardedFor: "160.79.104.10",
+            forwardedProto: "https", peerIsLoopback: true)
+        #expect(funnel.proxiedBrowserOrigin?.origin == "https://crow.example.ts.net")
+        // A direct connection never trusts Host as the page's origin.
+        let rebound = MCPOAuth.ConsentTransport(
+            hostHeader: "evil.example", forwardedHost: nil, forwardedFor: nil, forwardedProto: nil,
+            peerIsLoopback: true)
+        #expect(rebound == MCPOAuth.ConsentTransport(proxiedBrowserOrigin: nil, isDirectLoopback: false))
+        // X-Forwarded-Proto alone (no X-Forwarded-For) is not a proxy.
+        let protoOnly = MCPOAuth.ConsentTransport(
+            hostHeader: "evil.example", forwardedHost: nil, forwardedFor: nil, forwardedProto: "https",
+            peerIsLoopback: true)
+        #expect(protoOnly.proxiedBrowserOrigin == nil)
+        // Forwarded headers from a remote peer are ignored.
+        let remote = MCPOAuth.ConsentTransport(
+            hostHeader: "abc123.ngrok-free.app", forwardedHost: nil, forwardedFor: "1.2.3.4",
+            forwardedProto: "https", peerIsLoopback: false)
+        #expect(remote == MCPOAuth.ConsentTransport(proxiedBrowserOrigin: nil, isDirectLoopback: false))
+        // A plain-http proxy is not trusted either.
+        let plainProxy = MCPOAuth.ConsentTransport(
+            hostHeader: "abc123.ngrok-free.app", forwardedHost: nil, forwardedFor: "1.2.3.4",
+            forwardedProto: "http", peerIsLoopback: true)
+        #expect(plainProxy.proxiedBrowserOrigin == nil && !plainProxy.isDirectLoopback)
+        // A direct local browser.
+        for host in ["127.0.0.1:8787", "localhost:8787", "localhost", "[::1]:8787", "LOCALHOST:8787"] {
+            let local = MCPOAuth.ConsentTransport(
+                hostHeader: host, forwardedHost: nil, forwardedFor: nil, forwardedProto: nil, peerIsLoopback: true)
+            #expect(local.isDirectLoopback, "\(host)")
+        }
+        let localFromRemote = MCPOAuth.ConsentTransport(
+            hostHeader: "127.0.0.1:8787", forwardedHost: nil, forwardedFor: nil, forwardedProto: nil,
+            peerIsLoopback: false)
+        #expect(!localFromRemote.isDirectLoopback)
+    }
+
+    @Test("Consent origin: proxied page origin or null+same-origin pass; a direct Host proves nothing")
     func consentOriginVerdicts() throws {
         let expected = try #require(MCPOAuthOrigin(scheme: "https", host: "abc123.ngrok-free.app"))
-        func verdict(_ origin: String?, _ site: String?) -> MCPOAuth.ConsentOrigin {
-            MCPOAuth.consentOrigin(origin: origin, secFetchSite: site, expected: expected)
+        let proxied = MCPOAuth.ConsentTransport(proxiedBrowserOrigin: expected, isDirectLoopback: false)
+        let local = MCPOAuth.ConsentTransport(proxiedBrowserOrigin: nil, isDirectLoopback: true)
+        let direct = MCPOAuth.ConsentTransport(proxiedBrowserOrigin: nil, isDirectLoopback: false)
+        func verdict(_ origin: String?, _ site: String?,
+                     _ transport: MCPOAuth.ConsentTransport) -> MCPOAuth.ConsentOrigin {
+            MCPOAuth.consentOrigin(origin: origin, secFetchSite: site, transport: transport)
         }
-        // A browser on the consent page.
-        #expect(verdict("https://abc123.ngrok-free.app", "same-origin") == .sameOrigin)
-        #expect(verdict("https://abc123.ngrok-free.app", nil) == .sameOrigin)
-        #expect(verdict("https://abc123.ngrok-free.app:443", "same-origin") == .sameOrigin)
-        // Chrome on a no-referrer page: null plus same-origin.
-        #expect(verdict("null", "same-origin") == .sameOrigin)
-        #expect(verdict("null", nil) == .foreign)
-        #expect(verdict("null", "none") == .foreign)
-        #expect(verdict("null", "cross-site") == .foreign)
+        // A browser on the consent page, through the proxy.
+        #expect(verdict("https://abc123.ngrok-free.app", "same-origin", proxied) == .sameOrigin)
+        #expect(verdict("https://abc123.ngrok-free.app", nil, proxied) == .sameOrigin)
+        #expect(verdict("https://abc123.ngrok-free.app:443", "same-origin", proxied) == .sameOrigin)
+        // Chrome on a no-referrer page: null plus same-origin, proxied or local.
+        #expect(verdict("null", "same-origin", proxied) == .sameOrigin)
+        #expect(verdict("null", "same-origin", local) == .sameOrigin)
+        #expect(verdict("null", nil, proxied) == .foreign)
+        #expect(verdict("null", "none", local) == .foreign)
+        #expect(verdict("null", "cross-site", proxied) == .foreign)
+        // A direct connection under another name (DNS rebinding): null is
+        // refused, and a matching-looking Origin is left to the guard.
+        #expect(verdict("null", "same-origin", direct) == .foreign)
+        #expect(verdict("http://evil.example", "same-origin", direct) == .undecided)
+        #expect(verdict("http://127.0.0.1:8787", "same-origin", local) == .undecided)
         // Sec-Fetch-Site cross-site / same-site loses, whatever the Origin.
-        #expect(verdict("https://abc123.ngrok-free.app", "cross-site") == .foreign)
-        #expect(verdict("https://abc123.ngrok-free.app", "same-site") == .foreign)
-        #expect(verdict(nil, "cross-site") == .foreign)
+        #expect(verdict("https://abc123.ngrok-free.app", "cross-site", proxied) == .foreign)
+        #expect(verdict("https://abc123.ngrok-free.app", "same-site", proxied) == .foreign)
+        #expect(verdict(nil, "cross-site", local) == .foreign)
         // A different scheme, host or port is not proven same-origin; the
         // daemon's general origin rules then decide (they refuse evil.example).
-        #expect(verdict("https://evil.example", "same-origin") == .undecided)
-        #expect(verdict("http://abc123.ngrok-free.app", nil) == .undecided)
-        #expect(verdict("https://abc123.ngrok-free.app:8443", nil) == .undecided)
-        #expect(verdict("https://abc123.ngrok-free.app.evil.example", nil) == .undecided)
+        #expect(verdict("https://evil.example", "same-origin", proxied) == .undecided)
+        #expect(verdict("http://abc123.ngrok-free.app", nil, proxied) == .undecided)
+        #expect(verdict("https://abc123.ngrok-free.app:8443", nil, proxied) == .undecided)
+        #expect(verdict("https://abc123.ngrok-free.app.evil.example", nil, proxied) == .undecided)
         // No Origin at all: a native client, left to the general rules.
-        #expect(verdict(nil, nil) == .undecided)
-        #expect(verdict("", "same-origin") == .undecided)
-        // With no public origin known, only null + same-origin is proven.
-        #expect(MCPOAuth.consentOrigin(origin: "https://abc123.ngrok-free.app", secFetchSite: nil, expected: nil)
-            == .undecided)
+        #expect(verdict(nil, nil, direct) == .undecided)
+        #expect(verdict("", "same-origin", proxied) == .undecided)
+    }
+
+    @Test("The consent form's meta referrer is same-origin; refusals stay no-referrer")
+    func consentPageMetaReferrer() throws {
+        guard case .valid(let request) = authorize(["scope": "board:read"]) else {
+            Issue.record("expected valid"); return
+        }
+        let consent = MCPOAuthConsentPage.consent(request: request, consentID: "id")
+        #expect(consent.contains(#"<meta name="referrer" content="same-origin">"#))
+        #expect(!consent.contains("no-referrer"))
+        let refusal = MCPOAuthConsentPage.refusal(title: "No", message: "Nope")
+        #expect(refusal.contains(#"<meta name="referrer" content="no-referrer">"#))
+        #expect(MCPOAuthConsentPage.passwordRequired().contains(#"content="no-referrer""#))
     }
 
     @Test("The 401 challenge points at the protected-resource metadata")

@@ -146,40 +146,100 @@ public enum MCPOAuth {
         case undecided
     }
 
+    /// How a consent POST reached `crowd`, which decides how much its `Host` and
+    /// forwarded headers can be trusted.
+    public struct ConsentTransport: Equatable, Sendable {
+        /// The origin the browser loaded the consent page from, when the request
+        /// came through an HTTPS proxy on loopback (`X-Forwarded-For` present,
+        /// `X-Forwarded-Proto: https`); `nil` for a direct connection.
+        public let proxiedBrowserOrigin: MCPOAuthOrigin?
+        /// A direct connection from a loopback peer whose `Host` is a loopback
+        /// name (`127.0.0.1`, `localhost`, `::1`), any port.
+        public let isDirectLoopback: Bool
+
+        public init(proxiedBrowserOrigin: MCPOAuthOrigin?, isDirectLoopback: Bool) {
+            self.proxiedBrowserOrigin = proxiedBrowserOrigin
+            self.isDirectLoopback = isDirectLoopback
+        }
+
+        /// Classify a request from its headers and peer.
+        public init(
+            hostHeader: String?,
+            forwardedHost: String?,
+            forwardedFor: String?,
+            forwardedProto: String?,
+            peerIsLoopback: Bool
+        ) {
+            let proxied = peerIsLoopback
+                && MCPOAuth.firstListValue(forwardedFor) != nil
+                && MCPOAuth.firstListValue(forwardedProto)?.lowercased() == "https"
+            if proxied {
+                self.init(
+                    proxiedBrowserOrigin: MCPOAuthOrigin.browserOrigin(
+                        hostHeader: hostHeader, forwardedHost: forwardedHost,
+                        forwardedProto: forwardedProto, peerIsLoopback: peerIsLoopback),
+                    isDirectLoopback: false)
+            } else {
+                let direct = peerIsLoopback && MCPOAuth.firstListValue(forwardedFor) == nil
+                self.init(
+                    proxiedBrowserOrigin: nil,
+                    isDirectLoopback: direct && MCPOAuth.isLoopbackHostHeader(hostHeader))
+            }
+        }
+    }
+
     /// Judge a consent POST by its `Origin` and `Sec-Fetch-Site` (CROW-1550).
     ///
     /// - A `Sec-Fetch-Site` of `cross-site` or `same-site` is foreign, whatever
     ///   `Origin` says. Browsers set that header themselves and a page cannot.
-    /// - `Origin: null` is same-origin only with `Sec-Fetch-Site: same-origin`.
-    ///   Chrome sends exactly that pair for a form on a `Referrer-Policy:
-    ///   no-referrer` page, which the consent page was before this fix (and a tab
-    ///   opened before an upgrade still is). Without the header it is foreign: a
-    ///   sandboxed frame or a `data:` page sends `null` too.
-    /// - An `Origin` whose scheme and host (with any non-default port) equal
-    ///   `expected`, the origin the browser loaded the page from, is same-origin.
-    ///   This is what admits a proxy that forwards `Host` but no
-    ///   `X-Forwarded-Host`, such as ngrok by default.
-    /// - Anything else is undecided.
+    /// - Through an HTTPS proxy, an `Origin` whose scheme and host (with any
+    ///   non-default port) equal the page's browser origin is same-origin. This
+    ///   is what admits a proxy that forwards `Host` but no `X-Forwarded-Host`,
+    ///   such as ngrok by default, which `WebSocketOriginGuard` cannot recognise.
+    /// - `Origin: null` with `Sec-Fetch-Site: same-origin` is same-origin through
+    ///   an HTTPS proxy, or on a direct connection whose `Host` is loopback.
+    ///   Chrome sends that pair for a form on a `no-referrer` page, which a tab
+    ///   opened before this fix still is. Anywhere else `null` is foreign: a
+    ///   sandboxed frame or a `data:` page sends it too.
+    /// - Anything else is undecided, so the caller's general rules decide.
+    ///
+    /// A direct connection's `Host` is never taken as the page's origin: a
+    /// browser that reached `crowd` under another name (DNS rebinding, or any
+    /// name that resolves to it) would otherwise pass. Through a proxy that
+    /// cannot happen, because the proxy serves only its own name, and a script
+    /// cannot add `X-Forwarded-*` to a form post or a no-cors request.
     ///
     /// The web password stays the real gate. This only keeps a foreign page from
     /// spending password attempts and consent ids.
     public static func consentOrigin(
         origin: String?,
         secFetchSite: String?,
-        expected: MCPOAuthOrigin?
+        transport: ConsentTransport
     ) -> ConsentOrigin {
         let site = secFetchSite?.trimmingCharacters(in: .whitespaces).lowercased()
         if site == "cross-site" || site == "same-site" { return .foreign }
         guard let origin = origin?.trimmingCharacters(in: .whitespaces), !origin.isEmpty else {
             return .undecided
         }
+        let trusted = transport.proxiedBrowserOrigin != nil || transport.isDirectLoopback
         if origin.lowercased() == "null" {
-            return site == "same-origin" ? .sameOrigin : .foreign
+            return site == "same-origin" && trusted ? .sameOrigin : .foreign
         }
-        if let expected, let presented = MCPOAuthOrigin(originHeader: origin), presented == expected {
+        if let expected = transport.proxiedBrowserOrigin,
+           let presented = MCPOAuthOrigin(originHeader: origin), presented == expected {
             return .sameOrigin
         }
         return .undecided
+    }
+
+    /// Whether a `Host` header names a loopback host (`127.0.0.1`, `localhost`,
+    /// `::1`), with or without a port.
+    static func isLoopbackHostHeader(_ hostHeader: String?) -> Bool {
+        guard let raw = hostHeader?.trimmingCharacters(in: .whitespaces), !raw.isEmpty,
+              let host = URLComponents(string: "http://\(raw)")?.host?.lowercased()
+        else { return false }
+        let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return ["127.0.0.1", "localhost", "::1"].contains(bare)
     }
 
     // MARK: - Form and query parsing
