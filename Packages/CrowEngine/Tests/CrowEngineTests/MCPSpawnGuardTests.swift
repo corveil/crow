@@ -31,7 +31,11 @@ struct MCPSpawnGuardTests {
     // MARK: - start_work
 
     final class Typed {
-        var lines: [(UUID, String, Bool)] = []
+        var lines: [(UUID, String)] = []
+    }
+
+    struct TmuxRefused: Error, CustomStringConvertible {
+        var description: String { "can't find pane" }
     }
 
     struct Primary {
@@ -51,27 +55,47 @@ struct MCPSpawnGuardTests {
 
     private func startWork(
         _ p: Primary, url: String, explore: Bool = false, pane: String? = "claude",
-        limiter: MCPRateLimiter = MCPRateLimiter(), caller: MCPCaller = oauth, typed: Typed
+        limiter: MCPRateLimiter = MCPRateLimiter(), caller: MCPCaller = oauth, typed: Typed,
+        tmuxFails: Bool = false
     ) throws -> [String: JSONValue] {
         try EngineMCPGuard.startWork(
             origin: Self.parsedOrigin("start_work", caller: caller),
             params: ["url": .string(url), "explore": .bool(explore), "mcp_origin": Self.origin("start_work")],
             config: Self.config, appState: p.appState, limiter: limiter,
             paneCommands: pane.map { [p.terminal.id: $0] } ?? [:]
-        ) { terminal, url, explore in typed.lines.append((terminal.id, url, explore)) }
+        ) { terminal, text in
+            if tmuxFails { throw TmuxRefused() }
+            typed.lines.append((terminal.id, text))
+        }
     }
 
-    @Test("start_work types the canonical URL into the primary's agent pane")
+    @Test("start_work types the board's /crow-workspace line, with the canonical URL, into the primary's agent pane")
     func startWorkTypes() throws {
         let p = primary()
         let typed = Typed()
         let result = try startWork(p, url: "https://github.com/corveil/crow/issues/1563#x", explore: true, typed: typed)
         #expect(typed.lines.count == 1)
         #expect(typed.lines.first?.0 == p.terminal.id)
-        #expect(typed.lines.first?.1 == "https://github.com/corveil/crow/issues/1563")
-        #expect(typed.lines.first?.2 == true)
+        #expect(typed.lines.first?.1 == "/crow-workspace --explore https://github.com/corveil/crow/issues/1563\n")
         #expect(result["url"] == .string("https://github.com/corveil/crow/issues/1563"))
         #expect(result["explore"] == .bool(true))
+
+        let plain = Typed()
+        _ = try startWork(p, url: "https://github.com/corveil/crow/issues/7", typed: plain)
+        #expect(plain.lines.first?.1 == "/crow-workspace https://github.com/corveil/crow/issues/7\n")
+    }
+
+    @Test("start_work refuses, rather than reporting typed, when tmux doesn't take the line")
+    func startWorkDeliveryFailure() {
+        let typed = Typed()
+        do {
+            _ = try startWork(primary(), url: "https://github.com/corveil/crow/issues/1", typed: typed, tmuxFails: true)
+            Issue.record("a failed paste must not come back as ok")
+        } catch {
+            #expect(error.localizedDescription.contains("did not reach the primary Manager"))
+            #expect(error.localizedDescription.contains("can't find pane"))
+        }
+        #expect(typed.lines.isEmpty)
     }
 
     @Test("start_work refuses a blocked primary, a shell pane, an unknown pane and an untracked repo")
@@ -103,7 +127,7 @@ struct MCPSpawnGuardTests {
                 origin: Self.parsedOrigin("start_work"),
                 params: ["url": .string("https://github.com/corveil/crow/issues/1")],
                 config: Self.config, appState: AppState(), limiter: MCPRateLimiter(), paneCommands: [:]
-            ) { terminal, url, explore in typed.lines.append((terminal.id, url, explore)) }
+            ) { terminal, text in typed.lines.append((terminal.id, text)) }
         }
         #expect(typed.lines.isEmpty)
     }

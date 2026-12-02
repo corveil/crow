@@ -86,11 +86,16 @@ extension EngineMCPGuard {
 
     /// `work-on-issue` in its MCP mode (`start_work`).
     ///
-    /// Types the fixed `/crow-workspace [--explore] <canonical url>` line into
-    /// the primary Manager, as `work-on-issue` always has, but only when the
+    /// Types the fixed `/crow-workspace [--explore] <canonical url>` line
+    /// (``workspaceLaunchCommand(urls:explore:)``, the board's own) into the
+    /// primary Manager, as `work-on-issue` always has, but only when the
     /// operator hasn't blocked the primary from MCP writes and its agent owns
-    /// the pane: on a shell, the line would run as a command. `type` does the
-    /// typing (the daemon's `TerminalRouter.send` of `workspaceLaunchCommand`).
+    /// the pane: on a shell, the line would run as a command.
+    ///
+    /// `deliverText` must throw when tmux doesn't take the text, so a failed
+    /// paste is refused and audited as such rather than reported as `typed`.
+    /// Production passes `TerminalRouter.deliver`, never the fire-and-forget
+    /// `TerminalRouter.send`; tests, which have no tmux, stub it.
     public static func startWork(
         origin: MCPWriteOrigin,
         params: [String: JSONValue],
@@ -98,7 +103,7 @@ extension EngineMCPGuard {
         appState: AppState,
         limiter: MCPRateLimiter,
         paneCommands: [UUID: String]?,
-        type: (SessionTerminal, _ url: String, _ explore: Bool) throws -> Void
+        deliverText: (SessionTerminal, String) throws -> Void = { try TerminalRouter.deliver($0, text: $1) }
     ) throws -> [String: JSONValue] {
         let explore = params["explore"]?.boolValue == true
         var canonical: String?
@@ -117,7 +122,7 @@ extension EngineMCPGuard {
             let (terminal, _) = try agentPane(
                 session: primary, appState: appState, paneCommands: paneCommands, allowWaiting: false)
             do {
-                try type(terminal, url, explore)
+                try deliverText(terminal, workspaceLaunchCommand(urls: [url], explore: explore))
             } catch {
                 throw Refusal(message: "The command did not reach the primary Manager: \(error)")
             }

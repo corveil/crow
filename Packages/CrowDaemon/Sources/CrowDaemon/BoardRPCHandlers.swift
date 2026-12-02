@@ -104,12 +104,12 @@ func makeBoardHandlers(
                 let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
                 return try await MainActor.run {
                     // Read next to the paste, as `send_prompt` does (CROW-1562).
+                    // Delivery defaults to `TerminalRouter.deliver`, which
+                    // throws when tmux doesn't take the line, so the client
+                    // and the audit never get a false `typed`.
                     try EngineMCPGuard.startWork(
                         origin: origin, params: params, config: config, appState: appState,
-                        limiter: .shared, paneCommands: TerminalRouter.paneCurrentCommands()
-                    ) { terminal, url, explore in
-                        TerminalRouter.send(terminal, text: workspaceLaunchCommand(urls: [url], explore: explore))
-                    }
+                        limiter: .shared, paneCommands: TerminalRouter.paneCurrentCommands())
                 }
             }
             guard let url = params["url"]?.stringValue, !url.isEmpty else {
