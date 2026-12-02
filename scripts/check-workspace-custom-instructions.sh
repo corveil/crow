@@ -168,6 +168,26 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
         'gh pr edit "$PR" --add-label "ci:full"'
 done
 
+# CROW-1543: every review writes its body to its own `mktemp -d` directory and
+# posts through one guard that checks the body's `**PR:**` and
+# `**Recommendation:**` lines against the target and flag. A fixed
+# `$TMPDIR/crow-review-body.md` let overlapping reviews post each other's text.
+# `skills/crow-review-pr/post_guard_test.sh` runs the blocks; this pins them in
+# both halves.
+# shellcheck disable=SC2016  # the needles are literal, not expansion
+for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.template; do
+    require "$f" \
+        "#### Write and post (CROW-1543)" \
+        "( # crow-review-pr body dir (CROW-1543)" \
+        "( # crow-review-pr post guard (CROW-1543)" \
+        "**PR:** [owner/repo#N" \
+        'gh pr review "$PR_URL" "$FLAG" --body-file "$BODY"'
+    if grep -Fq -- '--body-file "$TMPDIR/crow-review-body.md"' "$f"; then
+        echo "DRIFT: $f posts from the shared \$TMPDIR/crow-review-body.md (CROW-1543)" >&2
+        fail=1
+    fi
+done
+
 # CROW-1511: Step 3 spends the review on finding defects (three likeliest
 # production failures, checked), states findings rather than fixes, and
 # re-reviews the whole diff fresh. A finding disputed for two rounds goes to a

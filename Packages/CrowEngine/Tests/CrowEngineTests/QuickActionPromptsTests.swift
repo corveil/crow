@@ -72,8 +72,12 @@ struct ReReviewPromptTests {
         // Never touch the branch under review.
         #expect(prompt.contains("do NOT modify code, commit, or push"))
         // Re-runs the review + posts a verdict (not a bare comment).
-        #expect(prompt.contains("gh pr review https://github.com/corveil/crow/pull/753 --request-changes"))
+        #expect(prompt.contains("`gh pr review https://github.com/corveil/crow/pull/753`"))
+        #expect(prompt.contains("--request-changes"))
         #expect(prompt.contains("--approve"))
+        // CROW-1543: through the skill's unique body dir and post guard.
+        #expect(prompt.contains("Step 5a Write and post"))
+        #expect(prompt.contains("mktemp -d"))
         #expect(prompt.contains("never `--comment`"))
         // Single-line contract.
         #expect(prompt.hasSuffix("\n"))

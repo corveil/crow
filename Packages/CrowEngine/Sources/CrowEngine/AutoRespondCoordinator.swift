@@ -357,7 +357,10 @@ public enum QuickActionPrompts {
             reviewHint = "Post a fresh verdict with `\(cli) mr note`/approval per the crow-review-pr skill — never a bare comment."
         } else {
             syncHint = "Run `\(cli) pr checkout \(prURL)` to sync your local checkout to the author's latest head. \(restripHint)"
-            reviewHint = "Post a fresh verdict with `\(cli) pr review \(prURL) --request-changes` or `--approve` (never `--comment`), following the crow-review-pr skill's format and verdict rules."
+            // CROW-1543: the post goes through the skill's per-review body
+            // directory and post guard, never a fixed `$TMPDIR` file that an
+            // overlapping review can overwrite.
+            reviewHint = "Post a fresh verdict, `--request-changes` or `--approve` (never `--comment`), following the crow-review-pr skill's format and verdict rules, and post it through the skill's Step 5a Write and post: a new `mktemp -d` body directory, then the post-guard block, which runs `\(cli) pr review \(prURL)` only when the body's `**PR:**` and `**Recommendation:**` lines match. Never post a body from a fixed `$TMPDIR` file."
         }
 
         // Same precedence as the kickoff section: the instructions add to the

@@ -154,8 +154,10 @@ the resolved account, call `jira_get_user_profile {email}`.)
 
 ### Step 4: Create the issue (assigned + labeled `crow:auto`)
 
-First print the footer and write the body file (**Step 4b**). `$TMPDIR/crow-ticket-body.md`
-holds the user-provided body, a blank line, then the footer line. Write it with your
+First print the footer and write the body file (**Step 4b**). `$TMPDIR/crow-ticket-body-$CROW_SESSION_ID.md`
+holds the user-provided body, a blank line, then the footer line. It is named for this
+session because every session shares `$TMPDIR`: a fixed name lets two sessions filing at
+once post each other's body (CROW-1543). Write it with your
 file-writing tool, and pass it by file, never inline: the shell would expand any
 `$(…)`, backtick or `$VAR` in an inline body.
 
@@ -167,7 +169,7 @@ standard**).
 ```bash
 gh issue create --repo OWNER/REPO \
   --title "TITLE" \
-  --body-file "$TMPDIR/crow-ticket-body.md" \
+  --body-file "$TMPDIR/crow-ticket-body-$CROW_SESSION_ID.md" \
   --assignee "{login}" \
   --label "crow:auto"
 ```
@@ -178,7 +180,7 @@ gh issue create --repo OWNER/REPO \
 ```bash
 GITLAB_HOST={host} glab issue create --repo {org/repo} \
   --title "TITLE" \
-  --description "$(cat "$TMPDIR/crow-ticket-body.md")" \
+  --description "$(cat "$TMPDIR/crow-ticket-body-$CROW_SESSION_ID.md")" \
   --assignee "{username}" \
   --label "crow:auto" \
   --yes

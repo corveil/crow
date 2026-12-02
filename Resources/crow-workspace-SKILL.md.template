@@ -509,11 +509,11 @@ gh api repos/{owner}/{repo}/issues/{number}/comments
 3. Implement the plan
 4. Commit the changes with a descriptive message
 5. Push the branch to origin
-6. Open a pull request linked to the ticket. Print Crow's footer, then write the PR body to `$TMPDIR/pr-body.md`: `Closes #{number}`, a blank line, then the footer line exactly as printed:
+6. Open a pull request linked to the ticket. Print Crow's footer, then write the PR body to `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (this session's own file: every session shares `$TMPDIR`, so a fixed name can post another session's body, CROW-1543): `Closes #{number}`, a blank line, then the footer line exactly as printed:
 
 ```bash
 crow attribution --kind created
-gh pr create --title "<summary>" --body-file "$TMPDIR/pr-body.md" --base {base_branch}
+gh pr create --title "<summary>" --body-file "$TMPDIR/pr-body-$CROW_SESSION_ID.md" --base {base_branch}
 ```
 
 If `crow attribution` fails, or doesn't print one line that starts with `[🐦‍⬛ Created with Crow via ` and ends with `](https://github.com/corveil/crow)`, end the body with this line instead:
@@ -600,7 +600,7 @@ On step 6, substitute the real ticket number into `{number}` in the PR body (sam
 
 After a successful `gh pr create`, always run step 7 (`gh pr view --json url,number` then `crow add-link --session "$CROW_SESSION_ID" … --type pr`). Crow does **not** learn about the PR from GitHub's `Closes #N` keyword; the issue-tracker poller only attaches a `.pr` when a registered worktree branch matches. The coder must register the URL once. `add-link --type pr` is idempotent.
 
-For GitLab tickets, substitute `glab mr create --title "<summary>" --description "$(cat "$TMPDIR/pr-body.md")" --target-branch {base_branch}` on step 6 (use "merge request" instead of "pull request"). When no ticket number is available, drop the description and fall back to `glab mr create --fill`. On step 7 use `glab mr view --output json` (or the MR URL printed by `glab mr create`) with the same `crow add-link --type pr` call.
+For GitLab tickets, substitute `glab mr create --title "<summary>" --description "$(cat "$TMPDIR/pr-body-$CROW_SESSION_ID.md")" --target-branch {base_branch}` on step 6 (use "merge request" instead of "pull request"). When no ticket number is available, drop the description and fall back to `glab mr create --fill`. On step 7 use `glab mr view --output json` (or the MR URL printed by `glab mr create`) with the same `crow add-link --type pr` call.
 
 ### Embedding pre-fetched content
 
