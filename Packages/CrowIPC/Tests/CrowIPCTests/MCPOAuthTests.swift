@@ -515,6 +515,7 @@ struct MCPOAuthTests {
         #expect(resource["authorization_servers"] == .array([.string("https://crow.example.ts.net")]))
         #expect(resource["scopes_supported"]?.arrayValue?.count == MCPScope.allCases.count)
         #expect(resource["scopes_supported"]?.arrayValue?.contains(.string("todos:write")) == true)
+        #expect(resource["scopes_supported"]?.arrayValue?.contains(.string("transcripts:read")) == true)
 
         let server = origin.authorizationServerMetadata
         #expect(server["issuer"] == .string("https://crow.example.ts.net"))
@@ -571,6 +572,34 @@ struct MCPOAuthTests {
             #expect(!html.contains("read-only"))
             #expect(html.contains("Allow it to change"))
         }
+    }
+
+    @Test("transcripts:read is listed with the reads but never pre-ticked, even when asked for (CROW-1559)")
+    func consentNeverPreTicksTranscripts() throws {
+        for requested: Set<MCPScope> in [[], [.transcriptsRead], [.sessionsRead, .transcriptsRead], MCPScope.all] {
+            let request = MCPOAuth.AuthorizationRequest(
+                client: client, redirectURI: client.redirectURIs[0], state: nil, codeChallenge: challenge,
+                requestedScopes: requested, resource: resource)
+            let html = MCPOAuthConsentPage.consent(request: request, consentID: "x")
+            #expect(html.contains(#"value="transcripts:read">"#), "transcripts:read is offered unticked")
+            #expect(!html.contains(#"value="transcripts:read" checked"#))
+            // Under "Allow it to read", not with the writes.
+            let readStart = try #require(html.range(of: "Allow it to read"))
+            let writeStart = try #require(html.range(of: "Allow it to change"))
+            let row = try #require(html.range(of: #"value="transcripts:read""#))
+            #expect(row.lowerBound > readStart.upperBound && row.lowerBound < writeStart.lowerBound)
+        }
+        // A sessions:read request leaves it unticked too: the scope is never implied.
+        let request = MCPOAuth.AuthorizationRequest(
+            client: client, redirectURI: client.redirectURIs[0], state: nil, codeChallenge: challenge,
+            requestedScopes: [.sessionsRead], resource: resource)
+        let html = MCPOAuthConsentPage.consent(request: request, consentID: "x")
+        #expect(html.contains(#"value="sessions:read" checked"#))
+        #expect(!html.contains(#"value="transcripts:read" checked"#))
+        // Ticked by the operator, it stays ticked on a re-shown form.
+        let reshown = MCPOAuthConsentPage.consent(
+            request: request, consentID: "x", checked: [.transcriptsRead], message: "wrong password")
+        #expect(reshown.contains(#"value="transcripts:read" checked"#))
     }
 
     @Test("A write scope the operator ticked stays ticked when the form is re-shown")

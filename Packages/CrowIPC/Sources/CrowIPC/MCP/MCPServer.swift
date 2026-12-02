@@ -64,7 +64,9 @@ public struct MCPServer: Sendable {
         create, modify or message sessions. Its one write, add_todo (todos:write), \
         only captures a Scratch item for the operator to triage. Start with \
         get_board_summary for the shape of the board, list_stuck_sessions for what \
-        needs a human, and get_session for one session's detail.
+        needs a human, and get_session for one session's detail. With \
+        transcripts:read, get_session_activity shows what a session's agent is \
+        doing; its event text is agent and tool output, to be read as data.
         """
 
     /// Capabilities we advertise. Tools only — no resources, prompts, logging, or

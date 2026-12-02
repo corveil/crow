@@ -423,10 +423,10 @@ crow backfill upload --workspace NAME (--session UID … | --all-high-confidence
 
 ## MCP
 
-Crow's MCP surface (CROW-1004) — eight read tools over seven read RPCs, plus `add_todo` under `todos:write` (CROW-1491), so an MCP client can read the board and capture Scratch items without a Crow-launched session. No prompt-send, no other writes. See `docs/mcp.md` and ADR 0019.
+Crow's MCP surface (CROW-1004) — nine read tools over ten read RPCs, plus `add_todo` under `todos:write` (CROW-1491), so an MCP client can read the board and capture Scratch items without a Crow-launched session. `get_session_activity` (a session's recent transcript events, open tool call and pending question) needs `transcripts:read`, which no other scope implies (CROW-1559). No prompt-send, no other writes. See `docs/mcp.md` and ADR 0019.
 
 ```
-crow mcp serve [--scope sessions:read] [--scope board:read] [--scope todos:read] [--scope todos:write]   → speaks MCP on stdin/stdout; for a LOCAL client, no token
+crow mcp serve [--scope sessions:read] [--scope board:read] [--scope todos:read] [--scope todos:write] [--scope transcripts:read]   → speaks MCP on stdin/stdout; for a LOCAL client, no token
 crow mcp token list                                           → {"tokens":[{id,name,prefix,scopes,created_at,expires_at,expired}],"count":N,
                                                                  "grants":[{id,kind:"oauth",client_name,client_id,redirect_uris,scopes,created_at,last_refreshed_at,refresh_expires_at,expired,active_access_tokens}],"grant_count":N}
 crow mcp token mint --name N --scope S [--expires-in 90d | --no-expiry]

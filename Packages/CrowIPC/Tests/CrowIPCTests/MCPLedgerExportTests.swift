@@ -166,6 +166,7 @@ struct MCPLedgerExportTests {
             MCPToolCatalog.exportedMethods == [
                 "list-sessions", "list-sessions-live", "get-session",
                 "list-links", "list-worktrees",
+                "get-session-transcript",
                 "list-tickets", "list-reviews",
                 "todo-list", "todo-get",
                 "todo-add",

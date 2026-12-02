@@ -89,7 +89,10 @@ struct MCPTokenWireTests {
         // No prompt:send, no sessions:write, no todos:dispatch, no admin — and
         // adding one has to be a deliberate edit here, not a side effect of some
         // other change. todos:write is the one write (CROW-1491).
-        #expect(Set(MCPScope.allCases.map(\.rawValue)) == ["board:read", "sessions:read", "todos:read", "todos:write"])
+        #expect(Set(MCPScope.allCases.map(\.rawValue)) == [
+            "board:read", "sessions:read", "todos:read", "todos:write", "transcripts:read",
+        ])
+        #expect(try MCPTokenWire.parseScopes(["transcripts:read"]).get() == [.transcriptsRead])
         #expect(MCPScope.allCases.filter(\.isWrite) == [.todosWrite])
         #expect(try MCPTokenWire.parseScopes(["todos:write"]).get() == [.todosWrite])
     }

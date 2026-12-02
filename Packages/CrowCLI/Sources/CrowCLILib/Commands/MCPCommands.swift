@@ -44,9 +44,10 @@ public struct MCPServe: ParsableCommand {
         other `crow` verb — a token would gate nothing. Remote clients use \
         `POST /mcp` with a token from `crow mcp token mint` instead.
 
-        The surface is identical either way: eight read tools over seven read \
+        The surface is identical either way: nine read tools over ten read \
         RPCs, plus add_todo (todos:write), which adds a Scratch item and nothing \
-        else. This command cannot send prompts, create or change sessions, or \
+        else. get_session_activity reads agent transcripts and needs \
+        transcripts:read, which no other scope implies. This command cannot send prompts, create or change sessions, or \
         touch config.
 
         Unlike every other `crow` verb, stdout here carries framed JSON-RPC rather \
@@ -183,7 +184,9 @@ public struct MCPTokenMint: ParsableCommand {
           crow mcp token mint --name capture-bot --scope todos:read --scope todos:write
 
         todos:write is the only write scope: it lets the holder add Scratch \
-        items, and nothing else.
+        items, and nothing else. transcripts:read lets the holder read what \
+        session agents said and did, which can include file contents and pasted \
+        text; name it only for a client that needs it.
 
         Expiry defaults to 90 days. Pass --expires-in to choose another, or \
         --no-expiry for a token that never expires — which has to be typed, \

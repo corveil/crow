@@ -546,7 +546,8 @@ public enum MCPOAuth {
         }
 
         /// The scopes the client is offering to take. The consent page pre-ticks
-        /// the read scopes among these, never a write scope (CROW-1491).
+        /// the read scopes among these, never a write scope (CROW-1491) and never
+        /// `transcripts:read` (CROW-1559) — see `MCPScope.requiresExplicitConsent`.
         public var offeredScopes: Set<MCPScope> {
             requestedScopes.isEmpty ? MCPScope.all : requestedScopes
         }

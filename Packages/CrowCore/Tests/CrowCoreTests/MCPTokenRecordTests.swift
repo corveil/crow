@@ -99,10 +99,28 @@ struct MCPTokenRecordTests {
         #expect(MCPScope.sessionsRead.rawValue == "sessions:read")
         #expect(MCPScope.boardRead.rawValue == "board:read")
         #expect(MCPScope.todosRead.rawValue == "todos:read")
+        #expect(MCPScope.transcriptsRead.rawValue == "transcripts:read")
         #expect(MCPScope.parse(" board:read ") == .boardRead)
         #expect(MCPScope.parse(" todos:read ") == .todosRead)
         #expect(MCPScope.parse("board:write") == nil)
         #expect(MCPScope.parse("") == nil)
+    }
+
+    @Test("transcripts:read is a read scope the operator must tick themselves (CROW-1559)")
+    func transcriptsReadIsOptIn() {
+        #expect(!MCPScope.transcriptsRead.isWrite)
+        #expect(MCPScope.transcriptsRead.requiresExplicitConsent)
+        #expect(MCPScope.todosWrite.requiresExplicitConsent)
+        for scope in [MCPScope.sessionsRead, .boardRead, .todosRead] {
+            #expect(!scope.requiresExplicitConsent)
+        }
+    }
+
+    @Test("A stored token keeps exactly its scopes: none gains transcripts:read")
+    func storedTokensDoNotWiden() throws {
+        let json = #"{"id":"6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11","name":"old","prefix":"abcd1234","hashB64":"aGFzaA==","scopes":["sessions:read"],"createdAt":0}"#
+        let record = try JSONDecoder().decode(MCPTokenRecord.self, from: Data(json.utf8))
+        #expect(record.grantedScopes() == [.sessionsRead])
     }
 
     @Test("Scopes sort deterministically")

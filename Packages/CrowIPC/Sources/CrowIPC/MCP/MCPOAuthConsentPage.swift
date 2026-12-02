@@ -16,6 +16,9 @@ public enum MCPOAuthConsentPage {
         case .sessionsRead: return "Sessions: what each one is doing, its status, and what is stuck"
         case .boardRead: return "The ticket and review boards"
         case .todosRead: return "The Scratch list"
+        case .transcriptsRead:
+            return "What each session's agent said and did: recent messages, tool calls and output, "
+                + "and open questions. This can include file contents and pasted text"
         case .todosWrite:
             return "Add items to the Scratch list. It cannot edit or drop items, or start work on them"
         }
@@ -35,7 +38,8 @@ public enum MCPOAuthConsentPage {
         // A write scope is never pre-ticked, even when the client asked for it
         // (CROW-1491): a client that names every scope it knows should not get
         // write access because the operator skimmed the page and pressed Approve.
-        let ticked = checked ?? request.offeredScopes.filter { !$0.isWrite }
+        // `transcripts:read` is the same (CROW-1559): it reads content, not metadata.
+        let ticked = checked ?? request.offeredScopes.filter { !$0.requiresExplicitConsent }
         let redirectHost = URLComponents(string: request.redirectURI)?.host ?? request.redirectURI
         func rows(_ scopes: [MCPScope]) -> String {
             var out = ""
