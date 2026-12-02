@@ -170,7 +170,8 @@ extension TmuxBackend {
     /// indices, and on a cold start newly registered windows take the low
     /// indices in order, so a saved index often names another session's
     /// window. Untagged windows (from before tagging) are never adopted, for
-    /// the same reason; see `adoptDecision`. Returns the binding as verified,
+    /// the same reason; see `adoptDecision`. Takeover's `migrateLegacyWindows`
+    /// tags the ones it can prove first (CROW-1565). Returns the binding as verified,
     /// with the live index and `windowID` filled in, so the caller can persist
     /// it when it differs.
     @discardableResult

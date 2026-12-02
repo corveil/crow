@@ -297,6 +297,35 @@ public struct TmuxController: Sendable {
         }
     }
 
+    /// Every cockpit window with the facts the pre-tag migration checks
+    /// (CROW-1565): id, owner tag, the active pane's pid, start command and
+    /// current path. `pane_current_path` goes last so a path containing a tab
+    /// still parses.
+    func listWindowOrigins() throws -> [TmuxWindowOrigin] {
+        let format = "#{window_index}\t#{window_id}\t#{\(Self.terminalTagOption)}\t#{pane_pid}"
+            + "\t#{pane_start_command}\t#{pane_current_path}"
+        return Self.parseWindowOrigins(try run(["list-windows", "-t", sessionName, "-F", format]))
+    }
+
+    /// Pure parser for `listWindowOrigins`, split out for unit tests.
+    static func parseWindowOrigins(_ out: String) -> [TmuxWindowOrigin] {
+        out.split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: "\t", maxSplits: 5, omittingEmptySubsequences: false)
+                .map(String.init)
+            guard parts.count == 6,
+                  let idx = Int(parts[0].trimmingCharacters(in: .whitespaces)) else { return nil }
+            let windowID = parts[1].trimmingCharacters(in: .whitespaces)
+            guard windowID.hasPrefix("@") else { return nil }
+            return TmuxWindowOrigin(
+                index: idx,
+                windowID: windowID,
+                tag: parts[2].trimmingCharacters(in: .whitespaces),
+                panePID: Int32(parts[3].trimmingCharacters(in: .whitespaces)),
+                startCommand: parts[4],
+                currentPath: parts[5])
+        }
+    }
+
     /// `<session>:@N`. A window id is global to the server, but qualifying it
     /// with the cockpit session keeps `select-window` from switching a
     /// browser's grouped `crowd-web-*` view instead of the cockpit.

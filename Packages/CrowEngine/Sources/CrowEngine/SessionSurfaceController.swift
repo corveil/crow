@@ -248,6 +248,23 @@ final class SessionSurfaceController {
         // below seed from `appState.terminals`, so this is the command a
         // recreated Manager window runs.
         refreshManagerLaunchCommands()
+        // CROW-1565: on a warm rebuild, tag each pre-CROW-1539 window that
+        // provably belongs to its terminal, so the tag-only adopt below takes
+        // it in place instead of registering a second window running the same
+        // conversation. Synchronous and before any per-terminal task, so every
+        // candidate is decided together (a window two terminals claim goes to
+        // neither). Then log the windows still untagged: the tasks below never
+        // tag an existing window, so nothing will own them and the operator
+        // has to close them by hand. Neither call kills a window.
+        if !forceRegister {
+            let legacy = appState.terminals.values.flatMap { $0 }.compactMap { terminal in
+                terminal.tmuxBinding.map {
+                    TmuxLegacyCandidate(terminalID: terminal.id, binding: $0, cwd: terminal.cwd)
+                }
+            }
+            TmuxBackend.shared.migrateLegacyWindows(legacy)
+            TmuxBackend.shared.reportUntaggedCockpitWindows()
+        }
 
         for session in appState.sessions {
             guard var terminals = appState.terminals[session.id] else { continue }
