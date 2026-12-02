@@ -239,11 +239,30 @@ func makeEngineTerminalHandlers(
             let session = await MainActor.run {
                 capturedAppState.sessions.first(where: { $0.id == id })
             }
-            let items: [JSONValue] = terms.map { t in
+            // CROW-1539: each terminal's window is the live one tagged with its
+            // id, from the same tmux read. Never the persisted index alone: the
+            // browser `select-window`s whatever we report here, and a human then
+            // types into it. A terminal with no tagged window reports `null`
+            // (and no badges). Only when tmux could not answer do we fall back to
+            // the persisted index, as before.
+            func liveIndex(_ t: SessionTerminal) -> Int? {
+                guard let c = classification else { return t.tmuxBinding?.windowIndex }
+                return c.terminalWindows[t.id]
+            }
+            let items: [JSONValue] = terms.map { (t: SessionTerminal) -> JSONValue in
+                let window: Int? = liveIndex(t)
+                let windowJSON: JSONValue = window.map { JSONValue.int($0) } ?? .null
+                let isDegraded: Bool = window.map { degraded.contains($0) } ?? false
+                let agentSurfaceLive: Bool? = classification.flatMap { c in
+                    window.map { c.agentSurfaces.contains($0) }
+                }
+                let altBufferLive: Bool? = classification.flatMap { c in
+                    window.map { c.altBuffer.contains($0) }
+                }
                 // `readiness` lets CLI callers (setup.sh) verify the agent
                 // actually started rather than assuming a launch succeeded
                 // (#408). Defaults to `uninitialized` for un-tracked shells.
-                .object([
+                return .object([
                     "id": .string(t.id.uuidString),
                     "name": .string(t.name),
                     "session_id": .string(t.sessionID.uuidString),
@@ -252,12 +271,12 @@ func makeEngineTerminalHandlers(
                     // selects to stream this terminal. The web UI shows a blank
                     // pane without it (the retired curated daemon handler used
                     // to provide it — CROW-593 review regression).
-                    "window": t.tmuxBinding.map { .int($0.windowIndex) } ?? .null,
+                    "window": windowJSON,
                     "readiness": .string((readiness[t.id] ?? .uninitialized).rawValue),
                     // True when this terminal's window has degraded scrollback
                     // and needs a recreate (CROW-804). Never degraded when
                     // there's no window binding yet.
-                    "scrollback_degraded": .bool(t.tmuxBinding.map { degraded.contains($0.windowIndex) } ?? false),
+                    "scrollback_degraded": .bool(isDegraded),
                     // True when this terminal is an agent-TUI surface that
                     // owns its own viewport + scrollback (ADR-0013). The web
                     // client routes the wheel and the mouse-mode swallow on
@@ -272,10 +291,7 @@ func makeEngineTerminalHandlers(
                     // tell the client to swallow mouse modes and scroll
                     // locally while tmux has that window in the alt buffer,
                     // where there is no scrollback to scroll.
-                    "agent_surface": .bool(
-                        classification.flatMap { c in
-                            t.tmuxBinding.map { c.agentSurfaces.contains($0.windowIndex) }
-                        } ?? t.isAgentSurface(session: session)),
+                    "agent_surface": .bool(agentSurfaceLive ?? t.isAgentSurface(session: session)),
                     // Sibling of `agent_surface` (CROW-1010, redefined
                     // CROW-1023). True only for a window that has actually
                     // entered the alt buffer. The client caps xterm
@@ -296,9 +312,7 @@ func makeEngineTerminalHandlers(
                     // pre-window / read-failure prior (no window observed
                     // yet), mirroring the `agent_surface` fallback above.
                     "uses_alternate_screen": .bool(
-                        classification.flatMap { c in
-                            t.tmuxBinding.map { c.altBuffer.contains($0.windowIndex) }
-                        } ?? AgentRegistry.shared.usesAlternateScreen(for: session?.agentKind)),
+                        altBufferLive ?? AgentRegistry.shared.usesAlternateScreen(for: session?.agentKind)),
                 ])
             }
             return ["terminals": .array(items)]

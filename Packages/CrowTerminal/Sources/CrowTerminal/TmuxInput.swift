@@ -52,12 +52,8 @@ extension TmuxBackend {
     /// a pane the user has scrolled (Manager paste, auto-respond, quick
     /// actions, bare-Enter submits) is dropped.
     public func sendText(id: UUID, text: String) throws {
-        guard let windowIndex = bindings[id] else {
-            throw TmuxBackendError.unknownTerminal(id)
-        }
+        let (ctrl, target) = try resolveBoundWindow(id: id, operation: "sendText")
         do {
-            let ctrl = try ensureRunningServer()
-            let target = "\(ctrl.sessionName):\(windowIndex)"
             let endsWithNewline = text.hasSuffix("\n")
             let payload = endsWithNewline ? String(text.dropLast()) : text
 
@@ -97,12 +93,8 @@ extension TmuxBackend {
     /// what macOS Terminal "Clear" and iTerm2 "Clear Buffer" do. Surfaced from
     /// the terminal context menu.
     public func clearHistory(id: UUID) throws {
-        guard let windowIndex = bindings[id] else {
-            throw TmuxBackendError.unknownTerminal(id)
-        }
+        let (ctrl, target) = try resolveBoundWindow(id: id, operation: "clearHistory")
         do {
-            let ctrl = try ensureRunningServer()
-            let target = "\(ctrl.sessionName):\(windowIndex)"
             _ = try ctrl.run(["clear-history", "-t", target])
         } catch {
             reportIfTimeout(error)
@@ -116,12 +108,8 @@ extension TmuxBackend {
     /// (or Cmd+C) writes the captured text to the macOS pasteboard via the
     /// existing `copy-pipe-no-clear` binding.
     public func selectAll(id: UUID) throws {
-        guard let windowIndex = bindings[id] else {
-            throw TmuxBackendError.unknownTerminal(id)
-        }
+        let (ctrl, target) = try resolveBoundWindow(id: id, operation: "selectAll")
         do {
-            let ctrl = try ensureRunningServer()
-            let target = "\(ctrl.sessionName):\(windowIndex)"
             // -H makes copy-mode enter without scrolling the screen first.
             _ = try ctrl.run(["copy-mode", "-H", "-t", target])
             try ctrl.sendKeys(target: target, keys: ["-X", "history-top"])
@@ -141,10 +129,9 @@ extension TmuxBackend {
     /// never tracks the shell's `cd`s). Returns nil on any error so the
     /// caller can fall back without crashing.
     public func activePaneCwd(id: UUID) -> String? {
-        guard let windowIndex = bindings[id] else { return nil }
+        guard let resolved = resolvedTargetIfLive(id: id, operation: "activePaneCwd") else { return nil }
+        let (ctrl, target) = resolved
         do {
-            let ctrl = try ensureRunningServer()
-            let target = "\(ctrl.sessionName):\(windowIndex)"
             let raw = try ctrl.displayMessage(target: target, format: "#{pane_current_path}")
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
@@ -159,10 +146,9 @@ extension TmuxBackend {
     /// the wrapper/shell the window is born as (CROW-1237). Nil on any
     /// error so the caller can fall through to SessionStart.
     public func paneCurrentCommand(id: UUID) -> String? {
-        guard let windowIndex = bindings[id] else { return nil }
+        guard let resolved = resolvedTargetIfLive(id: id, operation: "paneCurrentCommand") else { return nil }
+        let (ctrl, target) = resolved
         do {
-            let ctrl = try ensureRunningServer()
-            let target = "\(ctrl.sessionName):\(windowIndex)"
             let raw = try ctrl.displayMessage(target: target, format: "#{pane_current_command}")
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
@@ -179,12 +165,23 @@ extension TmuxBackend {
     public func paneCurrentCommands() -> [UUID: String]? {
         guard let ctrl = controller else { return nil }
         do {
-            let byIndex = Dictionary(
-                try ctrl.listWindowCommands().map { ($0.index, $0.command) },
-                uniquingKeysWith: { first, _ in first })
+            // CROW-1539: match by window id AND owner tag, not index, so a
+            // terminal whose window died never reports the command running in
+            // whatever window took its index. A binding that no longer
+            // resolves is dropped here, like on any other resolve.
+            let windows = try ctrl.listWindowIdentities()
             var out: [UUID: String] = [:]
-            for (id, index) in bindings {
-                if let command = byIndex[index], !command.isEmpty { out[id] = command }
+            for (id, ref) in bindings {
+                switch Self.resolve(terminalID: id, windowID: ref.windowID, in: windows) {
+                case let .live(fresh):
+                    bindings[id] = fresh
+                    if let command = windows.first(where: { $0.windowID == fresh.windowID })?.command,
+                       !command.isEmpty {
+                        out[id] = command
+                    }
+                case let resolution:
+                    markBindingStale(id: id, ref: ref, resolution: resolution, operation: "paneCurrentCommands")
+                }
             }
             return out
         } catch {
@@ -198,11 +195,10 @@ extension TmuxBackend {
     /// fails, or the pane is blank. Extra-Manager handoff reads this before
     /// destroying the old agent pane (CROW-1314).
     public func captureScrollback(id: UUID, linesBack: Int = 200) -> String? {
-        guard let windowIndex = bindings[id] else { return nil }
+        guard let resolved = resolvedTargetIfLive(id: id, operation: "captureScrollback") else { return nil }
+        let (ctrl, target) = resolved
         let lines = max(1, linesBack)
         do {
-            let ctrl = try ensureRunningServer()
-            let target = "\(ctrl.sessionName):\(windowIndex)"
             let raw = try ctrl.capturePane(target: target, linesBack: lines, escapes: false)
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
@@ -218,11 +214,10 @@ extension TmuxBackend {
     /// watch reads this (CROW-1410); pre-expiry compaction reads it with
     /// escapes to tell typed text from placeholder styling (CROW-1493).
     public func captureVisibleText(id: UUID, escapes: Bool = false) -> String? {
-        guard let windowIndex = bindings[id] else { return nil }
+        guard let resolved = resolvedTargetIfLive(id: id, operation: "captureVisibleText") else { return nil }
+        let (ctrl, target) = resolved
         do {
-            let ctrl = try ensureRunningServer()
-            return try ctrl.captureVisiblePane(
-                target: "\(ctrl.sessionName):\(windowIndex)", escapes: escapes)
+            return try ctrl.captureVisiblePane(target: target, escapes: escapes)
         } catch {
             reportIfTimeout(error)
             return nil
@@ -235,12 +230,8 @@ extension TmuxBackend {
     /// (`"2"`). For answering a TUI menu, where a paste would be wrong
     /// (CROW-1410).
     public func sendKeys(id: UUID, keys: [String]) throws {
-        guard let windowIndex = bindings[id] else {
-            throw TmuxBackendError.unknownTerminal(id)
-        }
+        let (ctrl, target) = try resolveBoundWindow(id: id, operation: "sendKeys")
         do {
-            let ctrl = try ensureRunningServer()
-            let target = "\(ctrl.sessionName):\(windowIndex)"
             try ctrl.cancelCopyModeIfActive(target: target)
             for key in keys {
                 try ctrl.sendKeys(target: target, keys: [key])
@@ -256,12 +247,8 @@ extension TmuxBackend {
     /// that is answered key by key, like the `AskUserQuestion` picker's
     /// `Type something` row (CROW-1512).
     public func sendLiteral(id: UUID, text: String) throws {
-        guard let windowIndex = bindings[id] else {
-            throw TmuxBackendError.unknownTerminal(id)
-        }
+        let (ctrl, target) = try resolveBoundWindow(id: id, operation: "sendLiteral")
         do {
-            let ctrl = try ensureRunningServer()
-            let target = "\(ctrl.sessionName):\(windowIndex)"
             try ctrl.cancelCopyModeIfActive(target: target)
             try ctrl.sendLiteral(target: target, text: text)
         } catch {
@@ -291,12 +278,8 @@ extension TmuxBackend {
         direction: SearchDirection
     ) throws {
         guard !query.isEmpty else { return }
-        guard let windowIndex = bindings[id] else {
-            throw TmuxBackendError.unknownTerminal(id)
-        }
+        let (ctrl, target) = try resolveBoundWindow(id: id, operation: "searchInScrollback")
         do {
-            let ctrl = try ensureRunningServer()
-            let target = "\(ctrl.sessionName):\(windowIndex)"
             _ = try ctrl.run(["copy-mode", "-H", "-t", target])
             let command = direction == .backward ? "search-backward" : "search-forward"
             try ctrl.sendKeys(target: target, keys: ["-X", command, query])
@@ -310,12 +293,8 @@ extension TmuxBackend {
     /// `id`'s copy-mode (#471 gap 2). Maps to `search-again` /
     /// `search-reverse` per tmux's own conventions.
     public func searchAgain(id: UUID, reverse: Bool) throws {
-        guard let windowIndex = bindings[id] else {
-            throw TmuxBackendError.unknownTerminal(id)
-        }
+        let (ctrl, target) = try resolveBoundWindow(id: id, operation: "searchAgain")
         do {
-            let ctrl = try ensureRunningServer()
-            let target = "\(ctrl.sessionName):\(windowIndex)"
             let command = reverse ? "search-reverse" : "search-again"
             try ctrl.sendKeys(target: target, keys: ["-X", command])
         } catch {
@@ -328,12 +307,8 @@ extension TmuxBackend {
     /// Used by the search bar's Done button (#471 gap 2) and by callers
     /// that want to abandon a prompt-jump (#471 gap 6).
     public func exitCopyMode(id: UUID) throws {
-        guard let windowIndex = bindings[id] else {
-            throw TmuxBackendError.unknownTerminal(id)
-        }
+        let (ctrl, target) = try resolveBoundWindow(id: id, operation: "exitCopyMode")
         do {
-            let ctrl = try ensureRunningServer()
-            let target = "\(ctrl.sessionName):\(windowIndex)"
             try ctrl.sendKeys(target: target, keys: ["-X", "cancel"])
         } catch {
             reportIfTimeout(error)
@@ -355,12 +330,8 @@ extension TmuxBackend {
     }
 
     private func sendPromptNav(id: UUID, command: String) throws {
-        guard let windowIndex = bindings[id] else {
-            throw TmuxBackendError.unknownTerminal(id)
-        }
+        let (ctrl, target) = try resolveBoundWindow(id: id, operation: "promptNav")
         do {
-            let ctrl = try ensureRunningServer()
-            let target = "\(ctrl.sessionName):\(windowIndex)"
             _ = try ctrl.run(["copy-mode", "-H", "-t", target])
             try ctrl.sendKeys(target: target, keys: ["-X", command])
         } catch {

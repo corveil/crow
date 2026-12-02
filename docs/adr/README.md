@@ -70,3 +70,4 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0031 | [Observations are diagnosed in Crow before they become tickets](./0031-observations-are-diagnosed-before-they-become-tickets.md) | Accepted | 2026-11-09 |
 | 0032 | [The Manager context is a slim core; the CLI reference loads on demand](./0032-slim-manager-context-on-demand-cli-reference.md) | Accepted | 2026-11-11 |
 | 0033 | [Crow chat on the Claude Agent SDK runs in a TypeScript sidecar that crowd supervises](./0033-agent-sdk-chat-typescript-sidecar.md) | Proposed | 2026-11-25 |
+| 0034 | [Terminals are bound to a tagged tmux window, not a window index](./0034-tagged-tmux-window-identity.md) | Accepted | 2026-12-01 |

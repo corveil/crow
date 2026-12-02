@@ -40,6 +40,20 @@ extension TmuxBackend {
         return (sawAgentRunning, false)
     }
 
+    /// Pull `pane_current_command` out of the exit monitor's
+    /// `window_id \t tag \t command` read, or nil when the read failed or the
+    /// window is not `terminalID`'s (CROW-1539). `display-message` on a dead
+    /// window id exits 0 with empty fields, so the id is compared, not
+    /// assumed. Pure so it is testable without tmux.
+    nonisolated static func exitMonitorSample(_ raw: String?, windowID: String, terminalID: UUID) -> String? {
+        guard let raw else { return nil }
+        let parts = raw.trimmingCharacters(in: .newlines)
+            .split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == windowID,
+              UUID(uuidString: String(parts[1])) == terminalID else { return nil }
+        return String(parts[2])
+    }
+
     // MARK: - Manager exit monitor (#558)
 
     /// Watch the Manager terminal's tmux window and fire `onExit` the first time
@@ -85,13 +99,18 @@ extension TmuxBackend {
                 // pumping the run loop), so keep that subprocess off the UI
                 // thread. A missing binding/controller yields a `nil` sample (skip).
                 let ctrl = self.controller
-                let windowIndex = self.bindings[id]
+                let windowID = self.bindings[id]?.windowID
+                // CROW-1539: read the window by its stable id, and only count
+                // the sample if that window still carries this terminal's tag
+                // (a restarted server reissues `@N`). Checked in the same
+                // `display-message`, so the poll stays one subprocess.
                 let raw: String? = await Task.detached { () -> String? in
-                    guard let ctrl, let windowIndex else { return nil }
-                    return try? ctrl.displayMessage(
-                        target: "\(ctrl.sessionName):\(windowIndex)",
-                        format: "#{pane_current_command}"
+                    guard let ctrl, let windowID else { return nil }
+                    let out = try? ctrl.displayMessage(
+                        target: ctrl.windowTarget(windowID: windowID),
+                        format: "#{window_id}\t#{\(TmuxController.terminalTagOption)}\t#{pane_current_command}"
                     )
+                    return TmuxBackend.exitMonitorSample(out, windowID: windowID, terminalID: id)
                 }.value
                 let sample = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
                 if Task.isCancelled { return }

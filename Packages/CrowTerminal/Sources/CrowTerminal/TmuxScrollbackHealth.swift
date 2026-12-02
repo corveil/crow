@@ -97,9 +97,15 @@ extension TmuxBackend {
     /// Not read-only: it maintains the alt-buffer latch (`observedAltBufferWindows`).
     /// Confined to `@MainActor` like the rest of this type, so the mutation is
     /// race-free.
+    ///
+    /// `terminalWindows` maps each terminal to the index of the live window
+    /// tagged with its UUID (CROW-1539), from the same read. `list-terminals`
+    /// reports that as the terminal's `window` and keys the three sets on it,
+    /// so a browser never selects (and a human never types into) a window
+    /// that merely sits at a terminal's saved index.
     public func windowScrollbackClassification(
         floor: Int = TmuxBackend.scrollbackHistoryLimit
-    ) -> (degraded: Set<Int>, agentSurfaces: Set<Int>, altBuffer: Set<Int>)? {
+    ) -> (degraded: Set<Int>, agentSurfaces: Set<Int>, altBuffer: Set<Int>, terminalWindows: [UUID: Int])? {
         guard let ctrl = controller else { return nil }
         do {
             let windows = try ctrl.listWindowScrollback()
@@ -116,9 +122,14 @@ extension TmuxBackend {
             observedAltBufferWindows = Self.updatedAltBufferLatch(
                 liveWindows: windows.map { ($0.index, $0.alternateOn) },
                 prior: observedAltBufferWindows)
+            var terminalWindows: [UUID: Int] = [:]
+            for w in windows {
+                if let owner = UUID(uuidString: w.tag) { terminalWindows[owner] = w.index }
+            }
             return (Set(degraded.map(\.index)),
                     Set(agents.map(\.index)),
-                    observedAltBufferWindows)
+                    observedAltBufferWindows,
+                    terminalWindows)
         } catch {
             reportIfTimeout(error)
             return nil
@@ -162,16 +173,25 @@ extension TmuxBackend {
     /// Best-effort by design: the window is already usable without it, so a
     /// failure here must never fail terminal creation. Returns whether it stuck.
     @discardableResult
-    public func enableAlternateScreen(index: Int) -> Bool {
+    func enableAlternateScreen(target: String) -> Bool {
         guard let ctrl = controller else { return false }
         do {
-            try ctrl.setWindowOption(index: index, name: "alternate-screen", value: "on")
+            try ctrl.setWindowOption(target: target, name: "alternate-screen", value: "on")
             return true
         } catch {
             reportIfTimeout(error)
-            CrowLog.info("[Crow] could not set alternate-screen on window \(index): \(error)")
+            CrowLog.info("[Crow] could not set alternate-screen on window \(target): \(error)")
             return false
         }
+    }
+
+    /// `enableAlternateScreen` for terminal `id`'s window, resolved and
+    /// verified like every other per-terminal operation (CROW-1539). False
+    /// when the terminal is unbound or its binding is stale.
+    @discardableResult
+    public func enableAlternateScreen(id: UUID) -> Bool {
+        guard let resolved = resolvedTargetIfLive(id: id, operation: "enableAlternateScreen") else { return false }
+        return enableAlternateScreen(target: resolved.target)
     }
 
     /// Live per-window scrollback tuple. Empty when tmux is down. Test/debug
@@ -179,6 +199,8 @@ extension TmuxBackend {
     /// `history_limit` so CROW-1010 can assert inline agents keep the 50k cap.
     func windowScrollbackSnapshot() -> [(index: Int, historyLimit: Int, alternateOn: Bool, alternateScreenEnabled: Bool)] {
         guard let ctrl = controller else { return [] }
-        return (try? ctrl.listWindowScrollback()) ?? []
+        return ((try? ctrl.listWindowScrollback()) ?? []).map {
+            ($0.index, $0.historyLimit, $0.alternateOn, $0.alternateScreenEnabled)
+        }
     }
 }

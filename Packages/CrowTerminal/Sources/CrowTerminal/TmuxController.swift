@@ -244,13 +244,17 @@ public struct TmuxController: Sendable {
     /// resolves options in format strings, so one `list-windows` read serves
     /// both the health check and the agent-surface classification. (Verified on
     /// tmux 3.6a: a real option renders `0`/`1`, an unknown one renders empty.)
+    ///
+    /// `tag` is the window's `@crow_terminal_id` (empty when untagged), so a
+    /// caller can map a window to the terminal that owns it from this same
+    /// read (CROW-1539).
     public func listWindowScrollback() throws
-        -> [(index: Int, historyLimit: Int, alternateOn: Bool, alternateScreenEnabled: Bool)] {
+        -> [(index: Int, historyLimit: Int, alternateOn: Bool, alternateScreenEnabled: Bool, tag: String)] {
         let out = try run(["list-windows", "-t", sessionName,
-                           "-F", "#{window_index}\t#{history_limit}\t#{alternate_on}\t#{alternate-screen}"])
+                           "-F", "#{window_index}\t#{history_limit}\t#{alternate_on}\t#{alternate-screen}\t#{\(Self.terminalTagOption)}"])
         return out.split(separator: "\n").compactMap { line in
-            let parts = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false)
-            guard parts.count == 4,
+            let parts = line.split(separator: "\t", maxSplits: 4, omittingEmptySubsequences: false)
+            guard parts.count >= 4,
                   let idx = Int(parts[0].trimmingCharacters(in: .whitespaces)),
                   let limit = Int(parts[1].trimmingCharacters(in: .whitespaces)) else {
                 return nil
@@ -258,8 +262,52 @@ public struct TmuxController: Sendable {
             // tmux renders boolean flags AND boolean options as "1"/"0".
             let alt = parts[2].trimmingCharacters(in: .whitespaces) == "1"
             let altOption = parts[3].trimmingCharacters(in: .whitespaces) == "1"
-            return (idx, limit, alt, altOption)
+            let tag = parts.count > 4 ? parts[4].trimmingCharacters(in: .whitespaces) : ""
+            return (idx, limit, alt, altOption, tag)
         }
+    }
+
+    // MARK: - Window identity (CROW-1539)
+
+    /// Window user option every Crow terminal window is tagged with. Its value
+    /// is the owning terminal's UUID. tmux reuses window *indices*, so an index
+    /// says nothing about whose window it is; this tag does.
+    public static let terminalTagOption = "@crow_terminal_id"
+
+    /// Every cockpit window's index, stable `#{window_id}` (`@N`), owner tag
+    /// (empty when untagged) and foreground command, from one `list-windows`.
+    /// This is what `TmuxBackend`'s resolver checks a binding against.
+    public func listWindowIdentities() throws -> [TmuxLiveWindow] {
+        let out = try run(["list-windows", "-t", sessionName,
+                           "-F", "#{window_index}\t#{window_id}\t#{\(Self.terminalTagOption)}\t#{pane_current_command}"])
+        return Self.parseWindowIdentities(out)
+    }
+
+    /// Pure parser for `listWindowIdentities`, split out for unit tests.
+    static func parseWindowIdentities(_ out: String) -> [TmuxLiveWindow] {
+        out.split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false)
+            guard parts.count >= 2,
+                  let idx = Int(parts[0].trimmingCharacters(in: .whitespaces)) else { return nil }
+            let windowID = parts[1].trimmingCharacters(in: .whitespaces)
+            guard windowID.hasPrefix("@") else { return nil }
+            let tag = parts.count > 2 ? parts[2].trimmingCharacters(in: .whitespaces) : ""
+            let command = parts.count > 3 ? parts[3].trimmingCharacters(in: .whitespaces) : ""
+            return TmuxLiveWindow(index: idx, windowID: windowID, tag: tag, command: command)
+        }
+    }
+
+    /// `<session>:@N`. A window id is global to the server, but qualifying it
+    /// with the cockpit session keeps `select-window` from switching a
+    /// browser's grouped `crowd-web-*` view instead of the cockpit.
+    public func windowTarget(windowID: String) -> String {
+        "\(sessionName):\(windowID)"
+    }
+
+    /// Tag `windowID` as owned by `terminalID` (`set-option -w @crow_terminal_id`).
+    public func tagWindow(windowID: String, terminalID: UUID) throws {
+        try run(["set-option", "-w", "-t", windowTarget(windowID: windowID),
+                 Self.terminalTagOption, terminalID.uuidString])
     }
 
     // MARK: - Windows
@@ -275,7 +323,20 @@ public struct TmuxController: Sendable {
         command: String? = nil,
         timeout: TimeInterval = TmuxController.defaultTimeout
     ) throws -> Int {
-        var args = ["new-window", "-P", "-F", "#{window_index}", "-t", sessionName]
+        try newWindowIdentified(name: name, cwd: cwd, env: env, command: command, timeout: timeout).index
+    }
+
+    /// `newWindow`, also returning the window's stable `#{window_id}` (`@N`)
+    /// so callers can address it without going through its reusable index
+    /// (CROW-1539).
+    public func newWindowIdentified(
+        name: String? = nil,
+        cwd: String? = nil,
+        env: [String: String] = [:],
+        command: String? = nil,
+        timeout: TimeInterval = TmuxController.defaultTimeout
+    ) throws -> (index: Int, windowID: String) {
+        var args = ["new-window", "-P", "-F", "#{window_index}\t#{window_id}", "-t", sessionName]
         if let name { args.append(contentsOf: ["-n", name]) }
         // -c sets the start-directory for the spawned shell. tmux otherwise
         // uses its OWN working directory (i.e., wherever Crow was launched
@@ -286,15 +347,17 @@ public struct TmuxController: Sendable {
         for (k, v) in env { args.append(contentsOf: ["-e", "\(k)=\(v)"]) }
         if let command { args.append(command) }
         let out = try run(args, timeout: timeout)
-        guard let idx = Int(out.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+        let parts = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "\t", omittingEmptySubsequences: false)
+        guard parts.count == 2, let idx = Int(parts[0]), parts[1].hasPrefix("@") else {
             throw TmuxError.cliFailed(
                 args: args,
                 status: 0,
                 stdout: out,
-                stderr: "could not parse window index"
+                stderr: "could not parse window index and id"
             )
         }
-        return idx
+        return (idx, String(parts[1]))
     }
 
     /// Set a tmux WINDOW option on a single window, overriding the global
@@ -307,7 +370,12 @@ public struct TmuxController: Sendable {
     /// stay in the alt buffer instead of silting up the shared scrollback, while
     /// plain shell windows keep the global `off` and the unified 50k history.
     public func setWindowOption(index: Int, name: String, value: String) throws {
-        try run(["set-window-option", "-t", "\(sessionName):\(index)", name, value])
+        try setWindowOption(target: "\(sessionName):\(index)", name: name, value: value)
+    }
+
+    /// `setWindowOption` against an explicit target (e.g. `windowTarget(windowID:)`).
+    public func setWindowOption(target: String, name: String, value: String) throws {
+        try run(["set-window-option", "-t", target, name, value])
     }
 
     /// Set a tmux SESSION option on this controller's session.
@@ -322,11 +390,22 @@ public struct TmuxController: Sendable {
     }
 
     public func selectWindow(index: Int) throws {
-        try run(["select-window", "-t", "\(sessionName):\(index)"])
+        try selectWindow(target: "\(sessionName):\(index)")
     }
 
+    public func selectWindow(target: String) throws {
+        try run(["select-window", "-t", target])
+    }
+
+    /// Kill by index. Only for a window the caller has *just* listed (the
+    /// orphan reaper); a stored index must go through `TmuxBackend`'s
+    /// resolver and `killWindow(target:)` instead (CROW-1539).
     public func killWindow(index: Int) {
         _ = try? run(["kill-window", "-t", "\(sessionName):\(index)"])
+    }
+
+    public func killWindow(target: String) {
+        _ = try? run(["kill-window", "-t", target])
     }
 
     // MARK: - Input routing (paste buffer path; see spec §7)

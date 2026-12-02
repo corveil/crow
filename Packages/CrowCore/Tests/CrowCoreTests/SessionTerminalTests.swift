@@ -146,6 +146,26 @@ struct SessionTerminalTests {
         #expect(decoded.tmuxBinding == binding)
     }
 
+    /// CROW-1539: a binding written before `windowID` existed still decodes,
+    /// with `windowID == nil` (so takeover treats it as unverified and
+    /// recreates instead of adopting). A new binding round-trips its id.
+    @Test func tmuxBindingWindowIDIsOptionalOnDisk() throws {
+        let legacy = """
+        {"socketPath": "/tmp/crow.sock", "sessionName": "crow-cockpit", "windowIndex": 7}
+        """.data(using: .utf8)!
+        let old = try JSONDecoder().decode(TmuxBinding.self, from: legacy)
+        #expect(old.windowIndex == 7)
+        #expect(old.windowID == nil)
+
+        let current = TmuxBinding(socketPath: "/tmp/crow.sock", sessionName: "crow-cockpit",
+                                  windowIndex: 7, windowID: "@12")
+        let data = try JSONEncoder().encode(current)
+        #expect(try JSONDecoder().decode(TmuxBinding.self, from: data) == current)
+        // A nil id is omitted, so a downgraded build reads the row unchanged.
+        let noID = try JSONEncoder().encode(old)
+        #expect(!(String(data: noID, encoding: .utf8) ?? "").contains("windowID"))
+    }
+
     /// Legacy rows persisted with an unrecognized `backend` string (before
     /// #303 collapsed the enum to a single case) must migrate forward to
     /// `.tmux` on load rather than throwing on the now-removed enum case.

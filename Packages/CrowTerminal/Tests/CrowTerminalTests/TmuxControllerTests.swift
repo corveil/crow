@@ -292,7 +292,7 @@ struct TmuxControllerTests {
 
         // Poll until the agent window enters the alt buffer, so the assertions
         // below aren't racing the shell's first emit.
-        var agent: (index: Int, historyLimit: Int, alternateOn: Bool, alternateScreenEnabled: Bool)?
+        var agent: (index: Int, historyLimit: Int, alternateOn: Bool, alternateScreenEnabled: Bool, tag: String)?
         let deadline = Date().addingTimeInterval(2.0)
         repeat {
             Thread.sleep(forTimeInterval: 0.1)
