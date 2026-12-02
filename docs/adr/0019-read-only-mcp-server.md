@@ -1,6 +1,6 @@
 # 0019 — MCP is a third client, not a mirror of the RPC surface
 
-- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner.
+- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) proposed, awaiting approval by @dhilgaertner.
 - **Date:** 2026-08-13
 - **Deciders:** @dhilgaertner
 
@@ -226,6 +226,255 @@ token holder inject a prompt into an agent that can run anything. It needs its o
 scope (for example `todos:dispatch`) and its own amendment. Editing, parking and
 dropping items over MCP wait until capture has seen use. No other write scope is
 defined.
+(CROW-1561 proposes that decision; see
+[the amendment below](#amendment-session-writes-over-mcp-crow-1561).)
+
+## Amendment: session writes over MCP (CROW-1561)
+
+**Status of this amendment:** proposed, awaiting approval by @dhilgaertner. It takes
+effect when he approves it on the pull request that introduces it; that pull request
+does not auto-merge. Each numbered decision below gives the options, a
+recommendation and the reason, so each one can be accepted or changed on its own.
+Until it is approved, nothing here is decided, and no tool, scope or ledger row
+changes.
+
+**Context.** With a Claude connector on `/mcp`, the operator can read the board from
+a phone. What they asked for next is to act on it: "send commands to sessions, like
+orchestrating activities". The RPCs that would do that already exist, and all of
+them are writes the CROW-1491 gate keeps out:
+
+| RPC | What it does | Where |
+| --- | --- | --- |
+| `send` | Types text into any terminal of a session, by `terminal_id` | `EngineTerminalRPCHandlers.swift:374` |
+| `answer-question` | Answers a Claude `AskUserQuestion`: option indices plus a capped free-text `other`, falling back to sending the answers as a message | `EngineChatRPCHandlers.swift:91` |
+| `create-manager` | Starts an extra Manager at the dev root, optionally with a first prompt passed as argv | `LifecycleRPCHandlers.swift:28` |
+| `work-on-issue` | Types `/crow-workspace <url>` into the **primary** Manager | `BoardRPCHandlers.swift:93` |
+| `start-review` | Clones a PR and starts a review session on it | `BoardRPCHandlers.swift:164` |
+| `set-status` | Sets a session's status in the store | `SessionRPCHandlers.swift:415` |
+| `mark-in-review` | Moves the ticket to In Review on the provider's board, then the session | `LifecycleRPCHandlers.swift:108` |
+
+All seven are ledgered `.write` (`ParityLedger.swift:188, 213, 254, 281, 296, 298,
+299`), and none is in `localOnlyRPCMethods` (`ParityLedger.swift:151`), so the
+existing gate already lets each one be exported once a human approves a scope for
+it. `MCPLedgerExportTests.exportedWritesArePinned` pins the write set to
+`["todo-add"]` and the write scopes to `[.todosWrite]`. This amendment is the
+approval that test asks for, one decision at a time.
+
+**The threat, concretely.** Over the public `/mcp` + OAuth path, a holder of a
+token that can prompt or spawn reaches an agent running with dev-root permissions.
+That agent can read every repo under the dev root and the credentials in it, push to
+any remote the operator can push to, and run any shell command. One prompt is
+enough. In Claude Code, text that starts with `!` can enter bash mode, which runs
+a shell command without the model deciding anything, and text that starts with `/`
+invokes a slash command or skill. The
+holder is whoever has the access or refresh token: the client the operator approved,
+the cloud it runs in, or anyone who lifts the token from either. The guards below
+mostly limit *how much* and *how invisibly* a holder can act. None of them stops the
+first malicious prompt from a valid token. What stops that is who gets the scope:
+consent that never pre-ticks it, the web password consent already requires, expiry,
+and revocation.
+
+### 1. Whether MCP may write to sessions, and over which credentials
+
+**Options.**
+
+- **(a) All three credential paths:** stdio, minted tokens and OAuth grants, each
+  only with the scope named or ticked.
+- **(b) stdio and minted tokens only.** OAuth grants cannot carry a session write
+  scope.
+- **(c) stdio only.** No session write leaves the machine.
+- **(d) None.** The amendment is declined and the CROW-1491 "Still out" stands.
+
+**Recommendation: (a), with two conditions.** A minted token that carries
+`sessions:prompt` or `sessions:spawn` must expire: `crow mcp token mint --no-expiry`
+refuses those scopes. And `crow mcp serve` does **not** serve `sessions:prompt` or
+`sessions:spawn` by default (decision 2).
+
+**Why.** The request came from the operator's Claude connector, which can only use
+OAuth, so (b) and (c) decline the request rather than shape it. OAuth already gates
+issuance on the web password at consent (CROW-1465). The refresh token rolls forward
+30 days on each use (`MCPOAuth.refreshTokenLifetime`), so a grant in regular use
+never lapses on its own; revoking it with `crow mcp token revoke` is the lever, and
+that stays local-only. A minted token is a string the operator pastes into another
+service, so it gets the expiry the OAuth path already has.
+
+### 2. Scopes
+
+Three new `MCPScope` cases. Each is a write scope (`isWrite`). None implies another
+or is implied by `sessions:read`, and the consent page never ticks any of them for
+you, as CROW-1491 already does for every write scope.
+
+| Scope | Tools | Over | What a holder reaches |
+| --- | --- | --- | --- |
+| `sessions:prompt` | `send_prompt`, `answer_question` | `send`, `answer-question` | Text into an agent that is already running |
+| `sessions:spawn` | `create_manager`, `start_work`, `start_review` | `create-manager`, `work-on-issue`, `start-review` | A new agent with dev-root permissions, briefed by the caller |
+| `sessions:status` | `set_session_status` | `set-status`, `mark-in-review` | Board state. No agent runs. |
+
+**Options.** (a) the three scopes above; (b) one `sessions:write` scope covering all
+of them; (c) two, folding `sessions:status` into `sessions:prompt`.
+
+**Recommendation: (a).**
+
+**Why.** A grant should name the risk the operator is accepting. Prompting a running
+agent and starting a new one reach the same permissions, but the second also creates
+a session the operator didn't start, on a ticket or PR the caller picks. Some
+clients should be able to steer existing work without starting more of it.
+`sessions:status` is a different risk class: no agent runs and no text reaches one,
+the same class as capture. It is still its own scope so that a grant meant for
+tidying the board, such as a bot that parks stale sessions, never also lets the bot
+prompt one. Folding it into a prompt-bearing scope would force anyone who wants the
+safe write to accept the dangerous one.
+
+**It is not quite "board state only".** Two side effects the implementation and the
+consent text must state:
+
+- `completed` and `archived` are the input to the retention reaper
+  (`SessionCompletionController.sessionsEligibleForCleanup`): after
+  `cleanup.retentionHours`, an unlocked session in either status is deleted. Setting
+  one of them over MCP schedules that deletion.
+- `mark-in-review` moves the ticket on GitHub, GitLab or Jira as well, so the write
+  is seen outside Crow.
+
+**Recommendation for v1:** `set_session_status` accepts `active`, `paused` and
+`inReview`, and refuses Manager sessions. `completed` and `archived` wait for their
+own decision, because a remotely scheduled deletion is the one outcome on this scope
+that cannot be undone. `mark-in-review` is allowed, because the operator would make
+the same board move by hand and can reverse it.
+
+**Tool shape, as `add_todo` does it.** Each tool builds the RPC params from a fixed
+set of keys and never forwards the rest:
+
+- `send_prompt` takes a session id, not a `terminal_id`, and targets only that
+  session's managed agent terminal. `send` addresses any terminal by id, and a
+  session's other terminals are plain shells.
+- `send_prompt` and `answer_question` reject control characters, and the text is
+  submitted once: an embedded newline must not become a second submission.
+- `create_manager` never forwards `from_session`, as `add_todo` doesn't, so a remote
+  caller cannot borrow a Manager's workspace tag.
+- The batch variants (`batch-work-on-issues`, `batch-start-review`) are not exported.
+
+**stdio defaults.** CROW-1491 had `crow mcp serve` serve every scope, because its
+caller can already run `crow todo add`. The same argument holds for capability: the
+caller of `crow mcp serve` can already run `crow send` and `crow create-manager`. But
+a stdio client is an LLM application, and it may be reading untrusted content (mail,
+web pages) when it decides to call a tool. **Recommendation:** `crow mcp serve` serves
+`sessions:status` by default, and serves `sessions:prompt` and `sessions:spawn` only
+when they are named with `--scope`. The default decides what a casually configured
+client gets, and naming a scope costs one flag.
+
+### 3. Guards for `sessions:prompt` and `sessions:spawn`
+
+Each guard is a separate decision. For each one: which part of the threat it limits,
+and the recommendation.
+
+**3a. Log every MCP-originated write with the grant that made it.** *Limits:*
+invisibility after the fact. It doesn't stop anything; it answers "who sent that?".
+*Options:* the `crowd` log; a new audit record in the store; the session's links.
+**Recommendation:** a `crowd.log` line for every call, with the token or grant id,
+its label, the token prefix, the tool, the target session, and the text's length and
+SHA-256. The text itself is not logged: it is already in the agent's transcript
+(see 3b). No store record in v1: `crowd.log` rotates at 5 MB, but the transcript is
+the durable per-session record, and an audit list in `store.json` grows a
+whole-store rewrite for every prompt. Not links either: they are URLs the UI renders
+as clickable chips, and a prompt isn't one. Revisit a store-backed audit list if the
+operator wants one in Settings → Web access beside the grant.
+
+**3b. Mark the text as remote.** Every `send_prompt` text, every `answer_question`
+free-text answer and every `create_manager` prompt starts with a fixed prefix,
+`[via MCP: <label>] `. *Limits:* the agent and the operator can't tell remote
+text from the operator's own. It also neutralizes the `!` and `/` leaders, because
+the delivered text never starts with them. *Caveats, stated so nobody over-trusts
+it:* the marking is a label, not an authentication. Anyone typing locally can forge
+it, and it says nothing about whether the text is benign. For an OAuth grant, the
+`<label>` would be the client's `client_name`, which the client chose itself
+(`MCPOAuthGrant.clientName`), so it is sanitized (no control characters or brackets)
+and capped (32 characters), with the grant's short id after it. Option indices an
+`answer_question` selects carry no text and can't be marked; 3a covers them.
+`start_work` and `start_review` send no caller text: `start_work` types a fixed
+`/crow-workspace <url>` line, and `start_review` sends nothing. **Recommendation:**
+adopt.
+
+**3c. Rate limits per grant.** *Limits:* the blast radius of a leaked token, or of a
+client stuck in a loop: how many agents it can start and how many prompts it can
+send before the operator notices. It does not limit the first prompt.
+**Recommendation:** adopt, in memory, keyed by token or grant id, reset when `crowd`
+restarts. Starting values: `sessions:spawn` 3 calls per hour per grant;
+`sessions:prompt` 30 per hour per grant and 6 per minute per target session. Over the
+limit, the tool returns an error that names the limit, so a client can tell it apart
+from a failure. `sessions:status` needs none.
+
+**3d. A per-session opt-out.** The ticket proposed "a session that is `locked`
+can't be prompted over MCP". `Session.locked` exists (`Session.swift:59`, set by
+`set-locked`), but it means something else: it exempts a session from the retention
+reaper. Reusing it would mean that locking a job session to keep it would also
+silently block it from MCP, and that a session couldn't be both kept and promptable.
+**Recommendation:** a new per-session setting, **not** `locked`. Working name:
+`mcpWritesBlocked`. It defaults to false. Set to true, it makes `send_prompt`,
+`answer_question` and `set_session_status` refuse that session. It is settable from
+the web UI and the CLI over the local socket only: no MCP scope may change it, or a
+`sessions:status` grant could unblock a session for a `sessions:prompt` grant.
+*Limits:* which running agents a valid token can reach. It is the operator's way to
+keep a sensitive session out of reach without revoking the grant.
+
+**3e. Whether `send_prompt` may target the primary Manager.** **Recommendation: no.**
+`send_prompt` refuses the session `00000000-0000-0000-0000-000000000000`, and allows
+extra Managers and work sessions. *Why, honestly:* this is not a privilege boundary,
+since an extra Manager runs at the dev root with the same permissions. It is about
+interference. The primary is the shared Manager that the operator, `work-on-issue`
+and auto-respond all type into, so remote text landing in the middle of one of its
+turns derails work the operator is watching. `create_manager` gives remote
+orchestration a fresh Manager with its own context and sidebar row instead.
+`start_work` still types into the primary, as `work-on-issue` always has, but only a
+fixed-shape `/crow-workspace <url>` line built from a validated URL.
+
+**3f. A Crow-side confirmation before a spawned agent runs** (raised in #1496).
+*Limits:* every spawn, completely, at the cost of a tap. **Recommendation: not in
+v1.** The operator is usually the one on the other end of the connector, so a
+confirmation in Crow's web UI would be a second step on the same phone for every
+spawn. Consent with the web password already decides who holds the scope. Revisit if
+a grant is ever misused.
+
+**3g. Limit what `start_work` and `start_review` will open.** `work-on-issue` checks
+only that the URL is a well-formed http(s) URL. The page at that URL becomes the
+spawned Manager's brief, so a caller who can pick the URL can pick the instructions.
+`start_review` runs in a review clone, which Crow already treats as untrusted
+content, so it is the least dangerous spawn. *Limits:* prompt injection through a
+page the caller controls. **Recommendation:** adopt. Both tools accept only
+issue and PR URLs on hosts and repositories that a configured workspace already
+tracks, and refuse anything else.
+
+### 4. How #1496 (`todos:dispatch`) relates
+
+`todo-explore` and `todo-ticket` (and `todo-work` and `todo-talk`) open a Manager
+with dev-root permissions and a brief built from a Scratch item's text.
+
+**Options.** (a) Keep a separate `todos:dispatch` scope that adopts the same guards.
+(b) Fold dispatch into `sessions:spawn`: `explore_todo` and `ticket_todo` become
+`sessions:spawn` tools, and `todos:dispatch` is never defined.
+
+**Recommendation: (b).**
+
+**Why.** The power is the same. A holder of `todos:write` plus a separate
+`todos:dispatch` can write an item and then explore it, which is `create_manager`
+with a prompt in two calls. Two scope names for one capability would give the consent
+page two checkboxes that mean the same thing, and an operator who ticks one and not
+the other would believe they had drawn a line that isn't there. Folding also settles
+#1496's open question about quoting the item text: the item text is caller-supplied
+prompt text like any other, so it gets the 3b marking, and dispatch calls count
+against the 3c spawn limit. #1496's implementation stays its own ticket, and its
+tools are still each a pinned-set edit.
+
+### What changes when this is approved
+
+Nothing, by itself. Each tool is still a ledger row (`mcp: .write(scope:)`), an edit
+to `exportedWritesArePinned`'s write set and write-scope set naming this amendment,
+and a consent-page entry under "Allow it to change". Those land in #1562, #1563 and
+#1564 (epic #1558), each as decided here.
+
+**Still out.** Admin surfaces (config, settings, workspaces, gateways, tokens) stay
+unexported. So do deleting a session, setting `completed` or `archived` (see
+decision 2), the batch spawn variants, sending to the primary Manager, and changing
+a session's MCP opt-out over MCP.
 
 ## Alternatives considered
 
@@ -259,8 +508,9 @@ could reach it.
 ## References
 
 - Ticket: [corveil/crow#1004](https://github.com/corveil/crow/issues/1004); amendments
-  [#1465](https://github.com/corveil/crow/issues/1465) (OAuth) and
-  [#1491](https://github.com/corveil/crow/issues/1491) (`todos:write`)
+  [#1465](https://github.com/corveil/crow/issues/1465) (OAuth),
+  [#1491](https://github.com/corveil/crow/issues/1491) (`todos:write`) and
+  [#1561](https://github.com/corveil/crow/issues/1561) (session writes, proposed)
 - Related ADRs: [0002](./0002-unix-socket-cli-architecture.md) (the Unix socket and
   its trust model), [0007](./0007-linux-ci-swift.md) (why the export gate lives in
   `CrowIPC`), [0009](./0009-crowd-sole-authority-clients-only.md) (crowd is the sole

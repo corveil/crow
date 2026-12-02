@@ -30,6 +30,12 @@ a session, change a status, or write config. That is deliberate and enforced by 
 build gate (`MCPLedgerExportTests`), not by convention: an exported write must be
 ledgered `.write(scope:)` at a write scope, and the set of exported writes is pinned
 ([ADR 0019](adr/0019-read-only-mcp-server.md#amendment-mcp-writes-under-named-write-scopes-crow-1491)).
+A [proposed amendment](adr/0019-read-only-mcp-server.md#amendment-session-writes-over-mcp-crow-1561)
+(CROW-1561, awaiting approval) would add three write scopes: `sessions:prompt` to
+prompt a running agent, `sessions:spawn` to start one, and `sessions:status` to
+change a session's status. Each comes with its own guards. Until that amendment is
+approved and the tools ship, none of them exists. Config, settings and the other
+admin surfaces stay out even after it.
 
 ## Transports
 
