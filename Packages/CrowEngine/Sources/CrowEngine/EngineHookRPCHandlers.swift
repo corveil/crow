@@ -402,6 +402,14 @@ func makeEngineHookHandlers(
                 // Any hook ends the launch's `starting` window; a prompt submit
                 // stamps `last_prompt_at` (CROW-1475).
                 state.noteHookEventForReadiness(eventName)
+                // A usage limit ends when the agent runs again, even before its
+                // reset time (CROW-1541). If the new turn hits the limit too,
+                // the usage-limit monitor reads it again on its next pass.
+                if state.usageLimit != nil,
+                   AgentUsageLimit.clearingHookEvents.contains(eventName) {
+                    CrowLog.info("[UsageLimit] session=\(sessionIDStr) cleared by \(eventName)")
+                    state.usageLimit = nil
+                }
 
                 // Count completed compactions (ADR 0008 follow-up 3).
                 // `noteCompactionEvent` and the persist path shipped with

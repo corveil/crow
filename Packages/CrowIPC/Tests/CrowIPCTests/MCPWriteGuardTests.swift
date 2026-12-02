@@ -253,6 +253,10 @@ struct MCPWriteGuardTests {
         #expect(MCPAgentPaneCheck.refusal(state: .exited, paneCommand: "claude", allowWaiting: true) != nil)
         #expect(MCPAgentPaneCheck.refusal(state: .starting, paneCommand: "claude", allowWaiting: true) != nil)
         #expect(MCPAgentPaneCheck.refusal(state: .waitingPermission, paneCommand: "claude", allowWaiting: false) != nil)
+        // CROW-1541: typed text is lost at the usage limit, even for answer_question.
+        #expect(MCPAgentPaneCheck.refusal(state: .usageLimited, paneCommand: "codex", allowWaiting: false)?
+            .contains("usage limit") == true)
+        #expect(MCPAgentPaneCheck.refusal(state: .usageLimited, paneCommand: "codex", allowWaiting: true) != nil)
         #expect(MCPAgentPaneCheck.refusal(state: .waitingPermission, paneCommand: "claude", allowWaiting: true) == nil)
     }
 }

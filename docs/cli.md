@@ -3016,7 +3016,7 @@ Polls the session's agent_state (see get-session) until it equals --until, then 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
-| `--until` | `<until>` | yes | State to wait for: starting, idle, working, waiting_permission, exited |
+| `--until` | `<until>` | yes | State to wait for: starting, idle, working, waiting_permission, usage_limited, exited |
 | `--timeout` | `<timeout>` | no | Seconds to wait before failing (default 60, max 3600). Default: `60.0`. |
 
 ---

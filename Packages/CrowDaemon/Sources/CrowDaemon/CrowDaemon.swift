@@ -445,6 +445,20 @@ public enum CrowDaemon {
             tracker.onLoadingIssuesChanged = { Task { await eventHub.broadcast() } }
         }
 
+        // Codex usage limits (CROW-1541): show the limit on the card instead of
+        // Done, and hold auto-respond prompts until it resets. Reads each Codex
+        // session's rollout (its pane as a fallback). Started BEFORE the board
+        // poll, and `start` reads once before its first sleep: the poll's first
+        // refresh re-emits transitions for PRs already failing (empty
+        // `previousPRStatus` after a restart), and auto-respond holds them only
+        // if the limit is already known. Nothing here keeps the monitor: its
+        // loop holds it for the life of the daemon, like the other polls.
+        if sessionService != nil {
+            await MainActor.run {
+                UsageLimitMonitor(appState: appState, autoRespond: autoRespond).start()
+            }
+        }
+
         // Drive the board poll. It also performs the terminal "takeover" (adopt
         // persisted tmux windows + ensure the Manager) on startup (CROW-581).
         startBoardPoll(

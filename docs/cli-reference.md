@@ -112,15 +112,16 @@ crow get-session --session <uuid>
 
 Returns full session details: id, name, status, `kind` (`work`, `review`, `job` or `manager`), agent, ticket metadata, timestamps, lock state, org-goal/alignment fields, and `is_explore` (true when launched with Start Exploring / `crow:explore`). (Worktrees, terminals and links have their own verbs — `crow list-worktrees`, `crow list-terminals`, `crow list-links`.)
 
-It also reports whether the agent can take input (CROW-1475). `crow list-sessions` carries the same three fields on every row.
+It also reports whether the agent can take input (CROW-1475). `crow list-sessions` carries the same fields on every row.
 
 | Field               | Meaning |
 | ------------------- | ------- |
-| `agent_state`       | `starting`, `idle`, `working`, `waiting_permission` or `exited`; `null` when the session has no agent terminal |
+| `agent_state`       | `starting`, `idle`, `working`, `waiting_permission`, `usage_limited` or `exited`; `null` when the session has no agent terminal |
 | `last_prompt_at`    | When the agent last reported a submitted prompt (`UserPromptSubmit` hook), ISO 8601 with milliseconds; `null` until one arrives after `crowd` starts, and always `null` for a harness that sends no prompt-submit hook (Antigravity) |
 | `agent_terminal_id` | The agent's terminal — the one to `crow send` to; `null` when there is none |
+| `usage_limit`       | `{since, resets_at, source, message}` while the agent is stopped at its account's usage limit (CROW-1541), else `null`. `resets_at` is `null` when Crow couldn't read a reset time; `source` is `transcript` or `pane` |
 
-`agent_state` combines signals Crow already has. `starting` means the agent was launched but hasn't sent a hook yet, or sent its first one less than 1.5s ago (a composer can still be drawing). A work terminal whose launch hasn't been typed yet is also `starting`. A harness that sends no startup hook (Antigravity, and OpenCode before its first prompt) leaves `starting` 10s after launch once its process owns the pane. `idle`, `working` and `waiting_permission` follow the hook-driven activity (the sidebar dot). `exited` means the agent pane is back at a shell, the primary Manager's exit monitor fired, or the terminal never came up. Wait on it with [`crow wait`](#crow-wait), or use `crow send --wait-ready`.
+`agent_state` combines signals Crow already has. `starting` means the agent was launched but hasn't sent a hook yet, or sent its first one less than 1.5s ago (a composer can still be drawing). A work terminal whose launch hasn't been typed yet is also `starting`. A harness that sends no startup hook (Antigravity, and OpenCode before its first prompt) leaves `starting` 10s after launch once its process owns the pane. `idle`, `working` and `waiting_permission` follow the hook-driven activity (the sidebar dot). `exited` means the agent pane is back at a shell, the primary Manager's exit monitor fired, or the terminal never came up. `usage_limited` means the agent stopped at its account's usage limit (Codex today, read from its rollout): text sent now is lost, so wait for `usage_limit.resets_at`. Crow holds its own auto-respond prompts until then. Wait on it with [`crow wait`](#crow-wait), or use `crow send --wait-ready`.
 
 It also reports which gateway the session launches with, so a rejected credential can be traced without starting a session:
 
@@ -1510,7 +1511,7 @@ crow wait --session <uuid> --until idle --timeout 120
 | Arg / Flag   | Required | Description |
 | ------------ | -------- | ----------- |
 | `--session`  | yes      | Session UUID |
-| `--until`    | yes      | `starting`, `idle`, `working`, `waiting_permission` or `exited` |
+| `--until`    | yes      | `starting`, `idle`, `working`, `waiting_permission`, `usage_limited` or `exited` |
 | `--timeout`  | no       | Seconds to wait before failing (default 60, max 3600) |
 
 `--until working` can miss a very short turn that starts and ends between two polls. To confirm a prompt arrived, use `crow send --wait-ack`, which also checks `last_prompt_at`.

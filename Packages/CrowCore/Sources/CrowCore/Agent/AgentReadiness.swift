@@ -19,6 +19,11 @@ public enum AgentReadinessState: String, Codable, Sendable, CaseIterable {
     case working
     /// Blocked on the operator: a permission prompt or a question.
     case waitingPermission = "waiting_permission"
+    /// Stopped at its account's usage limit (CROW-1541). Text sent now is
+    /// lost: Codex fails the turn again, or its "Approaching rate limits"
+    /// picker takes the keystrokes. `usage_limit` on the same payload says
+    /// when it resets.
+    case usageLimited = "usage_limited"
     /// The agent process is gone (the pane is back at a shell), or the
     /// terminal never came up. It will not become ready on its own.
     case exited
@@ -68,6 +73,8 @@ public enum AgentReadiness {
         /// The current turn has ended (a top-level `Stop` / `StopFailure` since
         /// the last prompt).
         public var turnEnded: Bool
+        /// The agent is at its usage limit (``AgentUsageLimit``).
+        public var usageLimited: Bool
 
         public init(
             hasAgentTerminal: Bool,
@@ -79,7 +86,8 @@ public enum AgentReadiness {
             announcedAt: Date? = nil,
             activity: AgentActivityState = .idle,
             hasPendingNotification: Bool = false,
-            turnEnded: Bool = false
+            turnEnded: Bool = false,
+            usageLimited: Bool = false
         ) {
             self.hasAgentTerminal = hasAgentTerminal
             self.readiness = readiness
@@ -91,6 +99,7 @@ public enum AgentReadiness {
             self.activity = activity
             self.hasPendingNotification = hasPendingNotification
             self.turnEnded = turnEnded
+            self.usageLimited = usageLimited
         }
     }
 
@@ -120,6 +129,7 @@ public enum AgentReadiness {
             }
         }
         if paneIsShell == true { return .exited }
+        if inputs.usageLimited { return .usageLimited }
         switch inputs.activity {
         case .working:
             return .working

@@ -2,8 +2,8 @@ import CrowCore
 import CrowIPC
 import Foundation
 
-/// `agent_state`, `last_prompt_at` and `agent_terminal_id` for `get-session`
-/// and `list-sessions` (CROW-1475).
+/// `agent_state`, `last_prompt_at`, `agent_terminal_id` and `usage_limit` for
+/// `get-session` and `list-sessions` (CROW-1475, CROW-1541).
 ///
 /// Both RPCs call ``fields(for:appState:paneCommands:now:)`` so the two can
 /// never disagree. The derivation itself is the pure ``AgentReadiness``.
@@ -34,7 +34,8 @@ public enum AgentStateReport {
             announcedAt: hook?.agentAnnouncedAt,
             activity: hook?.activityState ?? .idle,
             hasPendingNotification: hook?.pendingNotification != nil,
-            turnEnded: hook?.lastTopLevelStopAt != nil)
+            turnEnded: hook?.lastTopLevelStopAt != nil,
+            usageLimited: hook?.usageLimit != nil)
     }
 
     /// The JSON fields. Each is always present: `null` when the session has
@@ -48,7 +49,8 @@ public enum AgentStateReport {
     ) -> [String: JSONValue] {
         let state = AgentReadiness.state(
             inputs(for: session, appState: appState, paneCommands: paneCommands), now: now)
-        let lastPrompt = appState.existingHookState(for: session.id)?.lastPromptAt
+        let hook = appState.existingHookState(for: session.id)
+        let lastPrompt = hook?.lastPromptAt
         // Fractional seconds: `crow send --wait-ack` compares this before and
         // after a send, and two prompts can land in the same second.
         let fmt = ISO8601DateFormatter()
@@ -58,6 +60,20 @@ public enum AgentStateReport {
             "last_prompt_at": lastPrompt.map { .string(fmt.string(from: $0)) } ?? .null,
             "agent_terminal_id": agentTerminal(for: session, appState: appState)
                 .map { .string($0.id.uuidString) } ?? .null,
+            "usage_limit": usageLimitJSON(hook?.usageLimit),
         ]
+    }
+
+    /// `usage_limit` (CROW-1541): null unless the agent stopped at its usage
+    /// limit. `resets_at` is null when Crow couldn't read a reset time.
+    public static func usageLimitJSON(_ limit: AgentUsageLimit?) -> JSONValue {
+        guard let limit else { return .null }
+        let fmt = ISO8601DateFormatter()
+        return .object([
+            "since": .string(fmt.string(from: limit.detectedAt)),
+            "resets_at": limit.resetsAt.map { .string(fmt.string(from: $0)) } ?? .null,
+            "source": .string(limit.source.rawValue),
+            "message": limit.message.map { .string($0) } ?? .null,
+        ])
     }
 }

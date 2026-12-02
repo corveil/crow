@@ -71,11 +71,16 @@ extension CrowDaemon {
             // Only claim the agent was asked to resolve when the prompt actually
             // reached a managed terminal — with no coordinator, no terminal, or a
             // refused review session the body would otherwise mislead (review).
-            let handedOff = autoRespond?.dispatchManual(
-                action: .fixConflicts, sessionID: sessionID).isSent ?? false
-            let body = handedOff
-                ? "PR #\(number) has conflicts. Crow asked the agent to resolve them."
-                : "PR #\(number) has conflicts that need attention."
+            let result = autoRespond?.dispatchManual(action: .fixConflicts, sessionID: sessionID)
+            let body: String
+            if result?.isSent == true {
+                body = "PR #\(number) has conflicts. Crow asked the agent to resolve them."
+            } else if result?.isHeld == true {
+                // CROW-1541: queued behind the agent's usage limit.
+                body = "PR #\(number) has conflicts. Crow will ask the agent to resolve them once its usage limit resets."
+            } else {
+                body = "PR #\(number) has conflicts that need attention."
+            }
             notify(.autoRebaseConflicts, key: sessionID.uuidString,
                    title: "Rebase conflicts — \(sessionName(sessionID))",
                    body: body)

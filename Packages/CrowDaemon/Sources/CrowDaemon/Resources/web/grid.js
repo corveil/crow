@@ -51,6 +51,8 @@ function moveGridPin(id, dir) {
 
 function gridActivityRank(s) {
   if (s.attention) return 0;
+  // Usage-limited sessions sort with the waiting ones, never with done.
+  if (s.usage_limit) return 2;
   switch (s.activity) {
     case 'working': return 1;
     case 'waiting': return 2;

@@ -56,8 +56,13 @@ public enum QuickActionDispatchResult: Sendable, Equatable {
     /// (reviewer) session — refused so the reviewer never commits to the branch
     /// under review, mirroring `shouldSkipReviewSession` on the manual path (#757).
     case forbiddenOnReviewSession
+    /// The agent is at its usage limit (CROW-1541), so the prompt was queued
+    /// instead of typed: text sent now is lost. Crow delivers it once, after
+    /// the limit resets.
+    case heldForUsageLimit
 
     public var isSent: Bool { self == .sent }
+    public var isHeld: Bool { self == .heldForUsageLimit }
 
     /// User-facing reason a manual dispatch was skipped; `nil` when actually sent.
     public var skipReason: String? {
@@ -67,6 +72,7 @@ public enum QuickActionDispatchResult: Sendable, Equatable {
         case .surfaceNotReady:          return "the agent terminal isn't ready yet"
         case .noPRLink:                 return "this session has no linked PR"
         case .forbiddenOnReviewSession: return "a reviewer can't modify the branch under review — use Re-review instead"
+        case .heldForUsageLimit:        return "the agent is at its usage limit; Crow will send this once the limit resets"
         }
     }
 }

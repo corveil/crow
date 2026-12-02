@@ -146,7 +146,7 @@ public struct Wait: ParsableCommand {
             (unless --until exited), when the session has no agent terminal, or on timeout.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
-    @Option(name: .long, help: "State to wait for: starting, idle, working, waiting_permission, exited")
+    @Option(name: .long, help: "State to wait for: starting, idle, working, waiting_permission, usage_limited, exited")
     var until: String
     @Option(name: .long, help: "Seconds to wait before failing (default 60, max 3600)")
     var timeout: Double = AgentWait.defaultTimeout
