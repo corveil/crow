@@ -206,6 +206,12 @@ private func eventJSON(_ e: ChatEvent) -> JSONValue {
     if let v = e.durationMs { o["duration_ms"] = .int(v) }
     if let qs = e.questions { o["questions"] = .array(qs.map(questionJSON)) }
     if let a = e.answers { o["answers"] = .object(a.mapValues { .string($0) }) }
+    // CROW-1551: only when present, so a client that predates pastes still gets
+    // a plain `text` (the prose) and nothing it doesn't know.
+    if let ps = e.pastes, !ps.isEmpty {
+        o["pastes"] = .array(ps.map { .object(["text": .string($0.text), "offset": .int($0.offset)]) })
+        if let src = e.source { o["source"] = .string(src) }
+    }
     return .object(o)
 }
 

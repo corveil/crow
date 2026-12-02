@@ -2323,6 +2323,14 @@ select.text-prompt-input { cursor: pointer; }
 .chat-msg .md .chat-code-block { margin: 0 0 8px; }
 .chat-msg .md > .chat-code-block:last-child { margin-bottom: 0; }
 .chat-msg .md .chat-code-block > pre { margin: 0; }
+/* Paste card (chat.js chatPasteCard, CROW-1551): a collapsed .chat-tool row
+   inside a user bubble, its body plain wrapped monospace text. */
+.chat-msg .chat-paste { max-width: none; margin: 6px 0; }
+.chat-msg .chat-paste:first-child { margin-top: 0; }
+.chat-msg .chat-paste:last-child { margin-bottom: 0; }
+.chat-msg .chat-paste > summary { border-style: solid; }
+.chat-msg .chat-paste .chat-paste-block { margin: 6px 0 0; }
+.chat-msg .chat-paste .chat-paste-body { margin: 0; white-space: pre-wrap; }
 
 /* Message chips (chat.js chatBubble): Copy (CROW-1392) and Listen (#1488).
    Each label is CSS content, not a text node, and user-select is off, so a

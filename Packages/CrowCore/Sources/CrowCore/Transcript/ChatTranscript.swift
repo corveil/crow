@@ -36,11 +36,19 @@ public struct ChatEvent: Sendable, Equatable {
     /// multi-select's labels comma-joined, as Claude Code records them). Nil
     /// for a declined question; `isError` is set then.
     public var answers: [String: String]?
+    /// `.user` only (CROW-1551): the blocks pasted into Claude Code's TUI, in
+    /// order. When set, `text` is the typed prose with the paste tags and
+    /// bodies cut out, and `source` is the message as recorded.
+    public var pastes: [ChatPaste]?
+    /// The message exactly as recorded (trimmed), for Copy as markdown, when
+    /// `text` is not it: set alongside `pastes`.
+    public var source: String?
 
     public init(
         kind: Kind, text: String, toolName: String? = nil, toolID: String? = nil,
         isError: Bool = false, timestamp: String? = nil, durationMs: Int? = nil,
-        questions: [ChatQuestion]? = nil, answers: [String: String]? = nil
+        questions: [ChatQuestion]? = nil, answers: [String: String]? = nil,
+        pastes: [ChatPaste]? = nil, source: String? = nil
     ) {
         self.kind = kind
         self.text = text
@@ -51,6 +59,25 @@ public struct ChatEvent: Sendable, Equatable {
         self.durationMs = durationMs
         self.questions = questions
         self.answers = answers
+        self.pastes = pastes
+        self.source = source
+    }
+}
+
+/// One block pasted into Claude Code's TUI (CROW-1551). Claude Code records a
+/// paste inside the user message string as
+/// `<pasted_content id="X">\n…body…\n</pasted_content id="X">`; the closing tag
+/// repeats the id.
+public struct ChatPaste: Sendable, Equatable {
+    /// The pasted text, verbatim, minus the newline the harness adds on each side.
+    public var text: String
+    /// Where the paste sat in its event's `text`, in UTF-16 code units (what a
+    /// JavaScript string index counts), so a client can split the prose around it.
+    public var offset: Int
+
+    public init(text: String, offset: Int) {
+        self.text = text
+        self.offset = offset
     }
 }
 
@@ -393,7 +420,60 @@ public enum ChatTranscript {
             out.append(ChatEvent(kind: .turnEnd, text: "", timestamp: ts))
             return
         }
+        if let (prose, pastes) = splitPastes(text) {
+            out.append(ChatEvent(kind: .user, text: prose, timestamp: ts, pastes: pastes, source: text))
+            return
+        }
         out.append(ChatEvent(kind: .user, text: text, timestamp: ts))
+    }
+
+    private static let pasteOpen = "<pasted_content id=\""
+
+    /// Cuts each `<pasted_content id="X">…</pasted_content id="X">` out of a
+    /// user message (CROW-1551). Returns nil when there is none, or when any
+    /// opening tag is malformed or has no closing tag with the same id: the
+    /// caller then shows the text as it always did. Each opening tag is paired
+    /// with the first closing tag that repeats its id, and the scan resumes
+    /// after that close, so a body that itself mentions a paste tag can't break
+    /// the pairing. Plain substring searches, one forward pass per paste: no
+    /// backtracking on a long body.
+    static func splitPastes(_ text: String) -> (prose: String, pastes: [ChatPaste])? {
+        var pieces: [Substring] = []
+        var bodies: [Substring] = []
+        var cursor = text.startIndex
+        while let open = text.range(of: pasteOpen, range: cursor..<text.endIndex) {
+            // The id: up to the next quote, which must close the tag.
+            let rest = text[open.upperBound...]
+            guard let quote = rest.prefix(64).firstIndex(of: "\""),
+                  text[quote...].hasPrefix("\">") else { return nil }
+            let id = text[open.upperBound..<quote]
+            guard !id.isEmpty else { return nil }
+            let bodyStart = text.index(quote, offsetBy: 2)
+            guard let close = text.range(
+                of: "</pasted_content id=\"\(id)\">", range: bodyStart..<text.endIndex) else { return nil }
+            pieces.append(text[cursor..<open.lowerBound])
+            bodies.append(text[bodyStart..<close.lowerBound])
+            cursor = close.upperBound
+        }
+        guard !bodies.isEmpty else { return nil }
+        pieces.append(text[cursor...])
+
+        var prose = ""
+        var pastes: [ChatPaste] = []
+        for (i, piece) in pieces.enumerated() {
+            let typed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !typed.isEmpty {
+                if !prose.isEmpty { prose += "\n\n" }
+                prose += typed
+            }
+            if i < bodies.count {
+                var body = bodies[i]
+                if body.hasPrefix("\n") { body = body.dropFirst() }
+                if body.hasSuffix("\n") { body = body.dropLast() }
+                pastes.append(ChatPaste(text: String(body), offset: prose.utf16.count))
+            }
+        }
+        return (prose, pastes)
     }
 
     // MARK: - Codex

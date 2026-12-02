@@ -228,6 +228,72 @@ fB.querySelector('.chat-code-copy').click();
 check('fallback code Copy is the block body', copied.pop() === 'make test');
 T.chatMd = T.buildChatMarkdown();
 
+console.log('pasted content (CROW-1551)');
+{
+  const BODY = '# not a heading\n\nERROR **boom** at foo_bar_baz *x*\n| a | b |\n<script>window.__pwned = 1</script><img src=x onerror="window.__pwned = 1">';
+  const BODY2 = 'second\npaste';
+  const SOURCE = 'Why **this**?\n\n<pasted_content id="p1">\n' + BODY + '\n</pasted_content id="p1">\n\nand\n\n<pasted_content id="p2">\n' + BODY2 + '\n</pasted_content id="p2">';
+  const TEXT = 'Why **this**?\n\nand';
+  T.applyChatPage(st, { supported: true, reset: true, cursor: 6, path: '/paste.jsonl', events: [
+    { kind: 'user', text: TEXT, source: SOURCE, pastes: [{ text: BODY, offset: 13 }, { text: BODY2, offset: 18 }] },
+  ] });
+  const pB = log.querySelector('.chat-user');
+  const pBody = pB.querySelector('.chat-msg-body');
+  const cards = [...pB.querySelectorAll('details.chat-paste')];
+  check('each paste is a collapsed card', cards.length === 2 && cards.every((c) => !c.open));
+  check('card summary reads Pasted · N lines with a first-line preview',
+    cards[0].querySelector('.chat-tool-name').textContent === 'Pasted · 5 lines'
+    && cards[0].querySelector('.chat-tool-input').textContent === '# not a heading'
+    && cards[1].querySelector('.chat-tool-name').textContent === 'Pasted · 2 lines');
+  const order = [...pBody.children].map((n) => (n.classList.contains('chat-paste') ? 'P' : n.textContent));
+  check('prose and pastes keep their order', order.join('|') === 'Why this?|P|and|P');
+  check('prose still renders as markdown', pBody.querySelector(':scope > p > strong').textContent === 'this');
+  const pre = cards[0].querySelector('pre.chat-paste-body');
+  check('paste body is plain text, markdown characters untouched', pre && pre.textContent === BODY
+    && !cards[0].querySelector('h1, strong, em, table, code'));
+  check('paste body HTML stays inert', !log.querySelector('script') && !log.querySelector('img')
+    && window.__pwned === undefined && pre.textContent.includes('<img src=x onerror='));
+  check('no paste tag text anywhere in the bubble', !pB.textContent.includes('pasted_content'));
+  check('a paste card gets one Copy, not a code-block Copy too',
+    cards[0].querySelectorAll('.chat-code-copy').length === 1 && pBody.querySelectorAll('.chat-code-copy').length === 2);
+  cards[0].querySelector('.chat-code-copy').click();
+  check('card Copy copies just the paste body', copied.pop() === BODY);
+  pB.querySelector(':scope > .chat-msg-actions > .chat-msg-copy').click();
+  check('message Copy returns the source, tags included', copied.pop() === SOURCE);
+  pB.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+  const pItems = [...doc.querySelectorAll('.ctx-menu .ctx-item')];
+  pItems[pItems.length - 1].click();
+  check('Copy as markdown returns the source too', copied.pop() === SOURCE);
+  const spoken = T.chatSpeakableText(pBody).join(' ');
+  check('Listen reads the card label, not the paste body',
+    spoken === 'Why this? Pasted text, 5 lines. and Pasted text, 2 lines.' && !spoken.includes('boom'));
+  check('history recalls the prose and the pasted text, no tags',
+    st.history[st.history.length - 1] === 'Why **this**?\n\n' + BODY + '\n\nand\n\n' + BODY2);
+
+  // A paste-only message (Crow's own auto-respond prompt arrives like this).
+  T.applyChatPage(st, { supported: true, reset: true, cursor: 7, path: '/paste.jsonl', events: [
+    { kind: 'user', text: '', source: '<pasted_content id="a">\none\n</pasted_content id="a">',
+      pastes: [{ text: 'one', offset: 0 }] },
+    { kind: 'user', text: 'no pastes here **bold**' },
+  ] });
+  const [only, plainB] = log.querySelectorAll('.chat-user');
+  check('a paste-only message is one card and still has a Copy', only.querySelectorAll('.chat-paste').length === 1
+    && !only.querySelector('p') && only.querySelector('.chat-tool-name').textContent === 'Pasted · 1 line'
+    && only.querySelector(':scope > .chat-msg-actions > .chat-msg-copy'));
+  check('a message without pastes renders as before', !plainB.querySelector('.chat-paste')
+    && plainB.querySelector('strong').textContent === 'bold');
+
+  // Fallback renderer (markdown-it failed to load) gets the same cards.
+  T.chatMd = null;
+  T.applyChatPage(st, { supported: true, reset: true, cursor: 8, path: '/paste.jsonl', events: [
+    { kind: 'user', text: 'see', source: 'x', pastes: [{ text: '**raw**', offset: 3 }] },
+  ] });
+  const fbB = log.querySelector('.chat-user');
+  check('fallback: card body stays raw', fbB.querySelector('.chat-paste-body').textContent === '**raw**'
+    && fbB.querySelector('.chat-msg-body > p').textContent === 'see');
+  T.chatMd = T.buildChatMarkdown();
+}
+
 console.log('timestamps (#1537)');
 {
   // "now" is injected and every ts is built from local-time fields, so the
