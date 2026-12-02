@@ -1132,8 +1132,8 @@ extension SessionService {
     func armManagerExitMonitor() { manager.armManagerExitMonitor() }
 
     func managerCommand(for session: Session) -> String { manager.managerCommand(for: session) }
-    func managerCommand(for session: Session, cwd: String?) -> String {
-        manager.managerCommand(for: session, cwd: cwd)
+    func managerCommand(for session: Session, cwd: String?, devRoot: String? = nil) -> String {
+        manager.managerCommand(for: session, cwd: cwd, devRoot: devRoot)
     }
     func managerCommand(sessionName: String) -> String { manager.managerCommand(sessionName: sessionName) }
     func writeManagerGatewayEnv(managerKind: AgentKind) { manager.writeManagerGatewayEnv(managerKind: managerKind) }

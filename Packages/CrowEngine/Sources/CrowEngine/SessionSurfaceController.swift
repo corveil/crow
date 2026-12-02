@@ -156,33 +156,12 @@ final class SessionSurfaceController {
                     }
                 }
             } else {
-                // Manager terminal. Everything its relaunch needs — the primary's
-                // agent-kind reconcile, hook config, folder trust, gateway env and
-                // the launch command — happens in `rebuildAllSurfaces` →
-                // `refreshManagerLaunchCommands` (CROW-1538), the one path the app
-                // and `crowd` share. Only the legacy cwd migration stays here.
-                //
-                // Extra Managers that still share `{devRoot}` as cwd get an
-                // isolated identity directory so they no longer share one
-                // Claude project slug or one `settings.local.json` (CROW-1281).
-                // Must run before the hook writes and the command rebuild.
-                if session.id != AppState.managerSessionID, let root = ConfigStore.loadDevRoot() {
-                    for i in terminals.indices {
-                        let isolated = ManagerIdentity.resolvedCwd(
-                            requested: terminals[i].cwd,
-                            sessionID: session.id,
-                            isPrimary: false,
-                            devRoot: root)
-                        guard isolated != terminals[i].cwd else { continue }
-                        ManagerIdentity.prepareDirectory(at: isolated, orchestrationRoot: root)
-                        terminals[i].cwd = isolated
-                        store.mutate { data in
-                            if let ti = data.terminals.firstIndex(where: { $0.id == terminals[i].id }) {
-                                data.terminals[ti].cwd = isolated
-                            }
-                        }
-                    }
-                }
+                // Manager terminal. Everything its relaunch needs — moving a
+                // shared-cwd extra into its identity directory, the primary's
+                // agent-kind reconcile, hook config, folder trust, gateway env
+                // and the launch command — happens in `rebuildAllSurfaces` →
+                // `refreshManagerLaunchCommands` (CROW-1538), the one path the
+                // app and `crowd` share.
             }
             appState.terminals[session.id] = terminals
 
@@ -356,11 +335,18 @@ final class SessionSurfaceController {
     /// its reconciled kind (hook config, folder trust, gateway env), so a
     /// primary switched to another harness while `crowd` was down relaunches
     /// with that harness's writes, not the previous one's (CROW-1538 review).
+    ///
+    /// Before any of that, an extra Manager whose stored cwd is still the
+    /// shared `{devRoot}` moves into its identity directory (CROW-1281), and the
+    /// new cwd is persisted. Otherwise its launch writes would land in the
+    /// primary's `.claude/settings.local.json`, last writer wins (ADR 0028).
     @MainActor
     func refreshManagerLaunchCommands() {
+        let devRoot = owner.managerDevRoot()
         for original in appState.sessions where original.isManager {
             guard var terminals = appState.terminals[original.id], !terminals.isEmpty else { continue }
             let session = reconcilePrimaryManagerAgentKind(original)
+            let moved = relocateSharedManagerCwd(session, terminals: &terminals, devRoot: devRoot)
             var changed: [UUID: String] = [:]
             var prepared: Set<String> = []
             for i in terminals.indices where terminals[i].command != nil {
@@ -372,7 +358,7 @@ final class SessionSurfaceController {
                         prepareManagerLaunch(session, cwd: cwd)
                     }
                 }
-                let rebuilt = owner.managerCommand(for: session, cwd: cwd)
+                let rebuilt = owner.managerCommand(for: session, cwd: cwd, devRoot: devRoot)
                 // Remote-control bookkeeping reflects what the command actually
                 // carries: a Cursor Manager omits `--rc` even though Cursor
                 // reports the capability (CROW-433 review).
@@ -386,17 +372,46 @@ final class SessionSurfaceController {
                 terminals[i].command = rebuilt
                 changed[terminals[i].id] = rebuilt
             }
-            guard !changed.isEmpty else { continue }
+            guard !changed.isEmpty || !moved.isEmpty else { continue }
             appState.terminals[session.id] = terminals
-            CrowLog.info("[CrowTelemetry manager:command_rebuilt session=\(session.id) terminals=\(changed.count)]")
+            if !changed.isEmpty {
+                CrowLog.info("[CrowTelemetry manager:command_rebuilt session=\(session.id) terminals=\(changed.count)]")
+            }
             store.mutate { data in
                 for i in data.terminals.indices {
-                    if let command = changed[data.terminals[i].id] {
-                        data.terminals[i].command = command
-                    }
+                    let id = data.terminals[i].id
+                    if let cwd = moved[id] { data.terminals[i].cwd = cwd }
+                    if let command = changed[id] { data.terminals[i].command = command }
                 }
             }
         }
+    }
+
+    /// Move an extra Manager's terminals that still sit at the shared
+    /// `{devRoot}` into its identity directory (CROW-1281), in place, and
+    /// return the new cwd per moved terminal for the caller to persist. The
+    /// primary and any cwd that is already its own stay put
+    /// (`ManagerIdentity.resolvedCwd`). Runs before the launch writes and the
+    /// command rebuild, which both depend on the cwd.
+    @MainActor
+    private func relocateSharedManagerCwd(
+        _ session: Session, terminals: inout [SessionTerminal], devRoot: String?
+    ) -> [UUID: String] {
+        guard session.id != AppState.managerSessionID, let devRoot else { return [:] }
+        var moved: [UUID: String] = [:]
+        for i in terminals.indices {
+            let isolated = ManagerIdentity.resolvedCwd(
+                requested: terminals[i].cwd, sessionID: session.id,
+                isPrimary: false, devRoot: devRoot)
+            guard isolated != terminals[i].cwd else { continue }
+            ManagerIdentity.prepareDirectory(at: isolated, orchestrationRoot: devRoot)
+            terminals[i].cwd = isolated
+            moved[terminals[i].id] = isolated
+        }
+        if !moved.isEmpty {
+            CrowLog.info("[CrowTelemetry manager:cwd_isolated session=\(session.id) terminals=\(moved.count)]")
+        }
+        return moved
     }
 
     /// What a Manager launch writes besides its command, for the agent that
@@ -404,8 +419,11 @@ final class SessionSurfaceController {
     /// `createManagerTerminal`; before this they ran on relaunch only from
     /// the app's `hydrateState`, which `crowd` never enters:
     ///
-    /// 1. Hook config in `cwd` (CROW-539), reaping a previous Manager agent's
-    ///    config, and the agent's MCP bridge sync.
+    /// 1. Hook config in `cwd` (CROW-539) and the agent's MCP bridge sync. It
+    ///    first removes other agents' hook configs there, except Claude's:
+    ///    that removal is wholesale and would take a user's own dev-root
+    ///    hooks with it, so a prior Claude Manager's hook entries stay (the
+    ///    known limitation in `writeManagerHookConfig`, #861).
     /// 2. Folder trust for the agent's own store (CROW-600: Claude, Codex,
     ///    Grok), plus the `--add-dir` root of an isolated extra Claude Manager.
     /// 3. Gateway env last, so its 0o600 re-apply is the final write. A Claude
@@ -432,7 +450,7 @@ final class SessionSurfaceController {
                     crowPath: ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())))
             if session.agentKind == .claudeCode,
                let extra = ManagerIdentity.additionalDirectory(
-                    for: session, cwd: cwd, devRoot: ConfigStore.loadDevRoot()) {
+                    for: session, cwd: cwd, devRoot: owner.managerDevRoot()) {
                 ClaudeTrustSeeder.seedTrust(projectPath: extra)
             }
         }

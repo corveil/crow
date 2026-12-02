@@ -63,10 +63,15 @@ struct ManagerColdStartCommandTests {
     /// Manager gateway (ADR 0012). With `realLaunchWrites`, the real hook-config
     /// and gateway-env writes run (into the Manager's temp cwd) and only the
     /// folder-trust seed is recorded instead.
+    ///
+    /// `devRoot` stands in for the live dev-root pointer, so a relocated extra
+    /// Manager lands under the test's temp tree. Nil (the default) relocates
+    /// nothing.
     private func coldStart(
         storeDir: URL,
         managerKind: AgentKind? = nil,
-        realLaunchWrites: Bool = false
+        realLaunchWrites: Bool = false,
+        devRoot: String? = nil
     ) -> Boot {
         let store = JSONStore(directory: storeDir)
         let appState = AppState()
@@ -82,6 +87,7 @@ struct ManagerColdStartCommandTests {
             appState.links[session.id] = data.links.filter { $0.sessionID == session.id }
         }
         let service = SessionService(store: store, appState: appState, hostBridge: NoopHostBridge())
+        service.managerDevRoot = { devRoot }
         let launches = LaunchRecorder()
         service.managerLaunchPreparer = { [unowned service] session, cwd in
             launches.prepared.append((session.agentKind, session.id, cwd))
@@ -130,6 +136,7 @@ struct ManagerColdStartCommandTests {
             command: "claude --rc --name 'Manager 2'")
 
         // Extra Manager that never hooked: no id, so it stays a fresh launch.
+        // Its row predates CROW-1281 and still shares the dev root.
         let fresh = Session(name: "Manager 3", kind: .manager, agentKind: .claudeCode)
         let freshTerm = SessionTerminal(
             sessionID: fresh.id, name: "Manager 3", cwd: devRoot,
@@ -147,26 +154,40 @@ struct ManagerColdStartCommandTests {
             data.terminals = [primaryTerm, extraTerm, freshTerm, workTerm]
         }
 
+        let freshCwd = ManagerIdentity.directory(devRoot: devRoot, sessionID: fresh.id)
+
         for start in 1...2 {
-            let boot = coldStart(storeDir: storeDir)
+            let boot = coldStart(storeDir: storeDir, devRoot: devRoot)
             let svc = boot.service
 
             let primaryCmd = try #require(command(boot, primaryTerm.id, sessionID: primary.id))
             #expect(primaryCmd.contains("--resume '0b4c5a8b-current'"), "start \(start)")
             #expect(!primaryCmd.contains("f1aab68f-old"), "start \(start)")
-            #expect(primaryCmd == svc.managerCommand(for: primary, cwd: devRoot))
+            #expect(primaryCmd == svc.managerCommand(for: primary, cwd: devRoot, devRoot: devRoot))
+            // The primary stays in the dev root.
+            #expect(boot.appState.terminals(for: primary.id).first?.cwd == devRoot)
 
             let extraCmd = try #require(command(boot, extraTerm.id, sessionID: extra.id))
             #expect(extraCmd.contains("--resume 'ses-extra-current'"), "start \(start)")
             #expect(extraCmd.contains("--name 'ios-keyboard-cursor'"), "start \(start)")
             #expect(!extraCmd.contains("Manager 2"), "start \(start)")
-            #expect(extraCmd == svc.managerCommand(for: extra, cwd: extraCwd))
+            #expect(extraCmd == svc.managerCommand(for: extra, cwd: extraCwd, devRoot: devRoot))
+            #expect(extraCmd.contains("--add-dir="), "start \(start)")
             // The isolated identity dir is kept.
             #expect(boot.appState.terminals(for: extra.id).first?.cwd == extraCwd)
 
             let freshCmd = try #require(command(boot, freshTerm.id, sessionID: fresh.id))
             #expect(!freshCmd.contains("--resume"), "start \(start)")
             #expect(freshCmd.contains("--name 'Manager 3'"))
+            // The extra still at the shared dev root moves into its own identity
+            // dir before anything is written or launched there (CROW-1281), and
+            // the move is persisted, so start 2 finds it already isolated.
+            #expect(boot.appState.terminals(for: fresh.id).first?.cwd == freshCwd, "start \(start)")
+            #expect(boot.store.data.terminals.first { $0.id == freshTerm.id }?.cwd == freshCwd)
+            #expect(freshCmd == svc.managerCommand(for: fresh, cwd: freshCwd, devRoot: devRoot))
+            #expect(freshCmd.contains("--add-dir="), "start \(start)")
+            #expect(FileManager.default.fileExists(
+                atPath: (freshCwd as NSString).appendingPathComponent("CLAUDE.crow.md")))
 
             // The rebuilt commands are written back, so the store is truthful.
             #expect(storedCommand(boot.store, primaryTerm.id) == primaryCmd)
@@ -194,6 +215,7 @@ struct ManagerColdStartCommandTests {
             #expect(Set(prepared.map(\.sessionID)) == [primary.id, extra.id, fresh.id])
             #expect(prepared.first { $0.sessionID == primary.id }?.cwd == devRoot)
             #expect(prepared.first { $0.sessionID == extra.id }?.cwd == extraCwd)
+            #expect(prepared.first { $0.sessionID == fresh.id }?.cwd == freshCwd)
         }
     }
 
@@ -340,6 +362,67 @@ struct ManagerColdStartCommandTests {
         let stored = try #require(boot.store.data.sessions.first { $0.id == primary.id })
         #expect(stored.agentKind == .codex)
         #expect(stored.harnessConversationID == nil)
+    }
+
+    /// An extra Manager whose stored cwd is still the shared dev root moves into
+    /// its identity directory before its launch writes run (CROW-1281). Without
+    /// that, a Codex extra's hook config and gateway-env clear would land in
+    /// the primary's `.claude/settings.local.json`, last writer wins (ADR 0028).
+    @Test func sharedCwdExtraManagerIsRelocatedBeforeItsLaunchWrites() throws {
+        Self.registerAgents()
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("crow-1538-shared-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storeDir = root.appendingPathComponent("store")
+        let devRoot = root.appendingPathComponent("devroot")
+        let claudeDir = devRoot.appendingPathComponent(".claude")
+        try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+        // The primary Claude Manager's own settings in the shared root (fake key).
+        let settingsURL = claudeDir.appendingPathComponent("settings.local.json")
+        let primarySettings: [String: Any] = [
+            "env": [
+                "ANTHROPIC_BASE_URL": "https://gateway.invalid",
+                "ANTHROPIC_CUSTOM_HEADERS": "Authorization: Bearer sk-citadel-TESTTESTTEST",
+            ],
+            "permissions": ["allow": ["Bash(ls:*)"]],
+        ]
+        try JSONSerialization.data(withJSONObject: primarySettings).write(to: settingsURL)
+        let before = try Data(contentsOf: settingsURL)
+
+        let extra = Session(
+            name: "codex-helper", kind: .manager, agentKind: .codex,
+            harnessConversationID: "codex-thread")
+        let terminal = SessionTerminal(
+            sessionID: extra.id, name: "Manager 2", cwd: devRoot.path,
+            command: "codex --stale")
+        JSONStore(directory: storeDir).mutate { data in
+            data.sessions = [extra]
+            data.terminals = [terminal]
+        }
+
+        let boot = coldStart(
+            storeDir: storeDir, managerKind: .claudeCode, realLaunchWrites: true,
+            devRoot: devRoot.path)
+        let isolated = ManagerIdentity.directory(devRoot: devRoot.path, sessionID: extra.id)
+
+        // The writes ran in the identity dir, for the extra's own kind.
+        let prepared = try #require(boot.launches.prepared.count == 1 ? boot.launches.prepared.first : nil)
+        #expect(prepared.kind == .codex)
+        #expect(prepared.cwd == isolated)
+        let trusted = try #require(boot.launches.trusted.count == 1 ? boot.launches.trusted.first : nil)
+        #expect(trusted.cwd == isolated)
+
+        // The shared root's settings are byte-for-byte the primary's, and no
+        // Codex hook config was written there.
+        #expect(try Data(contentsOf: settingsURL) == before)
+        #expect(!FileManager.default.fileExists(atPath: devRoot.appendingPathComponent(".codex").path))
+
+        // The relaunch runs in the identity dir, and the move is persisted.
+        #expect(boot.appState.terminals(for: extra.id).first?.cwd == isolated)
+        #expect(boot.store.data.terminals.first { $0.id == terminal.id }?.cwd == isolated)
+        let launched = try #require(command(boot, terminal.id, sessionID: extra.id))
+        #expect(launched == boot.service.managerCommand(for: extra, cwd: isolated, devRoot: devRoot.path))
+        #expect(storedCommand(boot.store, terminal.id) == launched)
     }
 
     /// A Manager row with no command (a plain shell) is not given one.

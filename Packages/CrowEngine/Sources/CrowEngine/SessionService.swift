@@ -136,6 +136,11 @@ public final class SessionService {
     /// it so a cold start never writes the user's trust stores or MCP bridges,
     /// or resolves the live Manager gateway (ADR 0012).
     var managerLaunchPreparer: (@MainActor (Session, String) -> Void)?
+    /// The development root `rebuildAllSurfaces` moves a shared-cwd extra
+    /// Manager out of, and builds its `--add-dir` from (CROW-1281, CROW-1538).
+    /// Production reads the live pointer. Tests point it at a temp directory,
+    /// so a relocation never writes under the user's tree (ADR 0012).
+    var managerDevRoot: () -> String? = { ConfigStore.loadDevRoot() }
     /// Called when a Claude auto-mode launch finds
     /// `permissions.blockReadsOutsideWorkingDirectories` on (CROW-1527). The
     /// daemon wires it to the `claudeOutsideReadsBlocked` notification. Nil in
