@@ -55,7 +55,8 @@ Each message has one or two small buttons. On a desktop they sit beside the mess
   - It reads the rendered text, so markdown symbols such as `**` and backticks are not read out. Each code block is read as "Code block", and a bare link as "link to" its site (for example "link to github.com").
   - Only one message plays at a time. Listen on another message stops the first, and so does switching session, switching to the terminal, or opening a board.
   - A long reply is queued as short pieces of up to 200 characters, split at sentence ends. Chrome's Google voices silently stop a single long utterance after about 15 seconds.
-  - It uses the device's default voice; there is no voice picker.
+  - It uses the voice, rate and volume picked in Settings → Notifications, the same as spoken notifications, so a reply and the notification after it sound like one speaker. There is no separate voice picker for chat. With no voice picked there (System default), or one this device doesn't have, it uses the device's default voice, including an enhanced voice set in the system's spoken-content settings on iOS and macOS. The rate and volume apply either way.
+  - The voice is read when a reply starts, so a change in Settings applies from the next reply, without a reload.
   - Spoken notifications (Settings → Notifications) use the same speech queue. One that arrives during a reply waits until the reply ends, and Stop also drops any notification queued behind the reply.
   - On a phone, speech stops when the screen locks or the browser goes to the background.
   - The button is hidden in a browser without speech synthesis.
@@ -76,7 +77,7 @@ Each message shows when it was written, in your browser's local time and format 
 
 **Auto-read**, beside **Terminal | Chat** in the session header, reads each new agent reply aloud as it arrives. It is off by default. The setting is kept per browser (in `localStorage`), so turning it on for your phone doesn't turn it on for your desktop. In a private window, or where site storage is blocked, it starts off on every visit. It shows only in Chat, and only in a browser with speech synthesis.
 
-- It goes through Listen, so a reply is read the same way: no markdown symbols, code blocks as "Code block", short pieces, the default voice. The playing reply's chip reads **Stop**.
+- It goes through Listen, so a reply is read the same way: no markdown symbols, code blocks as "Code block", short pieces, the voice from Settings → Notifications (or the device default). The playing reply's chip reads **Stop**.
 - Only replies that arrive while it is on are read. Opening Chat, switching session, or reloading never reads the messages already there.
 - A reply that arrives while another is playing (read automatically or by Listen) waits and starts when that one ends. Several replies in one poll are read in order.
 - **Stop drops the queue.** Tapping Stop on the playing reply stops it, and the replies waiting behind it are not read. Auto-read stays on, so the next reply to arrive is read. Listen on another message drops the queue the same way, and so do switching session, switching to the terminal, and opening a board.
