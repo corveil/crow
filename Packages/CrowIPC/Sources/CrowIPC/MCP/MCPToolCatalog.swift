@@ -183,8 +183,9 @@ public enum MCPToolCatalog {
         title: "Get one Crow session",
         description: """
             One session in full: status, agent, linked ticket, timestamps, org goal, \
-            and which workspace gateway it launches with. Takes the session UUID from \
-            list_sessions.
+            and which workspace gateway it launches with, plus its links (the PR among \
+            them), its worktrees' repo and branch, and its PR's checks, review and \
+            auto-merge / auto-rebase state. Takes the session UUID from list_sessions.
             """,
         inputSchema: .object([
             "type": .string("object"),
@@ -198,21 +199,139 @@ public enum MCPToolCatalog {
             "additionalProperties": .bool(false),
         ]),
         scope: .sessionsRead,
-        backingMethods: ["get-session"],
+        // `get-session` has the ticket but not the PR, the branch or the checks
+        // (CROW-1560). Those live in three other payloads, joined here.
+        backingMethods: ["get-session", "list-links", "list-worktrees", "list-sessions-live"],
         run: { arguments, invoke in
             guard let sessionID = arguments["session_id"]?.stringValue, !sessionID.isEmpty else {
                 throw MCPToolInputError("session_id is required")
             }
-            guard UUID(uuidString: sessionID) != nil else {
+            guard let uuid = UUID(uuidString: sessionID) else {
                 throw MCPToolInputError(
                     "session_id must be a UUID (got \"\(sessionID)\") — use the id from list_sessions, not the session name")
             }
-            // Passthrough. `get-session` is already written to be safe for a remote
-            // reader: it reports `gateway_set` plus a base URL and never the gateway
-            // header values, which stay behind the local-only `gateway-get`.
+            // `get-session` is already written to be safe for a remote reader: it
+            // reports `gateway_set` plus a base URL and never the gateway header
+            // values, which stay behind the local-only `gateway-get`. It is the one
+            // call that can fail the tool (an unknown session).
             let result = try await invoke("get-session", ["session_id": .string(sessionID)])
-            return .object(result)
+
+            // The side calls are best-effort: each one that throws just leaves its
+            // field out. `list-sessions-live` is keyed by the canonical (upper-case)
+            // UUID string, so look the row up by that, not by what the caller typed.
+            let canonicalID = uuid.uuidString
+            let params: [String: JSONValue] = ["session_id": .string(canonicalID)]
+            async let links = try? invoke("list-links", params)
+            async let worktrees = try? invoke("list-worktrees", params)
+            async let live = try? liveSessions(invoke)
+            let extras = sessionDetailExtras(
+                links: await links,
+                worktrees: await worktrees,
+                live: (await live)?[canonicalID]?.objectValue)
+            // The `get-session` fields win any collision, so they stay exactly
+            // what `crow get-session` prints.
+            return .object(result.merging(extras, uniquingKeysWith: { existing, _ in existing }))
         })
+
+    /// The fields `get_session` adds on top of `get-session`, built from the three
+    /// side payloads. Each argument is nil when its call failed (or, for `live`,
+    /// when this session has no row), and its fields are then left out.
+    ///
+    /// Nothing here may carry an absolute path, which a remote reader has no use
+    /// for and which names the operator's home directory: worktrees give repo and
+    /// branch only, a link to a local file is dropped, and any path inside a free
+    /// text field (an auto-rebase message quotes git's stderr) is replaced with
+    /// `<path>`.
+    static func sessionDetailExtras(
+        links: [String: JSONValue]?,
+        worktrees: [String: JSONValue]?,
+        live: [String: JSONValue]?
+    ) -> [String: JSONValue] {
+        var out: [String: JSONValue] = [:]
+
+        let linkRows = (links?["links"]?.arrayValue ?? []).compactMap(\.objectValue)
+            .filter { link in link["url"]?.stringValue.map { !isLocalReference($0) } ?? false }
+            .map { JSONValue.object(pick($0, ["label", "url", "type"])) }
+        if !linkRows.isEmpty { out["links"] = .array(linkRows) }
+
+        let worktreeRows = (worktrees?["worktrees"]?.arrayValue ?? []).compactMap(\.objectValue)
+            .map { pick($0, ["repo", "branch"]) }
+            .filter { !$0.isEmpty }
+            .map { JSONValue.object($0) }
+        if !worktreeRows.isEmpty { out["worktrees"] = .array(worktreeRows) }
+
+        if let live {
+            // Every live row has a `pr`; `{has_pr: false}` means Crow has no PR
+            // status for the session, which is the same as having nothing to add.
+            if let pr = live["pr"], pr.objectValue?["has_pr"]?.boolValue == true {
+                out["pr"] = pr
+            }
+            for key in ["auto_merge_state", "auto_rebase_state"] {
+                if let state = live[key], state.objectValue != nil { out[key] = state }
+            }
+        }
+        return out.mapValues(redactingPaths)
+    }
+
+    /// A link that points at this machine rather than at a web page.
+    static func isLocalReference(_ url: String) -> Bool {
+        let trimmed = url.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("/") || trimmed.hasPrefix("~") || trimmed.hasPrefix("\\") { return true }
+        return trimmed.lowercased().hasPrefix("file:")
+    }
+
+    /// Paths inside free text, tried left to right, first alternative wins:
+    ///
+    /// 1. A non-`file:` URL (`https://…`), the only capture group, kept whole, so a
+    ///    `/` inside it (`?next=/dashboard`) is never taken for a path.
+    /// 2. A quoted path (git quotes them), up to its closing quote.
+    /// 3. An unquoted path that starts a word, through the end of its line. Paths
+    ///    can hold spaces (`git -C /Users/Example Name/dev status`, which is how a
+    ///    failed git command reaches an auto-rebase message), and nothing marks
+    ///    where such a path ends, so the rest of the line goes with it.
+    ///
+    /// A path is a `/` or `~/` followed by a non-space, or a `file:/…` URL. A `/`
+    /// that does not start a word (`feature/x`, `and/or`) or stands alone
+    /// (`ci / test`) is left alone.
+    private static let pathPattern = [
+        #"(\b(?!(?i:file):)[A-Za-z][A-Za-z0-9+.\-]*://[^\s'"`<>]*)"#,
+        #"(?<=')(?:(?i:file:)(?=/)|~/|/(?=\S))[^'\n]*(?=')"#,
+        #"(?<=")(?:(?i:file:)(?=/)|~/|/(?=\S))[^"\n]*(?=")"#,
+        #"(?:^|(?<=[\s'"`(\[=]))(?:(?i:file:)(?=/)|~/|/(?=\S))[^\n]*"#,
+    ].joined(separator: "|")
+
+    /// `value` with every path in every string replaced by `<path>`.
+    static func redactingPaths(_ value: JSONValue) -> JSONValue {
+        switch value {
+        case .string(let text):
+            guard text.contains("/") || text.lowercased().contains("file:") else { return value }
+            // Built per call rather than held in a `static let`:
+            // `NSRegularExpression` is not `Sendable` on every platform this
+            // package builds for. Fails closed: a pattern that does not compile
+            // hides the whole string rather than passing a path through.
+            guard let regex = try? NSRegularExpression(pattern: pathPattern) else {
+                return .string("<path>")
+            }
+            let ns = NSString(string: text)
+            var out = ""
+            var cursor = 0
+            for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                out += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                out += match.range(at: 1).location != NSNotFound
+                    ? ns.substring(with: match.range)
+                    : "<path>"
+                cursor = match.range.location + match.range.length
+            }
+            out += ns.substring(from: cursor)
+            return .string(out)
+        case .array(let items):
+            return .array(items.map(redactingPaths))
+        case .object(let fields):
+            return .object(fields.mapValues(redactingPaths))
+        case .int, .double, .bool, .null:
+            return value
+        }
+    }
 
     static let listStuckSessions = MCPTool(
         name: "list_stuck_sessions",
@@ -249,7 +368,7 @@ public enum MCPToolCatalog {
             let includeManagers = arguments["include_managers"]?.boolValue ?? false
 
             let rows = try await sessionRows(invoke)
-            let live = (try await invoke("list-sessions-live", [:]))["sessions"]?.objectValue ?? [:]
+            let live = try await liveSessions(invoke)
             let now = Date()
 
             var stuck: [JSONValue] = []
@@ -615,6 +734,12 @@ public enum MCPToolCatalog {
     private static func sessionRows(_ invoke: @escaping MCPInvoke) async throws -> [[String: JSONValue]] {
         let result = try await invoke("list-sessions", [:])
         return (result["sessions"]?.arrayValue ?? []).compactMap(\.objectValue)
+    }
+
+    /// `list-sessions-live`'s rows, keyed by upper-case session UUID. Every session
+    /// is in it, so a caller picks out the row it needs and nothing else.
+    private static func liveSessions(_ invoke: @escaping MCPInvoke) async throws -> [String: JSONValue] {
+        (try await invoke("list-sessions-live", [:]))["sessions"]?.objectValue ?? [:]
     }
 
     /// Keep only `fields`, and only those actually present — so an absent optional

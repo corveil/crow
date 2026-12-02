@@ -200,6 +200,7 @@ public enum ParityLedger {
             // MCP-exported despite having no CLI verb: the two axes are independent.
             // `list_stuck_sessions` needs the auto-merge / auto-rebase / PR-check
             // state that rides only here, joined against `list-sessions` (CROW-1004).
+            // `get_session` reads one session's row from it too (CROW-1560).
             mcp: .read(scope: .sessionsRead)),
         .write(
             "set-pinned",
@@ -220,7 +221,8 @@ public enum ParityLedger {
         .write("set-ticket", cli: "set-ticket"),
         .write("set-goal", cli: "set-goal"),
         .write("add-link", cli: "add-link"),
-        .read("list-links", cli: "list-links"),
+        // MCP-exported so `get_session` can report a session's PR link (CROW-1560).
+        .read("list-links", cli: "list-links", mcp: .read(scope: .sessionsRead)),
         .write("remove-link", cli: "remove-link"),
         .write("edit-link", cli: "edit-link"),
         .write("transition-ticket", cli: "transition-ticket"),
@@ -228,7 +230,9 @@ public enum ParityLedger {
 
         // Worktrees
         .write("add-worktree", cli: "add-worktree"),
-        .read("list-worktrees", cli: "list-worktrees"),
+        // MCP-exported for `get_session`, which keeps repo and branch and drops
+        // the absolute `path` (CROW-1560).
+        .read("list-worktrees", cli: "list-worktrees", mcp: .read(scope: .sessionsRead)),
 
         // Review clones (CROW-1492). The daemon removes PR-supplied harness
         // config from a review session's clone, outside the agent's sandbox.

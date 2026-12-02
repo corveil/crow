@@ -370,3 +370,327 @@ struct MCPAddTodoTests {
         #expect(recorder.calls.isEmpty, "a todos:read token must never reach todo-add")
     }
 }
+
+/// Answers each daemon method from a table, throws for the methods in `failing`,
+/// and records what was asked.
+private final class TableInvoke: @unchecked Sendable {
+    struct Refused: Error {}
+
+    private let lock = NSLock()
+    private var _calls: [(String, [String: JSONValue])] = []
+    let replies: [String: [String: JSONValue]]
+    let failing: Set<String>
+
+    init(_ replies: [String: [String: JSONValue]], failing: Set<String> = []) {
+        self.replies = replies
+        self.failing = failing
+    }
+
+    var calls: [(String, [String: JSONValue])] { lock.withLock { _calls } }
+
+    var invoke: MCPInvoke {
+        { [self] method, params in
+            lock.withLock { _calls.append((method, params)) }
+            if failing.contains(method) { throw Refused() }
+            return replies[method] ?? [:]
+        }
+    }
+}
+
+@Suite("MCP get_session joins links, worktrees and the live row (CROW-1560)")
+struct MCPGetSessionTests {
+    // Synthetic ids, URLs and paths only.
+    static let sessionID = "6F1C2B0A-3D4E-4F5A-8B9C-0D1E2F3A4B5C"
+    static let otherID = "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"
+
+    static let session: [String: JSONValue] = [
+        "id": .string(sessionID),
+        "name": .string("example-1-widget"),
+        "status": .string("active"),
+        "kind": .string("work"),
+        "ticket_url": .string("https://github.com/example/repo/issues/1"),
+        "reviewing_by": .null,
+    ]
+
+    static let links: [String: JSONValue] = [
+        "links": .array([
+            .object([
+                "id": .string("11111111-1111-4111-8111-111111111111"),
+                "label": .string("Issue #1 (notes: file:///Users/example/notes.md)"),
+                "url": .string("https://github.com/example/repo/issues/1"),
+                "type": .string("ticket"),
+            ]),
+            .object([
+                "id": .string("22222222-2222-4222-8222-222222222222"),
+                "label": .string("PR #1"),
+                "url": .string("https://github.com/example/repo/pull/1"),
+                "type": .string("pr"),
+            ]),
+            // A custom link to a local file names the operator's home directory.
+            .object([
+                "id": .string("33333333-3333-4333-8333-333333333333"),
+                "label": .string("Notes"),
+                "url": .string("file:///Users/example/notes.md"),
+                "type": .string("custom"),
+            ]),
+            .object([
+                "id": .string("44444444-4444-4444-8444-444444444444"),
+                "label": .string("Scratch"),
+                "url": .string("/Users/example/scratch.txt"),
+                "type": .string("custom"),
+            ]),
+        ]),
+    ]
+
+    static let worktrees: [String: JSONValue] = [
+        "worktrees": .array([.object([
+            "id": .string("55555555-5555-4555-8555-555555555555"),
+            "repo": .string("repo"),
+            "path": .string("/Users/example/dev/example/repo-1-widget"),
+            "branch": .string("feature/repo-1-widget"),
+            "primary": .bool(true),
+        ])]),
+    ]
+
+    static let live: [String: JSONValue] = [
+        "sessions": .object([
+            sessionID: .object([
+                "remote_control_active": .bool(false),
+                "can_dispatch": .bool(true),
+                "pr": .object([
+                    "has_pr": .bool(true),
+                    "checks": .string("failing"),
+                    "review": .string("reviewRequired"),
+                    "merge": .string("mergeable"),
+                    "failed_checks": .array([.string("ci / test")]),
+                    "reviewing_by": .null,
+                ]),
+                "pr_link": .object([
+                    "label": .string("PR #1"),
+                    "url": .string("https://github.com/example/repo/pull/1"),
+                ]),
+                "auto_merge_state": .object([
+                    "phase": .string("enabled"),
+                    "reason": .string("already-enabled"),
+                    // Unquoted, with a space in the home directory: the shape
+                    // `GitError.errorDescription` gives a failed git command.
+                    "message": .string(
+                        "Auto-merge is enabled. Last error: git -C /Users/Example Name/dev/repo status --porcelain"),
+                    "permanent": .bool(false),
+                ]),
+                "auto_rebase_state": .object([
+                    "phase": .string("blocked"),
+                    "reason": .string("rebase-failed"),
+                    "message": .string(
+                        "Last error: fatal: Unable to create '/Users/example/dev/example/repo-1-widget/.git/index.lock': File exists."),
+                    "permanent": .bool(true),
+                ]),
+            ]),
+            otherID: .object([
+                "pr": .object([
+                    "has_pr": .bool(true),
+                    "checks": .string("passing"),
+                    "failed_checks": .array([.string("other-session-check")]),
+                ]),
+            ]),
+        ]),
+    ]
+
+    static var allReplies: [String: [String: JSONValue]] {
+        ["get-session": session, "list-links": links, "list-worktrees": worktrees, "list-sessions-live": live]
+    }
+
+    private func run(_ table: TableInvoke, id: String = sessionID) async throws -> [String: JSONValue] {
+        let result = try await MCPToolCatalog.getSession.run(["session_id": .string(id)], table.invoke)
+        return try #require(result.objectValue)
+    }
+
+    /// Every string anywhere in `value`.
+    private func strings(in value: JSONValue) -> [String] {
+        switch value {
+        case .string(let s): return [s]
+        case .array(let items): return items.flatMap(strings(in:))
+        case .object(let fields): return fields.values.flatMap(strings(in:))
+        default: return []
+        }
+    }
+
+    @Test("A work session gets its links, worktrees and live PR state")
+    func workSession() async throws {
+        let table = TableInvoke(Self.allReplies)
+        let out = try await run(table)
+
+        #expect(Set(table.calls.map(\.0)) == ["get-session", "list-links", "list-worktrees", "list-sessions-live"])
+        for (method, params) in table.calls where method == "list-links" || method == "list-worktrees" {
+            #expect(params == ["session_id": .string(Self.sessionID)])
+        }
+
+        // The get-session fields are untouched.
+        for (key, value) in Self.session { #expect(out[key] == value, "\(key) changed") }
+
+        let links = try #require(out["links"]?.arrayValue)
+        #expect(links == [
+            .object([
+                "label": .string("Issue #1 (notes: <path>"),
+                "url": .string("https://github.com/example/repo/issues/1"),
+                "type": .string("ticket"),
+            ]),
+            .object([
+                "label": .string("PR #1"),
+                "url": .string("https://github.com/example/repo/pull/1"),
+                "type": .string("pr"),
+            ]),
+        ])
+
+        #expect(out["worktrees"] == .array([.object([
+            "repo": .string("repo"),
+            "branch": .string("feature/repo-1-widget"),
+        ])]))
+
+        let pr = try #require(out["pr"]?.objectValue)
+        #expect(pr["checks"]?.stringValue == "failing")
+        #expect(pr["failed_checks"] == .array([.string("ci / test")]))
+        #expect(out["auto_merge_state"]?.objectValue?["phase"]?.stringValue == "enabled")
+        #expect(out["auto_rebase_state"]?.objectValue?["phase"]?.stringValue == "blocked")
+    }
+
+    @Test("Only the requested session's live row is used")
+    func onlyThisSessionsRow() async throws {
+        let out = try await run(TableInvoke(Self.allReplies))
+        let text = strings(in: .object(out))
+        #expect(!text.contains("other-session-check"))
+        #expect(!text.contains(Self.otherID))
+        // Live-row fields the ticket did not ask for stay out.
+        #expect(out["can_dispatch"] == nil)
+        #expect(out["pr_link"] == nil)
+        #expect(out["remote_control_active"] == nil)
+    }
+
+    @Test("No value in the output is an absolute path")
+    func noAbsolutePaths() async throws {
+        let out = try await run(TableInvoke(Self.allReplies))
+        for text in strings(in: .object(out)) {
+            #expect(!text.hasPrefix("/"), "absolute path in output: \(text)")
+            #expect(!text.contains("/Users/"), "home path in output: \(text)")
+            #expect(!text.contains("file:"), "file URL in output: \(text)")
+        }
+        // The git error survives, with the path taken out of it.
+        let message = out["auto_rebase_state"]?.objectValue?["message"]?.stringValue
+        #expect(message == "Last error: fatal: Unable to create '<path>': File exists.")
+        #expect(out["auto_merge_state"]?.objectValue?["message"]?.stringValue
+            == "Auto-merge is enabled. Last error: git -C <path>")
+    }
+
+    @Test("A lower-case session id still finds the live row")
+    func lowercaseID() async throws {
+        let table = TableInvoke(Self.allReplies)
+        let out = try await run(table, id: Self.sessionID.lowercased())
+        #expect(out["pr"] != nil)
+        // get-session still gets what the caller typed, as before.
+        let getSession = table.calls.first { $0.0 == "get-session" }
+        #expect(getSession?.1 == ["session_id": .string(Self.sessionID.lowercased())])
+    }
+
+    @Test("A Manager with no links, worktrees or PR gets exactly the get-session payload")
+    func managerWithNeither() async throws {
+        let manager: [String: JSONValue] = [
+            "id": .string(Self.sessionID),
+            "name": .string("Manager"),
+            "kind": .string("manager"),
+            "status": .string("active"),
+        ]
+        let table = TableInvoke([
+            "get-session": manager,
+            "list-links": ["links": .array([])],
+            "list-worktrees": ["worktrees": .array([])],
+            // Every session has a live row; a Manager's has no PR status.
+            "list-sessions-live": ["sessions": .object([
+                Self.sessionID: .object(["pr": .object(["has_pr": .bool(false)])]),
+            ])],
+        ])
+        #expect(try await run(table) == manager)
+    }
+
+    @Test("No live row: the live fields are left out, the rest is returned")
+    func noLiveRow() async throws {
+        var replies = Self.allReplies
+        replies["list-sessions-live"] = ["sessions": .object([:])]
+        let out = try await run(TableInvoke(replies))
+        #expect(out["links"] != nil)
+        #expect(out["worktrees"] != nil)
+        #expect(out["pr"] == nil)
+        #expect(out["auto_merge_state"] == nil)
+        #expect(out["auto_rebase_state"] == nil)
+    }
+
+    @Test("Each side call fails on its own without failing the tool", arguments: [
+        ("list-links", ["links"]),
+        ("list-worktrees", ["worktrees"]),
+        ("list-sessions-live", ["pr", "auto_merge_state", "auto_rebase_state"]),
+    ])
+    func sideCallFailure(method: String, dropped: [String]) async throws {
+        let out = try await run(TableInvoke(Self.allReplies, failing: [method]))
+        let expected: Set<String> = ["links", "worktrees", "pr", "auto_merge_state", "auto_rebase_state"]
+        for key in expected {
+            if dropped.contains(key) {
+                #expect(out[key] == nil, "\(key) should be left out when \(method) fails")
+            } else {
+                #expect(out[key] != nil, "\(key) should survive a failing \(method)")
+            }
+        }
+        // No null or empty placeholder for what failed.
+        #expect(!out.values.contains(.array([])))
+        for (key, value) in Self.session { #expect(out[key] == value) }
+    }
+
+    @Test("A failing get-session still fails the tool")
+    func getSessionFailure() async {
+        await #expect(throws: TableInvoke.Refused.self) {
+            _ = try await run(TableInvoke(Self.allReplies, failing: ["get-session"]))
+        }
+    }
+
+    @Test("A get-session field wins a name collision")
+    func getSessionFieldsWin() async throws {
+        var replies = Self.allReplies
+        replies["get-session"] = Self.session.merging(["links": .string("from get-session")]) { $1 }
+        let out = try await run(TableInvoke(replies))
+        #expect(out["links"] == .string("from get-session"))
+    }
+
+    @Test("Path redaction leaves URLs, branches and plain text alone")
+    func redaction() {
+        func redact(_ s: String) -> String? { MCPToolCatalog.redactingPaths(.string(s)).stringValue }
+        #expect(redact("https://github.com/example/repo/pull/1") == "https://github.com/example/repo/pull/1")
+        #expect(redact("feature/repo-1-widget") == "feature/repo-1-widget")
+        #expect(redact("ci / test") == "ci / test")
+        #expect(redact("and/or") == "and/or")
+        #expect(redact("/Users/example/x") == "<path>")
+        #expect(redact("cd ~/dev/repo failed") == "cd <path>")
+        #expect(redact("error: \"/tmp/example/a b\"") == "error: \"<path>\"")
+        #expect(redact("in '/Users/Example Name/dev' and /opt/x") == "in '<path>' and <path>")
+        // An unquoted path runs to the end of its line: nothing marks where a
+        // path with a space in it ends (review on #1567).
+        #expect(redact("see (/var/log/x)") == "see (<path>")
+        #expect(redact("git -C /Users/example/dev/repo status --porcelain") == "git -C <path>")
+        #expect(redact("git -C /Users/Example Name/dev/repo status --porcelain") == "git -C <path>")
+        #expect(redact("first /Users/a b\nsecond line") == "first <path>\nsecond line")
+        // A file URL is a path, quoted or not; other URLs are kept whole, query and all.
+        #expect(redact("file:///Users/example/x") == "<path>")
+        #expect(redact("open FILE:///Users/Example Name/x now") == "open <path>")
+        #expect(redact("see 'file:///Users/example/x' here") == "see '<path>' here")
+        #expect(redact("https://example.com/cb?next=/dashboard") == "https://example.com/cb?next=/dashboard")
+        #expect(redact("PR https://github.com/example/repo/pull/1 then /tmp/x")
+            == "PR https://github.com/example/repo/pull/1 then <path>")
+        #expect(redact("could not read file: permission denied, a/b") == "could not read file: permission denied, a/b")
+        #expect(MCPToolCatalog.redactingPaths(.int(3)) == .int(3))
+    }
+
+    @Test("Local links are recognised")
+    func localReferences() {
+        #expect(MCPToolCatalog.isLocalReference("/Users/example/a"))
+        #expect(MCPToolCatalog.isLocalReference("~/a"))
+        #expect(MCPToolCatalog.isLocalReference("FILE:///a"))
+        #expect(!MCPToolCatalog.isLocalReference("https://example.com/a"))
+    }
+}
