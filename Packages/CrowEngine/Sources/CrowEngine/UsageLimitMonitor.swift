@@ -263,6 +263,13 @@ public final class UsageLimitMonitor {
                 CrowLog.info("[UsageLimit] session=\(sessionID.uuidString) cleared: the agent ran again (\(current.source.rawValue))")
                 Self.endLimit(on: state)
             }
+            // The banner is gone, so the next one is a new limit even when its
+            // text matches: Codex's same-day reset is a bare clock time, and
+            // tomorrow's "6:06 PM" reads the same as today's. (A rollout limit
+            // keeps its turn id, so it needs no forgetting.)
+            if lastApplied[sessionID]?.source == .pane {
+                lastApplied[sessionID] = nil
+            }
             // A probe's own turn shows as running before it fails or settles:
             // keep the backoff until the probe is confirmed.
             if autoRespond?.inFlightDeliveredAt(sessionID: sessionID) == nil {
@@ -283,8 +290,9 @@ public final class UsageLimitMonitor {
             // banner a new turn id, and its bare "6:06 PM" read after 6:06 PM
             // rolls to tomorrow. Codex keeps the cell up until the new turn
             // draws, so the same banner text as a limit that already reset is
-            // that limit, not a new one: leave it cleared. A real new limit
-            // carries the next window's time, so its text differs.
+            // that limit, not a new one: leave it cleared. Only until the pane
+            // reads clear: that forgets it, so a later banner with the same
+            // clock time (the next day's) is a new limit.
             if isNew, let previous, previous.source == .pane, reading.source == .pane,
                previous.message == reading.message, Self.isOver(previous, at: now) {
                 return

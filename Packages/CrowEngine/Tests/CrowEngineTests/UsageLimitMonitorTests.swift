@@ -342,6 +342,24 @@ struct UsageLimitMonitorTests {
         f.monitor.tick()
         #expect(f.rig.delivered.count == 1)
         #expect(f.coordinator.inFlightDeliveredAt(sessionID: f.session.id) == nil)
+
+        // Review of #1581: once the banner has gone, the next day's limit is a
+        // new one even though its text is the same ("6:06 PM" again). It shows,
+        // and the next auto-respond prompt is held, not pasted into it.
+        f.rig.pane = """
+            › Fix the failing checks
+
+            ■ You’ve hit your usage limit. Try again at 6:06 PM.
+
+            › Ask Codex to do anything
+            """
+        f.rig.now = Self.iso("2026-12-03T19:50:00Z")
+        f.monitor.tick()
+        #expect(f.state.usageLimit?.resetsAt == Self.iso("2026-12-03T23:06:00Z"))
+        #expect(f.state.activityState == .waiting)
+        f.coordinator.handle([f.failingChecks()])
+        #expect(f.rig.delivered.count == 1)
+        #expect(f.coordinator.held[f.session.id]?.count == 1)
     }
 
     @Test func paneConversationAboutLimitsDoesNotFlipTheState() {
