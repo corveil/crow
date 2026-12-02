@@ -168,4 +168,31 @@ struct ChatRPCTests {
         await #expect(throws: RPCError.self) { _ = try await self.answer(h3, s3, one) }
         #expect(picker.keys.isEmpty)
     }
+
+    // MARK: pasted content (CROW-1551)
+
+    @Test("get-session-transcript carries a paste's body and the raw source only when there is one")
+    func transcriptEncodesPastes() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        let raw = "look\n\n<pasted_content id=\"ab\">\n# log\n</pasted_content id=\"ab\">\n"
+        let lines = [raw, "plain"].map { content -> String in
+            let obj: [String: Any] = ["type": "user", "isSidechain": false,
+                                      "message": ["role": "user", "content": content]]
+            return String(decoding: try! JSONSerialization.data(withJSONObject: obj), as: UTF8.self)
+        }.joined(separator: "\n") + "\n"
+        let picker = AskUserQuestionDriverTests.FakePicker([])
+        let (session, handlers) = try questionFixture(f, transcript: lines, picker: picker)
+        let r = try await handlers["get-session-transcript"]!(["session_id": .string(session.id.uuidString)])
+        guard case .array(let events)? = r["events"], events.count == 2,
+              case .object(let withPaste) = events[0], case .object(let plain) = events[1] else {
+            Issue.record("expected two events, got \(String(describing: r["events"]))")
+            return
+        }
+        #expect(withPaste["text"] == .string("look"))
+        #expect(withPaste["pastes"] == .array([.object(["text": .string("# log"), "offset": .int(4)])]))
+        #expect(withPaste["source"] == .string(raw.trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(plain["text"] == .string("plain"))
+        #expect(plain["pastes"] == nil && plain["source"] == nil)
+    }
 }

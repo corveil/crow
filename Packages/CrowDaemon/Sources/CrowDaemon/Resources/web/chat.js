@@ -567,10 +567,13 @@ function applyChatPage(st, res) {
 function appendChatEvent(st, log, ev) {
   let bubble = null;
   switch (ev.kind) {
-    case 'user':
-      log.appendChild(chatBubble('user', ev.text, ev.ts));
-      pushChatHistory(st, ev.text);
+    case 'user': {
+      const pastes = chatEventPastes(ev);
+      log.appendChild(chatBubble('user', ev.text, ev.ts, pastes, ev.source));
+      pushChatHistory(st, pastes
+        ? chatPasteSegments(ev.text, pastes).map((s) => s.text).join('\n\n') : ev.text);
       break;
+    }
     case 'assistant':
       bubble = chatBubble('assistant', ev.text, ev.ts);
       log.appendChild(bubble);
@@ -699,11 +702,14 @@ function chatMessageTimeNode(t) {
 // reads the rendered text aloud (assistant only, #1488). The chips' labels
 // are CSS content (no text nodes) and user-select:none, so they never land in
 // a hand-made selection or in textContent.
-function chatBubble(role, text, ts) {
-  const src = text || '';
+// `pastes` (user messages, CROW-1551) splits `text` into prose and collapsed
+// paste cards; Copy then hands back `source`, the message as recorded.
+function chatBubble(role, text, ts, pastes, source) {
+  const src = (pastes && source) || text || '';
   const b = el('div', 'chat-msg chat-' + role);
   const body = el('div', 'chat-msg-body');
-  renderChatMarkdown(body, src);
+  if (pastes) renderChatPasteBody(body, text || '', pastes);
+  else renderChatMarkdown(body, src);
   addChatCodeCopy(body);
   b.appendChild(body);
   if (!src) return b;
@@ -805,7 +811,11 @@ function chatSpeakableText(body) {
     for (const n of node.childNodes) {
       if (n.nodeType === 3) { cur += n.nodeValue; continue; }
       if (n.nodeType !== 1 || n.tagName === 'BUTTON') continue;
-      if (n.tagName === 'PRE' || n.classList.contains('chat-code-block')) {
+      if (n.classList.contains('chat-paste')) {
+        // A paste card (CROW-1551) reads as its label, never its body.
+        flush();
+        parts.push(n.dataset.speech || 'Pasted text.');
+      } else if (n.tagName === 'PRE' || n.classList.contains('chat-code-block')) {
         flush();
         parts.push('Code block.');
       } else if (n.tagName === 'BR') {
@@ -1227,12 +1237,71 @@ function setChatFollowState(btn) {
 // doesn't run on its own.
 function addChatCodeCopy(root) {
   for (const pre of [...root.querySelectorAll('pre')]) {
+    if (pre.closest('.chat-paste')) continue; // a paste card has its own Copy
     const wrap = el('div', 'chat-code-block');
     pre.parentNode.insertBefore(wrap, pre);
     wrap.appendChild(pre);
     wrap.appendChild(chatCopyButton('chat-chip chat-copy chat-code-copy', 'Copy code',
       () => pre.textContent.replace(/\n$/, '')));
   }
+}
+
+// ---------------------------------------------------------------------------
+// Pasted content (CROW-1551). Claude Code records a paste inside the user
+// message; the transcript reader cuts it out into `ev.pastes` ({text, offset},
+// offset a UTF-16 index into `ev.text`, the prose). Each paste renders as a
+// collapsed card whose body is plain monospace text: never markdown, never
+// innerHTML, so a log's `#` lines and `*`/`_` stay as they are.
+// ---------------------------------------------------------------------------
+function chatEventPastes(ev) {
+  if (!Array.isArray(ev.pastes)) return null;
+  const pastes = ev.pastes.filter((p) => p && typeof p.text === 'string');
+  return pastes.length ? pastes : null;
+}
+
+// The message in order: [{ paste: bool, text }], prose trimmed, empty prose dropped.
+function chatPasteSegments(text, pastes) {
+  const src = String(text || '');
+  const out = [];
+  let at = 0;
+  for (const p of pastes) {
+    const off = Math.min(Math.max(Number(p.offset) || 0, at), src.length);
+    const prose = src.slice(at, off).trim();
+    if (prose) out.push({ paste: false, text: prose });
+    out.push({ paste: true, text: p.text });
+    at = off;
+  }
+  const rest = src.slice(at).trim();
+  if (rest) out.push({ paste: false, text: rest });
+  return out;
+}
+
+function renderChatPasteBody(root, text, pastes) {
+  for (const seg of chatPasteSegments(text, pastes)) {
+    if (seg.paste) { root.appendChild(chatPasteCard(seg.text)); continue; }
+    const part = document.createElement('div');
+    renderChatMarkdown(part, seg.text);
+    if (part.classList.contains('md')) root.classList.add('md');
+    while (part.firstChild) root.appendChild(part.firstChild);
+  }
+}
+
+function chatPasteCard(body) {
+  const lines = body.split('\n');
+  const count = lines.length + (lines.length === 1 ? ' line' : ' lines');
+  const d = document.createElement('details');
+  d.className = 'chat-tool chat-paste';
+  d.dataset.speech = 'Pasted text, ' + count + '.';
+  const sum = document.createElement('summary');
+  sum.appendChild(el('span', 'chat-tool-name', 'Pasted · ' + count));
+  const first = (lines.find((l) => l.trim()) || '').trim();
+  sum.appendChild(el('span', 'chat-tool-input', first.length > 200 ? first.slice(0, 200) + '…' : first));
+  d.appendChild(sum);
+  const wrap = el('div', 'chat-code-block chat-paste-block');
+  wrap.appendChild(el('pre', 'chat-tool-full chat-paste-body', body));
+  wrap.appendChild(chatCopyButton('chat-chip chat-copy chat-code-copy', 'Copy pasted text', () => body));
+  d.appendChild(wrap);
+  return d;
 }
 
 function renderChatMarkdown(root, text) {

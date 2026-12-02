@@ -186,4 +186,102 @@ import Testing
         let s = ChatTranscript.toolInputSummary(name: "Custom", input: ["b": 1, "a": "x"])
         #expect(s == #"{"a":"x","b":1}"#)
     }
+
+    // MARK: Pasted content (CROW-1551)
+
+    /// A Claude user record whose string content is `content`, built with
+    /// JSONSerialization so the fixtures carry real newlines and quotes. The
+    /// shape is Claude Code 2.1.32x's: a string `message.content`, the paste
+    /// preceded by "\n\n", and a closing tag that repeats the id.
+    private static func userRecord(_ content: String) -> Data {
+        let obj: [String: Any] = [
+            "type": "user", "isSidechain": false, "timestamp": "T1",
+            "message": ["role": "user", "content": content],
+        ]
+        return try! JSONSerialization.data(withJSONObject: obj)
+    }
+
+    private static func paste(_ id: String, _ body: String) -> String {
+        "\n\n<pasted_content id=\"\(id)\">\n\(body)\n</pasted_content id=\"\(id)\">\n"
+    }
+
+    private static func userEvent(_ content: String) -> ChatEvent? {
+        let events = ChatTranscript.parse(userRecord(content), format: .claude)
+        #expect(events.count == 1)
+        return events.first
+    }
+
+    @Test func pasteOnlyMessageBecomesAPasteWithNoProse() throws {
+        let body = "# not a heading\nERROR **boom** at foo_bar_baz\n| a | b |"
+        let raw = Self.paste("29cb", body)
+        let e = try #require(Self.userEvent(raw))
+        #expect(e.kind == .user)
+        #expect(e.text == "")
+        #expect(e.pastes == [ChatPaste(text: body, offset: 0)])
+        #expect(e.source == raw.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    @Test func typedTextBeforeAPasteStaysProse() throws {
+        let e = try #require(Self.userEvent("why does this fail?" + Self.paste("a1", "line1\nline2")))
+        #expect(e.text == "why does this fail?")
+        #expect(e.pastes == [ChatPaste(text: "line1\nline2", offset: 19)])
+        #expect(!e.text.contains("pasted_content"))
+    }
+
+    @Test func textAfterAPasteFollowsIt() throws {
+        let e = try #require(Self.userEvent(Self.paste("b2", "log") + "what is this?"))
+        #expect(e.text == "what is this?")
+        #expect(e.pastes == [ChatPaste(text: "log", offset: 0)])
+    }
+
+    @Test func twoPastesKeepTheirOrderAndOffsets() throws {
+        let raw = "compare" + Self.paste("x1", "first") + "with é" + Self.paste("x2", "second") + "thanks"
+        let e = try #require(Self.userEvent(raw))
+        #expect(e.text == "compare\n\nwith é\n\nthanks")
+        // Offsets are UTF-16 positions in `text`: after "compare", after "with é".
+        #expect(e.pastes == [
+            ChatPaste(text: "first", offset: 7),
+            ChatPaste(text: "second", offset: ("compare\n\nwith é" as String).utf16.count),
+        ])
+    }
+
+    @Test func aBodyThatMentionsAPasteTagDoesNotBreakPairing() throws {
+        let body = #"see <pasted_content id="zz"> and </pasted_content id="other"> in the docs"#
+        let e = try #require(Self.userEvent(Self.paste("p1", body) + "ok"))
+        #expect(e.pastes?.map(\.text) == [body])
+        #expect(e.text == "ok")
+    }
+
+    @Test func anUnclosedOrMismatchedTagFallsBackToTheRawText() throws {
+        let unclosed = "look\n\n<pasted_content id=\"u1\">\nbody with no end"
+        let e1 = try #require(Self.userEvent(unclosed))
+        #expect(e1.text == unclosed && e1.pastes == nil && e1.source == nil)
+
+        let mismatched = "look" + "\n\n<pasted_content id=\"m1\">\nbody\n</pasted_content id=\"m2\">\n"
+        let e2 = try #require(Self.userEvent(mismatched))
+        #expect(e2.text == mismatched.trimmingCharacters(in: .whitespacesAndNewlines) && e2.pastes == nil)
+
+        let noID = "<pasted_content id=\"\">\nx\n</pasted_content id=\"\">"
+        #expect(try #require(Self.userEvent(noID)).pastes == nil)
+        // A second, unclosed tag spoils the whole message, not just itself.
+        let half = Self.paste("ok", "fine") + "<pasted_content id=\"bad\">\nnever closed"
+        #expect(try #require(Self.userEvent(half)).pastes == nil)
+    }
+
+    @Test func aLargePasteParsesWholeAndQuickly() throws {
+        let line = "2026-12-01T00:00:00Z WARN something_happened * with ** markers # and _under_scores_\n"
+        let body = String(repeating: line, count: 400) + "end"
+        #expect(body.count > 27_000)
+        let start = Date()
+        let e = try #require(Self.userEvent("big one:" + Self.paste("big", body)))
+        #expect(Date().timeIntervalSince(start) < 2)
+        #expect(e.pastes?.first?.text == body)
+        #expect(e.text == "big one:")
+    }
+
+    @Test func messagesWithoutPastesAreUnchanged() throws {
+        let e = try #require(Self.userEvent("plain **markdown** <b>text</b>\n"))
+        #expect(e.text == "plain **markdown** <b>text</b>")
+        #expect(e.pastes == nil && e.source == nil)
+    }
 }
