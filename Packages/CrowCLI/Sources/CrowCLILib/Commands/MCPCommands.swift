@@ -45,20 +45,24 @@ public struct MCPServe: ParsableCommand {
         `POST /mcp` with a token from `crow mcp token mint` instead.
 
         The surface is identical either way: nine read tools over ten read \
-        RPCs, plus four writes. add_todo (todos:write) adds a Scratch item and \
+        RPCs, plus seven writes. add_todo (todos:write) adds a Scratch item and \
         nothing else. set_session_status (sessions:status) sets a work session \
         to active, paused or inReview, and can move its ticket to In Review; it \
         refuses completed, archived and Manager sessions. send_prompt and answer_question (sessions:prompt) type \
         into a running session's agent, behind crowd's MCP write guards: a \
         [via MCP: …] marker on the text, a crowd.log audit line, the session's \
         MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check. \
+        create_manager, start_work and start_review (sessions:spawn) start a \
+        new agent, behind the same guards plus a URL rule: only issues and \
+        pull requests in repositories a workspace tracks. \
         get_session_activity reads agent transcripts and needs \
         transcripts:read, which no other scope implies. This command cannot \
-        create, delete, complete or archive sessions, or touch config.
+        delete, complete or archive sessions, or touch config.
 
-        sessions:prompt is not served by default: a stdio client is an LLM \
-        application that may be reading untrusted mail or web pages when it \
-        decides to call a tool. Name it with --scope to serve it.
+        sessions:prompt and sessions:spawn are not served by default: a stdio \
+        client is an LLM application that may be reading untrusted mail or web \
+        pages when it decides to call a tool. Name them with --scope to serve \
+        them.
 
         Unlike every other `crow` verb, stdout here carries framed JSON-RPC rather \
         than one JSON object — it is a transport, not a query. Diagnostics go to \
@@ -71,8 +75,8 @@ public struct MCPServe: ParsableCommand {
         help: """
         Serve the tools of these scopes (repeatable). Defaults to \
         \(MCPScope.stdioDefault.map(\.rawValue).sorted().joined(separator: ", ")). \
-        \(MCPScope.allCases.filter { !$0.servedByDefaultOverStdio }.map(\.rawValue).sorted().joined(separator: ", ")) \
-        is served only when named.
+        Served only when named: \
+        \(MCPScope.allCases.filter { !$0.servedByDefaultOverStdio }.map(\.rawValue).sorted().joined(separator: ", ")).
         """)
     public var scope: [String] = []
 
@@ -199,8 +203,9 @@ public struct MCPTokenMint: ParsableCommand {
 
         todos:write lets the holder add Scratch items, and nothing else. \
         sessions:prompt lets the holder type prompts into running sessions' \
-        agents, which run with your permissions; a token carrying it must \
-        expire, so --no-expiry refuses it. sessions:status lets the holder move \
+        agents, and sessions:spawn lets it start new ones; either way the \
+        agent runs with your permissions, so a token carrying either must \
+        expire, and --no-expiry refuses it. sessions:status lets the holder move \
         work sessions between active, paused and inReview, and move a ticket to \
         In Review on its board. transcripts:read lets the holder read what \
         session agents said and did, which can include file contents and pasted \

@@ -1,6 +1,6 @@
 # 0019 — MCP is a third client, not a mirror of the RPC surface
 
-- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562.
+- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562, and `sessions:spawn` by CROW-1563.
 - **Date:** 2026-08-13
 - **Deciders:** @dhilgaertner
 
@@ -643,7 +643,8 @@ could reach it.
   [#1491](https://github.com/corveil/crow/issues/1491) (`todos:write`) and
   [#1561](https://github.com/corveil/crow/issues/1561) (session writes, accepted;
   `sessions:prompt` implemented by [#1562](https://github.com/corveil/crow/issues/1562),
-  `sessions:status` by [#1564](https://github.com/corveil/crow/issues/1564))
+  `sessions:status` by [#1564](https://github.com/corveil/crow/issues/1564),
+  `sessions:spawn` by [#1563](https://github.com/corveil/crow/issues/1563))
 - Related ADRs: [0002](./0002-unix-socket-cli-architecture.md) (the Unix socket and
   its trust model), [0007](./0007-linux-ci-swift.md) (why the export gate lives in
   `CrowIPC`), [0009](./0009-crowd-sole-authority-clients-only.md) (crowd is the sole

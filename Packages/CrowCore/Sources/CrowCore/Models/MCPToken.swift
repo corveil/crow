@@ -5,10 +5,11 @@ import Foundation
 /// Deliberately coarse and deliberately short. Four scopes read: sessions, the
 /// ticket/review boards, the Scratch list, and what agents said and did
 /// (`transcripts:read`, CROW-1559). Three scopes write: `todos:write`, which
-/// adds a Scratch item and nothing else (CROW-1491), `sessions:prompt`, which
-/// types into an agent that is already running (CROW-1562), and
-/// `sessions:status`, which moves a session along the board (CROW-1564), each
-/// under its ADR 0019 amendment. There is no `sessions:write`, no `todos:dispatch` and no
+/// adds a Scratch item and nothing else (CROW-1491); `sessions:prompt`, which
+/// types into an agent that is already running (CROW-1562); `sessions:status`,
+/// which moves a session along the board (CROW-1564); and `sessions:spawn`,
+/// which starts a new agent (CROW-1563), each under its ADR 0019 amendment.
+/// There is no `sessions:write`, no `todos:dispatch` and no
 /// `admin` — not "not yet implemented" but *not defined*, so a token cannot name
 /// a capability the server might later grow into. Adding a scope, and above all
 /// a write scope, is a decision someone has to make in this file.
@@ -63,6 +64,17 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
     /// retention reaper can't undo. Served by `crow mcp serve` by default and
     /// mintable without expiry; not rate limited, but every call is audited.
     case sessionsStatus = "sessions:status"
+    /// Start new agents: `create_manager`, `start_work` and `start_review`
+    /// (CROW-1563, ADR 0019 "session writes over MCP").
+    ///
+    /// As dangerous as ``sessionsPrompt``, and it also creates sessions the
+    /// operator didn't start: a new Manager briefed by the caller, a work
+    /// session on an issue, or a review of a pull request. So it carries the
+    /// same credential rules (never pre-ticked, ``requiresExpiry``, not served
+    /// by default over stdio), and crowd's MCP write guard rate limits it
+    /// harder, marks and logs the caller's prompt, and takes only issue and
+    /// pull request URLs a configured workspace already tracks.
+    case sessionsSpawn = "sessions:spawn"
 
     /// Whether holding this scope lets a caller change Crow. The consent page
     /// never pre-ticks a write scope, and `MCPLedgerExportTests` requires a write
@@ -70,7 +82,7 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
     public var isWrite: Bool {
         switch self {
         case .sessionsRead, .boardRead, .todosRead, .transcriptsRead: false
-        case .todosWrite, .sessionsPrompt, .sessionsStatus: true
+        case .todosWrite, .sessionsPrompt, .sessionsStatus, .sessionsSpawn: true
         }
     }
 
@@ -80,7 +92,7 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
     /// minted token is a string pasted into another service; one that reaches
     /// an agent gets the expiry an OAuth grant already has.
     public var requiresExpiry: Bool {
-        self == .sessionsPrompt
+        self == .sessionsPrompt || self == .sessionsSpawn
     }
 
     /// Whether `crow mcp serve` serves this scope when no `--scope` is given.

@@ -11,7 +11,8 @@ func makeBoardHandlers(
     appState: AppState,
     tracker: IssueTracker?,
     sessionService: SessionService?,
-    reviewSerializer: ReviewKickoffSerializer
+    reviewSerializer: ReviewKickoffSerializer,
+    devRoot: String
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -95,6 +96,22 @@ func makeBoardHandlers(
                 throw DaemonRPCError.applicationError(
                     "Working on an issue requires tmux on the daemon host")
             }
+            // MCP `start_work` (CROW-1563): only a tracked issue's canonical
+            // URL, and only into a primary whose agent owns its pane and
+            // whose operator hasn't blocked MCP writes. See
+            // `EngineMCPGuard.startWork`.
+            if let origin = try daemonMCPOrigin(params) {
+                let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
+                return try await MainActor.run {
+                    // Read next to the paste, as `send_prompt` does (CROW-1562).
+                    // Delivery defaults to `TerminalRouter.deliver`, which
+                    // throws when tmux doesn't take the line, so the client
+                    // and the audit never get a false `typed`.
+                    try EngineMCPGuard.startWork(
+                        origin: origin, params: params, config: config, appState: appState,
+                        limiter: .shared, paneCommands: TerminalRouter.paneCurrentCommands())
+                }
+            }
             guard let url = params["url"]?.stringValue, !url.isEmpty else {
                 throw DaemonRPCError.invalidParams("url required")
             }
@@ -165,6 +182,19 @@ func makeBoardHandlers(
             guard let sessionService else {
                 throw DaemonRPCError.applicationError(
                     "Starting a review requires tmux on the daemon host")
+            }
+            // MCP `start_review` (CROW-1563): only a tracked GitHub pull
+            // request, by its canonical URL. See `EngineMCPGuard.startReview`.
+            if let origin = try daemonMCPOrigin(params) {
+                let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
+                return try await EngineMCPGuard.startReview(
+                    origin: origin, params: params, config: config, limiter: .shared
+                ) { url in
+                    let task = await reviewSerializer.enqueue(url: url) {
+                        await sessionService.createReviewSession(prURL: url, selectAfterCreate: false)
+                    }
+                    return await task.value
+                }
             }
             guard let url = params["url"]?.stringValue, !url.isEmpty else {
                 throw DaemonRPCError.invalidParams("url required")

@@ -61,13 +61,17 @@ public struct MCPServer: Sendable {
     static let instructions = """
         Crow orchestrates AI coding sessions across git worktrees. This server \
         reports on sessions, tickets, reviews and the Scratch list. It cannot \
-        create or delete sessions. add_todo (todos:write) captures a Scratch \
-        item for the operator to triage. With sessions:status, \
+        delete sessions, complete or archive them. add_todo (todos:write) \
+        captures a Scratch item for the operator to triage. With sessions:status, \
         set_session_status moves a work session between active, paused and \
         inReview. With sessions:prompt, \
         send_prompt types one line into a running session's agent and \
         answer_question answers the question it is waiting on; Crow marks that \
-        text as coming over MCP and logs who sent it. Start with \
+        text as coming over MCP and logs who sent it. With sessions:spawn, \
+        create_manager starts a new Manager with a prompt, start_work starts a \
+        work session on an issue and start_review a review of a pull request, in \
+        repositories the operator's workspaces track; starts are rate limited and \
+        logged. Start with \
         get_board_summary for the shape of the board, list_stuck_sessions for what \
         needs a human, and get_session for one session's detail. With \
         transcripts:read, get_session_activity shows what a session's agent is \

@@ -620,6 +620,29 @@ struct MCPOAuthTests {
         #expect(try MCPOAuth.parseScope("sessions:status").get() == [.sessionsStatus])
     }
 
+    @Test("sessions:spawn is under Allow it to change, never pre-ticked, and in scopes_supported (CROW-1563)")
+    func consentNeverPreTicksSpawn() throws {
+        for requested: Set<MCPScope> in [[], [.sessionsSpawn], [.sessionsRead, .sessionsSpawn], MCPScope.all] {
+            let request = MCPOAuth.AuthorizationRequest(
+                client: client, redirectURI: client.redirectURIs[0], state: nil, codeChallenge: challenge,
+                requestedScopes: requested, resource: resource)
+            let html = MCPOAuthConsentPage.consent(request: request, consentID: "x")
+            #expect(html.contains(#"value="sessions:spawn">"#), "sessions:spawn is offered unticked")
+            #expect(!html.contains(#"value="sessions:spawn" checked"#))
+            let writeStart = try #require(html.range(of: "Allow it to change"))
+            let row = try #require(html.range(of: #"value="sessions:spawn""#))
+            #expect(row.lowerBound > writeStart.upperBound)
+            #expect(html.contains("Start new agents"))
+            // The closing hint must not say nothing here can start a session.
+            #expect(!html.contains("can start"))
+            #expect(html.contains("lets it start new ones"))
+        }
+        let origin = try #require(MCPOAuthOrigin(scheme: "https", host: "crow.example.ts.net"))
+        #expect(origin.protectedResourceMetadata["scopes_supported"]?.arrayValue?
+            .contains(.string("sessions:spawn")) == true)
+        #expect(try MCPOAuth.parseScope("sessions:read sessions:spawn").get() == [.sessionsRead, .sessionsSpawn])
+    }
+
     @Test("transcripts:read is listed with the reads but never pre-ticked, even when asked for (CROW-1559)")
     func consentNeverPreTicksTranscripts() throws {
         for requested: Set<MCPScope> in [[], [.transcriptsRead], [.sessionsRead, .transcriptsRead], MCPScope.all] {

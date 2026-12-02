@@ -1545,15 +1545,15 @@ Speaks MCP on stdin/stdout and forwards each tool call to the running `crowd` ov
 
 No token is needed. The socket is 0600 and reachable only from this machine, so a caller that can run this command could already run every other `crow` verb — a token would gate nothing. Remote clients use `POST /mcp` with a token from `crow mcp token mint` instead.
 
-The surface is identical either way: nine read tools over ten read RPCs, plus four writes. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. send_prompt and answer_question (sessions:prompt) type into a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot create, delete, complete or archive sessions, or touch config.
+The surface is identical either way: nine read tools over ten read RPCs, plus seven writes. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. send_prompt and answer_question (sessions:prompt) type into a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check. create_manager, start_work and start_review (sessions:spawn) start a new agent, behind the same guards plus a URL rule: only issues and pull requests in repositories a workspace tracks. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
 
-sessions:prompt is not served by default: a stdio client is an LLM application that may be reading untrusted mail or web pages when it decides to call a tool. Name it with --scope to serve it.
+sessions:prompt and sessions:spawn are not served by default: a stdio client is an LLM application that may be reading untrusted mail or web pages when it decides to call a tool. Name them with --scope to serve them.
 
 Unlike every other `crow` verb, stdout here carries framed JSON-RPC rather than one JSON object — it is a transport, not a query. Diagnostics go to stderr.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
-| `--scope` | `<scope>` _(repeatable)_ | no | Serve the tools of these scopes (repeatable). Defaults to board:read, sessions:read, sessions:status, todos:read, todos:write, transcripts:read. sessions:prompt is served only when named. |
+| `--scope` | `<scope>` _(repeatable)_ | no | Serve the tools of these scopes (repeatable). Defaults to board:read, sessions:read, sessions:status, todos:read, todos:write, transcripts:read. Served only when named: sessions:prompt, sessions:spawn. |
 
 ---
 
@@ -1596,14 +1596,14 @@ crow mcp token mint --name grok-bot --scope board:read
 crow mcp token mint --name capture-bot --scope todos:read --scope todos:write
 ```
 
-todos:write lets the holder add Scratch items, and nothing else. sessions:prompt lets the holder type prompts into running sessions' agents, which run with your permissions; a token carrying it must expire, so --no-expiry refuses it. sessions:status lets the holder move work sessions between active, paused and inReview, and move a ticket to In Review on its board. transcripts:read lets the holder read what session agents said and did, which can include file contents and pasted text; name it only for a client that needs it.
+todos:write lets the holder add Scratch items, and nothing else. sessions:prompt lets the holder type prompts into running sessions' agents, and sessions:spawn lets it start new ones; either way the agent runs with your permissions, so a token carrying either must expire, and --no-expiry refuses it. sessions:status lets the holder move work sessions between active, paused and inReview, and move a ticket to In Review on its board. transcripts:read lets the holder read what session agents said and did, which can include file contents and pasted text; name it only for a client that needs it.
 
 Expiry defaults to 90 days. Pass --expires-in to choose another, or --no-expiry for a token that never expires — which has to be typed, because an off-box credential that never lapses is a decision, not a default.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--name` | `<name>` | yes | A label for this token, e.g. "grok-bot" |
-| `--scope` | `<scope>` _(repeatable)_ | no | Capability to grant (repeatable). One of: board:read, sessions:prompt, sessions:read, sessions:status, todos:read, todos:write, transcripts:read. |
+| `--scope` | `<scope>` _(repeatable)_ | no | Capability to grant (repeatable). One of: board:read, sessions:prompt, sessions:read, sessions:spawn, sessions:status, todos:read, todos:write, transcripts:read. |
 | `--expires-in` | `<expires-in>` | no | Lifetime — a number with a unit: s (seconds), m (minutes), h (hours), d (days), w (weeks) — e.g. 90d. Defaults to 90d. |
 | `--no-expiry` | — | no | Mint a token that never expires (mutually exclusive with --expires-in) |
 

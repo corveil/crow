@@ -315,10 +315,13 @@ public enum ParityLedger {
         .read("list-tickets", cli: "list-tickets", mcp: .read(scope: .boardRead)),
         .read("list-reviews", cli: "list-reviews", mcp: .read(scope: .boardRead)),
         .write("refresh-tickets", cli: "refresh-tickets"),
-        .write("work-on-issue", cli: "work-on-issue"),
+        // MCP `start_work`, `start_review` and `create_manager` (CROW-1563):
+        // `sessions:spawn`, with the ADR 0019 CROW-1561 guards (`mcp_origin`).
+        // The batch variants stay unexported.
+        .write("work-on-issue", cli: "work-on-issue", mcp: .write(scope: .sessionsSpawn)),
         .write("batch-work-on-issues", cli: "batch-work-on-issues"),
-        .write("start-review", cli: "start-review"),
-        .write("create-manager", cli: "create-manager"),
+        .write("start-review", cli: "start-review", mcp: .write(scope: .sessionsSpawn)),
+        .write("create-manager", cli: "create-manager", mcp: .write(scope: .sessionsSpawn)),
         .write("quick-action", cli: "quick-action"),
         .read(
             "get-pr-status",
