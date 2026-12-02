@@ -72,7 +72,7 @@ deny-after-call would still teach the model that they do.
 | --- | --- | --- |
 | `get_board_summary` | `sessions:read` | Counts by status, with the session names under each |
 | `list_sessions` | `sessions:read` | Sessions, filterable by status and kind |
-| `get_session` | `sessions:read` | One session in full, by UUID |
+| `get_session` | `sessions:read` | One session in full, by UUID, with its PR, checks, branch and links |
 | `list_stuck_sessions` | `sessions:read` | What needs a human, and why |
 | `list_tickets` | `board:read` | The ticket board (issue bodies omitted) |
 | `list_reviews` | `board:read` | The reviews board, by group |
@@ -87,6 +87,27 @@ watcher verdicts — and reports each reason with its underlying message:
 
 `waiting_on_input` · `idle_too_long` · `checks_failing` · `auto_merge_stuck` ·
 `auto_rebase_stuck`
+
+`get_session` returns everything `crow get-session` prints, plus what three other
+reads hold about the same session:
+
+| Field | From | |
+| --- | --- | --- |
+| `links` | `list-links` | Each link's `label`, `url` and `type` (`ticket`, `pr`, `repo`, `custom`). The PR is the `pr` link. |
+| `worktrees` | `list-worktrees` | Each worktree's `repo` and `branch`. Never its path. |
+| `pr` | `list-sessions-live` | The PR's `checks`, `failed_checks`, `review`, `merge`, `is_open`, `is_merged`, `ready_to_merge`, `has_merge_label` and `reviewing_by`. |
+| `auto_merge_state`, `auto_rebase_state` | `list-sessions-live` | The watcher's `phase`, `reason`, `message` and `permanent`. |
+
+Each field appears only when there is something in it: no links, no worktrees (a
+Manager), or no PR status for the session leaves the key out rather than sending an
+empty value. Each of the three side reads fails on its own, so one that errors drops
+its field and the rest still comes back; only `get-session` itself (an unknown
+session) fails the tool. `list-sessions-live` holds every session, and the tool reads
+only the requested one's row. The PR fields are what Crow's board poll already has;
+the tool does not ask GitHub.
+
+No value is an absolute path. A link to a local file is left out, and a path inside a
+message (an auto-rebase failure quotes git's error) is replaced with `<path>`.
 
 `list_tickets` drops the issue `body`, the only unbounded field in that payload; one
 long issue would otherwise crowd the rest of the board out of the model's context.
