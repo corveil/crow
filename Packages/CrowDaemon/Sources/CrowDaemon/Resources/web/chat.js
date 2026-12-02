@@ -1270,10 +1270,30 @@ function appendInline(parent, text) {
   if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
 }
 
+// The "Working…" ball (CROW-1548): a small pulse-mode particle mark
+// (brand-particles.js), built once and re-appended by renderChatStatus(), which
+// clears #chat-status on every call. Detaching keeps the canvas and its one
+// WebGL context, the way sidebar.js keeps its mark. The .conn-cover-dot inside
+// is the Disconnected cover's CSS pulse: the fallback until WebGL draws, and
+// for good without WebGL.
+let chatWorkingNode = null;
+function chatWorkingMark() {
+  if (chatWorkingNode) return chatWorkingNode;
+  const host = el('div', 'brand-mark chat-working-mark');
+  host.setAttribute('data-brand-mode', 'pulse');
+  host.setAttribute('data-brand-size', 'small');
+  host.setAttribute('aria-hidden', 'true');
+  host.appendChild(el('span', 'conn-cover-dot'));
+  if (window.crowBrand) window.crowBrand.mount(host);
+  chatWorkingNode = host;
+  return host;
+}
+
 function renderChatStatus(stArg) {
   const status = document.getElementById('chat-status');
   if (!status) return;
   const st = stArg || chatState;
+  const wasBusy = status.classList.contains('busy');
   status.className = 'chat-status';
   status.textContent = '';
   const send = document.getElementById('chat-send');
@@ -1300,9 +1320,14 @@ function renderChatStatus(stArg) {
   // No structured "busy" signal reaches the browser yet, so infer it: anything
   // after the last turn end means the agent is mid-turn.
   if (st.lastKind && st.lastKind !== 'turn_end') {
-    status.appendChild(el('span', 'action-spinner'));
-    status.appendChild(el('span', null, 'Working…'));
+    const mark = chatWorkingMark();
+    status.appendChild(mark);
+    status.appendChild(el('span', 'chat-working-label', 'Working…'));
     status.classList.add('busy');
+    // Start the beat as the busy state begins, now that the host is displayed:
+    // pulse() paints a fresh frame at once, so the canvas never composites
+    // whatever it held when the last turn ended. Later re-renders leave it be.
+    if (!wasBusy && window.crowBrand) window.crowBrand.pulse(mark);
   }
   if (st.sdk && typeof sdkChatStatusActions === 'function') sdkChatStatusActions(st, status);
 }

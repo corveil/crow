@@ -114,6 +114,10 @@ const tool = log.querySelector('details.chat-tool');
 check('tool call is collapsed', tool && !tool.open && tool.querySelector('.chat-tool-name').textContent === 'Bash');
 check('cursor + terminal captured', st.cursor === 100 && st.terminalId === 'TERM' && st.path === '/p.jsonl');
 check('mid-turn reads as busy', doc.getElementById('chat-status').classList.contains('busy'));
+check('busy shows the pulsing ball (CSS dot without WebGL) + "Working…" (CROW-1548)',
+  !!doc.querySelector('#chat-status .chat-working-mark .conn-cover-dot')
+  && doc.querySelector('#chat-status .chat-working-label').textContent === 'Working…'
+  && !doc.querySelector('#chat-status .action-spinner'));
 
 // Incremental page: the result lands inside the earlier call, not as a new row.
 T.applyChatPage(st, {
@@ -131,7 +135,8 @@ check('error marks the call', tool.classList.contains('error'));
 check('appended, not replaced', log.querySelectorAll('.chat-assistant').length === 2);
 check('duplicate turn end collapses', log.querySelectorAll('.chat-turn-end').length === 1);
 check('turn duration formatted', log.querySelector('.chat-turn-end').textContent === 'Done · 1m 5s');
-check('idle after turn end', !doc.getElementById('chat-status').classList.contains('busy'));
+check('idle after turn end', !doc.getElementById('chat-status').classList.contains('busy')
+  && !doc.querySelector('#chat-status .chat-working-mark'));
 check('composer enabled with a terminal', doc.getElementById('chat-send').disabled === false);
 
 // A reset (new transcript file) clears the log.
@@ -1300,7 +1305,9 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
     check('descriptions show under their labels', sets[0].querySelector('.chat-q-desc').textContent === 'warm');
     check('each question has an Other field', card.querySelectorAll('.chat-q-other-input').length === 2);
     check('status says the agent waits for an answer', doc.getElementById('chat-status').classList.contains('waiting')
-      && !doc.getElementById('chat-status').classList.contains('busy'));
+      && !doc.getElementById('chat-status').classList.contains('busy')
+      && !doc.querySelector('#chat-status .chat-working-mark')
+      && doc.getElementById('chat-status').textContent === 'Waiting for your answer');
     const submit = card.querySelector('.chat-question-submit');
     check('Submit starts disabled', submit.disabled === true);
 

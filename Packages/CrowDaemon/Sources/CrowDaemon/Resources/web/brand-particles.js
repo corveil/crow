@@ -21,6 +21,8 @@
 //   pulse mark (data-brand-mode="pulse" in index.html), mounted at boot and
 //   restarted on every appearance: a formed crow reads as "all fine", a beating
 //   ball as "trying to come back".
+// - data-brand-size="small" retunes a mark for ~32 px (CROW-1548): chat's
+//   "Working…" ball, a pulse mark chat.js keeps and re-appends like the sidebar.
 // - One requestAnimationFrame loop drives every mark. It only runs while some
 //   mark is on screen (IntersectionObserver) and stops itself otherwise.
 // - prefers-reduced-motion: the formed crow (a pulse mark: the still sphere),
@@ -47,6 +49,14 @@
   // bird and would clip at the top of its swell.
   const PULSE_MS = 1100, PULSE_AMP = 0.09, PULSE_DIM = 0.45, PULSE_WAVE = 0.35;
   const BALL_ZOOM = 1.6, BALL_TILT = 0.35, BALL_SPIN = 0.35;
+  // Small marks (CROW-1548), host data-brand-size="small": the chat
+  // "Working…" ball, ~32 px. At that size the tuning above leaves sub-pixel
+  // dots in a ball that fills ~60% of its box, which reads as a faint smudge
+  // and vanishes on a light theme, where additive blending saturates toward
+  // white. A small mark scales its dots up by SMALL_PX, pulls the camera in
+  // to SMALL_ZOOM (just room for the swell), and blends normally ("over")
+  // so the dots keep their color on any background.
+  const SMALL_PX = 2.4, SMALL_ZOOM = 1.2;
 
   const marks = new Set();
   let raf = 0;
@@ -184,7 +194,11 @@
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.uniform1i(this.loc.uS, 0);
-      gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE); gl.clearColor(0, 0, 0, 0);
+      this.small = host.getAttribute('data-brand-size') === 'small';
+      gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.clearColor(0, 0, 0, 0);
+      // Additive glow for the big marks; premultiplied "over" for small ones.
+      if (this.small) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      else gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       gl.uniform1f(this.loc.uMin, OPTS.min); gl.uniform1f(this.loc.uMax, OPTS.max);
       gl.uniform1f(this.loc.uPulseWave, PULSE_WAVE);
 
@@ -227,7 +241,7 @@
       gl.viewport(0, 0, this.cv.width, this.cv.height);
       this.camZ = (CROW_SCALE / OPTS.fill) / Math.tan(FOV * Math.PI / 360);
       gl.uniformMatrix4fv(this.loc.uP, false, persp(FOV, w / h, 0.1, 100));
-      gl.uniform1f(this.loc.uPx, this.cv.height * OPTS.px);
+      gl.uniform1f(this.loc.uPx, this.cv.height * OPTS.px * (this.small ? SMALL_PX : 1));
       this.sized = true;
       return true;
     }
@@ -277,7 +291,7 @@
         // The ball: slow spin, a fixed tilt so it reads as a sphere, and the
         // beat. Reduced motion: the same ball, still and unbeating.
         this.morph = 0;
-        z *= BALL_ZOOM;
+        z *= this.small ? SMALL_ZOOM : BALL_ZOOM;
         ry = motion ? t * BALL_SPIN : 0;
         rx = BALL_TILT;
         if (motion) { beat = ((now - this.beat0) / PULSE_MS) * Math.PI * 2; beatAmp = PULSE_AMP; }
