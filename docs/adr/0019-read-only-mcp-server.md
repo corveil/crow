@@ -346,10 +346,10 @@ set of keys and never forwards the rest. The keys, as proposed:
 
 | Tool | Accepts | Forwards to the RPC |
 | --- | --- | --- |
-| `send_prompt` | `session_id`, `text` | `send` with the session's agent `terminal_id` (resolved by the tool), the marked text, `raw: true` |
+| `send_prompt` | `session_id`, `text` | The marked text to the session's agent terminal (resolved by the tool), with `send`'s escape rewrite **and** its launch preparation skipped: either a `send` flag that bypasses `AgentLaunch.prepareAgentLaunchText` as well as the escape rewrite, or delivery under `TerminalRouter.deliver`. `raw: true` alone is not enough; it skips only the rewrite (`EngineTerminalRPCHandlers.swift:386-388`, launch prep at `440-448`) |
 | `answer_question` | `session_id`, `tool_id`, `answers` (`selected`, `other`) | `answer-question`, as given |
 | `create_manager` | `name`, `workspace`, `agent_kind`, `prompt` | `create-manager`, as given, never `from_session` |
-| `start_work` | `url`, `explore` | `work-on-issue`. `explore` switches the typed line to `/crow-workspace --explore <url>` (`RPCHandlerSupport.swift:51-55`) |
+| `start_work` | `url`, `explore` | `work-on-issue` with the **canonical** URL 3g rebuilds, never the caller's string. `explore` switches the typed line to `/crow-workspace --explore <url>` (`RPCHandlerSupport.swift:51-55`) |
 | `start_review` | `url` | `start-review` |
 | `set_session_status` | `session_id`, `status`, `move_ticket` | `set-status`; or `mark-in-review` when `status` is `inReview` and `move_ticket` is true |
 
@@ -390,7 +390,7 @@ CLI, and four of its behaviors would defeat the guards in decision 3:
   paste gets one line, not several. Multi-line prompts wait until delivery can confirm
   a bracketed paste.
 - **Launch rewriting.** `send` treats text that launches the agent's binary as an
-  agent launch. `commandLaunchesToken` matches the binary after `;`, `&&`, `||`, `|`
+  agent launch, whatever `raw` says. `commandLaunchesToken` matches the binary after `;`, `&&`, `||`, `|`
   or `/` (`AgentLaunch.swift:99-102`). A match writes hook config, and for Claude with
   a telemetry port it rewrites the payload to `export … && <text>`
   (`AgentLaunch.swift:67-76`), so the delivered text no longer starts with the 3b
@@ -487,7 +487,10 @@ that would type into that session refuse: `send_prompt`, `answer_question` and
 `set_session_status` on the session itself, and `start_work` when the flag is set on
 the **primary** Manager, because `start_work` types its `/crow-workspace` line into
 the primary (`BoardRPCHandlers.swift:106-111`). Without that last rule the flag
-would not keep remote text out of the one session 3e is protecting. It is settable
+would not keep remote text out of the one session 3e is protecting. The same goes for
+`explore_todo` and `ticket_todo` (decision 4) when the item's Manager is already
+alive: they type a one-line pointer into that Manager, so they refuse when the flag
+is set on it. It is settable
 from the web UI and the CLI over the local socket only: no MCP scope may change it,
 or a `sessions:status` grant could unblock a session for a `sessions:prompt` grant.
 *Limits:* which running agents a valid token can type into. It is the operator's way
@@ -502,8 +505,21 @@ and auto-respond all type into, so remote text landing in the middle of one of i
 turns derails work the operator is watching. `create_manager` gives remote
 orchestration a fresh Manager with its own context and sidebar row instead.
 `start_work` still types into the primary, as `work-on-issue` always has, but only a
-fixed-shape `/crow-workspace [--explore] <url>` line built from a URL that 3g limits,
-and it honors the primary's 3d opt-out.
+fixed-shape `/crow-workspace [--explore] <url>` line, under three conditions:
+
+- **The agent must be in the pane.** The same check decision 2 requires of
+  `send_prompt`. When the primary's agent has exited, its pane is a shell, and the
+  line is a shell command: `workspaceLaunchCommand` interpolates the URL followed by
+  a newline (`RPCHandlerSupport.swift:51-55`), and `isSafeIssueURL` rejects only
+  whitespace and control characters (`RPCHandlerSupport.swift:39-42`). A URL such as
+  `https://github.com/acme/widgets/issues/1?;id` passes both, and on a shell runs
+  `id` after `/crow-workspace` fails.
+- **The URL is the canonical one 3g rebuilds**, so nothing the caller typed after
+  the path (userinfo, query, fragment) or inside it reaches the pane. The agent-pane
+  check alone is a check at one moment; the canonical URL is what keeps the line
+  harmless if the agent exits between the check and the paste.
+- **It honors the primary's 3d opt-out.** The opt-out decides *whether* the line is
+  typed; the two conditions above decide *what* is typed.
 
 **3f. A Crow-side confirmation before a spawned agent runs** (raised in #1496).
 *Limits:* every spawn, completely, at the cost of a tap. **Recommendation: not in
@@ -522,24 +538,50 @@ ends in an integer (`Session.swift:364-370`), and the clone runs `gh repo clone`
 the `owner/repo` it extracts. *Limits:* prompt injection through a page the caller
 controls, and clones of repositories the operator never chose. **Recommendation:**
 adopt. Both tools accept only issue and PR URLs on hosts and repositories that a
-configured workspace already tracks, and refuse anything else. The check lives in
-the tools: neither RPC supplies it.
+configured workspace already tracks, and refuse anything else. They then **rebuild**
+the URL from the parts they validated (scheme, host, owner and repo or project key,
+and an integer number), for example `https://github.com/<owner>/<repo>/issues/<n>`,
+and pass only that to the RPC. Checking the caller's string and then forwarding it is
+not enough: a host-and-path allowlist still accepts
+`https://github.com/acme/widgets/issues/1?;id`. The check lives in the tools: neither
+RPC supplies it.
 
 ### 4. How #1496 (`todos:dispatch`) relates
 
-`todo-explore` and `todo-ticket` (and `todo-work` and `todo-talk`) open a Manager
-with dev-root permissions and a brief built from a Scratch item's text.
+The four dispatch RPCs are registered together (`TodoRPCHandlers.swift:125-155`) but
+take three different paths (see also the lane comment, `RPCLanePolicy.swift:214-220`):
+
+- **`todo-explore` and `todo-ticket`** build a brief from the item
+  (`TodoRPCHandlers.swift:230`) and open a new Manager with it. That Manager has
+  dev-root permissions. When the item's Manager is already alive, they rewrite its
+  brief file and type a one-line pointer to it into that existing session instead
+  (`TodoRPCHandlers.swift:239-252`).
+- **`todo-work`** types `/crow-workspace <linked URL>` into the **primary** Manager
+  (`TodoRPCHandlers.swift:411-415`). It is `start_work` on the item's linked ticket.
+- **`todo-talk`** pastes caller-supplied `text` into the item's linked Manager
+  (`TodoRPCHandlers.swift:432-436`). The caller chooses that text at call time. It is
+  `send_prompt` to that Manager.
 
 **Options.** (a) Keep a separate `todos:dispatch` scope that adopts the same guards.
 (b) Fold dispatch into `sessions:spawn`: `explore_todo` and `ticket_todo` become
 `sessions:spawn` tools, and `todos:dispatch` is never defined.
 
-**Recommendation: (b).**
+**Recommendation: (b), for explore and ticket only.** `explore_todo` and
+`ticket_todo` take the `sessions:spawn` guards. On the live-Manager path they also
+take the guards of a write into an existing session: the 3d opt-out on that Manager,
+and decision 2's agent-pane check before the pointer is typed. **`todo-work` and
+`todo-talk` stay unexported.** Their MCP equivalents are already `start_work` and
+`send_prompt`. If a later ticket exports them anyway, each goes under the scope and
+guards of the path it uses: `todo-work` under `sessions:spawn` with `start_work`'s
+canonical URL and agent-pane check, and `todo-talk` under `sessions:prompt` with all
+of `send_prompt`'s delivery rules. They are never a spawn shortcut that skips
+those rules.
 
-**Why, including what (b) gives up.** Dispatch-only is a real, narrower grant. The
-dispatch RPCs launch from an item already on the board (`TodoRPCHandlers.swift:125-155`),
-so a holder of `todos:dispatch` without `todos:write` cannot choose the brief's text;
-it can only start work the board already holds. Option (a) keeps that line, and
+**Why, including what (b) gives up.** For explore and ticket, dispatch-only is a
+real, narrower grant. They build the brief from an item already on the board, so a
+holder of `todos:dispatch` without `todos:write` cannot choose the brief's text; it
+can only start work the board already holds. (That is not true of `todo-talk`,
+whose text the caller chooses, which is one more reason it stays out.) Option (a) keeps that line, and
 under (b) a client that only needs "explore this item" must hold `sessions:spawn`,
 which also lets it `create_manager` with any text. The case for (b) anyway: the line
 holds only while no remote client can write items, and the client this amendment is
@@ -563,8 +605,8 @@ and a consent-page entry under "Allow it to change". Those land in #1562, #1563 
 
 **Still out.** Admin surfaces (config, settings, workspaces, gateways, tokens) stay
 unexported. So do deleting a session, setting `completed` or `archived` (see
-decision 2), the batch spawn variants, sending to the primary Manager, and changing
-a session's MCP opt-out over MCP.
+decision 2), the batch spawn variants, `todo-work` and `todo-talk` (decision 4),
+sending to the primary Manager, and changing a session's MCP opt-out over MCP.
 
 ## Alternatives considered
 
