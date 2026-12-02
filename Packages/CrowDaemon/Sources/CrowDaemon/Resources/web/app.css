@@ -2331,6 +2331,27 @@ select.text-prompt-input { cursor: pointer; }
 .chat-msg .chat-paste > summary { border-style: solid; }
 .chat-msg .chat-paste .chat-paste-block { margin: 6px 0 0; }
 .chat-msg .chat-paste .chat-paste-body { margin: 0; white-space: pre-wrap; }
+/* Compaction summary card (chat.js chatCompactCard, CROW-1576): notice-styled
+   and full width, a .chat-tool row collapsed to its label; expanded, the
+   summary as markdown in a scrolling .chat-msg body with its own Copy. */
+.chat-compact { align-self: stretch; max-width: none; }
+.chat-compact > summary {
+  justify-content: center; border: 0; border-radius: 10px;
+  font-size: 11px; background: var(--badge-wash);
+}
+.chat-compact > summary .chat-tool-name { color: var(--text-muted); font-weight: 400; }
+.chat-compact .chat-compact-block { margin: 6px 0 0; }
+.chat-compact .chat-compact-body {
+  max-width: none; max-height: min(60vh, 520px); overflow-y: auto;
+  background: var(--bg-card); border: 1px solid var(--border-subtle);
+  color: var(--text-primary); font-size: 13px;
+}
+.chat-compact .chat-compact-block > .chat-code-copy {
+  background: var(--bg-card); color: var(--text-secondary); border-color: var(--border-subtle);
+}
+@media (pointer: coarse) {
+  .chat-compact .chat-compact-body { padding-top: 32px; }
+}
 
 /* Message chips (chat.js chatBubble): Copy (CROW-1392) and Listen (#1488).
    Each label is CSS content, not a text node, and user-select is off, so a

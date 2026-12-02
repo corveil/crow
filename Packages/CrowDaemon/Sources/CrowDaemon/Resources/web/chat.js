@@ -641,9 +641,22 @@ function appendChatEvent(st, log, ev) {
       log.appendChild(line);
       break;
     }
-    case 'notice':
-      log.appendChild(appendLinkified(el('div', 'chat-notice'), ev.text || ''));
+    case 'notice': {
+      if (chatEventCompactSummary(ev)) {
+        // A boundary's plain notice from an earlier page (the live tail read it
+        // before the summary was written) becomes this card: one compaction, one row.
+        const card = chatCompactCard(ev);
+        const prev = ev.compact_id && [...log.querySelectorAll('.chat-notice[data-compact-id]')]
+          .find((n) => n.dataset.compactId === ev.compact_id);
+        if (prev) prev.replaceWith(card);
+        else log.appendChild(card);
+        break;
+      }
+      const n = appendLinkified(el('div', 'chat-notice'), ev.text || '');
+      if (ev.compact_id) n.dataset.compactId = ev.compact_id;
+      log.appendChild(n);
       break;
+    }
     default:
       return null;
   }
@@ -1300,6 +1313,58 @@ function chatPasteCard(body) {
   const wrap = el('div', 'chat-code-block chat-paste-block');
   wrap.appendChild(el('pre', 'chat-tool-full chat-paste-body', body));
   wrap.appendChild(chatCopyButton('chat-chip chat-copy chat-code-copy', 'Copy pasted text', () => body));
+  d.appendChild(wrap);
+  return d;
+}
+
+// ---------------------------------------------------------------------------
+// Compaction summary (CROW-1576). When Claude Code compacts, it writes the
+// summary it continues from as a synthetic user message. The transcript reader
+// puts it on the "Conversation compacted" notice as `ev.compact_summary`, and
+// it renders here as a collapsed, full-width card: never a user bubble, never
+// composer history, and Listen reads only the label. The body is the summary
+// as markdown, with the harness's `<system-reminder>` blocks and the
+// `<artifact-content-authored-by-others/>` marker cut out for display only;
+// the card's Copy hands back the summary exactly as recorded.
+// ---------------------------------------------------------------------------
+function chatEventCompactSummary(ev) {
+  return typeof ev.compact_summary === 'string' && ev.compact_summary.trim() ? ev.compact_summary : null;
+}
+
+function chatCompactDisplayText(summary) {
+  return String(summary || '')
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
+    // An unclosed or stray tag: drop the tag itself, keep the text around it.
+    .replace(/<\/?system-reminder>/g, '')
+    .replace(/<artifact-content-authored-by-others\s*\/?>/g, '')
+    .replace(/\n[ \t]*(\n[ \t]*)+\n/g, '\n\n')
+    .trim();
+}
+
+function chatCompactCard(ev) {
+  const raw = ev.compact_summary;
+  const shown = chatCompactDisplayText(raw);
+  const n = shown ? shown.split('\n').length : 0;
+  const label = (ev.text || 'Conversation compacted') + ' · Summary · ' + n + (n === 1 ? ' line' : ' lines');
+  const d = document.createElement('details');
+  d.className = 'chat-tool chat-compact';
+  if (ev.compact_id) d.dataset.compactId = ev.compact_id;
+  d.dataset.speech = (ev.text || 'Conversation compacted') + '.';
+  const sum = document.createElement('summary');
+  sum.appendChild(el('span', 'chat-tool-name', label));
+  const t = chatMessageTime(ev.ts);
+  if (t) sum.title = t.full;
+  d.appendChild(sum);
+  const wrap = el('div', 'chat-code-block chat-compact-block');
+  // The bubble's shape (chatBubble): .chat-msg holding the render target, so
+  // the `.chat-msg .md …` markdown rules match. No role class: no chips or time.
+  const frame = el('div', 'chat-msg chat-compact-body');
+  const body = el('div', 'chat-msg-body');
+  renderChatMarkdown(body, shown);
+  addChatCodeCopy(body);
+  frame.appendChild(body);
+  wrap.appendChild(frame);
+  wrap.appendChild(chatCopyButton('chat-chip chat-copy chat-code-copy', 'Copy compaction summary', () => raw));
   d.appendChild(wrap);
   return d;
 }

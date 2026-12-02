@@ -284,4 +284,160 @@ import Testing
         #expect(e.text == "plain **markdown** <b>text</b>")
         #expect(e.pastes == nil && e.source == nil)
     }
+
+    // MARK: Compaction summary (CROW-1576)
+
+    /// Synthetic records in the shape Claude Code 2.1.29x–2.1.33x writes on a
+    /// compaction: a `compact_boundary` system record, then a user record flagged
+    /// `isCompactSummary` whose string content is the summary and whose
+    /// `parentUuid` is the boundary's `uuid`. The text is invented.
+    private static func boundary(_ uuid: String?, ts: String = "T1") -> [String: Any] {
+        var o: [String: Any] = [
+            "type": "system", "subtype": "compact_boundary", "isSidechain": false, "timestamp": ts,
+            "content": "Conversation compacted", "isMeta": false, "level": "info",
+            "compactMetadata": ["trigger": "auto", "preTokens": 1000],
+        ]
+        if let uuid { o["uuid"] = uuid }
+        return o
+    }
+
+    private static func summary(_ text: String, parent: String?, ts: String = "T2") -> [String: Any] {
+        var o: [String: Any] = [
+            "type": "user", "isSidechain": false, "timestamp": ts, "uuid": "sum-\(parent ?? "x")",
+            "isCompactSummary": true, "isVisibleInTranscriptOnly": true,
+            "message": ["role": "user", "content": text],
+        ]
+        if let parent { o["parentUuid"] = parent }
+        return o
+    }
+
+    private static func lines(_ records: [[String: Any]]) -> Data {
+        let joined = records.map {
+            String(decoding: try! JSONSerialization.data(withJSONObject: $0), as: UTF8.self)
+        }.joined(separator: "\n") + "\n"
+        return Data(joined.utf8)
+    }
+
+    static let summaryText = """
+        This session is being continued from a previous conversation that ran out of context.
+
+        ## 1. Primary Request
+        - Fix the widget **frobnicator**
+
+        <system-reminder>
+        Synthetic reminder text.
+        </system-reminder>
+
+        ## 2. Next Step
+        Run the tests.
+        """
+
+    @Test func aBoundaryAndItsSummaryAreOneNotice() throws {
+        let events = ChatTranscript.parse(Self.lines([
+            Self.boundary("b-1"), Self.summary(Self.summaryText, parent: "b-1"),
+            ["type": "user", "isSidechain": false, "timestamp": "T3",
+             "message": ["role": "user", "content": "carry on"]],
+        ]), format: .claude)
+        #expect(events.map(\.kind) == [.notice, .user])
+        let n = events[0]
+        #expect(n.text == "Conversation compacted")
+        #expect(n.compactSummary == Self.summaryText)
+        #expect(n.compactID == "b-1")
+        #expect(n.timestamp == "T1")
+        #expect(events[1].text == "carry on")
+        #expect(!events.contains { $0.kind == .user && $0.text.contains("being continued") })
+    }
+
+    @Test func aSummaryWhoseBoundaryIsOutsideTheWindowIsStillANotice() throws {
+        let events = ChatTranscript.parse(Self.lines([Self.summary(Self.summaryText, parent: "gone")]), format: .claude)
+        #expect(events.count == 1)
+        let n = try #require(events.first)
+        #expect(n.kind == .notice && n.text == "Conversation compacted")
+        #expect(n.compactSummary == Self.summaryText && n.compactID == "gone")
+        #expect(n.timestamp == "T2")
+    }
+
+    @Test func aSummaryThatStartsWithTheArtifactMarkerIsNotAUserMessage() throws {
+        let text = "<artifact-content-authored-by-others/>\nSome artifacts below were written by others.\n\n" + Self.summaryText
+        let events = ChatTranscript.parse(Self.lines([Self.boundary("b-2"), Self.summary(text, parent: "b-2")]), format: .claude)
+        #expect(events.count == 1)
+        #expect(events[0].kind == .notice && events[0].compactSummary == text)
+    }
+
+    @Test func aBoundaryWithNoSummaryIsAPlainNotice() throws {
+        let events = ChatTranscript.parse(Self.lines([Self.boundary("b-3")]), format: .claude)
+        #expect(events.count == 1)
+        #expect(events[0].kind == .notice && events[0].text == "Conversation compacted")
+        #expect(events[0].compactSummary == nil && events[0].compactID == "b-3")
+    }
+
+    @Test func aSummaryOnlyJoinsItsOwnBoundary() throws {
+        // An earlier compaction's notice and a task notification sit before the
+        // summary; neither is its boundary, so neither swallows it.
+        let task: [String: Any] = [
+            "type": "user", "isSidechain": false, "timestamp": "T5",
+            "message": ["role": "user", "content": "<task-notification><summary>Build done</summary></task-notification>"],
+        ]
+        let events = ChatTranscript.parse(Self.lines([
+            Self.boundary("old", ts: "T4"), task, Self.summary("second summary", parent: "new", ts: "T6"),
+        ]), format: .claude)
+        #expect(events.map(\.kind) == [.notice, .notice, .notice])
+        #expect(events[0].compactID == "old" && events[0].compactSummary == nil)
+        #expect(events[1].text == "Build done" && events[1].compactSummary == nil)
+        #expect(events[2].compactID == "new" && events[2].compactSummary == "second summary")
+
+        // Two compactions in one page: each summary lands on its own boundary.
+        let two = ChatTranscript.parse(Self.lines([
+            Self.boundary("c1"), Self.summary("first", parent: "c1"),
+            Self.boundary("c2"), Self.summary("second", parent: "c2"),
+        ]), format: .claude)
+        #expect(two.map(\.compactSummary) == ["first", "second"])
+        #expect(two.map(\.compactID) == ["c1", "c2"])
+    }
+
+    @Test func aSummaryWithNoParentJoinsOnlyAnAdjacentBoundary() throws {
+        let joined = ChatTranscript.parse(Self.lines([Self.boundary(nil), Self.summary("s", parent: nil)]), format: .claude)
+        #expect(joined.count == 1 && joined[0].compactSummary == "s")
+
+        let task: [String: Any] = [
+            "type": "user", "isSidechain": false, "timestamp": "T5",
+            "message": ["role": "user", "content": "<task-notification><summary>x</summary></task-notification>"],
+        ]
+        let apart = ChatTranscript.parse(Self.lines([task, Self.summary("s", parent: nil)]), format: .claude)
+        #expect(apart.count == 2)
+        #expect(apart[0].compactSummary == nil)
+        #expect(apart[1].text == "Conversation compacted" && apart[1].compactSummary == "s")
+    }
+
+    @Test func aBoundaryAndSummaryInDifferentPagesShareACompactID() throws {
+        // The live tail can read the boundary line before the summary is
+        // written: each page then carries one notice, joined by `compactID`
+        // in the client.
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chat-compact-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("t.jsonl")
+        try Self.lines([Self.boundary("p-1")]).write(to: file)
+        let page1 = try ChatTranscript.read(path: file.path, format: .claude, cursor: nil)
+        #expect(page1.events.count == 1 && page1.events[0].compactSummary == nil)
+
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Self.lines([Self.summary("later", parent: "p-1")]))
+        try handle.close()
+        let page2 = try ChatTranscript.read(path: file.path, format: .claude, cursor: page1.cursor)
+        #expect(page2.events.count == 1)
+        #expect(page2.events[0].kind == .notice && page2.events[0].compactSummary == "later")
+        #expect(page2.events[0].compactID == page1.events[0].compactID)
+    }
+
+    @Test func ordinaryUserMessagesAreUnaffected() throws {
+        // `isCompactSummary: false` and a typed message that merely quotes the
+        // summary's opening stay `.user`.
+        var rec = Self.summary("This session is being continued, I typed this", parent: nil)
+        rec["isCompactSummary"] = false
+        let events = ChatTranscript.parse(Self.lines([rec]), format: .claude)
+        #expect(events.count == 1 && events[0].kind == .user && events[0].compactSummary == nil)
+    }
 }

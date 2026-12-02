@@ -43,12 +43,22 @@ public struct ChatEvent: Sendable, Equatable {
     /// The message exactly as recorded (trimmed), for Copy as markdown, when
     /// `text` is not it: set alongside `pastes`.
     public var source: String?
+    /// `.notice` only (CROW-1576): the summary Claude Code wrote when it
+    /// compacted the conversation, exactly as recorded. It is a synthetic
+    /// prompt, not something the operator typed, so it rides on the
+    /// "Conversation compacted" notice instead of a `.user` event.
+    public var compactSummary: String?
+    /// `.notice` only (CROW-1576): the `uuid` of the `compact_boundary` record
+    /// this notice stands for (the summary record's `parentUuid`), so a client
+    /// can join a boundary and its summary that arrived in different pages.
+    public var compactID: String?
 
     public init(
         kind: Kind, text: String, toolName: String? = nil, toolID: String? = nil,
         isError: Bool = false, timestamp: String? = nil, durationMs: Int? = nil,
         questions: [ChatQuestion]? = nil, answers: [String: String]? = nil,
-        pastes: [ChatPaste]? = nil, source: String? = nil
+        pastes: [ChatPaste]? = nil, source: String? = nil,
+        compactSummary: String? = nil, compactID: String? = nil
     ) {
         self.kind = kind
         self.text = text
@@ -61,6 +71,8 @@ public struct ChatEvent: Sendable, Equatable {
         self.answers = answers
         self.pastes = pastes
         self.source = source
+        self.compactSummary = compactSummary
+        self.compactID = compactID
     }
 }
 
@@ -318,6 +330,11 @@ public enum ChatTranscript {
         case "user":
             if obj["isMeta"] as? Bool == true { return }
             guard let message = obj["message"] as? [String: Any] else { return }
+            if obj["isCompactSummary"] as? Bool == true {
+                appendClaudeCompactSummary(
+                    contentText(message["content"]), parent: obj["parentUuid"] as? String, ts: ts, to: &out)
+                return
+            }
             if let text = message["content"] as? String {
                 appendClaudeUserText(text, ts: ts, to: &out)
             } else if let blocks = message["content"] as? [[String: Any]] {
@@ -377,13 +394,43 @@ public enum ChatTranscript {
                 let ms = (obj["durationMs"] as? NSNumber)?.intValue
                 out.append(ChatEvent(kind: .turnEnd, text: "", timestamp: ts, durationMs: ms))
             case "compact_boundary":
-                out.append(ChatEvent(kind: .notice, text: "Conversation compacted", timestamp: ts))
+                out.append(ChatEvent(
+                    kind: .notice, text: compactedNotice, timestamp: ts, compactID: obj["uuid"] as? String))
             default:
                 break
             }
         default:
             break
         }
+    }
+
+    static let compactedNotice = "Conversation compacted"
+
+    /// Claude Code's compaction summary (CROW-1576): a `type: "user"` record
+    /// flagged `isCompactSummary`, written right after its `compact_boundary`
+    /// and pointing at it through `parentUuid`. It joins that boundary's notice,
+    /// so one compaction is one row. The join is by uuid: a stray earlier
+    /// notice never swallows a summary. With no `parentUuid` it joins only an
+    /// immediately preceding boundary notice that has no summary yet. Otherwise
+    /// (the boundary fell before the tail window) it is a notice of its own.
+    private static func appendClaudeCompactSummary(
+        _ summary: String, parent: String?, ts: String?, to out: inout [ChatEvent]
+    ) {
+        if summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+        let target: Int?
+        if let parent {
+            target = out.lastIndex { $0.kind == .notice && $0.compactID == parent }
+        } else if let last = out.indices.last, out[last].kind == .notice, out[last].text == compactedNotice {
+            target = last
+        } else {
+            target = nil
+        }
+        if let i = target, out[i].compactSummary == nil {
+            out[i].compactSummary = summary
+            return
+        }
+        out.append(ChatEvent(
+            kind: .notice, text: compactedNotice, timestamp: ts, compactSummary: summary, compactID: parent))
     }
 
     /// User strings carry harness envelopes (`<command-name>`, `<bash-input>`,
