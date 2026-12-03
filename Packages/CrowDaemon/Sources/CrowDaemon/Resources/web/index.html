@@ -109,11 +109,13 @@
     </div>
   </div>
   <!-- Fixed connection/status bar, bottom-left (CROW-593): a light for the /rpc
-       socket state, plus a logout button on signed-in remote sessions. -->
-  <div id="statusbar" class="disconnected">
+       socket state, plus a logout button on signed-in remote sessions. Desktop
+       only: at <=720px the same bar renders as #sidebar's last child instead
+       (CROW-1584), so it never covers an open session. -->
+  <div id="statusbar" class="statusbar disconnected">
     <span class="conn-dot" aria-hidden="true"></span>
     <span class="conn-label">Connecting…</span>
-    <span id="statusbar-actions"></span>
+    <span id="statusbar-actions" class="statusbar-actions"></span>
   </div>
   <div id="lightbox" hidden><img id="lightbox-img" alt=""></div>
   <div id="session-switcher" class="session-switcher" hidden aria-hidden="true" role="dialog" aria-modal="true" aria-label="Session switcher"></div>

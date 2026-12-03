@@ -441,6 +441,7 @@ function renderSidebar() {
   if (!sessionsLoaded && !sessions.length && !sidebarCacheHit) {
     root.appendChild(el('div', 'divider', 'Active'));
     for (let i = 0; i < 4; i++) root.appendChild(skeletonRow(i));
+    root.appendChild(sidebarStatusFooter());
     return;
   }
 
@@ -463,6 +464,8 @@ function renderSidebar() {
   if ((sessionsLoaded || sidebarCacheHit) && !shown && !anyManager) {
     root.appendChild(el('div', 'empty', 'No sessions'));
   }
+  // Last child: the phone-width status bar (CROW-1584), hidden on desktop.
+  root.appendChild(sidebarStatusFooter());
 }
 
 // The primary Manager is the nav pill. `is_primary_manager` is authoritative.
