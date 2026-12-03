@@ -53,8 +53,8 @@ public enum ScratchManagerOpen {
     /// MCP mode (#1496, ADR 0019 CROW-1561 decision 4(b)): what changes when
     /// `explore_todo` or `ticket_todo` makes the call.
     ///
-    /// - The item's text and note are caller-supplied prompt text, so the brief
-    ///   carries them behind the `[via MCP: …] ` marker (3b).
+    /// - The item's text, note and tags are caller-supplied prompt text, so the
+    ///   brief carries them behind the `[via MCP: …] ` marker (3b).
     /// - The `workspace` and `agent_kind` overrides are ignored: the item's own
     ///   values decide, as they do for a Manager opened from the board.
     /// - On the live-Manager path the pointer line is typed only into an extra
@@ -283,12 +283,16 @@ public enum ScratchManagerOpen {
         return terminal
     }
 
-    /// The item as an MCP-dispatched brief shows it: text and note behind the
-    /// caller's `[via MCP: …] ` marker (3b). The stored item is not changed.
+    /// The item as an MCP-dispatched brief shows it: every free-text field the
+    /// brief prints behind the caller's `[via MCP: …] ` marker (3b). That is
+    /// the text, the note, and the tags, which the brief joins into one
+    /// `Tags:` line, so the first tag carries the marker for the line.
+    /// Priority is one of p1–p4 and needs none. The stored item is not changed.
     public static func markedForBrief(_ item: TodoItem, caller: MCPCaller) -> TodoItem {
         var marked = item
         marked.text = MCPRemoteMarker.mark(item.text, caller: caller)
         if !item.note.isEmpty { marked.note = MCPRemoteMarker.mark(item.note, caller: caller) }
+        if let first = item.tags.first { marked.tags[0] = MCPRemoteMarker.mark(first, caller: caller) }
         return marked
     }
 

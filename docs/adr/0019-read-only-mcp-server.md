@@ -601,7 +601,7 @@ tools are still each a pinned-set edit.
 the item id, and crowd's MCP mode ignores the one-launch `workspace` and `agent_kind`
 overrides, so the item's own workspace and agent decide. They count against the 3c
 spawn budget and write a 3a audit line with the item's text hashed. The brief shows
-the item's text and note behind the 3b marker. On the live-Manager path crowd refuses
+the item's text, note and tags behind the 3b marker. On the live-Manager path crowd refuses
 before writing or stamping anything when the item's Manager is the primary (3e), has
 the 3d opt-out set, or fails decision 2's agent-pane check (`allowWaiting: false`),
 and checks again next to the paste, which goes through a delivery that throws when

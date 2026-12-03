@@ -137,7 +137,9 @@ struct MCPTodoDispatchTests {
     func exploreNewManager() async throws {
         let f = try fixture()
         defer { f.cleanUp() }
-        let item = item(f, note: "Seen on iPhone 15")
+        var item = item(f, note: "Seen on iPhone 15")
+        item.tags = ["ios", "keyboard"]
+        f.repo.save(item)
         // The RPC's one-launch overrides are ignored in MCP mode.
         let result = try await dispatch(
             f, .explore, item, extra: ["workspace": .string("Acme"), "agent_kind": .string("codex")])
@@ -148,6 +150,7 @@ struct MCPTodoDispatchTests {
         #expect(created.name == "iOS keyboard covers the cursor", "the sidebar name is the unmarked text")
         #expect(created.brief.contains("## Scratch item\n\(Self.marker)iOS keyboard covers the cursor\n"))
         #expect(created.brief.contains("## Notes\n\(Self.marker)Seen on iPhone 15\n"))
+        #expect(created.brief.contains("Tags: \(Self.marker)ios, keyboard\n"), "tags are caller text too")
         #expect(created.brief.hasPrefix("You are exploring"), "Crow's own instructions come first")
         #expect(f.world.typed.isEmpty && f.world.sentLocally.isEmpty, "a new Manager takes its brief as argv")
 
@@ -160,6 +163,7 @@ struct MCPTodoDispatchTests {
         let stored = try #require(f.repo.find(id: item.id))
         #expect(stored.text == "iOS keyboard covers the cursor", "the stored item is not marked")
         #expect(stored.note == "Seen on iPhone 15")
+        #expect(stored.tags == ["ios", "keyboard"])
         #expect(stored.state == .exploring)
         #expect(stored.linkedSessionID == id)
     }

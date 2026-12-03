@@ -192,7 +192,7 @@ crow set-pinned --session <uuid> true   # deprecated alias, still accepted
 
 ### `crow set-mcp-writes-blocked`
 
-Block MCP clients from writing to a session (CROW-1562). With `true`, the MCP tools `send_prompt` and `answer_question` (scope `sessions:prompt`) and `set_session_status` (scope `sessions:status`, CROW-1564) refuse the session, whatever grant calls them. Use it to keep a sensitive session out of reach without revoking a connector. No MCP tool can change it; the web UI's **Block MCP writes** / **Allow MCP writes** session-menu item is the other way to set it. It is independent of `set-locked`, which only exempts a session from cleanup.
+Block MCP clients from writing to a session (CROW-1562). With `true`, the MCP tools `send_prompt` and `answer_question` (scope `sessions:prompt`) and `set_session_status` (scope `sessions:status`, CROW-1564) refuse the session, whatever grant calls them. On the primary Manager, `start_work` (scope `sessions:spawn`, CROW-1563) refuses too, because it types its `/crow-workspace` line there; on a Manager a Scratch item is linked to, `explore_todo` and `ticket_todo` (scope `sessions:spawn`, #1496) refuse to point it at a new brief. Use it to keep a sensitive session out of reach without revoking a connector. No MCP tool can change it; the web UI's **Block MCP writes** / **Allow MCP writes** session-menu item is the other way to set it. It is independent of `set-locked`, which only exempts a session from cleanup.
 
 ```bash
 crow set-mcp-writes-blocked --session <uuid> true

@@ -48,7 +48,7 @@ on an issue, `start_review` starts a review of a pull request, and `explore_todo
 `ticket_todo` open a Manager on a Scratch item. Each new agent runs
 with your permissions, and each is a session you didn't start. `sessions:spawn` has
 the same credential rules as `sessions:prompt`, a tighter rate limit, and URL rules of
-its own: see [`sessions:spawn`](#sessionsspawn-create_manager-start_work-and-start_review).
+its own: see [`sessions:spawn`](#sessionsspawn-create_manager-start_work-start_review-explore_todo-and-ticket_todo).
 
 **Moving a session along the board runs no agent.** `set_session_status` sets a work
 session to `active`, `paused` or `inReview`, and with `move_ticket` also moves its
@@ -393,10 +393,17 @@ These are the board's **Explore** and **Ticket** buttons, `crow todo explore` an
 the item and the related code and report a next step, without filing anything;
 `ticket_todo` to run `/crow-diagnose` on the item and link what it files. The Manager
 uses the item's own workspace and agent: the CLI's one-launch `--workspace` and
-`--agent` overrides aren't offered, and crowd ignores them in MCP mode. They return
-`{todo, session_id, name, workspace_name, seeded, marked_as, warning?}`.
+`--agent` overrides aren't offered, and crowd ignores them in MCP mode.
 
-The item's text and note are caller-supplied text (anyone with `todos:write` can
+The result depends on the path:
+
+| Path | Fields |
+| --- | --- |
+| A new Manager opened | `todo`, `session_id`, `name`, `workspace_name`, `seeded`, `marked_as`, and `warning` when `seeded` is false |
+| The item's running Manager pointed at the new brief | `todo`, `session_id`, `seeded` (always true: a pointer that doesn't land is an error), `marked_as`, and `warning` when that Manager is tagged with another workspace |
+| `ticket_todo` repeated within the dispatch window | `todo` and `already_dispatched: true`; nothing opens |
+
+The item's text, note and tags are caller-supplied text (anyone with `todos:write` can
 write them), so the brief shows each behind `[via MCP: <label> <id>] `. The brief
 rides the launch as argv and is never pasted.
 
@@ -443,7 +450,7 @@ pane.
 | --- | --- |
 | Rate limit | 3 starts an hour per grant, across the five tools, counted like `sessions:prompt`'s limit: per approved credential, in memory, every call that reaches crowd. stdio is not limited. |
 | Audit | One `[MCP write]` line per call. `create_manager` logs the new session and the prompt's length and SHA-256; `start_work` and `start_review` log the rebuilt URL; `explore_todo` and `ticket_todo` log the item id and its text's length and SHA-256. Outcomes are `created`, `typed`, `started`, `already_dispatched` or `refused: <why>`. |
-| Marker | `create_manager`'s prompt, and the item's text and note in an `explore_todo` or `ticket_todo` brief. `start_work` and `start_review` carry no caller text. |
+| Marker | `create_manager`'s prompt, and the item's text, note and tags in an `explore_todo` or `ticket_todo` brief. `start_work` and `start_review` carry no caller text. |
 | Opt-out | **Block MCP writes** on the primary Manager also stops `start_work`; on an item's running Manager it stops `explore_todo` and `ticket_todo` from pointing it at a new brief. |
 | Credentials | As for `sessions:prompt`: never ticked for you, a minted token must expire, and `crow mcp serve` serves it only when named. |
 

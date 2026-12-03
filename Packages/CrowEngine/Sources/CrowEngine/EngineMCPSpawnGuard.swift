@@ -148,9 +148,9 @@ extension EngineMCPGuard {
     /// Spawn tools like the three above: the shared 3-an-hour budget (3c),
     /// checked first so every call counts, and one audit line per call (3a)
     /// with the item's text hashed. ``ScratchManagerOpen/open`` does the rest
-    /// in its MCP mode: the item's text and note marked in the brief (3b), and
-    /// on the live-Manager path the 3d opt-out, the 3e primary rule and the
-    /// agent-pane check before the pointer is typed.
+    /// in its MCP mode: the item's text, note and tags marked in the brief
+    /// (3b), and on the live-Manager path the 3d opt-out, the 3e primary rule
+    /// and the agent-pane check before the pointer is typed.
     public nonisolated static func dispatchTodo(
         origin: MCPWriteOrigin,
         mode: ScratchManagerOpen.Mode,

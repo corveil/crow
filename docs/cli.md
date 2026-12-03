@@ -129,7 +129,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow send`](#crow-send) | Send text to a terminal |
 | [`crow set-goal`](#crow-set-goal) | Set or clear the org-goal tag on a session |
 | [`crow set-locked`](#crow-set-locked) | Lock/unlock a session to protect it from auto-cleanup |
-| [`crow set-mcp-writes-blocked`](#crow-set-mcp-writes-blocked) | Block/allow MCP writes (send_prompt, answer_question, set_session_status) for a session |
+| [`crow set-mcp-writes-blocked`](#crow-set-mcp-writes-blocked) | Block/allow MCP writes (send_prompt, answer_question, set_session_status, start_work, explore_todo, ticket_todo) for a session |
 | [`crow set-pinned`](#crow-set-pinned) | Deprecated alias for set-locked |
 | [`crow set-session-active`](#crow-set-session-active) | Return a session to active |
 | [`crow set-status`](#crow-set-status) | Set session status |
@@ -2134,13 +2134,13 @@ crow set-locked --session <session> <locked>
 
 ## `crow set-mcp-writes-blocked`
 
-Block/allow MCP writes (send_prompt, answer_question, set_session_status) for a session.
+Block/allow MCP writes (send_prompt, answer_question, set_session_status, start_work, explore_todo, ticket_todo) for a session.
 
 ```
 crow set-mcp-writes-blocked --session <session> <blocked>
 ```
 
-With true, no MCP client can type into the session or change its status: send_prompt and answer_question (sessions:prompt) and set_session_status (sessions:status) refuse it. It doesn't touch `set-locked`, which only exempts a session from auto-cleanup.
+With true, no MCP client can type into the session or change its status: send_prompt and answer_question (sessions:prompt) and set_session_status (sessions:status) refuse it. On the primary Manager, start_work (sessions:spawn) refuses too, since it types its /crow-workspace line there. On a Manager a Scratch item is linked to, explore_todo and ticket_todo (sessions:spawn) refuse to point it at a new brief. It doesn't touch `set-locked`, which only exempts a session from auto-cleanup.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

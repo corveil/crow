@@ -20,7 +20,7 @@ import Foundation
 /// - for `start_work` and `start_review`, only issue and pull request URLs a
 ///   configured workspace tracks, rebuilt from their validated parts (3g);
 /// - for `explore_todo` and `ticket_todo` (decision 4(b)), the Scratch item's
-///   text and note behind the marker in the brief (3b), and, when the item's
+///   text, note and tags behind the marker in the brief (3b), and, when the item's
 ///   Manager is already running, that Manager's opt-out (3d) and agent-pane
 ///   check before the one-line pointer is typed.
 ///
@@ -230,9 +230,10 @@ extension MCPToolCatalog {
             workspace and agent. If the item's Manager is already running, Crow \
             rewrites its brief and types a one-line pointer to it instead, and \
             refuses when that agent isn't at its prompt or the operator blocked \
-            it from MCP writes. The brief shows the item's text behind \
-            [via MCP: <client> <id>]. Rate limited to 3 starts an hour per grant, \
-            shared with every sessions:spawn tool. Takes the id from list_todos.
+            it from MCP writes. The brief shows the item's text, note and tags \
+            behind [via MCP: <client> <id>]. Rate limited to 3 starts an hour per \
+            grant, shared with every sessions:spawn tool. Takes the id from \
+            list_todos.
             """,
         inputSchema: todoDispatchSchema,
         scope: .sessionsSpawn,
@@ -254,10 +255,10 @@ extension MCPToolCatalog {
             item already has a ticket; a second call within 15 minutes returns \
             already_dispatched and opens nothing. If the item's Manager is \
             already running, Crow points it at the new brief instead, under the \
-            same conditions as explore_todo. The brief shows the item's text \
-            behind [via MCP: <client> <id>]. Rate limited to 3 starts an hour per \
-            grant, shared with every sessions:spawn tool. Takes the id from \
-            list_todos.
+            same conditions as explore_todo. The brief shows the item's text, \
+            note and tags behind [via MCP: <client> <id>]. Rate limited to 3 \
+            starts an hour per grant, shared with every sessions:spawn tool. \
+            Takes the id from list_todos.
             """,
         inputSchema: todoDispatchSchema,
         scope: .sessionsSpawn,
