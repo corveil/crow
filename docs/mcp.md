@@ -5,8 +5,8 @@ Cowork, a Grok bot, Claude on the web, Desktop and mobile — can read the board
 capture Scratch items, without a Crow-launched agent session. It reads by default,
 and writes only behind named write scopes: `add_todo` behind `todos:write`,
 `send_prompt` and `answer_question` behind `sessions:prompt`, `set_session_status`
-behind `sessions:status`, and `create_manager`, `start_work` and `start_review`
-behind `sessions:spawn`.
+behind `sessions:status`, and `create_manager`, `start_work`, `start_review`,
+`explore_todo` and `ticket_todo` behind `sessions:spawn`.
 
 > **Scope.** This page is about `crowd` *serving* MCP. It is a different axis from
 > Crow *provisioning* MCP servers into coding agents, which Crow deliberately does
@@ -17,11 +17,12 @@ behind `sessions:spawn`.
 ## What it can and cannot do
 
 **Read-only by default, and structurally so.** The tool catalog is a closed allowlist
-of sixteen tools: nine read tools over ten read RPC methods, plus seven writes:
+of eighteen tools: nine read tools over ten read RPC methods, plus nine writes:
 `add_todo` over `todo-add`, `send_prompt` over `send`, `answer_question` over
 `answer-question`, `set_session_status` over `set-status` and `mark-in-review`,
-`create_manager` over `create-manager`, `start_work` over `work-on-issue`, and
-`start_review` over `start-review`. There is no passthrough tool and no way to name an RPC method from the
+`create_manager` over `create-manager`, `start_work` over `work-on-issue`,
+`start_review` over `start-review`, `explore_todo` over `todo-explore`, and
+`ticket_todo` over `todo-ticket`. There is no passthrough tool and no way to name an RPC method from the
 wire, so the local-only surfaces — gateways, the web password, MCP tokens themselves,
 `run-setup`, hook events, host-app launches, the Corveil CLI verify/reinstall
 actions — are unreachable regardless of transport or scope.
@@ -29,7 +30,8 @@ actions — are unreachable regardless of transport or scope.
 **Capture is the simplest write.** `add_todo` adds an item to the Scratch list and does
 nothing else: it cannot edit, park or drop an item, and cannot start Explore, Ticket
 or Work on one. It needs `todos:write`, which no read scope implies and which the
-consent page never ticks for you.
+consent page never ticks for you. Explore and Ticket on an item open a Manager, so
+they are `sessions:spawn` tools (below); Work and Talk are not exported.
 
 **Prompting a running agent is the dangerous write.** `send_prompt` types one line
 into a session's agent and `answer_question` answers the question it is waiting on.
@@ -42,10 +44,11 @@ first prompt from a valid token. Who gets the scope does.
 
 **Starting an agent is the other one.** `create_manager` starts a new Manager briefed
 with the caller's prompt, `start_work` has the primary Manager set up a work session
-on an issue, and `start_review` starts a review of a pull request. Each new agent runs
+on an issue, `start_review` starts a review of a pull request, and `explore_todo` and
+`ticket_todo` open a Manager on a Scratch item. Each new agent runs
 with your permissions, and each is a session you didn't start. `sessions:spawn` has
 the same credential rules as `sessions:prompt`, a tighter rate limit, and URL rules of
-its own: see [`sessions:spawn`](#sessionsspawn-create_manager-start_work-and-start_review).
+its own: see [`sessions:spawn`](#sessionsspawn-create_manager-start_work-start_review-explore_todo-and-ticket_todo).
 
 **Moving a session along the board runs no agent.** `set_session_status` sets a work
 session to `active`, `paused` or `inReview`, and with `move_ticket` also moves its
@@ -86,11 +89,13 @@ an app you approved with the web password.
 | `transcripts:read` | `get_session_activity` — what a session's agent said and did |
 | `sessions:prompt` | `send_prompt`, `answer_question` — type into a running agent |
 | `sessions:status` | `set_session_status` — move a work session between active, paused and in review |
-| `sessions:spawn` | `create_manager`, `start_work`, `start_review` — start a new agent |
+| `sessions:spawn` | `create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo` — start a new agent |
 
 There is no `sessions:write`, no `todos:dispatch`, and no `admin` —
 not "not yet implemented" but *not defined*, so a token cannot name a capability the
-server might later grow into.
+server might later grow into. Explore and Ticket on a Scratch item, which a
+`todos:dispatch` scope was once proposed for, are `sessions:spawn` tools ([ADR 0019,
+decision 4](adr/0019-read-only-mcp-server.md#4-how-1496-todosdispatch-relates)).
 
 `crow mcp serve` serves every scope but `sessions:prompt` and `sessions:spawn` by
 default, `todos:write` and `sessions:status` included: a caller who can run it can
@@ -131,6 +136,8 @@ deny-after-call would still teach the model that they do.
 | `create_manager` | `sessions:spawn` | Starts a new Manager with the caller's prompt and returns its id |
 | `start_work` | `sessions:spawn` | Has the primary Manager start a work (or explore) session on an issue |
 | `start_review` | `sessions:spawn` | Starts a review session on a GitHub pull request and returns its id |
+| `explore_todo` | `sessions:spawn` | Opens a Manager that explores a Scratch item, or points the item's running Manager at a new brief |
+| `ticket_todo` | `sessions:spawn` | Opens a Manager that runs `/crow-diagnose` on a Scratch item and links what it files |
 
 `list_stuck_sessions` is the one worth knowing about. It joins two payloads that are
 disjoint on their own — `list-sessions` carries the agent's activity and pending
@@ -328,11 +335,11 @@ Every call that reaches crowd writes the same `[MCP write]` audit line as
 carrying only `sessions:status` may be minted without an expiry, and `crow mcp serve`
 serves the scope by default.
 
-## `sessions:spawn`: `create_manager`, `start_work` and `start_review`
+## `sessions:spawn`: `create_manager`, `start_work`, `start_review`, `explore_todo` and `ticket_todo`
 
 The same amendment is the spec, and the same split applies: the tools shape arguments
 and add `mcp_origin`, and crowd runs the guards in the MCP mode of `create-manager`,
-`work-on-issue` and `start-review`.
+`work-on-issue`, `start-review`, `todo-explore` and `todo-ticket`.
 
 ### `create_manager`
 
@@ -375,6 +382,52 @@ It clones the pull request and starts a review session, like `crow start-review`
 returns `{session_id, url}`. If a review of that pull request is already open, it
 returns that session's id.
 
+### `explore_todo` and `ticket_todo`
+
+| Argument | |
+| --- | --- |
+| `todo_id` | Required. The item's UUID, from `list_todos`. |
+
+These are the board's **Explore** and **Ticket** buttons, `crow todo explore` and
+`crow todo ticket`. Each opens a Manager briefed from the item: `explore_todo` to read
+the item and the related code and report a next step, without filing anything;
+`ticket_todo` to run `/crow-diagnose` on the item and link what it files. The Manager
+uses the item's own workspace and agent: the CLI's one-launch `--workspace` and
+`--agent` overrides aren't offered, and crowd ignores them in MCP mode.
+
+The result depends on the path:
+
+| Path | Fields |
+| --- | --- |
+| A new Manager opened | `todo`, `session_id`, `name`, `workspace_name`, `seeded`, `marked_as`, and `warning` when `seeded` is false |
+| The item's running Manager pointed at the new brief | `todo`, `session_id`, `seeded` (always true: a pointer that doesn't land is an error), `marked_as`, and `warning` when that Manager is tagged with another workspace |
+| `ticket_todo` repeated within the dispatch window | `todo` and `already_dispatched: true`; nothing opens |
+
+The item's text, note and tags are caller-supplied text (anyone with `todos:write` can
+write them), so the brief shows each behind `[via MCP: <label> <id>] `. The brief
+rides the launch as argv and is never pasted.
+
+`ticket_todo` refuses an item that already has a ticket. A second call within 15
+minutes returns `already_dispatched: true` and opens nothing, and still counts against
+the rate limit.
+
+When the item's Manager is **already running**, Crow rewrites its brief file and
+types one fixed line into it, `Read and follow the instructions in <file>`, instead
+of opening another. That is a write into an existing session, so it takes those
+guards too. A refusal is an error that leaves the item unchanged, and leaves that
+Manager's brief file as it was: a refusal found before the rewrite writes nothing, and
+one found after it (the agent left its pane, or tmux didn't take the line) puts the
+previous brief back:
+
+- it refuses when you blocked that Manager from MCP writes;
+- it refuses unless that Manager's agent owns its pane and isn't waiting on a
+  permission prompt or question (the `send_prompt` check);
+- it refuses when the item is linked to the primary Manager, which takes no MCP
+  text.
+
+`todo-work` and `todo-talk` are not exported: their MCP equivalents are `start_work`
+and `send_prompt`.
+
 ### URLs
 
 Both URL tools open only what your workspaces already track:
@@ -398,10 +451,10 @@ pane.
 
 | Guard | What it does |
 | --- | --- |
-| Rate limit | 3 starts an hour per grant, across the three tools, counted like `sessions:prompt`'s limit: per approved credential, in memory, every call that reaches crowd. stdio is not limited. |
-| Audit | One `[MCP write]` line per call. `create_manager` logs the new session and the prompt's length and SHA-256; `start_work` and `start_review` log the rebuilt URL. Outcomes are `created`, `typed`, `started` or `refused: <why>`. |
-| Marker | `create_manager`'s prompt only. `start_work` and `start_review` carry no caller text. |
-| Opt-out | **Block MCP writes** on the primary Manager also stops `start_work`. |
+| Rate limit | 3 starts an hour per grant, across the five tools, counted like `sessions:prompt`'s limit: per approved credential, in memory, every call that reaches crowd. stdio is not limited. |
+| Audit | One `[MCP write]` line per call. `create_manager` logs the new session and the prompt's length and SHA-256; `start_work` and `start_review` log the rebuilt URL; `explore_todo` and `ticket_todo` log the item id and its text's length and SHA-256. Outcomes are `created`, `typed`, `started`, `already_dispatched` or `refused: <why>`. |
+| Marker | `create_manager`'s prompt, and the item's text, note and tags in an `explore_todo` or `ticket_todo` brief. `start_work` and `start_review` carry no caller text. |
+| Opt-out | **Block MCP writes** on the primary Manager also stops `start_work`; on an item's running Manager it stops `explore_todo` and `ticket_todo` from pointing it at a new brief. |
 | Credentials | As for `sessions:prompt`: never ticked for you, a minted token must expire, and `crow mcp serve` serves it only when named. |
 
 ## Local client (stdio)

@@ -1,8 +1,9 @@
 import CrowCore
 import Foundation
 
-/// `create_manager`, `start_work` and `start_review` (CROW-1563): start new
-/// agents, under `sessions:spawn`.
+/// `create_manager`, `start_work` and `start_review` (CROW-1563), and
+/// `explore_todo` and `ticket_todo` (#1496): start new agents, under
+/// `sessions:spawn`.
 ///
 /// ADR 0019's "session writes over MCP" amendment (CROW-1561) is the spec. As
 /// with `sessions:prompt` (``MCPToolCatalog/sendPrompt``), these tools only
@@ -13,11 +14,15 @@ import Foundation
 /// - the audit line in `crowd.log` (3a);
 /// - `create_manager`'s `[via MCP: <label> <id>] ` marker at the start of the
 ///   caller's prompt (3b);
-/// - 3 calls an hour per grant (3c);
+/// - 3 calls an hour per grant, shared by all five tools (3c);
 /// - for `start_work`, which types into the primary Manager, the primary's
 ///   `mcpWritesBlocked` opt-out (3d) and the agent-pane check (3e);
 /// - for `start_work` and `start_review`, only issue and pull request URLs a
-///   configured workspace tracks, rebuilt from their validated parts (3g).
+///   configured workspace tracks, rebuilt from their validated parts (3g);
+/// - for `explore_todo` and `ticket_todo` (decision 4(b)), the Scratch item's
+///   text, note and tags behind the marker in the brief (3b), and, when the item's
+///   Manager is already running, that Manager's opt-out (3d) and agent-pane
+///   check before the one-line pointer is typed.
 ///
 /// `create_manager` never forwards `from_session`, so a remote caller cannot
 /// borrow a Manager's workspace tag; crowd refuses it in MCP mode too.
@@ -37,7 +42,8 @@ extension MCPToolCatalog {
             and the prompt after it, prefixed with [via MCP: <client> <id>], and \
             logs the call. The Manager is tagged with workspace, or the operator's \
             default workspace. Rate limited to 3 starts an hour per grant, shared \
-            with start_work and start_review. Returns the new session_id.
+            with start_work, start_review, explore_todo and ticket_todo. Returns \
+            the new session_id.
             """,
         inputSchema: .object([
             "type": .string("object"),
@@ -123,8 +129,8 @@ extension MCPToolCatalog {
             dropped. Refused when the primary Manager's agent isn't running, waits \
             on a prompt, or the operator blocked it from MCP writes. The new \
             session appears in list_sessions once the Manager has set it up. Rate \
-            limited to 3 starts an hour per grant, shared with create_manager and \
-            start_review.
+            limited to 3 starts an hour per grant, shared with create_manager, \
+            start_review, explore_todo and ticket_todo.
             """,
         inputSchema: .object([
             "type": .string("object"),
@@ -177,9 +183,9 @@ extension MCPToolCatalog {
             the operator's workspaces tracks: Crow clones it and starts a review \
             agent. Crow rebuilds the URL from its parts, so a query, fragment or \
             /files suffix is dropped. Rate limited to 3 starts an hour per grant, \
-            shared with create_manager and start_work. Returns the review's \
-            session_id; if a review of that pull request is already open, that \
-            session's id.
+            shared with create_manager, start_work, explore_todo and ticket_todo. \
+            Returns the review's session_id; if a review of that pull request is \
+            already open, that session's id.
             """,
         inputSchema: .object([
             "type": .string("object"),
@@ -211,6 +217,93 @@ extension MCPToolCatalog {
             "url": .string(url.canonical),
             MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: caller, tool: "start_review").json,
         ]
+    }
+
+    static let exploreTodo = MCPTool(
+        name: "explore_todo",
+        title: "Explore a Crow Scratch item",
+        description: """
+            Explore a Scratch item: Crow opens a Manager, a coding agent at the dev \
+            root with the operator's permissions, briefed to read the item, look \
+            at the related code and report what it means and a next step, without \
+            filing a ticket or starting work. The Manager uses the item's own \
+            workspace and agent. If the item's Manager is already running, Crow \
+            rewrites its brief and types a one-line pointer to it instead, and \
+            refuses when that agent isn't at its prompt or the operator blocked \
+            it from MCP writes. The brief shows the item's text, note and tags \
+            behind [via MCP: <client> <id>]. Rate limited to 3 starts an hour per \
+            grant, shared with every sessions:spawn tool. Takes the id from \
+            list_todos.
+            """,
+        inputSchema: todoDispatchSchema,
+        scope: .sessionsSpawn,
+        backingMethods: ["todo-explore"],
+        runAs: { arguments, invoke, caller in
+            let params = try todoDispatchParams(arguments, caller: caller, tool: "explore_todo")
+            return .object(todoDispatchResult(try await invoke("todo-explore", params)))
+        })
+
+    static let ticketTodo = MCPTool(
+        name: "ticket_todo",
+        title: "Turn a Crow Scratch item into a ticket",
+        description: """
+            Ticket a Scratch item: Crow opens a Manager, a coding agent at the dev \
+            root with the operator's permissions, that runs /crow-diagnose on the \
+            item and files the ticket or epic it should be (or parks or drops it \
+            with a reason), then links what it filed back to the item. The \
+            Manager uses the item's own workspace and agent. Refused when the \
+            item already has a ticket; a second call within 15 minutes returns \
+            already_dispatched and opens nothing. If the item's Manager is \
+            already running, Crow points it at the new brief instead, under the \
+            same conditions as explore_todo. The brief shows the item's text, \
+            note and tags behind [via MCP: <client> <id>]. Rate limited to 3 \
+            starts an hour per grant, shared with every sessions:spawn tool. \
+            Takes the id from list_todos.
+            """,
+        inputSchema: todoDispatchSchema,
+        scope: .sessionsSpawn,
+        backingMethods: ["todo-ticket"],
+        runAs: { arguments, invoke, caller in
+            let params = try todoDispatchParams(arguments, caller: caller, tool: "ticket_todo")
+            return .object(todoDispatchResult(try await invoke("todo-ticket", params)))
+        })
+
+    static let todoDispatchSchema: JSONValue = .object([
+        "type": .string("object"),
+        "properties": .object([
+            "todo_id": .object([
+                "type": .string("string"),
+                "description": .string("Todo UUID, as returned by list_todos."),
+            ]),
+        ]),
+        "required": .array([.string("todo_id")]),
+        "additionalProperties": .bool(false),
+    ])
+
+    /// `explore_todo` / `ticket_todo` params: the item id and the caller, and
+    /// nothing else. The RPCs' one-launch `workspace` and `agent_kind`
+    /// overrides aren't offered; crowd's MCP mode ignores them too.
+    static func todoDispatchParams(
+        _ arguments: [String: JSONValue], caller: MCPCaller, tool: String
+    ) throws -> [String: JSONValue] {
+        guard let raw = arguments["todo_id"], raw != .null else { throw MCPToolInputError("todo_id is required") }
+        guard let todoID = raw.stringValue else { throw MCPToolInputError("todo_id must be a string") }
+        guard let id = UUID(uuidString: todoID) else {
+            throw MCPToolInputError(
+                "todo_id must be a UUID (got \"\(todoID)\") — use the id from list_todos, not the item text")
+        }
+        return [
+            "todo_id": .string(id.uuidString),
+            MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: caller, tool: tool).json,
+        ]
+    }
+
+    static func todoDispatchResult(_ result: [String: JSONValue]) -> [String: JSONValue] {
+        var out = pick(result, [
+            "session_id", "name", "workspace_name", "seeded", "marked_as", "warning", "already_dispatched",
+        ])
+        if let todo = result["todo"]?.objectValue { out["todo"] = .object(pick(todo, todoFields)) }
+        return out
     }
 
     private static func spawnURL(

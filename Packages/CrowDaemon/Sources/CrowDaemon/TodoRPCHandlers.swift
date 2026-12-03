@@ -125,21 +125,15 @@ func makeTodoHandlers(
         "todo-explore": { params in
             try await mapRPCError {
                 try await openScratchManager(
-                    params: params, repo: repo, appState: appState,
-                    sessionService: sessionService, devRoot: devRoot,
-                    briefFor: { item, _ in TodoRPC.exploreBrief(for: item) },
-                    rejectIfTicketed: false)
+                    .explore, params: params, repo: repo, appState: appState,
+                    sessionService: sessionService, devRoot: devRoot)
             }
         },
         "todo-ticket": { params in
             try await mapRPCError {
                 try await openScratchManager(
-                    params: params, repo: repo, appState: appState,
-                    sessionService: sessionService, devRoot: devRoot,
-                    briefFor: { item, workspace in
-                        TodoRPC.ticketBrief(for: item, workspace: workspace, devRoot: devRoot)
-                    },
-                    rejectIfTicketed: true)
+                    .ticket, params: params, repo: repo, appState: appState,
+                    sessionService: sessionService, devRoot: devRoot)
             }
         },
         "todo-work": { params in
@@ -182,137 +176,42 @@ private func setTodoState(
     return ["todo": TodoRPC.todoJSON(item)]
 }
 
-/// Explore and Ticket share one Manager open. The brief is the only
-/// difference: Explore is read-only; Ticket runs `/crow-diagnose` on the item
-/// and attaches what it files with `todo link` (CROW-1289, CROW-1416).
+/// Explore and Ticket share one Manager open, `ScratchManagerOpen` in
+/// CrowEngine. This passes it the daemon's spawn and tmux paths.
+///
+/// MCP `explore_todo` / `ticket_todo` (#1496, ADR 0019 CROW-1561 decision
+/// 4(b)) are `sessions:spawn` tools: rate limited, audited, the item's text
+/// marked in the brief, and on the live-Manager path the opt-out and
+/// agent-pane checks before the pointer is typed. See
+/// `EngineMCPGuard.dispatchTodo`.
 private func openScratchManager(
+    _ mode: ScratchManagerOpen.Mode,
     params: [String: JSONValue],
     repo: TodoRepository,
     appState: AppState,
     sessionService: SessionService?,
-    devRoot: String,
-    briefFor: (TodoItem, WorkspaceInfo?) -> String,
-    rejectIfTicketed: Bool
+    devRoot: String
 ) async throws -> [String: JSONValue] {
-    var item = try requireTodo(id: try TodoRPC.decodeID(params), repo: repo)
-    if rejectIfTicketed, let existing = item.linkedTicketURL {
-        throw RPCError.applicationError(
-            "This item already has a ticket (\(existing)). Use `crow todo work` to start a session.")
+    let effects = sessionService.map { service in
+        ScratchManagerOpen.Effects(
+            createManager: { name, agentKind, brief, workspaceID in
+                service.createManagerSession(
+                    name: name, cwd: devRoot, agentKind: agentKind,
+                    initialPrompt: brief, workspaceID: workspaceID)
+            },
+            managerTerminal: { id in await managerTerminal(sessionID: id, appState: appState) },
+            sendLine: { id, line in await sendToManager(sessionID: id, text: line, appState: appState) })
     }
-    // Before the URL exists, a second Ticket within the dispatch TTL must not
-    // open another Manager. Checked before the tmux requirement so a repeat
-    // click is a no-op even when this process cannot launch one.
-    if rejectIfTicketed, TodoRPC.isTicketDispatchPending(item) {
-        return [
-            "todo": TodoRPC.todoJSON(item),
-            "ok": .bool(true),
-            "already_dispatched": .bool(true),
-        ]
+    let config: @Sendable () -> AppConfig = { ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig() }
+    if let origin = try daemonMCPOrigin(params) {
+        return try await EngineMCPGuard.dispatchTodo(
+            origin: origin, mode: mode, params: params, repo: repo, appState: appState,
+            devRoot: devRoot, config: config, limiter: .shared, effects: effects,
+            mcp: ScratchManagerOpen.MCP(caller: origin.caller))
     }
-    guard let sessionService else {
-        throw RPCError.applicationError(
-            "Opening a Manager for a Scratch item requires tmux on the daemon host")
-    }
-    var liveManager: Session?
-    if let existing = item.linkedSessionID {
-        liveManager = await MainActor.run {
-            appState.sessions.first { $0.id == existing && $0.kind == .manager }
-        }
-    }
-    // The item's agent and workspace (CROW-1387); `agent_kind` / `workspace`
-    // params override them for this launch only. A new Manager needs a
-    // workspace (CROW-1386): the override, the item's, else
-    // `defaults.managerWorkspace`, else refuse. Resolved before the ticket
-    // stamp, so a refusal doesn't hold the dispatch window shut.
-    let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
-    let launch = try TodoRPC.launchTarget(
-        for: item, params: params, config: config, newManager: liveManager == nil)
-    let brief = briefFor(item, launch.workspace)
-    // Stamp before the slow Manager launch so a second RPC during startup
-    // sees the in-flight window. Explore does not stamp.
-    if rejectIfTicketed {
-        item.ticketRequestedAt = Date()
-        item.updatedAt = Date()
-        repo.save(item)
-    }
-
-    if let manager = liveManager {
-        let existing = manager.id
-        // Re-Explore / Ticket on a live Manager: refresh the brief file and
-        // type only a one-line pointer to it — never the multi-line brief
-        // (CROW-1327).
-        let path = TodoRPC.explorePromptPath(sessionID: existing)
-        var seeded = false
-        if case .pointer(let line) = TodoRPC.briefDelivery(
-            managerAlive: true,
-            briefWritten: TodoRPC.writeBriefFile(brief, to: path),
-            path: path
-        ) {
-            seeded = await sendToManager(
-                sessionID: existing, text: line, appState: appState)
-        }
-        if item.state != .exploring {
-            item.state = .exploring
-            item.updatedAt = Date()
-            repo.save(item)
-        }
-        var result: [String: JSONValue] = [
-            "todo": TodoRPC.todoJSON(item),
-            "session_id": .string(existing.uuidString),
-            "seeded": .bool(seeded),
-        ]
-        var warnings: [String] = []
-        if !seeded {
-            warnings.append(
-                "Could not deliver the brief — use `crow todo talk --id \(item.id.uuidString) \"Read and follow the instructions in \(path)\"` once the Manager is ready")
-        }
-        // Never re-tag the live Manager (tags are immutable); just say so.
-        if let mismatch = TodoRPC.existingManagerWarning(
-            managerTag: manager.managerWorkspaceTag, launch: launch.workspace, config: config) {
-            warnings.append(mismatch)
-        }
-        if !warnings.isEmpty { result["warning"] = .string(warnings.joined(separator: " ")) }
-        return result
-    }
-
-    let (sessionID, name) = await MainActor.run { () -> (UUID, String) in
-        // Name the session after the item at create time. A follow-up
-        // `renameSession` would paste `/rename` into the pane before the
-        // agent TUI owns stdin and offset/eat the explore brief (CROW-1237).
-        let display = TodoRPC.managerName(from: item.text)
-        let id = sessionService.createManagerSession(
-            name: display, cwd: devRoot, agentKind: launch.agentKind,
-            initialPrompt: brief, workspaceID: launch.workspace?.id)
-        return (id, display)
-    }
-
-    // `createManagerSession` wrote the brief file and launches the agent with
-    // it as argv. Do not paste anything afterwards: a second, offset copy of
-    // the brief racing a slow SessionStart is what mangled it (CROW-1327).
-    let path = TodoRPC.explorePromptPath(sessionID: sessionID)
-    let delivery = TodoRPC.briefDelivery(
-        managerAlive: false,
-        briefWritten: FileManager.default.fileExists(atPath: path),
-        path: path)
-    let paneUp = await managerTerminal(sessionID: sessionID, appState: appState) != nil
-    let seeded = delivery == .launchArgv && paneUp
-    item.links.append(TodoLink(type: .session, sessionID: sessionID, label: name))
-    item.state = .exploring
-    item.updatedAt = Date()
-    repo.save(item)
-
-    var result: [String: JSONValue] = [
-        "todo": TodoRPC.todoJSON(item),
-        "session_id": .string(sessionID.uuidString),
-        "name": .string(name),
-        "seeded": .bool(seeded),
-        "workspace_name": launch.workspace.map { .string($0.name) } ?? .null,
-    ]
-    if !seeded {
-        result["warning"] = .string(
-            "The Manager launched without its brief (\(path) was not written or the pane never appeared) — use `crow todo talk` once it is ready")
-    }
-    return result
+    return try await ScratchManagerOpen.open(
+        mode: mode, params: params, repo: repo, appState: appState, devRoot: devRoot,
+        config: config, effects: effects)
 }
 
 /// Poll for the Manager's first terminal; nil if it never appears.

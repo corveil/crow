@@ -182,12 +182,16 @@ public struct SetLocked: ParsableCommand {
 public struct SetMCPWritesBlocked: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "set-mcp-writes-blocked",
-        abstract: "Block/allow MCP writes (send_prompt, answer_question, set_session_status) for a session",
+        abstract: "Block/allow MCP writes (send_prompt, answer_question, set_session_status, start_work, explore_todo, ticket_todo) for a session",
         discussion: """
         With true, no MCP client can type into the session or change its \
         status: send_prompt and answer_question (sessions:prompt) and \
-        set_session_status (sessions:status) refuse it. It doesn't touch \
-        `set-locked`, which only exempts a session from auto-cleanup.
+        set_session_status (sessions:status) refuse it. On the primary \
+        Manager, start_work (sessions:spawn) refuses too, since it types its \
+        /crow-workspace line there. On a Manager a Scratch item is linked to, \
+        explore_todo and ticket_todo (sessions:spawn) refuse to point it at a \
+        new brief. It doesn't touch `set-locked`, which only exempts a \
+        session from auto-cleanup.
         """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Argument(help: "Blocked state: true or false") var blocked: Bool

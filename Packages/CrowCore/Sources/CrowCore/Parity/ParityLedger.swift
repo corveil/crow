@@ -536,10 +536,12 @@ public enum ParityLedger {
                 """),
 
         // Scratch / pre-ticket ideas (CROW-1231). Reads are MCP-exported at
-        // `todos:read`. `todo-add` is the one MCP write, at `todos:write`
-        // (CROW-1491, ADR 0019 amendment); every other write stays CLI/web-only,
-        // and `todo-explore` / `todo-ticket` in particular need their own
-        // dispatch decision because they launch a Manager. `TodoItem` lives in
+        // `todos:read`. `todo-add` is exported at `todos:write` (CROW-1491, ADR
+        // 0019 amendment). `todo-explore` / `todo-ticket` launch a Manager, so
+        // they are `sessions:spawn` writes (#1496, ADR 0019 CROW-1561 decision
+        // 4(b)) with that scope's guards. `todo-work` and `todo-talk` stay
+        // CLI/web-only: their MCP equivalents are `start_work` and
+        // `send_prompt`, as is every other todo write. `TodoItem` lives in
         // `store.json`, not `AppConfig`, so its fields have no `configFields` row:
         // the item's `workspace` (CROW-1383) and `agent_kind` (CROW-1387) are
         // covered by `todo add --workspace/--agent` / `todo edit
@@ -556,8 +558,8 @@ public enum ParityLedger {
         .write("todo-park", cli: "todo park"),
         .write("todo-drop", cli: "todo drop"),
         .write("todo-link", cli: "todo link"),
-        .write("todo-explore", cli: "todo explore"),
-        .write("todo-ticket", cli: "todo ticket"),
+        .write("todo-explore", cli: "todo explore", mcp: .write(scope: .sessionsSpawn)),
+        .write("todo-ticket", cli: "todo ticket", mcp: .write(scope: .sessionsSpawn)),
         .write("todo-work", cli: "todo work"),
         .write("todo-talk", cli: "todo talk"),
 

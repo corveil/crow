@@ -1,6 +1,6 @@
 # 0019 — MCP is a third client, not a mirror of the RPC surface
 
-- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562, and `sessions:spawn` by CROW-1563.
+- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562, `sessions:spawn` by CROW-1563, and decision 4(b) (`explore_todo` and `ticket_todo` under `sessions:spawn`, no `todos:dispatch` scope) by #1496.
 - **Date:** 2026-08-13
 - **Deciders:** @dhilgaertner
 
@@ -235,7 +235,7 @@ defined.
 approval adopted every recommendation below. Each numbered decision still gives the
 options, the recommendation and the reason. CROW-1562 implements `sessions:prompt`
 and the shared guards; #1563 (`sessions:spawn`) and #1564 (`sessions:status`) build
-on them.
+on them, and #1496 implements decision 4(b).
 
 **Context.** With a Claude connector on `/mcp`, the operator can read the board from
 a phone. What they asked for next is to act on it: "send commands to sessions, like
@@ -595,6 +595,19 @@ prompt text like any other, so it gets the 3b marking, and dispatch calls count
 against the 3c spawn limit. #1496's implementation stays its own ticket, and its
 tools are still each a pinned-set edit.
 
+**Implemented by #1496, as (b).** `explore_todo` and `ticket_todo` are
+`sessions:spawn` tools over `todo-explore` and `todo-ticket`, ledgered
+`mcp: .write(scope: .sessionsSpawn)`; `todos:dispatch` is not defined. They take only
+the item id, and crowd's MCP mode ignores the one-launch `workspace` and `agent_kind`
+overrides, so the item's own workspace and agent decide. They count against the 3c
+spawn budget and write a 3a audit line with the item's text hashed. The brief shows
+the item's text, note and tags behind the 3b marker. On the live-Manager path crowd refuses
+before writing or stamping anything when the item's Manager is the primary (3e), has
+the 3d opt-out set, or fails decision 2's agent-pane check (`allowWaiting: false`),
+and checks again next to the paste, which goes through a delivery that throws when
+tmux doesn't take the line; a refusal after the brief file is rewritten puts the
+previous brief back. `todo-work` and `todo-talk` stay unexported.
+
 ### What changes when this is approved
 
 Nothing, by itself. Each tool is still a ledger row (`mcp: .write(scope:)`), an edit
@@ -644,7 +657,8 @@ could reach it.
   [#1561](https://github.com/corveil/crow/issues/1561) (session writes, accepted;
   `sessions:prompt` implemented by [#1562](https://github.com/corveil/crow/issues/1562),
   `sessions:status` by [#1564](https://github.com/corveil/crow/issues/1564),
-  `sessions:spawn` by [#1563](https://github.com/corveil/crow/issues/1563))
+  `sessions:spawn` by [#1563](https://github.com/corveil/crow/issues/1563), decision 4(b)
+  by [#1496](https://github.com/corveil/crow/issues/1496))
 - Related ADRs: [0002](./0002-unix-socket-cli-architecture.md) (the Unix socket and
   its trust model), [0007](./0007-linux-ci-swift.md) (why the export gate lives in
   `CrowIPC`), [0009](./0009-crowd-sole-authority-clients-only.md) (crowd is the sole

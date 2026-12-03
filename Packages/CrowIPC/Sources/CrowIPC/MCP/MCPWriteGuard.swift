@@ -305,7 +305,7 @@ public final class MCPRateLimiter: @unchecked Sendable {
     /// hour per grant, and 6 a minute per grant into any one session.
     /// `sessions:status` has none (3c): no agent runs, so it is audited only.
     /// `sessions:spawn`: 3 calls an hour per grant, whichever of its tools
-    /// (CROW-1563). A spawn has no target session to count against.
+    /// (CROW-1563; `explore_todo` and `ticket_todo` too, #1496). A spawn has no target session to count against.
     public static func policy(for scope: MCPScope) -> Policy? {
         switch scope {
         case .sessionsPrompt:

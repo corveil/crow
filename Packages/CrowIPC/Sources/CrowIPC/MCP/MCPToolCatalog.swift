@@ -97,7 +97,8 @@ public struct MCPToolInputError: Error {
 /// `sessions:prompt` (CROW-1562); `set_session_status`, which moves a work
 /// session along the board under `sessions:status` (CROW-1564); and
 /// `create_manager`, `start_work` and `start_review`, which start a new agent
-/// under `sessions:spawn` (CROW-1563), each under its ADR 0019 amendment.
+/// under `sessions:spawn` (CROW-1563), as do `explore_todo` and `ticket_todo`
+/// on a Scratch item (#1496), each under its ADR 0019 amendment.
 /// `MCPLedgerExportTests` fails the build if a write method is exported without
 /// `.write(scope:)` at a write scope, and pins the exported write set, so a second
 /// write tool is a reviewed edit to that test as well as to this file.
@@ -114,8 +115,8 @@ public enum MCPToolCatalog {
         sendPrompt, answerQuestion,
         // CROW-1564, sessions:status. Defined in MCPSessionStatus.swift.
         setSessionStatus,
-        // CROW-1563, sessions:spawn. Defined in MCPSessionSpawn.swift.
-        createManager, startWork, startReview,
+        // CROW-1563 and #1496, sessions:spawn. Defined in MCPSessionSpawn.swift.
+        createManager, startWork, startReview, exploreTodo, ticketTodo,
     ]
 
     /// The tools a caller holding `scopes` may see and call.
@@ -612,9 +613,10 @@ public enum MCPToolCatalog {
             return .object(result)
         })
 
-    /// The one write tool (CROW-1491). Capture only: it calls `todo-add` and
-    /// nothing else, so it cannot edit, drop, or start Explore/Ticket/Work on an
-    /// item — those launch a Manager and need their own scope and ADR decision.
+    /// Capture only (CROW-1491): it calls `todo-add` and nothing else, so it
+    /// cannot edit, drop, or start Explore/Ticket/Work on an item. Explore and
+    /// Ticket launch a Manager, so they are `sessions:spawn` tools
+    /// (`explore_todo`, `ticket_todo`, #1496); Work and Talk stay unexported.
     ///
     /// The params are built here from a fixed set of keys. In particular
     /// `from_session` is never forwarded: an MCP caller is not a Crow session, and

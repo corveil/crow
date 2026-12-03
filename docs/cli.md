@@ -129,7 +129,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow send`](#crow-send) | Send text to a terminal |
 | [`crow set-goal`](#crow-set-goal) | Set or clear the org-goal tag on a session |
 | [`crow set-locked`](#crow-set-locked) | Lock/unlock a session to protect it from auto-cleanup |
-| [`crow set-mcp-writes-blocked`](#crow-set-mcp-writes-blocked) | Block/allow MCP writes (send_prompt, answer_question, set_session_status) for a session |
+| [`crow set-mcp-writes-blocked`](#crow-set-mcp-writes-blocked) | Block/allow MCP writes (send_prompt, answer_question, set_session_status, start_work, explore_todo, ticket_todo) for a session |
 | [`crow set-pinned`](#crow-set-pinned) | Deprecated alias for set-locked |
 | [`crow set-session-active`](#crow-set-session-active) | Return a session to active |
 | [`crow set-status`](#crow-set-status) | Set session status |
@@ -1547,7 +1547,7 @@ Speaks MCP on stdin/stdout and forwards each tool call to the running `crowd` ov
 
 No token is needed. The socket is 0600 and reachable only from this machine, so a caller that can run this command could already run every other `crow` verb — a token would gate nothing. Remote clients use `POST /mcp` with a token from `crow mcp token mint` instead.
 
-The surface is identical either way: nine read tools over ten read RPCs, plus seven writes. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. send_prompt and answer_question (sessions:prompt) type into a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check. create_manager, start_work and start_review (sessions:spawn) start a new agent, behind the same guards plus a URL rule: only issues and pull requests in repositories a workspace tracks. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
+The surface is identical either way: nine read tools over ten read RPCs, plus nine writes. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. send_prompt and answer_question (sessions:prompt) type into a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check. create_manager, start_work, start_review, explore_todo and ticket_todo (sessions:spawn) start a new agent, behind the same guards. start_work and start_review also have a URL rule: only issues and pull requests in repositories a workspace tracks. explore_todo and ticket_todo take a Scratch item's id and open a Manager on it. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
 
 sessions:prompt and sessions:spawn are not served by default: a stdio client is an LLM application that may be reading untrusted mail or web pages when it decides to call a tool. Name them with --scope to serve them.
 
@@ -2134,13 +2134,13 @@ crow set-locked --session <session> <locked>
 
 ## `crow set-mcp-writes-blocked`
 
-Block/allow MCP writes (send_prompt, answer_question, set_session_status) for a session.
+Block/allow MCP writes (send_prompt, answer_question, set_session_status, start_work, explore_todo, ticket_todo) for a session.
 
 ```
 crow set-mcp-writes-blocked --session <session> <blocked>
 ```
 
-With true, no MCP client can type into the session or change its status: send_prompt and answer_question (sessions:prompt) and set_session_status (sessions:status) refuse it. It doesn't touch `set-locked`, which only exempts a session from auto-cleanup.
+With true, no MCP client can type into the session or change its status: send_prompt and answer_question (sessions:prompt) and set_session_status (sessions:status) refuse it. On the primary Manager, start_work (sessions:spawn) refuses too, since it types its /crow-workspace line there. On a Manager a Scratch item is linked to, explore_todo and ticket_todo (sessions:spawn) refuse to point it at a new brief. It doesn't touch `set-locked`, which only exempts a session from auto-cleanup.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
