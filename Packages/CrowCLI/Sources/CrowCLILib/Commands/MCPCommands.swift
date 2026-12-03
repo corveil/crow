@@ -53,8 +53,10 @@ public struct MCPServe: ParsableCommand {
         [via MCP: …] marker on the text, a crowd.log audit line, the session's \
         MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check. \
         create_manager, start_work, start_review, explore_todo and ticket_todo \
-        (sessions:spawn) start a new agent, behind the same guards plus a URL \
-        rule: only issues and pull requests in repositories a workspace tracks. \
+        (sessions:spawn) start a new agent, behind the same guards. start_work \
+        and start_review also have a URL rule: only issues and pull requests in \
+        repositories a workspace tracks. explore_todo and ticket_todo take a \
+        Scratch item's id and open a Manager on it. \
         get_session_activity reads agent transcripts and needs \
         transcripts:read, which no other scope implies. This command cannot \
         delete, complete or archive sessions, or touch config.

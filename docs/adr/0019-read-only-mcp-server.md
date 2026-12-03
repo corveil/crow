@@ -605,7 +605,8 @@ the item's text, note and tags behind the 3b marker. On the live-Manager path cr
 before writing or stamping anything when the item's Manager is the primary (3e), has
 the 3d opt-out set, or fails decision 2's agent-pane check (`allowWaiting: false`),
 and checks again next to the paste, which goes through a delivery that throws when
-tmux doesn't take the line. `todo-work` and `todo-talk` stay unexported.
+tmux doesn't take the line; a refusal after the brief file is rewritten puts the
+previous brief back. `todo-work` and `todo-talk` stay unexported.
 
 ### What changes when this is approved
 

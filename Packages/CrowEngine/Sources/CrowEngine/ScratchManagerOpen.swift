@@ -209,24 +209,33 @@ public enum ScratchManagerOpen {
     ) async throws -> [String: JSONValue] {
         let existing = manager.id
         let path = TodoRPC.explorePromptPath(sessionID: existing)
+        // MCP mode puts the previous brief back if the call is refused after
+        // the write: the file is what an earlier pointer told this Manager to
+        // read, so a refusal must leave it as it was, like the item.
+        let previousBrief = mcp == nil ? nil : BriefFileSnapshot(path: path)
         let delivery = TodoRPC.briefDelivery(
             managerAlive: true, briefWritten: TodoRPC.writeBriefFile(brief, to: path), path: path)
         var seeded = false
         if let mcp {
-            guard case .pointer(let line) = delivery else {
-                throw EngineMCPGuard.Refusal(message: "Crow could not write the brief file (\(path)).")
-            }
-            // Checked again next to the paste, as `send_prompt` does: the
-            // operator may have blocked the Manager, or its agent exited,
-            // since the first check. Typed before the ticket stamp, so a
-            // refused paste leaves the dispatch window open.
-            try await MainActor.run {
-                let terminal = try livePane(managerID: existing, appState: appState, mcp: mcp)
-                do {
-                    try mcp.deliverText(terminal, line)
-                } catch {
-                    throw EngineMCPGuard.Refusal(message: "The pointer did not reach the Manager: \(error)")
+            do {
+                guard case .pointer(let line) = delivery else {
+                    throw EngineMCPGuard.Refusal(message: "Crow could not write the brief file (\(path)).")
                 }
+                // Checked again next to the paste, as `send_prompt` does: the
+                // operator may have blocked the Manager, or its agent exited,
+                // since the first check. Typed before the ticket stamp, so a
+                // refused paste leaves the dispatch window open.
+                try await MainActor.run {
+                    let terminal = try livePane(managerID: existing, appState: appState, mcp: mcp)
+                    do {
+                        try mcp.deliverText(terminal, line)
+                    } catch {
+                        throw EngineMCPGuard.Refusal(message: "The pointer did not reach the Manager: \(error)")
+                    }
+                }
+            } catch {
+                previousBrief?.restore()
+                throw error
             }
             seeded = true
             if stamp { stampTicketRequest(&item, repo: repo) }
@@ -259,6 +268,26 @@ public enum ScratchManagerOpen {
         if !warnings.isEmpty { result["warning"] = .string(warnings.joined(separator: " ")) }
         if let mcp { result["marked_as"] = .string(markerLabel(mcp.caller)) }
         return result
+    }
+
+    /// A brief file's bytes before MCP mode rewrites it, to put back when the
+    /// call is refused: the old contents, or no file when there was none.
+    struct BriefFileSnapshot {
+        let path: String
+        let data: Data?
+
+        init(path: String) {
+            self.path = path
+            self.data = FileManager.default.contents(atPath: path)
+        }
+
+        func restore() {
+            if let data {
+                try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(atPath: path)
+            }
+        }
     }
 
     /// The live Manager's agent terminal, or why MCP mode won't type into it:

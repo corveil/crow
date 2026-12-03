@@ -34,6 +34,9 @@ struct MCPTodoDispatchTests {
         var typed: [(UUID, String)] = []
         var sentLocally: [(UUID, String)] = []
         var paneCommand: String? = "claude"
+        /// Pane commands for successive reads, before `paneCommand` applies:
+        /// lets the agent leave its pane between the two live-path checks.
+        var paneSequence: [String?] = []
         var tmuxFails = false
         var files: [String] = []
     }
@@ -108,7 +111,10 @@ struct MCPTodoDispatchTests {
         let terminal = f.terminal
         return ScratchManagerOpen.MCP(
             caller: caller,
-            paneCommands: { world.paneCommand.map { [terminal.id: $0] } ?? [:] },
+            paneCommands: {
+                let command = world.paneSequence.isEmpty ? world.paneCommand : world.paneSequence.removeFirst()
+                return command.map { [terminal.id: $0] } ?? [:]
+            },
             deliverText: { terminal, text in
                 if world.tmuxFails { throw TmuxRefused() }
                 world.typed.append((terminal.id, text))
@@ -280,6 +286,32 @@ struct MCPTodoDispatchTests {
                 let stored = try #require(f.repo.find(id: item.id))
                 #expect(stored.ticketRequestedAt == nil, "\(mode) \(setup): a refusal leaves the dispatch window open")
                 #expect(stored.state == .captured)
+                #expect(!FileManager.default.fileExists(atPath: TodoRPC.explorePromptPath(sessionID: f.manager.id)),
+                        "\(mode) \(setup): a refusal writes no brief")
+            }
+        }
+    }
+
+    @Test("A refusal after the brief is written puts the Manager's previous brief back")
+    func liveRefusalRestoresPreviousBrief() async throws {
+        enum Late { case tmuxFails, agentLeftPane }
+        for mode in [ScratchManagerOpen.Mode.explore, .ticket] {
+            for late in [Late.tmuxFails, .agentLeftPane] {
+                let f = try fixture()
+                defer { f.cleanUp() }
+                let path = TodoRPC.explorePromptPath(sessionID: f.manager.id)
+                let earlier = "The brief an earlier pointer told this Manager to read.\n"
+                try earlier.write(toFile: path, atomically: true, encoding: .utf8)
+                switch late {
+                case .tmuxFails: f.world.tmuxFails = true
+                // The first check sees the agent; the check next to the paste sees a shell.
+                case .agentLeftPane: f.world.paneSequence = ["claude", "zsh"]
+                }
+                let item = item(f, linkedTo: f.manager.id)
+                await #expect(throws: (any Error).self) { _ = try await dispatch(f, mode, item) }
+                #expect(try String(contentsOfFile: path, encoding: .utf8) == earlier, "\(mode) \(late)")
+                #expect(f.world.typed.isEmpty)
+                #expect(f.repo.find(id: item.id)?.ticketRequestedAt == nil)
             }
         }
     }

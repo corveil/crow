@@ -414,7 +414,10 @@ the rate limit.
 When the item's Manager is **already running**, Crow rewrites its brief file and
 types one fixed line into it, `Read and follow the instructions in <file>`, instead
 of opening another. That is a write into an existing session, so it takes those
-guards too, and a refusal is an error that leaves the item unchanged:
+guards too. A refusal is an error that leaves the item unchanged, and leaves that
+Manager's brief file as it was: a refusal found before the rewrite writes nothing, and
+one found after it (the agent left its pane, or tmux didn't take the line) puts the
+previous brief back:
 
 - it refuses when you blocked that Manager from MCP writes;
 - it refuses unless that Manager's agent owns its pane and isn't waiting on a
