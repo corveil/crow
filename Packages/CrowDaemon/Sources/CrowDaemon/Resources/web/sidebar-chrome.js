@@ -151,20 +151,45 @@ async function handleAuthOnDisconnect() {
 // Bottom-left status bar: a connection light (the /rpc socket state) plus — on a
 // signed-in remote session only — a logout button. Rebuilt on connect/disconnect
 // and after config loads (CROW-593).
+//
+// Two copies share one painter (CROW-1584): the fixed #statusbar on desktop,
+// and on phones (<=720px) a sticky footer at the bottom of #sidebar, so it is
+// only on screen while the sidebar is and never covers an open session's
+// terminal or chat composer. CSS shows exactly one of them per width.
 function renderStatusBar() {
-  const bar = document.getElementById('statusbar');
-  if (!bar) return;
-  bar.classList.toggle('connected', wsConnected && !sessionDead);
-  bar.classList.toggle('disconnected', !wsConnected && !sessionDead);
-  bar.classList.toggle('session-expired', sessionDead);
   // Full-app scrim (#679): block interaction with #app once the session is
   // definitively dead. Opaque since CROW-1460, so nothing behind it is readable.
   const scrim = document.getElementById('session-scrim');
   if (scrim) scrim.hidden = !sessionDead;
   syncDisconnectCover();
+  const bar = document.getElementById('statusbar');
+  if (bar) paintStatusBar(bar);
+  // renderSidebar() rebuilds this footer on every repaint (it clears #sidebar);
+  // between repaints a connect/disconnect lands here.
+  const foot = document.getElementById('sidebar-status');
+  if (foot) paintStatusBar(foot);
+}
+
+// The sidebar's copy of the status bar (CROW-1584), appended last by
+// renderSidebar(). Built fresh each repaint and painted from shared state,
+// never moved: renderSidebar() does `root.innerHTML = ''`.
+function sidebarStatusFooter() {
+  const foot = el('div', 'statusbar sidebar-status');
+  foot.id = 'sidebar-status';
+  foot.appendChild(el('span', 'conn-dot')).setAttribute('aria-hidden', 'true');
+  foot.appendChild(el('span', 'conn-label'));
+  foot.appendChild(el('span', 'statusbar-actions'));
+  paintStatusBar(foot);
+  return foot;
+}
+
+function paintStatusBar(bar) {
+  bar.classList.toggle('connected', wsConnected && !sessionDead);
+  bar.classList.toggle('disconnected', !wsConnected && !sessionDead);
+  bar.classList.toggle('session-expired', sessionDead);
   const label = bar.querySelector('.conn-label');
   if (label) label.textContent = sessionDead ? 'Session expired' : (wsConnected ? 'Connected' : 'Connecting…');
-  const actions = document.getElementById('statusbar-actions');
+  const actions = bar.querySelector('.statusbar-actions');
   if (!actions) return;
   actions.textContent = '';
   // Session died (a crowd restart wiped the cookie's token): offer an explicit login
@@ -185,18 +210,21 @@ function renderStatusBar() {
     const out = el('button', 'sb-logout');
     out.type = 'button';
     out.title = 'Log out';
+    out.setAttribute('aria-label', 'Log out');
     out.appendChild(icon('logout', 15));
-    out.onclick = async () => {
-      if (!await confirmModal('Log out of this web session? You’ll need the web password to sign back in.', { title: 'Log out', okLabel: 'Log out' })) return;
-      try { await fetch('/logout', { method: 'POST' }); } catch (_) {}
-      // Drop cached session/ticket payloads AND the notification history so a
-      // shared browser can't read them after logout of a password-protected
-      // remote session (CROW-613 review / CROW-909).
-      purgeSharedBrowserCaches();
-      location.reload();  // now unauthenticated → the auth gate serves the login page
-    };
+    out.onclick = logOutOfWebSession;
     actions.appendChild(out);
   }
+}
+
+async function logOutOfWebSession() {
+  if (!await confirmModal('Log out of this web session? You’ll need the web password to sign back in.', { title: 'Log out', okLabel: 'Log out' })) return;
+  try { await fetch('/logout', { method: 'POST' }); } catch (_) {}
+  // Drop cached session/ticket payloads AND the notification history so a
+  // shared browser can't read them after logout of a password-protected
+  // remote session (CROW-613 review / CROW-909).
+  purgeSharedBrowserCaches();
+  location.reload();  // now unauthenticated → the auth gate serves the login page
 }
 
 // Far-right sidebar column (CROW-917): the four global icon buttons stacked

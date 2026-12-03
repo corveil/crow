@@ -189,6 +189,21 @@ xterms and the content DOM. The shipped markup carries the particle crow host
 (`#conn-cover-brand`, CROW-1471) with its `/brand.svg` fallback above the
 "Disconnected" title, and none on the session-expired scrim.
 
+## `statusbar-mobile.test.js` — phone-width status bar in the sidebar (CROW-1584)
+
+Loads the client into a jsdom built from the real `index.html` body on a remote
+host (so the logout button shows), with a fake `/rpc` socket.
+
+Coverage: the `app.css` cascade, checked by rule order because jsdom applies no
+media queries (the base `#statusbar` stays `position: fixed`; every `<=720px`
+rule that hides it comes after that base rule, so it actually wins; the
+`.sidebar-status` footer is sticky at `<=720px` and hidden above it; no mobile
+rule re-shows the fixed bar over an open session); the footer being
+`#sidebar`'s last child after the cold-start skeleton and after session-list
+repaints, exactly once; its label and logout button, and the logout button
+running the same handler as the fixed bar's; a connect updating the footer in
+place without a sidebar repaint; and no logout on loopback.
+
 ## `router.test.js` — hash URL routing (CROW-936)
 
 Drives `parseRoute` / `routeToHash` / `navigate` / `applyRoute` / `onHashChange`
