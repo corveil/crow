@@ -70,7 +70,8 @@ public struct MCPServer: Sendable {
         text as coming over MCP and logs who sent it. With sessions:spawn, \
         create_manager starts a new Manager with a prompt, start_work starts a \
         work session on an issue and start_review a review of a pull request, in \
-        repositories the operator's workspaces track; starts are rate limited and \
+        repositories the operator's workspaces track, and explore_todo and \
+        ticket_todo open a Manager on a Scratch item; starts are rate limited and \
         logged. Start with \
         get_board_summary for the shape of the board, list_stuck_sessions for what \
         needs a human, and get_session for one session's detail. With \

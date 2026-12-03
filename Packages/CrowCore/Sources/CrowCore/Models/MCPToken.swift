@@ -65,7 +65,8 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
     /// mintable without expiry; not rate limited, but every call is audited.
     case sessionsStatus = "sessions:status"
     /// Start new agents: `create_manager`, `start_work` and `start_review`
-    /// (CROW-1563, ADR 0019 "session writes over MCP").
+    /// (CROW-1563, ADR 0019 "session writes over MCP"), and `explore_todo` and
+    /// `ticket_todo` on a Scratch item (#1496, that amendment's decision 4(b)).
     ///
     /// As dangerous as ``sessionsPrompt``, and it also creates sessions the
     /// operator didn't start: a new Manager briefed by the caller, a work

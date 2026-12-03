@@ -173,6 +173,7 @@ struct MCPLedgerExportTests {
                 "send", "answer-question",
                 "set-status", "mark-in-review",
                 "create-manager", "work-on-issue", "start-review",
+                "todo-explore", "todo-ticket",
             ])
     }
 
@@ -188,19 +189,26 @@ struct MCPLedgerExportTests {
         // on work sessions only: `completed` and `archived` feed the retention
         // reaper and stay out. `create-manager`, `work-on-issue` and
         // `start-review` are `sessions:spawn` (CROW-1563): they start a new
-        // agent, so they also get its URL rules and a tighter rate limit. The
-        // batch spawn variants stay out.
+        // agent, so they also get its URL rules and a tighter rate limit. So
+        // are `todo-explore` and `todo-ticket` (#1496): the amendment's decision
+        // 4(b) folds Scratch dispatch into `sessions:spawn` rather than defining
+        // a `todos:dispatch` scope. The batch spawn variants stay out, and so
+        // do `todo-work` and `todo-talk`, whose MCP equivalents are
+        // `start_work` and `send_prompt`.
         let writes = Set(ParityLedger.rpcMethods.filter { $0.mcp.isExported && $0.isWrite }.map(\.method))
         #expect(writes == [
             "todo-add", "answer-question", "send", "set-status", "mark-in-review",
             "create-manager", "work-on-issue", "start-review",
+            "todo-explore", "todo-ticket",
         ])
         let writeScopes = Set(MCPScope.allCases.filter(\.isWrite))
         #expect(writeScopes == [.todosWrite, .sessionsPrompt, .sessionsStatus, .sessionsSpawn])
         let spawn = Set(ParityLedger.rpcMethods.filter { $0.mcp == .write(scope: .sessionsSpawn) }.map(\.method))
-        #expect(spawn == ["create-manager", "work-on-issue", "start-review"])
+        #expect(spawn == ["create-manager", "work-on-issue", "start-review", "todo-explore", "todo-ticket"])
         #expect(!MCPToolCatalog.exportedMethods.contains("batch-work-on-issues"))
         #expect(!MCPToolCatalog.exportedMethods.contains("batch-start-review"))
+        #expect(!MCPToolCatalog.exportedMethods.contains("todo-work"))
+        #expect(!MCPToolCatalog.exportedMethods.contains("todo-talk"))
     }
 
     @Test("No MCP scope can change a session's MCP opt-out")

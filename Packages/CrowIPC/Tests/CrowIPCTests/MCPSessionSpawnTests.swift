@@ -4,8 +4,8 @@ import Testing
 
 @testable import CrowIPC
 
-/// `create_manager`, `start_work` and `start_review` (CROW-1563): argument
-/// shaping, the URL rules (ADR 0019 CROW-1561 3g), scope filtering, and the
+/// `create_manager`, `start_work` and `start_review` (CROW-1563), and
+/// `explore_todo` and `ticket_todo` (#1496): argument shaping, the URL rules (ADR 0019 CROW-1561 3g), scope filtering, and the
 /// caller reaching crowd as `mcp_origin`. The guards that run in crowd are
 /// tested in CrowEngine's `MCPSpawnGuardTests`.
 @Suite("MCP create_manager, start_work and start_review (CROW-1563)")
@@ -279,6 +279,8 @@ struct MCPSessionSpawnTests {
             ("create_manager", .object(["prompt": .string("hi")])),
             ("start_work", .object(["url": .string("https://github.com/corveil/crow/issues/1")])),
             ("start_review", .object(["url": .string("https://github.com/corveil/crow/pull/1")])),
+            ("explore_todo", .object(["todo_id": .string(UUID().uuidString)])),
+            ("ticket_todo", .object(["todo_id": .string(UUID().uuidString)])),
         ]
         for (index, (name, arguments)) in calls.enumerated() {
             let outcome = await server.handle(
@@ -296,9 +298,9 @@ struct MCPSessionSpawnTests {
         }
     }
 
-    @Test("Only sessions:spawn lists the three tools")
+    @Test("Only sessions:spawn lists the five tools")
     func scopeFiltering() async throws {
-        let spawnTools = ["create_manager", "start_work", "start_review"]
+        let spawnTools = ["create_manager", "start_work", "start_review", "explore_todo", "ticket_todo"]
         #expect(MCPToolCatalog.tools(for: [.sessionsSpawn]).map(\.name) == spawnTools)
         let others = Set(MCPScope.allCases).subtracting([.sessionsSpawn])
         let names = MCPToolCatalog.tools(for: others).map(\.name)
@@ -319,7 +321,10 @@ struct MCPSessionSpawnTests {
             let called = await server.handle(
                 MCPRequest(id: .number(2), method: "tools/call", params: [
                     "name": .string(name),
-                    "arguments": .object(["prompt": .string("hi"), "url": .string("https://github.com/a/b/issues/1")]),
+                    "arguments": .object([
+                        "prompt": .string("hi"), "url": .string("https://github.com/a/b/issues/1"),
+                        "todo_id": .string(UUID().uuidString),
+                    ]),
                 ]),
                 scopes: others, invoke: recorder.invoke)
             guard case .reply(let refused) = called, case .error(_, let message, _) = refused.payload else {
@@ -333,7 +338,63 @@ struct MCPSessionSpawnTests {
     @Test("The tools are hidden from crow mcp serve's default scopes")
     func notServedByDefaultOverStdio() {
         let names = MCPToolCatalog.tools(for: MCPScope.stdioDefault).map(\.name)
-        #expect(!names.contains("create_manager") && !names.contains("start_work") && !names.contains("start_review"))
+        for spawn in ["create_manager", "start_work", "start_review", "explore_todo", "ticket_todo"] {
+            #expect(!names.contains(spawn), "\(spawn)")
+        }
+    }
+
+    // MARK: - explore_todo / ticket_todo (#1496)
+
+    @Test("explore_todo and ticket_todo send only the item id and the caller")
+    func todoDispatchParams() async throws {
+        let id = UUID()
+        for (tool, method) in [(MCPToolCatalog.exploreTodo, "todo-explore"), (MCPToolCatalog.ticketTodo, "todo-ticket")] {
+            let recorder = SpawnInvokeRecorder(reply: [
+                "todo": .object(["id": .string(id.uuidString), "text": .string("x"), "ticket_requested_at": .string("t")]),
+                "session_id": .string(UUID().uuidString), "name": .string("x"), "seeded": .bool(true),
+                "workspace_name": .string("corveil"), "marked_as": .string("[via MCP: Claude 1a2b3c4d]"),
+                "internal": .string("dropped"),
+            ])
+            let result = try await tool.run([
+                "todo_id": .string(id.uuidString.lowercased()),
+            ], recorder.invoke, caller: Self.caller)
+            let (called, params) = try #require(recorder.calls.first)
+            #expect(called == method)
+            #expect(Set(params.keys) == ["todo_id", "mcp_origin"])
+            #expect(params["todo_id"] == .string(id.uuidString))
+            #expect(try MCPWriteOrigin.from(params: params) == MCPWriteOrigin(caller: Self.caller, tool: tool.name))
+            #expect(tool.scope == .sessionsSpawn)
+            #expect(tool.backingMethods == [method])
+            let out = try #require(result.objectValue)
+            #expect(Set(out.keys) == ["todo", "session_id", "name", "seeded", "workspace_name", "marked_as"])
+            #expect(out["todo"]?.objectValue?["ticket_requested_at"] == nil, "only the item's public fields")
+        }
+    }
+
+    @Test("explore_todo and ticket_todo take no workspace or agent override, and refuse a bad id before reaching crowd")
+    func todoDispatchRefusals() async throws {
+        let schema = try #require(MCPToolCatalog.exploreTodo.inputSchema.objectValue)
+        #expect(schema["properties"]?.objectValue?.keys.sorted() == ["todo_id"])
+        #expect(schema["additionalProperties"] == .bool(false))
+
+        let cases: [([String: JSONValue], String)] = [
+            ([:], "todo_id is required"),
+            (["todo_id": .null], "todo_id is required"),
+            (["todo_id": .int(3)], "todo_id must be a string"),
+            (["todo_id": .string("fix the keyboard")], "must be a UUID"),
+        ]
+        for tool in [MCPToolCatalog.exploreTodo, MCPToolCatalog.ticketTodo] {
+            for (arguments, needle) in cases {
+                let recorder = SpawnInvokeRecorder(reply: [:])
+                do {
+                    _ = try await tool.run(arguments, recorder.invoke, caller: Self.caller)
+                    Issue.record("\(tool.name) accepted \(arguments)")
+                } catch let error as MCPToolInputError {
+                    #expect(error.message.contains(needle), "\(error.message)")
+                }
+                #expect(recorder.calls.isEmpty)
+            }
+        }
     }
 }
 

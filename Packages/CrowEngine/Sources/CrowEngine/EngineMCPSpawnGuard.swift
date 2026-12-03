@@ -1,5 +1,6 @@
 import CrowCore
 import CrowIPC
+import CrowPersistence
 import Foundation
 
 /// crowd's side of the `sessions:spawn` guards (CROW-1563, ADR 0019 "session
@@ -19,7 +20,10 @@ import Foundation
 /// - `work-on-issue` and `start-review`: the URL re-parsed and rebuilt, and a
 ///   configured workspace tracking its repository (3g);
 /// - `work-on-issue`: the primary Manager's opt-out (3d), and its agent, not a
-///   shell, in the pane it types into (3e).
+///   shell, in the pane it types into (3e);
+/// - `todo-explore` and `todo-ticket` (#1496, decision 4(b)): the same budget
+///   and audit, the item's text marked in the brief, and on the live-Manager
+///   path the guards of a write into an existing session.
 extension EngineMCPGuard {
 
     /// Admit one `sessions:spawn` call against the per-grant limit. A spawn has
@@ -132,6 +136,55 @@ extension EngineMCPGuard {
         } catch {
             audit(origin, sessionID: AppState.managerSessionID, text: nil, outcome: refusedOutcome(error),
                   extra: canonical.map { [("url", $0)] } ?? [])
+            throw error
+        }
+    }
+
+    // MARK: - explore_todo / ticket_todo
+
+    /// `todo-explore` or `todo-ticket` in its MCP mode (`explore_todo`,
+    /// `ticket_todo`; #1496, ADR 0019 CROW-1561 decision 4(b)).
+    ///
+    /// Spawn tools like the three above: the shared 3-an-hour budget (3c),
+    /// checked first so every call counts, and one audit line per call (3a)
+    /// with the item's text hashed. ``ScratchManagerOpen/open`` does the rest
+    /// in its MCP mode: the item's text and note marked in the brief (3b), and
+    /// on the live-Manager path the 3d opt-out, the 3e primary rule and the
+    /// agent-pane check before the pointer is typed.
+    public nonisolated static func dispatchTodo(
+        origin: MCPWriteOrigin,
+        mode: ScratchManagerOpen.Mode,
+        params: [String: JSONValue],
+        repo: TodoRepository,
+        appState: AppState,
+        devRoot: String,
+        config: @Sendable () -> AppConfig,
+        limiter: MCPRateLimiter,
+        effects: ScratchManagerOpen.Effects?,
+        mcp: ScratchManagerOpen.MCP
+    ) async throws -> [String: JSONValue] {
+        let todoID = (params["todo_id"]?.stringValue).flatMap(UUID.init(uuidString:))
+        let text = todoID.flatMap { repo.find(id: $0)?.text }
+        var extra: [(String, String)] = [("todo", todoID?.uuidString ?? "-")]
+        do {
+            try admitSpawn(origin, limiter: limiter)
+            let result = try await ScratchManagerOpen.open(
+                mode: mode, params: params, repo: repo, appState: appState, devRoot: devRoot,
+                config: config, effects: effects, mcp: mcp)
+            let sessionID = result["session_id"]?.stringValue.flatMap(UUID.init(uuidString:))
+            let outcome: String
+            if result["already_dispatched"]?.boolValue == true {
+                outcome = "already_dispatched"
+            } else if result["name"] == nil {
+                outcome = "typed"  // the pointer, into the item's live Manager
+            } else {
+                outcome = "created"
+                extra.append(("seeded", result["seeded"]?.boolValue == true ? "true" : "false"))
+            }
+            audit(origin, sessionID: sessionID, text: text, outcome: outcome, extra: extra)
+            return result
+        } catch {
+            audit(origin, sessionID: nil, text: text, outcome: refusedOutcome(error), extra: extra)
             throw error
         }
     }
