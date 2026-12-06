@@ -21,9 +21,20 @@ import CrowCore
         #expect(body.contains("CROW_ARTIFACTS_DIR"))
     }
 
+    /// #1592: agents learn that a rendered video goes in the same dir, from the
+    /// scaffolded skill and its inline fallback alike.
+    @Test func showImageSkillTellsAgentsAboutVideos() {
+        for body in [Scaffolder.bundledShowImageSkill(), Scaffolder.showImageSkillBody] {
+            #expect(body.contains("MP4, WEBM, MOV"))
+            #expect(body.contains("Artifacts panel"))
+            #expect(!body.contains("Images panel"))
+        }
+    }
+
     @Test func imageSlashCommandIsBundled() {
         let body = Scaffolder.bundledImageCommand()
         #expect(body.contains("$ARGUMENTS"))
         #expect(body.contains("CROW_ARTIFACTS_DIR"))
+        #expect(body.contains("image or video"))
     }
 }

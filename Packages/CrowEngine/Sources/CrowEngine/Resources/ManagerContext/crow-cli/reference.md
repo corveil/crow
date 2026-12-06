@@ -265,7 +265,7 @@ crow open-terminal --session <uuid>             → open a macOS Terminal.app wi
 
 ## Inspection & Analytics
 ```
-crow list-artifacts --session <uuid>  → {"images":[{name,size,mtime,url,path}],"dir":"..."} — images agents dropped in $CROW_ARTIFACTS_DIR (use path/dir, not url)
+crow list-artifacts --session <uuid>  → {"files":[{name,kind,size,mtime,url,path}],"images":[…images only…],"dir":"..."} — images and videos (mp4/webm/mov; kind image|video) agents dropped in $CROW_ARTIFACTS_DIR (use path/dir, not url)
 crow get-scorecard                    → the efficiency scorecard itself (grade, weekly rollups, baseline, per-session rows); timestamps are epoch ms
 crow rebuild-scorecard                → backfill analytics snapshots; {"rebuilt":true}; errors when telemetry is off
 crow get-state                        → the daemon's ENTIRE state snapshot; large, capped at 1 MB — prefer list-sessions / get-session / list-links

@@ -77,12 +77,14 @@ public struct GetState: ParsableCommand {
 public struct ListArtifacts: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "list-artifacts",
-        abstract: "List images an agent dropped in a session's artifacts directory",
+        abstract: "List images and videos an agent dropped in a session's artifacts directory",
         discussion: """
-        Each image reports an absolute on-disk path plus a url that only \
-        resolves against the daemon's own web server. The directory is the one \
-        agents see as $CROW_ARTIFACTS_DIR; it lives under $TMPDIR and does not \
-        survive a reboot.
+        Each artifact reports an absolute on-disk path plus a url that only \
+        resolves against the daemon's own web server. `files` lists images and \
+        videos (mp4, webm, mov), each with a `kind` of image or video; \
+        `images` lists the images alone, as it always has. The directory is \
+        the one agents see as $CROW_ARTIFACTS_DIR; it lives under $TMPDIR and \
+        does not survive a reboot.
         """
     )
 

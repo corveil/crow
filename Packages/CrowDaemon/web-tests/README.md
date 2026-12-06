@@ -39,6 +39,17 @@ the work-session chips plus a leading `This week` label (from
 Duration chip; an empty Manager week renders nothing; and a work session's
 strip is unchanged (no window label, same chip order).
 
+## `artifacts-strip.test.js` — session Artifacts strip (#1592)
+
+Drives the real `refreshArtifacts` / `renderArtifactsStrip` and the lightbox
+against mock `list-artifacts` payloads. Coverage: the strip reads `files`
+(images and videos with a `kind`) and falls back to `images` from an older
+daemon; the label is "Artifacts" and the count covers both kinds; a video is a
+play-glyph button tile that fetches nothing until opened; clicking it shows the
+lightbox `<video controls playsinline preload="metadata">`; a click on the
+player doesn't close it; Esc and a backdrop click close it, pause the video and
+drop its `src`; and an image click after a video stops the video.
+
 ## `touch-scroll.test.js` — mobile terminal scroll (#777)
 
 Drives `enableTouchScroll` against a fake xterm + PTY socket. Coverage: the

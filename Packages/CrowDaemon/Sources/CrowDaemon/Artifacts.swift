@@ -4,29 +4,55 @@ import HTTPTypes
 import Hummingbird
 import NIOCore
 
-/// Serves per-session generated images ("artifacts") from an ephemeral scratch
-/// dir outside any git worktree — `$TMPDIR/crow/artifacts/<sessionID>/` — so a
-/// client can view a diagram/screenshot an agent dropped there (CROW-593), and
-/// hosts the write side of a drag-and-drop into the composer (#644 images, #652
-/// any file).
+/// Serves per-session generated images and videos ("artifacts") from an
+/// ephemeral scratch dir outside any git worktree —
+/// `$TMPDIR/crow/artifacts/<sessionID>/` — so a client can view a
+/// diagram/screenshot (CROW-593) or play a rendered video (#1592) an agent
+/// dropped there, and hosts the write side of a drag-and-drop into the composer
+/// (#644 images, #652 any file).
 ///
 /// Read-only *serve* side and hard-sandboxed: the session segment must be a real
-/// UUID and the served file must be a bare image name (no separators, no `..`,
-/// image extension only). The *upload* side accepts any file type (#652) but
-/// stores it under a sanitized, traversal-proof name and never serves a
-/// non-image back over HTTP. Combined with the daemon's loopback-only bind,
-/// nothing outside this scratch tree is reachable.
+/// UUID and the served file must be a bare media name (no separators, no `..`,
+/// image or video extension only). The *upload* side accepts any file type
+/// (#652) but stores it under a sanitized, traversal-proof name and never serves
+/// a non-media file back over HTTP. Combined with the daemon's loopback-only
+/// bind, nothing outside this scratch tree is reachable.
 enum Artifacts {
+    /// What a served artifact is, by extension. Drives the serve route's headers
+    /// and the `kind` each `list-artifacts` entry carries (#1592).
+    enum Kind: String {
+        case image
+        case video
+    }
+
     /// Extensions the *serve* route (`GET`) and the Artifacts *panel* recognize
     /// as images. The upload route accepts far more than this (#652); these are
     /// only the types rendered back to the client.
     static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "svg"]
+
+    /// Video types the serve route streams (with byte ranges) and the panel
+    /// plays (#1592). Served inline: a `video/*` body can't run script, so it
+    /// doesn't need the forced download SVG gets.
+    static let videoExtensions: Set<String> = ["mp4", "webm", "mov"]
 
     /// Raster image types served *inline*. Anything else the serve route hands
     /// back with `Content-Disposition: attachment` (SVG is script-bearing; the
     /// rest are generic downloads), so a served file can never render as a
     /// top-level document in the daemon origin.
     static let inlineImageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp"]
+
+    /// Video bodies go out in chunks of this size, so serving a film never
+    /// holds more than one chunk of it in daemon memory (#1592).
+    static let streamChunkBytes = 256 * 1024
+
+    /// The kind of a served artifact from its name's extension, or nil when the
+    /// serve route must refuse it.
+    static func kind(forName name: String) -> Kind? {
+        let ext = (name as NSString).pathExtension.lowercased()
+        if imageExtensions.contains(ext) { return .image }
+        if videoExtensions.contains(ext) { return .video }
+        return nil
+    }
 
     /// Cap for a single dropped file (10 MB). Screenshots blow past the 1 MB
     /// WebSocket frame limit, which is why uploads take this dedicated HTTP route
@@ -41,63 +67,35 @@ enum Artifacts {
         return ArtifactPaths.dir(sessionID: uuid)
     }
 
-    /// Image files in a session's dir, newest first.
-    static func list(sessionID: String) -> [(name: String, size: Int, mtime: Date)] {
+    /// Image and video files in a session's dir, newest first.
+    static func list(sessionID: String) -> [(name: String, size: Int, mtime: Date, kind: Kind)] {
         guard let dir = dir(sessionID: sessionID) else { return [] }
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: dir,
             includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ) else { return [] }
-        return entries.compactMap { url -> (String, Int, Date)? in
-            guard imageExtensions.contains(url.pathExtension.lowercased()) else { return nil }
+        return entries.compactMap { url -> (String, Int, Date, Kind)? in
+            guard let kind = kind(forName: url.lastPathComponent) else { return nil }
             let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             return (url.lastPathComponent, v?.fileSize ?? 0,
-                    v?.contentModificationDate ?? Date(timeIntervalSince1970: 0))
+                    v?.contentModificationDate ?? Date(timeIntervalSince1970: 0), kind)
         }.sorted { $0.2 > $1.2 }
     }
 
-    /// Mount `GET /artifacts/:session/:file` (view) and `POST /artifacts/:session`
-    /// (drop an image into the composer, #644). Both sit behind `WebAuthMiddleware`;
-    /// the write side additionally requires a same-origin request (anti-CSRF).
+    /// Mount `GET`/`HEAD /artifacts/:session/:file` (view) and
+    /// `POST /artifacts/:session` (drop a file into the composer, #644). All sit
+    /// behind `WebAuthMiddleware`; the write side additionally requires a
+    /// same-origin request (anti-CSRF).
     static func mount(on router: Router<CrowHTTPContext>, boundHost: String) {
-        router.get("/artifacts/:session/:file") { _, context -> Response in
-            guard let session = context.parameters.get("session"),
-                  let dir = dir(sessionID: session),
-                  let file = context.parameters.get("file"),
-                  isSafeImageName(file) else {
-                return Response(status: .badRequest)
-            }
-            // Resolve symlinks and require the final path stay inside `dir` —
-            // otherwise a planted `shot.png` → `~/.claude/config.json` symlink
-            // would leak secrets that strippedForTransport keeps off every other
-            // transport (review Yellow / CROW-593).
-            let candidate = dir.appendingPathComponent(file)
-            guard let resolved = resolvedPathInside(dir: dir, file: candidate) else {
-                return Response(status: .notFound)
-            }
-            guard let data = try? Data(contentsOf: resolved) else {
-                return Response(status: .notFound)
-            }
-            var headers: HTTPFields = [
-                .contentType: contentType(for: file),
-                .cacheControl: "no-store",
-                // Never let the browser MIME-sniff a served artifact into a
-                // script/HTML context (defense in depth alongside the disposition
-                // below).
-                HTTPField.Name("x-content-type-options")!: "nosniff",
-            ]
-            // Only raster images render inline (the Artifacts panel). Everything
-            // else — SVG (can carry inline <script>) and any non-raster that
-            // reached the serve gate — is forced to download so it can never run
-            // as a top-level document in the daemon origin (review / CROW-593).
-            if !inlineImageExtensions.contains((file as NSString).pathExtension.lowercased()) {
-                headers[.contentDisposition] = "attachment"
-            }
-            return Response(
-                status: .ok,
-                headers: headers,
-                body: .init(byteBuffer: ByteBuffer(bytes: data)))
+        router.get("/artifacts/:session/:file") { request, context -> Response in
+            serve(request: request, context: context)
+        }
+        // HEAD answers with GET's status and headers and no body (#1592), so a
+        // player or `curl -I` can learn a video's size and range support
+        // without pulling the file.
+        router.head("/artifacts/:session/:file") { request, context -> Response in
+            serve(request: request, context: context).createHeadResponse()
         }
 
         // Write side of the same scratch dir: a dropped image is stored here so
@@ -145,13 +143,197 @@ enum Artifacts {
         }
     }
 
-    /// A bare image filename: non-empty, no separators, no `..`, image ext.
-    /// Gate for the *serve* route (`GET`) — only image-extension files are ever
-    /// handed back over HTTP. The router percent-decodes before this runs, so
-    /// `%2e%2e`/`%2f` are caught.
-    static func isSafeImageName(_ name: String) -> Bool {
+    // MARK: - Serve (GET / HEAD)
+
+    /// The one serve path for images and videos. The guards run first and are
+    /// the same for every kind: a real-UUID session, a bare name (no separator,
+    /// no `..`), and a symlink-resolved path that stays inside the session dir.
+    /// Only then does the extension decide whether, and how, the file is served
+    /// (#1592). A name that passes the guards but isn't an image or a video is
+    /// refused with `400`.
+    static func serve(request: Request, context: CrowHTTPContext) -> Response {
+        guard let session = context.parameters.get("session"),
+              let dir = dir(sessionID: session),
+              let file = context.parameters.get("file"),
+              isBareName(file) else {
+            return Response(status: .badRequest)
+        }
+        // Resolve symlinks and require the final path stay inside `dir` —
+        // otherwise a planted `shot.png` (or `clip.mp4`) → `~/.claude/config.json`
+        // symlink would leak secrets that strippedForTransport keeps off every
+        // other transport (review Yellow / CROW-593).
+        let candidate = dir.appendingPathComponent(file)
+        guard let resolved = resolvedPathInside(dir: dir, file: candidate) else {
+            return Response(status: .notFound)
+        }
+        switch kind(forName: file) {
+        case .image: return serveImage(resolved, name: file)
+        case .video: return serveVideo(resolved, name: file, rangeHeader: request.headers[.range])
+        case nil: return Response(status: .badRequest)
+        }
+    }
+
+    /// Images: read whole and sent as one body, as before #1592 (they're small,
+    /// and the panel never seeks them).
+    private static func serveImage(_ resolved: URL, name file: String) -> Response {
+        guard let data = try? Data(contentsOf: resolved) else {
+            return Response(status: .notFound)
+        }
+        var headers: HTTPFields = [
+            .contentType: contentType(for: file),
+            .cacheControl: "no-store",
+            // Never let the browser MIME-sniff a served artifact into a
+            // script/HTML context (defense in depth alongside the disposition
+            // below).
+            HTTPField.Name("x-content-type-options")!: "nosniff",
+        ]
+        // Only raster images render inline (the Artifacts panel). Everything
+        // else — SVG (can carry inline <script>) and any non-raster that
+        // reached the serve gate — is forced to download so it can never run
+        // as a top-level document in the daemon origin (review / CROW-593).
+        if !inlineImageExtensions.contains((file as NSString).pathExtension.lowercased()) {
+            headers[.contentDisposition] = "attachment"
+        }
+        return Response(
+            status: .ok,
+            headers: headers,
+            body: .init(byteBuffer: ByteBuffer(bytes: data)))
+    }
+
+    /// Videos: streamed from a file handle in ``streamChunkBytes`` chunks, with
+    /// a single `Range: bytes=…` honoured as `206 Partial Content` so a player
+    /// can seek and start before the whole file arrives (#1592).
+    private static func serveVideo(_ resolved: URL, name file: String, rangeHeader: String?) -> Response {
+        // FileManager, not URL.resourceValues: the latter caches per URL
+        // instance and can report a stale size.
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: resolved.path),
+              let size = (attrs[.size] as? NSNumber)?.intValue else {
+            return Response(status: .notFound)
+        }
+        var headers: HTTPFields = [
+            .contentType: contentType(for: file),
+            .cacheControl: "no-store",
+            HTTPField.Name("x-content-type-options")!: "nosniff",
+            .contentDisposition: "inline",
+            .acceptRanges: "bytes",
+        ]
+        switch parseByteRange(rangeHeader, size: size) {
+        case .unsatisfiable:
+            headers[.contentRange] = "bytes */\(size)"
+            return Response(status: .rangeNotSatisfiable, headers: headers)
+        case .full:
+            return Response(
+                status: .ok,
+                headers: headers,
+                body: streamedFile(resolved, offset: 0, length: size))
+        case .partial(let first, let last):
+            headers[.contentRange] = "bytes \(first)-\(last)/\(size)"
+            return Response(
+                status: .partialContent,
+                headers: headers,
+                body: streamedFile(resolved, offset: first, length: last - first + 1))
+        }
+    }
+
+    /// The outcome of reading a `Range` request header against a file's size.
+    enum ByteRange: Equatable {
+        /// Serve the whole file with `200`: no header, a unit other than
+        /// `bytes`, a malformed spec, or a multi-range request (RFC 9110 lets a
+        /// server ignore `Range`; we don't build multipart bodies).
+        case full
+        /// Serve bytes `first...last` (inclusive) with `206`.
+        case partial(first: Int, last: Int)
+        /// Answer `416` with `Content-Range: bytes */size`.
+        case unsatisfiable
+    }
+
+    /// Parse a single `bytes=a-b`, `bytes=a-` or suffix `bytes=-n` range
+    /// (RFC 9110 §14.1.2). `last` is clamped to the end of the file; a first
+    /// byte at or past the end, or a zero-length suffix, is unsatisfiable.
+    static func parseByteRange(_ header: String?, size: Int) -> ByteRange {
+        guard let header else { return .full }
+        let trimmed = header.trimmingCharacters(in: .whitespaces)
+        guard let eq = trimmed.firstIndex(of: "="),
+              trimmed[..<eq].trimmingCharacters(in: .whitespaces).lowercased() == "bytes" else {
+            return .full
+        }
+        let spec = trimmed[trimmed.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+        if spec.contains(",") { return .full }
+        guard let dash = spec.firstIndex(of: "-") else { return .full }
+        let lhs = String(spec[..<dash]).trimmingCharacters(in: .whitespaces)
+        let rhs = String(spec[spec.index(after: dash)...]).trimmingCharacters(in: .whitespaces)
+        func number(_ s: String) -> Int? {
+            guard !s.isEmpty, s.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+            return Int(s) ?? Int.max // an absurdly long run of digits is "past the end"
+        }
+        if lhs.isEmpty {
+            // Suffix: the last n bytes.
+            guard let n = number(rhs) else { return .full }
+            guard n > 0, size > 0 else { return .unsatisfiable }
+            return .partial(first: max(0, size - n), last: size - 1)
+        }
+        guard let first = number(lhs) else { return .full }
+        if rhs.isEmpty {
+            return first < size ? .partial(first: first, last: size - 1) : .unsatisfiable
+        }
+        guard let last = number(rhs) else { return .full }
+        guard first <= last else { return .full } // invalid spec: ignore the header
+        guard first < size else { return .unsatisfiable }
+        return .partial(first: first, last: min(last, size - 1))
+    }
+
+    /// Stream `length` bytes of `url` from `offset`, ``streamChunkBytes`` at a
+    /// time. Never loads the file into daemon memory. Declares the length up
+    /// front so the response carries `Content-Length`. If the file shrinks
+    /// mid-stream the body ends early and the client sees a short read.
+    static func streamedFile(_ url: URL, offset: Int, length: Int, chunkBytes: Int = streamChunkBytes) -> ResponseBody {
+        ResponseBody(contentLength: length) { writer in
+            guard length > 0 else { return }
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            try handle.seek(toOffset: UInt64(offset))
+            var remaining = length
+            while remaining > 0 {
+                let chunk = try readChunk(handle, count: min(chunkBytes, remaining))
+                if chunk.readableBytes == 0 { break }
+                remaining -= chunk.readableBytes
+                try await writer.write(chunk)
+            }
+        }
+    }
+
+    /// One chunk as a `ByteBuffer`. On Darwin, `FileHandle.read` hands back an
+    /// autoreleased buffer, and nothing drains the pool between the `await`s of
+    /// a streaming loop, so every chunk would stay alive until the response
+    /// ends: a 50 MB film would cost 50 MB after all. A pool per read frees
+    /// each chunk as soon as it's copied out.
+    private static func readChunk(_ handle: FileHandle, count: Int) throws -> ByteBuffer {
+        #if canImport(ObjectiveC)
+        return try autoreleasepool {
+            ByteBuffer(bytes: try handle.read(upToCount: count) ?? Data())
+        }
+        #else
+        return ByteBuffer(bytes: try handle.read(upToCount: count) ?? Data())
+        #endif
+    }
+
+    // MARK: - Name guards
+
+    /// A bare filename: non-empty, no separators, no `..`. The first guard on
+    /// both the serve and the write side. The router percent-decodes before this
+    /// runs, so `%2e%2e`/`%2f` are caught.
+    static func isBareName(_ name: String) -> Bool {
         !name.isEmpty && !name.contains("/") && !name.contains("..")
-            && imageExtensions.contains((name as NSString).pathExtension.lowercased())
+    }
+
+    /// A bare name the serve route would hand back: an image or a video (#1592).
+    static func isSafeMediaName(_ name: String) -> Bool {
+        isBareName(name) && kind(forName: name) != nil
+    }
+
+    /// A bare image filename: non-empty, no separators, no `..`, image ext.
+    static func isSafeImageName(_ name: String) -> Bool {
+        isBareName(name) && kind(forName: name) == .image
     }
 
     /// A bare stored filename safe to *write* into the scratch dir: non-empty, no
@@ -161,7 +343,7 @@ enum Artifacts {
     /// which strips everything but `[A-Za-z0-9_-]` from the stem and a validated
     /// extension, so this is belt-and-suspenders.
     static func isSafeUploadName(_ name: String) -> Bool {
-        !name.isEmpty && !name.contains("/") && !name.contains("..")
+        isBareName(name)
     }
 
     /// Resolve `file` (following symlinks) and return it only when the final
@@ -186,6 +368,9 @@ enum Artifacts {
         case "gif": return "image/gif"
         case "webp": return "image/webp"
         case "svg": return "image/svg+xml"
+        case "mp4": return "video/mp4"
+        case "webm": return "video/webm"
+        case "mov": return "video/quicktime"
         default: return "application/octet-stream"
         }
     }
