@@ -121,7 +121,7 @@ It also reports whether the agent can take input (CROW-1475). `crow list-session
 | `agent_terminal_id` | The agent's terminal — the one to `crow send` to; `null` when there is none |
 | `usage_limit`       | `{since, resets_at, source, message}` while the agent is stopped at its account's usage limit (CROW-1541), else `null`. `resets_at` is `null` when Crow couldn't read a reset time; `source` is `transcript` or `pane` |
 
-`agent_state` combines signals Crow already has. `starting` means the agent was launched but hasn't sent a hook yet, or sent its first one less than 1.5s ago (a composer can still be drawing). A work terminal whose launch hasn't been typed yet is also `starting`. A harness that sends no startup hook (Antigravity, and OpenCode before its first prompt) leaves `starting` 10s after launch once its process owns the pane. `idle`, `working` and `waiting_permission` follow the hook-driven activity (the sidebar dot). `exited` means the agent pane is back at a shell, the primary Manager's exit monitor fired, or the terminal never came up. `usage_limited` means the agent stopped at its account's usage limit (Codex today, read from its rollout): text sent now is lost, so wait for `usage_limit.resets_at`. Crow holds its own auto-respond prompts until then. Wait on it with [`crow wait`](#crow-wait), or use `crow send --wait-ready`.
+`agent_state` combines signals Crow already has. `starting` means the agent was launched but hasn't sent a hook yet, or sent its first one less than 1.5s ago (a composer can still be drawing). A work terminal whose launch hasn't been typed yet is also `starting`. A harness that sends no startup hook (Antigravity, and OpenCode before its first prompt) leaves `starting` 10s after launch once its process owns the pane. `idle`, `working` and `waiting_permission` follow the hook-driven activity (the sidebar dot). `exited` means the agent pane is back at a shell, the primary Manager's exit monitor fired, a work session's relaunch brought no agent up within 60s, or the terminal never came up. `usage_limited` means the agent stopped at its account's usage limit (Codex today, read from its rollout): text sent now is lost, so wait for `usage_limit.resets_at`. Crow holds its own auto-respond prompts until then. Wait on it with [`crow wait`](#crow-wait), or use `crow send --wait-ready`.
 
 It also reports which gateway the session launches with, so a rejected credential can be traced without starting a session:
 
@@ -1487,6 +1487,12 @@ crow send --session <uuid> --terminal <uuid> "claude --continue"$'\n'
 
 `--wait-ready` waits until the session's agent is `idle` (see `agent_state` under [`crow get-session`](#crow-get-session)) before pasting, so the text can't land in a shell or a half-drawn TUI. It fails with an error, and sends nothing, when the agent exits first or `--timeout` passes. `--wait-ack` waits after the paste until the agent picks the text up — `agent_state` moves to `working` (or `waiting_permission`), or `last_prompt_at` changes — and adds `"accepted": true` to the output. On timeout it prints `"accepted": false` and exits non-zero. If the agent was already busy before the send, only a new `last_prompt_at` counts. Both flags need `--terminal` to be the agent's terminal (`agent_terminal_id`), and `--timeout` applies to each wait separately.
 
+Text for a session's agent terminal is refused when the agent has exited and its pane is back at a shell (`agent_state` `exited`), since the shell would run it as a command and backticks in it are command substitution (CROW-1540). The command exits non-zero with `The agent isn't running: its pane is at a shell. Relaunch it, or pass --allow-shell to type into the shell anyway.` A bare agent launch (`"claude --continue"` above: the agent's binary, its flags, at most a `resume`/`continue` subcommand, optional `export NAME=value &&` prefixes, no other shell syntax) is allowed into a shell. Text that only starts with an agent's name, such as ``claude the failure is in `swift test` ``, is refused like any other prompt. Typed into a pane an agent already owns, launch text goes in as plain text and is not treated as a launch. `--allow-shell` types anything into the shell. Plain Shell tabs aren't checked, and when tmux can't report what the pane runs the text is sent as before.
+
+```bash
+crow send --session <uuid> --terminal <agent-terminal-uuid> --allow-shell "git status"$'\n'
+```
+
 ```bash
 crow send --session <uuid> --terminal <agent-terminal-uuid> --wait-ready --wait-ack "Read BRIEF.md and start."$'\n'
 # → {"accepted": true, "agent_state": "working", "last_prompt_at": "2026-11-20T15:04:05.120Z", "sent": true}
@@ -1507,6 +1513,7 @@ crow send --session <uuid> --terminal <agent-terminal-uuid> "Pick this back up."
 | `--wait-ready`          | no       | Wait until the agent is idle before sending |
 | `--wait-ack`            | no       | After sending, wait until the agent picks the text up; report `accepted` |
 | `--timeout`             | no       | Seconds each wait may take (default 60, max 3600) |
+| `--allow-shell`         | no       | Type into an agent terminal even when its pane is at a shell (the agent exited) |
 | *(positional)* `TEXT`   | yes      | Text to send      |
 
 ### `crow wait`
@@ -1750,7 +1757,7 @@ Read and write `AppConfig.notifications` — the same settings the web Settings 
 
 Notifications cascade: one fires only if `globalMute` is off, the matching global category toggle is on, **and** the per-event toggle is on.
 
-The thirteen events are `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, and `configReloaded`.
+The fourteen events are `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, and `configReloaded`.
 
 ### `crow notifications get`
 

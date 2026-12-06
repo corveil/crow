@@ -1707,7 +1707,7 @@ Lists the global toggles, every event's effective settings, the built-in sound n
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
-| `--event` | `<event>` | no | Restrict the event list to one event. Values: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `configReloaded`. |
+| `--event` | `<event>` | no | Restrict the event list to one event. Values: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, `configReloaded`. |
 
 ---
 
@@ -1749,7 +1749,7 @@ Spoken notifications: --voice-enabled turns on speech globally (off by default);
 | `--voice-rate` | `<voice-rate>` | no | Speech rate, 0.5–2 (1 = normal) |
 | `--voice-volume` | `<voice-volume>` | no | Speech volume, 0–1 |
 | `--chime-before-voice`, `--no-chime-before-voice` | — | no | Play the event's chime before speaking (otherwise the voice replaces it) |
-| `--event` | `<event>` | no | Event to change (required by every --event-* flag). Values: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `configReloaded`. |
+| `--event` | `<event>` | no | Event to change (required by every --event-* flag). Values: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, `configReloaded`. |
 | `--event-enabled`, `--no-event-enabled` | — | no | Whether this event notifies at all |
 | `--event-sound-enabled`, `--no-event-sound-enabled` | — | no | Whether this event plays a sound |
 | `--event-system-notification-enabled`, `--no-event-system-notification-enabled` | — | no | Whether this event posts a system notification |
@@ -2086,10 +2086,10 @@ crow select-session --session <session>
 Send text to a terminal.
 
 ```
-crow send --session <session> --terminal <terminal> [--wait-ready] [--wait-ack] [--timeout <timeout>] <text>
+crow send --session <session> --terminal <terminal> [--wait-ready] [--wait-ack] [--timeout <timeout>] [--allow-shell] <text>
 ```
 
---wait-ready waits until the session's agent is idle before pasting, and fails on timeout. --wait-ack waits after the paste until the agent picks the text up (agent_state moves to working, or last_prompt_at changes) and reports "accepted"; it exits non-zero with "accepted": false on timeout. Both need --terminal to be the session's agent terminal (agent_terminal_id in get-session). Sending to the agent terminal of a session whose context is large and whose prompt cache has expired (context.large and context.cache_expired in get-session) prints a warning on stderr; the text is still sent and stdout is unchanged.
+--wait-ready waits until the session's agent is idle before pasting, and fails on timeout. --wait-ack waits after the paste until the agent picks the text up (agent_state moves to working, or last_prompt_at changes) and reports "accepted"; it exits non-zero with "accepted": false on timeout. Both need --terminal to be the session's agent terminal (agent_terminal_id in get-session). Sending to the agent terminal of a session whose context is large and whose prompt cache has expired (context.large and context.cache_expired in get-session) prints a warning on stderr; the text is still sent and stdout is unchanged. Text for a session's agent terminal is refused when the agent has exited and its pane is back at a shell, since the shell would run it as a command; relaunch the agent, or pass --allow-shell to type into the shell anyway. A bare agent launch (e.g. "claude --continue": the binary and its flags, nothing else) is allowed into a shell.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -2098,6 +2098,7 @@ crow send --session <session> --terminal <terminal> [--wait-ready] [--wait-ack] 
 | `--wait-ready` | — | no | Wait until the agent is idle and ready for input before sending |
 | `--wait-ack` | — | no | After sending, wait until the agent picks the text up and report "accepted" |
 | `--timeout` | `<timeout>` | no | Seconds each wait may take (default 60, max 3600). Default: `60.0`. |
+| `--allow-shell` | — | no | Type into an agent terminal even when its pane is at a shell (the agent exited) |
 | _(positional)_ | `<text>` | yes | Text to send |
 
 ---

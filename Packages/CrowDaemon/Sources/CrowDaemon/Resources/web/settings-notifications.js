@@ -17,6 +17,7 @@
     autoRebasePushed: 'Branch Rebased', autoRebaseConflicts: 'Rebase Conflicts',
     autoRebaseStuck: 'Rebase Stuck',
     claudeOutsideReadsBlocked: 'Claude Outside Reads Blocked',
+    agentExited: 'Agent Exited',
     configReloaded: 'Config Reloaded',
   };
   // One-line "what fires this" hint per event, so the automation entries aren't
@@ -34,17 +35,19 @@
     autoRebaseConflicts: 'An auto-rebase hit conflicts that need attention.',
     autoRebaseStuck: "An auto-rebase can't proceed — a dirty worktree, or local commits a force-push would destroy.",
     claudeOutsideReadsBlocked: 'A Claude auto-mode session launched with blockReadsOutsideWorkingDirectories on, so outside-path commands will wait for approval.',
+    agentExited: "A work session's agent exited and its terminal fell back to a shell, or a relaunch never brought it up. Crow holds automated prompts until it is relaunched.",
     configReloaded: 'Crow picked up a change to config.json.',
   };
   // Canonical NotificationEvent set + defaults (CrowCore NotificationEvent) —
   // the config only stores events the user has touched, so we render all of them
   // and materialize any missing ones with their default sound (CROW-593). The
-  // trailing eight are Crow's own automation events (CROW-768, #888, #944,
-  // CROW-1527).
+  // trailing nine are Crow's own automation events (CROW-768, #888, #944,
+  // CROW-1527, CROW-1540).
   const EVENT_ORDER = [
     'taskComplete', 'agentWaiting', 'reviewRequested', 'changesRequested', 'checksFailing',
     'autoWorkspaceCreated', 'autoMergeEnabled', 'autoMergeBlocked', 'autoRebasePushed',
-    'autoRebaseConflicts', 'autoRebaseStuck', 'claudeOutsideReadsBlocked', 'configReloaded',
+    'autoRebaseConflicts', 'autoRebaseStuck', 'claudeOutsideReadsBlocked', 'agentExited',
+    'configReloaded',
   ];
   const EVENT_DEFAULT_SOUND = {
     taskComplete: 'Glass', agentWaiting: 'Funk', reviewRequested: 'Glass',
@@ -52,6 +55,7 @@
     autoWorkspaceCreated: 'Hero', autoMergeEnabled: 'Glass', autoMergeBlocked: 'Basso',
     autoRebasePushed: 'Bottle', autoRebaseConflicts: 'Basso', autoRebaseStuck: 'Basso',
     claudeOutsideReadsBlocked: 'Funk',
+    agentExited: 'Basso',
     configReloaded: 'Tink',
   };
   const BUILT_IN_SOUNDS = [

@@ -303,6 +303,9 @@ public enum ParityLedger {
         .write("rename-terminal", cli: "rename-terminal"),
         // MCP `send_prompt` (CROW-1562): the agent terminal only, with the ADR
         // 0019 CROW-1561 guards and delivery rules (`mcp_origin`).
+        // `allow_shell` (CROW-1540) is `crow send --allow-shell`: the CLI path
+        // refuses a managed terminal whose pane is at a shell without it. The
+        // MCP path never reads it and always refuses a shell.
         .write("send", cli: "send", mcp: .write(scope: .sessionsPrompt)),
 
         // Maintenance

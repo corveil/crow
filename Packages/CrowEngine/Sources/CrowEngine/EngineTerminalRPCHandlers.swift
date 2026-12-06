@@ -405,6 +405,9 @@ func makeEngineTerminalHandlers(
                 text = text.replacingOccurrences(of: "\\n", with: "\n")
                 text = text.replacingOccurrences(of: "\\t", with: "\t")
             }
+            // CROW-1540: typing into a managed terminal whose pane is at a
+            // shell is refused unless the caller says it means it.
+            let allowShell = params["allow_shell"]?.boolValue == true
             CrowLog.info("crow send: text length=\(text.count), ends_with_newline=\(text.hasSuffix("\n")), ends_with_cr=\(text.hasSuffix("\r"))")
             // Resolved OFF the MainActor: `resolveCrowBinary` stats and may
             // create the `.claude/bin/crow` symlink, and blocking I/O on the
@@ -419,18 +422,25 @@ func makeEngineTerminalHandlers(
                 // For managed terminals receiving an agent-launching
                 // command, write hook config (and inject OTEL env vars
                 // for Claude) before forwarding so the agent picks up
-                // hooks on startup. The agent dispatch is driven by the
-                // session's `agentKind` and the agent's
-                // `launchCommandToken` (e.g. "claude", "codex").
+                // hooks on startup. The agent is the one the text launches
+                // (its `binaryTokens`, e.g. "claude", "codex"): the session's
+                // kind first, then the terminal's last launched kind, then any
+                // registered agent, so `claude --continue` typed into a
+                // Codex-kind session prepares Claude (CROW-1540).
                 // An agent launch typed through `send` (the documented pane-
                 // recovery path, `crow send … "claude --continue"`) is a launch
                 // like any other, so it updates the launch record (CROW-1423).
                 var launch: (kind: AgentKind, command: String, cwd: String)?
-                if let terminals = capturedAppState.terminals[sessionID],
-                   let terminal = terminals.first(where: { $0.id == terminalID }),
-                   terminal.isManaged,
+                if let terminal = routedTerminal, terminal.isManaged,
                    let session = capturedAppState.sessions.first(where: { $0.id == sessionID }),
-                   let agent = AgentRegistry.shared.agent(for: session.agentKind) {
+                   // CROW-1540: an agent owns the pane, or a shell does. Text
+                   // for the agent is refused at a shell; a launch
+                   // (`crow send … "claude --continue"`, the documented
+                   // recovery) belongs there, and is never prepared as a
+                   // launch on top of a running agent.
+                   case .launch(let agent) = try EngineSendPaneGuard.decide(
+                       text: text, session: session, terminal: terminal,
+                       paneCommand: paneCommands()?[terminal.id], allowShell: allowShell) {
                     let wtPath = capturedAppState.primaryWorktree(for: sessionID)?.worktreePath
                     // #861 review r17 (Yellow 1): the `send` RPC is a launch path
                     // too. An operator recovering a dead Grok `.review` pane the
@@ -447,7 +457,7 @@ func makeEngineTerminalHandlers(
                     if let wtPath,
                        AgentLaunch.commandLaunchesAgent(text, agent: agent) {
                         SessionService.prepareWorktreeForAgentLaunch(
-                            agentKind: session.agentKind,
+                            agentKind: agent.kind,
                             sessionKind: session.kind,
                             sessionID: sessionID,
                             worktreePath: wtPath,
@@ -493,6 +503,8 @@ func makeEngineTerminalHandlers(
                     // A launch typed through `send` (`crow send … "claude
                     // --continue"`) reads `starting` until its first hook too.
                     capturedAppState.noteAgentLaunch(sessionID: sessionID)
+                    capturedService.recordLaunchedAgentKind(
+                        launch.kind, terminalID: terminalID, sessionID: sessionID)
                 }
             }
             return ["sent": .bool(true)]

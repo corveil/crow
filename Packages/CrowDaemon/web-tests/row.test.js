@@ -388,5 +388,30 @@ T.debugMode = false;
     !plain.querySelector('.usage-limit-badge') && plain.style.background === 'var(--bg-done)');
 }
 
+// CROW-1540: an agent that exited to a shell reads as exited on the card —
+// dot, badge and accent — instead of the last hook's Done/Working.
+{
+  console.log('\nagent exited (CROW-1540)');
+  const exited = { ...SESSION, activity: 'done', agent_state: 'exited' };
+  const ind = T.activityIndicator(exited);
+  check('indicator says Agent exited, not Done', ind.label === 'Agent exited' && ind.color === 'var(--red)');
+  check('an exited agent wins over a stale permission prompt',
+    T.activityIndicator({ ...exited, attention: 'permission_prompt' }).label === 'Agent exited');
+  const row = T.sessionRow(exited);
+  const badge = row.querySelector('.agent-exited-badge');
+  check('row carries an Agent exited badge (text, not just color)', !!badge && badge.textContent === 'Agent exited');
+  check('it is said once, not again as an activity badge',
+    !row.querySelector('.activity-badge') && (row.textContent.match(/Agent exited/g) || []).length === 1);
+  check('row is not tinted as done', row.style.background !== 'var(--bg-done)');
+  check('row accent is red', row.style.borderLeftColor === 'var(--red)');
+  const inReview = T.sessionRow({ ...exited, status: 'inReview' });
+  check('a session in review shows the badge too (auto-respond acts on those)',
+    !!inReview.querySelector('.agent-exited-badge'));
+  const completed = T.sessionRow({ ...exited, status: 'completed' });
+  check('a completed session shows no badge', !completed.querySelector('.agent-exited-badge'));
+  const idle = T.sessionRow({ ...SESSION, activity: 'done', agent_state: 'idle' });
+  check('an idle agent shows no badge', !idle.querySelector('.agent-exited-badge'));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -392,6 +392,14 @@ public final class AppState {
     /// Terminal readiness state per terminal ID.
     public var terminalReadiness: [UUID: TerminalReadiness] = [:]
 
+    /// Work-session agent terminals whose agent is known to have exited: the
+    /// pane fell back to a shell, or a relaunch never brought an agent up
+    /// (CROW-1540). Folded into `agent_state` as `exited`, so the card says so
+    /// even when tmux can't be read. In memory: the exit monitor re-reads every
+    /// pane after a `crowd` restart. Cleared when an agent owns the pane again
+    /// or a new launch is typed.
+    public var agentExitedTerminals: [UUID: AgentExitMark] = [:]
+
     /// Terminal IDs eligible for auto-launch of `claude --continue`.
     /// Only restored (hydrated) and recovered orphan terminals are added here,
     /// not brand-new terminals created via the `new-terminal` RPC.
@@ -450,6 +458,30 @@ public final class AppState {
         state.agentLaunchPending = true
         state.agentLaunchedAt = Date()
         state.agentAnnouncedAt = nil
+        // A new launch is a new chance: `starting` until it announces itself
+        // or the exit monitor's relaunch timeout marks it again (CROW-1540).
+        for terminal in terminals(for: sessionID) {
+            agentExitedTerminals.removeValue(forKey: terminal.id)
+        }
+    }
+
+    /// Mark `terminalID`'s agent as exited (CROW-1540). Returns true when the
+    /// caller should notify now: `notify` was asked for and this exit hasn't
+    /// been announced yet. So one exit notifies once, however many prompts
+    /// are held against it, and a mark made silently (an exit already there
+    /// when `crowd` started) can still be announced by the first held prompt.
+    @discardableResult
+    public func markAgentExited(terminalID: UUID, notify: Bool, now: Date = Date()) -> Bool {
+        var mark = agentExitedTerminals[terminalID] ?? AgentExitMark(since: now)
+        let announce = notify && !mark.notified
+        if announce { mark.notified = true }
+        agentExitedTerminals[terminalID] = mark
+        return announce
+    }
+
+    /// An agent owns `terminalID`'s pane again (CROW-1540).
+    public func clearAgentExited(terminalID: UUID) {
+        agentExitedTerminals.removeValue(forKey: terminalID)
     }
 
     /// Snapshot every session's color-driving hook state for persistence (#367).
@@ -1087,5 +1119,18 @@ extension SessionHookState {
         activityState = snapshot.activityState
         pendingNotification = snapshot.pendingNotification
         lastTopLevelStopAt = snapshot.lastTopLevelStopAt
+    }
+}
+
+/// An agent terminal whose agent exited (CROW-1540).
+public struct AgentExitMark: Equatable, Sendable {
+    /// When Crow first saw the exit.
+    public var since: Date
+    /// The `agentExited` notification already fired for this exit.
+    public var notified: Bool
+
+    public init(since: Date, notified: Bool = false) {
+        self.since = since
+        self.notified = notified
     }
 }

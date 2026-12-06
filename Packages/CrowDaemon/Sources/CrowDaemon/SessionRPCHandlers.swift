@@ -573,7 +573,7 @@ func makeSessionHandlers(
                 return autoRespond.dispatchManual(action: action, sessionID: id)
             }
             if result.isHeld, let reason = result.skipReason {
-                // CROW-1541: queued behind the agent's usage limit, not dropped.
+                // CROW-1541 / CROW-1540: queued behind the usage limit or an exited agent, not dropped.
                 return ["dispatched": .bool(false), "held": .bool(true),
                         "action": .string(action.rawValue), "reason": .string(reason)]
             }

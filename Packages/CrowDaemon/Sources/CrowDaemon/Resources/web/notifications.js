@@ -22,6 +22,7 @@ const DEFAULT_EVENT_SOUND = {
   autoMergeBlocked: 'Basso',
   autoRebasePushed: 'Bottle', autoRebaseConflicts: 'Basso', autoRebaseStuck: 'Basso',
   claudeOutsideReadsBlocked: 'Funk',
+  agentExited: 'Basso',
   configReloaded: 'Tink',
 };
 
@@ -36,6 +37,7 @@ const EVENT_LABEL = {
   autoRebasePushed: 'Branch Rebased', autoRebaseConflicts: 'Rebase Conflicts',
   autoRebaseStuck: 'Rebase Stuck',
   claudeOutsideReadsBlocked: 'Claude Outside Reads Blocked',
+  agentExited: 'Agent Exited',
   configReloaded: 'Config Reloaded',
 };
 const EVENT_DESC = {
@@ -51,6 +53,7 @@ const EVENT_DESC = {
   autoRebaseConflicts: 'An auto-rebase hit conflicts that need attention',
   autoRebaseStuck: "An auto-rebase can't proceed and needs you",
   claudeOutsideReadsBlocked: 'A Claude auto-mode session will wait for approval on outside-path commands',
+  agentExited: "A session's agent exited and its terminal is back at a shell",
   configReloaded: 'Crow reloaded its configuration',
 };
 
@@ -58,7 +61,8 @@ const EVENT_DESC = {
 // rather than the client deriving them from polled state (CROW-768).
 const AUTOMATION_EVENTS = [
   'autoWorkspaceCreated', 'autoMergeEnabled', 'autoMergeBlocked', 'autoRebasePushed',
-  'autoRebaseConflicts', 'autoRebaseStuck', 'claudeOutsideReadsBlocked', 'configReloaded',
+  'autoRebaseConflicts', 'autoRebaseStuck', 'claudeOutsideReadsBlocked', 'agentExited',
+  'configReloaded',
 ];
 // Every event the notification layer knows about, in the Settings tab's order.
 const ALL_EVENTS = [
@@ -364,6 +368,7 @@ const VOICE_DEFAULTS = {
   autoRebaseConflicts: { enabled: true, template: 'Rebase conflicts on {session}' },
   autoRebaseStuck: { enabled: true, template: 'Rebase stuck on {session}' },
   claudeOutsideReadsBlocked: { enabled: true, template: '{session} may stall on approvals' },
+  agentExited: { enabled: true, template: 'Agent exited on {session}' },
   configReloaded: { enabled: false, template: 'Config reloaded' },
 };
 // What a burst of 3+ of the same event says instead of reading each one.

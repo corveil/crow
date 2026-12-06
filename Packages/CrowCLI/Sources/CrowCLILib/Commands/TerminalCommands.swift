@@ -157,7 +157,11 @@ public struct Send: ParsableCommand {
             --terminal to be the session's agent terminal (agent_terminal_id in get-session). \
             Sending to the agent terminal of a session whose context is large and whose prompt \
             cache has expired (context.large and context.cache_expired in get-session) prints a \
-            warning on stderr; the text is still sent and stdout is unchanged.
+            warning on stderr; the text is still sent and stdout is unchanged. \
+            Text for a session's agent terminal is refused when the agent has exited and its \
+            pane is back at a shell, since the shell would run it as a command; relaunch the \
+            agent, or pass --allow-shell to type into the shell anyway. A bare agent launch \
+            (e.g. "claude --continue": the binary and its flags, nothing else) is allowed into a shell.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Option(name: .long, help: "Terminal UUID") var terminal: String
@@ -167,6 +171,8 @@ public struct Send: ParsableCommand {
     var waitAck: Bool = false
     @Option(name: .long, help: "Seconds each wait may take (default 60, max 3600)")
     var timeout: Double = AgentWait.defaultTimeout
+    @Flag(name: .long, help: "Type into an agent terminal even when its pane is at a shell (the agent exited)")
+    var allowShell: Bool = false
     @Argument(help: "Text to send") var text: String
 
     public init() {}
@@ -200,11 +206,13 @@ public struct Send: ParsableCommand {
         let contextSnap = before ?? (try? rpc(
             "get-session", params: ["session_id": .string(session)], timeoutSeconds: 5
         )).map(AgentWait.Snapshot.init)
-        var result = try rpc("send", params: [
+        var params: [String: JSONValue] = [
             "session_id": .string(session),
             "terminal_id": .string(terminal),
             "text": .string(text),
-        ])
+        ]
+        if allowShell { params["allow_shell"] = .bool(true) }
+        var result = try rpc("send", params: params)
         if let contextSnap, let message = ColdCacheWarning.message(for: contextSnap, terminal: terminal) {
             warn(message)
         }

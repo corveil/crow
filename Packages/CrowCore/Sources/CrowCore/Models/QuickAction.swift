@@ -60,9 +60,13 @@ public enum QuickActionDispatchResult: Sendable, Equatable {
     /// instead of typed: text sent now is lost. Crow delivers it once, after
     /// the limit resets.
     case heldForUsageLimit
+    /// The agent isn't running: its pane is back at a shell (CROW-1540). The
+    /// prompt was queued instead of typed, since a shell would run it as a
+    /// command. Crow delivers it once the agent is relaunched.
+    case heldForAgentExited
 
     public var isSent: Bool { self == .sent }
-    public var isHeld: Bool { self == .heldForUsageLimit }
+    public var isHeld: Bool { self == .heldForUsageLimit || self == .heldForAgentExited }
 
     /// User-facing reason a manual dispatch was skipped; `nil` when actually sent.
     public var skipReason: String? {
@@ -73,6 +77,7 @@ public enum QuickActionDispatchResult: Sendable, Equatable {
         case .noPRLink:                 return "this session has no linked PR"
         case .forbiddenOnReviewSession: return "a reviewer can't modify the branch under review — use Re-review instead"
         case .heldForUsageLimit:        return "the agent is at its usage limit; Crow will send this once the limit resets"
+        case .heldForAgentExited:       return "the agent isn't running (its pane is at a shell); Crow will send this once the agent is relaunched"
         }
     }
 }

@@ -50,7 +50,8 @@ function moveGridPin(id, dir) {
 }
 
 function gridActivityRank(s) {
-  if (s.attention) return 0;
+  // An exited agent (CROW-1540) needs a human as much as a question does.
+  if (s.attention || s.agent_state === 'exited') return 0;
   // Usage-limited sessions sort with the waiting ones, never with done.
   if (s.usage_limit) return 2;
   switch (s.activity) {

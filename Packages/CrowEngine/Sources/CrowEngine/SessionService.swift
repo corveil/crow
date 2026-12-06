@@ -130,6 +130,11 @@ public final class SessionService {
     /// Opens the tmux window for every terminal `prepareTerminal` registers.
     /// Tests replace it to record what each launch path asked for (CROW-1404).
     var terminalRegistrar: TerminalRegistrar = { try SessionService.registerWithTmux($0) }
+    /// The pane's live foreground command, read by `launchAgent` before it
+    /// types anything (CROW-1540). Tests stub it.
+    var paneCommandReader: @MainActor (SessionTerminal) -> String? = { TerminalRouter.paneCurrentCommand($0) }
+    /// Types `launchAgent`'s refusal notice into a pane. Tests record it.
+    var paneNoticeSender: @MainActor (SessionTerminal, String) -> Void = { TerminalRouter.send($0, text: $1) }
     /// Replaces `SessionSurfaceController.prepareManagerLaunch` (hook config,
     /// folder trust, gateway env) when a Manager is relaunched through
     /// `rebuildAllSurfaces` (CROW-1538). Nil runs the real writes. Tests set
@@ -901,6 +906,8 @@ public final class SessionService {
                AgentLaunch.commandLaunchesAgent(command, agent: agent) {
                 recordLaunchedGateway(
                     sessionID: session.id, agentKind: agent.kind, launchText: command, cwd: t.cwd)
+                // The caller stores this row, so it carries the kind (CROW-1540).
+                t.launchedAgentKind = agent.kind
             }
             // CROW-1410 / CROW-1527: a pasted Manager launch gets the startup
             // checks. Pass the local row and session: the caller stores the row

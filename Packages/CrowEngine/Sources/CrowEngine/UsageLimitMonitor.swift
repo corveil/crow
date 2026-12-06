@@ -175,9 +175,20 @@ public final class UsageLimitMonitor {
         for id in Set(lastApplied.keys).union(probes.keys).subtracting(liveIDs) {
             forget(id)
         }
+        // Held prompts: a session that is gone keeps nothing. A live session
+        // that isn't Codex has no usage limit to wait out, so only its
+        // usage-limit holds go; a prompt held because its agent exited
+        // (CROW-1540) waits for ``AgentExitMonitor`` whatever the harness.
         if let autoRespond {
-            for id in autoRespond.sessionsWithHeldPrompts.subtracting(liveIDs) {
-                autoRespond.dropHeld(sessionID: id)
+            let present = Set(appState.sessions
+                .filter { $0.status != .completed && $0.status != .archived }
+                .map(\.id))
+            for id in autoRespond.sessionsWithHeldPrompts {
+                if !present.contains(id) {
+                    autoRespond.dropHeld(sessionID: id)
+                } else if !liveIDs.contains(id) {
+                    autoRespond.dropHeld(sessionID: id, reason: .usageLimit)
+                }
             }
         }
     }
@@ -380,7 +391,9 @@ public final class UsageLimitMonitor {
     private func releaseIfDue(
         sessionID: UUID, terminalID: UUID, state: SessionHookState, limitIsOver: Bool, now: Date
     ) {
-        guard let autoRespond, autoRespond.hasHeldPrompts(sessionID: sessionID),
+        // Only prompts held for the limit: one held because the agent exited
+        // waits for ``AgentExitMonitor`` to see the agent idle (CROW-1540).
+        guard let autoRespond, autoRespond.hasHeldPrompts(sessionID: sessionID, reason: .usageLimit),
               autoRespond.inFlightDeliveredAt(sessionID: sessionID) == nil else { return }
         var probing = false
         if let limit = state.usageLimit {
@@ -404,7 +417,7 @@ public final class UsageLimitMonitor {
             try? io.sendKeys(terminalID, ["Escape"])
             return
         }
-        if autoRespond.releaseNextHeld(sessionID: sessionID, now: now), probing {
+        if autoRespond.releaseNextHeld(sessionID: sessionID, now: now, reason: .usageLimit), probing {
             probes[sessionID, default: 0] += 1
         }
     }
