@@ -785,10 +785,13 @@ public struct Scaffolder {
     1. Confirm you're in a Crow session — `CROW_ARTIFACTS_DIR` must be non-empty.
        If it's unset, there's no Crow panel to show it in; skip this.
     2. Copy the file into that directory (create it if needed), with a clear
-       name:
+       name. Keep the file's own extension: Crow decides from it whether to show
+       an image or play a video, so a video saved as `.png` won't play.
 
        ```bash
-       mkdir -p "$CROW_ARTIFACTS_DIR" && cp <file> "$CROW_ARTIFACTS_DIR/<name>.png"
+       mkdir -p "$CROW_ARTIFACTS_DIR" && cp <file> "$CROW_ARTIFACTS_DIR/<name>.<ext>"
+       # e.g. cp diagram.png "$CROW_ARTIFACTS_DIR/architecture.png"
+       #      cp render/film.mp4 "$CROW_ARTIFACTS_DIR/launch-film.mp4"
        ```
 
     3. Tell the user it's viewable in Crow's Artifacts panel. A video plays there
@@ -818,7 +821,7 @@ public struct Scaffolder {
         Make the image or video at `$ARGUMENTS` visible in Crow's Artifacts panel:
 
         1. If `CROW_ARTIFACTS_DIR` is empty, this isn't a Crow session — tell the user and stop.
-        2. Otherwise copy `$ARGUMENTS` into `$CROW_ARTIFACTS_DIR` (create it if needed), with a clear filename.
+        2. Otherwise copy `$ARGUMENTS` into `$CROW_ARTIFACTS_DIR` (create it if needed), with a clear filename that keeps its own extension (it decides image vs video).
         3. Confirm the filename and that it now shows in Crow's Artifacts panel.
         """
     }

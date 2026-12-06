@@ -145,17 +145,19 @@ enum Artifacts {
 
     // MARK: - Serve (GET / HEAD)
 
-    /// The one serve path for images and videos. The guards run first and are
-    /// the same for every kind: a real-UUID session, a bare name (no separator,
-    /// no `..`), and a symlink-resolved path that stays inside the session dir.
-    /// Only then does the extension decide whether, and how, the file is served
-    /// (#1592). A name that passes the guards but isn't an image or a video is
-    /// refused with `400`.
+    /// The one serve path for images and videos, with the same guards for every
+    /// kind: a real-UUID session and a bare media name (no separator, no `..`,
+    /// image or video extension), both refused with `400` before the disk is
+    /// touched, so the status never says whether a non-media file (an upload,
+    /// a `.env`) exists in the dir. Then a symlink-resolved path that must stay
+    /// inside the session dir. Only then is the file read, the extension picking
+    /// how (#1592).
     static func serve(request: Request, context: CrowHTTPContext) -> Response {
         guard let session = context.parameters.get("session"),
               let dir = dir(sessionID: session),
               let file = context.parameters.get("file"),
-              isBareName(file) else {
+              isSafeMediaName(file),
+              let kind = kind(forName: file) else {
             return Response(status: .badRequest)
         }
         // Resolve symlinks and require the final path stay inside `dir` —
@@ -166,10 +168,9 @@ enum Artifacts {
         guard let resolved = resolvedPathInside(dir: dir, file: candidate) else {
             return Response(status: .notFound)
         }
-        switch kind(forName: file) {
+        switch kind {
         case .image: return serveImage(resolved, name: file)
         case .video: return serveVideo(resolved, name: file, rangeHeader: request.headers[.range])
-        case nil: return Response(status: .badRequest)
         }
     }
 

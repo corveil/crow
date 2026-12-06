@@ -28,6 +28,12 @@ import CrowCore
             #expect(body.contains("MP4, WEBM, MOV"))
             #expect(body.contains("Artifacts panel"))
             #expect(!body.contains("Images panel"))
+            // The copy keeps the source extension: the extension decides image
+            // vs video, so a hard-coded `.png` would turn a film into a broken
+            // image (review Yellow on #1593).
+            #expect(body.contains(#"cp <file> "$CROW_ARTIFACTS_DIR/<name>.<ext>""#))
+            #expect(!body.contains(#"/<name>.png""#))
+            #expect(body.contains("Keep the file's own extension"))
         }
     }
 
@@ -36,5 +42,6 @@ import CrowCore
         #expect(body.contains("$ARGUMENTS"))
         #expect(body.contains("CROW_ARTIFACTS_DIR"))
         #expect(body.contains("image or video"))
+        #expect(body.contains("own extension"))
     }
 }

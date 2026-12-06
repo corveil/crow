@@ -144,7 +144,7 @@ struct ArtifactsRouteTests {
                     #expect(response.body.readableBytes == 0)
                 }
                 try await client.execute(uri: "/artifacts/\(session)/notes.txt", method: .head) { response in
-                    #expect(response.status == .notFound || response.status == .badRequest)
+                    #expect(response.status == .badRequest)
                 }
             }
         }
@@ -175,15 +175,23 @@ struct ArtifactsRouteTests {
 
     // MARK: - Refusals and images (unchanged behaviour)
 
-    @Test func nonMediaFilesAreRefused() async throws {
+    /// A non-media name is `400` whether or not the file exists, so the status
+    /// can't be used to probe for uploads or an agent's `.env` in the dir
+    /// (review Yellow on #1593).
+    @Test func nonMediaFilesAreRefusedWhetherOrNotTheyExist() async throws {
+        let present = ["x.txt", "page.html", "data.json", "app.js", ".env"]
+        let absent = ["missing.txt", "nope.html", "gone.json", "none.js", ".netrc"]
         try await withSessionDir { session, dir in
-            for name in ["x.txt", "page.html", "data.json", "app.js"] {
+            for name in present {
                 try Data("x".utf8).write(to: dir.appendingPathComponent(name))
             }
             try await makeApp().test(.router) { client in
-                for name in ["x.txt", "page.html", "data.json", "app.js"] {
-                    try await client.execute(uri: "/artifacts/\(session)/\(name)", method: .get) { response in
-                        #expect(response.status == .badRequest, "\(name)")
+                for name in present + absent {
+                    for method in [HTTPRequest.Method.get, .head] {
+                        try await client.execute(uri: "/artifacts/\(session)/\(name)", method: method) { response in
+                            #expect(response.status == .badRequest, "\(method) \(name)")
+                            #expect(response.body.readableBytes == 0, "\(method) \(name)")
+                        }
                     }
                 }
             }
@@ -246,22 +254,25 @@ struct ArtifactsRouteTests {
         try handle.close()
 
         let stats = WriteStats()
-        let rssBefore = Self.maxResidentBytes()
         let body = Artifacts.streamedFile(url, offset: 0, length: size)
         #expect(body.contentLength == size)
         try await body.write(CountingWriter(stats: stats))
-        let rssAfter = Self.maxResidentBytes()
 
+        // The assertions that pin streaming: every byte, in bounded chunks.
         #expect(stats.total == size)
         #expect(stats.maxChunk <= Artifacts.streamChunkBytes)
         #expect(stats.writes == size / Artifacts.streamChunkBytes)
         print("[#1592] streamed \(stats.total) bytes in \(stats.writes) writes, largest \(stats.maxChunk); "
-            + "peak RSS grew \((rssAfter - rssBefore) / 1024) KiB")
-        // Chunks must be freed as they go. Without the per-read autorelease
-        // pool, Darwin kept every chunk alive and peak RSS grew ~52 MB here;
-        // with it, ~1 MB. The bound leaves room for other suites running in
-        // parallel.
-        #expect(rssAfter - rssBefore < 32 * 1024 * 1024)
+            + "heap in use grew at most \(stats.maxHeapGrowth / 1024) KiB mid-stream")
+        #if canImport(Darwin)
+        // Chunks must also be *freed* as they go. Without the per-read
+        // autorelease pool every chunk stayed alive until the stream ended, so
+        // heap in use climbed past 50 MB by the last write. This samples bytes
+        // currently allocated (not the ru_maxrss high-water mark, which an
+        // earlier test can already have raised past any leak) at each write.
+        // The bound leaves room for suites allocating in parallel.
+        #expect(stats.maxHeapGrowth < 32 * 1024 * 1024)
+        #endif
 
         // A range streams just its slice.
         let slice = WriteStats()
@@ -270,24 +281,28 @@ struct ArtifactsRouteTests {
         #expect(slice.total == 300_000)
         #expect(slice.writes == 2)
     }
-
-    private static func maxResidentBytes() -> Int {
-        var usage = rusage()
-        #if os(Linux)
-        // Glibc imports RUSAGE_SELF as an enum; getrusage takes its Int32.
-        getrusage(__rusage_who_t(RUSAGE_SELF.rawValue), &usage)
-        return Int(usage.ru_maxrss) * 1024 // KiB on Linux
-        #else
-        getrusage(RUSAGE_SELF, &usage)
-        return Int(usage.ru_maxrss)        // bytes on macOS
-        #endif
-    }
 }
 
 private final class WriteStats: @unchecked Sendable {
     var total = 0
     var maxChunk = 0
     var writes = 0
+    /// Largest rise in heap bytes currently in use, from the first write to
+    /// any later one (Darwin; 0 elsewhere).
+    var maxHeapGrowth = 0
+    var heapBaseline: Int?
+}
+
+/// Bytes currently allocated across every malloc zone — a live figure that
+/// falls when memory is freed, unlike `ru_maxrss`.
+private func heapBytesInUse() -> Int? {
+    #if canImport(Darwin)
+    var stats = malloc_statistics_t()
+    malloc_zone_statistics(nil, &stats)
+    return Int(stats.size_in_use)
+    #else
+    return nil
+    #endif
 }
 
 private struct CountingWriter: ResponseBodyWriter {
@@ -296,6 +311,11 @@ private struct CountingWriter: ResponseBodyWriter {
         stats.total += buffer.readableBytes
         stats.maxChunk = max(stats.maxChunk, buffer.readableBytes)
         stats.writes += 1
+        if let now = heapBytesInUse() {
+            let base = stats.heapBaseline ?? now
+            stats.heapBaseline = base
+            stats.maxHeapGrowth = max(stats.maxHeapGrowth, now - base)
+        }
     }
     consuming func finish(_ trailingHeaders: HTTPFields?) async throws {}
 }
