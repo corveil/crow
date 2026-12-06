@@ -21,6 +21,21 @@ async function refreshArtifacts(id) {
   if (typeof refreshTuiRecordings === 'function') refreshTuiRecordings(id);
 }
 
+// Synchronous redraw for a session switch (#1594), called by selectSession
+// right after `selectedId` changes and before any RPC: the strip shows the new
+// session's cached artifacts, or hides when nothing is cached yet. On an actual
+// change of session the Recordings strip is emptied (it has no cache; its own
+// refresh repaints it) and an open lightbox closes — its image or video belongs
+// to the session being left. Re-selecting the current session leaves both.
+function showSelectedSessionStrips(previousId) {
+  renderArtifactsStrip();
+  if (previousId === selectedId) return;
+  const rec = document.getElementById('detail-recordings');
+  if (rec) { rec.innerHTML = ''; rec.classList.remove('has-recordings'); }
+  const box = document.getElementById('lightbox');
+  if (box && !box.hidden) closeLightbox();
+}
+
 // `files` (#1592) lists images and videos, each with a `kind`. A daemon from
 // before #1592 sends only `images`, so fall back to those as images.
 function artifactEntries(res) {

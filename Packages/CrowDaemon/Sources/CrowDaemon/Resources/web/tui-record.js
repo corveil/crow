@@ -277,6 +277,9 @@ async function refreshTuiRecordings(sessionId) {
     const res = await rpc('tui-record-list', { session_id: sessionId });
     rows = res.recordings || [];
   } catch (_) { rows = []; }
+  // A late answer for a session already left must not paint over the one on
+  // screen (#1594) — the same guard refreshArtifacts has.
+  if (sessionId !== selectedId) return;
   root.innerHTML = '';
   if (!rows.length) { root.classList.remove('has-recordings'); return; }
   root.classList.add('has-recordings');

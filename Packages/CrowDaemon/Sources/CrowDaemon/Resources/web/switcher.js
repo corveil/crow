@@ -594,7 +594,12 @@ async function selectSession(id, opts) {
   // rather than leaving the previous one on screen — otherwise Back leaves the
   // URL bare while T2 is shown, and reloading that same URL would land on T1.
   if (fromRoute && !pendingTerminalId) activeTerminal = null;
+  const previousId = selectedId;
   selectedId = id;
+  // #1594: swap the detail strips now, not after two round trips — the new
+  // session's cached artifacts (or none), and no recordings or lightbox left
+  // over from the session we just left.
+  showSelectedSessionStrips(previousId);
   selectedBoard = null;
   const app = document.getElementById('app');
   app.classList.add('has-selection');
@@ -607,7 +612,7 @@ async function selectSession(id, opts) {
   ensureTerminal();
   setTimeout(fitTerminal, 50); // detail pane just became visible (mobile) — refit
   if (typeof applyChatView === 'function') applyChatView();
+  refreshArtifacts(id); // in parallel with list-terminals (#1594)
   await refreshTerminals();
   refreshLive();
-  refreshArtifacts(id);
 }
