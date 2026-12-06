@@ -275,6 +275,57 @@ struct ForkRebaseTests {
         #expect(git(["status", "--porcelain"], in: r.work).out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
+    /// Review of #1591: the SSH rewrite reached the fetch but not the push, so
+    /// an SSH-only worktree fetched the fork over SSH and then pushed to its
+    /// HTTPS web URL, where it has no credentials. `insteadOf` maps both
+    /// GitHub URL shapes onto local paths — SSH to the real bare repos, HTTPS
+    /// to nothing — so the push succeeds only over the rewritten SSH URL, and
+    /// nothing touches the network.
+    @Test func anSSHOriginFetchesAndPushesTheForkOverSSH() async throws {
+        try #require(gitAvailable())
+        let root = (NSTemporaryDirectory() as NSString)
+            .appendingPathComponent("fork-ssh-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let sshRoot = (root as NSString).appendingPathComponent("ssh")
+        let origin = (sshRoot as NSString).appendingPathComponent("upstream/project.git")
+        let fork = (sshRoot as NSString).appendingPathComponent("contributor/project.git")
+        let work = (root as NSString).appendingPathComponent("work")
+        try FileManager.default.createDirectory(atPath: sshRoot, withIntermediateDirectories: true)
+        #expect(git(["init", "--bare", "-b", "main", origin]).code == 0)
+        #expect(git(["init", "--bare", "-b", "main", fork]).code == 0)
+        #expect(git(["clone", origin, work]).code == 0)
+
+        git(["config", "url.\(sshRoot)/.insteadOf", "git@github.com:"], in: work)
+        git(["config", "url.\(root)/no-https-credentials/.insteadOf", "https://github.com/"], in: work)
+        git(["remote", "set-url", "origin", "git@github.com:upstream/project.git"], in: work)
+
+        write((work as NSString).appendingPathComponent("base.txt"), "base\n")
+        git(["add", "."], in: work)
+        git(["commit", "-m", "base"], in: work)
+        #expect(git(["push", "-u", "origin", "main"], in: work).code == 0)
+        git(["switch", "-c", "feature"], in: work)
+        write((work as NSString).appendingPathComponent("feature.txt"), "feature\n")
+        git(["add", "."], in: work)
+        git(["commit", "-m", "feature change"], in: work)
+        #expect(git(["push", "git@github.com:contributor/project.git", "feature"], in: work).code == 0)
+
+        git(["switch", "main"], in: work)
+        write((work as NSString).appendingPathComponent("other.txt"), "other\n")
+        git(["add", "."], in: work)
+        git(["commit", "-m", "main moves on"], in: work)
+        #expect(git(["push", "origin", "main"], in: work).code == 0)
+        git(["switch", "feature"], in: work)
+
+        // What GitHub reports: the fork's HTTPS web URL.
+        let head = HeadRemote.fork(
+            url: "https://github.com/contributor/project", nameWithOwner: "contributor/project",
+            expectedOid: sha("feature", in: fork))
+        let outcome = await GitManager().rebaseOntoBase(
+            worktreePath: work, branch: "feature", baseBranch: "main", head: head)
+        #expect(outcome == .rebasedAndPushed)
+        #expect(sha("feature", in: fork) == sha("HEAD", in: work))
+    }
+
     // MARK: - Push argv (the lease)
 
     @Test func forkPushTargetsTheForkURLWithAnExplicitLease() {
@@ -318,6 +369,15 @@ struct ForkRebaseTests {
             "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."))
         #expect(!GitManager.isPushPermissionDenied(stderr:
             "fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com"))
+        // Review of #1591: a bare 403 is not "not yours". GitHub answers 403
+        // when SAML SSO needs re-authorizing, which the operator can fix, so it
+        // must keep retrying rather than latch as a silent skip.
+        #expect(!GitManager.isPushPermissionDenied(stderr:
+            "remote: The 'acme' organization has enabled or enforced SAML SSO. To access\n"
+            + "remote: this repository, you must re-authorize the OAuth Application.\n"
+            + "fatal: unable to access 'https://github.com/acme/y/': The requested URL returned error: 403"))
+        #expect(!GitManager.isPushPermissionDenied(stderr:
+            "fatal: unable to access 'https://github.com/x/y/': The requested URL returned error: 403"))
     }
 
     @Test func forkURLFollowsOriginsTransport() {

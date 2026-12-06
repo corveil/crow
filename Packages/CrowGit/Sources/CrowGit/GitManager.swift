@@ -122,6 +122,7 @@ public actor GitManager {
         baseBranch: String,
         head: HeadRemote = .origin
     ) async -> BaseBehindState {
+        let head = await resolvingForkURL(worktreePath: worktreePath, head: head)
         do {
             let headRef = try await fetchBaseAndHead(
                 worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head)
@@ -189,6 +190,8 @@ public actor GitManager {
         baseBranch: String,
         head: HeadRemote = .origin
     ) async -> RebaseOutcome {
+        // Resolved once: the push below must use the URL the fetch used.
+        let head = await resolvingForkURL(worktreePath: worktreePath, head: head)
         do {
             // Refuse to touch a worktree with uncommitted changes.
             let status = try await run(["git", "-C", worktreePath, "status", "--porcelain"])
@@ -381,14 +384,17 @@ public actor GitManager {
     /// Whether a rejected push was refused for permissions — not ours to
     /// write — rather than for a lease, a hook or the network.
     ///
-    /// `Permission denied (publickey)` is deliberately *not* a match: that is
-    /// SSH authentication failing, which is the operator's to fix and keeps
-    /// the ordinary retry behaviour.
+    /// Only the host's own "not yours to write" wording matches: GitHub's
+    /// `Permission to <repo> denied to <user>` and GitLab's `You are not
+    /// allowed to push`. A bare HTTP 403 is deliberately *not* a match —
+    /// GitHub also answers 403 for SAML SSO that needs re-authorizing, which
+    /// the operator can fix — and neither is `Permission denied (publickey)`,
+    /// SSH authentication failing. Those stay `.failed`, keeping the ordinary
+    /// retry and, if they persist, the stuck notification.
     static func isPushPermissionDenied(stderr: String) -> Bool {
         let s = stderr.lowercased()
         if s.contains("permission denied (publickey") { return false }
         return (s.contains("permission to ") && s.contains(" denied"))
-            || s.contains("the requested url returned error: 403")
             || s.contains("you are not allowed to push")
     }
 
@@ -429,9 +435,25 @@ public actor GitManager {
         return comps.string ?? headRepoURL
     }
 
+    /// `head` with a fork's URL replaced by the one to actually use, per
+    /// `forkURL(originURL:headRepoURL:headRepoNameWithOwner:)`. Resolved once
+    /// per operation so the fetch and the push go to the same URL: an SSH-only
+    /// worktree that fetched over SSH must not then push over HTTPS.
+    private func resolvingForkURL(worktreePath: String, head: HeadRemote) async -> HeadRemote {
+        guard case .fork(let url, let nameWithOwner, let expectedOid) = head else { return head }
+        // The URL as configured, not `remote get-url`, which expands
+        // `url.<base>.insteadOf`: the transport to match is the one the user
+        // wrote, and git applies the same rewrite to the fork URL anyway.
+        let originURL = (try? await run(["git", "-C", worktreePath, "config", "--get", "remote.origin.url"])) ?? ""
+        return .fork(
+            url: Self.forkURL(originURL: originURL, headRepoURL: url, headRepoNameWithOwner: nameWithOwner),
+            nameWithOwner: nameWithOwner, expectedOid: expectedOid)
+    }
+
     /// Fetch `origin/<baseBranch>` and the PR head, returning the ref that now
     /// names the head: `origin/<branch>` for a same-repo PR, or
-    /// `forkHeadRef(branch:)` for a fork.
+    /// `forkHeadRef(branch:)` for a fork. A fork's URL must already be
+    /// resolved by `resolvingForkURL`.
     ///
     /// When the head fetch fails, asks the remote whether the branch exists at
     /// all (`ls-remote --exit-code` exits 2 for "no matching ref"), and throws
@@ -450,11 +472,8 @@ public actor GitManager {
                 throw error
             }
             return "origin/\(branch)"
-        case .fork(let url, let nameWithOwner, _):
+        case .fork(let fetchURL, let nameWithOwner, _):
             _ = try await run(["git", "-C", worktreePath, "fetch", "origin", baseBranch])
-            let originURL = (try? await run(["git", "-C", worktreePath, "remote", "get-url", "origin"])) ?? ""
-            let fetchURL = Self.forkURL(
-                originURL: originURL, headRepoURL: url, headRepoNameWithOwner: nameWithOwner)
             let ref = Self.forkHeadRef(branch: branch)
             do {
                 _ = try await run([

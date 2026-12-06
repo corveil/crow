@@ -327,13 +327,15 @@ final class AutoRebaseController {
     /// pushed. Pure so the policy is unit-testable without an `IssueTracker`.
     nonisolated static func crossRepoRebaseSkipReason(pr: ViewerPR) -> String? {
         guard pr.isCrossRepository else { return nil }
+        // Checked first, whatever GitHub says: GitHub reports no head
+        // repository once the fork is deleted, and GitLab names it only by id
+        // (and never populates the merge state). Without a URL there is
+        // nowhere to fetch the head from — and `origin` is the one place it is
+        // known not to be.
+        guard !pr.headRepoURL.isEmpty else { return "fork-head-repository-unknown" }
         guard pr.mergeable == "CONFLICTING" || pr.mergeStateStatus == "BEHIND" else {
             return "fork-pr-rebase-not-required"
         }
-        // GitHub reports no head repository once the fork is deleted, and
-        // GitLab names it only by id. Without a URL there is nowhere to fetch
-        // the head from — and `origin` is the one place it is known not to be.
-        guard !pr.headRepoURL.isEmpty else { return "fork-head-repository-unknown" }
         return nil
     }
 

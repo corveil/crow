@@ -211,7 +211,9 @@ Crow now reads where the head lives (`isCrossRepository` and `headRepository` on
   shows `skipped:fork-pr-rebase-not-required` once per head and GitHub state.
 - **Fetches the head from the fork, by URL.** No remote is added to your worktree: the head
   is fetched into `refs/crow/fork-heads/<branch>`, and the base still comes from `origin`.
-  When `origin` uses SSH on the same host, the fork is reached over SSH too.
+  When `origin` uses SSH on the same host, the fork is fetched and pushed over SSH too. An
+  SSH host alias (`git@github.com-work:…`) doesn't match, so that fork uses its HTTPS URL
+  and needs HTTPS credentials to push.
 - **Pushes to the fork, never to `origin`**, as `HEAD:refs/heads/<branch>` with an explicit
   lease, `--force-with-lease=refs/heads/<branch>:<fetched head>`. If the PR reports a different
   head than the fork serves, nothing is rewritten.
@@ -221,11 +223,15 @@ they don't count toward the retry budget and never raise **Rebase Stuck**.
 
 - `skipped:head-ref-missing`: the branch doesn't exist on the remote that should hold it
   (`git ls-remote --exit-code` says so; an unreachable remote still retries as before).
-- `skipped:push-not-permitted`: the remote refused the push for permissions, as when the
-  fork isn't yours. The local branch is reset to the head it was rebased from.
+- `skipped:push-not-permitted`: the host said the push isn't yours to make (GitHub's
+  `Permission to … denied`, GitLab's `You are not allowed to push`), as when the fork isn't
+  yours. The local branch is reset to the head it was rebased from. A bare HTTP 403, such as
+  a SAML SSO authorization GitHub wants renewed, is not this: it retries like any other auth
+  failure.
 
-A fork PR whose head repository is unknown (a deleted fork, or a GitLab MR, whose source
-project comes only as an id) logs `skipped:fork-head-repository-unknown`.
+A fork PR whose head repository is unknown (a deleted fork, or any GitLab fork MR, whose
+source project comes only as an id) logs `skipped:fork-head-repository-unknown`, whatever
+its merge state.
 
 ### Context compaction
 

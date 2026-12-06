@@ -102,6 +102,11 @@ struct IssueTrackerAutoRebaseForkTests {
         let pr = Self.forkPR(mergeable: "CONFLICTING", headRepoNameWithOwner: "", headRepoURL: "")
         #expect(AutoRebaseController.crossRepoRebaseSkipReason(pr: pr) == "fork-head-repository-unknown")
         #expect(AutoRebaseController.headRemote(for: pr) == .origin)
+        // Whatever the merge state: GitLab never populates it, so a GitLab fork
+        // MR is `UNKNOWN`/`UNKNOWN` and must still name the real reason.
+        let gitLabShape = Self.forkPR(mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN",
+                                      headRepoNameWithOwner: "", headRepoURL: "")
+        #expect(AutoRebaseController.crossRepoRebaseSkipReason(pr: gitLabShape) == "fork-head-repository-unknown")
     }
 
     @Test func sameRepoPRsKeepTodaysPolicy() {
