@@ -235,6 +235,7 @@ public struct GitHubCodeBackend: CodeBackend {
                 pullRequest(number: $num\(i)) {
                   number url state mergeable mergeStateStatus reviewDecision isDraft
                   headRefName headRefOid baseRefName
+                  isCrossRepository headRepository { nameWithOwner url }
                   mergeCommit { oid }
                   repository { nameWithOwner autoMergeAllowed }
                   labels(first: 20) { nodes { name color } }

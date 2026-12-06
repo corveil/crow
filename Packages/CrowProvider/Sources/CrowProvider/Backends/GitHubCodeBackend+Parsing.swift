@@ -138,6 +138,7 @@ extension GitHubCodeBackend {
         pullRequests(first: 50, states: [OPEN], orderBy: {field: UPDATED_AT, direction: DESC}) {
           nodes {
             id number url state mergeable mergeStateStatus reviewDecision isDraft headRefName headRefOid baseRefName
+            isCrossRepository headRepository { nameWithOwner url }
             repository { nameWithOwner autoMergeAllowed }
             labels(first: 20) { nodes { name color } }
             closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
@@ -478,6 +479,13 @@ extension GitHubCodeBackend {
         // (#888). Same manual cast as `repoName` above — `repository` is a plain
         // object, not a connection, so `LenientJSON.nodes` (#896) doesn't apply.
         let repoAutoMergeAllowed = (node["repository"] as? [String: Any])?["autoMergeAllowed"] as? Bool
+        // Where the head branch lives (#1590). `headRepository` is null when the
+        // fork was deleted, so both strings stay empty and auto-rebase skips the
+        // PR rather than fetching a branch from `origin` that isn't there.
+        let isCrossRepository = (node["isCrossRepository"] as? Bool) ?? false
+        let headRepository = node["headRepository"] as? [String: Any]
+        let headRepoNameWithOwner = (headRepository?["nameWithOwner"] as? String) ?? ""
+        let headRepoURL = (headRepository?["url"] as? String) ?? ""
         let labels = LenientJSON.nodes(node, "labels")
             .compactMap { labelNode -> LabelInfo? in
                 guard let name = labelNode["name"] as? String else { return nil }
@@ -669,7 +677,10 @@ extension GitHubCodeBackend {
             ciGatePresent: ciGatePresent,
             anyCheckPending: anyCheckPending,
             hasNonGateTerminalNonSuccess: hasNonGateTerminalNonSuccess,
-            reviewingBy: reviewingBy(from: node, labels: labels)
+            reviewingBy: reviewingBy(from: node, labels: labels),
+            isCrossRepository: isCrossRepository,
+            headRepoNameWithOwner: headRepoNameWithOwner,
+            headRepoURL: headRepoURL
         )
     }
 
