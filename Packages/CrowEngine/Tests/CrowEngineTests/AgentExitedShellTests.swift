@@ -46,9 +46,9 @@ struct AgentExitedShellTests {
         }
     }
 
-    func fixture() -> Fixture {
+    func fixture(agent: AgentKind = .codex) -> Fixture {
         let appState = AppState()
-        let session = Session(name: "work", kind: .work, agentKind: .codex)
+        let session = Session(name: "work", kind: .work, agentKind: agent)
         appState.sessions = [session]
         let terminal = SessionTerminal(sessionID: session.id, name: "Codex", cwd: "/work", isManaged: true)
         appState.terminals[session.id] = [terminal]
@@ -117,8 +117,7 @@ struct AgentExitedShellTests {
         f.pane.command = "zsh"
         f.coordinator.handle([f.transition(.checksFailing, pr: 1)])
         #expect(f.coordinator.releaseNextHeld(sessionID: f.session.id) == false)
-        #expect(f.coordinator.releaseNextHeld(
-            sessionID: f.session.id, reason: .agentExited, trackInFlight: false) == false)
+        #expect(f.coordinator.releaseNextHeld(sessionID: f.session.id, reason: .agentExited) == false)
         // A prompt held for the usage limit is re-checked the same way.
         f.coordinator.hold(.init(key: "limit", text: "x\n", heldAt: f.pane.now), sessionID: f.session.id)
         #expect(f.coordinator.releaseNextHeld(sessionID: f.session.id, reason: .usageLimit) == false)
@@ -214,9 +213,9 @@ struct AgentExitedShellTests {
         #expect(f.pane.delivered.isEmpty, "nothing typed: no automatic relaunch")
     }
 
-    @Test("A relaunched agent clears the mark, and held prompts go out one per idle")
+    @Test("A relaunched agent clears the mark; held prompts go out one at a time, each once the last was taken and the agent is idle")
     func relaunchReleasesHeldPrompts() {
-        let f = fixture()
+        let f = fixture(agent: .claudeCode)
         f.pane.command = "zsh"
         f.coordinator.handle([f.transition(.checksFailing, pr: 1), f.transition(.checksFailing, pr: 2)])
         #expect(f.coordinator.held[f.session.id]?.count == 2)
@@ -224,7 +223,7 @@ struct AgentExitedShellTests {
         // Relaunch: starting until its first hook, so nothing goes out yet.
         f.appState.noteAgentLaunch(sessionID: f.session.id)
         f.appState.hookState(for: f.session.id).agentLaunchedAt = f.pane.now
-        f.pane.command = "codex"
+        f.pane.command = "claude"
         f.monitor.tick()
         #expect(f.appState.agentExitedTerminals.isEmpty)
         #expect(f.pane.delivered.isEmpty)
@@ -237,15 +236,96 @@ struct AgentExitedShellTests {
         f.monitor.tick()
         #expect(f.pane.delivered.count == 1)
         #expect(f.coordinator.held[f.session.id]?.count == 1)
+        #expect(f.coordinator.inFlightDeliveredAt(sessionID: f.session.id) != nil, "in flight until taken")
 
-        // The agent took it and is working: the next waits.
+        // Idle but not taken yet: the next waits.
+        f.pane.now += 1
+        f.monitor.tick()
+        #expect(f.pane.delivered.count == 1)
+
+        // The agent took it (a prompt submit after the delivery) and is working.
+        hook.lastPromptAt = f.pane.now
         hook.activityState = .working
         f.monitor.tick()
+        #expect(f.coordinator.inFlightDeliveredAt(sessionID: f.session.id) == nil)
         #expect(f.pane.delivered.count == 1)
         hook.activityState = .idle
         f.monitor.tick()
         #expect(f.pane.delivered.count == 2)
         #expect(f.coordinator.held[f.session.id] == nil)
+    }
+
+    @Test("A delivery the agent never acknowledges is given up on, not re-sent")
+    func unacknowledgedDeliveryAbandoned() {
+        let f = fixture(agent: .claudeCode)
+        f.pane.command = "zsh"
+        f.coordinator.handle([f.transition(.checksFailing, pr: 1), f.transition(.checksFailing, pr: 2)])
+        f.pane.command = "claude"
+        f.monitor.tick()
+        #expect(f.pane.delivered.count == 1)
+        f.pane.now += AgentExitMonitor.abandonAfter
+        f.monitor.tick()  // abandons the first, sends the second
+        #expect(f.pane.delivered.count == 2)
+        #expect(f.pane.delivered[0] != f.pane.delivered[1])
+    }
+
+    // MARK: - Sharing the queue with UsageLimitMonitor (review)
+
+    private func usageLimitMonitor(_ f: Fixture, paneText: String? = "") -> UsageLimitMonitor {
+        UsageLimitMonitor(
+            appState: f.appState, autoRespond: f.coordinator,
+            io: .init(
+                rolloutPath: { _ in nil }, readTail: { _ in nil },
+                capture: { _ in paneText }, sendKeys: { _, _ in },
+                now: { f.pane.now }, timeZone: TimeZone(identifier: "UTC")!))
+    }
+
+    @Test("UsageLimitMonitor keeps a non-Codex session's agent-exit holds and drops only its usage-limit ones")
+    func usageLimitMonitorKeepsExitHolds() {
+        let f = fixture(agent: .claudeCode)
+        f.pane.command = "zsh"
+        f.coordinator.handle([f.transition(.checksFailing, pr: 1)])
+        f.coordinator.hold(.init(key: "limit", text: "x\n", heldAt: f.pane.now), sessionID: f.session.id)
+        usageLimitMonitor(f).tick()
+        #expect(f.coordinator.held[f.session.id]?.map(\.reason) == [.agentExited])
+        #expect(f.pane.delivered.isEmpty)
+    }
+
+    @Test("UsageLimitMonitor drops everything held for a session that is gone")
+    func usageLimitMonitorDropsGoneSessions() {
+        let f = fixture(agent: .claudeCode)
+        f.pane.command = "zsh"
+        f.coordinator.handle([f.transition(.checksFailing, pr: 1)])
+        f.appState.sessions[0].status = .completed
+        usageLimitMonitor(f).tick()
+        #expect(f.coordinator.held[f.session.id] == nil)
+    }
+
+    @Test("UsageLimitMonitor never releases an agent-exit hold on Codex, even with the limit clear")
+    func usageLimitMonitorLeavesExitHoldsToTheExitMonitor() {
+        let f = fixture(agent: .codex)
+        f.pane.command = "zsh"
+        f.coordinator.handle([f.transition(.checksFailing, pr: 1)])
+        // The agent is back, but the exit mark is still set and the composer
+        // hasn't settled: the exit monitor would wait.
+        f.pane.command = "codex"
+        f.appState.hookState(for: f.session.id).agentAnnouncedAt = f.pane.now
+        usageLimitMonitor(f).tick()  // an empty pane reads as "limit clear"
+        #expect(f.pane.delivered.isEmpty)
+        #expect(f.coordinator.held[f.session.id]?.count == 1)
+    }
+
+    @Test("A prompt released after an exit that hits the usage limit is requeued, as a usage-limit hold")
+    func exitReleaseRequeuedOnLimit() {
+        let f = fixture(agent: .codex)
+        f.pane.command = "zsh"
+        f.coordinator.handle([f.transition(.checksFailing, pr: 1)])
+        f.pane.command = "codex"
+        f.monitor.tick()
+        #expect(f.pane.delivered.count == 1)
+        #expect(f.coordinator.inFlightReason(sessionID: f.session.id) == .agentExited)
+        f.coordinator.requeueInFlight(sessionID: f.session.id)
+        #expect(f.coordinator.held[f.session.id]?.map(\.reason) == [.usageLimit])
     }
 
     @Test("Completed sessions and Managers are not watched")
@@ -446,6 +526,47 @@ struct SendIntoShellTests {
         #expect(f.pane.received.count == 1)
         #expect(f.appState.terminals[f.session.id]?.first?.launchedAgentKind == .claudeCode)
         #expect(f.appState.sessions[0].launchedGateway?.agentKind == .claudeCode)
+    }
+
+    @Test("Prose that starts with an agent's name is refused at a shell, backticks and all")
+    func proseStartingWithAgentRefused() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        for text in ["claude the failure is in `swift test`\n", "claude fix it\n", "claude --continue; rm -rf x\n",
+                     "claude $(whoami)\n", "claude --continue && echo hi\n"] {
+            do {
+                _ = try await send(f, text)
+                Issue.record("expected a refusal for \(text)")
+            } catch {
+                #expect("\(error)".contains("--allow-shell"))
+            }
+        }
+        #expect(f.pane.received.isEmpty)
+        #expect(f.appState.sessions[0].launchedGateway == nil)
+    }
+
+    @Test("What counts as a bare launch")
+    func bareLaunch() {
+        let claude = ClaudeCodeAgent()
+        for ok in ["claude --continue", "claude --continue\n", "claude", "/opt/bin/claude --resume abc-123",
+                   "claude resume", "export ANTHROPIC_BASE_URL='https://gw.example' && claude --continue",
+                   "FOO=bar && claude -c"] {
+            #expect(EngineSendPaneGuard.isBareLaunch(ok, agent: claude), "\(ok)")
+        }
+        for bad in ["claude the failure is in `swift test`", "claude fix the bug", "claude --continue\nls",
+                    "claude --continue | tee x", "claude > out", "claude 'hi'", "echo claude",
+                    "export X=$(id) && claude", "claude --continue && rm -rf x", "claudette --continue"] {
+            #expect(!EngineSendPaneGuard.isBareLaunch(bad, agent: claude), "\(bad)")
+        }
+    }
+
+    @Test("allow_shell still prepares a launch line too complex to pass as bare")
+    func allowShellPreparesComplexLaunch() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        _ = try await send(f, "claude --continue 2>/dev/null\n", allowShell: true)
+        #expect(f.pane.received.count == 1)
+        #expect(f.appState.terminals[f.session.id]?.first?.launchedAgentKind == .claudeCode)
     }
 
     @Test("Launch text into a pane an agent owns goes in as plain text, not as a launch")

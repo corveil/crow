@@ -25,7 +25,10 @@ public enum AgentExitReason: String, Sendable, Equatable {
 /// per work-session agent terminal:
 ///
 /// - **an agent owns the pane**: clears any exit mark, and once the agent is
-///   idle lets one prompt that auto-respond held for the exit go out;
+///   idle lets one prompt that auto-respond held for the exit go out. It stays
+///   in flight until the agent takes it: on Codex ``UsageLimitMonitor``
+///   settles it (and requeues it if the turn hits the usage limit); on other
+///   harnesses this monitor does;
 /// - **a shell, after a launch that hasn't announced itself**: waits
 ///   ``relaunchTimeout`` from the launch, then marks the terminal exited and
 ///   notifies. It never relaunches on its own: Codex's update-and-exit would
@@ -175,15 +178,37 @@ public final class AgentExitMonitor {
         if announce { onAgentExited?(session.id, terminal, reason) }
     }
 
+    /// A delivered prompt the agent never acknowledged is given up on (not
+    /// re-sent: a second paste could double it) after this.
+    static let abandonAfter: TimeInterval = UsageLimitMonitor.abandonAfter
+
     /// Let one prompt held for the exit out, once the agent is back and idle.
-    /// One per pass: the next waits until the agent is idle again.
+    /// One at a time: the next waits until the agent took this one and is
+    /// idle again.
     private func releaseHeld(session: Session, paneCommands: [UUID: String], now: Date) {
-        guard let autoRespond,
-              autoRespond.hasHeldPrompts(sessionID: session.id, reason: .agentExited) else { return }
+        guard let autoRespond else { return }
+        settleInFlight(session: session, autoRespond: autoRespond, now: now)
+        guard autoRespond.hasHeldPrompts(sessionID: session.id, reason: .agentExited),
+              autoRespond.inFlightDeliveredAt(sessionID: session.id) == nil else { return }
         let state = AgentReadiness.state(
             AgentStateReport.inputs(for: session, appState: appState, paneCommands: paneCommands), now: now)
         guard state == .idle else { return }
-        autoRespond.releaseNextHeld(
-            sessionID: session.id, now: now, reason: .agentExited, trackInFlight: false)
+        autoRespond.releaseNextHeld(sessionID: session.id, now: now, reason: .agentExited)
+    }
+
+    /// Settle a prompt this monitor released, on a harness
+    /// ``UsageLimitMonitor`` doesn't watch: taken once the agent shows a
+    /// prompt submit after the delivery, given up on after ``abandonAfter``.
+    private func settleInFlight(session: Session, autoRespond: AutoRespondCoordinator, now: Date) {
+        guard session.agentKind != .codex,
+              autoRespond.inFlightReason(sessionID: session.id) == .agentExited,
+              let deliveredAt = autoRespond.inFlightDeliveredAt(sessionID: session.id) else { return }
+        if let prompted = appState.existingHookState(for: session.id)?.lastPromptAt, prompted >= deliveredAt {
+            autoRespond.confirmInFlight(sessionID: session.id)
+        } else if now.timeIntervalSince(deliveredAt) >= Self.abandonAfter {
+            autoRespond.abandonInFlight(
+                sessionID: session.id,
+                reason: "the agent never acknowledged it within \(Int(Self.abandonAfter / 60)) minutes")
+        }
     }
 }

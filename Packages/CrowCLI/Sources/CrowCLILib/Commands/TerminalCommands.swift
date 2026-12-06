@@ -160,8 +160,8 @@ public struct Send: ParsableCommand {
             warning on stderr; the text is still sent and stdout is unchanged. \
             Text for a session's agent terminal is refused when the agent has exited and its \
             pane is back at a shell, since the shell would run it as a command; relaunch the \
-            agent, or pass --allow-shell to type into the shell anyway. An agent launch \
-            (e.g. "claude --continue") is always allowed into a shell.
+            agent, or pass --allow-shell to type into the shell anyway. A bare agent launch \
+            (e.g. "claude --continue": the binary and its flags, nothing else) is allowed into a shell.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Option(name: .long, help: "Terminal UUID") var terminal: String

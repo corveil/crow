@@ -343,14 +343,12 @@ public final class AutoRespondCoordinator {
     /// settles it. Returns false (and keeps it held) when there's nothing to
     /// send, a prompt is already in flight, or the terminal can't take it.
     ///
-    /// `reason` limits it to prompts held for that reason. `trackInFlight`
-    /// false sends without waiting for the usage-limit monitor to settle it:
-    /// ``AgentExitMonitor`` paces its releases by the agent going idle again.
-    /// Either way the pane is read first, and a prompt is never typed into a
-    /// shell (CROW-1540).
+    /// `reason` limits it to prompts held for that reason: each monitor
+    /// releases only its own (CROW-1540). The pane is read first, and a prompt
+    /// is never typed into a shell.
     @discardableResult
     public func releaseNextHeld(
-        sessionID: UUID, now: Date = Date(), reason: HoldReason? = nil, trackInFlight: Bool = true
+        sessionID: UUID, now: Date = Date(), reason: HoldReason? = nil
     ) -> Bool {
         guard inFlight[sessionID] == nil, var queue = held[sessionID],
               let index = queue.firstIndex(where: { reason == nil || $0.reason == reason }) else { return false }
@@ -372,11 +370,7 @@ public final class AutoRespondCoordinator {
         }
         queue.remove(at: index)
         held[sessionID] = queue.isEmpty ? nil : queue
-        if trackInFlight {
-            inFlight[sessionID] = (next, now)
-        } else if let headSha = next.reReviewHeadSha {
-            recordReReviewAnchor(headSha, sessionID: sessionID)
-        }
+        inFlight[sessionID] = (next, now)
         CrowLog.info("[AutoRespond] Delivered held \(next.key) (\(next.reason.rawValue)) to session \(sessionID.uuidString) (\(queue.count) still held)")
         return true
     }
@@ -402,7 +396,12 @@ public final class AutoRespondCoordinator {
         guard let flight = inFlight.removeValue(forKey: sessionID) else { return }
         var queue = held[sessionID] ?? []
         if !queue.contains(where: { $0.key == flight.prompt.key }) {
-            queue.insert(flight.prompt, at: 0)
+            // Held for the limit now, whatever held it first: a prompt
+            // released after an agent exit that hits the limit waits for the
+            // reset like any other (CROW-1540).
+            var prompt = flight.prompt
+            prompt.reason = .usageLimit
+            queue.insert(prompt, at: 0)
         }
         held[sessionID] = queue
         CrowLog.info("[AutoRespond] Held \(flight.prompt.key) for session \(sessionID.uuidString) hit the usage limit again; holding it")
@@ -415,10 +414,22 @@ public final class AutoRespondCoordinator {
         CrowLog.info("[AutoRespond] Not re-sending held \(flight.prompt.key) for session \(sessionID.uuidString): \(reason)")
     }
 
-    /// Forget everything held for a session that no longer exists.
-    public func dropHeld(sessionID: UUID) {
-        held[sessionID] = nil
-        inFlight[sessionID] = nil
+    /// Forget everything held for a session that no longer exists, or only
+    /// what was held for `reason`.
+    public func dropHeld(sessionID: UUID, reason: HoldReason? = nil) {
+        guard let reason else {
+            held[sessionID] = nil
+            inFlight[sessionID] = nil
+            return
+        }
+        let kept = (held[sessionID] ?? []).filter { $0.reason != reason }
+        held[sessionID] = kept.isEmpty ? nil : kept
+        if inFlight[sessionID]?.prompt.reason == reason { inFlight[sessionID] = nil }
+    }
+
+    /// The reason the in-flight prompt was held, if one is in flight.
+    public func inFlightReason(sessionID: UUID) -> HoldReason? {
+        inFlight[sessionID]?.prompt.reason
     }
 
     /// Sessions with anything held or in flight.
