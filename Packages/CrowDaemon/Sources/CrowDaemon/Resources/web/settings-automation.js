@@ -98,8 +98,16 @@
       'Types a "read the review and address it" prompt into the session terminal.'));
     body.appendChild(S.toggleField('Respond to failed CI checks', S.cfg.autoRespond, 'respondToFailedChecks',
       'Types a "read the CI logs and fix it" prompt into the session terminal. Off by default.'));
-    body.appendChild(S.toggleField('Auto-rebase onto base and resolve conflicts', S.cfg.autoRespond, 'autoRebaseAndResolveConflicts',
-      'Rebases a behind/conflicting Crow-authored PR onto base and force-pushes (--force-with-lease). Off by default.'));
+    body.appendChild(S.toggleField('Auto-update behind PRs and resolve conflicts', S.cfg.autoRespond, 'autoRebaseAndResolveConflicts',
+      'Brings a behind or conflicting Crow-authored PR up to date with its base, using the update strategy below, and asks the agent to resolve any conflicts. Off by default.'));
+    // CROW-1544. A workspace can override this in Settings → Workspaces.
+    if (!S.cfg.autoRespond.prUpdateStrategy) S.cfg.autoRespond.prUpdateStrategy = 'rebase';
+    body.appendChild(S.selectField('PR update strategy', S.cfg.autoRespond, 'prUpdateStrategy', [
+      ['rebase', 'Rebase and force-push (--force-with-lease)'],
+      ['merge', 'Merge the base in, never force-push'],
+    ], { help: 'How a behind or conflicting PR is updated, by auto-update and in the prompt that asks the agent to fix conflicts. '
+      + 'Merge never rewrites history: a PR that is only behind is updated with GitHub\'s Update branch, and conflicts are merged '
+      + 'and pushed normally. Use it where a reviewed branch must not be force-pushed. A workspace\'s own setting wins.' }));
     body.appendChild(S.toggleField('Re-request review once changes are addressed', S.cfg.autoRespond, 'autoReRequestReview',
       'Re-adds the reviewers who requested changes once the fix lands, so the PR goes back on their queue instead of stalling.'));
 

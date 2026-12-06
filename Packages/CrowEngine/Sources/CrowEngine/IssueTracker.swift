@@ -111,6 +111,13 @@ public final class IssueTracker {
     /// (CROW-318, moved into AutoRespondSettings by CROW-551).
     public var autoRebaseAndResolveConflictsProvider: () -> Bool = { false }
 
+    /// How auto-rebase brings this session's PR up to date (CROW-1544): the
+    /// session's workspace override, else the global
+    /// `AutoRespondSettings.prUpdateStrategy`. Read on every attempt so a
+    /// Settings edit applies to the next one. Defaults to `.rebase`, the
+    /// behaviour before the setting existed.
+    public var prUpdateStrategyProvider: (Session) -> PRUpdateStrategy = { _ in .rebase }
+
     /// Reads the latest `AutoRespondSettings.respondToChangesRequested`
     /// snapshot on every poll. Gates the stateless "needs refine" emission
     /// (CROW-508) — when the user has opted out, we suppress both the
@@ -126,8 +133,9 @@ public final class IssueTracker {
     /// reason `wireTrackerAutomations` runs unconditionally.
     public var autoReRequestReviewProvider: () -> Bool = { false }
 
-    /// Fires after Crow rebased a PR branch and force-pushed it. Wired in
-    /// AppDelegate to post a notification.
+    /// Fires after Crow updated a PR branch from its base and pushed it:
+    /// rebased and force-pushed, or, in `.merge` mode, merged and pushed
+    /// without force (CROW-1544). Wired by the daemon to post a notification.
     public var onAutoRebasePushed: ((UUID, String, Int) -> Void)?
 
     /// Fires when an auto-rebase hit conflicts that need a human/Claude.

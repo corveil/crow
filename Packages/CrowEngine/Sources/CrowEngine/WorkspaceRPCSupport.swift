@@ -44,9 +44,10 @@ public enum WorkspaceRPC {
         "jira_site", "jira_project_key", "jira_jql", "jira_status_map",
         "custom_instructions", "review_instructions", "session_env",
         "always_include", "auto_review_repos", "exclude_review_repos",
-        "review_blocking_severities", "upload_session_logs",
+        "review_blocking_severities", "upload_session_logs", "pr_update_strategy",
         "clear_always_include", "clear_auto_review_repos", "clear_exclude_review_repos",
         "clear_jira_status_map", "clear_session_env", "clear_review_blocking_severities",
+        "clear_pr_update_strategy",
     ]
 
     /// Whether the params name at least one field to write. A `clear_*` sent as
@@ -422,6 +423,14 @@ public enum WorkspaceRPC {
             workspace.uploadSessionLogs = upload
         }
 
+        // Per-workspace PR update strategy (CROW-1544). Clearing removes the
+        // override, so the workspace follows `autoRespond.prUpdateStrategy`
+        // again; a value pins it. Strict on write: a typo is an error.
+        if try flag(params, "clear_pr_update_strategy") { workspace.prUpdateStrategy = nil }
+        if let strategy = try SettingsRPC.patchPRUpdateStrategy(params, "pr_update_strategy") {
+            workspace.prUpdateStrategy = strategy
+        }
+
         try validateCoherence(workspace, params: params)
         return workspace != before
     }
@@ -526,6 +535,9 @@ public enum WorkspaceRPC {
             workspace.effectiveReviewBlockingSeverities.map { .string($0.rawValue) })
         object["review_blocking_severities_explicit"] = .bool(workspace.reviewBlockingSeverities != nil)
         object["upload_session_logs"] = .bool(workspace.uploadSessionLogs)
+        // The override only (CROW-1544): null means "follows the global
+        // `auto_respond.pr_update_strategy`", which `automation get` reports.
+        object["pr_update_strategy"] = workspace.prUpdateStrategy.map { .string($0.rawValue) } ?? .null
         return .object(object)
     }
 }

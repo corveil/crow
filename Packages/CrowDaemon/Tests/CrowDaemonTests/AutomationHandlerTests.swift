@@ -237,7 +237,7 @@ import CrowPersistence
     /// while silently dropping the field on the wire.
     ///
     /// This is the exact dictionary `AutomationSet.params` produces with every
-    /// flag passed — fifteen booleans, two integers, no lists — kept in step with
+    /// flag passed — fifteen booleans, two integers, one strategy name, no lists — kept in step with
     /// `AutomationCommandParsingTests.automationSetEmitsTheExpectedWireKeys`,
     /// which asserts the CLI emits precisely these keys and no others.
     @Test @MainActor func setAcceptsEveryWireKeyTheCLIEmits() async throws {
@@ -264,6 +264,7 @@ import CrowPersistence
             "respond_to_failed_checks": .bool(true),
             "auto_rebase_and_resolve_conflicts": .bool(true),
             "auto_re_request_review": .bool(false),
+            "pr_update_strategy": .string("merge"),
             "auto_compact": .bool(true),
             "auto_compact_min_context_tokens": .int(300_000),
             "auto_compact_idle_minutes": .int(40),
@@ -288,6 +289,7 @@ import CrowPersistence
         #expect(onDisk.autoRespond.respondToFailedChecks == true)
         #expect(onDisk.autoRespond.autoRebaseAndResolveConflicts == true)
         #expect(onDisk.autoRespond.autoReRequestReview == false)
+        #expect(onDisk.autoRespond.prUpdateStrategy == .merge)
         #expect(onDisk.contextCompaction.autoCompact == true)
         #expect(onDisk.contextCompaction.minContextTokens == 300_000)
         #expect(onDisk.contextCompaction.idleMinutes == 40)

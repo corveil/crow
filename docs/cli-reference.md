@@ -1258,8 +1258,18 @@ crow automation set --manager-auto-permission-mode false && crow restart-manager
 | -------------------------------------- | ------- | ----------------------------------------------------------------- |
 | `--respond-to-changes-requested`       | `true`  | Respond to a changes-requested review                             |
 | `--respond-to-failed-checks`           | `false` | Respond to failed CI checks                                       |
-| `--auto-rebase-and-resolve-conflicts`  | `false` | Rebase onto the base branch and `--force-with-lease` push          |
+| `--auto-rebase-and-resolve-conflicts`  | `false` | Bring behind or conflicting PRs up to date with the base (per `--pr-update-strategy`) and hand conflicts to the agent |
 | `--auto-re-request-review`             | `true`  | Re-request review once a changes-requested PR's fix has landed     |
+| `--pr-update-strategy`                 | `rebase` | How behind or conflicting PRs are updated: `rebase` or `merge` (see below) |
+
+**PR update strategy** (CROW-1544) — how auto-rebase updates a behind or conflicting PR, and what the conflict prompt tells the agent to do. A workspace can override it with [`crow workspace edit --pr-update-strategy`](#workspace-field-flags).
+
+- **`rebase`** (the default, and the only behaviour before this setting): rebase onto `origin/<base>` and push with `--force-with-lease`. Conflicts are aborted and the agent is asked to rebase, resolve and force-push.
+- **`merge`**: never rewrite the branch's history, for teams that don't allow a reviewed branch to be force-pushed. A PR GitHub reports as BEHIND with no conflicts (`MERGEABLE`) is updated with `gh pr update-branch`, which adds a merge commit server-side, and the agent gets no prompt. Any other PR gets `git merge origin/<base>` in its worktree and a plain `git push`. If that merge conflicts, Crow runs `git merge --abort`, leaves the tree clean, and asks the agent to merge the base in, resolve, run the tests and push normally, and not to rebase or force-push. GitLab MRs take the local-merge path (no `mr rebase` suggestion).
+
+```bash
+crow automation set --pr-update-strategy merge
+```
 
 **Context compaction** (CROW-1493) — Crow types `/compact` into a large, idle Claude Code session before its prompt cache expires, so a later resume writes a small cache instead of rebuilding a large one. Compaction keeps a summary, not the conversation, so the agent loses detail. See [Context size and compaction](context-compaction.md).
 
@@ -1293,7 +1303,8 @@ Returns:
       "respond_to_changes_requested": true,
       "respond_to_failed_checks": false,
       "auto_rebase_and_resolve_conflicts": false,
-      "auto_re_request_review": true
+      "auto_re_request_review": true,
+      "pr_update_strategy": "rebase"
     },
     "context_compaction": {
       "auto_compact": false,
@@ -2086,6 +2097,8 @@ Notes:
 | `--review-blocking-severity` | Review finding severity that forces `--request-changes`: `red`, `yellow`, or `green` (repeatable) |
 | `--clear-review-blocking-severities` | Restore the default review blocking set (`red` + `yellow`)          |
 | `--upload-session-logs`      | Upload this workspace's coding-session transcripts to Corveil, reusing its AI gateway for both URL and credential: `true` or `false` |
+| `--pr-update-strategy`       | How this workspace's behind or conflicting PRs are updated: `rebase` or `merge`. Overrides `crow automation set --pr-update-strategy` |
+| `--clear-pr-update-strategy` | Drop the override, so the workspace follows the global setting               |
 
 Notes:
 
@@ -2099,6 +2112,12 @@ Notes:
 - **`--session-env` is one variable per entry.** The `/crow-workspace` setup script reads the map as one `KEY=VALUE` per line and splits each at the first `=`, so both delimiters are reserved: a newline in a key or value is rejected (it would smuggle in a second variable), and so is a `=` in a *key* (it would come back as a different variable). A `=` in a value is fine — the split takes only the first one. Keys additionally may not contain whitespace or control characters, since no shell could reference them. All enforced server-side, not just by the CLI.
 - **`--session-env` values are not credentials.** Unlike a gateway header they are stored in plain `config.json` and are not stripped from the web Settings payload. Put tokens in a gateway header instead.
 - **`--upload-session-logs` opts this workspace's session transcripts in to Corveil upload (CROW-1066/1070), reusing its AI gateway for both the upload URL and the credential** so you don't re-enter a Corveil key or host. It is the CLI twin of the Settings → Workspaces checkbox and is a normal workspace field, so a remote `set-config` can flip it too. There is **no** separate master switch: a ticked box plus a configured gateway is the whole opt-in. A workspace with no gateway uploads nothing — the destination is only ever the local-only gateway `baseURL`, never the browser-flippable `--corveil-host`. See [session-log-collector.md](session-log-collector.md#opt-in-and-controls-crow-1070).
+- **`--pr-update-strategy` overrides the global setting for this workspace** (CROW-1544). A session belongs to the workspace its worktree is in. `crow workspace get` echoes `pr_update_strategy`, which is `null` when the workspace follows [`crow automation set --pr-update-strategy`](#crow-automation-get--set). See that section for what `rebase` and `merge` do.
+
+  ```bash
+  crow workspace edit --workspace Acme --pr-update-strategy merge
+  crow workspace edit --workspace Acme --clear-pr-update-strategy
+  ```
 - **`cli` is derived, never set.** It follows `--provider` (`gh` / `glab`) on every write, so a stale value from an older config is repaired by any edit.
 - There is no `--gateway` flag; see [Gateway Commands](#gateway-commands).
 

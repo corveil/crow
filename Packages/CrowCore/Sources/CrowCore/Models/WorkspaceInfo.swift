@@ -101,6 +101,12 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     /// nor change. Default `false`.
     public var uploadSessionLogs: Bool
 
+    /// This workspace's override of ``AutoRespondSettings/prUpdateStrategy``
+    /// (CROW-1544): how its BEHIND or CONFLICTING PRs are brought up to date.
+    /// `nil` inherits the global setting. Decoded leniently, so an unknown value
+    /// reads as unset rather than making `config.json` undecodable.
+    public var prUpdateStrategy: PRUpdateStrategy?
+
     /// The CLI tool name derived from the current `provider` value.
     /// Unlike `cli` (which may be stale from an old config file), this is always correct.
     public var derivedCLI: String {
@@ -138,7 +144,8 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         jiraStatusMap: [String: String]? = nil,
         sessionEnv: [String: String]? = nil,
         uploadSessionLogs: Bool = false,
-        gateway: WorkspaceGateway? = nil
+        gateway: WorkspaceGateway? = nil,
+        prUpdateStrategy: PRUpdateStrategy? = nil
     ) {
         self.id = id
         self.name = name
@@ -159,6 +166,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.sessionEnv = sessionEnv
         self.uploadSessionLogs = uploadSessionLogs
         self.gateway = gateway
+        self.prUpdateStrategy = prUpdateStrategy
     }
 
     public init(from decoder: Decoder) throws {
@@ -209,6 +217,8 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         // Decode-tolerant (CROW-1066): an older config lacking the key opts out.
         uploadSessionLogs = try container.decodeIfPresent(Bool.self, forKey: .uploadSessionLogs) ?? false
         gateway = try container.decodeIfPresent(WorkspaceGateway.self, forKey: .gateway)
+        prUpdateStrategy = PRUpdateStrategy(
+            lenient: try? container.decodeIfPresent(String.self, forKey: .prUpdateStrategy))
     }
 
     // `encode(to:)` is synthesized from this list, so a key missing here is a
@@ -218,6 +228,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         case id, name, provider, cli, host, alwaysInclude, autoReviewRepos, excludeReviewRepos, customInstructions
         case reviewInstructions, reviewBlockingSeverities
         case taskProvider, jiraProjectKey, jiraJQL, jiraSite, jiraStatusMap, sessionEnv, uploadSessionLogs, gateway
+        case prUpdateStrategy
     }
 
     /// Legal `provider` values — the code/PR hosts.

@@ -168,6 +168,21 @@ public struct AppConfig: Codable, Sendable, Equatable {
         defaults.excludeReviewRepos + workspaces.flatMap(\.excludeReviewRepos)
     }
 
+    /// The PR update strategy for a session in the workspace named `name`
+    /// (CROW-1544): that workspace's ``WorkspaceInfo/prUpdateStrategy`` when it
+    /// sets one, else the global ``AutoRespondSettings/prUpdateStrategy``.
+    /// Matched case-insensitively, like every other workspace-name lookup (APFS
+    /// folders can differ in case from the configured name). `nil`, or a name no
+    /// workspace has, gets the global value.
+    public func prUpdateStrategy(forWorkspaceNamed name: String?) -> PRUpdateStrategy {
+        if let name,
+           let workspace = workspaces.first(where: { $0.name.lowercased() == name.lowercased() }),
+           let override = workspace.prUpdateStrategy {
+            return override
+        }
+        return autoRespond.prUpdateStrategy
+    }
+
     /// The workspace that owns a repo, addressed by its `owner/repo` slug.
     ///
     /// Membership is `alwaysInclude` ∪ `autoReviewRepos` — the two lists that name

@@ -963,6 +963,8 @@ public enum ParityLedger {
         // authenticated browser — because it only reuses a credential the workspace
         // already holds (its local-only gateway) and can't redirect the upload.
         .field("workspaces[].uploadSessionLogs", read: "workspace get", write: "workspace edit"),
+        // Per-workspace override of `autoRespond.prUpdateStrategy` (CROW-1544).
+        .field("workspaces[].prUpdateStrategy", read: "workspace get", write: "workspace edit"),
 
         // MARK: Automation toggles (web Settings tab + `crow automation`)
 
@@ -991,6 +993,8 @@ public enum ParityLedger {
         .field("autoRespond.respondToFailedChecks", read: "automation get", write: "automation set"),
         .field("autoRespond.autoRebaseAndResolveConflicts", read: "automation get", write: "automation set"),
         .field("autoRespond.autoReRequestReview", read: "automation get", write: "automation set"),
+        // Rebase vs merge for behind/conflicting PRs (CROW-1544).
+        .field("autoRespond.prUpdateStrategy", read: "automation get", write: "automation set"),
         // Context size + pre-expiry compaction (CROW-1493), the same tab and verbs.
         .field("contextCompaction.autoCompact", read: "automation get", write: "automation set"),
         .field("contextCompaction.minContextTokens", read: "automation get", write: "automation set"),
