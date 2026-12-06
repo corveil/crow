@@ -253,15 +253,15 @@ public struct Scaffolder {
         try CrowAttribution.expandSkillBody(Self.bundledMyFollowUpsSkill(), agentKind: managerAgentKind)
             .write(toFile: myFollowUpsSkillPath, atomically: true, encoding: .utf8)
 
-        // Always overwrite the show-image skill (surfaces generated images in
-        // Crow's Images panel). No attribution expansion — it has no agent
+        // Always overwrite the show-image skill (surfaces generated images and
+        // videos in Crow's Artifacts panel). No attribution expansion — it has no agent
         // placeholders (CROW-593).
         let showImageSkillPath = (showImageSkillsDir as NSString).appendingPathComponent("SKILL.md")
         try Self.bundledShowImageSkill()
             .write(toFile: showImageSkillPath, atomically: true, encoding: .utf8)
 
         // The `/crow-image` slash command — a user-facing front door to the same
-        // Images panel, complementing the crow-show-image skill (CROW-593).
+        // Artifacts panel, complementing the crow-show-image skill (CROW-593).
         let commandsDir = (claudeDir as NSString).appendingPathComponent("commands")
         try fm.createDirectory(atPath: commandsDir, withIntermediateDirectories: true)
         let imageCommandPath = (commandsDir as NSString).appendingPathComponent("crow-image.md")
@@ -739,10 +739,11 @@ public struct Scaffolder {
         """
     }
 
-    /// The crow-show-image SKILL.md — surfaces generated images in Crow's Images
-    /// panel via the per-session `$CROW_ARTIFACTS_DIR` (CROW-593). The inline
-    /// fallback is the complete skill, so scaffolding always writes a working
-    /// copy even without the repo file or bundled template.
+    /// The crow-show-image SKILL.md — surfaces generated images and videos in
+    /// Crow's Artifacts panel via the per-session `$CROW_ARTIFACTS_DIR`
+    /// (CROW-593, #1592). The inline fallback is the complete skill, so
+    /// scaffolding always writes a working copy even without the repo file or
+    /// bundled template.
     public static func bundledShowImageSkill() -> String {
         if let content = loadFromRepo("skills/crow-show-image/SKILL.md") {
             return content
@@ -760,21 +761,22 @@ public struct Scaffolder {
     ---
     name: crow-show-image
     description: >-
-      Surface an image you've generated (a diagram, chart, screenshot, or
-      rendered figure) in Crow's Images panel so the user can see it inline.
-      Use whenever you produce a visual artifact worth showing.
+      Surface an image or video you've generated (a diagram, chart, screenshot,
+      rendered figure, or rendered clip) in Crow's Artifacts panel so the user can
+      see it inline. Use whenever you produce a visual artifact worth showing.
     ---
 
     # Crow: Show Image
 
-    Make an image you've generated visible in Crow's Images panel (in the session
-    detail), so the user sees it inline instead of just a file path.
+    Make an image or video you've generated visible in Crow's Artifacts panel (in
+    the session detail), so the user sees it inline instead of just a file path.
 
     ## When to use
 
-    Use this when you've produced an image the user should see — a diagram you
-    drew, a chart, a screenshot, a rendered figure. Skip it for throwaway or
-    intermediate images the user didn't ask about.
+    Use this when you've produced something the user should see — a diagram you
+    drew, a chart, a screenshot, a rendered figure, or a video you rendered (a
+    screen recording, a demo, a film). Skip it for throwaway or intermediate files
+    the user didn't ask about.
 
     Only works inside a Crow session, where `CROW_ARTIFACTS_DIR` is set.
 
@@ -782,21 +784,26 @@ public struct Scaffolder {
 
     1. Confirm you're in a Crow session — `CROW_ARTIFACTS_DIR` must be non-empty.
        If it's unset, there's no Crow panel to show it in; skip this.
-    2. Copy the image into that directory (create it if needed), with a clear
-       name:
+    2. Copy the file into that directory (create it if needed), with a clear
+       name. Keep the file's own extension: Crow decides from it whether to show
+       an image or play a video, so a video saved as `.png` won't play.
 
        ```bash
-       mkdir -p "$CROW_ARTIFACTS_DIR" && cp <image> "$CROW_ARTIFACTS_DIR/<name>.png"
+       mkdir -p "$CROW_ARTIFACTS_DIR" && cp <file> "$CROW_ARTIFACTS_DIR/<name>.<ext>"
+       # e.g. cp diagram.png "$CROW_ARTIFACTS_DIR/architecture.png"
+       #      cp render/film.mp4 "$CROW_ARTIFACTS_DIR/launch-film.mp4"
        ```
 
-    3. Tell the user it's viewable in Crow's Images panel.
+    3. Tell the user it's viewable in Crow's Artifacts panel. A video plays there
+       with seeking when they click its tile.
 
-    Supported: PNG, JPG, GIF, WEBP, SVG. The directory is ephemeral (cleared on
-    restart) and lives outside the git worktree, so it never pollutes commits.
+    Supported: PNG, JPG, GIF, WEBP, SVG images and MP4, WEBM, MOV videos. The
+    directory is ephemeral (cleared on restart) and lives outside the git worktree,
+    so it never pollutes commits.
     """
 
     /// The `/crow-image` slash command body (user-facing front door to the
-    /// Images panel). Inline fallback keeps it working without repo/template
+    /// Artifacts panel). Inline fallback keeps it working without repo/template
     /// (CROW-593).
     public static func bundledImageCommand() -> String {
         if let content = loadFromRepo("commands/crow-image.md") {
@@ -808,14 +815,14 @@ public struct Scaffolder {
         }
         return """
         ---
-        description: Show an image in Crow's Images panel — pass the file path as the argument
+        description: Show an image or video in Crow's Artifacts panel — pass the file path as the argument
         ---
 
-        Make the image at `$ARGUMENTS` visible in Crow's Images panel:
+        Make the image or video at `$ARGUMENTS` visible in Crow's Artifacts panel:
 
         1. If `CROW_ARTIFACTS_DIR` is empty, this isn't a Crow session — tell the user and stop.
-        2. Otherwise copy `$ARGUMENTS` into `$CROW_ARTIFACTS_DIR` (create it if needed), with a clear filename.
-        3. Confirm the filename and that it now shows in Crow's Images panel.
+        2. Otherwise copy `$ARGUMENTS` into `$CROW_ARTIFACTS_DIR` (create it if needed), with a clear filename that keeps its own extension (it decides image vs video).
+        3. Confirm the filename and that it now shows in Crow's Artifacts panel.
         """
     }
 

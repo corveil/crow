@@ -3,9 +3,11 @@
 // Extracted from app.js (CROW-1155); header / tabs / modals split out (CROW-1257).
 
 // ---------------------------------------------------------------------------
-// Artifacts — per-session generated images (diagrams/screenshots) the agent
-// dropped in the scratch dir. crowd lists them; the browser GETs each from the
-// sandboxed /artifacts route. A compact strip under the header; click to zoom.
+// Artifacts — per-session generated images (diagrams/screenshots) and videos
+// (#1592) the agent dropped in the scratch dir. crowd lists them; the browser
+// GETs each from the sandboxed /artifacts route (videos with byte ranges, so
+// they seek). A compact strip under the header; click an image to zoom, a
+// video tile to play it.
 // ---------------------------------------------------------------------------
 const artifactsBySession = {};
 let artifactsCollapsed = localStorage.getItem('crow.artifacts.collapsed') === '1';
@@ -13,26 +15,34 @@ let artifactsCollapsed = localStorage.getItem('crow.artifacts.collapsed') === '1
 async function refreshArtifacts(id) {
   try {
     const res = await rpc('list-artifacts', { session_id: id });
-    artifactsBySession[id] = res.images || [];
+    artifactsBySession[id] = artifactEntries(res);
   } catch (_) { artifactsBySession[id] = []; }
   if (id === selectedId) renderArtifactsStrip();
   if (typeof refreshTuiRecordings === 'function') refreshTuiRecordings(id);
+}
+
+// `files` (#1592) lists images and videos, each with a `kind`. A daemon from
+// before #1592 sends only `images`, so fall back to those as images.
+function artifactEntries(res) {
+  if (res && Array.isArray(res.files)) return res.files;
+  const images = (res && Array.isArray(res.images)) ? res.images : [];
+  return images.map((img) => Object.assign({ kind: 'image' }, img));
 }
 
 function renderArtifactsStrip() {
   const root = document.getElementById('detail-artifacts');
   if (!root) return;
   root.innerHTML = '';
-  const images = artifactsBySession[selectedId] || [];
-  if (!images.length) { root.classList.remove('has-images'); return; }
-  root.classList.add('has-images');
+  const files = artifactsBySession[selectedId] || [];
+  if (!files.length) { root.classList.remove('has-artifacts'); return; }
+  root.classList.add('has-artifacts');
   root.classList.toggle('collapsed', artifactsCollapsed);
 
   // Clickable header — chevron + label + count — toggles the strip.
   const header = el('div', 'artifacts-header');
   header.appendChild(el('span', 'artifacts-chevron', '▸')); // ▸ (CSS rotates when open)
-  header.appendChild(el('span', 'artifacts-label', 'Images'));
-  header.appendChild(el('span', 'artifacts-count', String(images.length)));
+  header.appendChild(el('span', 'artifacts-label', 'Artifacts'));
+  header.appendChild(el('span', 'artifacts-count', String(files.length)));
   header.onclick = () => {
     artifactsCollapsed = !artifactsCollapsed;
     localStorage.setItem('crow.artifacts.collapsed', artifactsCollapsed ? '1' : '0');
@@ -41,31 +51,85 @@ function renderArtifactsStrip() {
   root.appendChild(header);
 
   const strip = el('div', 'artifacts-strip');
-  for (const img of images) {
-    const thumb = el('img', 'artifact-thumb');
-    thumb.src = img.url;
-    thumb.alt = img.name;
-    thumb.title = img.name;
-    thumb.loading = 'lazy';
-    thumb.onclick = () => openLightbox(img.url, img.name);
-    strip.appendChild(thumb);
+  for (const file of files) {
+    strip.appendChild(file.kind === 'video' ? videoTile(file) : imageThumb(file));
   }
   root.appendChild(strip);
 }
 
-function openLightbox(url, alt) {
+function imageThumb(img) {
+  const thumb = el('img', 'artifact-thumb');
+  thumb.src = img.url;
+  thumb.alt = img.name;
+  thumb.title = img.name;
+  thumb.loading = 'lazy';
+  thumb.onclick = () => openLightbox(img.url, img.name);
+  return thumb;
+}
+
+// A video gets a glyph tile, not a poster frame: nothing is fetched until it's
+// opened, so a strip of films costs nothing to render.
+function videoTile(video) {
+  const tile = el('button', 'artifact-thumb artifact-video');
+  tile.type = 'button';
+  tile.title = video.name;
+  tile.setAttribute('aria-label', 'Play ' + video.name);
+  tile.appendChild(el('span', 'artifact-video-glyph', '▶'));
+  tile.appendChild(el('span', 'artifact-video-name', video.name));
+  tile.onclick = () => openLightbox(video.url, video.name, 'video');
+  return tile;
+}
+
+function openLightbox(url, alt, kind) {
   const box = document.getElementById('lightbox');
   const img = document.getElementById('lightbox-img');
-  img.src = url;
-  img.alt = alt || '';
+  const video = document.getElementById('lightbox-video');
+  if (kind === 'video' && video) {
+    img.hidden = true;
+    img.removeAttribute('src');
+    video.hidden = false;
+    video.src = url;
+    video.title = alt || '';
+  } else {
+    stopLightboxVideo();
+    img.hidden = false;
+    img.src = url;
+    img.alt = alt || '';
+  }
   box.hidden = false;
+}
+
+// Pause and drop the source, so a closed lightbox neither keeps playing nor
+// keeps downloading (#1592). load() after removing `src` aborts the fetch.
+function stopLightboxVideo() {
+  const video = document.getElementById('lightbox-video');
+  if (!video) return;
+  try { video.pause(); } catch (_) {}
+  video.removeAttribute('src');
+  try { video.load(); } catch (_) {}
+  video.hidden = true;
+}
+
+function closeLightbox() {
+  const box = document.getElementById('lightbox');
+  if (!box) return;
+  box.hidden = true;
+  document.getElementById('lightbox-img').src = '';
+  stopLightboxVideo();
 }
 
 (function wireLightbox() {
   const box = document.getElementById('lightbox');
-  if (box) box.onclick = () => { box.hidden = true; document.getElementById('lightbox-img').src = ''; };
+  // A click on the backdrop (or the zoomed image) closes; a click on the
+  // video is the player's own (play, scrub, volume) and must not.
+  if (box) {
+    box.onclick = (e) => {
+      if (e && e.target && e.target.id === 'lightbox-video') return;
+      closeLightbox();
+    };
+  }
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && box && !box.hidden) { box.hidden = true; document.getElementById('lightbox-img').src = ''; }
+    if (e.key === 'Escape' && box && !box.hidden) closeLightbox();
   });
 })();
 

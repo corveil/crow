@@ -80,7 +80,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow job list`](#crow-job-list) | List all jobs |
 | [`crow job run`](#crow-job-run) | Run a job now, regardless of its schedule or enabled flag |
 | [`crow launch-agent`](#crow-launch-agent) | Launch the session's coding agent in a ready terminal |
-| [`crow list-artifacts`](#crow-list-artifacts) | List images an agent dropped in a session's artifacts directory |
+| [`crow list-artifacts`](#crow-list-artifacts) | List images and videos an agent dropped in a session's artifacts directory |
 | [`crow list-links`](#crow-list-links) | List links for a session |
 | [`crow list-reviews`](#crow-list-reviews) | List requested PR reviews (with unseen count and loading state) |
 | [`crow list-sessions`](#crow-list-sessions) | List all sessions |
@@ -1351,13 +1351,13 @@ The daemon applies this only to a terminal that is shell-ready and still pending
 
 ## `crow list-artifacts`
 
-List images an agent dropped in a session's artifacts directory.
+List images and videos an agent dropped in a session's artifacts directory.
 
 ```
 crow list-artifacts --session <session>
 ```
 
-Each image reports an absolute on-disk path plus a url that only resolves against the daemon's own web server. The directory is the one agents see as $CROW_ARTIFACTS_DIR; it lives under $TMPDIR and does not survive a reboot.
+Each artifact reports an absolute on-disk path plus a url that only resolves against the daemon's own web server. `files` lists images and videos (mp4, webm, mov), each with a `kind` of image or video; `images` lists the images alone, as it always has. The directory is the one agents see as $CROW_ARTIFACTS_DIR; it lives under $TMPDIR and does not survive a reboot.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

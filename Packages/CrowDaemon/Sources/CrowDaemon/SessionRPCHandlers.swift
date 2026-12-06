@@ -653,9 +653,9 @@ func makeSessionHandlers(
                 return ["agents": .array(items)]
             }
         },
-        // Per-session generated images from the scratch dir. Local + read-only —
-        // the browser then GETs each `url` from the sandboxed /artifacts route
-        // (CROW-593).
+        // Per-session generated images and videos from the scratch dir. Local +
+        // read-only — the browser then GETs each `url` from the sandboxed
+        // /artifacts route (CROW-593, #1592).
         "list-artifacts": { params in
             guard let sessionID = params["session_id"]?.stringValue else {
                 throw DaemonRPCError.invalidParams("session_id required")
@@ -668,7 +668,9 @@ func makeSessionHandlers(
             // because ArtifactPaths owns the $TMPDIR convention and a CLI
             // process's $TMPDIR need not match a launchd-spawned crowd's (#819).
             let dir = Artifacts.dir(sessionID: sessionID)
-            let images: [JSONValue] = Artifacts.list(sessionID: sessionID).map { item in
+            var images: [JSONValue] = []
+            var files: [JSONValue] = []
+            for item in Artifacts.list(sessionID: sessionID) {
                 let encoded = item.name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? item.name
                 var object: [String: JSONValue] = [
                     "name": .string(item.name),
@@ -679,9 +681,14 @@ func makeSessionHandlers(
                 if let dir {
                     object["path"] = .string(dir.appendingPathComponent(item.name).path)
                 }
-                return .object(object)
+                // `images` keeps its pre-#1592 shape and contents (images only),
+                // so an older client never meets a video it would render as an
+                // <img>. `files` is every servable artifact, tagged with its kind.
+                if item.kind == .image { images.append(.object(object)) }
+                object["kind"] = .string(item.kind.rawValue)
+                files.append(.object(object))
             }
-            var result: [String: JSONValue] = ["images": .array(images)]
+            var result: [String: JSONValue] = ["images": .array(images), "files": .array(files)]
             // Omitted (along with every `path`) when session_id isn't a UUID —
             // Artifacts.dir's traversal guard. Kept as an empty list rather than
             // an error to preserve the web caller's behavior; the CLI validates

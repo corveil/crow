@@ -42,6 +42,39 @@ struct ArtifactsHandlerTests {
         #expect(image["url"]?.stringValue == "/artifacts/\(sessionID)/shot.png")
     }
 
+    /// #1592: `files` lists images and videos with their kind; `images` keeps
+    /// its old contents (images only) so an older client never meets a video.
+    @Test @MainActor func filesCarryKindsAndImagesStayImagesOnly() async throws {
+        let sessionID = UUID().uuidString
+        let dir = try #require(Artifacts.dir(sessionID: sessionID))
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data([0x00]).write(to: dir.appendingPathComponent("shot.png"))
+        try Data([0x00, 0x01]).write(to: dir.appendingPathComponent("clip.mp4"))
+        try Data([0x00]).write(to: dir.appendingPathComponent("notes.txt"))
+
+        let resp = await Self.router().handle(
+            request: JSONRPCRequest(id: 1, method: "list-artifacts",
+                                    params: ["session_id": .string(sessionID)]))
+        #expect(resp.error == nil)
+
+        let images = resp.result?["images"]?.arrayValue ?? []
+        #expect(images.compactMap { $0.objectValue?["name"]?.stringValue } == ["shot.png"])
+        // The old entries gain no new key.
+        #expect(images.first?.objectValue?["kind"] == nil)
+
+        let files = resp.result?["files"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        var kinds: [String: String] = [:]
+        for file in files {
+            if let name = file["name"]?.stringValue { kinds[name] = file["kind"]?.stringValue }
+        }
+        #expect(kinds == ["shot.png": "image", "clip.mp4": "video"])
+        let clip = try #require(files.first { $0["name"]?.stringValue == "clip.mp4" })
+        #expect(clip["size"] == .int(2))
+        #expect(clip["url"]?.stringValue == "/artifacts/\(sessionID)/clip.mp4")
+        #expect(clip["path"]?.stringValue == dir.appendingPathComponent("clip.mp4").path)
+    }
+
     /// A non-UUID keeps the pre-#819 shape (empty list, no error) so the web
     /// caller is unaffected; `dir`/`path` are simply absent.
     @Test @MainActor func omitsDirForNonUUIDSession() async {

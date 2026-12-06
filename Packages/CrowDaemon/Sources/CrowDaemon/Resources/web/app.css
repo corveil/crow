@@ -1278,10 +1278,11 @@ button.scratch-link:hover { border-color: var(--blue); }
 .pr-stat { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; }
 .pr-stat-glyph { line-height: 1; }
 
-/* Artifacts — per-session generated images (CROW-593). Hidden until the
-   session has any; a compact horizontal strip under the detail header. */
+/* Artifacts — per-session generated images (CROW-593) and videos (#1592).
+   Hidden until the session has any; a compact horizontal strip under the
+   detail header. */
 #detail-artifacts { display: none; }
-#detail-artifacts.has-images {
+#detail-artifacts.has-artifacts {
   display: block;
   padding: 8px 12px;
   border-bottom: 1px solid var(--border-subtle);
@@ -1335,6 +1336,21 @@ button.scratch-link:hover { border-color: var(--blue); }
   transition: border-color 0.12s ease;
 }
 .artifact-thumb:hover { border-color: var(--blue); }
+/* A video is a glyph tile with its name (no poster frame); click plays it in
+   the lightbox (#1592). */
+.artifact-video {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 180px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.artifact-video-glyph { font-size: 16px; color: var(--accent); line-height: 1; }
+.artifact-video-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Full-app covers (CROW-1460): #conn-cover while /rpc is down past its grace,
    #session-scrim (#679) once the web session is confirmed dead. Both are opaque
@@ -1410,12 +1426,15 @@ body.app-covered #statusbar { z-index: 2600; }
   cursor: zoom-out;
 }
 #lightbox[hidden] { display: none; }
-#lightbox img {
+#lightbox img,
+#lightbox video {
   max-width: 92vw;
   max-height: 92vh;
   border-radius: 8px;
   box-shadow: var(--shadow-popover);
 }
+#lightbox video { cursor: auto; background: var(--bg-deep); }
+#lightbox [hidden] { display: none; }
 
 /* Session switcher overlay (CROW-976) — macOS-style task switcher */
 .session-switcher {

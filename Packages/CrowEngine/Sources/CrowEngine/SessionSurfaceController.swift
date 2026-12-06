@@ -876,8 +876,8 @@ final class SessionSurfaceController {
     /// skips the `.surfaceCreated` intermediate state — its window is created
     /// synchronously by registerTerminal — so we go straight to `.shellReady`.
     /// Env handed to every session terminal so agents (and the crow-show-image
-    /// skill) know where to drop images for Crow's viewer, without guessing the
-    /// path or the session id (CROW-593). Shares `ArtifactPaths` with the
+    /// skill) know where to drop images and videos for Crow's viewer, without
+    /// guessing the path or the session id (CROW-593, #1592). Shares `ArtifactPaths` with the
     /// daemon that serves them, so write path == serve path.
     nonisolated static func artifactsEnv(sessionID: UUID) -> [String: String] {
         [

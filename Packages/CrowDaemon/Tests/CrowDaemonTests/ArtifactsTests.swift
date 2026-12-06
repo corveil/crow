@@ -3,7 +3,8 @@ import Testing
 @testable import CrowDaemon
 
 /// The artifacts route is a file server, so its guards are the security surface:
-/// only real-UUID sessions, only bare image names, no traversal (CROW-593).
+/// only real-UUID sessions, only bare image or video names, no traversal
+/// (CROW-593, #1592).
 @Suite struct ArtifactsTests {
     @Test func rejectsNonUUIDSessionAndTraversal() {
         #expect(Artifacts.dir(sessionID: UUID().uuidString) != nil)
@@ -48,7 +49,7 @@ import Testing
         #expect(resolved?.lastPathComponent == "ok.png")
     }
 
-    @Test func listsOnlyImagesNewestFirst() throws {
+    @Test func listsOnlyMediaWithKinds() throws {
         let session = UUID().uuidString
         let dir = Artifacts.dir(sessionID: session)!
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -57,9 +58,109 @@ import Testing
         try Data("x".utf8).write(to: dir.appendingPathComponent("a.png"))
         try Data("x".utf8).write(to: dir.appendingPathComponent("notes.txt"))
         try Data("x".utf8).write(to: dir.appendingPathComponent("b.svg"))
+        try Data("x".utf8).write(to: dir.appendingPathComponent("clip.mp4"))
+        try Data("x".utf8).write(to: dir.appendingPathComponent("Take.MOV"))
+        try Data("x".utf8).write(to: dir.appendingPathComponent("page.html"))
 
-        let names = Artifacts.list(sessionID: session).map(\.name)
-        #expect(Set(names) == ["a.png", "b.svg"])   // .txt excluded
+        let items = Artifacts.list(sessionID: session)
+        var kinds: [String: Artifacts.Kind] = [:]
+        for item in items { kinds[item.name] = item.kind }
+        // .txt / .html excluded; videos listed as videos (#1592).
+        #expect(kinds == ["a.png": .image, "b.svg": .image, "clip.mp4": .video, "Take.MOV": .video])
+    }
+
+    @Test func newestFirst() throws {
+        let session = UUID().uuidString
+        let dir = Artifacts.dir(sessionID: session)!
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let old = dir.appendingPathComponent("old.png")
+        let new = dir.appendingPathComponent("new.mp4")
+        try Data("x".utf8).write(to: old)
+        try Data("x".utf8).write(to: new)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: old.path)
+        #expect(Artifacts.list(sessionID: session).map(\.name) == ["new.mp4", "old.png"])
+    }
+
+    // MARK: - Media kinds (#1592)
+
+    @Test func extensionSets() {
+        #expect(Artifacts.videoExtensions == ["mp4", "webm", "mov"])
+        #expect(Artifacts.imageExtensions.isDisjoint(with: Artifacts.videoExtensions))
+        #expect(Artifacts.inlineImageExtensions.isSubset(of: Artifacts.imageExtensions))
+    }
+
+    @Test func kindByExtension() {
+        #expect(Artifacts.kind(forName: "a.png") == .image)
+        #expect(Artifacts.kind(forName: "a.SVG") == .image)
+        #expect(Artifacts.kind(forName: "clip.mp4") == .video)
+        #expect(Artifacts.kind(forName: "clip.WebM") == .video)
+        #expect(Artifacts.kind(forName: "clip.mov") == .video)
+        for name in ["notes.txt", "page.html", "data.json", "app.js", "song.mp3", "plain", ""] {
+            #expect(Artifacts.kind(forName: name) == nil, "\(name)")
+        }
+    }
+
+    @Test func safeMediaNameGuard() {
+        #expect(Artifacts.isSafeMediaName("clip.mp4"))
+        #expect(Artifacts.isSafeMediaName("shot.png"))
+        #expect(!Artifacts.isSafeMediaName("../clip.mp4"))
+        #expect(!Artifacts.isSafeMediaName("sub/clip.mp4"))
+        #expect(!Artifacts.isSafeMediaName("notes.txt"))
+        // A video is media but not an image.
+        #expect(!Artifacts.isSafeImageName("clip.mp4"))
+    }
+
+    @Test func rejectsSymlinkedVideoEscapingTheScratchDir() throws {
+        let session = UUID().uuidString
+        let dir = Artifacts.dir(sessionID: session)!
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let outside = FileManager.default.temporaryDirectory
+            .appendingPathComponent("crow-artifact-secret-\(UUID().uuidString).json")
+        try Data("SECRET".utf8).write(to: outside)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        let link = dir.appendingPathComponent("clip.mp4")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        #expect(Artifacts.resolvedPathInside(dir: dir, file: link) == nil)
+    }
+
+    // MARK: - Range parsing (#1592)
+
+    @Test func rangeAbsentOrIgnoredServesFull() {
+        #expect(Artifacts.parseByteRange(nil, size: 100) == .full)
+        #expect(Artifacts.parseByteRange("items=0-9", size: 100) == .full)   // other unit
+        #expect(Artifacts.parseByteRange("bytes=0-9,20-29", size: 100) == .full) // multi-range
+        #expect(Artifacts.parseByteRange("bytes=abc", size: 100) == .full)
+        #expect(Artifacts.parseByteRange("bytes=a-9", size: 100) == .full)
+        #expect(Artifacts.parseByteRange("bytes=9-3", size: 100) == .full)   // first > last
+        #expect(Artifacts.parseByteRange("bytes=-", size: 100) == .full)
+        #expect(Artifacts.parseByteRange("bytes=-٣", size: 100) == .full)    // non-ASCII digit
+    }
+
+    @Test func rangeClosedOpenAndSuffix() {
+        #expect(Artifacts.parseByteRange("bytes=0-1023", size: 4096) == .partial(first: 0, last: 1023))
+        #expect(Artifacts.parseByteRange("BYTES = 10-19", size: 100) == .partial(first: 10, last: 19))
+        #expect(Artifacts.parseByteRange("bytes=0-0", size: 1) == .partial(first: 0, last: 0))
+        // `last` past the end is clamped.
+        #expect(Artifacts.parseByteRange("bytes=90-500", size: 100) == .partial(first: 90, last: 99))
+        #expect(Artifacts.parseByteRange("bytes=90-99999999999999999999999", size: 100)
+            == .partial(first: 90, last: 99))
+        // Open-ended.
+        #expect(Artifacts.parseByteRange("bytes=50-", size: 100) == .partial(first: 50, last: 99))
+        // Suffix: the last n bytes, the whole file when n ≥ size.
+        #expect(Artifacts.parseByteRange("bytes=-10", size: 100) == .partial(first: 90, last: 99))
+        #expect(Artifacts.parseByteRange("bytes=-500", size: 100) == .partial(first: 0, last: 99))
+    }
+
+    @Test func rangeUnsatisfiable() {
+        #expect(Artifacts.parseByteRange("bytes=100-", size: 100) == .unsatisfiable)
+        #expect(Artifacts.parseByteRange("bytes=100-200", size: 100) == .unsatisfiable)
+        #expect(Artifacts.parseByteRange("bytes=99999999999999999999999-", size: 100) == .unsatisfiable)
+        #expect(Artifacts.parseByteRange("bytes=-0", size: 100) == .unsatisfiable)
+        #expect(Artifacts.parseByteRange("bytes=0-", size: 0) == .unsatisfiable)
+        #expect(Artifacts.parseByteRange("bytes=-5", size: 0) == .unsatisfiable)
     }
 
     // MARK: - Upload helpers (#644 images, #652 any file)

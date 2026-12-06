@@ -1685,7 +1685,7 @@ This is deliberately everything at once, and it is large — the snapshot carrie
 
 ### `crow list-artifacts`
 
-List the images an agent dropped in a session's artifacts directory.
+List the images and videos an agent dropped in a session's artifacts directory.
 
 ```bash
 crow list-artifacts --session <uuid>
@@ -1700,6 +1700,24 @@ Returns, newest first:
 ```json
 {
   "dir": "/var/folders/.../crow/artifacts/<session-uuid>",
+  "files": [
+    {
+      "name": "demo.mp4",
+      "kind": "video",
+      "size": 48213377,
+      "mtime": "2026-12-06T10:16:40Z",
+      "url": "/artifacts/<session-uuid>/demo.mp4",
+      "path": "/var/folders/.../crow/artifacts/<session-uuid>/demo.mp4"
+    },
+    {
+      "name": "shot.png",
+      "kind": "image",
+      "size": 20418,
+      "mtime": "2026-07-27T10:14:02Z",
+      "url": "/artifacts/<session-uuid>/shot.png",
+      "path": "/var/folders/.../crow/artifacts/<session-uuid>/shot.png"
+    }
+  ],
   "images": [
     {
       "name": "shot.png",
@@ -1712,7 +1730,7 @@ Returns, newest first:
 }
 ```
 
-`path` and `dir` are absolute on-disk locations — use these from a shell. `url` only resolves against the daemon's own web server and is there for the web UI. The directory is the one agents see as `$CROW_ARTIFACTS_DIR`; it lives under `$TMPDIR` and does not survive a reboot.
+`files` lists every artifact the web UI can show, each with a `kind` of `image` (PNG, JPG, GIF, WEBP, SVG) or `video` (MP4, WEBM, MOV). `images` is the images alone, in the shape it had before videos were served, so older clients see no change. `path` and `dir` are absolute on-disk locations — use these from a shell. `url` only resolves against the daemon's own web server and is there for the web UI, which streams videos from it with byte ranges so they seek. The directory is the one agents see as `$CROW_ARTIFACTS_DIR`; it lives under `$TMPDIR` and does not survive a reboot.
 ---
 
 ## Notification Commands
