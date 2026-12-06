@@ -1,4 +1,5 @@
 import ArgumentParser
+import CrowCore
 import CrowIPC
 import Foundation
 
@@ -184,7 +185,7 @@ struct AutomationWatcherArgs: ParsableArguments {
     }
 }
 
-/// The four `AppConfig.autoRespond` toggles.
+/// The `AppConfig.autoRespond` toggles, plus its PR update strategy.
 struct AutomationRespondArgs: ParsableArguments {
     @Option(
         name: .customLong("respond-to-changes-requested"),
@@ -198,7 +199,7 @@ struct AutomationRespondArgs: ParsableArguments {
 
     @Option(
         name: .customLong("auto-rebase-and-resolve-conflicts"),
-        help: "Rebase onto the base branch and force-with-lease push on conflict (true or false)")
+        help: "Bring behind or conflicting Crow PRs up to date with the base, per --pr-update-strategy, and hand conflicts to the agent (true or false)")
     var autoRebaseAndResolveConflicts: Bool?
 
     @Option(
@@ -206,9 +207,15 @@ struct AutomationRespondArgs: ParsableArguments {
         help: "Re-request review once a changes-requested PR's findings are addressed (true or false)")
     var autoReRequestReview: Bool?
 
+    @Option(
+        name: .customLong("pr-update-strategy"),
+        help: "How behind or conflicting PRs are updated, by auto-rebase and in the conflict prompt: rebase (rebase + force-with-lease, the default) or merge (merge the base in and push without force; never rewrites history). A workspace's own setting wins")
+    var prUpdateStrategy: PRUpdateStrategy?
+
     var isEmpty: Bool {
         respondToChangesRequested == nil && respondToFailedChecks == nil
             && autoRebaseAndResolveConflicts == nil && autoReRequestReview == nil
+            && prUpdateStrategy == nil
     }
 
     var params: [String: JSONValue] {
@@ -224,6 +231,9 @@ struct AutomationRespondArgs: ParsableArguments {
         }
         if let autoReRequestReview {
             params["auto_re_request_review"] = .bool(autoReRequestReview)
+        }
+        if let prUpdateStrategy {
+            params["pr_update_strategy"] = .string(prUpdateStrategy.rawValue)
         }
         return params
     }

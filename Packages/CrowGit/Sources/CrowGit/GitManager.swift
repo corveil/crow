@@ -193,103 +193,12 @@ public actor GitManager {
         // Resolved once: the push below must use the URL the fetch used.
         let head = await resolvingForkURL(worktreePath: worktreePath, head: head)
         do {
-            // Refuse to touch a worktree with uncommitted changes.
-            let status = try await run(["git", "-C", worktreePath, "status", "--porcelain"])
-            guard status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return .dirtyWorktree
-            }
-
-            // Confirm we're on the branch we intend to rebase.
-            let checkedOut = try await run(["git", "-C", worktreePath, "rev-parse", "--abbrev-ref", "HEAD"])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard checkedOut == branch else {
-                return .failed("worktree HEAD is '\(checkedOut)', expected '\(branch)'")
-            }
-
-            // Fetch both the base (rebase target) and the branch itself so the
-            // remote-tracking ref used for the in-sync check and the
-            // `--force-with-lease` baseline reflect the current remote state.
-            // `headRef` is `origin/<branch>`, or the Crow-owned ref a fork head
-            // was fetched into.
-            let headRef: String
-            do {
-                headRef = try await fetchBaseAndHead(
-                    worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head)
-            } catch let missing as HeadRefMissing {
-                return .skipped(.headRefMissing, detail: missing.description)
-            }
-
-            // Reconcile the local branch with the remote PR head before
-            // rewriting it. The three ways they can differ need different
-            // answers, so classify rather than comparing for equality:
-            //
-            //   behind   → fast-forward onto the remote head and carry on. The
-            //              tree is clean (checked above), so this is loss-free,
-            //              and it's the only way the rebase targets the commit
-            //              the PR is actually about. Refusing here instead left
-            //              a clean-but-stale worktree retrying forever (#889).
-            //   ahead    → refuse: force-pushing would publish unpushed work.
-            //   diverged → refuse: force-pushing would revert remote commits.
-            let localSha = try await run(["git", "-C", worktreePath, "rev-parse", "HEAD"])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let remoteSha = try await run(["git", "-C", worktreePath, "rev-parse", headRef])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            // The lease below is only as good as this value. If the PR names a
-            // different head than the fork just served, one of them is stale:
-            // rewriting either would act on a head nobody asked about.
-            if case .fork(_, _, let expectedOid) = head, !expectedOid.isEmpty, expectedOid != remoteSha {
-                return .failed(
-                    "fork head \(remoteSha.prefix(12)) != PR head \(expectedOid.prefix(12)); not rewriting")
-            }
-            if localSha != remoteSha {
-                // `merge-base --is-ancestor` signals via exit code, which `run`
-                // surfaces only as a thrown `GitError` — so probe with `try?`.
-                let isBehind = (try? await run([
-                    "git", "-C", worktreePath, "merge-base", "--is-ancestor", "HEAD", headRef,
-                ])) != nil
-                guard isBehind else {
-                    let isAhead = (try? await run([
-                        "git", "-C", worktreePath, "merge-base", "--is-ancestor", headRef, "HEAD",
-                    ])) != nil
-                    return .outOfSyncWithRemote(isAhead ? .ahead : .diverged)
-                }
-                // Equality was ruled out above, so this is a strict
-                // fast-forward. It can still fail if the remote moved between
-                // the fetch and here — report that rather than rebasing (and
-                // then force-pushing) from a head we didn't intend.
-                do {
-                    _ = try await run([
-                        "git", "-C", worktreePath, "merge", "--ff-only", headRef,
-                    ])
-                } catch let error as GitError {
-                    if case .commandFailed(_, _, let stderr) = error {
-                        return .failed("fast-forward to \(headRef) failed: \(stderr.prefix(300))")
-                    }
-                    return .failed("fast-forward to \(headRef) failed")
-                }
-            }
-
-            // Nothing to replay: HEAD already contains every commit on the
-            // base. Checked *here* — after the fetch and after the
-            // fast-forward above — so the comparison is against the real PR
-            // head rather than a stale worktree.
-            //
-            // Without this, a caller that widened its candidate set (#944)
-            // would run `git rebase` (reports "up to date", exits 0), then
-            // `push --force-with-lease` (reports "Everything up-to-date",
-            // exits 0), and get `.rebasedAndPushed` back — a "branch rebased"
-            // notification for work that never happened.
-            //
-            // `merge-base --is-ancestor` rather than a `rev-list` count: no
-            // caller needs a magnitude here, it short-circuits, and its `try?`
-            // collapse of exit 1 with exit 128 (see the note above) fails in
-            // the *safe* direction — a broken ref reads as "not up to date",
-            // falls through to the rebase, and surfaces a real `.failed`.
-            if (try? await run([
-                "git", "-C", worktreePath, "merge-base", "--is-ancestor",
-                "origin/\(baseBranch)", "HEAD",
-            ])) != nil {
-                return .alreadyUpToDate
+            let remoteSha: String
+            switch try await prepareBranchForUpdate(
+                worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head
+            ) {
+            case .finished(let outcome): return outcome
+            case .ready(let sha): remoteSha = sha
             }
 
             // Attempt the rebase. A failure here is almost always conflicts.
@@ -350,6 +259,207 @@ public actor GitManager {
         }
     }
 
+    /// Bring the worktree's branch up to date by **merging** `origin/<baseBranch>`
+    /// into it, then push without force (CROW-1544). The `merge` counterpart of
+    /// `rebaseOntoBase`, for teams that don't allow a reviewed branch's history
+    /// to be rewritten: nothing here rebases, resets a pushed commit, or passes
+    /// `--force` / `--force-with-lease`.
+    ///
+    /// Shares every precondition with `rebaseOntoBase` (clean tree, `HEAD` on
+    /// `branch`, local branch reconciled with the remote PR head, `.alreadyUpToDate`
+    /// when the base is already in), and the same outcomes:
+    /// - **Conflicts** run `git merge --abort`, leaving the tree clean and
+    ///   `HEAD` where it was, and report `.conflicts` for the agent hand-off.
+    /// - **A clean merge** is pushed as a fast-forward of the remote head
+    ///   (`mergePushArgs`), so a concurrent push to the PR makes it fail
+    ///   instead of being overwritten. Any failed push puts the branch back on
+    ///   the head it merged into, so the unpublished merge commit can't make the
+    ///   next attempt read the branch as ahead.
+    /// - **Fork PRs** go to the fork's URL, never to `origin`, as in
+    ///   `rebaseOntoBase`.
+    public func mergeBaseIntoBranch(
+        worktreePath: String,
+        branch: String,
+        baseBranch: String,
+        head: HeadRemote = .origin
+    ) async -> RebaseOutcome {
+        let head = await resolvingForkURL(worktreePath: worktreePath, head: head)
+        do {
+            let remoteSha: String
+            switch try await prepareBranchForUpdate(
+                worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head
+            ) {
+            case .finished(let outcome): return outcome
+            case .ready(let sha): remoteSha = sha
+            }
+
+            // `--no-edit`: the default "Merge remote-tracking branch …" message,
+            // with no editor. `commit.gpgsign=false` for the same reason as the
+            // rebase: a signing prompt would hang an unattended merge.
+            do {
+                _ = try await run([
+                    "git", "-C", worktreePath, "-c", "commit.gpgsign=false",
+                    "merge", "--no-edit", "origin/\(baseBranch)",
+                ])
+            } catch let error as GitError {
+                let unmerged = (try? await run([
+                    "git", "-C", worktreePath, "diff", "--name-only", "--diff-filter=U",
+                ])) ?? ""
+                // Abort whatever state the merge left (conflicts, or a merge
+                // that stopped for another reason) so the tree is clean again.
+                _ = try? await run(["git", "-C", worktreePath, "merge", "--abort"])
+                guard unmerged.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return .conflicts
+                }
+                if case .commandFailed(_, _, let stderr) = error {
+                    return .failed("merge failed: \(stderr.prefix(300))")
+                }
+                return .failed("merge failed")
+            }
+
+            do {
+                _ = try await run(Self.mergePushArgs(worktreePath: worktreePath, branch: branch, head: head))
+            } catch let error as GitError {
+                // Drop the merge commit nobody received. Safe: HEAD was
+                // `remoteSha` before the merge and the tree was clean.
+                _ = try? await run(["git", "-C", worktreePath, "reset", "--hard", remoteSha])
+                if case .commandFailed(_, _, let stderr) = error {
+                    if Self.isPushPermissionDenied(stderr: stderr) {
+                        return .skipped(.pushNotPermitted, detail: String(stderr.prefix(300)))
+                    }
+                    return .failed("push rejected: \(stderr.prefix(300))")
+                }
+                return .failed("push failed")
+            }
+            return .mergedAndPushed
+        } catch let error as GitError {
+            return .failed(error.errorDescription ?? "git error")
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    // MARK: - Shared update prelude
+
+    /// What `prepareBranchForUpdate` concluded: stop with an outcome, or go
+    /// ahead and update a worktree whose `HEAD` is the remote PR head `remoteSha`.
+    private enum UpdatePreparation {
+        case finished(RebaseOutcome)
+        case ready(remoteSha: String)
+    }
+
+    /// The checks `rebaseOntoBase` and `mergeBaseIntoBranch` share, in order:
+    /// clean tree, `HEAD` on `branch`, fetch base and head, reconcile the local
+    /// branch with the remote head (fast-forward when strictly behind; refuse
+    /// when ahead or diverged), and stop with `.alreadyUpToDate` when the base
+    /// is already in `HEAD`. `head` must already be resolved by
+    /// `resolvingForkURL`. Throws `GitError` for the caller's catch-all.
+    private func prepareBranchForUpdate(
+        worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
+    ) async throws -> UpdatePreparation {
+        // Refuse to touch a worktree with uncommitted changes.
+        let status = try await run(["git", "-C", worktreePath, "status", "--porcelain"])
+        guard status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .finished(.dirtyWorktree)
+        }
+
+        // Confirm we're on the branch we intend to rebase.
+        let checkedOut = try await run(["git", "-C", worktreePath, "rev-parse", "--abbrev-ref", "HEAD"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard checkedOut == branch else {
+            return .finished(.failed("worktree HEAD is '\(checkedOut)', expected '\(branch)'"))
+        }
+
+        // Fetch both the base (rebase target) and the branch itself so the
+        // remote-tracking ref used for the in-sync check and the
+        // `--force-with-lease` baseline reflect the current remote state.
+        // `headRef` is `origin/<branch>`, or the Crow-owned ref a fork head
+        // was fetched into.
+        let headRef: String
+        do {
+            headRef = try await fetchBaseAndHead(
+                worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head)
+        } catch let missing as HeadRefMissing {
+            return .finished(.skipped(.headRefMissing, detail: missing.description))
+        }
+
+        // Reconcile the local branch with the remote PR head before
+        // rewriting it. The three ways they can differ need different
+        // answers, so classify rather than comparing for equality:
+        //
+        //   behind   → fast-forward onto the remote head and carry on. The
+        //              tree is clean (checked above), so this is loss-free,
+        //              and it's the only way the rebase targets the commit
+        //              the PR is actually about. Refusing here instead left
+        //              a clean-but-stale worktree retrying forever (#889).
+        //   ahead    → refuse: force-pushing would publish unpushed work.
+        //              (A merge's plain push would publish it too.)
+        //   diverged → refuse: force-pushing would revert remote commits,
+        //              and a merge's plain push would be rejected.
+        let localSha = try await run(["git", "-C", worktreePath, "rev-parse", "HEAD"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let remoteSha = try await run(["git", "-C", worktreePath, "rev-parse", headRef])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // The lease below is only as good as this value. If the PR names a
+        // different head than the fork just served, one of them is stale:
+        // rewriting either would act on a head nobody asked about.
+        if case .fork(_, _, let expectedOid) = head, !expectedOid.isEmpty, expectedOid != remoteSha {
+            return .finished(.failed(
+                "fork head \(remoteSha.prefix(12)) != PR head \(expectedOid.prefix(12)); not rewriting"))
+        }
+        if localSha != remoteSha {
+            // `merge-base --is-ancestor` signals via exit code, which `run`
+            // surfaces only as a thrown `GitError` — so probe with `try?`.
+            let isBehind = (try? await run([
+                "git", "-C", worktreePath, "merge-base", "--is-ancestor", "HEAD", headRef,
+            ])) != nil
+            guard isBehind else {
+                let isAhead = (try? await run([
+                    "git", "-C", worktreePath, "merge-base", "--is-ancestor", headRef, "HEAD",
+                ])) != nil
+                return .finished(.outOfSyncWithRemote(isAhead ? .ahead : .diverged))
+            }
+            // Equality was ruled out above, so this is a strict
+            // fast-forward. It can still fail if the remote moved between
+            // the fetch and here — report that rather than rebasing (and
+            // then force-pushing) from a head we didn't intend.
+            do {
+                _ = try await run([
+                    "git", "-C", worktreePath, "merge", "--ff-only", headRef,
+                ])
+            } catch let error as GitError {
+                if case .commandFailed(_, _, let stderr) = error {
+                    return .finished(.failed("fast-forward to \(headRef) failed: \(stderr.prefix(300))"))
+                }
+                return .finished(.failed("fast-forward to \(headRef) failed"))
+            }
+        }
+
+        // Nothing to replay: HEAD already contains every commit on the
+        // base. Checked *here* — after the fetch and after the
+        // fast-forward above — so the comparison is against the real PR
+        // head rather than a stale worktree.
+        //
+        // Without this, a caller that widened its candidate set (#944)
+        // would run `git rebase` (reports "up to date", exits 0), then
+        // `push --force-with-lease` (reports "Everything up-to-date",
+        // exits 0), and get `.rebasedAndPushed` back — a "branch rebased"
+        // notification for work that never happened.
+        //
+        // `merge-base --is-ancestor` rather than a `rev-list` count: no
+        // caller needs a magnitude here, it short-circuits, and its `try?`
+        // collapse of exit 1 with exit 128 (see the note above) fails in
+        // the *safe* direction — a broken ref reads as "not up to date",
+        // falls through to the rebase, and surfaces a real `.failed`.
+        if (try? await run([
+            "git", "-C", worktreePath, "merge-base", "--is-ancestor",
+            "origin/\(baseBranch)", "HEAD",
+        ])) != nil {
+            return .finished(.alreadyUpToDate)
+        }
+        return .ready(remoteSha: remoteSha)
+    }
+
     // MARK: - Fork heads (#1590)
 
     /// Where a fork head is fetched to. Under `refs/crow/`, not
@@ -378,6 +488,20 @@ public actor GitManager {
                 "--force-with-lease=refs/heads/\(branch):\(leaseOid)",
                 url, "HEAD:refs/heads/\(branch)",
             ]
+        }
+    }
+
+    /// The `git push` argv for publishing a merge (CROW-1544). Never forced:
+    /// the merge commit's parent is the remote head, so this is a fast-forward,
+    /// and if the PR branch moved meanwhile the remote rejects it rather than
+    /// losing anyone's commits. A fork head goes to the fork's URL, as in
+    /// `pushArgs`.
+    static func mergePushArgs(worktreePath: String, branch: String, head: HeadRemote) -> [String] {
+        switch head {
+        case .origin:
+            return ["git", "-C", worktreePath, "push", "origin", "HEAD:refs/heads/\(branch)"]
+        case .fork(let url, _, _):
+            return ["git", "-C", worktreePath, "push", url, "HEAD:refs/heads/\(branch)"]
         }
     }
 
@@ -563,13 +687,18 @@ public actor GitManager {
     }
 }
 
-/// Result of `GitManager.rebaseOntoBase`. Distinguishes the outcomes the
-/// caller must handle differently: a clean rebase that was pushed, conflicts
+/// Result of `GitManager.rebaseOntoBase` and `GitManager.mergeBaseIntoBranch`.
+/// Distinguishes the outcomes the caller must handle differently: a clean
+/// rebase or merge that was pushed, conflicts
 /// that need delegation to a Claude session, a dirty worktree to retry later,
 /// and any other failure to log.
 public enum RebaseOutcome: Sendable, Equatable {
     /// Rebase applied cleanly and the branch was force-pushed.
     case rebasedAndPushed
+    /// `mergeBaseIntoBranch` merged the base in cleanly and pushed without
+    /// force, or the host's "Update branch" did the same server-side
+    /// (CROW-1544). History was not rewritten.
+    case mergedAndPushed
     /// The branch already contained every commit on `origin/<base>`: nothing was
     /// rewritten and nothing was pushed. Distinct from `.rebasedAndPushed` so a
     /// caller doesn't announce a rebase that didn't happen (#944).

@@ -38,17 +38,25 @@ public struct AutoRespondSettings: Codable, Sendable, Equatable {
     /// new one. (Contrast `autoRebaseAndResolveConflicts`, which defaults off
     /// because it force-pushes.) Re-requesting is idempotent and reversible.
     public var autoReRequestReview: Bool
+    /// How a BEHIND or CONFLICTING PR is brought up to date (CROW-1544):
+    /// `.rebase` (rebase + `--force-with-lease`, the default) or `.merge`
+    /// (never rewrite history). Drives both auto-rebase's own push and the
+    /// `fixConflicts` prompt. A workspace's ``WorkspaceInfo/prUpdateStrategy``
+    /// overrides it. Decoded leniently: missing or unknown → `.rebase`.
+    public var prUpdateStrategy: PRUpdateStrategy
 
     public init(
         respondToChangesRequested: Bool = true,
         respondToFailedChecks: Bool = false,
         autoRebaseAndResolveConflicts: Bool = false,
-        autoReRequestReview: Bool = true
+        autoReRequestReview: Bool = true,
+        prUpdateStrategy: PRUpdateStrategy = .default
     ) {
         self.respondToChangesRequested = respondToChangesRequested
         self.respondToFailedChecks = respondToFailedChecks
         self.autoRebaseAndResolveConflicts = autoRebaseAndResolveConflicts
         self.autoReRequestReview = autoReRequestReview
+        self.prUpdateStrategy = prUpdateStrategy
     }
 
     public init(from decoder: Decoder) throws {
@@ -57,10 +65,12 @@ public struct AutoRespondSettings: Codable, Sendable, Equatable {
         respondToFailedChecks = try c.decodeIfPresent(Bool.self, forKey: .respondToFailedChecks) ?? false
         autoRebaseAndResolveConflicts = try c.decodeIfPresent(Bool.self, forKey: .autoRebaseAndResolveConflicts) ?? false
         autoReRequestReview = try c.decodeIfPresent(Bool.self, forKey: .autoReRequestReview) ?? true
+        prUpdateStrategy = PRUpdateStrategy(
+            lenient: try? c.decodeIfPresent(String.self, forKey: .prUpdateStrategy)) ?? .default
     }
 
     private enum CodingKeys: String, CodingKey {
         case respondToChangesRequested, respondToFailedChecks, autoRebaseAndResolveConflicts
-        case autoReRequestReview
+        case autoReRequestReview, prUpdateStrategy
     }
 }

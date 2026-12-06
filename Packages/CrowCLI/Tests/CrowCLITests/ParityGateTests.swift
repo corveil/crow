@@ -163,7 +163,8 @@ struct ParityGateTests {
                     jiraStatusMap: ["inProgress": "In Progress"],
                     sessionEnv: ["PROBE_ENV": "1"],
                     uploadSessionLogs: true,
-                    gateway: gateway
+                    gateway: gateway,
+                    prUpdateStrategy: .merge
                 )
             ],
             defaults: ConfigDefaults(

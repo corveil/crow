@@ -249,6 +249,7 @@ func makeSettingsHandlers(
                 let autoRebase = try SettingsRPC.patchBool(
                     params, "auto_rebase_and_resolve_conflicts")
                 let autoReRequest = try SettingsRPC.patchBool(params, "auto_re_request_review")
+                let prUpdateStrategy = try SettingsRPC.patchPRUpdateStrategy(params, "pr_update_strategy")
                 let autoCompact = try SettingsRPC.patchBool(params, "auto_compact")
                 let compactMinTokens = try SettingsRPC.patchInt(
                     params, "auto_compact_min_context_tokens",
@@ -264,7 +265,7 @@ func makeSettingsHandlers(
                 ]
                 let numbers = [compactMinTokens, compactIdleMinutes]
                 guard booleans.contains(where: { $0 != nil }) || autoCompact != nil
-                    || numbers.contains(where: { $0 != nil }) else {
+                    || numbers.contains(where: { $0 != nil }) || prUpdateStrategy != nil else {
                     throw RPCError.invalidParams("Nothing to set — provide at least one field")
                 }
 
@@ -293,6 +294,7 @@ func makeSettingsHandlers(
                     if let autoReRequest {
                         config.autoRespond.autoReRequestReview = autoReRequest
                     }
+                    if let prUpdateStrategy { config.autoRespond.prUpdateStrategy = prUpdateStrategy }
                     if let autoCompact { config.contextCompaction.autoCompact = autoCompact }
                     if let compactMinTokens { config.contextCompaction.minContextTokens = compactMinTokens }
                     if let compactIdleMinutes { config.contextCompaction.idleMinutes = compactIdleMinutes }

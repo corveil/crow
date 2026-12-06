@@ -137,6 +137,7 @@ public enum SettingsRPC {
                 "auto_rebase_and_resolve_conflicts":
                     .bool(config.autoRespond.autoRebaseAndResolveConflicts),
                 "auto_re_request_review": .bool(config.autoRespond.autoReRequestReview),
+                "pr_update_strategy": .string(config.autoRespond.prUpdateStrategy.rawValue),
             ]),
             // Context size + pre-expiry `/compact` (CROW-1493).
             "context_compaction": .object([
@@ -316,6 +317,21 @@ public enum SettingsRPC {
             throw RPCError.invalidParams("\(key) must be one of: \(BrandmarkColor.choices)")
         }
         return color
+    }
+
+    /// PATCH helper for a ``PRUpdateStrategy`` (CROW-1544): `nil` when
+    /// absent/null, throws on anything but a known strategy name. Strict on
+    /// write, unlike the lenient config decode, so a typo is an error the caller
+    /// sees rather than a silent fallback to `rebase`.
+    public static func patchPRUpdateStrategy(
+        _ params: [String: JSONValue], _ key: String
+    ) throws -> PRUpdateStrategy? {
+        guard let value = params[key], value != .null else { return nil }
+        guard let raw = value.stringValue, let strategy = PRUpdateStrategy(rawValue: raw) else {
+            throw RPCError.invalidParams(
+                "\(key) must be one of: \(PRUpdateStrategy.allCases.map(\.rawValue).joined(separator: ", "))")
+        }
+        return strategy
     }
 
     public static func patchNonEmptyString(

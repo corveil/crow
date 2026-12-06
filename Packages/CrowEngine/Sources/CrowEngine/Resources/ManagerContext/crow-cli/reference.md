@@ -368,12 +368,19 @@ crow workspace edit --workspace <name|uuid> [flags]      → patch; {"saved":fal
 crow workspace remove --workspace <name|uuid> [--force]  → {"removed":true,"gateway_discarded":bool,...}
 ```
 
-Field flags (shared by `add`/`edit`): `--provider github|gitlab`, `--host`, `--task-provider github|gitlab|jira`, `--jira-site`, `--jira-project-key`, `--jira-jql`, `--jira-status-{backlog,ready,in-progress,in-review,done}`, `--custom-instructions[-file]`, `--review-instructions[-file]`, `--always-include`, `--auto-review-repo`, `--exclude-review-repo`, `--review-blocking-severity red|yellow|green`, `--session-env KEY=VALUE`, `--upload-session-logs true|false`, and `--clear-{always-include,auto-review-repos,exclude-review-repos,jira-status-map,session-env,review-blocking-severities}`.
+Field flags (shared by `add`/`edit`): `--provider github|gitlab`, `--host`, `--task-provider github|gitlab|jira`, `--jira-site`, `--jira-project-key`, `--jira-jql`, `--jira-status-{backlog,ready,in-progress,in-review,done}`, `--custom-instructions[-file]`, `--review-instructions[-file]`, `--always-include`, `--auto-review-repo`, `--exclude-review-repo`, `--review-blocking-severity red|yellow|green`, `--session-env KEY=VALUE`, `--upload-session-logs true|false`, `--pr-update-strategy rebase|merge`, and `--clear-{always-include,auto-review-repos,exclude-review-repos,jira-status-map,session-env,review-blocking-severities,pr-update-strategy}`.
 
 - **Clearing:** optional scalars clear with an empty string (`--host ""`); lists/maps need their `--clear-*` flag. `--jira-status-ready ""` clears one entry.
 - **Repeatable flags replace the whole list**, they don't append — but `--jira-status-*` patches per key.
 - **`--review-instructions`** (CROW-1340) is standing guidance for this workspace's **review** sessions, kept separate from `--custom-instructions` (work sessions only) — neither reaches the other's prompts. It is resolved by repo slug at kickoff and rendered verbatim as a `### Workspace Review Instructions` section at the end of the `crow-review-pr` brief's Step 3 — for Claude through the copied `SKILL.md` its `/crow-review-pr` loads, for every other harness through the inlined brief — and restated on one line in `quick-action reReview` rounds. It adds to the review rubric; it never overrides the `--review-blocking-severity` verdict gate or the requirement to post `gh pr review`. Unset (or a repo no workspace claims) leaves the brief byte-identical. `""` clears.
 - **`--review-blocking-severity`** picks which review findings force `--request-changes` (CROW-963). Unset means Crow's default, `red` + `yellow`; `--clear-review-blocking-severities` returns to it by **removing** the key, never writing a null or an empty list. At least one severity must block — a workspace where nothing blocks would approve every review (and, with the auto-merge watcher on, merge it), so an empty set is rejected. Non-blocking findings are still reported in the review body; only the verdict changes. This is **advisory**: the review agent runs `gh pr review` itself, so Crow renders the policy into the skill it hands over but cannot validate the verdict actually posted. `workspace get` echoes the effective list plus `review_blocking_severities_explicit`, which distinguishes "inheriting the default" from "pinned".
+- **`--pr-update-strategy`** (CROW-1544) overrides `crow automation set --pr-update-strategy` for sessions whose worktree is in this workspace; `--clear-pr-update-strategy` drops the override. `workspace get` echoes `pr_update_strategy` (`null` = follows the global setting).
+
+```
+crow workspace edit --workspace Acme --pr-update-strategy merge     → Acme's PRs are never rebased or force-pushed
+crow workspace edit --workspace Acme --clear-pr-update-strategy     → back to the global setting
+```
+
 - **Renaming and removing are guarded.** Sessions are tied to a workspace only by their worktree path (`{devRoot}/{workspace}/...`) and jobs only by the name string, so both refuse while references exist; `--force` proceeds and reports `orphaned_sessions`/`orphaned_jobs`. Neither verb touches the filesystem — `remove` leaves the directory and returns `worktree_dir_kept`.
 - A field the workspace never reads is rejected (`--host` on GitHub, `--jira-*` on a non-Jira workspace) rather than silently stored. `cli` is always derived from `--provider`.
 - The per-workspace **AI gateway** is not settable here — it's local-only, so use `crow gateway` (below). Edits preserve it; `remove` discards it.
@@ -470,6 +477,7 @@ crow automation set [--remote-control-enabled true|false]
                     [--respond-to-failed-checks true|false]
                     [--auto-re-request-review true|false]
                     [--auto-rebase-and-resolve-conflicts true|false]
+                    [--pr-update-strategy rebase|merge]                → how behind/conflicting PRs are updated (default rebase)
                     [--auto-compact true|false]                         → /compact idle, large Claude Code sessions before their cache expires
                     [--auto-compact-min-context-tokens N]               → 10000–10000000, default 200000
                     [--auto-compact-idle-minutes N]                     → 1–1440, default 50
@@ -479,6 +487,12 @@ crow automation set [--remote-control-enabled true|false]
 Booleans take an explicit `true`/`false` — a bare flag can't express "leave alone", and seven of these default to **on** (`manager`/`review`/`jobs` auto permission mode, `attribution-trailers`, `attribution-model`, `respond-to-changes-requested`, `auto-re-request-review`). `--jobs-auto-permission-mode` lives here even though the web UI puts it under the Jobs tab, so all five permission modes read and write as one group.
 
 `--auto-re-request-review` (CROW-921) is the one auto-respond toggle that types nothing into a terminal: when a changes-requested PR's fix has landed and no review request is pending, the daemon runs `gh pr edit --add-reviewer` itself. That's deliberate — the PRs it rescues are exactly the ones no prompt can reach.
+
+`--pr-update-strategy` (CROW-1544) decides how auto-rebase updates a behind or conflicting PR and what the conflict prompt tells the agent. `rebase` (default): rebase onto base and push with `--force-with-lease`. `merge`: never rewrite history. A PR GitHub reports as BEHIND with no conflicts is updated with `gh pr update-branch`; anything else gets `git merge origin/<base>` and a plain push; conflicts are aborted and handed to the agent with "merge, resolve, push normally, do not rebase or force-push". A workspace's `--pr-update-strategy` wins. `automation get` reports it as `auto_respond.pr_update_strategy`.
+
+```
+crow automation set --pr-update-strategy merge
+```
 
 Everything applies within ~1 board poll (no `crowd` restart) — permission modes and `--remote-control-enabled` to newly launched sessions, `--attribution-trailers` to newly created worktrees. `--manager-auto-permission-mode` is the exception: it's baked into the Manager terminal's stored command, so a change returns `manager_restart_required: true` and needs `crow restart-manager`.
 

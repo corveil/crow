@@ -546,7 +546,9 @@ final class AutoRebaseController {
     }
 
     /// Locate the session's primary worktree, verify Crow authorship, then
-    /// rebase it onto base and force-push. On conflicts, fire
+    /// bring it up to date with the session's `PRUpdateStrategy`: rebase onto
+    /// base and force-push, or (`.merge`, CROW-1544) update-branch / merge the
+    /// base in and push without force. On conflicts, fire
     /// `onAutoRebaseConflicts` so the caller hands resolution to Claude.
     /// Transient outcomes (dirty tree, out-of-sync branch, bounded failures)
     /// un-set the per-head key so a later poll retries; deferrals additionally
@@ -616,12 +618,86 @@ final class AutoRebaseController {
             return
         }
 
-        let outcome = await owner.gitManager.rebaseOntoBase(
-            worktreePath: primary.worktreePath,
-            branch: primary.branch,
-            baseBranch: pr.baseRefName,
-            head: head
-        )
+        let outcome: RebaseOutcome
+        switch owner.prUpdateStrategyProvider(session) {
+        case .rebase:
+            outcome = await owner.gitManager.rebaseOntoBase(
+                worktreePath: primary.worktreePath,
+                branch: primary.branch,
+                baseBranch: pr.baseRefName,
+                head: head
+            )
+        case .merge:
+            outcome = await updateByMerging(
+                session: session, pr: pr, backend: backend,
+                worktreePath: primary.worktreePath, branch: primary.branch, head: head)
+        }
+        applyUpdateOutcome(outcome, headKey: headKey, session: session, pr: pr)
+    }
+
+    /// `.merge` mode only: whether the host's "Update branch" (`gh pr
+    /// update-branch`, a server-side merge of the base) is the way to bring
+    /// `pr` up to date (CROW-1544). Only for a PR GitHub reports `MERGEABLE`,
+    /// which is exactly "behind, no conflicts": `CONFLICTING` can't be updated
+    /// that way, and `UNKNOWN` (GitHub still computing, or a GitLab MR, which
+    /// never reports it) goes through the local merge, which finds out for
+    /// itself. Pure so the policy is unit-testable.
+    nonisolated static func mergeModeUsesUpdateBranch(
+        pr: ViewerPR, capabilities: Set<CodeCapability>
+    ) -> Bool {
+        pr.mergeable == "MERGEABLE" && capabilities.contains(.updateBranch)
+    }
+
+    /// Bring `pr` up to date without rewriting its history (CROW-1544): the
+    /// backend's `updateBranch` when GitHub says it is only behind, else a local
+    /// `git merge origin/<base>` pushed without force. Neither path can force-push.
+    ///
+    /// The update-branch path claims the head in auto-merge's own per-head
+    /// guard (`autoUpdateBranchAttempted`) before it calls the backend, so the
+    /// two watchers can't both update one head: auto-merge runs first in each
+    /// poll and skips a head already in that set, and auto-rebase only reaches
+    /// here once auto-merge has yielded (the precedence block in
+    /// `applyAutoRebase`). Internal so `@testable` tests can drive it with a fake
+    /// backend and no git.
+    func updateByMerging(
+        session: Session, pr: ViewerPR, backend: CodeBackend,
+        worktreePath: String, branch: String, head: HeadRemote
+    ) async -> RebaseOutcome {
+        guard Self.mergeModeUsesUpdateBranch(pr: pr, capabilities: backend.capabilities) else {
+            CrowLog.automation(
+                "auto-rebase: #\(pr.number) merge mode — merging \(pr.baseRefName) locally "
+                + "(github: \(pr.mergeStateStatus)/\(pr.mergeable))")
+            return await owner.gitManager.mergeBaseIntoBranch(
+                worktreePath: worktreePath, branch: branch, baseBranch: pr.baseRefName, head: head)
+        }
+        // Claimed before the `await`, so auto-merge can't update this head
+        // while the call is in flight.
+        let updateKey = "\(pr.url)\n\(pr.headRefOid)"
+        owner.autoUpdateBranchAttempted.insert(updateKey)
+        CrowLog.automation(
+            "auto-rebase: #\(pr.number) merge mode — behind without conflicts, updating via update-branch")
+        do {
+            try await backend.updateBranch(prURL: pr.url)
+            // Success keeps the claim: the head OID hasn't moved yet, and a
+            // second update of this same head should wait for it to.
+            return .mergedAndPushed
+        } catch {
+            // A failed update leaves `headRefOid` unchanged, so a claim kept
+            // here would never clear: auto-merge (`AutoMergeController.swift`
+            // per-head guard) would skip this head for good once auto-rebase
+            // gives up. Release it, as auto-merge's own `attemptUpdateBranch`
+            // does on failure; each watcher's own failure count still bounds
+            // its retries.
+            owner.autoUpdateBranchAttempted.remove(updateKey)
+            return .failed("update-branch failed: \(error.localizedDescription.prefix(300))")
+        }
+    }
+
+    /// Book-keep one update attempt's outcome: log it, publish or clear the
+    /// chip, re-arm or latch the head, and fire the pushed / conflicts hooks.
+    /// Shared by both strategies (CROW-1544). Internal so `@testable` tests can
+    /// drive an outcome without git.
+    func applyUpdateOutcome(_ outcome: RebaseOutcome, headKey: String, session: Session, pr: ViewerPR) {
         switch outcome {
         case .skipped(let reason, let detail):
             recordRebaseSkip(headKey: headKey, session: session, pr: pr,
@@ -633,6 +709,15 @@ final class AutoRebaseController {
             let priorState = pr.mergeable == "CONFLICTING" ? "CONFLICTING" : "BEHIND"
             CrowLog.automation(
                 "auto-rebase: #\(pr.number) rebased & force-pushed (was \(priorState), session \(session.id))")
+            owner.onAutoRebasePushed?(session.id, pr.url, pr.number)
+        case .mergedAndPushed:
+            autoRebaseFailureCounts[headKey] = nil
+            autoRebaseDeferrals[headKey] = nil
+            publishAutoRebaseVerdict(nil, session: session, pr: pr)
+            let priorState = pr.mergeable == "CONFLICTING" ? "CONFLICTING" : "BEHIND"
+            CrowLog.automation(
+                "auto-rebase: #\(pr.number) updated from base by merge & pushed without force "
+                + "(was \(priorState), session \(session.id))")
             owner.onAutoRebasePushed?(session.id, pr.url, pr.number)
         case .alreadyUpToDate:
             // The base moved, or somebody pushed a rebase, between the

@@ -29,6 +29,12 @@ public final class AutoRespondCoordinator {
     /// next round. Defaults to "none", which keeps the re-review prompt
     /// byte-identical for every caller that doesn't wire it.
     private let reviewInstructionsProvider: (String) -> String?
+    /// The session's ``PRUpdateStrategy`` (CROW-1544), read when a
+    /// `fixConflicts` prompt is built so the agent is told to resolve conflicts
+    /// the same way auto-rebase would have pushed: rebase + force-with-lease,
+    /// or merge + plain push. Defaults to `.rebase`, keeping the prompt
+    /// byte-identical for every caller that doesn't wire it.
+    private let prUpdateStrategyProvider: (UUID) -> PRUpdateStrategy
 
     /// How a prompt reaches a terminal. Injected so tests can drive the
     /// usage-limit hold without tmux.
@@ -78,12 +84,14 @@ public final class AutoRespondCoordinator {
         providerManager: ProviderManager,
         settingsProvider: @escaping () -> AutoRespondSettings,
         reviewInstructionsProvider: @escaping (String) -> String? = { _ in nil },
+        prUpdateStrategyProvider: @escaping (UUID) -> PRUpdateStrategy = { _ in .rebase },
         delivery: Delivery = .live
     ) {
         self.appState = appState
         self.providerManager = providerManager
         self.settingsProvider = settingsProvider
         self.reviewInstructionsProvider = reviewInstructionsProvider
+        self.prUpdateStrategyProvider = prUpdateStrategyProvider
         self.delivery = delivery
     }
 
@@ -198,7 +206,8 @@ public final class AutoRespondCoordinator {
             prURL: prLink.url,
             prNumber: prNumber,
             lastReviewedHeadSha: diffAnchorSha,
-            reviewInstructions: reviewInstructions
+            reviewInstructions: reviewInstructions,
+            prUpdateStrategy: action == .fixConflicts ? prUpdateStrategyProvider(sessionID) : .rebase
         )
         if isUsageLimited(sessionID) {
             let headSha = action == .reReview ? appState.prStatus[sessionID]?.headSha : nil
@@ -407,7 +416,8 @@ public enum AutoRespondPrompts {
 public enum QuickActionPrompts {
     static func build(
         action: QuickAction, codeBackend: CodeBackend, prURL: String, prNumber: Int?,
-        lastReviewedHeadSha: String? = nil, reviewInstructions: String? = nil
+        lastReviewedHeadSha: String? = nil, reviewInstructions: String? = nil,
+        prUpdateStrategy: PRUpdateStrategy = .rebase
     ) -> String {
         let prRef = prNumber.map { "PR #\($0)" } ?? "the PR"
         let cli = codeBackend.cliName
@@ -436,13 +446,22 @@ public enum QuickActionPrompts {
             return AutoRespondPrompts.build(for: synthetic, codeBackend: codeBackend)
 
         case .fixConflicts:
-            let rebaseHint: String
-            if codeBackend.provider == .gitlab {
-                rebaseHint = "Rebase your branch onto the latest target branch (`git fetch origin && git rebase origin/<target>` or `\(cli) mr rebase`), resolve the conflicts in the affected files, run the relevant tests, then force-push with `--force-with-lease` to update the MR."
-            } else {
-                rebaseHint = "Rebase your branch onto the latest base branch (`git fetch origin && git rebase origin/<base>`), resolve the conflicts in the affected files, run the relevant tests, then force-push with `--force-with-lease` to update the PR."
+            let isGitLab = codeBackend.provider == .gitlab
+            let updateHint: String
+            switch prUpdateStrategy {
+            case .rebase:
+                if isGitLab {
+                    updateHint = "Rebase your branch onto the latest target branch (`git fetch origin && git rebase origin/<target>` or `\(cli) mr rebase`), resolve the conflicts in the affected files, run the relevant tests, then force-push with `--force-with-lease` to update the MR."
+                } else {
+                    updateHint = "Rebase your branch onto the latest base branch (`git fetch origin && git rebase origin/<base>`), resolve the conflicts in the affected files, run the relevant tests, then force-push with `--force-with-lease` to update the PR."
+                }
+            case .merge:
+                // CROW-1544: history must not be rewritten, so no rebase (not
+                // even `mr rebase`) and no force of any kind.
+                let (base, kind) = isGitLab ? ("target", "MR") : ("base", "PR")
+                updateHint = "Merge the latest \(base) branch into your branch (`git fetch origin && git merge origin/<\(base)>`), resolve the conflicts in the affected files, commit the merge, run the relevant tests, then push normally with `git push` to update the \(kind). Do not rebase or force-push: this workspace doesn't allow rewriting a branch's history."
             }
-            return "Crow detected merge conflicts on \(prRef) (\(prURL)). \(rebaseHint)\n"
+            return "Crow detected merge conflicts on \(prRef) (\(prURL)). \(updateHint)\n"
 
         case .mergePR:
             let mergeHint: String

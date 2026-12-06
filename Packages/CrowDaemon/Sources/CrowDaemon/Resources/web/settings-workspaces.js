@@ -165,6 +165,28 @@
       body.appendChild(policyHint);
     }
 
+    // PR update strategy override (CROW-1544). "Use global" DELETES the key, so
+    // the workspace follows Settings → Automation again.
+    body.appendChild(S.group('PR updates'));
+    const strategySel = el('select', 'st-select');
+    for (const [val, lab] of [
+      ['', 'Use the global setting (Settings → Automation)'],
+      ['rebase', 'Rebase and force-push (--force-with-lease)'],
+      ['merge', 'Merge the base in, never force-push'],
+    ]) {
+      const o = el('option', null, lab);
+      o.value = val;
+      strategySel.appendChild(o);
+    }
+    strategySel.value = d.prUpdateStrategy === 'rebase' || d.prUpdateStrategy === 'merge' ? d.prUpdateStrategy : '';
+    strategySel.onchange = () => {
+      if (strategySel.value === '') delete d.prUpdateStrategy;
+      else d.prUpdateStrategy = strategySel.value;
+      S.markDirty();
+    };
+    body.appendChild(S.field('PR update strategy', strategySel,
+      'How this workspace\'s behind or conflicting PRs are updated, by auto-update and in the conflict prompt. Merge never rewrites a branch\'s history.'));
+
     body.appendChild(S.group('Instructions'));
     const ta = el('textarea', 'st-textarea');
     ta.value = d.customInstructions || '';

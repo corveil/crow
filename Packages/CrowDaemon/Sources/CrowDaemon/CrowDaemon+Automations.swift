@@ -53,6 +53,13 @@ extension CrowDaemon {
         // the tracker (pure git); only the conflict hand-off needs a terminal.
         tracker.respondToChangesRequestedProvider = { (config()?.autoRespond.respondToChangesRequested ?? false) }
         tracker.autoRebaseAndResolveConflictsProvider = { (config()?.autoRespond.autoRebaseAndResolveConflicts ?? false) }
+        // Rebase vs merge (CROW-1544): the session's workspace override, else
+        // the global setting. The same resolver feeds the conflict prompt.
+        func prUpdateStrategy(_ sessionID: UUID) -> PRUpdateStrategy {
+            PRUpdateStrategyResolver.strategy(
+                forSessionID: sessionID, appState: appState, config: config(), devRoot: devRoot)
+        }
+        tracker.prUpdateStrategyProvider = { session in prUpdateStrategy(session.id) }
 
         // Auto re-request review (CROW-921). Needs no terminal at all — the
         // daemon calls the host API directly — which is the point: the PRs it
@@ -63,9 +70,17 @@ extension CrowDaemon {
         // agent when a coordinator exists, but the notification fires either way —
         // conflicts need a human's attention even with no terminal to paste into.
         tracker.onAutoRebasePushed = { sessionID, _, number in
-            notify(.autoRebasePushed, key: sessionID.uuidString,
-                   title: "Branch rebased — \(sessionName(sessionID))",
-                   body: "PR #\(number) was rebased onto its base and force-pushed.")
+            // Same event name in both modes; only the copy says what happened.
+            switch prUpdateStrategy(sessionID) {
+            case .rebase:
+                notify(.autoRebasePushed, key: sessionID.uuidString,
+                       title: "Branch rebased — \(sessionName(sessionID))",
+                       body: "PR #\(number) was rebased onto its base and force-pushed.")
+            case .merge:
+                notify(.autoRebasePushed, key: sessionID.uuidString,
+                       title: "Branch updated — \(sessionName(sessionID))",
+                       body: "PR #\(number) was updated from base (merged, pushed without force).")
+            }
         }
         tracker.onAutoRebaseConflicts = { sessionID, _, number in
             // Only claim the agent was asked to resolve when the prompt actually
@@ -82,7 +97,8 @@ extension CrowDaemon {
                 body = "PR #\(number) has conflicts that need attention."
             }
             notify(.autoRebaseConflicts, key: sessionID.uuidString,
-                   title: "Rebase conflicts — \(sessionName(sessionID))",
+                   title: "\(prUpdateStrategy(sessionID) == .merge ? "Merge" : "Rebase") conflicts — "
+                       + sessionName(sessionID),
                    body: body)
         }
         // The third auto-rebase outcome, and the one with no automated next

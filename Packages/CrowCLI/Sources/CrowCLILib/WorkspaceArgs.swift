@@ -10,6 +10,9 @@ import Foundation
 /// `yellow`, `green` appear in `--help` and in the rejection message. A typo is a
 /// parse error rather than a value that silently stops blocking.
 extension ReviewSeverity: @retroactive ExpressibleByArgument {}
+// `rebase` or `merge` (CROW-1544); ArgumentParser lists both in `--help` and
+// rejects anything else before an RPC is sent.
+extension PRUpdateStrategy: @retroactive ExpressibleByArgument {}
 
 /// The `WorkspaceInfo` field flags shared by `crow workspace add` and
 /// `crow workspace edit` (CROW-809).
@@ -108,6 +111,13 @@ struct WorkspaceFieldArgs: ParsableArguments {
           help: "Restore the default review blocking set (red + yellow)")
     var clearReviewBlockingSeverities: Bool = false
 
+    @Option(name: .customLong("pr-update-strategy"),
+            help: "How this workspace's behind or conflicting PRs are updated: rebase (rebase + force-with-lease) or merge (merge the base in, push without force). Overrides `crow automation set --pr-update-strategy`")
+    var prUpdateStrategy: PRUpdateStrategy?
+    @Flag(name: .customLong("clear-pr-update-strategy"),
+          help: "Drop this workspace's PR update strategy so it follows the global setting")
+    var clearPRUpdateStrategy: Bool = false
+
     /// The `--jira-status-*` flags paired with the `TicketStatus` raw value each
     /// one writes, so the mapping is stated once.
     private var jiraStatusFlags: [(status: TicketStatus, value: String?)] {
@@ -129,10 +139,11 @@ struct WorkspaceFieldArgs: ParsableArguments {
             || reviewInstructions != nil || reviewInstructionsFile != nil
             || !alwaysInclude.isEmpty || !autoReviewRepos.isEmpty || !excludeReviewRepos.isEmpty
             || !sessionEnv.isEmpty || !reviewBlockingSeverities.isEmpty
-            || uploadSessionLogs != nil
+            || uploadSessionLogs != nil || prUpdateStrategy != nil
             || jiraStatusFlags.contains { $0.value != nil }
             || clearAlwaysInclude || clearAutoReviewRepos || clearExcludeReviewRepos
             || clearJiraStatusMap || clearSessionEnv || clearReviewBlockingSeverities
+            || clearPRUpdateStrategy
     }
 
     func validate() throws {
@@ -151,6 +162,9 @@ struct WorkspaceFieldArgs: ParsableArguments {
         guard !(customInstructionsFile == "-" && reviewInstructionsFile == "-") else {
             throw ValidationError(
                 "--custom-instructions-file and --review-instructions-file cannot both read stdin ('-').")
+        }
+        guard prUpdateStrategy == nil || !clearPRUpdateStrategy else {
+            throw ValidationError("--pr-update-strategy and --clear-pr-update-strategy are mutually exclusive.")
         }
     }
 
@@ -209,6 +223,8 @@ struct WorkspaceFieldArgs: ParsableArguments {
             params["clear_review_blocking_severities"] = .bool(true)
         }
         if let uploadSessionLogs { params["upload_session_logs"] = .bool(uploadSessionLogs) }
+        if let prUpdateStrategy { params["pr_update_strategy"] = .string(prUpdateStrategy.rawValue) }
+        if clearPRUpdateStrategy { params["clear_pr_update_strategy"] = .bool(true) }
         return params
     }
 

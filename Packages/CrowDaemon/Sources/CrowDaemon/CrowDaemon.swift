@@ -386,6 +386,13 @@ public enum CrowDaemon {
                 reviewInstructionsProvider: { slug in
                     ConfigStore.loadConfig(devRoot: options.devRoot)?
                         .workspace(forRepoSlug: slug)?.reviewInstructions
+                },
+                // CROW-1544: the conflict prompt follows the session's PR update
+                // strategy, resolved the same way auto-rebase resolves it.
+                prUpdateStrategyProvider: { [appState] sessionID in
+                    PRUpdateStrategyResolver.strategy(
+                        forSessionID: sessionID, appState: appState,
+                        config: ConfigStore.loadConfig(devRoot: options.devRoot), devRoot: options.devRoot)
                 })
             return (service, coordinator)
         }
@@ -522,6 +529,8 @@ public enum CrowDaemon {
             + "autoCreateWatcherEnabled=\(cfg?.autoCreateWatcherEnabled ?? false) "
             + "respondToChangesRequested=\(cfg?.autoRespond.respondToChangesRequested ?? false) "
             + "autoRebaseAndResolveConflicts=\(cfg?.autoRespond.autoRebaseAndResolveConflicts ?? false) "
+            + "prUpdateStrategy=\((cfg?.autoRespond.prUpdateStrategy ?? .default).rawValue)"
+            + "\(Self.workspacePRUpdateStrategyOverrides(cfg)) "
             + "autoCompact=\(cfg?.contextCompaction.autoCompact ?? false)")
 
         // Scheduled jobs (CROW-317) — run them headless too. `JobScheduler.start()`
@@ -942,5 +951,17 @@ public enum CrowDaemon {
         log(message)
         CrowLog.flush(timeout: 1.0)
         exit(code)
+    }
+}
+
+extension CrowDaemon {
+    /// `" (workspace overrides: A=merge, B=rebase)"` for the startup line, or
+    /// `""` when no workspace overrides the global PR update strategy
+    /// (CROW-1544). Sorted so the line is stable between restarts.
+    static func workspacePRUpdateStrategyOverrides(_ config: AppConfig?) -> String {
+        let overrides = (config?.workspaces ?? [])
+            .compactMap { ws in ws.prUpdateStrategy.map { "\(ws.name)=\($0.rawValue)" } }
+            .sorted()
+        return overrides.isEmpty ? "" : " (workspace overrides: \(overrides.joined(separator: ", ")))"
     }
 }
