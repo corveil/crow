@@ -420,20 +420,22 @@ final class AgentLaunchController {
         // Claude Code was restarted with `codex resume --last`. A recorded
         // kind that isn't registered is refused, never swapped for another.
         let terminalRow = appState.terminals[sessionID]?.first(where: { $0.id == terminalID })
+        // Rule 5: never type into a pane an agent already owns: not a launch,
+        // and not the refusal notice below either, whose newline a live agent
+        // would submit as a prompt. A warm adopt can see `.shellReady` for a
+        // window whose agent survived. Read first, before anything is typed.
+        if let terminalRow, let command = owner.paneCommandReader(terminalRow),
+           !AgentReadiness.paneIsShell(command) {
+            CrowLog.info("[SessionService] launchAgent: terminal \(terminalID) already runs \(command); not typing into it")
+            appState.terminalReadiness[terminalID] = .agentLaunched
+            return
+        }
         let kind = SessionService.relaunchAgentKind(terminal: terminalRow, session: storedSession)
         guard let agent = AgentRegistry.shared.agent(for: kind) else {
             CrowLog.info("[SessionService] launchAgent: \(kind.rawValue) last ran in terminal \(terminalID) but isn't installed; not launching another agent there")
             if let terminalRow {
-                TerminalRouter.send(terminalRow, text: Self.unregisteredKindMessage(kind))
+                owner.paneNoticeSender(terminalRow, Self.unregisteredKindMessage(kind))
             }
-            appState.terminalReadiness[terminalID] = .agentLaunched
-            return
-        }
-        // Rule 5: never type a launch into a pane an agent already owns. A
-        // warm adopt can see `.shellReady` for a window whose agent survived.
-        if let terminalRow, let command = TerminalRouter.paneCurrentCommand(terminalRow),
-           !AgentReadiness.paneIsShell(command) {
-            CrowLog.info("[SessionService] launchAgent: terminal \(terminalID) already runs \(command); not typing a launch into it")
             appState.terminalReadiness[terminalID] = .agentLaunched
             return
         }

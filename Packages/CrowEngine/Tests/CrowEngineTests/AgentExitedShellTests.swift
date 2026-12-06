@@ -362,7 +362,7 @@ struct AgentExitedShellTests {
         #expect(SessionService.relaunchAgentKind(terminal: nil, session: session) == .codex)
     }
 
-    @Test("A recorded kind that isn't registered is refused, not swapped for the session's agent")
+    @Test("A recorded kind that isn't registered is refused, not swapped for the session's agent, and nothing is typed into a live agent")
     func unregisteredKindRefused() throws {
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("crow-1540-kind-\(UUID().uuidString)")
@@ -382,8 +382,24 @@ struct AgentExitedShellTests {
         appState.terminalReadiness[terminal.id] = .shellReady
         appState.autoLaunchTerminals.insert(terminal.id)
 
-        service.launchAgent(terminalID: terminal.id)
+        let pane = Pane()
+        service.paneNoticeSender = { _, text in pane.delivered.append(text) }
 
+        // An agent still owns the pane (a warm adopt can report `.shellReady`
+        // for it): nothing is typed, not even the notice, whose newline the
+        // agent would submit as a prompt.
+        service.paneCommandReader = { _ in "not-installed-1540" }
+        service.launchAgent(terminalID: terminal.id)
+        #expect(pane.delivered.isEmpty)
+        #expect(appState.terminalReadiness[terminal.id] == .agentLaunched, "parked, not retried")
+
+        // At a shell: the notice goes in, and no other agent is launched.
+        appState.terminalReadiness[terminal.id] = .shellReady
+        appState.autoLaunchTerminals.insert(terminal.id)
+        service.paneCommandReader = { _ in "zsh" }
+        service.launchAgent(terminalID: terminal.id)
+        #expect(pane.delivered.count == 1)
+        #expect(pane.delivered.first?.hasPrefix("echo '") == true)
         #expect(appState.sessions[0].launchedGateway == nil, "no Claude launch in its place")
         #expect(appState.terminalReadiness[terminal.id] == .agentLaunched, "parked, not retried")
         let message = AgentLaunchController.unregisteredKindMessage(AgentKind(rawValue: "x`rm -rf`"))

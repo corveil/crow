@@ -130,6 +130,11 @@ public final class SessionService {
     /// Opens the tmux window for every terminal `prepareTerminal` registers.
     /// Tests replace it to record what each launch path asked for (CROW-1404).
     var terminalRegistrar: TerminalRegistrar = { try SessionService.registerWithTmux($0) }
+    /// The pane's live foreground command, read by `launchAgent` before it
+    /// types anything (CROW-1540). Tests stub it.
+    var paneCommandReader: @MainActor (SessionTerminal) -> String? = { TerminalRouter.paneCurrentCommand($0) }
+    /// Types `launchAgent`'s refusal notice into a pane. Tests record it.
+    var paneNoticeSender: @MainActor (SessionTerminal, String) -> Void = { TerminalRouter.send($0, text: $1) }
     /// Replaces `SessionSurfaceController.prepareManagerLaunch` (hook config,
     /// folder trust, gateway env) when a Manager is relaunched through
     /// `rebuildAllSurfaces` (CROW-1538). Nil runs the real writes. Tests set
