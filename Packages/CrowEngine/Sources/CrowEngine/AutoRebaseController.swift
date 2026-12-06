@@ -670,13 +670,25 @@ final class AutoRebaseController {
             return await owner.gitManager.mergeBaseIntoBranch(
                 worktreePath: worktreePath, branch: branch, baseBranch: pr.baseRefName, head: head)
         }
-        owner.autoUpdateBranchAttempted.insert("\(pr.url)\n\(pr.headRefOid)")
+        // Claimed before the `await`, so auto-merge can't update this head
+        // while the call is in flight.
+        let updateKey = "\(pr.url)\n\(pr.headRefOid)"
+        owner.autoUpdateBranchAttempted.insert(updateKey)
         CrowLog.automation(
             "auto-rebase: #\(pr.number) merge mode — behind without conflicts, updating via update-branch")
         do {
             try await backend.updateBranch(prURL: pr.url)
+            // Success keeps the claim: the head OID hasn't moved yet, and a
+            // second update of this same head should wait for it to.
             return .mergedAndPushed
         } catch {
+            // A failed update leaves `headRefOid` unchanged, so a claim kept
+            // here would never clear: auto-merge (`AutoMergeController.swift`
+            // per-head guard) would skip this head for good once auto-rebase
+            // gives up. Release it, as auto-merge's own `attemptUpdateBranch`
+            // does on failure; each watcher's own failure count still bounds
+            // its retries.
+            owner.autoUpdateBranchAttempted.remove(updateKey)
             return .failed("update-branch failed: \(error.localizedDescription.prefix(300))")
         }
     }

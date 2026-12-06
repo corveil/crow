@@ -16,6 +16,9 @@ private final class RecordingBackend: CodeBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var _updateBranchCalls: [String] = []
     var failUpdateBranch = false
+    /// Runs inside `updateBranch`, before it returns or throws: lets a test
+    /// observe state while the call is in flight.
+    var duringUpdateBranch: (@Sendable () async -> Void)?
 
     init(provider: Provider = .github, capabilities: Set<CodeCapability> = [.updateBranch]) {
         self.provider = provider
@@ -27,6 +30,7 @@ private final class RecordingBackend: CodeBackend, @unchecked Sendable {
 
     func updateBranch(prURL: String) async throws {
         lock.withLock { _updateBranchCalls.append(prURL) }
+        await duringUpdateBranch?()
         if failUpdateBranch { throw ProviderError.unimplemented("simulated update-branch failure") }
     }
 
@@ -47,6 +51,14 @@ private final class RecordingBackend: CodeBackend, @unchecked Sendable {
 /// CROW-1544: the `merge` PR update strategy, end to end through the engine
 /// pieces that don't need a network: the prompt, the update-branch policy and
 /// call, the outcome bookkeeping, the strategy resolver and the RPC patching.
+/// A thread-safe boolean a fake backend can set from inside a call.
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = false
+    var value: Bool { lock.withLock { _value } }
+    func set(_ v: Bool) { lock.withLock { _value = v } }
+}
+
 @Suite("PR update strategy — merge mode (CROW-1544)")
 @MainActor
 struct PRUpdateStrategyEngineTests {
@@ -123,6 +135,42 @@ struct PRUpdateStrategyEngineTests {
         let h = Harness()
         _ = await h.update(Self.behindOnly, backend: RecordingBackend())
         #expect(h.tracker.autoUpdateBranchAttempted.contains(Self.headKey))
+    }
+
+    /// The claim is in place while `update-branch` is in flight, not only
+    /// after it returns, so auto-merge can't update the same head meanwhile.
+    @Test func headIsClaimedWhileUpdateBranchIsInFlight() async {
+        let h = Harness()
+        let backend = RecordingBackend()
+        let tracker = h.tracker
+        let key = Self.headKey
+        let claimedDuringCall = LockedFlag()
+        backend.duringUpdateBranch = { @MainActor in
+            claimedDuringCall.set(tracker.autoUpdateBranchAttempted.contains(key))
+        }
+        _ = await h.update(Self.behindOnly, backend: backend)
+        #expect(claimedDuringCall.value)
+    }
+
+    /// A failed update leaves the head OID where it was, so a kept claim would
+    /// never clear and auto-merge would skip this head for good. Released, as
+    /// auto-merge's own `attemptUpdateBranch` does on failure.
+    @Test func failedUpdateBranchReleasesAutoMergesClaim() async {
+        let h = Harness()
+        let backend = RecordingBackend()
+        backend.failUpdateBranch = true
+        let outcome = await h.update(Self.behindOnly, backend: backend)
+        guard case .failed = outcome else { Issue.record("expected .failed, got \(outcome)"); return }
+        #expect(!h.tracker.autoUpdateBranchAttempted.contains(Self.headKey))
+
+        // Still released once auto-rebase has used up its retries.
+        for _ in 0..<5 {
+            h.tracker.autoRebaseAttempted.insert(Self.headKey)
+            _ = await h.update(Self.behindOnly, backend: backend)
+            h.tracker.autoRebase.applyUpdateOutcome(
+                outcome, headKey: Self.headKey, session: h.session, pr: Self.behindOnly)
+        }
+        #expect(!h.tracker.autoUpdateBranchAttempted.contains(Self.headKey))
     }
 
     @Test func failedUpdateBranchIsARetryableFailureNotAPrompt() async {
