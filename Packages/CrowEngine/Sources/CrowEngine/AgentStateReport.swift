@@ -28,7 +28,10 @@ public enum AgentStateReport {
             hasAgentTerminal: terminal != nil,
             readiness: terminal.flatMap { appState.terminalReadiness[$0.id] },
             paneCommand: terminal.flatMap { paneCommands?[$0.id] },
-            processExited: session.id == AppState.managerSessionID && appState.managerProcessExited,
+            // The primary Manager's exit monitor, or a work terminal the agent
+            // exit monitor / auto-respond marked exited (CROW-1540).
+            processExited: (session.id == AppState.managerSessionID && appState.managerProcessExited)
+                || terminal.map { appState.agentExitedTerminals[$0.id] != nil } == true,
             launchPending: hook?.agentLaunchPending ?? false,
             launchedAt: hook?.agentLaunchedAt,
             announcedAt: hook?.agentAnnouncedAt,

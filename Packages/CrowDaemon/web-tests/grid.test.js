@@ -500,5 +500,16 @@ console.log('\nCROW-1163 — Escape → grid only from chrome, never from xterm:
     boards.length === 1 && boards[0] === 'grid' && disabled.prevented === 1);
 }
 
+// CROW-1540: an agent that exited to a shell sorts with the sessions that
+// need a human, ahead of working and done ones.
+{
+  console.log('\nagent exited rank (CROW-1540)');
+  const T = load();
+  check('exited ranks with attention', T.gridActivityRank({ activity: 'done', agent_state: 'exited' }) === 0);
+  check('exited ranks ahead of working',
+    T.gridActivityRank({ activity: 'working', agent_state: 'exited' })
+      < T.gridActivityRank({ activity: 'working', agent_state: 'working' }));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

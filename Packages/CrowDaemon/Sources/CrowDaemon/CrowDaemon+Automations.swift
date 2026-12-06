@@ -90,6 +90,9 @@ extension CrowDaemon {
             let body: String
             if result?.isSent == true {
                 body = "PR #\(number) has conflicts. Crow asked the agent to resolve them."
+            } else if result == .heldForAgentExited {
+                // CROW-1540: queued until the agent is relaunched.
+                body = "PR #\(number) has conflicts. The agent isn't running; Crow will ask it to resolve them once it is relaunched."
             } else if result?.isHeld == true {
                 // CROW-1541: queued behind the agent's usage limit.
                 body = "PR #\(number) has conflicts. Crow will ask the agent to resolve them once its usage limit resets."
@@ -170,6 +173,30 @@ extension CrowDaemon {
                    title: "Claude may stall on approvals — \(session.name)",
                    body: finding.message)
         }
+
+        // CROW-1540: a work session's agent exited to a shell. Auto-respond
+        // holds its prompts and the exit monitor marks the card; both announce
+        // an exit once. Crow never relaunches it on its own.
+        func notifyAgentExited(_ sessionID: UUID, _ terminal: SessionTerminal, _ reason: AgentExitReason) {
+            let body: String
+            switch reason {
+            case .exited:
+                body = "Its terminal is back at a shell. Relaunch the agent to continue."
+            case .relaunchTimedOut:
+                body = "Crow launched the agent, but none was running after \(Int(AgentExitMonitor.relaunchTimeout))s. Relaunch it by hand."
+            case .promptHeld:
+                body = "Its terminal is at a shell, so Crow is holding an automated prompt until the agent is relaunched."
+            }
+            notify(.agentExited, key: sessionID.uuidString,
+                   title: "Agent exited — \(sessionName(sessionID))", body: body)
+        }
+        // Closure literals, not the local function itself: Swift 6.1 won't
+        // convert a local function value to the `@MainActor` callback type.
+        autoRespond?.onAgentExited = { id, terminal, reason in notifyAgentExited(id, terminal, reason) }
+        let agentExitMonitor = AgentExitMonitor(appState: appState, autoRespond: autoRespond)
+        agentExitMonitor.onAgentExited = { id, terminal, reason in notifyAgentExited(id, terminal, reason) }
+        // Holds itself through its loop, like the daemon's other polls.
+        agentExitMonitor.start()
 
         // crow:auto — run /crow-workspace for a newly-labeled assigned issue
         // (the tracker strips the label after, so once-only). Usually on the

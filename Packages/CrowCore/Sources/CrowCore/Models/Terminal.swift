@@ -58,6 +58,13 @@ public struct SessionTerminal: Identifiable, Codable, Sendable {
     /// The tmux window that backs this terminal. Nil only when registration
     /// hasn't happened yet or failed this run.
     public var tmuxBinding: TmuxBinding?
+    /// The agent Crow last launched in this terminal (CROW-1540). Set when a
+    /// launch is actually typed into the pane, by any launch path. Relaunch
+    /// and resume use it before `Session.agentKind`, which only names the
+    /// session's configured default: a session's kind can say Codex while
+    /// its pane ran Claude Code. Nil for rows written before it existed and
+    /// for terminals Crow never launched an agent in.
+    public var launchedAgentKind: AgentKind?
 
     public init(
         id: UUID = UUID(),
@@ -68,7 +75,8 @@ public struct SessionTerminal: Identifiable, Codable, Sendable {
         isManaged: Bool = false,
         createdAt: Date = Date(),
         backend: TerminalBackend = .tmux,
-        tmuxBinding: TmuxBinding? = nil
+        tmuxBinding: TmuxBinding? = nil,
+        launchedAgentKind: AgentKind? = nil
     ) {
         self.id = id
         self.sessionID = sessionID
@@ -79,6 +87,7 @@ public struct SessionTerminal: Identifiable, Codable, Sendable {
         self.createdAt = createdAt
         self.backend = backend
         self.tmuxBinding = tmuxBinding
+        self.launchedAgentKind = launchedAgentKind
     }
 
     // Custom decoder for backward compatibility — existing data lacks
@@ -102,6 +111,7 @@ public struct SessionTerminal: Identifiable, Codable, Sendable {
             backend = .tmux
         }
         tmuxBinding = try container.decodeIfPresent(TmuxBinding.self, forKey: .tmuxBinding)
+        launchedAgentKind = try container.decodeIfPresent(AgentKind.self, forKey: .launchedAgentKind)
     }
 }
 

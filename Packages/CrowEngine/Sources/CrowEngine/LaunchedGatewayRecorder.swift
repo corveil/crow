@@ -31,4 +31,25 @@ extension SessionService {
         }
         CrowLog.info("[SessionService] Launched \(agentKind.rawValue) for session \(sessionID.uuidString): gateway \(record.via.rawValue)\(record.baseURL.map { " -> \($0)" } ?? "")")
     }
+
+    /// Persist ``SessionTerminal/launchedAgentKind`` for a launch typed into
+    /// `terminalID` (CROW-1540), so a relaunch restarts the same agent.
+    @MainActor
+    func recordLaunchedAgentKind(_ kind: AgentKind, terminalID: UUID, sessionID: UUID) {
+        if let idx = appState.terminals[sessionID]?.firstIndex(where: { $0.id == terminalID }) {
+            guard appState.terminals[sessionID]?[idx].launchedAgentKind != kind else { return }
+            appState.terminals[sessionID]?[idx].launchedAgentKind = kind
+        }
+        store.mutate { data in
+            if let i = data.terminals.firstIndex(where: { $0.id == terminalID }) {
+                data.terminals[i].launchedAgentKind = kind
+            }
+        }
+    }
+
+    /// The agent to relaunch in `terminal` (CROW-1540): the one Crow last
+    /// launched there, else the session's configured kind.
+    nonisolated static func relaunchAgentKind(terminal: SessionTerminal?, session: Session) -> AgentKind {
+        terminal?.launchedAgentKind ?? session.agentKind
+    }
 }

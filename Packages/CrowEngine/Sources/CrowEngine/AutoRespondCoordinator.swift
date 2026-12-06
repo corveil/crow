@@ -41,25 +41,43 @@ public final class AutoRespondCoordinator {
     public struct Delivery: Sendable {
         public var canSend: @MainActor (SessionTerminal) -> Bool
         public var deliver: @MainActor (SessionTerminal, String) throws -> Void
+        /// The pane's live `#{pane_current_command}`, or nil when tmux can't
+        /// say (CROW-1540). A shell there means the agent exited: typed text
+        /// would run as a command.
+        public var paneCommand: @MainActor (SessionTerminal) -> String?
 
         public init(
             canSend: @escaping @MainActor (SessionTerminal) -> Bool,
-            deliver: @escaping @MainActor (SessionTerminal, String) throws -> Void
+            deliver: @escaping @MainActor (SessionTerminal, String) throws -> Void,
+            paneCommand: @escaping @MainActor (SessionTerminal) -> String? = { _ in nil }
         ) {
             self.canSend = canSend
             self.deliver = deliver
+            self.paneCommand = paneCommand
         }
 
         public static let live = Delivery(
             canSend: { TerminalRouter.canSend($0) },
-            deliver: { try TerminalRouter.deliver($0, text: $1) })
+            deliver: { try TerminalRouter.deliver($0, text: $1) },
+            paneCommand: { TerminalRouter.paneCurrentCommand($0) })
     }
     private let delivery: Delivery
 
-    /// A prompt held back while the session's agent is at its usage limit
-    /// (CROW-1541). Text typed into a limited Codex is lost (the turn fails
-    /// again, or the rate-limit picker takes it), so it waits here and goes out
-    /// once, after the limit resets.
+    /// Why a prompt is held.
+    public enum HoldReason: String, Equatable, Sendable {
+        /// The agent is at its usage limit (CROW-1541). ``UsageLimitMonitor``
+        /// releases it once the limit resets.
+        case usageLimit
+        /// The agent isn't running: its pane is at a shell (CROW-1540).
+        /// ``AgentExitMonitor`` releases it once a relaunched agent is idle.
+        case agentExited
+    }
+
+    /// A prompt held back while the session's agent can't take it: at its
+    /// usage limit (CROW-1541), or exited to a shell (CROW-1540). Text typed
+    /// into a limited Codex is lost (the turn fails again, or the rate-limit
+    /// picker takes it), and text typed into a shell runs as a command, so it
+    /// waits here and goes out once the agent can take it.
     public struct HeldPrompt: Equatable, Sendable {
         /// Dedupe key: one held prompt per kind and PR. A newer prompt with
         /// the same key replaces the older one rather than queueing twice.
@@ -69,6 +87,7 @@ public final class AutoRespondCoordinator {
         /// The head a held manual re-review was built against: recorded as
         /// `lastReRequestedHeadSha` once it is actually delivered.
         public var reReviewHeadSha: String?
+        public var reason: HoldReason = .usageLimit
     }
 
     /// Held prompts per session, oldest first.
@@ -78,6 +97,11 @@ public final class AutoRespondCoordinator {
     /// limit again (``requeueInFlight(sessionID:)``). One at a time, so a
     /// second prompt never steers the first one's turn.
     public private(set) var inFlight: [UUID: (prompt: HeldPrompt, deliveredAt: Date)] = [:]
+
+    /// Called once per exit when a prompt is held because the session's agent
+    /// isn't running (CROW-1540). The daemon wires it to the `agentExited`
+    /// notification. The terminal is marked exited either way.
+    public var onAgentExited: (@MainActor (UUID, SessionTerminal, AgentExitReason) -> Void)?
 
     public init(
         appState: AppState,
@@ -133,6 +157,14 @@ public final class AutoRespondCoordinator {
         }
 
         let prompt = AutoRespondPrompts.build(for: transition, codeBackend: resolveCodeBackend(forSessionID: transition.sessionID))
+        // CROW-1540: a shell would run the prompt (backticks and all).
+        if agentNotRunning(sessionID: transition.sessionID, terminal: terminal) {
+            hold(HeldPrompt(
+                key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date(),
+                reason: .agentExited),
+                sessionID: transition.sessionID)
+            return
+        }
         if isUsageLimited(transition.sessionID) {
             hold(HeldPrompt(
                 key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date()),
@@ -209,6 +241,14 @@ public final class AutoRespondCoordinator {
             reviewInstructions: reviewInstructions,
             prUpdateStrategy: action == .fixConflicts ? prUpdateStrategyProvider(sessionID) : .rebase
         )
+        if agentNotRunning(sessionID: sessionID, terminal: terminal) {
+            let headSha = action == .reReview ? appState.prStatus[sessionID]?.headSha : nil
+            hold(HeldPrompt(
+                key: "\(action.rawValue)|\(prLink.url)", text: prompt, heldAt: Date(),
+                reReviewHeadSha: headSha?.isEmpty == false ? headSha : nil, reason: .agentExited),
+                sessionID: sessionID)
+            return .heldForAgentExited
+        }
         if isUsageLimited(sessionID) {
             let headSha = action == .reReview ? appState.prStatus[sessionID]?.headSha : nil
             hold(HeldPrompt(
@@ -266,23 +306,62 @@ public final class AutoRespondCoordinator {
             queue.append(prompt)
         }
         held[sessionID] = queue
-        CrowLog.info("[AutoRespond] Holding \(prompt.key) for session \(sessionID.uuidString): agent is at its usage limit (\(queue.count) held)")
+        let why = prompt.reason == .agentExited ? "its agent isn't running (pane at a shell)" : "agent is at its usage limit"
+        CrowLog.info("[AutoRespond] Holding \(prompt.key) for session \(sessionID.uuidString): \(why) (\(queue.count) held)")
     }
 
-    public func hasHeldPrompts(sessionID: UUID) -> Bool {
-        !(held[sessionID] ?? []).isEmpty
+    /// Held prompts for the session, or only those held for `reason`.
+    public func hasHeldPrompts(sessionID: UUID, reason: HoldReason? = nil) -> Bool {
+        (held[sessionID] ?? []).contains { reason == nil || $0.reason == reason }
+    }
+
+    // MARK: - Agent exited (CROW-1540)
+
+    /// Whether the session's agent is gone from `terminal`'s pane: tmux
+    /// reports a shell there. An unknown pane command is not a shell, so a
+    /// tmux hiccup never holds a prompt (the delivery itself still fails on a
+    /// dead window). A shell seen while a launch is still coming up holds the
+    /// prompt without calling the agent exited.
+    func agentNotRunning(sessionID: UUID, terminal: SessionTerminal, now: Date = Date()) -> Bool {
+        guard let command = delivery.paneCommand(terminal), AgentReadiness.paneIsShell(command) else {
+            return false
+        }
+        if let hook = appState.existingHookState(for: sessionID), hook.agentLaunchPending,
+           let launchedAt = hook.agentLaunchedAt,
+           now.timeIntervalSince(launchedAt) < AgentExitMonitor.relaunchTimeout {
+            CrowLog.info("[AutoRespond] Session \(sessionID.uuidString)'s pane is at a shell while its agent launch is pending; holding")
+            return true
+        }
+        if appState.markAgentExited(terminalID: terminal.id, notify: true, now: now) {
+            CrowLog.info("[AutoRespond] Session \(sessionID.uuidString)'s agent isn't running: terminal \(terminal.id.uuidString) is at \(command)")
+            onAgentExited?(sessionID, terminal, .promptHeld)
+        }
+        return true
     }
 
     /// Deliver the oldest held prompt and keep it in flight until the monitor
     /// settles it. Returns false (and keeps it held) when there's nothing to
     /// send, a prompt is already in flight, or the terminal can't take it.
+    ///
+    /// `reason` limits it to prompts held for that reason. `trackInFlight`
+    /// false sends without waiting for the usage-limit monitor to settle it:
+    /// ``AgentExitMonitor`` paces its releases by the agent going idle again.
+    /// Either way the pane is read first, and a prompt is never typed into a
+    /// shell (CROW-1540).
     @discardableResult
-    public func releaseNextHeld(sessionID: UUID, now: Date = Date()) -> Bool {
-        guard inFlight[sessionID] == nil,
-              var queue = held[sessionID], let next = queue.first else { return false }
+    public func releaseNextHeld(
+        sessionID: UUID, now: Date = Date(), reason: HoldReason? = nil, trackInFlight: Bool = true
+    ) -> Bool {
+        guard inFlight[sessionID] == nil, var queue = held[sessionID],
+              let index = queue.firstIndex(where: { reason == nil || $0.reason == reason }) else { return false }
+        let next = queue[index]
         guard let terminal = appState.terminals(for: sessionID).first(where: { $0.isManaged }),
               delivery.canSend(terminal) else {
-            CrowLog.info("[AutoRespond] Usage limit lifted for session \(sessionID.uuidString), but its terminal can't take \(next.key) yet")
+            CrowLog.info("[AutoRespond] Session \(sessionID.uuidString)'s terminal can't take held \(next.key) yet")
+            return false
+        }
+        if agentNotRunning(sessionID: sessionID, terminal: terminal, now: now) {
+            CrowLog.info("[AutoRespond] Not releasing held \(next.key) for session \(sessionID.uuidString): its pane is at a shell")
             return false
         }
         do {
@@ -291,10 +370,14 @@ public final class AutoRespondCoordinator {
             CrowLog.info("[AutoRespond] Held \(next.key) for session \(sessionID.uuidString) not delivered: \(error)")
             return false
         }
-        queue.removeFirst()
+        queue.remove(at: index)
         held[sessionID] = queue.isEmpty ? nil : queue
-        inFlight[sessionID] = (next, now)
-        CrowLog.info("[AutoRespond] Delivered held \(next.key) to session \(sessionID.uuidString) after its usage limit (\(queue.count) still held)")
+        if trackInFlight {
+            inFlight[sessionID] = (next, now)
+        } else if let headSha = next.reReviewHeadSha {
+            recordReReviewAnchor(headSha, sessionID: sessionID)
+        }
+        CrowLog.info("[AutoRespond] Delivered held \(next.key) (\(next.reason.rawValue)) to session \(sessionID.uuidString) (\(queue.count) still held)")
         return true
     }
 

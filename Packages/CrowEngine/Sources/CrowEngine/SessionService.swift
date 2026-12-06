@@ -901,6 +901,8 @@ public final class SessionService {
                AgentLaunch.commandLaunchesAgent(command, agent: agent) {
                 recordLaunchedGateway(
                     sessionID: session.id, agentKind: agent.kind, launchText: command, cwd: t.cwd)
+                // The caller stores this row, so it carries the kind (CROW-1540).
+                t.launchedAgentKind = agent.kind
             }
             // CROW-1410 / CROW-1527: a pasted Manager launch gets the startup
             // checks. Pass the local row and session: the caller stores the row

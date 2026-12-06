@@ -3,9 +3,10 @@ import Testing
 @testable import CrowCore
 
 @Test func notificationEventAllCasesCount() {
-    // 5 agent/PR events + 8 automation events (CROW-768, plus autoMergeBlocked
-    // in #888, autoRebaseStuck in #944 and claudeOutsideReadsBlocked in CROW-1527).
-    #expect(NotificationEvent.allCases.count == 13)
+    // 5 agent/PR events + 9 automation events (CROW-768, plus autoMergeBlocked
+    // in #888, autoRebaseStuck in #944, claudeOutsideReadsBlocked in CROW-1527
+    // and agentExited in CROW-1540).
+    #expect(NotificationEvent.allCases.count == 14)
 }
 
 @Test func autoMergeBlockedIsAnAutomationEvent() {
@@ -92,7 +93,8 @@ import Testing
 @Test func automationEventsArePresentAndClassified() {
     let automation: [NotificationEvent] = [
         .autoWorkspaceCreated, .autoMergeEnabled, .autoMergeBlocked, .autoRebasePushed,
-        .autoRebaseConflicts, .autoRebaseStuck, .claudeOutsideReadsBlocked, .configReloaded,
+        .autoRebaseConflicts, .autoRebaseStuck, .claudeOutsideReadsBlocked, .agentExited,
+        .configReloaded,
     ]
     for event in automation {
         #expect(NotificationEvent.allCases.contains(event))
@@ -128,4 +130,14 @@ import Testing
     #expect(NotificationEvent.claudeOutsideReadsBlocked.isAutomationEvent)
     #expect(NotificationEvent.claudeOutsideReadsBlocked.defaultVoiceEnabled)
     #expect(NotificationEvent.from(eventName: "claudeOutsideReadsBlocked") == nil)
+}
+
+@Test func agentExitedIsAnAutomationEvent() {
+    // Pushed by the daemon when auto-respond or the exit monitor finds a work
+    // session's agent gone to a shell (CROW-1540). Nothing runs there until a
+    // human relaunches it, so it is on by default and sounds like it.
+    #expect(NotificationEvent.agentExited.isAutomationEvent)
+    #expect(NotificationEvent.agentExited.defaultVoiceEnabled)
+    #expect(NotificationEvent.agentExited.defaultSound == "Basso")
+    #expect(NotificationEvent.from(eventName: "agentExited") == nil)
 }

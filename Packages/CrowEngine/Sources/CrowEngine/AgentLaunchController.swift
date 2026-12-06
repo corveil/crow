@@ -103,6 +103,7 @@ final class AgentLaunchController {
         if let launchedKind {
             owner.recordLaunchedGateway(
                 sessionID: sessionID, agentKind: launchedKind, launchText: command, cwd: routedTerminal.cwd)
+            owner.recordLaunchedAgentKind(launchedKind, terminalID: terminalID, sessionID: sessionID)
             // `agent_state` reads `starting` until this agent's first hook (CROW-1475).
             appState.noteAgentLaunch(sessionID: sessionID)
         }
@@ -392,6 +393,14 @@ final class AgentLaunchController {
         }
     }
 
+    /// Typed into the pane when the agent that last ran there can't be
+    /// launched (CROW-1540). Single-quoted, no backticks: the pane is a shell.
+    nonisolated static func unregisteredKindMessage(_ kind: AgentKind) -> String {
+        let name = kind.rawValue.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        return "echo '⚠️  Crow: this terminal last ran \(name), which is not installed or registered. "
+            + "Crow will not start a different agent here. Install it, or start the agent you want by hand.'\n"
+    }
+
     /// Auto-launch the session's coding agent in `terminalID`. Dispatches via
     /// the registered `CodingAgent` for the session's `agentKind`, which
     /// builds both the hook configuration and the launch command.
@@ -404,8 +413,33 @@ final class AgentLaunchController {
         guard let sessionID = appState.terminals.first(where: { _, terminals in
             terminals.contains(where: { $0.id == terminalID })
         })?.key,
-              let session = appState.sessions.first(where: { $0.id == sessionID }),
-              let agent = AgentRegistry.shared.agent(for: session.agentKind) else { return }
+              let storedSession = appState.sessions.first(where: { $0.id == sessionID }) else { return }
+
+        // CROW-1540: relaunch the agent that actually ran in this pane, not
+        // the session's configured kind. A Codex-kind session whose pane ran
+        // Claude Code was restarted with `codex resume --last`. A recorded
+        // kind that isn't registered is refused, never swapped for another.
+        let terminalRow = appState.terminals[sessionID]?.first(where: { $0.id == terminalID })
+        let kind = SessionService.relaunchAgentKind(terminal: terminalRow, session: storedSession)
+        guard let agent = AgentRegistry.shared.agent(for: kind) else {
+            CrowLog.info("[SessionService] launchAgent: \(kind.rawValue) last ran in terminal \(terminalID) but isn't installed; not launching another agent there")
+            if let terminalRow {
+                TerminalRouter.send(terminalRow, text: Self.unregisteredKindMessage(kind))
+            }
+            appState.terminalReadiness[terminalID] = .agentLaunched
+            return
+        }
+        // Rule 5: never type a launch into a pane an agent already owns. A
+        // warm adopt can see `.shellReady` for a window whose agent survived.
+        if let terminalRow, let command = TerminalRouter.paneCurrentCommand(terminalRow),
+           !AgentReadiness.paneIsShell(command) {
+            CrowLog.info("[SessionService] launchAgent: terminal \(terminalID) already runs \(command); not typing a launch into it")
+            appState.terminalReadiness[terminalID] = .agentLaunched
+            return
+        }
+        // Build hooks, resume and command for the agent that runs here.
+        var session = storedSession
+        session.agentKind = agent.kind
 
         guard appState.isReadyToLaunchAgent(session),
               let worktree = appState.primaryWorktree(for: sessionID) else {
@@ -577,6 +611,7 @@ final class AgentLaunchController {
             owner.recordLaunchedGateway(
                 sessionID: sessionID, agentKind: agent.kind,
                 launchText: gatewayPrefix + command, cwd: worktree.worktreePath)
+            owner.recordLaunchedAgentKind(agent.kind, terminalID: terminalID, sessionID: sessionID)
             owner.armAgentStartupChecks(terminalID: terminalID, command: command)
             // `agent_state` reads `starting` until this agent's first hook (CROW-1475).
             appState.noteAgentLaunch(sessionID: sessionID)

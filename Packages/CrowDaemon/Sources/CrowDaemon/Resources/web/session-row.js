@@ -8,6 +8,11 @@ function activityIndicator(s) {
   if (s.status !== 'active') {
     return { color: STATUS_COLOR[s.status] || 'var(--text-muted)' };
   }
+  // The agent exited and its pane is back at a shell (CROW-1540): nothing
+  // runs until it is relaunched, whatever the last hook said.
+  if (agentExited(s)) {
+    return { color: 'var(--red)', label: 'Agent exited' };
+  }
   if (s.attention) {
     return { color: 'var(--orange)', pulse: true, label: s.attention === 'question' ? 'Question' : 'Permission' };
   }
@@ -22,6 +27,13 @@ function activityIndicator(s) {
     case 'done': return { color: 'var(--accent)', label: 'Done' };
     default: return { color: 'var(--green)' };
   }
+}
+
+// `agent_state` from `list-sessions` (CROW-1475) says the session's agent is
+// gone: its pane fell back to a shell, or a relaunch never came up (CROW-1540).
+// Not shown for completed/archived sessions, whose panes are expected to idle.
+function agentExited(s) {
+  return s.agent_state === 'exited' && s.status !== 'completed' && s.status !== 'archived';
 }
 
 // `Usage limit until 6:06 PM` from `list-sessions` `usage_limit` (CROW-1541).
@@ -102,8 +114,10 @@ function sessionRow(s) {
   // Left accent hue: amber for attention (permission/question), green for done,
   // neutral otherwise (mirrors the desktop rowBackgroundColor logic).
   // A usage-limited session never reads as done (CROW-1541).
-  const done = s.activity === 'done' && !s.usage_limit;
-  row.style.borderLeftColor = s.attention ? 'var(--orange)'
+  // An exited agent (CROW-1540) never reads as done either.
+  const exited = agentExited(s);
+  const done = s.activity === 'done' && !s.usage_limit && !exited;
+  row.style.borderLeftColor = exited ? 'var(--red)' : s.attention ? 'var(--orange)'
     : (s.usage_limit ? 'var(--red)' : (done ? 'var(--green)' : 'var(--border-subtle)'));
   // Full-card background tint by state, matching the desktop rowBackgroundColor
   // (orange tint on attention, green tint when done). Left unset when the row is
@@ -206,6 +220,14 @@ function sessionRow(s) {
       + '\nCrow holds automated prompts until it resets.';
     badges.appendChild(ul);
   }
+  // Agent exited (CROW-1540) as text too, for the same reason. A session in
+  // review counts: auto-respond acts on those.
+  if (agentExited(s)) {
+    const ex = el('span', 'badge agent-exited-badge', 'Agent exited');
+    ex.title = 'The agent is not running: its terminal is back at a shell.'
+      + '\nCrow holds automated prompts, and crow send refuses, until it is relaunched.';
+    badges.appendChild(ex);
+  }
   if (s.is_explore) {
     const exp = el('span', 'explore-badge', 'Exploring');
     exp.title = 'Exploration session — read/explain only, no build';
@@ -254,7 +276,8 @@ function sessionRow(s) {
   // At a usage limit the indicator's label is the usage-limit badge's text, so
   // it would say it twice; a permission prompt on top still gets its badge.
   const labelIsUsageLimit = showsUsageLimit && !s.attention;
-  if (ind.label && s.kind !== 'manager' && !labelIsUsageLimit) {
+  // Same for an exited agent (CROW-1540), whose badge is already there.
+  if (ind.label && s.kind !== 'manager' && !labelIsUsageLimit && !agentExited(s)) {
     const activity = el('span', 'activity-badge', ind.label);
     activity.style.color = ind.color;
     badges.appendChild(activity);
