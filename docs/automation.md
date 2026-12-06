@@ -195,6 +195,38 @@ cleared, and the count starts again, when:
 `crowd-automation.log` shows `skipped:conflicts-already-handed-off` when a poll would have
 re-sent a known conflict, and the conflict line now carries `prompt N/2 for this head`.
 
+#### PRs opened from a fork (#1590)
+
+Auto-rebase used to assume a PR's head branch lives on `origin`. For a PR opened from a fork
+it doesn't, so every attempt failed `git fetch origin <base> <branch>`, used up the three
+retries, and raised **Rebase Stuck** on a PR with nothing wrong with it, again after every push.
+
+Crow now reads where the head lives (`isCrossRepository` and `headRepository` on GitHub,
+`source_project_id != target_project_id` on GitLab) and, for a fork PR:
+
+- **Rebases only when GitHub says the base requires it**: `mergeable == CONFLICTING` or
+  `mergeStateStatus == BEHIND`. Each force-push to someone else's repository restarts its CI
+  and, for a first-time contributor, asks a maintainer to approve the workflows again, so a
+  fork PR that is `BLOCKED` + `MERGEABLE` is left alone even when `main` has moved. The log
+  shows `skipped:fork-pr-rebase-not-required` once per head and GitHub state.
+- **Fetches the head from the fork, by URL.** No remote is added to your worktree: the head
+  is fetched into `refs/crow/fork-heads/<branch>`, and the base still comes from `origin`.
+  When `origin` uses SSH on the same host, the fork is reached over SSH too.
+- **Pushes to the fork, never to `origin`**, as `HEAD:refs/heads/<branch>` with an explicit
+  lease, `--force-with-lease=refs/heads/<branch>:<fetched head>`. If the PR reports a different
+  head than the fork serves, nothing is rewritten.
+
+Two outcomes are now a one-line skip rather than a failure, for fork and same-repo PRs alike:
+they don't count toward the retry budget and never raise **Rebase Stuck**.
+
+- `skipped:head-ref-missing`: the branch doesn't exist on the remote that should hold it
+  (`git ls-remote --exit-code` says so; an unreachable remote still retries as before).
+- `skipped:push-not-permitted`: the remote refused the push for permissions, as when the
+  fork isn't yours. The local branch is reset to the head it was rebased from.
+
+A fork PR whose head repository is unknown (a deleted fork, or a GitLab MR, whose source
+project comes only as an id) logs `skipped:fork-head-repository-unknown`.
+
 ### Context compaction
 
 Off by default. Types `/compact` into a large, idle Claude Code session shortly before its prompt cache expires, so a later resume writes a small cache instead of rebuilding a large one. It never sends while the agent is working or waiting on you, or while the prompt holds unsent text. Compaction keeps a summary, not the conversation, so the agent loses detail. The rules, settings and trade-off are in [Context size and compaction](context-compaction.md) (CROW-1493).

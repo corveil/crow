@@ -68,6 +68,14 @@ extension GitLabCodeBackend {
         let headRefName = (item["source_branch"] as? String) ?? ""
         let baseRefName = (item["target_branch"] as? String) ?? ""
         let headRefOid = (item["sha"] as? String) ?? ""
+        // An MR from a fork (#1590). The REST payload names the source project
+        // only by id, so the fork's URL stays empty and auto-rebase skips the
+        // MR instead of fetching its branch from `origin`.
+        let isCrossRepository: Bool = {
+            guard let source = item["source_project_id"] as? Int,
+                  let target = item["target_project_id"] as? Int else { return false }
+            return source != target
+        }()
         return PRRecord(
             number: number,
             url: url,
@@ -76,7 +84,8 @@ extension GitLabCodeBackend {
             headRefName: headRefName,
             headRefOid: headRefOid,
             baseRefName: baseRefName,
-            repoNameWithOwner: fallbackSlug
+            repoNameWithOwner: fallbackSlug,
+            isCrossRepository: isCrossRepository
         )
     }
 

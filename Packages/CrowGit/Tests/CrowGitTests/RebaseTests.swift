@@ -397,9 +397,11 @@ struct RebaseTests {
         #expect(state == .behind(1))
     }
 
-    /// A missing ref (the fork-head shape) must be `.unknown`, never
+    /// A failed probe (here, a missing base) must be `.unknown`, never
     /// `.upToDate` — the caller falls through to a full attempt on `.unknown`,
     /// and silently skipping is the one way this optimization drops real work.
+    /// A missing *head* is `.headUnavailable` instead (#1590): see
+    /// `ForkRebaseTests`.
     @Test func behindBaseReportsUnknownRatherThanUpToDateOnFailure() async throws {
         try #require(gitAvailable())
         guard let (root, work) = makeRepo() else { Issue.record("setup failed"); return }

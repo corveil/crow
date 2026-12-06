@@ -110,16 +110,24 @@ public actor GitManager {
     ///
     /// Cheap by design: one fetch and one `rev-list --count`, so a caller can
     /// run it before spending a provider API call on a PR that needs nothing.
+    ///
+    /// For a fork PR (`head: .fork`), "the remote head" is the branch on the
+    /// fork, fetched by URL into a Crow-owned ref (#1590); the base still comes
+    /// from `origin`. A head branch that doesn't exist on its remote reports
+    /// `.headUnavailable` rather than `.unknown`, so the caller can skip it
+    /// instead of retrying a fetch that can never succeed.
     public func behindBase(
         worktreePath: String,
         branch: String,
-        baseBranch: String
+        baseBranch: String,
+        head: HeadRemote = .origin
     ) async -> BaseBehindState {
         do {
-            _ = try await run(["git", "-C", worktreePath, "fetch", "origin", baseBranch, branch])
+            let headRef = try await fetchBaseAndHead(
+                worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head)
             let out = try await run([
                 "git", "-C", worktreePath, "rev-list", "--count",
-                "origin/\(branch)..origin/\(baseBranch)",
+                "\(headRef)..origin/\(baseBranch)",
             ])
             // `run` returns stdout untrimmed, and `Int("7\n")` is nil — so the
             // trim is load-bearing, and a parse failure must not read as zero.
@@ -127,6 +135,8 @@ public actor GitManager {
                 return .unknown("unparseable rev-list output: \(out.prefix(100))")
             }
             return count == 0 ? .upToDate : .behind(count)
+        } catch let missing as HeadRefMissing {
+            return .headUnavailable(missing.description)
         } catch let error as GitError {
             return .unknown(error.errorDescription ?? "git error")
         } catch {
@@ -162,10 +172,22 @@ public actor GitManager {
     ///
     /// Returns a `RebaseOutcome` instead of throwing: the caller branches on
     /// the result (push / delegate / defer / log) rather than catching.
+    ///
+    /// **Fork PRs** (`head: .fork`, #1590): the PR head is fetched from the
+    /// fork's URL into `refs/crow/fork-heads/<branch>` — no remote is added to
+    /// the worktree — and every "remote head" comparison above uses that ref.
+    /// The push goes to the fork URL as `HEAD:refs/heads/<branch>`, never to
+    /// `origin`. A URL push has no remote-tracking ref for a bare
+    /// `--force-with-lease` to check, so the lease names the fetched fork head
+    /// explicitly; when the PR reports a different head than the fork has,
+    /// nothing is rewritten. A head branch missing from its remote, and a push
+    /// the remote refuses for permissions, come back as `.skipped` rather than
+    /// `.failed`: retrying can't change either answer.
     public func rebaseOntoBase(
         worktreePath: String,
         branch: String,
-        baseBranch: String
+        baseBranch: String,
+        head: HeadRemote = .origin
     ) async -> RebaseOutcome {
         do {
             // Refuse to touch a worktree with uncommitted changes.
@@ -175,16 +197,24 @@ public actor GitManager {
             }
 
             // Confirm we're on the branch we intend to rebase.
-            let head = try await run(["git", "-C", worktreePath, "rev-parse", "--abbrev-ref", "HEAD"])
+            let checkedOut = try await run(["git", "-C", worktreePath, "rev-parse", "--abbrev-ref", "HEAD"])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard head == branch else {
-                return .failed("worktree HEAD is '\(head)', expected '\(branch)'")
+            guard checkedOut == branch else {
+                return .failed("worktree HEAD is '\(checkedOut)', expected '\(branch)'")
             }
 
             // Fetch both the base (rebase target) and the branch itself so the
             // remote-tracking ref used for the in-sync check and the
             // `--force-with-lease` baseline reflect the current remote state.
-            _ = try await run(["git", "-C", worktreePath, "fetch", "origin", baseBranch, branch])
+            // `headRef` is `origin/<branch>`, or the Crow-owned ref a fork head
+            // was fetched into.
+            let headRef: String
+            do {
+                headRef = try await fetchBaseAndHead(
+                    worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head)
+            } catch let missing as HeadRefMissing {
+                return .skipped(.headRefMissing, detail: missing.description)
+            }
 
             // Reconcile the local branch with the remote PR head before
             // rewriting it. The three ways they can differ need different
@@ -199,17 +229,24 @@ public actor GitManager {
             //   diverged → refuse: force-pushing would revert remote commits.
             let localSha = try await run(["git", "-C", worktreePath, "rev-parse", "HEAD"])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let remoteSha = try await run(["git", "-C", worktreePath, "rev-parse", "origin/\(branch)"])
+            let remoteSha = try await run(["git", "-C", worktreePath, "rev-parse", headRef])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            // The lease below is only as good as this value. If the PR names a
+            // different head than the fork just served, one of them is stale:
+            // rewriting either would act on a head nobody asked about.
+            if case .fork(_, _, let expectedOid) = head, !expectedOid.isEmpty, expectedOid != remoteSha {
+                return .failed(
+                    "fork head \(remoteSha.prefix(12)) != PR head \(expectedOid.prefix(12)); not rewriting")
+            }
             if localSha != remoteSha {
                 // `merge-base --is-ancestor` signals via exit code, which `run`
                 // surfaces only as a thrown `GitError` — so probe with `try?`.
                 let isBehind = (try? await run([
-                    "git", "-C", worktreePath, "merge-base", "--is-ancestor", "HEAD", "origin/\(branch)",
+                    "git", "-C", worktreePath, "merge-base", "--is-ancestor", "HEAD", headRef,
                 ])) != nil
                 guard isBehind else {
                     let isAhead = (try? await run([
-                        "git", "-C", worktreePath, "merge-base", "--is-ancestor", "origin/\(branch)", "HEAD",
+                        "git", "-C", worktreePath, "merge-base", "--is-ancestor", headRef, "HEAD",
                     ])) != nil
                     return .outOfSyncWithRemote(isAhead ? .ahead : .diverged)
                 }
@@ -219,13 +256,13 @@ public actor GitManager {
                 // then force-pushing) from a head we didn't intend.
                 do {
                     _ = try await run([
-                        "git", "-C", worktreePath, "merge", "--ff-only", "origin/\(branch)",
+                        "git", "-C", worktreePath, "merge", "--ff-only", headRef,
                     ])
                 } catch let error as GitError {
                     if case .commandFailed(_, _, let stderr) = error {
-                        return .failed("fast-forward to origin/\(branch) failed: \(stderr.prefix(300))")
+                        return .failed("fast-forward to \(headRef) failed: \(stderr.prefix(300))")
                     }
-                    return .failed("fast-forward to origin/\(branch) failed")
+                    return .failed("fast-forward to \(headRef) failed")
                 }
             }
 
@@ -283,12 +320,21 @@ public actor GitManager {
 
             // Rebase succeeded cleanly — publish it.
             do {
-                _ = try await run([
-                    "git", "-C", worktreePath, "push",
-                    "--force-with-lease", "origin", branch,
-                ])
+                _ = try await run(Self.pushArgs(
+                    worktreePath: worktreePath, branch: branch, head: head, leaseOid: remoteSha))
             } catch let error as GitError {
                 if case .commandFailed(_, _, let stderr) = error {
+                    // Someone else's fork, or a branch we may not write: no
+                    // retry will change that, so don't spend the budget on it.
+                    if Self.isPushPermissionDenied(stderr: stderr) {
+                        // Put the branch back on the head we rebased from, so
+                        // the worktree doesn't keep a rewrite nobody can
+                        // publish (and the next attempt doesn't read it as
+                        // diverged). Safe: HEAD equalled `remoteSha` before the
+                        // rebase, and the tree was clean.
+                        _ = try? await run(["git", "-C", worktreePath, "reset", "--hard", remoteSha])
+                        return .skipped(.pushNotPermitted, detail: String(stderr.prefix(300)))
+                    }
                     return .failed("push --force-with-lease rejected: \(stderr.prefix(300))")
                 }
                 return .failed("push failed")
@@ -298,6 +344,144 @@ public actor GitManager {
             return .failed(error.errorDescription ?? "git error")
         } catch {
             return .failed(error.localizedDescription)
+        }
+    }
+
+    // MARK: - Fork heads (#1590)
+
+    /// Where a fork head is fetched to. Under `refs/crow/`, not
+    /// `refs/remotes/`, so it never looks like a remote the user configured,
+    /// and a `git fetch --prune` of a real remote can't delete it.
+    public static func forkHeadRef(branch: String) -> String {
+        "refs/crow/fork-heads/\(branch)"
+    }
+
+    /// The `git push` argv for publishing a rebased head.
+    ///
+    /// Same-repo heads keep today's push byte-for-byte. A fork head is pushed
+    /// by URL, and a URL has no remote-tracking ref for a bare
+    /// `--force-with-lease` to compare against — git would fall back to "no
+    /// expectation" and the lease would protect nothing — so the expected
+    /// value is spelled out: the head we fetched and rebased from.
+    static func pushArgs(
+        worktreePath: String, branch: String, head: HeadRemote, leaseOid: String
+    ) -> [String] {
+        switch head {
+        case .origin:
+            return ["git", "-C", worktreePath, "push", "--force-with-lease", "origin", branch]
+        case .fork(let url, _, _):
+            return [
+                "git", "-C", worktreePath, "push",
+                "--force-with-lease=refs/heads/\(branch):\(leaseOid)",
+                url, "HEAD:refs/heads/\(branch)",
+            ]
+        }
+    }
+
+    /// Whether a rejected push was refused for permissions — not ours to
+    /// write — rather than for a lease, a hook or the network.
+    ///
+    /// `Permission denied (publickey)` is deliberately *not* a match: that is
+    /// SSH authentication failing, which is the operator's to fix and keeps
+    /// the ordinary retry behaviour.
+    static func isPushPermissionDenied(stderr: String) -> Bool {
+        let s = stderr.lowercased()
+        if s.contains("permission denied (publickey") { return false }
+        return (s.contains("permission to ") && s.contains(" denied"))
+            || s.contains("the requested url returned error: 403")
+            || s.contains("you are not allowed to push")
+    }
+
+    /// The URL to reach a fork through, in the same transport `origin` uses.
+    ///
+    /// GitHub reports a fork's web URL (`https://host/owner/fork`), which git
+    /// can fetch from, but a worktree whose `origin` is SSH typically has no
+    /// HTTPS credentials — so a push there would fail on auth. When `origin`
+    /// is SSH on the same host, the fork is addressed over SSH too. Anything
+    /// else (HTTPS, a local path, another host) uses the web URL as given:
+    /// HTTPS origins are never rewritten, so credentials embedded in one can't
+    /// be copied into a URL that ends up in the automation log.
+    public static func forkURL(
+        originURL: String, headRepoURL: String, headRepoNameWithOwner: String
+    ) -> String {
+        let origin = originURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !headRepoNameWithOwner.isEmpty,
+              let headHost = URLComponents(string: headRepoURL)?.host?.lowercased(),
+              !headHost.isEmpty else { return headRepoURL }
+        let suffix = origin.hasSuffix(".git") ? ".git" : ""
+
+        // scp-like `[user@]host:owner/name` — no scheme, and no slash before
+        // the colon (which would make it a local path).
+        if !origin.contains("://"), let colon = origin.firstIndex(of: ":") {
+            let hostPart = origin[..<colon]
+            guard !hostPart.contains("/") else { return headRepoURL }
+            let host = (hostPart.split(separator: "@").last.map(String.init) ?? "").lowercased()
+            guard host == headHost else { return headRepoURL }
+            return "\(hostPart):\(headRepoNameWithOwner)\(suffix)"
+        }
+
+        guard var comps = URLComponents(string: origin),
+              comps.scheme?.lowercased() == "ssh",
+              comps.host?.lowercased() == headHost else { return headRepoURL }
+        comps.path = "/\(headRepoNameWithOwner)\(suffix)"
+        comps.query = nil
+        comps.fragment = nil
+        return comps.string ?? headRepoURL
+    }
+
+    /// Fetch `origin/<baseBranch>` and the PR head, returning the ref that now
+    /// names the head: `origin/<branch>` for a same-repo PR, or
+    /// `forkHeadRef(branch:)` for a fork.
+    ///
+    /// When the head fetch fails, asks the remote whether the branch exists at
+    /// all (`ls-remote --exit-code` exits 2 for "no matching ref"), and throws
+    /// `HeadRefMissing` if it doesn't. Every other failure — network, auth, a
+    /// missing base — rethrows git's own error so callers keep retrying it.
+    private func fetchBaseAndHead(
+        worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
+    ) async throws -> String {
+        switch head {
+        case .origin:
+            do {
+                _ = try await run(["git", "-C", worktreePath, "fetch", "origin", baseBranch, branch])
+            } catch let error as GitError {
+                try await throwIfHeadMissing(
+                    worktreePath: worktreePath, remote: "origin", label: "origin", branch: branch)
+                throw error
+            }
+            return "origin/\(branch)"
+        case .fork(let url, let nameWithOwner, _):
+            _ = try await run(["git", "-C", worktreePath, "fetch", "origin", baseBranch])
+            let originURL = (try? await run(["git", "-C", worktreePath, "remote", "get-url", "origin"])) ?? ""
+            let fetchURL = Self.forkURL(
+                originURL: originURL, headRepoURL: url, headRepoNameWithOwner: nameWithOwner)
+            let ref = Self.forkHeadRef(branch: branch)
+            do {
+                _ = try await run([
+                    "git", "-C", worktreePath, "fetch", "--no-tags", fetchURL,
+                    "+refs/heads/\(branch):\(ref)",
+                ])
+            } catch let error as GitError {
+                try await throwIfHeadMissing(
+                    worktreePath: worktreePath, remote: fetchURL,
+                    label: nameWithOwner.isEmpty ? fetchURL : nameWithOwner, branch: branch)
+                throw error
+            }
+            return ref
+        }
+    }
+
+    private func throwIfHeadMissing(
+        worktreePath: String, remote: String, label: String, branch: String
+    ) async throws {
+        do {
+            _ = try await run([
+                "git", "-C", worktreePath, "ls-remote", "--exit-code", remote, "refs/heads/\(branch)",
+            ])
+        } catch GitError.commandFailed(_, let exitCode, _) where exitCode == 2 {
+            throw HeadRefMissing(branch: branch, remote: label)
+        } catch {
+            // Can't tell (network, auth): let the original fetch error stand.
         }
     }
 
@@ -383,8 +567,41 @@ public enum RebaseOutcome: Sendable, Equatable {
     /// Transient — retry once the branch is back in sync. A branch that is
     /// merely *behind* is fast-forwarded instead of reported here (#889).
     case outOfSyncWithRemote(RemoteDivergence)
+    /// Nothing was touched, and retrying can't change that: the head branch
+    /// doesn't exist on its remote, or the remote refused the push for
+    /// permissions (#1590). Callers log it once and leave the PR alone rather
+    /// than spending the retry budget and announcing the PR as stuck.
+    case skipped(RebaseSkipReason, detail: String)
     /// Any other failure (branch mismatch, fetch error, rejected push, …).
     case failed(String)
+}
+
+/// Why `rebaseOntoBase` left a PR alone without it being a failure. Raw values
+/// are grep-stable — they are written verbatim to the automation log.
+public enum RebaseSkipReason: String, Sendable, Equatable {
+    /// The head branch isn't on the remote that should hold it.
+    case headRefMissing = "head-ref-missing"
+    /// The head's remote refused our push for permissions.
+    case pushNotPermitted = "push-not-permitted"
+}
+
+/// Where a PR's head branch lives, so the auto-rebase fetch and push go to the
+/// right repository (#1590).
+public enum HeadRemote: Sendable, Equatable {
+    /// A same-repository PR: the head is a branch on `origin`.
+    case origin
+    /// A fork PR. `url` is the head repository's URL (GitHub's
+    /// `headRepository.url`), `nameWithOwner` its `owner/name`, and
+    /// `expectedOid` the head commit the PR reports (`""` when unknown).
+    case fork(url: String, nameWithOwner: String, expectedOid: String)
+}
+
+/// The head branch doesn't exist on its remote (`ls-remote --exit-code` said
+/// so), as opposed to the remote being unreachable.
+struct HeadRefMissing: Error, CustomStringConvertible {
+    let branch: String
+    let remote: String
+    var description: String { "branch '\(branch)' not found on \(remote)" }
 }
 
 /// Why a local branch can't be safely force-pushed onto its remote. Raw values
@@ -405,14 +622,18 @@ public enum BaseBehindState: Sendable, Equatable {
     case upToDate
     /// The PR head is missing this many (>0) commits that are on the base.
     case behind(Int)
-    /// The probe couldn't be completed — fetch failed, a ref is missing (a fork
-    /// head has no `origin/<branch>`), output unparseable.
+    /// The probe couldn't be completed — fetch failed (network, auth), output
+    /// unparseable.
     ///
     /// Callers **must** fall through to a full `rebaseOntoBase` rather than
     /// treating this as `.upToDate`: silently skipping is the one way this
     /// optimization can drop real work, and `rebaseOntoBase` re-runs the same
     /// commands and reports a proper `.failed` with git's own message.
     case unknown(String)
+    /// The head branch doesn't exist on the remote that should hold it (for a
+    /// fork PR, the fork). Unlike `.unknown`, a rebase can't do better — it
+    /// would run the same fetch — so callers skip rather than fall through.
+    case headUnavailable(String)
 }
 
 public struct RepoInfo: Sendable {

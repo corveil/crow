@@ -214,6 +214,13 @@ final class AutoRebaseController {
     /// outcome. In-memory only. Internal for `@testable` tests.
     var autoRebaseFailureCounts: [String: Int] = [:]
 
+    /// Fork-PR heads the watcher is leaving alone because GitHub doesn't say
+    /// the base requires a rebase (#1590), keyed like `autoRebaseAttempted`
+    /// with the `mergeable/mergeStateStatus` pair it last logged. Only makes
+    /// the `skipped:` line once per head and GitHub state rather than once a
+    /// poll. In-memory only. Internal for `@testable` tests.
+    var autoRebaseCrossRepoSkips: [String: String] = [:]
+
     /// Max consecutive `.failed` auto-rebase attempts per head state before
     /// the watcher gives up until the head commit changes.
     nonisolated static let maxAutoRebaseFailureRetries = 3
@@ -306,6 +313,36 @@ final class AutoRebaseController {
         return pr.mergeStateStatus != "CLEAN" || pr.mergeable == "CONFLICTING"
     }
 
+    /// Why a fork PR should be left alone this poll, or `nil` to proceed
+    /// (#1590). Same-repo PRs always get `nil`: their policy is unchanged.
+    ///
+    /// Each force-push to a PR opened against someone else's repository
+    /// restarts that project's CI and, for a first-time contributor, asks a
+    /// maintainer to approve the workflows again. So a fork PR is rebased only
+    /// when GitHub says the base *requires* it — `CONFLICTING`, or `BEHIND`
+    /// under a "require branches to be up to date" rule — never just because
+    /// git counts it behind a fast-moving base, and never on the
+    /// "behind-check inconclusive" path. `BLOCKED` + `MERGEABLE` (waiting on a
+    /// review or on workflow approval) is exactly the shape that must not be
+    /// pushed. Pure so the policy is unit-testable without an `IssueTracker`.
+    nonisolated static func crossRepoRebaseSkipReason(pr: ViewerPR) -> String? {
+        guard pr.isCrossRepository else { return nil }
+        guard pr.mergeable == "CONFLICTING" || pr.mergeStateStatus == "BEHIND" else {
+            return "fork-pr-rebase-not-required"
+        }
+        // GitHub reports no head repository once the fork is deleted, and
+        // GitLab names it only by id. Without a URL there is nowhere to fetch
+        // the head from — and `origin` is the one place it is known not to be.
+        guard !pr.headRepoURL.isEmpty else { return "fork-head-repository-unknown" }
+        return nil
+    }
+
+    /// Where `pr`'s head branch lives, for `GitManager` (#1590).
+    nonisolated static func headRemote(for pr: ViewerPR) -> HeadRemote {
+        guard pr.isCrossRepository, !pr.headRepoURL.isEmpty else { return .origin }
+        return .fork(url: pr.headRepoURL, nameWithOwner: pr.headRepoNameWithOwner, expectedOid: pr.headRefOid)
+    }
+
     /// Whether a session may be considered by the auto-rebase watcher at all.
     /// Pure so unit tests can exercise it without an `IssueTracker`. The
     /// Manager session never owns a PR branch, and review sessions exist to
@@ -346,6 +383,7 @@ final class AutoRebaseController {
         autoRebaseFailureCounts = autoRebaseFailureCounts.filter { liveHeadKeys.contains($0.key) }
         autoRebaseDeferrals = autoRebaseDeferrals.filter { liveHeadKeys.contains($0.key) }
         autoRebaseUpToDateHeads = autoRebaseUpToDateHeads.filter { liveHeadKeys.contains($0.key) }
+        autoRebaseCrossRepoSkips = autoRebaseCrossRepoSkips.filter { liveHeadKeys.contains($0.key) }
 
         let now = Date()
         var dispatched = 0
@@ -373,6 +411,22 @@ final class AutoRebaseController {
             if let handoff = prLink.autoRebaseConflictHandoff, handoff.headRefOid != pr.headRefOid {
                 setConflictHandoff(nil, sessionID: session.id, linkID: prLink.id)
             }
+
+            // A fork PR GitHub doesn't say needs a rebase is left alone, before
+            // anything is latched — so the poll that sees it turn CONFLICTING
+            // or BEHIND dispatches it with no re-arming needed (#1590).
+            if let skip = Self.crossRepoRebaseSkipReason(pr: pr) {
+                publishAutoRebaseVerdict(nil, session: session, pr: pr)
+                let seen = "\(pr.mergeable)/\(pr.mergeStateStatus)"
+                if autoRebaseCrossRepoSkips.updateValue(seen, forKey: key) != seen {
+                    CrowLog.automation(
+                        "auto-rebase: #\(pr.number) skipped:\(skip) "
+                        + "(head \(pr.headRepoNameWithOwner.isEmpty ? "unknown" : pr.headRepoNameWithOwner), "
+                        + "github: \(pr.mergeStateStatus)/\(pr.mergeable))")
+                }
+                continue
+            }
+            autoRebaseCrossRepoSkips[key] = nil
 
             // Precedence: when auto-merge is also enabled and this PR is a
             // crow:merge BEHIND candidate, let auto-merge's `gh pr update-branch`
@@ -521,11 +575,20 @@ final class AutoRebaseController {
         // masks behind-ness behind BLOCKED/DIRTY/DRAFT/UNKNOWN — so this probe
         // is what keeps the widened candidate set from multiplying backend
         // calls. It is the same "cheap local checks first" rule as above.
+        // Same-repo heads come from `origin`; a fork head from the fork, by
+        // URL (#1590). Fetching a fork PR's branch from `origin` can never
+        // succeed, and used to burn every retry and end as `autoRebaseStuck`.
+        let head = Self.headRemote(for: pr)
         switch await owner.gitManager.behindBase(
             worktreePath: primary.worktreePath,
             branch: primary.branch,
-            baseBranch: pr.baseRefName
+            baseBranch: pr.baseRefName,
+            head: head
         ) {
+        case .headUnavailable(let msg):
+            recordRebaseSkip(headKey: headKey, session: session, pr: pr,
+                             reason: RebaseSkipReason.headRefMissing.rawValue, detail: msg)
+            return
         case .upToDate:
             recordRebaseNoOp(headKey: headKey, session: session, pr: pr, source: "pre-check")
             return
@@ -554,9 +617,13 @@ final class AutoRebaseController {
         let outcome = await owner.gitManager.rebaseOntoBase(
             worktreePath: primary.worktreePath,
             branch: primary.branch,
-            baseBranch: pr.baseRefName
+            baseBranch: pr.baseRefName,
+            head: head
         )
         switch outcome {
+        case .skipped(let reason, let detail):
+            recordRebaseSkip(headKey: headKey, session: session, pr: pr,
+                             reason: reason.rawValue, detail: detail)
         case .rebasedAndPushed:
             autoRebaseFailureCounts[headKey] = nil
             autoRebaseDeferrals[headKey] = nil
@@ -731,6 +798,21 @@ final class AutoRebaseController {
         CrowLog.automation(
             "auto-rebase: #\(pr.number) no-op:already-on-base (\(source), "
             + "github: \(pr.mergeStateStatus)/\(pr.mergeable))\(note)")
+    }
+
+    /// A head retrying can't help (#1590): its branch isn't on the remote that
+    /// should hold it, or that remote refused our push for permissions. One
+    /// `skipped:` line, no retry-budget hit, no chip and no `autoRebaseStuck`.
+    /// The per-head key stays latched, so the head is looked at again only
+    /// once it changes.
+    private func recordRebaseSkip(
+        headKey: String, session: Session, pr: ViewerPR, reason: String, detail: String
+    ) {
+        autoRebaseFailureCounts[headKey] = nil
+        autoRebaseDeferrals[headKey] = nil
+        publishAutoRebaseVerdict(nil, session: session, pr: pr)
+        let oneLine = detail.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(300)
+        CrowLog.automation("auto-rebase: #\(pr.number) skipped:\(reason) (\(oneLine))")
     }
 
     /// Record a deferred auto-rebase attempt: re-arm the per-head key so it can

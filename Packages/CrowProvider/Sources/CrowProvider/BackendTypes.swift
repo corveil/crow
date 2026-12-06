@@ -170,6 +170,20 @@ public struct PRRecord: Sendable {
     /// PR right now (CROW-1310). Nil when the label is absent, or when the
     /// query didn't select the timeline.
     public let reviewingBy: String?
+    /// Whether the PR's head branch lives in a different repository than its
+    /// base — a PR opened from a fork (GraphQL `isCrossRepository`; GitLab
+    /// `source_project_id != target_project_id`). `false` means "same repo or
+    /// not fetched", which keeps every path that doesn't select it on today's
+    /// same-repo behaviour (#1590).
+    public let isCrossRepository: Bool
+    /// `owner/name` of the repository holding the head branch (GraphQL
+    /// `headRepository.nameWithOwner`). Empty when not fetched, when the fork
+    /// was deleted, or on GitLab. Only meaningful when `isCrossRepository`.
+    public let headRepoNameWithOwner: String
+    /// Web URL of the head repository (GraphQL `headRepository.url`, e.g.
+    /// `https://github.com/owner/fork`), which git accepts as a fetch/push
+    /// URL. Empty under the same conditions as `headRepoNameWithOwner`.
+    public let headRepoURL: String
 
     public init(
         number: Int,
@@ -200,7 +214,10 @@ public struct PRRecord: Sendable {
         ciGatePresent: Bool = false,
         anyCheckPending: Bool = false,
         hasNonGateTerminalNonSuccess: Bool = false,
-        reviewingBy: String? = nil
+        reviewingBy: String? = nil,
+        isCrossRepository: Bool = false,
+        headRepoNameWithOwner: String = "",
+        headRepoURL: String = ""
     ) {
         self.number = number
         self.url = url
@@ -231,6 +248,9 @@ public struct PRRecord: Sendable {
         self.anyCheckPending = anyCheckPending
         self.hasNonGateTerminalNonSuccess = hasNonGateTerminalNonSuccess
         self.reviewingBy = reviewingBy
+        self.isCrossRepository = isCrossRepository
+        self.headRepoNameWithOwner = headRepoNameWithOwner
+        self.headRepoURL = headRepoURL
     }
 }
 

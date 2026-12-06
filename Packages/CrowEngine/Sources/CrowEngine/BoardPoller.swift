@@ -342,7 +342,15 @@ final class BoardPoller {
             hasNonGateTerminalNonSuccess: winner.hasNonGateTerminalNonSuccess || loser.hasNonGateTerminalNonSuccess,
             // Nil when the label didn't survive the union — a timeline actor
             // with no label is a review that already ended.
-            reviewingBy: reviewingBy
+            reviewingBy: reviewingBy,
+            // OR, like `hasPendingReviewRequest`: `false` means "same repo or
+            // not fetched", so a `true` from either record is the informative
+            // one. Dropping it sends a fork PR back to `origin` for a branch
+            // that isn't there, which is #1590.
+            isCrossRepository: winner.isCrossRepository || loser.isCrossRepository,
+            headRepoNameWithOwner: winner.headRepoNameWithOwner.isEmpty
+                ? loser.headRepoNameWithOwner : winner.headRepoNameWithOwner,
+            headRepoURL: winner.headRepoURL.isEmpty ? loser.headRepoURL : winner.headRepoURL
         )
     }
 
@@ -662,7 +670,10 @@ final class BoardPoller {
             ciGatePresent: pr.ciGatePresent,
             anyCheckPending: pr.anyCheckPending,
             hasNonGateTerminalNonSuccess: pr.hasNonGateTerminalNonSuccess,
-            reviewingBy: pr.reviewingBy
+            reviewingBy: pr.reviewingBy,
+            isCrossRepository: pr.isCrossRepository,
+            headRepoNameWithOwner: pr.headRepoNameWithOwner,
+            headRepoURL: pr.headRepoURL
         )
     }
 
@@ -711,7 +722,10 @@ final class BoardPoller {
             hasNonGateTerminalNonSuccess: pr.hasNonGateTerminalNonSuccess,
             reviewingBy: labels.contains(where: {
                 $0.name.caseInsensitiveCompare(ReviewingLabel.name) == .orderedSame
-            }) ? pr.reviewingBy : nil
+            }) ? pr.reviewingBy : nil,
+            isCrossRepository: pr.isCrossRepository,
+            headRepoNameWithOwner: pr.headRepoNameWithOwner,
+            headRepoURL: pr.headRepoURL
         )
     }
 
