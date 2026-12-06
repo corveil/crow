@@ -159,6 +159,20 @@ function renderHeader(s) {
     actions.appendChild(actionBtn('Delete', 'trash', 'danger', () => deleteSession(s.id, s.name)));
   }
   actions.appendChild(reload);
+  // Attach a file to the terminal (#1587), beside Reload and outside the
+  // manager guard for the same reasons. Touch devices only: a mouse has
+  // drag-and-drop and the terminal's right-click "Attach file…". Chat has its
+  // own button in the composer, so this stays off while Chat is showing.
+  if (typeof isCoarsePointer === 'function' && isCoarsePointer()
+      && !(typeof chatViewShown === 'function' && chatViewShown())) {
+    const attach = actionBtn('Attach', 'clip', null, () => openTerminalFilePicker());
+    attach.classList.add('action-btn-attach');
+    attach.disabled = !activeTerminal;
+    attach.title = activeTerminal
+      ? 'Attach files: upload them and paste their paths into the terminal'
+      : 'No terminal attached';
+    actions.appendChild(attach);
+  }
   if (pr && pr.has_pr && !pr.is_merged) {
     // Quick-actions dispatch a prompt into the session's managed Claude Code
     // terminal — disable them when there is none (native `canDispatchQuickAction`;

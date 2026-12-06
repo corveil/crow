@@ -694,13 +694,27 @@ function shellEscapePath(p) {
   return p.replace(/([\s'"\\$`&|;<>()*?!#~\[\]{}])/g, '\\$1');
 }
 
+// crowd's cap on one upload (`Artifacts.maxUploadBytes`, Artifacts.swift). A
+// file over it is refused here, before its bytes go anywhere, so a phone never
+// spends a minute uploading a video only for crowd to answer 413. The server
+// stays the authority: this only saves the round trip.
+const ARTIFACT_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+
 // Upload each file to the session's artifacts dir and return the escaped host
-// paths, in order. A file that fails to upload is skipped. Shared by the
-// terminal drop and the Chat composer (chat.js, #1390).
+// paths, in order. Shared by the terminal drop, the terminal picker and the
+// Chat composer (chat.js, #1390, #1587). A file that fails is left out of the
+// result and named in a visible notice (#1587); it used to vanish silently.
 async function uploadFilesAsArtifacts(sid, files) {
   const paths = [];
-  for (const file of files) {
+  const failures = [];
+  for (const picked of files) {
+    const name = (picked && picked.name) || 'file';
+    if (typeof picked.size === 'number' && picked.size > ARTIFACT_UPLOAD_MAX_BYTES) {
+      failures.push({ name, reason: uploadFailureReason(413) });
+      continue;
+    }
     try {
+      const file = await convertHeicForUpload(picked);
       const res = await fetch('/artifacts/' + encodeURIComponent(sid), {
         method: 'POST',
         headers: {
@@ -712,22 +726,129 @@ async function uploadFilesAsArtifacts(sid, files) {
         body: file,
         credentials: 'same-origin',
       });
-      if (!res.ok) continue;
+      if (!res.ok) { failures.push({ name, reason: uploadFailureReason(res.status) }); continue; }
       const data = await res.json();
       if (data && data.path) paths.push(shellEscapePath(data.path));
-    } catch (_) { /* skip this file */ }
+      else failures.push({ name, reason: uploadFailureReason(0) });
+    } catch (_) {
+      failures.push({ name, reason: 'the upload did not reach Crow' });
+    }
   }
+  if (failures.length) showUploadFailures(failures);
   return paths;
 }
 
-async function uploadDroppedFiles(files) {
-  const paths = await uploadFilesAsArtifacts(selectedId, files);
-  if (paths.length && term) {
-    term.focus();
-    // Route through xterm's paste so bracketed-paste mode wraps it (same path as
-    // pasteIntoTerminal); onData forwards the wrapped bytes to the PTY.
-    term.paste(paths.join(' ') + ' ');
+// Why crowd refused an upload, in words (POST /artifacts/:session, Artifacts.swift).
+function uploadFailureReason(status) {
+  if (status === 413) return 'over the ' + Math.round(ARTIFACT_UPLOAD_MAX_BYTES / (1024 * 1024)) + ' MB limit';
+  if (status === 400) return 'the file is empty or its name was rejected';
+  if (status === 401) return 'your web session has ended';
+  if (status === 403) return 'Crow refused the upload';
+  if (status) return 'the upload failed (HTTP ' + status + ')';
+  return 'the upload failed';
+}
+
+function showUploadFailures(failures) {
+  const lines = failures.map((f) => 'Couldn\u2019t attach ' + f.name + ': ' + f.reason + '.');
+  showAttachNotice(lines.join('\n'));
+}
+
+// A transient notice over the page, for a failed attach (#1587). One node,
+// reused: a second failure replaces the first. Tap to dismiss; it also clears
+// itself after a while. role=alert so a screen reader announces it.
+let attachNoticeTimer = null;
+function showAttachNotice(text) {
+  let note = document.getElementById('attach-notice');
+  if (!note) {
+    note = el('div', 'attach-notice');
+    note.id = 'attach-notice';
+    note.setAttribute('role', 'alert');
+    note.onclick = () => { note.hidden = true; };
+    document.body.appendChild(note);
   }
+  note.textContent = text;
+  note.hidden = false;
+  clearTimeout(attachNoticeTimer);
+  attachNoticeTimer = setTimeout(() => { note.hidden = true; }, 8000);
+}
+
+// iPhone photos are HEIC, which the agents can't read. iOS Safari usually hands
+// a file input a JPEG already, but when a HEIC does arrive (a Photos pick that
+// kept its format, a Finder drop into Safari), re-encode it as JPEG through a
+// canvas. Only a browser that can decode HEIC can do this (Safari can, Chrome
+// can't); anywhere else, or on any error, the original goes up unchanged.
+function isHeicFile(file) {
+  return /^image\/hei[cf](-sequence)?$/i.test(file.type || '') || /\.hei[cf]$/i.test(file.name || '');
+}
+
+async function convertHeicForUpload(file) {
+  if (!file || !isHeicFile(file)) return file;
+  if (typeof createImageBitmap !== 'function' || typeof File !== 'function') return file;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    canvas.getContext('2d').drawImage(bitmap, 0, 0);
+    if (bitmap.close) bitmap.close();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+    if (!blob) return file;
+    const name = (file.name || 'photo.heic').replace(/\.hei[cf]$/i, '') + '.jpg';
+    return new File([blob], name, { type: 'image/jpeg' });
+  } catch (_) {
+    return file;
+  }
+}
+
+// A hidden multi-file input that hands its picks to `onFiles` (#1587). Same
+// shape as the Settings "Upload sound" picker (#1147). The value is cleared
+// after every pick, so choosing the same file again still fires `change`.
+function makeFilePicker(id, onFiles) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.multiple = true;
+  input.id = id;
+  input.hidden = true;
+  input.tabIndex = -1;
+  input.setAttribute('aria-hidden', 'true');
+  input.addEventListener('change', () => {
+    const files = input.files ? Array.from(input.files) : [];
+    input.value = '';
+    if (files.length) onFiles(files);
+  });
+  return input;
+}
+
+// "Attach file…" for the terminal (#1587): the terminal's right-click /
+// long-press menu and the header's Attach button on touch devices. A phone
+// can't drag a file into a browser tab, so without this it can't attach at all.
+// Opens the system picker (on iOS: Photo Library, Take Photo, Files), then
+// runs the drop path.
+function openTerminalFilePicker() {
+  if (!selectedId) return;
+  let input = document.getElementById('terminal-file-input');
+  if (!input) {
+    input = makeFilePicker('terminal-file-input', (files) => {
+      if (selectedId) uploadDroppedFiles(files);
+    });
+    document.body.appendChild(input);
+  }
+  input.click();
+}
+
+// The drop and the picker both land here. The paths paste into the session the
+// upload started in: if the user switched sessions mid-upload, nothing goes into
+// the other session's terminal.
+async function uploadDroppedFiles(files) {
+  const sid = selectedId;
+  const paths = await uploadFilesAsArtifacts(sid, files);
+  if (!paths.length || !term || selectedId !== sid) return;
+  // A touch device would raise the on-screen keyboard over the terminal; the
+  // Chat composer skips focus there for the same reason (attachChatFiles).
+  if (!(typeof isCoarsePointer === 'function' && isCoarsePointer())) term.focus();
+  // Route through xterm's paste so bracketed-paste mode wraps it (same path as
+  // pasteIntoTerminal); onData forwards the wrapped bytes to the PTY.
+  term.paste(paths.join(' ') + ' ');
 }
 
 // The terminal's custom key handler (attached in ensureTerminal). At module
@@ -837,6 +958,7 @@ function showTerminalMenu(e) {
   const items = [];
   if (sel) items.push({ label: 'Copy', action: () => copyToClipboard(sel) });
   items.push({ label: 'Paste', action: pasteIntoTerminal });
+  if (selectedId) items.push({ label: 'Attach file\u2026', action: openTerminalFilePicker });
   items.push({ label: 'Select all', action: () => term.selectAll() });
   items.push({ label: 'Clear', action: () => term.clear() });
   items.push({ label: 'Reload terminal', action: reloadTerminalWithFreshFlags });

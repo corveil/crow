@@ -270,8 +270,24 @@ function ensureChatDom() {
   menu.hidden = true;
   input.setAttribute('aria-controls', 'chat-menu');
   input.setAttribute('aria-autocomplete', 'list');
+  // Attach (#1587): a phone can't drag a file into the page, so this is how it
+  // attaches one. The picker's files take the drop path (attachChatFiles), so
+  // they upload and their paths land at the caret, unsent.
+  const picker = makeFilePicker('chat-file-input', (files) => attachChatFiles(files));
+  const attach = el('button', 'chat-attach', '');
+  attach.type = 'button';
+  attach.id = 'chat-attach';
+  attach.title = 'Attach files';
+  attach.setAttribute('aria-label', 'Attach files');
+  attach.appendChild(icon('clip', 18));
+  attach.disabled = true; // renderChatStatus enables it once a target exists
+  // mousedown would blur the textarea first and lose the caret the paths go to.
+  attach.addEventListener('mousedown', (e) => e.preventDefault());
+  attach.onclick = () => { if (chatCanAttach()) picker.click(); };
   form.appendChild(menu);
   form.appendChild(input);
+  form.appendChild(attach);
+  form.appendChild(picker);
   form.appendChild(send);
   form.onsubmit = (e) => { e.preventDefault(); sendChatMessage(); };
   view.appendChild(form);
@@ -337,6 +353,12 @@ function chatCanAttach() {
   const input = document.getElementById('chat-input');
   return !!(selectedId && chatState && chatState.sessionId === selectedId
     && (chatState.sdk || chatState.terminalId) && input && !input.disabled);
+}
+
+// The attach button follows the same gate as a drop.
+function syncChatAttach() {
+  const attach = document.getElementById('chat-attach');
+  if (attach) attach.disabled = !chatCanAttach();
 }
 
 async function attachChatFiles(files) {
@@ -1446,6 +1468,7 @@ function renderChatStatus(stArg) {
   const hasTarget = !!(st && (st.sdk ? st.supported : st.terminalId));
   if (send) send.disabled = !hasTarget || chatSending;
   if (input) input.disabled = !hasTarget;
+  syncChatAttach();
   renderChatColdNotice(st);
   if (!st) return;
   renderChatMeta(st);

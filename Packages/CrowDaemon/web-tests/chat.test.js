@@ -60,7 +60,7 @@ window.requestAnimationFrame = () => 0;
 const realGet = window.document.getElementById.bind(window.document);
 window.document.getElementById = (id) => realGet(id)
   || (['chat-view', 'chat-log', 'chat-status', 'chat-send', 'chat-input', 'chat-jump',
-    'chat-menu', 'chat-meta', 'chat-cold'].includes(id)
+    'chat-menu', 'chat-meta', 'chat-cold', 'chat-attach', 'chat-file-input', 'attach-notice'].includes(id)
     ? null : window.document.createElement('div'));
 
 const ctx = dom.getInternalVMContext();
@@ -801,7 +801,7 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   window.fetch = async (url, opts) => {
     uploads.push({ url, name: decodeURIComponent(opts.headers['X-Filename']), type: opts.headers['Content-Type'] });
     const name = decodeURIComponent(opts.headers['X-Filename']);
-    if (name === 'bad.bin') return { ok: false, json: async () => ({}) };
+    if (name === 'bad.bin') return { ok: false, status: 413, json: async () => ({}) };
     return { ok: true, json: async () => ({ path: '/art/' + name }) };
   };
   const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
@@ -843,6 +843,54 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   dropOn(view, [{ name: 'bad.bin', type: '' }, { name: 'my file.txt', type: 'text/plain' }]);
   await flush();
   check('failed uploads are skipped; paths are shell-escaped, spaced, trailing space', input.value === 'see /art/my\\ file.txt ');
+  const notice = doc.getElementById('attach-notice');
+  check('a failed upload is named in a visible notice (#1587)', !!notice && !notice.hidden
+    && notice.getAttribute('role') === 'alert'
+    && notice.textContent === 'Couldn\u2019t attach bad.bin: over the 10 MB limit.');
+  notice.click();
+  check('tapping the notice dismisses it', notice.hidden);
+  uploads.length = 0;
+  dropOn(view, [{ name: 'clip.mov', type: 'video/quicktime', size: 11 * 1024 * 1024 }]);
+  await flush();
+  check('a file over the cap is refused before it uploads, and named', uploads.length === 0
+    && !notice.hidden && notice.textContent.includes('clip.mov: over the 10 MB limit'));
+
+  console.log('attach button in the composer (#1587)');
+  const attach = doc.getElementById('chat-attach');
+  const picker = doc.getElementById('chat-file-input');
+  const send = doc.getElementById('chat-send');
+  check('an attach button sits between the input and Send', !!attach
+    && attach.previousElementSibling === input && attach.type === 'button'
+    && attach.getAttribute('aria-label') === 'Attach files'
+    && send.parentNode === attach.parentNode
+    && Array.from(send.parentNode.children).indexOf(send) > Array.from(send.parentNode.children).indexOf(attach));
+  check('…backed by a hidden multi-file input', !!picker && picker.type === 'file'
+    && picker.multiple && picker.hidden);
+  check('enabled once the composer has a target', !attach.disabled);
+  let pickerClicks = 0;
+  picker.click = () => { pickerClicks++; };
+  attach.click();
+  check('the button opens the picker', pickerClicks === 1);
+  let pickerValue = 'C:\\fakepath\\shot.png';
+  Object.defineProperty(picker, 'value', { configurable: true,
+    get: () => pickerValue, set: (v) => { pickerValue = v; } });
+  const pick = (files) => {
+    Object.defineProperty(picker, 'files', { configurable: true, value: files });
+    picker.dispatchEvent(new window.Event('change'));
+  };
+  input.value = 'compare';
+  input.setSelectionRange(7, 7);
+  uploads.length = 0;
+  pick([png, md]);
+  check('the input is reset after a pick, so the same file can be picked again', pickerValue === '');
+  await flush();
+  check('picked files upload to the session artifacts', uploads.length === 2 && uploads[0].url === '/artifacts/FD-1');
+  check('picked paths insert at the caret, unsent', input.value === 'compare /art/shot.png /art/notes.md ');
+  check('…and update the draft', T.chatDrafts.get('FD-1') === input.value);
+  uploads.length = 0;
+  pick([]);
+  await flush();
+  check('a cancelled pick uploads nothing', uploads.length === 0);
 
   const textDrop = dropOn(view, [], ['text/plain']);
   check('a non-file drop is left to the browser', !textDrop.defaultPrevented);
@@ -861,10 +909,16 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   await flush();
   check('no terminal: drop is prevented but nothing uploads or inserts', ev2.defaultPrevented
     && uploads.length === 0 && input.value === '');
+  check('no terminal: the attach button is disabled', attach.disabled);
+  pickerClicks = 0;
+  attach.disabled = false; // even if something re-enabled it, the click is gated
+  attach.click();
+  check('no terminal: the attach button cannot open the picker', pickerClicks === 0);
 
   // Paste a screenshot (image file, no text) → uploaded; a text paste stays native.
   T.applyChatPage(T.chatState, { supported: true, reset: true, cursor: 1, path: '/fd2', terminal_id: 'T-FD2',
     agent_kind: 'claude-code', events: [] });
+  check('a target arriving enables the attach button', !attach.disabled);
   const pasteEvent = (files, types) => {
     const ev = new window.Event('paste', { bubbles: true, cancelable: true });
     Object.defineProperty(ev, 'clipboardData', { value: { files, types } });

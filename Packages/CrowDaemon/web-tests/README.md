@@ -289,6 +289,22 @@ crow) on the same context, three cycles without a new one; a re-sync that
 doesn't change visibility doesn't replay; pink recolors it; reduced motion
 shows it formed and still; without WebGL its boot-time `/brand.svg` img stays.
 
+## `file-picker.test.js` — attach files without drag-and-drop (#1587)
+
+A phone can't drag a file into a browser tab, so the terminal gets a file
+picker. Drives the real terminal menu, header and upload path against a fake
+xterm and a mocked `fetch`. Coverage: "Attach file…" in the terminal's
+right-click / long-press menu (only with a session selected) opens a hidden
+multi-file input; a pick uploads each file to the session's artifacts and
+pastes the escaped paths with no Enter; desktop focuses the terminal, a touch
+device doesn't (the keyboard stays down); a refused upload (413, over the
+10 MB cap before any bytes go up, a network error) is named in a visible
+`role=alert` notice while the rest still paste; a session switch mid-upload
+pastes nothing; HEIC is re-encoded as JPEG where the browser decodes it and
+sent unchanged where it can't; and the header's Attach button (touch only,
+after Reload, Managers included, off while Chat shows). The Chat composer's
+attach button is in `chat.test.js`.
+
 ## Run
 
 Tests must not evaluate a single concern file in isolation: `load-client.js`
