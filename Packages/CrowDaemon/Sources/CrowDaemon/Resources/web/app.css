@@ -2309,6 +2309,23 @@ select.text-prompt-input { cursor: pointer; }
   border: 0; border-radius: 10px; padding: 8px 14px; cursor: pointer;
 }
 .chat-send:disabled { opacity: 0.5; cursor: default; }
+/* Attach (CROW-1587): an icon button beside Send, the same height as Send. */
+.chat-attach {
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--bg-deep); color: var(--text-secondary);
+  border: 1px solid var(--border-subtle); border-radius: 10px;
+  padding: 6.5px 9px; cursor: pointer;
+}
+.chat-attach:hover:not(:disabled) { color: var(--text-primary); border-color: var(--border-strong); }
+.chat-attach:disabled { opacity: 0.5; cursor: default; }
+/* The hidden inputs behind the attach buttons. Offscreen, not display:none:
+   some iOS releases won't open a picker for an undisplayed input. */
+.file-picker-input {
+  position: fixed; left: -10000px; top: 0;
+  width: 1px; height: 1px; opacity: 0; pointer-events: none;
+}
+/* The header's terminal Attach pastes into the terminal; Chat has its own. */
+#app.chat-active .action-btn.action-attach { display: none; }
 @media (max-width: 720px) {
   #chat-log { padding: 12px 12px 8px; }
   .chat-msg, .chat-tool { max-width: 96%; }

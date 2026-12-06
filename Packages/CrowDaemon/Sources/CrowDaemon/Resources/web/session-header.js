@@ -139,6 +139,16 @@ function renderHeader(s) {
         ? 'Reload the terminal — reset the view and reconnect'
         : 'No terminal attached');
   reload.onclick = () => reloadTerminalAction();
+  // Terminal "Attach file…" on touch (CROW-1587). A phone can't drag a file into
+  // the tab, and the long-press menu that carries the same entry is hard to
+  // find, so it gets a button here, beside Reload. A mouse has right-click and
+  // drop, so desktop keeps the header as it was. CSS hides it in Chat view,
+  // whose composer has its own attach button.
+  const attachFile = isCoarsePointer() ? actionBtn('Attach', 'paperclip', 'attach', () => openTerminalFilePicker()) : null;
+  if (attachFile) {
+    attachFile.disabled = !activeTerminal;
+    attachFile.title = activeTerminal ? 'Attach a file — its path is pasted into the terminal' : 'No terminal attached';
+  }
   // Explore opens a Manager and links the Scratch item to it (CROW-1288).
   // Mark Scratch Done, then Delete, then Reload (CROW-1293). Delete is the
   // same confirm + `deleteSession` path as the row menu — the primary Manager
@@ -159,6 +169,7 @@ function renderHeader(s) {
     actions.appendChild(actionBtn('Delete', 'trash', 'danger', () => deleteSession(s.id, s.name)));
   }
   actions.appendChild(reload);
+  if (attachFile) actions.appendChild(attachFile);
   if (pr && pr.has_pr && !pr.is_merged) {
     // Quick-actions dispatch a prompt into the session's managed Claude Code
     // terminal — disable them when there is none (native `canDispatchQuickAction`;

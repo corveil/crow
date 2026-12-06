@@ -82,6 +82,24 @@ nothing; `Copy` appears only with a selection; the full touch-only `Select all`
 force-select hint; the pre-attach `term === null` guard; and the desktop
 `contextmenu` path producing the same menu at the cursor.
 
+## `terminal-attach.test.js` — terminal file picker (CROW-1587)
+
+A phone can't drag a file into a browser tab, so the terminal needs a picker.
+Drives the terminal menu, `renderHeader` and the shared upload path against a
+fake xterm, a stubbed `fetch` and a switchable `(pointer: coarse)` query.
+Coverage: `Attach file…` follows `Paste` in the right-click / long-press menu
+(only with a session selected) and opens one hidden multi-file input on the
+page; a pick uploads each file and pastes the escaped paths through
+`term.paste` with no Enter; the input is reset so the same file fires again; a
+mouse pointer focuses the terminal, a touch pointer doesn't (picks and drops
+alike, so the keyboard stays down); a failed upload (413, network) is named in
+one alert while the other files still paste, and the terminal isn't focused
+under that alert; a session switch mid-upload pastes nothing into the session
+now on screen; no terminal, no picker; the header
+`Attach` button exists on touch only, beside `Reload`, disabled without a
+terminal, and hidden in Chat view by CSS. The Chat composer's attach button and
+the HEIC → JPEG branch are covered in `chat.test.js`.
+
 ## `key-handler.test.js` — terminal copy/paste keys (#875)
 
 Drives `handleTerminalKey` and `pasteIntoTerminal` against a fake xterm +

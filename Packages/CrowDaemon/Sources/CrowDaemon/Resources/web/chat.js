@@ -263,6 +263,16 @@ function ensureChatDom() {
   const send = el('button', 'chat-send', 'Send');
   send.type = 'submit';
   send.id = 'chat-send';
+  // Attach (CROW-1587): a file picker for what a drop does, and the only way to
+  // add a file from a phone. Disabled with the composer (renderChatStatus).
+  const filePicker = makeFilePicker('chat-file-input', (files) => attachChatFiles(files));
+  const attach = el('button', 'chat-attach');
+  attach.type = 'button';
+  attach.id = 'chat-attach';
+  attach.title = 'Attach files';
+  attach.setAttribute('aria-label', 'Attach files');
+  attach.appendChild(icon('paperclip', 18));
+  attach.onclick = () => { if (chatCanAttach()) filePicker.click(); };
   const menu = el('div', 'chat-menu');
   menu.id = 'chat-menu';
   menu.setAttribute('role', 'listbox');
@@ -272,6 +282,8 @@ function ensureChatDom() {
   input.setAttribute('aria-autocomplete', 'list');
   form.appendChild(menu);
   form.appendChild(input);
+  form.appendChild(filePicker);
+  form.appendChild(attach);
   form.appendChild(send);
   form.onsubmit = (e) => { e.preventDefault(); sendChatMessage(); };
   view.appendChild(form);
@@ -293,8 +305,8 @@ function ensureChatDom() {
 
 // ---------------------------------------------------------------------------
 // Files into the composer (#1390) — parity with the terminal drop (#644/#652,
-// terminal.js). A drop anywhere on the view (or an image pasted from the
-// clipboard) is uploaded to the session's artifacts dir and its escaped host
+// terminal.js). A drop anywhere on the view, an image pasted from the
+// clipboard, or a pick from the attach button (CROW-1587) is uploaded to the session's artifacts dir and its escaped host
 // path is inserted at the caret. Never sent: the user adds a prompt and presses
 // Enter, and the path reaches the agent through `send` like any typed text.
 // The whole view takes the drop, so a near-miss on the log never makes the
@@ -357,7 +369,8 @@ async function attachChatFiles(files) {
   try { input.setSelectionRange(r.caret, r.caret); } catch (_) { /* jsdom */ }
   autosizeChatInput(input);
   chatDrafts.set(sid, input.value);
-  if (!isCoarsePointer()) {
+  // Not while the upload-failure alert is up: it holds focus (modalDialogOpen).
+  if (!isCoarsePointer() && !modalDialogOpen()) {
     try { input.focus({ preventScroll: true }); } catch (_) { input.focus(); }
   }
 }
@@ -1446,6 +1459,8 @@ function renderChatStatus(stArg) {
   const hasTarget = !!(st && (st.sdk ? st.supported : st.terminalId));
   if (send) send.disabled = !hasTarget || chatSending;
   if (input) input.disabled = !hasTarget;
+  const attach = document.getElementById('chat-attach');
+  if (attach) attach.disabled = !hasTarget;
   renderChatColdNotice(st);
   if (!st) return;
   renderChatMeta(st);

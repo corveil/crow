@@ -801,7 +801,7 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   window.fetch = async (url, opts) => {
     uploads.push({ url, name: decodeURIComponent(opts.headers['X-Filename']), type: opts.headers['Content-Type'] });
     const name = decodeURIComponent(opts.headers['X-Filename']);
-    if (name === 'bad.bin') return { ok: false, json: async () => ({}) };
+    if (name === 'bad.bin') return { ok: false, status: 500, json: async () => ({}) };
     return { ok: true, json: async () => ({ path: '/art/' + name }) };
   };
   const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
@@ -843,6 +843,12 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   dropOn(view, [{ name: 'bad.bin', type: '' }, { name: 'my file.txt', type: 'text/plain' }]);
   await flush();
   check('failed uploads are skipped; paths are shell-escaped, spaced, trailing space', input.value === 'see /art/my\\ file.txt ');
+  // CROW-1587: the failure is named, not swallowed, and the rest of the batch still lands.
+  const failAlert = () => doc.querySelector('.modal-dialog-backdrop');
+  const closeAlert = () => { const b = failAlert(); if (b) b.querySelector('.text-prompt-btn.primary').click(); };
+  check('a failed upload shows an alert naming the file and why', !!failAlert()
+    && /Couldn’t attach bad\.bin: upload failed \(HTTP 500\)/.test(failAlert().textContent));
+  closeAlert();
 
   const textDrop = dropOn(view, [], ['text/plain']);
   check('a non-file drop is left to the browser', !textDrop.defaultPrevented);
@@ -890,6 +896,140 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   await flush();
   check('a mid-upload switch does not insert into the other session', input.value === '');
   check('…the path lands in the uploading session\'s draft', T.chatDrafts.get('FD-2') === 'mine /art/late.png ');
+
+  // ---- Attach button (CROW-1587) ----
+  console.log('attach button in the composer (CROW-1587)');
+  T.selectedId = 'FP-1';
+  T.applyChatView();
+  T.applyChatPage(T.chatState, { supported: true, reset: true, cursor: 1, path: '/fp', terminal_id: 'T-FP',
+    agent_kind: 'claude-code', events: [] });
+  const attachBtn = doc.getElementById('chat-attach');
+  const fileInput = doc.getElementById('chat-file-input');
+  const sendBtn = doc.getElementById('chat-send');
+  check('an attach button sits right before Send', !!attachBtn && attachBtn.nextElementSibling === sendBtn
+    && attachBtn.type === 'button' && attachBtn.getAttribute('aria-label') === 'Attach files');
+  check('…backed by a hidden multi-file input', !!fileInput && fileInput.type === 'file' && fileInput.multiple
+    && fileInput.classList.contains('file-picker-input'));
+  check('enabled once the transcript names a terminal', attachBtn.disabled === false);
+  let opened = 0;
+  fileInput.click = () => { opened++; };
+  attachBtn.click();
+  check('clicking it opens the picker', opened === 1);
+
+  const pick = (input, files) => {
+    Object.defineProperty(input, 'files', { configurable: true, value: files });
+    input.dispatchEvent(new window.Event('change', { bubbles: true }));
+  };
+  const okFetch = () => {
+    uploads.length = 0;
+    window.fetch = async (url, opts) => {
+      const name = decodeURIComponent(opts.headers['X-Filename']);
+      uploads.push({ url, name, type: opts.headers['Content-Type'], body: opts.body });
+      if (name === 'huge.mov') return { ok: false, status: 413, json: async () => ({}) };
+      return { ok: true, json: async () => ({ path: '/art/' + name }) };
+    };
+  };
+  okFetch();
+  input.value = 'check';
+  input.setSelectionRange(5, 5);
+  pick(fileInput, [{ name: 'a.txt', type: 'text/plain', size: 10 }, { name: 'b c.png', type: 'image/png', size: 20 }]);
+  await flush();
+  check('picked files go to the session artifacts', uploads.length === 2 && uploads[0].url === '/artifacts/FP-1');
+  check('…and their paths insert at the caret, not sent', input.value === 'check /art/a.txt /art/b\\ c.png ');
+  check('…and update the draft', T.chatDrafts.get('FP-1') === input.value);
+  check('the input is reset so the same file can be picked again', fileInput.value === '');
+  check('a clean pick focuses the composer on desktop', doc.activeElement === input);
+
+  okFetch();
+  input.value = '';
+  pick(fileInput, [{ name: 'huge.mov', type: 'video/quicktime', size: 5 }, { name: 'ok.md', type: '', size: 3 }]);
+  await flush();
+  check('a 413 is named as over the cap, the rest of the pick still lands',
+    input.value === '/art/ok.md ' && !!failAlert()
+    && /Couldn’t attach huge\.mov: over the 10 MB upload limit/.test(failAlert().textContent));
+  check('…and the alert keeps focus (the composer does not take it back)',
+    doc.activeElement === failAlert().querySelector('.text-prompt-btn.primary'));
+  closeAlert();
+
+  okFetch();
+  input.value = '';
+  pick(fileInput, [{ name: 'big.mp4', type: 'video/mp4', size: 11 * 1024 * 1024 },
+    { name: 'x.bin', type: '', size: 11 * 1024 * 1024 }]);
+  await flush();
+  check('a file over 10 MB is refused before it is sent', uploads.length === 0 && input.value === '');
+  check('…and several failures share one alert', !!failAlert() && doc.querySelectorAll('.modal-dialog-backdrop').length === 1
+    && /Couldn’t attach 2 files: big\.mp4 \(over the 10 MB upload limit\); x\.bin/.test(failAlert().textContent));
+  closeAlert();
+
+  // HEIC → JPEG through a mocked canvas; everything else is left alone.
+  console.log('HEIC photos are re-encoded to JPEG (CROW-1587)');
+  const objUrls = [];
+  const revoked = [];
+  window.URL.createObjectURL = (f) => { objUrls.push(f); return 'blob:fake-' + objUrls.length; };
+  window.URL.revokeObjectURL = (u) => { revoked.push(u); };
+  let decodeOk = true;
+  const RealImage = window.Image;
+  window.Image = function () {
+    const im = { naturalWidth: 8000, naturalHeight: 6000 };
+    Object.defineProperty(im, 'src', { set(v) { this._src = v; setImmediate(() => (decodeOk ? this.onload() : this.onerror())); } });
+    return im;
+  };
+  const drawn = [];
+  const protoCanvas = window.HTMLCanvasElement.prototype;
+  const realGetContext = protoCanvas.getContext;
+  const realToBlob = protoCanvas.toBlob;
+  protoCanvas.getContext = function () { const c = this; return { drawImage: (img, x, y, w, h) => drawn.push([c.width, c.height, w, h]) }; };
+  protoCanvas.toBlob = function (cb, type, q) { cb(new window.Blob(['jpegbytes'], { type })); };
+
+  okFetch();
+  input.value = '';
+  const heic = new window.File(['heicbytes'], 'IMG_0001.HEIC', { type: 'image/heic' });
+  pick(fileInput, [heic]);
+  await flush();
+  check('a HEIC photo uploads as JPEG', uploads.length === 1 && uploads[0].type === 'image/jpeg'
+    && uploads[0].name === 'IMG_0001.jpg' && input.value === '/art/IMG_0001.jpg ');
+  check('…scaled to fit a 4096px edge (iOS canvas cap)', drawn.length === 1
+    && drawn[0][0] === 4096 && drawn[0][1] === 3072);
+  check('…and the object URL is released', revoked.length === 1 && revoked[0] === 'blob:fake-1');
+
+  okFetch();
+  objUrls.length = 0;
+  input.value = '';
+  pick(fileInput, [new window.File(['x'], 'photo.heif', { type: '' }), new window.File(['p'], 'shot.png', { type: 'image/png' })]);
+  await flush();
+  check('a .heif name with no type converts too; a PNG is left untouched',
+    objUrls.length === 1 && uploads[0].name === 'photo.jpg' && uploads[1].name === 'shot.png'
+    && uploads[1].type === 'image/png');
+
+  okFetch();
+  decodeOk = false;
+  input.value = '';
+  pick(fileInput, [heic]);
+  await flush();
+  check('a browser that cannot decode HEIC uploads the original', uploads.length === 1
+    && uploads[0].name === 'IMG_0001.HEIC' && uploads[0].type === 'image/heic' && uploads[0].body === heic);
+  window.Image = RealImage;
+  protoCanvas.getContext = realGetContext;
+  protoCanvas.toBlob = realToBlob;
+  delete window.URL.createObjectURL;
+  delete window.URL.revokeObjectURL;
+
+  // No target terminal: the button is disabled and opens nothing.
+  T.selectedId = 'FP-2';
+  T.applyChatView();
+  check('no terminal: the attach button is disabled', doc.getElementById('chat-attach').disabled === true);
+  opened = 0;
+  doc.getElementById('chat-attach').disabled = false; // even if forced, the guard holds
+  doc.getElementById('chat-attach').click();
+  check('no terminal: nothing opens', opened === 0);
+  okFetch();
+  input.value = '';
+  pick(fileInput, [{ name: 'late.txt', type: 'text/plain', size: 1 }]);
+  await flush();
+  check('no terminal: a pick that lands anyway uploads nothing', uploads.length === 0 && input.value === '');
+  T.applyChatPage(T.chatState, { supported: true, reset: true, cursor: 1, path: '/fp2', terminal_id: 'T-FP2',
+    agent_kind: 'claude-code', events: [] });
+  check('the button enables when a terminal appears', doc.getElementById('chat-attach').disabled === false);
 
   check('insertChatText: empty composer', T.insertChatText('', 0, 0, '/a').value === '/a ');
   check('insertChatText: after a newline adds no leading space', T.insertChatText('x\n', 2, 2, '/a').value === 'x\n/a ');
