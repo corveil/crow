@@ -7,14 +7,28 @@ const { loadClientSource } = require('./load-client');
 // A video is a play tile; clicking it opens the lightbox's <video>, and Esc or
 // a backdrop click closes it and stops playback. A click on the player itself
 // must not close it.
+// #1594: switching sessions swaps the strips at once (cached artifacts or
+// none, recordings emptied, lightbox closed) and drops late answers.
 const epilogue = `
 ;globalThis.__t = {
   refreshArtifacts(id){ return refreshArtifacts(id); },
   renderArtifactsStrip(){ return renderArtifactsStrip(); },
   artifactEntries(r){ return artifactEntries(r); },
   set selectedId(v){ selectedId = v; },
+  get selectedId(){ return selectedId; },
   set rpc(v){ rpc = v; },
   get artifactsBySession(){ return artifactsBySession; },
+  selectSession(id, o){ return selectSession(id, o); },
+  set refreshTerminals(fn){ refreshTerminals = fn; },
+  // #1594: selectSession runs for real; silence what would paint the rest of
+  // the shell or talk to xterm.
+  stub() {
+    renderSidebar = function () {};
+    renderHeader = function () {};
+    ensureTerminal = function () {};
+    fitTerminal = function () {};
+    refreshLive = async function () {};
+  },
 };
 `;
 
@@ -24,6 +38,7 @@ const dom = new JSDOM(
      <div id="sidebar"></div>
      <header id="detail-header"></header>
      <div id="detail-artifacts"></div>
+     <div id="detail-recordings"></div>
      <div id="tabbar"></div>
      <div id="board"></div>
      <div id="lightbox" hidden><img id="lightbox-img" alt=""><video id="lightbox-video" controls playsinline preload="metadata" hidden></video></div>
@@ -161,6 +176,91 @@ function esc() {
   T.rpc = async () => { throw new Error('boom'); };
   await T.refreshArtifacts(SID);
   check('a failed list leaves the strip empty', !root.classList.contains('has-artifacts'));
+
+  // --- #1594: switching sessions swaps the strips before any RPC returns ----
+  // The RPCs are held open so the checks see what selectSession paints
+  // synchronously, then each answer is released by hand.
+  T.stub();
+  const A = 'AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA';
+  const B = 'BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB';
+  const calls = [];
+  T.rpc = (method, params) => new Promise((resolve, reject) => {
+    calls.push({ method, params, resolve, reject });
+  });
+  const pending = (method, sid) =>
+    calls.find((c) => c.method === method && c.params && c.params.session_id === sid && !c.done);
+  const answer = async (method, sid, value) => {
+    const c = pending(method, sid);
+    if (!c) throw new Error('no pending ' + method + ' for ' + sid);
+    c.done = true;
+    c.resolve(value);
+    await flush();
+  };
+  const flush = () => new Promise((r) => setImmediate(r));
+  let terminalsInFlight = false;
+  T.refreshTerminals = () => { terminalsInFlight = true; return new Promise(() => {}); }; // never lands
+  const recRoot = realGet('detail-recordings');
+  const fileA = (n) => ({ name: `a${n}.png`, kind: 'image', url: `/artifacts/${A}/a${n}.png` });
+  const fileB = { name: 'b.mp4', kind: 'video', url: `/artifacts/${B}/b.mp4` };
+  const count = () => ($('.artifacts-count') || {}).textContent;
+  const recordings = (n) => ({ recordings: Array.from({ length: n }, (_, i) => ({ recording_id: 'rec' + i + 'xxxxxxxx', status: 'done' })) });
+
+  // On A, with its artifacts and recordings showing and a video playing.
+  delete T.artifactsBySession[B];
+  T.artifactsBySession[A] = [fileA(1), { name: 'a.mp4', kind: 'video', url: `/artifacts/${A}/a.mp4` }];
+  T.selectedId = A;
+  T.renderArtifactsStrip();
+  recRoot.classList.add('has-recordings');
+  recRoot.innerHTML = '<div class="artifacts-header">Recordings (1)</div>';
+  $('.artifact-video').click();
+  check('setup: A shows its strip and a playing video',
+    root.classList.contains('has-artifacts') && box().hidden === false && video().hasAttribute('src'));
+
+  // A → B, nothing cached for B: hidden right away.
+  const pausesSwitch = media.pauses;
+  T.selectSession(B); // not awaited: list-terminals never answers
+  check('switch to an uncached session hides the strip before any RPC returns',
+    !root.classList.contains('has-artifacts') && !root.querySelector('.artifacts-strip'));
+  check('switch empties the Recordings strip right away',
+    !recRoot.classList.contains('has-recordings') && recRoot.innerHTML === '');
+  check('switch closes the lightbox showing the old session\'s video', box().hidden === true);
+  check('switch stops that video', media.pauses > pausesSwitch && !video().hasAttribute('src'));
+  check('list-artifacts is requested while list-terminals is still in flight',
+    terminalsInFlight && !!pending('list-artifacts', B));
+
+  await answer('list-artifacts', B, { files: [fileB] });
+  check('B\'s strip paints when its list lands',
+    root.classList.contains('has-artifacts') && count() === '1' && !!$('.artifact-video'));
+  check('the recordings fetch for B follows the artifacts list', !!pending('tui-record-list', B));
+
+  // B → A, A cached: its strip shows right away, then updates on refresh.
+  T.selectSession(A);
+  check('switch to a cached session shows its strip right away',
+    root.classList.contains('has-artifacts') && count() === '2'
+      && $$('.artifacts-strip > *')[0].getAttribute('src') === `/artifacts/${A}/a1.png`);
+
+  // B's recordings answer arrives late, after we left B.
+  await answer('tui-record-list', B, recordings(2));
+  check('a late recordings answer for a session already left is dropped',
+    !recRoot.classList.contains('has-recordings') && recRoot.innerHTML === '');
+
+  await answer('list-artifacts', A, { files: [fileA(1), fileA(2), fileA(3)] });
+  check('the cached strip updates when A\'s refresh lands', count() === '3');
+  await answer('tui-record-list', A, recordings(1));
+  check('the current session\'s recordings still paint',
+    recRoot.classList.contains('has-recordings') && !!recRoot.querySelector('.recording-chip'));
+
+  // A late list-artifacts for B (a 5s poll in flight at the switch) doesn't
+  // repaint A's strip either.
+  T.refreshArtifacts(B);
+  await answer('list-artifacts', B, { files: [] });
+  check('a late artifacts answer for B leaves A\'s strip', count() === '3');
+
+  // Re-selecting the session you're on keeps the open lightbox and recordings.
+  $$('.artifacts-strip > *')[0].click();
+  T.selectSession(A);
+  check('re-selecting the same session keeps the lightbox open', box().hidden === false);
+  check('re-selecting the same session keeps its recordings', recRoot.classList.contains('has-recordings'));
 
   if (failed) { console.log(`\n${failed} check(s) failed`); process.exit(1); }
   console.log('\nall artifacts-strip checks passed');
