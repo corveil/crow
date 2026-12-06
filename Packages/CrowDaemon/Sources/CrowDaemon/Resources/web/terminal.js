@@ -800,13 +800,26 @@ async function convertHeicToJpeg(file) {
   }
 }
 
+// True while a modalDialog (e.g. the upload-failure alert) is on screen. Focus
+// must stay on its OK button: its key listener stops only Enter and Escape, so
+// with xterm focused every other key would reach the PTY behind the dialog.
+function modalDialogOpen() {
+  return !!document.querySelector('.modal-dialog-backdrop');
+}
+
 async function uploadDroppedFiles(files) {
-  const paths = await uploadFilesAsArtifacts(selectedId, files);
+  const sid = selectedId;
+  const paths = await uploadFilesAsArtifacts(sid, files);
+  // Switched sessions mid-upload (a HEIC decode plus a phone upload can take
+  // seconds): `term` is one shared instance now pointed at the other session's
+  // window, so pasting would hand it this session's path. The file is already
+  // in its own session's artifacts dir; just don't paste it elsewhere.
+  if (selectedId !== sid) return;
   if (paths.length && term) {
     // On a phone, focusing xterm's textarea throws the keyboard over the
     // terminal the user just picked a file for (CROW-1587). The Chat composer
-    // makes the same call.
-    if (!isCoarsePointer()) term.focus();
+    // makes the same call. Nor while a failure alert is up (see above).
+    if (!isCoarsePointer() && !modalDialogOpen()) term.focus();
     // Route through xterm's paste so bracketed-paste mode wraps it (same path as
     // pasteIntoTerminal); onData forwards the wrapped bytes to the PTY.
     term.paste(paths.join(' ') + ' ');

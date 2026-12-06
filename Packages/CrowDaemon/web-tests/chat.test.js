@@ -938,6 +938,7 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   check('…and their paths insert at the caret, not sent', input.value === 'check /art/a.txt /art/b\\ c.png ');
   check('…and update the draft', T.chatDrafts.get('FP-1') === input.value);
   check('the input is reset so the same file can be picked again', fileInput.value === '');
+  check('a clean pick focuses the composer on desktop', doc.activeElement === input);
 
   okFetch();
   input.value = '';
@@ -946,6 +947,8 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   check('a 413 is named as over the cap, the rest of the pick still lands',
     input.value === '/art/ok.md ' && !!failAlert()
     && /Couldn’t attach huge\.mov: over the 10 MB upload limit/.test(failAlert().textContent));
+  check('…and the alert keeps focus (the composer does not take it back)',
+    doc.activeElement === failAlert().querySelector('.text-prompt-btn.primary'));
   closeAlert();
 
   okFetch();

@@ -157,6 +157,7 @@ const alertText = () => { const b = doc.querySelector('.modal-dialog-backdrop');
     ]);
     await flush();
     check('the good file is pasted', calls.includes('paste:/art/ok.txt '));
+    check('…without focusing the terminal under the alert (keys would reach the PTY)', !calls.includes('focus'));
     check('one alert names both failures and why', doc.querySelectorAll('.modal-dialog-backdrop').length === 1
       && alertText().includes('Couldn’t attach 2 files: huge.mov (over the 10 MB upload limit); offline.txt (network error).'));
     const calls2 = setup();
@@ -164,6 +165,23 @@ const alertText = () => { const b = doc.querySelector('.modal-dialog-backdrop');
     await flush();
     check('when every file fails nothing is pasted, the alert still shows',
       calls2.length === 0 && alertText().includes('Couldn’t attach huge.mov: over the 10 MB upload limit.'));
+  }
+
+  console.log('\nA session switch mid-upload does not paste into the new session:');
+  {
+    const calls = setup({ sid: 'S-A' });
+    const realFetch = window.fetch;
+    let release;
+    window.fetch = (url) => { uploads.push({ url }); return new Promise((r) => {
+      release = () => r({ ok: true, json: async () => ({ path: '/art/late.png' }) }); }); };
+    pick(realGet('terminal-file-input'), [{ name: 'late.png', type: 'image/png', size: 1 }]);
+    await flush();
+    T.selectedId = 'S-B'; // selectSession stores the new id before it awaits
+    release();
+    await flush();
+    check('the file still uploads to the session it was picked in', uploads.length === 1 && uploads[0].url === '/artifacts/S-A');
+    check('…but nothing is pasted or focused once another session is on screen', calls.length === 0);
+    window.fetch = realFetch;
   }
 
   console.log('\nNo terminal yet: the picker does not open:');

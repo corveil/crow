@@ -93,7 +93,9 @@ page; a pick uploads each file and pastes the escaped paths through
 `term.paste` with no Enter; the input is reset so the same file fires again; a
 mouse pointer focuses the terminal, a touch pointer doesn't (picks and drops
 alike, so the keyboard stays down); a failed upload (413, network) is named in
-one alert while the other files still paste; no terminal, no picker; the header
+one alert while the other files still paste, and the terminal isn't focused
+under that alert; a session switch mid-upload pastes nothing into the session
+now on screen; no terminal, no picker; the header
 `Attach` button exists on touch only, beside `Reload`, disabled without a
 terminal, and hidden in Chat view by CSS. The Chat composer's attach button and
 the HEIC → JPEG branch are covered in `chat.test.js`.

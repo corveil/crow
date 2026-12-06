@@ -369,7 +369,8 @@ async function attachChatFiles(files) {
   try { input.setSelectionRange(r.caret, r.caret); } catch (_) { /* jsdom */ }
   autosizeChatInput(input);
   chatDrafts.set(sid, input.value);
-  if (!isCoarsePointer()) {
+  // Not while the upload-failure alert is up: it holds focus (modalDialogOpen).
+  if (!isCoarsePointer() && !modalDialogOpen()) {
     try { input.focus({ preventScroll: true }); } catch (_) { input.focus(); }
   }
 }
