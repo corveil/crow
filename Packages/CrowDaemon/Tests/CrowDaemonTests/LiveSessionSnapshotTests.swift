@@ -28,6 +28,7 @@ struct LiveSessionSnapshotTests {
                 remoteControlActive: true,
                 remoteControlAvailable: true,
                 canDispatch: true,
+                canDirectMerge: true,
                 prStatus: PRStatus(
                     checksPass: .passing, reviewStatus: .reviewRequired,
                     mergeable: .mergeable, isOpen: true),
@@ -68,6 +69,7 @@ struct LiveSessionSnapshotTests {
                 remoteControlActive: false,
                 remoteControlAvailable: false,
                 canDispatch: false,
+                canDirectMerge: false,
                 prStatus: nil,
                 prLink: nil,
                 autoMerge: nil,
@@ -112,6 +114,7 @@ struct LiveSessionSnapshotTests {
         #expect(workSnap.remoteControlActive)
         #expect(workSnap.remoteControlAvailable)
         #expect(workSnap.canDispatch)
+        #expect(workSnap.canDirectMerge)   // GitHub default: Merge PR merges directly (CROW-1598)
         #expect(workSnap.prStatus?.checksPass == .failing)
         #expect(workSnap.prLink?.url == "https://github.com/acme/api/pull/9")
         #expect(workSnap.autoMerge?.phase == .enabled)

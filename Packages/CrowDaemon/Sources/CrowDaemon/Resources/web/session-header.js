@@ -191,7 +191,20 @@ function renderHeader(s) {
       }
     }
     if (pr.checks === 'failing') actions.appendChild(qaButton('Fix Checks', 'fixChecks', s.id, 'danger', 'warning', qaOpts));
-    if (pr.ready_to_merge) actions.appendChild(qaButton('Merge PR', 'mergePR', s.id, 'primary', 'merge', qaOpts));
+    if (pr.ready_to_merge) {
+      // GitHub merges through the daemon (CROW-1598): no agent turn, so no
+      // terminal is needed and the button stays live with the agent exited.
+      // The click carries the head this card was built from, so a push since
+      // aborts the merge. GitLab (no `can_direct_merge`) keeps the prompt.
+      if (liveFor(s.id).can_direct_merge === true) {
+        const merge = actionBtn('Merge PR', 'merge', 'primary',
+          (ev) => mergePRAction(ev.currentTarget, s.id, pr.head_sha || null));
+        merge.title = 'Merge this PR now. Crow re-checks it on GitHub first; the agent isn\'t involved.';
+        actions.appendChild(merge);
+      } else {
+        actions.appendChild(qaButton('Merge PR', 'mergePR', s.id, 'primary', 'merge', qaOpts));
+      }
+    }
   }
   if (s.kind !== 'manager') {
     // Open the primary worktree on the host (native "Open in VS Code" / "Open
@@ -353,9 +366,9 @@ function actionBtn(label, iconName, variant, onclick) {
 // returns `dispatched:false` + a reason when it silently skips (no managed
 // terminal / surface not ready / no PR link), so show that instead of a false
 // success. Genuine RPC failures (app/tmux down, bad action) hit the catch (#730).
-async function quickAction(id, action, label) {
+async function quickAction(id, action, label, extra) {
   try {
-    const res = await rpc('quick-action', { session_id: id, action });
+    const res = await rpc('quick-action', Object.assign({ session_id: id, action }, extra || {}));
     if (res && res.dispatched === false) {
       const reason = res.reason || 'no active agent terminal for this session';
       if (term) term.write('\r\n\x1b[33m[crow] ' + label + " couldn't run — " + reason + '\x1b[0m\r\n');
@@ -365,4 +378,62 @@ async function quickAction(id, action, label) {
   } catch (e) {
     if (term) term.write('\r\n\x1b[31m[crow] ' + label + ' failed: ' + (e.message || e) + '\x1b[0m\r\n');
   }
+}
+
+// Merge PR through the daemon (CROW-1598). It re-reads the PR, checks the
+// gates and merges pinned to `headSha`, the head this card showed. A merge
+// leaves the button spinning until the board refresh drops it. A refusal or
+// failure says why, and where the agent could still help it offers
+// "Ask agent to merge", which sends the old prompt (`via_agent`).
+async function mergePRAction(btn, id, headSha) {
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  const saved = btn.innerHTML;
+  btn.innerHTML = '';
+  btn.appendChild(el('span', 'action-spinner'));
+  const restore = () => { btn.disabled = false; btn.innerHTML = saved; };
+  let res;
+  try {
+    const params = { session_id: id, action: 'mergePR' };
+    if (headSha) params.head_sha = headSha;
+    res = await rpc('quick-action', params);
+  } catch (e) {
+    restore();
+    alertModal('Merge PR failed: ' + (e.message || e));
+    return;
+  }
+  if (!res || res.direct !== true) {
+    // An older daemon, or one that took the prompt path after all.
+    restore();
+    if (res && res.dispatched === false) {
+      alertModal("Merge PR couldn't run: " + (res.reason || 'no active agent terminal for this session'));
+    } else if (term) {
+      term.write('\r\n\x1b[33m[crow] dispatched: Merge PR\x1b[0m\r\n');
+    }
+    return;
+  }
+  if (res.result === 'merged') {
+    const what = 'Merged PR #' + res.pr_number + (res.method ? ' (' + res.method + ')' : '');
+    btn.innerHTML = '';
+    btn.appendChild(icon('check'));
+    btn.appendChild(el('span', null, 'Merged'));
+    btn.title = what;
+    if (term) term.write('\r\n\x1b[32m[crow] ' + what + ' and deleted its branch\x1b[0m\r\n');
+    refreshSessions();
+    return;
+  }
+  restore();
+  const reason = res.reason || "the merge didn't run";
+  if (res.result === 'branch_updating') {
+    alertModal(reason, { title: 'Updating the branch' });
+    return;
+  }
+  const title = res.gate === 'head-changed' ? 'PR changed since you looked' : "Crow didn't merge this PR";
+  if (res.can_ask_agent) {
+    const ask = await confirmModal(reason.replace(/[.\s]+$/, '') + '. You can ask the session\'s agent to merge it instead.',
+      { title, okLabel: 'Ask agent to merge' });
+    if (ask) quickAction(id, 'mergePR', 'Merge PR', { via_agent: true });
+    return;
+  }
+  alertModal(reason, { title });
 }

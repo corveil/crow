@@ -2350,10 +2350,36 @@ crow quick-action --session <uuid> --action fixChecks
 | ----------- | -------- | ------------------------------------------------------------------------------- |
 | `--session` | yes      | Session UUID                                                                    |
 | `--action`  | yes      | `fixConflicts`, `addressChanges`, `fixChecks`, `mergePR`, or `reReview`         |
+| `--head-sha` | no      | `mergePR` only: merge only if the PR's head is still this commit (full or 7+ hex) |
+| `--via-agent` | no     | `mergePR` only: send the merge prompt to the agent instead of merging directly  |
 
 Returns `{"dispatched": true, "action": "..."}` on success. A **skipped** dispatch is reported as `{"dispatched": false, "action": "...", "reason": "..."}` with a **zero** exit code — the RPC succeeded, the session just had no managed terminal, no ready surface, or no linked PR. Scripts must branch on `dispatched`, not the exit code.
 
 `addressChanges`, `fixChecks`, and `fixConflicts` are refused on a **review** session (`reason: "a reviewer can't modify the branch under review — use Re-review instead"`); use `reReview` there.
+
+#### Merge PR merges through the daemon (GitHub)
+
+On a session whose code backend is GitHub, `mergePR` doesn't prompt the agent (CROW-1598). The daemon re-reads the PR and merges it itself, so it works with no agent terminal, with the agent exited to a shell, or with the agent at its usage limit, and it spends no agent turn.
+
+```bash
+crow quick-action --session <uuid> --action mergePR --head-sha 3f9c2e1a7b4d
+```
+
+The PR must be open, not a draft, `MERGEABLE` and approved (`reviewDecision: APPROVED`, or, in a repo that requires no review, an approving latest review, as on the board), with checks `SUCCESS` and merge state `CLEAN`. These are the auto-merge watcher's direct-merge gates without its `crow:merge` label and `Crow-Session` trailer gates, since the click is the request. The merge uses the repository's method (squash when allowed, otherwise merge, otherwise rebase), deletes the branch, and never passes `--admin`, so branch protection still decides. It is pinned with `gh pr merge --match-head-commit` to the full head it just read, after checking that head against `--head-sha` when given (the web sends the head its card showed). An abbreviated SHA of 7 or more hex characters matches as a prefix.
+
+```json
+{"action": "mergePR", "direct": true, "result": "refused", "gate": "head-changed",
+ "reason": "PR #7 changed since you looked: …", "dispatched": false, "merged": false, "can_ask_agent": false}
+```
+
+| `result` | Meaning |
+| --- | --- |
+| `merged` | Merged; `method`, `pr_number`, and `agent_notified` (a running agent was told its branch is gone). `dispatched` is `true`. |
+| `refused` | A gate failed; `gate` names it (`not-open`, `draft`, `head-changed`, `conflicting`, `mergeability-unknown`, `not-approved`, `checks-not-passing`, `not-clean`, `no-merge-method`, `in-progress`, …). Nothing changed. |
+| `branch_updating` | The PR was `BEHIND` its base, so Crow ran `gh pr update-branch`. Merge again once checks pass. |
+| `merge_failed` | Reading the PR or `gh pr merge` failed; `reason` carries the error. A base branch that requires a merge queue lands here. |
+
+When `can_ask_agent` is `true`, `--via-agent` sends the old merge prompt through the agent instead; the web offers this as **Ask agent to merge**. GitLab sessions keep the prompt path unchanged.
 
 ---
 

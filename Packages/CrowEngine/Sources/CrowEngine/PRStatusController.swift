@@ -479,21 +479,8 @@ final class PRStatusController {
         }
 
         // Reviews — prefer reviewDecision (branch protection); fall back to latestReviews
-        var reviewStatus: PRStatus.ReviewStatus
-        switch pr.reviewDecision {
-        case "APPROVED": reviewStatus = .approved
-        case "CHANGES_REQUESTED": reviewStatus = .changesRequested
-        case "REVIEW_REQUIRED": reviewStatus = .reviewRequired
-        case "": reviewStatus = .reviewRequired
-        default: reviewStatus = .unknown
-        }
-        if reviewStatus == .reviewRequired || reviewStatus == .unknown, !pr.latestReviewStates.isEmpty {
-            if pr.latestReviewStates.contains("CHANGES_REQUESTED") {
-                reviewStatus = .changesRequested
-            } else if pr.latestReviewStates.contains("APPROVED") {
-                reviewStatus = .approved
-            }
-        }
+        let reviewStatus = PRStatus.ReviewStatus.from(
+            reviewDecision: pr.reviewDecision, latestReviewStates: pr.latestReviewStates)
 
         // Merge — PR state first (MERGED set by the stale-PR follow-up query),
         // then fall back to mergeable for OPEN PRs.

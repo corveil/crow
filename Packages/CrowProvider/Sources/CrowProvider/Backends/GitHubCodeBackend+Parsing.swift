@@ -1031,3 +1031,53 @@ extension GitHubCodeBackend {
         return ReviewingLabelListing(viewerLogin: viewer, candidates: candidates)
     }
 }
+
+// MARK: - Manual merge snapshot (CROW-1598)
+
+extension GitHubCodeBackend {
+    /// What the operator's **Merge PR** click needs to decide, read fresh:
+    /// the PR's gates, its head, and the repository's allowed merge methods.
+    static let mergeSnapshotQuery = """
+    query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
+        pullRequest(number: $number) {
+          number url state isDraft mergeable mergeStateStatus reviewDecision
+          headRefName headRefOid
+          statusCheckRollup { state }
+          latestReviews(first: 20) { nodes { state } }
+        }
+      }
+    }
+    """
+
+    static func parseMergeSnapshot(_ output: String) throws -> PRMergeSnapshot {
+        guard let data = output.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let dataObj = json["data"] as? [String: Any],
+              let repo = dataObj["repository"] as? [String: Any] else {
+            throw ProviderError.commandFailed("fetchMergeSnapshot: failed to parse GraphQL response")
+        }
+        guard let pr = repo["pullRequest"] as? [String: Any] else {
+            throw ProviderError.commandFailed("fetchMergeSnapshot: pull request not in response")
+        }
+        var allowed: Set<PRMergeMethod> = []
+        if repo["squashMergeAllowed"] as? Bool == true { allowed.insert(.squash) }
+        if repo["mergeCommitAllowed"] as? Bool == true { allowed.insert(.merge) }
+        if repo["rebaseMergeAllowed"] as? Bool == true { allowed.insert(.rebase) }
+        return PRMergeSnapshot(
+            number: (pr["number"] as? Int) ?? 0,
+            url: (pr["url"] as? String) ?? "",
+            state: (pr["state"] as? String) ?? "",
+            isDraft: (pr["isDraft"] as? Bool) ?? false,
+            mergeable: (pr["mergeable"] as? String) ?? "UNKNOWN",
+            mergeStateStatus: (pr["mergeStateStatus"] as? String) ?? "UNKNOWN",
+            reviewDecision: (pr["reviewDecision"] as? String) ?? "",
+            latestReviewStates: LenientJSON.nodes(pr, "latestReviews").compactMap { $0["state"] as? String },
+            checksState: ((pr["statusCheckRollup"] as? [String: Any])?["state"] as? String) ?? "",
+            headRefOid: (pr["headRefOid"] as? String) ?? "",
+            headRefName: (pr["headRefName"] as? String) ?? "",
+            allowedMergeMethods: allowed
+        )
+    }
+}

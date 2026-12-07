@@ -16,7 +16,7 @@ import CrowTerminal
 /// macOS notification regardless, so the user can act manually.
 @MainActor
 public final class AutoRespondCoordinator {
-    private let appState: AppState
+    let appState: AppState
     private let providerManager: ProviderManager
     /// Closure that returns the current `AutoRespondSettings`. Closure rather
     /// than a stored value so updates from Settings UI take effect on the
@@ -61,7 +61,7 @@ public final class AutoRespondCoordinator {
             deliver: { try TerminalRouter.deliver($0, text: $1) },
             paneCommand: { TerminalRouter.paneCurrentCommand($0) })
     }
-    private let delivery: Delivery
+    let delivery: Delivery
 
     /// Why a prompt is held.
     public enum HoldReason: String, Equatable, Sendable {
@@ -97,6 +97,10 @@ public final class AutoRespondCoordinator {
     /// limit again (``requeueInFlight(sessionID:)``). One at a time, so a
     /// second prompt never steers the first one's turn.
     public private(set) var inFlight: [UUID: (prompt: HeldPrompt, deliveredAt: Date)] = [:]
+
+    /// Sessions with a manual direct merge running (CROW-1598), so a double
+    /// click can't start a second one.
+    var manualMergeInFlight: Set<UUID> = []
 
     /// Called once per exit when a prompt is held because the session's agent
     /// isn't running (CROW-1540). The daemon wires it to the `agentExited`
@@ -442,10 +446,9 @@ public final class AutoRespondCoordinator {
     /// `Session.swift` (ADR 0005, #420). Falls back to GitHub when no session
     /// is found or when the resolved provider has no code surface (Corveil);
     /// `.github` always yields a non-nil backend.
-    private func resolveCodeBackend(forSessionID sessionID: UUID) -> CodeBackend {
+    func resolveCodeBackend(forSessionID sessionID: UUID) -> CodeBackend {
         let session = appState.sessions.first(where: { $0.id == sessionID })
-        let codeProvider = session?.codeProvider ?? session?.provider ?? .github
-        if let backend = providerManager.codeBackend(for: codeProvider) {
+        if let backend = providerManager.codeBackend(for: Self.codeProvider(for: session)) {
             return backend
         }
         // Corveil (or unknown) has no code surface — fall back to gh tooling.

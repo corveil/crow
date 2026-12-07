@@ -107,6 +107,20 @@ public protocol CodeBackend: Sendable {
     /// verification before invoking it (see `IssueTracker.shouldDirectMerge`).
     func mergeNow(prURL: String) async throws
 
+    /// Fetch a fresh ``PRMergeSnapshot`` for the PR at `prURL`: its state,
+    /// mergeability, review decision, head check rollup, head commit and the
+    /// repository's allowed merge methods, in one host call. The operator's
+    /// **Merge PR** click re-reads the PR through this rather than trusting
+    /// the polled card (CROW-1598). Capability-gated on `.directMerge`.
+    func fetchMergeSnapshot(prURL: String) async throws -> PRMergeSnapshot
+
+    /// Merge the PR at `prURL` now with `method`, deleting its branch, and
+    /// only if its head is still `matchHeadCommit` (`gh pr merge
+    /// --match-head-commit`), so a push after the caller looked aborts the
+    /// merge instead of landing unseen commits (CROW-1598). Never `--admin`:
+    /// branch protection still decides. Capability-gated on `.directMerge`.
+    func merge(prURL: String, method: PRMergeMethod, matchHeadCommit: String) async throws
+
     /// Trigger a "Update branch" rebase/merge from the base branch on the PR
     /// at `prURL`. Capability-gated on `.updateBranch`. Backends without the
     /// capability throw `ProviderError.unimplemented`.
@@ -196,6 +210,16 @@ public extension CodeBackend {
     /// conformer to grow a method that only the GitHub path can use.
     func mergeNow(prURL: String) async throws {
         throw ProviderError.unimplemented("mergeNow not supported by \(provider)")
+    }
+
+    /// Default: backends without `.directMerge` can't read a merge snapshot.
+    func fetchMergeSnapshot(prURL: String) async throws -> PRMergeSnapshot {
+        throw ProviderError.unimplemented("fetchMergeSnapshot not supported by \(provider)")
+    }
+
+    /// Default: backends without `.directMerge` can't merge a PR outright.
+    func merge(prURL: String, method: PRMergeMethod, matchHeadCommit: String) async throws {
+        throw ProviderError.unimplemented("merge not supported by \(provider)")
     }
 
     /// Default: backends without `.requestReviewers` can't re-request review.

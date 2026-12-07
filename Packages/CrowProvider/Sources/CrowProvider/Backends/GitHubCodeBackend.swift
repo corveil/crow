@@ -20,7 +20,11 @@ import CrowCore
 public struct GitHubCodeBackend: CodeBackend {
     public let provider: Provider = .github
     public let cliName: String = "gh"
-    public let capabilities: Set<CodeCapability> = [
+    public var capabilities: Set<CodeCapability> { Self.declaredCapabilities }
+
+    /// The capability set, readable without a backend instance so the web's
+    /// live payload can say whether **Merge PR** merges directly (CROW-1598).
+    public static let declaredCapabilities: Set<CodeCapability> = [
         .autoMergeLabel,
         .batchedPRStates,
         .autoMerge,
@@ -519,6 +523,49 @@ public struct GitHubCodeBackend: CodeBackend {
             env: [:],
             cwd: NSTemporaryDirectory()
         )
+    }
+
+    /// One GraphQL read of everything the manual merge gates need, plus the
+    /// repository's allowed merge methods (CROW-1598). Runs from `$TMPDIR`
+    /// like the merge itself, and goes by owner/repo/number rather than URL.
+    public func fetchMergeSnapshot(prURL: String) async throws -> PRMergeSnapshot {
+        guard let parsed = Session.parseReviewPR(url: prURL) else {
+            throw ProviderError.commandFailed("fetchMergeSnapshot: could not parse \(prURL)")
+        }
+        let output = try await shellRunner.run(
+            args: [
+                "gh", "api", "graphql",
+                "-f", "query=\(Self.mergeSnapshotQuery)",
+                "-f", "owner=\(parsed.owner)",
+                "-f", "name=\(parsed.repo)",
+                "-F", "number=\(parsed.number)",
+            ],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+        return try Self.parseMergeSnapshot(output)
+    }
+
+    /// `gh pr merge` with the repo's method, `--delete-branch`, and
+    /// `--match-head-commit`, so GitHub itself refuses if the head moved
+    /// after the caller's snapshot (CROW-1598). No `--admin`, no `--auto`.
+    /// Direct argv from `$TMPDIR`, like `mergeNow`.
+    public func merge(prURL: String, method: PRMergeMethod, matchHeadCommit: String) async throws {
+        guard Self.isSafeCommitSha(matchHeadCommit) else {
+            throw ProviderError.commandFailed("merge: refusing malformed head SHA \(matchHeadCommit)")
+        }
+        _ = try await shellRunner.run(
+            args: ["gh", "pr", "merge", prURL, method.ghFlag, "--delete-branch",
+                   "--match-head-commit", matchHeadCommit],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+    }
+
+    /// A hex commit SHA (7–64 characters). Keeps a hostile or garbled value
+    /// out of `gh`'s argv, where `--…` would read as a flag.
+    nonisolated static func isSafeCommitSha(_ sha: String) -> Bool {
+        PRMergeSnapshot.isCommitSha(sha)
     }
 
     public func updateBranch(prURL: String) async throws {
