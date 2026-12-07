@@ -1809,7 +1809,7 @@ A skipped dispatch is reported as {"dispatched": false, "reason": "…"} with a 
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
 | `--action` | `<action>` | yes | Action: fixConflicts, addressChanges, fixChecks, mergePR, reReview |
-| `--head-sha` | `<head-sha>` | no | mergePR only: merge only if the PR's head is still this commit |
+| `--head-sha` | `<head-sha>` | no | mergePR only: merge only if the PR's head is still this commit (full or abbreviated SHA) |
 | `--via-agent` | — | no | mergePR only: send the merge prompt to the agent instead of merging directly |
 
 ---

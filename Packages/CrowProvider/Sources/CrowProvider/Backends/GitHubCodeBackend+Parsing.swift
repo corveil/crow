@@ -1045,6 +1045,7 @@ extension GitHubCodeBackend {
           number url state isDraft mergeable mergeStateStatus reviewDecision
           headRefName headRefOid
           statusCheckRollup { state }
+          latestReviews(first: 20) { nodes { state } }
         }
       }
     }
@@ -1072,6 +1073,7 @@ extension GitHubCodeBackend {
             mergeable: (pr["mergeable"] as? String) ?? "UNKNOWN",
             mergeStateStatus: (pr["mergeStateStatus"] as? String) ?? "UNKNOWN",
             reviewDecision: (pr["reviewDecision"] as? String) ?? "",
+            latestReviewStates: LenientJSON.nodes(pr, "latestReviews").compactMap { $0["state"] as? String },
             checksState: ((pr["statusCheckRollup"] as? [String: Any])?["state"] as? String) ?? "",
             headRefOid: (pr["headRefOid"] as? String) ?? "",
             headRefName: (pr["headRefName"] as? String) ?? "",

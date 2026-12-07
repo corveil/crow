@@ -340,7 +340,7 @@ public struct QuickActionCmd: ParsableCommand {
     @Option(name: .long, help: "Action: \(validQuickActions.joined(separator: ", "))")
     var action: String
     @Option(name: .customLong("head-sha"),
-            help: "mergePR only: merge only if the PR's head is still this commit")
+            help: "mergePR only: merge only if the PR's head is still this commit (full or abbreviated SHA)")
     var headSha: String?
     @Flag(name: .customLong("via-agent"),
           help: "mergePR only: send the merge prompt to the agent instead of merging directly")

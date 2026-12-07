@@ -13,7 +13,8 @@ final class ManualMergeBackendTests: XCTestCase {
         "number":7,"url":"https://github.com/acme/app/pull/7","state":"OPEN","isDraft":false,
         "mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED",
         "headRefName":"feature/x","headRefOid":"abc1234def5678",
-        "statusCheckRollup":{"state":"SUCCESS"}
+        "statusCheckRollup":{"state":"SUCCESS"},
+        "latestReviews":{"nodes":[{"state":"COMMENTED"},{"state":"APPROVED"}]}
       }
     }}}
     """
@@ -30,6 +31,21 @@ final class ManualMergeBackendTests: XCTestCase {
         XCTAssertEqual(snap.headRefOid, "abc1234def5678")
         XCTAssertEqual(snap.headRefName, "feature/x")
         XCTAssertEqual(snap.allowedMergeMethods, [.merge, .rebase])
+        XCTAssertEqual(snap.latestReviewStates, ["COMMENTED", "APPROVED"])
+    }
+
+    func testMergeSnapshotQueryReadsLatestReviews() {
+        XCTAssertTrue(GitHubCodeBackend.mergeSnapshotQuery.contains("latestReviews(first: 20) { nodes { state } }"))
+    }
+
+    func testHeadMatchesFullOrAbbreviatedPrefixOnly() {
+        let snap = PRMergeSnapshot(number: 7, url: "u", state: "OPEN", headRefOid: "abc1234def5678")
+        XCTAssertTrue(snap.headMatches("abc1234def5678"))
+        XCTAssertTrue(snap.headMatches("ABC1234"))
+        XCTAssertFalse(snap.headMatches("abc123"), "under seven characters")
+        XCTAssertFalse(snap.headMatches("abc1234def5679"))
+        XCTAssertFalse(snap.headMatches("bc1234d"), "not a prefix")
+        XCTAssertFalse(PRMergeSnapshot(number: 7, url: "u", state: "OPEN").headMatches("abc1234"), "no head")
     }
 
     func testParseMergeSnapshotWithNoRollupHasEmptyChecks() throws {
@@ -41,6 +57,7 @@ final class ManualMergeBackendTests: XCTestCase {
         XCTAssertEqual(snap.checksState, "")
         XCTAssertEqual(snap.mergeable, "UNKNOWN")
         XCTAssertEqual(snap.allowedMergeMethods, [.squash])
+        XCTAssertEqual(snap.latestReviewStates, [])
     }
 
     func testParseMergeSnapshotThrowsWithoutThePullRequest() {

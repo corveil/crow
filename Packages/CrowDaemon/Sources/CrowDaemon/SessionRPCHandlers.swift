@@ -3,6 +3,7 @@ import CrowEngine
 import CrowGit
 import CrowIPC
 import CrowPersistence
+import CrowProvider
 import CrowTerminal
 import Foundation
 
@@ -572,6 +573,13 @@ func makeSessionHandlers(
             if action == .mergePR, !viaAgent,
                await MainActor.run(body: { autoRespond.supportsDirectMerge(sessionID: id) }) {
                 let headSha = params["head_sha"]?.stringValue
+                    .flatMap { $0.isEmpty ? nil : $0 }
+                // Full or abbreviated (7+ hex), matched as a prefix of the
+                // head GitHub reports; anything else is a caller bug, not a
+                // moved head.
+                if let headSha, !PRMergeSnapshot.isCommitSha(headSha) {
+                    throw DaemonRPCError.invalidParams("head_sha must be a commit SHA (7-64 hex characters)")
+                }
                 let result = await autoRespond.mergePRDirectly(sessionID: id, expectedHeadSha: headSha)
                 // The PR changed on the host: refresh the board now rather
                 // than leave the button up until the next poll.

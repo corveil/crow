@@ -130,6 +130,32 @@ public struct PRStatus: Codable, Sendable, Equatable {
         case reviewRequired
         /// Review status could not be determined.
         case unknown
+
+        /// The review status of a GitHub PR from its `reviewDecision` and the
+        /// states of its `latestReviews`. `reviewDecision` (branch protection)
+        /// wins when it is APPROVED or CHANGES_REQUESTED. A repo with no
+        /// required reviewers leaves it empty, so otherwise an approving or
+        /// changes-requested latest review decides, changes requested first.
+        /// The board poller and the operator's direct **Merge PR** (CROW-1598)
+        /// both use this rule, so the button is only shown on a PR the merge
+        /// gate counts as approved.
+        public static func from(reviewDecision: String, latestReviewStates: [String]) -> ReviewStatus {
+            var status: ReviewStatus
+            switch reviewDecision {
+            case "APPROVED": status = .approved
+            case "CHANGES_REQUESTED": status = .changesRequested
+            case "REVIEW_REQUIRED", "": status = .reviewRequired
+            default: status = .unknown
+            }
+            if status == .reviewRequired || status == .unknown {
+                if latestReviewStates.contains("CHANGES_REQUESTED") {
+                    status = .changesRequested
+                } else if latestReviewStates.contains("APPROVED") {
+                    status = .approved
+                }
+            }
+            return status
+        }
     }
 
     public enum MergeStatus: String, Codable, Sendable {

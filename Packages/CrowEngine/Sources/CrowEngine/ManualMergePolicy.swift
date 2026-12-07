@@ -85,8 +85,10 @@ public enum ManualMergePolicy {
     }
 
     /// Decide what to do with `pr`, freshly fetched. `expectedHeadSha` is the
-    /// head the operator was shown; nil or empty skips that check (the CLI
-    /// without `--head-sha`), and the merge then pins the fetched head.
+    /// head the operator was shown, full or abbreviated (at least 7 hex
+    /// characters, matched as a prefix); nil or empty skips that check (the
+    /// CLI without `--head-sha`). Either way the merge pins the full head it
+    /// read.
     public nonisolated static func decide(
         _ pr: PRMergeSnapshot, expectedHeadSha: String?, canUpdateBranch: Bool
     ) -> Decision {
@@ -101,9 +103,12 @@ public enum ManualMergePolicy {
             return .refuse(.headUnknown, "GitHub didn't report \(ref)'s head commit, so the merge can't be pinned to it")
         }
         if let expected = expectedHeadSha?.trimmingCharacters(in: .whitespacesAndNewlines), !expected.isEmpty,
-           expected.lowercased() != pr.headRefOid.lowercased() {
+           !pr.headMatches(expected) {
+            // Show the fetched head at the length the operator gave, so two
+            // SHAs that differ past the seventh character don't read alike.
+            let shown = String(pr.headRefOid.prefix(max(7, expected.count)))
             return .refuse(.headChanged,
-                "\(ref) changed since you looked: its head is now \(short(pr.headRefOid)), not \(short(expected)). "
+                "\(ref) changed since you looked: its head is now \(shown), not \(expected). "
                 + "Look at the new commits, then merge again")
         }
         guard pr.mergeable != "CONFLICTING" else {
@@ -112,8 +117,17 @@ public enum ManualMergePolicy {
         guard pr.mergeable == "MERGEABLE" else {
             return .refuse(.mergeabilityUnknown, "GitHub is still working out whether \(ref) can merge; try again in a moment")
         }
-        guard pr.reviewDecision == "APPROVED" else {
-            let decision = pr.reviewDecision.isEmpty ? "no approving review" : "review decision \(pr.reviewDecision)"
+        // The board's rule (`PRStatus.ReviewStatus.from`): an approving latest
+        // review counts when the repo requires none, so the card that showed
+        // Merge PR and this gate agree.
+        let review = PRStatus.ReviewStatus.from(
+            reviewDecision: pr.reviewDecision, latestReviewStates: pr.latestReviewStates)
+        guard review == .approved else {
+            let decision: String
+            switch review {
+            case .changesRequested: decision = "changes requested"
+            default: decision = pr.reviewDecision.isEmpty ? "no approving review" : "review decision \(pr.reviewDecision)"
+            }
             return .refuse(.notApproved, "\(ref) isn't approved (\(decision))")
         }
         if pr.mergeStateStatus == "BEHIND" {
@@ -157,6 +171,4 @@ public enum ManualMergePolicy {
         return "Crow merged PR #\(prNumber) (\(prURL)) and deleted \(branchText). "
             + "Don't push to that branch again; start any follow-up from the latest base branch.\n"
     }
-
-    nonisolated static func short(_ sha: String) -> String { String(sha.prefix(7)) }
 }

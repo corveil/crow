@@ -208,6 +208,82 @@ struct QuickActionDirectMergeTests {
         #expect(f.host.merges.isEmpty)
     }
 
+    @Test("An abbreviated head SHA matches as a prefix, any case, and the merge pins the full head",
+          arguments: [String(Host.head.prefix(7)), String(Host.head.prefix(12)), Host.head.uppercased()])
+    func abbreviatedHeadMerges(_ sha: String) async {
+        let f = fixture(terminal: false)
+        let result = await f.coordinator.mergePRDirectly(sessionID: f.session.id, expectedHeadSha: sha)
+        #expect(result.isMerged, "\(result)")
+        #expect(f.host.merges.first?.suffix(2) == ["--match-head-commit", Host.head])
+    }
+
+    @Test("An abbreviated head that isn't a prefix is refused, shown at the length given")
+    func abbreviatedStaleHeadIsRefused() async {
+        let f = fixture(terminal: false)
+        // Same first seven characters as the head, different after.
+        let stale = String(Host.head.prefix(7)) + "00000"
+        let result = await f.coordinator.mergePRDirectly(sessionID: f.session.id, expectedHeadSha: stale)
+        #expect(gate(of: result) == .headChanged)
+        if case .refused(_, let reason) = result {
+            #expect(reason.contains("its head is now \(Host.head.prefix(12)), not \(stale)"), "\(reason)")
+        }
+        #expect(f.host.merges.isEmpty)
+    }
+
+    @Test("Shorter than seven characters never matches")
+    func tooShortHeadIsRefused() {
+        let snap = PRMergeSnapshot(number: 7, url: Self.prURL, state: "OPEN", headRefOid: Host.head)
+        #expect(!snap.headMatches(String(Host.head.prefix(6))))
+        #expect(!snap.headMatches(""))
+        #expect(!snap.headMatches("--admin"))
+        #expect(snap.headMatches(String(Host.head.prefix(7))))
+    }
+
+    @Test("No required reviewers: an approving latest review counts, as on the board")
+    func latestApprovalCountsWithoutReviewDecision() async {
+        let f = fixture(terminal: false)
+        f.host.snapshot["reviewDecision"] = NSNull()
+        f.host.snapshot["latestReviews"] = ["nodes": [["state": "COMMENTED"], ["state": "APPROVED"]]]
+        let result = await f.coordinator.mergePRDirectly(sessionID: f.session.id, expectedHeadSha: Host.head)
+        #expect(result.isMerged, "\(result)")
+    }
+
+    @Test("No required reviewers: a latest changes-requested review still refuses")
+    func latestChangesRequestedRefuses() async {
+        let f = fixture(terminal: false)
+        f.host.snapshot["reviewDecision"] = ""
+        f.host.snapshot["latestReviews"] = ["nodes": [["state": "APPROVED"], ["state": "CHANGES_REQUESTED"]]]
+        let result = await f.coordinator.mergePRDirectly(sessionID: f.session.id, expectedHeadSha: Host.head)
+        #expect(gate(of: result) == .notApproved)
+        if case .refused(_, let reason) = result { #expect(reason.contains("changes requested")) }
+        #expect(f.host.merges.isEmpty)
+    }
+
+    @Test("The review gate agrees with the board's approved status on every combination")
+    func reviewGateMatchesTheBoard() {
+        let decisions = ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED", "", "SOMETHING_NEW"]
+        let latest: [[String]] = [[], ["APPROVED"], ["CHANGES_REQUESTED"], ["APPROVED", "CHANGES_REQUESTED"], ["COMMENTED"]]
+        for decision in decisions {
+            for states in latest {
+                let board = PRStatusController.buildPRStatus(from: PRRecord(
+                    number: 7, url: Self.prURL, state: "OPEN", mergeable: "MERGEABLE",
+                    reviewDecision: decision, checksState: "SUCCESS", latestReviewStates: states))
+                let snap = PRMergeSnapshot(
+                    number: 7, url: Self.prURL, state: "OPEN", mergeable: "MERGEABLE",
+                    mergeStateStatus: "CLEAN", reviewDecision: decision, latestReviewStates: states,
+                    checksState: "SUCCESS", headRefOid: Host.head, allowedMergeMethods: [.squash])
+                let refusedForReview: Bool
+                if case .refuse(.notApproved, _) = ManualMergePolicy.decide(
+                    snap, expectedHeadSha: nil, canUpdateBranch: true) {
+                    refusedForReview = true
+                } else {
+                    refusedForReview = false
+                }
+                #expect(board.isReadyToMerge == !refusedForReview, "decision=\(decision) latest=\(states)")
+            }
+        }
+    }
+
     @Test("GitHub refusing the pinned head reads as head-changed, not a failure")
     func hostHeadMismatchIsHeadChanged() async {
         let f = fixture(terminal: false)

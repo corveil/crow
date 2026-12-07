@@ -2350,7 +2350,7 @@ crow quick-action --session <uuid> --action fixChecks
 | ----------- | -------- | ------------------------------------------------------------------------------- |
 | `--session` | yes      | Session UUID                                                                    |
 | `--action`  | yes      | `fixConflicts`, `addressChanges`, `fixChecks`, `mergePR`, or `reReview`         |
-| `--head-sha` | no      | `mergePR` only: merge only if the PR's head is still this commit                |
+| `--head-sha` | no      | `mergePR` only: merge only if the PR's head is still this commit (full or 7+ hex) |
 | `--via-agent` | no     | `mergePR` only: send the merge prompt to the agent instead of merging directly  |
 
 Returns `{"dispatched": true, "action": "..."}` on success. A **skipped** dispatch is reported as `{"dispatched": false, "action": "...", "reason": "..."}` with a **zero** exit code — the RPC succeeded, the session just had no managed terminal, no ready surface, or no linked PR. Scripts must branch on `dispatched`, not the exit code.
@@ -2365,7 +2365,7 @@ On a session whose code backend is GitHub, `mergePR` doesn't prompt the agent (C
 crow quick-action --session <uuid> --action mergePR --head-sha 3f9c2e1a7b4d
 ```
 
-The PR must be open, not a draft, `MERGEABLE`, `APPROVED`, with checks `SUCCESS` and merge state `CLEAN`. These are the auto-merge watcher's direct-merge gates without its `crow:merge` label and `Crow-Session` trailer gates, since the click is the request. The merge uses the repository's method (squash when allowed, otherwise merge, otherwise rebase), deletes the branch, and never passes `--admin`, so branch protection still decides. It is pinned with `gh pr merge --match-head-commit` to `--head-sha` (the web sends the head its card showed) or to the head it just read.
+The PR must be open, not a draft, `MERGEABLE` and approved (`reviewDecision: APPROVED`, or, in a repo that requires no review, an approving latest review, as on the board), with checks `SUCCESS` and merge state `CLEAN`. These are the auto-merge watcher's direct-merge gates without its `crow:merge` label and `Crow-Session` trailer gates, since the click is the request. The merge uses the repository's method (squash when allowed, otherwise merge, otherwise rebase), deletes the branch, and never passes `--admin`, so branch protection still decides. It is pinned with `gh pr merge --match-head-commit` to the full head it just read, after checking that head against `--head-sha` when given (the web sends the head its card showed). An abbreviated SHA of 7 or more hex characters matches as a prefix.
 
 ```json
 {"action": "mergePR", "direct": true, "result": "refused", "gate": "head-changed",

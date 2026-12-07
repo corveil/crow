@@ -33,6 +33,10 @@ public struct PRMergeSnapshot: Sendable, Equatable {
     public var mergeStateStatus: String
     /// APPROVED / CHANGES_REQUESTED / REVIEW_REQUIRED / "".
     public var reviewDecision: String
+    /// The states of the PR's `latestReviews` (one per reviewer). A repo with
+    /// no required reviewers leaves `reviewDecision` empty, and an approving
+    /// latest review is then what counts, as on the board.
+    public var latestReviewStates: [String]
     /// The head's `statusCheckRollup.state`: SUCCESS / FAILURE / PENDING / ERROR / EXPECTED / "".
     public var checksState: String
     public var headRefOid: String
@@ -48,6 +52,7 @@ public struct PRMergeSnapshot: Sendable, Equatable {
         mergeable: String = "UNKNOWN",
         mergeStateStatus: String = "UNKNOWN",
         reviewDecision: String = "",
+        latestReviewStates: [String] = [],
         checksState: String = "",
         headRefOid: String = "",
         headRefName: String = "",
@@ -60,9 +65,27 @@ public struct PRMergeSnapshot: Sendable, Equatable {
         self.mergeable = mergeable
         self.mergeStateStatus = mergeStateStatus
         self.reviewDecision = reviewDecision
+        self.latestReviewStates = latestReviewStates
         self.checksState = checksState
         self.headRefOid = headRefOid
         self.headRefName = headRefName
         self.allowedMergeMethods = allowedMergeMethods
+    }
+
+    /// Whether `sha` looks like a commit SHA: 7–64 hex characters, full or
+    /// abbreviated. Keeps a hostile or garbled value out of `gh`'s argv,
+    /// where `--…` would read as a flag.
+    public static func isCommitSha(_ sha: String) -> Bool {
+        (7...64).contains(sha.count) && sha.allSatisfy { $0.isASCII && $0.isHexDigit }
+    }
+
+    /// Whether `expected`, the head the operator named, is this PR's head.
+    /// An abbreviated SHA (7 or more hex characters, as GitHub and `git log
+    /// --oneline` show them) matches as a prefix of `headRefOid`, case
+    /// ignored. Anything that isn't a commit SHA never matches.
+    public func headMatches(_ expected: String) -> Bool {
+        let expected = expected.lowercased()
+        guard Self.isCommitSha(expected), !headRefOid.isEmpty else { return false }
+        return headRefOid.lowercased().hasPrefix(expected)
     }
 }

@@ -565,7 +565,7 @@ public struct GitHubCodeBackend: CodeBackend {
     /// A hex commit SHA (7–64 characters). Keeps a hostile or garbled value
     /// out of `gh`'s argv, where `--…` would read as a flag.
     nonisolated static func isSafeCommitSha(_ sha: String) -> Bool {
-        (7...64).contains(sha.count) && sha.allSatisfy { $0.isASCII && $0.isHexDigit }
+        PRMergeSnapshot.isCommitSha(sha)
     }
 
     public func updateBranch(prURL: String) async throws {

@@ -380,6 +380,29 @@ import CrowPersistence
         #expect(!host.calls.contains { $0.starts(with: ["gh", "pr", "merge"]) })
     }
 
+    @Test @MainActor func quickActionMergePRAcceptsAnAbbreviatedHead() async {
+        let (appState, session, host, coordinator) = mergeFixture()
+        let resp = await router(appState: appState, autoRespond: coordinator).handle(request: JSONRPCRequest(
+            id: 1, method: "quick-action",
+            params: ["session_id": .string(session.id.uuidString), "action": .string("mergePR"),
+                     "head_sha": .string(String(GreenPRHost.head.prefix(12)))]))
+        #expect(resp.result?["result"]?.stringValue == "merged")
+        let merge = host.calls.first { $0.starts(with: ["gh", "pr", "merge"]) }
+        #expect(merge?.suffix(2) == ["--match-head-commit", GreenPRHost.head], "pins the full head")
+    }
+
+    @Test @MainActor func quickActionMergePRRejectsAMalformedHead() async {
+        for bad in ["abc12", "--admin", "not-a-sha"] {
+            let (appState, session, host, coordinator) = mergeFixture()
+            let resp = await router(appState: appState, autoRespond: coordinator).handle(request: JSONRPCRequest(
+                id: 1, method: "quick-action",
+                params: ["session_id": .string(session.id.uuidString), "action": .string("mergePR"),
+                         "head_sha": .string(bad)]))
+            #expect(resp.error?.code == RPCErrorCode.invalidParams, "\(bad)")
+            #expect(host.calls.isEmpty, "\(bad)")
+        }
+    }
+
     @Test @MainActor func quickActionMergePRWithoutPRLinkSaysSo() async {
         let (appState, session, host, coordinator) = mergeFixture(prLink: false)
         let resp = await router(appState: appState, autoRespond: coordinator).handle(request: JSONRPCRequest(
