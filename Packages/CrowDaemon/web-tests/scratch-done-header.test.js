@@ -8,9 +8,14 @@ const { loadClientSource } = require('./load-client');
 // CROW-1293: that same header also shows a red Delete immediately left of
 // Reload (and immediately right of Mark Scratch Done when that button is up).
 // The click is the row-menu path: confirm, then `delete-session`.
+// CROW-1600: the in-flight state lives in `scratchDoneState`, so a header
+// re-render mid-call keeps "Marking Done…" (disabled) instead of handing back
+// a live button.
 const epilogue = `
 ;globalThis.__t = {
   renderHeader(s){ return renderHeader(s); },
+  markScratchDoneAction(s){ return markScratchDoneAction(s); },
+  get scratchDoneState(){ return scratchDoneState; },
   get sessions(){ return sessions; },
   set sessions(v){ sessions = v; },
   set selectedId(v){ selectedId = v; },
@@ -66,6 +71,9 @@ function labels() {
 }
 function markBtn() {
   return buttons().find((b) => labelOf(b) === 'Mark Scratch Done') || null;
+}
+function busyBtn() {
+  return buttons().find((b) => labelOf(b) === 'Marking Done…') || null;
 }
 function deleteBtn() {
   return buttons().find((b) => labelOf(b) === 'Delete') || null;
@@ -154,12 +162,53 @@ function flush() {
     const btn = markBtn();
     check('button is there before the click', !!btn);
     btn.click();
-    check('click disables while the call is in flight', btn.disabled === true);
+    check('click swaps in a disabled Marking Done…', !markBtn() && !!busyBtn() && busyBtn().disabled === true);
     for (let i = 0; i < 8; i++) await flush();
     const done = calls.find((c) => c.method === 'todo-done');
     check('todo-done was sent', !!done && done.params && done.params.todo_id === SCRATCH);
     check('button is gone after success', !markBtn());
     check('scratch board was refreshed', calls.some((c) => c.method === 'todo-list'));
+  }
+
+  console.log('\nMarking Done… survives re-renders while todo-done runs (CROW-1600):');
+  {
+    const session = headerSession({
+      linked_scratch: { id: SCRATCH, text: 'look at the top bar', state: 'exploring' },
+    });
+    T.sessions = [session];
+    T.selectedId = MANAGER;
+    let resolveDone;
+    const calls = [];
+    T.rpc = (method, params) => {
+      calls.push({ method, params });
+      if (method === 'todo-done') return new Promise((resolve) => { resolveDone = resolve; });
+      // Held open: the stale render below is what lands before the refresh does.
+      if (method === 'list-sessions') return new Promise(() => {});
+      if (method === 'todo-list') return Promise.resolve({ todos: [] });
+      return Promise.resolve({ sessions: {} });
+    };
+    T.renderHeader(session);
+    markBtn().click();
+    // refreshLive / refreshSessions re-render from a fresh copy that still
+    // carries the open linked_scratch.
+    T.renderHeader(headerSession({
+      linked_scratch: { id: SCRATCH, text: 'look at the top bar', state: 'exploring' },
+    }));
+    check('a re-render keeps Marking Done…', !markBtn() && !!busyBtn() && busyBtn().disabled === true);
+    check('it shows a spinner', !!busyBtn() && !!busyBtn().querySelector('.action-spinner'));
+    await T.markScratchDoneAction(session);
+    check('a second call sends no second todo-done',
+      calls.filter((c) => c.method === 'todo-done').length === 1);
+    resolveDone({ todo: { id: SCRATCH, state: 'done' } });
+    for (let i = 0; i < 8; i++) await flush();
+    check('the button is gone after success', !markBtn() && !busyBtn());
+    // A stale copy that still says "exploring" must not bring it back.
+    T.renderHeader(headerSession({
+      linked_scratch: { id: SCRATCH, text: 'look at the top bar', state: 'exploring' },
+    }));
+    check('a stale re-render does not bring it back', !markBtn() && !busyBtn());
+    T.renderHeader(headerSession());
+    check('the done state is forgotten once linked_scratch clears', !T.scratchDoneState.has(MANAGER));
   }
 
   console.log('\na failed todo-done restores the button:');
