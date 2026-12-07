@@ -552,6 +552,8 @@ func makeSessionHandlers(
         // pastes the deterministic prompt into the session's managed tmux
         // terminal (best-effort: silently skips if there's no live sendable
         // managed terminal, exactly like the app). Needs tmux (ADR 0007; M-E).
+        // `mergePR` on a GitHub session is the exception: the daemon merges
+        // itself and returns `quickActionMergeJSON` (CROW-1598).
         "quick-action": { params in
             guard let autoRespond else {
                 throw DaemonRPCError.applicationError("Quick actions require the Crow desktop app or tmux on the daemon host")
@@ -561,6 +563,20 @@ func makeSessionHandlers(
             }
             guard let actionStr = params["action"]?.stringValue, let action = QuickAction(rawValue: actionStr) else {
                 throw DaemonRPCError.invalidParams("action required (fixConflicts, addressChanges, fixChecks, mergePR, reReview)")
+            }
+            // Merge PR merges through the daemon when the session's code
+            // backend can (CROW-1598): no agent turn, and it works with the
+            // agent exited or rate-limited. `via_agent` is the web's "Ask agent
+            // to merge" after a refusal, and GitLab always takes the prompt.
+            let viaAgent = params["via_agent"]?.boolValue ?? false
+            if action == .mergePR, !viaAgent,
+               await MainActor.run(body: { autoRespond.supportsDirectMerge(sessionID: id) }) {
+                let headSha = params["head_sha"]?.stringValue
+                let result = await autoRespond.mergePRDirectly(sessionID: id, expectedHeadSha: headSha)
+                // The PR changed on the host: refresh the board now rather
+                // than leave the button up until the next poll.
+                if result.changedHost, let tracker { Task { await tracker.refresh() } }
+                return quickActionMergeJSON(result)
             }
             // `dispatchManual` silently skips (no managed terminal / surface not
             // ready / no PR link); report that faithfully as `dispatched:false`

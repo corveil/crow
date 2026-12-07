@@ -56,6 +56,16 @@ public actor ProviderManager {
         }
     }
 
+    /// The capabilities of the code backend `provider` hands out, without
+    /// building one. A provider with no code surface (Jira) has none.
+    public nonisolated static func codeCapabilities(for provider: Provider) -> Set<CodeCapability> {
+        switch provider {
+        case .github: return GitHubCodeBackend.declaredCapabilities
+        case .gitlab: return GitLabCodeBackend.declaredCapabilities
+        case .jira:   return []
+        }
+    }
+
     /// Probe `acli` availability for the Jira backend. Delegates to
     /// `AcliProbe` (CrowCore) so the same check backs the Settings UI picker.
     public nonisolated func jiraAvailability() async -> JiraAvailability {

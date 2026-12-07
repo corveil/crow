@@ -305,11 +305,134 @@ import CrowPersistence
             settingsProvider: { AutoRespondSettings() })
         let resp = await router(appState: appState, autoRespond: coordinator).handle(request: JSONRPCRequest(
             id: 1, method: "quick-action",
-            params: ["session_id": .string(session.id.uuidString), "action": .string("mergePR")]))
+            params: ["session_id": .string(session.id.uuidString), "action": .string("fixChecks")]))
         #expect(resp.error == nil)
         #expect(resp.result?["dispatched"]?.boolValue == false)
         #expect(resp.result?["reason"]?.stringValue?.isEmpty == false)
-        #expect(resp.result?["action"]?.stringValue == "mergePR")
+        #expect(resp.result?["action"]?.stringValue == "fixChecks")
+    }
+
+    // MARK: quick-action mergePR merges through the daemon (CROW-1598)
+
+    /// Answers the merge snapshot query with a green PR and records argv. No
+    /// `gh` runs.
+    final class GreenPRHost: ShellRunner, @unchecked Sendable {
+        static let head = "abc1234def5678abc1234def5678abc1234def56"
+        var calls: [[String]] = []
+        func run(args: [String], env: [String: String], cwd: String?) async throws -> String {
+            calls.append(args)
+            guard args.starts(with: ["gh", "api", "graphql"]) else { return "" }
+            return """
+            {"data":{"repository":{"squashMergeAllowed":true,"mergeCommitAllowed":true,"rebaseMergeAllowed":false,
+              "pullRequest":{"number":7,"url":"https://github.com/acme/api/pull/7","state":"OPEN","isDraft":false,
+                "mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED",
+                "headRefName":"feature/x","headRefOid":"\(Self.head)","statusCheckRollup":{"state":"SUCCESS"}}}}}
+            """
+        }
+    }
+
+    @MainActor
+    private func mergeFixture(provider: Provider? = nil, prLink: Bool = true)
+        -> (AppState, Session, GreenPRHost, AutoRespondCoordinator) {
+        let appState = AppState()
+        let session = Session(name: "s", kind: .work, agentKind: .claudeCode, provider: provider)
+        appState.sessions = [session]
+        if prLink {
+            appState.links[session.id] = [SessionLink(
+                sessionID: session.id, label: "PR #7", url: "https://github.com/acme/api/pull/7", linkType: .pr)]
+        }
+        let host = GreenPRHost()
+        let coordinator = AutoRespondCoordinator(
+            appState: appState, providerManager: ProviderManager(shellRunner: host),
+            settingsProvider: { AutoRespondSettings() })
+        return (appState, session, host, coordinator)
+    }
+
+    @Test @MainActor func quickActionMergePRMergesWithNoTerminal() async {
+        let (appState, session, host, coordinator) = mergeFixture()
+        let resp = await router(appState: appState, autoRespond: coordinator).handle(request: JSONRPCRequest(
+            id: 1, method: "quick-action",
+            params: ["session_id": .string(session.id.uuidString), "action": .string("mergePR"),
+                     "head_sha": .string(GreenPRHost.head)]))
+        #expect(resp.error == nil)
+        #expect(resp.result?["direct"]?.boolValue == true)
+        #expect(resp.result?["result"]?.stringValue == "merged")
+        #expect(resp.result?["merged"]?.boolValue == true)
+        #expect(resp.result?["dispatched"]?.boolValue == true)
+        #expect(resp.result?["method"]?.stringValue == "squash")
+        #expect(resp.result?["agent_notified"]?.boolValue == false)
+        let merge = host.calls.first { $0.starts(with: ["gh", "pr", "merge"]) }
+        #expect(merge?.suffix(2) == ["--match-head-commit", GreenPRHost.head])
+        #expect(merge?.contains("--admin") == false)
+        #expect(coordinator.held[session.id] == nil)
+    }
+
+    @Test @MainActor func quickActionMergePRRefusesAStaleHead() async {
+        let (appState, session, host, coordinator) = mergeFixture()
+        let resp = await router(appState: appState, autoRespond: coordinator).handle(request: JSONRPCRequest(
+            id: 1, method: "quick-action",
+            params: ["session_id": .string(session.id.uuidString), "action": .string("mergePR"),
+                     "head_sha": .string("0123456789abcdef")]))
+        #expect(resp.result?["result"]?.stringValue == "refused")
+        #expect(resp.result?["gate"]?.stringValue == "head-changed")
+        #expect(resp.result?["dispatched"]?.boolValue == false)
+        #expect(resp.result?["can_ask_agent"]?.boolValue == false)
+        #expect(!host.calls.contains { $0.starts(with: ["gh", "pr", "merge"]) })
+    }
+
+    @Test @MainActor func quickActionMergePRWithoutPRLinkSaysSo() async {
+        let (appState, session, host, coordinator) = mergeFixture(prLink: false)
+        let resp = await router(appState: appState, autoRespond: coordinator).handle(request: JSONRPCRequest(
+            id: 1, method: "quick-action",
+            params: ["session_id": .string(session.id.uuidString), "action": .string("mergePR")]))
+        #expect(resp.result?["direct"]?.boolValue == true)
+        #expect(resp.result?["result"]?.stringValue == "no_pr_link")
+        #expect(resp.result?["dispatched"]?.boolValue == false)
+        #expect(resp.result?["reason"]?.stringValue?.isEmpty == false)
+        #expect(host.calls.isEmpty)
+    }
+
+    @Test @MainActor func quickActionMergePRViaAgentAndGitLabTakeThePromptPath() async {
+        // `via_agent` (the web's "Ask agent to merge") and a GitLab session
+        // both go through dispatchManual: no terminal → the #730 skip, and no
+        // host call at all.
+        for (provider, viaAgent) in [(Provider?.none, true), (Provider.gitlab, false)] {
+            let (appState, session, host, coordinator) = mergeFixture(provider: provider)
+            var params: [String: JSONValue] = [
+                "session_id": .string(session.id.uuidString), "action": .string("mergePR"),
+            ]
+            if viaAgent { params["via_agent"] = .bool(true) }
+            let resp = await router(appState: appState, autoRespond: coordinator).handle(request: JSONRPCRequest(
+                id: 1, method: "quick-action", params: params))
+            #expect(resp.error == nil)
+            #expect(resp.result?["direct"] == nil)
+            #expect(resp.result?["dispatched"]?.boolValue == false)
+            #expect(resp.result?["reason"]?.stringValue == QuickActionDispatchResult.noManagedTerminal.skipReason)
+            #expect(host.calls.isEmpty)
+        }
+    }
+
+    @Test func quickActionMergeJSONShapes() {
+        let refused = quickActionMergeJSON(.refused(gate: .notClean, reason: "blocked"))
+        #expect(refused["result"]?.stringValue == "refused")
+        #expect(refused["gate"]?.stringValue == "not-clean")
+        #expect(refused["can_ask_agent"]?.boolValue == true)
+        let updating = quickActionMergeJSON(.branchUpdating(prNumber: 7))
+        #expect(updating["result"]?.stringValue == "branch_updating")
+        #expect(updating["dispatched"]?.boolValue == false)
+        #expect(updating["reason"]?.stringValue?.contains("Merge again once its checks pass") == true)
+        let failed = quickActionMergeJSON(.failed(reason: "boom"))
+        #expect(failed["result"]?.stringValue == "merge_failed")
+        #expect(failed["reason"]?.stringValue == "boom")
+        #expect(failed["can_ask_agent"]?.boolValue == true)
+    }
+
+    @Test func prStatusJSONCarriesTheHeadSha() {
+        let pr = PRStatus(checksPass: .passing, reviewStatus: .approved, mergeable: .mergeable,
+                          headSha: "abc1234", isOpen: true)
+        #expect(prStatusJSON(pr)["head_sha"]?.stringValue == "abc1234")
+        let unknown = PRStatus(checksPass: .passing, reviewStatus: .approved, mergeable: .mergeable, isOpen: true)
+        #expect(prStatusJSON(unknown)["head_sha"] == .null)
     }
 }
 

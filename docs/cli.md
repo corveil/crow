@@ -1800,15 +1800,17 @@ macOS only. Host-app launches are restricted to local callers; the CLI qualifies
 Dispatch a PR quick action into a session's agent terminal.
 
 ```
-crow quick-action --session <session> --action <action>
+crow quick-action --session <session> --action <action> [--head-sha <head-sha>] [--via-agent]
 ```
 
-A skipped dispatch is reported as {"dispatched": false, "reason": "…"} with a zero exit code — the RPC succeeded, the session just had no terminal to send to (or no linked PR). Check `dispatched` rather than the exit code.
+A skipped dispatch is reported as {"dispatched": false, "reason": "…"} with a zero exit code — the RPC succeeded, the session just had no terminal to send to (or no linked PR). Check `dispatched` rather than the exit code. On a GitHub session, mergePR merges through the daemon after re-checking the PR, with no agent involved, and prints {"direct": true, "result": "merged|refused|branch_updating|merge_failed", …}; --via-agent sends the merge prompt instead.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
 | `--action` | `<action>` | yes | Action: fixConflicts, addressChanges, fixChecks, mergePR, reReview |
+| `--head-sha` | `<head-sha>` | no | mergePR only: merge only if the PR's head is still this commit |
+| `--via-agent` | — | no | mergePR only: send the merge prompt to the agent instead of merging directly |
 
 ---
 

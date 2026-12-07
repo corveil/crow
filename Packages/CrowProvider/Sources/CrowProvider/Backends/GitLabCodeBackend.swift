@@ -18,7 +18,8 @@ import CrowCore
 public struct GitLabCodeBackend: CodeBackend {
     public let provider: Provider = .gitlab
     public let cliName: String = "glab"
-    public let capabilities: Set<CodeCapability> = []
+    public var capabilities: Set<CodeCapability> { Self.declaredCapabilities }
+    public static let declaredCapabilities: Set<CodeCapability> = []
 
     private let shellRunner: ShellRunner
     private let host: String?

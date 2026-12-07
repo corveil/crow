@@ -232,6 +232,32 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
     }
 }
 
+@Test func quickActionMergePRTakesHeadShaAndViaAgent() throws {
+    // CROW-1598: a direct merge pinned to a head, or the old prompt path.
+    let sha = "abc1234def5678abc1234def5678abc1234def56"
+    let pinned = try QuickActionCmd.parse(["--session", sessionUUID, "--action", "mergePR", "--head-sha", sha])
+    #expect(pinned.headSha == sha)
+    #expect(pinned.viaAgent == false)
+    let agent = try QuickActionCmd.parse(["--session", sessionUUID, "--action", "mergePR", "--via-agent"])
+    #expect(agent.viaAgent)
+    #expect(agent.headSha == nil)
+}
+
+@Test func quickActionRejectsMergeFlagsOnOtherActionsAndBadSha() {
+    #expect(throws: (any Error).self) {
+        _ = try QuickActionCmd.parse(["--session", sessionUUID, "--action", "fixChecks", "--via-agent"])
+    }
+    #expect(throws: (any Error).self) {
+        _ = try QuickActionCmd.parse(["--session", sessionUUID, "--action", "fixChecks", "--head-sha", "abc1234"])
+    }
+    #expect(throws: (any Error).self) {
+        _ = try QuickActionCmd.parse(["--session", sessionUUID, "--action", "mergePR", "--head-sha", "--admin"])
+    }
+    #expect(throws: (any Error).self) {
+        _ = try QuickActionCmd.parse(["--session", sessionUUID, "--action", "mergePR", "--head-sha", "not-a-sha"])
+    }
+}
+
 // MARK: read verbs + registration
 
 @Test func boardReadVerbsParseWithNoArguments() throws {

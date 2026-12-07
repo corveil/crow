@@ -15,7 +15,9 @@ public enum QuickAction: String, Sendable, Equatable {
     case addressChanges
     /// `checksPass == .failing` — investigate failing checks and fix.
     case fixChecks
-    /// `isReadyToMerge` — merge the PR.
+    /// `isReadyToMerge` — merge the PR. Where the code backend has
+    /// `.directMerge` (GitHub) the daemon merges it itself instead of
+    /// prompting the agent (CROW-1598); GitLab keeps the prompt.
     case mergePR
     /// `reviewStatus == .changesRequested` on a **review** session — re-run the
     /// review on the author's latest head and post a fresh verdict. The

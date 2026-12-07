@@ -319,7 +319,8 @@ public struct RefreshTickets: ParsableCommand {
 
 /// `crow quick-action` — pastes the deterministic prompt for a PR next-step
 /// into the session's managed agent terminal. Same behavior as the PR badge
-/// buttons on a session card.
+/// buttons on a session card. `mergePR` on a GitHub session merges through
+/// the daemon instead (CROW-1598).
 public struct QuickActionCmd: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "quick-action",
@@ -327,26 +328,45 @@ public struct QuickActionCmd: ParsableCommand {
         discussion: """
         A skipped dispatch is reported as {"dispatched": false, "reason": "…"} with \
         a zero exit code — the RPC succeeded, the session just had no terminal to \
-        send to (or no linked PR). Check `dispatched` rather than the exit code.
+        send to (or no linked PR). Check `dispatched` rather than the exit code. \
+        On a GitHub session, mergePR merges through the daemon after re-checking \
+        the PR, with no agent involved, and prints {"direct": true, "result": \
+        "merged|refused|branch_updating|merge_failed", …}; --via-agent sends the \
+        merge prompt instead.
         """
     )
 
     @Option(name: .long, help: "Session UUID") var session: String
     @Option(name: .long, help: "Action: \(validQuickActions.joined(separator: ", "))")
     var action: String
+    @Option(name: .customLong("head-sha"),
+            help: "mergePR only: merge only if the PR's head is still this commit")
+    var headSha: String?
+    @Flag(name: .customLong("via-agent"),
+          help: "mergePR only: send the merge prompt to the agent instead of merging directly")
+    var viaAgent: Bool = false
 
     public init() {}
 
     public func validate() throws {
         try validateUUID(session, label: "session UUID")
         try validateQuickAction(action)
+        if action != "mergePR", headSha != nil || viaAgent {
+            throw ValidationError("--head-sha and --via-agent apply only to --action mergePR")
+        }
+        if let headSha, !(7...64).contains(headSha.count) || !headSha.allSatisfy({ $0.isASCII && $0.isHexDigit }) {
+            throw ValidationError("'\(headSha)' is not a commit SHA")
+        }
     }
 
     public func run() throws {
-        let result = try rpc("quick-action", params: [
+        var params: [String: JSONValue] = [
             "session_id": .string(session),
             "action": .string(action),
-        ], timeoutSeconds: boardTimeout)
+        ]
+        if let headSha { params["head_sha"] = .string(headSha) }
+        if viaAgent { params["via_agent"] = .bool(true) }
+        let result = try rpc("quick-action", params: params, timeoutSeconds: boardTimeout)
         printJSON(result)
     }
 }

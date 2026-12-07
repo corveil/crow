@@ -320,6 +320,9 @@ struct LiveSessionSnapshot: Sendable {
     let remoteControlActive: Bool
     let remoteControlAvailable: Bool
     let canDispatch: Bool
+    /// **Merge PR** merges through the daemon, with or without a terminal
+    /// (CROW-1598). False for GitLab, which keeps the prompt.
+    let canDirectMerge: Bool
     let prStatus: PRStatus?
     let prLink: PRLink?
     let autoMerge: AutoMergeState?
@@ -373,6 +376,7 @@ func snapshotLiveSessions(from appState: AppState, now: Date = Date()) -> [LiveS
             // mirrors native `canDispatchQuickAction`. The web disables the
             // quick-action buttons when false (CROW-749).
             canDispatch: terminals.contains { $0.isManaged },
+            canDirectMerge: AutoRespondCoordinator.supportsDirectMerge(session: session),
             prStatus: appState.prStatus[id],
             prLink: prLink,
             autoMerge: appState.autoMergeState[id],
@@ -395,6 +399,7 @@ nonisolated func encodeLiveSessions(_ snapshots: [LiveSessionSnapshot]) -> [Stri
             "remote_control_active": .bool(snap.remoteControlActive),
             "remote_control_available": .bool(snap.remoteControlAvailable),
             "can_dispatch": .bool(snap.canDispatch),
+            "can_direct_merge": .bool(snap.canDirectMerge),
         ]
         entry["pr"] = snap.prStatus.map { .object(prStatusJSON($0)) }
             ?? .object(["has_pr": .bool(false)])

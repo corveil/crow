@@ -125,7 +125,49 @@ func prStatusJSON(_ pr: PRStatus) -> [String: JSONValue] {
         // isn't on the PR. The work-session row renders this as
         // "being reviewed by @x".
         "reviewing_by": pr.reviewingBy.map { .string($0) } ?? .null,
+        // The head the card was built from. The web sends it with a Merge PR
+        // click so the merge is pinned to what the operator saw (CROW-1598).
+        "head_sha": pr.headSha.flatMap { $0.isEmpty ? nil : JSONValue.string($0) } ?? .null,
     ]
+}
+
+/// The `quick-action` result for a direct **Merge PR** (CROW-1598). `result`
+/// is what to branch on: `merged`, `refused` (with `gate`), `branch_updating`
+/// or `merge_failed`; `no_pr_link` keeps the prompt path's reason. `dispatched`
+/// is true only for a merge, so a script that only knows `dispatched` never
+/// reads a refusal as success. `can_ask_agent` says whether the prompt path
+/// (`via_agent: true`) is worth offering.
+func quickActionMergeJSON(_ result: ManualMergeResult) -> [String: JSONValue] {
+    var out: [String: JSONValue] = [
+        "action": .string(QuickAction.mergePR.rawValue),
+        "direct": .bool(true),
+        "dispatched": .bool(result.isMerged),
+        "merged": .bool(result.isMerged),
+        "can_ask_agent": .bool(result.offersAgentFallback),
+    ]
+    switch result {
+    case .merged(let number, let method, let notified):
+        out["result"] = .string("merged")
+        out["pr_number"] = .int(number)
+        out["method"] = .string(method.rawValue)
+        out["agent_notified"] = .bool(notified)
+    case .refused(let gate, let reason):
+        out["result"] = .string("refused")
+        out["gate"] = .string(gate.rawValue)
+        out["reason"] = .string(reason)
+    case .branchUpdating(let number):
+        out["result"] = .string("branch_updating")
+        out["pr_number"] = .int(number)
+        out["reason"] = .string("PR #\(number) was behind its base branch, so Crow asked GitHub to update it. "
+            + "Merge again once its checks pass.")
+    case .failed(let reason):
+        out["result"] = .string("merge_failed")
+        out["reason"] = .string(reason)
+    case .noPRLink:
+        out["result"] = .string("no_pr_link")
+        out["reason"] = .string(QuickActionDispatchResult.noPRLink.skipReason ?? "this session has no linked PR")
+    }
+    return out
 }
 
 /// Launch a detached GUI process on the daemon host (open the worktree in VS
