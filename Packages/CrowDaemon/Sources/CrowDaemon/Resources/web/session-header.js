@@ -157,19 +157,28 @@ function renderHeader(s) {
   // out of this branch; they already have their own completion buttons.
   if (s.kind === 'manager') {
     const scratch = s.linked_scratch;
-    if (scratch && scratch.id && scratch.state !== 'done') {
+    const scratchBusy = scratchDoneBusy(s.id, scratch);
+    if (scratch && scratch.id && scratch.state !== 'done' && scratchBusy !== 'done') {
       const text = (scratch.text || '').trim();
-      const mark = actionBtn('Mark Scratch Done', 'check', null,
-        (ev) => markScratchDoneAction(ev.currentTarget, s));
-      mark.title = text
-        ? ('Mark this Scratch item done: ' + text)
-        : 'Mark the linked Scratch item done';
+      let mark;
+      if (scratchBusy === 'pending') {
+        mark = busyActionBtn('Marking Done…', null);
+        mark.title = 'Marking the Scratch item done…';
+      } else {
+        mark = actionBtn('Mark Scratch Done', 'check', null, () => markScratchDoneAction(s));
+        mark.title = text
+          ? ('Mark this Scratch item done: ' + text)
+          : 'Mark the linked Scratch item done';
+      }
       actions.appendChild(mark);
     }
     actions.appendChild(actionBtn('Delete', 'trash', 'danger', () => deleteSession(s.id, s.name)));
   }
   actions.appendChild(reload);
   if (attachFile) actions.appendChild(attachFile);
+  // A "Merged" button stays until the board refresh drops Merge PR; once it
+  // has, forget it so a later PR on this session gets a live button (CROW-1600).
+  if (!(pr && pr.has_pr && !pr.is_merged && pr.ready_to_merge)) clearMergedPR(s.id);
   if (pr && pr.has_pr && !pr.is_merged) {
     // Quick-actions dispatch a prompt into the session's managed Claude Code
     // terminal — disable them when there is none (native `canDispatchQuickAction`;
@@ -197,10 +206,7 @@ function renderHeader(s) {
       // The click carries the head this card was built from, so a push since
       // aborts the merge. GitLab (no `can_direct_merge`) keeps the prompt.
       if (liveFor(s.id).can_direct_merge === true) {
-        const merge = actionBtn('Merge PR', 'merge', 'primary',
-          (ev) => mergePRAction(ev.currentTarget, s.id, pr.head_sha || null));
-        merge.title = 'Merge this PR now. Crow re-checks it on GitHub first; the agent isn\'t involved.';
-        actions.appendChild(merge);
+        actions.appendChild(mergePRButton(s.id, pr.head_sha || null));
       } else {
         actions.appendChild(qaButton('Merge PR', 'mergePR', s.id, 'primary', 'merge', qaOpts));
       }
@@ -327,27 +333,81 @@ function qaButton(label, action, id, variant, iconName, opts) {
   return btn;
 }
 
-// Finish the Scratch item this Manager was opened from (CROW-1288).
-// `todo-done` is idempotent. The header drops the button as soon as the call
-// lands; `refreshSessions` confirms it from `linked_scratch`, and the Scratch
-// board refresh updates the sidebar count. A failed call restores the button.
-async function markScratchDoneAction(btn, session) {
-  const scratch = session && session.linked_scratch;
-  if (!btn || btn.disabled || !scratch || !scratch.id) return;
-  btn.disabled = true;
-  const saved = btn.innerHTML;
-  btn.innerHTML = '';
+// Busy state for the header actions whose RPC outlives a re-render (CROW-1600).
+// `refreshLive` rebuilds the header every 4s and `refreshSessions` every 10s, so
+// a spinner set on the clicked button was thrown away within seconds and the
+// operator got a live, clickable button back mid-call. The state lives here,
+// keyed by session, and `renderHeader` reads it — the `terminalReloadPending`
+// pattern. Merge PR: `{ state: 'merging' }` until the RPC settles, then
+// `{ state: 'merged', title }` until the board stops offering the merge.
+// Mark Scratch Done: `{ scratchId, state: 'pending' | 'done' }`, 'done' holding
+// the button off until `linked_scratch` says so too.
+const mergePRState = new Map();
+const scratchDoneState = new Map();
+
+// The current session object for `id`, re-read so a repaint after an await
+// uses what the refresh loops last stored rather than the click-time copy.
+function currentSession(id, fallback) {
+  return (Array.isArray(sessions) && sessions.find((x) => x.id === id)) || fallback || null;
+}
+
+function repaintHeaderFor(id, fallback) {
+  if (selectedId !== id) return;
+  const s = currentSession(id, fallback);
+  if (s) renderHeader(s);
+}
+
+// A disabled, grayed-out button with a spinner and a "…ing" label — the
+// in-flight face of a header action. Not clickable, so a second tap (or a tap
+// on the re-rendered copy) can't send the RPC again.
+function busyActionBtn(label, variant) {
+  const btn = el('button', 'action-btn action-busy' + (variant ? ' action-' + variant : ''), '');
   btn.appendChild(el('span', 'action-spinner'));
+  btn.appendChild(el('span', null, label));
+  btn.disabled = true;
+  btn.setAttribute('aria-busy', 'true');
+  return btn;
+}
+
+// 'pending' / 'done' when this session's linked Scratch item has a Mark Scratch
+// Done in flight or landed, else null. An entry for another item (the link
+// moved) or one the server now reports done is stale and dropped.
+function scratchDoneBusy(id, scratch) {
+  const entry = scratchDoneState.get(id);
+  if (!entry) return null;
+  if (entry.state === 'done' && (!scratch || scratch.id !== entry.scratchId || scratch.state === 'done')) {
+    scratchDoneState.delete(id);
+    return null;
+  }
+  if (!scratch || scratch.id !== entry.scratchId) return null;
+  return entry.state;
+}
+
+// Finish the Scratch item this Manager was opened from (CROW-1288).
+// `todo-done` is idempotent. While the call runs the button reads "Marking
+// Done…" across re-renders; the header drops it as soon as the call lands,
+// `refreshSessions` confirms it from `linked_scratch`, and the Scratch board
+// refresh updates the sidebar count. A failed call restores the button.
+async function markScratchDoneAction(session) {
+  const scratch = session && session.linked_scratch;
+  if (!scratch || !scratch.id) return;
+  if (scratchDoneState.has(session.id)) return;
+  const id = session.id;
+  scratchDoneState.set(id, { scratchId: scratch.id, state: 'pending' });
+  repaintHeaderFor(id, session);
   try {
     await rpc('todo-done', { todo_id: scratch.id });
   } catch (e) {
-    btn.disabled = false;
-    btn.innerHTML = saved;
+    scratchDoneState.delete(id);
+    repaintHeaderFor(id, session);
     alertModal('Mark Scratch Done failed: ' + (e.message || e));
     return;
   }
-  session.linked_scratch = null;
-  if (selectedId === session.id) renderHeader(session);
+  // 'done' keeps the button off until `refreshSessions` brings a
+  // `linked_scratch` that agrees; clearing it locally instead would let a copy
+  // fetched before the call landed put a live button back.
+  scratchDoneState.set(id, { scratchId: scratch.id, state: 'done' });
+  repaintHeaderFor(id, session);
   refreshBoard('scratch');
   refreshSessions();
 }
@@ -380,18 +440,57 @@ async function quickAction(id, action, label, extra) {
   }
 }
 
+// The direct Merge PR button, in whichever state `mergePRState` holds for this
+// session: live, "Merging…" (disabled, spinner) or "Merged" (disabled).
+function mergePRButton(id, headSha) {
+  const entry = mergePRState.get(id);
+  if (entry && entry.state === 'merging') {
+    const btn = busyActionBtn('Merging…', 'primary');
+    btn.title = 'Crow is re-checking and merging this PR on GitHub…';
+    return btn;
+  }
+  if (entry && entry.state === 'merged') {
+    const btn = el('button', 'action-btn action-primary', '');
+    btn.appendChild(icon('check'));
+    btn.appendChild(el('span', null, 'Merged'));
+    btn.disabled = true;
+    btn.title = entry.title || 'Merged';
+    return btn;
+  }
+  const btn = actionBtn('Merge PR', 'merge', 'primary', () => mergePRAction(id, headSha));
+  btn.title = 'Merge this PR now. Crow re-checks it on GitHub first; the agent isn\'t involved.';
+  return btn;
+}
+
+function clearMergedPR(id) {
+  const entry = mergePRState.get(id);
+  if (entry && entry.state === 'merged') mergePRState.delete(id);
+}
+
+// "#12" from the session's PR link label ("PR #12"), or '' when there's none.
+function prNumberLabel(id) {
+  const live = liveFor(id).pr_link;
+  const s = currentSession(id, null);
+  const stored = s && (s.links || []).find((l) => l.type === 'pr');
+  const label = (live && live.label) || (stored && stored.label) || '';
+  const m = /#(\d+)/.exec(label);
+  return m ? '#' + m[1] : '';
+}
+
 // Merge PR through the daemon (CROW-1598). It re-reads the PR, checks the
-// gates and merges pinned to `headSha`, the head this card showed. A merge
-// leaves the button spinning until the board refresh drops it. A refusal or
-// failure says why, and where the agent could still help it offers
+// gates and merges pinned to `headSha`, the head this card showed. The button
+// reads "Merging…" from the click until the RPC settles, kept in
+// `mergePRState` so the 4s header refresh can't hand back a live button
+// (CROW-1600). A merge shows "Merged" until the board refresh drops it. A
+// refusal or failure says why, and where the agent could still help it offers
 // "Ask agent to merge", which sends the old prompt (`via_agent`).
-async function mergePRAction(btn, id, headSha) {
-  if (!btn || btn.disabled) return;
-  btn.disabled = true;
-  const saved = btn.innerHTML;
-  btn.innerHTML = '';
-  btn.appendChild(el('span', 'action-spinner'));
-  const restore = () => { btn.disabled = false; btn.innerHTML = saved; };
+async function mergePRAction(id, headSha) {
+  if (mergePRState.has(id)) return;
+  mergePRState.set(id, { state: 'merging' });
+  repaintHeaderFor(id, null);
+  const num = prNumberLabel(id);
+  if (term) term.write('\r\n\x1b[33m[crow] Merging PR' + (num ? ' ' + num : '') + '…\x1b[0m\r\n');
+  const restore = () => { mergePRState.delete(id); repaintHeaderFor(id, null); };
   let res;
   try {
     const params = { session_id: id, action: 'mergePR' };
@@ -414,10 +513,8 @@ async function mergePRAction(btn, id, headSha) {
   }
   if (res.result === 'merged') {
     const what = 'Merged PR #' + res.pr_number + (res.method ? ' (' + res.method + ')' : '');
-    btn.innerHTML = '';
-    btn.appendChild(icon('check'));
-    btn.appendChild(el('span', null, 'Merged'));
-    btn.title = what;
+    mergePRState.set(id, { state: 'merged', title: what });
+    repaintHeaderFor(id, null);
     if (term) term.write('\r\n\x1b[32m[crow] ' + what + ' and deleted its branch\x1b[0m\r\n');
     refreshSessions();
     return;

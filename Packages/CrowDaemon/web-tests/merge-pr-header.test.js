@@ -7,9 +7,15 @@ const { loadClientSource } = require('./load-client');
 // head SHA, a merge reports "Merged", and a refusal offers "Ask agent to
 // merge", which sends the prompt path (`via_agent`). GitLab keeps the old
 // prompt button and its terminal gate.
+// CROW-1600: the busy state lives in `mergePRState`, not on the clicked node,
+// so the 4s `refreshLive` re-render keeps "Merging…" (disabled) until the RPC
+// settles, and a settled "Merged" until the board drops the button.
 const epilogue = `
 ;globalThis.__t = {
   renderHeader(s){ return renderHeader(s); },
+  mergePRAction(id, h){ return mergePRAction(id, h); },
+  get mergePRState(){ return mergePRState; },
+  set term(v){ term = v; },
   set sessions(v){ sessions = v; },
   set selectedId(v){ selectedId = v; },
   set live(v){ liveById = v; },
@@ -61,7 +67,7 @@ function labelOf(b) {
 }
 function mergeBtn() {
   return [...window.document.querySelectorAll('#detail-header .action-btn')]
-    .find((b) => labelOf(b) === 'Merge PR' || labelOf(b) === 'Merged') || null;
+    .find((b) => ['Merge PR', 'Merging…', 'Merged'].includes(labelOf(b))) || null;
 }
 function dialog() { return window.document.querySelector('.modal-dialog-backdrop'); }
 function dialogButton(text) {
@@ -83,6 +89,9 @@ function live(extra) {
 }
 function setup(liveExtra, rpcImpl) {
   const calls = [];
+  // Each scenario starts clean: a "Merged" from the last one would (rightly)
+  // stick while the PR still reads ready_to_merge.
+  T.mergePRState.clear();
   T.sessions = [session()];
   T.selectedId = ID;
   T.live = live(liveExtra);
@@ -107,13 +116,15 @@ function setup(liveExtra, rpcImpl) {
     check('Merge PR is shown', !!btn);
     check('it is enabled without a managed terminal', !!btn && btn.disabled === false);
     btn.click();
-    check('it disables while the merge runs', btn.disabled === true);
+    check('it disables while the merge runs', mergeBtn().disabled === true);
+    check('it reads Merging… while the merge runs', labelOf(mergeBtn()) === 'Merging…');
     await settle();
     const qa = calls.find((c) => c.method === 'quick-action');
     check('quick-action mergePR was sent', !!qa && qa.params.action === 'mergePR');
     check('the click carries the card head SHA', !!qa && qa.params.head_sha === HEAD);
     check('not via the agent', !!qa && !qa.params.via_agent);
-    check('the button reports Merged', labelOf(btn) === 'Merged');
+    check('the button reports Merged', labelOf(mergeBtn()) === 'Merged');
+    check('Merged is disabled', mergeBtn().disabled === true);
     check('no dialog after a merge', !dialog());
   }
 
@@ -169,6 +180,79 @@ function setup(liveExtra, rpcImpl) {
     await settle();
     const qa = calls.find((c) => c.method === 'quick-action');
     check('the click sends mergePR without a head SHA', !!qa && qa.params.action === 'mergePR' && !qa.params.head_sha);
+  }
+
+  console.log('\nThe busy state survives the live refresh re-render (CROW-1600):');
+  {
+    let resolveMerge;
+    const writes = [];
+    T.term = { write(s) { writes.push(s); } };
+    const calls = setup({ pr_link: { label: 'PR #7', url: 'https://github.com/o/r/pull/7' } },
+      () => new Promise((resolve) => { resolveMerge = resolve; }));
+    mergeBtn().click();
+    let btn = mergeBtn();
+    check('the click grays the button out at once', !!btn && btn.disabled === true && btn.classList.contains('action-busy'));
+    check('it shows a spinner', !!btn && !!btn.querySelector('.action-spinner'));
+    check('it says Merging…', !!btn && labelOf(btn) === 'Merging…');
+    check('the terminal says Merging PR #7…', writes.some((w) => w.includes('[crow] Merging PR #7…')));
+    // What refreshLive does every 4s, and refreshSessions every 10s.
+    T.renderHeader(session());
+    T.renderHeader(session());
+    btn = mergeBtn();
+    check('a re-render keeps it disabled', !!btn && btn.disabled === true);
+    check('a re-render keeps Merging…', !!btn && labelOf(btn) === 'Merging…');
+    btn.click();
+    await T.mergePRAction(ID, HEAD);
+    const sent = calls.filter((c) => c.method === 'quick-action');
+    check('a second click sends no second quick-action', sent.length === 1);
+    resolveMerge({ action: 'mergePR', direct: true, dispatched: true, merged: true, result: 'merged',
+      pr_number: 7, method: 'squash', agent_notified: false, can_ask_agent: false });
+    await settle();
+    check('it settles to Merged', labelOf(mergeBtn()) === 'Merged' && mergeBtn().disabled === true);
+    T.renderHeader(session());
+    check('a re-render keeps Merged, not a live Merge PR',
+      labelOf(mergeBtn()) === 'Merged' && mergeBtn().disabled === true);
+    T.live = live({ pr: { has_pr: true, is_merged: true } });
+    T.renderHeader(session());
+    check('the board refresh drops the button', !mergeBtn());
+    check('the merged state is forgotten', !T.mergePRState.has(ID));
+    T.term = null;
+  }
+
+  console.log('\nA refusal or a branch update clears the busy state:');
+  for (const res of [
+    { action: 'mergePR', direct: true, dispatched: false, merged: false, result: 'refused',
+      gate: 'not-clean', reason: 'BLOCKED', can_ask_agent: false },
+    { action: 'mergePR', direct: true, dispatched: false, merged: false, result: 'branch_updating',
+      reason: 'Crow is updating the branch first', can_ask_agent: false },
+  ]) {
+    let resolveMerge;
+    setup({}, () => new Promise((resolve) => { resolveMerge = resolve; }));
+    mergeBtn().click();
+    T.renderHeader(session());
+    check(res.result + ': Merging… across a re-render', labelOf(mergeBtn()) === 'Merging…');
+    resolveMerge(res);
+    await settle();
+    check(res.result + ': the button is live again', labelOf(mergeBtn()) === 'Merge PR' && mergeBtn().disabled === false);
+    check(res.result + ': no state left behind', !T.mergePRState.has(ID));
+    check(res.result + ': a modal explains', !!dialog());
+    const ok = dialogButton('OK');
+    if (ok) ok.click();
+  }
+
+  console.log('\nAn RPC failure clears the busy state:');
+  {
+    let rejectMerge;
+    setup({}, () => new Promise((_, reject) => { rejectMerge = reject; }));
+    mergeBtn().click();
+    T.renderHeader(session());
+    check('Merging… across a re-render', labelOf(mergeBtn()) === 'Merging…');
+    rejectMerge(new Error('socket closed'));
+    await settle();
+    check('the button is live again', labelOf(mergeBtn()) === 'Merge PR' && mergeBtn().disabled === false);
+    check('the failure is explained', !!dialog() && (dialog().textContent || '').includes('Merge PR failed: socket closed'));
+    const ok = dialogButton('OK');
+    if (ok) ok.click();
   }
 
   console.log(failed ? `\n${failed} FAILED` : '\nall passed');

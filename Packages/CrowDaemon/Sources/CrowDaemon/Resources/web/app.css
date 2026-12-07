@@ -760,6 +760,19 @@ body.update-banner-visible #back-to-sidebar {
 }
 .action-btn.active { background: var(--accent-soft); }
 .action-btn:disabled { opacity: 0.4; cursor: default; }
+/* A header action whose RPC is in flight ("Merging…", "Marking Done…";
+   CROW-1600): grayed out whatever its variant, but less faded than a plain
+   disabled button so the label stays readable while the spinner turns. */
+.action-btn.action-busy,
+.action-btn.action-busy:hover {
+  color: var(--text-muted);
+  background: var(--bg-card);
+  border-color: var(--border-strong);
+  filter: none;
+  opacity: 0.75;
+  cursor: progress;
+}
+.action-btn.action-busy:active { transform: none; }
 
 .pipeline { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
 .pipe-seg {
