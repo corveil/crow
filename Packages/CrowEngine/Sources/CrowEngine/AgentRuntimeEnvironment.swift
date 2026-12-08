@@ -32,8 +32,9 @@ import Foundation
 ///
 /// Every runtime child starts from ``claudeProcessEnvironment(account:base:home:readFile:)``
 /// (crow#1616), the same environment `claude auth` and the account probe get:
-/// the parent-session variables removed, `CLAUDE_CODE_ENTRYPOINT=crow`, and
-/// `CLAUDE_CONFIG_DIR` for a non-default Claude account.
+/// the parent-session variables and the gateway's variables removed,
+/// `CLAUDE_CODE_ENTRYPOINT=crow`, and `CLAUDE_CONFIG_DIR` for a non-default
+/// Claude account.
 public enum AgentRuntimeEnvironment {
     /// The gateway's header block, which holds the key.
     public static let customHeadersKey = "ANTHROPIC_CUSTOM_HEADERS"
@@ -76,14 +77,12 @@ public enum AgentRuntimeEnvironment {
                 env[key] = value
             }
         }
-        env[customHeadersKey] = nil
-        let auto = autoModeServer
+        // The base has no gateway variable left. Only a resolved gateway sets
+        // them, and never its headers.
         if let gateway, !gateway.isEmpty {
+            let auto = autoModeServer
             env[baseURLKey] = gateway.baseURL
             env[auto.key] = auto.value
-        } else {
-            env[baseURLKey] = nil
-            env[auto.key] = nil
         }
         return env
     }
@@ -182,6 +181,12 @@ public enum AgentRuntimeEnvironment {
         "ELECTRON_RUN_AS_NODE",
     ]
 
+    /// The variables a Crow gateway sets on a session's `claude`: its base
+    /// URL, its header block (which holds the key) and server-side auto mode.
+    public static var gatewayVariables: [String] {
+        [baseURLKey, customHeadersKey, autoModeServer.key]
+    }
+
     public static let entrypointKey = "CLAUDE_CODE_ENTRYPOINT"
     /// What crowd's Claude processes report as their entrypoint.
     public static let entrypoint = "crow"
@@ -224,6 +229,12 @@ public enum AgentRuntimeEnvironment {
     /// runners, `claude auth` commands and the account probe.
     ///
     /// - The login-shell environment, with ``parentSessionVariables`` removed.
+    /// - Without ``gatewayVariables``: those are Crow's gateway's to set, and
+    ///   only ``build(sessionID:base:telemetryPort:gateway:account:home:readFile:)``
+    ///   sets them, for a session whose gateway resolves, as the terminal launch
+    ///   does. So `claude auth` and the probe see the endpoint a runner gets,
+    ///   never a login-shell `ANTHROPIC_BASE_URL` no session uses, and the
+    ///   gateway's key reaches none of them.
     /// - `CLAUDE_CODE_ENTRYPOINT=crow`, unless Claude's settings set
     ///   `env.CLAUDE_CODE_ENTRYPOINT` (Claude Code reads the entrypoint from
     ///   its process environment, not from settings, so crowd applies it).
@@ -236,7 +247,7 @@ public enum AgentRuntimeEnvironment {
         readFile: (String) -> Data? = liveReadFile
     ) -> [String: String] {
         var env = base
-        for key in parentSessionVariables { env[key] = nil }
+        for key in parentSessionVariables + gatewayVariables { env[key] = nil }
         if let dir = account.configDir { env[configDirKey] = dir }
         let configDir = account.configDir ?? ClaudeAccounts.defaultConfigDir(loginEnv: base, home: home)
         env[entrypointKey] = settingsEntrypoint(paths: claudeSettingsPaths(configDir: configDir), readFile: readFile)

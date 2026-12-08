@@ -104,12 +104,60 @@ public enum ClaudeAuth {
         return trimmed
     }
 
-    /// A link `claude auth login` printed: a stdout line that, trimmed, starts
-    /// with `https://` and passes the link rule.
+    /// A link `claude auth login` printed: a stdout line whose visible text,
+    /// trimmed, starts with `https://` and passes the link rule.
+    ///
+    /// When its environment says the terminal supports hyperlinks (an
+    /// inherited `TERM_PROGRAM` of iTerm or Ghostty, or `FORCE_HYPERLINK=1`),
+    /// Claude Code wraps the link in an OSC 8 hyperlink, even behind a pipe.
+    /// So the rule is applied to ``visibleText(_:)``: the hyperlink's own
+    /// target is dropped, and only the text a terminal would show is checked.
     public static func printedLink(_ line: String) -> String? {
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = visibleText(line).trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("https://") else { return nil }
         return signInURL(trimmed)
+    }
+
+    /// What a terminal would show for `line`. An OSC sequence (`ESC ]` up to
+    /// BEL or `ESC \`, such as an OSC 8 hyperlink's target) and a CSI sequence
+    /// (`ESC [` up to its final byte: colours, cursor moves) are removed whole,
+    /// any other escape takes the one character after it, and every other
+    /// control character is dropped. An unterminated sequence removes the rest
+    /// of the line.
+    public static func visibleText(_ line: String) -> String {
+        let esc = Unicode.Scalar(UInt8(0x1B)), bel = Unicode.Scalar(UInt8(0x07))
+        let backslash = Unicode.Scalar(UInt8(0x5C))
+        let scalars = Array(line.unicodeScalars)
+        var visible = String.UnicodeScalarView()
+        var i = 0
+        while i < scalars.count {
+            let scalar = scalars[i]
+            if scalar == esc, i + 1 < scalars.count {
+                var j = i + 2
+                switch scalars[i + 1] {
+                case "]":
+                    while j < scalars.count, scalars[j] != bel,
+                          !(scalars[j] == esc && j + 1 < scalars.count && scalars[j + 1] == backslash) {
+                        j += 1
+                    }
+                    i = j >= scalars.count ? j : (scalars[j] == bel ? j + 1 : j + 2)
+                case "[":
+                    while j < scalars.count, !(0x40...0x7E).contains(scalars[j].value) { j += 1 }
+                    i = j + 1
+                default:
+                    i += 2
+                }
+                continue
+            }
+            let value = scalar.value
+            if (value < 0x20 && scalar != "\t") || (0x7F...0x9F).contains(value) {
+                i += 1
+                continue
+            }
+            visible.append(scalar)
+            i += 1
+        }
+        return String(visible)
     }
 
     // MARK: - Codes

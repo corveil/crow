@@ -67,6 +67,44 @@ struct ClaudeAuthTests {
         #expect(ClaudeAuth.printedLink("") == nil)
     }
 
+    // Built at run time, so the escape bytes never sit in the source.
+    static let esc = String(Unicode.Scalar(UInt8(0x1B)))
+    static let bel = String(Unicode.Scalar(UInt8(0x07)))
+    static let st = esc + "\\"
+
+    /// The OSC 8 hyperlink Claude Code prints under a hyperlink-capable
+    /// terminal environment, with the BEL or the ST terminator.
+    static func hyperlink(_ target: String, _ text: String, end: String = bel) -> String {
+        esc + "]8;;" + target + end + text + esc + "]8;;" + end
+    }
+
+    @Test("A link Claude Code wraps in an OSC 8 hyperlink is read from its visible text")
+    func hyperlinkedLinks() {
+        let link = "https://claude.com/cai/oauth/authorize?code=true&state=abc"
+        #expect(ClaudeAuth.printedLink(Self.hyperlink(link, link)) == link)
+        #expect(ClaudeAuth.printedLink(Self.hyperlink(link, link, end: Self.st)) == link)
+        #expect(ClaudeAuth.printedLink("  " + Self.hyperlink(link, link) + " \r") == link)
+        // Colours (CSI) around it are removed too.
+        #expect(ClaudeAuth.printedLink(Self.esc + "[1;34m" + link + Self.esc + "[0m") == link)
+        // The visible text is what must pass the rule; the target is dropped.
+        #expect(ClaudeAuth.printedLink(Self.hyperlink(link, "https://evil.example/x")) == nil)
+        #expect(ClaudeAuth.printedLink(Self.hyperlink("https://evil.example/x", link)) == link)
+        // Still a line of its own: text before the link fails as before.
+        #expect(ClaudeAuth.printedLink("visit: " + Self.hyperlink(link, link)) == nil)
+        // An unterminated hyperlink hides the rest of the line.
+        #expect(ClaudeAuth.printedLink(Self.esc + "]8;;" + link) == nil)
+    }
+
+    @Test("Visible text drops escape sequences and control characters, and keeps the rest")
+    func visibleText() {
+        #expect(ClaudeAuth.visibleText("plain text") == "plain text")
+        #expect(ClaudeAuth.visibleText(Self.hyperlink("https://a.test", "shown")) == "shown")
+        #expect(ClaudeAuth.visibleText("a" + Self.esc + "[2Kb" + Self.esc + "7c") == "abc")
+        #expect(ClaudeAuth.visibleText("a" + Self.bel + "b" + String(Unicode.Scalar(UInt8(0x7F))) + "c") == "abc")
+        #expect(ClaudeAuth.visibleText("tab\there") == "tab\there")
+        #expect(ClaudeAuth.visibleText("ends with" + Self.esc) == "ends with")
+    }
+
     // MARK: Codes
 
     @Test("Codes are trimmed, non-empty, capped and whitespace-free")

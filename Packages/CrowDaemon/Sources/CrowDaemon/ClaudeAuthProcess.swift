@@ -205,19 +205,38 @@ final class ClaudeChildProcess: @unchecked Sendable {
     /// skipped once it empties. So a group that has fully exited could only
     /// have its id reused inside one poll interval, not across the whole grace.
     func terminateGroup(grace: Duration = ClaudeAuth.killGrace) {
-        closeStdin()
+        guard signalGroup() else { return }
         let group = pid
-        guard kill(-group, 0) == 0 else { return }
-        _ = kill(-group, SIGTERM)
-        Task.detached {
-            let clock = ContinuousClock()
-            let deadline = clock.now.advanced(by: grace)
-            while clock.now < deadline {
-                try? await Task.sleep(for: Self.groupPoll)
-                if kill(-group, 0) != 0 { return }
-            }
-            _ = kill(-group, SIGKILL)
+        Task.detached { await Self.killAfterGrace(group: group, grace: grace) }
+    }
+
+    /// ``terminateGroup(grace:)``, returning only once the group is gone (with
+    /// the SIGKILL sent if it outlived `grace`). For crowd's shutdown, where a
+    /// follow-up left running in the background would die with crowd and let
+    /// a helper that ignores SIGTERM outlive it.
+    func stopGroup(grace: Duration = ClaudeAuth.killGrace) async {
+        guard signalGroup() else { return }
+        await Self.killAfterGrace(group: pid, grace: grace)
+    }
+
+    /// Close stdin and SIGTERM the group. False when it has no members left.
+    private func signalGroup() -> Bool {
+        closeStdin()
+        guard kill(-pid, 0) == 0 else { return false }
+        _ = kill(-pid, SIGTERM)
+        return true
+    }
+
+    /// Wait up to `grace` for the group to empty, then SIGKILL what is left.
+    /// Cancelled, it kills at once.
+    private static func killAfterGrace(group: pid_t, grace: Duration) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: grace)
+        while clock.now < deadline {
+            do { try await Task.sleep(for: groupPoll) } catch { break }
+            if kill(-group, 0) != 0 { return }
         }
+        _ = kill(-group, SIGKILL)
     }
 
     /// How often ``terminateGroup(grace:)`` checks whether the group has emptied.

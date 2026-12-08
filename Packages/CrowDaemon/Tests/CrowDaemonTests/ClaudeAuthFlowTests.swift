@@ -58,6 +58,16 @@ struct ClaudeAuthFlowTests {
             echo "https://user:pw@claude.ai/oauth/authorize"
             "$BROWSER" "https://claude.ai.evil.test/x"
             while :; do sleep 1; done ;;
+          hyperlink)
+            # What Claude Code prints, even behind a pipe, when its environment
+            # says the terminal supports hyperlinks: the link wrapped in OSC 8.
+            echo "If the browser didn't open, visit:"
+            link="https://claude.ai/oauth/authorize?code=true&state=abc"
+            printf '\033]8;;%s\007%s\033]8;;\007\n' "$link" "$link"
+            IFS= read -r code
+            printf '%s\n' "$code" >> "$dir/codes"
+            touch "$dir/logged-in"
+            exit 0 ;;
           quits)
             echo "not a link"
             exit 1 ;;
@@ -224,9 +234,26 @@ struct ClaudeAuthFlowTests {
         #expect(leftovers.isEmpty)
     }
 
+    @Test("A link printed as an OSC 8 hyperlink still reaches a code-paste sign-in")
+    func hyperlinkedLink() async throws {
+        let rig = try Rig(login: "hyperlink")
+        let service = rig.service()
+        let start = try await service.startLogin(accountID: "default", method: .claudeai, callback: .client)
+        #expect(start.url == "https://claude.ai/oauth/authorize?code=true&state=abc")
+        #expect(start.acceptsCode)
+        try await service.submitCode(flowID: start.flowID, code: "the-code#state")
+        try await Self.until("the flow to end") { await rig.frames.changes.count == 1 }
+        #expect(rig.read("codes") == "the-code#state\n")
+        #expect(await rig.frames.changes[0]["state"]?.stringValue == "signed_in")
+    }
+
     @Test("claude gets the account's environment: no parent session, entrypoint crow, BROWSER the helper")
     func loginEnvironment() async throws {
-        let rig = try Rig()
+        let rig = try Rig(extra: [
+            "ANTHROPIC_BASE_URL": "https://proxy.example.test",
+            "ANTHROPIC_CUSTOM_HEADERS": "X-Key: sk-citadel-TESTTESTTEST",
+            "CLAUDE_CODE_AUTO_MODE_SERVER": "1",
+        ])
         let other = rig.dir.appendingPathComponent("claude-work").path
         rig.workspaces = [WorkspaceInfo(name: "Work", sessionEnv: ["CLAUDE_CONFIG_DIR": other])]
         let service = rig.service()
@@ -241,6 +268,9 @@ struct ClaudeAuthFlowTests {
         #expect(lines.contains("HOME=\(rig.dir.path)"))
         #expect(!env.contains("CLAUDECODE="))
         #expect(!env.contains("CLAUDE_CODE_SESSION_ID="))
+        // A gateway's variables are Crow's to set, and only for a runner.
+        #expect(!env.contains("ANTHROPIC_BASE_URL=") && !env.contains("ANTHROPIC_CUSTOM_HEADERS="))
+        #expect(!env.contains("CLAUDE_CODE_AUTO_MODE_SERVER=") && !env.contains("sk-citadel"))
         #expect(lines.contains { $0.hasPrefix("BROWSER=\(rig.dir.path)/crow-claude-signin-") && $0.hasSuffix("/browser") })
         #expect(rig.read("login-method") == "--console\n")
         let cwd = rig.read("login-cwd") ?? ""
@@ -292,6 +322,20 @@ struct ClaudeAuthFlowTests {
         #expect(change["state"]?.stringValue == "cancelled")
         #expect(await service.runningFlowCount == 0)
         #expect(await service.cancel(flowID: start.flowID) == false)
+    }
+
+    @Test("Shutdown returns only once the group is gone, force-killing a helper that ignores SIGTERM")
+    func shutdownKillsGroup() async throws {
+        let rig = try Rig(login: "group")
+        let service = rig.service()
+        _ = try await service.startLogin(accountID: "default", method: .claudeai, callback: .client)
+        try await Self.until("the pids") { rig.exists("helper.pid") && rig.exists("login.pid") }
+        let helper = try #require(Int32((rig.read("helper.pid") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(Self.alive(helper))
+        await service.shutdown()
+        // The SIGKILL was sent before shutdown returned; allow only for the
+        // orphaned helper to be reaped.
+        try await Self.until("the helper to be gone", timeout: .seconds(1)) { !Self.alive(helper) }
     }
 
     @Test("Bad links never come back: the flow times out to 'stopped before it showed a sign-in link'")
@@ -465,6 +509,20 @@ struct ClaudeAuthFlowTests {
         let r = try #require(noProbe["accounts"]?.arrayValue?.first?.objectValue)
         #expect(r["signed_in"]?.boolValue == true)
         #expect(r["label"] == .null && r["usage"] == .null && r["email"] == .null)
+    }
+
+    @Test("A login-shell ANTHROPIC_BASE_URL that no session gets doesn't make the row a custom endpoint")
+    func loginShellBaseURL() async throws {
+        let rig = try Rig(extra: [
+            "ANTHROPIC_BASE_URL": "https://proxy.example.test",
+            "ANTHROPIC_CUSTOM_HEADERS": "X-Key: sk-citadel-TESTTESTTEST",
+        ])
+        rig.touch("logged-in")
+        let out = await rig.service().statusJSON()
+        let row = try #require(out["accounts"]?.arrayValue?.first?.objectValue)
+        // What an SDK runner without a gateway gets: no base URL, so the plan.
+        #expect(row["method"]?.stringValue == "subscription")
+        #expect(row["label"]?.stringValue == "Claude Max Subscription")
     }
 
     @Test("No claude: every account says so")

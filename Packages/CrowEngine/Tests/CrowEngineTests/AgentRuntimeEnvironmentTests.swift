@@ -162,6 +162,19 @@ struct AgentRuntimeEnvironmentTests {
         #expect(runner["CLAUDE_CODE_ENTRYPOINT"] == "crow")
     }
 
+    @Test("A login-shell gateway's variables never reach claude auth or the probe; an API key does")
+    func gatewayVariablesRemoved() {
+        let base = Self.parent.merging(["ANTHROPIC_API_KEY": "sk-ant-test"]) { $1 }
+        let env = AgentRuntimeEnvironment.claudeProcessEnvironment(
+            account: Self.defaultAccount, base: base, home: "/Users/op", readFile: Self.none)
+        for key in AgentRuntimeEnvironment.gatewayVariables { #expect(env[key] == nil, "\(key)") }
+        #expect(AgentRuntimeEnvironment.gatewayVariables.count == 3)
+        // The runner gets the same account environment, so they agree on it.
+        #expect(env["ANTHROPIC_API_KEY"] == "sk-ant-test")
+        let runner = Self.runner(base: base, telemetryPort: nil, gateway: nil)
+        #expect(runner["ANTHROPIC_API_KEY"] == "sk-ant-test" && runner["ANTHROPIC_BASE_URL"] == nil)
+    }
+
     @Test("The entrypoint is crow, replacing a parent session's")
     func entrypointDefault() {
         let env = AgentRuntimeEnvironment.claudeProcessEnvironment(

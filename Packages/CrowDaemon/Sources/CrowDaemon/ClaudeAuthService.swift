@@ -526,9 +526,14 @@ actor ClaudeAuthService {
         if !ok { throw DaemonRPCError.applicationError(ClaudeAuth.logoutFailedMessage) }
     }
 
-    /// Stop every running flow (crowd is shutting down).
-    func shutdown() {
-        for id in flows.keys { cancel(flowID: id) }
+    /// Stop every running flow (crowd is shutting down), and return once each
+    /// one's process group is gone, force-killed if it outlives the grace.
+    func shutdown() async {
+        for id in flows.keys { flows[id]?.cancelled = true }
+        let children = flows.values.map(\.child)
+        await withTaskGroup(of: Void.self) { group in
+            for child in children { group.addTask { await child.stopGroup() } }
+        }
     }
 
     var runningFlowCount: Int { flows.count }
