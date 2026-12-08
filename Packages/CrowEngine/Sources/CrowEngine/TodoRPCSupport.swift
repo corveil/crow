@@ -319,6 +319,11 @@ public enum TodoRPC {
     /// before that positional: Cursor/Grok so a brief whose first character is
     /// `-` is not a flag, Claude so a variadic `--add-dir` cannot swallow it
     /// (CROW-1329).
+    ///
+    /// `baseCommand` is the bare Manager command. `evalPromptLaunch` escapes
+    /// it for the `eval "…"` wrapper, so Antigravity's
+    /// `--settings '{"agentMode":"auto"}'` and its `$(…)` Remote Control guard
+    /// reach `eval` as written (CROW-1603).
     public static func seedLaunchCommand(
         baseCommand: String, promptPath: String, agentKind: AgentKind
     ) -> String {

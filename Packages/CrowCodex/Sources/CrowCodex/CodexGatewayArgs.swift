@@ -48,8 +48,9 @@ import CrowCore
 ///
 /// - **No `"` anywhere.** Codex's prompt-seeded launches go through
 ///   ``ShellLaunchArgs/evalPromptLaunch(prefix:promptPath:endOfOptions:)``, which
-///   wraps the prefix in `eval "…"`, so a double quote would end that string.
-///   Dotted keys (`http_headers.X-Corveil-Upstream=…`) replace the inline TOML
+///   wraps the prefix in `eval "…"`. Before CROW-1603 it did not escape the
+///   prefix, so a double quote ended that string. It escapes it now, so the
+///   rule is no longer load-bearing, but the overrides need no `"`. Dotted keys (`http_headers.X-Corveil-Upstream=…`) replace the inline TOML
 ///   tables the ticket sketched, and bare values rely on Codex's documented
 ///   fallback: "If it fails to parse as TOML, the raw string is used as a
 ///   literal."

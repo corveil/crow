@@ -54,8 +54,10 @@ import Foundation
 /// Re-checked on 0.172.0 with the default-on TUI workspace (CROW-1521):
 /// screens 1 and 2 are unchanged, and the workspace draws nothing at startup.
 ///
-/// Every value here is free of `"`, because prompt-seeded launches sit inside
-/// `eval "…"` (`ShellLaunchArgs.evalPromptLaunch`).
+/// Every value here is free of `"`. Prompt-seeded launches sit inside
+/// `eval "…"` (`ShellLaunchArgs.evalPromptLaunch`); that helper escapes its
+/// prefix since CROW-1603, so a `"` would no longer break them, but none is
+/// needed.
 public enum CodexStartupNotices {
     /// The per-run `-c` override that disables the startup update prompt, with
     /// a leading space so it appends directly after the `codex` binary.

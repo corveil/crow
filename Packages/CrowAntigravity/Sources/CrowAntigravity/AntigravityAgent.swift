@@ -162,12 +162,11 @@ public struct AntigravityAgent: CodingAgent {
                     : ".crow-job-prompt.md"
                 let promptPath = (worktreePath as NSString)
                     .appendingPathComponent(promptFile)
-                // `evalPromptLaunch` wraps the prefix in `eval "…"`, and the Auto
-                // suffix carries JSON double quotes, so escape the prefix for that
-                // context. `eval` then reparses exactly the bare-shell text.
+                // The Auto suffix carries JSON double quotes. `evalPromptLaunch`
+                // escapes the bare prefix for its `eval "…"` wrapper itself
+                // (CROW-1427, CROW-1603), so pass it unescaped.
                 return ShellLaunchArgs.evalPromptLaunch(
-                    prefix: ShellLaunchArgs.escapeForDoubleQuotes(
-                        "\(agentPath)\(autoArgs) -p"),
+                    prefix: "\(agentPath)\(autoArgs) -p",
                     promptPath: promptPath)
             }
             // The `-c` resume is an interactive TUI, so it carries the RC flag;
