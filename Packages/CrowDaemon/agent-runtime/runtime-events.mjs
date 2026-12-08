@@ -398,7 +398,6 @@ const realClock = {
  * @param {string}  [deps.sdkVersion] The Agent SDK's version, for `session.started`.
  * @param {object}  [deps.limits]     `{maxToolInputBytes, maxToolOutputTextBytes}` (tests use small caps).
  * @param {number}  [deps.stallMs]
- * @param {Function} [deps.settleRequests] `(turnId) => void`: settle the bridge's open requests of a closing turn.
  * @param {Function} [deps.onTurnClosed]   `(turnId) => void`.
  * @param {Function} [deps.withdrawMessages] `(uuids) => void`: ask Claude Code to drop these queued
  *   messages; the bridge calls `messageWithdrawn` for each one it confirms.
@@ -411,7 +410,6 @@ export function createRuntimeTranslator(deps) {
     clock = realClock,
     limits = {},
     stallMs = STALL_MS,
-    settleRequests = () => {},
     onTurnClosed = () => {},
     withdrawMessages = () => {},
     onStalled = () => {},
@@ -560,7 +558,7 @@ export function createRuntimeTranslator(deps) {
       waiting.delete(uuid);
       const qi = queued.indexOf(uuid);
       if (qi >= 0) queued.splice(qi, 1);
-      if (turn) turn.steers.delete(uuid);
+      if (turn) { turn.steers.delete(uuid); turn.held = null; }
       const rec = items.get(w.itemId);
       if (!rec) continue;
       if (turn) turn.items.add(w.itemId);
@@ -577,6 +575,30 @@ export function createRuntimeTranslator(deps) {
     if (turn) turn.steers.delete(uuid);
     const rec = items.get(w.itemId);
     if (rec) put(rec, { status: 'cancelled', completed_at: nowIso() });
+    closeIfDone();
+  }
+
+  /** A background subagent that hasn't finished: its thread outlives turns. */
+  function liveBackground(rec) {
+    return !!(rec && rec.meta.task && rec.meta.background && !rec.meta.taskDone && !FINAL_ITEM.has(rec.snap.status));
+  }
+
+  /** The item is a running background subagent, or sits in one's thread. */
+  function inLiveBackground(rec) {
+    for (let r = rec, depth = 0; r && depth < 8; depth++) {
+      if (liveBackground(r)) return true;
+      r = r.snap.parent_item_id ? items.get(r.snap.parent_item_id) : null;
+    }
+    return false;
+  }
+
+  /**
+   * A turn whose result is in, held open for steers Claude hadn't taken in,
+   * closes once the last of them is dropped, unless Claude took one in and
+   * is running again (acceptMessages clears the hold).
+   */
+  function closeIfDone() {
+    if (turn && turn.held && !turn.closing && !turn.steers.size) closeTurn(turn.held.status, turn.held.failure);
   }
 
   /**
@@ -595,8 +617,9 @@ export function createRuntimeTranslator(deps) {
   }
 
   function closeTurn(status, failure) {
-    if (!turn) return;
+    if (!turn || turn.closing) return;
     const t = turn;
+    t.closing = true;
     flushAll();
     // Every block got its last delta; a block cut off without its stop
     // frame must not keep a coalescer for the rest of the sidecar's life.
@@ -607,18 +630,21 @@ export function createRuntimeTranslator(deps) {
       const rec = items.get(ids.item(parent));
       if (!rec || rec.snap.turn_id === t.id) register(parent);
     }
-    settleRequests(t.id);
+    // Open requests are not settled here: Claude Code withdraws its own
+    // prompts (the SDK aborts them), and a background subagent's request
+    // stays answerable after the turn that launched it ends.
     const at = nowIso();
     for (const id of t.items) {
       const rec = items.get(id);
       if (!rec || FINAL_ITEM.has(rec.snap.status)) continue;
+      // A background subagent outlives the turn that launched it; its own
+      // task_notification, or the query's end, finishes its thread.
+      if (inLiveBackground(rec)) continue;
       const { kind } = rec.snap;
       if (kind === 'assistant_message' || kind === 'reasoning') {
         put(rec, { status: status === 'completed' ? 'completed' : 'interrupted', completed_at: at });
-      } else if (kind === 'tool_call') {
-        // A background subagent outlives the turn that launched it.
-        if (status === 'completed' && rec.meta.background) continue;
-        if (status !== 'completed') put(rec, { status: 'interrupted', completed_at: at });
+      } else if (kind === 'tool_call' && status !== 'completed') {
+        put(rec, { status: 'interrupted', completed_at: at });
       }
     }
     // Steers the turn never took in stay queued in Claude Code, which runs
@@ -861,7 +887,9 @@ export function createRuntimeTranslator(deps) {
     rec.meta.rawInput = block.input;
     if (TASK_TOOLS.has(block.name)) {
       rec.meta.task = true;
-      rec.meta.background = !!(block.input && block.input.run_in_background);
+      // A hint only: Claude Code runs agents in the background by default,
+      // so the launch's result (finishTool) has the final word.
+      if (block.input && block.input.run_in_background === true) rec.meta.background = true;
     }
     put(rec, changes);
     return rec;
@@ -917,6 +945,11 @@ export function createRuntimeTranslator(deps) {
       else status = 'failed';
     }
     if (rec.meta.task) {
+      const launch = msg && msg.tool_use_result;
+      if (launch && typeof launch === 'object'
+        && (launch.status === 'async_launched' || launch.status === 'remote_launched' || launch.isAsync === true)) {
+        rec.meta.background = true;
+      }
       const toolUseId = b.tool_use_id;
       if (buffers.has(toolUseId)) register(toolUseId); // its frames land before it finishes
       if (FINAL_ITEM.has(rec.snap.status)) { put(rec, changes); return; } // finished by task_notification
@@ -1178,7 +1211,7 @@ export function createRuntimeTranslator(deps) {
     turn.results.push({ usage: msg.usage, duration_ms: msg.duration_ms, _cost: cost });
     const outcome = classifyResult(msg, turn);
     // A steer Claude hasn't taken in runs next, as part of this turn.
-    if (outcome.status === 'completed' && turn.steers.size && hasEchoFields(msg)) return;
+    if (outcome.status === 'completed' && turn.steers.size && hasEchoFields(msg)) { turn.held = outcome; return; }
     // Without echoes there is no telling; count the steers in.
     if (outcome.status === 'completed' && turn.steers.size) acceptMessages(Array.from(turn.steers));
     closeTurn(outcome.status, outcome.failure);
@@ -1335,6 +1368,10 @@ export function createRuntimeTranslator(deps) {
       }
     }
     for (const uuid of Array.from(waiting.keys())) cancelMessage(uuid);
+    // Background subagents ran in that process: their threads end with it.
+    flushAll();
+    const cutOff = Array.from(items.values()).filter((rec) => !FINAL_ITEM.has(rec.snap.status) && inLiveBackground(rec));
+    for (const rec of cutOff) put(rec, { status: 'interrupted', completed_at: nowIso() });
   }
 
   /** The SDK ran one of the hooks the bridge registers. Hooks never change a decision. */

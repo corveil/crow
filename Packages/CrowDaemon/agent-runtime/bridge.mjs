@@ -701,11 +701,6 @@ export function createCanonicalBridge({
 
   const translator = createRuntimeTranslator({
     sessionId, emit, sdkVersion, clock: timers, limits, stallMs,
-    settleRequests: (turnId) => {
-      for (const [id, p] of Array.from(pending)) {
-        if (p.turnId === turnId) settle(id, { status: 'cancelled' }, { behavior: 'deny', message: 'The turn ended before an answer.', toolUseID: p.toolUseID });
-      }
-    },
     onTurnClosed: (turnId) => { if (escalation && escalation.turnId === turnId) clearEscalation(); },
     // Claude Code's own cancel (`cancel_async_message`), not in the SDK's
     // published types, so it is feature-detected. Without it, or when the

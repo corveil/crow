@@ -161,23 +161,95 @@ test('every request settles once: by abort, and by the query ending', async () =
   assertValid(runner.events);
 });
 
-test('a request still open when its turn ends is cancelled, and Claude is told no', async () => {
-  const clock = fakeClock();
-  const runner = createRunner({ clock });
+test('a turn closing does not settle its open requests: Claude Code withdraws them, and the abort settles them once', async () => {
+  const runner = createRunner();
   await startTurn(runner);
-  const open = ask(runner, 'Bash', { command: 'make' }, { toolUseID: 'late' });
-  await runner.fake.push(sdk.system('status', { status: 'requesting' }));
-  clock.advance(STALL_MS);
+  const controller = new AbortController();
+  const open = ask(runner, 'Bash', { command: 'make' }, { toolUseID: 'late', signal: controller.signal });
+  let answered = null;
+  open.then((r) => { answered = r; });
+  runner.bridge.handle({ op: 'interrupt' });
   await settle();
+  await runner.fake.push(sdk.result({ subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_tools' }));
+  assert.equal(payloads(runner.events, 'turn.completed')[0].status, 'interrupted');
+  assert.equal(ofType(runner.events, 'request.resolved').length, 0);
+  assert.equal(answered, null);
+  // The CLI's control_cancel_request for the prompt: the SDK aborts canUseTool's signal.
+  controller.abort();
   const result = await open;
-  assert.deepEqual([result.behavior, result.message], ['deny', 'The turn ended before an answer.']);
-  const [resolved] = payloads(runner.events, 'request.resolved');
-  assert.deepEqual([resolved.request_id, resolved.status], ['request:claude:late', 'cancelled']);
-  // The request resolves before its turn completes.
-  const types = runner.events.map((e) => e.type);
-  assert.ok(types.indexOf('request.resolved') < types.indexOf('turn.completed'));
+  assert.equal(result.behavior, 'deny');
+  const resolved = payloads(runner.events, 'request.resolved');
+  assert.deepEqual(resolved.map((r) => [r.request_id, r.status]), [['request:claude:late', 'cancelled']]);
   assert.equal(runner.bridge.pendingCount, 0);
   assertValid(runner.events);
+});
+
+/** A runner whose turn launched a background subagent (the default: no run_in_background) that asks to run Bash. */
+async function backgroundAsk(runner) {
+  await startTurn(runner);
+  await runner.fake.push(sdk.assistant('m1', [sdk.toolUse('toolu_bg', 'Agent', { description: 'audit', prompt: 'p', subagent_type: 'general-purpose' })]));
+  await runner.fake.push(sdk.system('task_started', { task_id: 'k1', tool_use_id: 'toolu_bg', description: 'audit' }));
+  await runner.fake.push(sdk.toolResult('toolu_bg', 'Async agent launched successfully.',
+    { tool_use_result: { status: 'async_launched', isAsync: true, agentId: 'agent-bg', description: 'audit', prompt: 'p' } }));
+  await runner.fake.push(sdk.assistant('c1', [sdk.toolUse('toolu_child', 'Bash', { command: 'git log -1' })], 'toolu_bg', { agent_id: 'agent-bg' }));
+  const answer = ask(runner, 'Bash', { command: 'git log -1' }, { toolUseID: 'toolu_child', agentID: 'agent-bg' });
+  await runner.fake.push(sdk.assistant('m2', [{ type: 'text', text: 'The audit runs in the background.' }]));
+  await runner.fake.push(sdk.result());
+  return { answer }; // not the promise itself: an async function would wait for it
+}
+
+test('a background subagent\'s request stays answerable after the turn that launched it completes', async () => {
+  const runner = createRunner();
+  const { answer } = await backgroundAsk(runner);
+  assert.equal(payloads(runner.events, 'turn.completed')[0].status, 'completed');
+  assert.equal(ofType(runner.events, 'request.resolved').length, 0);
+  const latest = (id) => payloads(runner.events, 'item.upserted').filter((p) => p.item_id === `item:claude:${id}`).at(-1);
+  assert.equal(latest('toolu_bg').status, 'running');
+  assert.deepEqual([latest('toolu_child').status, latest('toolu_child').parent_item_id], ['waiting', 'item:claude:toolu_bg']);
+  assert.equal(payloads(runner.events, 'request.opened')[0].turn_id, `turn:claude:${uuid(1)}`);
+  // The operator answers after the turn ended.
+  assert.equal(runner.bridge.handle({ op: 'respond', request_id: 'request:claude:toolu_child', decision: 'accept' }), null);
+  assert.equal((await answer).behavior, 'allow');
+  assert.equal(latest('toolu_child').status, 'running');
+  await runner.fake.push(sdk.toolResult('toolu_child', 'abc123 Fix it', {}, 'toolu_bg'));
+  await runner.fake.push(sdk.system('task_notification', { task_id: 'k1', tool_use_id: 'toolu_bg', status: 'completed', summary: 'clean', output_file: '' }));
+  assert.deepEqual([latest('toolu_child').status, latest('toolu_bg').status], ['completed', 'completed']);
+  assertValid(runner.events);
+});
+
+test('a background subagent outlives a failed turn too, and ends with the query', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await runner.fake.push(sdk.assistant('m1', [sdk.toolUse('toolu_bg', 'Agent', { description: 'audit', prompt: 'p' })]));
+  await runner.fake.push(sdk.system('task_started', { task_id: 'k1', tool_use_id: 'toolu_bg' }));
+  await runner.fake.push(sdk.toolResult('toolu_bg', 'Async agent launched successfully.', { tool_use_result: { status: 'async_launched', agentId: 'a' } }));
+  await runner.fake.push(sdk.start('c1', null, 'toolu_bg'));
+  await runner.fake.push(sdk.blockStart(0, 'text', 'toolu_bg'));
+  await runner.fake.push(sdk.delta(0, 'still reading', 'toolu_bg'));
+  await runner.fake.push(sdk.result({ is_error: true, api_error_status: 500, result: 'API Error: 500' }));
+  const latest = (id) => payloads(runner.events, 'item.upserted').filter((p) => p.item_id === id).at(-1);
+  assert.equal(payloads(runner.events, 'turn.completed')[0].status, 'failed');
+  assert.equal(latest('item:claude:toolu_bg').status, 'running');
+  // Its streaming text was not closed with the turn (a streamed item's first snapshot is its last).
+  assert.equal(latest('item:claude:c1#0'), undefined);
+  // The subagent keeps streaming after the turn, and the stream's text still arrives.
+  await runner.fake.push(sdk.delta(0, ' the logs', 'toolu_bg'));
+  await runner.fake.end();
+  await settle();
+  assert.deepEqual([latest('item:claude:toolu_bg').status, latest('item:claude:c1#0').status], ['interrupted', 'interrupted']);
+  const text = payloads(runner.events, 'item.delta').filter((d) => d.item_id === 'item:claude:c1#0').map((d) => d.text).join('');
+  assert.equal(text, 'still reading the logs');
+  assertValid(runner.events);
+});
+
+test('an agent launched in the foreground finishes with its result', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await runner.fake.push(sdk.assistant('m1', [sdk.toolUse('toolu_fg', 'Agent', { description: 'd', prompt: 'p', run_in_background: false })]));
+  await runner.fake.push(sdk.system('task_started', { task_id: 'k1', tool_use_id: 'toolu_fg' }));
+  await runner.fake.push(sdk.toolResult('toolu_fg', [{ type: 'text', text: 'done' }], { tool_use_result: { status: 'completed', agentId: 'a', content: [] } }));
+  const row = payloads(runner.events, 'item.upserted').filter((p) => p.item_id === 'item:claude:toolu_fg').at(-1);
+  assert.deepEqual([row.status, row.output_text], ['completed', 'done']);
 });
 
 test('a query that throws fails the turn, and the next message resumes the conversation', async () => {
@@ -259,6 +331,44 @@ test('a steer Claude has not taken in keeps the turn open; its reply\'s result c
   assert.deepEqual([done.turn_id, done.status, done.duration_ms, done.cost_usd], [`turn:claude:${first}`, 'completed', 1500, 0.03]);
   assert.deepEqual(done.usage, { total_input_tokens: 30, output_tokens: 12 });
   assert.equal(ofType(runner.events, 'turn.started').length, 1);
+  assertValid(runner.events);
+});
+
+test('a turn held for a steer closes, as completed, when Claude Code drops that steer', async () => {
+  const runner = createRunner();
+  const first = await startTurn(runner);
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'one more thing', mode: 'steer' });
+  await settle();
+  await runner.fake.push(sdk.assistant('m1', [{ type: 'text', text: 'Done.' }], null, { user_message_uuids: [first] }));
+  await runner.fake.push(sdk.result({ user_message_uuid: first, user_message_uuids: [first], duration_ms: 900, total_cost_usd: 0.02,
+    usage: { input_tokens: 11, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 4 } }));
+  assert.equal(ofType(runner.events, 'turn.completed').length, 0, 'held for the steer');
+  await runner.fake.push({ type: 'command_lifecycle', command_uuid: uuid(2), state: 'discarded', uuid: uuid(82), session_id: 's' });
+  const [done] = payloads(runner.events, 'turn.completed');
+  assert.deepEqual([done.turn_id, done.status, done.duration_ms, done.cost_usd], [`turn:claude:${first}`, 'completed', 900, 0.02]);
+  assert.deepEqual(done.usage, { total_input_tokens: 11, output_tokens: 4 });
+  const steer = payloads(runner.events, 'item.upserted').filter((p) => p.item_id === `item:claude:${uuid(2)}`).at(-1);
+  assert.equal(steer.status, 'cancelled');
+  assert.equal(runner.bridge.translator.openTurnId, null);
+  // The next message starts a turn instead of queueing behind a stale one.
+  runner.bridge.handle({ op: 'message', command_id: uuid(3), content: 'next' });
+  await settle();
+  assert.equal('priority' in runner.fake.state.prompts.at(-1), false);
+  assert.equal(payloads(runner.events, 'turn.started').at(-1).turn_id, `turn:claude:${uuid(3)}`);
+  assertValid(runner.events);
+});
+
+test('a held turn stays open while Claude runs a steer it took in, even when another steer is dropped', async () => {
+  const runner = createRunner();
+  const first = await startTurn(runner);
+  for (const n of [2, 3]) runner.bridge.handle({ op: 'message', command_id: uuid(n), content: `steer ${n}`, mode: 'steer' });
+  await settle();
+  await runner.fake.push(sdk.result({ user_message_uuid: first, user_message_uuids: [first] }));
+  await runner.fake.push({ type: 'command_lifecycle', command_uuid: uuid(2), state: 'started', uuid: uuid(83), session_id: 's' });
+  await runner.fake.push({ type: 'command_lifecycle', command_uuid: uuid(3), state: 'discarded', uuid: uuid(84), session_id: 's' });
+  assert.equal(ofType(runner.events, 'turn.completed').length, 0, 'Claude is answering steer 2');
+  await runner.fake.push(sdk.result({ user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+  assert.deepEqual(payloads(runner.events, 'turn.completed').map((p) => [p.turn_id, p.status]), [[`turn:claude:${first}`, 'completed']]);
   assertValid(runner.events);
 });
 
