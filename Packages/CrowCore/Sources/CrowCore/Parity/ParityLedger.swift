@@ -391,6 +391,7 @@ public enum ParityLedger {
         .write("defaults-set", cli: "defaults set"),
         .read("agents-get", cli: "agents list"),
         .write("agents-set", cli: "agents set"),
+        .read("agent-runtime-status", cli: "agents runtime-status"),
         // CROW-812. Ledgered here rather than in #884 because that PR and the
         // gate itself (#883) landed concurrently, so neither saw the other —
         // `main` fails this check without these two rows.

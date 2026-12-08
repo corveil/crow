@@ -1,9 +1,12 @@
 // node --test — the bridge against a fake `query()`; no network, no CLI.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import {
   createBridge, createInputQueue, toolInputSummary, normalizeQuestions, validateAnswers, contentText,
-  sidecarOptions, INHERITED_SESSION_VARS,
+  sidecarOptions, INHERITED_SESSION_VARS, PROTOCOL_VERSION, helloEvent,
 } from './bridge.mjs';
 
 const QUESTION_INPUT = {
@@ -238,4 +241,41 @@ test('request ids never repeat across sidecars', async () => {
   }
   assert.notEqual(ids[0], ids[1]);
   assert.match(ids[0], /^[0-9a-f]{8}-1$/);
+});
+
+// crowd reads the first stdout line before it sends a command, and refuses a
+// sidecar whose protocol differs from versions.json (AgentRuntimeHandshake).
+// Runs the real sidecar.mjs; it makes no API call until a `message`, and
+// stdin EOF ends it.
+test('the first stdout line is hello', async () => {
+  const child = spawn(process.execPath, ['sidecar.mjs', '--cwd', process.cwd(), '--claude', '/nonexistent/claude'], {
+    cwd: new URL('.', import.meta.url),
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const lines = createInterface({ input: child.stdout });
+  const first = await new Promise((resolve, reject) => {
+    lines.once('line', resolve);
+    child.once('error', reject);
+  });
+  child.stdin.end();
+  const code = await new Promise((resolve) => child.once('exit', resolve));
+  const sdk = JSON.parse(readFileSync(
+    new URL('./node_modules/@anthropic-ai/claude-agent-sdk/package.json', import.meta.url), 'utf8'));
+  assert.deepEqual(JSON.parse(first), {
+    type: 'hello', protocol: PROTOCOL_VERSION, sdk_version: sdk.version, node_version: process.version,
+  });
+  assert.equal(code, 0);
+});
+
+test('hello is written even before the arguments are checked', async () => {
+  const child = spawn(process.execPath, ['sidecar.mjs'], {
+    cwd: new URL('.', import.meta.url), stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  const code = await new Promise((resolve) => child.once('exit', resolve));
+  assert.equal(code, 2);
+  assert.equal(JSON.parse(out.split('\n')[0]).type, 'hello');
+  assert.deepEqual(helloEvent({ sdkVersion: null, nodeVersion: 'v1' }),
+    { type: 'hello', protocol: PROTOCOL_VERSION, sdk_version: null, node_version: 'v1' });
 });

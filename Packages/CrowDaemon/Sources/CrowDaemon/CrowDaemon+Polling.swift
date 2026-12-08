@@ -156,9 +156,11 @@ extension CrowDaemon {
     /// `configReloaded` notification when it moves — the daemon re-reads config
     /// lazily rather than holding a snapshot, so an mtime change *is* the reload.
     /// One event per real change, covering Settings saves, CLI writes and hand
-    /// edits alike (CROW-768).
+    /// edits alike (CROW-768). `onConfigReloaded` runs on the same change (the
+    /// Agent SDK runtime host check re-runs there, crow#1615).
     static func startStoreReloadPoll(
-        store: JSONStore, appState: AppState, eventHub: EventHub, devRoot: String
+        store: JSONStore, appState: AppState, eventHub: EventHub, devRoot: String,
+        onConfigReloaded: @escaping @Sendable () -> Void = {}
     ) {
         let configPath = URL(fileURLWithPath: devRoot)
             .appendingPathComponent(".claude", isDirectory: true)
@@ -192,6 +194,7 @@ extension CrowDaemon {
                 let configNow = configModified()
                 if configNow != lastConfigModified {
                     lastConfigModified = configNow
+                    onConfigReloaded()
                     await eventHub.broadcastNotification(
                         event: .configReloaded, key: "config",
                         title: "Config reloaded",

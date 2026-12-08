@@ -50,3 +50,8 @@ Package.resolved
 
 # Generated web build info (Settings → About)
 Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/version.json
+
+# Generated Agent SDK runtime bundle (scripts/build-agent-runtime.sh). The
+# folder's README.md is committed so `swift build` works without npm.
+Packages/CrowDaemon/Sources/CrowDaemon/Resources/agent-runtime/*
+!Packages/CrowDaemon/Sources/CrowDaemon/Resources/agent-runtime/README.md

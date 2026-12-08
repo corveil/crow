@@ -2,65 +2,80 @@ import CrowCore
 import CrowIPC
 import Foundation
 
-// THROWAWAY SPIKE (CROW-1524, ADR 0033). Delete this file, its RPC handlers,
-// `chat-sdk.js` and `spikes/agent-sdk-sidecar/` together when the spike ends.
+// THROWAWAY SPIKE (CROW-1524, ADR 0033). Delete this file, its RPC handlers
+// and `chat-sdk.js` together when the spike ends (#1632). The sidecar itself
+// is no longer the spike's: it lives in `Packages/CrowDaemon/agent-runtime/`
+// and ships inside crowd as the Agent SDK runtime bundle (crow#1615).
 //
 // One Crow session's chat turns run on the Claude Agent SDK instead of the tmux
-// terminal: crowd supervises a Node sidecar (`spikes/agent-sdk-sidecar/sidecar.mjs`)
-// per session and speaks NDJSON to it over stdio. The sidecar already translates
-// SDK messages into Web Chat's event vocabulary, so crowd only numbers the lines,
-// keeps them for late readers (`get-sdk-chat-events`), pushes them to browsers as
-// `sdk-chat-event` notifications, and forwards the operator's input.
+// terminal: crowd supervises a Node sidecar per session and speaks NDJSON to it
+// over stdio. The sidecar already translates SDK messages into Web Chat's event
+// vocabulary, so crowd only numbers the lines, keeps them for late readers
+// (`get-sdk-chat-events`), pushes them to browsers as `sdk-chat-event`
+// notifications, and forwards the operator's input. Before any of that, it
+// reads the sidecar's `hello` line and refuses a sidecar that speaks another
+// protocol (`AgentRuntimeHandshake`).
 //
-// Off unless crowd starts with `CROW_AGENT_SDK_SPIKE=<path to the sidecar dir>`.
-// No config field: nothing to migrate or clean up when the spike is deleted.
+// Off unless crowd starts with `CROW_AGENT_SDK_SPIKE` set: `bundled` runs the
+// shipped bundle; a path runs a source checkout of the sidecar. No config
+// field: nothing to migrate or clean up when the spike is deleted.
 
 /// Where the sidecar is and what runs it. Nil (spike off) unless the env var is set.
 struct AgentSDKSpikeConfig: Sendable, Equatable {
     static let envKey = "CROW_AGENT_SDK_SPIKE"
-    static let nodeEnvKey = "CROW_AGENT_SDK_NODE"
+    static let nodeEnvKey = AgentRuntimeHost.nodeEnvKey
+    /// `CROW_AGENT_SDK_SPIKE=bundled`: run the Agent SDK runtime bundle crowd ships.
+    static let bundledValue = "bundled"
 
     var sidecarScript: String
     var nodePath: String
-    /// The operator's own `claude`, passed as `pathToClaudeCodeExecutable` so
-    /// the sidecar needs none of the SDK's per-platform native binaries.
-    var claudePath: String?
+    /// The operator's own `claude` (the Claude agent's `launchBinary()`, so
+    /// `defaults.binaries` applies), always passed as `--claude`: the bundle
+    /// has no Claude Code of its own.
+    var claudePath: String
+    /// The protocol the sidecar must say hello with: the bundle's
+    /// `versions.json`, or this crowd's own for a source checkout.
+    var expectedProtocol: Int = AgentRuntimeBundle.protocolVersion
 
     /// Resolves the config, or explains in `problem` why the spike stays off.
     static func resolve(
         env: [String: String],
         findExecutable: (String) -> String?,
+        findClaude: () -> String?,
         fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
-        listDirectory: (String) -> [String] = { (try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? [] }
+        loadBundle: (() -> Result<AgentRuntimeBundle, AgentRuntimeBundle.LoadError>)? = nil
     ) -> (config: AgentSDKSpikeConfig?, problem: String?) {
         guard let raw = env[envKey]?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else {
             return (nil, nil)
         }
-        let script = raw.hasSuffix(".mjs") ? raw : (raw as NSString).appendingPathComponent("sidecar.mjs")
-        guard fileExists(script) else {
-            return (nil, "\(envKey) is set but \(script) does not exist")
+        let script: String
+        var expectedProtocol = AgentRuntimeBundle.protocolVersion
+        if raw == bundledValue {
+            switch (loadBundle ?? { AgentRuntimeBundle.load(env: env) })() {
+            case .failure(let error):
+                return (nil, "\(envKey)=\(bundledValue), but \(error.description)")
+            case .success(let bundle):
+                if let problem = bundle.problem { return (nil, "\(envKey)=\(bundledValue), but \(problem)") }
+                script = bundle.script.path
+                expectedProtocol = bundle.versions.protocolVersion
+            }
+        } else {
+            script = raw.hasSuffix(".mjs") ? raw : (raw as NSString).appendingPathComponent("sidecar.mjs")
+            guard fileExists(script) else {
+                return (nil, "\(envKey) is set but \(script) does not exist")
+            }
         }
-        let node = env[nodeEnvKey].flatMap { $0.isEmpty ? nil : $0 } ?? findExecutable("node")
-        guard let node else {
+        guard let node = AgentRuntimeHost.nodeBinary(env: env, findExecutable: findExecutable) else {
             return (nil, "\(envKey) is set but no `node` was found (set \(nodeEnvKey))")
         }
-        let claude = findExecutable("claude")
-        // Without the operator's `claude`, the SDK needs its own per-platform
-        // binary, which the documented `npm install --omit=optional` skips.
-        // Refuse here rather than fail on the first message.
-        if claude == nil && !bundledClaudeInstalled(sidecarDir: (script as NSString).deletingLastPathComponent,
-                                                    listDirectory: listDirectory) {
-            return (nil, "\(envKey) is set but no `claude` is on PATH and the SDK's bundled binary isn't installed "
-                + "(install Claude Code, or run `npm install` without --omit=optional)")
+        // The bundle is built without the SDK's per-platform Claude Code, so
+        // the operator's `claude` is the only one there is. Refuse here rather
+        // than fail on the first message.
+        guard let claude = findClaude() else {
+            return (nil, "\(envKey) is set but Claude Code (`claude`) was not found")
         }
-        return (AgentSDKSpikeConfig(sidecarScript: script, nodePath: node, claudePath: claude), nil)
-    }
-
-    /// The SDK's optional per-platform package (`@anthropic-ai/claude-agent-sdk-<os>-<arch>`).
-    static func bundledClaudeInstalled(sidecarDir: String, listDirectory: (String) -> [String]) -> Bool {
-        let scope = ((sidecarDir as NSString).appendingPathComponent("node_modules") as NSString)
-            .appendingPathComponent("@anthropic-ai")
-        return listDirectory(scope).contains { $0.hasPrefix("claude-agent-sdk-") }
+        return (AgentSDKSpikeConfig(
+            sidecarScript: script, nodePath: node, claudePath: claude, expectedProtocol: expectedProtocol), nil)
     }
 }
 
@@ -70,6 +85,9 @@ struct AgentSDKSidecarLaunch: Sendable, Equatable {
     var cwd: String
     /// The SDK conversation to continue (`--resume`), after a stop or crash.
     var resume: String?
+    /// The child's environment (`AgentRuntimeEnvironment`). Empty: the
+    /// login-shell environment alone. Never logged.
+    var environment: [String: String] = [:]
 }
 
 /// Output of a running sidecar, in order: its stdout lines, then its exit.
@@ -85,6 +103,8 @@ protocol AgentSDKSidecarHandle: Sendable {
     func stop()
     /// Wait until the process has exited, terminating it after `timeout`.
     func waitForExit(timeout: Duration) async
+    /// Kill it now: a sidecar crowd refused at the handshake gets no grace.
+    func forceStop()
 }
 
 /// Starts a sidecar. Injected so tests never spawn a process.
@@ -95,12 +115,15 @@ enum AgentSDKSpikeError: Error, LocalizedError, Equatable {
     case notRunning
     case notPending(String)
     case badCommand(String)
+    /// The sidecar failed the handshake and was killed.
+    case refused(String)
 
     var errorDescription: String? {
         switch self {
         case .notRunning: "The SDK conversation isn't running. Send a message to start it."
         case .notPending(let id): "Request \(id) isn't waiting for an answer any more."
         case .badCommand(let why): why
+        case .refused(let why): why
         }
     }
 }
@@ -149,13 +172,25 @@ actor AgentSDKSpike {
     private var reaper: Task<Void, Never>?
     static let exitWait: Duration = .seconds(8)
 
+    /// The handshake of a sidecar being started: crowd reads its first line
+    /// before sending it anything.
+    private enum Hello {
+        case waiting(generation: Int)
+        case accepted
+        case refused(String)
+    }
+    private var hellos: [UUID: Hello] = [:]
+    private let helloTimeout: Duration
+
     init(
         config: AgentSDKSpikeConfig?,
         launcher: @escaping AgentSDKSidecarLauncher,
-        push: @escaping @Sendable (String) async -> Void
+        push: @escaping @Sendable (String) async -> Void,
+        helloTimeout: Duration = AgentRuntimeHandshake.timeout
     ) {
         self.config = config
         self.launcher = launcher
+        self.helloTimeout = helloTimeout
         let (frames, pushes) = AsyncStream<String>.makeStream()
         self.pushes = pushes
         Task {
@@ -177,8 +212,11 @@ actor AgentSDKSpike {
             sdkSessionID: log.sdkSessionID, pending: log.pending.sorted(), reset: reset)
     }
 
-    /// One `sdk-chat-input` command. `cwd` is only used to start the sidecar.
-    func input(session: UUID, cwd: String, command: [String: JSONValue]) async throws {
+    /// One `sdk-chat-input` command. `cwd` and `environment` are only used to
+    /// start the sidecar.
+    func input(
+        session: UUID, cwd: String, environment: [String: String] = [:], command: [String: JSONValue]
+    ) async throws {
         guard enabled else { throw AgentSDKSpikeError.badCommand("The Agent SDK spike is off.") }
         let op = command["op"]?.stringValue ?? ""
         var line: [String: JSONValue] = ["op": .string(op)]
@@ -189,7 +227,7 @@ actor AgentSDKSpike {
                 throw AgentSDKSpikeError.badCommand("text required")
             }
             line["text"] = .string(text)
-            if handles[session] == nil { try await start(session: session, cwd: cwd) }
+            if handles[session] == nil { try await start(session: session, cwd: cwd, environment: environment) }
         case "respond":
             guard let id = command["request_id"]?.stringValue, !id.isEmpty else {
                 throw AgentSDKSpikeError.badCommand("request_id required")
@@ -220,7 +258,7 @@ actor AgentSDKSpike {
         try handle.send(Self.encode(.object(line)))
     }
 
-    private func start(session: UUID, cwd: String) async throws {
+    private func start(session: UUID, cwd: String, environment: [String: String]) async throws {
         // After End, the old sidecar may still be closing its `claude` (it
         // waits for the query to finish). Resuming the same SDK session before
         // it exits would put two CLIs on one transcript. `sdk-chat-input` is
@@ -230,14 +268,13 @@ actor AgentSDKSpike {
         }
         guard handles[session] == nil else { return }
         let resume = logs[session]?.sdkSessionID
-        let (handle, output) = try launcher(AgentSDKSidecarLaunch(sessionID: session, cwd: cwd, resume: resume))
+        let (handle, output) = try launcher(AgentSDKSidecarLaunch(
+            sessionID: session, cwd: cwd, resume: resume, environment: environment))
         let generation = (generations[session] ?? 0) + 1
         generations[session] = generation
         handles[session] = handle
+        hellos[session] = .waiting(generation: generation)
         logs[session, default: Log()].running = true
-        if let resume {
-            append(session, ["kind": .string("notice"), "text": .string("Resuming SDK conversation \(resume).")])
-        }
         Task { [weak self] in
             for await item in output {
                 guard let self else { return }
@@ -247,12 +284,74 @@ actor AgentSDKSpike {
                 }
             }
         }
+        try await awaitHello(session: session, generation: generation, handle: handle)
+        if let resume {
+            append(session, ["kind": .string("notice"), "text": .string("Resuming SDK conversation \(resume).")])
+        }
+    }
+
+    /// Wait for the sidecar's `hello`. Nothing is sent before it arrives; a
+    /// sidecar that speaks another protocol, says something else first, exits
+    /// or stays silent is killed and the start fails.
+    private func awaitHello(session: UUID, generation: Int, handle: AgentSDKSidecarHandle) async throws {
+        let deadline = ContinuousClock.now + helloTimeout
+        while true {
+            // Ended while we waited (the session closed): its lines are dropped,
+            // so no hello will come; `end` already stopped it and said so.
+            guard generations[session] == generation else {
+                hellos[session] = nil
+                throw AgentSDKSpikeError.notRunning
+            }
+            switch hellos[session] {
+            case .accepted?:
+                hellos[session] = nil
+                return
+            case .refused(let why)?:
+                refuse(session, generation: generation, handle: handle, reason: why)
+                throw AgentSDKSpikeError.refused(why)
+            case .waiting?, nil:
+                break
+            }
+            if ContinuousClock.now >= deadline {
+                let why = "The Agent SDK runtime didn't say hello within \(helloTimeout.components.seconds) s."
+                refuse(session, generation: generation, handle: handle, reason: why)
+                throw AgentSDKSpikeError.refused(why)
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func refuse(_ session: UUID, generation: Int, handle: AgentSDKSidecarHandle, reason: String) {
+        hellos[session] = nil
+        handle.forceStop()
+        CrowLog.info("[AgentSDKSpike] \(session.uuidString.prefix(8)) refused the sidecar: \(reason)")
+        if generations[session] == generation {
+            // Anything it still prints, and its exit, belong to no one now.
+            generations[session] = generation + 1
+            handles[session] = nil
+            logs[session, default: Log()].running = false
+            logs[session]?.pending.removeAll()
+        }
+        append(session, ["kind": .string("notice"), "text": .string(reason), "is_error": .bool(true)])
     }
 
     /// One stdout line from the sidecar.
     func ingest(session: UUID, generation: Int, line: String) {
-        guard generations[session] == generation,
-              let data = line.data(using: .utf8),
+        guard generations[session] == generation else { return }
+        // The first line is the handshake, not a chat event.
+        if case .waiting(let waiting)? = hellos[session], waiting == generation {
+            let expected = config?.expectedProtocol ?? AgentRuntimeBundle.protocolVersion
+            switch AgentRuntimeHandshake.check(firstLine: line, expectedProtocol: expected) {
+            case .accepted(let hello):
+                hellos[session] = .accepted
+                CrowLog.info("[AgentSDKSpike] \(session.uuidString.prefix(8)) hello: protocol \(hello.protocolVersion), "
+                    + "SDK \(hello.sdkVersion ?? "?"), Node \(hello.nodeVersion ?? "?")")
+            case .refused(let why):
+                hellos[session] = .refused(why)
+            }
+            return
+        }
+        guard let data = line.data(using: .utf8),
               case .object(var event)? = try? JSONDecoder().decode(JSONValue.self, from: data),
               let kind = event["kind"]?.stringValue else { return }
         var log = logs[session, default: Log()]
@@ -307,6 +406,11 @@ actor AgentSDKSpike {
 
     func exited(session: UUID, generation: Int, status: Int32) {
         guard generations[session] == generation else { return }
+        if case .waiting(let waiting)? = hellos[session], waiting == generation {
+            // `awaitHello` reports it and cleans up.
+            hellos[session] = .refused("The Agent SDK runtime exited (status \(status)) before it said hello.")
+            return
+        }
         stopping[session] = nil
         handles[session] = nil
         logs[session, default: Log()].running = false
@@ -394,7 +498,7 @@ final class AgentSDKLineSplitter: @unchecked Sendable {
     }
 }
 
-/// A `node sidecar.mjs` child. Stdout is split into lines and yielded in
+/// A `node agent-runtime.mjs` (or a source `sidecar.mjs`) child. Stdout is split into lines and yielded in
 /// order; the exit is yielded only after stdout reaches EOF, so no line is
 /// lost to a race with the termination handler.
 final class AgentSDKProcessSidecar: AgentSDKSidecarHandle, @unchecked Sendable {
@@ -412,8 +516,7 @@ final class AgentSDKProcessSidecar: AgentSDKSidecarHandle, @unchecked Sendable {
     }
 
     static func arguments(config: AgentSDKSpikeConfig, launch: AgentSDKSidecarLaunch) -> [String] {
-        var args = [config.sidecarScript, "--cwd", launch.cwd]
-        if let claude = config.claudePath { args += ["--claude", claude] }
+        var args = [config.sidecarScript, "--cwd", launch.cwd, "--claude", config.claudePath]
         if let resume = launch.resume { args += ["--resume", resume] }
         return args
     }
@@ -429,8 +532,9 @@ final class AgentSDKProcessSidecar: AgentSDKSidecarHandle, @unchecked Sendable {
         process.executableURL = URL(fileURLWithPath: config.nodePath)
         process.arguments = arguments(config: config, launch: launch)
         process.currentDirectoryURL = URL(fileURLWithPath: launch.cwd)
-        // The login-shell PATH, so the SDK finds what the terminal agent finds.
-        process.environment = ShellEnvironment.shared.env
+        // The terminal launch's environment (`AgentRuntimeEnvironment`): the
+        // login-shell PATH, the Crow session variables, OTEL and the gateway rule.
+        process.environment = launch.environment.isEmpty ? ShellEnvironment.shared.env : launch.environment
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
         process.standardInput = inPipe
         process.standardOutput = outPipe
@@ -485,6 +589,13 @@ final class AgentSDKProcessSidecar: AgentSDKSidecarHandle, @unchecked Sendable {
         // SIGPIPE is ignored daemon-wide (SocketServer.start), so a dead child
         // surfaces here as a thrown EPIPE rather than killing crowd.
         try stdin.write(contentsOf: Data((line + "\n").utf8))
+    }
+
+    func forceStop() {
+        lock.lock()
+        try? stdin.close()
+        lock.unlock()
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
     }
 
     func stop() {

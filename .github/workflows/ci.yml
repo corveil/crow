@@ -212,6 +212,30 @@ jobs:
           npm ci --no-audit --no-fund
           npm run test:ci
 
+      # The Agent SDK runtime sidecar ships inside crowd (crow#1615). Its tests
+      # run on the Node CI pins (22, above) and again on the floor crowd checks
+      # for at startup (18.14.0), so a dependency or syntax that needs a newer
+      # Node fails here instead of on an operator's host.
+      - name: Agent SDK runtime sidecar tests (Node 22)
+        working-directory: Packages/CrowDaemon/agent-runtime
+        run: |
+          npm ci --no-audit --no-fund --omit=optional
+          npm test
+
+      - name: build-agent-runtime licence / Mach-O checks
+        run: bash scripts/build-agent-runtime_test.sh
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '18.14.0'
+
+      - name: Agent SDK runtime sidecar tests (Node 18.14)
+        working-directory: Packages/CrowDaemon/agent-runtime
+        run: |
+          node --version
+          npm ci --no-audit --no-fund --omit=optional
+          npm test
+
   desktop:
     name: Desktop (Tauri) Build
     runs-on: macos-15
@@ -247,6 +271,12 @@ jobs:
           path: ~/Library/Caches/org.swift.swiftpm
           key: swift-build-macOS-${{ hashFiles('Package.swift', 'Packages/*/Package.swift') }}
           restore-keys: swift-build-macOS-
+
+      # package-release.sh bundles the Agent SDK runtime sidecar with
+      # `build-agent-runtime.sh --require`, which fails without npm (crow#1615).
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
 
       - name: Package release binaries (per-arch + lipo)
         env:

@@ -1,0 +1,20 @@
+{
+  "name": "crow-agent-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Crow's Agent SDK runtime sidecar (crow#1615): runs one Crow session's chat turns on the Claude Agent SDK and speaks NDJSON to crowd over stdio. scripts/build-agent-runtime.sh bundles it into crowd's resources.",
+  "type": "module",
+  "engines": {
+    "node": ">=18.14.0"
+  },
+  "scripts": {
+    "start": "node sidecar.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.332"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

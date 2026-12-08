@@ -327,6 +327,11 @@ struct ParityGateTests {
         // read, no mutation — but `find-` isn't `get-`/`list-` shaped, so the
         // heuristic presumes a write (CROW-1476).
         "find-session",
+        // `agent-runtime-status` reports whether the host can run the Agent SDK
+        // runtime — a read; `refresh` reruns the check but mutates nothing — but
+        // `-status` isn't `get-`/`list-` shaped, so the heuristic presumes a
+        // write (crow#1615).
+        "agent-runtime-status",
     ]
 
     /// `isWrite` is hand-set per row, deliberately, because a `get-`/`list-`
