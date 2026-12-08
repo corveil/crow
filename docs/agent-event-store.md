@@ -14,7 +14,7 @@ The store never reads or writes Claude's JSONL transcript. That stays the conver
 | The projection reducer (pure) | `Packages/CrowCore/Sources/CrowCore/AgentRuntime/AgentProjection.swift` |
 | crowd opens, prunes and closes it | `Packages/CrowDaemon/Sources/CrowDaemon/AgentEventStoreHost.swift` |
 
-crowd opens the file at startup when the SDK runtime is on (`crow agents set --sdk-runtime true`) or when an earlier run left the file behind, so a Crow that never turned the runtime on has no file. It closes the file before it exits or re-execs.
+crowd opens the file at startup when the SDK runtime is on (`crow agents set --sdk-runtime true`) or when an earlier run left the file behind, so a Crow that never turned the runtime on has no file. It closes the file before it exits or re-execs. The file, and its `-wal` and `-shm` files, are owner-only (0600), like `store.json`: they hold full tool inputs.
 
 On Linux, building `crowd` needs the SQLite headers (`apt install libsqlite3-dev`). macOS ships them in its SDK.
 
@@ -45,9 +45,11 @@ Every projection row holds its snapshot in `payload_json` and copies the fields 
 4. It folds every event into the projections with `AgentProjection.apply`. It loads only the rows the reducer reads: the status row, the rows the batch names, the active and latest turns, the pending requests and the active turn's open items. The reducer reads nothing else, so the projections come out the same however the events were batched.
 5. It moves the session's high-water mark.
 
-If anything fails, for example an event of another session or one with a newer contract version, the whole batch rolls back. After a commit, the stored events are published on `committedBatches()`. A rolled-back batch publishes nothing.
+If anything fails, for example an event of another session or one with a newer contract version, the whole batch rolls back. After a commit, the stored events are published on `committedBatches()`. A rolled-back batch publishes nothing. Each stream holds at most 256 unread batches (`bufferingNewest:`). A consumer that falls further behind loses the oldest, sees the gap in `session_seq`, and reads what it missed with `events(session:after:)`.
 
-`AgentEventBatcher` collects one session's events and commits a batch at 64 events, 1 MiB, or 100 ms after the batch's first event. Before it commits, it drops an item snapshot that a later snapshot of the same item replaces. It does so only when no other item, turn or request first appears between the two, so first-appearance order (and with it the ordinals) is kept. Its report lists every id the runner can stop resending: stored, already stored, or superseded.
+A runner's events must arrive in `runner_seq` order. Gaps are fine, because a runner replaying its journal skips snapshots a later one replaced. But a batch that failed must be appended again before anything later from its runner. The per-runner cursor is a high-water mark, the same one a reconnecting runner resumes after, so an event stored ahead of an earlier one would make that one look already stored when it is resent.
+
+`AgentEventBatcher` collects one session's events and commits a batch at 64 events, 1 MiB, or 100 ms after the batch's first event. Before it commits, it drops an item snapshot that a later snapshot of the same item replaces. It does so only when no other item, turn or request first appears between the two, so first-appearance order (and with it the ordinals) is kept. Its report lists every id the runner can stop resending: stored, already stored, or superseded. A commit that fails acks nothing and keeps its events. They go first in the next commit, at the next flush or a second later, so the batcher keeps to the ordering rule above.
 
 ## Reading
 

@@ -116,6 +116,29 @@ import Testing
         await reopened.close()
     }
 
+    /// The file holds full tool inputs, so it and its `-wal` and `-shm` files
+    /// are owner-only, like `store.json`, whatever the umask.
+    @Test func theDatabaseFilesAreOwnerOnly() async throws {
+        let dir = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func mode(_ path: String) throws -> Int {
+            try #require(FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int)
+        }
+        let store = try AgentEventStore(directory: dir)
+        try await store.append(session: Self.session, events: [AgentEventInput(eventID: "e", event: Self.delta(Self.session, "x"))])
+        for suffix in ["", "-wal", "-shm"] {
+            #expect(try mode(store.path + suffix) == 0o600, "agent-runtime.sqlite\(suffix)")
+        }
+        #expect(try mode(dir.path) == 0o700)
+        await store.close()
+
+        // A file an earlier run left readable is narrowed when it opens.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: store.path)
+        let reopened = try AgentEventStore(directory: dir)
+        #expect(try mode(reopened.path) == 0o600)
+        await reopened.close()
+    }
+
     @Test func refusesASchemaNewerThanThisBuild() throws {
         let dir = Self.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -354,6 +377,25 @@ import Testing
             #expect(batches.last?.status.runStatus == .waiting)
             #expect(batches.last?.status.pendingRequest?.requestID == "request:claude:toolu_01ApproveGit1")
         }
+    }
+
+    /// A consumer that stalls keeps only the newest batches; it finds the
+    /// gap by `session_seq` and reads what it missed from the store.
+    @Test func aStalledConsumerKeepsTheNewestBatchesAndReadsTheRestBack() async throws {
+        let store = try AgentEventStore.inMemory()
+        let batches = await store.committedBatches(bufferingNewest: 2)
+        for index in 1...4 {
+            try await store.append(
+                session: Self.session,
+                events: [AgentEventInput(eventID: "e\(index)", event: Self.delta(Self.session, "\(index)"))])
+        }
+        // What the stream will drop is still in the store.
+        let missed = try await store.events(session: Self.session, after: 0, limit: 2)
+        #expect(missed.events.map(\.sessionSeq) == [1, 2])
+        await store.close()
+        var received: [[Int64?]] = []
+        for await batch in batches { received.append(batch.events.map(\.sessionSeq)) }
+        #expect(received == [[3], [4]])
     }
 
     // MARK: - Projections

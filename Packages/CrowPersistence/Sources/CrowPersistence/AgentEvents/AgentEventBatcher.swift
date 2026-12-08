@@ -20,7 +20,8 @@ public struct AgentEventBatchReport: Sendable, Equatable {
 
     /// Every id the runner can stop resending: stored, already stored, or
     /// superseded by a later snapshot that was stored. Empty when the commit
-    /// failed, so nothing is acked and the runner resends it all.
+    /// failed: nothing is acked, and the batcher commits those events again,
+    /// ahead of anything newer.
     public var acknowledgedEventIDs: [String] {
         guard result != nil else { return [] }
         let acked = Set(storedEventIDs + duplicateEventIDs + supersededEventIDs)
@@ -38,16 +39,30 @@ public struct AgentEventBatchReport: Sendable, Equatable {
 /// so the order items, turns and requests first appear in (and so their
 /// ordinals) is kept. Batches commit one at a time, in order, and each
 /// commit's outcome goes to `report`, which acks the runner from it.
+///
+/// A commit that fails keeps its events. They go first in the next commit,
+/// which runs at the next flush or `retryDelay` later, whichever is sooner.
+/// So no event of a runner is ever stored after an earlier one that wasn't:
+/// the store's per-runner cursor and the runner's cumulative ack are both
+/// high-water marks, and a later event stored first would make the failed
+/// ones look already stored when the runner resends them.
 public actor AgentEventBatcher {
     public struct Limits: Sendable, Equatable {
         public var maxEvents: Int
         public var maxBytes: Int
         public var maxHold: Duration
+        /// How long after a failed commit its events are tried again when no
+        /// flush comes sooner.
+        public var retryDelay: Duration
 
-        public init(maxEvents: Int = 64, maxBytes: Int = 1_048_576, maxHold: Duration = .milliseconds(100)) {
+        public init(
+            maxEvents: Int = 64, maxBytes: Int = 1_048_576, maxHold: Duration = .milliseconds(100),
+            retryDelay: Duration = .seconds(1)
+        ) {
             self.maxEvents = maxEvents
             self.maxBytes = maxBytes
             self.maxHold = maxHold
+            self.retryDelay = retryDelay
         }
     }
 
@@ -68,6 +83,9 @@ public actor AgentEventBatcher {
     private var holdTask: Task<Void, Never>?
     /// The latest flush; the next waits for it, so batches commit in order.
     private var tail: Task<Void, Never>?
+    /// The events of a commit that failed, committed ahead of anything newer.
+    private var unstored: [AgentEventInput] = []
+    private var retryTask: Task<Void, Never>?
     private let encoder = JSONEncoder()
 
     /// A batcher that commits through `commit`. `sleep` waits out the hold;
@@ -114,8 +132,9 @@ public actor AgentEventBatcher {
         }
     }
 
-    /// Commits whatever is buffered now, and returns once it and every
-    /// earlier batch are committed and reported.
+    /// Commits whatever is buffered now, after the events of a commit that
+    /// failed, and returns once it and every earlier batch are committed (or
+    /// failed) and reported.
     public func flush() async {
         holdTask?.cancel()
         holdTask = nil
@@ -126,7 +145,6 @@ public actor AgentEventBatcher {
         let previous = tail
         let task = Task {
             await previous?.value
-            guard !batch.isEmpty else { return }
             await self.commitAndReport(batch)
         }
         tail = task
@@ -138,7 +156,12 @@ public actor AgentEventBatcher {
         await flush()
     }
 
-    private func commitAndReport(_ batch: [AgentEventInput]) async {
+    private func commitAndReport(_ added: [AgentEventInput]) async {
+        let batch = unstored + added
+        unstored = []
+        guard !batch.isEmpty else { return }
+        retryTask?.cancel()
+        retryTask = nil
         let (kept, dropped) = Self.droppingSupersededSnapshots(batch)
         var outcome = AgentEventBatchReport(
             sessionID: sessionID, eventIDs: batch.map(\.eventID), storedEventIDs: [],
@@ -150,8 +173,25 @@ public actor AgentEventBatcher {
             outcome.duplicateEventIDs = result.duplicateEventIDs
         } catch {
             outcome.error = String(describing: error)
+            unstored = batch
+            scheduleRetry()
         }
         await report(outcome)
+    }
+
+    private func scheduleRetry() {
+        let delay = limits.retryDelay
+        let sleep = self.sleep
+        retryTask = Task { [weak self] in
+            do { try await sleep(delay) } catch { return }
+            guard !Task.isCancelled else { return }
+            await self?.retryUnstored()
+        }
+    }
+
+    private func retryUnstored() async {
+        guard !unstored.isEmpty else { return }
+        await flush()
     }
 
     // MARK: - Superseded snapshots

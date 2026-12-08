@@ -64,8 +64,10 @@ public actor AgentEventStore {
             Self.trapIfOpeningLivePathUnderTests()
             dir = AppSupportDirectory.url
         }
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let path = dir.appendingPathComponent(Self.fileName).path
+        Self.restrictToOwner(path)
         self.path = path
         self.retention = retention
         self.now = now
@@ -97,6 +99,20 @@ public actor AgentEventStore {
         }
     }
 
+    /// The database holds full tool inputs (file contents, command lines), so
+    /// it is owner-only, like `store.json`. SQLite gives the `-wal` and `-shm`
+    /// files the database file's mode, so creating that file 0600 before
+    /// SQLite opens it covers them; files an earlier run left are narrowed.
+    private static func restrictToOwner(_ path: String) {
+        let files = FileManager.default
+        if !files.fileExists(atPath: path) {
+            files.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        for file in [path, path + "-wal", path + "-shm"] where files.fileExists(atPath: file) {
+            try? files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
+        }
+    }
+
     private static func trapIfOpeningLivePathUnderTests() {
         guard JSONStore.isRunningUnderTests() else { return }
         fatalError("""
@@ -124,11 +140,16 @@ public actor AgentEventStore {
     // MARK: - Committed batches
 
     /// A stream of every batch committed from now on, for any number of
-    /// consumers. It buffers without limit, so a consumer never misses a
-    /// batch; it ends when the store closes.
-    public func committedBatches() -> AsyncStream<AgentCommittedBatch> {
+    /// consumers; it ends when the store closes.
+    ///
+    /// Each stream holds at most `bufferingNewest` batches its consumer hasn't
+    /// read, so a consumer that stalls can't grow crowd's memory without end.
+    /// One that falls further behind loses the oldest. It sees the gap in a
+    /// session's `session_seq` and reads what it missed with
+    /// `events(session:after:)`.
+    public func committedBatches(bufferingNewest limit: Int = 256) -> AsyncStream<AgentCommittedBatch> {
         let (stream, continuation) = AsyncStream.makeStream(
-            of: AgentCommittedBatch.self, bufferingPolicy: .unbounded)
+            of: AgentCommittedBatch.self, bufferingPolicy: .bufferingNewest(max(1, limit)))
         guard db != nil else {
             continuation.finish()
             return stream
@@ -163,6 +184,13 @@ public actor AgentEventStore {
     /// `session_seq`, every event is applied to the projections, and the
     /// stream marks move. An event of another session, or one with a newer
     /// contract version, fails the batch, and a failure rolls back all of it.
+    ///
+    /// A runner's events must come in `runner_seq` order. Gaps are fine: a
+    /// runner replaying its journal skips snapshots a later one replaced. But
+    /// a batch that failed must be appended again before anything later from
+    /// its runner. The per-runner cursor is a high-water mark, so an event
+    /// stored ahead of an earlier one would make that one a duplicate when it
+    /// is resent. `AgentEventBatcher` keeps to this.
     @discardableResult
     public func append(
         session: UUID, events inputs: [AgentEventInput], command: AgentCommand? = nil
@@ -470,7 +498,8 @@ public actor AgentEventStore {
     }
 
     /// The id of the newest event stored from `runnerID`, so a reattaching
-    /// runner resends only what came after it. It survives pruning.
+    /// runner resends only what came after it. It survives pruning. Nothing
+    /// before it is missing, as long as appends keep `append`'s ordering rule.
     public func lastEventID(runnerID: String) throws -> String? {
         try withDB { db in
             try db.first(

@@ -107,10 +107,7 @@ import Testing
 
         func commit(_ batch: [AgentEventInput]) throws -> AgentAppendResult {
             commits.append(batch.map(\.eventID))
-            if failNext {
-                failNext = false
-                throw AgentEventStoreError.closed
-            }
+            try failIfAsked()
             return AgentAppendResult(
                 sessionID: AgentEventStoreBatcherTests.session,
                 stored: batch.map { AgentStoredEvent(eventID: $0.eventID, event: $0.event) },
@@ -125,6 +122,13 @@ import Testing
         func wakeSleepers() {
             for sleeper in sleepers { sleeper.resume() }
             sleepers.removeAll()
+        }
+
+        func failIfAsked() throws {
+            if failNext {
+                failNext = false
+                throw AgentEventStoreError.closed
+            }
         }
 
         func setFailNext() { failNext = true }
@@ -201,6 +205,63 @@ import Testing
         #expect(failed.error != nil)
         #expect(failed.acknowledgedEventIDs.isEmpty)
         await harness.wakeSleepers()
+    }
+
+    /// A failed batch keeps its events, and they commit ahead of the next
+    /// batch. Otherwise the next batch would move the runner's cursor past
+    /// them, and the runner's resend would come back as duplicates, acked but
+    /// never stored.
+    @Test func aFailedBatchCommitsAheadOfTheNextAndIsNeverAckedAsADuplicate() async throws {
+        let store = try AgentEventStore.inMemory()
+        let harness = Harness()
+        let batcher = AgentEventBatcher(
+            sessionID: Self.session, limits: .init(maxEvents: 2),
+            sleep: { _ in await harness.sleep() },
+            commit: { inputs in
+                try await harness.failIfAsked()
+                return try await store.append(session: Self.session, events: inputs)
+            },
+            report: { await harness.record($0) })
+        let inputs = (1...4).map { Self.delta("a", "\($0)", seq: Int64($0)) }
+
+        await harness.setFailNext()
+        for input in inputs.prefix(2) { await batcher.add(input) }
+        let failed = try #require(await harness.reports.last)
+        #expect(failed.error != nil)
+        #expect(failed.acknowledgedEventIDs.isEmpty)
+
+        for input in inputs.suffix(2) { await batcher.add(input) }
+        let next = try #require(await harness.reports.last)
+        #expect(next.eventIDs == ["r:1", "r:2", "r:3", "r:4"])
+        #expect(next.storedEventIDs == ["r:1", "r:2", "r:3", "r:4"])
+        #expect(next.acknowledgedEventIDs == ["r:1", "r:2", "r:3", "r:4"])
+
+        // The runner's resend of everything is now truly duplicate.
+        let resend = try await store.append(session: Self.session, events: inputs)
+        #expect(resend.stored.isEmpty)
+        #expect(resend.duplicateEventIDs == ["r:1", "r:2", "r:3", "r:4"])
+        let stored = try await store.events(session: Self.session).events
+        #expect(stored.map(\.runnerSeq) == [1, 2, 3, 4])
+        #expect(try await store.lastEventID(runnerID: "r") == "r:4")
+        await harness.wakeSleepers()
+    }
+
+    /// With nothing newer to flush, a failed batch is tried again after
+    /// `retryDelay`.
+    @Test func aFailedBatchIsRetriedAfterTheRetryDelay() async throws {
+        let harness = Harness()
+        let batcher = Self.batcher(harness)
+        await harness.setFailNext()
+        await batcher.add(Self.delta("a", "x", seq: 1))
+        await batcher.flush()
+        #expect(await harness.reports.last?.error != nil)
+        // The cancelled hold's sleep and the retry's.
+        try await Self.waitUntil { await harness.sleeperCount == 2 }
+        #expect(await harness.reportCount == 1)
+        await harness.wakeSleepers()
+        try await Self.waitUntil { await harness.reportCount == 2 }
+        #expect(await harness.commits == [["r:1"], ["r:1"]])
+        #expect(await harness.reports.last?.acknowledgedEventIDs == ["r:1"])
     }
 
     @Test func batchesCommitInOrder() async throws {
