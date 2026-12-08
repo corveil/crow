@@ -96,6 +96,12 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// `{"review": "codex"}` — Swift's default `JSONEncoder` only treats
     /// dictionaries with `String`/`Int` keys as JSON objects.
     public var agentsByKind: [String: AgentKind]
+    /// The SDK runtime flag (#1614): a global opt-in, then the runtime new
+    /// sessions of each kind get while it is on. Off by default, and nothing
+    /// launches on the SDK while it is off. Read by `crow agents list`, written
+    /// by `crow agents set --sdk-runtime/--work-runtime`. See
+    /// ``SDKRuntimeSettings``.
+    public var sdkRuntime: SDKRuntimeSettings
     /// Optional AI gateway for the Manager session's `claude` launch. The
     /// Manager sits at `devRoot` and isn't bound to a single workspace, so it
     /// has its own gateway rather than inheriting any one workspace's. When nil,
@@ -240,6 +246,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         jobs: [JobConfig] = [],
         defaultAgentKind: AgentKind = .claudeCode,
         agentsByKind: [String: AgentKind] = [:],
+        sdkRuntime: SDKRuntimeSettings = SDKRuntimeSettings(),
         managerGateway: WorkspaceGateway? = nil,
         jiraCredential: JiraCredential? = nil,
         webAuth: WebAuthConfig? = nil,
@@ -275,6 +282,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.jobs = jobs
         self.defaultAgentKind = defaultAgentKind
         self.agentsByKind = agentsByKind
+        self.sdkRuntime = sdkRuntime
         self.managerGateway = managerGateway
         self.jiraCredential = jiraCredential
         self.webAuth = webAuth
@@ -324,6 +332,10 @@ public struct AppConfig: Codable, Sendable, Equatable {
         jobs = try container.decodeIfPresent([JobConfig].self, forKey: .jobs) ?? []
         defaultAgentKind = try container.decodeIfPresent(AgentKind.self, forKey: .defaultAgentKind) ?? .claudeCode
         agentsByKind = try container.decodeIfPresent([String: AgentKind].self, forKey: .agentsByKind) ?? [:]
+        // `try?`: even a wrong-typed block (`"sdkRuntime": true`) must not fail
+        // the whole config. `SDKRuntimeSettings` tolerates bad contents itself.
+        sdkRuntime = (try? container.decodeIfPresent(SDKRuntimeSettings.self, forKey: .sdkRuntime))
+            ?? SDKRuntimeSettings()
         managerGateway = try container.decodeIfPresent(WorkspaceGateway.self, forKey: .managerGateway)
         if let cred = try container.decodeIfPresent(JiraCredential.self, forKey: .jiraCredential) {
             jiraCredential = cred
@@ -369,7 +381,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, cleanup, versionUpdate, jobs, defaultAgentKind, agentsByKind, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin
+        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, cleanup, versionUpdate, jobs, defaultAgentKind, agentsByKind, sdkRuntime, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin
     }
 
     /// Resolve the agent that should drive a newly-created session of the

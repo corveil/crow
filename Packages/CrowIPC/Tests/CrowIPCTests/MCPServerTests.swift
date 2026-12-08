@@ -251,6 +251,26 @@ struct MCPServerTests {
         #expect(content?["text"]?.stringValue?.contains("\"total\"") == true)
     }
 
+    /// #1614: a session row hands the model how its agent runs.
+    @Test("list_sessions rows carry agent_runtime")
+    func listSessionsCarriesAgentRuntime() async throws {
+        let row: JSONValue = .object([
+            "id": .string("A"), "name": .string("sdk-one"), "status": .string("active"),
+            "kind": .string("work"), "agent_kind": .string("claude-code"),
+            "agent_runtime": .string("sdk"), "agent_display_name": .string("Claude Code"),
+        ])
+        let spy = InvokeSpy(responses: ["list-sessions": ["sessions": .array([row])]])
+        let result = try result(await send(
+            "tools/call",
+            params: ["name": .string("list_sessions"), "arguments": .object([:])],
+            invoke: spy.invoke))
+        let session = try #require(
+            result["structuredContent"]?.objectValue?["sessions"]?.arrayValue?.first?.objectValue)
+        #expect(session["agent_runtime"] == .string("sdk"))
+        // Still trimmed to the summary fields: the browser-only label is dropped.
+        #expect(session["agent_display_name"] == nil)
+    }
+
     @Test("A downed daemon is a tool execution error, not a dropped connection")
     func daemonDownIsRecoverable() async throws {
         let spy = InvokeSpy(failure: DaemonDown())

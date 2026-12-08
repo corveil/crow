@@ -607,13 +607,19 @@ func makeSettingsHandlers(
                 let defaultKind = try AgentsRPC.decodeDefaultAgentKind(params, available: available)
                 let setting = try AgentsRPC.decodeByKind(params, available: available)
                 let clearing = try AgentsRPC.decodeClear(params)
+                // The SDK runtime flag (#1614). Either key alone is something to set.
+                let sdkEnabled = try AgentsRPC.decodeSDKRuntimeEnabled(params)
+                let sdkByKind = try AgentsRPC.decodeSDKRuntimeByKind(params)
                 // Conflict before emptiness: a call carrying both a value and a
                 // clear for the same role passes the emptiness check, so the
                 // generic message would bury the actual mistake.
                 try AgentsRPC.validateNoClearConflict(setting: setting, clearing: clearing)
-                guard defaultKind != nil || !setting.isEmpty || !clearing.isEmpty else {
+                guard defaultKind != nil || !setting.isEmpty || !clearing.isEmpty
+                    || sdkEnabled != nil || !sdkByKind.isEmpty
+                else {
                     throw RPCError.invalidParams(
-                        "Nothing to set — provide at least one of default_agent_kind, by_kind, clear.")
+                        "Nothing to set — provide at least one of default_agent_kind, by_kind, clear, "
+                            + "sdk_runtime_enabled, sdk_runtime_by_kind.")
                 }
                 // Every decode above throws before `mutateConfig` is entered, so a
                 // rejected kind or role leaves config.json untouched — no lock
@@ -622,6 +628,8 @@ func makeSettingsHandlers(
                     if let defaultKind { config.defaultAgentKind = defaultKind }
                     AgentsRPC.applyByKind(
                         &config.agentsByKind, setting: setting, clearing: clearing)
+                    AgentsRPC.applySDKRuntime(
+                        &config.sdkRuntime, enabled: sdkEnabled, byKind: sdkByKind)
                     return config
                 }
                 return [

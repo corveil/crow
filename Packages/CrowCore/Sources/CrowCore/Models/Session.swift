@@ -7,6 +7,10 @@ public struct Session: Identifiable, Codable, Sendable {
     public var status: SessionStatus
     public var kind: SessionKind
     public var agentKind: AgentKind
+    // How the agent runs: in a terminal (every session so far) or on the Agent
+    // SDK (#1612). Defaults to `.terminal`; legacy rows and unknown values
+    // decode as `.terminal`. Nothing writes `.sdk` yet (#1622, #1624).
+    public var agentRuntime: AgentRuntime
     public var ticketURL: String?
     public var ticketTitle: String?
     public var ticketNumber: Int?
@@ -313,6 +317,7 @@ public struct Session: Identifiable, Codable, Sendable {
         status: SessionStatus = .active,
         kind: SessionKind = .work,
         agentKind: AgentKind = .claudeCode,
+        agentRuntime: AgentRuntime = .terminal,
         ticketURL: String? = nil,
         ticketTitle: String? = nil,
         ticketNumber: Int? = nil,
@@ -342,6 +347,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.status = status
         self.kind = kind
         self.agentKind = agentKind
+        self.agentRuntime = agentRuntime
         self.ticketURL = ticketURL
         self.ticketTitle = ticketTitle
         self.ticketNumber = ticketNumber
@@ -391,6 +397,8 @@ public struct Session: Identifiable, Codable, Sendable {
         status = try container.decode(SessionStatus.self, forKey: .status)
         kind = try container.decodeIfPresent(SessionKind.self, forKey: .kind) ?? .work
         agentKind = try container.decodeIfPresent(AgentKind.self, forKey: .agentKind) ?? .claudeCode
+        // `AgentRuntime` maps an unknown value to `.terminal` itself.
+        agentRuntime = try container.decodeIfPresent(AgentRuntime.self, forKey: .agentRuntime) ?? .terminal
         ticketURL = try container.decodeIfPresent(String.self, forKey: .ticketURL)
         ticketTitle = try container.decodeIfPresent(String.self, forKey: .ticketTitle)
         ticketNumber = try container.decodeIfPresent(Int.self, forKey: .ticketNumber)

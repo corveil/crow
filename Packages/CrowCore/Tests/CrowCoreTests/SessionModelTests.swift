@@ -320,6 +320,46 @@ import Testing
     #expect(session.isExplore == false)
 }
 
+// MARK: - Agent runtime (#1614)
+
+@Test func sessionDefaultsAgentRuntimeToTerminal() {
+    #expect(Session(name: "work").agentRuntime == .terminal)
+}
+
+@Test func sessionRoundTripsAgentRuntime() throws {
+    let session = Session(name: "sdk-one", agentRuntime: .sdk)
+    let data = try JSONEncoder().encode(session)
+    let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(object["agentRuntime"] as? String == "sdk")
+    let decoded = try JSONDecoder().decode(Session.self, from: data)
+    #expect(decoded.agentRuntime == .sdk)
+}
+
+/// A `sessions.json` written before the field existed loads every session as a
+/// terminal session, and a value from a newer build loads as one too.
+@Test func sessionDecodesMissingOrUnknownAgentRuntimeAsTerminal() throws {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime]
+    let dateStr = formatter.string(from: Date())
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    for runtime: Any? in [nil, "rocket", 42, NSNull()] {
+        var json: [String: Any] = [
+            "id": UUID().uuidString,
+            "name": "legacy",
+            "status": "active",
+            "kind": "work",
+            "createdAt": dateStr,
+            "updatedAt": dateStr,
+        ]
+        if let runtime { json["agentRuntime"] = runtime }
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let session = try decoder.decode(Session.self, from: data)
+        #expect(session.agentRuntime == .terminal, "\(String(describing: runtime))")
+        #expect(session.name == "legacy")
+    }
+}
+
 // MARK: - Ticket Badge Label (CROW-463)
 
 @Test func ticketBadgeLabelGitHubUsesNumber() {

@@ -48,6 +48,7 @@
       body.appendChild(S.textField('Default agent', S.cfg, 'defaultAgentKind',
         { readonly: true, help: 'Agent list unavailable — is crowd running?' }));
     }
+    renderSdkRuntime(body);
 
     body.appendChild(S.group('Corveil CLI'));
     // The corveil binary is an absolute local path executed at agent launch, so
@@ -121,6 +122,71 @@
     body.appendChild(S.textField('Max upload size (bytes)', S.cfg.logSync, 'maxUploadBytes',
       { number: true, type: 'number', help: 'Per-transcript upload cap, measured after gzip compression (default 8388608, Corveil’s limit). Transcripts still larger once compressed are truncated and flagged.' }));
   }
+
+  // ---- SDK runtime flag (#1614) --------------------------------------------
+  //
+  // Two layers: the global opt-in (sdkRuntime.enabled), then the runtime new
+  // coding sessions get while it is on (sdkRuntime.byKind.work). Lives in the
+  // Agent group, apart from the Chat view, which only changes how a terminal
+  // session's transcript is shown. Saved with the rest of the config through
+  // set-config; `crow agents set --sdk-runtime / --work-runtime` writes the same
+  // fields.
+
+  // The rendered controls, so syncSdkRuntime can update them in place.
+  let sdkToggle = null;
+  let sdkWorkSelect = null;
+
+  // A config block as Swift might send it, or as a hand edit left it, reduced to
+  // the two values the controls show. Anything unexpected reads as off/terminal.
+  function normalizeSdkRuntime(block) {
+    const src = (block && typeof block === 'object') ? block : {};
+    const byKind = (src.byKind && typeof src.byKind === 'object' && !Array.isArray(src.byKind))
+      ? src.byKind : {};
+    return { enabled: src.enabled === true, byKind };
+  }
+
+  function renderSdkRuntime(body) {
+    const fresh = normalizeSdkRuntime(S.cfg.sdkRuntime);
+    const rt = S.cfg.sdkRuntime = Object.assign(S.cfg.sdkRuntime || {}, fresh);
+    const toggle = S.toggleField('Run sessions on the Agent SDK (experimental)', rt, 'enabled',
+      'Off by default. While off, every session runs its agent in a terminal. Turn it on to pick a runtime per session kind below. Separate from the Chat view. CLI: crow agents set --sdk-runtime true|false.');
+    const select = S.selectField('New coding sessions run in', rt.byKind, 'work', [
+      ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
+    ], { help: 'Applies to new coding sessions while the toggle above is on. Reviews, scheduled jobs and the Manager run in a terminal for now. CLI: crow agents set --work-runtime terminal|sdk.' });
+    sdkToggle = toggle.querySelector('input');
+    sdkWorkSelect = select.querySelector('select');
+    sdkToggle.classList.add('st-sdk-runtime-toggle');
+    sdkWorkSelect.classList.add('st-sdk-runtime-work');
+    // An absent byKind.work means Terminal; show it as such.
+    sdkWorkSelect.value = rt.byKind.work === 'sdk' ? 'sdk' : 'terminal';
+    sdkWorkSelect.disabled = !rt.enabled;
+    const onToggle = sdkToggle.onchange;
+    const sel = sdkWorkSelect;
+    sdkToggle.onchange = () => { onToggle(); sel.disabled = !rt.enabled; };
+    body.appendChild(toggle);
+    body.appendChild(select);
+  }
+
+  // Called by loadUIConfig (rpc.js) on every config load, including the
+  // `configReloaded` push a CLI write triggers. Refreshes the open modal's copy
+  // of sdkRuntime and its controls, so `crow agents set --sdk-runtime` shows
+  // here within the ~2 s poll. Skipped while Settings has unsaved edits: the
+  // working copy is what the user is about to save. Values are updated in place
+  // because the controls' handlers hold these objects.
+  T.syncSdkRuntime = function (block) {
+    if (!window.CrowSettings || !S.backdrop || !S.cfg || S.dirty) return;
+    const fresh = normalizeSdkRuntime(block);
+    const rt = S.cfg.sdkRuntime = S.cfg.sdkRuntime || {};
+    rt.enabled = fresh.enabled;
+    rt.byKind = (rt.byKind && typeof rt.byKind === 'object') ? rt.byKind : {};
+    for (const k of Object.keys(rt.byKind)) delete rt.byKind[k];
+    Object.assign(rt.byKind, fresh.byKind);
+    if (sdkToggle && sdkToggle.isConnected) sdkToggle.checked = rt.enabled;
+    if (sdkWorkSelect && sdkWorkSelect.isConnected) {
+      sdkWorkSelect.value = rt.byKind.work === 'sdk' ? 'sdk' : 'terminal';
+      sdkWorkSelect.disabled = !rt.enabled;
+    }
+  };
 
   // Local to this browser (localStorage). Not part of the daemon config, so it
   // applies immediately and does not mark Settings dirty.

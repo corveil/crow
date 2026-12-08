@@ -20,7 +20,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow add-worktree`](#crow-add-worktree) | Register a worktree for a session |
 | [`crow agents`](#crow-agents) | Show and change which coding agent Crow launches |
 | [`crow agents list`](#crow-agents-list) | Show known agents, the configured default, and the agent each role resolves to |
-| [`crow agents set`](#crow-agents-set) | Change the default agent or a per-role override |
+| [`crow agents set`](#crow-agents-set) | Change the default agent, a per-role override, or the SDK runtime flag |
 | [`crow attribution`](#crow-attribution) | Print the Crow footer line for a review or an authored artifact |
 | [`crow automation`](#crow-automation) | View or change the automation settings |
 | [`crow automation get`](#crow-automation-get) | Show the current automation settings |
@@ -267,6 +267,8 @@ Resolution is agentsByKind[<role>] falling back to defaultAgentKind. The four ro
 
 Only agents whose CLI binary crowd found at startup can be selected — run `crow agents list` for the set. Changes apply within about one board poll; no restart.
 
+The SDK runtime flag (experimental, off by default) decides whether new sessions run their agent in a terminal or on the Agent SDK: --sdk-runtime turns it on or off, --work-runtime picks the runtime for new coding sessions while it is on.
+
 Subcommands: [`list`](#crow-agents-list), [`set`](#crow-agents-set).
 
 ---
@@ -283,17 +285,21 @@ crow agents list
 
 `config_readable` is false when config.json exists but could not be decoded — the values shown are then defaults, not your settings.
 
+`sdk_runtime` is the SDK runtime flag: `enabled`, the stored `by_kind`, and `effective`, the runtime (`terminal` or `sdk`) a new session of each role would get. Every role is `terminal` while the flag is off.
+
 ---
 
 ## `crow agents set`
 
-Change the default agent or a per-role override.
+Change the default agent, a per-role override, or the SDK runtime flag.
 
 ```
-crow agents set [--default <default>] [--work <work>] [--review <review>] [--job <job>] [--manager <manager>] [--clear <clear> ...]
+crow agents set [--default <default>] [--work <work>] [--review <review>] [--job <job>] [--manager <manager>] [--clear <clear> ...] [--sdk-runtime <sdk-runtime>] [--work-runtime <work-runtime>]
 ```
 
 Only the flags you pass change; at least one is required.
+
+--sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on. Only coding sessions can run on the SDK in this release.
 
 --clear <role> removes that role's override so the role falls back to the default; repeat the flag per role. Setting and clearing the same role in one call is rejected.
 
@@ -307,6 +313,8 @@ An agent kind that is not currently available is rejected and nothing is written
 | `--job` | `<job>` | no | Agent for scheduled-job sessions |
 | `--manager` | `<manager>` | no | Agent for the Manager session |
 | `--clear` | `<clear>` _(repeatable)_ | no | Role whose override to remove, falling back to the default (repeatable). Values: `work`, `review`, `job`, `manager`. |
+| `--sdk-runtime` | `<sdk-runtime>` | no | Turn the experimental SDK runtime flag on or off (true\|false) |
+| `--work-runtime` | `<work-runtime>` | no | Runtime for new coding sessions while the SDK runtime flag is on. Values: `terminal`, `sdk`. |
 
 ---
 

@@ -10,10 +10,15 @@ import Foundation
 /// own copy of the role list.
 extension SessionKind: @retroactive ExpressibleByArgument {}
 
+/// Same for `--work-runtime`: `terminal|sdk` come from the model enum, and a
+/// typo is rejected by the parser with the valid values listed (#1614).
+extension AgentRuntime: @retroactive ExpressibleByArgument {}
+
 /// Parent command for agent selection: `crow agents <subcommand>`.
 ///
-/// Reads and writes `AppConfig.defaultAgentKind` + `AppConfig.agentsByKind` — the
-/// same fields the web Settings → General "Agent" group edits — over the daemon's
+/// Reads and writes `AppConfig.defaultAgentKind` + `AppConfig.agentsByKind`, and
+/// the SDK runtime flag `AppConfig.sdkRuntime` (#1614) — the same fields the web
+/// Settings → General "Agent" group edits — over the daemon's
 /// RPC socket, so the change lands under the shared config lock and an open web
 /// tab picks it up within a couple of seconds (CROW-811).
 public struct Agents: ParsableCommand {
@@ -28,6 +33,11 @@ public struct Agents: ParsableCommand {
         Only agents whose CLI binary crowd found at startup can be selected — run \
         `crow agents list` for the set. Changes apply within about one board poll; \
         no restart.
+
+        The SDK runtime flag (experimental, off by default) decides whether new \
+        sessions run their agent in a terminal or on the Agent SDK: \
+        --sdk-runtime turns it on or off, --work-runtime picks the runtime for \
+        new coding sessions while it is on.
         """,
         subcommands: [AgentsList.self, AgentsSet.self]
     )
@@ -48,6 +58,10 @@ public struct AgentsList: ParsableCommand {
 
         `config_readable` is false when config.json exists but could not be \
         decoded — the values shown are then defaults, not your settings.
+
+        `sdk_runtime` is the SDK runtime flag: `enabled`, the stored `by_kind`, \
+        and `effective`, the runtime (`terminal` or `sdk`) a new session of each \
+        role would get. Every role is `terminal` while the flag is off.
         """
     )
 
@@ -63,9 +77,14 @@ public struct AgentsList: ParsableCommand {
 public struct AgentsSet: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "set",
-        abstract: "Change the default agent or a per-role override",
+        abstract: "Change the default agent, a per-role override, or the SDK runtime flag",
         discussion: """
         Only the flags you pass change; at least one is required.
+
+        --sdk-runtime true|false is the global SDK runtime opt-in (experimental, \
+        off by default). --work-runtime terminal|sdk is the runtime new coding \
+        sessions get while it is on. Only coding sessions can run on the SDK in \
+        this release.
 
         --clear <role> removes that role's override so the role falls back to the \
         default; repeat the flag per role. Setting and clearing the same role in \
@@ -95,6 +114,16 @@ public struct AgentsSet: ParsableCommand {
         name: .long, parsing: .singleValue,
         help: "Role whose override to remove, falling back to the default (repeatable)")
     var clear: [SessionKind] = []
+
+    @Option(
+        name: .customLong("sdk-runtime"),
+        help: "Turn the experimental SDK runtime flag on or off (true|false)")
+    var sdkRuntime: Bool?
+
+    @Option(
+        name: .customLong("work-runtime"),
+        help: "Runtime for new coding sessions while the SDK runtime flag is on")
+    var workRuntime: AgentRuntime?
 
     public init() {}
 
@@ -131,9 +160,12 @@ public struct AgentsSet: ParsableCommand {
                     + conflicts.map { "--\($0) conflicts with --clear \($0)" }
                         .joined(separator: ", ") + ".")
         }
-        guard defaultAgent != nil || !overrides.isEmpty || !clear.isEmpty else {
+        guard defaultAgent != nil || !overrides.isEmpty || !clear.isEmpty
+            || sdkRuntime != nil || workRuntime != nil
+        else {
             throw ValidationError(
-                "Nothing to set — provide --default, one of --work/--review/--job/--manager, or --clear <role>.")
+                "Nothing to set — provide --default, one of --work/--review/--job/--manager, "
+                    + "--clear <role>, --sdk-runtime or --work-runtime.")
         }
         // A blank kind would reach the daemon as "" and come back as "'' is not an
         // available agent", which points at the wrong thing. Deliberately NOT
@@ -167,6 +199,10 @@ public struct AgentsSet: ParsableCommand {
             let unique = Set(clear)
             params["clear"] = .array(
                 SessionKind.allCases.filter(unique.contains).map { .string($0.rawValue) })
+        }
+        if let sdkRuntime { params["sdk_runtime_enabled"] = .bool(sdkRuntime) }
+        if let workRuntime {
+            params["sdk_runtime_by_kind"] = .object([SessionKind.work.rawValue: .string(workRuntime.rawValue)])
         }
         return params
     }

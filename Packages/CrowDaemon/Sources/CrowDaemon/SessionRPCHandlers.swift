@@ -130,6 +130,8 @@ func makeSessionHandlers(
                         // agent…" item on this flag. Additive; older clients ignore it.
                         "is_primary_manager": .bool(session.id == AppState.managerSessionID),
                         "agent_kind": .string(session.agentKind.rawValue),
+                        // `terminal` or `sdk` (#1614). Additive; older clients ignore it.
+                        "agent_runtime": .string(session.agentRuntime.rawValue),
                         "agent_display_name": .string(CrowAttribution.agentDisplayName(for: session.agentKind)),
                         "locked": .bool(session.locked),
                         // The MCP write opt-out (CROW-1562); the web session

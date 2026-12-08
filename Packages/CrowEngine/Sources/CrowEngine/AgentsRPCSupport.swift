@@ -3,8 +3,9 @@ import CrowIPC
 import Foundation
 
 /// Pure decode/encode helpers for the `agents-*` RPC handlers behind
-/// `crow agents` (CROW-811) — `AppConfig.defaultAgentKind` and
-/// `AppConfig.agentsByKind`, the Settings → General "Agent" group.
+/// `crow agents` (CROW-811) — `AppConfig.defaultAgentKind`,
+/// `AppConfig.agentsByKind` and `AppConfig.sdkRuntime` (#1614), the Settings →
+/// General "Agent" group.
 ///
 /// Same contract as `SettingsRPC` / `NotificationRPC`: no socket, no disk, and
 /// crucially no `AgentRegistry`, so every gate below is a pure function of its
@@ -232,6 +233,68 @@ public enum AgentsRPC {
         }
     }
 
+    // MARK: - SDK runtime (#1614)
+
+    /// - Returns: `nil` when the key is absent or null ("leave unchanged").
+    /// - Throws: `RPCError.invalidParams` when present but not a Bool. A string
+    ///   `"true"` is rejected rather than coerced, like every other typed param.
+    public static func decodeSDKRuntimeEnabled(
+        _ params: [String: JSONValue], _ key: String = "sdk_runtime_enabled"
+    ) throws -> Bool? {
+        guard let value = params[key], value != .null else { return nil }
+        guard let enabled = value.boolValue else {
+            throw RPCError.invalidParams("\(key) must be a boolean (true or false)")
+        }
+        return enabled
+    }
+
+    /// Decode the per-kind runtime map (`{"work": "sdk"}`).
+    ///
+    /// - Returns: empty when the key is absent or null ("leave unchanged").
+    /// - Throws: `RPCError.invalidParams` for a non-object, an unknown role, a
+    ///   value that isn't `terminal` or `sdk`, or a role outside
+    ///   `SDKRuntimeSettings.supportedKinds` (only `work` in this release).
+    ///   Strict where the config decoder is tolerant: a hand edit is dropped
+    ///   quietly on load, but a caller asking for something must be told no.
+    public static func decodeSDKRuntimeByKind(
+        _ params: [String: JSONValue], _ key: String = "sdk_runtime_by_kind"
+    ) throws -> [SessionKind: AgentRuntime] {
+        guard let value = params[key], value != .null else { return [:] }
+        guard let object = value.objectValue else {
+            throw RPCError.invalidParams("\(key) must be an object of role -> runtime")
+        }
+        var result: [SessionKind: AgentRuntime] = [:]
+        // Sorted, so a call naming several bad roles always reports the same one.
+        for (roleName, runtimeValue) in object.sorted(by: { $0.key < $1.key }) {
+            let role = try decodeRole(roleName, context: key)
+            guard SDKRuntimeSettings.supportedKinds.contains(role) else {
+                throw RPCError.invalidParams(
+                    "SDK runtime supports work sessions only in this release (\(key).\(roleName)).")
+            }
+            guard let raw = runtimeValue.stringValue else {
+                throw RPCError.invalidParams("\(key).\(roleName) must be a string")
+            }
+            guard let runtime = AgentRuntime(rawValue: raw) else {
+                throw RPCError.invalidParams(
+                    "'\(raw)' is not a runtime (\(key).\(roleName)). Expected one of: \(allRuntimeNames)")
+            }
+            result[role] = runtime
+        }
+        return result
+    }
+
+    /// Apply the decoded SDK runtime patch. Kinds absent from `byKind` keep
+    /// their stored value; `terminal` is stored as given rather than removed, so
+    /// the file says what the caller asked for.
+    public static func applySDKRuntime(
+        _ stored: inout SDKRuntimeSettings,
+        enabled: Bool?,
+        byKind: [SessionKind: AgentRuntime]
+    ) {
+        if let enabled { stored.enabled = enabled }
+        for (role, runtime) in byKind { stored.byKind[role.rawValue] = runtime }
+    }
+
     // MARK: - Mutation
 
     /// Apply the decoded patch to `AppConfig.agentsByKind`.
@@ -297,6 +360,17 @@ public enum AgentsRPC {
             effective[role.rawValue] = .string(config.agentKind(for: role).rawValue)
         }
 
+        // Same shape as the agent block: what is stored, then what a new session
+        // of each kind would get. `effective` goes through
+        // `SDKRuntimeSettings.runtime(for:)`, so a hand-edited `review: sdk`
+        // shows in `by_kind` but resolves to `terminal` until review is supported.
+        var runtimeByKind: [String: JSONValue] = [:]
+        for (role, runtime) in config.sdkRuntime.byKind { runtimeByKind[role] = .string(runtime.rawValue) }
+        var runtimeEffective: [String: JSONValue] = [:]
+        for role in SessionKind.allCases {
+            runtimeEffective[role.rawValue] = .string(config.sdkRuntime.runtime(for: role).rawValue)
+        }
+
         return .object([
             "known": .array(available.map {
                 .object([
@@ -310,11 +384,21 @@ public enum AgentsRPC {
             "by_kind": .object(byKind),
             "effective": .object(effective),
             "config_readable": .bool(configReadable),
+            "sdk_runtime": .object([
+                "enabled": .bool(config.sdkRuntime.enabled),
+                "by_kind": .object(runtimeByKind),
+                "effective": .object(runtimeEffective),
+            ]),
         ])
     }
 
     /// Every role raw value, for error messages.
     private static var allRoleNames: String {
         SessionKind.allCases.map(\.rawValue).joined(separator: ", ")
+    }
+
+    /// Every runtime raw value, for error messages.
+    private static var allRuntimeNames: String {
+        AgentRuntime.allCases.map(\.rawValue).joined(separator: ", ")
     }
 }
