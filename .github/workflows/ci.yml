@@ -40,6 +40,12 @@ jobs:
           git config --global user.email "ci@crow.test"
           git config --global user.name "Crow CI"
 
+      # CrowPersistence links the system SQLite for the SDK runtime's event
+      # store (CROW-1619). The swift:6.1 image ships libsqlite3-0 but not its
+      # headers, so install them before anything that depends on it builds.
+      - name: Install SQLite headers
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends libsqlite3-dev
+
       # Generates CrowCLI's CLIVersion.swift (and the GUI's unused BuildInfo.swift).
       - name: Generate build info
         run: bash scripts/generate-build-info.sh

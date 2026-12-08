@@ -11,7 +11,10 @@ let package = Package(
         .package(path: "../CrowCore"),
     ],
     targets: [
-        .target(name: "CrowPersistence", dependencies: ["CrowCore"]),
+        // System SQLite on both macOS and Linux, for the SDK runtime's event
+        // store (CROW-1619).
+        .systemLibrary(name: "CSQLite3", providers: [.apt(["libsqlite3-dev"])]),
+        .target(name: "CrowPersistence", dependencies: ["CrowCore", "CSQLite3"]),
         .testTarget(name: "CrowPersistenceTests", dependencies: ["CrowPersistence", "CrowCore"]),
     ]
 )

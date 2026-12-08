@@ -1,0 +1,79 @@
+# SDK runtime event store
+
+A session that runs on the SDK runtime ([ADR 0035](adr/0035-sdk-runtime-for-claude-sessions.md)) has no tmux pane to read. Its runner emits typed events instead, and crowd keeps them in `agent-runtime.sqlite`, beside `store.json` in Crow's data directory (`~/Library/Application Support/crow/` on macOS). This page describes that store (crow#1619). The event contract it stores is in `Packages/CrowCore/Sources/CrowCore/AgentRuntime/`.
+
+The store never reads or writes Claude's JSONL transcript. That stays the conversation record that log sync, handoff and resume read.
+
+## Where the code is
+
+| Piece | File |
+|---|---|
+| The store (an actor) | `Packages/CrowPersistence/Sources/CrowPersistence/AgentEvents/AgentEventStore.swift` |
+| Schema and migrations | `…/AgentEvents/AgentEventStoreSchema.swift` |
+| Commit batching | `…/AgentEvents/AgentEventBatcher.swift` |
+| The projection reducer (pure) | `Packages/CrowCore/Sources/CrowCore/AgentRuntime/AgentProjection.swift` |
+| crowd opens, prunes and closes it | `Packages/CrowDaemon/Sources/CrowDaemon/AgentEventStoreHost.swift` |
+
+crowd opens the file at startup when the SDK runtime is on (`crow agents set --sdk-runtime true`) or when an earlier run left the file behind, so a Crow that never turned the runtime on has no file. It closes the file before it exits or re-execs. The file, and its `-wal` and `-shm` files, are owner-only (0600), like `store.json`: they hold full tool inputs.
+
+On Linux, building `crowd` needs the SQLite headers (`apt install libsqlite3-dev`). macOS ships them in its SDK.
+
+## Tables
+
+The schema version is `PRAGMA user_version`. Migrations only move forward, and a file from a newer Crow is refused rather than misread. The file uses WAL, `synchronous=NORMAL` and `auto_vacuum=INCREMENTAL`.
+
+| Table | One row per | Holds |
+|---|---|---|
+| `agent_events` | stored event | A global `seq`, a dense per-session `session_seq`, the unique `event_id`, the runner and command it came from, `type`, `occurred_at`, and the `payload_json`. This is a replay window, not the source of truth. |
+| `agent_command_receipts` | command id | `accepted` or `rejected`, the result `session_seq`, and the error. |
+| `agent_items` | item | The latest snapshot, its thread (`main` or the launching task call), kind, status and ordinal. |
+| `agent_turns` | turn | Status, start and end, usage, cost and failure class. |
+| `agent_runtime_requests` | request | The latest snapshot, its kind, status and response capability. |
+| `agent_session_status` | session | The status row (`AgentSessionStatus`) and the reducer's counters. |
+| `agent_streams` | session | The high-water `session_seq` and the pruned-through `session_seq`. |
+| `agent_runner_cursors` | runner | The newest event stored from that runner. It survives pruning. |
+
+Every projection row holds its snapshot in `payload_json` and copies the fields readers filter on into columns.
+
+## Writing
+
+`append(session:events:command:)` does everything in one transaction:
+
+1. With a command, it reserves the command's receipt first. If the command id was already accepted, nothing is written and the earlier result comes back. If it was rejected, the earlier error is thrown again. A command id another session already used is refused.
+2. It skips events whose `event_id` is already stored. It also skips any event at or below the newest `runner_seq` stored from that runner. A runner's resend after a reconnect is harmless, even for events already pruned or dropped as superseded.
+3. It gives each new event the session's next `session_seq`.
+4. It folds every event into the projections with `AgentProjection.apply`. It loads only the rows the reducer reads: the status row, the rows the batch names, the active and latest turns, the pending requests and the active turn's open items. The reducer reads nothing else, so the projections come out the same however the events were batched.
+5. It moves the session's high-water mark.
+
+If anything fails, for example an event of another session or one with a newer contract version, the whole batch rolls back. After a commit, the stored events are published on `committedBatches()`. A rolled-back batch publishes nothing. Each stream holds at most 256 unread batches (`bufferingNewest:`). A consumer that falls further behind loses the oldest, sees the gap in `session_seq`, and reads what it missed with `events(session:after:)`.
+
+A runner's events must arrive in `runner_seq` order. Gaps are fine, because a runner replaying its journal skips snapshots a later one replaced. But a batch that failed must be appended again before anything later from its runner. The per-runner cursor is a high-water mark, the same one a reconnecting runner resumes after, so an event stored ahead of an earlier one would make that one look already stored when it is resent.
+
+`AgentEventBatcher` collects one session's events and commits a batch at 64 events, 1 MiB, or 100 ms after the batch's first event. Before it commits, it drops an item snapshot that a later snapshot of the same item replaces. It does so only when no other item, turn or request first appears between the two, so first-appearance order (and with it the ordinals) is kept. Its report lists every id the runner can stop resending: stored, already stored, or superseded. A commit that fails acks nothing and keeps its events. They go first in the next commit, at the next flush or a second later, so the batcher keeps to the ordering rule above.
+
+## Reading
+
+Each read runs in one read transaction:
+
+- `events(session:after:limit:maxBytes:)` returns a page and both marks. It sets `snapshotRequired` when the cursor is older than the pruned-through mark.
+- `snapshot(session:itemLimit:beforeOrdinal:maxBytes:)` returns the status row, the pending requests and the newest items, with `hasMoreBefore` and the `snapshotSessionSeq` they reflect.
+- `statusRows()` and `coldLoad()` rebuild crowd's view after a restart from the projections alone, with no transcript and no runner.
+- `pendingRequests(session:)`, `receipt(commandID:)` and `lastEventID(runnerID:)` read one thing each.
+
+## Retention
+
+A pruner runs at startup and every 10 minutes.
+
+- For each session, it keeps the last 24 hours of events and at least the newest 2,000. It commits the new pruned-through mark before it deletes any row. A crash between the two leaves extra rows, never a gap a reader could replay across.
+- Receipts are kept for 7 days, whether or not their events were pruned.
+- Projections are kept while the session exists. A session that is gone from `store.json` has all its rows deleted in one transaction. An empty session list deletes nothing.
+- Then `PRAGMA incremental_vacuum` returns the free pages.
+
+## Checking a live store
+
+```bash
+sqlite3 -readonly "$HOME/Library/Application Support/crow/agent-runtime.sqlite" \
+  'PRAGMA user_version; PRAGMA journal_mode; SELECT name FROM sqlite_master WHERE type="table" ORDER BY name;'
+sqlite3 -readonly "$HOME/Library/Application Support/crow/agent-runtime.sqlite" \
+  "SELECT session_id, high_water, pruned_through FROM agent_streams"
+```

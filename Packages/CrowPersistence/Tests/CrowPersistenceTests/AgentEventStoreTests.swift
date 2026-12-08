@@ -1,0 +1,677 @@
+import Foundation
+import Testing
+@testable import CrowCore
+@testable import CrowPersistence
+
+/// The SDK runtime's event store (CROW-1619). Every store here is in memory
+/// or in a temporary directory, never the live data directory (ADR 0012).
+@Suite struct AgentEventStoreTests {
+    static let session = UUID(uuidString: "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21")!
+
+    // MARK: - Helpers
+
+    /// #1613's golden fixtures, read in place from CrowCore's tests (the
+    /// sidecar's tests read them by relative path the same way).
+    static var fixtureDirectory: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime", isDirectory: true)
+    }
+
+    static let scenarios = [
+        "text-only-turn", "thinking-and-bash", "edit-tool", "todo-list", "subagent",
+        "approval-always-allow", "question-after-restart", "interrupted-turn",
+        "usage-limit-failure", "image-message", "truncated-tool", "unknown-event",
+    ]
+
+    /// A scenario's events as a producer emits them: no store sequences, and
+    /// re-addressed to `session`.
+    static func events(_ name: String, session: UUID = session) throws -> [AgentRuntimeEvent] {
+        let data = try Data(contentsOf: fixtureDirectory.appendingPathComponent("\(name).json"))
+        return try JSONDecoder().decode([AgentRuntimeEvent].self, from: data).map {
+            var event = $0
+            event.seq = nil
+            event.sessionSeq = nil
+            event.sessionID = session
+            return event
+        }
+    }
+
+    /// Inputs with ids the way #1618 makes them: `<runner_id>:<runner_seq>`
+    /// for a runner's events (a new runner at each `runner_seq` 1), and a
+    /// crowd id for events crowd writes itself.
+    static func inputs(_ events: [AgentRuntimeEvent], prefix: String) -> [AgentEventInput] {
+        var runner = 0
+        return events.enumerated().map { index, event in
+            guard let runnerSeq = event.runnerSeq else {
+                return AgentEventInput(eventID: "crowd:\(prefix):\(index)", event: event)
+            }
+            if runnerSeq == 1 { runner += 1 }
+            let runnerID = "\(prefix)-runner-\(runner)"
+            return AgentEventInput(
+                eventID: AgentEventInput.eventID(runnerID: runnerID, runnerSeq: runnerSeq),
+                runnerID: runnerID, event: event)
+        }
+    }
+
+    static func inputs(_ name: String, session: UUID = session) throws -> [AgentEventInput] {
+        inputs(try events(name, session: session), prefix: "\(name)-\(session.uuidString.prefix(4))")
+    }
+
+    static func temporaryDirectory() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("agent-event-store-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    static func delta(_ session: UUID, _ text: String, item: String = "item:a", runnerSeq: Int64? = nil) -> AgentRuntimeEvent {
+        AgentRuntimeEvent(
+            sessionID: session, runnerSeq: runnerSeq, at: "2026-12-08T20:00:00.000Z",
+            body: .itemDelta(AgentRuntimeItemDelta(itemID: item, turnID: "turn:t", stream: .text, text: text)))
+    }
+
+    /// A clock tests move by hand.
+    final class TestClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current = Date(timeIntervalSince1970: 1_800_000_000)
+        var now: Date {
+            lock.lock()
+            defer { lock.unlock() }
+            return current
+        }
+        func advance(_ seconds: TimeInterval) {
+            lock.lock()
+            current = current.addingTimeInterval(seconds)
+            lock.unlock()
+        }
+    }
+
+    // MARK: - Opening and migrations
+
+    @Test func migratesAnEmptyFileAndSetsItsPragmas() async throws {
+        let dir = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try AgentEventStore(directory: dir)
+        #expect(store.path == dir.appendingPathComponent("agent-runtime.sqlite").path)
+        #expect(try await store.schemaVersion() == AgentEventStoreSchema.version)
+        await store.close()
+
+        let db = try SQLiteConnection(path: store.path)
+        defer { db.close() }
+        #expect(try db.first("PRAGMA user_version") { $0.int(0) } == 1)
+        #expect(try db.first("PRAGMA journal_mode") { $0.text(0) } == "wal")
+        #expect(try db.first("PRAGMA auto_vacuum") { $0.int(0) } == 2)  // incremental
+        var tables: [String] = []
+        try db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'agent_%' ORDER BY name") {
+            tables.append($0.text(0))
+        }
+        #expect(tables == [
+            "agent_command_receipts", "agent_events", "agent_items", "agent_runner_cursors",
+            "agent_runtime_requests", "agent_session_status", "agent_streams", "agent_turns",
+        ])
+
+        // Reopening runs nothing again and keeps the data.
+        let reopened = try AgentEventStore(directory: dir)
+        #expect(try await reopened.schemaVersion() == 1)
+        await reopened.close()
+    }
+
+    /// The file holds full tool inputs, so it and its `-wal` and `-shm` files
+    /// are owner-only, like `store.json`, whatever the umask.
+    @Test func theDatabaseFilesAreOwnerOnly() async throws {
+        let dir = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func mode(_ path: String) throws -> Int {
+            try #require(FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int)
+        }
+        let store = try AgentEventStore(directory: dir)
+        try await store.append(session: Self.session, events: [AgentEventInput(eventID: "e", event: Self.delta(Self.session, "x"))])
+        for suffix in ["", "-wal", "-shm"] {
+            #expect(try mode(store.path + suffix) == 0o600, "agent-runtime.sqlite\(suffix)")
+        }
+        #expect(try mode(dir.path) == 0o700)
+        await store.close()
+
+        // A file an earlier run left readable is narrowed when it opens.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: store.path)
+        let reopened = try AgentEventStore(directory: dir)
+        #expect(try mode(reopened.path) == 0o600)
+        await reopened.close()
+    }
+
+    @Test func refusesASchemaNewerThanThisBuild() throws {
+        let dir = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let db = try SQLiteConnection(path: dir.appendingPathComponent(AgentEventStore.fileName).path)
+        try db.run("PRAGMA user_version = 99")
+        db.close()
+        #expect(throws: AgentEventStoreError.newerSchema(found: 99, known: AgentEventStoreSchema.version)) {
+            _ = try AgentEventStore(directory: dir)
+        }
+    }
+
+    @Test func aClosedStoreRefusesAndEndsItsStreams() async throws {
+        let store = try AgentEventStore.inMemory()
+        let batches = await store.committedBatches()
+        await store.close()
+        var received = 0
+        for await _ in batches { received += 1 }
+        #expect(received == 0)
+        await #expect(throws: AgentEventStoreError.closed) {
+            try await store.append(session: Self.session, events: [])
+        }
+    }
+
+    // MARK: - Appending
+
+    @Test func storesEveryScenarioAndReadsItBack() async throws {
+        let store = try AgentEventStore.inMemory()
+        for (offset, name) in Self.scenarios.enumerated() {
+            let session = UUID()
+            let inputs = try Self.inputs(name, session: session)
+            let result = try await store.append(session: session, events: inputs)
+            #expect(result.stored.count == inputs.count, "\(name)")
+            #expect(result.stored.map(\.sessionSeq) == (1...Int64(inputs.count)).map { $0 })
+            let page = try await store.events(session: session)
+            #expect(page.highWater == Int64(inputs.count))
+            #expect(!page.hasMore)
+            // Each event reads back as it went in, plus its sequences.
+            for (stored, input) in zip(page.events, inputs) {
+                var expected = input.event
+                expected.seq = stored.seq
+                expected.sessionSeq = stored.sessionSeq
+                #expect(stored == expected, "\(name) #\(offset)")
+            }
+            #expect(page.events.map(\.seq) == result.stored.map(\.event.seq))
+        }
+    }
+
+    @Test func sessionSeqIsDensePerSessionAndSeqIsGlobal() async throws {
+        let store = try AgentEventStore.inMemory()
+        let a = UUID()
+        let b = UUID()
+        var seqs: [Int64] = []
+        for round in 0..<3 {
+            for session in [a, b, a] {
+                let result = try await store.append(session: session, events: [
+                    AgentEventInput(eventID: "e-\(session)-\(round)-\(seqs.count)", event: Self.delta(session, "x")),
+                ])
+                seqs.append(try #require(result.stored.first?.event.seq))
+            }
+        }
+        #expect(seqs == seqs.sorted())
+        #expect(Set(seqs).count == seqs.count)
+        let pageA = try await store.events(session: a)
+        let pageB = try await store.events(session: b)
+        #expect(pageA.events.map(\.sessionSeq) == (1...6).map { Int64($0) })
+        #expect(pageB.events.map(\.sessionSeq) == (1...3).map { Int64($0) })
+        #expect(try await store.streamMarks(session: a).highWater == 6)
+    }
+
+    @Test func aResentEventIsSkipped() async throws {
+        let store = try AgentEventStore.inMemory()
+        let inputs = try Self.inputs("text-only-turn")
+        try await store.append(session: Self.session, events: Array(inputs.prefix(5)))
+        // A reconnecting runner resends from 3: only 6… are new.
+        let result = try await store.append(session: Self.session, events: Array(inputs[2...]))
+        #expect(result.duplicateEventIDs == inputs[2..<5].map(\.eventID))
+        #expect(result.stored.map(\.eventID) == inputs[5...].map(\.eventID))
+        #expect(result.stored.map(\.sessionSeq) == [6, 7, 8, 9])
+        #expect(result.acknowledgedEventIDs.count == inputs.count - 2)
+        // The same id twice in one batch is stored once.
+        let twice = try await store.append(session: Self.session, events: [
+            AgentEventInput(eventID: "crowd:x", event: Self.delta(Self.session, "a")),
+            AgentEventInput(eventID: "crowd:x", event: Self.delta(Self.session, "a")),
+        ])
+        #expect(twice.stored.count == 1)
+        #expect(twice.duplicateEventIDs == ["crowd:x"])
+    }
+
+    @Test func aRunnerEventOlderThanItsNewestStoredIsSkippedAndNamed() async throws {
+        let store = try AgentEventStore.inMemory()
+        func input(_ seq: Int64) -> AgentEventInput {
+            AgentEventInput(
+                eventID: AgentEventInput.eventID(runnerID: "r1", runnerSeq: seq), runnerID: "r1",
+                event: Self.delta(Self.session, "\(seq)", runnerSeq: seq))
+        }
+        #expect(try await store.lastEventID(runnerID: "r1") == nil)
+        // 2 was dropped as superseded before the commit; 3 was stored.
+        try await store.append(session: Self.session, events: [input(1), input(3)])
+        #expect(try await store.lastEventID(runnerID: "r1") == "r1:3")
+        // A resend of 2 must not land on top of 3's newer state.
+        let resend = try await store.append(session: Self.session, events: [input(2), input(3), input(4)])
+        #expect(resend.duplicateEventIDs == ["r1:2", "r1:3"])
+        #expect(resend.stored.map(\.eventID) == ["r1:4"])
+        #expect(try await store.lastEventID(runnerID: "r1") == "r1:4")
+    }
+
+    @Test func aCommandIsAppliedOnceAndARetryGetsTheEarlierResult() async throws {
+        let store = try AgentEventStore.inMemory()
+        let command = AgentCommand(id: "cmd-1", type: "send", sessionID: Self.session)
+        let inputs = try Self.inputs("text-only-turn")
+        let first = try await store.append(session: Self.session, events: Array(inputs.prefix(3)), command: command)
+        #expect(first.resultSessionSeq == 3)
+        #expect(first.stored.allSatisfy { $0.commandID == "cmd-1" })
+        try await store.append(session: Self.session, events: Array(inputs[3...]))
+
+        let retry = try await store.append(session: Self.session, events: Array(inputs.prefix(3)), command: command)
+        #expect(retry.stored.isEmpty)
+        #expect(retry.replayedReceipt?.commandID == "cmd-1")
+        #expect(retry.resultSessionSeq == 3)
+        #expect(retry.highWater == Int64(inputs.count))
+
+        let receipt = try #require(try await store.receipt(commandID: "cmd-1"))
+        #expect(receipt.status == .accepted)
+        #expect(receipt.commandType == "send")
+        #expect(receipt.resultSessionSeq == 3)
+        #expect(try await store.receipt(commandID: "missing") == nil)
+        // The command's events name it in the log.
+        #expect(try await Self.rawRows(store, "SELECT DISTINCT command_id FROM agent_events WHERE command_id IS NOT NULL")
+            == [["cmd-1"]])
+    }
+
+    @Test func aRejectedCommandKeepsFailing() async throws {
+        let store = try AgentEventStore.inMemory()
+        let command = AgentCommand(id: "cmd-bad", type: "respond", sessionID: Self.session)
+        let receipt = try await store.recordRejection(command: command, error: "request already resolved")
+        #expect(receipt.status == .rejected)
+        for _ in 0..<2 {
+            await #expect(throws: AgentEventStoreError.commandRejected(
+                commandID: "cmd-bad", error: "request already resolved")) {
+                try await store.append(
+                    session: Self.session, events: [AgentEventInput(eventID: "e", event: Self.delta(Self.session, "x"))],
+                    command: command)
+            }
+        }
+        #expect(try await store.events(session: Self.session).events.isEmpty)
+        // A rejection never overwrites an accepted receipt.
+        let accepted = AgentCommand(id: "cmd-ok", type: "send", sessionID: Self.session)
+        try await store.append(session: Self.session, events: [], command: accepted)
+        #expect(try await store.recordRejection(command: accepted, error: "late").status == .accepted)
+    }
+
+    /// A command id names one command of one session. Another session reusing
+    /// it is refused, not handed the first session's result or error.
+    @Test func aCommandIDOfAnotherSessionIsRefused() async throws {
+        let store = try AgentEventStore.inMemory()
+        let other = UUID()
+        try await store.append(
+            session: Self.session, events: [AgentEventInput(eventID: "e1", event: Self.delta(Self.session, "x"))],
+            command: AgentCommand(id: "cmd-shared", type: "send", sessionID: Self.session))
+        let reused = AgentCommand(id: "cmd-shared", type: "send", sessionID: other)
+        await #expect(throws: AgentEventStoreError.commandSessionMismatch(commandID: "cmd-shared")) {
+            try await store.append(
+                session: other, events: [AgentEventInput(eventID: "e2", event: Self.delta(other, "y"))],
+                command: reused)
+        }
+        await #expect(throws: AgentEventStoreError.commandSessionMismatch(commandID: "cmd-shared")) {
+            try await store.recordRejection(command: reused, error: "no")
+        }
+        #expect(try await store.events(session: other).events.isEmpty)
+        #expect(try await store.receipt(commandID: "cmd-shared")?.sessionID == Self.session)
+
+        // The same holds for a rejected command's id.
+        try await store.recordRejection(
+            command: AgentCommand(id: "cmd-no", type: "respond", sessionID: Self.session), error: "gone")
+        await #expect(throws: AgentEventStoreError.commandSessionMismatch(commandID: "cmd-no")) {
+            try await store.append(
+                session: other, events: [], command: AgentCommand(id: "cmd-no", type: "respond", sessionID: other))
+        }
+    }
+
+    @Test func aFailingEventRollsBackTheWholeBatch() async throws {
+        let store = try AgentEventStore.inMemory()
+        let batches = await store.committedBatches()
+        let inputs = try Self.inputs("approval-always-allow")
+        try await store.append(session: Self.session, events: Array(inputs.prefix(3)))
+        let before = try await store.snapshot(session: Self.session)
+
+        let stray = AgentEventInput(eventID: "crowd:stray", event: Self.delta(UUID(), "not this session"))
+        let command = AgentCommand(id: "cmd-roll", type: "send", sessionID: Self.session)
+        await #expect(throws: AgentEventStoreError.self) {
+            try await store.append(
+                session: Self.session, events: Array(inputs[3..<6]) + [stray], command: command)
+        }
+        // Nothing of it stayed: no events, no receipt, no projection change.
+        #expect(try await store.streamMarks(session: Self.session).highWater == 3)
+        #expect(try await store.events(session: Self.session).events.count == 3)
+        #expect(try await store.receipt(commandID: "cmd-roll") == nil)
+        #expect(try await store.snapshot(session: Self.session) == before)
+        #expect(try await store.pendingRequests(session: Self.session).isEmpty)
+
+        // A newer contract version fails the batch the same way.
+        var newer = inputs[3]
+        newer.event.v = AgentRuntimeProtocol.version + 1
+        await #expect(throws: AgentEventStoreError.newerContractVersion(
+            eventID: newer.eventID, version: AgentRuntimeProtocol.version + 1)) {
+            try await store.append(session: Self.session, events: [newer])
+        }
+
+        // Only the first, committed batch was published.
+        await store.close()
+        var published: [AgentCommittedBatch] = []
+        for await batch in batches { published.append(batch) }
+        #expect(published.count == 1)
+        #expect(published.first?.events.map(\.sessionSeq) == [1, 2, 3])
+    }
+
+    @Test func committedBatchesReachEveryConsumerInOrder() async throws {
+        let store = try AgentEventStore.inMemory()
+        let first = await store.committedBatches()
+        let second = await store.committedBatches()
+        let inputs = try Self.inputs("approval-always-allow")
+        try await store.append(session: Self.session, events: Array(inputs.prefix(4)))
+        try await store.append(session: Self.session, events: Array(inputs[4..<5]),
+                               command: AgentCommand(id: "c", type: "send", sessionID: Self.session))
+        // A batch of nothing but duplicates stores nothing and publishes nothing.
+        try await store.append(session: Self.session, events: Array(inputs.prefix(2)))
+        await store.close()
+
+        for stream in [first, second] {
+            var batches: [AgentCommittedBatch] = []
+            for await batch in stream { batches.append(batch) }
+            #expect(batches.map { $0.events.map(\.sessionSeq) } == [[1, 2, 3, 4], [5]])
+            #expect(batches.last?.commandID == "c")
+            #expect(batches.last?.highWater == 5)
+            #expect(batches.last?.status.runStatus == .waiting)
+            #expect(batches.last?.status.pendingRequest?.requestID == "request:claude:toolu_01ApproveGit1")
+        }
+    }
+
+    /// A consumer that stalls keeps only the newest batches; it finds the
+    /// gap by `session_seq` and reads what it missed from the store.
+    @Test func aStalledConsumerKeepsTheNewestBatchesAndReadsTheRestBack() async throws {
+        let store = try AgentEventStore.inMemory()
+        let batches = await store.committedBatches(bufferingNewest: 2)
+        for index in 1...4 {
+            try await store.append(
+                session: Self.session,
+                events: [AgentEventInput(eventID: "e\(index)", event: Self.delta(Self.session, "\(index)"))])
+        }
+        // What the stream will drop is still in the store.
+        let missed = try await store.events(session: Self.session, after: 0, limit: 2)
+        #expect(missed.events.map(\.sessionSeq) == [1, 2])
+        await store.close()
+        var received: [[Int64?]] = []
+        for await batch in batches { received.append(batch.events.map(\.sessionSeq)) }
+        #expect(received == [[3], [4]])
+    }
+
+    // MARK: - Projections
+
+    /// The store loads only the rows a batch needs, so replaying through it in
+    /// batches of any size must give what the pure reducer gives: the stored
+    /// status row after every batch, and every row at the end. All scenarios
+    /// run as one session, so later turns meet the rows earlier turns left
+    /// (a task list still running, items of an interrupted turn).
+    @Test(arguments: [1, 2, 3, 5, 1_000])
+    func projectionsMatchThePureReducerInBatchesOf(_ size: Int) async throws {
+        let store = try AgentEventStore.inMemory()
+        let session = UUID()
+        var events: [AgentRuntimeEvent] = []
+        for name in Self.scenarios { events += try Self.events(name, session: session) }
+        let inputs = Self.inputs(events, prefix: "all")
+        var expected = AgentProjectionState(sessionID: session)
+        var start = 0
+        while start < inputs.count {
+            let batch = Array(inputs[start..<min(start + size, inputs.count)])
+            try await store.append(session: session, events: batch)
+            AgentProjection.apply(batch.map(\.event), to: &expected)
+            let stored = try await store.statusRows().first { $0.status.sessionID == session }
+            #expect(stored?.status == expected.status, "after event \(start + batch.count) of \(inputs.count)")
+            start += size
+        }
+
+        let snapshot = try await store.snapshot(session: session, itemLimit: 10_000)
+        #expect(snapshot.status == expected.status)
+        #expect(snapshot.items == expected.orderedItems)
+        #expect(snapshot.turns == expected.turns.values.sorted { $0.ordinal < $1.ordinal })
+        #expect(snapshot.openRequests == expected.pendingRequests)
+        #expect(snapshot.snapshotSessionSeq == Int64(inputs.count))
+        #expect(!snapshot.hasMoreBefore)
+    }
+
+    /// A task list stays `running` after its turn ends. The next turn's status
+    /// row must not depend on whether that list was in the batch.
+    @Test(arguments: [1, 1_000])
+    func anEarlierTurnsTaskListLeavesTheNextTurnsStatusAlone(_ size: Int) async throws {
+        let store = try AgentEventStore.inMemory()
+        let at = "2026-12-08T20:00:00.000Z"
+        let secondTurn: [AgentRuntimeEvent] = [
+            .itemUpserted(AgentRuntimeItem(
+                itemID: "item:user2", turnID: "turn:2", kind: .userMessage, status: .completed, text: "Thanks")),
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:2", status: .running, userItemID: "item:user2")),
+            .itemUpserted(AgentRuntimeItem(
+                itemID: "item:think2", turnID: "turn:2", kind: .reasoning, status: .completed, text: "Done")),
+        ].map { AgentRuntimeEvent(sessionID: Self.session, at: at, body: $0) }
+        let events = try Self.events("todo-list") + secondTurn
+        let inputs = Self.inputs(events, prefix: "todo")
+        var start = 0
+        while start < inputs.count {
+            try await store.append(session: Self.session, events: Array(inputs[start..<min(start + size, inputs.count)]))
+            start += size
+        }
+        var expected = AgentProjectionState(sessionID: Self.session)
+        AgentProjection.apply(events, to: &expected)
+        let stored = try #require(try await store.statusRows().first)
+        #expect(stored.status == expected.status)
+        #expect(stored.status.doingNow == "Working")
+    }
+
+    @Test func midTurnProjectionsAreQueryable() async throws {
+        let store = try AgentEventStore.inMemory()
+        let inputs = try Self.inputs("approval-always-allow")
+        try await store.append(session: Self.session, events: Array(inputs.prefix(5)))
+
+        let pending = try await store.pendingRequests(session: Self.session)
+        #expect(pending.map(\.requestID) == ["request:claude:toolu_01ApproveGit1"])
+
+        let db = try await Self.rawRows(store, """
+            SELECT kind, status, response_capability, item_id FROM agent_runtime_requests
+            """)
+        #expect(db == [["command", "pending", "live", "item:claude:toolu_01ApproveGit1"]])
+        let items = try await Self.rawRows(store, """
+            SELECT item_id, thread_id, kind, status, ordinal FROM agent_items ORDER BY ordinal
+            """)
+        #expect(items == [
+            ["item:claude:0a1b2c3d-5555-4a6b-8c7d-000000000006", "main", "user_message", "completed", "1"],
+            ["item:claude:toolu_01ApproveGit1", "main", "tool_call", "waiting", "2"],
+        ])
+        let status = try await Self.rawRows(store, "SELECT run_status, active_turn_id FROM agent_session_status")
+        #expect(status == [["waiting", "turn:claude:0a1b2c3d-5555-4a6b-8c7d-000000000006"]])
+    }
+
+    /// Reads the store's own connection for a raw query, values as text.
+    static func rawRows(_ store: AgentEventStore, _ sql: String) async throws -> [[String]] {
+        try await store.rawRowsForTests(sql)
+    }
+
+    // MARK: - Reads
+
+    @Test func eventPagesHonorLimitAndBytesButAlwaysMoveOn() async throws {
+        let store = try AgentEventStore.inMemory()
+        let inputs = (1...10).map {
+            AgentEventInput(eventID: "e\($0)", event: Self.delta(Self.session, String(repeating: "x", count: 100)))
+        }
+        try await store.append(session: Self.session, events: inputs)
+        let limited = try await store.events(session: Self.session, after: 2, limit: 3)
+        #expect(limited.events.map(\.sessionSeq) == [3, 4, 5])
+        #expect(limited.hasMore)
+        let tight = try await store.events(session: Self.session, after: 0, maxBytes: 250)
+        #expect(tight.events.count == 1)  // two would pass 250 bytes
+        #expect(tight.hasMore)
+        let tiny = try await store.events(session: Self.session, after: 9, maxBytes: 1)
+        #expect(tiny.events.map(\.sessionSeq) == [10])  // never an empty page while events remain
+        #expect(!tiny.hasMore)
+        let caughtUp = try await store.events(session: Self.session, after: 10)
+        #expect(caughtUp.events.isEmpty)
+        #expect(caughtUp.highWater == 10)
+        #expect(!caughtUp.snapshotRequired)
+    }
+
+    @Test func snapshotsPageOlderItemsAndReadTheirMarkWithThem() async throws {
+        let store = try AgentEventStore.inMemory()
+        try await store.append(session: Self.session, events: try Self.inputs("thinking-and-bash"))
+        let newest = try await store.snapshot(session: Self.session, itemLimit: 4)
+        #expect(newest.items.map(\.ordinal) == [3, 4, 5, 6])
+        #expect(newest.hasMoreBefore)
+        #expect(newest.snapshotSessionSeq == 16)
+        #expect(newest.status?.runStatus == .completed)
+        #expect(newest.turns.map(\.turnID) == ["turn:claude:0a1b2c3d-1111-4a6b-8c7d-000000000002"])
+
+        let older = try await store.snapshot(session: Self.session, itemLimit: 4, beforeOrdinal: 3)
+        #expect(older.items.map(\.ordinal) == [1, 2])
+        #expect(!older.hasMoreBefore)
+
+        let small = try await store.snapshot(session: Self.session, maxBytes: 1)
+        #expect(small.items.map(\.ordinal) == [6])
+        #expect(small.hasMoreBefore)
+
+        let empty = try await store.snapshot(session: UUID())
+        #expect(empty.status == nil)
+        #expect(empty.items.isEmpty)
+        #expect(empty.snapshotSessionSeq == 0)
+    }
+
+    @Test func reopeningGivesTheSameRowsWithNoJSONLAndNoRunner() async throws {
+        let dir = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let waiting = UUID()
+        let asking = UUID()
+        let done = UUID()
+        let store = try AgentEventStore(directory: dir)
+        try await store.append(session: waiting, events: Array(try Self.inputs("approval-always-allow", session: waiting).prefix(5)))
+        try await store.append(session: asking, events: Array(try Self.inputs("question-after-restart", session: asking).prefix(9)))
+        try await store.append(session: done, events: try Self.inputs("subagent", session: done))
+        let rows = try await store.statusRows()
+        let cold = try await store.coldLoad()
+        await store.close()
+
+        let reopened = try AgentEventStore(directory: dir)
+        #expect(try await reopened.statusRows() == rows)
+        #expect(try await reopened.coldLoad() == cold)
+        #expect(rows.count == 3)
+        #expect(cold.rows == rows)
+        #expect(cold.pendingRequests[waiting]?.map(\.kind) == [.command])
+        #expect(cold.pendingRequests[asking]?.first?.responseCapability == .message)
+        #expect(cold.pendingRequests[done] == nil)
+        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.status.sessionID, $0) })
+        #expect(byID[waiting]?.status.runStatus == .waiting)
+        #expect(byID[waiting]?.highWater == 5)
+        #expect(byID[asking]?.status.runStatus == .failed)
+        #expect(byID[done]?.status.runStatus == .completed)
+        #expect(byID[done]?.highWater == 13)
+        // Appending after the reopen carries on from the stored marks.
+        let rest = Array(try Self.inputs("approval-always-allow", session: waiting)[5...])
+        let result = try await reopened.append(session: waiting, events: rest)
+        #expect(result.stored.first?.sessionSeq == 6)
+        #expect(result.status.runStatus == .completed)
+        await reopened.close()
+    }
+
+    // MARK: - Retention
+
+    static let shortRetention = AgentEventRetention(eventAge: 60, minimumEventsPerSession: 3, receiptAge: 600)
+
+    @Test func pruningWritesTheMarkFirstAndKeepsBothFloors() async throws {
+        let clock = TestClock()
+        let store = try AgentEventStore.inMemory(retention: Self.shortRetention, now: { clock.now })
+        func add(_ count: Int, from: Int) async throws {
+            try await store.append(session: Self.session, events: (from..<from + count).map {
+                AgentEventInput(eventID: "e\($0)", event: Self.delta(Self.session, "\($0)"))
+            })
+        }
+        try await add(6, from: 1)       // 1…6, old by the time we prune
+        clock.advance(120)
+        try await add(2, from: 7)       // 7…8, young
+
+        // A crash after the mark and before the delete: the rows remain, but
+        // no reader replays across the mark.
+        await store.setStopPruneBeforeDeleting(true)
+        let marked = try await store.prune()
+        // The count floor keeps 6…8; the age floor alone would keep only 7…8.
+        #expect(marked.prunedThrough == [Self.session: 5])
+        #expect(marked.eventsDeleted == 0)
+        #expect(try await store.streamMarks(session: Self.session).prunedThrough == 5)
+        #expect(try await Self.rawRows(store, "SELECT COUNT(*) FROM agent_events") == [["8"]])
+        let stale = try await store.events(session: Self.session, after: 2)
+        #expect(stale.snapshotRequired)
+        #expect(stale.events.isEmpty)
+        #expect(try await store.events(session: Self.session, after: 5).events.map(\.sessionSeq) == [6, 7, 8])
+
+        // The next run deletes what the mark covers.
+        await store.setStopPruneBeforeDeleting(false)
+        let pruned = try await store.prune()
+        #expect(pruned.eventsDeleted == 5)
+        #expect(try await Self.rawRows(store, "SELECT MIN(session_seq), MAX(session_seq) FROM agent_events")
+            == [["6", "8"]])
+
+        // Young events are kept beyond the count floor.
+        try await add(5, from: 9)       // 9…13, all young
+        let young = try await store.prune()
+        #expect(young.prunedThrough == [Self.session: 6])  // 7… are under a minute old
+        #expect(try await store.events(session: Self.session, after: 6).events.count == 7)
+        // Projections stay whatever the log keeps.
+        #expect(try await store.snapshot(session: Self.session).items.first?.item.text
+            == (1...13).map(String.init).joined())
+    }
+
+    @Test func receiptsLiveTheirOwnAge() async throws {
+        let clock = TestClock()
+        let store = try AgentEventStore.inMemory(retention: Self.shortRetention, now: { clock.now })
+        try await store.append(session: Self.session, events: [],
+                               command: AgentCommand(id: "old", type: "send", sessionID: Self.session))
+        clock.advance(500)
+        try await store.recordRejection(
+            command: AgentCommand(id: "young", type: "send", sessionID: Self.session), error: "no")
+        clock.advance(200)
+        let report = try await store.prune()
+        #expect(report.receiptsDeleted == 1)
+        #expect(try await store.receipt(commandID: "old") == nil)
+        #expect(try await store.receipt(commandID: "young")?.status == .rejected)
+    }
+
+    @Test func aSessionGoneFromCrowLosesEveryRowAtOnce() async throws {
+        let store = try AgentEventStore.inMemory()
+        let kept = UUID()
+        let gone = UUID()
+        try await store.append(session: kept, events: try Self.inputs("approval-always-allow", session: kept).prefix(5).map { $0 })
+        try await store.append(session: gone, events: try Self.inputs("approval-always-allow", session: gone).prefix(5).map { $0 },
+                               command: AgentCommand(id: "gone-cmd", type: "send", sessionID: gone))
+
+        // An empty set (store.json failed to load) deletes nothing.
+        #expect(try await store.prune(liveSessionIDs: []).sessionsDeleted.isEmpty)
+        #expect(try await store.statusRows().count == 2)
+
+        let report = try await store.prune(liveSessionIDs: [kept])
+        #expect(report.sessionsDeleted == [gone])
+        for table in ["agent_events", "agent_command_receipts", "agent_items", "agent_turns",
+                      "agent_runtime_requests", "agent_session_status", "agent_streams", "agent_runner_cursors"] {
+            #expect(try await Self.rawRows(store, "SELECT COUNT(*) FROM \(table) WHERE session_id = '\(gone.uuidString)'")
+                == [["0"]], "\(table)")
+        }
+        #expect(try await store.statusRows().map(\.status.sessionID) == [kept])
+        #expect(try await store.lastEventID(runnerID: "approval-always-allow-\(gone.uuidString.prefix(4))-runner-1") == nil)
+
+        try await store.deleteSession(kept)
+        #expect(try await store.statusRows().isEmpty)
+    }
+
+    @Test func maintenancePrunesUntilCancelled() async throws {
+        let clock = TestClock()
+        let store = try AgentEventStore.inMemory(retention: Self.shortRetention, now: { clock.now })
+        let gone = UUID()
+        try await store.append(session: gone, events: [AgentEventInput(eventID: "g", event: Self.delta(gone, "x"))])
+        let live: Set<UUID> = [Self.session]
+        let task = Task { await store.runMaintenance(every: .milliseconds(20)) { live } }
+        var waited = 0
+        while try await !store.statusRows().isEmpty, waited < 200 {
+            try await Task.sleep(for: .milliseconds(10))
+            waited += 1
+        }
+        #expect(try await store.statusRows().isEmpty)
+        task.cancel()
+        await task.value
+    }
+}

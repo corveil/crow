@@ -242,7 +242,8 @@ public final class JSONStore: Sendable {
     ///
     /// None of these signals are present in the shipping `crowd`/app binaries, so
     /// production is never gated. See `docs/adr/0012-tests-never-touch-live-data.md`.
-    private static func isRunningUnderTests() -> Bool {
+    /// Shared with `AgentEventStore`'s live-path guard.
+    static func isRunningUnderTests() -> Bool {
         if NSClassFromString("XCTestCase") != nil { return true }
         let env = ProcessInfo.processInfo.environment
         if env["XCTestConfigurationFilePath"] != nil || env["XCTestBundlePath"] != nil { return true }

@@ -81,6 +81,7 @@ The password and the AI gateways are **local-only** surfaces: they're settable f
 | Tool  | Version | Purpose                     | Install                  |
 | ----- | ------- | --------------------------- | ------------------------ |
 | Swift | 6.0+    | Compiler — Xcode CLT (macOS) or the swift.org toolchain (Linux) | `xcode-select --install` · [swift.org/install](https://www.swift.org/install/) |
+| SQLite headers | 3.24+ | Linux only: `crowd` links the system SQLite (macOS ships it in the SDK) | `apt install libsqlite3-dev` |
 | Rust  | 1.77+   | Only for the optional [desktop app](#desktop-app-native-window-over-crowd) | [rustup.rs](https://rustup.rs) |
 
 ### Runtime Dependencies
