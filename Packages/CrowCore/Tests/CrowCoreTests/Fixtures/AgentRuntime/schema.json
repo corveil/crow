@@ -1,0 +1,590 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/corveil/crow/blob/main/Packages/CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/schema.json",
+  "title": "Crow agent runtime event, contract version 1",
+  "description": "One event an SDK-runtime session emits (ADR 0035). The Swift types in Packages/CrowCore/Sources/CrowCore/AgentRuntime/ are the same contract. This schema is strict, for producers: it lists every event type, field and enum value of version 1 and allows nothing else. Readers are tolerant instead: an unknown event type, enum value or key is kept or ignored, never an error. Optional fields are left out, never null. Adding a type, an optional field or an enum value changes this file and the Swift types together, without bumping v.",
+  "$ref": "#/$defs/event",
+  "$defs": {
+    "event": {
+      "type": "object",
+      "required": ["v", "session_id", "at", "type", "payload"],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "const": 1 },
+        "session_id": { "$ref": "#/$defs/uuid" },
+        "runner_seq": { "type": "integer", "minimum": 1 },
+        "seq": { "type": "integer", "minimum": 1 },
+        "session_seq": { "type": "integer", "minimum": 1 },
+        "at": { "$ref": "#/$defs/timestamp" },
+        "type": { "$ref": "#/$defs/event_type" },
+        "payload": { "type": "object" }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "session.started" } } },
+          "then": { "properties": { "payload": { "$ref": "#/$defs/session_started" } } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "session.ended" } } },
+          "then": { "properties": { "payload": { "$ref": "#/$defs/session_ended" } } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "turn.started" } } },
+          "then": { "properties": { "payload": { "$ref": "#/$defs/turn_started" } } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "turn.completed" } } },
+          "then": { "properties": { "payload": { "$ref": "#/$defs/turn_completed" } } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "item.upserted" } } },
+          "then": { "properties": { "payload": { "$ref": "#/$defs/item" } } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "item.delta" } } },
+          "then": { "properties": { "payload": { "$ref": "#/$defs/item_delta" } } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "request.opened" } } },
+          "then": { "properties": { "payload": { "$ref": "#/$defs/request" } } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "request.resolved" } } },
+          "then": { "properties": { "payload": { "$ref": "#/$defs/request" } } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "usage.updated" } } },
+          "then": { "properties": { "payload": { "$ref": "#/$defs/usage_update" } } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "notice" } } },
+          "then": { "properties": { "payload": { "$ref": "#/$defs/notice" } } }
+        }
+      ]
+    },
+
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+    },
+    "timestamp": {
+      "description": "ISO-8601 in UTC with milliseconds.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "item_id": {
+      "description": "item:<harness>:<native id>, item:<harness>:<message id>#<block index> or item:<harness>:<tool use id>#todo_list. Opaque to readers.",
+      "type": "string",
+      "pattern": "^item:[a-z0-9_]+:[^\\s]+$"
+    },
+    "turn_id": {
+      "description": "turn:<harness>:<uuid of the user message that opened the turn>. Opaque to readers.",
+      "type": "string",
+      "pattern": "^turn:[a-z0-9_]+:[^\\s]+$"
+    },
+    "request_id": {
+      "description": "request:<harness>:<tool use id>. Opaque to readers.",
+      "type": "string",
+      "pattern": "^request:[a-z0-9_]+:[^\\s]+$"
+    },
+    "token_count": { "type": "integer", "minimum": 0 },
+
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "session.started",
+        "session.ended",
+        "turn.started",
+        "turn.completed",
+        "item.upserted",
+        "item.delta",
+        "request.opened",
+        "request.resolved",
+        "usage.updated",
+        "notice"
+      ]
+    },
+    "harness": { "type": "string", "enum": ["claude"] },
+    "session_end_reason": { "type": "string", "enum": ["stopped", "crashed", "flipped"] },
+    "notice_level": { "type": "string", "enum": ["info", "warning", "error"] },
+    "rate_limit_status": { "type": "string", "enum": ["allowed", "warning", "rejected"] },
+    "run_status": {
+      "type": "string",
+      "enum": [
+        "preparing",
+        "queued",
+        "starting",
+        "running",
+        "waiting",
+        "completed",
+        "interrupted",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "failure_class": {
+      "type": "string",
+      "enum": [
+        "usage_limit",
+        "provider_error",
+        "transport_error",
+        "permission_error",
+        "validation_error",
+        "unknown"
+      ]
+    },
+    "item_kind": {
+      "type": "string",
+      "enum": ["user_message", "assistant_message", "reasoning", "tool_call", "todo_list"]
+    },
+    "item_status": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "pending",
+        "running",
+        "waiting",
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted"
+      ]
+    },
+    "tool_kind": {
+      "type": "string",
+      "enum": [
+        "command",
+        "file_read",
+        "file_change",
+        "search",
+        "web",
+        "mcp",
+        "task",
+        "question",
+        "other"
+      ]
+    },
+    "message_delivery": { "type": "string", "enum": ["start", "steer", "queue"] },
+    "todo_status": { "type": "string", "enum": ["pending", "in_progress", "completed"] },
+    "item_delta_stream": { "type": "string", "enum": ["text", "thinking"] },
+    "request_kind": {
+      "type": "string",
+      "enum": [
+        "command",
+        "file_read",
+        "file_change",
+        "mcp_elicitation",
+        "permission",
+        "user_input"
+      ]
+    },
+    "request_status": {
+      "type": "string",
+      "enum": ["pending", "resolved", "expired", "cancelled"]
+    },
+    "request_decision": {
+      "type": "string",
+      "enum": ["accept", "accept_for_session", "accept_always", "decline", "cancel"]
+    },
+    "response_capability_type": {
+      "type": "string",
+      "enum": ["live", "message", "not_resumable"]
+    },
+    "terminal_status_quality": { "type": "string", "enum": ["strong", "weak", "none"] },
+
+    "session_started": {
+      "type": "object",
+      "required": ["conversation_id", "harness", "capabilities"],
+      "additionalProperties": false,
+      "properties": {
+        "conversation_id": { "type": "string", "minLength": 1 },
+        "harness": { "$ref": "#/$defs/harness" },
+        "model": { "type": "string" },
+        "permission_mode": { "type": "string" },
+        "cwd": { "type": "string" },
+        "harness_version": { "type": "string" },
+        "sdk_version": { "type": "string" },
+        "api_key_source": { "type": "string" },
+        "capabilities": { "$ref": "#/$defs/capabilities" }
+      }
+    },
+    "session_ended": {
+      "type": "object",
+      "required": ["reason"],
+      "additionalProperties": false,
+      "properties": {
+        "reason": { "$ref": "#/$defs/session_end_reason" },
+        "exit_code": { "type": "integer" }
+      }
+    },
+    "turn_started": {
+      "type": "object",
+      "required": ["turn_id", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "turn_id": { "$ref": "#/$defs/turn_id" },
+        "status": { "$ref": "#/$defs/run_status" },
+        "user_item_id": { "$ref": "#/$defs/item_id" }
+      }
+    },
+    "turn_completed": {
+      "type": "object",
+      "required": ["turn_id", "status", "usage", "duration_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "turn_id": { "$ref": "#/$defs/turn_id" },
+        "status": { "$ref": "#/$defs/run_status" },
+        "failure": { "$ref": "#/$defs/failure" },
+        "usage": { "$ref": "#/$defs/turn_usage" },
+        "duration_ms": { "type": "integer", "minimum": 0 },
+        "cost_usd": { "type": "number", "minimum": 0 }
+      }
+    },
+    "turn_usage": {
+      "type": "object",
+      "required": ["input_tokens", "output_tokens"],
+      "additionalProperties": false,
+      "properties": {
+        "input_tokens": { "$ref": "#/$defs/token_count" },
+        "cache_read_input_tokens": { "$ref": "#/$defs/token_count" },
+        "cache_creation_input_tokens": { "$ref": "#/$defs/token_count" },
+        "output_tokens": { "$ref": "#/$defs/token_count" },
+        "reasoning_output_tokens": { "$ref": "#/$defs/token_count" }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "required": ["class", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "class": { "$ref": "#/$defs/failure_class" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "retryable": { "type": "boolean" },
+        "reset_at": { "$ref": "#/$defs/timestamp" }
+      }
+    },
+    "item": {
+      "type": "object",
+      "required": ["item_id", "turn_id", "kind", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "item_id": { "$ref": "#/$defs/item_id" },
+        "turn_id": { "$ref": "#/$defs/turn_id" },
+        "parent_item_id": { "$ref": "#/$defs/item_id" },
+        "kind": { "$ref": "#/$defs/item_kind" },
+        "status": { "$ref": "#/$defs/item_status" },
+        "started_at": { "$ref": "#/$defs/timestamp" },
+        "completed_at": { "$ref": "#/$defs/timestamp" },
+        "text": { "type": "string" },
+        "delivery": { "$ref": "#/$defs/message_delivery" },
+        "images": { "type": "array", "items": { "$ref": "#/$defs/image_ref" } },
+        "tool_name": { "type": "string", "minLength": 1 },
+        "tool_kind": { "$ref": "#/$defs/tool_kind" },
+        "input": { "description": "The tool's full input, any JSON, at most 1 MiB as compact UTF-8." },
+        "output_text": { "type": "string", "description": "At most 256 KiB as UTF-8." },
+        "is_error": { "type": "boolean" },
+        "input_truncated": { "type": "boolean" },
+        "output_truncated": { "type": "boolean" },
+        "todos": { "type": "array", "items": { "$ref": "#/$defs/todo" } }
+      }
+    },
+    "image_ref": {
+      "type": "object",
+      "required": ["media_type", "byte_length", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "media_type": { "type": "string", "pattern": "^image/[a-z0-9.+-]+$" },
+        "byte_length": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "todo": {
+      "type": "object",
+      "required": ["content", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "content": { "type": "string" },
+        "status": { "$ref": "#/$defs/todo_status" },
+        "active_form": { "type": "string" }
+      }
+    },
+    "item_delta": {
+      "type": "object",
+      "required": ["item_id", "turn_id", "stream", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "item_id": { "$ref": "#/$defs/item_id" },
+        "turn_id": { "$ref": "#/$defs/turn_id" },
+        "parent_item_id": { "$ref": "#/$defs/item_id" },
+        "stream": { "$ref": "#/$defs/item_delta_stream" },
+        "text": { "type": "string" }
+      }
+    },
+    "request": {
+      "type": "object",
+      "required": ["request_id", "turn_id", "kind", "status", "response_capability", "created_at"],
+      "additionalProperties": false,
+      "properties": {
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "item_id": { "$ref": "#/$defs/item_id" },
+        "turn_id": { "$ref": "#/$defs/turn_id" },
+        "kind": { "$ref": "#/$defs/request_kind" },
+        "status": { "$ref": "#/$defs/request_status" },
+        "response_capability": { "$ref": "#/$defs/response_capability" },
+        "created_at": { "$ref": "#/$defs/timestamp" },
+        "resolved_at": { "$ref": "#/$defs/timestamp" },
+        "tool_name": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" },
+        "blocked_path": { "type": "string" },
+        "offered_decisions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/request_decision" },
+          "uniqueItems": true
+        },
+        "questions": { "type": "array", "items": { "$ref": "#/$defs/question" } },
+        "decision": { "$ref": "#/$defs/request_decision" },
+        "feedback": { "type": "string" },
+        "answers": {
+          "description": "Per question id: the chosen option labels, or the operator's own text.",
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "response_capability": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "live" },
+            "supports_feedback": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": { "type": { "const": "message" } }
+        },
+        {
+          "type": "object",
+          "required": ["type", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "not_resumable" },
+            "reason": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "question": {
+      "type": "object",
+      "required": ["id", "question", "multi_select", "options"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "header": { "type": "string" },
+        "question": { "type": "string", "minLength": 1 },
+        "multi_select": { "type": "boolean" },
+        "options": { "type": "array", "items": { "$ref": "#/$defs/question_option" } }
+      }
+    },
+    "question_option": {
+      "type": "object",
+      "required": ["label"],
+      "additionalProperties": false,
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" }
+      }
+    },
+    "usage_update": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "turn_id": { "$ref": "#/$defs/turn_id" },
+        "context": { "$ref": "#/$defs/context_usage" },
+        "rate_limits": { "type": "array", "items": { "$ref": "#/$defs/rate_limit" } },
+        "rate_limits_available": { "type": "boolean" }
+      }
+    },
+    "context_usage": {
+      "type": "object",
+      "required": ["used_tokens"],
+      "additionalProperties": false,
+      "properties": {
+        "used_tokens": { "$ref": "#/$defs/token_count" },
+        "window_tokens": { "$ref": "#/$defs/token_count" }
+      }
+    },
+    "rate_limit": {
+      "type": "object",
+      "required": ["window", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "window": { "type": "string", "minLength": 1 },
+        "status": { "$ref": "#/$defs/rate_limit_status" },
+        "used_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "resets_at": { "$ref": "#/$defs/timestamp" }
+      }
+    },
+    "notice": {
+      "type": "object",
+      "required": ["level", "code", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "level": { "$ref": "#/$defs/notice_level" },
+        "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "text": { "type": "string", "minLength": 1 },
+        "turn_id": { "$ref": "#/$defs/turn_id" },
+        "data": { "description": "Structured detail, any JSON, for readers that know the code." }
+      }
+    },
+
+    "capabilities": {
+      "type": "object",
+      "required": [
+        "turns",
+        "streaming",
+        "tools",
+        "approvals",
+        "planning",
+        "subagents",
+        "input",
+        "checkpointing"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "turns": {
+          "type": "object",
+          "required": [
+            "supports_interrupt",
+            "supports_active_steering",
+            "supports_queued_messages",
+            "terminal_status_quality"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "supports_interrupt": { "type": "boolean" },
+            "supports_active_steering": { "type": "boolean" },
+            "supports_queued_messages": { "type": "boolean" },
+            "terminal_status_quality": { "$ref": "#/$defs/terminal_status_quality" }
+          }
+        },
+        "streaming": {
+          "type": "object",
+          "required": ["streams_assistant_text", "streams_reasoning"],
+          "additionalProperties": false,
+          "properties": {
+            "streams_assistant_text": { "type": "boolean" },
+            "streams_reasoning": { "type": "boolean" }
+          }
+        },
+        "tools": {
+          "type": "object",
+          "required": [
+            "exposes_tool_item_ids",
+            "emits_tool_started",
+            "emits_tool_completed",
+            "emits_tool_output"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "exposes_tool_item_ids": { "type": "boolean" },
+            "emits_tool_started": { "type": "boolean" },
+            "emits_tool_completed": { "type": "boolean" },
+            "emits_tool_output": { "type": "boolean" }
+          }
+        },
+        "approvals": {
+          "type": "object",
+          "required": [
+            "supports_command_approval",
+            "supports_file_read_approval",
+            "supports_file_change_approval",
+            "approval_callbacks_are_live_only"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "supports_command_approval": { "type": "boolean" },
+            "supports_file_read_approval": { "type": "boolean" },
+            "supports_file_change_approval": { "type": "boolean" },
+            "approval_callbacks_are_live_only": { "type": "boolean" }
+          }
+        },
+        "planning": {
+          "type": "object",
+          "required": ["emits_todo_list", "supports_structured_questions", "emits_proposed_plan"],
+          "additionalProperties": false,
+          "properties": {
+            "emits_todo_list": { "type": "boolean" },
+            "supports_structured_questions": { "type": "boolean" },
+            "emits_proposed_plan": { "type": "boolean" }
+          }
+        },
+        "subagents": {
+          "type": "object",
+          "required": ["supports_subagents", "emits_subagent_lifecycle"],
+          "additionalProperties": false,
+          "properties": {
+            "supports_subagents": { "type": "boolean" },
+            "emits_subagent_lifecycle": { "type": "boolean" }
+          }
+        },
+        "input": {
+          "type": "object",
+          "required": ["images_as_content_blocks"],
+          "additionalProperties": false,
+          "properties": {
+            "images_as_content_blocks": { "type": "boolean" }
+          }
+        },
+        "checkpointing": {
+          "type": "object",
+          "required": ["supported"],
+          "additionalProperties": false,
+          "properties": {
+            "supported": { "type": "boolean" }
+          }
+        }
+      }
+    },
+
+    "session_status": {
+      "description": "The status row crowd keeps per SDK-runtime session (a projection of its events, not an event).",
+      "type": "object",
+      "required": ["session_id", "running_subagents"],
+      "additionalProperties": false,
+      "properties": {
+        "session_id": { "$ref": "#/$defs/uuid" },
+        "run_status": { "$ref": "#/$defs/run_status" },
+        "active_turn_id": { "$ref": "#/$defs/turn_id" },
+        "activity_started_at": { "$ref": "#/$defs/timestamp" },
+        "doing_now": { "type": "string", "maxLength": 120 },
+        "pending_request": { "$ref": "#/$defs/pending_request_summary" },
+        "running_subagents": { "type": "integer", "minimum": 0 },
+        "last_error_class": { "$ref": "#/$defs/failure_class" },
+        "last_error": { "type": "string" },
+        "last_error_reset_at": { "$ref": "#/$defs/timestamp" },
+        "latest_turn_completed_at": { "$ref": "#/$defs/timestamp" },
+        "last_visited_at": { "$ref": "#/$defs/timestamp" }
+      }
+    },
+    "pending_request_summary": {
+      "type": "object",
+      "required": ["request_id", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "kind": { "$ref": "#/$defs/request_kind" },
+        "tool_name": { "type": "string", "minLength": 1 },
+        "created_at": { "$ref": "#/$defs/timestamp" },
+        "response_capability": { "$ref": "#/$defs/response_capability" }
+      }
+    }
+  }
+}

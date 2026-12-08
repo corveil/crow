@@ -1,0 +1,39 @@
+{
+  "turns": {
+    "supports_interrupt": true,
+    "supports_active_steering": true,
+    "supports_queued_messages": true,
+    "terminal_status_quality": "strong"
+  },
+  "streaming": {
+    "streams_assistant_text": true,
+    "streams_reasoning": true
+  },
+  "tools": {
+    "exposes_tool_item_ids": true,
+    "emits_tool_started": true,
+    "emits_tool_completed": true,
+    "emits_tool_output": true
+  },
+  "approvals": {
+    "supports_command_approval": true,
+    "supports_file_read_approval": true,
+    "supports_file_change_approval": true,
+    "approval_callbacks_are_live_only": true
+  },
+  "planning": {
+    "emits_todo_list": true,
+    "supports_structured_questions": true,
+    "emits_proposed_plan": false
+  },
+  "subagents": {
+    "supports_subagents": true,
+    "emits_subagent_lifecycle": true
+  },
+  "input": {
+    "images_as_content_blocks": true
+  },
+  "checkpointing": {
+    "supported": false
+  }
+}

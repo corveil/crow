@@ -1,0 +1,182 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-08T19:22:00.250Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "c3a1f9e2-7b4d-4e15-9a0c-2f6d8b1e4a70",
+      "harness": "claude",
+      "model": "claude-opus-5-5",
+      "permission_mode": "default",
+      "cwd": "/Users/operator/Dev/Crow/crow-1613-adr-runtime-contract",
+      "harness_version": "2.1.332",
+      "sdk_version": "0.3.332",
+      "api_key_source": "none",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": true,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": true,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        }
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-08T19:22:00.500Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:claude:0a1b2c3d-2222-4a6b-8c7d-000000000003",
+      "turn_id": "turn:claude:0a1b2c3d-2222-4a6b-8c7d-000000000003",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:22:00.250Z",
+      "text": "Rename the flag to sdkRuntimeEnabled.",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:22:00.250Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-08T19:22:00.750Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:claude:0a1b2c3d-2222-4a6b-8c7d-000000000003",
+      "status": "running",
+      "user_item_id": "item:claude:0a1b2c3d-2222-4a6b-8c7d-000000000003"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-08T19:22:01.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:claude:toolu_01EditFlag1",
+      "turn_id": "turn:claude:0a1b2c3d-2222-4a6b-8c7d-000000000003",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:22:00.750Z",
+      "tool_name": "Edit",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/Packages/CrowCore/Sources/CrowCore/Models/AppConfig.swift",
+        "old_string": "    public var agentSDKEnabled: Bool\n",
+        "new_string": "    public var sdkRuntimeEnabled: Bool\n",
+        "replace_all": false
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-08T19:22:01.250Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:claude:toolu_01EditFlag1",
+      "turn_id": "turn:claude:0a1b2c3d-2222-4a6b-8c7d-000000000003",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-08T19:22:00.750Z",
+      "tool_name": "Edit",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/Packages/CrowCore/Sources/CrowCore/Models/AppConfig.swift",
+        "old_string": "    public var agentSDKEnabled: Bool\n",
+        "new_string": "    public var sdkRuntimeEnabled: Bool\n",
+        "replace_all": false
+      },
+      "completed_at": "2026-12-08T19:22:01.000Z",
+      "output_text": "The file /Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/Packages/CrowCore/Sources/CrowCore/Models/AppConfig.swift has been updated.",
+      "is_error": false
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-08T19:22:01.330Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:claude:msg_01EditFlag2#0",
+      "turn_id": "turn:claude:0a1b2c3d-2222-4a6b-8c7d-000000000003",
+      "stream": "text",
+      "text": "Renamed `agentSDKEnabled` to `sdkRuntimeEnabled`."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-08T19:22:01.620Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:claude:msg_01EditFlag2#0",
+      "turn_id": "turn:claude:0a1b2c3d-2222-4a6b-8c7d-000000000003",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:22:01.330Z",
+      "completed_at": "2026-12-08T19:22:01.370Z",
+      "text": "Renamed `agentSDKEnabled` to `sdkRuntimeEnabled`."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-08T19:22:01.870Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:claude:0a1b2c3d-2222-4a6b-8c7d-000000000003",
+      "status": "completed",
+      "usage": {
+        "input_tokens": 30210,
+        "cache_read_input_tokens": 27000,
+        "cache_creation_input_tokens": 3000,
+        "output_tokens": 188
+      },
+      "duration_ms": 6120,
+      "cost_usd": 0.0457
+    }
+  }
+]
