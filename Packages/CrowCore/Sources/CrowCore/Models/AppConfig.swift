@@ -76,6 +76,10 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// repo gets no label; the review still starts. Identity is the latest
     /// `LabeledEvent` actor, not a per-user label.
     public var reviewInProgressLabelEnabled: Bool
+    /// Auto kick-off for the backlog brief (#1608): whether a brief round may
+    /// label `crow:auto` on tickets that pass its litmus, and how many in any
+    /// 24 hours. Off by default. See ``AutoKickoffSettings``.
+    public var autoKickoff: AutoKickoffSettings
     public var cleanup: CleanupConfig
     /// Periodic check against `corveil/crow` `main` to surface when this build
     /// is behind upstream (CROW-938). Off-able; interval floored at 1h.
@@ -246,6 +250,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         autoMergeWatcherEnabled: Bool = false,
         autoCreateWatcherEnabled: Bool = false,
         reviewInProgressLabelEnabled: Bool = false,
+        autoKickoff: AutoKickoffSettings = AutoKickoffSettings(),
         cleanup: CleanupConfig = CleanupConfig(),
         versionUpdate: VersionUpdateConfig = VersionUpdateConfig(),
         jobs: [JobConfig] = [],
@@ -283,6 +288,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.autoMergeWatcherEnabled = autoMergeWatcherEnabled
         self.autoCreateWatcherEnabled = autoCreateWatcherEnabled
         self.reviewInProgressLabelEnabled = reviewInProgressLabelEnabled
+        self.autoKickoff = autoKickoff
         self.cleanup = cleanup
         self.versionUpdate = versionUpdate
         self.jobs = jobs
@@ -324,6 +330,10 @@ public struct AppConfig: Codable, Sendable, Equatable {
         autoMergeWatcherEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoMergeWatcherEnabled) ?? false
         autoCreateWatcherEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoCreateWatcherEnabled) ?? false
         reviewInProgressLabelEnabled = try container.decodeIfPresent(Bool.self, forKey: .reviewInProgressLabelEnabled) ?? false
+        // `try?`: a wrong-typed block (`"autoKickoff": true`) reads as off
+        // rather than failing the whole config.
+        autoKickoff = (try? container.decodeIfPresent(AutoKickoffSettings.self, forKey: .autoKickoff))
+            ?? AutoKickoffSettings()
         // Backward-compat (CROW-551): the pre-CROW-551 top-level
         // `autoRebaseWatcherEnabled` moved into
         // `autoRespond.autoRebaseAndResolveConflicts`. Carry an existing opt-in
@@ -389,7 +399,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin
+        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin
     }
 
     /// Resolve the agent that should drive a newly-created session of the

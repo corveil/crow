@@ -484,7 +484,7 @@ crow mcp token revoke --id <uuid> | --name N                  → {"revoked":tru
 Settings → Automation as a CLI verb. Every `set` flag is a patch; passing none is an error.
 
 ```
-crow automation get                                                     → {"automation":{toggles, auto_respond, context_compaction, defaults, config_readable}}
+crow automation get                                                     → {"automation":{toggles, auto_respond, context_compaction, auto_kickoff, defaults, config_readable}}
 crow automation set [--remote-control-enabled true|false]
                     [--manager-auto-permission-mode true|false]         → needs `crow restart-manager`; returns "manager_restart_required"
                     [--review-auto-permission-mode true|false]
@@ -503,6 +503,8 @@ crow automation set [--remote-control-enabled true|false]
                     [--auto-compact true|false]                         → /compact idle, large Claude Code sessions before their cache expires
                     [--auto-compact-min-context-tokens N]               → 10000–10000000, default 200000
                     [--auto-compact-idle-minutes N]                     → 1–1440, default 50
+                    [--auto-kickoff-enabled true|false]                 → /crow-backlog-brief labels crow:auto on tickets that pass its litmus (default false)
+                    [--auto-kickoff-daily-limit N]                      → 1–25 in any 24 hours, across every brief, default 3
                                                                         → {"automation":{...},"restart_required":false,"manager_restart_required":bool}
 ```
 
@@ -519,6 +521,8 @@ crow automation set --pr-update-strategy merge
 Everything applies within ~1 board poll (no `crowd` restart) — permission modes and `--remote-control-enabled` to newly launched sessions, `--attribution-trailers` to newly created worktrees. `--manager-auto-permission-mode` is the exception: it's baked into the Manager terminal's stored command, so a change returns `manager_restart_required: true` and needs `crow restart-manager`.
 
 `--auto-compact` (CROW-1493, off by default) types `/compact` into a Claude Code session whose `context.tokens` (see `get-session`) is at least the threshold, once it has been idle `--auto-compact-idle-minutes` since its last model call and while its prompt cache is still warm. It never sends into a session whose `agent_state` isn't `idle` or whose composer holds unsent text. Compaction keeps a summary, not the conversation, so the agent loses detail; see `docs/context-compaction.md`.
+
+`--auto-kickoff-enabled` (#1608, off by default) lets a `/crow-backlog-brief` round label `crow:auto` on up to `--auto-kickoff-daily-limit` tickets in any 24 hours that pass the brief's written litmus. It starts nothing unless `--auto-create-watcher-enabled` is on too, since that watcher starts the sessions. Crow never applies the label itself; `automation get` reports both as `auto_kickoff.enabled` and `auto_kickoff.daily_limit`.
 
 ### Attribution footers
 

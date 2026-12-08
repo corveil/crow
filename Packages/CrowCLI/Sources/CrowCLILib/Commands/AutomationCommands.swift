@@ -32,8 +32,9 @@ public struct Automation: ParsableCommand {
         discussion: """
         The Settings → Automation toggles: which sessions launch in auto \
         permission mode, whether Crow watches for crow:auto / crow:explore / crow:merge labels, \
-        and whether it responds to changes-requested reviews and failed checks on \
-        your behalf.
+        whether it responds to changes-requested reviews and failed checks on \
+        your behalf, and whether the backlog brief may start tickets that pass its \
+        litmus (auto kick-off).
 
         --jobs-auto-permission-mode is included here so all five permission modes \
         read and write as one group, even though the web UI renders that one \
@@ -267,6 +268,28 @@ struct AutomationCompactionArgs: ParsableArguments {
     }
 }
 
+/// Auto kick-off for the backlog brief (#1608): `AppConfig.autoKickoff`.
+struct AutomationKickoffArgs: ParsableArguments {
+    @Option(
+        name: .customLong("auto-kickoff-enabled"),
+        help: "Let /crow-backlog-brief label crow:auto on tickets that pass its litmus. Needs --auto-create-watcher-enabled to start them (true or false)")
+    var autoKickoffEnabled: Bool?
+
+    @Option(
+        name: .customLong("auto-kickoff-daily-limit"),
+        help: "Most tickets the brief labels crow:auto in any 24 hours, across every brief (1-25)")
+    var dailyLimit: Int?
+
+    var isEmpty: Bool { autoKickoffEnabled == nil && dailyLimit == nil }
+
+    var params: [String: JSONValue] {
+        var params: [String: JSONValue] = [:]
+        if let autoKickoffEnabled { params["auto_kickoff_enabled"] = .bool(autoKickoffEnabled) }
+        if let dailyLimit { params["auto_kickoff_daily_limit"] = .int(dailyLimit) }
+        return params
+    }
+}
+
 // MARK: - crow automation set
 
 public struct AutomationSet: ParsableCommand {
@@ -294,6 +317,12 @@ public struct AutomationSet: ParsableCommand {
         Compaction keeps a summary, not the conversation: the agent loses detail. \
         See docs/context-compaction.md.
 
+        --auto-kickoff-enabled lets a /crow-backlog-brief round label crow:auto on \
+        up to --auto-kickoff-daily-limit tickets in any 24 hours that pass the \
+        brief's written litmus. The crow:auto watcher \
+        (--auto-create-watcher-enabled) starts their work sessions; while it is \
+        off the brief labels nothing. Off by default. See docs/automation.md.
+
         The tab's three board-filter lists (excluded review repos, ignored review \
         labels, excluded ticket repos) are `AppConfig.defaults` fields, so they \
         belong to `crow defaults set` — one writer, one set of semantics. \
@@ -313,10 +342,14 @@ public struct AutomationSet: ParsableCommand {
     @OptionGroup(title: "Context compaction")
     var compaction: AutomationCompactionArgs
 
+    @OptionGroup(title: "Auto kick-off")
+    var kickoff: AutomationKickoffArgs
+
     public init() {}
 
     public func validate() throws {
-        guard !permissions.isEmpty || !watchers.isEmpty || !respond.isEmpty || !compaction.isEmpty else {
+        guard !permissions.isEmpty || !watchers.isEmpty || !respond.isEmpty || !compaction.isEmpty
+            || !kickoff.isEmpty else {
             throw ValidationError(
                 "Nothing to set — provide at least one flag. See `crow automation set --help`.")
         }
@@ -333,6 +366,7 @@ public struct AutomationSet: ParsableCommand {
         params.merge(watchers.params) { current, _ in current }
         params.merge(respond.params) { current, _ in current }
         params.merge(compaction.params) { current, _ in current }
+        params.merge(kickoff.params) { current, _ in current }
         return params
     }
 

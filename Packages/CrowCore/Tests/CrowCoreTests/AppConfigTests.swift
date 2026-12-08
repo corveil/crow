@@ -79,6 +79,7 @@ import Testing
     #expect(config.autoMergeWatcherEnabled == false)
     #expect(config.autoCreateWatcherEnabled == false)
     #expect(config.reviewInProgressLabelEnabled == false)
+    #expect(config.autoKickoff == AutoKickoffSettings(enabled: false, dailyLimit: 3))
     #expect(config.cleanup.enabled == false)
     #expect(config.cleanup.retentionHours == 24)
 }
@@ -95,6 +96,36 @@ import Testing
     let data2 = try JSONEncoder().encode(config)
     let decoded2 = try JSONDecoder().decode(AppConfig.self, from: data2)
     #expect(decoded2.autoMergeWatcherEnabled == false)
+}
+
+/// Auto kick-off for the backlog brief (#1608) is off unless a config says
+/// otherwise, and a broken block never fails the whole config.
+@Test func appConfigAutoKickoffDecodes() throws {
+    let missing = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"workspaces":[]}"#.utf8))
+    #expect(missing.autoKickoff == AutoKickoffSettings())
+    #expect(missing.autoKickoff.enabled == false)
+
+    let partial = try JSONDecoder().decode(
+        AppConfig.self, from: Data(#"{"autoKickoff":{"enabled":true}}"#.utf8))
+    #expect(partial.autoKickoff == AutoKickoffSettings(enabled: true, dailyLimit: 3))
+
+    let wrongType = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"autoKickoff":true}"#.utf8))
+    #expect(wrongType.autoKickoff == AutoKickoffSettings())
+
+    let badField = try JSONDecoder().decode(
+        AppConfig.self, from: Data(#"{"autoKickoff":{"enabled":true,"dailyLimit":"three"}}"#.utf8))
+    #expect(badField.autoKickoff == AutoKickoffSettings(enabled: true, dailyLimit: 3))
+
+    var config = AppConfig()
+    config.autoKickoff = AutoKickoffSettings(enabled: true, dailyLimit: 6)
+    let decoded = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(config))
+    #expect(decoded.autoKickoff == config.autoKickoff)
+}
+
+@Test func autoKickoffLimitIsClamped() {
+    #expect(AutoKickoffSettings(dailyLimit: 0).effectiveDailyLimit == 1)
+    #expect(AutoKickoffSettings(dailyLimit: 3).effectiveDailyLimit == 3)
+    #expect(AutoKickoffSettings(dailyLimit: 99).effectiveDailyLimit == 25)
 }
 
 @Test func appConfigAutoMergeWatcherDefaultsOffWhenKeyMissing() throws {

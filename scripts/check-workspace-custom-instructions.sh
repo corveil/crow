@@ -467,7 +467,12 @@ for f in skills/crow-backlog-brief/SKILL.md Resources/crow-backlog-brief-SKILL.m
         'B deferred --issue' \
         '/crow-backlog-brief {slug} check' \
         'crow job add --name "Backlog brief ({slug})" --manager {manager_session_id}' \
-        '`CronCreate`'
+        '`CronCreate`' \
+        '### The litmus' \
+        '**Its confidence is `high`**' \
+        '**It is one ticket, or a wave-1 sub-ticket**' \
+        '**Auto kick-off labels only what passes the litmus, re-checked on GitHub.**' \
+        'B autokick --config C --scope R/scope.json --prs R/prs.json --picks R/picks.json --log L'
 done
 # shellcheck disable=SC2016
 for f in skills/crow-backlog-brief/page.html Resources/crow-backlog-brief-page.html.template; do
@@ -478,7 +483,8 @@ for f in skills/crow-backlog-brief/page.html Resources/crow-backlog-brief-page.h
         'db.collection("decisions")' \
         'db.collection("rounds")' \
         'ref.update(patch)' \
-        "I'm done with this brief"
+        "I'm done with this brief" \
+        'id="auto-sec"'
 done
 # The card format is enforced in brief.sh, not only described in the skill.
 # shellcheck disable=SC2016  # the needles are literal shell, not expansions
@@ -489,7 +495,10 @@ require skills/crow-backlog-brief/brief.sh \
     'a close needs verified evidence' \
     'export CORVEIL_NO_CAPTURE=1' \
     'exec "$CORVEIL_BIN" "$verb" --no-capture "$@"' \
-    'def is_final:'
+    'def is_final:' \
+    'def litmus:' \
+    'def RISKY_LABEL_RE: "\\b(security|migrations?|breaking)\\b";' \
+    'if (( budget <= 0 )); then note held'
 require settings.json 'Bash(bash .claude/skills/crow-backlog-brief/brief.sh *)'
 for f in skills/crow-backlog-brief/SKILL.md Resources/crow-backlog-brief-SKILL.md.template; do
     if [ -f "$f" ] && grep -Fq '\|' "$f"; then

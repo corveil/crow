@@ -97,9 +97,10 @@ public enum SettingsRPC {
 
     /// The Settings → Automation tab as one payload: the top-level `AppConfig`
     /// booleans, the `autoRespond` booleans, the `contextCompaction` knobs
-    /// (CROW-1493), and the three board-filter lists.
+    /// (CROW-1493), the backlog brief's `autoKickoff` (#1608), and the three
+    /// board-filter lists.
     ///
-    /// `auto_respond`, `context_compaction` and `defaults` nest by *config-block* name, the same
+    /// `auto_respond`, `context_compaction`, `auto_kickoff` and `defaults` nest by *config-block* name, the same
     /// reasoning as `uiJSON`'s `sidebar`: the board-filter lists genuinely live
     /// under `AppConfig.defaults`, not at top level, and nesting keeps the wire
     /// shape honest about where a hand edit would go.
@@ -144,6 +145,12 @@ public enum SettingsRPC {
                 "auto_compact": .bool(config.contextCompaction.autoCompact),
                 "min_context_tokens": .int(config.contextCompaction.minContextTokens),
                 "idle_minutes": .int(config.contextCompaction.idleMinutes),
+            ]),
+            // Auto kick-off for the backlog brief (#1608). `daily_limit` is
+            // the clamped value the brief's helper obeys.
+            "auto_kickoff": .object([
+                "enabled": .bool(config.autoKickoff.enabled),
+                "daily_limit": .int(config.autoKickoff.effectiveDailyLimit),
             ]),
             "defaults": .object([
                 "exclude_review_repos": stringArray(config.defaults.excludeReviewRepos),

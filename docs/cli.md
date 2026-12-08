@@ -402,7 +402,7 @@ View or change the automation settings.
 crow automation <get|set>
 ```
 
-The Settings → Automation toggles: which sessions launch in auto permission mode, whether Crow watches for crow:auto / crow:explore / crow:merge labels, and whether it responds to changes-requested reviews and failed checks on your behalf.
+The Settings → Automation toggles: which sessions launch in auto permission mode, whether Crow watches for crow:auto / crow:explore / crow:merge labels, whether it responds to changes-requested reviews and failed checks on your behalf, and whether the backlog brief may start tickets that pass its litmus (auto kick-off).
 
 --jobs-auto-permission-mode is included here so all five permission modes read and write as one group, even though the web UI renders that one under the Jobs tab.
 
@@ -431,7 +431,7 @@ config_readable is false when config.json exists but could not be decoded — th
 Change the automation settings.
 
 ```
-crow automation set [--remote-control-enabled <remote-control-enabled>] [--manager-auto-permission-mode <manager-auto-permission-mode>] [--review-auto-permission-mode <review-auto-permission-mode>] [--coder-view-auto-permission-mode <coder-view-auto-permission-mode>] [--jobs-auto-permission-mode <jobs-auto-permission-mode>] [--attribution-trailers <attribution-trailers>] [--attribution-model <attribution-model>] [--auto-create-watcher-enabled <auto-create-watcher-enabled>] [--auto-merge-watcher-enabled <auto-merge-watcher-enabled>] [--review-in-progress-label <review-in-progress-label>] [--respond-to-changes-requested <respond-to-changes-requested>] [--respond-to-failed-checks <respond-to-failed-checks>] [--auto-rebase-and-resolve-conflicts <auto-rebase-and-resolve-conflicts>] [--auto-re-request-review <auto-re-request-review>] [--pr-update-strategy <pr-update-strategy>] [--auto-compact <auto-compact>] [--auto-compact-min-context-tokens <auto-compact-min-context-tokens>] [--auto-compact-idle-minutes <auto-compact-idle-minutes>]
+crow automation set [--remote-control-enabled <remote-control-enabled>] [--manager-auto-permission-mode <manager-auto-permission-mode>] [--review-auto-permission-mode <review-auto-permission-mode>] [--coder-view-auto-permission-mode <coder-view-auto-permission-mode>] [--jobs-auto-permission-mode <jobs-auto-permission-mode>] [--attribution-trailers <attribution-trailers>] [--attribution-model <attribution-model>] [--auto-create-watcher-enabled <auto-create-watcher-enabled>] [--auto-merge-watcher-enabled <auto-merge-watcher-enabled>] [--review-in-progress-label <review-in-progress-label>] [--respond-to-changes-requested <respond-to-changes-requested>] [--respond-to-failed-checks <respond-to-failed-checks>] [--auto-rebase-and-resolve-conflicts <auto-rebase-and-resolve-conflicts>] [--auto-re-request-review <auto-re-request-review>] [--pr-update-strategy <pr-update-strategy>] [--auto-compact <auto-compact>] [--auto-compact-min-context-tokens <auto-compact-min-context-tokens>] [--auto-compact-idle-minutes <auto-compact-idle-minutes>] [--auto-kickoff-enabled <auto-kickoff-enabled>] [--auto-kickoff-daily-limit <auto-kickoff-daily-limit>]
 ```
 
 Only the flags you pass change; at least one is required.
@@ -441,6 +441,8 @@ Everything here is live within about one board poll (~60s) — the daemon re-rea
 --manager-auto-permission-mode is the one exception: it is baked into the Manager terminal's stored command, so it needs `crow restart-manager` (or an app relaunch) to take effect. A change to it returns "manager_restart_required": true.
 
 --auto-compact sends /compact into idle Claude Code sessions whose context is at least --auto-compact-min-context-tokens, once they have been idle --auto-compact-idle-minutes and while their prompt cache is still warm. Compaction keeps a summary, not the conversation: the agent loses detail. See docs/context-compaction.md.
+
+--auto-kickoff-enabled lets a /crow-backlog-brief round label crow:auto on up to --auto-kickoff-daily-limit tickets in any 24 hours that pass the brief's written litmus. The crow:auto watcher (--auto-create-watcher-enabled) starts their work sessions; while it is off the brief labels nothing. Off by default. See docs/automation.md.
 
 The tab's three board-filter lists (excluded review repos, ignored review labels, excluded ticket repos) are `AppConfig.defaults` fields, so they belong to `crow defaults set` — one writer, one set of semantics. `crow automation get` echoes them read-only for context.
 
@@ -464,6 +466,8 @@ The tab's three board-filter lists (excluded review repos, ignored review labels
 | `--auto-compact` | `<auto-compact>` | no | Type /compact into large, idle Claude Code sessions before their prompt cache expires. Compaction loses detail (true or false) |
 | `--auto-compact-min-context-tokens` | `<auto-compact-min-context-tokens>` | no | Context size, in tokens, that counts as large (10000-10000000) |
 | `--auto-compact-idle-minutes` | `<auto-compact-idle-minutes>` | no | Minutes since the session's last model call before it is compacted (1-1440) |
+| `--auto-kickoff-enabled` | `<auto-kickoff-enabled>` | no | Let /crow-backlog-brief label crow:auto on tickets that pass its litmus. Needs --auto-create-watcher-enabled to start them (true or false) |
+| `--auto-kickoff-daily-limit` | `<auto-kickoff-daily-limit>` | no | Most tickets the brief labels crow:auto in any 24 hours, across every brief (1-25) |
 
 ---
 

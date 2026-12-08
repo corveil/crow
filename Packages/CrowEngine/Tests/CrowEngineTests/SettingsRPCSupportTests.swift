@@ -235,6 +235,20 @@ struct SettingsRPCSupportTests {
             "exclude_ticket_repos": .array([]),
             "effective_exclude_review_repos": .array([]),
         ]))
+        // The backlog brief's auto kick-off ships off (#1608).
+        #expect(json["auto_kickoff"] == .object(["enabled": .bool(false), "daily_limit": .int(3)]))
+    }
+
+    /// A hand-edited or web-saved limit outside 1...25 is echoed clamped: the
+    /// value the brief's helper obeys, not the raw one (#1608).
+    @Test func automationJSONEchoesTheClampedAutoKickoffLimit() throws {
+        var config = AppConfig()
+        config.autoKickoff = AutoKickoffSettings(enabled: true, dailyLimit: 0)
+        var json = try #require(SettingsRPC.automationJSON(config).objectValue)
+        #expect(json["auto_kickoff"] == .object(["enabled": .bool(true), "daily_limit": .int(1)]))
+        config.autoKickoff.dailyLimit = 400
+        json = try #require(SettingsRPC.automationJSON(config).objectValue)
+        #expect(json["auto_kickoff"]?.objectValue?["daily_limit"] == .int(25))
     }
 
     /// Locks the nesting by config block for the same reason as `uiJSON`: the

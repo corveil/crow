@@ -245,6 +245,17 @@ PR #312 gated the existing `crow:auto` label automation behind a single opt-in t
 
 Backed by `AppConfig.autoCreateWatcherEnabled`. Issues in `excludeTicketRepos` are filtered before the toggle is consulted, so they remain ignored regardless of the setting.
 
+### Auto kick-off
+
+Off by default (#1608). When on, each round of the [backlog brief](../skills/crow-backlog-brief/SKILL.md) labels `crow:auto` on up to `dailyLimit` tickets in any 24 hours that pass the brief's written litmus, and the watcher above starts their work sessions. Every other ticket still goes to the operator as a card. The litmus, approved by the founders, is in the skill under **Phase 2b → The litmus**. In short: a diagnosed ticket that meets the [ticket standard](ticket-standard.md), labelled `triaged`, at `high` confidence, shaped as one ticket or a wave-1 sub-ticket, with no `security`, `migration` or `breaking` label, not assigned to someone else, nothing in flight, and a study that agrees.
+
+- **Needs the watcher.** The label only starts a session while **Auto-launch workspaces** is on, so the brief labels nothing while it is off and says so on its page. The watcher only sees issues assigned to you, so the brief assigns you to an unassigned ticket before labelling it.
+- **Re-checked before labelling.** The brief re-reads each ticket on GitHub and runs the litmus again right before it adds the label, and holds a lock so two briefs can't spend the same limit.
+- **Logged.** Each label, with its round, reason and the litmus it passed, goes on the brief's page (**Started automatically**) and to `{devRoot}/.claude/backlog-brief/auto-kickoff.jsonl`. The 24-hour limit counts that log, across every brief.
+- **Off leaves the rest alone.** Turning it off stops the labelling and nothing else.
+
+Backed by `AppConfig.autoKickoff` (`enabled`, `dailyLimit`, default 3, 1–25). `crow automation set --auto-kickoff-enabled true --auto-kickoff-daily-limit 3`. Crow itself never applies the label; the brief does.
+
 ### Review in progress
 
 When a Crow review session starts, the daemon can add a `crow:reviewing` label to that PR and remove it when the review ends (completes, is deleted, or is reaped). Off by default. Other Crows read the label's latest timeline actor and show "being reviewed by @x" on the author's PR row and on the review board. The review clone never writes the label. A reviewer without permission to label the repo gets no label; the review still starts. A re-review keeps the label across the handoff. Only the viewer who last added the label removes it, so one reviewer's Crow doesn't clear the label while someone else is still reviewing.

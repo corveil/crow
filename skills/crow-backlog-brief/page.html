@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600;700&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
 <style>
-/* Layout: one 1120px column. A header band with the round's numbers and the open-issue burndown, then decision cards (reasoning left, decision rail right) grouped by section, then what is in flight, held, and earlier rounds. */
+/* Layout: one 1120px column. A header band with the round's numbers and the open-issue burndown, then what auto kick-off started, then decision cards (reasoning left, decision rail right) grouped by section, then what is in flight, held, and earlier rounds. */
 :root {
   --bg: #F3F5F8;
   --surface: #FFFFFF;
@@ -231,6 +231,12 @@ footer ul { margin: 0; padding-left: 18px; }
     <div class="signal" id="signal"></div>
   </section>
 
+  <section aria-labelledby="auto-h" id="auto-sec" hidden>
+    <div class="sec-head"><h2 id="auto-h">Started automatically</h2><p>These passed the written litmus, so Claude labelled them <code>crow:auto</code> and Crow started a work session for each. Nothing to answer here; turn auto kick-off off in Settings → Automation.</p></div>
+    <p class="small muted" id="auto-msg"></p>
+    <div class="tbl-wrap" id="auto-wrap" hidden><table class="hist" id="auto"></table></div>
+  </section>
+
   <div class="toolbar">
     <div class="filter" id="filter" role="group" aria-label="Show">
       <button type="button" data-f="all" aria-pressed="true">All</button>
@@ -407,6 +413,24 @@ __BRIEF_DATA__
     }).join("");
     $("sig-sec").hidden = false;
   }
+
+  // Auto kick-off (#1608): what Claude started without asking, and why.
+  (function auto() {
+    var A = D.auto_kickoff;
+    if (!A || typeof A !== "object") return;
+    var started = arr(A.started);
+    if (!started.length && (str(A.state) === "off" || !str(A.message))) return;
+    if (str(A.message)) $("auto-msg").innerHTML = md(A.message);
+    if (started.length) {
+      $("auto").innerHTML = "<thead><tr><th>Ticket</th><th>Title</th><th>Why it started</th></tr></thead><tbody>" + started.map(function (r) {
+        var u = safeUrl(r.url);
+        return "<tr><td class='k'>" + (u ? "<a href='" + esc(u) + "' target='_blank' rel='noopener'>" + esc(r.key) + "</a>" : esc(r.key)) + "</td><td>" + md(r.title) +
+          "</td><td>" + md(r.why) + (str(r.checks) ? "<div class='small muted'>" + md(r.checks) + "</div>" : "") + "</td></tr>";
+      }).join("") + "</tbody>";
+      $("auto-wrap").hidden = false;
+    }
+    $("auto-sec").hidden = false;
+  })();
 
   if (arr(D.in_flight).length) {
     $("flight").innerHTML = D.in_flight.map(function (f) {
