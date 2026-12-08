@@ -70,6 +70,7 @@ SH
 # exported function, not a script named `jq` on PATH: macOS Parental Controls
 # refuses an unsigned script run under a real tool's name (CROW-1641).
 with_fake_jq() (
+  # shellcheck disable=SC2329  # called by the scripts under test, through export -f
   jq() {
     if [[ "${1:-}" == "--version" && -n "${FAKE_JQ_VERSION:-}" ]]; then echo "$FAKE_JQ_VERSION"; return 0; fi
     local a
