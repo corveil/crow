@@ -70,6 +70,9 @@ export function scriptedQuery() {
   const state = {
     calls: 0, options: null, prompts: [], interrupts: 0, closed: false,
     interruptReceipt: { still_queued: [] }, usageResponse: undefined, queries: [],
+    // `cancelResult` set: the query has Claude Code's cancel_async_message
+    // (`cancelAsyncMessage`), answering with it; `withdrawn` lists the uuids asked.
+    cancelResult: undefined, withdrawn: [],
   };
   let frames = [];
   let wake = null;
@@ -99,7 +102,15 @@ export function scriptedQuery() {
         setImmediate(release);
       }
     })();
+    // A promise in `interruptReceipt` holds the receipt back until the test resolves it.
     gen.interrupt = async () => { state.interrupts += 1; return state.interruptReceipt; };
+    if (state.cancelResult !== undefined) {
+      gen.cancelAsyncMessage = async (uuid) => {
+        state.withdrawn.push(uuid);
+        if (state.cancelResult instanceof Error) throw state.cancelResult;
+        return state.cancelResult;
+      };
+    }
     gen.close = () => {
       state.closed = true;
       if (!state.hangOnClose && wake) { const w = wake; wake = null; w(); }
@@ -177,7 +188,8 @@ export function readSdkFixture(name) {
  * Play an SDK input fixture through fresh canonical bridges. Each line is one
  * step: `{"sdk": <SDK message>}`, `{"command": <command>}`,
  * `{"can_use_tool": {tool_name, input, options}}` (the SDK asks; the answer
- * is kept in `runner.results` by tool use id), `{"advance": ms}`, or
+ * is kept in `runner.results` by tool use id), `{"advance": ms}`,
+ * `{"hook": {name, input}}` (the SDK ran the bridge's hook), or
  * `{"runner": true}` (the runner crashed; a new one takes over).
  */
 export async function playFixture(steps, { limits, clock = fakeClock() } = {}) {
@@ -199,6 +211,10 @@ export async function playFixture(steps, { limits, clock = fakeClock() } = {}) {
       const promise = current.fake.state.options.canUseTool(c.tool_name, c.input,
         { signal: new AbortController().signal, ...c.options });
       current.results.set(c.options.toolUseID, promise);
+    } else if (step.hook) {
+      const matchers = current.fake.state.options.hooks[step.hook.name];
+      const result = await matchers[matchers.length - 1].hooks[0](step.hook.input, undefined, { signal: new AbortController().signal });
+      if (JSON.stringify(result) !== '{}') throw new Error(`hook ${step.hook.name} answered ${JSON.stringify(result)}`);
     } else if (step.advance) {
       clock.advance(step.advance);
       await settle();

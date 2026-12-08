@@ -262,15 +262,82 @@ test('a steer Claude has not taken in keeps the turn open; its reply\'s result c
   assertValid(runner.events);
 });
 
-test('a steer is cancelled when its turn fails first, and moves to the queue when an interrupt leaves it queued', async () => {
-  const runner = createRunner();
-  await startTurn(runner);
-  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 's', mode: 'steer' });
-  await settle();
-  await runner.fake.push(sdk.result({ is_error: true, api_error_status: 500, result: 'API Error: 500' }));
-  const steer = payloads(runner.events, 'item.upserted').filter((p) => p.item_id === `item:claude:${uuid(2)}`).at(-1);
-  assert.equal(steer.status, 'cancelled');
+const itemOf = (runner, id) => payloads(runner.events, 'item.upserted').filter((p) => p.item_id === `item:claude:${id}`).at(-1);
 
+/** A runner with a turn running and one steer (uuid(2)) Claude hasn't taken in. */
+async function steeredRunner(cancelResult) {
+  const runner = createRunner();
+  runner.fake.state.cancelResult = cancelResult;
+  await startTurn(runner);
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'also this', mode: 'steer' });
+  await settle();
+  return runner;
+}
+
+test('a steer its failed turn never took in is withdrawn: cancelled once Claude Code drops it', async () => {
+  const runner = await steeredRunner(true);
+  await runner.fake.push(sdk.result({ is_error: true, api_error_status: 500, result: 'API Error: 500' }));
+  await settle();
+  assert.deepEqual(runner.fake.state.withdrawn, [uuid(2)]);
+  const history = payloads(runner.events, 'item.upserted').filter((p) => p.item_id === `item:claude:${uuid(2)}`);
+  assert.deepEqual(history.map((p) => [p.status, p.delivery]), [['pending', 'steer'], ['pending', 'queue'], ['cancelled', 'queue']]);
+  assertValid(runner.events);
+});
+
+test('a steer Claude Code would not drop stays queued, and opens its own turn when it runs', async () => {
+  // Claude Code had already dequeued it (cancel answers false), or this CLI has no cancel at all.
+  for (const cancelResult of [false, undefined, new Error('closed')]) {
+    const runner = await steeredRunner(cancelResult);
+    const first = uuid(1);
+    await runner.fake.push(sdk.result({ is_error: true, api_error_status: 500, result: 'API Error: 500' }));
+    await settle();
+    assert.deepEqual(runner.fake.state.withdrawn, cancelResult === undefined ? [] : [uuid(2)]);
+    const queued = itemOf(runner, uuid(2));
+    assert.deepEqual([queued.status, queued.delivery, queued.turn_id], ['pending', 'queue', `turn:claude:${uuid(2)}`]);
+    // Claude runs it next: the same frames that left an orphan turn before.
+    await runner.fake.push({ type: 'command_lifecycle', command_uuid: uuid(2), state: 'started', uuid: uuid(80), session_id: 's' });
+    await runner.fake.push(sdk.start('m9', null, null, { user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+    const started = payloads(runner.events, 'turn.started');
+    assert.deepEqual(started.map((p) => [p.turn_id, p.user_item_id]), [
+      [`turn:claude:${first}`, `item:claude:${first}`], [`turn:claude:${uuid(2)}`, `item:claude:${uuid(2)}`],
+    ]);
+    assert.equal(itemOf(runner, uuid(2)).status, 'completed');
+    assertValid(runner.events);
+  }
+});
+
+test('a queued steer Claude Code drops on its own is cancelled', async () => {
+  const runner = await steeredRunner(undefined);
+  await runner.fake.push(sdk.result({ subtype: 'error_during_execution', is_error: true, errors: ['boom'] }));
+  await runner.fake.push({ type: 'command_lifecycle', command_uuid: uuid(2), state: 'discarded', uuid: uuid(81), session_id: 's' });
+  assert.equal(itemOf(runner, uuid(2)).status, 'cancelled');
+  assert.equal(ofType(runner.events, 'turn.started').length, 1);
+});
+
+test('an interrupted turn leaves its untaken steer queued and never withdraws it, even when the result beats the receipt', async () => {
+  // Claude Code keeps queued messages through an interrupt (still_queued); the operator stopped the turn, not the steer.
+  const other = createRunner();
+  other.fake.state.cancelResult = true;
+  await startTurn(other);
+  other.bridge.handle({ op: 'message', command_id: uuid(3), content: 's', mode: 'steer' });
+  await settle();
+  let release;
+  other.fake.state.interruptReceipt = new Promise((r) => { release = () => r({ still_queued: [uuid(3)] }); });
+  other.bridge.handle({ op: 'interrupt' });
+  await settle();
+  await other.fake.push(sdk.result({ subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming' }));
+  assert.equal(payloads(other.events, 'turn.completed')[0].status, 'interrupted');
+  release();
+  await settle();
+  assert.deepEqual(other.fake.state.withdrawn, []);
+  const queued = itemOf(other, uuid(3));
+  assert.deepEqual([queued.status, queued.delivery, queued.turn_id], ['pending', 'queue', `turn:claude:${uuid(3)}`]);
+  await other.fake.push(sdk.start('m9', null, null, { user_message_uuid: uuid(3), user_message_uuids: [uuid(3)] }));
+  assert.equal(payloads(other.events, 'turn.started').at(-1).user_item_id, `item:claude:${uuid(3)}`);
+  assertValid(other.events);
+});
+
+test('a steer moves to the queue when an interrupt leaves it queued', async () => {
   const other = createRunner();
   await startTurn(other);
   other.bridge.handle({ op: 'message', command_id: uuid(3), content: 's', mode: 'steer' });
@@ -285,7 +352,7 @@ test('a steer is cancelled when its turn fails first, and moves to the queue whe
   // Claude runs it next: it opens its own turn.
   await other.fake.push(sdk.start('m9', null, null, { user_message_uuid: uuid(3), user_message_uuids: [uuid(3)] }));
   assert.deepEqual(payloads(other.events, 'turn.started').map((p) => p.turn_id).at(-1), `turn:claude:${uuid(3)}`);
-  assertValid([...runner.events, ...other.events]);
+  assertValid(other.events);
 });
 
 test('a queued message waits for the running turn, then opens its own', async () => {
@@ -484,10 +551,10 @@ test('the canonical bridge needs no session to emit, and every event carries the
 
 // The real sidecar.mjs: `--protocol canonical` refuses to start without a
 // Crow session id, and otherwise answers bad commands with contract events.
-function runSidecar(args, lines) {
+function runSidecar(args, lines, extraEnv = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['sidecar.mjs', '--cwd', process.cwd(), '--claude', '/nonexistent/claude', ...args], {
-      cwd: new URL('.', import.meta.url), stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, CROW_SESSION_ID: '' },
+      cwd: new URL('.', import.meta.url), stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...extraEnv },
     });
     const out = [];
     let stderr = '';
@@ -500,11 +567,14 @@ function runSidecar(args, lines) {
   });
 }
 
-test('sidecar.mjs --protocol canonical needs a session id', async () => {
-  const { code, out, stderr } = await runSidecar(['--protocol', 'canonical'], []);
+test('sidecar.mjs --protocol canonical needs --session-id, and never takes the id from the environment', async () => {
+  // CROW_SESSION_ID can name the terminal that started crowd, not this session.
+  const { code, out, stderr } = await runSidecar(['--protocol', 'canonical'], [], { CROW_SESSION_ID: SESSION_ID });
   assert.equal(code, 2);
   assert.equal(out[0].type, 'hello');
   assert.match(stderr, /--session-id/);
+  const bad = await runSidecar(['--protocol', 'canonical', '--session-id', 'not-a-uuid'], []);
+  assert.equal(bad.code, 2);
 });
 
 test('sidecar.mjs --protocol canonical speaks the contract', async () => {

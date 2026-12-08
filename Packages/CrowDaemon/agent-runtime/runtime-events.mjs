@@ -400,6 +400,8 @@ const realClock = {
  * @param {number}  [deps.stallMs]
  * @param {Function} [deps.settleRequests] `(turnId) => void`: settle the bridge's open requests of a closing turn.
  * @param {Function} [deps.onTurnClosed]   `(turnId) => void`.
+ * @param {Function} [deps.withdrawMessages] `(uuids) => void`: ask Claude Code to drop these queued
+ *   messages; the bridge calls `messageWithdrawn` for each one it confirms.
  * @param {Function} [deps.onStalled]      `() => void`: the bridge stops the stalled query.
  * @param {Function} [deps.onConversation] `(conversationId) => void`: the SDK session id to resume.
  */
@@ -411,6 +413,7 @@ export function createRuntimeTranslator(deps) {
     stallMs = STALL_MS,
     settleRequests = () => {},
     onTurnClosed = () => {},
+    withdrawMessages = () => {},
     onStalled = () => {},
     onConversation = () => {},
   } = deps;
@@ -576,10 +579,28 @@ export function createRuntimeTranslator(deps) {
     if (rec) put(rec, { status: 'cancelled', completed_at: nowIso() });
   }
 
+  /**
+   * A steer Claude hasn't taken in becomes a queued message: Claude Code keeps
+   * it in its queue and runs it as the next turn, under its own turn id.
+   */
+  function requeue(uuid) {
+    const w = waiting.get(uuid);
+    if (!w || w.delivery !== 'steer') return;
+    if (turn) turn.steers.delete(uuid);
+    w.delivery = 'queue';
+    w.turnId = ids.turn(uuid);
+    if (!queued.includes(uuid)) queued.push(uuid);
+    const rec = items.get(w.itemId);
+    if (rec) put(rec, { delivery: 'queue', turn_id: w.turnId });
+  }
+
   function closeTurn(status, failure) {
     if (!turn) return;
     const t = turn;
     flushAll();
+    // Every block got its last delta; a block cut off without its stop
+    // frame must not keep a coalescer for the rest of the sidecar's life.
+    coalescing.clear();
     flushRateLimits();
     // Subagent frames still held for this turn land before it closes.
     for (const parent of Array.from(buffers.keys())) {
@@ -600,7 +621,11 @@ export function createRuntimeTranslator(deps) {
         if (status !== 'completed') put(rec, { status: 'interrupted', completed_at: at });
       }
     }
-    for (const uuid of Array.from(t.steers)) cancelMessage(uuid);
+    // Steers the turn never took in stay queued in Claude Code, which runs
+    // them next. After a failure, the bridge asks it to drop them instead;
+    // each is cancelled only when Claude Code confirms (messageWithdrawn).
+    const orphans = Array.from(t.steers);
+    for (const uuid of orphans) requeue(uuid);
     if (rootUsage.seen) emitContext(true);
     const usage = normalizeTurnUsage(t.results.map((r) => r.usage));
     const payload = { turn_id: t.id, status, usage, duration_ms: 0 };
@@ -619,6 +644,7 @@ export function createRuntimeTranslator(deps) {
     }
     for (const [id, req] of requests) if (req.turn_id === t.id && req.status !== 'pending') requests.delete(id);
     onTurnClosed(t.id);
+    if (status === 'failed' && orphans.length) withdrawMessages(orphans);
   }
 
   // --- usage ---
@@ -1283,16 +1309,7 @@ export function createRuntimeTranslator(deps) {
   /** `query.interrupt()` answered; `still_queued` lists steers that now run as their own turn. */
   function interruptReceipt(receipt) {
     const survivors = receipt && Array.isArray(receipt.still_queued) ? receipt.still_queued : [];
-    for (const uuid of survivors) {
-      const w = waiting.get(uuid);
-      if (!w || w.delivery !== 'steer') continue;
-      if (turn) turn.steers.delete(uuid);
-      w.delivery = 'queue';
-      w.turnId = ids.turn(uuid);
-      queued.push(uuid);
-      const rec = items.get(w.itemId);
-      if (rec) put(rec, { delivery: 'queue', turn_id: w.turnId });
-    }
+    for (const uuid of survivors) requeue(uuid);
   }
 
   /**
@@ -1356,6 +1373,8 @@ export function createRuntimeTranslator(deps) {
     usageReport,
     notice,
     flushAll,
+    /** Claude Code confirmed it dropped this queued message. */
+    messageWithdrawn(uuid) { cancelMessage(uuid); },
     sessionEnded(reason, exitCode) {
       const payload = { reason };
       if (Number.isInteger(exitCode)) payload.exit_code = exitCode;
@@ -1366,5 +1385,6 @@ export function createRuntimeTranslator(deps) {
     get sessionStarted() { return sessionStarted; },
     request(id) { return requests.get(id) || null; },
     get bufferedParents() { return buffers.size; },
+    get coalescingItems() { return coalescing.size; },
   };
 }

@@ -73,6 +73,14 @@ function checkTurn(events, dir) {
   assert.ok(children.length >= 1, 'items in the subagent thread');
   assert.ok(children.every((p) => p.turn_id === task.turn_id));
 
+  // The SDK hooks ran on the default options (settings hooks off): Claude
+  // Code's disableAllHooks covers settings and plugin hooks, not these.
+  const hooks = events.filter((e) => e.type === 'notice' && e.payload.code.startsWith('hook_')).map((e) => e.payload);
+  for (const code of ['hook_subagent_start', 'hook_subagent_stop', 'hook_stop']) {
+    assert.ok(hooks.some((n) => n.code === code), `a ${code} notice (got ${hooks.map((n) => n.code).join(', ') || 'none'})`);
+  }
+  assert.equal(hooks.find((n) => n.code === 'hook_subagent_start').data.agent_type, 'general-purpose');
+
   // Every request was answered once.
   const opened = events.filter((e) => e.type === 'request.opened').map((e) => e.payload.request_id);
   const resolved = events.filter((e) => e.type === 'request.resolved').map((e) => e.payload.request_id);
@@ -137,8 +145,16 @@ test('live: one real turn edits a file, runs Bash, keeps a todo list and starts 
   // The real query, with every SDK message and permission callback written down.
   function recordingQuery(args) {
     const canUseTool = args.options.canUseTool;
+    // The bridge's hooks, recorded as they run (fixtures replay them).
+    const hooks = Object.fromEntries(Object.entries(args.options.hooks || {}).map(([name, matchers]) => [name,
+      matchers.map((m) => ({ ...m, hooks: m.hooks.map((fn) => (input, toolUseID, opts) => {
+        recording.push({ hook: { name, input } });
+        return fn(input, toolUseID, opts);
+      }) })),
+    ]));
     const options = {
       ...args.options,
+      hooks,
       canUseTool(toolName, input, opts) {
         const { signal, ...rest } = opts;
         recording.push({ can_use_tool: { tool_name: toolName, input, options: rest } });

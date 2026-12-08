@@ -707,6 +707,20 @@ export function createCanonicalBridge({
       }
     },
     onTurnClosed: (turnId) => { if (escalation && escalation.turnId === turnId) clearEscalation(); },
+    // Claude Code's own cancel (`cancel_async_message`), not in the SDK's
+    // published types, so it is feature-detected. Without it, or when the
+    // message is already running, the steer stays queued and Claude's echo
+    // or command_lifecycle settles it.
+    withdrawMessages: (uuids) => {
+      const current = q;
+      if (!current || typeof current.cancelAsyncMessage !== 'function') return;
+      for (const uuid of uuids) {
+        Promise.resolve()
+          .then(() => current.cancelAsyncMessage(uuid))
+          .then((cancelled) => { if (cancelled === true) translator.messageWithdrawn(uuid); })
+          .catch(() => {});
+      }
+    },
     onStalled: () => { if (q && typeof q.interrupt === 'function') Promise.resolve().then(() => q && q.interrupt()).catch(() => {}); },
     onConversation: (id) => { resumeId = id; },
   });

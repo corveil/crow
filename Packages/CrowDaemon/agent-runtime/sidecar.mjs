@@ -111,9 +111,11 @@ function runSession() {
   const protocol = args.protocol || 'legacy';
   if (protocol !== 'legacy' && protocol !== 'canonical') fail('--protocol must be legacy or canonical');
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  const sessionId = args['session-id'] || process.env.CROW_SESSION_ID;
+  // Only the flag: CROW_SESSION_ID in the environment can belong to whatever
+  // terminal started crowd, and every event would then name that session.
+  const sessionId = args['session-id'];
   if (protocol === 'canonical' && !UUID_RE.test(sessionId || '')) {
-    fail('--protocol canonical needs --session-id <the Crow session UUID> (or CROW_SESSION_ID)');
+    fail('--protocol canonical needs --session-id <the Crow session UUID>');
   }
 
   const options = sidecarOptions({

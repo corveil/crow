@@ -209,6 +209,34 @@ test('streamed text is coalesced: at most one delta per item per 50 ms, and the 
   assert.ok(payloads(runner.events, 'item.delta').some((d) => d.stream === 'thinking'));
 });
 
+test('a turn that ends mid-block keeps no coalescer behind', async () => {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  await startTurn(runner);
+  for (let n = 0; n < 3; n++) {
+    if (n) {
+      runner.bridge.handle({ op: 'message', command_id: uuid(10 + n), content: 'again' });
+      await settle();
+    }
+    await runner.fake.push(sdk.start(`msg_cut${n}`));
+    await runner.fake.push(sdk.blockStart(0, 'thinking'));
+    await runner.fake.push(sdk.delta(0, 'half a thought', null, 'thinking'));
+    await runner.fake.push(sdk.blockStart(1, 'text'));
+    await runner.fake.push(sdk.delta(1, 'half an answer'));
+    assert.equal(runner.bridge.translator.coalescingItems, 2);
+    // No content_block_stop and no assistant record: the result cuts both blocks off.
+    await runner.fake.push(sdk.result({ subtype: 'error_during_execution', is_error: true, errors: ['boom'] }));
+    assert.equal(runner.bridge.translator.coalescingItems, 0);
+  }
+  clock.advance(1000);
+  // The cut-off text still reached the reader, and each item ended with its turn.
+  const deltas = payloads(runner.events, 'item.delta').filter((d) => d.item_id === 'item:claude:msg_cut0#1');
+  assert.equal(deltas.map((d) => d.text).join(''), 'half an answer');
+  const last = payloads(runner.events, 'item.upserted').filter((p) => p.item_id === 'item:claude:msg_cut0#1').at(-1);
+  assert.equal(last.status, 'interrupted');
+  assertValid(runner.events);
+});
+
 test('unstreamed assistant records are numbered by their place in the message', async () => {
   const runner = createRunner();
   await startTurn(runner);
