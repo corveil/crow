@@ -24,8 +24,10 @@ import { randomUUID } from 'node:crypto';
  * line the sidecar writes is `helloEvent(...)`; crowd refuses (and kills) a
  * sidecar whose `protocol` differs from the one in the bundle's
  * `versions.json`. `scripts/build-agent-runtime.sh` reads this constant when it
- * writes that file, so the two can't drift. Bump it on any change crowd can't
- * read.
+ * writes that file, so the two can't drift. It is the runtime event contract's
+ * version (`AgentRuntimeProtocol.version` in CrowCore, ADR 0035), and a Swift
+ * test fails when they differ: bump both together, only for a change an older
+ * crowd would misread.
  */
 export const PROTOCOL_VERSION = 1;
 

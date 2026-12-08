@@ -20,6 +20,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow add-worktree`](#crow-add-worktree) | Register a worktree for a session |
 | [`crow agents`](#crow-agents) | Show and change which coding agent Crow launches |
 | [`crow agents list`](#crow-agents-list) | Show known agents, the configured default, and the agent each role resolves to |
+| [`crow agents runtime-status`](#crow-agents-runtime-status) | Show whether this host can run the Agent SDK runtime: the bundle, Node and Claude Code |
 | [`crow agents set`](#crow-agents-set) | Change the default agent, a per-role override, or the SDK runtime flag |
 | [`crow attribution`](#crow-attribution) | Print the Crow footer line for a review or an authored artifact |
 | [`crow automation`](#crow-automation) | View or change the automation settings |
@@ -260,7 +261,7 @@ crow add-worktree --session <session> --repo <repo> --path <path> --branch <bran
 Show and change which coding agent Crow launches.
 
 ```
-crow agents <list|set>
+crow agents <list|set|runtime-status>
 ```
 
 Resolution is agentsByKind[<role>] falling back to defaultAgentKind. The four roles are work (coding sessions), review (PR reviews), job (scheduled jobs), and manager (the Manager session).
@@ -269,7 +270,7 @@ Only agents whose CLI binary crowd found at startup can be selected — run `cro
 
 The SDK runtime flag (experimental, off by default) decides whether new sessions run their agent in a terminal or on the Agent SDK: --sdk-runtime turns it on or off, --work-runtime picks the runtime for new coding sessions while it is on.
 
-Subcommands: [`list`](#crow-agents-list), [`set`](#crow-agents-set).
+Subcommands: [`list`](#crow-agents-list), [`set`](#crow-agents-set), [`runtime-status`](#crow-agents-runtime-status).
 
 ---
 
@@ -286,6 +287,24 @@ crow agents list
 `config_readable` is false when config.json exists but could not be decoded — the values shown are then defaults, not your settings.
 
 `sdk_runtime` is the SDK runtime flag: `enabled`, the stored `by_kind`, and `effective`, the runtime (`terminal` or `sdk`) a new session of each role would get. Every role is `terminal` while the flag is off.
+
+---
+
+## `crow agents runtime-status`
+
+Show whether this host can run the Agent SDK runtime: the bundle, Node and Claude Code.
+
+```
+crow agents runtime-status [--refresh]
+```
+
+`bundle` is the Agent SDK runtime crowd ships: whether it is present, its protocol, and the SDK and Claude Code versions it was built with. `node` and `claude` are what crowd found on this host (versions only, never paths); `ready` is true when all three can run it. Node must be 18.14.0 or newer. A Claude Code older than the SDK's version is a warning, not a failure.
+
+crowd checks at startup and when config.json changes, and answers from that cache. --refresh checks again now (`claude --version` can take up to 20 seconds).
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--refresh` | — | no | Check again now instead of answering from the cache |
 
 ---
 

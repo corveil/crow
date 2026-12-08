@@ -23,6 +23,12 @@ import Foundation
 /// `env` block (`ClaudeHookConfigWriter.writeGatewayEnv`), exactly as for a
 /// terminal session. Nothing here logs a value; callers must not either.
 ///
+/// Only the terminal launch writes that file today, while the base URL here
+/// comes from live config. So if the gateway changes after a session's last
+/// terminal launch, its headers and its URL can disagree. The spike always
+/// follows a terminal launch; the detached runners (#1618) must write the
+/// file themselves before they start a child.
+///
 /// The parent-session strip (a crowd that itself runs under Claude Code) stays
 /// in the sidecar's `INHERITED_SESSION_VARS` for now; #1616 replaces it.
 public enum AgentRuntimeEnvironment {

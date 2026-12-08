@@ -13,13 +13,19 @@
 #
 # The folder's committed README.md keeps `swift build` working without npm.
 #
-# Without npm (or node) this prints one warning and exits 0, so `make daemon`
-# still builds a crowd, which then reports "bundle missing". With --require
+# Without npm (or node), or when `npm ci` fails (offline), this prints one
+# warning and exits 0, so `make daemon` still builds a crowd, which then keeps
+# the bundle it had or reports "bundle missing". With --require
 # (scripts/package-release.sh) it fails instead.
 #
 # The build fails when a bundled package has no licence file, or when any output
 # file is Mach-O: the bundle must stay plain JavaScript, so release signing
 # (macos-sign-notarize.sh, which signs Mach-O only) never has to know about it.
+#
+# It then runs the bundle it built, as crowd starts it, and fails unless the
+# first line is the hello with this build's protocol and SDK version. A node
+# older than node_min can't prove anything: that skips the run with a warning,
+# or fails under --require.
 #
 # Env overrides (tests): AGENT_RUNTIME_SRC, AGENT_RUNTIME_OUT.
 #
@@ -37,6 +43,8 @@ AGENT_RUNTIME_SDK="@anthropic-ai/claude-agent-sdk"
 # The generated names. Everything else in the output folder (README.md) is
 # committed and left alone.
 AGENT_RUNTIME_GENERATED="agent-runtime.mjs versions.json THIRD_PARTY_LICENSES"
+# 1 under --require: a node too old to run the bundle fails the build.
+AGENT_RUNTIME_REQUIRE=0
 
 agent_runtime_have_tools() {
   command -v npm >/dev/null 2>&1 && command -v node >/dev/null 2>&1
@@ -53,8 +61,9 @@ agent_runtime_install() {
     return 0
   fi
   echo "==> npm ci (agent-runtime)"
-  ( cd "$src" && npm ci --no-audit --no-fund --omit=optional )
-  cp "$src/package-lock.json" "$stamp"
+  # Explicit returns: the caller tests this function, which turns `set -e` off.
+  ( cd "$src" && npm ci --no-audit --no-fund --omit=optional ) || return 1
+  cp "$src/package-lock.json" "$stamp" || return 1
 }
 
 # Print one field of an installed package's package.json.
@@ -152,6 +161,61 @@ agent_runtime_require_no_macho() {
   fi
 }
 
+# Run <stage>/agent-runtime.mjs the way crowd starts it (`--cwd`, `--claude`,
+# stdin closed) and check what it says first. esbuild's ESM output can fail at
+# run time rather than build time (a bundled dependency's `require()` of a
+# non-built-in module), so a bundle that built is not yet one that starts.
+# Returns 0 when the first line is the hello with <protocol> and <sdk_version>
+# and the process exits 0; 3 when this node is older than <node_min>, so the
+# run would prove nothing; 1 otherwise, quoting the error it printed.
+agent_runtime_smoke() {
+  local stage=$1 protocol=$2 sdk_version=$3 node_min=$4
+  # shellcheck disable=SC2016 # ${...} below is JavaScript, not shell.
+  node -e '
+    const { spawn } = require("child_process");
+    const fs = require("fs"), os = require("os"), path = require("path");
+    const [script, protocol, sdk, nodeMin] = process.argv.slice(1);
+    const parts = (v) => v.replace(/^v/, "").split(/[.+-]/).slice(0, 3).map(Number);
+    const [have, need] = [parts(process.version), parts(nodeMin)];
+    const i = have.findIndex((n, k) => n !== need[k]);
+    if (i >= 0 && have[i] < need[i]) {
+      console.error(`WARNING: Node ${process.version} is older than ${nodeMin}; the built agent-runtime.mjs was not run.`);
+      process.exit(3);
+    }
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "crow-agent-runtime-smoke-"));
+    const child = spawn(process.execPath, [script, "--cwd", cwd, "--claude", "/nonexistent/claude"],
+      { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "", err = "";
+    child.stdout.on("data", (d) => { out += d; });
+    child.stderr.on("data", (d) => { err += d; });
+    const done = (why) => {
+      clearTimeout(timer);
+      fs.rmSync(cwd, { recursive: true, force: true });
+      if (!why) return;
+      console.error(`ERROR: the built agent-runtime.mjs ${why}`);
+      // The line naming the thrown error; node prints its stack after it.
+      const lines = err.trim().split("\n").filter(Boolean);
+      const thrown = lines.find((l) => /^[A-Za-z]*Error\b/.test(l));
+      if (lines.length) console.error(thrown || lines.slice(-5).join("\n"));
+      process.exit(1);
+    };
+    const timer = setTimeout(() => { child.kill("SIGKILL"); done("did not exit within 20 s"); }, 20000);
+    child.on("error", (e) => done(`could not start: ${e.message}`));
+    child.on("close", (code, signal) => {
+      let hello = null;
+      try { hello = JSON.parse(out.split("\n")[0]); } catch (_) { hello = null; }
+      if (!hello || hello.type !== "hello") {
+        return done(code === 0 ? "did not print hello first" : `exited (status ${code ?? signal}) before it said hello`);
+      }
+      if (hello.protocol !== Number(protocol)) return done(`said protocol ${hello.protocol}; this build is protocol ${protocol}`);
+      if (hello.sdk_version !== sdk) return done(`said SDK ${hello.sdk_version}; this build bundles ${sdk}`);
+      if (code !== 0) return done(`said hello, then exited (status ${code ?? signal})`);
+      done(null);
+      console.log(`agent-runtime: the bundle starts on Node ${process.version} and says hello (protocol ${hello.protocol}, SDK ${hello.sdk_version})`);
+    });
+  ' "$stage/agent-runtime.mjs" "$protocol" "$sdk_version" "$node_min"
+}
+
 # Bundle into <stage>: agent-runtime.mjs, versions.json, THIRD_PARTY_LICENSES/.
 agent_runtime_bundle() {
   local src=$1 stage=$2
@@ -181,6 +245,19 @@ agent_runtime_bundle() {
   ' "$protocol" "$sdk_version" "$claude_code_version" "$node_min" > "$stage/versions.json"
 
   agent_runtime_require_no_macho "$stage"
+
+  local smoke=0
+  agent_runtime_smoke "$stage" "$protocol" "$sdk_version" "$node_min" || smoke=$?
+  case "$smoke" in
+    0) ;;
+    3)
+      if [ "$AGENT_RUNTIME_REQUIRE" -eq 1 ]; then
+        echo "ERROR: --require needs Node $node_min or newer, to run the bundle it ships" >&2
+        return 1
+      fi
+      ;;
+    *) return 1 ;;
+  esac
 }
 
 # Swap the generated files in <out> for the ones in <stage>.
@@ -212,7 +289,16 @@ build_agent_runtime_main() {
     return 0
   fi
 
-  agent_runtime_install "$AGENT_RUNTIME_SRC"
+  AGENT_RUNTIME_REQUIRE=$require
+
+  if ! agent_runtime_install "$AGENT_RUNTIME_SRC"; then
+    if [ "$require" -eq 1 ]; then
+      echo "ERROR: npm ci failed for the Agent SDK runtime" >&2
+      return 1
+    fi
+    echo "WARNING: npm ci failed (offline?); skipping the Agent SDK runtime bundle (crowd keeps the bundle it has, or reports \"bundle missing\"). Run make daemon again once npm can reach its registry." >&2
+    return 0
+  fi
 
   local stage
   stage="$(mktemp -d "${TMPDIR:-/tmp}/crow-agent-runtime.XXXXXX")"

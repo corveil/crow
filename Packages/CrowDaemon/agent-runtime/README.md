@@ -13,7 +13,7 @@ crow#1615, part of the SDK runtime epic (crow#1612). First built as the crow#152
   - `{"op":"respond","request_id":…,"behavior":"allow"|"deny","message"?,"answers"?}`
   - `{"op":"interrupt"}`
 
-`bridge.mjs` holds the logic: the `query()` options, SDK messages to events, and `canUseTool` to `permission` / `question` and back. `PROTOCOL_VERSION` lives there too. `sidecar.mjs` is the stdio entry point.
+`bridge.mjs` holds the logic: the `query()` options, SDK messages to events, and `canUseTool` to `permission` / `question` and back. `PROTOCOL_VERSION` lives there too; it is the runtime event contract's version (`AgentRuntimeProtocol.version`, [ADR 0035](../../../docs/adr/0035-sdk-runtime-for-claude-sessions.md)), and a Swift test fails if the two differ. `sidecar.mjs` is the stdio entry point.
 
 The options match the terminal agent (the `claude_code` prompt; user, project and local settings) with one exception: **hooks are off** (`settings: {disableAllHooks: true}`). Crow's hooks live in the worktree's `settings.local.json` and name the Crow session, so an SDK turn would otherwise repoint the session's recorded conversation at the SDK one. Request ids are unique per sidecar.
 
@@ -32,9 +32,10 @@ The options match the terminal agent (the `claude_code` prompt; user, project an
 2. bundles `sidecar.mjs` with esbuild into one ESM file, `Packages/CrowDaemon/Sources/CrowDaemon/Resources/agent-runtime/agent-runtime.mjs`;
 3. writes `versions.json` beside it (`protocol`, `sdk_version`, `claude_code_version`, `node_min`);
 4. copies the licence file of every third-party package in the bundle into `THIRD_PARTY_LICENSES/`;
-5. fails if any output file is Mach-O.
+5. fails if any output file is Mach-O;
+6. runs the built `agent-runtime.mjs` as `crowd` starts it, and fails unless it says `hello` first, with this build's protocol and SDK version, and exits 0. esbuild can defer a failure to run time (a bundled package's `require()` of a non-built-in module), so this is what proves the shipped file starts. CI also builds and runs it on Node 18.14, the floor.
 
-The generated files are gitignored. Without `npm`, `make daemon` warns once and still builds `crowd`, which then reports "bundle missing". A release build (`--require`) fails instead.
+The generated files are gitignored. Without `npm`, or when `npm ci` fails (offline), `make daemon` warns once and still builds `crowd`, which keeps the bundle it had or reports "bundle missing". A node older than 18.14 skips step 6 with a warning. A release build (`--require`) fails in all three cases instead.
 
 In development, `CROW_AGENT_RUNTIME_DIR` points `crowd` at another folder holding `agent-runtime.mjs` and `versions.json`, like `CROW_WEB_DIR` for the web UI.
 

@@ -236,6 +236,12 @@ jobs:
           npm ci --no-audit --no-fund --omit=optional
           npm test
 
+      # The tests above run the source. This builds the bundle crowd ships and
+      # runs it on the oldest Node it supports: the build fails unless the
+      # built agent-runtime.mjs starts and says hello with this protocol.
+      - name: Agent SDK runtime bundle starts (Node 18.14)
+        run: bash scripts/build-agent-runtime.sh --require
+
   desktop:
     name: Desktop (Tauri) Build
     runs-on: macos-15

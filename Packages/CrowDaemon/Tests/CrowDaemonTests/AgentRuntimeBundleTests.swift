@@ -97,6 +97,18 @@ struct AgentRuntimeBundleTests {
         #expect(status.problem?.contains("protocol 9") == true)
     }
 
+    @Test("The sidecar speaks the runtime event contract's version, and so does crowd")
+    func sidecarProtocolMatchesContract() throws {
+        #expect(AgentRuntimeBundle.protocolVersion == AgentRuntimeProtocol.version)
+        let bridge = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("agent-runtime/bridge.mjs")
+        let source = try String(contentsOf: bridge, encoding: .utf8)
+        let match = try #require(source.firstMatch(of: #/export const PROTOCOL_VERSION = (\d+);/#))
+        #expect(Int(match.1) == AgentRuntimeProtocol.version,
+                "bridge.mjs PROTOCOL_VERSION and AgentRuntimeProtocol.version must change together")
+    }
+
     // MARK: - Handshake
 
     @Test("hello is accepted at the expected protocol, refused otherwise")

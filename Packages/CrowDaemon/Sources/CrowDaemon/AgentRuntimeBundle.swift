@@ -25,9 +25,11 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
 /// resources under `agent-runtime/`. A crowd built without npm has only the
 /// folder's README there, and reports "bundle missing".
 struct AgentRuntimeBundle: Sendable, Equatable {
-    /// The stdio protocol this crowd speaks. A bundle or a sidecar that says
-    /// otherwise is refused. (#1613 moves this to `AgentRuntimeProtocol.version`.)
-    static let protocolVersion = 1
+    /// The protocol this crowd speaks: the runtime event contract's version
+    /// (ADR 0035). A bundle or a sidecar that says otherwise is refused.
+    /// The sidecar's `PROTOCOL_VERSION` in `agent-runtime/bridge.mjs` must
+    /// match it; `AgentRuntimeBundleTests` checks that.
+    static let protocolVersion = AgentRuntimeProtocol.version
 
     /// Development override, like `CROW_WEB_DIR`: a folder holding
     /// `agent-runtime.mjs` and `versions.json`.

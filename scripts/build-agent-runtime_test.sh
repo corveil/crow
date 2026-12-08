@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Unit tests for scripts/build-agent-runtime.sh (crow#1615). No npm install and
-# no esbuild: the licence and Mach-O helpers run against fixtures. Needs node
-# (the helpers parse esbuild's metafile with it) and python3 (is_macho).
+# no esbuild: the licence, Mach-O and smoke-run helpers run against fixtures.
+# Needs node (the helpers parse esbuild's metafile and run the bundle with it)
+# and python3 (is_macho).
 #
 # shellcheck disable=SC1091
 set -euo pipefail
@@ -96,6 +97,45 @@ printf 'export const PROTOCOL_VERSION = 7;\n' > "$TMP/pkg/bridge.mjs"
 check "reads PROTOCOL_VERSION from bridge.mjs" "7" "$(agent_runtime_protocol "$TMP/pkg")"
 check "the real bridge.mjs" "1" "$(agent_runtime_protocol "$SCRIPT_DIR/../Packages/CrowDaemon/agent-runtime")"
 
+echo "agent_runtime_smoke"
+# Fixture bundles: each prints what a built agent-runtime.mjs might.
+bundle() {
+  mkdir -p "$TMP/smoke/$1"
+  printf '%s\n' "$2" > "$TMP/smoke/$1/agent-runtime.mjs"
+  echo "$TMP/smoke/$1"
+}
+HELLO='console.log(JSON.stringify({type: "hello", protocol: 1, sdk_version: "0.3.332", node_version: process.version}));'
+GOOD="$(bundle good "$HELLO")"
+check_rc "a bundle that says hello and exits 0 passes" 0 agent_runtime_smoke "$GOOD" 1 0.3.332 18.14.0
+check "it says so" "agent-runtime: the bundle starts" \
+  "$(agent_runtime_smoke "$GOOD" 1 0.3.332 18.14.0 2>/dev/null | cut -c1-32)"
+# What esbuild's ESM output does when a bundled package requires a non-built-in.
+DIES="$(bundle dies 'throw new Error("Dynamic require of \"fsevents\" is not supported");')"
+check_rc "a bundle that throws while loading fails" 1 agent_runtime_smoke "$DIES" 1 0.3.332 18.14.0
+smoke_message() { { agent_runtime_smoke "$1" 1 0.3.332 18.14.0 >/dev/null; } 2>&1 || true; }
+check "the failure says it died before hello" \
+  "ERROR: the built agent-runtime.mjs exited (status 1) before it said hello" \
+  "$(smoke_message "$DIES" | head -1)"
+check "and quotes its stderr" "1" "$(smoke_message "$DIES" | grep -c 'Dynamic require of "fsevents"')"
+check_rc "another protocol fails" 1 agent_runtime_smoke "$GOOD" 2 0.3.332 18.14.0
+check_rc "another SDK version fails" 1 agent_runtime_smoke "$GOOD" 1 0.3.400 18.14.0
+NOT_HELLO="$(bundle not-hello 'console.log(JSON.stringify({kind: "ready"}));')"
+check_rc "a first line that isn't hello fails" 1 agent_runtime_smoke "$NOT_HELLO" 1 0.3.332 18.14.0
+CRASHES="$(bundle crashes "$HELLO process.exit(4);")"
+check_rc "hello, then a non-zero exit, fails" 1 agent_runtime_smoke "$CRASHES" 1 0.3.332 18.14.0
+ARGS="$(bundle args 'const a = process.argv.slice(2); if (a[0] !== "--cwd" || a[2] !== "--claude") process.exit(9);
+'"$HELLO")"
+check_rc "it is started with --cwd and --claude, like crowd starts it" 0 agent_runtime_smoke "$ARGS" 1 0.3.332 18.14.0
+check_rc "a node older than node_min can't run it: 3" 3 agent_runtime_smoke "$GOOD" 1 0.3.332 999.0.0
+# shellcheck disable=SC2016 # the script is single-quoted for the child bash.
+check_rc "the real bundle, when built" 0 bash -c '
+  dir="$1/../Packages/CrowDaemon/Sources/CrowDaemon/Resources/agent-runtime"
+  [ -f "$dir/versions.json" ] || exit 0
+  v() { node -e "process.stdout.write(String(require(process.argv[1])[process.argv[2]]))" "$dir/versions.json" "$1"; }
+  source "$1/build-agent-runtime.sh"
+  agent_runtime_smoke "$dir" "$(v protocol)" "$(v sdk_version)" "$(v node_min)"
+' bash "$SCRIPT_DIR"
+
 echo "agent_runtime_install_output"
 STAGE="$TMP/stage"
 mkdir -p "$STAGE/THIRD_PARTY_LICENSES" "$TMP/dest/THIRD_PARTY_LICENSES"
@@ -116,6 +156,25 @@ check_rc "warns and succeeds" 0 no_npm_soft
 check "one warning line" "1" "$(no_npm_soft 2>&1 | grep -c WARNING)"
 check_rc "--require fails" 1 no_npm_hard
 check_rc "unknown argument" 2 build_agent_runtime_main --bogus
+
+echo "build_agent_runtime_main when npm ci fails (offline)"
+mkdir -p "$TMP/offline-bin" "$TMP/offline-src"
+printf '#!/bin/sh\necho "npm ERR! network request failed" >&2\nexit 1\n' > "$TMP/offline-bin/npm"
+chmod +x "$TMP/offline-bin/npm"
+ln -s "$(command -v node)" "$TMP/offline-bin/node"
+printf '{}\n' > "$TMP/offline-src/package-lock.json"
+offline_soft() {
+  AGENT_RUNTIME_SRC="$TMP/offline-src" AGENT_RUNTIME_OUT="$TMP/offline-out" PATH="$TMP/offline-bin:/usr/bin:/bin" \
+    build_agent_runtime_main
+}
+offline_hard() {
+  AGENT_RUNTIME_SRC="$TMP/offline-src" AGENT_RUNTIME_OUT="$TMP/offline-out" PATH="$TMP/offline-bin:/usr/bin:/bin" \
+    build_agent_runtime_main --require
+}
+check_rc "warns and succeeds" 0 offline_soft
+check "one warning line" "1" "$(offline_soft 2>&1 | grep -c WARNING)"
+check "nothing is written" "0" "$( [ -e "$TMP/offline-out" ] && echo 1 || echo 0 )"
+check_rc "--require fails" 1 offline_hard
 
 echo
 if [ "$fail" -ne 0 ]; then

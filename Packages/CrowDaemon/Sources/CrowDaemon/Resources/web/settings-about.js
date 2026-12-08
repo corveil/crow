@@ -151,9 +151,10 @@
       try { await loadRuntime(true); } finally { recheckBtn.disabled = false; }
     };
     body.appendChild(S.field(null, recheckBtn,
-      'Runs Claude sessions on the Agent SDK instead of a terminal (General → Agent turns it on). Needs Node 18.14.0 or newer and '
-      + 'Claude Code; sessions use the sign-in your claude already has. Recheck runs node --version '
-      + 'and claude --version again (up to 20 seconds). CLI: crow agents runtime-status.'));
+      'Whether this host can run the Agent SDK runtime, which the experimental "Run sessions on the '
+      + 'Agent SDK" setting (General → Agent) is for. It needs Node 18.14.0 or newer and Claude Code. '
+      + 'Recheck runs node --version and claude --version again (up to 20 seconds). '
+      + 'CLI: crow agents runtime-status.'));
 
     body.appendChild(S.group('Updates'));
     body.appendChild(S.toggleField('Check for upstream updates', S.cfg.versionUpdate, 'enabled',
