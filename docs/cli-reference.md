@@ -1035,6 +1035,46 @@ Notes:
 - **The SDK runtime flag has two layers.** `--sdk-runtime` is the global opt-in; `--work-runtime` is the runtime new coding sessions get while it is on. Turning the flag off keeps the stored `--work-runtime` choice, but every role resolves to `terminal` until it is back on. Neither changes a session that already exists. The flag is separate from the Chat view (`crow ui set --chat-view`). Over RPC the params are `sdk_runtime_enabled` (a boolean) and `sdk_runtime_by_kind` (`{"work": "terminal"|"sdk"}`); only `work` is accepted in this release, and `review`, `job` or `manager` is rejected with "SDK runtime supports work sessions only in this release". A value other than `true`/`false` or `terminal`/`sdk` is rejected before anything is written.
 - Not to be confused with the older web-facing `list-agents` RPC, whose per-agent `default` flag means the *registry* default (whichever agent registered first). `default_agent_kind` here is the *configured* default; a `known` row deliberately carries no `default` field.
 
+### `crow agents runtime-status`
+
+Whether this host can run the Agent SDK runtime ([#1615](https://github.com/corveil/crow/issues/1615)): the bundle `crowd` ships, and the host's Node and Claude Code. Read-only.
+
+```bash
+crow agents runtime-status
+crow agents runtime-status --refresh | jq '{node: .node.ok, claude: .claude.ok, ready}'
+crow agents runtime-status | jq '.bundle'
+```
+
+| Flag        | Required | Description                                                  |
+| ----------- | -------- | ------------------------------------------------------------ |
+| `--refresh` | no       | Check again now instead of answering from the cache          |
+
+```json
+{
+  "bundle": {
+    "present": true,
+    "protocol": 1,
+    "sdk_version": "0.3.332",
+    "claude_code_version": "2.1.332",
+    "node_min": "18.14.0",
+    "problem": null
+  },
+  "node": { "found": true, "version": "v22.11.0", "ok": true, "warning": null, "problem": null },
+  "claude": { "found": true, "version": "2.1.332", "ok": true, "warning": null, "problem": null },
+  "ready": true
+}
+```
+
+Notes:
+
+- **`bundle`** is `Resources/agent-runtime/` in `crowd`'s resource bundle: `agent-runtime.mjs` (the sidecar and the SDK in one file) and its `versions.json`. A `crowd` built without npm has none, and reports `present: false` with "bundle missing". `CROW_AGENT_RUNTIME_DIR` points a development `crowd` at another folder.
+- **`node`** is `CROW_AGENT_SDK_NODE`, else the first `node` on the login-shell `PATH`, run as `node --version` (5 s limit). It must be `node_min` (18.14.0) or newer. Crow does not ship Node.
+- **`claude`** is the Claude agent's own binary (so `defaults.binaries` applies), run as `claude --version` (20 s limit). Older than `bundle.claude_code_version` sets `warning` but leaves `ok: true`.
+- **`ready`** is true when the bundle is present and speaks this `crowd`'s protocol, and `node` and `claude` are both `ok`.
+- Versions only, never paths, like `agents list`.
+- `crowd` checks at startup (off the startup path; it never blocks or fails it) and again when `config.json` changes, then answers from that cache. It logs one line per distinct result: "Agent SDK runtime ready: …" or "WARNING: Agent SDK runtime not ready: …".
+- Settings → About shows the same result in its **Agent SDK runtime** group; **Recheck** is `--refresh`.
+
 ---
 
 ## Corveil CLI Commands

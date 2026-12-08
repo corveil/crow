@@ -7,9 +7,9 @@ import Testing
 @testable import CrowDaemon
 
 /// The Agent SDK chat spike (CROW-1524, ADR 0033): crowd's half. A fake
-/// launcher stands in for `node sidecar.mjs`, so nothing is spawned and no
-/// model is called (ADR 0012). The sidecar itself is tested with `node --test`
-/// in `spikes/agent-sdk-sidecar/`.
+/// launcher stands in for `node agent-runtime.mjs`, so nothing is spawned and
+/// no model is called (ADR 0012). The sidecar itself is tested with
+/// `node --test` in `Packages/CrowDaemon/agent-runtime/`.
 @Suite("Agent SDK spike")
 struct AgentSDKSpikeTests {
 
@@ -20,6 +20,7 @@ struct AgentSDKSpikeTests {
         private let lock = NSLock()
         private var _sent: [String] = []
         private var _stopped = false
+        private var _killed = false
         let launch: AgentSDKSidecarLaunch
         let output: AsyncStream<AgentSDKSidecarOutput>.Continuation
         let onWait: @Sendable () -> Void
@@ -37,16 +38,25 @@ struct AgentSDKSpikeTests {
             }
         }
         var stopped: Bool { lock.withLock { _stopped } }
+        var killed: Bool { lock.withLock { _killed } }
 
         func send(_ line: String) throws { lock.withLock { _sent.append(line) } }
         func stop() { lock.withLock { _stopped = true } }
+        func forceStop() { lock.withLock { _killed = true } }
         func waitForExit(timeout: Duration) async { onWait() }
 
         func say(_ json: String) { output.yield(.line(json)) }
         func exit(_ status: Int32) { output.yield(.exit(status)); output.finish() }
     }
 
+    static let hello = #"{"type":"hello","protocol":1,"sdk_version":"0.3.332","node_version":"v22.11.0"}"#
+
     final class Launches: @unchecked Sendable {
+        /// The first line each fake prints, like the real sidecar's `hello`.
+        /// Nil: the fake stays silent.
+        let firstLine: String?
+        init(firstLine: String? = AgentSDKSpikeTests.hello) { self.firstLine = firstLine }
+
         private let lock = NSLock()
         private var _all: [FakeSidecar] = []
         private var _log: [String] = []
@@ -63,6 +73,7 @@ struct AgentSDKSpikeTests {
                     lock.withLock { _log.append("wait \(n)") }
                 })
                 lock.withLock { _all.append(fake); _log.append("launch \(n)") }
+                if let firstLine { fake.say(firstLine) }
                 return (fake, stream)
             }
         }
@@ -76,13 +87,16 @@ struct AgentSDKSpikeTests {
     static let config = AgentSDKSpikeConfig(
         sidecarScript: "/spike/sidecar.mjs", nodePath: "/usr/bin/node", claudePath: "/bin/claude")
 
-    private func make(enabled: Bool = true) -> (AgentSDKSpike, Launches, Frames) {
-        let launches = Launches()
+    private func make(
+        enabled: Bool = true, firstLine: String? = AgentSDKSpikeTests.hello, helloTimeout: Duration = .seconds(5)
+    ) -> (AgentSDKSpike, Launches, Frames) {
+        let launches = Launches(firstLine: firstLine)
         let frames = Frames()
         let spike = AgentSDKSpike(
             config: enabled ? Self.config : nil,
             launcher: launches.launcher,
-            push: { await frames.add($0) })
+            push: { await frames.add($0) },
+            helloTimeout: helloTimeout)
         return (spike, launches, frames)
     }
 
@@ -101,57 +115,81 @@ struct AgentSDKSpikeTests {
 
     // MARK: - Config
 
-    @Test("Off unless the env var names a sidecar that exists")
+    @Test("Off unless the env var names a sidecar that exists, or `bundled`")
     func configResolution() {
-        let none = AgentSDKSpikeConfig.resolve(env: [:], findExecutable: { _ in "/x" })
+        let claude: () -> String? = { "/bin/claude" }
+        let none = AgentSDKSpikeConfig.resolve(env: [:], findExecutable: { _ in "/x" }, findClaude: claude)
         #expect(none.config == nil && none.problem == nil)
 
         let missing = AgentSDKSpikeConfig.resolve(
-            env: ["CROW_AGENT_SDK_SPIKE": "/spike"], findExecutable: { _ in "/x" }, fileExists: { _ in false })
+            env: ["CROW_AGENT_SDK_SPIKE": "/spike"], findExecutable: { _ in "/x" }, findClaude: claude,
+            fileExists: { _ in false })
         #expect(missing.config == nil)
         #expect(missing.problem?.contains("/spike/sidecar.mjs") == true)
 
         let noNode = AgentSDKSpikeConfig.resolve(
-            env: ["CROW_AGENT_SDK_SPIKE": "/spike"], findExecutable: { _ in nil }, fileExists: { _ in true })
+            env: ["CROW_AGENT_SDK_SPIKE": "/spike"], findExecutable: { _ in nil }, findClaude: claude,
+            fileExists: { _ in true })
         #expect(noNode.config == nil)
         #expect(noNode.problem?.contains("node") == true)
 
         let ok = AgentSDKSpikeConfig.resolve(
             env: ["CROW_AGENT_SDK_SPIKE": " /spike ", "CROW_AGENT_SDK_NODE": "/opt/node"],
-            findExecutable: { $0 == "claude" ? "/bin/claude" : nil }, fileExists: { _ in true })
+            findExecutable: { _ in nil }, findClaude: claude, fileExists: { _ in true })
         #expect(ok.config == AgentSDKSpikeConfig(
-            sidecarScript: "/spike/sidecar.mjs", nodePath: "/opt/node", claudePath: "/bin/claude"))
+            sidecarScript: "/spike/sidecar.mjs", nodePath: "/opt/node", claudePath: "/bin/claude",
+            expectedProtocol: AgentRuntimeBundle.protocolVersion))
 
         let script = AgentSDKSpikeConfig.resolve(
-            env: ["CROW_AGENT_SDK_SPIKE": "/elsewhere/run.mjs"], findExecutable: { _ in "/n" }, fileExists: { _ in true })
+            env: ["CROW_AGENT_SDK_SPIKE": "/elsewhere/run.mjs"], findExecutable: { _ in "/n" }, findClaude: claude,
+            fileExists: { _ in true })
         #expect(script.config?.sidecarScript == "/elsewhere/run.mjs")
 
-        // No `claude` on PATH: only on when the SDK's own binary is installed.
-        let nodeOnly: (String) -> String? = { $0 == "node" ? "/n" : nil }
-        let neither = AgentSDKSpikeConfig.resolve(
-            env: ["CROW_AGENT_SDK_SPIKE": "/spike"], findExecutable: nodeOnly, fileExists: { _ in true },
-            listDirectory: { _ in ["claude-agent-sdk", "sdk"] })
-        #expect(neither.config == nil)
-        #expect(neither.problem?.contains("no `claude`") == true)
-        var listed: [String] = []
-        let bundled = AgentSDKSpikeConfig.resolve(
-            env: ["CROW_AGENT_SDK_SPIKE": "/spike"], findExecutable: nodeOnly, fileExists: { _ in true },
-            listDirectory: { listed.append($0); return ["claude-agent-sdk", "claude-agent-sdk-darwin-arm64"] })
-        #expect(bundled.config?.claudePath == nil && bundled.config?.nodePath == "/n")
-        #expect(listed == ["/spike/node_modules/@anthropic-ai"])
+        // No `claude`: off. The SDK's own binary is never installed, so there
+        // is nothing to fall back to.
+        let noClaude = AgentSDKSpikeConfig.resolve(
+            env: ["CROW_AGENT_SDK_SPIKE": "/spike"], findExecutable: { _ in "/n" }, findClaude: { nil },
+            fileExists: { _ in true })
+        #expect(noClaude.config == nil)
+        #expect(noClaude.problem?.contains("`claude`") == true)
     }
 
-    @Test("Sidecar arguments carry the cwd, the operator's claude and a resume id")
+    @Test("`bundled` runs the shipped bundle and expects its protocol")
+    func bundledConfig() {
+        let versions = AgentRuntimeVersions(
+            protocolVersion: AgentRuntimeBundle.protocolVersion, sdkVersion: "0.3.332",
+            claudeCodeVersion: "2.1.332", nodeMin: "18.14.0")
+        let dir = URL(fileURLWithPath: "/crowd/Resources/agent-runtime")
+        let env = ["CROW_AGENT_SDK_SPIKE": "bundled"]
+        let ok = AgentSDKSpikeConfig.resolve(
+            env: env, findExecutable: { _ in "/n" }, findClaude: { "/bin/claude" },
+            loadBundle: { .success(AgentRuntimeBundle(directory: dir, versions: versions)) })
+        #expect(ok.config?.sidecarScript == "/crowd/Resources/agent-runtime/agent-runtime.mjs")
+        #expect(ok.config?.expectedProtocol == AgentRuntimeBundle.protocolVersion)
+
+        let missing = AgentSDKSpikeConfig.resolve(
+            env: env, findExecutable: { _ in "/n" }, findClaude: { "/bin/claude" }, loadBundle: { .failure(.missing) })
+        #expect(missing.config == nil)
+        #expect(missing.problem?.contains("bundle is missing") == true)
+
+        var newer = versions
+        newer.protocolVersion = AgentRuntimeBundle.protocolVersion + 1
+        let mismatch = AgentSDKSpikeConfig.resolve(
+            env: env, findExecutable: { _ in "/n" }, findClaude: { "/bin/claude" },
+            loadBundle: { .success(AgentRuntimeBundle(directory: dir, versions: newer)) })
+        #expect(mismatch.config == nil)
+        #expect(mismatch.problem?.contains("protocol") == true)
+    }
+
+    @Test("Sidecar arguments always carry the cwd and the operator's claude, and a resume id when there is one")
     func arguments() {
         let id = UUID()
         #expect(AgentSDKProcessSidecar.arguments(
             config: Self.config, launch: AgentSDKSidecarLaunch(sessionID: id, cwd: "/w", resume: nil))
             == ["/spike/sidecar.mjs", "--cwd", "/w", "--claude", "/bin/claude"])
-        var bundled = Self.config
-        bundled.claudePath = nil
         #expect(AgentSDKProcessSidecar.arguments(
-            config: bundled, launch: AgentSDKSidecarLaunch(sessionID: id, cwd: "/w", resume: "abc"))
-            == ["/spike/sidecar.mjs", "--cwd", "/w", "--resume", "abc"])
+            config: Self.config, launch: AgentSDKSidecarLaunch(sessionID: id, cwd: "/w", resume: "abc"))
+            == ["/spike/sidecar.mjs", "--cwd", "/w", "--claude", "/bin/claude", "--resume", "abc"])
     }
 
     @Test("Stdout is split into whole lines across chunks")
@@ -441,7 +479,7 @@ struct AgentSDKSpikeTests {
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let script = dir + "/hang.sh"
         try "trap '' HUP; sleep 30\n".write(toFile: script, atomically: true, encoding: .utf8)
-        let config = AgentSDKSpikeConfig(sidecarScript: script, nodePath: "/bin/sh", claudePath: nil)
+        let config = AgentSDKSpikeConfig(sidecarScript: script, nodePath: "/bin/sh", claudePath: "/bin/claude")
         let (handle, output) = try AgentSDKProcessSidecar.start(
             config: config, launch: AgentSDKSidecarLaunch(sessionID: UUID(), cwd: dir, resume: nil))
         let started = ContinuousClock.now
@@ -452,13 +490,14 @@ struct AgentSDKSpikeTests {
         #expect(last == .exit(SIGTERM))
     }
 
-    /// One real turn: node + `spikes/agent-sdk-sidecar` + the Agent SDK + the
-    /// operator's `claude`, driven through `AgentSDKSpike` exactly as the RPCs
-    /// drive it. Calls the model (a few cents), so it only runs when asked:
+    /// One real turn: node + the Agent SDK runtime bundle + the operator's
+    /// `claude`, driven through `AgentSDKSpike` exactly as the RPCs drive it.
+    /// Calls the model (a few cents), so it only runs when asked:
     ///
     ///     CROW_LIVE_AGENT_SDK=1 swift test --package-path Packages/CrowDaemon --filter AgentSDKSpike
     ///
-    /// Needs `npm install --omit=optional` in the sidecar directory first, and
+    /// Needs `bash scripts/build-agent-runtime.sh` first (or point
+    /// CROW_AGENT_SDK_SPIKE at a source checkout with its `npm ci` done), and
     /// whatever auth `claude` resolves (a gateway via ANTHROPIC_BASE_URL works).
     @Test("Live: a turn streams, asks a question and an approval, and ends",
           .enabled(if: ProcessInfo.processInfo.environment["CROW_LIVE_AGENT_SDK"] == "1"))
@@ -466,10 +505,15 @@ struct AgentSDKSpikeTests {
         let repo = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let env = ProcessInfo.processInfo.environment.merging(
-            ["CROW_AGENT_SDK_SPIKE": repo.appendingPathComponent("spikes/agent-sdk-sidecar").path]) { _, new in new }
+        var env = ProcessInfo.processInfo.environment
+        if env["CROW_AGENT_SDK_SPIKE"] == nil {
+            env["CROW_AGENT_SDK_SPIKE"] = "bundled"
+            env[AgentRuntimeBundle.dirEnvKey] = env[AgentRuntimeBundle.dirEnvKey] ?? repo
+                .appendingPathComponent("Packages/CrowDaemon/Sources/CrowDaemon/Resources/agent-runtime").path
+        }
         let config = try #require(AgentSDKSpikeConfig.resolve(
-            env: env, findExecutable: { ShellEnvironment.shared.findExecutable($0) }).config)
+            env: env, findExecutable: { ShellEnvironment.shared.findExecutable($0) },
+            findClaude: { ShellEnvironment.shared.findExecutable("claude") }).config)
         let cwd = NSTemporaryDirectory() + "crow-sdk-live-\(UUID().uuidString)"
         try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: cwd) }
@@ -568,6 +612,10 @@ struct AgentSDKSpikeTests {
             "session_id": .string(work.id.uuidString), "op": .string("message"), "text": .string("hello")]))
         #expect(sent.result == ["ok": .bool(true)])
         #expect(launches.last?.launch.cwd == tmp)
+        // The sidecar gets the terminal launch's environment (crow#1615).
+        let env = launches.last?.launch.environment ?? [:]
+        #expect(env["CROW_SESSION_ID"] == work.id.uuidString)
+        #expect(env["ANTHROPIC_CUSTOM_HEADERS"] == nil)
 
         let bad = await on.handle(request: JSONRPCRequest(id: 6, method: "sdk-chat-input", params: [
             "session_id": .string(work.id.uuidString), "op": .string("bogus")]))

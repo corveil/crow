@@ -91,6 +91,71 @@
 
     loadUpdateStatus();
 
+    // Agent SDK runtime (crow#1615): the bundle crowd ships, and whether this
+    // host's Node and Claude Code can run it. The same payload as
+    // `crow agents runtime-status`; Recheck is its --refresh. Versions only —
+    // the RPC never returns a path.
+    body.appendChild(S.group('Agent SDK runtime'));
+    const rt = el('div', 'st-runtime');
+    const rtState = el('div', 'st-runtime-state', 'Checking…');
+    const rtWarn = el('div', 'st-runtime-warn');
+    rtWarn.hidden = true;
+    const rtRows = el('dl', 'st-runtime-rows');
+    rt.append(rtState, rtWarn, rtRows);
+    body.appendChild(rt);
+
+    function rtRow(label, value, ok) {
+      rtRows.appendChild(el('dt', null, label));
+      rtRows.appendChild(el('dd', ok === false ? 'st-runtime-bad' : null, value));
+    }
+
+    function renderRuntime(s) {
+      const b = (s && s.bundle) || {};
+      const n = (s && s.node) || {};
+      const c = (s && s.claude) || {};
+      const ready = !!(s && s.ready);
+      const problems = [b.problem, n.problem, c.problem].filter(Boolean);
+      rtState.textContent = ready ? 'Ready' : 'Not ready' + (problems.length ? ': ' + problems.join(' ') : '.');
+      rtState.className = 'st-runtime-state ' + (ready ? 'st-runtime-ready' : 'st-runtime-notready');
+      const warnings = [n.warning, c.warning].filter(Boolean);
+      rtWarn.textContent = warnings.join(' ');
+      rtWarn.hidden = warnings.length === 0;
+
+      rtRows.textContent = '';
+      rtRow('Bundle', b.present ? 'protocol ' + b.protocol : 'missing', !!b.present && !b.problem);
+      if (b.present) {
+        rtRow('Agent SDK', b.sdk_version || '?');
+        rtRow('Built for', 'Claude Code ' + (b.claude_code_version || '?'));
+      }
+      rtRow('Node', (n.version || (n.found ? 'no version' : 'not found'))
+        + (b.node_min ? ' (needs ' + b.node_min + ' or newer)' : ''), !!n.ok);
+      rtRow('Claude Code', c.version || (c.found ? 'no version' : 'not found'), !!c.ok);
+    }
+
+    function loadRuntime(refresh) {
+      return rpc('agent-runtime-status', refresh ? { refresh: true } : {})
+        .then(renderRuntime)
+        .catch((e) => {
+          rtState.textContent = 'Runtime check unavailable: ' + ((e && e.message) || e);
+          rtState.className = 'st-runtime-state st-runtime-unknown';
+        });
+    }
+    loadRuntime(false);
+
+    const recheckBtn = el('button', 'action-btn', 'Recheck');
+    recheckBtn.type = 'button';
+    recheckBtn.onclick = async () => {
+      recheckBtn.disabled = true;
+      rtState.textContent = 'Checking…';
+      rtState.className = 'st-runtime-state';
+      try { await loadRuntime(true); } finally { recheckBtn.disabled = false; }
+    };
+    body.appendChild(S.field(null, recheckBtn,
+      'Whether this host can run the Agent SDK runtime, which the experimental "Run sessions on the '
+      + 'Agent SDK" setting (General → Agent) is for. It needs Node 18.14.0 or newer and Claude Code. '
+      + 'Recheck runs node --version and claude --version again (up to 20 seconds). '
+      + 'CLI: crow agents runtime-status.'));
+
     body.appendChild(S.group('Updates'));
     body.appendChild(S.toggleField('Check for upstream updates', S.cfg.versionUpdate, 'enabled',
       'Compare this build against corveil/crow main on a schedule (at least every hour).'));

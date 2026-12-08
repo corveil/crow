@@ -48,9 +48,12 @@ build: daemon
 endif
 
 # Swift only: crow (CLI) + crowd (daemon) → $(BUILD_OUT)/. The fast inner loop
-# when you're not touching the desktop shell.
+# when you're not touching the desktop shell. Also bundles the Agent SDK
+# runtime sidecar into crowd's resources; without npm that step warns once and
+# crowd reports "bundle missing" (crow#1615).
 daemon: setup
 	bash scripts/generate-build-info.sh
+	bash scripts/build-agent-runtime.sh
 	swift build $(if $(filter release,$(CONFIG)),-c release,)
 
 # Tauri only: the Crow desktop window. Debug (`make app`): a naked `Crow`
@@ -154,6 +157,12 @@ test:
 			swift test --package-path "$$pkg"; \
 		fi; \
 	done
+	@if command -v npm >/dev/null 2>&1; then \
+		echo "==> Testing the Agent SDK runtime sidecar (crow#1615)..."; \
+		cd Packages/CrowDaemon/agent-runtime && npm ci --no-audit --no-fund --omit=optional && npm test; \
+	else \
+		echo "==> Skipping the Agent SDK runtime sidecar tests (npm not found)"; \
+	fi
 	@$(MAKE) --no-print-directory parity
 
 # Local twin of the CI coverage artifact (CROW-928). Runs the same suites as
@@ -212,6 +221,12 @@ parity:
 	@./scripts/prepare-desktop-sidecar_test.sh
 	@echo "==> package-release helpers (CROW-1192)..."
 	@./scripts/package-release_test.sh
+	@if command -v node >/dev/null 2>&1; then \
+		echo "==> build-agent-runtime licence / Mach-O checks (crow#1615)..."; \
+		./scripts/build-agent-runtime_test.sh; \
+	else \
+		echo "==> Skipping build-agent-runtime checks (node not found)"; \
+	fi
 
 # Regenerate the CLI reference from the commands themselves (CROW-808). Run
 # after adding or changing a subcommand — a stale docs/cli.md fails CrowCLI's

@@ -39,7 +39,7 @@ public struct Agents: ParsableCommand {
         --sdk-runtime turns it on or off, --work-runtime picks the runtime for \
         new coding sessions while it is on.
         """,
-        subcommands: [AgentsList.self, AgentsSet.self]
+        subcommands: [AgentsList.self, AgentsSet.self, AgentsRuntimeStatus.self]
     )
 
     public init() {}
@@ -71,6 +71,36 @@ public struct AgentsList: ParsableCommand {
         let result = try rpc("agents-get")
         printJSON(result)
         warnAboutStrandedRoles(result)
+    }
+}
+
+public struct AgentsRuntimeStatus: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "runtime-status",
+        abstract: "Show whether this host can run the Agent SDK runtime: the bundle, Node and Claude Code",
+        discussion: """
+        `bundle` is the Agent SDK runtime crowd ships: whether it is present, \
+        its protocol, and the SDK and Claude Code versions it was built with. \
+        `node` and `claude` are what crowd found on this host (versions only, \
+        never paths); `ready` is true when all three can run it. Node must be \
+        18.14.0 or newer. A Claude Code older than the SDK's version is a \
+        warning, not a failure.
+
+        crowd checks at startup and when config.json changes, and answers from \
+        that cache. --refresh checks again now (`claude --version` can take up \
+        to 20 seconds).
+        """
+    )
+
+    @Flag(name: .long, help: "Check again now instead of answering from the cache")
+    var refresh = false
+
+    public init() {}
+
+    public func run() throws {
+        let params: [String: JSONValue] = refresh ? ["refresh": .bool(true)] : [:]
+        // node --version (5 s) and claude --version (20 s) run in parallel.
+        printJSON(try rpc("agent-runtime-status", params: params, timeoutSeconds: 45))
     }
 }
 

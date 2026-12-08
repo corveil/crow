@@ -1,21 +1,46 @@
 #!/usr/bin/env node
-// THROWAWAY SPIKE (CROW-1524, ADR 0033). Not product code.
+// The Agent SDK runtime's sidecar (crow#1615; first built as the crow#1524
+// spike, ADR 0033). Release builds ship it as one bundled file,
+// `agent-runtime.mjs`, inside crowd's resources (scripts/build-agent-runtime.sh).
 //
 // crowd spawns one of these per Crow session that opts into the SDK path:
 //
-//   node sidecar.mjs --cwd <worktree> [--claude <path>] [--resume <id>] [--model <m>]
+//   node sidecar.mjs --cwd <worktree> --claude <path> [--resume <id>] [--model <m>]
 //
+// stdout: first a `hello` line (bridge.mjs `helloEvent`), then one JSON event
+//         per line (bridge.mjs). Nothing else is ever written to stdout;
+//         diagnostics go to stderr, which crowd logs.
 // stdin:  one JSON command per line — {op:"message",text} | {op:"respond",
 //         request_id, behavior:"allow"|"deny", message?, answers?} | {op:"interrupt"}
-// stdout: one JSON event per line (bridge.mjs). Nothing else is ever written
-//         to stdout; diagnostics go to stderr, which crowd logs.
 //
 // No API call is made until the first `message`. stdin EOF or SIGTERM ends it.
 
+import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { createBridge, sidecarOptions } from './bridge.mjs';
+import { createBridge, helloEvent, sidecarOptions } from './bridge.mjs';
+
+function emit(event) {
+  process.stdout.write(JSON.stringify(event) + '\n');
+}
+
+// The bundle has the SDK's version stamped in at build time (esbuild
+// --define); from source, read it from node_modules.
+function sdkVersion() {
+  // eslint-disable-next-line no-undef
+  if (typeof __CROW_AGENT_SDK_VERSION__ === 'string') return __CROW_AGENT_SDK_VERSION__;
+  try {
+    const url = new URL('./node_modules/@anthropic-ai/claude-agent-sdk/package.json', import.meta.url);
+    return JSON.parse(readFileSync(url, 'utf8')).version || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// First, before anything can fail: crowd reads this line before it sends a
+// command, and refuses a sidecar that speaks another protocol.
+emit(helloEvent({ sdkVersion: sdkVersion(), nodeVersion: process.version }));
 
 const { values: args } = parseArgs({
   options: {
@@ -26,19 +51,19 @@ const { values: args } = parseArgs({
   },
 });
 
-if (!args.cwd) {
-  process.stderr.write('sidecar: --cwd is required\n');
-  process.exit(2);
+// --claude is required: the SDK is installed without its own per-platform
+// binary, so without the operator's `claude` the first message would fail.
+for (const flag of ['cwd', 'claude']) {
+  if (!args[flag]) {
+    process.stderr.write(`sidecar: --${flag} is required\n`);
+    process.exit(2);
+  }
 }
 
 const options = sidecarOptions({
   cwd: args.cwd, claude: args.claude, resume: args.resume, model: args.model, env: process.env,
 });
 options.stderr = (data) => process.stderr.write(data);
-
-function emit(event) {
-  process.stdout.write(JSON.stringify(event) + '\n');
-}
 
 const bridge = createBridge({ query, emit, options });
 

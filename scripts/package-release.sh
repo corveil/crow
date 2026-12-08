@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Build universal crow + crowd release binaries and pack them into a tarball.
 #
-# Requires CROW_VERSION (from the git tag). Writes:
+# Requires CROW_VERSION (from the git tag), and npm + node (the Agent SDK
+# runtime bundle, scripts/build-agent-runtime.sh). Writes:
 #   crow-${CROW_VERSION}-macos-universal.tar.gz
 #   crow-${CROW_VERSION}-macos-universal.tar.gz.sha256
 #
 # The archive contains a versioned directory with the binaries and the SwiftPM
-# resource bundles crowd needs at runtime (CrowDaemon web assets, CrowTerminal
-# tmux/xterm resources).
+# resource bundles crowd needs at runtime (CrowDaemon web assets and Agent SDK
+# runtime, CrowTerminal tmux/xterm resources).
 #
 # Universal binaries are produced by building each arch with the native SwiftPM
 # build system and lipo-ing the products. Passing two `--arch` flags on one
@@ -17,6 +18,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
+
+# is_macho: the Mach-O test release signing uses (the staged agent runtime
+# must hold none, crow#1615).
+# shellcheck source=macos-sign-notarize.sh disable=SC1091
+source "$SCRIPT_DIR/macos-sign-notarize.sh"
 
 # lipo-d products + copied resource bundles. prepare-desktop-sidecar.sh looks
 # here before the legacy XCBuild path (.build/apple/Products/Release).
@@ -98,6 +104,35 @@ copy_release_bundles() {
   done
 }
 
+# The CrowDaemon resource bundle in <dir> must carry the Agent SDK runtime
+# (crow#1615): agent-runtime/agent-runtime.mjs and versions.json, neither of
+# them Mach-O. SwiftPM's macOS bundles keep resources under Contents/Resources.
+require_agent_runtime_files() {
+  local bundle="$1/CrowDaemon_CrowDaemon.bundle"
+  local runtime="" candidate f
+  for candidate in "$bundle/Contents/Resources/agent-runtime" "$bundle/agent-runtime"; do
+    if [ -d "$candidate" ]; then
+      runtime=$candidate
+      break
+    fi
+  done
+  if [ -z "$runtime" ]; then
+    echo "ERROR: $bundle has no agent-runtime/ (did scripts/build-agent-runtime.sh run?)" >&2
+    return 1
+  fi
+  for f in agent-runtime.mjs versions.json; do
+    if [ ! -f "$runtime/$f" ]; then
+      echo "ERROR: $runtime/$f is missing (did scripts/build-agent-runtime.sh run?)" >&2
+      return 1
+    fi
+    if is_macho "$runtime/$f"; then
+      echo "ERROR: $runtime/$f is Mach-O; the agent runtime must be plain JavaScript" >&2
+      return 1
+    fi
+  done
+  echo "Agent SDK runtime: $runtime"
+}
+
 build_universal_products() {
   if [ "$(uname -s)" != "Darwin" ]; then
     echo "ERROR: universal macOS binaries require Darwin (lipo)" >&2
@@ -145,6 +180,9 @@ package_release_main() {
   trap cleanup_staging EXIT
 
   bash scripts/generate-build-info.sh
+  # Before the Swift build, which copies it into the CrowDaemon bundle.
+  # --require: a release without the Agent SDK runtime fails here (crow#1615).
+  bash scripts/build-agent-runtime.sh --require
 
   build_universal_products
 
@@ -166,6 +204,7 @@ package_release_main() {
     return 1
   fi
   cp -R "${bundles[@]}" "$STAGING_DIR"/
+  require_agent_runtime_files "$STAGING_DIR"
 
   local SMOKE_SOCKET="${TMPDIR:-/tmp}/crow-release-smoke-$$.sock"
   local SMOKE_PORT=$((18000 + RANDOM % 1000))

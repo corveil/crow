@@ -63,6 +63,9 @@ jobs:
       - name: package-release unit tests
         run: bash scripts/package-release_test.sh
 
+      - name: build-agent-runtime unit tests
+        run: bash scripts/build-agent-runtime_test.sh
+
       - name: write-release-notes unit tests
         run: bash scripts/write-release-notes_test.sh
 
@@ -104,6 +107,17 @@ jobs:
           fi
           echo "CROW_VERSION=$CROW_VERSION" >> "$GITHUB_ENV"
 
+      # Before "Build release binaries": package-release.sh bundles the Agent
+      # SDK runtime sidecar into crowd and fails without npm (crow#1615).
+      # package-app.sh needs it too, for the desktop shell.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            crow-desktop/package-lock.json
+            Packages/CrowDaemon/agent-runtime/package-lock.json
+
       - name: Build release binaries
         env:
           CROW_VERSION: ${{ env.CROW_VERSION }}
@@ -113,12 +127,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: crow-desktop/package-lock.json
 
       - name: Build Crow.app (crowd sidecar)
         env:

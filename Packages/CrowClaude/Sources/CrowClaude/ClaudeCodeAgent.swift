@@ -86,14 +86,9 @@ public struct ClaudeCodeAgent: CodingAgent {
         // OTEL telemetry env-var prefix when Crow's OTLP receiver is up.
         let envPrefix: String
         if let port = telemetryPort {
-            let vars = [
-                "CLAUDE_CODE_ENABLE_TELEMETRY=1",
-                "OTEL_METRICS_EXPORTER=otlp",
-                "OTEL_LOGS_EXPORTER=otlp",
-                "OTEL_EXPORTER_OTLP_PROTOCOL=http/json",
-                "OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:\(port)",
-                "OTEL_RESOURCE_ATTRIBUTES=crow.session.id=\(session.id.uuidString)",
-            ].joined(separator: " ")
+            let vars = ClaudeLaunchArgs.telemetryEnv(port: port, sessionID: session.id)
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: " ")
             envPrefix = "export \(vars) && "
         } else {
             envPrefix = ""

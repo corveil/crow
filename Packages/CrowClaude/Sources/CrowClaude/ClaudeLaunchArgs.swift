@@ -123,4 +123,20 @@ public enum ClaudeLaunchArgs {
     /// `~/.claude/settings.json`. A Crow-written local-settings value would
     /// outrank theirs. Crow never writes the user's global settings.
     public static let autoModeServerAssignment = "CLAUDE_CODE_AUTO_MODE_SERVER=1"
+
+    /// The OTEL variables a Claude launch carries when Crow's OTLP receiver is
+    /// up (#772), in launch-line order. The terminal launch exports them as a
+    /// prefix (`ClaudeCodeAgent`); the Agent SDK runtime puts them in its
+    /// child's environment (`AgentRuntimeEnvironment`, crow#1615). One list, so
+    /// the two can't drift.
+    public static func telemetryEnv(port: UInt16, sessionID: UUID) -> [(key: String, value: String)] {
+        [
+            ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
+            ("OTEL_METRICS_EXPORTER", "otlp"),
+            ("OTEL_LOGS_EXPORTER", "otlp"),
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:\(port)"),
+            ("OTEL_RESOURCE_ATTRIBUTES", "crow.session.id=\(sessionID.uuidString)"),
+        ]
+    }
 }

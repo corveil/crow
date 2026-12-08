@@ -1,4 +1,5 @@
-// THROWAWAY SPIKE (CROW-1524, ADR 0033). Not product code.
+// The Agent SDK runtime's sidecar (crow#1615; first built as the crow#1524
+// spike, ADR 0033).
 //
 // The bridge between one Claude Agent SDK `query()` and crowd. It owns the
 // three things a terminal can't give Crow:
@@ -17,6 +18,23 @@
 // `query` is injected so the tests can drive the bridge with a fake.
 
 import { randomUUID } from 'node:crypto';
+
+/**
+ * The version of the stdio contract between crowd and this sidecar. The first
+ * line the sidecar writes is `helloEvent(...)`; crowd refuses (and kills) a
+ * sidecar whose `protocol` differs from the one in the bundle's
+ * `versions.json`. `scripts/build-agent-runtime.sh` reads this constant when it
+ * writes that file, so the two can't drift. It is the runtime event contract's
+ * version (`AgentRuntimeProtocol.version` in CrowCore, ADR 0035), and a Swift
+ * test fails when they differ: bump both together, only for a change an older
+ * crowd would misread.
+ */
+export const PROTOCOL_VERSION = 1;
+
+/** The sidecar's first stdout line. Uses `type`, not `kind`: it is not a chat event. */
+export function helloEvent({ sdkVersion, nodeVersion }) {
+  return { type: 'hello', protocol: PROTOCOL_VERSION, sdk_version: sdkVersion || null, node_version: nodeVersion };
+}
 
 const MAX_TOOL_INPUT = 300;   // ChatTranscript.maxToolInputChars
 const MAX_TOOL_RESULT = 2000; // ChatTranscript.maxToolResultChars
@@ -45,8 +63,8 @@ export const INHERITED_SESSION_VARS = [
  *   for this run only. Managed-policy hooks still run.
  * - `permissionMode: 'default'`: omitted, the SDK starts in the settings'
  *   `defaultMode` or `auto`, which would approve most calls without asking.
- * - The operator's own `claude` instead of the SDK's ~384 MB per-platform
- *   binary (the SDK is installed with --omit=optional).
+ * - The operator's own `claude` (`pathToClaudeCodeExecutable`), always. The
+ *   SDK is installed with --omit=optional, so it has no binary of its own.
  */
 export function sidecarOptions({ cwd, claude, resume, model, env }) {
   const childEnv = { ...env };

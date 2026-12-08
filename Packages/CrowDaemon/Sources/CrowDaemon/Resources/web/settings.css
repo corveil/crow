@@ -279,6 +279,24 @@
 .st-about-update.st-update-behind { color: var(--accent); }
 .st-about-update.st-update-unknown { color: var(--text-muted); font-style: italic; }
 
+/* Settings → About → Agent SDK runtime (crow#1615). Two columns that wrap their
+   values rather than overflow, so a long problem line or version fits a phone. */
+.st-runtime { margin-bottom: 10px; font-size: 12px; }
+.st-runtime-state { font-weight: 600; color: var(--text-secondary); overflow-wrap: anywhere; }
+.st-runtime-state.st-runtime-ready { color: var(--accent); }
+.st-runtime-state.st-runtime-notready { color: var(--red); }
+.st-runtime-state.st-runtime-unknown { color: var(--text-muted); font-style: italic; font-weight: 400; }
+.st-runtime-warn { margin-top: 4px; color: var(--text-muted); overflow-wrap: anywhere; }
+.st-runtime-rows {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 12px;
+  margin: 8px 0 0;
+}
+.st-runtime-rows dt { color: var(--text-muted); }
+.st-runtime-rows dd { margin: 0; color: var(--text-secondary); font-family: var(--font-mono); overflow-wrap: anywhere; }
+.st-runtime-rows dd.st-runtime-bad { color: var(--red); }
+
 /* -------- Backfill history dialog (CROW-1075) -------- */
 .backfill-modal { width: min(1040px, 96vw); height: min(720px, 92vh); }
 .backfill-summary {

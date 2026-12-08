@@ -123,6 +123,36 @@ missing_bundles() {
 }
 check_rc "copy_release_bundles missing bundles" 1 missing_bundles
 
+echo "require_agent_runtime_files (crow#1615)"
+STAGED="$TMP/staged"
+RUNTIME="$STAGED/CrowDaemon_CrowDaemon.bundle/Contents/Resources/agent-runtime"
+mkdir -p "$RUNTIME"
+printf '#!/usr/bin/env node\n' > "$RUNTIME/agent-runtime.mjs"
+printf '{"protocol":1}\n' > "$RUNTIME/versions.json"
+check_rc "staged bundle with the runtime" 0 require_agent_runtime_files "$STAGED"
+rm "$RUNTIME/versions.json"
+check_rc "staged bundle missing versions.json" 1 require_agent_runtime_files "$STAGED"
+printf '{"protocol":1}\n' > "$RUNTIME/versions.json"
+rm "$RUNTIME/agent-runtime.mjs"
+check_rc "staged bundle missing agent-runtime.mjs" 1 require_agent_runtime_files "$STAGED"
+printf '\xcf\xfa\xed\xfe' > "$RUNTIME/agent-runtime.mjs"
+check_rc "a Mach-O agent-runtime.mjs fails" 1 require_agent_runtime_files "$STAGED"
+mkdir -p "$TMP/no-runtime/CrowDaemon_CrowDaemon.bundle/Contents/Resources/web"
+check_rc "staged bundle with no agent-runtime/" 1 require_agent_runtime_files "$TMP/no-runtime"
+check_rc "no CrowDaemon bundle at all" 1 require_agent_runtime_files "$TMP/empty-dest"
+FLAT="$TMP/flat/CrowDaemon_CrowDaemon.bundle/agent-runtime"
+mkdir -p "$FLAT"
+printf 'x\n' > "$FLAT/agent-runtime.mjs"
+printf '{}\n' > "$FLAT/versions.json"
+check_rc "a flat (non-macOS) bundle layout" 0 require_agent_runtime_files "$TMP/flat"
+
+echo "package_release_main builds the runtime with --require before Swift"
+# Order matters: the Swift build copies Resources/agent-runtime into the bundle.
+runtime_line="$(grep -n 'build-agent-runtime.sh --require' "$SRC" | head -1 | cut -d: -f1)"
+swift_line="$(grep -n '^  build_universal_products$' "$SRC" | head -1 | cut -d: -f1)"
+check "--require runs before build_universal_products" "yes" \
+  "$( [ -n "$runtime_line" ] && [ -n "$swift_line" ] && [ "$runtime_line" -lt "$swift_line" ] && echo yes || echo no )"
+
 echo "lipo_create_universal missing thin product"
 printf 'arm-crowd\n' > "$TMP/work/.build/arm64-apple-macosx/release/crowd"
 rm -f "$TMP/work/.build/x86_64-apple-macosx/release/crowd"

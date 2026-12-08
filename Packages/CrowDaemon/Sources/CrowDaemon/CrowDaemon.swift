@@ -4,6 +4,7 @@ import MachO
 #elseif canImport(Glibc)
 import Glibc
 #endif
+import CrowClaude
 import CrowCore
 import CrowCodex
 import CrowGrok
@@ -220,10 +221,16 @@ public enum CrowDaemon {
         // (CROW-581, M-D).
         let eventHub = EventHub()
 
+        // The Agent SDK runtime host check (crow#1615): is the bundle there, and
+        // do this host's node and claude run it? First run after the spike
+        // wiring below, off the startup path; re-run on `configReloaded`.
+        let agentRuntimeStatus = AgentRuntimeStatusService(log: { CrowLog.info("[crowd] \($0)") })
+
         // Live-reload the store so the web UI reflects the desktop app's writes
         // (new sessions/status/terminals/links) without a daemon restart.
         startStoreReloadPoll(
-            store: store, appState: appState, eventHub: eventHub, devRoot: options.devRoot)
+            store: store, appState: appState, eventHub: eventHub, devRoot: options.devRoot,
+            onConfigReloaded: { agentRuntimeStatus.refreshInBackground() })
 
         // Terminal cockpit (tmux). Optional — RPC still works without tmux, but
         // the terminal handlers (new-terminal/close-terminal) and `/terminal`
@@ -628,17 +635,28 @@ public enum CrowDaemon {
         let skinSources = WebSkinSources(
             webDir: options.webDir, store: .live, devRoot: options.devRoot)
         // THROWAWAY SPIKE (CROW-1524, ADR 0033): Web Chat on the Claude Agent
-        // SDK. Off unless CROW_AGENT_SDK_SPIKE names the sidecar directory.
+        // SDK. Off unless CROW_AGENT_SDK_SPIKE is `bundled` (the shipped Agent
+        // SDK runtime) or names a source checkout of the sidecar.
         let sdkSpike = AgentSDKSpikeConfig.resolve(
             env: ProcessInfo.processInfo.environment,
-            findExecutable: { ShellEnvironment.shared.findExecutable($0) })
+            findExecutable: { ShellEnvironment.shared.findExecutable($0) },
+            findClaude: { ClaudeCodeAgent().launchBinary() })
         if let problem = sdkSpike.problem { log("WARNING: Agent SDK spike off: \(problem)") }
         let agentSDKSpike: AgentSDKSpike? = sdkSpike.config.map { config in
-            log("Agent SDK spike ON: \(config.sidecarScript) (node \(config.nodePath), claude \(config.claudePath ?? "bundled with the SDK"))")
+            log("Agent SDK spike ON: \(config.sidecarScript) (node \(config.nodePath), claude \(config.claudePath), "
+                + "protocol \(config.expectedProtocol))")
             return AgentSDKSpike(
                 config: config,
                 launcher: AgentSDKProcessSidecar.launcher(config: config),
                 push: { frame in await eventHub.broadcast(frame) })
+        }
+        // The runtime host check's first run. Never awaited: `claude --version`
+        // can take up to 20 s, and nothing at startup depends on the answer.
+        agentRuntimeStatus.refreshInBackground()
+        // The spike's sidecar gets the terminal launch's environment (crow#1615).
+        let agentRuntimeEnvironment: @MainActor @Sendable (Session) -> [String: String] = { session in
+            AgentRuntimeEnvironment.build(
+                session: session, sessionService: sessionService, telemetryPort: telemetryPort)
         }
         // A deleted, completed or archived session's sidecar is stopped.
         await agentSDKSpike?.startReaper(sessions: {
@@ -659,6 +677,8 @@ public enum CrowDaemon {
             skinSources: skinSources,
             tuiRecorder: tuiRecorder,
             agentSDKSpike: agentSDKSpike,
+            agentRuntimeEnvironment: agentRuntimeEnvironment,
+            agentRuntimeStatus: agentRuntimeStatus,
             reviewSerializer: reviewSerializer,
             fallback: engineFallback)
 

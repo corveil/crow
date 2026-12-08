@@ -57,6 +57,13 @@ func makeCommandRouter(
     // The Agent SDK chat spike (CROW-1524, ADR 0033). Nil = off; its RPCs are
     // registered either way and answer `enabled: false`.
     agentSDKSpike: AgentSDKSpike? = nil,
+    // The spike sidecar's environment for one session (crow#1615): the
+    // terminal launch's session variables, OTEL and gateway rule. Nil builds it
+    // without a SessionService or telemetry (tests).
+    agentRuntimeEnvironment: (@MainActor @Sendable (Session) -> [String: String])? = nil,
+    // The Agent SDK runtime host check behind `agent-runtime-status`
+    // (crow#1615). Nil: the RPC answers with an application error.
+    agentRuntimeStatus: AgentRuntimeStatusService? = nil,
     // The auto-review watcher and `start-review` must share this chain.
     // A second instance lets a manual start race an auto kickoff (CROW-406)
     // and hides a wedged auto queue behind a still-working RPC (CROW-1323).
@@ -115,6 +122,9 @@ func makeCommandRouter(
     handlers.merge(makeBackfillHandlers(devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeTuiHandlers(appState: appState, tuiRecorder: tuiRecorder)) { existing, _ in existing }
     handlers.merge(makeReviewHandlers(appState: appState, devRoot: devRoot)) { existing, _ in existing }
-    handlers.merge(makeAgentSDKSpikeHandlers(appState: appState, spike: agentSDKSpike)) { existing, _ in existing }
+    handlers.merge(
+        makeAgentSDKSpikeHandlers(appState: appState, spike: agentSDKSpike, environment: agentRuntimeEnvironment)
+    ) { existing, _ in existing }
+    handlers.merge(makeAgentRuntimeHandlers(status: agentRuntimeStatus)) { existing, _ in existing }
     return CommandRouter(handlers: handlers, fallback: fallback)
 }
