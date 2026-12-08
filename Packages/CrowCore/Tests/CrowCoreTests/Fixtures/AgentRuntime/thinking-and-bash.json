@@ -130,14 +130,43 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 7,
-    "at": "2026-12-08T19:21:01.450Z",
+    "at": "2026-12-08T19:21:01.280Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:claude:msg_01ThinkBash1#1",
+      "turn_id": "turn:claude:0a1b2c3d-1111-4a6b-8c7d-000000000002",
+      "stream": "text",
+      "text": "I'll run the CrowCore suite."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-08T19:21:01.570Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:claude:msg_01ThinkBash1#1",
+      "turn_id": "turn:claude:0a1b2c3d-1111-4a6b-8c7d-000000000002",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:21:01.280Z",
+      "completed_at": "2026-12-08T19:21:01.320Z",
+      "text": "I'll run the CrowCore suite."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-08T19:21:01.820Z",
     "type": "item.upserted",
     "payload": {
       "item_id": "item:claude:toolu_01ThinkBashRun1",
       "turn_id": "turn:claude:0a1b2c3d-1111-4a6b-8c7d-000000000002",
       "kind": "tool_call",
       "status": "running",
-      "started_at": "2026-12-08T19:21:01.200Z",
+      "started_at": "2026-12-08T19:21:01.570Z",
       "tool_name": "Bash",
       "tool_kind": "command",
       "input": {
@@ -149,55 +178,15 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 8,
-    "at": "2026-12-08T19:21:04.700Z",
+    "runner_seq": 10,
+    "at": "2026-12-08T19:21:05.070Z",
     "type": "item.upserted",
     "payload": {
       "item_id": "item:claude:0a1b2c3d-1111-4a6b-8c7d-0000000000a2",
       "turn_id": "turn:claude:0a1b2c3d-1111-4a6b-8c7d-000000000002",
       "kind": "user_message",
       "status": "pending",
-      "started_at": "2026-12-08T19:21:04.450Z",
-      "text": "Then run CrowIPC's too.",
-      "delivery": "steer"
-    }
-  },
-  {
-    "v": 1,
-    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 9,
-    "at": "2026-12-08T19:21:42.950Z",
-    "type": "item.upserted",
-    "payload": {
-      "item_id": "item:claude:toolu_01ThinkBashRun1",
-      "turn_id": "turn:claude:0a1b2c3d-1111-4a6b-8c7d-000000000002",
-      "kind": "tool_call",
-      "status": "completed",
-      "started_at": "2026-12-08T19:21:01.200Z",
-      "tool_name": "Bash",
-      "tool_kind": "command",
-      "input": {
-        "command": "swift test --package-path Packages/CrowCore",
-        "description": "Run CrowCore tests"
-      },
-      "completed_at": "2026-12-08T19:21:42.700Z",
-      "output_text": "Test run with 1204 tests in 212 suites passed after 38.412 seconds.",
-      "is_error": false
-    }
-  },
-  {
-    "v": 1,
-    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 10,
-    "at": "2026-12-08T19:21:43.450Z",
-    "type": "item.upserted",
-    "payload": {
-      "item_id": "item:claude:0a1b2c3d-1111-4a6b-8c7d-0000000000a2",
-      "turn_id": "turn:claude:0a1b2c3d-1111-4a6b-8c7d-000000000002",
-      "kind": "user_message",
-      "status": "completed",
-      "started_at": "2026-12-08T19:21:04.450Z",
-      "completed_at": "2026-12-08T19:21:43.200Z",
+      "started_at": "2026-12-08T19:21:04.820Z",
       "text": "Then run CrowIPC's too.",
       "delivery": "steer"
     }
@@ -206,7 +195,47 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 11,
-    "at": "2026-12-08T19:21:43.530Z",
+    "at": "2026-12-08T19:21:43.320Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:claude:toolu_01ThinkBashRun1",
+      "turn_id": "turn:claude:0a1b2c3d-1111-4a6b-8c7d-000000000002",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-08T19:21:01.570Z",
+      "tool_name": "Bash",
+      "tool_kind": "command",
+      "input": {
+        "command": "swift test --package-path Packages/CrowCore",
+        "description": "Run CrowCore tests"
+      },
+      "completed_at": "2026-12-08T19:21:43.070Z",
+      "output_text": "Test run with 1204 tests in 212 suites passed after 38.412 seconds.",
+      "is_error": false
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-08T19:21:43.820Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:claude:0a1b2c3d-1111-4a6b-8c7d-0000000000a2",
+      "turn_id": "turn:claude:0a1b2c3d-1111-4a6b-8c7d-000000000002",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:21:04.820Z",
+      "completed_at": "2026-12-08T19:21:43.570Z",
+      "text": "Then run CrowIPC's too.",
+      "delivery": "steer"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-08T19:21:43.900Z",
     "type": "item.delta",
     "payload": {
       "item_id": "item:claude:msg_01ThinkBash2#0",
@@ -218,24 +247,24 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 12,
-    "at": "2026-12-08T19:21:43.820Z",
+    "runner_seq": 14,
+    "at": "2026-12-08T19:21:44.190Z",
     "type": "item.upserted",
     "payload": {
       "item_id": "item:claude:msg_01ThinkBash2#0",
       "turn_id": "turn:claude:0a1b2c3d-1111-4a6b-8c7d-000000000002",
       "kind": "assistant_message",
       "status": "completed",
-      "started_at": "2026-12-08T19:21:43.530Z",
-      "completed_at": "2026-12-08T19:21:43.570Z",
+      "started_at": "2026-12-08T19:21:43.900Z",
+      "completed_at": "2026-12-08T19:21:43.940Z",
       "text": "All 1,204 CrowCore tests pass. I'll run CrowIPC's next."
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 13,
-    "at": "2026-12-08T19:21:44.070Z",
+    "runner_seq": 15,
+    "at": "2026-12-08T19:21:44.440Z",
     "type": "usage.updated",
     "payload": {
       "turn_id": "turn:claude:0a1b2c3d-1111-4a6b-8c7d-000000000002",
@@ -248,14 +277,14 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 14,
-    "at": "2026-12-08T19:21:44.320Z",
+    "runner_seq": 16,
+    "at": "2026-12-08T19:21:44.690Z",
     "type": "turn.completed",
     "payload": {
       "turn_id": "turn:claude:0a1b2c3d-1111-4a6b-8c7d-000000000002",
       "status": "completed",
       "usage": {
-        "input_tokens": 48120,
+        "total_input_tokens": 48120,
         "cache_read_input_tokens": 40100,
         "cache_creation_input_tokens": 3900,
         "output_tokens": 312,

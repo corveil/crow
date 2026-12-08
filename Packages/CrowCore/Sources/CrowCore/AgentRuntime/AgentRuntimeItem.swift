@@ -234,16 +234,19 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
     public var toolName: String?
     public var toolKind: AgentToolKind?
     /// `tool_call`: the tool's full input, up to
-    /// `AgentRuntimeLimits.maxToolInputBytes`.
+    /// `AgentRuntimeLimits.maxToolInputBytes`. Over it, the input keeps its
+    /// shape and only its long strings are cut (`AgentRuntimeLimits`).
     public var input: AgentRuntimeJSON?
     /// `tool_call`: the result as text, up to
     /// `AgentRuntimeLimits.maxToolOutputTextBytes`.
     public var outputText: String?
     /// `tool_call`: the tool reported an error.
     public var isError: Bool?
-    /// `tool_call`: `input` was over its cap and was cut.
+    /// `tool_call`: `input` was over its cap and some of its strings were
+    /// cut, so a reader must not treat them as whole (a diff row shows the
+    /// cut text, not a diff).
     public var inputTruncated: Bool?
-    /// `tool_call`: `output_text` was over its cap and was cut.
+    /// `tool_call`: `output_text` was over its cap and only its start is kept.
     public var outputTruncated: Bool?
 
     /// `todo_list`: the whole list as of this snapshot.

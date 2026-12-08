@@ -94,8 +94,9 @@ public enum AgentSessionEndReason: AgentRuntimeOpenEnum {
     }
 }
 
-/// `session.ended`: the runner is gone. A turn still open when it ended did
-/// not complete.
+/// `session.ended`: the runner is gone. crowd closes a turn still open then:
+/// `interrupted` when the operator stopped the runner, `failed` with
+/// `transport_error` when it crashed.
 public struct AgentRuntimeSessionEnded: Sendable, Equatable, Codable {
     public var reason: AgentSessionEndReason
     /// The runner's exit code, when it exited on its own.

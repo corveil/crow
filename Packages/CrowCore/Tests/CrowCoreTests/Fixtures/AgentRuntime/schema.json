@@ -10,7 +10,10 @@
       "required": ["v", "session_id", "at", "type", "payload"],
       "additionalProperties": false,
       "properties": {
-        "v": { "const": 1 },
+        "v": {
+          "description": "The contract version. A reader must not interpret an event whose v is newer than it knows.",
+          "const": 1
+        },
         "session_id": { "$ref": "#/$defs/uuid" },
         "runner_seq": { "type": "integer", "minimum": 1 },
         "seq": { "type": "integer", "minimum": 1 },
@@ -73,7 +76,7 @@
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
     },
     "item_id": {
-      "description": "item:<harness>:<native id>, item:<harness>:<message id>#<block index> or item:<harness>:<tool use id>#todo_list. Opaque to readers.",
+      "description": "item:<harness>:<native id>, item:<harness>:<message id>#<block index> or item:<harness>:<tool use id>#todo_list. The block index counts every content block of the model's message (text, thinking, tool use) from 0: the stream events' index live, or the number of earlier records with the same message id when records hold one block each. Opaque to readers.",
       "type": "string",
       "pattern": "^item:[a-z0-9_]+:[^\\s]+$"
     },
@@ -242,10 +245,13 @@
     },
     "turn_usage": {
       "type": "object",
-      "required": ["input_tokens", "output_tokens"],
+      "required": ["total_input_tokens", "output_tokens"],
       "additionalProperties": false,
       "properties": {
-        "input_tokens": { "$ref": "#/$defs/token_count" },
+        "total_input_tokens": {
+          "description": "Uncached input plus cache reads plus cache writes. Not the provider's input_tokens, which counts only the uncached part.",
+          "$ref": "#/$defs/token_count"
+        },
         "cache_read_input_tokens": { "$ref": "#/$defs/token_count" },
         "cache_creation_input_tokens": { "$ref": "#/$defs/token_count" },
         "output_tokens": { "$ref": "#/$defs/token_count" },
@@ -281,8 +287,13 @@
         "images": { "type": "array", "items": { "$ref": "#/$defs/image_ref" } },
         "tool_name": { "type": "string", "minLength": 1 },
         "tool_kind": { "$ref": "#/$defs/tool_kind" },
-        "input": { "description": "The tool's full input, any JSON, at most 1 MiB as compact UTF-8." },
-        "output_text": { "type": "string", "description": "At most 256 KiB as UTF-8." },
+        "input": {
+          "description": "The tool's full input, any JSON, at most 1 MiB as compact UTF-8 JSON. Over the cap it keeps its shape: only string values are cut, each long string to the same largest UTF-8 prefix that makes the input fit (on a code point boundary), and input_truncated is true. If even its structure does not fit, input is left out. AgentRuntimeLimits.cappedToolInput is the reference."
+        },
+        "output_text": {
+          "type": "string",
+          "description": "At most 256 KiB as UTF-8. Over the cap only its start is kept (on a code point boundary), and output_truncated is true."
+        },
         "is_error": { "type": "boolean" },
         "input_truncated": { "type": "boolean" },
         "output_truncated": { "type": "boolean" },

@@ -14,9 +14,12 @@ public enum AgentRunStatus: AgentRuntimeOpenEnum {
     /// Blocked on the operator: an approval or a question is pending.
     case waiting
     case completed
-    /// The operator interrupted it.
+    /// The operator interrupted it, or force-stopped its runner. A turn cut
+    /// off because the runner crashed is `failed`, with `transport_error`,
+    /// so a reader never takes a crash for the operator's own action.
     case interrupted
-    /// It ended in an error; the turn's `failure` says which.
+    /// It ended in an error, or its runner crashed before it ended; the
+    /// turn's `failure` says which.
     case failed
     /// It never ran (for example, a queued message the operator withdrew).
     case cancelled
@@ -110,21 +113,25 @@ public struct AgentRuntimeTurnCompleted: Sendable, Equatable, Codable {
 /// The tokens one turn used, added up over every model request in it.
 public struct AgentRuntimeTurnUsage: Sendable, Equatable, Codable {
     /// All input tokens: uncached, plus cache reads, plus cache writes.
-    public var inputTokens: Int
-    /// The part of `input_tokens` read from the prompt cache.
+    ///
+    /// Not a provider's `input_tokens`, which for Claude counts only the
+    /// uncached part. The different name keeps a producer from passing that
+    /// through as the total.
+    public var totalInputTokens: Int
+    /// The part of `total_input_tokens` read from the prompt cache.
     public var cacheReadInputTokens: Int?
-    /// The part of `input_tokens` written to the prompt cache.
+    /// The part of `total_input_tokens` written to the prompt cache.
     public var cacheCreationInputTokens: Int?
     public var outputTokens: Int
     /// The part of `output_tokens` spent thinking, when the harness reports it.
     public var reasoningOutputTokens: Int?
 
     public init(
-        inputTokens: Int, cacheReadInputTokens: Int? = nil,
+        totalInputTokens: Int, cacheReadInputTokens: Int? = nil,
         cacheCreationInputTokens: Int? = nil, outputTokens: Int,
         reasoningOutputTokens: Int? = nil
     ) {
-        self.inputTokens = inputTokens
+        self.totalInputTokens = totalInputTokens
         self.cacheReadInputTokens = cacheReadInputTokens
         self.cacheCreationInputTokens = cacheCreationInputTokens
         self.outputTokens = outputTokens
@@ -132,7 +139,7 @@ public struct AgentRuntimeTurnUsage: Sendable, Equatable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case inputTokens = "input_tokens"
+        case totalInputTokens = "total_input_tokens"
         case cacheReadInputTokens = "cache_read_input_tokens"
         case cacheCreationInputTokens = "cache_creation_input_tokens"
         case outputTokens = "output_tokens"
@@ -148,8 +155,8 @@ public enum AgentFailureClass: AgentRuntimeOpenEnum {
     case usageLimit
     /// The model provider returned an error.
     case providerError
-    /// The connection to the harness or the provider broke, or a request
-    /// stalled.
+    /// The connection to the harness or the provider broke, a request
+    /// stalled, or the runner crashed mid-turn.
     case transportError
     /// Sign-in or authorization failed.
     case permissionError

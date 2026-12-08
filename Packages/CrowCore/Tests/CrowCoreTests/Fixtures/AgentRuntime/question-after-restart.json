@@ -209,9 +209,14 @@
     "type": "turn.completed",
     "payload": {
       "turn_id": "turn:claude:0a1b2c3d-6666-4a6b-8c7d-000000000007",
-      "status": "interrupted",
+      "status": "failed",
+      "failure": {
+        "class": "transport_error",
+        "message": "The runner exited during the turn.",
+        "retryable": true
+      },
       "usage": {
-        "input_tokens": 0,
+        "total_input_tokens": 0,
         "output_tokens": 0
       },
       "duration_ms": 31000
@@ -419,7 +424,7 @@
       "turn_id": "turn:claude:0a1b2c3d-7777-4a6b-8c7d-000000000008",
       "status": "completed",
       "usage": {
-        "input_tokens": 15100,
+        "total_input_tokens": 15100,
         "cache_read_input_tokens": 13000,
         "cache_creation_input_tokens": 1900,
         "output_tokens": 64

@@ -258,7 +258,7 @@
       "turn_id": "turn:claude:0a1b2c3d-4444-4a6b-8c7d-000000000005",
       "status": "completed",
       "usage": {
-        "input_tokens": 61200,
+        "total_input_tokens": 61200,
         "cache_read_input_tokens": 52000,
         "cache_creation_input_tokens": 8100,
         "output_tokens": 702

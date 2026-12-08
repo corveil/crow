@@ -19,6 +19,7 @@ import Testing
         "interrupted-turn",
         "usage-limit-failure",
         "image-message",
+        "truncated-tool",
         "unknown-event",
     ]
 
@@ -173,7 +174,7 @@ import Testing
         let session = "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21"
         let lines = [
             #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"item.upserted","payload":{"item_id":"item:claude:toolu_X","turn_id":"turn:claude:u1","kind":"proposed_plan","status":"paused","tool_kind":"notebook","delivery":"later","todos":[{"content":"a","status":"blocked"}]}}"#,
-            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"turn.completed","payload":{"turn_id":"turn:claude:u1","status":"rolled_back","failure":{"class":"quota_exceeded","message":"m"},"usage":{"input_tokens":1,"output_tokens":2},"duration_ms":3}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"turn.completed","payload":{"turn_id":"turn:claude:u1","status":"rolled_back","failure":{"class":"quota_exceeded","message":"m"},"usage":{"total_input_tokens":1,"output_tokens":2},"duration_ms":3}}"#,
             #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"request.opened","payload":{"request_id":"request:claude:toolu_X","turn_id":"turn:claude:u1","kind":"auth_refresh","status":"superseded","response_capability":{"type":"deferred","until":"later"},"created_at":"2026-12-08T19:00:00.000Z","decision":"accept_once","offered_decisions":["accept","accept_once"]}}"#,
             #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"session.ended","payload":{"reason":"upgraded"}}"#,
             #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"notice","payload":{"level":"debug","code":"c","text":"t"}}"#,
@@ -243,7 +244,7 @@ import Testing
             #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"session.started","payload":{"conversation_id":"c","harness":"claude","capabilities":\#(capabilities)}}"#,
             #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"session.ended","payload":{"reason":"stopped"}}"#,
             #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"turn.started","payload":{"turn_id":"turn:claude:u1","status":"running"}}"#,
-            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"turn.completed","payload":{"turn_id":"turn:claude:u1","status":"completed","usage":{"input_tokens":1,"output_tokens":2},"duration_ms":3}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"turn.completed","payload":{"turn_id":"turn:claude:u1","status":"completed","usage":{"total_input_tokens":1,"output_tokens":2},"duration_ms":3}}"#,
             #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"item.upserted","payload":{"item_id":"item:claude:m#0","turn_id":"turn:claude:u1","kind":"assistant_message","status":"running"}}"#,
             #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"item.delta","payload":{"item_id":"item:claude:m#0","turn_id":"turn:claude:u1","stream":"text","text":"x"}}"#,
             #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"request.opened","payload":{"request_id":"request:claude:t","turn_id":"turn:claude:u1","kind":"permission","status":"pending","response_capability":{"type":"live"},"created_at":"2026-12-08T19:00:00.000Z"}}"#,

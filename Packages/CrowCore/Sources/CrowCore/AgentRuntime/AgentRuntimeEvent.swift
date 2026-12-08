@@ -11,6 +11,7 @@ import Foundation
 /// ```
 public struct AgentRuntimeEvent: Sendable, Equatable, Codable {
     /// The contract version the producer wrote (`AgentRuntimeProtocol.version`).
+    /// Decoding does not check it; see `isNewerThanThisBuild`.
     public var v: Int
     /// The Crow session the event belongs to.
     public var sessionID: UUID
@@ -52,6 +53,12 @@ public struct AgentRuntimeEvent: Sendable, Equatable, Codable {
 
     /// The `type` on the wire.
     public var type: AgentRuntimeEventType { body.type }
+
+    /// True when the producer wrote a contract version this build does not
+    /// know. Such an event may decode and still mean something else, so a
+    /// reader must not interpret it. crowd's event store rejects it on the
+    /// way in (see `AgentRuntimeProtocol`).
+    public var isNewerThanThisBuild: Bool { v > AgentRuntimeProtocol.version }
 
     private enum CodingKeys: String, CodingKey {
         case v
