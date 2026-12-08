@@ -1,0 +1,520 @@
+// node --test — the canonical bridge (crow#1617): commands, approvals and
+// questions, steering and queueing, interrupt escalation, the stall watchdog,
+// usage, hooks and the query options. A fake query and a fake clock.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import {
+  HOOK_EVENTS, INTERRUPT_TIMEOUT_MS, MAX_IMAGE_BASE64_BYTES, createCanonicalBridge, parseMessageContent,
+  permissionResultFromDecision, sessionPermissionUpdates, sidecarOptions,
+} from './bridge.mjs';
+import { STALL_MS } from './runtime-events.mjs';
+import {
+  SESSION_ID, createRunner, fakeClock, fixtureImage, ofType, payloads, schemaErrors, sdk, settle, startTurn, uuid,
+} from './fixtures/harness.mjs';
+
+function assertValid(events) {
+  for (const e of events) {
+    const errors = schemaErrors(e);
+    assert.equal(errors, null, `${e.type} fails schema.json: ${JSON.stringify(errors)}\n${JSON.stringify(e)}`);
+  }
+}
+
+const signal = () => new AbortController().signal;
+
+function ask(runner, toolName, input, options = {}) {
+  return runner.fake.state.options.canUseTool(toolName, input, { signal: signal(), toolUseID: 'toolu_1', requestId: 'r1', ...options });
+}
+
+test('an approval carries the reason, the blocked path and the full input, and waits for respond', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  const input = { file_path: '/etc/hosts', content: 'x'.repeat(2000) };
+  const answer = ask(runner, 'Write', input, { decisionReason: 'Outside the working directory', blockedPath: '/etc/hosts' });
+  const [req] = payloads(runner.events, 'request.opened');
+  assert.deepEqual({ ...req, created_at: undefined }, {
+    request_id: 'request:claude:toolu_1', item_id: 'item:claude:toolu_1', turn_id: `turn:claude:${uuid(1)}`,
+    kind: 'file_change', status: 'pending', response_capability: { type: 'live', supports_feedback: true },
+    created_at: undefined, tool_name: 'Write', reason: 'Outside the working directory', blocked_path: '/etc/hosts',
+    offered_decisions: ['accept', 'accept_for_session', 'decline', 'cancel'],
+  });
+  const item = payloads(runner.events, 'item.upserted').find((p) => p.item_id === 'item:claude:toolu_1');
+  assert.deepEqual([item.status, item.input], ['waiting', input]);
+  assert.equal(runner.bridge.pendingCount, 1);
+  assert.equal(runner.bridge.handle({ op: 'respond', request_id: req.request_id, decision: 'accept' }), null);
+  assert.deepEqual(await answer, { behavior: 'allow', updatedInput: input, toolUseID: 'toolu_1', decisionClassification: 'user_temporary' });
+  assert.equal(runner.bridge.pendingCount, 0);
+  // Exactly once: a second answer finds nothing.
+  assert.match(runner.bridge.handle({ op: 'respond', request_id: req.request_id, decision: 'accept' }), /no pending request/);
+  const [resolved] = payloads(runner.events, 'request.resolved');
+  assert.deepEqual([resolved.status, resolved.decision], ['resolved', 'accept']);
+  assert.ok(resolved.resolved_at);
+  assertValid(runner.events);
+});
+
+test('decisions map onto the SDK\'s permission results', () => {
+  const base = { toolName: 'Bash', input: { command: 'ls' }, toolUseID: 't' };
+  const suggestions = [
+    { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'ls:*' }], behavior: 'allow', destination: 'localSettings' },
+    { type: 'addDirectories', directories: ['/tmp'], destination: 'userSettings' },
+  ];
+  assert.deepEqual(permissionResultFromDecision({ ...base, decision: 'accept_for_session', suggestions }), {
+    behavior: 'allow', updatedInput: { command: 'ls' }, toolUseID: 't', decisionClassification: 'user_permanent',
+    updatedPermissions: [{ ...suggestions[0], destination: 'session' }, { ...suggestions[1], destination: 'session' }],
+  });
+  assert.deepEqual(sessionPermissionUpdates('Bash', undefined),
+    [{ type: 'addRules', rules: [{ toolName: 'Bash' }], behavior: 'allow', destination: 'session' }]);
+  assert.deepEqual(permissionResultFromDecision({ ...base, decision: 'decline', feedback: '  use git status  ' }), {
+    behavior: 'deny', message: 'The user declined this tool call and said:\nuse git status', toolUseID: 't', decisionClassification: 'user_reject',
+  });
+  assert.equal(permissionResultFromDecision({ ...base, decision: 'decline' }).message, 'The user declined this tool call.');
+  assert.deepEqual(permissionResultFromDecision({ ...base, decision: 'cancel' }), {
+    behavior: 'deny', message: 'The user cancelled this tool call.', toolUseID: 't', decisionClassification: 'user_reject', interrupt: true,
+  });
+  // ExitPlanMode is an ordinary approval; accepting it applies Claude's own suggestions (its setMode).
+  const plan = [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }];
+  assert.deepEqual(permissionResultFromDecision({ ...base, toolName: 'ExitPlanMode', input: { plan: '1. do it' }, decision: 'accept', suggestions: plan }).updatedPermissions, plan);
+  assert.equal('updatedPermissions' in permissionResultFromDecision({ ...base, decision: 'accept', suggestions }), false);
+});
+
+test('decline with feedback, cancel and the camelCase alias go through respond', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  const first = ask(runner, 'Bash', { command: 'rm -rf /' }, { toolUseID: 'a' });
+  assert.match(runner.bridge.handle({ op: 'respond', request_id: 'request:claude:a', decision: 'maybe' }), /decision must be/);
+  runner.bridge.handle({ op: 'respond', request_id: 'request:claude:a', decision: 'decline', feedback: 'not that' });
+  assert.equal((await first).message, 'The user declined this tool call and said:\nnot that');
+  const second = ask(runner, 'Bash', { command: 'make' }, { toolUseID: 'b', suggestions: [] });
+  runner.bridge.handle({ op: 'respond', request_id: 'request:claude:b', decision: 'acceptForSession' });
+  assert.deepEqual((await second).updatedPermissions, [{ type: 'addRules', rules: [{ toolName: 'Bash' }], behavior: 'allow', destination: 'session' }]);
+  const third = ask(runner, 'Bash', { command: 'sleep 9' }, { toolUseID: 'c' });
+  runner.bridge.handle({ op: 'respond', request_id: 'request:claude:c', decision: 'cancel' });
+  assert.equal((await third).interrupt, true);
+  const resolved = payloads(runner.events, 'request.resolved');
+  assert.deepEqual(resolved.map((r) => [r.decision, r.feedback]), [['decline', 'not that'], ['accept_for_session', undefined], ['cancel', undefined]]);
+  // A declined call's error result is a cancelled row, not a failure.
+  await runner.fake.push(sdk.assistant('m', [sdk.toolUse('a', 'Bash', { command: 'rm -rf /' })]));
+  await runner.fake.push(sdk.toolResult('a', 'The user declined this tool call and said:\nnot that', { is_error: true }));
+  assert.equal(payloads(runner.events, 'item.upserted').filter((p) => p.item_id === 'item:claude:a').at(-1).status, 'cancelled');
+  assertValid(runner.events);
+});
+
+test('Always allow is refused where Claude asked not to offer it', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  ask(runner, 'Bash', { command: 'x' }, { suppressAlwaysAllowRule: true });
+  assert.deepEqual(payloads(runner.events, 'request.opened')[0].offered_decisions, ['accept', 'decline', 'cancel']);
+  assert.match(runner.bridge.handle({ op: 'respond', request_id: 'request:claude:toolu_1', decision: 'accept_for_session' }), /not offered/);
+});
+
+test('questions are answered as data and validated', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  const input = {
+    questions: [
+      { question: 'Which color?', header: 'Color', multiSelect: false, options: [{ label: 'Red', description: 'warm' }, { label: 'Blue' }] },
+      { question: 'Which sizes?', header: 'Size', multiSelect: true, options: [{ label: 'S' }, { label: 'M' }, { label: 'L' }] },
+    ],
+  };
+  const answer = ask(runner, 'AskUserQuestion', input);
+  const [req] = payloads(runner.events, 'request.opened');
+  assert.equal(req.kind, 'user_input');
+  assert.deepEqual(req.response_capability, { type: 'live', supports_feedback: false });
+  assert.equal('offered_decisions' in req, false);
+  assert.deepEqual(req.questions, [
+    { id: 'q1', header: 'Color', question: 'Which color?', multi_select: false, options: [{ label: 'Red', description: 'warm' }, { label: 'Blue' }] },
+    { id: 'q2', header: 'Size', question: 'Which sizes?', multi_select: true, options: [{ label: 'S' }, { label: 'M' }, { label: 'L' }] },
+  ]);
+  assert.match(runner.bridge.handle({ op: 'respond', request_id: req.request_id, decision: 'accept', answers: { q1: ['Red'] } }), /unanswered: Which sizes\?/);
+  assert.match(runner.bridge.handle({ op: 'respond', request_id: req.request_id, decision: 'accept', answers: [] }), /answers must be an object/);
+  assert.equal(runner.bridge.handle({ op: 'respond', request_id: req.request_id, decision: 'accept',
+    answers: { q1: ['Red'], q2: ['S', 'L'] } }), null);
+  assert.deepEqual(await answer, {
+    behavior: 'allow', toolUseID: 'toolu_1',
+    updatedInput: { ...input, answers: { 'Which color?': 'Red', 'Which sizes?': 'S, L' } },
+  });
+  const [resolved] = payloads(runner.events, 'request.resolved');
+  assert.deepEqual(resolved.answers, { q1: ['Red'], q2: ['S', 'L'] });
+  assertValid(runner.events);
+});
+
+test('every request settles once: by abort, and by the query ending', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  const controller = new AbortController();
+  const aborted = ask(runner, 'Bash', { command: 'a' }, { toolUseID: 'a', signal: controller.signal });
+  const open = ask(runner, 'Bash', { command: 'b' }, { toolUseID: 'b' });
+  controller.abort();
+  assert.equal((await aborted).behavior, 'deny');
+  assert.match(runner.bridge.handle({ op: 'respond', request_id: 'request:claude:a', decision: 'accept' }), /no pending request/);
+  await runner.fake.end();
+  await settle();
+  assert.equal((await open).behavior, 'deny');
+  const resolved = payloads(runner.events, 'request.resolved');
+  assert.deepEqual(resolved.map((r) => [r.request_id, r.status]), [['request:claude:a', 'cancelled'], ['request:claude:b', 'cancelled']]);
+  assert.equal(runner.bridge.pendingCount, 0);
+  // The stream ended mid-turn: a transport failure, with the open row cut off.
+  const [done] = payloads(runner.events, 'turn.completed');
+  assert.deepEqual([done.status, done.failure.class], ['failed', 'transport_error']);
+  assert.equal(payloads(runner.events, 'item.upserted').filter((p) => p.item_id === 'item:claude:b').at(-1).status, 'interrupted');
+  assertValid(runner.events);
+});
+
+test('a request still open when its turn ends is cancelled, and Claude is told no', async () => {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  await startTurn(runner);
+  const open = ask(runner, 'Bash', { command: 'make' }, { toolUseID: 'late' });
+  await runner.fake.push(sdk.system('status', { status: 'requesting' }));
+  clock.advance(STALL_MS);
+  await settle();
+  const result = await open;
+  assert.deepEqual([result.behavior, result.message], ['deny', 'The turn ended before an answer.']);
+  const [resolved] = payloads(runner.events, 'request.resolved');
+  assert.deepEqual([resolved.request_id, resolved.status], ['request:claude:late', 'cancelled']);
+  // The request resolves before its turn completes.
+  const types = runner.events.map((e) => e.type);
+  assert.ok(types.indexOf('request.resolved') < types.indexOf('turn.completed'));
+  assert.equal(runner.bridge.pendingCount, 0);
+  assertValid(runner.events);
+});
+
+test('a query that throws fails the turn, and the next message resumes the conversation', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await runner.fake.fail(new Error('claude exited with code 1'));
+  await settle();
+  const [done] = payloads(runner.events, 'turn.completed');
+  assert.equal(done.failure.class, 'transport_error');
+  assert.match(done.failure.message, /claude exited with code 1/);
+  assert.equal(payloads(runner.events, 'notice').find((n) => n.code === 'query_error').level, 'error');
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'again' });
+  await settle();
+  assert.equal(runner.fake.state.calls, 2);
+  assert.equal(runner.fake.state.options.resume, 'c3a1f9e2-7b4d-4e15-9a0c-2f6d8b1e4a70');
+  assertValid(runner.events);
+});
+
+test('message content: text and images become blocks; bad input starts no turn', () => {
+  const png = fixtureImage(100);
+  const ok = parseMessageContent([{ type: 'text', text: 'look' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.base64 } }]);
+  assert.deepEqual(ok.images, [{ media_type: 'image/png', byte_length: 100, sha256: png.sha256 }]);
+  assert.equal(ok.text, 'look');
+  assert.match(parseMessageContent([{ type: 'image', source: { type: 'base64', media_type: 'image/bmp', data: 'AAAA' } }]).error, /unsupported image type image\/bmp/);
+  assert.match(parseMessageContent([{ type: 'image', source: { type: 'url', url: 'https://x' } }]).error, /base64/);
+  assert.match(parseMessageContent([{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(MAX_IMAGE_BASE64_BYTES + 4) } }]).error, /5 MB/);
+  assert.match(parseMessageContent([{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'not base64!' } }]).error, /not base64/);
+  assert.match(parseMessageContent('   ').error, /content required/);
+  assert.match(parseMessageContent([{ type: 'audio' }]).error, /unsupported content block/);
+
+  const runner = createRunner();
+  assert.match(runner.bridge.handle({ op: 'message', content: 'hi' }), /command_id must be a UUID/);
+  assert.match(runner.bridge.handle({ op: 'message', command_id: uuid(1), content: 'hi', mode: 'later' }), /mode must be/);
+  assert.match(runner.bridge.handle({ op: 'message', command_id: uuid(1),
+    content: [{ type: 'image', source: { type: 'base64', media_type: 'image/tiff', data: 'AAAA' } }] }), /unsupported image type/);
+  assert.equal(runner.fake.state.calls, 0);
+  assert.equal(runner.events.length, 0);
+  assert.match(runner.bridge.handle({ op: 'nope' }), /unknown op/);
+});
+
+test('a resent message is applied once', async () => {
+  const runner = createRunner();
+  await startTurn(runner, { id: uuid(5) });
+  assert.equal(runner.bridge.handle({ op: 'message', command_id: uuid(5), content: 'hi' }), null);
+  await settle();
+  assert.equal(runner.fake.state.prompts.length, 1);
+  assert.equal(ofType(runner.events, 'turn.started').length, 1);
+});
+
+test('a steer joins the open turn and is accepted when Claude echoes its uuid', async () => {
+  const runner = createRunner();
+  const first = await startTurn(runner);
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'also this', mode: 'steer' });
+  await settle();
+  const sent = runner.fake.state.prompts.at(-1);
+  assert.deepEqual([sent.uuid, sent.priority], [uuid(2), 'next']);
+  const steer = () => payloads(runner.events, 'item.upserted').filter((p) => p.item_id === `item:claude:${uuid(2)}`).at(-1);
+  assert.deepEqual([steer().status, steer().delivery, steer().turn_id], ['pending', 'steer', `turn:claude:${first}`]);
+  await runner.fake.push(sdk.start('m2', null, null, { user_message_uuid: uuid(2), user_message_uuids: [first, uuid(2)] }));
+  assert.equal(steer().status, 'completed');
+  await runner.fake.push(sdk.result({ user_message_uuids: [first, uuid(2)] }));
+  assert.equal(ofType(runner.events, 'turn.started').length, 1);
+  assert.equal(ofType(runner.events, 'turn.completed').length, 1);
+  assertValid(runner.events);
+});
+
+test('a steer Claude has not taken in keeps the turn open; its reply\'s result closes it', async () => {
+  const runner = createRunner();
+  const first = await startTurn(runner);
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'one more thing', mode: 'steer' });
+  await settle();
+  await runner.fake.push(sdk.result({ user_message_uuid: first, user_message_uuids: [first], duration_ms: 1000, total_cost_usd: 0.01,
+    usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 5 } }));
+  assert.equal(ofType(runner.events, 'turn.completed').length, 0, 'held for the steer');
+  await runner.fake.push(sdk.start('m3', null, null, { user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+  await runner.fake.push(sdk.result({ user_message_uuid: uuid(2), user_message_uuids: [uuid(2)], duration_ms: 500, total_cost_usd: 0.03,
+    usage: { input_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 7 } }));
+  const [done] = payloads(runner.events, 'turn.completed');
+  assert.deepEqual([done.turn_id, done.status, done.duration_ms, done.cost_usd], [`turn:claude:${first}`, 'completed', 1500, 0.03]);
+  assert.deepEqual(done.usage, { total_input_tokens: 30, output_tokens: 12 });
+  assert.equal(ofType(runner.events, 'turn.started').length, 1);
+  assertValid(runner.events);
+});
+
+test('a steer is cancelled when its turn fails first, and moves to the queue when an interrupt leaves it queued', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 's', mode: 'steer' });
+  await settle();
+  await runner.fake.push(sdk.result({ is_error: true, api_error_status: 500, result: 'API Error: 500' }));
+  const steer = payloads(runner.events, 'item.upserted').filter((p) => p.item_id === `item:claude:${uuid(2)}`).at(-1);
+  assert.equal(steer.status, 'cancelled');
+
+  const other = createRunner();
+  await startTurn(other);
+  other.bridge.handle({ op: 'message', command_id: uuid(3), content: 's', mode: 'steer' });
+  await settle();
+  other.fake.state.interruptReceipt = { still_queued: [uuid(3)] };
+  other.bridge.handle({ op: 'interrupt' });
+  await settle();
+  const moved = payloads(other.events, 'item.upserted').filter((p) => p.item_id === `item:claude:${uuid(3)}`).at(-1);
+  assert.deepEqual([moved.status, moved.delivery, moved.turn_id], ['pending', 'queue', `turn:claude:${uuid(3)}`]);
+  await other.fake.push(sdk.result({ subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming' }));
+  assert.equal(payloads(other.events, 'turn.completed')[0].status, 'interrupted');
+  // Claude runs it next: it opens its own turn.
+  await other.fake.push(sdk.start('m9', null, null, { user_message_uuid: uuid(3), user_message_uuids: [uuid(3)] }));
+  assert.deepEqual(payloads(other.events, 'turn.started').map((p) => p.turn_id).at(-1), `turn:claude:${uuid(3)}`);
+  assertValid([...runner.events, ...other.events]);
+});
+
+test('a queued message waits for the running turn, then opens its own', async () => {
+  const runner = createRunner();
+  const first = await startTurn(runner);
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'next please', mode: 'queue' });
+  // A start while a turn runs waits as well.
+  runner.bridge.handle({ op: 'message', command_id: uuid(3), content: 'and this' });
+  await settle();
+  assert.deepEqual(runner.fake.state.prompts.slice(1).map((m) => m.priority), ['later', 'later']);
+  const items = () => new Map(payloads(runner.events, 'item.upserted').map((p) => [p.item_id, p]));
+  assert.deepEqual([items().get(`item:claude:${uuid(2)}`).status, items().get(`item:claude:${uuid(2)}`).delivery], ['pending', 'queue']);
+  await runner.fake.push(sdk.result({ user_message_uuids: [first] }));
+  await runner.fake.push(sdk.start('m2', null, null, { user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+  await runner.fake.push(sdk.result({ user_message_uuids: [uuid(2)] }));
+  // Without echoes, the oldest queued message is the one Claude runs.
+  await runner.fake.push(sdk.start('m3'));
+  await runner.fake.push(sdk.result());
+  assert.deepEqual(payloads(runner.events, 'turn.started').map((p) => [p.turn_id, p.user_item_id]), [
+    [`turn:claude:${first}`, `item:claude:${first}`],
+    [`turn:claude:${uuid(2)}`, `item:claude:${uuid(2)}`],
+    [`turn:claude:${uuid(3)}`, `item:claude:${uuid(3)}`],
+  ]);
+  assert.equal(items().get(`item:claude:${uuid(3)}`).status, 'completed');
+  assertValid(runner.events);
+});
+
+test('interrupt escalates: interrupt, then close after 10 s, then a notice after 10 s more', async () => {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  await startTurn(runner);
+  runner.fake.state.hangOnClose = true;
+  assert.equal(runner.bridge.handle({ op: 'interrupt' }), null);
+  await settle();
+  assert.equal(runner.fake.state.interrupts, 1);
+  clock.advance(INTERRUPT_TIMEOUT_MS - 1);
+  assert.equal(runner.fake.state.closed, false);
+  clock.advance(1);
+  assert.equal(runner.fake.state.closed, true);
+  clock.advance(INTERRUPT_TIMEOUT_MS);
+  const [n] = payloads(runner.events, 'notice').filter((p) => p.code === 'interrupt_unresponsive');
+  assert.equal(n.level, 'warning');
+  assert.equal(n.turn_id, `turn:claude:${uuid(1)}`);
+  assertValid(runner.events);
+});
+
+test('an interrupt that closes the query ends the turn as interrupted; one that lands in time never escalates', async () => {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  await startTurn(runner);
+  runner.bridge.handle({ op: 'interrupt' });
+  await settle();
+  clock.advance(INTERRUPT_TIMEOUT_MS);
+  await settle();
+  assert.equal(runner.fake.state.closed, true);
+  const [done] = payloads(runner.events, 'turn.completed');
+  assert.equal(done.status, 'interrupted');
+  clock.advance(INTERRUPT_TIMEOUT_MS);
+  assert.equal(payloads(runner.events, 'notice').some((p) => p.code === 'interrupt_unresponsive'), false);
+
+  const quick = createRunner({ clock });
+  await startTurn(quick);
+  quick.bridge.handle({ op: 'interrupt' });
+  await settle();
+  await quick.fake.push(sdk.result({ subtype: 'error_during_execution', is_error: true }));
+  clock.advance(3 * INTERRUPT_TIMEOUT_MS);
+  assert.equal(quick.fake.state.closed, false);
+  assert.equal(payloads(quick.events, 'turn.completed')[0].status, 'interrupted');
+  // Nothing running: nothing to interrupt.
+  assert.equal(quick.bridge.handle({ op: 'interrupt' }), null);
+  assertValid([...runner.events, ...quick.events]);
+});
+
+test('a model request silent for 10 minutes fails the turn as stalled; a long tool call does not', async () => {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  await startTurn(runner);
+  // A tool that runs for an hour: no model request is pending.
+  await runner.fake.push(sdk.assistant('m1', [sdk.toolUse('toolu_long', 'Bash', { command: 'make test' })]));
+  clock.advance(60 * 60 * 1000);
+  assert.equal(ofType(runner.events, 'turn.completed').length, 0);
+  await runner.fake.push(sdk.toolResult('toolu_long', 'ok'));
+  await runner.fake.push(sdk.system('status', { status: 'requesting' }));
+  clock.advance(STALL_MS - 1);
+  // A frame proves the request is alive; only a new request re-arms the watch.
+  await runner.fake.push(sdk.start('m2'));
+  clock.advance(STALL_MS);
+  assert.equal(ofType(runner.events, 'turn.completed').length, 0);
+  await runner.fake.push(sdk.system('status', { status: 'requesting' }));
+  clock.advance(STALL_MS);
+  await settle();
+  const [done] = payloads(runner.events, 'turn.completed');
+  assert.deepEqual([done.status, done.failure.class, done.failure.code, done.failure.retryable], ['failed', 'transport_error', 'stalled', true]);
+  assert.equal(runner.fake.state.interrupts, 1);
+  assertValid(runner.events);
+});
+
+test('get_usage reports plan limits when the SDK can, and says so when it can\'t', async () => {
+  const runner = createRunner();
+  runner.fake.state.usageResponse = {
+    rate_limits_available: true,
+    rate_limits: { five_hour: { utilization: 42.5, resets_at: '2026-12-08T21:00:00Z' }, seven_day: { utilization: 100, resets_at: null }, seven_day_opus: null },
+  };
+  assert.equal(runner.bridge.handle({ op: 'get_usage' }), null);
+  await settle();
+  assert.deepEqual(runner.fake.state.usageOptions, { skipBehaviors: true });
+  assert.deepEqual(payloads(runner.events, 'usage.updated')[0], {
+    rate_limits: [
+      { window: 'five_hour', status: 'allowed', used_percent: 42.5, resets_at: '2026-12-08T21:00:00.000Z' },
+      { window: 'seven_day', status: 'rejected', used_percent: 100 },
+    ],
+    rate_limits_available: true,
+  });
+  const missing = createRunner(); // no experimental call on this query
+  missing.bridge.handle({ op: 'get_usage' });
+  await settle();
+  assert.deepEqual(payloads(missing.events, 'usage.updated')[0], { rate_limits_available: false });
+  const failing = createRunner();
+  failing.fake.state.usageResponse = new Error('not signed in');
+  failing.bridge.handle({ op: 'get_usage' });
+  await settle();
+  assert.deepEqual(payloads(failing.events, 'usage.updated')[0], { rate_limits_available: false });
+  assertValid([...runner.events, ...missing.events, ...failing.events]);
+});
+
+test('the SDK hooks report and return {}, next to hooks already given', async () => {
+  const mine = async () => ({ continue: true });
+  const runner = createRunner({ options: { hooks: { Stop: [{ hooks: [mine] }] } } });
+  await startTurn(runner);
+  const { hooks } = runner.fake.state.options;
+  assert.deepEqual(Object.keys(hooks).sort(), [...HOOK_EVENTS].sort());
+  assert.equal(hooks.Stop.length, 2);
+  assert.equal(hooks.Stop[0].hooks[0], mine);
+  const run = (name, input) => hooks[name].at(-1).hooks[0](input, undefined, { signal: signal() });
+  assert.deepEqual(await run('Stop', { hook_event_name: 'Stop', stop_hook_active: false }), {});
+  assert.deepEqual(await run('SubagentStart', { hook_event_name: 'SubagentStart', agent_id: 'a1', agent_type: 'Explore' }), {});
+  assert.deepEqual(await run('SubagentStop', { hook_event_name: 'SubagentStop', agent_id: 'a1', agent_type: 'Explore' }), {});
+  assert.deepEqual(await run('Notification', { hook_event_name: 'Notification', message: 'Claude needs your permission', notification_type: 'permission_prompt' }), {});
+  assert.deepEqual(await run('PreCompact', { hook_event_name: 'PreCompact', trigger: 'auto' }), {});
+  const codes = payloads(runner.events, 'notice').map((n) => n.code);
+  assert.deepEqual(codes, ['hook_stop', 'hook_subagent_start', 'hook_subagent_stop', 'hook_notification', 'hook_pre_compact']);
+  assert.deepEqual(payloads(runner.events, 'notice')[1].data, { hook_event_name: 'SubagentStart', agent_id: 'a1', agent_type: 'Explore' });
+  assertValid(runner.events);
+});
+
+test('the bridge takes the query options as parameters; the spike\'s defaults stay', async () => {
+  const legacy = sidecarOptions({ cwd: '/w', claude: '/bin/claude', env: {} });
+  assert.deepEqual([legacy.permissionMode, legacy.settings, 'effort' in legacy, 'extraArgs' in legacy], ['default', { disableAllHooks: true }, false, false]);
+  const o = sidecarOptions({
+    cwd: '/w', claude: '/bin/claude', env: { CLAUDECODE: '1', PATH: '/bin' }, resume: 'sdk-9', model: 'claude-opus-5-5',
+    permissionMode: 'acceptEdits', effort: 'high', thinkingDisplay: 'summarized', disableSettingsHooks: false,
+  });
+  assert.deepEqual([o.permissionMode, o.effort, o.resume, o.model, 'settings' in o, o.extraArgs],
+    ['acceptEdits', 'high', 'sdk-9', 'claude-opus-5-5', false, { 'thinking-display': 'summarized' }]);
+  assert.equal('CLAUDECODE' in o.env, false);
+  const runner = createRunner({ options: o });
+  await startTurn(runner);
+  const used = runner.fake.state.options;
+  assert.equal(used.includePartialMessages, true);
+  assert.equal(used.forwardSubagentText, true);
+  assert.equal(typeof used.canUseTool, 'function');
+  assert.equal(used.resume, 'sdk-9');
+  assert.equal(used.permissionMode, 'acceptEdits');
+});
+
+test('shutdown closes the query, ends the open turn as interrupted and says the session ended', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await runner.bridge.shutdown(1000);
+  const types = runner.events.map((e) => e.type);
+  assert.deepEqual(types.slice(-2), ['turn.completed', 'session.ended']);
+  assert.equal(payloads(runner.events, 'turn.completed')[0].status, 'interrupted');
+  assert.deepEqual(payloads(runner.events, 'session.ended')[0], { reason: 'stopped' });
+  assert.match(runner.bridge.handle({ op: 'message', command_id: uuid(9), content: 'x' }), /stopping/);
+  assertValid(runner.events);
+});
+
+test('a refused command is a command_error notice', () => {
+  const runner = createRunner();
+  runner.bridge.commandError({ op: 'respond', request_id: 'request:claude:x' }, 'no pending request request:claude:x');
+  assert.deepEqual(runner.events[0].payload, {
+    level: 'error', code: 'command_error', text: 'no pending request request:claude:x',
+    data: { op: 'respond', request_id: 'request:claude:x' },
+  });
+  assertValid(runner.events);
+});
+
+test('the canonical bridge needs no session to emit, and every event carries the session id', () => {
+  const events = [];
+  const bridge = createCanonicalBridge({ query: () => { throw new Error('unused'); }, emit: (e) => events.push(e), sessionId: SESSION_ID });
+  bridge.commandError(null, 'not JSON');
+  assert.equal(events[0].session_id, SESSION_ID);
+  assert.equal(events[0].v, 1);
+  assert.equal(events[0].runner_seq, 1);
+});
+
+// The real sidecar.mjs: `--protocol canonical` refuses to start without a
+// Crow session id, and otherwise answers bad commands with contract events.
+function runSidecar(args, lines) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['sidecar.mjs', '--cwd', process.cwd(), '--claude', '/nonexistent/claude', ...args], {
+      cwd: new URL('.', import.meta.url), stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, CROW_SESSION_ID: '' },
+    });
+    const out = [];
+    let stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    createInterface({ input: child.stdout }).on('line', (l) => out.push(JSON.parse(l)));
+    child.once('error', reject);
+    child.once('exit', (code) => resolve({ code, out, stderr }));
+    for (const l of lines) child.stdin.write(l + '\n');
+    child.stdin.end();
+  });
+}
+
+test('sidecar.mjs --protocol canonical needs a session id', async () => {
+  const { code, out, stderr } = await runSidecar(['--protocol', 'canonical'], []);
+  assert.equal(code, 2);
+  assert.equal(out[0].type, 'hello');
+  assert.match(stderr, /--session-id/);
+});
+
+test('sidecar.mjs --protocol canonical speaks the contract', async () => {
+  const { code, out } = await runSidecar(['--protocol', 'canonical', '--session-id', SESSION_ID],
+    ['not json', JSON.stringify({ op: 'respond', request_id: 'request:claude:nope', decision: 'accept' })]);
+  assert.equal(code, 0);
+  assert.equal(out[0].type, 'hello');
+  const events = out.slice(1);
+  assert.deepEqual(events.map((e) => [e.type, e.payload.code || e.payload.reason]),
+    [['notice', 'command_error'], ['notice', 'command_error'], ['session.ended', 'stopped']]);
+  assert.equal(events[1].payload.data.request_id, 'request:claude:nope');
+  assertValid(events);
+});

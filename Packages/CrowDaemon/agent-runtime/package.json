@@ -15,6 +15,7 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.332"
   },
   "devDependencies": {
+    "ajv": "8.20.0",
     "esbuild": "0.28.2"
   }
 }

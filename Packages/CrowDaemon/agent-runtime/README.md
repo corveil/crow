@@ -2,18 +2,41 @@
 
 crow#1615, part of the SDK runtime epic (crow#1612). First built as the crow#1524 spike ([ADR 0033](../../../docs/adr/0033-agent-sdk-chat-typescript-sidecar.md)).
 
-`crowd` starts one `node agent-runtime.mjs` per Crow session that runs on the Claude Agent SDK, and talks to it over stdio:
+`crowd` starts one `node agent-runtime.mjs` per Crow session that runs on the Claude Agent SDK, and talks to it over stdio. stdout starts with one `hello` line, `{"type":"hello","protocol":1,"sdk_version":"…","node_version":"v…"}`; `crowd` reads it before it sends any command, and refuses and kills a sidecar whose `protocol` differs from the bundle's `versions.json`. After that, stdout carries one JSON event per line and stdin one JSON command per line, in one of two protocols that `--protocol` picks.
 
-- **stdout** starts with one `hello` line, then carries one JSON event per line:
-  - `{"type":"hello","protocol":1,"sdk_version":"…","node_version":"v…"}` comes first. `crowd` reads it before it sends any command, and refuses and kills a sidecar whose `protocol` differs from the bundle's `versions.json`.
-  - The kinds Web Chat already renders: `user`, `assistant`, `tool_call`, `tool_result`, `turn_end`, `notice`.
-  - The SDK's own: `ready`, `delta`, `permission`, `question`, `resolved`, `error`, `exit`, `command_error`.
-- **stdin** carries one JSON command per line:
+### `--protocol canonical`: the runtime event contract
+
+crow#1617. Every event is an envelope of [ADR 0035](../../../docs/adr/0035-sdk-runtime-for-claude-sessions.md)'s contract, `{v, session_id, runner_seq, at, type, payload}`, and validates against its schema (`Packages/CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/schema.json`). It needs `--session-id <the Crow session UUID>` (or `CROW_SESSION_ID`). `runtime-events.mjs` turns SDK messages into these events. `createCanonicalBridge` in `bridge.mjs` runs the query, the requests and the commands.
+
+- **Session.** `system/init` is `session.started`, with the conversation id, model, permission mode, versions and Claude's capabilities. It comes again when the conversation changes, for example after `/clear`. `session.ended` comes when the sidecar stops.
+- **Turns.** A `message` command's `command_id` names its user item and its turn, so ids are derived and the same SDK messages always produce the same ids. A turn ends with `turn.completed`: its status, its usage summed over every result in the turn, its cost and duration, and a `failure` with a class when it failed (`usage_limit`, `provider_error`, `transport_error`, `permission_error`, `validation_error`, `unknown`).
+- **Items.** Claude's text and thinking stream as `item.delta`, at most one per item every 50 ms, and end in one `item.upserted` with the full text. Tool calls carry their full input and output, cut only past 1 MiB of input and 256 KiB of output text, and flagged when cut. TodoWrite, TaskCreate and TaskUpdate keep one `todo_list` item up to date. A subagent's work sits under its task item (`parent_item_id`). Frames that arrive before the subagent's task starts wait for it, up to 64 subagents of 256 frames each.
+- **Requests.** Approvals and questions are `request.opened`, answered by `respond`, and always end in exactly one `request.resolved`: answered, cancelled by Claude, or settled when their turn or the query ends. ExitPlanMode is an ordinary approval; accepting it applies the mode change Claude proposed.
+- **Usage.** `usage.updated` carries the context window's use as the turn runs, plan rate limits from `rate_limit_event`, and the answer to `get_usage`.
+- **Notices** report compaction, API retries, hooks, interrupts that get no answer, refused commands, and anything else worth showing that is not part of a turn.
+- **Watchdogs.** An `interrupt` is followed by `close()` after 10 s, then by an `interrupt_unresponsive` notice after 10 s more. A model request with no answer for 10 minutes fails its turn as `transport_error` (`stalled`); a long tool call does not count. A stream that ends with a turn still open fails it as `transport_error`.
+
+Commands:
+
+- `{"op":"message","command_id":"<uuid>","content":"…"|[blocks],"mode"?:"start"|"steer"|"queue"}`. `content` is a string, or text and image blocks (PNG, JPEG, GIF, WebP, base64, at most 5 MB of base64 each). `steer` adds the message to the running turn (`priority: "next"`); `queue` runs it as the next turn (`priority: "later"`). A `start` while a turn runs is queued. A `command_id` already seen is ignored, so a resend is safe.
+- `{"op":"respond","request_id":…,"decision":"accept"|"accept_for_session"|"decline"|"cancel","feedback"?:"…","answers"?:{"q1":["label"]}}`. `accept_for_session` (or `acceptForSession`) also allows the same call for the rest of the session. `decline` passes the feedback to Claude. `cancel` stops the turn as well. A question is answered with `accept` and an answer for every question.
+- `{"op":"interrupt"}` and `{"op":"get_usage"}`. `get_usage` reports plan limits when this SDK can read them, and `rate_limits_available: false` when it can't.
+
+Flags: `--permission-mode`, `--effort`, `--model`, `--resume <conversation id>`, `--thinking-display summarized|omitted`, and `--settings-hooks` to keep the settings files' hooks on.
+
+### `--protocol legacy`: the chat spike's events
+
+The default, until crow#1632 removes the spike.
+
+- **stdout:** the kinds Web Chat already renders (`user`, `assistant`, `tool_call`, `tool_result`, `turn_end`, `notice`), and the SDK's own (`ready`, `delta`, `permission`, `question`, `resolved`, `error`, `exit`, `command_error`).
+- **stdin:**
   - `{"op":"message","text":…}`
   - `{"op":"respond","request_id":…,"behavior":"allow"|"deny","message"?,"answers"?}`
   - `{"op":"interrupt"}`
 
-`bridge.mjs` holds the logic: the `query()` options, SDK messages to events, and `canUseTool` to `permission` / `question` and back. `PROTOCOL_VERSION` lives there too; it is the runtime event contract's version (`AgentRuntimeProtocol.version`, [ADR 0035](../../../docs/adr/0035-sdk-runtime-for-claude-sessions.md)), and a Swift test fails if the two differ. `sidecar.mjs` is the stdio entry point.
+### Both
+
+`bridge.mjs` holds the logic: the `query()` options, the two bridges, and `canUseTool` to requests and back. `PROTOCOL_VERSION` lives there too; it is the runtime event contract's version (`AgentRuntimeProtocol.version`, [ADR 0035](../../../docs/adr/0035-sdk-runtime-for-claude-sessions.md)), and a Swift test fails if the two differ. `sidecar.mjs` is the stdio entry point.
 
 The options match the terminal agent (the `claude_code` prompt; user, project and local settings) with one exception: **hooks are off** (`settings: {disableAllHooks: true}`). Crow's hooks live in the worktree's `settings.local.json` and name the Crow session, so an SDK turn would otherwise repoint the session's recorded conversation at the SDK one. Request ids are unique per sidecar.
 
@@ -63,7 +86,12 @@ Then turn on Chat view (`crow ui set --chat-view true`), open a Claude work sess
 
 ## Tests
 
-- `npm ci --no-audit --no-fund --omit=optional && npm test` here runs `bridge.test.mjs`: the bridge against a fake `query()` (streaming, approval, question, deny, interrupt and errors), probe mode's isolated options, environment, usage and deadline, and the real `sidecar.mjs` for its `hello` line. No network. CI runs it on Node 22 and on Node 18.14.
+- `npm ci --no-audit --no-fund --omit=optional && npm test` here runs every `*.test.mjs`, against a fake `query()` and a fake clock. No network. CI runs it on Node 22 and on Node 18.14.
+  - `bridge.test.mjs`: the legacy bridge (streaming, approval, question, deny, interrupt and errors), probe mode's isolated options, environment, usage and deadline, and the real `sidecar.mjs` for its `hello` line.
+  - `runtime-events.test.mjs`: the golden tests. Each `fixtures/sdk/<scenario>.ndjson` (SDK messages, commands and clock steps) plays through the canonical bridge, and the events, without their timestamps, must equal the contract's golden `<scenario>.json` (read in place from `Packages/CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/`). Every event must also validate against `schema.json`. It also covers the translator: coalescing, caps, todo lists, subagent buffering, usage and failure classes.
+  - `canonical-bridge.test.mjs`: commands, approvals and questions, steering and queueing, interrupt escalation, the stall watchdog, `get_usage`, hooks, the query options, and the real `sidecar.mjs --protocol canonical`.
+  - `live.test.mjs`: replays `fixtures/sdk/live-turn.ndjson`, one recorded live turn, and checks what it must show.
+- `CROW_LIVE_AGENT_SDK=1 npm test` also runs that turn for real: it edits a temp file, runs a Bash command, keeps a todo list and starts a subagent, then checks the events. It calls the model, about a dollar on Opus. `live.test.mjs` lists its variables, including how to record a new `live-turn.ndjson`.
 - `bash scripts/build-agent-runtime_test.sh` tests the build script's licence and Mach-O checks.
 - `swift test --package-path Packages/CrowDaemon --filter AgentRuntimeBundle` tests how `crowd` finds the bundle and checks the handshake.
 - `swift test --package-path Packages/CrowDaemon --filter AgentSDKSpike` runs `crowd`'s half of the spike (a fake launcher, plus `/bin/sh` standing in for node).

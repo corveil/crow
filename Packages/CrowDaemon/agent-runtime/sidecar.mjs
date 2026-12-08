@@ -6,6 +6,9 @@
 // crowd spawns one of these per Crow session that opts into the SDK path:
 //
 //   node sidecar.mjs --cwd <worktree> --claude <path> [--resume <id>] [--model <m>]
+//                    [--protocol canonical --session-id <crow session uuid>
+//                     [--permission-mode <m>] [--effort <e>] [--thinking-display <d>]
+//                     [--settings-hooks]]
 //   node sidecar.mjs --probe --claude <path>
 //
 // Probe mode (crow#1616) writes `hello`, then one `probe` line with the
@@ -13,10 +16,18 @@
 // prompt and persists nothing (bridge.mjs `runProbe`).
 //
 // stdout: first a `hello` line (bridge.mjs `helloEvent`), then one JSON event
-//         per line (bridge.mjs). Nothing else is ever written to stdout;
-//         diagnostics go to stderr, which crowd logs.
-// stdin:  one JSON command per line — {op:"message",text} | {op:"respond",
-//         request_id, behavior:"allow"|"deny", message?, answers?} | {op:"interrupt"}
+//         per line. Nothing else is ever written to stdout; diagnostics go to
+//         stderr, which crowd logs.
+// stdin:  one JSON command per line.
+//
+// Two protocols (README.md lists both):
+// - `legacy`, the default: the chat spike's flat events (`createBridge`) and
+//   {op:"message",text} | {op:"respond", request_id, behavior:"allow"|"deny",
+//   message?, answers?} | {op:"interrupt"}.
+// - `canonical`: the runtime event contract, ADR 0035 (`createCanonicalBridge`,
+//   runtime-events.mjs), and {op:"message", command_id, content, mode?} |
+//   {op:"respond", request_id, decision, feedback?, answers?} |
+//   {op:"interrupt"} | {op:"get_usage"}.
 //
 // No API call is made until the first `message`. stdin EOF or SIGTERM ends it.
 
@@ -24,7 +35,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { createBridge, helloEvent, managedMcpConfigPath, runProbe, sidecarOptions } from './bridge.mjs';
+import {
+  createBridge, createCanonicalBridge, helloEvent, managedMcpConfigPath, runProbe, sidecarOptions,
+} from './bridge.mjs';
 
 function emit(event) {
   process.stdout.write(JSON.stringify(event) + '\n');
@@ -45,17 +58,34 @@ function sdkVersion() {
 
 // First, before anything can fail: crowd reads this line before it sends a
 // command, and refuses a sidecar that speaks another protocol.
-emit(helloEvent({ sdkVersion: sdkVersion(), nodeVersion: process.version }));
+const SDK_VERSION = sdkVersion();
+emit(helloEvent({ sdkVersion: SDK_VERSION, nodeVersion: process.version }));
 
-const { values: args } = parseArgs({
-  options: {
-    cwd: { type: 'string' },
-    claude: { type: 'string' },
-    resume: { type: 'string' },
-    model: { type: 'string' },
-    probe: { type: 'boolean' },
-  },
-});
+function fail(text) {
+  process.stderr.write(`sidecar: ${text}\n`);
+  process.exit(2);
+}
+
+let args;
+try {
+  ({ values: args } = parseArgs({
+    options: {
+      cwd: { type: 'string' },
+      claude: { type: 'string' },
+      resume: { type: 'string' },
+      model: { type: 'string' },
+      protocol: { type: 'string' },
+      'session-id': { type: 'string' },
+      'permission-mode': { type: 'string' },
+      effort: { type: 'string' },
+      'thinking-display': { type: 'string' },
+      'settings-hooks': { type: 'boolean' },
+      probe: { type: 'boolean' },
+    },
+  }));
+} catch (e) {
+  fail(e.message);
+}
 
 if (args.probe) {
   runProbeMode();
@@ -64,10 +94,7 @@ if (args.probe) {
 }
 
 function runProbeMode() {
-  if (!args.claude) {
-    process.stderr.write('sidecar: --claude is required\n');
-    process.exit(2);
-  }
+  if (!args.claude) fail('--claude is required');
   const managed = managedMcpConfigPath();
   runProbe({ query, claude: args.claude, env: process.env, hasManagedMcp: !!managed && existsSync(managed) })
     .then((result) => {
@@ -79,18 +106,33 @@ function runSession() {
   // --claude is required: the SDK is installed without its own per-platform
   // binary, so without the operator's `claude` the first message would fail.
   for (const flag of ['cwd', 'claude']) {
-    if (!args[flag]) {
-      process.stderr.write(`sidecar: --${flag} is required\n`);
-      process.exit(2);
-    }
+    if (!args[flag]) fail(`--${flag} is required`);
+  }
+  const protocol = args.protocol || 'legacy';
+  if (protocol !== 'legacy' && protocol !== 'canonical') fail('--protocol must be legacy or canonical');
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const sessionId = args['session-id'] || process.env.CROW_SESSION_ID;
+  if (protocol === 'canonical' && !UUID_RE.test(sessionId || '')) {
+    fail('--protocol canonical needs --session-id <the Crow session UUID> (or CROW_SESSION_ID)');
   }
 
   const options = sidecarOptions({
     cwd: args.cwd, claude: args.claude, resume: args.resume, model: args.model, env: process.env,
+    permissionMode: args['permission-mode'] || 'default',
+    effort: args.effort,
+    thinkingDisplay: args['thinking-display'],
+    disableSettingsHooks: !args['settings-hooks'],
   });
   options.stderr = (data) => process.stderr.write(data);
 
-  const bridge = createBridge({ query, emit, options });
+  const bridge = protocol === 'canonical'
+    ? createCanonicalBridge({ query, emit, options, sessionId, sdkVersion: SDK_VERSION })
+    : createBridge({ query, emit, options });
+
+  function commandError(cmd, text) {
+    if (protocol === 'canonical') bridge.commandError(cmd, text);
+    else emit({ kind: 'command_error', op: cmd && cmd.op, text });
+  }
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on('line', (line) => {
@@ -99,22 +141,26 @@ function runSession() {
     try {
       cmd = JSON.parse(line);
     } catch (_) {
-      emit({ kind: 'command_error', text: 'not JSON' });
+      commandError(null, 'not JSON');
       return;
     }
     const problem = bridge.handle(cmd);
-    if (problem) emit({ kind: 'command_error', op: cmd && cmd.op, text: problem });
+    if (problem) commandError(cmd, problem);
   });
 
   let closing = false;
   async function shutdown(code) {
     if (closing) return;
     closing = true;
-    bridge.close();
-    const done = bridge.done;
     // Wait for the query, so its `claude` has exited before we do (crowd waits
     // for our exit before resuming the same SDK session).
-    if (done) await Promise.race([done, new Promise((r) => setTimeout(r, 5000))]);
+    if (protocol === 'canonical') {
+      await bridge.shutdown(5000);
+    } else {
+      bridge.close();
+      const done = bridge.done;
+      if (done) await Promise.race([done, new Promise((r) => setTimeout(r, 5000))]);
+    }
     process.exit(code);
   }
   rl.on('close', () => shutdown(0));

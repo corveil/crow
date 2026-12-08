@@ -1,23 +1,26 @@
 // The Agent SDK runtime's sidecar (crow#1615; first built as the crow#1524
 // spike, ADR 0033).
 //
-// The bridge between one Claude Agent SDK `query()` and crowd. It owns the
-// three things a terminal can't give Crow:
+// The bridge between one Claude Agent SDK `query()` and crowd. There are two:
 //
-//   1. Streaming: `stream_event` text deltas become `delta` events.
-//   2. Tool approval: `canUseTool` becomes a `permission` event, and the call
-//      waits until crowd answers it (`respond`).
-//   3. Questions: an `AskUserQuestion` call reaches `canUseTool` too; it becomes
-//      a `question` event and the answers go back as `updatedInput.answers`.
+// - `createCanonicalBridge` (`--protocol canonical`, crow#1617) speaks the
+//   runtime event contract (ADR 0035): `runtime-events.mjs` translates every
+//   SDK message, and this file owns the query, the commands (messages with
+//   images, steering and queueing, approvals and answers, interrupt, usage)
+//   and the deferred `canUseTool` calls.
+// - `createBridge`, the default, is the chat spike's: it translates into Web
+//   Chat's flat vocabulary (`user`, `assistant`, `tool_call`, `tool_result`,
+//   `turn_end`, `notice`, `delta`, `permission`, `question`) for
+//   `chat-sdk.js`, until crow#1632 removes both.
 //
-// Everything else is translated into Web Chat's existing event vocabulary
-// (`user`, `assistant`, `tool_call`, `tool_result`, `turn_end`, `notice`), so
-// crowd relays lines without knowing a single SDK message type. SDK churn stays
-// in this file.
-//
-// `query` is injected so the tests can drive the bridge with a fake.
+// Either way crowd relays lines without knowing a single SDK message type, and
+// SDK churn stays in the sidecar. `query` is injected so the tests can drive
+// the bridges with a fake.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { contentText, createRuntimeTranslator, ids } from './runtime-events.mjs';
+
+export { contentText };
 
 /**
  * The version of the stdio contract between crowd and this sidecar. The first
@@ -60,8 +63,8 @@ export function stripInheritedSession(env) {
 }
 
 /**
- * The `query()` options for one Crow session (the bridge adds `canUseTool`
- * and `includePartialMessages`).
+ * The `query()` options for one Crow session (the bridge adds `canUseTool`,
+ * `includePartialMessages` and, for the canonical bridge, its hooks).
  *
  * - The terminal agent's prompt, settings, CLAUDE.md and skills: the
  *   `claude_code` preset and the user/project/local sources. `local` is what
@@ -76,20 +79,30 @@ export function stripInheritedSession(env) {
  *   `defaultMode` or `auto`, which would approve most calls without asking.
  * - The operator's own `claude` (`pathToClaudeCodeExecutable`), always. The
  *   SDK is installed with --omit=optional, so it has no binary of its own.
+ *
+ * Those are the spike's defaults. The canonical sidecar takes the rest as
+ * parameters, so the runner (crow#1618) can choose them per session: the
+ * permission mode, the effort, the thinking display, and whether the settings'
+ * hooks run (`disableSettingsHooks: false` turns Crow's own hooks back on).
  */
-export function sidecarOptions({ cwd, claude, resume, model, env }) {
+export function sidecarOptions({
+  cwd, claude, resume, model, env, permissionMode = 'default', effort, thinkingDisplay,
+  disableSettingsHooks = true,
+}) {
   const childEnv = stripInheritedSession(env);
   const options = {
     cwd,
     env: childEnv,
     systemPrompt: { type: 'preset', preset: 'claude_code' },
     settingSources: ['user', 'project', 'local'],
-    settings: { disableAllHooks: true },
-    permissionMode: 'default',
+    permissionMode,
   };
+  if (disableSettingsHooks) options.settings = { disableAllHooks: true };
   if (claude) options.pathToClaudeCodeExecutable = claude;
   if (resume) options.resume = resume;
   if (model) options.model = model;
+  if (effort) options.effort = effort;
+  if (thinkingDisplay) options.extraArgs = { ...(options.extraArgs || {}), 'thinking-display': thinkingDisplay };
   return options;
 }
 
@@ -146,17 +159,6 @@ export function toolInputSummary(input) {
   } catch (_) {
     return '';
   }
-}
-
-/** Tool-result `content` is a string or an array of `{type: text|image}`. */
-export function contentText(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content.map((b) => {
-    if (b && typeof b.text === 'string') return b.text;
-    if (b && b.type === 'image') return '[image]';
-    return '';
-  }).filter(Boolean).join('\n');
 }
 
 /** AskUserQuestion input → Web Chat's question shape (ChatQuestion). */
@@ -539,4 +541,400 @@ export async function runProbe({
       try { q.close(); } catch (_) { /* already closed */ }
     }
   }
+}
+
+// --- The canonical bridge (crow#1617) ---
+
+/** Image types the API takes as content blocks. */
+export const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+/** The API's per-image limit, checked on the base64 data (stricter than on the bytes). */
+export const MAX_IMAGE_BASE64_BYTES = 5 * 1024 * 1024;
+/** How long an interrupt, and then a close, may take before the next step. */
+export const INTERRUPT_TIMEOUT_MS = 10_000;
+/** The SDK callback hooks the canonical bridge reports. They return `{}`, so they never change a decision. */
+export const HOOK_EVENTS = ['Stop', 'SubagentStart', 'SubagentStop', 'Notification', 'PreCompact'];
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/**
+ * A `message` command's `content` (text, or an array of text and base64
+ * image blocks) → `{blocks, text, images}` for the SDK and the user item, or
+ * `{error}`. An unsupported type or an image over the limit is an error, so
+ * no turn starts.
+ */
+export function parseMessageContent(content) {
+  const list = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : null;
+  if (!list) return { error: 'content must be text or an array of text and image blocks' };
+  const blocks = [];
+  const texts = [];
+  const images = [];
+  for (const raw of list) {
+    const b = typeof raw === 'string' ? { type: 'text', text: raw } : raw;
+    if (!b || typeof b !== 'object') return { error: 'every content block must be an object' };
+    if (b.type === 'text') {
+      if (typeof b.text !== 'string') return { error: 'a text block needs text' };
+      if (!b.text) continue;
+      blocks.push({ type: 'text', text: b.text });
+      texts.push(b.text);
+    } else if (b.type === 'image') {
+      const src = b.source && typeof b.source === 'object' ? b.source : b;
+      if (src.type !== undefined && src.type !== 'base64' && src !== b) return { error: 'images must be base64' };
+      const mediaType = src.media_type;
+      const data = src.data;
+      if (!IMAGE_MEDIA_TYPES.includes(mediaType)) {
+        return { error: `unsupported image type ${mediaType || '(none)'}: use PNG, JPEG, GIF or WebP` };
+      }
+      if (typeof data !== 'string' || !data) return { error: 'an image block needs base64 data' };
+      if (data.length > MAX_IMAGE_BASE64_BYTES) return { error: 'the image is over the 5 MB limit' };
+      if (!BASE64_RE.test(data) || data.length % 4 === 1) return { error: 'the image data is not base64' };
+      const bytes = Buffer.from(data, 'base64');
+      images.push({ media_type: mediaType, byte_length: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+      blocks.push({ type: 'image', source: { type: 'base64', media_type: mediaType, data } });
+    } else {
+      return { error: `unsupported content block ${b.type}` };
+    }
+  }
+  if (!texts.join('').trim() && !images.length) return { error: 'content required' };
+  return { blocks, text: texts.join('\n'), images };
+}
+
+/** Claude's suggestions re-targeted to this session ("Always allow"), or a rule for the tool. */
+export function sessionPermissionUpdates(toolName, suggestions) {
+  const updates = (Array.isArray(suggestions) ? suggestions : [])
+    .filter((s) => s && typeof s === 'object')
+    .map((s) => ({ ...s, destination: 'session' }));
+  if (updates.length) return updates;
+  return [{ type: 'addRules', rules: [{ toolName }], behavior: 'allow', destination: 'session' }];
+}
+
+/** An approval's decision → the SDK's `PermissionResult`. */
+export function permissionResultFromDecision({ toolName, decision, input, toolUseID, suggestions, feedback }) {
+  if (decision === 'accept' || decision === 'accept_for_session') {
+    const result = {
+      behavior: 'allow',
+      updatedInput: input,
+      toolUseID,
+      decisionClassification: decision === 'accept_for_session' ? 'user_permanent' : 'user_temporary',
+    };
+    if (decision === 'accept_for_session') {
+      result.updatedPermissions = sessionPermissionUpdates(toolName, suggestions);
+    } else if (toolName === 'ExitPlanMode' && Array.isArray(suggestions) && suggestions.length) {
+      // Leaving plan mode the way the terminal does: its own setMode suggestion.
+      result.updatedPermissions = suggestions;
+    }
+    return result;
+  }
+  const text = typeof feedback === 'string' ? feedback.trim() : '';
+  const result = {
+    behavior: 'deny',
+    message: text ? `The user declined this tool call and said:\n${text}`
+      : decision === 'cancel' ? 'The user cancelled this tool call.' : 'The user declined this tool call.',
+    toolUseID,
+    decisionClassification: 'user_reject',
+  };
+  if (decision === 'cancel') result.interrupt = true;
+  return result;
+}
+
+function normalizeDecision(d) {
+  if (d === 'acceptForSession') return 'accept_for_session';
+  return ['accept', 'accept_for_session', 'decline', 'cancel'].includes(d) ? d : null;
+}
+
+/**
+ * Answers keyed by question id (the contract's `{q1: ["Red"]}`; the question's
+ * text works too) → `{sdk, contract}`, where `sdk` is what AskUserQuestion
+ * takes (`{question text: "Red, Blue"}`), or `{error}`.
+ */
+export function answersForQuestions(questions, originalInput, answers) {
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) return { error: 'answers must be an object' };
+  const originals = originalInput && Array.isArray(originalInput.questions) ? originalInput.questions : [];
+  const sdk = {};
+  const contract = {};
+  const asked = [];
+  questions.forEach((q, i) => {
+    const text = String((originals[i] && originals[i].question) || q.question);
+    asked.push({ question: text });
+    let v = answers[q.id] !== undefined ? answers[q.id] : answers[text];
+    if (typeof v === 'string') v = [v];
+    const picked = Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : [];
+    if (!picked.length) return;
+    contract[q.id] = picked;
+    sdk[text] = picked.join(', ');
+  });
+  const problem = validateAnswers(asked, sdk);
+  return problem ? { error: problem } : { sdk, contract };
+}
+
+/**
+ * The bridge for `--protocol canonical`: one long-lived `query()` fed by a
+ * streaming-input queue, the runtime event contract on the way out.
+ *
+ * @param {object} deps
+ * @param {Function} deps.query      The SDK's `query` (or a fake).
+ * @param {Function} deps.emit       Called with one event envelope per line.
+ * @param {string}   deps.sessionId  The Crow session's UUID, on every event.
+ * @param {object}  [deps.options]   `query` options (`sidecarOptions`); the
+ *   bridge adds `canUseTool`, its hooks, partial messages and subagent text.
+ * @param {string}  [deps.sdkVersion]
+ * @param {object}  [deps.clock]     `{now, setTimeout, clearTimeout}`; tests pass a fake.
+ * @param {object}  [deps.limits]    Tool input/output caps (tests pass small ones).
+ * @param {number}  [deps.stallMs]
+ * @param {number}  [deps.interruptTimeoutMs]
+ */
+export function createCanonicalBridge({
+  query, emit, sessionId, options = {}, sdkVersion = null, clock, limits, stallMs,
+  interruptTimeoutMs = INTERRUPT_TIMEOUT_MS,
+}) {
+  const timers = clock || { now: () => Date.now(), setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (h) => clearTimeout(h) };
+  let input = null;
+  let q = null;
+  let running = null;
+  let stopping = false;
+  let resumeId = options.resume || null;
+  // request id → { resolve, toolName, input, toolUseID, suggestions, kind, questions, turnId }
+  const pending = new Map();
+  // Commands are applied once: a message resent with the same id is ignored.
+  const seenCommands = new Set();
+  let escalation = null; // { turnId, handles }
+
+  const translator = createRuntimeTranslator({
+    sessionId, emit, sdkVersion, clock: timers, limits, stallMs,
+    settleRequests: (turnId) => {
+      for (const [id, p] of Array.from(pending)) {
+        if (p.turnId === turnId) settle(id, { status: 'cancelled' }, { behavior: 'deny', message: 'The turn ended before an answer.', toolUseID: p.toolUseID });
+      }
+    },
+    onTurnClosed: (turnId) => { if (escalation && escalation.turnId === turnId) clearEscalation(); },
+    onStalled: () => { if (q && typeof q.interrupt === 'function') Promise.resolve().then(() => q && q.interrupt()).catch(() => {}); },
+    onConversation: (id) => { resumeId = id; },
+  });
+
+  function settle(requestId, outcome, result) {
+    const p = pending.get(requestId);
+    if (!p) return false;
+    pending.delete(requestId);
+    translator.requestResolved(requestId, outcome);
+    p.resolve(result);
+    return true;
+  }
+
+  function canUseTool(toolName, toolInput, opts = {}) {
+    const toolUseID = opts.toolUseID || randomUUID();
+    const requestId = ids.request(toolUseID);
+    // The same call asked twice: only the newest ask can be answered.
+    if (pending.has(requestId)) settle(requestId, { status: 'cancelled' }, { behavior: 'deny', message: 'Asked again.', toolUseID });
+    return new Promise((resolve) => {
+      const req = translator.requestOpened({
+        toolName, input: toolInput, toolUseID, agentID: opts.agentID, decisionReason: opts.decisionReason,
+        blockedPath: opts.blockedPath, suppressAlwaysAllow: !!opts.suppressAlwaysAllowRule,
+      });
+      pending.set(requestId, {
+        resolve, toolName, input: toolInput, toolUseID, suggestions: opts.suggestions,
+        kind: req.kind, questions: req.questions || [], turnId: req.turn_id,
+      });
+      // The SDK aborts a pending call when the turn is interrupted.
+      if (opts.signal) {
+        const abort = () => settle(requestId, { status: 'cancelled' },
+          { behavior: 'deny', message: 'The request was cancelled.', toolUseID });
+        if (opts.signal.aborted) abort();
+        else opts.signal.addEventListener('abort', abort, { once: true });
+      }
+    });
+  }
+
+  function hooks() {
+    const merged = { ...(options.hooks || {}) };
+    for (const name of HOOK_EVENTS) {
+      merged[name] = [...(merged[name] || []), {
+        hooks: [async (hookInput) => {
+          try { translator.hook(name, hookInput || {}); } catch (_) { /* a report never fails a hook */ }
+          return {};
+        }],
+      }];
+    }
+    return merged;
+  }
+
+  function clearEscalation() {
+    if (!escalation) return;
+    for (const h of escalation.handles) timers.clearTimeout(h);
+    escalation = null;
+  }
+
+  // Interrupt, then close after a timeout, then report a close that hangs
+  // too, so the UI can offer Force stop (which kills the process group).
+  function escalate(turnId, liveQuery, done) {
+    escalation = { turnId, handles: [] };
+    const mine = escalation;
+    mine.handles.push(timers.setTimeout(() => {
+      if (escalation !== mine || translator.openTurnId !== turnId) return;
+      try { if (typeof liveQuery.close === 'function') liveQuery.close(); } catch (_) { /* reported below if it hangs */ }
+      mine.handles.push(timers.setTimeout(() => {
+        if (escalation !== mine) return;
+        escalation = null;
+        if (done.finished) return;
+        translator.notice('warning', 'interrupt_unresponsive',
+          'Claude Code did not stop after an interrupt. Force stop ends its process.', { turnId });
+      }, interruptTimeoutMs));
+    }, interruptTimeoutMs));
+  }
+
+  async function run(prompt) {
+    const opts = {
+      ...options, canUseTool, includePartialMessages: true, forwardSubagentText: true, hooks: hooks(),
+    };
+    if (resumeId) opts.resume = resumeId;
+    const liveQuery = query({ prompt, options: opts });
+    const done = { finished: false };
+    q = liveQuery;
+    q.done = done;
+    let error = null;
+    try {
+      for await (const msg of liveQuery) translator.frame(msg);
+    } catch (e) {
+      error = e;
+    } finally {
+      done.finished = true;
+      translator.queryEnded({ error, stopping });
+      // A call that died mid-question can't be answered any more.
+      for (const id of Array.from(pending.keys())) {
+        settle(id, { status: 'cancelled' }, { behavior: 'deny', message: 'The session ended.' });
+      }
+      if (q === liveQuery) q = null;
+      clearEscalation();
+    }
+  }
+
+  function ensureRunning() {
+    if (running) return;
+    input = createInputQueue();
+    running = run(input).finally(() => { running = null; input = null; });
+  }
+
+  function remember(commandId) {
+    seenCommands.add(commandId);
+    if (seenCommands.size > 4096) seenCommands.delete(seenCommands.values().next().value);
+  }
+
+  /** One command line from crowd. Returns an error string, or null. */
+  function handle(cmd) {
+    if (!cmd || typeof cmd !== 'object') return 'command must be an object';
+    if (stopping) return 'the sidecar is stopping';
+    switch (cmd.op) {
+      case 'message': {
+        const id = cmd.command_id;
+        if (typeof id !== 'string' || !UUID_RE.test(id)) return 'command_id must be a UUID';
+        if (seenCommands.has(id)) return null;
+        const mode = cmd.mode === undefined ? 'start' : cmd.mode;
+        if (!['start', 'steer', 'queue'].includes(mode)) return 'mode must be start, steer or queue';
+        const parsed = parseMessageContent(cmd.content !== undefined ? cmd.content : cmd.text);
+        if (parsed.error) return parsed.error;
+        remember(id);
+        ensureRunning();
+        const { delivery } = translator.userMessage({ uuid: id, text: parsed.text, images: parsed.images, mode });
+        const msg = {
+          type: 'user',
+          message: { role: 'user', content: parsed.blocks },
+          parent_tool_use_id: null,
+          session_id: resumeId || '',
+          uuid: id,
+        };
+        if (delivery === 'steer') msg.priority = 'next';
+        else if (delivery === 'queue') msg.priority = 'later';
+        input.push(msg);
+        return null;
+      }
+      case 'respond': {
+        const p = pending.get(cmd.request_id);
+        if (!p) return 'no pending request ' + cmd.request_id;
+        const decision = normalizeDecision(cmd.decision);
+        if (!decision) return 'decision must be accept, accept_for_session, decline or cancel';
+        const feedback = typeof cmd.feedback === 'string' && cmd.feedback.trim() ? cmd.feedback.trim() : undefined;
+        if (p.kind === 'user_input' && (decision === 'accept' || decision === 'accept_for_session')) {
+          const parsed = answersForQuestions(p.questions, p.input, cmd.answers);
+          if (parsed.error) return parsed.error;
+          settle(cmd.request_id, { status: 'resolved', answers: parsed.contract }, {
+            behavior: 'allow',
+            updatedInput: { ...p.input, answers: parsed.sdk },
+            toolUseID: p.toolUseID,
+          });
+          return null;
+        }
+        if (p.kind !== 'user_input' && decision === 'accept_for_session' && !translator.request(cmd.request_id)?.offered_decisions?.includes('accept_for_session')) {
+          return 'accept_for_session is not offered for this request';
+        }
+        settle(cmd.request_id, { status: 'resolved', decision, feedback: decision === 'decline' ? feedback : undefined },
+          permissionResultFromDecision({
+            toolName: p.toolName, decision, input: p.input, toolUseID: p.toolUseID, suggestions: p.suggestions,
+            feedback: decision === 'decline' ? feedback : undefined,
+          }));
+        return null;
+      }
+      case 'interrupt': {
+        const turnId = translator.openTurnId;
+        const liveQuery = q;
+        if (!turnId || !liveQuery) return null; // nothing is running
+        translator.interruptRequested();
+        Promise.resolve()
+          .then(() => liveQuery.interrupt())
+          .then((receipt) => translator.interruptReceipt(receipt),
+            (e) => translator.notice('warning', 'interrupt_failed', `Interrupt failed: ${(e && e.message) || e}`));
+        if (!escalation) escalate(turnId, liveQuery, liveQuery.done || { finished: false });
+        return null;
+      }
+      case 'get_usage': {
+        ensureRunning();
+        const liveQuery = q;
+        const fn = liveQuery && liveQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+        if (typeof fn !== 'function') { translator.usageReport(null); return null; }
+        Promise.resolve()
+          .then(() => fn.call(liveQuery, { skipBehaviors: true }))
+          .then((r) => translator.usageReport(r), () => translator.usageReport(null));
+        return null;
+      }
+      default:
+        return 'unknown op ' + cmd.op;
+    }
+  }
+
+  /** A command crowd sent that the bridge refused: a notice, so crowd can tell the operator. */
+  function commandError(cmd, text) {
+    const data = {};
+    if (cmd && typeof cmd === 'object') {
+      if (typeof cmd.op === 'string') data.op = cmd.op;
+      if (typeof cmd.command_id === 'string') data.command_id = cmd.command_id;
+      if (typeof cmd.request_id === 'string') data.request_id = cmd.request_id;
+    }
+    translator.notice('error', 'command_error', text, { data, turnId: null });
+  }
+
+  function close() {
+    stopping = true;
+    if (input) input.close();
+    if (q && typeof q.close === 'function') q.close();
+  }
+
+  /** Stop: close the query, wait for it (at most `waitMs`), then say the session ended. */
+  async function shutdown(waitMs = 5000) {
+    close();
+    const done = running;
+    if (done) {
+      let handle;
+      await Promise.race([done, new Promise((r) => { handle = setTimeout(r, waitMs); })]);
+      clearTimeout(handle);
+    }
+    translator.sessionEnded('stopped');
+  }
+
+  return {
+    handle,
+    commandError,
+    close,
+    shutdown,
+    get done() { return running; },
+    get pendingCount() { return pending.size; },
+    get translator() { return translator; },
+  };
 }
