@@ -112,6 +112,14 @@ public enum JobRPC {
             object["last_run_machine"] = .string(lastRun.machine)
             object["last_run_period"] = .string(lastRun.period)
         }
+        // Flattened like `last_run_*` rather than nested.
+        object["shared_record"] = nil
+        if let record = job.sharedRecord {
+            object["edited_by"] = .string(record.editedBy)
+            object["edited_on"] = .string(record.editedOn)
+            object["edited_at"] = .string(iso.string(from: record.editedAt))
+            object["periods_from"] = .string(iso.string(from: record.periodsFrom))
+        }
         let next: Date?
         if let period = SharedJobPeriod.current(for: job, at: now), lastRun?.period != period.key {
             next = period.start

@@ -153,7 +153,10 @@
     const r = shared.repo;
     if (r && r.configured) {
       const when = r.last_refresh_at ? new Date(r.last_refresh_at).toLocaleString() : 'not yet';
-      body.appendChild(S.readonlyNote(r.error ? 'Shared repo: ' + r.error : 'Last fetched ' + when + '.'));
+      // Every operator should see the same remote here; a fork each means two
+      // separate sets of shared jobs.
+      const where = r.remote_url ? 'Remote ' + r.remote_url + '. ' : '';
+      body.appendChild(S.readonlyNote(r.error ? 'Shared repo: ' + r.error : where + 'Last fetched ' + when + '.'));
     } else if (shared.error) {
       body.appendChild(S.readonlyNote('Shared jobs: ' + shared.error));
     }
@@ -214,6 +217,7 @@
     } else {
       parts.push('not run yet');
     }
+    if (job.edited_by) parts.push('edited by ' + job.edited_by + ' on ' + (job.edited_on || '?'));
     if (!job.enabled) parts.push('disabled');
     return parts.join(' · ');
   }

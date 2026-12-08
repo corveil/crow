@@ -38,6 +38,10 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
     /// used. A shared job always carries one, so `09:00` is the same instant on
     /// every machine.
     public var timeZone: String?
+    /// A shared job's bookkeeping in `jobs.json`: where its periods count from
+    /// and who last changed it (ADR 0036). `nil` on every local job, and set by
+    /// the shared store, never by a caller.
+    public var sharedRecord: SharedJobRecord?
 
     public init(
         id: UUID = UUID(),
@@ -50,7 +54,8 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
         lastRunAt: Date? = nil,
         createdAt: Date = Date(),
         shared: Bool = false,
-        timeZone: String? = nil
+        timeZone: String? = nil,
+        sharedRecord: SharedJobRecord? = nil
     ) {
         self.id = id
         self.name = name
@@ -63,6 +68,7 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
         self.createdAt = createdAt
         self.shared = shared
         self.timeZone = timeZone
+        self.sharedRecord = sharedRecord
     }
 
     public init(from decoder: Decoder) throws {
@@ -78,10 +84,11 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         shared = try container.decodeIfPresent(Bool.self, forKey: .shared) ?? false
         timeZone = try container.decodeIfPresent(String.self, forKey: .timeZone)
+        sharedRecord = try container.decodeIfPresent(SharedJobRecord.self, forKey: .sharedRecord)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, workspace, repo, prompts, schedule, enabled, lastRunAt, createdAt, shared, timeZone
+        case id, name, workspace, repo, prompts, schedule, enabled, lastRunAt, createdAt, shared, timeZone, sharedRecord
     }
 
     /// Validate an IANA time zone identifier, returning an error message or
@@ -97,6 +104,10 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
         copy.timeZone = zone
         return copy
     }
+
+    /// Where a shared job's periods count from: its last schedule edit, else
+    /// its creation (ADR 0036).
+    public var periodsFrom: Date { sharedRecord?.periodsFrom ?? createdAt }
 
     /// Validate a job name, returning an error message or `nil` if valid.
     public static func validateName(_ name: String, existingNames: [String]) -> String? {

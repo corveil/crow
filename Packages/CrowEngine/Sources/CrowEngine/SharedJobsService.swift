@@ -103,6 +103,12 @@ public final class SharedJobsService {
         return result
     }
 
+    /// The configured store's remote, for operators to compare across machines.
+    public func remoteDescription() async -> String? {
+        guard let store = currentStore() else { return nil }
+        return await store.remoteDescription()
+    }
+
     private func currentStore() -> (any SharedJobStore)? {
         let settings = settingsProvider()
         if settings != storeSettings {

@@ -76,9 +76,11 @@ func makeSharedJobHandlers(
 
     return [
         // Move a local job into the shared repo. Published first, then removed
-        // from `config.json`, so a failed publish changes nothing. If the job
-        // already ran in the current period here, that period is claimed too,
-        // so sharing never makes another machine run it a second time today.
+        // from `config.json`, so a failed publish changes nothing. Its periods
+        // count from the moment it is shared (`SharedJobsDocument.publish`), so
+        // a job that already ran today here waits for its next scheduled time:
+        // no machine runs it again on the spot, and there is no window between
+        // publishing and claiming for a scheduler tick to fall into.
         "job-share": { params in
             try await mapRPCError {
                 let service = try requireService()
@@ -96,7 +98,7 @@ func makeSharedJobHandlers(
                 job.shared = true
                 job.timeZone = timeZone ?? local.timeZone ?? TimeZone.current.identifier
                 let shared = job
-                let published = try await service.update { jobs in
+                try await service.update { jobs in
                     if let error = JobConfig.validateName(shared.name, existingNames: jobs.map(\.name)) {
                         throw RPCError.invalidParams(error + " among shared jobs")
                     }
@@ -104,13 +106,6 @@ func makeSharedJobHandlers(
                 }
                 try mutateConfig(devRoot: devRoot) { config in
                     config.jobs.removeAll { $0.id == id }
-                }
-                let now = Date()
-                if let ranAt = local.lastRunAt,
-                   let stored = published.first(where: { $0.id == id }),
-                   let period = SharedJobPeriod.current(for: stored, at: now),
-                   ranAt >= period.start {
-                    _ = await service.claim(job: stored, period: period, at: ranAt)
                 }
                 guard let json = await sharedJobJSON(service, id: id) else {
                     throw RPCError.applicationError("Job not found")
@@ -139,6 +134,7 @@ func makeSharedJobHandlers(
                 var local = job
                 local.shared = false
                 local.lastRunAt = lastRun?.claimedAt
+                local.sharedRecord = nil
                 let saved = local
                 try mutateConfig(devRoot: devRoot) { config in
                     config.jobs.removeAll { $0.id == id }
@@ -156,6 +152,8 @@ func makeSharedJobHandlers(
             let path = settings.clonePath(devRoot: devRoot)
             let cloned = FileManager.default.fileExists(
                 atPath: (path as NSString).appendingPathComponent(".git"))
+            var remoteURL: String?
+            if cloned { remoteURL = await sharedJobs?.remoteDescription() }
             let status = await MainActor.run { () -> (Date?, String?, Int) in
                 (sharedJobs?.lastRefreshAt, sharedJobs?.lastError, sharedJobs?.definitions.count ?? 0)
             }
@@ -165,6 +163,9 @@ func makeSharedJobHandlers(
                 "repo": .string(settings.repo),
                 "path": .string(path),
                 "cloned": .bool(cloned),
+                // Each machine uses its own clone's origin: operators compare
+                // this to be sure they share one store, not a fork each.
+                "remote_url": remoteURL.map { .string($0) } ?? .null,
                 "jobs": .int(status.2),
                 "last_refresh_at": status.0.map { .string(ISO8601DateFormatter().string(from: $0)) } ?? .null,
                 "error": status.1.map { .string($0) } ?? .null,

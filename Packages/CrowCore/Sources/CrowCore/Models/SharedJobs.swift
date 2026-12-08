@@ -71,12 +71,37 @@ public enum SharedJobRefs {
     }
 }
 
+/// A shared job's bookkeeping in `jobs.json` (ADR 0036). The shared store sets
+/// it on every publish (`SharedJobsDocument.publish`); callers never do.
+public struct SharedJobRecord: Codable, Sendable, Equatable {
+    /// Periods count from here: the job's creation, then each schedule edit.
+    /// Strictly increasing across edits, so a new schedule's periods never
+    /// reuse an old schedule's keys.
+    public var periodsFrom: Date
+    /// Who last changed the definition: the operator's git `user.name` (else
+    /// their login), the machine's host name, and when. A record for the
+    /// operators to read, not an authorization: anyone who can push to the
+    /// shared repo can write these fields.
+    public var editedBy: String
+    public var editedOn: String
+    public var editedAt: Date
+
+    public init(periodsFrom: Date, editedBy: String, editedOn: String, editedAt: Date) {
+        self.periodsFrom = periodsFrom
+        self.editedBy = editedBy
+        self.editedOn = editedOn
+        self.editedAt = editedAt
+    }
+}
+
 /// One period of a shared job: the window from one scheduled fire to the next.
 /// Both machines derive the same `key` from the definition alone, so it can
 /// name the claim ref (ADR 0036 §Shared mechanics).
 public struct SharedJobPeriod: Equatable, Sendable {
-    /// `d2026-12-08` for a `dailyAt` job (the fire's date in the job's zone),
-    /// `i<n>` for an `interval` job (whole intervals since `createdAt`).
+    /// `d2026-12-08` for a `dailyAt` job: the fire's date in the job's zone.
+    /// `i<from>-<n>` for an `interval` job: `from` is `periodsFrom` in Unix
+    /// seconds and `n` the whole intervals since. A schedule edit moves
+    /// `periodsFrom` forward, so interval keys never repeat across edits.
     public let key: String
     /// The scheduled fire that opened this period.
     public let start: Date
@@ -87,62 +112,57 @@ public struct SharedJobPeriod: Equatable, Sendable {
     }
 
     /// The period `now` falls in, or `nil` when no fire has happened since the
-    /// job was created (or the schedule can't be satisfied).
+    /// job's `periodsFrom` (or the schedule can't be satisfied).
     ///
-    /// A period opens only at a fire strictly after `createdAt`, matching a
-    /// local job's `nextRunDate(after: createdAt)` baseline: sharing or creating
-    /// a job never fires it on the spot.
+    /// A period opens only at a fire strictly after `periodsFrom`, matching a
+    /// local job's `nextRunDate(after: createdAt)` baseline: creating, sharing
+    /// or re-scheduling a job never fires it on the spot.
     ///
     /// A `dailyAt` key is the date, not the instant, so moving the time from
-    /// 09:00 to 09:30 doesn't open a second period that day.
+    /// 09:00 to 09:30 doesn't open a second period on a day already run.
     public static func current(for job: JobConfig, at now: Date, calendar: Calendar = .current) -> SharedJobPeriod? {
+        let from = job.periodsFrom
         switch job.schedule {
         case .interval(let seconds):
             guard seconds > 0 else { return nil }
-            let elapsed = now.timeIntervalSince(job.createdAt)
+            let elapsed = now.timeIntervalSince(from)
             guard elapsed >= Double(seconds) else { return nil }
             let n = Int((elapsed / Double(seconds)).rounded(.down))
             return SharedJobPeriod(
-                key: "i\(n)",
-                start: job.createdAt.addingTimeInterval(Double(n) * Double(seconds)))
+                key: "i\(Int(from.timeIntervalSince1970))-\(n)",
+                start: from.addingTimeInterval(Double(n) * Double(seconds)))
         case .dailyAt:
             let cal = job.scheduleCalendar(calendar)
             // Weekday sets repeat weekly, so the latest fire is at most a week
             // back; eight days covers DST shifts.
-            var cursor = max(job.createdAt, now.addingTimeInterval(-8 * 86_400))
+            var cursor = max(from, now.addingTimeInterval(-8 * 86_400))
             var latest: Date?
             while let next = job.schedule.nextRunDate(after: cursor, calendar: cal), next <= now {
                 latest = next
                 cursor = next
             }
             guard let start = latest else { return nil }
-            let c = cal.dateComponents([.year, .month, .day], from: start)
-            guard let y = c.year, let m = c.month, let d = c.day else { return nil }
-            return SharedJobPeriod(key: String(format: "d%04d-%02d-%02d", y, m, d), start: start)
+            return SharedJobPeriod(key: dailyKey(start, calendar: cal), start: start)
         }
     }
 
     /// When the next period opens after `now`, for display.
     public static func nextStart(for job: JobConfig, after now: Date, calendar: Calendar = .current) -> Date? {
+        let from = job.periodsFrom
         switch job.schedule {
         case .interval(let seconds):
             guard seconds > 0 else { return nil }
-            let elapsed = max(0, now.timeIntervalSince(job.createdAt))
+            let elapsed = max(0, now.timeIntervalSince(from))
             let n = Int((elapsed / Double(seconds)).rounded(.down)) + 1
-            return job.createdAt.addingTimeInterval(Double(n) * Double(seconds))
+            return from.addingTimeInterval(Double(n) * Double(seconds))
         case .dailyAt:
-            return job.nextRunDate(after: max(now, job.createdAt), calendar: calendar)
+            return job.nextRunDate(after: max(now, from), calendar: calendar)
         }
     }
 
-    /// Whether period key `a` is older than `b`. Interval keys compare by
-    /// number; date keys compare as text, which is chronological. A job whose
-    /// schedule changed type falls back to text order.
-    public static func isOlder(_ a: String, than b: String) -> Bool {
-        if a.hasPrefix("i"), b.hasPrefix("i"), let x = Int(a.dropFirst()), let y = Int(b.dropFirst()) {
-            return x < y
-        }
-        return a < b
+    private static func dailyKey(_ date: Date, calendar: Calendar) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "d%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 }
 
@@ -199,6 +219,21 @@ public struct SharedJobRun: Codable, Sendable, Equatable {
         return SharedJobRun(jobID: id, period: period, machine: machine, operatorName: operatorName, claimedAt: at)
     }
 
+    /// The periods of one job's claims that a winner may delete: everything
+    /// past the newest `keep` by claim time, except `justWon` and any daily
+    /// claim from the last three days. Ranked by when each claim was made, not
+    /// by key, so no schedule edit can make a fresh claim look old (ADR 0036).
+    /// A daily key can come round again only while its date is still today in
+    /// some zone the job could be moved to, which three days outlasts.
+    public static func prunable(_ runs: [SharedJobRun], keep: Int, justWon: String, now: Date) -> [String] {
+        let horizon = now.addingTimeInterval(-3 * 86_400)
+        return runs
+            .sorted { ($0.claimedAt, $0.period) > ($1.claimedAt, $1.period) }
+            .dropFirst(max(0, keep))
+            .filter { $0.period != justWon && !($0.period.hasPrefix("d") && $0.claimedAt > horizon) }
+            .map(\.period)
+    }
+
     private static func oneLine(_ s: String) -> String {
         s.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
     }
@@ -243,7 +278,57 @@ public enum SharedJobsDocument {
         job.shared = true
         job.lastRunAt = nil
         // ISO 8601 keeps whole seconds; trim here so a round trip compares equal.
-        job.createdAt = Date(timeIntervalSince1970: job.createdAt.timeIntervalSince1970.rounded(.down))
+        job.createdAt = wholeSeconds(job.createdAt)
+        if var record = job.sharedRecord {
+            record.periodsFrom = wholeSeconds(record.periodsFrom)
+            record.editedAt = wholeSeconds(record.editedAt)
+            job.sharedRecord = record
+        }
         return job
+    }
+
+    /// `next` as a store publishes it over `previous` (ADR 0036): normalized,
+    /// and every new or changed definition stamped with who changed it.
+    ///
+    /// Periods count from when a definition entered the shared repo, and again
+    /// from each later edit to its schedule or time zone. So publishing never
+    /// fires a job on the spot (a job shared after today's run waits for the
+    /// next one), and a new schedule's interval keys never reuse a key the old
+    /// one claimed. `periodsFrom` only moves forward, even between machines
+    /// whose clocks disagree. Callers can't set the record: an unchanged or
+    /// edited definition keeps the one already published.
+    public static func publish(
+        _ next: [JobConfig], over previous: [JobConfig],
+        by editor: String, on machine: String, at now: Date
+    ) -> [JobConfig] {
+        var before: [UUID: JobConfig] = [:]
+        for job in previous.map(normalize) where before[job.id] == nil { before[job.id] = job }
+        let stamp = wholeSeconds(now)
+        return next.map(normalize).map { proposed in
+            var job = proposed
+            guard let old = before[job.id] else {
+                job.sharedRecord = SharedJobRecord(
+                    periodsFrom: max(stamp, job.createdAt), editedBy: editor, editedOn: machine, editedAt: stamp)
+                return job
+            }
+            job.sharedRecord = old.sharedRecord
+            guard withoutRecord(old) != withoutRecord(job) else { return job }
+            var from = old.periodsFrom
+            if old.schedule != job.schedule || old.timeZone != job.timeZone {
+                from = max(stamp, from.addingTimeInterval(1))
+            }
+            job.sharedRecord = SharedJobRecord(periodsFrom: from, editedBy: editor, editedOn: machine, editedAt: stamp)
+            return job
+        }
+    }
+
+    private static func withoutRecord(_ job: JobConfig) -> JobConfig {
+        var job = job
+        job.sharedRecord = nil
+        return job
+    }
+
+    private static func wholeSeconds(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down))
     }
 }

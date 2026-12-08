@@ -20,13 +20,9 @@ public struct SharedJobsSnapshot: Sendable, Equatable {
         runs.first { $0.jobID == jobID && $0.period == period }
     }
 
-    /// A job's newest claim: "last run by X at T".
+    /// A job's most recent claim: "last run by X at T".
     public func lastRun(for jobID: UUID) -> SharedJobRun? {
-        runs.filter { $0.jobID == jobID }.max { a, b in
-            a.period == b.period
-                ? a.claimedAt < b.claimedAt
-                : SharedJobPeriod.isOlder(a.period, than: b.period)
-        }
+        runs.filter { $0.jobID == jobID }.max { ($0.claimedAt, $0.period) < ($1.claimedAt, $1.period) }
     }
 }
 
@@ -47,6 +43,7 @@ public enum SharedJobStoreError: Error, LocalizedError, Equatable {
     case repoMissing(String)
     case unreachable(String)
     case conflict(String)
+    case refused(String)
     case invalidDocument(String)
 
     public var errorDescription: String? {
@@ -59,6 +56,8 @@ public enum SharedJobStoreError: Error, LocalizedError, Equatable {
             "The shared jobs repo couldn't be reached: \(message)"
         case .conflict(let message):
             "Shared jobs changed on another machine while saving: \(message)"
+        case .refused(let message):
+            "The git host refused Crow's shared jobs ref. Shared jobs need a remote that accepts refs under refs/crow/*: \(message)"
         case .invalidDocument(let message):
             "The shared jobs file couldn't be read: \(message)"
         }
@@ -78,6 +77,9 @@ public protocol SharedJobStore: Sendable {
     func update(_ change: @escaping @Sendable ([JobConfig]) throws -> [JobConfig]) async throws -> [JobConfig]
     /// Try to claim `period` of a job for this machine.
     func claim(jobID: UUID, jobName: String, period: String, at date: Date) async -> SharedJobClaimResult
+    /// Where this store lives, for operators to compare across machines (the
+    /// git remote's URL without credentials). `nil` when unknown.
+    func remoteDescription() async -> String?
 }
 
 // MARK: - In-memory store (tests)
@@ -109,9 +111,12 @@ public actor InMemorySharedJobStore {
         return SharedJobsSnapshot(definitions: definitions, runs: Array(runs.values))
     }
 
-    func apply(_ change: ([JobConfig]) throws -> [JobConfig]) throws -> [JobConfig] {
+    func apply(
+        _ change: ([JobConfig]) throws -> [JobConfig], by editor: String, on machine: String
+    ) throws -> [JobConfig] {
         guard reachable else { throw SharedJobStoreError.unreachable("in-memory store offline") }
-        definitions = try change(definitions).map(SharedJobsDocument.normalize)
+        definitions = SharedJobsDocument.publish(
+            try change(definitions), over: definitions, by: editor, on: machine, at: Date())
         return definitions
     }
 
@@ -131,12 +136,13 @@ public actor InMemorySharedJobStore {
         public func load() async throws -> SharedJobsSnapshot { try await store.snapshot() }
         public func loadLocal() async throws -> SharedJobsSnapshot { try await store.snapshot() }
         public func update(_ change: @escaping @Sendable ([JobConfig]) throws -> [JobConfig]) async throws -> [JobConfig] {
-            try await store.apply(change)
+            try await store.apply(change, by: operatorName, on: machine)
         }
         public func claim(jobID: UUID, jobName: String, period: String, at date: Date) async -> SharedJobClaimResult {
             await store.claim(SharedJobRun(
                 jobID: jobID, period: period, machine: machine, operatorName: operatorName, claimedAt: date))
         }
+        public func remoteDescription() async -> String? { "memory" }
     }
 }
 
@@ -146,7 +152,9 @@ public actor InMemorySharedJobStore {
 ///
 /// - Definitions are `jobs.json` in the tree of the commit at `refs/crow/jobs`.
 ///   `update` pushes a child commit with `--force-with-lease=refs/crow/jobs:<sha
-///   it read>`, so a machine that lost a race re-reads and re-applies.
+///   it read>`, so a machine that lost a race re-reads and re-applies. The
+///   commit is authored by the operator and names the jobs it changed, so
+///   `git log refs/crow/jobs` is the edit history.
 /// - Claiming period P of job J creates `refs/crow/runs/<J>/<P>` with
 ///   `--force-with-lease=<ref>:` (empty: the ref must not exist). The server
 ///   checks the old value under its ref lock, so of two machines pushing at
@@ -156,37 +164,49 @@ public actor InMemorySharedJobStore {
 ///   which is also the offline cache `loadLocal` reads.
 ///
 /// Every push passes `--no-verify` (the clone's pre-push hooks are for code, not
-/// for these refs) and git runs with `GIT_TERMINAL_PROMPT=0` and a timeout, so a
-/// credential prompt or a dead network can't hang the scheduler.
+/// for these refs) and git runs with `GIT_TERMINAL_PROMPT=0`. An `update` or a
+/// `claim` finishes within `operationBudget` whatever the network does, so a
+/// credential prompt or a dead host can't hang the scheduler or outlast the
+/// CLI's wait.
 public actor GitSharedJobStore: SharedJobStore {
     public let repoPath: String
     public let remote: String
     private let machine: String
+    /// The longest any single git command may run.
     private let timeout: TimeInterval
+    /// The longest a whole `update` or `claim` may take, retries included.
+    private let operationBudget: TimeInterval
     /// Claim refs kept per job; older ones are pruned by the machine that wins
     /// a newer claim.
     private let keepRunsPerJob: Int
-    private var cachedOperatorName: String?
+    private var cachedIdentity: (name: String, email: String?)?
+    /// Stamps edits and ages claims. Injectable so a test can publish a job
+    /// whose periods began in the past.
+    private let now: @Sendable () -> Date
 
     public init(
         repoPath: String,
         remote: String = "origin",
         machine: String = SharedJobIdentity.machineName(),
-        timeout: TimeInterval = 60,
-        keepRunsPerJob: Int = 30
+        timeout: TimeInterval = 30,
+        operationBudget: TimeInterval = 40,
+        keepRunsPerJob: Int = 30,
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.repoPath = repoPath
         self.remote = remote
         self.machine = machine
         self.timeout = timeout
+        self.operationBudget = operationBudget
         self.keepRunsPerJob = keepRunsPerJob
+        self.now = now
     }
 
     // MARK: Read
 
     public func load() async throws -> SharedJobsSnapshot {
         try ensureRepo()
-        try await fetch()
+        try await fetch(by: Date().addingTimeInterval(operationBudget))
         return try await loadLocal()
     }
 
@@ -198,39 +218,55 @@ public actor GitSharedJobStore: SharedJobStore {
         return SharedJobsSnapshot(definitions: definitions, runs: try await readRuns())
     }
 
+    public func remoteDescription() async -> String? {
+        guard let result = try? await git(["remote", "get-url", remote]), result.ok else { return nil }
+        return Self.withoutCredentials(result.trimmed)
+    }
+
     // MARK: Write
 
     public func update(_ change: @escaping @Sendable ([JobConfig]) throws -> [JobConfig]) async throws -> [JobConfig] {
         try ensureRepo()
+        let deadline = Date().addingTimeInterval(operationBudget)
         let mirror = SharedJobRefs.mirror(of: SharedJobRefs.definitions)
+        let identity = await operatorIdentity()
         for _ in 0..<5 {
-            try await fetch()
+            try await fetch(by: deadline)
             let base = try await resolve(mirror)
             var current: [JobConfig] = []
             if let base { current = try await readDefinitions(commit: base) }
-            let next = try change(current).map(SharedJobsDocument.normalize)
+            let next = SharedJobsDocument.publish(
+                try change(current), over: current, by: identity.name, on: machine, at: now())
             let data = try SharedJobsDocument.encode(next)
             if try data == SharedJobsDocument.encode(current) { return current }
 
-            let blob = try await gitOK(["hash-object", "-w", "--stdin"], stdin: data)
+            let blob = try await gitOK(["hash-object", "-w", "--stdin"], stdin: data, by: deadline)
             let tree = try await gitOK(
-                ["mktree"], stdin: Data("100644 blob \(blob)\t\(SharedJobRefs.definitionsFile)\n".utf8))
-            var commitArgs = ["commit-tree", tree, "-m", "crow: update shared jobs"]
+                ["mktree"], stdin: Data("100644 blob \(blob)\t\(SharedJobRefs.definitionsFile)\n".utf8), by: deadline)
+            var commitArgs = ["commit-tree", tree, "-m", Self.editMessage(next, over: current, by: identity.name, on: machine)]
             if let base { commitArgs += ["-p", base] }
-            let commit = try await gitOK(commitArgs)
+            var author = ["GIT_AUTHOR_NAME": identity.name]
+            if let email = identity.email { author["GIT_AUTHOR_EMAIL"] = email }
+            let commit = try await gitOK(commitArgs, by: deadline, environment: author)
 
             let push = try await git([
                 "push", "--porcelain", "--no-verify",
                 "--force-with-lease=\(SharedJobRefs.definitions):\(base ?? "")",
                 remote, "\(commit):\(SharedJobRefs.definitions)",
-            ])
+            ], by: deadline)
             if push.ok {
                 _ = try? await git(["update-ref", mirror, commit])
                 return next
             }
-            // Rejected: another machine published between our fetch and push.
-            // Anything else (no network, no permission) is not worth retrying.
-            guard push.wasRejected else { throw SharedJobStoreError.unreachable(push.message) }
+            // No ref status at all: the push never reached the host.
+            guard let rejection = push.rejection else { throw SharedJobStoreError.unreachable(push.message) }
+            // The host answered no. A machine that published first moved the
+            // ref (a lost race: re-read and re-apply). If the ref didn't move,
+            // the host refused it (a hook or a ref rule), and retrying can't help.
+            try await fetch(by: deadline)
+            if try await resolve(mirror) == base {
+                throw SharedJobStoreError.refused(Self.refusalMessage(rejection, push))
+            }
         }
         throw SharedJobStoreError.conflict("gave up after 5 tries")
     }
@@ -238,35 +274,38 @@ public actor GitSharedJobStore: SharedJobStore {
     public func claim(jobID: UUID, jobName: String, period: String, at date: Date) async -> SharedJobClaimResult {
         let ref = SharedJobRefs.run(jobID: jobID, period: period)
         let mirror = SharedJobRefs.mirror(of: ref)
+        let deadline = Date().addingTimeInterval(operationBudget)
         do {
             try ensureRepo()
             let run = SharedJobRun(
                 jobID: jobID, period: period, machine: machine,
-                operatorName: await operatorName(), claimedAt: date)
-            let emptyTree = try await gitOK(["mktree"], stdin: Data())
-            let commit = try await gitOK(["commit-tree", emptyTree, "-m", run.commitMessage(jobName: jobName)])
+                operatorName: await operatorIdentity().name, claimedAt: date)
+            let emptyTree = try await gitOK(["mktree"], stdin: Data(), by: deadline)
+            let commit = try await gitOK(
+                ["commit-tree", emptyTree, "-m", run.commitMessage(jobName: jobName)], by: deadline)
             let push = try await git([
                 "push", "--porcelain", "--no-verify", "--force-with-lease=\(ref):", remote, "\(commit):\(ref)",
-            ])
+            ], by: deadline)
             if push.ok {
                 _ = try? await git(["update-ref", mirror, commit])
-                await pruneRuns(jobID: jobID)
+                await pruneRuns(jobID: jobID, justWon: period, by: deadline)
                 return .won(run)
             }
             // Rejected, or the reply was lost. Ask the remote who holds the ref.
-            let listing = try await git(["ls-remote", remote, ref])
+            let listing = try await git(["ls-remote", remote, ref], by: deadline)
             guard listing.ok else { return .unreachable(push.message) }
             guard let holder = listing.stdout.split(whereSeparator: \.isWhitespace).first.map(String.init) else {
                 // Nobody holds it, yet the push failed: the host refused the ref.
-                return .unreachable("push refused: \(push.message)")
+                let reason = push.rejection.map { Self.refusalMessage($0, push) } ?? push.message
+                return .unreachable(SharedJobStoreError.refused(reason).localizedDescription)
             }
             if holder == commit {
                 // Our push landed; only the reply went missing.
                 _ = try? await git(["update-ref", mirror, commit])
                 return .won(run)
             }
-            _ = try? await git(["fetch", "--quiet", "--no-tags", remote, "+\(ref):\(mirror)"])
-            let message = try? await gitOK(["log", "-1", "--format=%B", mirror])
+            _ = try? await git(["fetch", "--quiet", "--no-tags", remote, "+\(ref):\(mirror)"], by: deadline)
+            let message = try? await gitOK(["log", "-1", "--format=%B", mirror], by: deadline)
             return .lost(message.flatMap { SharedJobRun.parse(commitMessage: $0) })
         } catch {
             return .unreachable(error.localizedDescription)
@@ -284,11 +323,11 @@ public actor GitSharedJobStore: SharedJobStore {
     /// Mirror `refs/crow/*` from the remote. `--prune` drops claims another
     /// machine pruned. A glob refspec matches nothing without error on a remote
     /// that has no shared jobs yet.
-    private func fetch() async throws {
+    private func fetch(by deadline: Date) async throws {
         let result = try await git([
             "fetch", "--quiet", "--prune", "--no-tags", remote,
             "+refs/crow/*:\(SharedJobRefs.localMirrorPrefix)*",
-        ])
+        ], by: deadline)
         guard result.ok else { throw SharedJobStoreError.unreachable(result.message) }
     }
 
@@ -327,39 +366,90 @@ public actor GitSharedJobStore: SharedJobStore {
         return runs
     }
 
-    /// Delete a job's claim refs beyond the newest `keepRunsPerJob`.
+    /// Delete the job's claim refs that `SharedJobRun.prunable` allows: never
+    /// the one just won, and none of the newest `keepRunsPerJob` by claim time.
     /// Best-effort: a failed delete is retried by the next winning claim.
-    private func pruneRuns(jobID: UUID) async {
+    private func pruneRuns(jobID: UUID, justWon: String, by deadline: Date) async {
         guard let runs = try? await readRuns() else { return }
-        let periods = runs.filter { $0.jobID == jobID }.map(\.period)
-            .sorted { SharedJobPeriod.isOlder($0, than: $1) }
-        guard periods.count > keepRunsPerJob else { return }
-        let stale = periods.dropLast(keepRunsPerJob).map { SharedJobRefs.run(jobID: jobID, period: $0) }
-        let push = try? await git(["push", "--porcelain", "--no-verify", remote] + stale.map { ":" + $0 })
+        let periods = SharedJobRun.prunable(
+            runs.filter { $0.jobID == jobID }, keep: keepRunsPerJob, justWon: justWon, now: now())
+        guard !periods.isEmpty else { return }
+        let stale = periods.map { SharedJobRefs.run(jobID: jobID, period: $0) }
+        let push = try? await git(["push", "--porcelain", "--no-verify", remote] + stale.map { ":" + $0 }, by: deadline)
         guard push?.ok == true else { return }
         for ref in stale { _ = try? await git(["update-ref", "-d", SharedJobRefs.mirror(of: ref)]) }
     }
 
-    private func operatorName() async -> String {
-        if let cachedOperatorName { return cachedOperatorName }
-        let configured = (try? await git(["config", "--get", "user.name"]))
-            .flatMap { $0.ok ? $0.trimmed : nil }
-            .flatMap { $0.isEmpty ? nil : $0 }
-        let name = configured ?? NSUserName()
-        cachedOperatorName = name
-        return name
+    /// The operator as the shared clone's git config names them: `user.name`
+    /// (else the login name) and `user.email` when set.
+    private func operatorIdentity() async -> (name: String, email: String?) {
+        if let cachedIdentity { return cachedIdentity }
+        func config(_ key: String) async -> String? {
+            guard let result = try? await git(["config", "--get", key]), result.ok, !result.trimmed.isEmpty else {
+                return nil
+            }
+            return result.trimmed
+        }
+        let identity = (name: await config("user.name") ?? NSUserName(), email: await config("user.email"))
+        cachedIdentity = identity
+        return identity
     }
 
-    private func gitOK(_ args: [String], stdin: Data? = nil) async throws -> String {
-        let result = try await git(args, stdin: stdin)
+    /// The definitions commit's message: who edited, where, and which jobs.
+    static func editMessage(_ next: [JobConfig], over previous: [JobConfig], by editor: String, on machine: String) -> String {
+        let old = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let changed = next.filter { old[$0.id] != $0 }.map(\.name)
+        let removed = previous.filter { job in !next.contains { $0.id == job.id } }.map(\.name)
+        var lines = ["crow: \(editor) on \(machine) edited shared jobs", ""]
+        if !changed.isEmpty { lines.append("Changed: " + changed.joined(separator: ", ")) }
+        if !removed.isEmpty { lines.append("Removed: " + removed.joined(separator: ", ")) }
+        return lines.joined(separator: "\n")
+    }
+
+    static func refusalMessage(_ rejection: String, _ push: GitResult) -> String {
+        let detail = push.stderr
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { $0.hasPrefix("remote:") }
+            .joined(separator: " ")
+        return detail.isEmpty ? rejection : rejection + " " + detail
+    }
+
+    /// A remote URL with any `user:token@` removed, safe to show and log.
+    static func withoutCredentials(_ url: String) -> String {
+        guard let scheme = url.range(of: "://"), let at = url[scheme.upperBound...].firstIndex(of: "@") else {
+            return url
+        }
+        // Only an `@` before the path is userinfo; one later is part of the path.
+        let inAuthority = url[scheme.upperBound...].firstIndex(of: "/").map { $0 > at } ?? true
+        return inAuthority ? String(url[..<scheme.upperBound]) + url[url.index(after: at)...] : url
+    }
+
+    private func gitOK(
+        _ args: [String], stdin: Data? = nil, by deadline: Date? = nil, environment: [String: String] = [:]
+    ) async throws -> String {
+        let result = try await git(args, stdin: stdin, by: deadline, environment: environment)
         guard result.ok else {
             throw SharedJobStoreError.unreachable("git \(args.first ?? "") failed: \(result.message)")
         }
         return result.trimmed
     }
 
-    private func git(_ args: [String], stdin: Data? = nil) async throws -> GitResult {
-        try await GitResult.run(["git", "-C", repoPath] + args, stdin: stdin, timeout: timeout)
+    /// Run git in the clone. With a `deadline`, the command gets whatever time
+    /// is left of it (at most `timeout`), and none at all once it has passed.
+    private func git(
+        _ args: [String], stdin: Data? = nil, by deadline: Date? = nil, environment: [String: String] = [:]
+    ) async throws -> GitResult {
+        var limit = timeout
+        if let deadline {
+            let left = deadline.timeIntervalSinceNow
+            guard left > 0 else {
+                throw SharedJobStoreError.unreachable("gave up after \(Int(operationBudget)) s")
+            }
+            limit = min(limit, left)
+        }
+        return try await GitResult.run(
+            ["git", "-C", repoPath] + args, stdin: stdin, timeout: limit, environment: environment)
     }
 }
 
@@ -390,26 +480,34 @@ struct GitResult: Sendable {
         let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         return err.isEmpty ? trimmed : err
     }
-    /// A `--porcelain` push the remote answered with a refusal (`!` line), as
-    /// opposed to one that never reached it.
-    var wasRejected: Bool {
-        stdout.split(separator: "\n").contains { $0.hasPrefix("!") }
+    /// The status of a ref a `--porcelain` push couldn't update (its `!` line,
+    /// e.g. `[rejected] (stale info)` or `[remote rejected] (hook declined)`),
+    /// or `nil` when no ref was refused, including a push that never reached
+    /// the host.
+    var rejection: String? {
+        guard let line = stdout.split(separator: "\n").first(where: { $0.hasPrefix("!") }) else { return nil }
+        let status = line.split(separator: "\t").last.map(String.init) ?? String(line)
+        return status.trimmingCharacters(in: .whitespaces)
     }
 
     /// Run a command with optional stdin, a timeout, and no terminal prompts.
-    static func run(_ args: [String], stdin: Data?, timeout: TimeInterval) async throws -> GitResult {
+    /// `environment` overrides the defaults, e.g. a commit's author.
+    static func run(
+        _ args: [String], stdin: Data?, timeout: TimeInterval, environment: [String: String] = [:]
+    ) async throws -> GitResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = args
         process.environment = ShellEnvironment.shared.merging([
             "GIT_TERMINAL_PROMPT": "0",
             // Claim and definition commits need an identity even on a machine
-            // with no git user configured; the operator is in the trailers.
+            // with no git user configured. A claim names the operator in its
+            // trailers; a definitions commit overrides the author with them.
             "GIT_AUTHOR_NAME": "Crow",
             "GIT_AUTHOR_EMAIL": "crow@localhost",
             "GIT_COMMITTER_NAME": "Crow",
             "GIT_COMMITTER_EMAIL": "crow@localhost",
-        ])
+        ]).merging(environment) { _, override in override }
         let out = Pipe(), err = Pipe(), input = Pipe()
         process.standardOutput = out
         process.standardError = err

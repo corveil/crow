@@ -147,7 +147,10 @@ import CrowPersistence
         #expect(back.timeZone == "UTC")
     }
 
-    @Test @MainActor func sharingAJobThatRanThisPeriodClaimsThePeriod() async throws {
+    /// Review G1 (PR #1610): sharing used to publish, then claim the period the
+    /// job had already run in, leaving a window for a tick to run it again.
+    /// Periods now count from the share, so there is no period to run.
+    @Test @MainActor func sharingNeverFiresTheJobOnTheSpot() async throws {
         let f = try fixture()
         // An hourly job created three hours ago that ran ten minutes ago.
         var job = Self.local
@@ -158,10 +161,34 @@ import CrowPersistence
             sharedJobs: SharedJobsSettings(workspace: "Corveil", repo: "corveil/crow")
         ), devRoot: f.devRoot)
         _ = await call(f, "job-share", ["job_id": .string(job.id.uuidString)])
-        #expect(await f.store.claimCount == 1)
+        let stored = try #require(f.service.definition(id: job.id))
+        #expect(SharedJobPeriod.current(for: stored, at: Date()) == nil)
+        #expect(SharedJobPeriod.current(for: stored, at: Date().addingTimeInterval(3601)) != nil)
+        #expect(await f.store.claimCount == 0)
         let listed = try #require(jobs(await call(f, "job-list")).first)
-        #expect(listed["last_run_by"] == .string("Dana"))
-        #expect(listed["last_run_machine"] == .string("machine-a"))
+        #expect(listed["edited_by"] == .string("Dana"))
+        #expect(listed["edited_on"] == .string("machine-a"))
+    }
+
+    /// Review Y2/Y3 (PR #1610): an edit names its editor, and only a schedule
+    /// edit moves where periods count from.
+    @Test @MainActor func editsRecordTheEditorAndScheduleEditsRestartPeriods() async throws {
+        let f = try fixture()
+        let added = try #require(await call(f, "job-add", addParams).result?["job"]?.objectValue)
+        let id = try #require(added["id"])
+        let from = try #require(added["periods_from"])
+        #expect(added["edited_by"] == .string("Dana"))
+
+        try await Task.sleep(nanoseconds: 1_100_000_000)
+        let renamed = try #require(await call(f, "job-edit", ["job_id": id, "name": .string("renamed")])
+            .result?["job"]?.objectValue)
+        #expect(renamed["periods_from"] == from)
+        let rescheduled = try #require(await call(f, "job-edit", [
+            "job_id": id,
+            "schedule": .object(["type": .string("interval"), "seconds": .int(7200)]),
+        ]).result?["job"]?.objectValue)
+        #expect(rescheduled["periods_from"] != from)
+        #expect(rescheduled["edited_by"] == .string("Dana"))
     }
 
     @Test @MainActor func sharedRepoSetValidatesAndClearStopsListing() async throws {
@@ -178,6 +205,11 @@ import CrowPersistence
         let got = await call(f, "job-shared-repo-get")
         #expect(got.result?["repo"] == .string("corveil/crow"))
         #expect(got.result?["jobs"] == .int(1))
+        #expect(got.result?["remote_url"] == .null)
+        try FileManager.default.createDirectory(
+            atPath: (f.devRoot as NSString).appendingPathComponent("Corveil/crow/.git"), withIntermediateDirectories: true)
+        let cloned = await call(f, "job-shared-repo-get")
+        #expect(cloned.result?["remote_url"] == .string("memory"))
 
         let cleared = await call(f, "job-shared-repo-set", ["clear": .bool(true)])
         #expect(cleared.result?["configured"] == .bool(false))

@@ -221,8 +221,9 @@ private func gitRemote(_ label: String) async throws -> (root: URL, a: String, b
         let id = UUID()
         for day in 1...3 {
             let period = String(format: "d2026-12-%02d", day)
-            async let ra = storeA.claim(jobID: id, jobName: "brief", period: period, at: Date())
-            async let rb = storeB.claim(jobID: id, jobName: "brief", period: period, at: Date())
+            let at = Date(timeIntervalSince1970: 1_764_600_000 + Double(day) * 86_400)
+            async let ra = storeA.claim(jobID: id, jobName: "brief", period: period, at: at)
+            async let rb = storeB.claim(jobID: id, jobName: "brief", period: period, at: at)
             let results = await [ra, rb]
             var winners: [SharedJobRun] = []
             var losers: [SharedJobRun?] = []
@@ -289,17 +290,20 @@ private func gitRemote(_ label: String) async throws -> (root: URL, a: String, b
         let storeA = GitSharedJobStore(repoPath: a, machine: "machine-a", keepRunsPerJob: 2)
         let storeB = GitSharedJobStore(repoPath: b, machine: "machine-b")
         let id = UUID()
+        let base = Date().addingTimeInterval(-3600)
         for n in 1...4 {
-            _ = await storeA.claim(jobID: id, jobName: "brief", period: "i\(n)", at: Date())
+            _ = await storeA.claim(jobID: id, jobName: "brief", period: "i1765000000-\(n)", at: base.addingTimeInterval(Double(n)))
         }
         let periods = try await storeB.load().runs.filter { $0.jobID == id }.map(\.period).sorted()
-        #expect(periods == ["i3", "i4"])
+        #expect(periods == ["i1765000000-3", "i1765000000-4"])
     }
 
     @Test @MainActor func twoSchedulersOverGitFireASharedJobOnce() async throws {
         let (root, a, b) = try await gitRemote("git-schedulers")
         let job = hourlySharedJob()
-        try await GitSharedJobStore(repoPath: a, machine: "setup").update { _ in [job] }
+        // Published two hours ago, so a period is open now.
+        let past = job.createdAt
+        try await GitSharedJobStore(repoPath: a, machine: "setup", now: { past }).update { _ in [job] }
         let launches = Launches()
         let ma = machine("machine-a", root: root, launches: launches) { _, _ in
             GitSharedJobStore(repoPath: a, machine: "machine-a")
@@ -327,5 +331,95 @@ private func gitRemote(_ label: String) async throws -> (root: URL, a: String, b
         let winner = launches.runs.first?.machine
         #expect(ma.shared.lastRun(for: job.id)?.machine == winner)
         #expect(mb.shared.lastRun(for: job.id)?.machine == winner)
+    }
+}
+
+/// Regressions from the review of PR #1610, over a real bare repo.
+@Suite(.serialized) struct GitSharedJobReviewTests {
+    /// R1: after a schedule edit, the winner's prune deleted the claim it had
+    /// just made, and the other machine then won the same period.
+    @Test func aClaimMadeAfterAScheduleEditStaysHeld() async throws {
+        let (_, a, b) = try await gitRemote("git-r1")
+        let storeA = GitSharedJobStore(repoPath: a, machine: "machine-a", keepRunsPerJob: 2)
+        let storeB = GitSharedJobStore(repoPath: b, machine: "machine-b", keepRunsPerJob: 2)
+        let id = UUID()
+        let base = Date().addingTimeInterval(-3600)
+        // Interval claims, then the job moves to daily (whose key sorts first
+        // as text), then back to a lengthened interval (whose index drops).
+        for (offset, period) in [(0.0, "i1765000000-10"), (1, "i1765000000-11")] {
+            _ = await storeA.claim(jobID: id, jobName: "brief", period: period, at: base.addingTimeInterval(offset))
+        }
+        for (offset, period) in [(2.0, "d2026-12-08"), (3, "i1765090000-1")] {
+            let first = await storeA.claim(jobID: id, jobName: "brief", period: period, at: base.addingTimeInterval(offset))
+            guard case .won = first else { Issue.record("\(period): A should win, got \(first)"); continue }
+            let second = await storeB.claim(jobID: id, jobName: "brief", period: period, at: base.addingTimeInterval(offset))
+            guard case .lost(let holder) = second else {
+                Issue.record("\(period): B must lose a held period, got \(second)")
+                continue
+            }
+            #expect(holder?.machine == "machine-a")
+        }
+    }
+
+    /// Y4: a host that refuses `refs/crow/*` is a refusal, not a lost race.
+    @Test func aHostThatRefusesCrowRefsSaysSo() async throws {
+        let (root, a, _) = try await gitRemote("git-refused")
+        let hook = root.appendingPathComponent("remote.git/hooks/update")
+        try """
+        #!/bin/sh
+        case "$1" in refs/crow/*) echo "refs/crow is not allowed here" >&2; exit 1;; esac
+        exit 0
+
+        """.write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        let store = GitSharedJobStore(repoPath: a, machine: "machine-a")
+
+        let started = Date()
+        do {
+            try await store.update { $0 + [hourlySharedJob()] }
+            Issue.record("the host refused the ref, so the edit must fail")
+        } catch let error as SharedJobStoreError {
+            guard case .refused(let message) = error else {
+                Issue.record("expected .refused, got \(error)")
+                return
+            }
+            #expect(message.contains("not allowed"), "\(message)")
+        }
+        // One push and one fetch, not five retries.
+        #expect(Date().timeIntervalSince(started) < 20)
+
+        let claim = await store.claim(jobID: UUID(), jobName: "brief", period: "d2026-12-08", at: Date())
+        guard case .unreachable(let why) = claim else {
+            Issue.record("expected unreachable, got \(claim)")
+            return
+        }
+        #expect(why.contains("refused"), "\(why)")
+    }
+
+    /// Y3: every edit names the operator, in the definition and in the commit.
+    @Test func anEditRecordsWhoMadeIt() async throws {
+        let (_, a, b) = try await gitRemote("git-editor")
+        for (key, value) in [("user.name", "Dana Ops"), ("user.email", "dana@example.com")] {
+            _ = try await GitResult.run(["git", "-C", a, "config", key, value], stdin: nil, timeout: 30)
+        }
+        let storeA = GitSharedJobStore(repoPath: a, machine: "machine-a")
+        let job = hourlySharedJob()
+        try await storeA.update { $0 + [job] }
+
+        let seen = try #require(try await GitSharedJobStore(repoPath: b, machine: "machine-b").load().definitions.first)
+        #expect(seen.sharedRecord?.editedBy == "Dana Ops")
+        #expect(seen.sharedRecord?.editedOn == "machine-a")
+        let log = try await GitResult.run(
+            ["git", "-C", b, "log", "-1", "--format=%an <%ae>%n%B", SharedJobRefs.mirror(of: SharedJobRefs.definitions)],
+            stdin: nil, timeout: 30)
+        #expect(log.stdout.hasPrefix("Dana Ops <dana@example.com>"), "\(log.stdout)")
+        #expect(log.stdout.contains("Changed: brief"), "\(log.stdout)")
+    }
+
+    @Test func credentialsNeverShowInTheRemoteURL() {
+        #expect(GitSharedJobStore.withoutCredentials("https://x-access-token:ghp_TEST@github.com/o/r.git")
+            == "https://github.com/o/r.git")
+        #expect(GitSharedJobStore.withoutCredentials("https://github.com/o/r@v1.git") == "https://github.com/o/r@v1.git")
+        #expect(GitSharedJobStore.withoutCredentials("git@github.com:o/r.git") == "git@github.com:o/r.git")
     }
 }

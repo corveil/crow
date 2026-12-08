@@ -732,7 +732,7 @@ A shared job has one definition that every operator's Crow sees, and exactly one
 - **When no machine is up**, nothing fires. The first machine that comes up while the period is still current fires it late. A period that ends with no machine up is skipped.
 - **Local jobs are unchanged.** They stay in `config.json` and fire on every machine that has them, as before.
 
-`crow job list` and `crow job get` show shared jobs after the local ones, with `"shared": true`, `time_zone`, and `last_run_at`, `last_run_by`, `last_run_machine` and `last_run_period` from the newest claim. Crow refetches the shared repo every two minutes. A manual `crow job run` of a shared job runs it on this machine and claims no period.
+`crow job list` and `crow job get` show shared jobs after the local ones, with `"shared": true`, `time_zone`, `last_run_at`, `last_run_by`, `last_run_machine` and `last_run_period` from the most recent claim, and `edited_by`, `edited_on`, `edited_at` and `periods_from` from the last edit. Crow refetches the shared repo every two minutes. Periods count from when a job was shared, and from each later edit to its schedule or time zone. So a new, newly shared or rescheduled job waits for its first scheduled time after that, and a shared interval job runs on a fixed grid rather than N seconds after its last run. A manual `crow job run` of a shared job runs it on this machine and claims no period.
 
 #### `crow job shared-repo get | set | clear`
 
@@ -747,7 +747,7 @@ crow job shared-repo clear
 | `--workspace` | yes (set) | Workspace whose folder holds the clone: `{devRoot}/<workspace>/<repo name>` |
 | `--repo`      | yes (set) | Repository slug, `owner/repo` |
 
-`set` fetches the repo before it returns, and reports any `error`. `get` returns `configured`, `workspace`, `repo`, `path`, `cloned`, the number of shared `jobs`, `last_refresh_at` and the last `error`. `clear` stops this machine from showing or firing shared jobs; the repo and other machines are untouched.
+`set` fetches the repo before it returns, and reports any `error`. `get` returns `configured`, `workspace`, `repo`, `path`, `cloned`, `remote_url` (the clone's `origin`, without credentials), the number of shared `jobs`, `last_refresh_at` and the last `error`. Every operator should see the same `remote_url`. A fork each means two separate sets of shared jobs. Anyone who can push to that remote can add or change a shared job, and it runs on every operator's machine. Choose a repo whose writers you'd trust with that. `clear` stops this machine from showing or firing shared jobs; the repo and other machines are untouched.
 
 #### `crow job share | unshare`
 
@@ -761,7 +761,7 @@ crow job unshare --id <job-uuid>
 | `--id`        | yes      | Job UUID |
 | `--time-zone` | no (share) | IANA zone for the schedule; defaults to the job's own, else this machine's |
 
-`share` publishes a local job to the shared repo and removes it from this machine's config. If it already ran here in the current period, that period counts as claimed. `unshare` removes a shared job from the repo for everyone and keeps it here as a local job. Its last shared run becomes its `lastRunAt`. Names are unique across local and shared jobs.
+`share` publishes a local job to the shared repo and removes it from this machine's config. It runs next at its first scheduled time after the share, so a job that already ran today doesn't run again today. `unshare` removes a shared job from the repo for everyone and keeps it here as a local job. Its last shared run becomes its `lastRunAt`. Names are unique across local and shared jobs.
 
 Every shared edit (`add --shared`, `edit`, `enable`, `disable`, `delete`, `duplicate`, `share`, `unshare`) is a compare-and-swap push to the shared repo. It fails with an error, and changes nothing, when the repo can't be reached.
 

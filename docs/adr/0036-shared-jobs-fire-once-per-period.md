@@ -30,9 +30,17 @@ Questions 2 and 4 have the same answer whatever the store is, so they're settled
 **A period key replaces `lastRunAt`.** A shared job is due when its current period has no claim. Each machine computes the key from the definition alone, so both get the same key:
 
 - `dailyAt(hour, minute, weekdays)`: the calendar date of the scheduled fire in the job's time zone, for example `d2026-12-08`. The key is the date rather than the instant, so moving the time from 09:00 to 09:30 doesn't open a second period that day.
-- `interval(seconds)`: `i<n>`, where `n = floor((now − createdAt) / seconds)` and `n ≥ 1`.
+- `interval(seconds)`: `i<from>-<n>`, where `from` is the job's `periodsFrom` in Unix seconds, `n = floor((now − periodsFrom) / seconds)` and `n ≥ 1`.
 
 A period runs from its scheduled fire to the next one.
+
+**Periods count from `periodsFrom`, and a schedule edit moves it.** `periodsFrom` is set when a definition enters the shared repo, by `job add --shared` or `job share`. Any later edit to the schedule or its time zone moves it to the time of that edit, and always forward, even from a machine whose clock is behind. So:
+
+- Creating, sharing or rescheduling a job never fires it on the spot. The first period opens at the first scheduled time after `periodsFrom`.
+- An interval edit starts a new grid, and the new keys carry the new `periodsFrom`, so they never repeat a key the old schedule claimed. For example, an hourly job created at T0 and changed to every 2 h at T0+20.5h runs next at T0+22.5h, under a new key. It neither goes silent until the old index catches up nor reopens a period that was already run.
+- A daily key is still the date, so a day that already ran stays run, whatever time it is moved to.
+
+**A shared interval job runs on a fixed grid.** A local interval job fires N seconds after its last run. A shared one fires at `periodsFrom + n × seconds`, whichever machine ran the last period, so sharing a local interval job changes when it runs.
 
 **Every shared job has an explicit time zone.** `dailyAt` uses `Calendar.current` today, which is the zone of whichever machine fires it. A shared job stores an IANA `timeZone`, defaulting to its creator's, so 09:00 is the same instant on both machines.
 
@@ -49,9 +57,9 @@ A period runs from its scheduled fire to the next one.
 #### Option A: a git ref in a repo both operators push to
 
 - **Where the definitions live.** Each machine's `config.json` names one shared repo (`sharedJobs: {workspace, repo}`), and Crow uses that local clone's `origin`. The definitions are one `jobs.json` file, sorted and pretty-printed so it diffs well, in the tree of the commit at `refs/crow/jobs`.
-- **How an edit reaches the other machine.** An edit is a compare-and-swap push: `git push --force-with-lease=refs/crow/jobs:<sha-read> origin <new>:refs/crow/jobs`. If that push loses a race, Crow refetches, reapplies the edit and pushes again. Each daemon runs `git ls-remote origin 'refs/crow/*'` every few minutes and fetches when the sha has moved.
+- **How an edit reaches the other machine.** An edit is a compare-and-swap push: `git push --force-with-lease=refs/crow/jobs:<sha-read> origin <new>:refs/crow/jobs`. If that push loses a race, Crow refetches, reapplies the edit and pushes again. Each daemon fetches `refs/crow/*` every two minutes and after each of its own edits.
 - **The lease.** To claim period P of job J, a machine creates `refs/crow/runs/<J>/<P>` with `git push --force-with-lease=refs/crow/runs/<J>/<P>: origin <commit>:refs/crow/runs/<J>/<P>`. An empty expected value means the ref must not already exist (git-push(1)), and the server checks the old value under its ref lock. So when two machines push at the same moment, exactly one succeeds.
-- **History.** The claim commit has no parent and carries trailers: `Crow-Machine:`, `Crow-Operator:` and `Crow-Claimed-At:`. "Last run by X at T" comes from the newest run ref for J. The machine that wins a claim also prunes run refs older than a set number of periods.
+- **History.** The claim commit has no parent and carries trailers: `Crow-Machine:`, `Crow-Operator:` and `Crow-Claimed-At:`. "Last run by X at T" is the job's most recent claim. The machine that wins a claim prunes the job's older claim refs. A claim ref must outlive any chance of its period coming round again, or a second machine could create it anew and win the same period, so pruning ranks claims by when they were made, never by key. It always keeps the claim just won, the newest 30, and every daily claim from the last three days.
 - **Why refs outside `refs/heads` and `refs/tags`.** These refs don't appear in the branch list. They don't trigger `on: push` CI or tag-driven release workflows, and they don't run into branch protection on `main`.
 
 Easier:
@@ -63,7 +71,7 @@ Easier:
 
 Harder:
 
-- The design depends on the git host accepting refs outside `refs/heads` and `refs/tags`. On a host that refuses them, a claim reports the refusal and nothing fires.
+- The design depends on the git host accepting refs outside `refs/heads` and `refs/tags`. On a host that refuses them, an edit or a claim reports the refusal, and nothing fires.
 - Each claim is a network round trip of a few seconds.
 - Run history is thin: who claimed the period and when, with no outcome recorded.
 - Shared jobs are visible only through Crow or `git ls-remote`.
@@ -78,7 +86,7 @@ Harder:
 This option needs Corveil changes, which go in a separate Corveil PR, as #1607's Shape asks:
 
 - the `crow_job` kind and its manifest;
-- the trigger vocabulary. Corveil has daily, weekly, and intervals of 5 min to 24 h ([Corveil ADR 0013](https://github.com/corveil/corveil/blob/main/docs/adr/0013-action-interval-schedules.md)). Crow allows weekday sets and intervals from 1 s, and a shared job needs an explicit time zone;
+- the trigger vocabulary. Corveil schedules daily, weekly, intervals of 5 min to 24 h ([Corveil ADR 0013](https://github.com/corveil/corveil/blob/main/docs/adr/0013-action-interval-schedules.md)) and 5-field cron ([corveil/corveil#2906](https://github.com/corveil/corveil/issues/2906)). Cron covers Crow's weekday sets, such as `0 9 * * 1,4`. The gaps are time zones and short intervals: Corveil's daily and cron schedules run in UTC, while a shared job needs its own time zone, and Crow allows intervals from 1 s;
 - OAuth scopes for the Crow connected app, which today has only `orgs.read` and `keys.provision`, so that it can read and write definitions and claim runs;
 - a staleness rule, so that a run queued while no machine was up isn't claimed a day late.
 
@@ -108,12 +116,17 @@ The definitions, and `<job>/<period>.lease` files created with `O_EXCL`, live in
 
 How it is built:
 
-- **The store is a seam.** `SharedJobStore` (CrowEngine) has `load`, `loadLocal`, `update` (compare-and-swap, retried up to five times) and `claim`, which returns won, lost-to-holder, or unreachable. `GitSharedJobStore` is the production store. `InMemorySharedJobStore` backs tests. Option B could replace the git store later without touching the scheduler.
+- **The store is a seam.** `SharedJobStore` (CrowEngine) has `load`, `loadLocal`, `update` (compare-and-swap, retried up to five times), `claim` (won, lost-to-holder, or unreachable) and `remoteDescription`. `GitSharedJobStore` is the production store. `InMemorySharedJobStore` backs tests. Option B could replace the git store later without touching the scheduler.
 - **Definitions never enter `config.json`.** `SharedJobsService` holds the last fetch of `refs/crow/*` and refetches every two minutes and after every edit. A whole-config web Settings save therefore can't write a stale copy of another operator's edit back. Every shared edit is pushed before it is reported, and fails, changing nothing, if the repo can't be reached.
 - **The scheduler claims, then launches.** On each 30 s tick, an enabled shared job whose current period isn't yet settled on this machine is claimed. Only the winner launches it. A lost period is remembered so the machine doesn't push again. An unreachable store backs off for two minutes. A machine whose config lacks the job's workspace never claims, so it can't spend a period on a launch that can't work. A manual `crow job run` claims no period.
-- **Sharing doesn't double-run.** `job share` claims the current period when the job already ran in it on this machine. `job unshare` keeps the last claim as the local `lastRunAt`.
-- **Surface** ([ADR 0016](./0016-cli-control-plane-parity.md)): `job add --shared [--time-zone]`, `job edit --time-zone`, `job share`, `job unshare` and `job shared-repo get|set|clear`. The existing `job-*` verbs act on shared ids too. `job list` and `job get` add `shared`, `time_zone`, `last_run_at`, `last_run_by`, `last_run_machine` and `last_run_period`. Settings → Jobs shows a Shared jobs group with the same data and the share, unshare, enable, run and delete actions.
-- **Hygiene.** Every push uses `--no-verify` and runs with `GIT_TERMINAL_PROMPT=0` and a 60 s timeout. The machine that wins a claim prunes that job's claim refs beyond the newest 30.
+- **Sharing doesn't double-run.** A job's periods count from the moment it is shared, so a job that already ran today on this machine waits for its next scheduled time. There's no claim to make, and so no gap between publishing and claiming for a tick to fall into. `job unshare` keeps the last claim as the local `lastRunAt`.
+- **Every edit says who made it.** The shared store, never the caller, stamps each new or changed definition with a `sharedRecord`: `periodsFrom`, plus `editedBy` (the operator's git `user.name`), `editedOn` (the machine) and `editedAt`. The definitions commit is authored by the operator and names the jobs it changed, so `git log refs/crow/jobs` is the edit history.
+- **Both machines should see one store.** Each machine uses its own clone's `origin`, so an operator working from a fork would silently get a separate set of shared jobs. `job shared-repo get` and Settings → Jobs show the remote URL, with any credentials removed, so the operators can check they match. Nothing enforces it.
+- **Surface** ([ADR 0016](./0016-cli-control-plane-parity.md)): `job add --shared [--time-zone]`, `job edit --time-zone`, `job share`, `job unshare` and `job shared-repo get|set|clear`. The existing `job-*` verbs act on shared ids too. `job list` and `job get` add `shared`, `time_zone`, `last_run_at`, `last_run_by`, `last_run_machine`, `last_run_period`, `edited_by`, `edited_on`, `edited_at` and `periods_from`. Settings → Jobs shows a Shared jobs group with the same data and the share, unshare, enable, run and delete actions.
+- **Hygiene.**
+  - Every push uses `--no-verify` and runs with `GIT_TERMINAL_PROMPT=0`.
+  - Each git command gets at most 30 s, and a whole edit or claim at most 40 s, retries included, so it finishes inside the CLI's 90 s wait.
+  - When the host rejects an edit's push, Crow refetches. If `refs/crow/jobs` moved, another machine published first, and the edit is reapplied. If it didn't move, the host refused the ref. That is reported as a refusal and not retried.
 
 ## Consequences
 
@@ -121,6 +134,13 @@ How it is built:
 - Shared jobs fail closed. A machine that is offline or cut off from the git remote doesn't fire them, and its local jobs keep running.
 - A period whose launch fails after the claim is spent. Recovery is `crow job run`, not an automatic retry on the other machine. Run outcomes aren't recorded, only who claimed the period and when.
 - Crow now writes refs into a repo the operators choose, with their git credentials. The host has to accept the `refs/crow/*` namespace, and each operator needs push access.
+- **Push access to the shared repo is the power to run prompts on every participating machine.**
+  - The scheduler fires whatever definitions it fetches, in the repo each one names.
+  - Job sessions run in `--permission-mode auto` by default (`jobsAutoPermissionMode`).
+  - `refs/crow/*` sits outside branch protection and code review.
+
+  So any person, bot or token that can push to the shared repo can add or change a job, and it runs on every operator's machine. Choose a repo whose writers you would trust with that: in practice, the people who can already push code the operators run. The edit record and the commit author say who changed a job. But the editor's own Crow writes them, so they are a record, not proof. If this boundary turns out to be too wide, the next step is to hold back a new or changed definition until each operator has approved it on their machine.
+- A schedule edit restarts the job's periods at the edit. The job waits for its first new scheduled time, so at most one run is skipped, and none is repeated.
 - Every shared edit and every claim is a network round trip of a second or two. Edits ride the `/rpc` config lane, so a slow push briefly holds up other settings writes. `job share` and `job unshare` are laned per job instead.
 - Local jobs are untouched: no new fields are written for them beyond the `shared: false` key, the due test is unchanged, and `crow job list` lists exactly the local jobs when no shared repo is set.
 - The race tests run two `JobScheduler`s against one in-memory store, and against two clones of one bare repo in a temp directory ([ADR 0012](./0012-tests-never-touch-live-data.md)).

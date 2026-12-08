@@ -175,7 +175,7 @@ crow job duplicate --id <job-uuid>              → {"job":{...}}   the copy sta
 crow job add ... --shared [--time-zone America/New_York]   → publish to the shared jobs repo instead of config.json
 crow job share --id <job-uuid> [--time-zone ...]  → {"job":{...,"shared":true}}   moves a local job into the shared repo
 crow job unshare --id <job-uuid>                → {"job":{...}}   back to a local job on this machine only
-crow job shared-repo get                        → {configured, workspace, repo, path, cloned, jobs, last_refresh_at, error}
+crow job shared-repo get                        → {configured, workspace, repo, path, cloned, remote_url, jobs, last_refresh_at, error}
 crow job shared-repo set --workspace W --repo owner/repo
 crow job shared-repo clear                      → this machine stops showing/firing shared jobs
 ```
@@ -183,7 +183,7 @@ crow job shared-repo clear                      → this machine stops showing/f
 - `add` needs exactly one schedule (`--interval-seconds` **or** `--daily-at`) and at least one `--prompt`/`--prompt-file`. `--prompt` and `--prompt-file` are repeatable and sent in that order; `--prompt-file -` reads stdin (at most once).
 - On `edit`, any `--prompt` replaces the **whole** prompt list and any schedule flag replaces the **whole** schedule — so changing `--weekdays` means restating `--daily-at`. Use `enable`/`disable` instead of `edit` to toggle enabled.
 - `job run` can take a while on first run (it may clone the repo); the run continues in the app even if the CLI stops waiting.
-- **Shared jobs** (CROW-1607, ADR 0036): one definition every operator sees, fired by exactly one machine per period (the date for `--daily-at`, each whole interval for `--interval-seconds`). They live in the shared repo's `refs/crow/*`, not `config.json`. `list`/`get` show them after local jobs with `"shared":true` and `last_run_at` / `last_run_by` / `last_run_machine` from the newest claim. Every shared edit pushes to the repo and errors if it can't be reached. Local jobs behave exactly as before.
+- **Shared jobs** (CROW-1607, ADR 0036): one definition every operator sees, fired by exactly one machine per period (the date for `--daily-at`, each whole interval for `--interval-seconds`). They live in the shared repo's `refs/crow/*`, not `config.json`. `list`/`get` show them after local jobs with `"shared":true`, `last_run_at` / `last_run_by` / `last_run_machine` from the latest claim, and `edited_by` / `edited_on` / `edited_at`. Periods count from the share, then from each schedule edit, so neither fires a job on the spot. Anyone who can push to the shared repo can change what runs on every operator's machine. Every shared edit pushes to the repo and errors if it can't be reached. Local jobs behave exactly as before.
 
 ## Todo Commands
 
