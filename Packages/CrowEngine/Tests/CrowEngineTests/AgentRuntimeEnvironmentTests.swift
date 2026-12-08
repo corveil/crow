@@ -115,4 +115,136 @@ struct AgentRuntimeEnvironmentTests {
         #expect(env["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://localhost:9")
         #expect(env["ANTHROPIC_BASE_URL"] == nil && env["ANTHROPIC_CUSTOM_HEADERS"] == nil)
     }
+
+    // MARK: - The Claude process environment (crow#1616)
+
+    /// Everything a parent Claude Code session (or an Electron parent) exports.
+    static let parentSession: [String: String] = Dictionary(
+        uniqueKeysWithValues: AgentRuntimeEnvironment.parentSessionVariables.map { ($0, "parent") })
+
+    /// Reads only inside `dir`, so the machine's own managed settings can't
+    /// change a result.
+    static func reader(inside dir: String) -> (String) -> Data? {
+        { path in path.hasPrefix(dir) ? FileManager.default.contents(atPath: path) : nil }
+    }
+
+    static let defaultAccount = ClaudeAccounts.account(for: nil, in: [])
+    static func none(_ path: String) -> Data? { nil }
+
+    @Test("Every parent-session variable is removed, and ELECTRON_RUN_AS_NODE with them")
+    func stripList() {
+        let names = AgentRuntimeEnvironment.parentSessionVariables
+        for name in [
+            "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+            "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+            "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_DESKTOP_APP_VERSION", "CLAUDE_EFFORT", "CLAUDE_PID",
+            "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_CHILD_NOTES_DIR", "ELECTRON_RUN_AS_NODE",
+        ] {
+            #expect(names.contains(name), "\(name)")
+        }
+        #expect(!names.contains("CLAUDE_CODE_ENTRYPOINT"))
+        #expect(!names.contains("CLAUDE_CONFIG_DIR"))
+        var base = Self.parentSession
+        base["PATH"] = "/usr/bin"
+        let env = AgentRuntimeEnvironment.claudeProcessEnvironment(
+            account: Self.defaultAccount, base: base, home: "/Users/op", readFile: Self.none)
+        for name in names { #expect(env[name] == nil, "\(name)") }
+        #expect(env["PATH"] == "/usr/bin")
+        // The runtime child's builder starts from the same environment.
+        let runner = AgentRuntimeEnvironment.build(
+            sessionID: Self.session, base: base, telemetryPort: nil, gateway: nil,
+            home: "/Users/op", readFile: Self.none)
+        for name in names { #expect(runner[name] == nil, "\(name)") }
+        #expect(runner["CLAUDE_CODE_ENTRYPOINT"] == "crow")
+    }
+
+    @Test("The entrypoint is crow, replacing a parent session's")
+    func entrypointDefault() {
+        let env = AgentRuntimeEnvironment.claudeProcessEnvironment(
+            account: Self.defaultAccount, base: ["CLAUDE_CODE_ENTRYPOINT": "cli"], home: "/Users/op",
+            readFile: Self.none)
+        #expect(env["CLAUDE_CODE_ENTRYPOINT"] == "crow")
+    }
+
+    @Test("env.CLAUDE_CODE_ENTRYPOINT in the account's settings.json wins; bad files are skipped")
+    func entrypointFromSettings() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("crow-1616-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let settings = dir.appendingPathComponent("settings.json")
+        let account = ClaudeAccount(id: "dir-test", configDir: dir.path, workspaces: ["W"])
+
+        try Data(#"{"env":{"CLAUDE_CODE_ENTRYPOINT":"my-entry","ANTHROPIC_API_KEY":"sk-test"}}"#.utf8)
+            .write(to: settings)
+        let env = AgentRuntimeEnvironment.claudeProcessEnvironment(
+            account: account, base: [:], home: "/Users/op", readFile: Self.reader(inside: dir.path))
+        #expect(env["CLAUDE_CODE_ENTRYPOINT"] == "my-entry")
+        // Only that one key is read: nothing else from the env block leaks in.
+        #expect(env["ANTHROPIC_API_KEY"] == nil)
+
+        for bad in ["not json", #"{"env":{"CLAUDE_CODE_ENTRYPOINT":7}}"#, #"{"env":"x"}"#, "{}"] {
+            try Data(bad.utf8).write(to: settings)
+            let env = AgentRuntimeEnvironment.claudeProcessEnvironment(
+                account: account, base: [:], home: "/Users/op", readFile: Self.reader(inside: dir.path))
+            #expect(env["CLAUDE_CODE_ENTRYPOINT"] == "crow", "\(bad)")
+        }
+
+        // The default account reads <login CLAUDE_CONFIG_DIR or ~/.claude>/settings.json.
+        try Data(#"{"env":{"CLAUDE_CODE_ENTRYPOINT":"from-home"}}"#.utf8).write(to: settings)
+        let viaLogin = AgentRuntimeEnvironment.claudeProcessEnvironment(
+            account: Self.defaultAccount, base: ["CLAUDE_CONFIG_DIR": dir.path], home: "/nowhere",
+            readFile: Self.reader(inside: dir.path))
+        #expect(viaLogin["CLAUDE_CODE_ENTRYPOINT"] == "from-home")
+    }
+
+    @Test("Managed settings come after the user's, so they win")
+    func managedSettingsWin() {
+        let user = "/cfg/settings.json"
+        let managed = AgentRuntimeEnvironment.managedSettingsPath
+        #expect(AgentRuntimeEnvironment.claudeSettingsPaths(configDir: "/cfg") == [user, managed])
+        let files: [String: String] = [
+            user: #"{"env":{"CLAUDE_CODE_ENTRYPOINT":"user"}}"#,
+            managed: #"{"env":{"CLAUDE_CODE_ENTRYPOINT":"managed"}}"#,
+        ]
+        let read: (String) -> Data? = { files[$0].map { Data($0.utf8) } }
+        #expect(AgentRuntimeEnvironment.settingsEntrypoint(paths: [user, managed], readFile: read) == "managed")
+        #expect(AgentRuntimeEnvironment.settingsEntrypoint(paths: [user, "/missing"], readFile: read) == "user")
+        #expect(AgentRuntimeEnvironment.settingsEntrypoint(paths: [], readFile: read) == nil)
+    }
+
+    @Test("A non-default account sets CLAUDE_CONFIG_DIR and never HOME; the default leaves both alone")
+    func configDir() {
+        let base = ["HOME": "/Users/op", "CLAUDE_CONFIG_DIR": "/Users/op/.claude-login"]
+        let other = ClaudeAccount(id: "dir-x", configDir: "/Users/op/.claude-work", workspaces: ["Work"])
+        let env = AgentRuntimeEnvironment.claudeProcessEnvironment(
+            account: other, base: base, home: "/Users/op", readFile: Self.none)
+        #expect(env["CLAUDE_CONFIG_DIR"] == "/Users/op/.claude-work")
+        #expect(env["HOME"] == "/Users/op")
+
+        let dflt = AgentRuntimeEnvironment.claudeProcessEnvironment(
+            account: Self.defaultAccount, base: base, home: "/Users/op", readFile: Self.none)
+        #expect(dflt["CLAUDE_CONFIG_DIR"] == "/Users/op/.claude-login")
+        #expect(dflt["HOME"] == "/Users/op")
+
+        // The runtime child gets the account's dir too.
+        let runner = AgentRuntimeEnvironment.build(
+            sessionID: Self.session, base: base, telemetryPort: nil, gateway: nil, account: other,
+            home: "/Users/op", readFile: Self.none)
+        #expect(runner["CLAUDE_CONFIG_DIR"] == "/Users/op/.claude-work")
+        #expect(runner["HOME"] == "/Users/op")
+    }
+
+    @Test("A session in a workspace with its own CLAUDE_CONFIG_DIR runs as that account")
+    @MainActor
+    func sessionAccount() {
+        let session = Session(name: "w", kind: .work, agentKind: .claudeCode)
+        // No SessionService: no workspace claims the session, so the default account.
+        let workspaces = [WorkspaceInfo(name: "Work", sessionEnv: ["CLAUDE_CONFIG_DIR": "/Users/op/.claude-work"])]
+        let env = AgentRuntimeEnvironment.build(
+            session: session, sessionService: nil, telemetryPort: nil, base: ["HOME": "/Users/op"],
+            workspaces: workspaces)
+        #expect(env["CLAUDE_CONFIG_DIR"] == nil)
+        #expect(env["CLAUDE_CODE_ENTRYPOINT"] != nil)
+    }
 }

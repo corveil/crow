@@ -46,12 +46,14 @@ enum RPCHTTPHandler {
                     status: .badRequest)
             }
             let data = Data(buffer.readableBytesView)
-            guard let rpcRequest = try? JSONDecoder().decode(JSONRPCRequest.self, from: data) else {
+            guard let decoded = try? JSONDecoder().decode(JSONRPCRequest.self, from: data) else {
                 return jsonRPC(
                     .error(id: 0, code: RPCErrorCode.parseError, message: "Malformed JSON-RPC request"),
                     status: .badRequest)
             }
 
+            // A remote browser can't reach the Claude CLI's localhost callback (crow#1616).
+            let rpcRequest = localDirect ? decoded : ClaudeAuthRPC.forRemotePeer(decoded)
             if !localDirect, let deny = RPCWebSocketHandler.localOnlyDenial(
                 for: rpcRequest, devRoot: devRoot
             ) {

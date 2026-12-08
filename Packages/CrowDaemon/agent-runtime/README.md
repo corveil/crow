@@ -22,7 +22,17 @@ The options match the terminal agent (the `claude_code` prompt; user, project an
 - **Node 18.14.0 or newer** on the host. Crow does not ship Node; `crowd` checks the version at startup (`crow agents runtime-status`).
 - **The operator's own Claude Code.** `crowd` always passes `--claude` (from the Claude agent's resolved binary, so `defaults.binaries` applies). The SDK is installed with `--omit=optional`, so it has no `claude` of its own.
 - **Sign-in** is whatever that `claude` already uses: an SDK session runs under the same login as a terminal session (see ADR 0035).
-- **Environment.** `crowd` builds the child's environment with `AgentRuntimeEnvironment` (CrowEngine): the login-shell environment, `CROW_SESSION_ID` and `CROW_ARTIFACTS_DIR`, the OTEL variables when Crow's receiver is up, and the workspace gateway rule that the terminal launch applies. Gateway header values never enter the environment; Claude Code reads them from the worktree's `.claude/settings.local.json`.
+- **Environment.** `crowd` builds the child's environment with `AgentRuntimeEnvironment` (CrowEngine). It starts from `claudeProcessEnvironment(account:)` (crow#1616): the login-shell environment without a parent Claude Code session's variables, `CLAUDE_CODE_ENTRYPOINT=crow` unless Claude's settings set it, and `CLAUDE_CONFIG_DIR` for a workspace's own Claude account (never `HOME`). Then `CROW_SESSION_ID` and `CROW_ARTIFACTS_DIR`, the OTEL variables when Crow's receiver is up, and the workspace gateway rule that the terminal launch applies. Gateway header values never enter the environment; Claude Code reads them from the worktree's `.claude/settings.local.json`. The sidecar strips the same parent-session list again (`INHERITED_SESSION_VARS`; a Swift test keeps the two equal).
+
+## Probe mode
+
+`node agent-runtime.mjs --probe --claude <path>` (crow#1616) tells `crowd` which Claude account an environment signs in as, for `crow agents auth-status` and Settings → Integrations. It writes `hello`, then one line, and exits:
+
+```json
+{"type":"probe","ok":true,"account":{"email":…,"organization":…,"subscription_type":…,"token_source":…,"api_key_source":…,"api_provider":…},"usage":{"rate_limits_available":true,"rate_limits":{…}}|null}
+```
+
+It runs one isolated `query()`: `persistSession: false`, user / project / local settings with `disableAllHooks`, no tools (`allowedTools: []`), no MCP servers (`mcpServers: {}`, and `strictMcpConfig` unless a managed MCP config exists, which forbids it), the child's stderr ignored, and `ENABLE_CLAUDEAI_MCP_SERVERS=false`, `CLAUDE_CODE_AUTO_CONNECT_IDE=0`, `CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL=1` and `MISE_OFFLINE=1` in its environment. The prompt never yields, so no message is sent and no model request is made. It reads `initializationResult().account`, then, only if the query has the SDK's experimental usage method, its plan rate limits (`skipBehaviors: true`, 4 s limit). The whole probe stops after 25 s (`{"ok":false,"error":…}`).
 
 ## Build
 
@@ -53,7 +63,7 @@ Then turn on Chat view (`crow ui set --chat-view true`), open a Claude work sess
 
 ## Tests
 
-- `npm ci --no-audit --no-fund --omit=optional && npm test` here runs `bridge.test.mjs`: the bridge against a fake `query()` (streaming, approval, question, deny, interrupt and errors), and the real `sidecar.mjs` for its `hello` line. No network. CI runs it on Node 22 and on Node 18.14.
+- `npm ci --no-audit --no-fund --omit=optional && npm test` here runs `bridge.test.mjs`: the bridge against a fake `query()` (streaming, approval, question, deny, interrupt and errors), probe mode's isolated options, environment, usage and deadline, and the real `sidecar.mjs` for its `hello` line. No network. CI runs it on Node 22 and on Node 18.14.
 - `bash scripts/build-agent-runtime_test.sh` tests the build script's licence and Mach-O checks.
 - `swift test --package-path Packages/CrowDaemon --filter AgentRuntimeBundle` tests how `crowd` finds the bundle and checks the handshake.
 - `swift test --package-path Packages/CrowDaemon --filter AgentSDKSpike` runs `crowd`'s half of the spike (a fake launcher, plus `/bin/sh` standing in for node).

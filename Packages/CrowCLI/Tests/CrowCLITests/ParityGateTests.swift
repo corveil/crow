@@ -339,6 +339,10 @@ struct ParityGateTests {
         // `-status` isn't `get-`/`list-` shaped, so the heuristic presumes a
         // write (crow#1615).
         "agent-runtime-status",
+        // `claude-auth-status` reports each Claude account's sign-in — a read;
+        // `refresh` reruns the check but mutates nothing — but `-status` isn't
+        // `get-`/`list-` shaped, so the heuristic presumes a write (crow#1616).
+        "claude-auth-status",
     ]
 
     /// `isWrite` is hand-set per row, deliberately, because a `get-`/`list-`
@@ -377,6 +381,12 @@ struct ParityGateTests {
         // Manager answering a work session's question) is possible later.
         "answer-question",
         "batch-start-review",
+        // crow#1616: Claude sign-in for SDK sessions. The CLI path is Claude
+        // Code's own `claude auth login` / `logout`, which these run unmodified.
+        "claude-auth-login-cancel",
+        "claude-auth-login-code",
+        "claude-auth-login-start",
+        "claude-auth-logout",
         // CROW-1524: the Agent SDK chat spike (ADR 0033), behind an env flag.
         // Deleted with the spike, or given a verb by the follow-up epic.
         "sdk-chat-input",

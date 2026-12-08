@@ -37,9 +37,11 @@ public struct Agents: ParsableCommand {
         The SDK runtime flag (experimental, off by default) decides whether new \
         sessions run their agent in a terminal or on the Agent SDK: \
         --sdk-runtime turns it on or off, --work-runtime picks the runtime for \
-        new coding sessions while it is on.
+        new coding sessions while it is on. `crow agents runtime-status` says \
+        whether this host can run it, and `crow agents auth-status` which \
+        Claude account its sessions run as.
         """,
-        subcommands: [AgentsList.self, AgentsSet.self, AgentsRuntimeStatus.self]
+        subcommands: [AgentsList.self, AgentsSet.self, AgentsRuntimeStatus.self, AgentsAuthStatus.self]
     )
 
     public init() {}
@@ -101,6 +103,41 @@ public struct AgentsRuntimeStatus: ParsableCommand {
         let params: [String: JSONValue] = refresh ? ["refresh": .bool(true)] : [:]
         // node --version (5 s) and claude --version (20 s) run in parallel.
         printJSON(try rpc("agent-runtime-status", params: params, timeoutSeconds: 45))
+    }
+}
+
+public struct AgentsAuthStatus: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "auth-status",
+        abstract: "Show which Claude account Agent SDK sessions run as, and whether it is signed in",
+        discussion: """
+        One row per Claude account: `default` (the login shell's \
+        CLAUDE_CONFIG_DIR, or ~/.claude), plus one per distinct \
+        CLAUDE_CONFIG_DIR a workspace sets in its sessionEnv. Rows are named \
+        after their workspaces, never paths. Each has `signed_in`, `method` \
+        (subscription, api_key, bedrock, custom_endpoint or null), `label` \
+        (e.g. "Claude Max Subscription"), `email` and plan `usage` (null when \
+        unavailable).
+
+        crowd runs `claude auth status --json` and asks the Agent SDK \
+        runtime's probe for the account; it never reads a credential. Answers \
+        are cached for a minute. --refresh checks again now (up to a minute).
+
+        To sign in or out, run `claude auth login` / `claude auth logout` (with \
+        the account's CLAUDE_CONFIG_DIR), or use Settings → Integrations → \
+        Claude Code.
+        """
+    )
+
+    @Flag(name: .long, help: "Check again now instead of answering from the cache")
+    var refresh = false
+
+    public init() {}
+
+    public func run() throws {
+        let params: [String: JSONValue] = refresh ? ["refresh": .bool(true)] : [:]
+        // Per account, in parallel: `claude auth status` (30 s) then the probe (35 s).
+        printJSON(try rpc("claude-auth-status", params: params, timeoutSeconds: 90))
     }
 }
 
