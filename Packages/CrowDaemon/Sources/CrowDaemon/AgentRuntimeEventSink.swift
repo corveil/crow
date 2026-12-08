@@ -22,8 +22,12 @@ struct AgentRuntimeStoredEvent: Sendable, Equatable {
 /// runner only after `store` returns, so an event is never lost between
 /// them: a crowd that dies first gets it again on reconnect, after the last
 /// one the sink reports it stored.
+///
+/// `store` throws when the event wasn't stored. crowd then acks nothing
+/// more on that connection and reconnects, and the runner resends from the
+/// last stored event; a dead runner's journal is kept until it is stored.
 protocol AgentRuntimeEventSink: Sendable {
-    func store(_ event: AgentRuntimeStoredEvent) async
+    func store(_ event: AgentRuntimeStoredEvent) async throws
     /// The id of the last event stored from this runner, nil when none.
     func lastStoredEventID(session: UUID, runnerID: String) async -> String?
 }

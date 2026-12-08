@@ -90,6 +90,8 @@ struct AgentRuntimeSupervisorTests {
         /// Exit with this status right after answering `start`.
         var crashAfterStart: Int32?
         var failing: [String: String] = [:]
+        /// Commands a wedged runner takes in and never answers or acts on.
+        var silent: Set<String> = []
         var onExit: (@Sendable (Int32) -> Void)?
 
         // What happened.
@@ -159,6 +161,7 @@ struct AgentRuntimeSupervisorTests {
                 if done { finish(0, clean: true) }
                 return
             }
+            if silent.contains(type) { lock.unlock(); return }
             let id = frame["command_id"]?.stringValue
             if type == "start" { started = true }
             let failure = failing[type]
@@ -429,6 +432,45 @@ struct AgentRuntimeSupervisorTests {
         }
     }
 
+    /// A sink whose writes fail on demand, or wait until released.
+    actor TestSink: AgentRuntimeEventSink {
+        struct WriteFailed: Error {}
+        let inner = InMemoryAgentRuntimeEventSink()
+        private var failures: [String: Int] = [:]
+        private var failEverything = false
+        private var held: Set<String> = []
+        private var releases: [String: CheckedContinuation<Void, Never>] = [:]
+        private(set) var attempts: [String] = []
+
+        func fail(_ eventID: String, times: Int = 1) { failures[eventID] = times }
+        func failAll(_ on: Bool) { failEverything = on }
+        func hold(_ eventID: String) { held.insert(eventID) }
+        func isHolding(_ eventID: String) -> Bool { releases[eventID] != nil }
+        func release(_ eventID: String) {
+            held.remove(eventID)
+            releases.removeValue(forKey: eventID)?.resume()
+        }
+
+        func store(_ event: AgentRuntimeStoredEvent) async throws {
+            attempts.append(event.eventID)
+            if failEverything { throw WriteFailed() }
+            if let left = failures[event.eventID], left > 0 {
+                failures[event.eventID] = left - 1
+                throw WriteFailed()
+            }
+            if held.contains(event.eventID) {
+                await withCheckedContinuation { releases[event.eventID] = $0 }
+            }
+            await inner.store(event)
+        }
+
+        func lastStoredEventID(session: UUID, runnerID: String) async -> String? {
+            await inner.lastStoredEventID(session: session, runnerID: runnerID)
+        }
+
+        func events(session: UUID) async -> [AgentRuntimeStoredEvent] { await inner.events(session: session) }
+    }
+
     // MARK: - Fixture
 
     struct Fixture {
@@ -468,11 +510,15 @@ struct AgentRuntimeSupervisorTests {
             backoffMin: .milliseconds(10), backoffMax: .milliseconds(40), poll: .milliseconds(10),
             crashWindow: 600, crashLimit: 3, reaperInterval: .seconds(3600))
 
-        func supervisor(tools: Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError>? = nil) -> AgentRuntimeSupervisor {
+        func supervisor(
+            tools: Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError>? = nil,
+            sink: (any AgentRuntimeEventSink)? = nil,
+            timing: AgentRuntimeSupervisor.Timing = Self.timing
+        ) -> AgentRuntimeSupervisor {
             let result = tools ?? .success(self.tools)
             return AgentRuntimeSupervisor(
-                directory: directory, host: FakeHost(world: world), sink: sink, sessions: sessions.port,
-                tools: { result }, timing: Self.timing, crowdVersion: "test", log: { _ in })
+                directory: directory, host: FakeHost(world: world), sink: sink ?? self.sink, sessions: sessions.port,
+                tools: { result }, timing: timing, crowdVersion: "test", log: { _ in })
         }
 
         func cleanUp() { try? FileManager.default.removeItem(at: root) }
@@ -740,6 +786,105 @@ struct AgentRuntimeSupervisorTests {
         #expect(!exists(f.directory.recordPath(session.id)))
     }
 
+    @Test("a failed store is never acked: crowd reconnects and the runner resends it")
+    func failedStoreIsResent() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let sink = TestSink()
+        let supervisor = f.supervisor(sink: sink)
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        // Three times in a row: each failure costs one connection.
+        await sink.fail("\(runner.runnerID):2", times: 3)
+        runner.emit(f.event("turn.started"))
+        runner.emit(f.event("item.upserted", ["item_id": .string("a")]))
+        runner.emit(f.event("turn.completed"))
+
+        #expect(await Self.eventually { runner.snapshot { $0.acked } == 3 })
+        #expect(await sink.events(session: session.id).map(\.runnerSeq) == [1, 2, 3])
+        #expect(runner.snapshot { $0.connections } == 4, "each reconnect fetched the resend")
+        #expect(await sink.attempts.filter { $0 == "\(runner.runnerID):2" }.count == 4)
+        #expect(runner.frames("hello").last?["ack_through"]?.intValue == 1)
+        // No ack ever covered the failed event before it was stored.
+        let acks = runner.frames("ack").compactMap { $0["through"]?.intValue }
+        #expect(acks.first == 1)
+        #expect(supervisor.runnerInfo(session: session.id).state == .running)
+    }
+
+    @Test("a connection dropped while an event is being stored: it is stored once, and the rest follow in order")
+    func dropMidStoreStoresOnceInOrder() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let sink = TestSink()
+        let supervisor = f.supervisor(sink: sink)
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        let first = "\(runner.runnerID):1"
+        await sink.hold(first)
+        runner.emit(f.event("turn.started"))
+        #expect(await Self.eventually { await sink.isHolding(first) })
+        runner.drop()
+        runner.emit(f.event("turn.completed"))
+        await sink.release(first)
+
+        #expect(await Self.eventually { runner.snapshot { $0.acked } == 2 })
+        #expect(await sink.events(session: session.id).map(\.runnerSeq) == [1, 2])
+        #expect(await sink.attempts.filter { $0 == first }.count == 1)
+    }
+
+    @Test("a dead runner's journal the sink can't take is kept, then stored before the next runner starts")
+    func unstoredJournalIsKept() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let record = try f.record(session.id, pid: 99_999, startTime: 5)
+        let lines = [
+            #"{"runner_seq":1,"event_id":"\#(record.runnerID):1","event":{"type":"turn.started"}}"#,
+            #"{"runner_seq":2,"event_id":"\#(record.runnerID):2","event":{"type":"turn.completed"}}"#,
+        ]
+        try Data(lines.joined(separator: "\n").utf8).write(to: URL(fileURLWithPath: f.directory.journalPath(session.id)))
+        let sink = TestSink()
+        await sink.failAll(true)
+        let supervisor = f.supervisor(sink: sink)
+        await supervisor.bootstrap()
+        #expect(!exists(f.directory.recordPath(session.id)))
+        #expect(exists(f.directory.journalPath(session.id)), "kept for the next try")
+
+        // Still failing: start refuses rather than letting a new runner
+        // journal over the old events.
+        await #expect(throws: AgentRuntimeError.self) { try await supervisor.start(session: session.id) }
+        #expect(f.world.read { $0.launches.isEmpty })
+
+        await sink.failAll(false)
+        _ = try await supervisor.start(session: session.id)
+        let stored = await sink.events(session: session.id)
+        #expect(stored.prefix(2).map(\.eventID) == ["\(record.runnerID):1", "\(record.runnerID):2"])
+        #expect(f.world.read { $0.launches.count } == 1)
+    }
+
+    @Test("a start that adopts a runner before bootstrap reaches it isn't adopted twice")
+    func startBeforeBootstrapAdoptsOnce() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let first = f.supervisor()
+        _ = try await first.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        await first.detachAll()
+        #expect(await Self.eventually { !runner.isConnected })
+
+        let second = f.supervisor()
+        let info = try await second.start(session: session.id)
+        #expect(info.runnerID == runner.runnerID)
+        await second.bootstrap()
+        #expect(runner.snapshot { $0.connections } == 2)
+        try await second.interrupt(session: session.id, commandID: "i-1")
+        #expect(runner.frames("interrupt").count == 1)
+        #expect(f.world.read { $0.launches.count } == 1)
+    }
+
     @Test("a dead runner's files go, and its unacked journal is stored first")
     func staleRecordCleanup() async throws {
         let f = try Fixture()
@@ -900,6 +1045,31 @@ struct AgentRuntimeSupervisorTests {
         let supervisor = f.supervisor()
         _ = try await supervisor.start(session: session.id)
         try await supervisor.stop(session: session.id, reason: "stopped")
+        #expect(f.world.read { $0.signals.map(\.signal) } == [SIGTERM, SIGKILL])
+        #expect(!exists(f.directory.recordPath(session.id)))
+        #expect(supervisor.runnerInfo(session: session.id).state == .stopped)
+    }
+
+    @Test("stop on a runner that never answers shutdown still kills it within the stop window")
+    func stopDoesntWaitForAnUnansweredShutdown() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        f.world.configure = { runner in
+            runner.ignoresSigterm = true
+            runner.silent = ["shutdown"]
+        }
+        // A command timeout far past the stop window: stop must not wait on it.
+        var timing = Fixture.timing
+        timing.command = .seconds(30)
+        let supervisor = f.supervisor(timing: timing)
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        let began = ContinuousClock.now
+        try await supervisor.stop(session: session.id, reason: "stopped")
+        let took = ContinuousClock.now - began
+        #expect(took < .seconds(5), "stop took \(took)")
+        #expect(runner.frames("shutdown").count == 1)
         #expect(f.world.read { $0.signals.map(\.signal) } == [SIGTERM, SIGKILL])
         #expect(!exists(f.directory.recordPath(session.id)))
         #expect(supervisor.runnerInfo(session: session.id).state == .stopped)

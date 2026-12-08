@@ -317,7 +317,7 @@ final class UnixAgentRunnerConnection: AgentRunnerConnection, @unchecked Sendabl
         }
         guard rc == 0 else {
             let why = String(cString: strerror(errno))
-            sysClose(fd)
+            _ = sysClose(fd)
             throw AgentRunnerHostError.connect("Can't connect to \(path): \(why)")
         }
         let connection = UnixAgentRunnerConnection(fd: fd)
@@ -346,7 +346,7 @@ final class UnixAgentRunnerConnection: AgentRunnerConnection, @unchecked Sendabl
             if splitter.pendingByteCount > Self.maxLineBytes { self?.close() }
         }
         source.setCancelHandler {
-            sysClose(fd)
+            _ = sysClose(fd)
             continuation.finish()
         }
         self.source = source
@@ -379,6 +379,7 @@ final class UnixAgentRunnerConnection: AgentRunnerConnection, @unchecked Sendabl
         guard closed.set() else { return }
         // Wakes the read source, whose cancel handler closes the descriptor.
         shutdown(fd, Int32(SHUT_RDWR))
-        queue.async { [source] in source?.cancel() }
+        // Through `self`: Linux's Dispatch doesn't mark its sources Sendable.
+        queue.async { self.source?.cancel() }
     }
 }

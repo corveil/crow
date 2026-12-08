@@ -105,6 +105,17 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// The highest `runner_seq` whose store started, and whose store returned.
         var reserved = 0
         var stored = 0
+        /// Woken whenever a store finishes, stored or failed.
+        var storeWaiters: [CheckedContinuation<Void, Never>] = []
+        /// A connection whose store failed: the rest of its events are
+        /// dropped unacked, and the runner resends them after a reconnect.
+        var failedEpoch = -1
+        /// Stores failed in a row; reconnects back off by it, so a sink that
+        /// keeps failing isn't retried ten times a second.
+        var storeFailures = 0
+        /// Which `reconnect` owns `reconnecting`, so a finished one never
+        /// clears a newer one's.
+        var reconnectGeneration = 0
         var pending: [String: Pending] = [:]
         var reconnecting: Task<Void, Never>?
         /// A start or reattach is connecting: a dropped attempt is its to retry.
@@ -308,8 +319,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             unlink(directory.socketPath(id))
         }
         for id in directory.sessionsWith(ext: "journal") where orphaned(id) {
-            await drainJournal(id, runnerID: nil, after: 0)
-            if orphaned(id) { unlink(directory.journalPath(id)) }
+            if await drainJournal(id, runnerID: nil, after: 0), orphaned(id) { unlink(directory.journalPath(id)) }
         }
         for id in directory.sessionsWith(ext: "log") where byID[id] == nil && orphaned(id) {
             directory.removeLog(id)
@@ -460,6 +470,15 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         } catch {
             throw AgentRuntimeError.refused(error.localizedDescription)
         }
+        // Events a previous runner left that the sink couldn't take yet: a new
+        // runner journals to the same file, so they are stored first.
+        if FileManager.default.fileExists(atPath: directory.journalPath(id)) {
+            guard await drainJournal(id, runnerID: nil, after: 0) else {
+                throw AgentRuntimeError.unavailable(
+                    "Crow couldn't store the events session \(session.name)'s previous runner left. Try again.")
+            }
+            unlink(directory.journalPath(id))
+        }
         guard let cwd = await sessions.prepareLaunch(id) else {
             throw AgentRuntimeError.refused("Session \(session.name) has no worktree to run in.")
         }
@@ -583,6 +602,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             directory.removeRunnerFiles(id)
             return
         }
+        // A `start` that ran first already took this session over, or replaced
+        // the runner this scan found.
+        if slots[id] != nil { return }
+        guard directory.readRecord(id)?.runnerID == record.runnerID else { return }
         guard let slot = await adopt(id, record: record) else { return }
         if let why = Self.retireReason(session) {
             log("agent runner for \(id.uuidString): \(why); stopping it")
@@ -602,8 +625,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             guard host.isAlive(pid), let started = host.startTime(pid),
                   record.processStartTime == nil || record.processStartTime == started else {
                 log("agent runner for \(id.uuidString): pid \(pid) is gone or reused; clearing its files")
-                await drainJournal(id, runnerID: record.runnerID, after: 0)
-                directory.removeRunnerFiles(id)
+                let drained = await drainJournal(id, runnerID: record.runnerID, after: 0)
+                directory.removeRunnerFiles(id, keepJournal: !drained)
                 return nil
             }
         }
@@ -753,6 +776,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             for pending in slot.pending.values { try? slot.connection?.send(pending.frame) }
             publish(slot)
         case "event":
+            guard slot.failedEpoch != epoch else { return }
             await storeEvent(slot, frame, epoch: epoch)
         case "result":
             guard let id = frame["command_id"]?.stringValue, let pending = slot.pending.removeValue(forKey: id) else { return }
@@ -772,17 +796,44 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private func storeEvent(_ slot: Slot, _ frame: [String: JSONValue], epoch: Int) async {
         guard let seq = frame["runner_seq"]?.intValue, let eventID = frame["event_id"]?.stringValue,
               let event = frame["event"] else { return }
+        // The last connection may still be storing this one. Wait for it, so
+        // stores stay in order and no ack covers an event not yet stored.
+        while seq > slot.stored, seq <= slot.reserved {
+            await withCheckedContinuation { slot.storeWaiters.append($0) }
+        }
         if seq > slot.reserved {
             slot.reserved = seq
-            await sink.store(AgentRuntimeStoredEvent(
-                sessionID: slot.session, eventID: eventID, runnerID: slot.record.runnerID, runnerSeq: seq, event: event))
+            do {
+                try await sink.store(AgentRuntimeStoredEvent(
+                    sessionID: slot.session, eventID: eventID, runnerID: slot.record.runnerID, runnerSeq: seq, event: event))
+            } catch {
+                // Nothing past `stored` is acked. Reconnecting makes the
+                // runner resend from there.
+                slot.reserved = slot.stored
+                slot.storeFailures += 1
+                wakeStoreWaiters(slot)
+                log("agent runner for \(slot.session.uuidString): event \(eventID) wasn't stored "
+                    + "(\(error.localizedDescription)); reconnecting to get it again")
+                if slot.epoch == epoch {
+                    slot.failedEpoch = epoch
+                    slot.connection?.close()
+                }
+                return
+            }
             slot.stored = max(slot.stored, seq)
+            slot.storeFailures = 0
+            wakeStoreWaiters(slot)
             await observe(slot, event)
-        } else if seq > slot.stored {
-            // Still being stored from the last connection; its ack comes later.
-            return
         }
-        if slot.epoch == epoch { try? slot.connection?.send(["type": .string("ack"), "through": .int(slot.stored)]) }
+        if slot.epoch == epoch, slot.failedEpoch != epoch {
+            try? slot.connection?.send(["type": .string("ack"), "through": .int(slot.stored)])
+        }
+    }
+
+    private func wakeStoreWaiters(_ slot: Slot) {
+        let waiters = slot.storeWaiters
+        slot.storeWaiters = []
+        for waiter in waiters { waiter.resume() }
     }
 
     /// What crowd tracks from the events: the conversation id, the turn,
@@ -857,20 +908,25 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         let id = slot.session
         let token = slot.token
         let (low, high) = (timing.backoffMin, timing.backoffMax)
-        slot.reconnecting = Task { [weak self] in
-            var delay = low
+        var first = low
+        for _ in 0..<min(slot.storeFailures, 16) { first = min(first * 2, high) }
+        slot.reconnectGeneration += 1
+        let generation = slot.reconnectGeneration
+        slot.reconnecting = Task { [weak self, first] in
+            var delay = first
             while !Task.isCancelled {
                 try? await Task.sleep(for: delay)
-                guard let self, await self.reconnectOnce(id, token: token) else { break }
+                guard let self, await self.reconnectOnce(id, token: token, generation: generation) else { break }
                 delay = min(delay * 2, high)
             }
-            await self?.reconnectEnded(id, token: token)
+            await self?.reconnectEnded(id, token: token, generation: generation)
         }
     }
 
     /// One attempt. True to try again.
-    private func reconnectOnce(_ id: UUID, token: UUID) async -> Bool {
-        guard let slot = slots[id], slot.token == token, !slot.exited, !detached else { return false }
+    private func reconnectOnce(_ id: UUID, token: UUID, generation: Int) async -> Bool {
+        guard let slot = slots[id], slot.token == token, slot.reconnectGeneration == generation,
+              !slot.exited, !detached else { return false }
         if slot.greeted { return false }
         if !slot.spawned, !processAlive(slot) {
             await handleExit(slot, status: nil)
@@ -887,13 +943,19 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             connection.close()
             return false
         }
+        // Closed again before this resumed (a store failed on the resend,
+        // say): its close found this reconnect still running, so try again.
+        guard slot.epoch == epoch, slot.connection != nil else { return true }
         if slot.state == .reconnecting { setState(slot, .running) }
         log("agent runner for \(id.uuidString) reconnected")
+        // Done now, not after the next hop: a close from here on must start
+        // a new reconnect.
+        slot.reconnecting = nil
         return false
     }
 
-    private func reconnectEnded(_ id: UUID, token: UUID) {
-        guard let slot = slots[id], slot.token == token else { return }
+    private func reconnectEnded(_ id: UUID, token: UUID, generation: Int) {
+        guard let slot = slots[id], slot.token == token, slot.reconnectGeneration == generation else { return }
         slot.reconnecting = nil
     }
 
@@ -980,9 +1042,13 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         slot.expectedExit = true
         slot.replaceAfterExit = false
         setState(slot, .stopping)
-        if slot.greeted {
-            let commandID = "shutdown-\(UUID().uuidString.lowercased())"
-            _ = try? await command(slot.session, "shutdown", ["reason": .string(reason), "when": .string("now")], commandID: commandID)
+        if slot.greeted, let connection = slot.connection {
+            // Not awaited: the stop budget runs from here whether or not a
+            // wedged runner ever answers.
+            try? connection.send([
+                "type": .string("shutdown"), "reason": .string(reason), "when": .string("now"),
+                "command_id": .string("shutdown-\(UUID().uuidString.lowercased())"),
+            ])
         } else if let pid = slot.record.pid {
             // Its SIGTERM handler runs the same shutdown.
             host.signalGroup(pid, SIGTERM)
@@ -1046,15 +1112,19 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         failPending(slot, "The SDK runtime exited.")
         resumeWelcomeWaiters(slot, epoch: nil)
 
+        // A store the last connection started finishes first.
+        while slot.reserved > slot.stored {
+            await withCheckedContinuation { slot.storeWaiters.append($0) }
+        }
         let after = max(slot.stored, await sink.lastStoredSeq(session: id, runnerID: slot.record.runnerID))
-        await drainJournal(id, runnerID: slot.record.runnerID, after: after, slot: slot)
+        let drained = await drainJournal(id, runnerID: slot.record.runnerID, after: after, slot: slot)
         let exitCode = status.flatMap(Self.exitCode)
         if !slot.sawEnded {
             let reason: AgentSessionEndReason = slot.expectedExit ? .stopped : .crashed
             await storeCrowdEvent(id, .sessionEnded(AgentRuntimeSessionEnded(reason: reason, exitCode: exitCode)))
         }
         if (directory.readRecord(id)?.runnerID ?? slot.record.runnerID) == slot.record.runnerID {
-            directory.removeRunnerFiles(id)
+            directory.removeRunnerFiles(id, keepJournal: !drained)
         }
         if slots[id] === slot {
             slots[id] = nil
@@ -1080,15 +1150,24 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     }
 
     /// Store a dead runner's unacked events (`runnerID` nil: a journal with
-    /// no record, whose event ids name their runner).
-    private func drainJournal(_ id: UUID, runnerID: String?, after: Int, slot: Slot? = nil) async {
+    /// no record, whose event ids name their runner). False when the sink
+    /// failed: the journal must then be kept.
+    @discardableResult
+    private func drainJournal(_ id: UUID, runnerID: String?, after: Int, slot: Slot? = nil) async -> Bool {
         let journal = directory.readJournal(id)
         var count = 0
+        defer { if count > 0 { log("agent runner for \(id.uuidString): stored \(count) event(s) from its journal") } }
         for entry in journal.entries where entry.runnerSeq > after {
             let runner = runnerID ?? String(entry.eventID.split(separator: ":").first ?? "")
             if runnerID == nil, entry.runnerSeq <= (await sink.lastStoredSeq(session: id, runnerID: runner)) { continue }
-            await sink.store(AgentRuntimeStoredEvent(
-                sessionID: id, eventID: entry.eventID, runnerID: runner, runnerSeq: entry.runnerSeq, event: entry.event))
+            do {
+                try await sink.store(AgentRuntimeStoredEvent(
+                    sessionID: id, eventID: entry.eventID, runnerID: runner, runnerSeq: entry.runnerSeq, event: entry.event))
+            } catch {
+                log("WARNING: agent runner for \(id.uuidString): its journal wasn't stored "
+                    + "(\(error.localizedDescription)); keeping it for the next try")
+                return false
+            }
             if let slot {
                 slot.reserved = max(slot.reserved, entry.runnerSeq)
                 slot.stored = max(slot.stored, entry.runnerSeq)
@@ -1096,16 +1175,20 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             }
             count += 1
         }
-        if count > 0 { log("agent runner for \(id.uuidString): stored \(count) event(s) from its journal") }
+        return true
     }
 
     private func storeCrowdEvent(_ id: UUID, _ body: AgentRuntimeEventBody) async {
         let event = AgentRuntimeEvent(sessionID: id, at: Self.timestamp(now()), body: body)
         guard let data = try? JSONEncoder().encode(event),
               let json = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
-        await sink.store(AgentRuntimeStoredEvent(
-            sessionID: id, eventID: "crowd:\(UUID().uuidString.lowercased())",
-            runnerID: AgentRuntimeStoredEvent.crowdRunnerID, runnerSeq: 0, event: json))
+        do {
+            try await sink.store(AgentRuntimeStoredEvent(
+                sessionID: id, eventID: "crowd:\(UUID().uuidString.lowercased())",
+                runnerID: AgentRuntimeStoredEvent.crowdRunnerID, runnerSeq: 0, event: json))
+        } catch {
+            log("WARNING: session \(id.uuidString): crowd's \(body.type.rawValue) event wasn't stored: \(error.localizedDescription)")
+        }
     }
 
     // MARK: - Crash loop

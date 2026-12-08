@@ -135,6 +135,8 @@ export function createRunner(deps) {
   let sdkSessionId = null;
   /** not_started | idle | running | interrupted */
   let turnState = 'not_started';
+  /** Counts turns started, so a late cleanup never ends a newer turn. */
+  let turnCount = 0;
   const pending = new Set();
   const queue = [];
   const results = new Map();
@@ -144,6 +146,10 @@ export function createRunner(deps) {
   let interruptEpoch = 0;
   /** The live `claude`: {child, pid, marker, sawInit, expected, tracker, pollTimer, stderrTail}. */
   let claude = null;
+  /** Set while a query crowd killed or closed is still ending: messages wait
+   *  for it, then go to a new query that resumes the conversation by id.
+   *  Sent into the dying query, they would be lost with it. */
+  let draining = null;
   let waiters = [];
   let orphanTimer = null;
 
@@ -247,7 +253,10 @@ export function createRunner(deps) {
     const was = turnState;
     if (was === next) return;
     turnState = next;
-    if (next === 'running') startPolling();
+    if (next === 'running') {
+      turnCount++;
+      startPolling();
+    }
     if (was === 'running') {
       stopPolling();
       capInterrupted = false;
@@ -256,6 +265,7 @@ export function createRunner(deps) {
   }
 
   function onIdle() {
+    if (draining) return;
     if (queue.length && !closing) {
       const problem = deliver(queue.shift());
       if (problem) publish(notice('error', 'queued_message_failed', 'A queued message could not be sent: ' + problem));
@@ -363,6 +373,20 @@ export function createRunner(deps) {
     return ok();
   }
 
+  /** Hold messages until `done` (the query being killed or closed) settles. */
+  function drain(done) {
+    if (!done) return;
+    const mark = {};
+    draining = mark;
+    const ended = () => {
+      if (draining !== mark) return;
+      draining = null;
+      wake();
+      if (!busy()) onIdle();
+    };
+    done.then(ended, ended);
+  }
+
   function message(frame) {
     if (!bridge) return fail('the runner has not been started');
     if (closing || exitWhenIdle) return fail('the runner is shutting down');
@@ -370,6 +394,10 @@ export function createRunner(deps) {
     if (!blocks) return fail('content required');
     const mode = frame.mode || 'start';
     if (!['start', 'steer', 'queue'].includes(mode)) return fail('mode must be start, steer or queue');
+    if (draining) {
+      queue.push(blocks);
+      return ok({ queued: queue.length });
+    }
     if (busy() && mode === 'start') return fail('a turn is running: steer or queue the message');
     if (busy() && mode === 'queue') {
       queue.push(blocks);
@@ -397,6 +425,7 @@ export function createRunner(deps) {
   function interrupt() {
     if (!bridge || !busy()) return ok({ idle: true });
     const epoch = ++interruptEpoch;
+    const turn = turnCount;
     bridge.handle({ op: 'interrupt' });
     (async () => {
       if (await waitFor(() => !busy(), timeouts.interrupt)) return;
@@ -404,9 +433,11 @@ export function createRunner(deps) {
       log('interrupt: the turn is still running; closing the query');
       if (claude) claude.expected = true;
       const done = bridge.done;
+      drain(done);
       bridge.close();
       if (await settles(done, timeouts.closeConfirm)) {
-        if (busy()) setTurn('idle');
+        // The interrupted turn, unless a held message has started the next.
+        if (busy() && turnCount === turn) setTurn('idle');
         return;
       }
       if (epoch !== interruptEpoch || closing) return;
@@ -420,6 +451,8 @@ export function createRunner(deps) {
   function forceStop() {
     interruptEpoch++;
     queue.length = 0;
+    // The query lives until the SDK sees its `claude` die.
+    if (bridge) drain(bridge.done);
     const rec = claude;
     if (busy() || rec) setTurn('interrupted');
     if (rec) {

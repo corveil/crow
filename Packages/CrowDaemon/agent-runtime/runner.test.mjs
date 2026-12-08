@@ -480,6 +480,61 @@ test('force stop kills claude\'s group (TERM, then KILL after 3 s) and marks the
   assert.equal(runner.state.turnState, 'running');
 });
 
+test('a message sent after force stop, before the old query ends, waits for it and goes to a new query', async () => {
+  const exits = [];
+  const spawnClaude = (opts, hooks) => {
+    exits.push(hooks.onExit);
+    return { child: { pid: 778 }, marker: 'm' };
+  };
+  const { runner, bridges, clock } = setup({ spawnClaude });
+  const c = await connect(runner);
+  await command(runner, c, START);
+  const bridge = bridges.made[0];
+  bridge.options.spawnClaudeCodeProcess({ command: '/bin/claude', args: [], cwd: '/w', env: {} });
+  await command(runner, c, { type: 'message', command_id: 'm1', text: 'go' });
+  bridge.emit({ kind: 'ready', sdk_session_id: 'conv-1' });
+  const dying = bridge.done;
+
+  await command(runner, c, { type: 'force_stop', command_id: 'f' });
+  // claude hasn't died yet, so the old query is still running.
+  const r = await command(runner, c, { type: 'message', command_id: 'm2', text: 'next' });
+  assert.equal(r.ok, true);
+  assert.equal(r.queued, 1);
+  assert.equal(bridge.commands.filter((x) => x.op === 'message').length, 1, 'not sent into the dying query');
+  assert.equal(bridge.done, dying);
+
+  await clock.advance(3_000);
+  exits[0](null, 'SIGKILL');
+  bridge.end();
+  await flush();
+  const sent = bridge.commands.filter((x) => x.op === 'message');
+  assert.equal(sent.length, 2, 'delivered once the old query ended');
+  assert.equal(sent[1].text, 'next');
+  assert.notEqual(bridge.done, dying, 'a new query took it');
+  assert.equal(runner.state.turnState, 'running');
+  assert.equal(runner.state.queued, 0);
+});
+
+test('a message sent while an escalated interrupt is closing the query waits for it to end', async () => {
+  const { runner, bridges, clock } = setup();
+  const c = await connect(runner);
+  await command(runner, c, START);
+  const bridge = bridges.made[0];
+  bridge.hang = true;
+  await command(runner, c, { type: 'message', command_id: 'm1', text: 'go' });
+  await command(runner, c, { type: 'interrupt', command_id: 'i' });
+  await clock.advance(10_000);
+  assert.equal(bridge.closed, 1, 'the interrupt escalated to closing the query');
+  const r = await command(runner, c, { type: 'message', command_id: 'm2', text: 'next', mode: 'start' });
+  assert.equal(r.ok, true);
+  assert.equal(r.queued, 1);
+  assert.equal(bridge.commands.filter((x) => x.op === 'message').length, 1);
+  bridge.end();
+  await flush();
+  assert.equal(bridge.commands.filter((x) => x.op === 'message').length, 2);
+  assert.equal(runner.state.turnState, 'running');
+});
+
 test('claude exiting before the conversation starts is reported as a start failure', async () => {
   let onExit;
   const spawnClaude = (opts, hooks) => {

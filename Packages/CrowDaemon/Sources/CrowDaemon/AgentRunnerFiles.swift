@@ -215,11 +215,12 @@ struct AgentRunnerDirectory: Sendable {
     }
 
     /// Remove a runner's socket, record and journal. The log stays for
-    /// diagnosis until the session itself is gone (`removeLog`).
-    func removeRunnerFiles(_ session: UUID) {
-        for path in [socketPath(session), recordPath(session), journalPath(session), recordPath(session) + ".tmp"] {
-            unlink(path)
-        }
+    /// diagnosis until the session itself is gone (`removeLog`). A journal
+    /// whose events couldn't be stored is kept for the next try.
+    func removeRunnerFiles(_ session: UUID, keepJournal: Bool = false) {
+        var paths = [socketPath(session), recordPath(session), recordPath(session) + ".tmp"]
+        if !keepJournal { paths.append(journalPath(session)) }
+        for path in paths { unlink(path) }
     }
 
     func removeLog(_ session: UUID) {
