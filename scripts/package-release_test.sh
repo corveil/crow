@@ -60,7 +60,9 @@ check_rc "missing CROW_VERSION" 1 package_release_main
 
 echo "lipo helpers"
 # A fake lipo so this suite runs on the Ubuntu shellcheck job (no Darwin toolchain).
-cat > "$TMP/lipo" <<'EOF'
+# Named `fake-lipo`, not `lipo`: macOS Parental Controls refuses an unsigned
+# script run under a real tool's name (CROW-1641).
+cat > "$TMP/fake-lipo" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [ "${1:-}" = "-archs" ]; then
@@ -83,8 +85,8 @@ fi
 echo "unexpected lipo argv: $*" >&2
 exit 2
 EOF
-chmod +x "$TMP/lipo"
-LIPO_BIN="$TMP/lipo"
+chmod +x "$TMP/fake-lipo"
+LIPO_BIN="$TMP/fake-lipo"
 
 mkdir -p "$TMP/work/.build/arm64-apple-macosx/release" \
   "$TMP/work/.build/x86_64-apple-macosx/release"
@@ -107,7 +109,7 @@ LIPO_BIN="$TMP/lipo-thin"
 check_rc "require_universal_archs missing x86_64" 1 require_universal_archs "$TMP/work/crow.fat"
 
 echo "copy_release_bundles"
-LIPO_BIN="$TMP/lipo"
+LIPO_BIN="$TMP/fake-lipo"
 mkdir -p "$TMP/work/.build/arm64-apple-macosx/release/CrowDaemon_CrowDaemon.bundle"
 printf 'ui\n' > "$TMP/work/.build/arm64-apple-macosx/release/CrowDaemon_CrowDaemon.bundle/index.html"
 mkdir -p "$TMP/work/dest"

@@ -18,9 +18,11 @@ struct CorveilCLITests {
         return path
     }
 
-    /// Write an executable shell script and return its path.
+    /// Write an executable shell script and return its path. Named
+    /// `fake-corveil`, not `corveil`: a script run under a real tool's name
+    /// trips macOS Parental Controls (CROW-1641).
     @discardableResult
-    private func makeScript(_ body: String, in dir: String, named: String = "corveil") throws -> String {
+    private func makeScript(_ body: String, in dir: String, named: String = "fake-corveil") throws -> String {
         let path = (dir as NSString).appendingPathComponent(named)
         try "#!/bin/sh\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)

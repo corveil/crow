@@ -95,16 +95,20 @@ case "$1" in
   *) exit 1 ;;
 esac
 SH
-# Fake jq, only for the version gate.
-mkdir -p "$TMP/jqbin"
-REAL_JQ=$(command -v jq)
-export REAL_JQ
-cat > "$TMP/jqbin/jq" <<'SH'
-#!/usr/bin/env bash
-if [[ "${1:-}" == "--version" && -n "${FAKE_JQ_VERSION:-}" ]]; then echo "$FAKE_JQ_VERSION"; exit 0; fi
-exec "$REAL_JQ" "$@"
-SH
-chmod +x "$TMP/fake-gh" "$TMP/fake-crow" "$TMP/jqbin/jq"
+# Fake jq, only for the version gate. `with_fake_jq bash …` runs the command
+# with `jq` as an exported function, not a script named `jq` on PATH: macOS
+# Parental Controls refuses an unsigned script run under a real tool's name
+# (CROW-1641).
+with_fake_jq() (
+  # shellcheck disable=SC2329  # called by the scripts under test, through export -f
+  jq() {
+    if [[ "${1:-}" == "--version" && -n "${FAKE_JQ_VERSION:-}" ]]; then echo "$FAKE_JQ_VERSION"; return 0; fi
+    command jq "$@"
+  }
+  export -f jq
+  "$@"
+)
+chmod +x "$TMP/fake-gh" "$TMP/fake-crow"
 export GH_BIN="$TMP/fake-gh" CROW_BIN="$TMP/fake-crow" CROW_CI_QUEUE_DIR="$TMP/queues"
 # Fixed clock, and no waiting inside advance.
 NOW=$(jq -n '"2026-10-23T11:00:00Z" | fromdateiso8601')
@@ -344,7 +348,7 @@ echo "status: fail closed"
 out=$(FAKE_CROW_FAIL=1 bash "$QUEUE_SH" status); rc=$?
 check "crow unreachable exits 2" "2" "$rc"
 contains "and names list-sessions" "$out" "crow list-sessions failed"
-out=$(PATH="$TMP/jqbin:$PATH" FAKE_JQ_VERSION="jq-1.5" bash "$QUEUE_SH" status); rc=$?
+out=$(FAKE_JQ_VERSION="jq-1.5" with_fake_jq bash "$QUEUE_SH" status); rc=$?
 check "jq older than 1.6 exits 2" "2" "$rc"
 contains "names the jq requirement" "$out" "jq 1.6 or newer is required"
 out=$(q status --repo nope); rc=$?

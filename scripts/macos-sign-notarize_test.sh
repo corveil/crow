@@ -141,13 +141,15 @@ unset APPLE_DEVELOPER_SIGNING_KEY_CERT RM_APPLE_DEVELOPER_SIGNING_KEY_CERT \
 check_rc "valid archive still fails without secrets or skip-signing" 1 \
   macos_sign_notarize_main --archive "$UNSIGNED_ARCHIVE"
 
-cat > "$TMP/bin/ditto" <<'SH'
+# Named `fake-ditto`, not `ditto`: macOS Parental Controls refuses an unsigned
+# script run under a real tool's name (CROW-1641).
+cat > "$TMP/bin/fake-ditto" <<'SH'
 #!/usr/bin/env bash
 dest="${!#}"
 printf 'fake-zip\n' > "$dest"
 SH
-chmod +x "$TMP/bin/ditto"
-DITTO_BIN="$TMP/bin/ditto"
+chmod +x "$TMP/bin/fake-ditto"
+DITTO_BIN="$TMP/bin/fake-ditto"
 
 cat > "$TMP/bin/codesign-fail" <<'SH'
 #!/usr/bin/env bash
@@ -202,13 +204,15 @@ printf 'x' > "$P12_PATH"
 printf 'x' > "$P8_PATH"
 touch "$KEYCHAIN_PATH"
 
-cat > "$TMP/bin/security" <<'SH'
+# Named `fake-security`, not `security`: macOS Parental Controls refuses an unsigned
+# script run under a real tool's name (CROW-1641).
+cat > "$TMP/bin/fake-security" <<'SH'
 #!/usr/bin/env bash
 echo "security $*" >> "${CROW_FAKE_LOG:?}"
 exit 0
 SH
-chmod +x "$TMP/bin/security"
-SECURITY_BIN="$TMP/bin/security"
+chmod +x "$TMP/bin/fake-security"
+SECURITY_BIN="$TMP/bin/fake-security"
 export CROW_FAKE_LOG="$TMP/security.log"
 : > "$CROW_FAKE_LOG"
 
@@ -226,13 +230,15 @@ echo "sign_tree (mocked codesign)"
 ENTITLEMENTS="$ROOT_DIR/Crow.entitlements"
 mkdir -p "$TMP/sign-tree"
 cp "$TMP/thin64" "$TMP/sign-tree/crow"
-cat > "$TMP/bin/codesign" <<'SH'
+# Named `fake-codesign`, not `codesign`: macOS Parental Controls refuses an unsigned
+# script run under a real tool's name (CROW-1641).
+cat > "$TMP/bin/fake-codesign" <<'SH'
 #!/usr/bin/env bash
 echo "codesign $*" >> "${CROW_FAKE_LOG:?}"
 exit 0
 SH
-chmod +x "$TMP/bin/codesign"
-CODESIGN_BIN="$TMP/bin/codesign"
+chmod +x "$TMP/bin/fake-codesign"
+CODESIGN_BIN="$TMP/bin/fake-codesign"
 KEYCHAIN_PATH="/tmp/crow-signing.keychain-db"
 export CROW_FAKE_LOG="$TMP/codesign.log"
 : > "$CROW_FAKE_LOG"

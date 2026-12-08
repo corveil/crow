@@ -26,17 +26,17 @@ contains() { # contains <description> <haystack> <needle>
   fi
 }
 
-# Fake `op` that resolves any reference to a fixed marker.
+# Fake `op` that resolves any reference to a fixed marker. It is a shell
+# function, not a script named `op` on PATH: macOS Parental Controls refuses
+# an unsigned script run under a real tool's name (CROW-1641). setup.sh is
+# sourced below, so its `op read` reaches this function.
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin"
-cat > "$TMP/bin/op" <<'OP'
-#!/usr/bin/env bash
-# fake `op read <ref>`
-echo "RESOLVED-SECRET-for-$2"
-OP
-chmod +x "$TMP/bin/op"
-export PATH="$TMP/bin:$PATH"
+op() { # fake `op read <ref>`
+  echo "RESOLVED-SECRET-for-$2"
+}
+export -f op
 
 # Synthetic devRoot + config.json.
 DEV_ROOT="$TMP/devroot"
