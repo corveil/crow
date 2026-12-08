@@ -1,6 +1,6 @@
 # 0001 — tmux as the sole terminal backend
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0035](./0035-sdk-runtime-for-claude-sessions.md) (SDK-runtime sessions have no agent pane)
 - **Date:** 2026-05-25
 - **Deciders:** Crow maintainers
 

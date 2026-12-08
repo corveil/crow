@@ -37,7 +37,7 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 
 | # | Title | Status | Date |
 |---|-------|--------|------|
-| 0001 | [tmux as the sole terminal backend](./0001-tmux-only-terminal-backend.md) | Accepted | 2026-05-25 |
+| 0001 | [tmux as the sole terminal backend](./0001-tmux-only-terminal-backend.md) | Accepted (amended by 0035) | 2026-05-25 |
 | 0002 | [Unix-socket CLI ↔ app architecture](./0002-unix-socket-cli-architecture.md) | Accepted | 2026-05-25 |
 | 0003 | [Worktree-per-task model](./0003-worktree-per-task-model.md) | Accepted | 2026-05-25 |
 | 0004 | [Manager session launches in auto-permission mode by default](./0004-manager-auto-permission-mode.md) | Accepted | 2026-05-25 |
@@ -69,5 +69,6 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0030 | [Codex routes through the workspace gateway, opt-in per gateway](./0030-codex-through-the-workspace-gateway.md) | Accepted | 2026-11-04 |
 | 0031 | [Observations are diagnosed in Crow before they become tickets](./0031-observations-are-diagnosed-before-they-become-tickets.md) | Accepted | 2026-11-09 |
 | 0032 | [The Manager context is a slim core; the CLI reference loads on demand](./0032-slim-manager-context-on-demand-cli-reference.md) | Accepted | 2026-11-11 |
-| 0033 | [Crow chat on the Claude Agent SDK runs in a TypeScript sidecar that crowd supervises](./0033-agent-sdk-chat-typescript-sidecar.md) | Proposed | 2026-11-25 |
+| 0033 | [Crow chat on the Claude Agent SDK runs in a TypeScript sidecar that crowd supervises](./0033-agent-sdk-chat-typescript-sidecar.md) | Superseded in part by 0035 | 2026-11-25 |
 | 0034 | [Terminals are bound to a tagged tmux window, not a window index](./0034-tagged-tmux-window-identity.md) | Accepted | 2026-12-01 |
+| 0035 | [Claude sessions can run on Crow's SDK runtime instead of a tmux pane](./0035-sdk-runtime-for-claude-sessions.md) | Accepted | 2026-12-08 |

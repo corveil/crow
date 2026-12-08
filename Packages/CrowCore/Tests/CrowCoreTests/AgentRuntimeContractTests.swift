@@ -1,0 +1,431 @@
+import Foundation
+import Testing
+@testable import CrowCore
+
+/// The SDK runtime's event contract (CROW-1613, ADR 0035) against its golden
+/// fixtures and `schema.json`, in `Fixtures/AgentRuntime/`. The sidecar's
+/// Node tests read the same files, so these tests keep the Swift types, the
+/// fixtures and the schema saying the same thing.
+@Suite struct AgentRuntimeContractTests {
+    /// One file per scenario, each an array of events in order.
+    static let scenarios = [
+        "text-only-turn",
+        "thinking-and-bash",
+        "edit-tool",
+        "todo-list",
+        "subagent",
+        "approval-always-allow",
+        "question-after-restart",
+        "interrupted-turn",
+        "usage-limit-failure",
+        "image-message",
+        "truncated-tool",
+        "unknown-event",
+    ]
+
+    static var fixtureDirectory: URL {
+        get throws {
+            let resources = try #require(Bundle.module.resourceURL)
+            return resources.appendingPathComponent("Fixtures/AgentRuntime", isDirectory: true)
+        }
+    }
+
+    static func fixture(_ name: String) throws -> Data {
+        try Data(contentsOf: try fixtureDirectory.appendingPathComponent("\(name).json"))
+    }
+
+    static func events(_ name: String) throws -> [AgentRuntimeEvent] {
+        try JSONDecoder().decode([AgentRuntimeEvent].self, from: fixture(name))
+    }
+
+    static func json(_ data: Data) throws -> AgentRuntimeJSON {
+        try JSONDecoder().decode(AgentRuntimeJSON.self, from: data)
+    }
+
+    static func json(_ text: String) throws -> AgentRuntimeJSON {
+        try json(Data(text.utf8))
+    }
+
+    /// Decodes `data` as `T`, encodes it again, and returns both as JSON
+    /// values, which compare objects by key, so key order never matters.
+    static func roundTrip<T: Codable>(
+        _ type: T.Type, _ data: Data
+    ) throws -> (value: T, original: AgentRuntimeJSON, reencoded: AgentRuntimeJSON) {
+        let value = try JSONDecoder().decode(T.self, from: data)
+        let reencoded = try JSONEncoder().encode(value)
+        return (value, try json(data), try json(reencoded))
+    }
+
+    // MARK: - Fixtures
+
+    @Test func fixtureFolderHoldsTheListedFiles() throws {
+        let names = try FileManager.default.contentsOfDirectory(atPath: Self.fixtureDirectory.path)
+            .filter { $0.hasSuffix(".json") }
+        let expected = Self.scenarios.map { "\($0).json" }
+            + ["capabilities-claude.json", "status-row.json", "schema.json"]
+        #expect(Set(names) == Set(expected))
+    }
+
+    @Test(arguments: AgentRuntimeContractTests.scenarios)
+    func scenarioDecodesAndReencodesToTheSameJSON(_ name: String) throws {
+        let result = try Self.roundTrip([AgentRuntimeEvent].self, Self.fixture(name))
+        #expect(!result.value.isEmpty)
+        guard case .array(let original) = result.original,
+              case .array(let reencoded) = result.reencoded else {
+            Issue.record("\(name) is not a JSON array")
+            return
+        }
+        #expect(original.count == reencoded.count)
+        // Event by event, so a failure names the event that changed.
+        for (index, (before, after)) in zip(original, reencoded).enumerated() {
+            #expect(before == after, "\(name) event \(index) changed in a round trip")
+        }
+    }
+
+    @Test(arguments: AgentRuntimeContractTests.scenarios)
+    func scenarioIsAWellFormedStream(_ name: String) throws {
+        let events = try Self.events(name)
+        let session = try #require(events.first?.sessionID)
+        var lastRunnerSeq: Int64 = 0
+        var lastAt = ""
+        for event in events {
+            #expect(event.v == AgentRuntimeProtocol.version)
+            #expect(event.sessionID == session)
+            #expect(event.at >= lastAt, "\(name): `at` went backwards at \(event.at)")
+            lastAt = event.at
+            if let runnerSeq = event.runnerSeq {
+                // Per runner: a new runner starts again at 1 with session.started.
+                if event.type == .sessionStarted, runnerSeq == 1 {
+                    lastRunnerSeq = 0
+                }
+                #expect(runnerSeq == lastRunnerSeq + 1, "\(name): runner_seq \(runnerSeq) after \(lastRunnerSeq)")
+                lastRunnerSeq = runnerSeq
+            }
+            switch event.body {
+            case .itemUpserted(let item):
+                #expect(item.itemID.hasPrefix("item:claude:"))
+                #expect(item.turnID.hasPrefix("turn:claude:"))
+                if item.kind == .toolCall {
+                    #expect(item.toolName != nil && item.toolKind != nil && item.input != nil)
+                }
+            case .itemDelta(let delta):
+                #expect(delta.itemID.hasPrefix("item:claude:"))
+            case .requestOpened(let request), .requestResolved(let request):
+                #expect(request.requestID.hasPrefix("request:claude:"))
+            case .turnStarted(let turn):
+                #expect(turn.turnID.hasPrefix("turn:claude:"))
+            case .turnCompleted(let turn):
+                #expect(turn.status.isTerminal)
+                #expect((turn.status == .failed) == (turn.failure != nil))
+            default:
+                break
+            }
+        }
+    }
+
+    @Test func scenariosCoverEveryEventTypeAndItemKind() throws {
+        var types = Set<AgentRuntimeEventType>()
+        var kinds = Set<AgentItemKind>()
+        for name in Self.scenarios {
+            for event in try Self.events(name) {
+                types.insert(event.type)
+                if case .itemUpserted(let item) = event.body { kinds.insert(item.kind) }
+            }
+        }
+        #expect(types.isSuperset(of: AgentRuntimeEventType.knownCases))
+        #expect(kinds == Set(AgentItemKind.knownCases))
+    }
+
+    @Test func statusRowFixtureRoundTrips() throws {
+        let result = try Self.roundTrip(AgentSessionStatus.self, Self.fixture("status-row"))
+        #expect(result.original == result.reencoded)
+        let row = result.value
+        #expect(row.runStatus == .waiting)
+        #expect(row.pendingRequest?.kind == .command)
+        #expect(row.pendingRequest?.responseCapability == .live(supportsFeedback: true))
+        #expect(row.lastErrorClass == .usageLimit)
+        #expect(row.runningSubagents == 0)
+    }
+
+    // MARK: - Unknown values
+
+    @Test func unknownEventTypeDecodesToUnknownAndRoundTrips() throws {
+        let events = try Self.events("unknown-event")
+        let unknown = try #require(events.first { !$0.type.isKnown })
+        guard case .unknown(let type, let raw) = unknown.body else {
+            Issue.record("expected .unknown, got \(unknown.body)")
+            return
+        }
+        #expect(type == "checkpoint.created")
+        #expect(raw["checkpoint_id"] == .string("cp_01"))
+        #expect(raw["note"] == .null)
+        #expect(unknown.seq != nil && unknown.sessionSeq != nil)
+
+        let reencoded = try Self.json(JSONEncoder().encode(unknown))
+        let original = try Self.json(Self.fixture("unknown-event"))
+        guard case .array(let all) = original else {
+            Issue.record("unknown-event.json is not an array")
+            return
+        }
+        #expect(all.contains(reencoded))
+    }
+
+    @Test func unknownEnumValuesDecodeToUnknownAndRoundTrip() throws {
+        let session = "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21"
+        let lines = [
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"item.upserted","payload":{"item_id":"item:claude:toolu_X","turn_id":"turn:claude:u1","kind":"proposed_plan","status":"paused","tool_kind":"notebook","delivery":"later","todos":[{"content":"a","status":"blocked"}]}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"turn.completed","payload":{"turn_id":"turn:claude:u1","status":"rolled_back","failure":{"class":"quota_exceeded","message":"m"},"usage":{"total_input_tokens":1,"output_tokens":2},"duration_ms":3}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"request.opened","payload":{"request_id":"request:claude:toolu_X","turn_id":"turn:claude:u1","kind":"auth_refresh","status":"superseded","response_capability":{"type":"deferred","until":"later"},"created_at":"2026-12-08T19:00:00.000Z","decision":"accept_once","offered_decisions":["accept","accept_once"]}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"session.ended","payload":{"reason":"upgraded"}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"notice","payload":{"level":"debug","code":"c","text":"t"}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"item.delta","payload":{"item_id":"item:claude:m#0","turn_id":"turn:claude:u1","stream":"plan","text":"x"}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"usage.updated","payload":{"rate_limits":[{"window":"daily","status":"throttled"}]}}"#,
+        ]
+        for line in lines {
+            let result = try Self.roundTrip(AgentRuntimeEvent.self, Data(line.utf8))
+            #expect(result.original == result.reencoded, "changed in a round trip: \(line)")
+        }
+
+        let item = try JSONDecoder().decode(AgentRuntimeEvent.self, from: Data(lines[0].utf8))
+        guard case .itemUpserted(let i) = item.body else { Issue.record("not an item"); return }
+        #expect(i.kind == .unknown("proposed_plan"))
+        #expect(i.status == .unknown("paused"))
+        #expect(i.toolKind == .unknown("notebook"))
+        #expect(i.delivery == .unknown("later"))
+        #expect(i.todos?.first?.status == .unknown("blocked"))
+        #expect(!i.kind.isKnown && !i.status.isKnown)
+
+        let turn = try JSONDecoder().decode(AgentRuntimeEvent.self, from: Data(lines[1].utf8))
+        guard case .turnCompleted(let t) = turn.body else { Issue.record("not a turn"); return }
+        #expect(t.status == .unknown("rolled_back"))
+        #expect(!t.status.isTerminal)
+        #expect(t.failure?.failureClass == .unknown("quota_exceeded"))
+
+        let request = try JSONDecoder().decode(AgentRuntimeEvent.self, from: Data(lines[2].utf8))
+        guard case .requestOpened(let r) = request.body else { Issue.record("not a request"); return }
+        #expect(r.kind == .unknown("auth_refresh"))
+        #expect(r.status == .unknown("superseded"))
+        #expect(r.decision == .unknown("accept_once"))
+        #expect(r.offeredDecisions == [.accept, .unknown("accept_once")])
+        #expect(r.responseCapability.type == .unknown("deferred"))
+        if case .unknown(_, let raw) = r.responseCapability {
+            #expect(raw["until"] == .string("later"))
+        } else {
+            Issue.record("expected an unknown response capability")
+        }
+
+        let ended = try JSONDecoder().decode(AgentRuntimeEvent.self, from: Data(lines[3].utf8))
+        #expect(ended.body == .sessionEnded(.init(reason: .unknown("upgraded"))))
+
+        let capabilities = #"{"turns":{"supports_interrupt":true,"supports_active_steering":true,"supports_queued_messages":true,"terminal_status_quality":"partial"},"streaming":{"streams_assistant_text":true,"streams_reasoning":true},"tools":{"exposes_tool_item_ids":true,"emits_tool_started":true,"emits_tool_completed":true,"emits_tool_output":true},"approvals":{"supports_command_approval":true,"supports_file_read_approval":true,"supports_file_change_approval":true,"approval_callbacks_are_live_only":true},"planning":{"emits_todo_list":true,"supports_structured_questions":true,"emits_proposed_plan":false},"subagents":{"supports_subagents":true,"emits_subagent_lifecycle":true},"input":{"images_as_content_blocks":true},"checkpointing":{"supported":false}}"#
+        let caps = try Self.roundTrip(AgentRuntimeCapabilities.self, Data(capabilities.utf8))
+        #expect(caps.value.turns.terminalStatusQuality == .unknown("partial"))
+        #expect(caps.original == caps.reencoded)
+
+        let harness = try JSONDecoder().decode(AgentRuntimeHarness.self, from: Data(#""codex""#.utf8))
+        #expect(harness == .unknown("codex"))
+    }
+
+    /// `unknown` is a real failure class, distinct from a class this build
+    /// does not know.
+    @Test func theUnknownFailureClassIsKnown() throws {
+        let decoded = try JSONDecoder().decode(AgentFailureClass.self, from: Data(#""unknown""#.utf8))
+        #expect(decoded == .unclassified)
+        #expect(decoded.isKnown)
+        #expect(String(decoding: try JSONEncoder().encode(decoded), as: UTF8.self) == #""unknown""#)
+    }
+
+    // MARK: - Optional and required fields
+
+    @Test func optionalFieldsMayBeMissing() throws {
+        let session = "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21"
+        let capabilities = String(decoding: try Self.fixture("capabilities-claude"), as: UTF8.self)
+        let lines = [
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"session.started","payload":{"conversation_id":"c","harness":"claude","capabilities":\#(capabilities)}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"session.ended","payload":{"reason":"stopped"}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"turn.started","payload":{"turn_id":"turn:claude:u1","status":"running"}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"turn.completed","payload":{"turn_id":"turn:claude:u1","status":"completed","usage":{"total_input_tokens":1,"output_tokens":2},"duration_ms":3}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"item.upserted","payload":{"item_id":"item:claude:m#0","turn_id":"turn:claude:u1","kind":"assistant_message","status":"running"}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"item.delta","payload":{"item_id":"item:claude:m#0","turn_id":"turn:claude:u1","stream":"text","text":"x"}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"request.opened","payload":{"request_id":"request:claude:t","turn_id":"turn:claude:u1","kind":"permission","status":"pending","response_capability":{"type":"live"},"created_at":"2026-12-08T19:00:00.000Z"}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"usage.updated","payload":{"rate_limits_available":false}}"#,
+            #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"notice","payload":{"level":"info","code":"compacted","text":"Conversation compacted."}}"#,
+        ]
+        for line in lines {
+            let result = try Self.roundTrip(AgentRuntimeEvent.self, Data(line.utf8))
+            // Absent stays absent: nothing is re-encoded as null.
+            #expect(result.original == result.reencoded, "changed in a round trip: \(line)")
+            #expect(result.value.runnerSeq == nil && result.value.seq == nil && result.value.sessionSeq == nil)
+        }
+
+        let started = try JSONDecoder().decode(AgentRuntimeEvent.self, from: Data(lines[0].utf8))
+        guard case .sessionStarted(let s) = started.body else { Issue.record("not session.started"); return }
+        #expect(s.model == nil && s.permissionMode == nil && s.cwd == nil)
+        #expect(s.harnessVersion == nil && s.sdkVersion == nil && s.apiKeySource == nil)
+
+        let item = try JSONDecoder().decode(AgentRuntimeEvent.self, from: Data(lines[4].utf8))
+        guard case .itemUpserted(let i) = item.body else { Issue.record("not an item"); return }
+        #expect(i.parentItemID == nil && i.text == nil && i.toolName == nil && i.input == nil)
+
+        let request = try JSONDecoder().decode(AgentRuntimeEvent.self, from: Data(lines[6].utf8))
+        guard case .requestOpened(let r) = request.body else { Issue.record("not a request"); return }
+        #expect(r.responseCapability == .live(supportsFeedback: nil))
+        #expect(r.itemID == nil && r.resolvedAt == nil && r.decision == nil && r.answers == nil)
+
+        let row = try JSONDecoder().decode(
+            AgentSessionStatus.self,
+            from: Data(#"{"session_id":"\#(session)","running_subagents":0}"#.utf8)
+        )
+        #expect(row == AgentSessionStatus(sessionID: try #require(UUID(uuidString: session))))
+    }
+
+    @Test func aMissingRequiredFieldThrows() {
+        let session = "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21"
+        let noKind = #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"item.upserted","payload":{"item_id":"item:claude:x","turn_id":"turn:claude:u1","status":"running"}}"#
+        let noPayload = #"{"v":1,"session_id":"\#(session)","at":"2026-12-08T19:00:00.000Z","type":"checkpoint.created"}"#
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(AgentRuntimeEvent.self, from: Data(noKind.utf8))
+        }
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(AgentRuntimeEvent.self, from: Data(noPayload.utf8))
+        }
+    }
+
+    @Test func jsonValuesKeepTheirType() throws {
+        let value = try Self.json(#"[true, 1, 1.5, "1", null, {"a": [false]}]"#)
+        #expect(value == .array([
+            .bool(true), .number(1), .number(1.5), .string("1"), .null,
+            .object(["a": .array([.bool(false)])]),
+        ]))
+    }
+
+    // MARK: - Ids
+
+    @Test func idsAreDeterministic() {
+        let toolUse = "toolu_01ApproveGit1"
+        let message = "msg_01TextOnlyA1"
+        let uuid = "6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+
+        #expect(AgentRuntimeID.item(native: toolUse) == "item:claude:toolu_01ApproveGit1")
+        #expect(AgentRuntimeID.item(native: uuid) == "item:claude:\(uuid)")
+        #expect(AgentRuntimeID.block(messageID: message, blockIndex: 2) == "item:claude:msg_01TextOnlyA1#2")
+        #expect(AgentRuntimeID.todoList(toolUseID: toolUse) == "item:claude:toolu_01ApproveGit1#todo_list")
+        #expect(AgentRuntimeID.turn(userMessageUUID: uuid) == "turn:claude:\(uuid)")
+        #expect(AgentRuntimeID.request(toolUseID: toolUse) == "request:claude:toolu_01ApproveGit1")
+
+        // Same input, same id, every time.
+        for _ in 0..<3 {
+            #expect(AgentRuntimeID.item(native: toolUse) == AgentRuntimeID.item(native: toolUse))
+            #expect(AgentRuntimeID.block(messageID: message, blockIndex: 0)
+                == AgentRuntimeID.block(messageID: message, blockIndex: 0))
+            #expect(AgentRuntimeID.turn(userMessageUUID: uuid) == AgentRuntimeID.turn(userMessageUUID: uuid))
+            #expect(AgentRuntimeID.request(toolUseID: toolUse) == AgentRuntimeID.request(toolUseID: toolUse))
+        }
+
+        // Different inputs never collide.
+        #expect(AgentRuntimeID.block(messageID: message, blockIndex: 0)
+            != AgentRuntimeID.block(messageID: message, blockIndex: 1))
+        #expect(AgentRuntimeID.item(native: toolUse) != AgentRuntimeID.todoList(toolUseID: toolUse))
+        #expect(AgentRuntimeID.item(native: uuid) != AgentRuntimeID.turn(userMessageUUID: uuid))
+        // Native ids are used as given: no case folding.
+        #expect(AgentRuntimeID.turn(userMessageUUID: uuid.uppercased()) != AgentRuntimeID.turn(userMessageUUID: uuid))
+        // The harness is part of every id.
+        #expect(AgentRuntimeID.item(native: toolUse, harness: .unknown("codex")) == "item:codex:toolu_01ApproveGit1")
+    }
+
+    @Test func fixtureIdsAreTheDerivedIds() throws {
+        // The approval scenario's ids are exactly what AgentRuntimeID builds.
+        let events = try Self.events("approval-always-allow")
+        let request = try #require(events.compactMap { event -> AgentRuntimeRequest? in
+            if case .requestOpened(let r) = event.body { return r } else { return nil }
+        }.first)
+        #expect(request.requestID == AgentRuntimeID.request(toolUseID: "toolu_01ApproveGit1"))
+        #expect(request.itemID == AgentRuntimeID.item(native: "toolu_01ApproveGit1"))
+        #expect(request.turnID == AgentRuntimeID.turn(userMessageUUID: "0a1b2c3d-5555-4a6b-8c7d-000000000006"))
+    }
+
+    // MARK: - Capabilities
+
+    @Test func claudeCapabilitiesEqualTheFixture() throws {
+        let data = try Self.fixture("capabilities-claude")
+        #expect(try JSONDecoder().decode(AgentRuntimeCapabilities.self, from: data) == .claude)
+        #expect(try Self.json(JSONEncoder().encode(AgentRuntimeCapabilities.claude)) == Self.json(data))
+    }
+
+    /// v1 defers plan cards and checkpoints; everything else is on.
+    @Test func claudeHasEverythingButPlanCardsAndCheckpoints() throws {
+        guard case .object(let groups) = try Self.json(JSONEncoder().encode(AgentRuntimeCapabilities.claude)) else {
+            Issue.record("capabilities are not an object")
+            return
+        }
+        var off: [String] = []
+        for (group, flags) in groups {
+            guard case .object(let fields) = flags else { continue }
+            for (field, value) in fields where value == .bool(false) {
+                off.append("\(group).\(field)")
+            }
+        }
+        #expect(off.sorted() == ["checkpointing.supported", "planning.emits_proposed_plan"])
+        #expect(AgentRuntimeCapabilities.claude.turns.terminalStatusQuality == .strong)
+    }
+
+    // MARK: - schema.json
+
+    /// Every open enum, by the `$defs` name `schema.json` lists it under.
+    static let enumsBySchemaName: [String: [String]] = [
+        "event_type": AgentRuntimeEventType.knownCases.map(\.rawValue),
+        "harness": AgentRuntimeHarness.knownCases.map(\.rawValue),
+        "session_end_reason": AgentSessionEndReason.knownCases.map(\.rawValue),
+        "notice_level": AgentNoticeLevel.knownCases.map(\.rawValue),
+        "rate_limit_status": AgentRateLimitStatus.knownCases.map(\.rawValue),
+        "run_status": AgentRunStatus.knownCases.map(\.rawValue),
+        "failure_class": AgentFailureClass.knownCases.map(\.rawValue),
+        "item_kind": AgentItemKind.knownCases.map(\.rawValue),
+        "item_status": AgentItemStatus.knownCases.map(\.rawValue),
+        "tool_kind": AgentToolKind.knownCases.map(\.rawValue),
+        "message_delivery": AgentMessageDelivery.knownCases.map(\.rawValue),
+        "todo_status": AgentTodoStatus.knownCases.map(\.rawValue),
+        "item_delta_stream": AgentItemDeltaStream.knownCases.map(\.rawValue),
+        "request_kind": AgentRequestKind.knownCases.map(\.rawValue),
+        "request_status": AgentRequestStatus.knownCases.map(\.rawValue),
+        "request_decision": AgentRequestDecision.knownCases.map(\.rawValue),
+        "response_capability_type": AgentResponseCapabilityType.knownCases.map(\.rawValue),
+        "terminal_status_quality": AgentTerminalStatusQuality.knownCases.map(\.rawValue),
+    ]
+
+    @Test func everyEnumMatchesTheSchema() throws {
+        let schema = try Self.json(Self.fixture("schema"))
+        #expect(schema["$schema"] == .string("https://json-schema.org/draft/2020-12/schema"))
+        guard case .object(let defs) = try #require(schema["$defs"]) else {
+            Issue.record("schema.json has no $defs object")
+            return
+        }
+        var schemaEnums: [String: [String]] = [:]
+        for (name, def) in defs {
+            guard case .array(let values) = def["enum"] else { continue }
+            schemaEnums[name] = values.compactMap(\.stringValue)
+        }
+        // No enum in the schema without a Swift twin, and the reverse.
+        #expect(Set(schemaEnums.keys) == Set(Self.enumsBySchemaName.keys))
+        for (name, swiftValues) in Self.enumsBySchemaName {
+            #expect(schemaEnums[name] == swiftValues, "\(name): schema and Swift differ")
+        }
+        // The response capability's object shapes use the same type names.
+        guard case .array(let shapes) = defs["response_capability"]?["oneOf"] else {
+            Issue.record("response_capability has no oneOf")
+            return
+        }
+        let shapeTypes = shapes.compactMap { $0["properties"]?["type"]?["const"]?.stringValue }
+        #expect(shapeTypes == AgentResponseCapabilityType.knownCases.map(\.rawValue))
+    }
+
+    @Test func schemaListsEveryEventTypesPayload() throws {
+        let schema = try Self.json(Self.fixture("schema"))
+        guard case .array(let rules) = schema["$defs"]?["event"]?["allOf"] else {
+            Issue.record("event has no allOf")
+            return
+        }
+        let typed = rules.compactMap { $0["if"]?["properties"]?["type"]?["const"]?.stringValue }
+        #expect(typed == AgentRuntimeEventType.knownCases.map(\.rawValue))
+    }
+}

@@ -1,6 +1,6 @@
 # 0033 — Crow chat on the Claude Agent SDK runs in a TypeScript sidecar that crowd supervises
 
-- **Status:** Proposed (spike behind `CROW_AGENT_SDK_SPIKE`, off by default)
+- **Status:** Superseded in part by [0035](./0035-sdk-runtime-for-claude-sessions.md) (process model, event store, flag, sign-in)
 - **Date:** 2026-11-25
 - **Deciders:** @dhilgaertner
 
