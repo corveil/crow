@@ -466,7 +466,7 @@ for f in skills/crow-backlog-brief/SKILL.md Resources/crow-backlog-brief-SKILL.m
         'write an interim result that starts with `Pending:`' \
         'B deferred --issue' \
         '/crow-backlog-brief {slug} check' \
-        'crow job add' \
+        'crow job add --name "Backlog brief ({slug})" --manager {manager_session_id}' \
         '`CronCreate`'
 done
 # shellcheck disable=SC2016

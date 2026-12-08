@@ -91,6 +91,10 @@ func makeLifecycleHandlers(
             return result
         }
     }
+    // The Manager sessions a job's `manager` param may name (CROW-1606).
+    let managerSessionIDs: @Sendable () async -> Set<UUID> = {
+        await MainActor.run { Set(appState.managerSessions.map(\.id)) }
+    }
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
     // type-checker solver budget (CROW-1134).
@@ -276,10 +280,22 @@ func makeLifecycleHandlers(
         "job-add": { params in
             try await mapRPCError {
                 let name = try JobRPC.decodeName(params["name"])
-                guard let workspace = params["workspace"]?.stringValue else {
-                    throw RPCError.invalidParams("workspace required")
+                // `manager` (CROW-1606) replaces `workspace` + `repo`: the job
+                // runs in a Manager and has no repo.
+                let managerRef = params["manager"]?.stringValue
+                let repo: String
+                if managerRef != nil {
+                    guard params["repo"] == nil, params["workspace"] == nil else {
+                        throw RPCError.invalidParams(
+                            "manager can't be combined with workspace or repo: a Manager job has no repo, and --manager names the workspace itself")
+                    }
+                    repo = ""
+                } else {
+                    guard params["workspace"]?.stringValue != nil else {
+                        throw RPCError.invalidParams("workspace required (or manager)")
+                    }
+                    repo = try JobRPC.validateRepoSlug(params["repo"]?.stringValue ?? "")
                 }
-                let repo = try JobRPC.validateRepoSlug(params["repo"]?.stringValue ?? "")
                 guard let scheduleValue = params["schedule"] else {
                     throw RPCError.invalidParams("schedule required")
                 }
@@ -290,11 +306,15 @@ func makeLifecycleHandlers(
                 let sharedNames = await sharedJobNames(sharedJobs)
 
                 if params["shared"]?.boolValue == true {
+                    // A shared job runs on whichever machine claims its
+                    // period, and a Manager belongs to one machine (CROW-1606).
+                    guard managerRef == nil else { throw RPCError.invalidParams(sharedManagerJobRefusal) }
                     // A shared job is published to the shared repo, never
                     // written to config.json (ADR 0036).
                     guard let sharedJobs, await sharedJobs.settings != nil else {
                         throw SharedJobStoreError.notConfigured
                     }
+                    let workspace = params["workspace"]?.stringValue ?? ""
                     let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
                     try validateJobWorkspace(workspace, config: config)
                     let localNames = config.jobs.map(\.name)
@@ -314,14 +334,24 @@ func makeLifecycleHandlers(
                     return ["job": json]
                 }
 
+                let managerIDs = await managerSessionIDs()
                 let job = try mutateConfig(devRoot: devRoot) { config -> JobConfig in
-                    try validateJobWorkspace(workspace, config: config)
+                    let workspace: String
+                    let target: JobTarget
+                    if let managerRef {
+                        (target, workspace) = try JobRPC.resolveManagerTarget(
+                            managerRef, managerSessionIDs: managerIDs, config: config)
+                    } else {
+                        workspace = params["workspace"]?.stringValue ?? ""
+                        try validateJobWorkspace(workspace, config: config)
+                        target = .repo
+                    }
                     if let error = JobConfig.validateName(name, existingNames: config.jobs.map(\.name) + sharedNames) {
                         throw RPCError.invalidParams(error)
                     }
                     let job = JobConfig(
                         name: name, workspace: workspace, repo: repo,
-                        prompts: prompts, schedule: schedule, enabled: enabled,
+                        prompts: prompts, schedule: schedule, enabled: enabled, target: target,
                         timeZone: timeZone)
                     config.jobs.append(job)
                     return job
@@ -334,9 +364,15 @@ func makeLifecycleHandlers(
                 let id = try jobIDParam(params)
                 let newSchedule = try params["schedule"].map { try JobRPC.decodeSchedule($0) }
                 let newPrompts = try params["prompts"].map { try JobRPC.decodePrompts($0) }
+                let managerRef = params["manager"]?.stringValue
+                if managerRef != nil, params["repo"] != nil || params["workspace"] != nil {
+                    throw RPCError.invalidParams(
+                        "manager can't be combined with workspace or repo: pass manager to make it a Manager job, or repo (and workspace) to make it a repo job")
+                }
                 let newTimeZone = try JobRPC.decodeTimeZone(params["time_zone"])
                 let edits = JobEdits(
-                    params: params, schedule: newSchedule, prompts: newPrompts, timeZone: newTimeZone)
+                    params: params, schedule: newSchedule, prompts: newPrompts, timeZone: newTimeZone,
+                    managerSessionIDs: managerRef == nil ? [] : await managerSessionIDs())
 
                 if let sharedJobs, await isSharedJob(sharedJobs, id: id) {
                     let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
@@ -494,6 +530,9 @@ private struct JobEdits: Sendable {
     let schedule: JobSchedule?
     let prompts: [String]?
     let timeZone: String?
+    /// The Manager sessions `manager` may name (CROW-1606); read only when
+    /// the edit passes `manager`.
+    let managerSessionIDs: Set<UUID>
 
     func apply(to job: inout JobConfig, otherNames: [String], config: AppConfig) throws {
         if params["name"] != nil {
@@ -505,18 +544,46 @@ private struct JobEdits: Sendable {
                 job.name = name
             }
         }
-        if let workspace = params["workspace"]?.stringValue {
+        // `manager` retargets the job to a Manager; `repo` makes it a repo job
+        // (again); a lone `workspace` moves a repo or fresh-Manager job.
+        if let managerRef = params["manager"]?.stringValue {
+            guard !job.shared else { throw RPCError.invalidParams(sharedManagerJobRefusal) }
+            (job.target, job.workspace) = try JobRPC.resolveManagerTarget(
+                managerRef, managerSessionIDs: managerSessionIDs, config: config)
+            job.repo = ""
+        } else if let repo = params["repo"]?.stringValue {
+            if let workspace = params["workspace"]?.stringValue {
+                try validateJobWorkspace(workspace, config: config)
+                job.workspace = workspace
+            } else if job.target.isManager {
+                // A Manager job becoming a repo job again needs a workspace:
+                // the one it names (a fresh-Manager job's), or one passed
+                // with it.
+                guard !job.workspace.isEmpty else {
+                    throw RPCError.invalidParams("workspace required to make this a repo job")
+                }
+                try validateJobWorkspace(job.workspace, config: config)
+            }
+            job.repo = try JobRPC.validateRepoSlug(repo)
+            job.target = .repo
+        } else if let workspace = params["workspace"]?.stringValue {
+            if case .manager = job.target {
+                throw RPCError.invalidParams(
+                    "This job runs in a Manager session, which has its own workspace. Pass manager to retarget it, or repo to make it a repo job.")
+            }
             try validateJobWorkspace(workspace, config: config)
             job.workspace = workspace
-        }
-        if let repo = params["repo"]?.stringValue {
-            job.repo = try JobRPC.validateRepoSlug(repo)
         }
         if let prompts { job.prompts = prompts }
         if let schedule { job.schedule = schedule }
         if let timeZone { job.timeZone = timeZone }
     }
 }
+
+/// Why a shared job can't target a Manager (CROW-1606 / CROW-1607).
+let sharedManagerJobRefusal =
+    "A shared job can't run in a Manager: it runs on whichever machine claims its period, "
+    + "and a Manager belongs to one machine. Keep the Manager job local, or share a repo job."
 
 /// Carries the new copy's id out of a `job-duplicate` store update.
 private final class UUIDBox: @unchecked Sendable {

@@ -4,7 +4,8 @@ import Foundation
 
 /// Parent command for scheduled-job management: `crow job <subcommand>`.
 ///
-/// Jobs are timed prompt-sets scoped to a repo (the Jobs sidebar feature).
+/// Jobs are timed prompt-sets that run in a repo worktree, or in a Manager
+/// (`--manager`, CROW-1606) with no repo at all.
 /// Every subcommand goes through the running app's RPC socket so mutations hit
 /// the app's live in-memory config — the scheduler and the Settings UI pick
 /// them up immediately, with no app restart.
@@ -64,6 +65,14 @@ public struct JobAdd: ParsableCommand {
         commandName: "add",
         abstract: "Create a job",
         discussion: """
+        A job runs in a repo (--workspace and --repo: each run makes a fresh \
+        worktree and session) or in a Manager (--manager: no repo, no worktree). \
+        --manager takes a Manager's session id, whose agent terminal gets the \
+        prompts once it is idle (a scheduled run waits for a busy Manager, then \
+        skips), or a workspace name, which opens a fresh Manager there each run. \
+        Those Managers stay open until you close them, so give such a job a \
+        schedule measured in hours or days.
+
         Prompts are sent in order: every --prompt first, then the contents of \
         every --prompt-file. Exactly one schedule is required: --interval-seconds \
         or --daily-at HH:MM (optionally restricted with --weekdays). --shared \
@@ -74,8 +83,12 @@ public struct JobAdd: ParsableCommand {
     )
 
     @Option(name: .long, help: "Job name (must be unique)") var name: String
-    @Option(name: .long, help: "Workspace name (folder under the dev root)") var workspace: String
-    @Option(name: .long, help: "Repository slug (owner/repo)") var repo: String
+    @Option(name: .long, help: "Workspace name (folder under the dev root); with --repo")
+    var workspace: String?
+    @Option(name: .long, help: "Repository slug (owner/repo); with --workspace")
+    var repo: String?
+    @Option(name: .long, help: "Run in a Manager instead of a repo: a Manager session id, or a workspace name for a fresh Manager each run")
+    var manager: String?
     @Option(name: .long, parsing: .singleValue, help: "Prompt text (repeatable; sent in order)")
     var prompt: [String] = []
     @Option(name: .customLong("prompt-file"), parsing: .singleValue,
@@ -99,7 +112,10 @@ public struct JobAdd: ParsableCommand {
     public func validate() throws {
         try validateJobName(name)
         if let timeZone { try validateTimeZone(timeZone) }
-        try validateRepoSlug(repo)
+        try JobTargetArgs.validateAdd(workspace: workspace, repo: repo, manager: manager)
+        if shared, manager != nil {
+            throw ValidationError("--shared can't be combined with --manager: a shared job runs on whichever machine claims its period, and a Manager belongs to one machine.")
+        }
         guard try JobScheduleArgs.scheduleJSON(
             intervalSeconds: intervalSeconds, dailyAt: dailyAt, weekdays: weekdays
         ) != nil else {
@@ -118,14 +134,19 @@ public struct JobAdd: ParsableCommand {
             intervalSeconds: intervalSeconds, dailyAt: dailyAt, weekdays: weekdays
         )!
         let prompts = try prompt + promptFile.map(JobScheduleArgs.readPromptText)
-        let result = try rpc("job-add", params: [
+        var params: [String: JSONValue] = [
             "name": .string(name),
-            "workspace": .string(workspace),
-            "repo": .string(repo),
             "prompts": .array(prompts.map { .string($0) }),
             "schedule": schedule,
             "enabled": .bool(!disabled),
-        ].merging(sharedParams) { $1 }, timeoutSeconds: 90)
+        ]
+        if let manager {
+            params["manager"] = .string(manager)
+        } else if let workspace, let repo {
+            params["workspace"] = .string(workspace)
+            params["repo"] = .string(repo)
+        }
+        let result = try rpc("job-add", params: params.merging(sharedParams) { $1 }, timeoutSeconds: 90)
         printJSON(result)
     }
 
@@ -145,7 +166,8 @@ public struct JobEdit: ParsableCommand {
         Only the provided flags change; everything else keeps its value. Any \
         --prompt/--prompt-file replaces the job's whole prompt list, and any \
         schedule flag replaces the whole schedule — so changing --weekdays \
-        requires restating --daily-at. Use enable/disable to toggle the \
+        requires restating --daily-at. --manager makes it a Manager job; \
+        --repo makes it a repo job again. Use enable/disable to toggle the \
         enabled flag. Editing a shared job publishes the change for every \
         machine; use share/unshare to move a job in or out of the shared repo.
         """
@@ -154,7 +176,9 @@ public struct JobEdit: ParsableCommand {
     @Option(name: .long, help: "Job UUID") var id: String
     @Option(name: .long, help: "New job name (must be unique)") var name: String?
     @Option(name: .long, help: "New workspace name") var workspace: String?
-    @Option(name: .long, help: "New repository slug (owner/repo)") var repo: String?
+    @Option(name: .long, help: "New repository slug (owner/repo); makes it a repo job") var repo: String?
+    @Option(name: .long, help: "Run in a Manager instead: a Manager session id, or a workspace name for a fresh Manager each run")
+    var manager: String?
     @Option(name: .long, parsing: .singleValue, help: "Replacement prompt text (repeatable; replaces all prompts)")
     var prompt: [String] = []
     @Option(name: .customLong("prompt-file"), parsing: .singleValue,
@@ -176,10 +200,11 @@ public struct JobEdit: ParsableCommand {
         if let name { try validateJobName(name) }
         if let timeZone { try validateTimeZone(timeZone) }
         if let repo { try validateRepoSlug(repo) }
+        try JobTargetArgs.validateEdit(workspace: workspace, repo: repo, manager: manager)
         _ = try JobScheduleArgs.scheduleJSON(
             intervalSeconds: intervalSeconds, dailyAt: dailyAt, weekdays: weekdays
         )
-        guard name != nil || workspace != nil || repo != nil
+        guard name != nil || workspace != nil || repo != nil || manager != nil
             || !prompt.isEmpty || !promptFile.isEmpty
             || intervalSeconds != nil || dailyAt != nil || timeZone != nil else {
             throw ValidationError("Nothing to edit — provide at least one field flag.")
@@ -194,6 +219,7 @@ public struct JobEdit: ParsableCommand {
         if let name { params["name"] = .string(name) }
         if let workspace { params["workspace"] = .string(workspace) }
         if let repo { params["repo"] = .string(repo) }
+        if let manager { params["manager"] = .string(manager) }
         if !prompt.isEmpty || !promptFile.isEmpty {
             let prompts = try prompt + promptFile.map(JobScheduleArgs.readPromptText)
             params["prompts"] = .array(prompts.map { .string($0) })
@@ -248,9 +274,10 @@ public struct JobRun: ParsableCommand {
         commandName: "run",
         abstract: "Run a job now, regardless of its schedule or enabled flag",
         discussion: """
-        Returns the launched session and terminal ids. The run continues in the \
-        app even if the CLI times out waiting (e.g. while a repo is cloned on \
-        demand).
+        Returns the launched session and terminal ids; for a Manager job, the \
+        Manager's. A Manager job doesn't wait for a busy Manager: it fails, and \
+        its run history records the skip. The run continues in the app even if \
+        the CLI times out waiting (e.g. while a repo is cloned on demand).
         """
     )
 
@@ -317,7 +344,8 @@ public struct JobShare: ParsableCommand {
         jobs repo, so every machine that uses the repo sees it and one of them \
         fires it per period. Its schedule is read in --time-zone, else its own \
         zone, else this machine's. If it already ran here in the current period, \
-        that period counts as run.
+        that period counts as run. A Manager job (--manager) can't be shared: \
+        its Manager is on this machine.
         """
     )
 
@@ -437,5 +465,37 @@ public struct JobSharedRepoClear: ParsableCommand {
 func validateTimeZone(_ identifier: String) throws {
     guard TimeZone(identifier: identifier) != nil else {
         throw ValidationError("Unknown time zone '\(identifier)'. Use an IANA name such as America/New_York.")
+    }
+}
+
+/// Where a job runs, as `job add` / `job edit` flags (CROW-1606): a repo
+/// (`--workspace` + `--repo`) or a Manager (`--manager`), never both.
+enum JobTargetArgs {
+    static func validateAdd(workspace: String?, repo: String?, manager: String?) throws {
+        if let manager {
+            guard workspace == nil, repo == nil else {
+                throw ValidationError("--manager can't be combined with --workspace or --repo: a Manager job has no repo, and --manager names the workspace itself.")
+            }
+            try validateManagerRef(manager)
+            return
+        }
+        guard let workspace, !workspace.trimmingCharacters(in: .whitespaces).isEmpty, let repo else {
+            throw ValidationError("Pass --workspace and --repo for a repo job, or --manager for a Manager job.")
+        }
+        try validateRepoSlug(repo)
+    }
+
+    static func validateEdit(workspace: String?, repo: String?, manager: String?) throws {
+        guard let manager else { return }
+        guard workspace == nil, repo == nil else {
+            throw ValidationError("--manager can't be combined with --workspace or --repo.")
+        }
+        try validateManagerRef(manager)
+    }
+
+    private static func validateManagerRef(_ value: String) throws {
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ValidationError("--manager must be a Manager session id or a workspace name.")
+        }
     }
 }

@@ -48,7 +48,8 @@ private func machine(
         storeFactory: store)
     scheduler.sharedJobs = shared
     scheduler.devRootProvider = { root.path }
-    scheduler.onJobRan = { id, _ in launches.ranLocally.append(id) }
+    // Any run record (CROW-1606) is a local write; a shared run makes none.
+    scheduler.onJobRun = { id, _, _ in launches.ranLocally.append(id) }
     scheduler.launchJob = { job, _ in
         launches.runs.append((job.id, name))
         return (UUID(), UUID())
@@ -145,6 +146,28 @@ private func settle(_ seconds: Double = 0.3) async {
         let a = machine("machine-a", root: root, launches: launches) { _, _ in store.handle(machine: "machine-a") }
         a.scheduler.canRunProvider = { _ in false }
         await a.shared.refresh()
+        a.scheduler.tick()
+        await settle()
+        #expect(launches.runs.isEmpty)
+        #expect(await store.claimCount == 0)
+    }
+
+    /// A Manager belongs to one machine (CROW-1606), so the RPCs never share a
+    /// Manager job. A definition that targets one anyway (a hand edit, a newer
+    /// build) is never claimed, so no period is spent on it.
+    @Test @MainActor func aSharedDefinitionThatTargetsAManagerIsNeverClaimed() async throws {
+        let root = try tempRoot("manager-target")
+        var existing = hourlySharedJob(name: "existing")
+        existing.target = .manager(sessionID: UUID())
+        existing.repo = ""
+        var fresh = hourlySharedJob(name: "fresh")
+        fresh.target = .newManager
+        fresh.repo = ""
+        let store = InMemorySharedJobStore(definitions: [existing, fresh])
+        let launches = Launches()
+        let a = machine("machine-a", root: root, launches: launches) { _, _ in store.handle(machine: "machine-a") }
+        await a.shared.refresh()
+        #expect(a.shared.definitions.count == 2)
         a.scheduler.tick()
         await settle()
         #expect(launches.runs.isEmpty)

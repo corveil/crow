@@ -160,13 +160,14 @@ crow corveil link-gateway (--workspace NAME | --manager) --org ID [--org-name N]
 
 ## Job Commands
 
-Scheduled prompt-sets scoped to one repo in a workspace (CROW-604) — the Jobs sidebar, as CLI verbs. Jobs are addressed by UUID; `crow job list` prints them. Mutations hit the app's live config, so the scheduler and Settings UI see them immediately.
+Scheduled prompt-sets (CROW-604) — the Jobs sidebar, as CLI verbs. A job runs in a repo (fresh worktree + session each run) or in a Manager (`--manager`, CROW-1606: no repo or worktree). Jobs are addressed by UUID; `crow job list` prints them. Mutations hit the app's live config, so the scheduler and Settings UI see them immediately.
 
 ```
 crow job list                                   → {"jobs":[...]}
 crow job get --id <job-uuid>                    → {"job":{...}}
 crow job add --name "..." --workspace "..." --repo owner/repo --prompt "..." (--interval-seconds N | --daily-at HH:MM [--weekdays mon,tue])
-crow job edit --id <job-uuid> [--name ...] [--prompt ...] [--daily-at HH:MM] [--weekdays ...]
+crow job add --name "..." --manager <manager-session-uuid|workspace> --prompt "/skill args" --daily-at HH:MM
+crow job edit --id <job-uuid> [--name ...] [--manager ... | --repo ... [--workspace ...]] [--prompt ...] [--daily-at HH:MM] [--weekdays ...]
 crow job enable --id <job-uuid>                 → {"job":{...}}
 crow job disable --id <job-uuid>                → {"job":{...}}
 crow job run --id <job-uuid>                    → {"job_id":"...","session_id":"...","terminal_id":"..."}   needs tmux; ignores schedule + enabled
@@ -183,7 +184,9 @@ crow job shared-repo clear                      → this machine stops showing/f
 - `add` needs exactly one schedule (`--interval-seconds` **or** `--daily-at`) and at least one `--prompt`/`--prompt-file`. `--prompt` and `--prompt-file` are repeatable and sent in that order; `--prompt-file -` reads stdin (at most once).
 - On `edit`, any `--prompt` replaces the **whole** prompt list and any schedule flag replaces the **whole** schedule — so changing `--weekdays` means restating `--daily-at`. Use `enable`/`disable` instead of `edit` to toggle enabled.
 - `job run` can take a while on first run (it may clone the repo); the run continues in the app even if the CLI stops waiting.
-- **Shared jobs** (CROW-1607, ADR 0036): one definition every operator sees, fired by exactly one machine per period (the date for `--daily-at`, each whole interval for `--interval-seconds`). They live in the shared repo's `refs/crow/*`, not `config.json`. `list`/`get` show them after local jobs with `"shared":true`, `last_run_at` / `last_run_by` / `last_run_machine` from the latest claim, and `edited_by` / `edited_on` / `edited_at`. Periods count from the share, then from each schedule edit, so neither fires a job on the spot. Anyone who can push to the shared repo can change what runs on every operator's machine. Every shared edit pushes to the repo and errors if it can't be reached. Local jobs behave exactly as before.
+- **Manager jobs.** `--manager <session-uuid>` types the prompts into that Manager's agent terminal (looked up each run) once it is idle with an empty prompt box (Claude Code), so it never joins an operator's draft. A scheduled run waits up to 30 min (or one interval) for a busy Manager, then skips; `job run` never waits and errors instead. Disabling, deleting or retargeting a job stops a run that is still waiting; nothing more is typed. One run at a time types into a Manager; another job aimed at it counts it as busy until the first run's prompts are in. `--manager <workspace>` opens a fresh Manager there each run, seeded with the first prompt (a `/command` is wrapped so it still runs behind the workspace brief), and leaves it open, so schedule it in hours or days, not minutes. Use these for Manager loops (`/crow-backlog-brief … check`, `/crow-release-review`, a project skill) instead of a repo job that `crow send`s into the Manager.
+- Each job's `runs` (newest first, last 20) says what each run did: `launched`, `sent` (`waited_seconds` if it waited), `skipped` (Manager busy) or `failed`, with a `detail`.
+- **Shared jobs** (CROW-1607, ADR 0036): one definition every operator sees, fired by exactly one machine per period (the date for `--daily-at`, each whole interval for `--interval-seconds`). They live in the shared repo's `refs/crow/*`, not `config.json`. `list`/`get` show them after local jobs with `"shared":true`, `last_run_at` / `last_run_by` / `last_run_machine` from the latest claim, and `edited_by` / `edited_on` / `edited_at`. Periods count from the share, then from each schedule edit, so neither fires a job on the spot. Anyone who can push to the shared repo can change what runs on every operator's machine. Every shared edit pushes to the repo and errors if it can't be reached. Local jobs behave exactly as before. A Manager job (`--manager`) can't be shared: its Manager is on one machine.
 
 ## Todo Commands
 

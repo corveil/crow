@@ -167,3 +167,45 @@ private let jobUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
     let get = try Job.parseAsRoot(["get", "--id", jobUUID])
     #expect(get is JobGet)
 }
+
+// MARK: - `--manager` (CROW-1606)
+
+@Test func jobAddParsesAManagerJobWithNoRepo() throws {
+    let cmd = try JobAdd.parse([
+        "--name", "manager-job check", "--manager", jobUUID,
+        "--interval-seconds", "300", "--prompt", "Reply with the word ok.",
+    ])
+    #expect(cmd.manager == jobUUID)
+    #expect(cmd.workspace == nil)
+    #expect(cmd.repo == nil)
+}
+
+@Test func jobAddTakesAWorkspaceAsTheManager() throws {
+    let cmd = try JobAdd.parse(["--name", "x", "--manager", "Corveil", "--daily-at", "09:00", "--prompt", "p"])
+    #expect(cmd.manager == "Corveil")
+}
+
+@Test func jobAddNeedsARepoOrAManagerButNotBoth() throws {
+    let tail = ["--prompt", "p", "--interval-seconds", "60"]
+    for args in [
+        ["--name", "x"],
+        ["--name", "x", "--workspace", "ws"],
+        ["--name", "x", "--repo", "o/r"],
+        ["--name", "x", "--manager", "ws", "--repo", "o/r"],
+        ["--name", "x", "--manager", "ws", "--workspace", "ws"],
+        ["--name", "x", "--manager", "  "],
+        // A shared job runs on whichever machine claims it; a Manager is one machine's.
+        ["--name", "x", "--manager", "ws", "--shared"],
+    ] {
+        #expect(throws: (any Error).self, "\(args)") { _ = try JobAdd.parse(args + tail) }
+    }
+    #expect(try JobAdd.parse(["--name", "x", "--workspace", "ws", "--repo", "o/r", "--shared"] + tail).shared)
+}
+
+@Test func jobEditCanRetargetToAManager() throws {
+    let cmd = try JobEdit.parse(["--id", jobUUID, "--manager", "Corveil"])
+    #expect(cmd.manager == "Corveil")
+    #expect(throws: (any Error).self) {
+        _ = try JobEdit.parse(["--id", jobUUID, "--manager", "Corveil", "--repo", "o/r"])
+    }
+}

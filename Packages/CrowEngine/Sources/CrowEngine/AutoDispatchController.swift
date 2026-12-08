@@ -295,9 +295,10 @@ public final class AutoDispatchController {
     /// of the message and the harness won't expand it. The agent is told to
     /// run it instead.
     nonisolated static func freshPrompt(_ command: String) -> String {
-        "Crow started this Manager for a `crow:auto` dispatch, because the primary Manager's context is large "
-            + "and its prompt cache had expired. Run this skill command now, exactly as if the operator had typed it, "
-            + "then wait:\n\n" + command.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+        ManagerWorkspaceBrief.runSkillCommand(
+            reason: "Crow started this Manager for a `crow:auto` dispatch, because the primary Manager's context is large "
+                + "and its prompt cache had expired.",
+            command: command, thenWait: true)
     }
 
     nonisolated static func isSpareName(_ name: String) -> Bool {

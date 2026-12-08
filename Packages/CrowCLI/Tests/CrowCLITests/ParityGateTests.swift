@@ -190,6 +190,9 @@ struct ParityGateTests {
                     prompts: ["probe"],
                     schedule: .interval(seconds: 3600),
                     lastRunAt: Date(),
+                    runs: [JobRunRecord(
+                        at: Date(), outcome: .sent, sessionID: UUID(),
+                        waitedSeconds: 60, detail: "probe", manual: true)],
                     timeZone: "UTC",
                     sharedRecord: SharedJobRecord(
                         periodsFrom: Date(), editedBy: "probe", editedOn: "probe", editedAt: Date())

@@ -108,7 +108,7 @@ public final class ConfigStore: Sendable {
 
     /// Serializes `config.json` read-modify-write across concurrent writers
     /// (`set-config`, the `SecretRoutes` POSTs, `gateway-set` / `web-password-set`,
-    /// `onJobRan`) so one save can't clobber another writer's just-loaded copy
+    /// `onJobRun`) so one save can't clobber another writer's just-loaded copy
     /// (review #10). Callers wrap their whole load → mutate → save in this.
     ///
     /// Process-local: this serializes writers *inside* one process, not against a

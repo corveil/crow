@@ -1226,16 +1226,19 @@ Subcommands: [`list`](#crow-job-list), [`get`](#crow-job-get), [`add`](#crow-job
 Create a job.
 
 ```
-crow job add --name <name> --workspace <workspace> --repo <repo> [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--disabled] [--shared] [--time-zone <time-zone>]
+crow job add --name <name> [--workspace <workspace>] [--repo <repo>] [--manager <manager>] [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--disabled] [--shared] [--time-zone <time-zone>]
 ```
+
+A job runs in a repo (--workspace and --repo: each run makes a fresh worktree and session) or in a Manager (--manager: no repo, no worktree). --manager takes a Manager's session id, whose agent terminal gets the prompts once it is idle (a scheduled run waits for a busy Manager, then skips), or a workspace name, which opens a fresh Manager there each run. Those Managers stay open until you close them, so give such a job a schedule measured in hours or days.
 
 Prompts are sent in order: every --prompt first, then the contents of every --prompt-file. Exactly one schedule is required: --interval-seconds or --daily-at HH:MM (optionally restricted with --weekdays). --shared publishes the job to the shared jobs repo (`crow job shared-repo set`) instead of this machine's config: every machine that uses the repo sees it, and one of them fires it per period.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--name` | `<name>` | yes | Job name (must be unique) |
-| `--workspace` | `<workspace>` | yes | Workspace name (folder under the dev root) |
-| `--repo` | `<repo>` | yes | Repository slug (owner/repo) |
+| `--workspace` | `<workspace>` | no | Workspace name (folder under the dev root); with --repo |
+| `--repo` | `<repo>` | no | Repository slug (owner/repo); with --workspace |
+| `--manager` | `<manager>` | no | Run in a Manager instead of a repo: a Manager session id, or a workspace name for a fresh Manager each run |
 | `--prompt` | `<prompt>` _(repeatable)_ | no | Prompt text (repeatable; sent in order) |
 | `--prompt-file` | `<prompt-file>` _(repeatable)_ | no | Read a prompt from a file; '-' reads stdin (repeatable) |
 | `--interval-seconds` | `<interval-seconds>` | no | Run every N seconds |
@@ -1294,17 +1297,18 @@ crow job duplicate --id <id>
 Update fields on an existing job.
 
 ```
-crow job edit --id <id> [--name <name>] [--workspace <workspace>] [--repo <repo>] [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--time-zone <time-zone>]
+crow job edit --id <id> [--name <name>] [--workspace <workspace>] [--repo <repo>] [--manager <manager>] [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--time-zone <time-zone>]
 ```
 
-Only the provided flags change; everything else keeps its value. Any --prompt/--prompt-file replaces the job's whole prompt list, and any schedule flag replaces the whole schedule — so changing --weekdays requires restating --daily-at. Use enable/disable to toggle the enabled flag. Editing a shared job publishes the change for every machine; use share/unshare to move a job in or out of the shared repo.
+Only the provided flags change; everything else keeps its value. Any --prompt/--prompt-file replaces the job's whole prompt list, and any schedule flag replaces the whole schedule — so changing --weekdays requires restating --daily-at. --manager makes it a Manager job; --repo makes it a repo job again. Use enable/disable to toggle the enabled flag. Editing a shared job publishes the change for every machine; use share/unshare to move a job in or out of the shared repo.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--id` | `<id>` | yes | Job UUID |
 | `--name` | `<name>` | no | New job name (must be unique) |
 | `--workspace` | `<workspace>` | no | New workspace name |
-| `--repo` | `<repo>` | no | New repository slug (owner/repo) |
+| `--repo` | `<repo>` | no | New repository slug (owner/repo); makes it a repo job |
+| `--manager` | `<manager>` | no | Run in a Manager instead: a Manager session id, or a workspace name for a fresh Manager each run |
 | `--prompt` | `<prompt>` _(repeatable)_ | no | Replacement prompt text (repeatable; replaces all prompts) |
 | `--prompt-file` | `<prompt-file>` _(repeatable)_ | no | Read a replacement prompt from a file; '-' reads stdin (repeatable) |
 | `--interval-seconds` | `<interval-seconds>` | no | Run every N seconds |
@@ -1360,7 +1364,7 @@ Run a job now, regardless of its schedule or enabled flag.
 crow job run --id <id>
 ```
 
-Returns the launched session and terminal ids. The run continues in the app even if the CLI times out waiting (e.g. while a repo is cloned on demand).
+Returns the launched session and terminal ids; for a Manager job, the Manager's. A Manager job doesn't wait for a busy Manager: it fails, and its run history records the skip. The run continues in the app even if the CLI times out waiting (e.g. while a repo is cloned on demand).
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1376,7 +1380,7 @@ Move a local job into the shared jobs repo.
 crow job share --id <id> [--time-zone <time-zone>]
 ```
 
-The job leaves this machine's config and is published to the shared jobs repo, so every machine that uses the repo sees it and one of them fires it per period. Its schedule is read in --time-zone, else its own zone, else this machine's. If it already ran here in the current period, that period counts as run.
+The job leaves this machine's config and is published to the shared jobs repo, so every machine that uses the repo sees it and one of them fires it per period. Its schedule is read in --time-zone, else its own zone, else this machine's. If it already ran here in the current period, that period counts as run. A Manager job (--manager) can't be shared: its Manager is on this machine.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

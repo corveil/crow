@@ -390,14 +390,14 @@ A check is `/crow-backlog-brief {slug} check`: read back, act if the round has c
 
 **Manager cron (the default).** In Claude Code, `CronCreate` a recurring check every `check_minutes` on an off-minute, for example `"17 * * * *"` with the prompt `/crow-backlog-brief {slug} check`. It lives only in this session, fires only while the Manager is idle, and expires after 7 days. Tell the operator that, and arm it again whenever you resume the brief.
 
-**A Crow Job (durable).** For a check that survives Manager restarts, add a daily job that types the check into the Manager:
+**A Crow Manager job (durable).** For a check that survives Manager restarts, add a daily job that targets this Manager (`$CROW_SESSION_ID`):
 
 ```bash
-crow job add --name "Backlog brief ({slug})" --workspace {workspace} --repo {owner/repo} --daily-at {daily_at} \
-  --prompt "Run crow list-terminals --session {manager_session_id} and pick the Manager agent terminal. Then run crow send --session {manager_session_id} --terminal <that id> with the text '/crow-backlog-brief {slug} check' and a trailing newline. Do nothing else."
+crow job add --name "Backlog brief ({slug})" --manager {manager_session_id} --daily-at {daily_at} \
+  --prompt "/crow-backlog-brief {slug} check"
 ```
 
-The job looks the terminal up each run because a Manager restart changes it. Each run creates a short job session. Use both together: the job for the daily round, the cron for the hourly check while a round is open.
+The job sends the check straight to this Manager's agent terminal and looks the terminal up on each run, so a Manager restart doesn't break it. It makes no worktree, branch or job session. If the Manager is busy when the job fires, the job waits up to 30 minutes for it to go idle, then skips that day. `crow job get --id <job-id>` lists each run under `runs`: `sent` (with `waited_seconds` if it waited), `skipped` or `failed`. Use both together: the job for the daily round, the cron for the hourly check while a round is open.
 
 **Other harnesses** with no cron: ask the operator to run the check, or to say when they're done.
 

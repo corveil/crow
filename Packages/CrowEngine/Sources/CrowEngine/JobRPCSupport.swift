@@ -68,6 +68,38 @@ public enum JobRPC {
         return repo
     }
 
+    /// Resolve a `manager` param (`crow job add --manager`, CROW-1606) to a
+    /// job target and the workspace the job records.
+    ///
+    /// - A UUID naming a Manager session targets that Manager. The job keeps
+    ///   no workspace: the Manager already has one.
+    /// - A workspace name (case-insensitive) or workspace UUID targets a fresh
+    ///   Manager in that workspace on each run.
+    ///
+    /// - Throws: `RPCError.invalidParams` when the value is blank or names
+    ///   neither.
+    public static func resolveManagerTarget(
+        _ raw: String, managerSessionIDs: Set<UUID>, config: AppConfig
+    ) throws -> (target: JobTarget, workspace: String) {
+        let ref = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ref.isEmpty else {
+            throw RPCError.invalidParams("manager must be a Manager session id or a workspace name")
+        }
+        if let id = UUID(uuidString: ref) {
+            if managerSessionIDs.contains(id) { return (.manager(sessionID: id), "") }
+            if let workspace = config.workspaces.first(where: { $0.id == id }) {
+                return (.newManager, workspace.name)
+            }
+            throw RPCError.invalidParams(
+                "No Manager session or workspace has id \(ref). `crow list-sessions` lists Managers (kind \"manager\").")
+        }
+        if let workspace = config.workspaces.first(where: { $0.name.lowercased() == ref.lowercased() }) {
+            return (.newManager, workspace.name)
+        }
+        throw RPCError.invalidParams(
+            "'\(ref)' is neither a Manager session id nor a configured workspace")
+    }
+
     /// Extract a prompts array, requiring at least one non-empty prompt.
     ///
     /// - Throws: `RPCError.invalidParams` when missing, not an array of
@@ -133,7 +165,9 @@ public enum JobRPC {
     /// Canonical job JSON for RPC responses: snake_case keys, ISO8601 dates,
     /// the model's own `schedule` encoding, plus a computed `next_run_at`
     /// (`null` when the schedule is unsatisfiable). `last_run_at` is omitted
-    /// for a job that has never run.
+    /// for a job that has never run, and `repo` for a Manager job, which has
+    /// none. `target` is `repo`, `manager` (with `manager_session_id`) or
+    /// `newManager`; `runs` is the run history, newest first (CROW-1606).
     public static func jobJSON(_ job: JobConfig) -> JSONValue {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601

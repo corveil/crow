@@ -9,6 +9,21 @@
   });
 
   const WEEKDAYS = [[1, 'Sun'], [2, 'Mon'], [3, 'Tue'], [4, 'Wed'], [5, 'Thu'], [6, 'Fri'], [7, 'Sat']];
+  // Where a job runs (CROW-1606). Missing `target` is a repo job.
+  const TARGETS = [
+    ['repo', 'A repo (a fresh worktree and session each run)'],
+    ['manager', 'A Manager (its prompts go to that Manager)'],
+    ['newManager', 'A new Manager each run'],
+  ];
+  // Manager sessions from the sidebar's list (sidebar.js), for the picker.
+  function managerSessions() {
+    const list = (typeof sessions !== 'undefined' && Array.isArray(sessions)) ? sessions : [];
+    return list.filter((s) => s.kind === 'manager');
+  }
+  function managerName(id) {
+    const m = managerSessions().find((s) => String(s.id).toLowerCase() === String(id || '').toLowerCase());
+    return m ? m.name : (id ? 'missing Manager ' + String(id).slice(0, 8) : '(no Manager)');
+  }
 
   // Shared jobs (CROW-1607, ADR 0036) live in the shared jobs repo, not in
   // cfg.jobs, so they're read with job-list and changed with the job-* RPCs
@@ -64,9 +79,11 @@
     if (!S.cfg.jobs.length) body.appendChild(el('div', 'st-empty', 'No jobs configured.'));
     const canShare = !!(S.cfg.sharedJobs && shared.repo && shared.repo.configured);
     for (const job of S.cfg.jobs) {
+      const last = (job.runs || [])[0];
       const row = S.listRow(
         job.name || '(unnamed)',
-        jobScope(job) + ' · ' + scheduleSummary(job.schedule) + (job.enabled ? '' : ' · disabled'),
+        jobScope(job) + ' · ' + scheduleSummary(job.schedule) + (job.enabled ? '' : ' · disabled')
+          + (last ? ' · last run ' + runOutcome(last) : ''),
         () => { S.subForm = { kind: 'job', draft: S.deepCopy(job), isNew: false }; S.render(); },
         () => { S.cfg.jobs = S.cfg.jobs.filter((x) => x.id !== job.id); S.markDirty(); S.render(); });
       const dup = S.iconBtn('copy', 'Duplicate');
@@ -76,6 +93,7 @@
         copy.name = (job.name || 'job') + ' copy';
         copy.enabled = false;
         delete copy.lastRunAt;
+        copy.runs = [];
         S.cfg.jobs.push(copy);
         S.markDirty();
         S.render();
@@ -104,7 +122,9 @@
         S.render();
       };
       row.querySelector('.st-row-actions').insertBefore(enable, row.querySelector('.st-row-actions').firstChild);
-      if (canShare) {
+      if (last && last.detail) row.querySelector('.st-row-sub').title = last.detail;
+      // A Manager job stays local: its Manager is on this machine (CROW-1606).
+      if (canShare && job.target !== 'manager' && job.target !== 'newManager') {
         const share = S.iconBtn('share', 'Share: move to the shared jobs repo');
         share.onclick = () => sharedAction(share, async () => {
           await rpc('job-share', { job_id: job.id });
@@ -118,7 +138,7 @@
     add.onclick = () => {
       S.subForm = {
         kind: 'job', isNew: true,
-        draft: { id: S.uuid(), name: '', workspace: '', repo: '', prompts: [''], schedule: { type: 'interval', seconds: 86400 }, enabled: true },
+        draft: { id: S.uuid(), name: '', target: 'repo', workspace: '', repo: '', prompts: [''], schedule: { type: 'interval', seconds: 86400 }, enabled: true },
       };
       S.render();
     };
@@ -243,6 +263,8 @@
   }
 
   function jobScope(job) {
+    if (job.target === 'manager') return 'Manager: ' + managerName(job.managerSessionId);
+    if (job.target === 'newManager') return 'new Manager in ' + (job.workspace || '?');
     if ((job.repo || '').includes('/')) return job.repo;
     return job.workspace ? job.workspace + '/' + (job.repo || '') : (job.repo || '');
   }
@@ -261,6 +283,20 @@
     return days;
   }
   function pad2(n) { return String(n).padStart(2, '0'); }
+  // One run record (CROW-1606) in a few words: "sent after 4m", "skipped".
+  function runOutcome(run) {
+    let text = run.outcome || '?';
+    if (run.waitedSeconds) text += ' after ' + waitText(run.waitedSeconds);
+    if (run.manual) text += ' (manual)';
+    return text;
+  }
+  function waitText(sec) { return sec < 60 ? sec + 's' : Math.round(sec / 60) + 'm'; }
+  // get-config encodes dates the Foundation default way: seconds since
+  // 2001-01-01 UTC (978307200 s after the Unix epoch).
+  function runTime(run) {
+    const d = typeof run.at === 'number' ? new Date((run.at + 978307200) * 1000) : new Date(run.at);
+    return isNaN(d.getTime()) ? String(run.at || '') : d.toLocaleString();
+  }
 
   // ---- Job sub-form -------------------------------------------------------
 
@@ -269,11 +305,45 @@
     S.cfg.workspaces = S.cfg.workspaces || [];
     body.appendChild(S.textField('Name', d, 'name', { placeholder: 'Nightly triage' }));
     const wsOptions = [['', '(choose workspace)']].concat(S.cfg.workspaces.map((w) => [w.name, w.name]));
-    body.appendChild(S.selectField('Workspace', d, 'workspace', wsOptions));
-    body.appendChild(S.textField('Repo', d, 'repo', { placeholder: 'owner/repo' }));
     if (d.shared) {
+      // A shared job always runs in a repo: a Manager is one machine's (CROW-1606).
+      body.appendChild(S.selectField('Workspace', d, 'workspace', wsOptions));
+      body.appendChild(S.textField('Repo', d, 'repo', { placeholder: 'owner/repo' }));
       body.appendChild(S.readonlyNote('Shared job: Done saves it for every operator right away.'));
       body.appendChild(S.textField('Time zone', d, 'time_zone', { placeholder: 'America/New_York' }));
+    } else {
+      d.target = d.target || 'repo';
+      const targetSel = el('select', 'st-select');
+      for (const [val, lab] of TARGETS) {
+        const o = el('option', null, lab);
+        o.value = val;
+        if (d.target === val) o.selected = true;
+        targetSel.appendChild(o);
+      }
+      targetSel.onchange = () => {
+        d.target = targetSel.value;
+        S.markDirty();
+        S.render();
+      };
+      body.appendChild(S.field('Runs in', targetSel,
+        d.target === 'manager'
+          ? 'No repo or worktree. A scheduled run waits up to 30 minutes for a busy Manager (or one still taking another job\'s prompts, or with a draft in its prompt box), then skips; the run history says which.'
+          : d.target === 'newManager'
+            ? 'No repo or worktree. Each run opens a Manager tagged with this workspace, seeded with the first prompt. Those Managers stay open until you close them, so a short interval piles them up: schedule this in hours or days.'
+            : null));
+      if (d.target === 'manager') {
+        const managers = managerSessions();
+        const opts = [['', '(choose Manager)']].concat(managers.map((m) => [m.id, m.name]));
+        const match = managers.find((m) => String(m.id).toLowerCase() === String(d.managerSessionId || '').toLowerCase());
+        if (match) d.managerSessionId = match.id;  // the select compares ids exactly
+        else if (d.managerSessionId) opts.push([d.managerSessionId, managerName(d.managerSessionId)]);
+        body.appendChild(S.selectField('Manager', d, 'managerSessionId', opts));
+      } else if (d.target === 'newManager') {
+        body.appendChild(S.selectField('Workspace', d, 'workspace', wsOptions));
+      } else {
+        body.appendChild(S.selectField('Workspace', d, 'workspace', wsOptions));
+        body.appendChild(S.textField('Repo', d, 'repo', { placeholder: 'owner/repo' }));
+      }
     }
 
     body.appendChild(S.group('Prompts'));
@@ -320,6 +390,16 @@
 
     body.appendChild(S.group('Status'));
     body.appendChild(S.toggleField('Enabled', d, 'enabled'));
+
+    // Read-only run history (CROW-1606), newest first.
+    const runs = d.runs || [];
+    if (runs.length) {
+      body.appendChild(S.group('Recent runs'));
+      for (const run of runs.slice(0, 10)) {
+        const line = el('div', 'st-help', runTime(run) + ' · ' + runOutcome(run) + (run.detail ? ' — ' + run.detail : ''));
+        body.appendChild(line);
+      }
+    }
   }
 
   function renderIntervalEditor(body, sched) {

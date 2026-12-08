@@ -94,6 +94,8 @@ func makeSharedJobHandlers(
                     }
                     throw RPCError.applicationError("Job not found")
                 }
+                // A Manager job stays on the machine whose Manager it runs in (CROW-1606).
+                guard !local.target.isManager else { throw RPCError.invalidParams(sharedManagerJobRefusal) }
                 var job = local
                 job.shared = true
                 job.timeZone = timeZone ?? local.timeZone ?? TimeZone.current.identifier

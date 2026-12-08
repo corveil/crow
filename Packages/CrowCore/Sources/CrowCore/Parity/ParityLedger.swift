@@ -625,10 +625,16 @@ public enum ParityLedger {
     /// hash and salt are writable but readable nowhere.
     ///
     /// Coverage is per-direction, so a covered block can still hold a read-only
-    /// row — the server-assigned `jobs[].id`/`createdAt`/`lastRunAt`,
+    /// row — the server-assigned `jobs[].id`/`createdAt`/`lastRunAt`/`runs`,
     /// `workspaces[].id`/`cli`, `defaults.excludeDirs` and
     /// `defaults.mirrorClaudeMCPToCodex` all carry a write exemption. Read the
     /// row, not the `MARK` above it.
+    /// Why a job's run history (CROW-1606) has no write verb.
+    static let jobRunHistoryWhy = """
+        Run history, written by the scheduler as each run lands (sent, waited, \
+        skipped or failed). Runtime bookkeeping like `lastRunAt`, not a setting.
+        """
+
     public static let configFields: [ConfigEntry] = [
         // MARK: Covered — settings blocks with dedicated verbs
 
@@ -921,6 +927,17 @@ public enum ParityLedger {
                 Scheduler bookkeeping, written when a job fires so a daemon restart \
                 does not replay it. Not a setting; `job run` is how a user forces one.
                 """),
+        // Where a job runs (CROW-1606): `job add --manager` / `job edit
+        // --manager` set a Manager target, `--repo` a repo one.
+        .field("jobs[].target", read: "job get", write: "job add"),
+        // The run history (CROW-1606): written by the scheduler as each run
+        // lands, read with the job. Like `lastRunAt`, not a setting.
+        .field("jobs[].runs[].at", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        .field("jobs[].runs[].outcome", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        .field("jobs[].runs[].sessionID", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        .field("jobs[].runs[].waitedSeconds", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        .field("jobs[].runs[].detail", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        .field("jobs[].runs[].manual", read: "job get", writeNoCLI: jobRunHistoryWhy),
 
         // MARK: Covered — global defaults (CROW-810)
 
