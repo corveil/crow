@@ -504,7 +504,18 @@ struct AgentRuntimeSupervisorTests {
             sessions = FakeSessions(worktree: worktree.path)
         }
 
+        /// The default: windows wide enough that a busy test host (the whole
+        /// package's suites share one cooperative thread pool) never turns a
+        /// clean exit into a kill. A clean flow doesn't wait them out.
         static let timing = AgentRuntimeSupervisor.Timing(
+            welcome: .seconds(5), startConnect: .seconds(5), killGrace: .milliseconds(150),
+            stopWait: .seconds(5), startWait: .seconds(5), command: .seconds(5),
+            backoffMin: .milliseconds(10), backoffMax: .milliseconds(40), poll: .milliseconds(10),
+            crashWindow: 600, crashLimit: 3, reaperInterval: .seconds(3600))
+
+        /// For the tests that wait a window out: a runner that never welcomes
+        /// crowd, or never stops.
+        static let fast = AgentRuntimeSupervisor.Timing(
             welcome: .milliseconds(300), startConnect: .seconds(2), killGrace: .milliseconds(150),
             stopWait: .milliseconds(400), startWait: .milliseconds(400), command: .seconds(2),
             backoffMin: .milliseconds(10), backoffMax: .milliseconds(40), poll: .milliseconds(10),
@@ -742,7 +753,8 @@ struct AgentRuntimeSupervisorTests {
         #expect(stored.map(\.runnerSeq) == [1, 2, 3])
         let hellos = runner.frames("hello")
         #expect(hellos.last?["ack_through"]?.intValue == 2)
-        #expect(supervisor.runnerInfo(session: session.id).state == .running)
+        // Set when the reconnect resumes, which can be after the resend is acked.
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).state == .running })
         #expect(f.world.read { $0.signals.isEmpty })
     }
 
@@ -809,7 +821,7 @@ struct AgentRuntimeSupervisorTests {
         // No ack ever covered the failed event before it was stored.
         let acks = runner.frames("ack").compactMap { $0["through"]?.intValue }
         #expect(acks.first == 1)
-        #expect(supervisor.runnerInfo(session: session.id).state == .running)
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).state == .running })
     }
 
     @Test("a connection dropped while an event is being stored: it is stored once, and the rest follow in order")
@@ -937,7 +949,7 @@ struct AgentRuntimeSupervisorTests {
         let runner = f.world.adopt(record, socket: f.directory.socketPath(session.id), recordPath: f.directory.recordPath(session.id))
         runner.answersHello = false
         runner.ignoresSigterm = true
-        await f.supervisor().bootstrap()
+        await f.supervisor(timing: Fixture.fast).bootstrap()
         #expect(f.world.read { $0.signals.map(\.signal) } == [SIGTERM, SIGKILL])
         #expect(f.world.read { $0.signals.allSatisfy { $0.pid == 5_151 } })
         #expect(!exists(f.directory.recordPath(session.id)))
@@ -1042,7 +1054,7 @@ struct AgentRuntimeSupervisorTests {
             runner.ignoresSigterm = true
             runner.failing["shutdown"] = "busy"
         }
-        let supervisor = f.supervisor()
+        let supervisor = f.supervisor(timing: Fixture.fast)
         _ = try await supervisor.start(session: session.id)
         try await supervisor.stop(session: session.id, reason: "stopped")
         #expect(f.world.read { $0.signals.map(\.signal) } == [SIGTERM, SIGKILL])
@@ -1060,7 +1072,7 @@ struct AgentRuntimeSupervisorTests {
             runner.silent = ["shutdown"]
         }
         // A command timeout far past the stop window: stop must not wait on it.
-        var timing = Fixture.timing
+        var timing = Fixture.fast
         timing.command = .seconds(30)
         let supervisor = f.supervisor(timing: timing)
         _ = try await supervisor.start(session: session.id)
