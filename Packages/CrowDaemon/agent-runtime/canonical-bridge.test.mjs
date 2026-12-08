@@ -684,15 +684,72 @@ test('a queued message waits for the running turn, then opens its own', async ()
   await runner.fake.push(sdk.result({ user_message_uuids: [first] }));
   await runner.fake.push(sdk.start('m2', null, null, { user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
   await runner.fake.push(sdk.result({ user_message_uuids: [uuid(2)] }));
-  // Without echoes, the oldest queued message is the one Claude runs.
-  await runner.fake.push(sdk.start('m3'));
-  await runner.fake.push(sdk.result());
+  await runner.fake.push(sdk.start('m3', null, null, { user_message_uuid: uuid(3), user_message_uuids: [uuid(3)] }));
+  await runner.fake.push(sdk.result({ user_message_uuids: [uuid(3)] }));
   assert.deepEqual(payloads(runner.events, 'turn.started').map((p) => [p.turn_id, p.user_item_id]), [
     [`turn:claude:${first}`, `item:claude:${first}`],
     [`turn:claude:${uuid(2)}`, `item:claude:${uuid(2)}`],
     [`turn:claude:${uuid(3)}`, `item:claude:${uuid(3)}`],
   ]);
   assert.equal(items().get(`item:claude:${uuid(3)}`).status, 'completed');
+  assertValid(runner.events);
+});
+
+test('a CLI that never echoes: the oldest queued message is the one Claude runs next', async () => {
+  const runner = createRunner();
+  const first = await startTurn(runner);
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'next please', mode: 'queue' });
+  await settle();
+  await runner.fake.push(sdk.result()); // no echo fields, ever
+  await runner.fake.push(sdk.start('m2'));
+  await runner.fake.push(sdk.result());
+  assert.deepEqual(payloads(runner.events, 'turn.started').map((p) => [p.turn_id, p.user_item_id]), [
+    [`turn:claude:${first}`, `item:claude:${first}`],
+    [`turn:claude:${uuid(2)}`, `item:claude:${uuid(2)}`],
+  ]);
+  assert.equal(itemOf(runner, uuid(2)).status, 'completed');
+  assertValid(runner.events);
+});
+
+test('a turn Claude starts itself, before a queued message runs, leaves that message waiting for its own turn', async () => {
+  const runner = createRunner();
+  const first = await startTurn(runner);
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'next please', mode: 'queue' });
+  await settle();
+  await runner.fake.push(sdk.result({ user_message_uuid: first, user_message_uuids: [first] }));
+  // A background task's wake: its first stream event names no user message.
+  const wake = sdk.start('m_wake');
+  await runner.fake.push(wake);
+  assert.deepEqual([itemOf(runner, uuid(2)).status, itemOf(runner, uuid(2)).delivery], ['pending', 'queue']);
+  await runner.fake.push(sdk.result());
+  // Then Claude Code runs the queued message, and names it.
+  await runner.fake.push(sdk.start('m2', null, null, { user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+  await runner.fake.push(sdk.result({ user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+  const started = payloads(runner.events, 'turn.started').map((p) => [p.turn_id, p.user_item_id]);
+  assert.deepEqual(started, [
+    [`turn:claude:${first}`, `item:claude:${first}`],
+    [`turn:claude:${wake.uuid}`, undefined],
+    [`turn:claude:${uuid(2)}`, `item:claude:${uuid(2)}`],
+  ]);
+  assert.equal(new Set(started.map(([id]) => id)).size, started.length, 'every turn id once');
+  // The queued message was taken in by its own turn, not by the wake.
+  const history = payloads(runner.events, 'item.upserted').filter((p) => p.item_id === `item:claude:${uuid(2)}`);
+  const completedAt = runner.events.findIndex((e) => e.type === 'item.upserted' && e.payload.item_id === `item:claude:${uuid(2)}` && e.payload.status === 'completed');
+  const ownTurnAt = runner.events.findIndex((e) => e.type === 'turn.started' && e.payload.turn_id === `turn:claude:${uuid(2)}`);
+  assert.equal(history.at(-1).status, 'completed');
+  assert.ok(completedAt > ownTurnAt, 'completed only once its own turn started');
+  assert.deepEqual(payloads(runner.events, 'turn.completed').map((p) => p.status), ['completed', 'completed', 'completed']);
+  assertValid(runner.events);
+});
+
+test('a turn id is never reused: a stale echo of a message already run opens a turn of its own', async () => {
+  const runner = createRunner();
+  const first = await startTurn(runner);
+  await runner.fake.push(sdk.result({ user_message_uuid: first, user_message_uuids: [first] }));
+  const stale = sdk.start('m_again', null, null, { user_message_uuid: first, user_message_uuids: [first] });
+  await runner.fake.push(stale);
+  await runner.fake.push(sdk.result());
+  assert.deepEqual(payloads(runner.events, 'turn.started').map((p) => p.turn_id), [`turn:claude:${first}`, `turn:claude:${stale.uuid}`]);
   assertValid(runner.events);
 });
 

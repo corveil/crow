@@ -433,6 +433,11 @@ export function createRuntimeTranslator(deps) {
   /** user message uuid → { itemId, delivery, turnId } for messages Claude hasn't taken in yet */
   const waiting = new Map();
   const queued = []; // uuids of queued messages, oldest first
+  // Claude Code names the user messages a turn runs (echo fields on its first
+  // stream event and its result, or command_lifecycle). Once it has, a turn
+  // that names none is one Claude started itself, not the next queued message.
+  let cliEchoes = false;
+  const openedTurns = new Set(); // turn ids already used: a turn id is never reused
 
   // Streaming: per thread ('' = main), the message being streamed.
   const streams = new Map();
@@ -538,6 +543,8 @@ export function createRuntimeTranslator(deps) {
   // --- turns ---
 
   function openTurn(turnId, userItemId) {
+    openedTurns.add(turnId);
+    if (openedTurns.size > 4096) openedTurns.delete(openedTurns.values().next().value);
     turn = {
       id: turnId, userItemId, startedMs: clock.now(), items: new Set(), results: [],
       interruptRequested: false, assistantError: null, assistantErrorText: null,
@@ -556,10 +563,13 @@ export function createRuntimeTranslator(deps) {
     if (turn) return turn;
     const echoed = msg ? echoedUuids(msg) : [];
     if (echoed.some((u) => waiting.has(u))) { acceptMessages(echoed); if (turn) return turn; }
-    // A CLI without echoes: the oldest queued message is the one it runs next.
-    if (queued.length) { acceptMessages([queued[0]]); if (turn) return turn; }
-    // A turn Claude started on its own (a background task's wake, for example).
-    const anchor = echoed[0] || (msg && typeof msg.uuid === 'string' && msg.uuid) || `${sessionId}-${runnerSeq + 1}`;
+    // A CLI that never echoes: the oldest queued message is the one it runs next.
+    if (!cliEchoes && queued.length) { acceptMessages([queued[0]]); if (turn) return turn; }
+    // A turn Claude started on its own (a background task's wake, for example);
+    // queued messages keep waiting for the turn that names them.
+    const frameUuid = msg && typeof msg.uuid === 'string' && msg.uuid;
+    let anchor = echoed[0] || frameUuid || `${sessionId}-${runnerSeq + 1}`;
+    if (openedTurns.has(ids.turn(anchor))) anchor = frameUuid || `${sessionId}-${runnerSeq + 1}`;
     return openTurn(ids.turn(anchor));
   }
 
@@ -1294,6 +1304,7 @@ export function createRuntimeTranslator(deps) {
   function frame(msg) {
     if (!msg || typeof msg !== 'object') return;
     disarmStall();
+    if (hasEchoFields(msg) || msg.type === 'command_lifecycle') cliEchoes = true;
     const parent = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id ? msg.parent_tool_use_id : null;
     if (parent && (msg.type === 'stream_event' || msg.type === 'assistant' || msg.type === 'user')) {
       if (typeof msg.agent_id === 'string') {
