@@ -11,12 +11,14 @@ public enum ShellLaunchArgs {
     /// Backslash-escape the four characters that stay special inside a
     /// double-quoted shell string (`\`, `"`, `$`, backtick).
     ///
-    /// Use it on an ``evalPromptLaunch(prefix:promptPath:endOfOptions:)``
-    /// `prefix` that must carry a literal `"` (Antigravity's
-    /// `--settings '{"agentMode":"auto"}'`, CROW-1427). That helper wraps the
-    /// prefix in `eval "…"`, so an unescaped `"` would end the string early.
-    /// After escaping, the double-quote pass hands `eval` exactly the
-    /// bare-shell text, so the prefix parses the same as when pasted directly.
+    /// ``evalPromptLaunch(prefix:promptPath:endOfOptions:)`` applies it to
+    /// every `prefix`, because it wraps the prefix in `eval "…"`. Unescaped, a
+    /// `"` (Antigravity's `--settings '{"agentMode":"auto"}'`, CROW-1427)
+    /// would end that string early, and a `$(…)` (Antigravity's Remote Control
+    /// guard) would run during the double-quote pass instead of inside `eval`
+    /// (CROW-1603). After escaping, the double-quote pass hands `eval` exactly
+    /// the bare-shell text, so the prefix parses the same as when pasted
+    /// directly. Callers pass the bare command; never escape it twice.
     public static func escapeForDoubleQuotes(_ s: String) -> String {
         var out = ""
         out.reserveCapacity(s.count)
@@ -30,6 +32,11 @@ public enum ShellLaunchArgs {
     /// Bash statements that read `promptPath`, then `eval` a command built from
     /// `prefix` (the shell-quoted agent binary plus flags) with the prompt file
     /// contents as the final argv.
+    ///
+    /// `prefix` is the **bare** shell text, exactly as it would run if pasted
+    /// on its own (a Manager's `managerLaunchCommand`, say). It is escaped
+    /// here with ``escapeForDoubleQuotes(_:)``, so `"`, `$`, `\` and backtick
+    /// in it reach `eval` untouched (CROW-1427, CROW-1603).
     ///
     /// Avoid `"$(cat path)"`, which breaks when the file contains `"` (#957).
     /// macOS bash's `printf %q` emits backslash escapes that must be re-parsed
@@ -66,6 +73,7 @@ public enum ShellLaunchArgs {
     ) -> String {
         let quotedPath = shellQuote(promptPath)
         let separator = endOfOptions ? "-- " : ""
-        return "_CROW_P=$(< \(quotedPath)); eval \"\(prefix) \(separator)$(printf '%q' \"$_CROW_P\")\"\n"
+        let escaped = escapeForDoubleQuotes(prefix)
+        return "_CROW_P=$(< \(quotedPath)); eval \"\(escaped) \(separator)$(printf '%q' \"$_CROW_P\")\"\n"
     }
 }

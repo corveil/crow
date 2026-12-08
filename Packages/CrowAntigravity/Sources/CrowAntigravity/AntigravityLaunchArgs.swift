@@ -34,7 +34,10 @@ public enum AntigravityLaunchArgs {
     /// costs Remote Control, never the launch.
     ///
     /// The guard uses `$(…)`, like `ShellLaunchArgs.evalPromptLaunch`; launch
-    /// lines already assume a POSIX-family shell. It is not used on the `-p`
+    /// lines already assume a POSIX-family shell. On a seeded Manager launch
+    /// (`TodoRPC.seedLaunchCommand`) the suffix rides inside `eval "…"`;
+    /// `evalPromptLaunch` escapes it so the guard runs inside `eval`, not
+    /// during the outer double-quote pass (CROW-1603). It is not used on the `-p`
     /// print path. A print turn is unattended and exits when it finishes, and
     /// `agy -p --remote-control` prints no connection URL to follow.
     public static func remoteControlSuffix(_ remoteControlEnabled: Bool) -> String {

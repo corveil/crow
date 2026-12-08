@@ -1347,9 +1347,12 @@ harness (CROW-439) — it's gated on the prompt-file convention, not on agent ki
 `ShellLaunchArgs.evalPromptLaunch` builds Claude, Cursor, Codex, OpenCode,
 Antigravity, and **Grok's seeded `.work`** (positional `[PROMPT]`, CROW-1144).
 Grok `.job`/`.review` still read the prompt from a path (`--prompt-file`) and
-so never become argv. Its `endOfOptions` flag adds a literal `--` before the
-prompt so a body starting with `-` arrives as an operand instead of an option
-(CROW-968). It is **opt-in per harness, deliberately not a global default** —
+so never become argv. It wraps the prefix in `eval "…"` and escapes `"`, `$`,
+`\` and backtick in it first, so a prefix parses as it would pasted bare. A
+seeded Antigravity Manager's `--settings '{"agentMode":"auto"}'` and `$(…)`
+Remote Control guard broke there before that escape (CROW-1603). Its
+`endOfOptions` flag adds a literal `--` before the prompt so a body starting
+with `-` arrives as an operand instead of an option (CROW-968). It is **opt-in per harness, deliberately not a global default** —
 `--` is a convention, not a guarantee, and a parser that treated a bare `--`
 as a prompt word would corrupt every launch on that harness. Enabled today for
 **Cursor** (both `CursorAgent.autoLaunchCommand` and `CursorLauncher.launchCommand`)

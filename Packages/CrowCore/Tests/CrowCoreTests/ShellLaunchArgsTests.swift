@@ -65,9 +65,10 @@ struct ShellLaunchArgsTests {
     }
 
     /// Antigravity's Auto suffix is `--settings '{"agentMode":"auto"}'`, which
-    /// carries JSON double quotes. Escaped, it must survive the `eval "…"`
-    /// wrapper as one argv element, flags before the prompt.
-    @Test func escapedPrefixSurvivesEvalWithJSONArgument() throws {
+    /// carries JSON double quotes. `evalPromptLaunch` escapes the bare prefix,
+    /// so it survives the `eval "…"` wrapper as one argv element, flags before
+    /// the prompt (CROW-1427, CROW-1603).
+    @Test func prefixSurvivesEvalWithJSONArgument() throws {
         let fm = FileManager.default
         let tmp = fm.temporaryDirectory.appendingPathComponent(
             "shell-launch-\(UUID().uuidString)")
@@ -78,8 +79,7 @@ struct ShellLaunchArgsTests {
         try prompt.write(to: promptFile, atomically: true, encoding: .utf8)
 
         let launch = ShellLaunchArgs.evalPromptLaunch(
-            prefix: ShellLaunchArgs.escapeForDoubleQuotes(
-                #"'agent' --settings '{"agentMode":"auto"}' -p"#),
+            prefix: #"'agent' --settings '{"agentMode":"auto"}' -p"#,
             promptPath: promptFile.path).trimmingCharacters(in: .newlines)
 
         let script = "agent() { printf '%s|%s|%s|%s' \"$1\" \"$2\" \"$3\" \"$4\"; }; \(launch)"
@@ -96,6 +96,47 @@ struct ShellLaunchArgsTests {
             as: UTF8.self)
         #expect(process.terminationStatus == 0)
         #expect(out == #"--settings|{"agentMode":"auto"}|-p|"# + prompt)
+    }
+
+    /// The prefix is escaped once, inside the helper: the four specials come
+    /// out backslash-escaped, and a plain prefix is byte-identical (CROW-1603).
+    @Test func evalPromptLaunchEscapesThePrefixOnce() {
+        let cmd = ShellLaunchArgs.evalPromptLaunch(
+            prefix: #"'agent' --settings '{"a":1}' $(true) `x` \"#,
+            promptPath: "/tmp/p.md")
+        #expect(cmd.contains(#"eval "'agent' --settings '{\"a\":1}' \$(true) \`x\` \\ $(printf"#))
+    }
+
+    /// Single-quoted `$`, `"` and backtick in the prefix stay literal, and a
+    /// `$(…)` runs inside `eval` with its inner quotes intact. Before CROW-1603
+    /// the outer double-quote pass expanded `$HOME` inside `'…'` and dropped
+    /// the `"`.
+    @Test func evalPromptLaunchParsesThePrefixAsBareShell() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent(
+            "shell-launch-\(UUID().uuidString)")
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+        let promptFile = tmp.appendingPathComponent(".crow-job-prompt.md")
+        try "brief".write(to: promptFile, atomically: true, encoding: .utf8)
+
+        let launch = ShellLaunchArgs.evalPromptLaunch(
+            prefix: #"'agent' --name 'a "b" $HOME `c`' $([ -n "${CROW_T_UNSET-}" ] || printf %s --on)"#,
+            promptPath: promptFile.path).trimmingCharacters(in: .newlines)
+        let script = "agent() { printf '%s|' \"$@\"; }; \(launch)"
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = ["-c", script]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        process.waitUntilExit()
+        let out = String(
+            decoding: pipe.fileHandleForReading.readDataToEndOfFile(),
+            as: UTF8.self)
+        #expect(process.terminationStatus == 0)
+        #expect(out == #"--name|a "b" $HOME `c`|--on|brief|"#)
     }
 
     // MARK: - End-of-options separator (CROW-968)

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import CrowCore
+import CrowAntigravity
 import CrowClaude
 import CrowIPC
 import CrowPersistence
@@ -201,6 +202,98 @@ struct TodoRPCSupportTests {
         #expect(!value.contains("$_CROW_P"))
         #expect(!value.contains("$(printf"))
         #expect(cmd.contains(TodoRPC.explorePromptPath(sessionID: session.id)))
+    }
+
+    // MARK: - Seeded launch through a real shell (CROW-1603)
+
+    /// A brief carrying every character the `eval "…"` layers could mangle.
+    private static let seedBrief = "Start now.\n\"quoted\" $HOME `uname` \\n -dash\n"
+
+    /// Runs `seedLaunchCommand(baseCommand:)` in `shell` with the agent binary
+    /// swapped for a stub that prints its argv, and returns that argv.
+    /// `$(< file)` drops the brief's trailing newline, as it does in the pane.
+    private static func seededArgv(
+        shell: String, agentKind: AgentKind, env: [String: String] = [:],
+        baseCommand: (_ quotedStub: String) -> String
+    ) throws -> [String] {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("crow-seed-argv-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let stub = dir.appendingPathComponent("agent stub")
+        try "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done\n"
+            .write(to: stub, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+        let brief = dir.appendingPathComponent("brief.md")
+        try seedBrief.write(to: brief, atomically: true, encoding: .utf8)
+
+        let launch = TodoRPC.seedLaunchCommand(
+            baseCommand: baseCommand(ShellLaunchArgs.shellQuote(stub.path)),
+            promptPath: brief.path, agentKind: agentKind)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: shell)
+        // zsh -f skips the user's rc files; bash -c reads none.
+        process.arguments = (shell.hasSuffix("zsh") ? ["-f"] : []) + ["-c", launch]
+        process.environment = ["PATH": "/usr/bin:/bin", "HOME": dir.path].merging(env) { $1 }
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        var argv = String(decoding: data, as: UTF8.self).components(separatedBy: "\0")
+        if argv.last == "" { argv.removeLast() }
+        return argv
+    }
+
+    /// Shells a pane may run the seed in. zsh is absent on some Linux hosts.
+    private static var seedShells: [String] {
+        ["/bin/bash", "/bin/zsh"].filter { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    private static var briefArg: String { String(seedBrief.dropLast()) }
+
+    /// The seeded Antigravity Manager with Auto and Remote Control on. The
+    /// unescaped `--settings '{"agentMode":"auto"}'` closed `eval "` early, so
+    /// `agy` got `{agentMode:auto}` and exited (CROW-1603).
+    @Test(arguments: seedShells)
+    func seededAntigravityManagerKeepsSettingsJSONAndRemoteControlGuard(shell: String) throws {
+        let agent = AntigravityAgent()
+        let base = agent.managerLaunchCommand(
+            sessionName: "Manager 2", remoteControlEnabled: true,
+            autoPermissionMode: true, telemetryPort: nil)
+        let quotedBinary = AntigravityLaunchArgs.shellQuote(agent.launchBinary() ?? "agy")
+        #expect(base.hasPrefix(quotedBinary))
+        let rebase = { (stub: String) in stub + base.dropFirst(quotedBinary.count) }
+
+        let withRC = try Self.seededArgv(shell: shell, agentKind: .antigravity, baseCommand: rebase)
+        #expect(withRC == ["--settings", #"{"agentMode":"auto"}"#, "--remote-control", Self.briefArg])
+
+        // The ADC guard still runs, now inside `eval`: a set AGY_ADC_AUTH drops the flag.
+        let adc = try Self.seededArgv(
+            shell: shell, agentKind: .antigravity, env: ["AGY_ADC_AUTH": "1"], baseCommand: rebase)
+        #expect(adc == ["--settings", #"{"agentMode":"auto"}"#, Self.briefArg])
+    }
+
+    /// The escape covers every agent kind: a Claude Manager whose session name
+    /// carries `"`, `$` and a backtick, plus the `--add-dir=` form and `--`.
+    @Test(arguments: seedShells)
+    func seededClaudeManagerParsesLikeTheBareCommand(shell: String) throws {
+        let agent = ClaudeCodeAgent()
+        let name = "Fix \"$HOME\" `id`"
+        let claudePath = agent.launchBinary() ?? "claude"
+        let base = agent.managerLaunchCommand(
+            sessionName: name, remoteControlEnabled: true,
+            autoPermissionMode: true, telemetryPort: nil)
+            + " --add-dir=\(ClaudeLaunchArgs.shellQuote("/Users/x/My Dev"))"
+        #expect(base.hasPrefix(claudePath))
+        let argv = try Self.seededArgv(shell: shell, agentKind: .claudeCode) { stub in
+            stub + base.dropFirst(claudePath.count)
+        }
+        #expect(argv == [
+            "--permission-mode", "auto", "--rc", "--name", name,
+            "--add-dir=/Users/x/My Dev", "--", Self.briefArg,
+        ])
     }
 
     @Test func paneLooksLikeAgentRejectsShellsAndAcceptsHarnessTokens() {
