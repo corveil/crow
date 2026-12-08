@@ -1,0 +1,136 @@
+# 0036 — Shared jobs: one definition both operators see, fired once per period
+
+- **Status:** Proposed
+- **Date:** 2026-12-08
+- **Deciders:** @dhilgaertner, @dgershman
+
+## Context
+
+A job ([CROW-317](https://github.com/corveil/crow/issues/317)) lives in one machine's `{devRoot}/.claude/config.json` (`AppConfig.jobs`). That machine's `crowd` fires it on a 30 s tick (`JobScheduler.tick`). The due test is `nextRunDate(after: lastRunAt ?? createdAt) <= now`, and `lastRunAt` is written back into the same file. Nothing exports, imports, syncs or leases a job.
+
+So two operators who both want a daily job, such as the backlog brief or the release review, have two bad options:
+
+- **One of them owns it.** It runs only while that machine is up, and the other operator can't see it.
+- **Both add it.** It fires twice per period, once per machine, because each machine has its own `lastRunAt`.
+
+[#1607](https://github.com/corveil/crow/issues/1607), part of epic [#1605](https://github.com/corveil/crow/issues/1605), asks for a **shared job**. It has one definition that both operators' Crow show, with who last ran it and when. Exactly one machine fires it per period, whichever one is up. Local jobs don't change.
+
+Any design has to answer five questions:
+
+1. Where does the shared definition live, and how does an edit reach the other machine?
+2. What is "a period"? Two machines in different time zones, with clocks that may disagree, have to compute the same answer.
+3. What makes the second machine stand down? This is the lease.
+4. What happens when no machine is up at the scheduled time?
+5. Where does "last run by X at T" come from?
+
+Questions 2 and 4 have the same answer whatever the store is, so they're settled first, under **Shared mechanics**. Questions 1, 3 and 5 depend on the store and the lease, which are the choice, under **Options**.
+
+### Shared mechanics (whichever store is chosen)
+
+**A period key replaces `lastRunAt`.** A shared job is due when its current period has no claim. Each machine computes the key from the definition alone, so both get the same key:
+
+- `dailyAt(hour, minute, weekdays)`: the calendar date of the scheduled fire in the job's time zone, for example `d2026-12-08`. The key is the date rather than the instant, so moving the time from 09:00 to 09:30 doesn't open a second period that day.
+- `interval(seconds)`: `i<n>`, where `n = floor((now − createdAt) / seconds)` and `n ≥ 1`.
+
+A period runs from its scheduled fire to the next one.
+
+**Every shared job has an explicit time zone.** `dailyAt` uses `Calendar.current` today, which is the zone of whichever machine fires it. A shared job stores an IANA `timeZone`, defaulting to its creator's, so 09:00 is the same instant on both machines.
+
+**Clock skew changes who wins, not how many fire.** The key comes from the schedule, not from the firing machine's clock. A machine with a fast clock tries a little early, and the lease still lets only one machine through.
+
+**At most once by construction.** A machine fires a shared job only after it wins that period's lease. A machine that can't reach the store can't claim, so it doesn't fire; it fails closed. The guarantee is **at most once per period**, and **at least once** if one participating machine is up, can reach the store and can launch the job. If the launch fails after the claim, the period is spent. The other machine doesn't retry it. The failure shows on the machine that claimed it, and `crow job run` fires the job by hand.
+
+**When no machine is up, nothing fires.** The first participating machine to come up while that period is still current claims it and fires it late. A period that ends with no machine up is skipped and never replayed. This is the same catch-up-once behaviour local jobs have today.
+
+**Local jobs are untouched.** A job's `shared` flag defaults to `false`. An unshared job keeps `lastRunAt`, `config.json` and today's due test exactly as they are.
+
+### Options
+
+#### Option A: a git ref in a repo both operators push to
+
+- **Where the definitions live.** Each machine's `config.json` names one shared repo (`sharedJobs: {workspace, repo}`), and Crow uses that local clone's `origin`. The definitions are one JSON file per job, in the tree of the commit at `refs/crow/jobs`.
+- **How an edit reaches the other machine.** An edit is a compare-and-swap push: `git push --force-with-lease=refs/crow/jobs:<sha-read> origin <new>:refs/crow/jobs`. If that push loses a race, Crow refetches, reapplies the edit and pushes again. Each daemon runs `git ls-remote origin 'refs/crow/*'` every few minutes and fetches when the sha has moved.
+- **The lease.** To claim period P of job J, a machine creates `refs/crow/runs/<J>/<P>` with `git push --force-with-lease=refs/crow/runs/<J>/<P>: origin <commit>:refs/crow/runs/<J>/<P>`. An empty expected value means the ref must not already exist (git-push(1)), and the server checks the old value under its ref lock. So when two machines push at the same moment, exactly one succeeds.
+- **History.** The claim commit has no parent and carries trailers: `Crow-Machine:`, `Crow-Operator:` and `Crow-Claimed-At:`. "Last run by X at T" comes from the newest run ref for J. The machine that wins a claim also prunes run refs older than a set number of periods.
+- **Why refs outside `refs/heads` and `refs/tags`.** These refs don't appear in the branch list. They don't trigger `on: push` CI or tag-driven release workflows, and they don't run into branch protection on `main`.
+
+Easier:
+
+- No server change. All of it ships in one Crow PR.
+- It works for any Crow user who has a shared git remote. Corveil isn't required.
+- It uses the git credentials `crowd` already uses to clone job repos on demand (`JobRunner.cloneJobRepo`).
+- Definitions are diffable text with history.
+
+Harder:
+
+- The design depends on the git host accepting custom refs. This must be checked on GitHub and GitLab before building. If a host refuses them, Crow falls back to a `crow/jobs` branch and `crow-run/…` tags.
+- Each claim is a network round trip of a few seconds.
+- Run history is thin: who claimed the period and when, with no outcome recorded.
+- Shared jobs are visible only through Crow or `git ls-remote`.
+
+#### Option B: Corveil worker definitions and the worker-runs claim
+
+- **Where the definitions live.** A shared job is a Corveil `worker_definitions` row (`class=user`) of a new kind, `crow_job`, whose manifest is the Crow job spec.
+- **Scheduling.** Corveil's trigger scheduler already enqueues one `worker_runs` row per due period ([Corveil ADR 0054](https://github.com/corveil/corveil/blob/main/docs/adr/0054-one-worker-model-actions-are-user-workers.md), [0060](https://github.com/corveil/corveil/blob/main/docs/adr/0060-worker-definitions-action-sot.md)).
+- **The lease.** Every `crowd` connected to the org ([ADR 0020](./0020-first-class-corveil-integration.md)) polls `GET /api/worker-runs?claimable&kind=crow_job` and claims a run; the first claimer wins on the server ([Corveil ADR 0014](https://github.com/corveil/corveil/blob/main/docs/adr/0014-action-crow-runner.md)). The machine heartbeats while the session runs and completes the run on `.done`. This is the loop [#801](https://github.com/corveil/crow/issues/801) described.
+- **History.** History is the `worker_runs` rows: who claimed each run and when, plus its outcome. It is visible in Corveil as well as in Crow.
+
+This option needs Corveil changes, which go in a separate Corveil PR, as #1607's Shape asks:
+
+- the `crow_job` kind and its manifest;
+- the trigger vocabulary. Corveil has daily, weekly, and intervals of 5 min to 24 h ([Corveil ADR 0013](https://github.com/corveil/corveil/blob/main/docs/adr/0013-action-interval-schedules.md)). Crow allows weekday sets and intervals from 1 s, and a shared job needs an explicit time zone;
+- OAuth scopes for the Crow connected app, which today has only `orgs.read` and `keys.provision`, so that it can read and write definitions and claim runs;
+- a staleness rule, so that a run queued while no machine was up isn't claimed a day late.
+
+Easier:
+
+- The atomic claim, the abandoned-lease sweep and run history are already built and already used by the Crow fleet.
+- Both operators, and Corveil, can see the runs in one place.
+- Run outcomes are recorded.
+- It follows the direction set by #801.
+
+Harder:
+
+- It can't ship until Corveil does, so #1607's post-release check waits on Corveil.
+- It works only for operators connected to the same Corveil org, with the `crow_workers` entitlement.
+- Crow's schedule vocabulary has to be mapped onto Corveil's triggers.
+- Crow gains a second job source, plus a claim, heartbeat and complete loop.
+
+#### Option C: a lease file in a synced folder
+
+The definitions, and `<job>/<period>.lease` files created with `O_EXCL`, live in a folder both machines sync, such as iCloud Drive, Dropbox, Syncthing or NFS.
+
+**Not recommended.** `O_EXCL` is atomic only within one file system. A sync service copies files after they are written, so both machines can create the lease file before either sees the other's copy. The service then resolves the clash as a "conflicted copy", after both machines have already fired. This option can't give the once-per-period guarantee, which is the whole point.
+
+## Decision
+
+**Proposed, awaiting the operators' choice between A and B.**
+
+The recommendation is **Option A: a git ref store, with a ref-creation lease.** It meets every acceptance criterion in one Crow PR with no server dependency. Its lease is a true compare-and-swap on whichever host the operators already push to, and it works for Crow users without Corveil. Option B is the better home if run outcomes and Corveil-side visibility matter more than shipping now and staying host-neutral.
+
+Whichever option is chosen, the Crow side has the same shape. A `SharedJobStore` protocol in CrowEngine provides `definitions()`, `save(_:)`, `claim(job:period:)` (returning won, lost-to, or unreachable) and `lastRun(job:)`. `JobScheduler` sends shared jobs through it and leaves local jobs on today's path. So Option B can replace Option A later without changing the scheduler. A job is marked shared from both the CLI and the web UI ([ADR 0016](./0016-cli-control-plane-parity.md)). `crow job list` shows `shared`, `last_run_by` and `last_run_at`.
+
+## Consequences
+
+These assume Option A. The section is revised when the ADR is accepted.
+
+- Two operators define a job once and it fires once per period on whichever machine is up. Each sees who ran it last.
+- Shared jobs fail closed. A machine that is offline or partitioned from the git remote doesn't fire them, and its local jobs keep running.
+- A period whose launch fails after the claim is spent. Recovery is `crow job run`, not an automatic retry on the other machine.
+- Crow now writes refs into a repo the operators choose. Those refs need pruning, and the repo's host has to accept the `refs/crow/*` namespace.
+- The race tests run two `JobScheduler`s against one store: an in-memory store, and two clones of one bare repo in a temp directory ([ADR 0012](./0012-tests-never-touch-live-data.md)).
+
+## Alternatives considered
+
+- **Option B (Corveil worker runs) and Option C (a synced lease file).** See above.
+- **A thin claims table in Corveil**, with an opaque definition blob and a unique `(job, period)` claim. This is a smaller server change than B, but it would add a second claim surface beside `worker_runs`. If Corveil is the store, B reuses what exists.
+- **One designated leader machine runs every shared job.** It's simple, but it fails "whichever machine is up".
+- **Copy the job to both machines and de-duplicate afterwards.** Both machines have already fired by then.
+- **The GitHub API as a lock**, using an issue label or comment. It's specific to one host and rate-limited, and git refs give the same compare-and-swap on any host.
+
+## References
+
+- Ticket: [corveil/crow#1607](https://github.com/corveil/crow/issues/1607), part of epic [#1605](https://github.com/corveil/crow/issues/1605). Manager-targeted jobs are [#1606](https://github.com/corveil/crow/issues/1606), and auto kick-off is [#1608](https://github.com/corveil/crow/issues/1608).
+- Related: [#801](https://github.com/corveil/crow/issues/801) (Crow as a Corveil worker runner). Corveil ADRs [0014](https://github.com/corveil/corveil/blob/main/docs/adr/0014-action-crow-runner.md), [0034](https://github.com/corveil/corveil/blob/main/docs/adr/0034-retire-managed-worker-execution.md), [0054](https://github.com/corveil/corveil/blob/main/docs/adr/0054-one-worker-model-actions-are-user-workers.md) and [0060](https://github.com/corveil/corveil/blob/main/docs/adr/0060-worker-definitions-action-sot.md).
+- Related ADRs: [0012](./0012-tests-never-touch-live-data.md), [0016](./0016-cli-control-plane-parity.md), [0020](./0020-first-class-corveil-integration.md)
+- Code: `Packages/CrowCore/Sources/CrowCore/Models/JobConfig.swift`, `Packages/CrowCore/Sources/CrowCore/Models/AppConfig.swift` (`jobs`), `Packages/CrowEngine/Sources/CrowEngine/JobScheduler.swift`, `Packages/CrowEngine/Sources/CrowEngine/JobRunner.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/CrowDaemon.swift` (scheduler wiring), `Packages/CrowCLI/Sources/CrowCLILib/Commands/JobCommands.swift`
