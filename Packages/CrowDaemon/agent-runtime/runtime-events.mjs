@@ -459,7 +459,9 @@ export function createRuntimeTranslator(deps) {
   let rateLimitsDirty = false;
   let rateLimitTimer = null;
   const announcedLimits = new Set();
-  let lastTotalCost = null; // per query
+  // The query's running cost so far. Null when unknown: a resumed query
+  // starts from the total its transcript saved, and no frame states it.
+  let lastTotalCost = 0;
 
   let stallTimer = null;
 
@@ -710,8 +712,11 @@ export function createRuntimeTranslator(deps) {
     if (failure) payload.failure = failure;
     const durations = t.results.map((r) => r.duration_ms).filter((d) => typeof d === 'number' && d >= 0);
     payload.duration_ms = Math.round(durations.length ? durations.reduce((a, b) => a + b, 0) : clock.now() - t.startedMs);
-    const cost = t.results.reduce((sum, r) => sum + (r._cost || 0), 0);
-    if (cost > 0) payload.cost_usd = Math.round(cost * 1e6) / 1e6;
+    // A turn with a result of unknown cost reports none, not part of it.
+    if (!t.results.some((r) => r._cost === null)) {
+      const cost = t.results.reduce((sum, r) => sum + (r._cost || 0), 0);
+      if (cost > 0) payload.cost_usd = Math.round(cost * 1e6) / 1e6;
+    }
     turn = null;
     disarmStall();
     emitEvent('turn.completed', payload);
@@ -1262,10 +1267,14 @@ export function createRuntimeTranslator(deps) {
   function resultFrame(msg) {
     flushAll();
     flushRateLimits();
-    // Per-turn cost: the CLI reports what its process has spent so far.
+    // Per-turn cost: the CLI reports the query's running total. With no
+    // known start (the first result of a resumed query) the turn's own
+    // spend is unknown (null), and no cost is reported rather than the
+    // conversation's. A total that drops was restarted (/clear).
     let cost = 0;
     if (typeof msg.total_cost_usd === 'number' && msg.total_cost_usd >= 0) {
-      cost = lastTotalCost !== null && msg.total_cost_usd >= lastTotalCost ? msg.total_cost_usd - lastTotalCost : msg.total_cost_usd;
+      if (lastTotalCost === null) cost = null;
+      else cost = msg.total_cost_usd >= lastTotalCost ? msg.total_cost_usd - lastTotalCost : msg.total_cost_usd;
       lastTotalCost = msg.total_cost_usd;
     }
     learnWindow(msg);
@@ -1415,10 +1424,18 @@ export function createRuntimeTranslator(deps) {
    * (`stopping`) or an interrupt closes it as interrupted; anything else is
    * a broken transport.
    */
+  /**
+   * The bridge started a query. A fresh one's cost runs from zero; a resumed
+   * one's from its transcript's saved total, which isn't known here.
+   */
+  function queryStarted({ resumed } = {}) {
+    lastTotalCost = resumed ? null : 0;
+  }
+
   function queryEnded({ error, stopping } = {}) {
     disarmStall();
     if (!sessionStarted) releaseHeld();
-    lastTotalCost = null;
+    lastTotalCost = null; // until the next query says where it starts
     streams.clear();
     if (error) notice('error', 'query_error', `Claude Code stopped: ${(error && error.message) || error}`);
     if (turn) {
@@ -1473,6 +1490,7 @@ export function createRuntimeTranslator(deps) {
     requestResolved,
     interruptRequested,
     interruptReceipt,
+    queryStarted,
     queryEnded,
     hook,
     usageReport,

@@ -408,6 +408,43 @@ test('a query that throws fails the turn, and the next message resumes the conve
   assertValid(runner.events);
 });
 
+test('a resumed query\'s first turn reports no cost, not the saved conversation\'s; later turns report their own', async () => {
+  // A sidecar started with --resume: Claude Code's total starts from what the transcript saved.
+  const resumed = createRunner({ options: { resume: 'c3a1f9e2-7b4d-4e15-9a0c-2f6d8b1e4a70' } });
+  await startTurn(resumed);
+  await resumed.fake.push(sdk.result({ total_cost_usd: 4.05 })); // $4.00 saved, $0.05 this turn
+  await startTurn(resumed, { id: uuid(2), content: 'next' });
+  await resumed.fake.push(sdk.result({ total_cost_usd: 4.12 }));
+  assert.deepEqual(payloads(resumed.events, 'turn.completed').map((p) => p.cost_usd), [undefined, 0.07]);
+  assertValid(resumed.events);
+
+  // The bridge's own restart after a failure resumes the conversation too.
+  const restarted = createRunner();
+  await startTurn(restarted);
+  await restarted.fake.push(sdk.result({ total_cost_usd: 0.05 }));
+  await startTurn(restarted, { id: uuid(2), content: 'next' });
+  await restarted.fake.fail(new Error('claude exited with code 1'));
+  await settle();
+  await startTurn(restarted, { id: uuid(3), content: 'again' });
+  assert.equal(restarted.fake.state.options.resume, 'c3a1f9e2-7b4d-4e15-9a0c-2f6d8b1e4a70');
+  await restarted.fake.push(sdk.result({ total_cost_usd: 0.31 }));
+  await startTurn(restarted, { id: uuid(4), content: 'and again' });
+  await restarted.fake.push(sdk.result({ total_cost_usd: 0.4 }));
+  assert.deepEqual(payloads(restarted.events, 'turn.completed').map((p) => [p.status, p.cost_usd]),
+    [['completed', 0.05], ['failed', undefined], ['completed', undefined], ['completed', 0.09]]);
+  assertValid(restarted.events);
+  // A turn held for a steer spans two results: one of unknown cost makes the turn's unknown, not partial.
+  const held = createRunner({ options: { resume: 'c3a1f9e2-7b4d-4e15-9a0c-2f6d8b1e4a70' } });
+  const first = await startTurn(held);
+  held.bridge.handle({ op: 'message', command_id: uuid(2), content: 'one more thing', mode: 'steer' });
+  await settle();
+  await held.fake.push(sdk.result({ user_message_uuid: first, user_message_uuids: [first], total_cost_usd: 4.05 }));
+  await held.fake.push(sdk.result({ user_message_uuid: uuid(2), user_message_uuids: [uuid(2)], total_cost_usd: 4.1 }));
+  const [done] = payloads(held.events, 'turn.completed');
+  assert.deepEqual([done.turn_id, 'cost_usd' in done], [`turn:claude:${first}`, false]);
+  assertValid(held.events);
+});
+
 test('message content: text and images become blocks; bad input starts no turn', () => {
   const png = fixtureImage(100);
   const ok = parseMessageContent([{ type: 'text', text: 'look' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.base64 } }]);

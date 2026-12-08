@@ -840,6 +840,7 @@ export function createCanonicalBridge({
       ...options, canUseTool, includePartialMessages: true, forwardSubagentText: true, hooks: hooks(),
     };
     if (resumeId) opts.resume = resumeId;
+    translator.queryStarted({ resumed: !!opts.resume });
     const liveQuery = query({ prompt, options: opts });
     const done = { finished: false };
     q = liveQuery;
