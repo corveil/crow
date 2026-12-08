@@ -607,7 +607,14 @@ A path that isn't executable right now is **saved with a warning**, not rejected
 
 ## Job Commands
 
-Scheduled jobs (CROW-604) are timed prompt-sets scoped to one repo in one workspace — the Jobs sidebar feature, as CLI verbs. When a job fires, Crow creates a session, clones the repo if needed, launches the configured agent, and sends the job's prompts in order.
+Scheduled jobs (CROW-604) are timed prompt-sets — the Jobs sidebar feature, as CLI verbs. A job runs in one of two places:
+
+- **A repo** (`--workspace` + `--repo`). When it fires, Crow creates a session, clones the repo if needed, makes a fresh worktree and branch, launches the configured agent, and sends the job's prompts in order.
+- **A Manager** (`--manager`, CROW-1606). No repo, worktree, branch or job session. This is how a Manager loop such as `/crow-backlog-brief … check`, `/crow-release-review` or a project skill runs on a schedule, keeping its state in the Manager.
+  - `--manager <session-id>` sends the prompts to that Manager's agent terminal, looked up on each run the way `crow send` addresses it. Only a ready Manager gets the prompt: idle, not taking another run's prompts, and, for Claude Code, with nothing typed in its prompt box (the check auto-compact makes before its `/compact`), so a paste never joins an operator's unsent draft. A **scheduled** run whose Manager is busy (working, at a permission prompt, starting, or at its usage limit) polls every 15 seconds for up to 30 minutes, or one interval if that is shorter, then sends or skips. Once a Manager it waited for reads ready, it gets one more 15-second poll, so an operator replying to the turn that just ended has started typing before the prompt box is read. A **manual** run (`crow job run`, Run now) doesn't wait: it fails with the Manager's state. A Manager that is gone, or whose agent exited to a shell, fails the run. Later prompts each wait for the Manager to be ready again. One run at a time types into a Manager: from its first prompt until 20 seconds after its last, another run aimed at that Manager (another job's, or this job's next) treats it as busy, even while it reads idle.
+  - `--manager <workspace>` opens a fresh Manager tagged with that workspace on each run (`create-manager` semantics), named after the job and the run time, with the first prompt as its launch argv, after the workspace brief. Behind the brief a slash command isn't at the start of the message and wouldn't expand, so a `/command` prompt goes in wrapped in an instruction to run it. A launch that comes up without that prompt (`create-manager`'s `seeded: false`) fails the run. Each run's Manager stays open until you close it, so a short interval piles them up: give such a job a schedule measured in hours or days.
+
+Each run lands in the job's `runs` history (newest first, last 20): `launched` (a repo job's session), `sent` (with `waited_seconds` when it waited for a busy Manager), `skipped` (the Manager stayed busy) or `failed`, plus a `detail` sentence and whether it was `manual`. A later prompt that never goes in (the Manager went away or never came back ready) adds a `failed` record saying which; it doesn't move the schedule. A Manager run re-reads its job before every paste: once the job is deleted or retargeted, or a scheduled run's job is disabled, the run types nothing more into the Manager, even one it was still waiting for, and records a `skipped` run saying why. A scheduled Manager run uses up its slot whatever the outcome, so it next fires on schedule. A repo job that fails to launch retries on the next scheduler tick, as before, and the streak keeps one record.
 
 Every subcommand goes through the running app's RPC socket, so mutations land on the live in-memory config: the scheduler and the web Settings UI pick them up immediately, with no restart. Jobs are addressed by UUID (`--id`), which `crow job list` prints.
 
@@ -617,7 +624,7 @@ Every subcommand goes through the running app's RPC socket, so mutations land on
 crow job list
 ```
 
-Returns `{"jobs": [...]}` — every job with its schedule, prompts, and `enabled` flag.
+Returns `{"jobs": [...]}` — every job with its schedule, prompts, `enabled` flag, `target` (`repo`, `manager` with `manager_session_id`, or `newManager`) and `runs` history. A Manager job has no `repo` key.
 
 ### `crow job get`
 
@@ -641,13 +648,21 @@ crow job add --name "nightly-audit" --workspace Corveil --repo corveil/crow \
 
 crow job add --name "hourly-triage" --workspace Corveil --repo corveil/crow \
   --prompt-file ./prompts/triage.md --interval-seconds 3600 --disabled
+
+# A Manager job: no repo, no worktree.
+crow job add --name "backlog-brief" --manager <manager-session-uuid> \
+  --prompt "/crow-backlog-brief crow check" --daily-at 09:00 --weekdays mon,tue,wed,thu,fri
+
+# A fresh Manager in the Corveil workspace each Monday.
+crow job add --name "flag-audit" --manager Corveil --prompt "/flag-audit" --daily-at 08:30 --weekdays mon
 ```
 
 | Flag                 | Required | Description                                                            |
 | -------------------- | -------- | ---------------------------------------------------------------------- |
 | `--name`             | yes      | Job name; must be unique                                               |
-| `--workspace`        | yes      | Workspace name (a folder under the dev root)                           |
-| `--repo`             | yes      | Repository slug, `owner/repo`                                          |
+| `--workspace`        | repo job | Workspace name (a folder under the dev root)                           |
+| `--repo`             | repo job | Repository slug, `owner/repo`                                          |
+| `--manager`          | Manager job | A Manager's session UUID, or a workspace name (or UUID) for a fresh Manager each run. Not with `--workspace` / `--repo`, or `--shared`: a Manager is on one machine |
 | `--prompt`           | one of   | Prompt text; repeatable, sent in order                                  |
 | `--prompt-file`      | one of   | Read a prompt from a file; repeatable. `-` reads stdin (at most once)  |
 | `--interval-seconds` | one of   | Run every N seconds                                                    |
@@ -666,9 +681,12 @@ Update fields on an existing job. Only the flags you pass change — with two sh
 - Any `--prompt` / `--prompt-file` replaces the **whole** prompt list, not appends to it.
 - Any schedule flag replaces the **whole** schedule, so changing `--weekdays` means restating `--daily-at` alongside it.
 
+`--manager` makes it a Manager job and drops its repo. `--repo` makes it a repo job again, in `--workspace` or the workspace it already names; a job that targeted a Manager session has none, so pass `--workspace` with it.
+
 ```bash
 crow job edit --id <job-uuid> --name "nightly-audit-v2"
 crow job edit --id <job-uuid> --daily-at 03:30 --weekdays mon,tue,wed,thu,fri
+crow job edit --id <job-uuid> --manager <manager-session-uuid>
 ```
 
 | Flag                 | Required | Description                                       |
@@ -676,7 +694,8 @@ crow job edit --id <job-uuid> --daily-at 03:30 --weekdays mon,tue,wed,thu,fri
 | `--id`               | yes      | Job UUID                                          |
 | `--name`             | no       | New name; must still be unique                    |
 | `--workspace`        | no       | New workspace name                                |
-| `--repo`             | no       | New repository slug                               |
+| `--repo`             | no       | New repository slug; makes it a repo job          |
+| `--manager`          | no       | Manager session UUID or workspace; makes it a Manager job |
 | `--prompt`           | no       | Replacement prompt text (repeatable)              |
 | `--prompt-file`      | no       | Replacement prompt read from a file (repeatable)  |
 | `--interval-seconds` | no       | Replacement interval schedule                     |
@@ -705,7 +724,7 @@ Run a job right now, whatever its schedule says and even if it is disabled.
 crow job run --id <job-uuid>
 ```
 
-Returns `{"job_id": "…", "session_id": "…", "terminal_id": "…"}`. Needs tmux on the daemon host. The CLI waits up to 120s because a first run may clone the repo — and the run continues inside the app even if the CLI gives up waiting.
+Returns `{"job_id": "…", "session_id": "…", "terminal_id": "…"}`: the new job session, or for a Manager job the Manager and its agent terminal. Needs tmux on the daemon host. The CLI waits up to 120s because a first run may clone the repo — and the run continues inside the app even if the CLI gives up waiting. A Manager job doesn't wait for a busy Manager: it errors with the Manager's state, and the skip is in the job's `runs`.
 
 ### `crow job delete`
 
@@ -762,6 +781,8 @@ crow job unshare --id <job-uuid>
 | `--time-zone` | no (share) | IANA zone for the schedule; defaults to the job's own, else this machine's |
 
 `share` publishes a local job to the shared repo and removes it from this machine's config. It runs next at its first scheduled time after the share, so a job that already ran today doesn't run again today. `unshare` removes a shared job from the repo for everyone and keeps it here as a local job. Its last shared run becomes its `lastRunAt`. Names are unique across local and shared jobs.
+
+A Manager job (`--manager`) is never shared: `add --shared --manager`, `share` of a Manager job and `edit --manager` of a shared job are refused, because a shared job runs on whichever machine claims its period and a Manager belongs to one machine.
 
 Every shared edit (`add --shared`, `edit`, `enable`, `disable`, `delete`, `duplicate`, `share`, `unshare`) is a compare-and-swap push to the shared repo. It fails with an error, and changes nothing, when the repo can't be reached.
 

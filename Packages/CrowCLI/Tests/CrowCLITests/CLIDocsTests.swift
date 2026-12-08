@@ -146,10 +146,10 @@ private func section(_ invocation: String, in markdown: String) -> String? {
     // own: a dump that decodes cleanly but yields no flags would make every
     // assertion above vacuous and still pass. Pin one flag-rich command exactly,
     // and floor the total, so "the independent pass looked at nothing" is itself
-    // a failure. The real figure is 147 — the floor leaves room to delete verbs.
+    // a failure. The real figure is 149 — the floor leaves room to delete verbs.
     let jobAdd = try longFlagNames(of: JobAdd.self).sorted()
     #expect(jobAdd == [
-        "--daily-at", "--disabled", "--interval-seconds", "--name", "--prompt",
+        "--daily-at", "--disabled", "--interval-seconds", "--manager", "--name", "--prompt",
         "--prompt-file", "--repo", "--shared", "--time-zone", "--weekdays", "--workspace",
     ])
     #expect(asserted > 100, "only \(asserted) flags were checked — the independent dump is failing open")

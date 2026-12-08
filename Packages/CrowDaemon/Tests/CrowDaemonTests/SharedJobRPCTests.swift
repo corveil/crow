@@ -104,6 +104,39 @@ import CrowPersistence
         #expect(resp.error?.code == RPCErrorCode.invalidParams)
     }
 
+    /// A Manager job (CROW-1606) runs in one machine's Manager, and a shared
+    /// job runs on whichever machine claims its period, so the two never meet:
+    /// not on add, not by sharing a local Manager job, not by retargeting a
+    /// shared job. Each is refused and nothing is published or moved.
+    @Test @MainActor func aManagerJobIsNeverShared() async throws {
+        let f = try fixture()
+        var params = addParams
+        params["workspace"] = nil
+        params["repo"] = nil
+        params["manager"] = .string("Corveil")
+        let added = await call(f, "job-add", params)
+        #expect(added.error?.code == RPCErrorCode.invalidParams)
+        #expect(added.error?.message.contains("can't run in a Manager") == true)
+        #expect(f.service.definitions.isEmpty)
+
+        let managerJob = JobConfig(
+            name: "loop", workspace: "Corveil", repo: "", prompts: ["/crow-backlog-brief check"],
+            schedule: .interval(seconds: 3600), target: .newManager)
+        var config = try #require(ConfigStore.loadConfig(devRoot: f.devRoot))
+        config.jobs.append(managerJob)
+        try ConfigStore.saveConfig(config, devRoot: f.devRoot)
+        let shared = await call(f, "job-share", ["job_id": .string(managerJob.id.uuidString)])
+        #expect(shared.error?.code == RPCErrorCode.invalidParams)
+        #expect(localJobs(f).contains { $0.id == managerJob.id })
+        #expect(f.service.definitions.isEmpty)
+
+        let repoJob = try #require(await call(f, "job-add", addParams).result?["job"]?.objectValue)
+        let id = try #require(repoJob["id"])
+        let edit = await call(f, "job-edit", ["job_id": id, "manager": .string("Corveil")])
+        #expect(edit.error?.code == RPCErrorCode.invalidParams)
+        #expect(f.service.definitions.map(\.target) == [.repo])
+    }
+
     @Test @MainActor func editEnableDeleteGoToTheSharedRepo() async throws {
         let f = try fixture()
         let added = try #require(await call(f, "job-add", addParams).result?["job"]?.objectValue)

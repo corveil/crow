@@ -182,13 +182,16 @@ func makeSnapshotHandlers(
             // The browser can't see or change credentials, so keep whatever is
             // already on disk (nil-current drops any credential shell — see
             // SettingsSecrets). Load+save under the shared lock so a concurrent
-            // web-password-set / gateway-set / onJobRan can't clobber this
+            // web-password-set / gateway-set / onJobRun can't clobber this
             // write (review #10).
             let merged: AppConfig
             do {
                 merged = try ConfigStore.withConfigLock {
                     let current = ConfigStore.loadConfig(devRoot: devRoot)
                     var m = SettingsSecrets.preservingSecrets(incoming: incoming, current: current)
+                    // A job's run state is the scheduler's: a modal opened
+                    // before a run must not roll it back (CROW-1606).
+                    m.jobs = JobConfig.preservingRunState(m.jobs, current: current?.jobs ?? [])
                     m.defaults.corveilAutoUpdateOptOut = ConfigDefaults.stickyOptOutSentinel(
                         incoming: incoming.defaults.corveilAutoUpdateOptOut,
                         stored: current?.defaults.corveilAutoUpdateOptOut,

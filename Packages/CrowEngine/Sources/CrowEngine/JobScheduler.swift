@@ -5,15 +5,20 @@ import CrowTerminal
 /// Drives scheduled jobs (CROW-317).
 ///
 /// Ticks on a `Timer` (like `IssueTracker`) and, for each enabled job that is
-/// due, asks `SessionService.runJob` to spin up a worktree + session + Claude
-/// terminal in the job's scoped repo. The first prompt is dispatched by the
-/// terminal-readiness machine on launch; any remaining prompts are delivered
-/// here once the terminal reports `.agentLaunched`, spaced by a fixed gap.
+/// due, runs it according to its `target`:
+/// - `.repo`: asks `SessionService.runJob` to spin up a worktree + session +
+///   agent terminal in the job's scoped repo. The first prompt is dispatched
+///   by the terminal-readiness machine on launch; any remaining prompts are
+///   delivered here once the terminal reports `.agentLaunched`, spaced by a
+///   fixed gap.
+/// - `.manager` / `.newManager` (CROW-1606): hands off to `ManagerJobRunner`,
+///   which types the prompts into a Manager — no repo, worktree or branch.
 ///
-/// Job config (including `lastRunAt`) lives in `AppConfig`; this class reads it
-/// through `jobsProvider`/`devRootProvider` closures and reports each run back
-/// via `onJobRan` so AppDelegate can persist `lastRunAt`. Keeping the canonical
-/// config in AppDelegate avoids a second source of truth.
+/// Job config (including `lastRunAt` and the run history) lives in
+/// `AppConfig`; this class reads it through `jobsProvider`/`devRootProvider`
+/// closures and reports each run back via `onJobRun` so the daemon can
+/// persist it. Keeping the canonical config there avoids a second source of
+/// truth.
 @MainActor
 public final class JobScheduler {
     private let appState: AppState
@@ -59,9 +64,13 @@ public final class JobScheduler {
     public var jobsProvider: () -> [JobConfig] = { [] }
     /// Reads the configured dev root.
     public var devRootProvider: () -> String? = { nil }
-    /// Reports a successful run so AppDelegate can persist the job's `lastRunAt`.
-    /// Not called for shared jobs: their last run is the claim (ADR 0036).
-    public var onJobRan: (UUID, Date) -> Void = { _, _ in }
+    /// Reports a run so the daemon can persist it (CROW-1606): the record
+    /// joins the job's `runs`, and `lastRunAt` moves to `record.at` when the
+    /// flag is true. A repo run advances the schedule only once it launched,
+    /// as before; a scheduled Manager run advances it whatever happened, so
+    /// each scheduled slot gets one attempt and one record. Not called for
+    /// shared jobs: their last run is the claim (ADR 0036).
+    public var onJobRun: (_ jobID: UUID, _ record: JobRunRecord, _ advancesSchedule: Bool) -> Void = { _, _, _ in }
 
     /// Shared jobs (CROW-1607, ADR 0036). `nil` when this process takes no part.
     public var sharedJobs: SharedJobsService?
@@ -83,11 +92,31 @@ public final class JobScheduler {
     private var claimRetryAfter: [UUID: Date] = [:]
     var claimRetryDelay: TimeInterval = 120
 
-    public init(appState: AppState, sessionService: SessionService) {
+    /// Runs `.manager` / `.newManager` jobs (CROW-1606).
+    let managerJobs: ManagerJobRunner
+
+    public init(appState: AppState, sessionService: SessionService, managerIO: ManagerJobIO? = nil) {
         self.appState = appState
         self.sessionService = sessionService
         self.launchJob = { [unowned sessionService] job, devRoot in
             await sessionService.runJob(job, devRoot: devRoot)
+        }
+        self.managerJobs = ManagerJobRunner(
+            appState: appState,
+            io: managerIO ?? .live,
+            createManager: { [unowned sessionService] name, cwd, prompt, workspaceID in
+                sessionService.createManagerSession(
+                    name: name, cwd: cwd, initialPrompt: prompt, workspaceID: workspaceID)
+            })
+        // A later prompt of a sent Manager run that never went in: recorded,
+        // without moving the schedule.
+        managerJobs.onFollowUpNotSent = { [unowned self] jobID, record in
+            self.onJobRun(jobID, record, false)
+        }
+        // A Manager run re-reads its job before every paste, so a job
+        // deleted, retargeted or disabled while a run waits sends nothing.
+        managerJobs.currentJob = { [unowned self] id in
+            self.allJobs().first { $0.id == id }
         }
     }
 
@@ -122,8 +151,10 @@ public final class JobScheduler {
     /// Evaluate jobs once: reconcile/auto-complete watched runs, then fire any
     /// enabled job that is due. Invoked by the `Timer` in the desktop app, and
     /// driven directly by an explicit async loop in the headless daemon (which
-    /// has no `RunLoop.main` to run the Timer) (CROW-581).
-    public func tick() {
+    /// has no `RunLoop.main` to run the Timer) (CROW-581). Returns the runs it
+    /// started, so tests can await them.
+    @discardableResult
+    public func tick() -> [Task<Void, Never>] {
         let now = Date()
         // Adopt any active job sessions we aren't already watching (relaunched
         // or predating the feature) so they can auto-complete too (CROW-579).
@@ -132,18 +163,21 @@ public final class JobScheduler {
         // every tick regardless of whether jobs are due (CROW-561).
         checkFinishedRuns(now: now)
 
-        guard let devRoot = devRootProvider() else { return }
+        guard let devRoot = devRootProvider() else { return [] }
+        var started: [Task<Void, Never>] = []
         for job in jobsProvider() where job.enabled {
             guard !inFlight.contains(job.id) else { continue }
             let baseline = job.lastRunAt ?? job.createdAt
             guard let next = job.nextRunDate(after: baseline), next <= now else { continue }
-            fire(job, devRoot: devRoot)
+            if let task = fire(job, devRoot: devRoot, manual: false) { started.append(task) }
         }
 
         // Shared jobs fire per period, and only for the machine that claims it
-        // (ADR 0036). Local jobs above are untouched by any of this.
-        guard let sharedJobs else { return }
-        for job in sharedJobs.definitions where job.enabled {
+        // (ADR 0036). Local jobs above are untouched by any of this. A shared
+        // job never targets a Manager (a session id names a Manager on one
+        // machine; CROW-1606), so a definition that does is never claimed.
+        guard let sharedJobs else { return started }
+        for job in sharedJobs.definitions where job.enabled && !job.target.isManager {
             guard let period = Self.sharedClaimDue(
                 job: job, now: now,
                 inFlight: inFlight.contains(job.id),
@@ -151,8 +185,9 @@ public final class JobScheduler {
                 settledPeriod: settledPeriods[job.id],
                 retryAfter: claimRetryAfter[job.id]
             ) else { continue }
-            fireShared(job, period: period, devRoot: devRoot, now: now)
+            if let task = fireShared(job, period: period, devRoot: devRoot, now: now) { started.append(task) }
         }
+        return started
     }
 
     /// The period to try to claim for a shared job this tick, or `nil` to skip
@@ -172,9 +207,10 @@ public final class JobScheduler {
     }
 
     /// Claim a shared job's period, and launch it only if this machine won.
-    private func fireShared(_ job: JobConfig, period: SharedJobPeriod, devRoot: String, now: Date) {
-        guard let sharedJobs, markInFlight(job.id) else { return }
-        Task { @MainActor in
+    @discardableResult
+    private func fireShared(_ job: JobConfig, period: SharedJobPeriod, devRoot: String, now: Date) -> Task<Void, Never>? {
+        guard let sharedJobs, markInFlight(job.id) else { return nil }
+        return Task { @MainActor in
             let result = await sharedJobs.claim(job: job, period: period, at: now)
             switch result {
             case .won:
@@ -182,7 +218,7 @@ public final class JobScheduler {
                 self.claimRetryAfter[job.id] = nil
                 CrowLog.info("[JobScheduler] shared job '\(job.name)' claimed \(period.key); launching")
                 // `launchMarked` clears the in-flight mark when it finishes.
-                _ = try? await self.launchMarked(job, devRoot: devRoot)
+                _ = try? await self.launchMarked(job, devRoot: devRoot, manual: false)
             case .lost(let holder):
                 self.settledPeriods[job.id] = period.key
                 self.claimRetryAfter[job.id] = nil
@@ -203,12 +239,31 @@ public final class JobScheduler {
         case jobNotFound
         case alreadyRunning
         case launchFailed
+        /// A Manager job's Manager was busy, so nothing was sent (CROW-1606).
+        case managerBusy(AgentReadinessState)
+        /// A Manager job's Manager was idle but not free: another run's
+        /// prompts were still going in, or (Claude Code) its composer held a
+        /// draft or another screen was up, so nothing was sent. The string
+        /// finishes "The Manager is …".
+        case managerNotReady(String)
+        /// A Manager job's Manager can't take a prompt: gone, exited, or the
+        /// paste failed (CROW-1606).
+        case managerUnavailable(String)
+        /// The job was deleted, retargeted or disabled before its prompt went
+        /// in (CROW-1606).
+        case jobWithdrawn(String)
 
         public var errorDescription: String? {            switch self {
             case .noDevRoot: "No dev root configured"
             case .jobNotFound: "Job not found"
             case .alreadyRunning: "Job is already running"
-            case .launchFailed: "Failed to launch job (no non-empty prompts, or the repo/worktree could not be prepared)"
+            case .launchFailed: "Failed to launch job (no non-empty prompts, or the repo/worktree or Manager could not be prepared)"
+            case .managerBusy(let state):
+                "The Manager is \(ManagerJobRunner.describe(state)), so nothing was sent. Run the job again once it is idle."
+            case .managerNotReady(let what):
+                "The Manager is \(what), so nothing was sent. Run the job again once it is free."
+            case .managerUnavailable(let why): "\(why), so nothing was sent."
+            case .jobWithdrawn(let why): "\(why) before its prompt went in, so nothing was sent."
             }
         }
     }
@@ -224,13 +279,14 @@ public final class JobScheduler {
     }
 
     /// Fire a job on demand, regardless of its enabled flag or schedule.
-    /// Fire-and-forget (Settings UI "Run now"); failures are silently dropped.
+    /// Fire-and-forget (Settings UI "Run now"); the outcome lands in the
+    /// job's run history. A Manager job doesn't wait for a busy Manager.
     /// A shared job run by hand claims no period: the operator asked for this
     /// run on this machine, and the scheduled one still happens (ADR 0036).
     public func runNow(_ jobID: UUID) {
         guard let devRoot = devRootProvider() else { return }
         guard let job = allJobs().first(where: { $0.id == jobID }) else { return }
-        fire(job, devRoot: devRoot)
+        fire(job, devRoot: devRoot, manual: true)
     }
 
     /// Fire a job on demand and report the launched session/terminal, so the
@@ -249,15 +305,16 @@ public final class JobScheduler {
             // Providers changed between the precheck and here — treat as busy.
             throw RunNowError.alreadyRunning
         }
-        return try await launchMarked(job, devRoot: devRoot)
+        return try await launchMarked(job, devRoot: devRoot, manual: true)
     }
 
     /// Launch one job: guard against double-launch, then hand off to
     /// `launchMarked`. Shared by `tick()` (scheduled) and `runNow(_:)` (manual).
-    private func fire(_ job: JobConfig, devRoot: String) {
-        guard markInFlight(job.id) else { return }
-        Task { @MainActor in
-            _ = try? await self.launchMarked(job, devRoot: devRoot)
+    @discardableResult
+    private func fire(_ job: JobConfig, devRoot: String, manual: Bool) -> Task<Void, Never>? {
+        guard markInFlight(job.id) else { return nil }
+        return Task { @MainActor in
+            _ = try? await self.launchMarked(job, devRoot: devRoot, manual: manual)
         }
     }
 
@@ -270,17 +327,35 @@ public final class JobScheduler {
         return true
     }
 
-    /// Spin up the worktree/session/Claude terminal, persist the run time, then
-    /// deliver any remaining prompts. Requires a successful `markInFlight`;
-    /// clears the mark when done.
-    private func launchMarked(_ job: JobConfig, devRoot: String) async throws -> (sessionID: UUID, terminalID: UUID) {
+    /// Run one job and report its record. A repo job spins up the
+    /// worktree/session/agent terminal, persists the run time, then delivers
+    /// any remaining prompts; a Manager job goes to `ManagerJobRunner`.
+    /// Requires a successful `markInFlight`; clears the mark when done.
+    private func launchMarked(
+        _ job: JobConfig, devRoot: String, manual: Bool
+    ) async throws -> (sessionID: UUID, terminalID: UUID) {
         defer { inFlight.remove(job.id) }
+        if job.target.isManager {
+            return try await launchManagerJob(job, devRoot: devRoot, manual: manual)
+        }
+        // A shared job's run is its claim, already published (ADR 0036), so
+        // it gets no record here.
         guard let result = await launchJob(job, devRoot) else {
+            // Not advancing the schedule keeps the old retry-next-tick
+            // behavior; `recordRun` keeps one record for a failing streak.
+            if !job.shared {
+                onJobRun(job.id, JobRunRecord(
+                    at: Date(), outcome: .failed,
+                    detail: "No non-empty prompts, or the repo or worktree could not be prepared (see the daemon log).",
+                    manual: manual), false)
+            }
             throw RunNowError.launchFailed
         }
-        // Persist run time first so the job isn't re-fired next tick. A shared
-        // job's run is its claim, already published.
-        if !job.shared { onJobRan(job.id, Date()) }
+        // Persist run time first so the job isn't re-fired next tick.
+        if !job.shared {
+            onJobRun(job.id, JobRunRecord(
+                at: Date(), outcome: .launched, sessionID: result.sessionID, manual: manual), true)
+        }
         // Watch this run so its session auto-completes on success (CROW-561).
         watchedRuns[result.sessionID] = RunWatch(
             terminalID: result.terminalID,
@@ -289,6 +364,22 @@ public final class JobScheduler {
         )
         deliverRemainingPrompts(job, sessionID: result.sessionID, terminalID: result.terminalID)
         return result
+    }
+
+    /// A Manager job's run (CROW-1606). Every outcome is recorded; a
+    /// scheduled run advances the schedule whatever happened, a manual one
+    /// only when it sent.
+    private func launchManagerJob(
+        _ job: JobConfig, devRoot: String, manual: Bool
+    ) async throws -> (sessionID: UUID, terminalID: UUID) {
+        do {
+            let run = try await managerJobs.run(job, devRoot: devRoot, manual: manual, startedAt: Date())
+            onJobRun(job.id, run.record, true)
+            return (run.sessionID, run.terminalID)
+        } catch let notRun as ManagerJobRunner.NotRun {
+            onJobRun(job.id, notRun.record, !manual)
+            throw notRun.error
+        }
     }
 
     // MARK: - Multi-prompt delivery (best-effort)

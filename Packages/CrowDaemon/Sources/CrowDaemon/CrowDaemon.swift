@@ -567,14 +567,14 @@ public enum CrowDaemon {
                     .contains { $0.name == job.workspace } ?? false
             }
             scheduler.devRootProvider = { options.devRoot }
-            scheduler.onJobRan = { jobID, ranAt in
-                // Jobs (incl. `lastRunAt`) live in config.json, not the store —
-                // persist under the shared config lock so a Settings save can't
-                // clobber it (review #10).
+            scheduler.onJobRun = { jobID, record, advancesSchedule in
+                // Jobs (incl. `lastRunAt` and the run history, CROW-1606) live
+                // in config.json, not the store — persist under the shared
+                // config lock so a Settings save can't clobber it (review #10).
                 ConfigStore.withConfigLock {
                     guard var config = ConfigStore.loadConfig(devRoot: options.devRoot),
-                          let idx = config.jobs.firstIndex(where: { $0.id == jobID }) else { return }
-                    config.jobs[idx].lastRunAt = ranAt
+                          let idx = config.jobs.firstIndex(where: { $0.id == jobID }),
+                          config.jobs[idx].recordRun(record, advancesSchedule: advancesSchedule) else { return }
                     try? ConfigStore.saveConfig(config, devRoot: options.devRoot)
                 }
             }

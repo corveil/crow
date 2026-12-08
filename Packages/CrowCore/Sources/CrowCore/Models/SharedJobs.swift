@@ -277,6 +277,9 @@ public enum SharedJobsDocument {
         var job = job
         job.shared = true
         job.lastRunAt = nil
+        // Run history is this machine's (CROW-1606), like `lastRunAt`: a shared
+        // job's runs are its claims.
+        job.runs = []
         // ISO 8601 keeps whole seconds; trim here so a round trip compares equal.
         job.createdAt = wholeSeconds(job.createdAt)
         if var record = job.sharedRecord {

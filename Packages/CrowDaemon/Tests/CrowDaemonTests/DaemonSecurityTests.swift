@@ -945,7 +945,7 @@ import CrowPersistence
 
 /// `ConfigStore.withConfigLock` serializes the load → mutate → save of
 /// `config.json` so concurrent writers (set-config / set-web-password /
-/// gateway saves / onJobRan) can't clobber each other's just-loaded copy
+/// gateway saves / onJobRun) can't clobber each other's just-loaded copy
 /// (CROW-593 review #10).
 @Suite struct ConfigLockConcurrencyTests {
     /// A shared, deliberately non-atomic read-modify-write under the lock: if the

@@ -142,4 +142,55 @@ struct JobRPCSupportTests {
             ISO8601DateFormatter().string(from: lastRun.addingTimeInterval(60))
         ))
     }
+
+    // MARK: - resolveManagerTarget (CROW-1606)
+
+    private var managerConfig: AppConfig {
+        AppConfig(workspaces: [WorkspaceInfo(id: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!, name: "Corveil")])
+    }
+
+    @Test func aManagerSessionIDTargetsThatManager() throws {
+        let manager = UUID()
+        let resolved = try JobRPC.resolveManagerTarget(
+            manager.uuidString.lowercased(), managerSessionIDs: [manager], config: managerConfig)
+        #expect(resolved.target == .manager(sessionID: manager))
+        #expect(resolved.workspace == "")
+    }
+
+    @Test func aWorkspaceNameOrIDOpensAFreshManager() throws {
+        let byName = try JobRPC.resolveManagerTarget(" corveil ", managerSessionIDs: [], config: managerConfig)
+        #expect(byName.target == .newManager)
+        #expect(byName.workspace == "Corveil")
+        let byID = try JobRPC.resolveManagerTarget(
+            "11111111-2222-3333-4444-555555555555", managerSessionIDs: [], config: managerConfig)
+        #expect(byID.target == .newManager)
+        #expect(byID.workspace == "Corveil")
+    }
+
+    @Test func aManagerRefThatNamesNothingIsRejected() {
+        for ref in ["", "  ", "Nowhere", UUID().uuidString] {
+            #expect(throws: RPCError.self, "\(ref)") {
+                _ = try JobRPC.resolveManagerTarget(ref, managerSessionIDs: [UUID()], config: managerConfig)
+            }
+        }
+    }
+
+    @Test func jobJSONForAManagerJobHasNoRepo() throws {
+        let manager = UUID()
+        var job = JobConfig(
+            name: "brief", workspace: "", repo: "", prompts: ["go"],
+            schedule: .interval(seconds: 300), target: .manager(sessionID: manager))
+        job.recordRun(JobRunRecord(
+            at: Date(timeIntervalSince1970: 1_765_206_000), outcome: .skipped, sessionID: manager,
+            waitedSeconds: 300, detail: "busy"), advancesSchedule: true)
+        let object = try #require(JobRPC.jobJSON(job).objectValue)
+        #expect(object["repo"] == nil)
+        #expect(object["target"] == .string("manager"))
+        #expect(object["manager_session_id"] == .string(manager.uuidString))
+        let run = try #require(object["runs"]?.arrayValue?.first?.objectValue)
+        #expect(run["outcome"] == .string("skipped"))
+        #expect(run["waited_seconds"] == .int(300))
+        #expect(run["session_id"] == .string(manager.uuidString))
+        #expect(run["at"] == .string("2025-12-08T15:00:00Z"))
+    }
 }

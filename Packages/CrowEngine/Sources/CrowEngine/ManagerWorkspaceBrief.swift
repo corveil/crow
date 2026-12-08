@@ -14,6 +14,18 @@ import Foundation
 /// given once at creation and never replayed on Recreate or after a reboot,
 /// when the conversation is resumed and already carries it.
 enum ManagerWorkspaceBrief {
+    /// The follow-up that seeds a fresh Manager with a skill command. Behind
+    /// the brief the command isn't at the start of the message, so the
+    /// harness won't expand it; the agent is told to run it instead.
+    /// `reason` opens the message (why Crow started this Manager). Shared by
+    /// auto-dispatch (CROW-1386) and Manager jobs (CROW-1606) so the run
+    /// instruction can't drift between them.
+    static func runSkillCommand(reason: String, command: String, thenWait: Bool) -> String {
+        reason + " Run this skill command now, exactly as if the operator had typed it"
+            + (thenWait ? ", then wait" : "") + ":\n\n"
+            + command.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+    }
+
     /// The brief, or the brief followed by `followUp` when the Manager was
     /// created with a prompt of its own (a Scratch Explore / Ticket brief).
     /// Without one the Manager is told to acknowledge and wait, so seeding

@@ -114,10 +114,15 @@ private func dailyJob(
         var job = dailyJob(createdAt: Date(timeIntervalSince1970: 1_765_000_000.75))
         job.shared = false
         job.lastRunAt = Date()
-        let decoded = try SharedJobsDocument.decode(SharedJobsDocument.encode([job]))
+        // A local job's run history (CROW-1606) stays on its machine.
+        job.runs = [JobRunRecord(at: Date(), outcome: .launched, sessionID: UUID(), detail: "local", manual: true)]
+        let data = try SharedJobsDocument.encode([job])
+        let decoded = try SharedJobsDocument.decode(data)
         #expect(decoded.count == 1)
         #expect(decoded[0].shared)
         #expect(decoded[0].lastRunAt == nil)
+        #expect(decoded[0].runs.isEmpty)
+        #expect(!String(decoding: data, as: UTF8.self).contains("local"))
         #expect(decoded[0].timeZone == "America/New_York")
         #expect(decoded[0].createdAt == Date(timeIntervalSince1970: 1_765_000_000))
         // Stable bytes: encoding what was decoded changes nothing.

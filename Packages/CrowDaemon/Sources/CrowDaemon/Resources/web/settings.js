@@ -585,6 +585,13 @@
       // repo through job-edit, not by the Settings Save (CROW-1607).
       const tabs = window.CrowSettingsTabs || {};
       if (d.shared && typeof tabs.commitSharedJob === 'function') { tabs.commitSharedJob(d); return; }
+      // A Manager job (CROW-1606) has no repo; only `manager` keeps a session id.
+      d.target = d.target || 'repo';
+      if (d.target === 'manager' && !d.managerSessionId) { alertModal('Choose a Manager.'); return; }
+      if (d.target === 'newManager' && !d.workspace) { alertModal('Choose a workspace for the new Manager.'); return; }
+      if (d.target !== 'repo') d.repo = '';
+      if (d.target !== 'manager') delete d.managerSessionId;
+      if (d.target === 'manager') d.workspace = '';
       upsertByID(cfg.jobs, d);
     }
     markDirty();
