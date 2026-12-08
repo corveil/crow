@@ -642,6 +642,35 @@ test('a steer moves to the queue when an interrupt leaves it queued', async () =
   assertValid(other.events);
 });
 
+test('an interrupt during a turn held for a steer closes it with its result; the steer stays queued and nothing escalates', async () => {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  const first = await startTurn(runner);
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'one more thing', mode: 'steer' });
+  await settle();
+  await runner.fake.push(sdk.result({ user_message_uuid: first, user_message_uuids: [first], duration_ms: 700, total_cost_usd: 0.02 }));
+  assert.equal(ofType(runner.events, 'turn.completed').length, 0, 'held for the steer');
+  runner.fake.state.interruptReceipt = { still_queued: [uuid(2)] };
+  assert.equal(runner.bridge.handle({ op: 'interrupt' }), null);
+  await settle();
+  const [done] = payloads(runner.events, 'turn.completed');
+  assert.deepEqual([done.turn_id, done.status, done.duration_ms, done.cost_usd], [`turn:claude:${first}`, 'completed', 700, 0.02]);
+  assert.equal(runner.bridge.translator.openTurnId, null);
+  const steer = itemOf(runner, uuid(2));
+  assert.deepEqual([steer.status, steer.delivery, steer.turn_id], ['pending', 'queue', `turn:claude:${uuid(2)}`]);
+  // The escalation ended with the turn: Claude Code is never closed, nothing is reported.
+  clock.advance(3 * INTERRUPT_TIMEOUT_MS);
+  await settle();
+  assert.equal(runner.fake.state.closed, false);
+  assert.equal(payloads(runner.events, 'notice').some((p) => p.code === 'interrupt_unresponsive'), false);
+  assert.deepEqual(runner.fake.state.withdrawn, []);
+  // Claude runs the steer next, as its own turn.
+  await runner.fake.push(sdk.start('m9', null, null, { user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+  assert.equal(payloads(runner.events, 'turn.started').at(-1).turn_id, `turn:claude:${uuid(2)}`);
+  assert.equal(itemOf(runner, uuid(2)).status, 'completed');
+  assertValid(runner.events);
+});
+
 test('a queued message waits for the running turn, then opens its own', async () => {
   const runner = createRunner();
   const first = await startTurn(runner);

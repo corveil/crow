@@ -1417,6 +1417,9 @@ export function createRuntimeTranslator(deps) {
   function interruptReceipt(receipt) {
     const survivors = receipt && Array.isArray(receipt.still_queued) ? receipt.still_queued : [];
     for (const uuid of survivors) requeue(uuid);
+    // A turn held only for those steers has its result: it closes with it
+    // (which also ends the interrupt's escalation), and they run on their own.
+    closeIfDone();
   }
 
   /**

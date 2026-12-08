@@ -29,7 +29,10 @@
 //   {op:"respond", request_id, decision, feedback?, answers?} |
 //   {op:"interrupt"} | {op:"get_usage"}.
 //
-// No API call is made until the first `message`. stdin EOF or SIGTERM ends it.
+// Claude Code starts, and calls the API, at the first `message`. The one
+// exception is a canonical `get_usage` sent first: it starts Claude Code
+// early for the plan-usage call, which sends nothing to the model.
+// stdin EOF or SIGTERM ends it.
 
 import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
