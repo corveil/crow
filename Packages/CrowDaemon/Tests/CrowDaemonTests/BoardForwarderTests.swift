@@ -662,10 +662,10 @@ private struct StubShellRunner: ShellRunner {
     }
 
     @Test @MainActor func runSetupRejectsWhenAlreadyConfigured() async throws {
-        // Isolate the App Support pointer so we don't touch the developer's real one.
-        // ConfigStore reads a fixed path under Application Support — we can't redirect
-        // it, so this test only covers the "already configured" rejection when a
-        // pointer happens to exist. When none exists, skip.
+        // Under a test process ConfigStore reads a per-process temp pointer, never
+        // the developer's real one (ADR 0012, #1646), so this only covers the
+        // "already configured" rejection when a test has saved a pointer. When
+        // none exists, skip.
         guard ConfigStore.loadDevRoot() != nil else { return }
         let resp = await offlineRouter(devRoot: tempDevRoot()).handle(request: JSONRPCRequest(
             id: 1, method: "run-setup",

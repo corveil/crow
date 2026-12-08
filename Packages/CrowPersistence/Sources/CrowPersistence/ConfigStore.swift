@@ -12,7 +12,21 @@ import CrowCore
 /// All files are written with restrictive permissions (0o600 for files, 0o700 for directories)
 /// because the config may contain host names and workspace layout details.
 public final class ConfigStore: Sendable {
-    private static let devRootPointerPath: URL = AppSupportDirectory.url.appendingPathComponent("devroot")
+    /// Where the devRoot pointer lives: `~/Library/Application Support/crow/devroot`.
+    ///
+    /// Under a test process it is a per-process temp file instead (ADR 0012).
+    /// Many engine paths call `loadDevRoot()` directly, e.g.
+    /// `resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())`, and any test
+    /// that reached one used to retarget the operator's real
+    /// `{devRoot}/.claude/bin/crow`, once into a link to itself (#1646). A test
+    /// process now sees an unconfigured machine, the same as CI, and
+    /// `saveDevRoot` can't overwrite the real pointer.
+    static var devRootPointerPath: URL {
+        if TestProcess.isRunning {
+            return TestProcess.scratchDirectory("appsupport").appendingPathComponent("devroot")
+        }
+        return AppSupportDirectory.url.appendingPathComponent("devroot")
+    }
 
     // MARK: - devRoot Pointer
 
@@ -31,14 +45,15 @@ public final class ConfigStore: Sendable {
 
     /// Write the devRoot path.
     public static func saveDevRoot(_ path: String) throws {
-        let appSupportDir = AppSupportDirectory.url
+        let pointer = devRootPointerPath
+        let appSupportDir = pointer.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
         // Restrict app support directory to owner-only access
         try FileManager.default.setAttributes(
             [.posixPermissions: 0o700], ofItemAtPath: appSupportDir.path)
-        try path.write(to: devRootPointerPath, atomically: true, encoding: .utf8)
+        try path.write(to: pointer, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes(
-            [.posixPermissions: 0o600], ofItemAtPath: devRootPointerPath.path)
+            [.posixPermissions: 0o600], ofItemAtPath: pointer.path)
     }
 
     // MARK: - App Config
