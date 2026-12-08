@@ -91,6 +91,7 @@ Every event is an envelope (`AgentRuntimeEvent`):
 
 ## References
 
+- PR: [crow#1640](https://github.com/corveil/crow/pull/1640) (this ADR and the contract).
 - Epic: crow#1612. This ADR and the contract: crow#1613. Flag: crow#1614. Packaging: crow#1615. Sign-in: crow#1616. Sidecar events: crow#1617. Runner: crow#1618. Event store: crow#1619. Session status: crow#1621.
 - Related ADRs: [0001](./0001-tmux-only-terminal-backend.md) (amended here), [0004](./0004-manager-auto-permission-mode.md), [0009](./0009-crowd-sole-authority-clients-only.md), [0011](./0011-agent-handoff-preserves-session-not-chat.md), [0014](./0014-pluggable-coding-agent-adapter.md), [0015](./0015-harness-capability-tiers.md), [0028](./0028-manager-resume-by-id.md), [0033](./0033-agent-sdk-chat-typescript-sidecar.md) (superseded in part).
 - Code: [`Packages/CrowCore/Sources/CrowCore/AgentRuntime/`](../../Packages/CrowCore/Sources/CrowCore/AgentRuntime/), [`Packages/CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/`](../../Packages/CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/), [`Packages/CrowCore/Tests/CrowCoreTests/AgentRuntimeContractTests.swift`](../../Packages/CrowCore/Tests/CrowCoreTests/AgentRuntimeContractTests.swift), and the spike it replaces, [`spikes/agent-sdk-sidecar/`](../../spikes/agent-sdk-sidecar/).
