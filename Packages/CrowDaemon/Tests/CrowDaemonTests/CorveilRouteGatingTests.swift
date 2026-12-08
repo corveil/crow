@@ -40,7 +40,8 @@ import Testing
         let devRoot = NSTemporaryDirectory().appending("corveil-route-\(UUID().uuidString)")
         try FileManager.default.createDirectory(atPath: devRoot, withIntermediateDirectories: true)
         let marker = (devRoot as NSString).appendingPathComponent("ran")
-        let binary = (devRoot as NSString).appendingPathComponent("corveil")
+        // Not `corveil`: a script run under a real tool's name trips Parental Controls (CROW-1641).
+        let binary = (devRoot as NSString).appendingPathComponent("fake-corveil")
         try """
         #!/bin/sh
         : > "\(marker)"

@@ -55,7 +55,8 @@ struct OpenCodeV2PluginRuntimeTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let log = dir.appendingPathComponent("crow.log").path
-        let crow = dir.appendingPathComponent("crow").path
+        // Not `crow`: a script run under a real tool's name trips Parental Controls (CROW-1641).
+        let crow = dir.appendingPathComponent("fake-crow").path
         try """
         #!/bin/sh
         while [ $# -gt 0 ]; do
@@ -538,7 +539,8 @@ struct OpenCodeV2PluginRuntimeTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let log = dir.appendingPathComponent("crow.log").path
-        let crow = dir.appendingPathComponent("crow").path
+        // Not `crow`: a script run under a real tool's name trips Parental Controls (CROW-1641).
+        let crow = dir.appendingPathComponent("fake-crow").path
         let reply: String
         switch lookup {
         case .answers(let kind): reply = "echo '{\"id\" : \"x\", \"kind\" : \"\(kind)\"}'; status=0"

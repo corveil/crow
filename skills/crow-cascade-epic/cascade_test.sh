@@ -66,24 +66,27 @@ SH
 # `--version`, FAKE_JQ_BREAK makes any program containing that text fail to
 # compile (what jq 1.6 did to 1.7-only syntax), and FAKE_JQ_BLANK makes it
 # print a blank line and exit 0 — which jq 1.6's `-e` reads as success
-# (PR #1313 review).
-mkdir -p "$TMP/jqbin"
-REAL_JQ=$(command -v jq)
-export REAL_JQ
-cat > "$TMP/jqbin/jq" <<'SH'
-#!/usr/bin/env bash
-if [[ "${1:-}" == "--version" && -n "${FAKE_JQ_VERSION:-}" ]]; then echo "$FAKE_JQ_VERSION"; exit 0; fi
-for a in "$@"; do
-  if [[ -n "${FAKE_JQ_BREAK:-}" && "$a" == *"$FAKE_JQ_BREAK"* ]]; then
-    echo "jq: error: syntax error (fake)" >&2; exit 3
-  fi
-  if [[ -n "${FAKE_JQ_BLANK:-}" && "$a" == *"$FAKE_JQ_BLANK"* ]]; then
-    echo; exit 0
-  fi
-done
-exec "$REAL_JQ" "$@"
-SH
-chmod +x "$TMP/fake-gh" "$TMP/fake-crow" "$TMP/jqbin/jq"
+# (PR #1313 review). `with_fake_jq bash …` runs the command with `jq` as an
+# exported function, not a script named `jq` on PATH: macOS Parental Controls
+# refuses an unsigned script run under a real tool's name (CROW-1641).
+with_fake_jq() (
+  jq() {
+    if [[ "${1:-}" == "--version" && -n "${FAKE_JQ_VERSION:-}" ]]; then echo "$FAKE_JQ_VERSION"; return 0; fi
+    local a
+    for a in "$@"; do
+      if [[ -n "${FAKE_JQ_BREAK:-}" && "$a" == *"$FAKE_JQ_BREAK"* ]]; then
+        echo "jq: error: syntax error (fake)" >&2; return 3
+      fi
+      if [[ -n "${FAKE_JQ_BLANK:-}" && "$a" == *"$FAKE_JQ_BLANK"* ]]; then
+        echo; return 0
+      fi
+    done
+    command jq "$@"
+  }
+  export -f jq
+  "$@"
+)
+chmod +x "$TMP/fake-gh" "$TMP/fake-crow"
 export GH_BIN="$TMP/fake-gh" CROW_BIN="$TMP/fake-crow"
 
 cascade() { bash "$CASCADE_SH" "$@"; }
@@ -335,11 +338,11 @@ check "watch with crow unreachable exits 2" "2" "$rc"
 contains "watch says why" "$out" "WAVE 1 status unavailable — crow list-sessions failed"
 
 echo "fail closed: a jq that can't run the status filter"
-out=$(PATH="$TMP/jqbin:$PATH" FAKE_JQ_BREAK="def classify" bash "$CASCADE_SH" status --plan-file "$PLAN"); rc=$?
+out=$(FAKE_JQ_BREAK="def classify" with_fake_jq bash "$CASCADE_SH" status --plan-file "$PLAN"); rc=$?
 check "status exits 2" "2" "$rc"
 check "status prints an error object" "error" "$(jq -r .status <<< "$out")"
 contains "status names the failure" "$out" "status filter failed"
-out=$(PATH="$TMP/jqbin:$PATH" FAKE_JQ_BREAK="def classify" bash "$CASCADE_SH" watch --plan-file "$PLAN" --wave 1 --interval 0 --timeout 60); rc=$?
+out=$(FAKE_JQ_BREAK="def classify" with_fake_jq bash "$CASCADE_SH" watch --plan-file "$PLAN" --wave 1 --interval 0 --timeout 60); rc=$?
 check "watch on a complete wave exits 2, not 0" "2" "$rc"
 contains "watch says status is unavailable" "$out" "WAVE 1 status unavailable"
 if [[ "$out" == *"COMPLETE"* ]]; then
@@ -347,20 +350,20 @@ if [[ "$out" == *"COMPLETE"* ]]; then
 else
   pass=$((pass+1)); echo "  ok: watch never releases a wave it could not read"
 fi
-out=$(PATH="$TMP/jqbin:$PATH" FAKE_JQ_BLANK="def classify" bash "$CASCADE_SH" status --plan-file "$PLAN"); rc=$?
+out=$(FAKE_JQ_BLANK="def classify" with_fake_jq bash "$CASCADE_SH" status --plan-file "$PLAN"); rc=$?
 check "a blank status line exits 2" "2" "$rc"
 check "a blank status line becomes an error object" "error" "$(jq -r .status <<< "$out")"
-out=$(PATH="$TMP/jqbin:$PATH" FAKE_JQ_BLANK="def classify" bash "$CASCADE_SH" watch --plan-file "$PLAN" --wave 1 --interval 0 --timeout 60); rc=$?
+out=$(FAKE_JQ_BLANK="def classify" with_fake_jq bash "$CASCADE_SH" watch --plan-file "$PLAN" --wave 1 --interval 0 --timeout 60); rc=$?
 check "watch on a blank status exits 2" "2" "$rc"
 if [[ "$out" == *"COMPLETE"* ]]; then
   fail=$((fail+1)); echo "  FAIL: watch released a wave on a blank status line"
 else
   pass=$((pass+1)); echo "  ok: watch never releases a wave on a blank status line"
 fi
-out=$(PATH="$TMP/jqbin:$PATH" FAKE_JQ_VERSION="jq-1.5" bash "$CASCADE_SH" status --plan-file "$PLAN"); rc=$?
+out=$(FAKE_JQ_VERSION="jq-1.5" with_fake_jq bash "$CASCADE_SH" status --plan-file "$PLAN"); rc=$?
 check "jq older than 1.6 exits 2" "2" "$rc"
 contains "names the jq requirement" "$out" "jq 1.6 or newer is required (found jq-1.5"
-out=$(PATH="$TMP/jqbin:$PATH" FAKE_JQ_VERSION="jq-1.6" bash "$CASCADE_SH" status --plan-file "$PLAN"); rc=$?
+out=$(FAKE_JQ_VERSION="jq-1.6" with_fake_jq bash "$CASCADE_SH" status --plan-file "$PLAN"); rc=$?
 check "jq 1.6 passes the version gate" "0" "$rc"
 
 # ─── watch ───────────────────────────────────────────────────────────────────

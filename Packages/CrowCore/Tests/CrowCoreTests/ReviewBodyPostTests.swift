@@ -3,8 +3,13 @@ import Testing
 @testable import CrowCore
 
 // `crow review body-dir` / `crow review post` (CROW-1543). The checks and the
-// post run against temp directories and a fake `gh` script; nothing reaches
-// GitHub, and nothing touches live Crow data (ADR 0012).
+// post run against temp directories and a fake GitHub CLI script; nothing
+// reaches GitHub, and nothing touches live Crow data (ADR 0012).
+//
+// The fake that gets run is named `fake-gh`, never `gh`: macOS Parental
+// Controls keys its allow list by program name, refuses an unsigned script
+// called `gh` as one masquerading as the real one, and then stalls unrelated
+// launches on the machine (CROW-1641).
 
 private let urlA = "https://github.com/acme/api/pull/4173"
 private let urlB = "https://github.com/acme/api/pull/4370"
@@ -28,8 +33,8 @@ private func body(_ ref: String, _ verdict: String, extra: String = "") -> Strin
     """
 }
 
-/// A scratch `$TMPDIR` plus a fake `gh` that records each call's arguments and
-/// the body file's text as it read it, into `posted/<n>`.
+/// A scratch `$TMPDIR` plus a fake GitHub CLI (`fake-gh`) that records each
+/// call's arguments and the body file's text as it read it, into `posted/<n>`.
 private final class Scratch: Sendable {
     let root: String
     let tmp: String
@@ -41,7 +46,8 @@ private final class Scratch: Sendable {
             .appendingPathComponent("crow-1543-\(UUID().uuidString)")
         tmp = (root as NSString).appendingPathComponent("tmp")
         posted = (root as NSString).appendingPathComponent("posted")
-        gh = (root as NSString).appendingPathComponent("gh")
+        // Not `gh`: a script run under a real tool's name trips Parental Controls (CROW-1641).
+        gh = (root as NSString).appendingPathComponent("fake-gh")
         let fm = FileManager.default
         try fm.createDirectory(atPath: tmp, withIntermediateDirectories: true)
         try fm.createDirectory(atPath: posted, withIntermediateDirectories: true)
@@ -327,8 +333,15 @@ struct ReviewBodyPostTests {
 
     @Test func findsGHOnPath() throws {
         let s = try Scratch()
-        #expect(ReviewBodyPost.findGH(path: "/nonexistent:\(s.root)") == s.gh)
+        // `findGH` only looks a file up, so this one may be named `gh`; it must
+        // never be run (CROW-1641). It sits apart from the fake the posts run.
+        let dir = (s.root as NSString).appendingPathComponent("lookup-only")
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let gh = (dir as NSString).appendingPathComponent("gh")
+        #expect(FileManager.default.createFile(atPath: gh, contents: Data(), attributes: [.posixPermissions: 0o755]))
+        #expect(ReviewBodyPost.findGH(path: "/nonexistent:\(dir)") == gh)
         #expect(ReviewBodyPost.findGH(path: "/nonexistent") == nil)
+        #expect(ReviewBodyPost.findGH(path: s.root) == nil, "the fake the posts run must not be named gh")
     }
 }
 
