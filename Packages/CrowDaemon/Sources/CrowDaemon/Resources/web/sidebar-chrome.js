@@ -355,13 +355,15 @@ function rcGlyph() {
 // `workspace` is omitted to let the daemon apply `defaults.managerWorkspace`.
 // Every extra Manager needs a workspace (CROW-1386), so the daemon refuses
 // when neither resolves; the fast path below only omits it once the default
-// is known to resolve.
-async function createManager(agentKind, workspace) {
-  const params = {};
+// is known to resolve. `extra` carries `name` / `prompt` for a Manager started
+// on a job, like the board's Cascade (CROW-1609). Resolves to the RPC result,
+// or null when it failed (already reported).
+async function createManager(agentKind, workspace, extra) {
+  const params = Object.assign({}, extra || {});
   if (agentKind) params.agent_kind = agentKind;
   if (workspace) params.workspace = workspace;
-  try { await rpc('create-manager', Object.keys(params).length ? params : undefined); }
-  catch (e) { alertModal('New manager failed: ' + (e.message || e)); }
+  try { return await rpc('create-manager', Object.keys(params).length ? params : undefined); }
+  catch (e) { alertModal('New manager failed: ' + (e.message || e)); return null; }
 }
 
 // The workspace `defaults.managerWorkspace` names, or null when it is unset
@@ -409,7 +411,12 @@ function attachLongPress(target, onLongPress, ms = 550) {
 // Android fires both `contextmenu` and the long press for one hold, so a
 // second open while the first is still loading is dropped.
 let newManagerDialogPending = false;
-async function openNewManagerDialog() {
+// `opts` (CROW-1609) turns the dialog into "start a Manager on a job": `title`
+// and `okLabel` relabel it, `hint` says what the Manager will do, `params`
+// (`name`, `prompt`) ride the `create-manager` call, and `onCreated(result)`
+// runs once it succeeds. With no `opts` it is the plain New Manager dialog.
+async function openNewManagerDialog(opts) {
+  opts = opts || {};
   closeContextMenu();
   if (newManagerDialogPending || document.querySelector('.new-manager-card')) return;
   newManagerDialogPending = true;
@@ -431,7 +438,8 @@ async function openNewManagerDialog() {
 
   const backdrop = el('div', 'text-prompt-backdrop modal-dialog-backdrop');
   const card = el('div', 'text-prompt-card new-manager-card');
-  card.appendChild(el('div', 'text-prompt-title', 'New Manager'));
+  card.appendChild(el('div', 'text-prompt-title', opts.title || 'New Manager'));
+  if (opts.hint) card.appendChild(el('div', 'new-manager-hint new-manager-job', opts.hint));
 
   let done = false;
   function close() {
@@ -514,7 +522,7 @@ async function openNewManagerDialog() {
 
   const actions = el('div', 'text-prompt-actions');
   const cancel = el('button', 'text-prompt-btn', 'Cancel');
-  const ok = el('button', 'text-prompt-btn primary', 'Create');
+  const ok = el('button', 'text-prompt-btn primary', opts.okLabel || 'Create');
   actions.append(cancel, ok);
   card.appendChild(actions);
   backdrop.appendChild(card);
@@ -534,7 +542,8 @@ async function openNewManagerDialog() {
         if (agent && agent !== defaultAgent) await rpc('agents-set', { by_kind: { manager: agent } });
       } catch (e) { alertModal('Could not save the defaults: ' + (e.message || e)); }
     }
-    createManager(agent, workspace);
+    const result = await createManager(agent, workspace, opts.params);
+    if (result && opts.onCreated) opts.onCreated(result);
   };
   cancel.onclick = close;
   ok.onclick = () => submit();

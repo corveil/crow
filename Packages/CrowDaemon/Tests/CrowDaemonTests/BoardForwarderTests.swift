@@ -686,3 +686,45 @@ private struct StubShellRunner: ShellRunner {
     }
 }
 
+
+/// CROW-1609: the epic fields each `list-tickets` row carries.
+@Suite struct TicketEpicFieldsTests {
+    @Test func subTicketNamesItsEpicAndItsProgress() {
+        let issue = AssignedIssue(
+            id: "github:corveil/crow#1601", number: 1601, title: "Sub", state: "open",
+            url: "https://github.com/corveil/crow/issues/1601", repo: "corveil/crow", provider: .github,
+            parentKey: "corveil/crow#1600", parentSummary: "Epics on the board",
+            parentURL: "https://github.com/corveil/crow/issues/1600",
+            parentProgress: SubIssueProgress(completed: 3, total: 7))
+        let fields = ticketEpicFields(issue)
+        #expect(fields["parent_key"] == .string("corveil/crow#1600"))
+        #expect(fields["parent_summary"] == .string("Epics on the board"))
+        #expect(fields["parent_url"] == .string("https://github.com/corveil/crow/issues/1600"))
+        #expect(fields["parent_progress"] == .object(["done": .int(3), "total": .int(7)]))
+        #expect(fields["sub_issues"] == .null)
+        #expect(fields["is_epic"] == .bool(false))
+    }
+
+    @Test func epicCarriesItsOwnSubIssues() {
+        let issue = AssignedIssue(
+            id: "github:corveil/crow#1600", number: 1600, title: "Epic", state: "open",
+            url: "https://github.com/corveil/crow/issues/1600", repo: "corveil/crow",
+            labels: [LabelInfo(name: "epic")], provider: .github,
+            subIssueProgress: SubIssueProgress(completed: 1, total: 4))
+        let fields = ticketEpicFields(issue)
+        #expect(fields["sub_issues"] == .object(["done": .int(1), "total": .int(4)]))
+        #expect(fields["is_epic"] == .bool(true))
+        #expect(fields["parent_key"] == .null)
+    }
+
+    @Test func ticketWithoutAnEpicHasEveryKeyAsNull() {
+        let issue = AssignedIssue(
+            id: "github:o/r#1", number: 1, title: "T", state: "open", url: "u", repo: "o/r", provider: .github)
+        let fields = ticketEpicFields(issue)
+        // Every key is present, so a client can tell "no epic" from an old daemon.
+        #expect(Set(fields.keys) == ["parent_key", "parent_summary", "parent_url", "parent_progress", "sub_issues", "is_epic"])
+        for key in ["parent_key", "parent_summary", "parent_url", "parent_progress", "sub_issues"] {
+            #expect(fields[key] == .null, "\(key)")
+        }
+    }
+}

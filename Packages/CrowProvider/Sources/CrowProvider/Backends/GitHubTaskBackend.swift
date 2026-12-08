@@ -229,7 +229,20 @@ public struct GitHubTaskBackend: TaskBackend {
 
     // MARK: - Helpers
 
+    /// Run one issues query. A GitHub with no sub-issues in its schema refuses
+    /// the whole document over `parent` / `subIssuesSummary`, so that refusal
+    /// is retried once without them: the board keeps working, without epics
+    /// (CROW-1609). Scope, SAML and rate-limit errors pass through unchanged.
     private func runIssuesQuery(query: String, openQuery: String, closedQuery: String) async throws -> String {
+        do {
+            return try await runIssuesQueryOnce(query: query, openQuery: openQuery, closedQuery: closedQuery)
+        } catch ProviderError.commandFailed(let output) where Self.isMissingHierarchyField(output) {
+            return try await runIssuesQueryOnce(
+                query: Self.withoutHierarchy(query), openQuery: openQuery, closedQuery: closedQuery)
+        }
+    }
+
+    private func runIssuesQueryOnce(query: String, openQuery: String, closedQuery: String) async throws -> String {
         try await Self.runGraphQLRetryingTransient(delays: transientRetryDelays) {
             try await shellRunner.run(
                 "gh", "api", "graphql",

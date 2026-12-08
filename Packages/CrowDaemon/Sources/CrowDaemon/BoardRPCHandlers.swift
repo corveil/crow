@@ -32,7 +32,7 @@ func makeBoardHandlers(
                     let issues: [JSONValue] = appState.filteredAssignedIssues.map { issue in
                         let status = issue.projectStatus == .unknown ? TicketStatus.backlog : issue.projectStatus
                         let linked = appState.linkedSession(for: issue)
-                        return .object([
+                        let row: [String: JSONValue] = [
                             "id": .string(issue.id),
                             "number": .int(issue.number),
                             "title": .string(issue.title),
@@ -54,7 +54,8 @@ func makeBoardHandlers(
                             "checks": issue.checksState.map { .object(["state": .string($0), "failed": .array((issue.failedCheckNames ?? []).map { .string($0) })]) } ?? .null,
                             "linked_session_id": linked.map { .string($0.id.uuidString) } ?? .null,
                             "linked_session_is_explore": linked.map { .bool($0.isExplore) } ?? .null,
-                        ])
+                        ]
+                        return .object(row.merging(ticketEpicFields(issue)) { current, _ in current })
                     }
                     var counts: [String: JSONValue] = [:]
                     for status in TicketStatus.pipelineStatuses {
@@ -262,4 +263,26 @@ func makeBoardHandlers(
         },
     ]
     return handlers
+}
+
+/// A ticket's epic fields on the `list-tickets` payload (CROW-1609): its epic
+/// (`parent_*`), that epic's progress over all of its sub-issues, and its own
+/// sub-issues and `is_epic` when it is an epic itself. Kept out of the row
+/// literal, which is already near the type-checker's budget (CROW-1134).
+func ticketEpicFields(_ issue: AssignedIssue) -> [String: JSONValue] {
+    func progress(_ value: SubIssueProgress?) -> JSONValue {
+        guard let value else { return .null }
+        return .object(["done": .int(value.completed), "total": .int(value.total)])
+    }
+    func string(_ value: String?) -> JSONValue {
+        value.map { .string($0) } ?? .null
+    }
+    return [
+        "parent_key": string(issue.parentKey),
+        "parent_summary": string(issue.parentSummary),
+        "parent_url": string(issue.parentURL),
+        "parent_progress": progress(issue.parentProgress),
+        "sub_issues": progress(issue.subIssueProgress),
+        "is_epic": .bool(issue.isEpic),
+    ]
 }

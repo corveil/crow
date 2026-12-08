@@ -18,12 +18,39 @@ import CrowCore
 extension GitHubTaskBackend {
     // MARK: - Query documents
 
+    /// The sub-issue hierarchy of an issue node (CROW-1609): its parent epic,
+    /// with that epic's progress over all of its sub-issues, and the issue's
+    /// own sub-issue progress. `parent` is a single object, not a connection,
+    /// so it adds next to nothing to the query's cost.
+    ///
+    /// Kept in one constant so `withoutHierarchy` can strip it for a GitHub
+    /// whose schema has no sub-issues.
+    static let issueHierarchyFields =
+        "parent { number title url repository { nameWithOwner } subIssuesSummary { total completed } }"
+        + " subIssuesSummary { total completed }"
+
+    /// `query` with `issueHierarchyFields` removed, for a GitHub whose schema
+    /// has no sub-issues (an older Enterprise Server). GraphQL validates the
+    /// whole document first, so one unknown field would fail the board read.
+    static func withoutHierarchy(_ query: String) -> String {
+        query.replacingOccurrences(of: issueHierarchyFields, with: "")
+    }
+
+    /// Whether a failed issues query was refused because the schema has no
+    /// sub-issue fields (`undefinedField` on `Issue.parent` /
+    /// `Issue.subIssuesSummary`), so `withoutHierarchy` is worth a retry.
+    static func isMissingHierarchyField(_ output: String) -> Bool {
+        let undefined = output.contains("undefinedField") || output.contains("doesn't exist on type")
+        return undefined && (output.contains("'parent'") || output.contains("subIssuesSummary"))
+    }
+
     static let consolidatedIssuesQuery = """
     query($openQuery: String!, $closedQuery: String!) {
       openIssues: search(type: ISSUE, query: $openQuery, first: 100) {
         nodes {
           ... on Issue {
             number title url state updatedAt createdAt bodyText
+            \(issueHierarchyFields)
             author { login }
             comments { totalCount }
             repository { nameWithOwner }
@@ -43,6 +70,7 @@ extension GitHubTaskBackend {
         nodes {
           ... on Issue {
             number title url state updatedAt createdAt bodyText
+            \(issueHierarchyFields)
             author { login }
             comments { totalCount }
             repository { nameWithOwner }
@@ -60,6 +88,7 @@ extension GitHubTaskBackend {
         nodes {
           ... on Issue {
             number title url state updatedAt createdAt bodyText
+            \(issueHierarchyFields)
             author { login }
             comments { totalCount }
             repository { nameWithOwner }
@@ -72,6 +101,7 @@ extension GitHubTaskBackend {
         nodes {
           ... on Issue {
             number title url state updatedAt createdAt bodyText
+            \(issueHierarchyFields)
             author { login }
             comments { totalCount }
             repository { nameWithOwner }
@@ -224,6 +254,7 @@ extension GitHubTaskBackend {
                     projectStatus = .inProgress
                 }
             }
+            let parent = parseParent(node["parent"] as? [String: Any])
             return AssignedIssue(
                 id: "github:\(repoName)#\(number)",
                 number: number,
@@ -234,6 +265,11 @@ extension GitHubTaskBackend {
                 labels: labels,
                 provider: .github,
                 updatedAt: updatedAt,
+                parentKey: parent?.key,
+                parentSummary: parent?.title,
+                parentURL: parent?.url,
+                parentProgress: parent?.progress,
+                subIssueProgress: parseSubIssueProgress(node["subIssuesSummary"]),
                 projectStatus: projectStatus,
                 body: body,
                 author: author,
@@ -241,6 +277,35 @@ extension GitHubTaskBackend {
                 commentsCount: commentsCount
             )
         }
+    }
+
+    /// An issue node's sub-issue parent (CROW-1609). The key is `org/repo#N`:
+    /// a parent can live in another repo, so the number alone is ambiguous.
+    /// Its repo comes from `repository`, else from the URL. nil when there is
+    /// no parent (or GitHub nulled it, e.g. under SAML).
+    static func parseParent(
+        _ node: [String: Any]?
+    ) -> (key: String, title: String?, url: String?, progress: SubIssueProgress?)? {
+        guard let node, let number = node["number"] as? Int else { return nil }
+        let url = node["url"] as? String
+        let repo = ((node["repository"] as? [String: Any])?["nameWithOwner"] as? String)
+            ?? url.flatMap(ProviderManager.parseTicketURLComponents).map { "\($0.org)/\($0.repo)" }
+        guard let repo, !repo.isEmpty else { return nil }
+        return (
+            key: "\(repo)#\(number)",
+            title: node["title"] as? String,
+            url: url,
+            progress: parseSubIssueProgress(node["subIssuesSummary"])
+        )
+    }
+
+    /// A `subIssuesSummary { total completed }` object, or nil when it's
+    /// absent or counts no sub-issues — an issue with none isn't a parent.
+    static func parseSubIssueProgress(_ value: Any?) -> SubIssueProgress? {
+        guard let summary = value as? [String: Any],
+              let total = summary["total"] as? Int, total > 0 else { return nil }
+        let completed = min(max(summary["completed"] as? Int ?? 0, 0), total)
+        return SubIssueProgress(completed: completed, total: total)
     }
 
     /// Whether the project-item lookup response shows the issue on at least

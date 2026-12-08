@@ -32,9 +32,16 @@ function renderTicketBoard(root) {
   const repos = [...new Set(allIssues.map((i) => i.repo))].sort();
   if (ticketRepoFilter !== 'All' && !repos.includes(ticketRepoFilter)) ticketRepoFilter = 'All';
 
-  let issues = allIssues.slice();
+  // Epics (CROW-1609) come from the repo-scoped board, not the status/search
+  // view, so an epic's progress and PRs don't change as you filter tickets.
+  const repoIssues = ticketRepoFilter === 'All'
+    ? allIssues : allIssues.filter((i) => i.repo === ticketRepoFilter);
+  const epics = collectEpics(repoIssues);
+  if (ticketEpicFilter !== 'All' && !epics.some((e) => e.id === ticketEpicFilter)) ticketEpicFilter = 'All';
+
+  let issues = repoIssues.slice();
   if (ticketFilter !== 'All') issues = issues.filter((i) => i.project_status === ticketFilter);
-  if (ticketRepoFilter !== 'All') issues = issues.filter((i) => i.repo === ticketRepoFilter);
+  if (ticketEpicFilter !== 'All') issues = issues.filter((i) => ticketEpicId(i) === ticketEpicFilter);
   const q = ticketSearch.trim().toLowerCase();
   if (q) issues = issues.filter((i) => ticketHaystack(i).includes(q));
   issues = sortIssues(issues);
@@ -121,6 +128,14 @@ function renderTicketBoard(root) {
       ticketRepoFilter, (v) => { ticketRepoFilter = v; }));
     controls.appendChild(repoWrap);
   }
+  if (epics.length) {
+    const epicWrap = el('label', 'board-control');
+    epicWrap.appendChild(el('span', 'board-control-label', 'Epic'));
+    epicWrap.appendChild(boardSelect('ticket-epic',
+      [['All', 'All epics'], ...epics.map((e) => [e.id, epicRef(e) + ' · ' + (e.title || '')])],
+      ticketEpicFilter, (v) => setTicketEpicFilter(v)));
+    controls.appendChild(epicWrap);
+  }
   const sortWrap = el('label', 'board-control');
   sortWrap.appendChild(el('span', 'board-control-label', 'Sort'));
   sortWrap.appendChild(boardSelect('ticket-sort', TICKET_SORT_OPTIONS, ticketSort, (v) => { ticketSort = v; }));
@@ -130,6 +145,8 @@ function renderTicketBoard(root) {
   // #714: search bar below the pipeline (both act as filters). Composed with the
   // status segment above; clearing restores the full status-filtered list.
   root.appendChild(boardFilterInput('ticket-filter', ticketSearch, 'Filter tickets…', (v) => { ticketSearch = v; }));
+
+  if (epics.length) root.appendChild(epicsSection(epics));
 
   if (!issues.length) { root.appendChild(boardEmpty(q ? 'No matching tickets' : 'No tickets in this view')); return; }
   const list = el('div', 'card-list');
@@ -171,6 +188,12 @@ function ticketCard(i) {
   meta.appendChild(el('span', 'repo-tag', i.repo));
   meta.appendChild(linkChip('Issue #' + i.number, i.url, 'ticket'));
   if (i.pr_number && i.pr_url) meta.appendChild(linkChip('PR #' + i.pr_number, i.pr_url, 'pr'));
+  if (i.is_epic && i.sub_issues) {
+    meta.appendChild(el('span', 'epic-badge',
+      'Epic · ' + i.sub_issues.done + '/' + i.sub_issues.total));
+  }
+  const epicId = ticketEpicId(i);
+  if (epicId) meta.appendChild(ticketEpicChip(i, epicId));
   const t = relTime(i.updated_at);
   if (t) meta.appendChild(el('span', 'card-time', t));
   card.appendChild(meta);
@@ -332,3 +355,235 @@ async function startSelected(btn, explore) {
   if (problem) alertModal(problem);
 }
 
+// ---------------------------------------------------------------------------
+// Epics (CROW-1609)
+// ---------------------------------------------------------------------------
+
+// An epic's id on the board: its URL when the tracker gave one — a GitHub
+// sub-issue's `parent_url` is the epic issue's own `url`, so a ticket and its
+// epic's card meet on it — else provider + key. null for a ticket with no epic.
+function ticketEpicId(i) {
+  if (i.parent_url) return i.parent_url;
+  if (i.parent_key) return (i.provider || '') + ':' + i.parent_key;
+  return null;
+}
+
+// Group the board's tickets into epics: every parent some ticket names, plus
+// every ticket that is an epic itself (`is_epic`: labelled `epic`, with
+// sub-issues). `progress` is the tracker's count over all the epic's
+// sub-issues when it gave one; otherwise it is counted from the tickets on this
+// board, and `countedOnBoard` says so. `openPRs` are the open (or draft) PRs
+// linked to its tickets on this board. Unfinished epics sort first, then the
+// ones with the most tickets here.
+function collectEpics(issues) {
+  const byId = new Map();
+  const epicFor = (id) => {
+    let e = byId.get(id);
+    if (!e) {
+      e = { id, key: null, title: null, url: null, repo: null, provider: null,
+        progress: null, countedOnBoard: false, issue: null, children: [], openPRs: [] };
+      byId.set(id, e);
+    }
+    return e;
+  };
+  for (const i of issues) {
+    const id = ticketEpicId(i);
+    if (!id) continue;
+    const e = epicFor(id);
+    e.children.push(i);
+    e.key = e.key || i.parent_key || null;
+    e.title = e.title || i.parent_summary || null;
+    e.url = e.url || i.parent_url || null;
+    e.provider = e.provider || i.provider || null;
+    if (!e.repo && i.parent_key) {
+      const hash = i.parent_key.lastIndexOf('#');
+      e.repo = hash > 0 ? i.parent_key.slice(0, hash) : i.repo;
+    }
+    if (!e.progress && i.parent_progress) e.progress = i.parent_progress;
+  }
+  for (const i of issues) {
+    if (!i.is_epic) continue;
+    const e = epicFor(i.url);
+    e.issue = i;
+    e.title = i.title;
+    e.url = i.url;
+    e.repo = i.repo;
+    e.provider = i.provider;
+    e.key = e.key || (i.repo + '#' + i.number);
+    if (i.sub_issues) e.progress = i.sub_issues;
+  }
+  const epics = [...byId.values()];
+  for (const e of epics) {
+    if (!e.progress) {
+      e.countedOnBoard = true;
+      e.progress = {
+        done: e.children.filter((c) => c.project_status === 'Done' || c.state === 'closed').length,
+        total: e.children.length,
+      };
+    }
+    e.openPRs = e.children
+      .filter((c) => c.pr_url && c.pr_state !== 'merged' && c.pr_state !== 'closed')
+      .map((c) => ({ number: c.pr_number, url: c.pr_url, state: c.pr_state }));
+  }
+  const finished = (e) => (e.progress.total > 0 && e.progress.done >= e.progress.total ? 1 : 0);
+  epics.sort((a, b) => (finished(a) - finished(b))
+    || (b.children.length - a.children.length)
+    || (a.title || a.key || '').localeCompare(b.title || b.key || ''));
+  return epics;
+}
+
+// Short reference for an epic: `Epic #12` for a GitHub/GitLab `org/repo#12`
+// key, the Jira key as-is (`PROJ-100`), `Epic` when there's neither.
+function epicRef(e) {
+  const key = e.key || '';
+  const hash = key.lastIndexOf('#');
+  if (hash >= 0) return 'Epic #' + key.slice(hash + 1);
+  return key || 'Epic';
+}
+
+// Choosing an epic also clears the status segment: the board opens on Backlog,
+// and an epic whose sub-tickets are all In Progress would otherwise filter to
+// an empty board. The status pipeline still narrows the epic afterwards.
+function setTicketEpicFilter(id) {
+  ticketEpicFilter = id || 'All';
+  if (ticketEpicFilter !== 'All') ticketFilter = 'All';
+}
+
+// The epic a ticket belongs to, on its card. Clicking it filters the board to
+// that epic's sub-tickets (clicking again clears it).
+function ticketEpicChip(i, epicId) {
+  const name = i.parent_summary || i.parent_key || 'Epic';
+  const chip = el('button', 'epic-chip' + (ticketEpicFilter === epicId ? ' active' : ''));
+  chip.type = 'button';
+  chip.appendChild(el('span', 'epic-chip-glyph', '◆'));
+  chip.appendChild(el('span', 'epic-chip-name', name));
+  chip.title = 'Epic: ' + (i.parent_key ? i.parent_key + ' — ' : '') + name
+    + (ticketEpicFilter === epicId ? ' (click to show all tickets)' : ' (click to show only its tickets)');
+  chip.onclick = (e) => {
+    e.stopPropagation();
+    setTicketEpicFilter(ticketEpicFilter === epicId ? 'All' : epicId);
+    renderBoard();
+  };
+  return chip;
+}
+
+// The board's Epics section: a heading that folds it, then one card per epic.
+function epicsSection(epics) {
+  const section = el('div', 'epics-section' + (epicsCollapsed ? ' collapsed' : ''));
+  const head = el('button', 'epics-head');
+  head.type = 'button';
+  head.setAttribute('aria-expanded', String(!epicsCollapsed));
+  head.appendChild(el('span', 'epics-caret', epicsCollapsed ? '▸' : '▾'));
+  head.appendChild(el('span', 'epics-title', 'Epics'));
+  head.appendChild(el('span', 'epics-count', String(epics.length)));
+  head.onclick = () => { epicsCollapsed = !epicsCollapsed; renderBoard(); };
+  section.appendChild(head);
+  if (epicsCollapsed) return section;
+  const list = el('div', 'epic-list');
+  for (const e of epics) list.appendChild(epicCard(e));
+  section.appendChild(list);
+  return section;
+}
+
+// A URL that may ride a typed prompt: http(s), no whitespace or control
+// characters — the rule `work-on-issue` applies daemon-side.
+function isSafeEpicURL(url) {
+  return /^https?:\/\/[^\s\x00-\x1f\x7f]+$/i.test(url || '');
+}
+
+// The Manager name a Cascade uses, so the card can find one already running.
+function cascadeManagerName(e) {
+  return 'cascade ' + (e.key || e.url || '');
+}
+
+function epicCard(e) {
+  const active = ticketEpicFilter === e.id;
+  const card = el('div', 'board-card epic-card' + (active ? ' active' : ''));
+  const meta = el('div', 'card-meta');
+  if (e.repo) meta.appendChild(el('span', 'repo-tag', e.repo));
+  if (e.url) meta.appendChild(linkChip(epicRef(e), e.url, 'ticket'));
+  else meta.appendChild(el('span', 'epic-ref', epicRef(e)));
+  card.appendChild(meta);
+  card.appendChild(el('div', 'card-title', e.title || e.key || 'Untitled epic'));
+
+  const { done, total } = e.progress;
+  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+  const progress = el('div', 'epic-progress');
+  const bar = el('div', 'epic-bar');
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-valuemin', '0');
+  bar.setAttribute('aria-valuemax', String(total));
+  bar.setAttribute('aria-valuenow', String(done));
+  const fill = el('div', 'epic-bar-fill');
+  fill.style.width = pct + '%';
+  bar.appendChild(fill);
+  progress.appendChild(bar);
+  const count = el('span', 'epic-count', done + '/' + total + ' done');
+  if (e.countedOnBoard) count.title = 'Counted from the tickets on your board';
+  else count.title = done + ' of ' + total + ' sub-issues done';
+  progress.appendChild(count);
+  card.appendChild(progress);
+
+  const prs = el('div', 'epic-prs');
+  const n = e.openPRs.length;
+  prs.appendChild(el('span', 'epic-prs-label', n ? n + ' open PR' + (n === 1 ? '' : 's') : 'No open PRs'));
+  for (const pr of e.openPRs) prs.appendChild(linkChip('PR #' + pr.number, pr.url, 'pr'));
+  card.appendChild(prs);
+
+  const foot = el('div', 'card-foot');
+  const actions = el('div', 'card-actions');
+  if (e.children.length) {
+    const show = el('button', 'action-btn epic-filter-btn' + (active ? ' nav-selecting' : ''),
+      active ? 'Show all tickets' : 'Show tickets (' + e.children.length + ')');
+    show.type = 'button';
+    show.onclick = () => { setTicketEpicFilter(active ? 'All' : e.id); renderBoard(); };
+    actions.appendChild(show);
+  }
+  if (e.url) actions.appendChild(openLinkButton('View Epic', e.url));
+  actions.appendChild(cascadeButton(e));
+  foot.appendChild(actions);
+  card.appendChild(foot);
+  return card;
+}
+
+// Cascade (CROW-1609): start a new Manager that runs `/crow-cascade-epic <url>`.
+// A cascade runs for days — wave after wave, waiting on merges — so it gets a
+// Manager of its own rather than taking over the primary one. The New Manager
+// dialog confirms it and picks the agent and workspace. When a Manager by that
+// name already exists, the button goes to it instead of starting a second one.
+function cascadeButton(e) {
+  const name = cascadeManagerName(e);
+  const running = sessions.find((s) => s.kind === 'manager' && s.name === name);
+  if (running) {
+    const go = el('button', 'action-btn epic-cascade-btn', 'Go to Cascade');
+    go.type = 'button';
+    go.title = 'This epic’s cascade runs in the Manager “' + name + '”';
+    go.onclick = () => selectSession(running.id);
+    return go;
+  }
+  const btn = el('button', 'action-btn action-primary epic-cascade-btn', 'Cascade');
+  btn.type = 'button';
+  const { done, total } = e.progress;
+  if (!isSafeEpicURL(e.url)) {
+    btn.disabled = true;
+    btn.title = 'This epic has no link to cascade from';
+  } else if (!e.countedOnBoard && total > 0 && done >= total) {
+    btn.disabled = true;
+    btn.title = 'Every sub-issue is done';
+  } else {
+    btn.title = 'Run /crow-cascade-epic on this epic in a new Manager';
+  }
+  btn.onclick = () => openNewManagerDialog({
+    title: 'Cascade ' + epicRef(e),
+    hint: 'Starts a new Manager, “' + name + '”, that runs /crow-cascade-epic ' + e.url
+      + '. It orders the sub-tickets into waves, starts a work session per ticket, and starts the next'
+      + ' wave once the current wave’s PRs merge.',
+    okLabel: 'Start Cascade',
+    params: { name, prompt: '/crow-cascade-epic ' + e.url },
+    onCreated: () => {
+      btn.disabled = true;
+      btn.textContent = 'Started ✓';
+    },
+  });
+  return btn;
+}
