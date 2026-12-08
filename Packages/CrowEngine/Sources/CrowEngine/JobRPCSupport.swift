@@ -86,6 +86,42 @@ public enum JobRPC {
         return prompts
     }
 
+    /// Validate an IANA time zone parameter (`"America/New_York"`).
+    ///
+    /// - Throws: `RPCError.invalidParams` when Foundation doesn't know it.
+    public static func decodeTimeZone(_ value: JSONValue?) throws -> String? {
+        guard let value else { return nil }
+        guard let id = value.stringValue?.trimmingCharacters(in: .whitespaces), !id.isEmpty else {
+            throw RPCError.invalidParams("time_zone must be an IANA time zone name, e.g. \"America/New_York\"")
+        }
+        if let error = JobConfig.validateTimeZone(id) { throw RPCError.invalidParams(error) }
+        return id
+    }
+
+    /// A shared job's JSON (CROW-1607): the canonical job JSON with its last
+    /// run read from the newest claim (`last_run_at`, `last_run_by`,
+    /// `last_run_machine`, `last_run_period`) and `next_run_at` from its period
+    /// schedule: the current period's start while it is still unclaimed, else
+    /// when the next period opens.
+    public static func sharedJobJSON(_ job: JobConfig, lastRun: SharedJobRun?, now: Date = Date()) -> JSONValue {
+        guard case .object(var object) = jobJSON(job) else { return jobJSON(job) }
+        let iso = ISO8601DateFormatter()
+        if let lastRun {
+            object["last_run_at"] = .string(iso.string(from: lastRun.claimedAt))
+            object["last_run_by"] = .string(lastRun.operatorName)
+            object["last_run_machine"] = .string(lastRun.machine)
+            object["last_run_period"] = .string(lastRun.period)
+        }
+        let next: Date?
+        if let period = SharedJobPeriod.current(for: job, at: now), lastRun?.period != period.key {
+            next = period.start
+        } else {
+            next = SharedJobPeriod.nextStart(for: job, after: now)
+        }
+        object["next_run_at"] = next.map { .string(iso.string(from: $0)) } ?? .null
+        return .object(object)
+    }
+
     /// Canonical job JSON for RPC responses: snake_case keys, ISO8601 dates,
     /// the model's own `schedule` encoding, plus a computed `next_run_at`
     /// (`null` when the schedule is unsatisfiable). `last_run_at` is omitted

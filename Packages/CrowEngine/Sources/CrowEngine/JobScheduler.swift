@@ -60,11 +60,40 @@ public final class JobScheduler {
     /// Reads the configured dev root.
     public var devRootProvider: () -> String? = { nil }
     /// Reports a successful run so AppDelegate can persist the job's `lastRunAt`.
+    /// Not called for shared jobs: their last run is the claim (ADR 0036).
     public var onJobRan: (UUID, Date) -> Void = { _, _ in }
+
+    /// Shared jobs (CROW-1607, ADR 0036). `nil` when this process takes no part.
+    public var sharedJobs: SharedJobsService?
+    /// Whether this machine can run a job at all, e.g. its workspace is
+    /// configured here. A machine that can't run a shared job must not claim
+    /// its period, or the period would be spent on a launch that can't work.
+    public var canRunProvider: (JobConfig) -> Bool = { _ in true }
+    /// Creates the worktree, session and agent terminal for a run. Defaults to
+    /// `SessionService.runJob`; tests swap in a stub.
+    public var launchJob: (JobConfig, String) async -> (sessionID: UUID, terminalID: UUID)?
+
+    /// The period this process last settled for each shared job (won or lost),
+    /// so a tick doesn't push again for a period that is already held. In
+    /// memory only: after a restart the claim ref itself says the period is
+    /// held, and the push is refused.
+    private var settledPeriods: [UUID: String] = [:]
+    /// No claim attempt for a shared job before this time. Set after the store
+    /// was unreachable, so an offline machine doesn't push every tick.
+    private var claimRetryAfter: [UUID: Date] = [:]
+    var claimRetryDelay: TimeInterval = 120
 
     public init(appState: AppState, sessionService: SessionService) {
         self.appState = appState
         self.sessionService = sessionService
+        self.launchJob = { [unowned sessionService] job, devRoot in
+            await sessionService.runJob(job, devRoot: devRoot)
+        }
+    }
+
+    /// Local jobs plus the shared ones this process knows about.
+    private func allJobs() -> [JobConfig] {
+        jobsProvider() + (sharedJobs?.definitions ?? [])
     }
 
     public func start() {
@@ -110,6 +139,61 @@ public final class JobScheduler {
             guard let next = job.nextRunDate(after: baseline), next <= now else { continue }
             fire(job, devRoot: devRoot)
         }
+
+        // Shared jobs fire per period, and only for the machine that claims it
+        // (ADR 0036). Local jobs above are untouched by any of this.
+        guard let sharedJobs else { return }
+        for job in sharedJobs.definitions where job.enabled {
+            guard let period = Self.sharedClaimDue(
+                job: job, now: now,
+                inFlight: inFlight.contains(job.id),
+                canRun: canRunProvider(job),
+                settledPeriod: settledPeriods[job.id],
+                retryAfter: claimRetryAfter[job.id]
+            ) else { continue }
+            fireShared(job, period: period, devRoot: devRoot, now: now)
+        }
+    }
+
+    /// The period to try to claim for a shared job this tick, or `nil` to skip
+    /// it. Pure so it's unit-testable.
+    nonisolated static func sharedClaimDue(
+        job: JobConfig,
+        now: Date,
+        inFlight: Bool,
+        canRun: Bool,
+        settledPeriod: String?,
+        retryAfter: Date?
+    ) -> SharedJobPeriod? {
+        guard job.enabled, job.shared, !inFlight, canRun else { return nil }
+        if let retryAfter, retryAfter > now { return nil }
+        guard let period = SharedJobPeriod.current(for: job, at: now) else { return nil }
+        return period.key == settledPeriod ? nil : period
+    }
+
+    /// Claim a shared job's period, and launch it only if this machine won.
+    private func fireShared(_ job: JobConfig, period: SharedJobPeriod, devRoot: String, now: Date) {
+        guard let sharedJobs, markInFlight(job.id) else { return }
+        Task { @MainActor in
+            let result = await sharedJobs.claim(job: job, period: period, at: now)
+            switch result {
+            case .won:
+                self.settledPeriods[job.id] = period.key
+                self.claimRetryAfter[job.id] = nil
+                CrowLog.info("[JobScheduler] shared job '\(job.name)' claimed \(period.key); launching")
+                // `launchMarked` clears the in-flight mark when it finishes.
+                _ = try? await self.launchMarked(job, devRoot: devRoot)
+            case .lost(let holder):
+                self.settledPeriods[job.id] = period.key
+                self.claimRetryAfter[job.id] = nil
+                self.inFlight.remove(job.id)
+                CrowLog.info("[JobScheduler] shared job '\(job.name)' \(period.key) is held by \(holder?.machine ?? "another machine")")
+            case .unreachable(let reason):
+                self.claimRetryAfter[job.id] = Date().addingTimeInterval(self.claimRetryDelay)
+                self.inFlight.remove(job.id)
+                CrowLog.info("[JobScheduler] shared job '\(job.name)' not claimed: \(reason)")
+            }
+        }
     }
 
     // MARK: - Manual run
@@ -141,9 +225,11 @@ public final class JobScheduler {
 
     /// Fire a job on demand, regardless of its enabled flag or schedule.
     /// Fire-and-forget (Settings UI "Run now"); failures are silently dropped.
+    /// A shared job run by hand claims no period: the operator asked for this
+    /// run on this machine, and the scheduled one still happens (ADR 0036).
     public func runNow(_ jobID: UUID) {
         guard let devRoot = devRootProvider() else { return }
-        guard let job = jobsProvider().first(where: { $0.id == jobID }) else { return }
+        guard let job = allJobs().first(where: { $0.id == jobID }) else { return }
         fire(job, devRoot: devRoot)
     }
 
@@ -153,12 +239,12 @@ public final class JobScheduler {
     /// problems surface as `RunNowError` instead of being dropped.
     public func runNowReporting(_ jobID: UUID) async throws -> (sessionID: UUID, terminalID: UUID) {
         if let error = Self.runNowPrecheck(
-            jobID: jobID, jobs: jobsProvider(), devRoot: devRootProvider(), inFlight: inFlight
+            jobID: jobID, jobs: allJobs(), devRoot: devRootProvider(), inFlight: inFlight
         ) {
             throw error
         }
         guard let devRoot = devRootProvider(),
-              let job = jobsProvider().first(where: { $0.id == jobID }),
+              let job = allJobs().first(where: { $0.id == jobID }),
               markInFlight(job.id) else {
             // Providers changed between the precheck and here — treat as busy.
             throw RunNowError.alreadyRunning
@@ -189,11 +275,12 @@ public final class JobScheduler {
     /// clears the mark when done.
     private func launchMarked(_ job: JobConfig, devRoot: String) async throws -> (sessionID: UUID, terminalID: UUID) {
         defer { inFlight.remove(job.id) }
-        guard let result = await sessionService.runJob(job, devRoot: devRoot) else {
+        guard let result = await launchJob(job, devRoot) else {
             throw RunNowError.launchFailed
         }
-        // Persist run time first so the job isn't re-fired next tick.
-        onJobRan(job.id, Date())
+        // Persist run time first so the job isn't re-fired next tick. A shared
+        // job's run is its claim, already published.
+        if !job.shared { onJobRan(job.id, Date()) }
         // Watch this run so its session auto-completes on success (CROW-561).
         watchedRuns[result.sessionID] = RunWatch(
             terminalID: result.terminalID,

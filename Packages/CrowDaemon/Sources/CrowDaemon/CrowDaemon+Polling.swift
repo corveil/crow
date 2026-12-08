@@ -92,6 +92,19 @@ extension CrowDaemon {
         }
     }
 
+    /// Fetch the shared jobs repo every two minutes (CROW-1607, ADR 0036), so
+    /// a job another operator added or edited shows up here and the scheduler
+    /// sees which periods are already claimed. Fetch-first: the first tick
+    /// that could fire a shared job finds its definition loaded.
+    static func startSharedJobsRefreshPoll(service: SharedJobsService) {
+        Task {
+            while !Task.isCancelled {
+                await service.refresh()
+                try? await Task.sleep(nanoseconds: 120 * 1_000_000_000)
+            }
+        }
+    }
+
     /// Drive pre-expiry compaction (CROW-1493) once a minute. Delay-first: a
     /// fresh daemon has no idle sessions worth compacting yet, and the
     /// controller's window (idle ≥ `idleMinutes`, before the cache lifetime)

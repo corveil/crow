@@ -1,6 +1,6 @@
 # 0036 — Shared jobs: one definition both operators see, fired once per period
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Deciders:** @dhilgaertner, @dgershman
 
@@ -48,7 +48,7 @@ A period runs from its scheduled fire to the next one.
 
 #### Option A: a git ref in a repo both operators push to
 
-- **Where the definitions live.** Each machine's `config.json` names one shared repo (`sharedJobs: {workspace, repo}`), and Crow uses that local clone's `origin`. The definitions are one JSON file per job, in the tree of the commit at `refs/crow/jobs`.
+- **Where the definitions live.** Each machine's `config.json` names one shared repo (`sharedJobs: {workspace, repo}`), and Crow uses that local clone's `origin`. The definitions are one `jobs.json` file, sorted and pretty-printed so it diffs well, in the tree of the commit at `refs/crow/jobs`.
 - **How an edit reaches the other machine.** An edit is a compare-and-swap push: `git push --force-with-lease=refs/crow/jobs:<sha-read> origin <new>:refs/crow/jobs`. If that push loses a race, Crow refetches, reapplies the edit and pushes again. Each daemon runs `git ls-remote origin 'refs/crow/*'` every few minutes and fetches when the sha has moved.
 - **The lease.** To claim period P of job J, a machine creates `refs/crow/runs/<J>/<P>` with `git push --force-with-lease=refs/crow/runs/<J>/<P>: origin <commit>:refs/crow/runs/<J>/<P>`. An empty expected value means the ref must not already exist (git-push(1)), and the server checks the old value under its ref lock. So when two machines push at the same moment, exactly one succeeds.
 - **History.** The claim commit has no parent and carries trailers: `Crow-Machine:`, `Crow-Operator:` and `Crow-Claimed-At:`. "Last run by X at T" comes from the newest run ref for J. The machine that wins a claim also prunes run refs older than a set number of periods.
@@ -63,7 +63,7 @@ Easier:
 
 Harder:
 
-- The design depends on the git host accepting custom refs. This must be checked on GitHub and GitLab before building. If a host refuses them, Crow falls back to a `crow/jobs` branch and `crow-run/…` tags.
+- The design depends on the git host accepting refs outside `refs/heads` and `refs/tags`. On a host that refuses them, a claim reports the refusal and nothing fires.
 - Each claim is a network round trip of a few seconds.
 - Run history is thin: who claimed the period and when, with no outcome recorded.
 - Shared jobs are visible only through Crow or `git ls-remote`.
@@ -104,21 +104,26 @@ The definitions, and `<job>/<period>.lease` files created with `O_EXCL`, live in
 
 ## Decision
 
-**Proposed, awaiting the operators' choice between A and B.**
+**Crow keeps shared jobs in a git ref store and fires each one through a ref-creation lease (Option A).** The operators chose it on 2026-12-08. It meets every acceptance criterion in one Crow PR with no server dependency, its lease is a true compare-and-swap on whichever host the operators already push to, and it works for Crow users without Corveil. Option B stays the better home if run outcomes and Corveil-side visibility come to matter more than host neutrality.
 
-The recommendation is **Option A: a git ref store, with a ref-creation lease.** It meets every acceptance criterion in one Crow PR with no server dependency. Its lease is a true compare-and-swap on whichever host the operators already push to, and it works for Crow users without Corveil. Option B is the better home if run outcomes and Corveil-side visibility matter more than shipping now and staying host-neutral.
+How it is built:
 
-Whichever option is chosen, the Crow side has the same shape. A `SharedJobStore` protocol in CrowEngine provides `definitions()`, `save(_:)`, `claim(job:period:)` (returning won, lost-to, or unreachable) and `lastRun(job:)`. `JobScheduler` sends shared jobs through it and leaves local jobs on today's path. So Option B can replace Option A later without changing the scheduler. A job is marked shared from both the CLI and the web UI ([ADR 0016](./0016-cli-control-plane-parity.md)). `crow job list` shows `shared`, `last_run_by` and `last_run_at`.
+- **The store is a seam.** `SharedJobStore` (CrowEngine) has `load`, `loadLocal`, `update` (compare-and-swap, retried up to five times) and `claim`, which returns won, lost-to-holder, or unreachable. `GitSharedJobStore` is the production store. `InMemorySharedJobStore` backs tests. Option B could replace the git store later without touching the scheduler.
+- **Definitions never enter `config.json`.** `SharedJobsService` holds the last fetch of `refs/crow/*` and refetches every two minutes and after every edit. A whole-config web Settings save therefore can't write a stale copy of another operator's edit back. Every shared edit is pushed before it is reported, and fails, changing nothing, if the repo can't be reached.
+- **The scheduler claims, then launches.** On each 30 s tick, an enabled shared job whose current period isn't yet settled on this machine is claimed. Only the winner launches it. A lost period is remembered so the machine doesn't push again. An unreachable store backs off for two minutes. A machine whose config lacks the job's workspace never claims, so it can't spend a period on a launch that can't work. A manual `crow job run` claims no period.
+- **Sharing doesn't double-run.** `job share` claims the current period when the job already ran in it on this machine. `job unshare` keeps the last claim as the local `lastRunAt`.
+- **Surface** ([ADR 0016](./0016-cli-control-plane-parity.md)): `job add --shared [--time-zone]`, `job edit --time-zone`, `job share`, `job unshare` and `job shared-repo get|set|clear`. The existing `job-*` verbs act on shared ids too. `job list` and `job get` add `shared`, `time_zone`, `last_run_at`, `last_run_by`, `last_run_machine` and `last_run_period`. Settings → Jobs shows a Shared jobs group with the same data and the share, unshare, enable, run and delete actions.
+- **Hygiene.** Every push uses `--no-verify` and runs with `GIT_TERMINAL_PROMPT=0` and a 60 s timeout. The machine that wins a claim prunes that job's claim refs beyond the newest 30.
 
 ## Consequences
 
-These assume Option A. The section is revised when the ADR is accepted.
-
-- Two operators define a job once and it fires once per period on whichever machine is up. Each sees who ran it last.
-- Shared jobs fail closed. A machine that is offline or partitioned from the git remote doesn't fire them, and its local jobs keep running.
-- A period whose launch fails after the claim is spent. Recovery is `crow job run`, not an automatic retry on the other machine.
-- Crow now writes refs into a repo the operators choose. Those refs need pruning, and the repo's host has to accept the `refs/crow/*` namespace.
-- The race tests run two `JobScheduler`s against one store: an in-memory store, and two clones of one bare repo in a temp directory ([ADR 0012](./0012-tests-never-touch-live-data.md)).
+- Two operators define a job once and it fires once per period on whichever machine is up. Each sees who ran it last, and on which machine.
+- Shared jobs fail closed. A machine that is offline or cut off from the git remote doesn't fire them, and its local jobs keep running.
+- A period whose launch fails after the claim is spent. Recovery is `crow job run`, not an automatic retry on the other machine. Run outcomes aren't recorded, only who claimed the period and when.
+- Crow now writes refs into a repo the operators choose, with their git credentials. The host has to accept the `refs/crow/*` namespace, and each operator needs push access.
+- Every shared edit and every claim is a network round trip of a second or two. Edits ride the `/rpc` config lane, so a slow push briefly holds up other settings writes. `job share` and `job unshare` are laned per job instead.
+- Local jobs are untouched: no new fields are written for them beyond the `shared: false` key, the due test is unchanged, and `crow job list` lists exactly the local jobs when no shared repo is set.
+- The race tests run two `JobScheduler`s against one in-memory store, and against two clones of one bare repo in a temp directory ([ADR 0012](./0012-tests-never-touch-live-data.md)).
 
 ## Alternatives considered
 
@@ -131,6 +136,7 @@ These assume Option A. The section is revised when the ADR is accepted.
 ## References
 
 - Ticket: [corveil/crow#1607](https://github.com/corveil/crow/issues/1607), part of epic [#1605](https://github.com/corveil/crow/issues/1605). Manager-targeted jobs are [#1606](https://github.com/corveil/crow/issues/1606), and auto kick-off is [#1608](https://github.com/corveil/crow/issues/1608).
+- PR: [corveil/crow#1610](https://github.com/corveil/crow/pull/1610)
 - Related: [#801](https://github.com/corveil/crow/issues/801) (Crow as a Corveil worker runner). Corveil ADRs [0014](https://github.com/corveil/corveil/blob/main/docs/adr/0014-action-crow-runner.md), [0034](https://github.com/corveil/corveil/blob/main/docs/adr/0034-retire-managed-worker-execution.md), [0054](https://github.com/corveil/corveil/blob/main/docs/adr/0054-one-worker-model-actions-are-user-workers.md) and [0060](https://github.com/corveil/corveil/blob/main/docs/adr/0060-worker-definitions-action-sot.md).
 - Related ADRs: [0012](./0012-tests-never-touch-live-data.md), [0016](./0016-cli-control-plane-parity.md), [0020](./0020-first-class-corveil-integration.md)
-- Code: `Packages/CrowCore/Sources/CrowCore/Models/JobConfig.swift`, `Packages/CrowCore/Sources/CrowCore/Models/AppConfig.swift` (`jobs`), `Packages/CrowEngine/Sources/CrowEngine/JobScheduler.swift`, `Packages/CrowEngine/Sources/CrowEngine/JobRunner.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/CrowDaemon.swift` (scheduler wiring), `Packages/CrowCLI/Sources/CrowCLILib/Commands/JobCommands.swift`
+- Code: `Packages/CrowCore/Sources/CrowCore/Models/SharedJobs.swift` (period keys, refs, claim trailers, `jobs.json`), `Packages/CrowCore/Sources/CrowCore/Models/JobConfig.swift`, `Packages/CrowEngine/Sources/CrowEngine/SharedJobStore.swift`, `Packages/CrowEngine/Sources/CrowEngine/SharedJobsService.swift`, `Packages/CrowEngine/Sources/CrowEngine/JobScheduler.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/SharedJobRPCHandlers.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/LifecycleRPCHandlers.swift` (`job-*`), `Packages/CrowCLI/Sources/CrowCLILib/Commands/JobCommands.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/settings-jobs.js`

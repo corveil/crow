@@ -38,6 +38,9 @@ func makeCommandRouter(
     sessionService: SessionService? = nil,
     autoRespond: AutoRespondCoordinator? = nil,
     jobScheduler: JobScheduler? = nil,
+    // Shared jobs (CROW-1607, ADR 0036). Nil in tests that don't exercise them;
+    // the `job-*` verbs then see local jobs only.
+    sharedJobs: SharedJobsService? = nil,
     // Backs `rebuild-scorecard` (#767). Defined by the daemon where both the
     // SessionService and the telemetry receiver are in scope; nil when telemetry
     // is off (there'd be no DB to rebuild from).
@@ -95,8 +98,9 @@ func makeCommandRouter(
     handlers.merge(
         makeLifecycleHandlers(
             appState: appState, store: store, sessionService: sessionService,
-            jobScheduler: jobScheduler, tracker: tracker, devRoot: devRoot)
+            jobScheduler: jobScheduler, sharedJobs: sharedJobs, tracker: tracker, devRoot: devRoot)
     ) { existing, _ in existing }
+    handlers.merge(makeSharedJobHandlers(sharedJobs: sharedJobs, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(
         makeTodoHandlers(
             appState: appState, store: store, sessionService: sessionService, devRoot: devRoot)

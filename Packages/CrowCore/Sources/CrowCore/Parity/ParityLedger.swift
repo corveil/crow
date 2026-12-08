@@ -531,6 +531,13 @@ public enum ParityLedger {
         .write("job-delete", cli: "job delete"),
         .write("job-duplicate", cli: "job duplicate"),
         .write("job-run", cli: "job run"),
+        // Shared jobs (CROW-1607, ADR 0036).
+        .write("job-share", cli: "job share"),
+        .write("job-unshare", cli: "job unshare"),
+        .read("job-shared-repo-get", cli: "job shared-repo get"),
+        // `job shared-repo clear` reuses `job-shared-repo-set` with `clear: true`,
+        // like `gateway clear`, so only `set` is named here.
+        .write("job-shared-repo-set", cli: "job shared-repo set"),
         .write(
             "run-job",
             noCLI: """
@@ -867,6 +874,17 @@ public enum ParityLedger {
                 Stamped by the daemon when `job add` succeeds. Runtime provenance, \
                 not a setting — there is nothing for a user to write here.
                 """),
+        .field("jobs[].timeZone", read: "job get", write: "job edit"),
+        .field(
+            "jobs[].shared",
+            read: "job get",
+            writeNoCLI: """
+                Always false in config.json: a shared job lives in the shared jobs \
+                repo, not here (ADR 0036). `job share` / `job unshare` move a job \
+                between the two; there is no flag to flip in place.
+                """),
+        .field("sharedJobs.workspace", read: "job shared-repo get", write: "job shared-repo set"),
+        .field("sharedJobs.repo", read: "job shared-repo get", write: "job shared-repo set"),
         .field(
             "jobs[].lastRunAt",
             read: "job get",

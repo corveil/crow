@@ -12,6 +12,7 @@ func makeLifecycleHandlers(
     store: JSONStore,
     sessionService: SessionService?,
     jobScheduler: JobScheduler?,
+    sharedJobs: SharedJobsService? = nil,
     tracker: IssueTracker?,
     devRoot: String
 ) -> [String: CommandRouter.Handler] {
@@ -256,15 +257,21 @@ func makeLifecycleHandlers(
         // are local-direct on `/rpc` (see `RPCWebSocketHandler.localOnlyDenial`).
         "job-list": { _ in
             let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
-            return ["jobs": .array(config.jobs.map { JobRPC.jobJSON($0) })]
+            // Shared jobs follow the local ones (CROW-1607). With no shared repo
+            // configured the list is exactly the local jobs, as before.
+            let shared = await sharedJobsJSON(sharedJobs)
+            return ["jobs": .array(config.jobs.map { JobRPC.jobJSON($0) } + shared)]
         },
         "job-get": { params in
             let id = try jobIDParam(params)
             let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
-            guard let job = config.jobs.first(where: { $0.id == id }) else {
-                throw DaemonRPCError.applicationError("Job not found")
+            if let job = config.jobs.first(where: { $0.id == id }) {
+                return ["job": JobRPC.jobJSON(job)]
             }
-            return ["job": JobRPC.jobJSON(job)]
+            if let shared = await sharedJobJSON(sharedJobs, id: id) {
+                return ["job": shared]
+            }
+            throw DaemonRPCError.applicationError("Job not found")
         },
         "job-add": { params in
             try await mapRPCError {
@@ -279,14 +286,43 @@ func makeLifecycleHandlers(
                 let schedule = try JobRPC.decodeSchedule(scheduleValue)
                 let prompts = try JobRPC.decodePrompts(params["prompts"])
                 let enabled = params["enabled"]?.boolValue ?? true
+                let timeZone = try JobRPC.decodeTimeZone(params["time_zone"])
+                let sharedNames = await sharedJobNames(sharedJobs)
+
+                if params["shared"]?.boolValue == true {
+                    // A shared job is published to the shared repo, never
+                    // written to config.json (ADR 0036).
+                    guard let sharedJobs, await sharedJobs.settings != nil else {
+                        throw SharedJobStoreError.notConfigured
+                    }
+                    let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
+                    try validateJobWorkspace(workspace, config: config)
+                    let localNames = config.jobs.map(\.name)
+                    let job = JobConfig(
+                        name: name, workspace: workspace, repo: repo,
+                        prompts: prompts, schedule: schedule, enabled: enabled,
+                        shared: true, timeZone: timeZone ?? TimeZone.current.identifier)
+                    try await sharedJobs.update { jobs in
+                        if let error = JobConfig.validateName(name, existingNames: jobs.map(\.name) + localNames) {
+                            throw RPCError.invalidParams(error)
+                        }
+                        return jobs + [job]
+                    }
+                    guard let json = await sharedJobJSON(sharedJobs, id: job.id) else {
+                        throw RPCError.applicationError("Job not found")
+                    }
+                    return ["job": json]
+                }
+
                 let job = try mutateConfig(devRoot: devRoot) { config -> JobConfig in
                     try validateJobWorkspace(workspace, config: config)
-                    if let error = JobConfig.validateName(name, existingNames: config.jobs.map(\.name)) {
+                    if let error = JobConfig.validateName(name, existingNames: config.jobs.map(\.name) + sharedNames) {
                         throw RPCError.invalidParams(error)
                     }
                     let job = JobConfig(
                         name: name, workspace: workspace, repo: repo,
-                        prompts: prompts, schedule: schedule, enabled: enabled)
+                        prompts: prompts, schedule: schedule, enabled: enabled,
+                        timeZone: timeZone)
                     config.jobs.append(job)
                     return job
                 }
@@ -298,30 +334,26 @@ func makeLifecycleHandlers(
                 let id = try jobIDParam(params)
                 let newSchedule = try params["schedule"].map { try JobRPC.decodeSchedule($0) }
                 let newPrompts = try params["prompts"].map { try JobRPC.decodePrompts($0) }
+                let newTimeZone = try JobRPC.decodeTimeZone(params["time_zone"])
+                let edits = JobEdits(
+                    params: params, schedule: newSchedule, prompts: newPrompts, timeZone: newTimeZone)
+
+                if let sharedJobs, await isSharedJob(sharedJobs, id: id) {
+                    let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
+                    return try await editSharedJob(sharedJobs, id: id) { job, jobs in
+                        let otherNames = jobs.filter { $0.id != id }.map(\.name) + config.jobs.map(\.name)
+                        try edits.apply(to: &job, otherNames: otherNames, config: config)
+                    }
+                }
+
+                let sharedNames = await sharedJobNames(sharedJobs)
                 let job = try mutateConfig(devRoot: devRoot) { config -> JobConfig in
                     guard let idx = config.jobs.firstIndex(where: { $0.id == id }) else {
                         throw RPCError.applicationError("Job not found")
                     }
                     var job = config.jobs[idx]
-                    if params["name"] != nil {
-                        let name = try JobRPC.decodeName(params["name"])
-                        if name != job.name {
-                            let otherNames = config.jobs.filter { $0.id != id }.map(\.name)
-                            if let error = JobConfig.validateName(name, existingNames: otherNames) {
-                                throw RPCError.invalidParams(error)
-                            }
-                            job.name = name
-                        }
-                    }
-                    if let workspace = params["workspace"]?.stringValue {
-                        try validateJobWorkspace(workspace, config: config)
-                        job.workspace = workspace
-                    }
-                    if let repo = params["repo"]?.stringValue {
-                        job.repo = try JobRPC.validateRepoSlug(repo)
-                    }
-                    if let newPrompts { job.prompts = newPrompts }
-                    if let newSchedule { job.schedule = newSchedule }
+                    let otherNames = config.jobs.filter { $0.id != id }.map(\.name) + sharedNames
+                    try edits.apply(to: &job, otherNames: otherNames, config: config)
                     config.jobs[idx] = job
                     return job
                 }
@@ -331,6 +363,9 @@ func makeLifecycleHandlers(
         "job-enable": { params in
             try await mapRPCError {
                 let id = try jobIDParam(params)
+                if let sharedJobs, await isSharedJob(sharedJobs, id: id) {
+                    return try await editSharedJob(sharedJobs, id: id) { job, _ in job.enabled = true }
+                }
                 let job = try mutateConfig(devRoot: devRoot) { config -> JobConfig in
                     guard let idx = config.jobs.firstIndex(where: { $0.id == id }) else {
                         throw RPCError.applicationError("Job not found")
@@ -344,6 +379,9 @@ func makeLifecycleHandlers(
         "job-disable": { params in
             try await mapRPCError {
                 let id = try jobIDParam(params)
+                if let sharedJobs, await isSharedJob(sharedJobs, id: id) {
+                    return try await editSharedJob(sharedJobs, id: id) { job, _ in job.enabled = false }
+                }
                 let job = try mutateConfig(devRoot: devRoot) { config -> JobConfig in
                     guard let idx = config.jobs.firstIndex(where: { $0.id == id }) else {
                         throw RPCError.applicationError("Job not found")
@@ -357,6 +395,16 @@ func makeLifecycleHandlers(
         "job-delete": { params in
             try await mapRPCError {
                 let id = try jobIDParam(params)
+                if let sharedJobs, await isSharedJob(sharedJobs, id: id) {
+                    // Deleting a shared job deletes it for every machine.
+                    try await sharedJobs.update { jobs in
+                        guard jobs.contains(where: { $0.id == id }) else {
+                            throw RPCError.applicationError("Job not found")
+                        }
+                        return jobs.filter { $0.id != id }
+                    }
+                    return ["deleted": .bool(true), "job_id": .string(id.uuidString)]
+                }
                 try mutateConfig(devRoot: devRoot) { config in
                     guard config.jobs.contains(where: { $0.id == id }) else {
                         throw RPCError.applicationError("Job not found")
@@ -369,11 +417,30 @@ func makeLifecycleHandlers(
         "job-duplicate": { params in
             try await mapRPCError {
                 let id = try jobIDParam(params)
+                let sharedNames = await sharedJobNames(sharedJobs)
+                if let sharedJobs, await isSharedJob(sharedJobs, id: id) {
+                    // A shared job's copy is shared too, and disabled.
+                    let localNames = (ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()).jobs.map(\.name)
+                    let copyID = UUIDBox()
+                    let published = try await sharedJobs.update { jobs in
+                        guard let original = jobs.first(where: { $0.id == id }) else {
+                            throw RPCError.applicationError("Job not found")
+                        }
+                        let copy = original.duplicated(existingNames: jobs.map(\.name) + localNames)
+                        copyID.set(copy.id)
+                        return jobs + [copy]
+                    }
+                    guard let copy = published.first(where: { $0.id == copyID.value }),
+                          let json = await sharedJobJSON(sharedJobs, id: copy.id) else {
+                        throw RPCError.applicationError("Job not found")
+                    }
+                    return ["job": json]
+                }
                 let copy = try mutateConfig(devRoot: devRoot) { config -> JobConfig in
                     guard let original = config.jobs.first(where: { $0.id == id }) else {
                         throw RPCError.applicationError("Job not found")
                     }
-                    let copy = original.duplicated(existingNames: config.jobs.map(\.name))
+                    let copy = original.duplicated(existingNames: config.jobs.map(\.name) + sharedNames)
                     config.jobs.append(copy)
                     return copy
                 }
@@ -383,7 +450,8 @@ func makeLifecycleHandlers(
         "job-run": { params in
             let id = try jobIDParam(params)
             let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
-            guard config.jobs.contains(where: { $0.id == id }) else {
+            let shared = await isSharedJob(sharedJobs, id: id)
+            guard config.jobs.contains(where: { $0.id == id }) || shared else {
                 throw DaemonRPCError.applicationError("Job not found")
             }
             guard let jobScheduler else {
@@ -416,6 +484,46 @@ private func validateJobWorkspace(_ workspace: String, config: AppConfig) throws
     guard config.workspaces.contains(where: { $0.name == workspace }) else {
         throw RPCError.invalidParams("Unknown workspace '\(workspace)'")
     }
+}
+
+/// The field changes one `job-edit` asks for, applied the same way to a local
+/// job (under the config lock) and a shared one (inside the store's
+/// compare-and-swap retry, so it must be repeatable).
+private struct JobEdits: Sendable {
+    let params: [String: JSONValue]
+    let schedule: JobSchedule?
+    let prompts: [String]?
+    let timeZone: String?
+
+    func apply(to job: inout JobConfig, otherNames: [String], config: AppConfig) throws {
+        if params["name"] != nil {
+            let name = try JobRPC.decodeName(params["name"])
+            if name != job.name {
+                if let error = JobConfig.validateName(name, existingNames: otherNames) {
+                    throw RPCError.invalidParams(error)
+                }
+                job.name = name
+            }
+        }
+        if let workspace = params["workspace"]?.stringValue {
+            try validateJobWorkspace(workspace, config: config)
+            job.workspace = workspace
+        }
+        if let repo = params["repo"]?.stringValue {
+            job.repo = try JobRPC.validateRepoSlug(repo)
+        }
+        if let prompts { job.prompts = prompts }
+        if let schedule { job.schedule = schedule }
+        if let timeZone { job.timeZone = timeZone }
+    }
+}
+
+/// Carries the new copy's id out of a `job-duplicate` store update.
+private final class UUIDBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = UUID()
+    var value: UUID { lock.withLock { stored } }
+    func set(_ id: UUID) { lock.withLock { stored = id } }
 }
 
 /// A string param that may be absent or null; any other non-string type is

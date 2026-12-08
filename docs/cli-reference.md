@@ -654,6 +654,8 @@ crow job add --name "hourly-triage" --workspace Corveil --repo corveil/crow \
 | `--daily-at`         | one of   | Run daily at `HH:MM`, 24-hour local time                               |
 | `--weekdays`         | no       | Comma-separated days for `--daily-at` (`sun,mon,…` or `1-7`); omit for every day |
 | `--disabled`         | no       | Create the job disabled                                                |
+| `--shared`           | no       | Publish to the shared jobs repo instead of this machine's config (see [Shared jobs](#shared-jobs)) |
+| `--time-zone`        | no       | IANA zone the schedule is read in (`America/New_York`). Shared jobs default to this machine's zone |
 
 Returns `{"job": {...}}`.
 
@@ -680,8 +682,9 @@ crow job edit --id <job-uuid> --daily-at 03:30 --weekdays mon,tue,wed,thu,fri
 | `--interval-seconds` | no       | Replacement interval schedule                     |
 | `--daily-at`         | no       | Replacement daily schedule                        |
 | `--weekdays`         | no       | Weekday filter for `--daily-at`                   |
+| `--time-zone`        | no       | IANA zone the schedule is read in                 |
 
-At least one field flag is required. Use `enable` / `disable` rather than `edit` to toggle the enabled flag.
+At least one field flag is required. Editing a shared job publishes the change to every machine that uses the shared repo. Use `enable` / `disable` rather than `edit` to toggle the enabled flag.
 
 ### `crow job enable | disable`
 
@@ -719,6 +722,49 @@ Copy a job. The copy is created **disabled**, with a uniquified name, so it can 
 ```bash
 crow job duplicate --id <job-uuid>
 ```
+
+### Shared jobs
+
+A shared job has one definition that every operator's Crow sees, and exactly one machine fires it per period, whichever is up ([ADR 0036](adr/0036-shared-jobs-fire-once-per-period.md)). Every operator points Crow at the same repo, which must be cloned locally and pushable with their git credentials. Crow keeps shared jobs in that repo's `refs/crow/*` refs, never in a branch, so nothing shows in the branch list and no CI runs.
+
+- **A period** is one scheduled fire to the next. For `--daily-at` it is the date in the job's time zone; for `--interval-seconds`, each whole interval since the job was created.
+- **Claiming.** When a period opens, each machine tries to create `refs/crow/runs/<job>/<period>`. Git lets only one push create it, and only that machine fires the job. A machine that can't reach the repo doesn't fire. A machine that doesn't have the job's workspace never claims.
+- **When no machine is up**, nothing fires. The first machine that comes up while the period is still current fires it late. A period that ends with no machine up is skipped.
+- **Local jobs are unchanged.** They stay in `config.json` and fire on every machine that has them, as before.
+
+`crow job list` and `crow job get` show shared jobs after the local ones, with `"shared": true`, `time_zone`, and `last_run_at`, `last_run_by`, `last_run_machine` and `last_run_period` from the newest claim. Crow refetches the shared repo every two minutes. A manual `crow job run` of a shared job runs it on this machine and claims no period.
+
+#### `crow job shared-repo get | set | clear`
+
+```bash
+crow job shared-repo set --workspace Corveil --repo corveil/crow
+crow job shared-repo get
+crow job shared-repo clear
+```
+
+| Flag          | Required | Description |
+| ------------- | -------- | ----------- |
+| `--workspace` | yes (set) | Workspace whose folder holds the clone: `{devRoot}/<workspace>/<repo name>` |
+| `--repo`      | yes (set) | Repository slug, `owner/repo` |
+
+`set` fetches the repo before it returns, and reports any `error`. `get` returns `configured`, `workspace`, `repo`, `path`, `cloned`, the number of shared `jobs`, `last_refresh_at` and the last `error`. `clear` stops this machine from showing or firing shared jobs; the repo and other machines are untouched.
+
+#### `crow job share | unshare`
+
+```bash
+crow job share --id <job-uuid> --time-zone America/New_York
+crow job unshare --id <job-uuid>
+```
+
+| Flag          | Required | Description |
+| ------------- | -------- | ----------- |
+| `--id`        | yes      | Job UUID |
+| `--time-zone` | no (share) | IANA zone for the schedule; defaults to the job's own, else this machine's |
+
+`share` publishes a local job to the shared repo and removes it from this machine's config. If it already ran here in the current period, that period counts as claimed. `unshare` removes a shared job from the repo for everyone and keeps it here as a local job. Its last shared run becomes its `lastRunAt`. Names are unique across local and shared jobs.
+
+Every shared edit (`add --shared`, `edit`, `enable`, `disable`, `delete`, `duplicate`, `share`, `unshare`) is a compare-and-swap push to the shared repo. It fails with an error, and changes nothing, when the repo can't be reached.
+
 ---
 
 ## Todo Commands

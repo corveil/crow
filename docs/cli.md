@@ -80,6 +80,12 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow job get`](#crow-job-get) | Show one job's full details |
 | [`crow job list`](#crow-job-list) | List all jobs |
 | [`crow job run`](#crow-job-run) | Run a job now, regardless of its schedule or enabled flag |
+| [`crow job share`](#crow-job-share) | Move a local job into the shared jobs repo |
+| [`crow job shared-repo`](#crow-job-shared-repo) | Show or set the repo that holds shared jobs |
+| [`crow job shared-repo clear`](#crow-job-shared-repo-clear) | Stop taking part in shared jobs on this machine |
+| [`crow job shared-repo get`](#crow-job-shared-repo-get) | Show the shared jobs repo, where it's cloned, and the last fetch |
+| [`crow job shared-repo set`](#crow-job-shared-repo-set) | Use a repo for shared jobs |
+| [`crow job unshare`](#crow-job-unshare) | Take a shared job out of the shared jobs repo and keep it on this machine |
 | [`crow launch-agent`](#crow-launch-agent) | Launch the session's coding agent in a ready terminal |
 | [`crow list-artifacts`](#crow-list-artifacts) | List images and videos an agent dropped in a session's artifacts directory |
 | [`crow list-links`](#crow-list-links) | List links for a session |
@@ -1208,10 +1214,10 @@ crow hook-event [--session <session>] --event <event> [--agent <agent>]
 Manage scheduled jobs.
 
 ```
-crow job <list|get|add|edit|enable|disable|run|delete|duplicate>
+crow job <list|get|add|edit|enable|disable|run|delete|duplicate|share|unshare|shared-repo>
 ```
 
-Subcommands: [`list`](#crow-job-list), [`get`](#crow-job-get), [`add`](#crow-job-add), [`edit`](#crow-job-edit), [`enable`](#crow-job-enable), [`disable`](#crow-job-disable), [`run`](#crow-job-run), [`delete`](#crow-job-delete), [`duplicate`](#crow-job-duplicate).
+Subcommands: [`list`](#crow-job-list), [`get`](#crow-job-get), [`add`](#crow-job-add), [`edit`](#crow-job-edit), [`enable`](#crow-job-enable), [`disable`](#crow-job-disable), [`run`](#crow-job-run), [`delete`](#crow-job-delete), [`duplicate`](#crow-job-duplicate), [`share`](#crow-job-share), [`unshare`](#crow-job-unshare), [`shared-repo`](#crow-job-shared-repo).
 
 ---
 
@@ -1220,10 +1226,10 @@ Subcommands: [`list`](#crow-job-list), [`get`](#crow-job-get), [`add`](#crow-job
 Create a job.
 
 ```
-crow job add --name <name> --workspace <workspace> --repo <repo> [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--disabled]
+crow job add --name <name> --workspace <workspace> --repo <repo> [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--disabled] [--shared] [--time-zone <time-zone>]
 ```
 
-Prompts are sent in order: every --prompt first, then the contents of every --prompt-file. Exactly one schedule is required: --interval-seconds or --daily-at HH:MM (optionally restricted with --weekdays).
+Prompts are sent in order: every --prompt first, then the contents of every --prompt-file. Exactly one schedule is required: --interval-seconds or --daily-at HH:MM (optionally restricted with --weekdays). --shared publishes the job to the shared jobs repo (`crow job shared-repo set`) instead of this machine's config: every machine that uses the repo sees it, and one of them fires it per period.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1236,6 +1242,8 @@ Prompts are sent in order: every --prompt first, then the contents of every --pr
 | `--daily-at` | `<daily-at>` | no | Run daily at HH:MM (24-hour, local time) |
 | `--weekdays` | `<weekdays>` | no | Comma-separated weekdays for --daily-at (sun,mon,… or 1-7); omit for every day |
 | `--disabled` | — | no | Create the job disabled |
+| `--shared` | — | no | Publish to the shared jobs repo; one machine fires it per period |
+| `--time-zone` | `<time-zone>` | no | IANA time zone for --daily-at, e.g. America/New_York (shared jobs default to this machine's) |
 
 ---
 
@@ -1286,10 +1294,10 @@ crow job duplicate --id <id>
 Update fields on an existing job.
 
 ```
-crow job edit --id <id> [--name <name>] [--workspace <workspace>] [--repo <repo>] [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>]
+crow job edit --id <id> [--name <name>] [--workspace <workspace>] [--repo <repo>] [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--time-zone <time-zone>]
 ```
 
-Only the provided flags change; everything else keeps its value. Any --prompt/--prompt-file replaces the job's whole prompt list, and any schedule flag replaces the whole schedule — so changing --weekdays requires restating --daily-at. Use enable/disable to toggle the enabled flag.
+Only the provided flags change; everything else keeps its value. Any --prompt/--prompt-file replaces the job's whole prompt list, and any schedule flag replaces the whole schedule — so changing --weekdays requires restating --daily-at. Use enable/disable to toggle the enabled flag. Editing a shared job publishes the change for every machine; use share/unshare to move a job in or out of the shared repo.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1302,6 +1310,7 @@ Only the provided flags change; everything else keeps its value. Any --prompt/--
 | `--interval-seconds` | `<interval-seconds>` | no | Run every N seconds |
 | `--daily-at` | `<daily-at>` | no | Run daily at HH:MM (24-hour, local time) |
 | `--weekdays` | `<weekdays>` | no | Comma-separated weekdays for --daily-at (sun,mon,… or 1-7); omit for every day |
+| `--time-zone` | `<time-zone>` | no | IANA time zone the schedule is read in, e.g. America/New_York |
 
 ---
 
@@ -1352,6 +1361,90 @@ crow job run --id <id>
 ```
 
 Returns the launched session and terminal ids. The run continues in the app even if the CLI times out waiting (e.g. while a repo is cloned on demand).
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--id` | `<id>` | yes | Job UUID |
+
+---
+
+## `crow job share`
+
+Move a local job into the shared jobs repo.
+
+```
+crow job share --id <id> [--time-zone <time-zone>]
+```
+
+The job leaves this machine's config and is published to the shared jobs repo, so every machine that uses the repo sees it and one of them fires it per period. Its schedule is read in --time-zone, else its own zone, else this machine's. If it already ran here in the current period, that period counts as run.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--id` | `<id>` | yes | Job UUID |
+| `--time-zone` | `<time-zone>` | no | IANA time zone for the schedule, e.g. America/New_York |
+
+---
+
+## `crow job shared-repo`
+
+Show or set the repo that holds shared jobs.
+
+```
+crow job shared-repo <get|set|clear>
+```
+
+Subcommands: [`get`](#crow-job-shared-repo-get), [`set`](#crow-job-shared-repo-set), [`clear`](#crow-job-shared-repo-clear).
+
+---
+
+## `crow job shared-repo clear`
+
+Stop taking part in shared jobs on this machine.
+
+```
+crow job shared-repo clear
+```
+
+Shared jobs stop showing and firing here. Nothing in the shared repo changes, so other machines keep running them.
+
+---
+
+## `crow job shared-repo get`
+
+Show the shared jobs repo, where it's cloned, and the last fetch.
+
+```
+crow job shared-repo get
+```
+
+---
+
+## `crow job shared-repo set`
+
+Use a repo for shared jobs.
+
+```
+crow job shared-repo set --workspace <workspace> --repo <repo>
+```
+
+Every operator sets the same repo. Crow keeps shared jobs in its refs/crow/* refs, never in a branch, and pushes with this machine's git credentials, so each operator needs push access. The repo must be cloned at {devRoot}/<workspace>/<repo name>.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--workspace` | `<workspace>` | yes | Workspace whose folder holds the clone |
+| `--repo` | `<repo>` | yes | Repository slug (owner/repo) |
+
+---
+
+## `crow job unshare`
+
+Take a shared job out of the shared jobs repo and keep it on this machine.
+
+```
+crow job unshare --id <id>
+```
+
+Every other machine stops seeing the job on its next refresh. Here it becomes a local job again, and its last shared run counts as its last run.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

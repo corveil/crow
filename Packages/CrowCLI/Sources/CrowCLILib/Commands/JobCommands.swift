@@ -22,6 +22,9 @@ public struct Job: ParsableCommand {
             JobRun.self,
             JobDelete.self,
             JobDuplicate.self,
+            JobShare.self,
+            JobUnshare.self,
+            JobSharedRepo.self,
         ]
     )
 
@@ -63,7 +66,10 @@ public struct JobAdd: ParsableCommand {
         discussion: """
         Prompts are sent in order: every --prompt first, then the contents of \
         every --prompt-file. Exactly one schedule is required: --interval-seconds \
-        or --daily-at HH:MM (optionally restricted with --weekdays).
+        or --daily-at HH:MM (optionally restricted with --weekdays). --shared \
+        publishes the job to the shared jobs repo (`crow job shared-repo set`) \
+        instead of this machine's config: every machine that uses the repo sees \
+        it, and one of them fires it per period.
         """
     )
 
@@ -82,11 +88,17 @@ public struct JobAdd: ParsableCommand {
     @Option(name: .long, help: "Comma-separated weekdays for --daily-at (sun,mon,… or 1-7); omit for every day")
     var weekdays: String?
     @Flag(name: .long, help: "Create the job disabled") var disabled: Bool = false
+    @Flag(name: .long, help: "Publish to the shared jobs repo; one machine fires it per period")
+    var shared: Bool = false
+    @Option(name: .customLong("time-zone"),
+            help: "IANA time zone for --daily-at, e.g. America/New_York (shared jobs default to this machine's)")
+    var timeZone: String?
 
     public init() {}
 
     public func validate() throws {
         try validateJobName(name)
+        if let timeZone { try validateTimeZone(timeZone) }
         try validateRepoSlug(repo)
         guard try JobScheduleArgs.scheduleJSON(
             intervalSeconds: intervalSeconds, dailyAt: dailyAt, weekdays: weekdays
@@ -113,8 +125,15 @@ public struct JobAdd: ParsableCommand {
             "prompts": .array(prompts.map { .string($0) }),
             "schedule": schedule,
             "enabled": .bool(!disabled),
-        ])
+        ].merging(sharedParams) { $1 }, timeoutSeconds: 90)
         printJSON(result)
+    }
+
+    private var sharedParams: [String: JSONValue] {
+        var params: [String: JSONValue] = [:]
+        if shared { params["shared"] = .bool(true) }
+        if let timeZone { params["time_zone"] = .string(timeZone) }
+        return params
     }
 }
 
@@ -127,7 +146,8 @@ public struct JobEdit: ParsableCommand {
         --prompt/--prompt-file replaces the job's whole prompt list, and any \
         schedule flag replaces the whole schedule — so changing --weekdays \
         requires restating --daily-at. Use enable/disable to toggle the \
-        enabled flag.
+        enabled flag. Editing a shared job publishes the change for every \
+        machine; use share/unshare to move a job in or out of the shared repo.
         """
     )
 
@@ -146,19 +166,22 @@ public struct JobEdit: ParsableCommand {
     var dailyAt: String?
     @Option(name: .long, help: "Comma-separated weekdays for --daily-at (sun,mon,… or 1-7); omit for every day")
     var weekdays: String?
+    @Option(name: .customLong("time-zone"), help: "IANA time zone the schedule is read in, e.g. America/New_York")
+    var timeZone: String?
 
     public init() {}
 
     public func validate() throws {
         try validateUUID(id, label: "job UUID")
         if let name { try validateJobName(name) }
+        if let timeZone { try validateTimeZone(timeZone) }
         if let repo { try validateRepoSlug(repo) }
         _ = try JobScheduleArgs.scheduleJSON(
             intervalSeconds: intervalSeconds, dailyAt: dailyAt, weekdays: weekdays
         )
         guard name != nil || workspace != nil || repo != nil
             || !prompt.isEmpty || !promptFile.isEmpty
-            || intervalSeconds != nil || dailyAt != nil else {
+            || intervalSeconds != nil || dailyAt != nil || timeZone != nil else {
             throw ValidationError("Nothing to edit — provide at least one field flag.")
         }
         guard promptFile.filter({ $0 == "-" }).count <= 1 else {
@@ -180,7 +203,8 @@ public struct JobEdit: ParsableCommand {
         ) {
             params["schedule"] = schedule
         }
-        let result = try rpc("job-edit", params: params)
+        if let timeZone { params["time_zone"] = .string(timeZone) }
+        let result = try rpc("job-edit", params: params, timeoutSeconds: 90)
         printJSON(result)
     }
 }
@@ -197,7 +221,7 @@ public struct JobEnable: ParsableCommand {
     }
 
     public func run() throws {
-        let result = try rpc("job-enable", params: ["job_id": .string(id)])
+        let result = try rpc("job-enable", params: ["job_id": .string(id)], timeoutSeconds: 90)
         printJSON(result)
     }
 }
@@ -214,7 +238,7 @@ public struct JobDisable: ParsableCommand {
     }
 
     public func run() throws {
-        let result = try rpc("job-disable", params: ["job_id": .string(id)])
+        let result = try rpc("job-disable", params: ["job_id": .string(id)], timeoutSeconds: 90)
         printJSON(result)
     }
 }
@@ -257,7 +281,7 @@ public struct JobDelete: ParsableCommand {
     }
 
     public func run() throws {
-        let result = try rpc("job-delete", params: ["job_id": .string(id)])
+        let result = try rpc("job-delete", params: ["job_id": .string(id)], timeoutSeconds: 90)
         printJSON(result)
     }
 }
@@ -277,7 +301,141 @@ public struct JobDuplicate: ParsableCommand {
     }
 
     public func run() throws {
-        let result = try rpc("job-duplicate", params: ["job_id": .string(id)])
+        let result = try rpc("job-duplicate", params: ["job_id": .string(id)], timeoutSeconds: 90)
         printJSON(result)
+    }
+}
+
+// MARK: - Shared jobs (CROW-1607, ADR 0036)
+
+public struct JobShare: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "share",
+        abstract: "Move a local job into the shared jobs repo",
+        discussion: """
+        The job leaves this machine's config and is published to the shared \
+        jobs repo, so every machine that uses the repo sees it and one of them \
+        fires it per period. Its schedule is read in --time-zone, else its own \
+        zone, else this machine's. If it already ran here in the current period, \
+        that period counts as run.
+        """
+    )
+
+    @Option(name: .long, help: "Job UUID") var id: String
+    @Option(name: .customLong("time-zone"), help: "IANA time zone for the schedule, e.g. America/New_York")
+    var timeZone: String?
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(id, label: "job UUID")
+        if let timeZone { try validateTimeZone(timeZone) }
+    }
+
+    public func run() throws {
+        var params: [String: JSONValue] = ["job_id": .string(id)]
+        if let timeZone { params["time_zone"] = .string(timeZone) }
+        let result = try rpc("job-share", params: params, timeoutSeconds: 90)
+        printJSON(result)
+    }
+}
+
+public struct JobUnshare: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "unshare",
+        abstract: "Take a shared job out of the shared jobs repo and keep it on this machine",
+        discussion: """
+        Every other machine stops seeing the job on its next refresh. Here it \
+        becomes a local job again, and its last shared run counts as its last run.
+        """
+    )
+
+    @Option(name: .long, help: "Job UUID") var id: String
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(id, label: "job UUID")
+    }
+
+    public func run() throws {
+        let result = try rpc("job-unshare", params: ["job_id": .string(id)], timeoutSeconds: 90)
+        printJSON(result)
+    }
+}
+
+public struct JobSharedRepo: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "shared-repo",
+        abstract: "Show or set the repo that holds shared jobs",
+        subcommands: [JobSharedRepoGet.self, JobSharedRepoSet.self, JobSharedRepoClear.self]
+    )
+
+    public init() {}
+}
+
+public struct JobSharedRepoGet: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "get",
+        abstract: "Show the shared jobs repo, where it's cloned, and the last fetch"
+    )
+
+    public init() {}
+
+    public func run() throws {
+        printJSON(try rpc("job-shared-repo-get"))
+    }
+}
+
+public struct JobSharedRepoSet: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "set",
+        abstract: "Use a repo for shared jobs",
+        discussion: """
+        Every operator sets the same repo. Crow keeps shared jobs in its \
+        refs/crow/* refs, never in a branch, and pushes with this machine's git \
+        credentials, so each operator needs push access. The repo must be \
+        cloned at {devRoot}/<workspace>/<repo name>.
+        """
+    )
+
+    @Option(name: .long, help: "Workspace whose folder holds the clone") var workspace: String
+    @Option(name: .long, help: "Repository slug (owner/repo)") var repo: String
+
+    public init() {}
+
+    public func validate() throws {
+        try validateRepoSlug(repo)
+    }
+
+    public func run() throws {
+        let result = try rpc("job-shared-repo-set", params: [
+            "workspace": .string(workspace),
+            "repo": .string(repo),
+        ], timeoutSeconds: 90)
+        printJSON(result)
+    }
+}
+
+public struct JobSharedRepoClear: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "clear",
+        abstract: "Stop taking part in shared jobs on this machine",
+        discussion: """
+        Shared jobs stop showing and firing here. Nothing in the shared repo \
+        changes, so other machines keep running them.
+        """
+    )
+
+    public init() {}
+
+    public func run() throws {
+        printJSON(try rpc("job-shared-repo-set", params: ["clear": .bool(true)]))
+    }
+}
+
+func validateTimeZone(_ identifier: String) throws {
+    guard TimeZone(identifier: identifier) != nil else {
+        throw ValidationError("Unknown time zone '\(identifier)'. Use an IANA name such as America/New_York.")
     }
 }

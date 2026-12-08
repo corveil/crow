@@ -493,6 +493,8 @@
     check: '<path d="M3 8.5l3.2 3.2L13 4.5"/>',
     cross: '<path d="M4 4l8 8M12 4l-8 8"/>',
     dots: '<circle cx="4" cy="8" r="0.9"/><circle cx="8" cy="8" r="0.9"/><circle cx="12" cy="8" r="0.9"/>',
+    share: '<path d="M8 10V2.5"/><path d="M5 5.5 8 2.5l3 3"/><path d="M3 9.5v3.5h10V9.5"/>',
+    unshare: '<path d="M8 2.5V10"/><path d="M5 7l3 3 3-3"/><path d="M3 9.5v3.5h10V9.5"/>',
   };
   function rowIconSVG(name) {
     return '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
@@ -579,6 +581,10 @@
     } else {
       d.prompts = (d.prompts || []).map((p) => p).filter((p) => p != null && p.trim() !== '');
       if (!d.prompts.length) { alertModal('At least one prompt is required.'); return; }
+      // A shared job isn't in cfg.jobs: it's saved straight to the shared jobs
+      // repo through job-edit, not by the Settings Save (CROW-1607).
+      const tabs = window.CrowSettingsTabs || {};
+      if (d.shared && typeof tabs.commitSharedJob === 'function') { tabs.commitSharedJob(d); return; }
       upsertByID(cfg.jobs, d);
     }
     markDirty();

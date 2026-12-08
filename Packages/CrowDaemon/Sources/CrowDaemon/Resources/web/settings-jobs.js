@@ -10,6 +10,48 @@
 
   const WEEKDAYS = [[1, 'Sun'], [2, 'Mon'], [3, 'Tue'], [4, 'Wed'], [5, 'Thu'], [6, 'Fri'], [7, 'Sat']];
 
+  // Shared jobs (CROW-1607, ADR 0036) live in the shared jobs repo, not in
+  // cfg.jobs, so they're read with job-list and changed with the job-* RPCs
+  // right away rather than by the Settings Save. Refetched when the tab is
+  // drawn and the last fetch is older than STALE_MS, and after every change.
+  const STALE_MS = 15000;
+  const shared = { jobs: [], repo: null, loadedAt: 0, loading: false, error: null };
+
+  async function loadShared() {
+    shared.loading = true;
+    try {
+      const [list, repo] = await Promise.all([rpc('job-list', {}), rpc('job-shared-repo-get', {})]);
+      shared.jobs = ((list && list.jobs) || []).filter((j) => j.shared);
+      shared.repo = repo || null;
+      shared.error = null;
+    } catch (e) {
+      shared.error = e.message || String(e);
+    }
+    shared.loading = false;
+    shared.loadedAt = Date.now();
+    // Settings may have closed while the fetch was out: render() would reopen it.
+    if (S.backdrop && S.activeTab === 'jobs' && !S.subForm) S.render();
+  }
+
+  // Re-read config.json after share/unshare moved a job in or out of it, so a
+  // later Save doesn't put back what the daemon just took out.
+  async function reloadConfig() {
+    const res = await rpc('get-config', {});
+    if (res && res.config) S.cfg = JSON.parse(res.config);
+  }
+
+  async function sharedAction(btn, fn) {
+    if (S.dirty) {
+      S.setRowIcon(btn, 'cross'); btn.title = 'Save changes first';
+      setTimeout(() => { if (S.backdrop) S.render(); }, 1200);
+      return;
+    }
+    btn.disabled = true; S.setRowIcon(btn, 'dots');
+    try { await fn(); }
+    catch (e) { alertModal('Shared job change failed: ' + (e.message || e)); }
+    await loadShared();
+  }
+
   // ---- Jobs ---------------------------------------------------------------
 
   function renderJobs(body) {
@@ -20,6 +62,7 @@
 
     body.appendChild(S.group('Jobs'));
     if (!S.cfg.jobs.length) body.appendChild(el('div', 'st-empty', 'No jobs configured.'));
+    const canShare = !!(S.cfg.sharedJobs && shared.repo && shared.repo.configured);
     for (const job of S.cfg.jobs) {
       const row = S.listRow(
         job.name || '(unnamed)',
@@ -61,6 +104,14 @@
         S.render();
       };
       row.querySelector('.st-row-actions').insertBefore(enable, row.querySelector('.st-row-actions').firstChild);
+      if (canShare) {
+        const share = S.iconBtn('share', 'Share: move to the shared jobs repo');
+        share.onclick = () => sharedAction(share, async () => {
+          await rpc('job-share', { job_id: job.id });
+          await reloadConfig();
+        });
+        row.querySelector('.st-row-actions').insertBefore(share, row.querySelector('.st-row-actions').firstChild);
+      }
       body.appendChild(row);
     }
     const add = el('button', 'st-add', '+ Add job');
@@ -72,6 +123,119 @@
       S.render();
     };
     body.appendChild(add);
+    renderShared(body);
+  }
+
+  // ---- Shared jobs --------------------------------------------------------
+
+  function renderShared(body) {
+    if (!shared.loading && Date.now() - shared.loadedAt > STALE_MS) loadShared();
+
+    body.appendChild(S.group('Shared jobs'));
+    body.appendChild(S.readonlyNote(
+      'A shared job has one definition every operator sees, and one machine fires it per period. '
+      + 'Every operator picks the same repo; Crow keeps the jobs in its refs/crow/* refs, never in a branch.'));
+    S.cfg.workspaces = S.cfg.workspaces || [];
+    const repoDraft = S.cfg.sharedJobs ? S.deepCopy(S.cfg.sharedJobs) : { workspace: '', repo: '' };
+    const commitRepo = () => {
+      const ws = (repoDraft.workspace || '').trim(), repo = (repoDraft.repo || '').trim();
+      S.cfg.sharedJobs = ws && repo ? { workspace: ws, repo: repo } : null;
+    };
+    const wsOptions = [['', '(none: no shared jobs on this machine)']]
+      .concat(S.cfg.workspaces.map((w) => [w.name, w.name]));
+    const wsField = S.selectField('Shared repo workspace', repoDraft, 'workspace', wsOptions);
+    wsField.querySelector('select').addEventListener('change', commitRepo);
+    body.appendChild(wsField);
+    const repoField = S.textField('Shared repo', repoDraft, 'repo', { placeholder: 'owner/repo' });
+    repoField.querySelector('input').addEventListener('input', commitRepo);
+    body.appendChild(repoField);
+
+    const r = shared.repo;
+    if (r && r.configured) {
+      const when = r.last_refresh_at ? new Date(r.last_refresh_at).toLocaleString() : 'not yet';
+      body.appendChild(S.readonlyNote(r.error ? 'Shared repo: ' + r.error : 'Last fetched ' + when + '.'));
+    } else if (shared.error) {
+      body.appendChild(S.readonlyNote('Shared jobs: ' + shared.error));
+    }
+
+    if (!shared.jobs.length) {
+      body.appendChild(el('div', 'st-empty',
+        r && r.configured ? 'No shared jobs yet. Use the share button on a job above.' : 'No shared jobs repo set.'));
+      return;
+    }
+    for (const job of shared.jobs) {
+      const row = S.listRow(
+        job.name || '(unnamed)',
+        sharedSummary(job),
+        () => { S.subForm = { kind: 'job', draft: S.deepCopy(job), isNew: false }; S.render(); },
+        async () => {
+          if (!await confirmModal('Delete "' + job.name + '" for every operator?',
+            { title: 'Delete shared job', okLabel: 'Delete', danger: true })) return;
+          try { await rpc('job-delete', { job_id: job.id }); }
+          catch (e) { alertModal('Delete failed: ' + (e.message || e)); }
+          await loadShared();
+        });
+      const actions = row.querySelector('.st-row-actions');
+      const unshare = S.iconBtn('unshare', 'Unshare: keep it on this machine only');
+      unshare.onclick = () => sharedAction(unshare, async () => {
+        await rpc('job-unshare', { job_id: job.id });
+        await reloadConfig();
+      });
+      actions.insertBefore(unshare, actions.firstChild);
+      const run = S.iconBtn('play', 'Run now on this machine');
+      run.onclick = async () => {
+        run.disabled = true; S.setRowIcon(run, 'dots');
+        try { await rpc('run-job', { job_id: job.id }); S.setRowIcon(run, 'check'); }
+        catch (e) { S.setRowIcon(run, 'cross'); }
+        setTimeout(() => { run.disabled = false; S.setRowIcon(run, 'play'); }, 1500);
+      };
+      actions.insertBefore(run, actions.firstChild);
+      const enable = el('input', 'st-switch st-row-switch');
+      enable.type = 'checkbox';
+      enable.checked = !!job.enabled;
+      enable.title = job.enabled ? 'Disable for everyone' : 'Enable for everyone';
+      enable.setAttribute('aria-label', enable.title);
+      enable.onchange = async () => {
+        enable.disabled = true;
+        try { await rpc(enable.checked ? 'job-enable' : 'job-disable', { job_id: job.id }); }
+        catch (e) { alertModal('Change failed: ' + (e.message || e)); }
+        await loadShared();
+      };
+      actions.insertBefore(enable, actions.firstChild);
+      body.appendChild(row);
+    }
+  }
+
+  function sharedSummary(job) {
+    const parts = [jobScope(job), scheduleSummary(job.schedule) + (job.time_zone ? ' ' + job.time_zone : '')];
+    if (job.last_run_at) {
+      parts.push('last run by ' + (job.last_run_by || '?') + ' on ' + (job.last_run_machine || '?')
+        + ', ' + new Date(job.last_run_at).toLocaleString());
+    } else {
+      parts.push('not run yet');
+    }
+    if (!job.enabled) parts.push('disabled');
+    return parts.join(' · ');
+  }
+
+  // Save a shared job's edits straight to the shared repo (the sub-form's Done).
+  async function commitSharedJob(d) {
+    const before = shared.jobs.find((j) => j.id === d.id) || {};
+    const params = {
+      job_id: d.id, name: d.name.trim(), workspace: d.workspace, repo: d.repo,
+      prompts: d.prompts, schedule: d.schedule,
+    };
+    if (d.time_zone) params.time_zone = d.time_zone.trim();
+    try {
+      await rpc('job-edit', params);
+      if (!!before.enabled !== !!d.enabled) await rpc(d.enabled ? 'job-enable' : 'job-disable', { job_id: d.id });
+    } catch (e) {
+      alertModal('Saving the shared job failed: ' + (e.message || e));
+      return;
+    }
+    S.subForm = null;
+    await loadShared();
+    if (S.backdrop) S.render();
   }
 
   function jobScope(job) {
@@ -103,6 +267,10 @@
     const wsOptions = [['', '(choose workspace)']].concat(S.cfg.workspaces.map((w) => [w.name, w.name]));
     body.appendChild(S.selectField('Workspace', d, 'workspace', wsOptions));
     body.appendChild(S.textField('Repo', d, 'repo', { placeholder: 'owner/repo' }));
+    if (d.shared) {
+      body.appendChild(S.readonlyNote('Shared job: Done saves it for every operator right away.'));
+      body.appendChild(S.textField('Time zone', d, 'time_zone', { placeholder: 'America/New_York' }));
+    }
 
     body.appendChild(S.group('Prompts'));
     d.prompts = d.prompts && d.prompts.length ? d.prompts : [''];
@@ -205,4 +373,5 @@
 
   T.jobs = renderJobs;
   T.jobForm = renderJobForm;
+  T.commitSharedJob = commitSharedJob;
 })();
