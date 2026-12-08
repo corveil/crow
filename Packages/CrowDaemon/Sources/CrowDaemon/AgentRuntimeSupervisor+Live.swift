@@ -1,0 +1,120 @@
+import CrowClaude
+import CrowCore
+import CrowEngine
+import CrowPersistence
+import Foundation
+
+// crowd's wiring of the SDK runtime supervisor (crow#1618): its view of the
+// sessions, and the host tools a runner starts with.
+
+extension AgentRuntimeSupervisor.Sessions {
+    static func live(
+        appState: AppState,
+        store: JSONStore,
+        sessionService: SessionService?,
+        telemetryPort: UInt16?,
+        devRoot: String,
+        eventHub: EventHub
+    ) -> Self {
+        Self(
+            session: { id in await MainActor.run { appState.sessions.first { $0.id == id } } },
+            all: { await MainActor.run { appState.sessions } },
+            flagEnabled: {
+                let root = ConfigStore.loadDevRoot() ?? devRoot
+                return ConfigStore.loadConfig(devRoot: root)?.sdkRuntime.enabled ?? false
+            },
+            coderViewAutoPermissionMode: { await MainActor.run { appState.coderViewAutoPermissionMode } },
+            terminalAgentLive: { id in
+                await MainActor.run {
+                    let managed = (appState.terminals[id] ?? []).filter(\.isManaged)
+                    guard !managed.isEmpty, let commands = TerminalRouter.paneCurrentCommands() else { return false }
+                    return managed.contains { terminal in
+                        commands[terminal.id].map { !AgentReadiness.paneIsShell($0) } ?? false
+                    }
+                }
+            },
+            prepareLaunch: { id in
+                await MainActor.run { sessionService?.prepareAgentRuntimeLaunch(sessionID: id) }
+            },
+            environment: { id in
+                await MainActor.run {
+                    guard let session = appState.sessions.first(where: { $0.id == id }) else {
+                        return ShellEnvironment.shared.env
+                    }
+                    return AgentRuntimeEnvironment.build(
+                        session: session, sessionService: sessionService, telemetryPort: telemetryPort)
+                }
+            },
+            recordConversationID: { id, conversation in
+                // The same write a SessionStart hook makes (`hook-event`).
+                await MainActor.run {
+                    guard let idx = appState.sessions.firstIndex(where: { $0.id == id }),
+                          appState.sessions[idx].recordHarnessConversationID(conversation) else { return }
+                    let updated = appState.sessions[idx]
+                    store.mutate { data in
+                        if let i = data.sessions.firstIndex(where: { $0.id == id }) {
+                            data.sessions[i].harnessConversationID = updated.harnessConversationID
+                            data.sessions[i].harnessConversationHistory = updated.harnessConversationHistory
+                        }
+                    }
+                }
+            },
+            setPermissionMode: { id, mode in
+                await MainActor.run {
+                    guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
+                    appState.sessions[idx].agentPermissionMode = mode
+                    store.mutate { data in
+                        if let i = data.sessions.firstIndex(where: { $0.id == id }) {
+                            data.sessions[i].agentPermissionMode = mode
+                        }
+                    }
+                }
+            },
+            fallBackToTerminal: { id in
+                await MainActor.run {
+                    guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
+                    appState.sessions[idx].agentRuntime = .terminal
+                    store.mutate { data in
+                        if let i = data.sessions.firstIndex(where: { $0.id == id }) {
+                            data.sessions[i].agentRuntime = .terminal
+                        }
+                    }
+                }
+                await eventHub.broadcast()
+            },
+            notifyFallback: { id, body in
+                let name = await MainActor.run { appState.sessions.first { $0.id == id }?.name ?? "session" }
+                await eventHub.broadcastNotification(
+                    event: .agentRuntimeFallback, key: id.uuidString,
+                    title: "SDK runtime fell back — \(name)", body: body)
+            })
+    }
+}
+
+extension AgentRuntimeSupervisor {
+    /// Node, Claude Code and the bundle, once the host check passes.
+    static func liveTools(status service: AgentRuntimeStatusService) async -> Result<Tools, AgentRuntimeError> {
+        let status = await service.status()
+        guard status.ready else {
+            return .failure(.refused("The SDK runtime can't run on this host: " + status.problems.joined(separator: " ")))
+        }
+        let bundle: AgentRuntimeBundle
+        switch AgentRuntimeBundle.load() {
+        case .success(let loaded): bundle = loaded
+        case .failure(let error): return .failure(.refused("The SDK runtime bundle can't be used: \(error)"))
+        }
+        guard FileManager.default.fileExists(atPath: bundle.runnerScript.path) else {
+            return .failure(.refused(
+                "The SDK runtime bundle has no \(AgentRuntimeBundle.runnerScriptName). Rebuild it: scripts/build-agent-runtime.sh"))
+        }
+        guard let node = AgentRuntimeStatusService.Host.liveNode() else {
+            return .failure(.refused("No node to run the SDK runtime with."))
+        }
+        guard let claude = ClaudeCodeAgent().launchBinary() else {
+            return .failure(.refused("No claude for the SDK runtime to start."))
+        }
+        return .success(Tools(
+            nodePath: node, claudePath: claude, bundle: bundle,
+            nodeVersion: status.node.version, claudeVersion: status.claude.version))
+    }
+}

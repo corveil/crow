@@ -20,6 +20,10 @@ public struct EngineContext {
     public let hostBridge: HostBridge
     public let loadConfig: @Sendable () async -> (String, AppConfig)?
     public let applyConfig: @Sendable (AppConfig) async -> AppConfig?
+    /// crowd's SDK runtime supervisor (crow#1618): starts, reattaches to and
+    /// stops the detached runner of each SDK session. Nil where there is none
+    /// (the app's router, tests); SDK sessions then report a stopped runner.
+    public let agentRuntime: (any AgentRuntimeControl)?
 
     public init(
         appState: AppState,
@@ -30,7 +34,8 @@ public struct EngineContext {
         devRoot: String,
         hostBridge: HostBridge,
         loadConfig: @escaping @Sendable () async -> (String, AppConfig)?,
-        applyConfig: @escaping @Sendable (AppConfig) async -> AppConfig?
+        applyConfig: @escaping @Sendable (AppConfig) async -> AppConfig?,
+        agentRuntime: (any AgentRuntimeControl)? = nil
     ) {
         self.appState = appState
         self.store = store
@@ -41,6 +46,7 @@ public struct EngineContext {
         self.hostBridge = hostBridge
         self.loadConfig = loadConfig
         self.applyConfig = applyConfig
+        self.agentRuntime = agentRuntime
     }
 }
 
@@ -66,7 +72,8 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
     handlers.merge(
         makeEngineSessionHandlers(
             appState: ctx.appState, store: ctx.store,
-            sessionService: ctx.sessionService, tracker: ctx.issueTracker)
+            sessionService: ctx.sessionService, tracker: ctx.issueTracker,
+            agentRuntime: ctx.agentRuntime)
     ) { existing, _ in existing }
     handlers.merge(
         makeEngineTerminalHandlers(

@@ -13,7 +13,8 @@ func makeEngineSessionHandlers(
     appState: AppState,
     store: JSONStore,
     sessionService: SessionService,
-    tracker: IssueTracker?
+    tracker: IssueTracker?,
+    agentRuntime: (any AgentRuntimeControl)? = nil
 ) -> [String: CommandRouter.Handler] {
     let capturedAppState = appState
     let capturedStore = store
@@ -104,6 +105,10 @@ func makeEngineSessionHandlers(
                     "agent_kind": .string(s.agentKind.rawValue),
                     // `terminal` or `sdk`, as on `list-sessions` rows (#1614).
                     "agent_runtime": .string(s.agentRuntime.rawValue),
+                    // An SDK session's detached runner (crow#1618): state,
+                    // pid, runner id, whether crowd is connected, protocol and
+                    // versions. Null for terminal sessions.
+                    "agent_runner": AgentRunnerInfo.field(for: s, runtime: agentRuntime),
                     "agent_display_name": .string(CrowAttribution.agentDisplayName(for: s.agentKind)),
                     "ticket_url": s.ticketURL.map { .string($0) } ?? .null,
                     "ticket_title": s.ticketTitle.map { .string($0) } ?? .null,

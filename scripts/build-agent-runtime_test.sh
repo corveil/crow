@@ -97,6 +97,10 @@ printf 'export const PROTOCOL_VERSION = 7;\n' > "$TMP/pkg/bridge.mjs"
 check "reads PROTOCOL_VERSION from bridge.mjs" "7" "$(agent_runtime_protocol "$TMP/pkg")"
 check "the real bridge.mjs" "1" "$(agent_runtime_protocol "$SCRIPT_DIR/../Packages/CrowDaemon/agent-runtime")"
 
+echo "agent_runtime_runner_protocol"
+printf 'export const RUNNER_PROTOCOL_VERSION = 3;\n' > "$TMP/pkg/runner-core.mjs"
+check "reads RUNNER_PROTOCOL_VERSION from runner-core.mjs" "3" "$(agent_runtime_runner_protocol "$TMP/pkg")"
+
 echo "agent_runtime_smoke"
 # Fixture bundles: each prints what a built agent-runtime.mjs might.
 bundle() {
@@ -107,8 +111,8 @@ bundle() {
 HELLO='console.log(JSON.stringify({type: "hello", protocol: 1, sdk_version: "0.3.332", node_version: process.version}));'
 GOOD="$(bundle good "$HELLO")"
 check_rc "a bundle that says hello and exits 0 passes" 0 agent_runtime_smoke "$GOOD" 1 0.3.332 18.14.0
-check "it says so" "agent-runtime: the bundle starts" \
-  "$(agent_runtime_smoke "$GOOD" 1 0.3.332 18.14.0 2>/dev/null | cut -c1-32)"
+check "it says so" "agent-runtime: agent-runtime.mjs starts" \
+  "$(agent_runtime_smoke "$GOOD" 1 0.3.332 18.14.0 2>/dev/null | cut -c1-39)"
 # What esbuild's ESM output does when a bundled package requires a non-built-in.
 DIES="$(bundle dies 'throw new Error("Dynamic require of \"fsevents\" is not supported");')"
 check_rc "a bundle that throws while loading fails" 1 agent_runtime_smoke "$DIES" 1 0.3.332 18.14.0
@@ -127,24 +131,36 @@ ARGS="$(bundle args 'const a = process.argv.slice(2); if (a[0] !== "--cwd" || a[
 '"$HELLO")"
 check_rc "it is started with --cwd and --claude, like crowd starts it" 0 agent_runtime_smoke "$ARGS" 1 0.3.332 18.14.0
 check_rc "a node older than node_min can't run it: 3" 3 agent_runtime_smoke "$GOOD" 1 0.3.332 999.0.0
+# The runner bundle is run with --check, never with a session.
+mkdir -p "$TMP/smoke/runner"
+printf '%s\n' 'if (process.argv[2] !== "--check") process.exit(9);
+'"$HELLO" > "$TMP/smoke/runner/agent-runner.mjs"
+check_rc "agent-runner.mjs is started with --check" 0 agent_runtime_smoke "$TMP/smoke/runner" 1 0.3.332 18.14.0 agent-runner.mjs
+check "and named in what it says" "agent-runtime: agent-runner.mjs starts" \
+  "$(agent_runtime_smoke "$TMP/smoke/runner" 1 0.3.332 18.14.0 agent-runner.mjs 2>/dev/null | cut -c1-38)"
+check_rc "a runner bundle that isn't there fails" 1 agent_runtime_smoke "$GOOD" 1 0.3.332 18.14.0 agent-runner.mjs
 # shellcheck disable=SC2016 # the script is single-quoted for the child bash.
 check_rc "the real bundle, when built" 0 bash -c '
   dir="$1/../Packages/CrowDaemon/Sources/CrowDaemon/Resources/agent-runtime"
   [ -f "$dir/versions.json" ] || exit 0
   v() { node -e "process.stdout.write(String(require(process.argv[1])[process.argv[2]]))" "$dir/versions.json" "$1"; }
   source "$1/build-agent-runtime.sh"
-  agent_runtime_smoke "$dir" "$(v protocol)" "$(v sdk_version)" "$(v node_min)"
+  agent_runtime_smoke "$dir" "$(v protocol)" "$(v sdk_version)" "$(v node_min)" || exit 1
+  [ -f "$dir/agent-runner.mjs" ] || exit 0
+  agent_runtime_smoke "$dir" "$(v protocol)" "$(v sdk_version)" "$(v node_min)" agent-runner.mjs
 ' bash "$SCRIPT_DIR"
 
 echo "agent_runtime_install_output"
 STAGE="$TMP/stage"
 mkdir -p "$STAGE/THIRD_PARTY_LICENSES" "$TMP/dest/THIRD_PARTY_LICENSES"
 printf 'new\n' > "$STAGE/agent-runtime.mjs"
+printf 'runner\n' > "$STAGE/agent-runner.mjs"
 printf '{}\n' > "$STAGE/versions.json"
 printf 'kept\n' > "$TMP/dest/README.md"
 printf 'stale\n' > "$TMP/dest/THIRD_PARTY_LICENSES/gone.md"
 agent_runtime_install_output "$STAGE" "$TMP/dest"
 check "the bundle is replaced" "new" "$(cat "$TMP/dest/agent-runtime.mjs")"
+check "the runner bundle is installed" "runner" "$(cat "$TMP/dest/agent-runner.mjs")"
 check "the committed README stays" "kept" "$(cat "$TMP/dest/README.md")"
 check "a stale licence is removed" "0" "$( [ -e "$TMP/dest/THIRD_PARTY_LICENSES/gone.md" ] && echo 1 || echo 0 )"
 

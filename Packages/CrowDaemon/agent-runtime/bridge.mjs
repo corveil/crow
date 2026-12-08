@@ -374,14 +374,17 @@ export function createBridge({ query, emit, options = {} }) {
     if (!cmd || typeof cmd !== 'object') return 'command must be an object';
     switch (cmd.op) {
       case 'message': {
-        const text = typeof cmd.text === 'string' ? cmd.text : '';
-        if (!text.trim()) return 'text required';
+        // `content`: the SDK's user content blocks (text and images), from the
+        // detached runner (crow#1618). `text` alone is the chat spike's.
+        const content = Array.isArray(cmd.content) && cmd.content.length ? cmd.content : null;
+        const text = typeof cmd.text === 'string' ? cmd.text : (content ? contentText(content) : '');
+        if (!content && !text.trim()) return 'text required';
         ensureRunning();
         turnStartedAt = Date.now();
         emit({ kind: 'user', text });
         input.push({
           type: 'user',
-          message: { role: 'user', content: text },
+          message: { role: 'user', content: content || text },
           parent_tool_use_id: null,
           session_id: sessionId || '',
         });
@@ -426,7 +429,14 @@ export function createBridge({ query, emit, options = {} }) {
     if (q && typeof q.close === 'function') q.close();
   }
 
-  return { handle, close, get done() { return running; }, get pendingCount() { return pending.size; } };
+  return {
+    handle,
+    close,
+    get done() { return running; },
+    get pendingCount() { return pending.size; },
+    // The live query, for the runner's `set_options` (crow#1618); null between queries.
+    get query() { return q; },
+  };
 }
 
 // ---------------------------------------------------------------------------

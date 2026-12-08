@@ -479,6 +479,9 @@ actor AgentSDKSpike {
 final class AgentSDKLineSplitter: @unchecked Sendable {
     private var buffer = Data()
 
+    /// Bytes held after the last newline: a caller caps line length with it.
+    var pendingByteCount: Int { buffer.count }
+
     func feed(_ chunk: Data) -> [String] {
         buffer.append(chunk)
         var lines: [String] = []

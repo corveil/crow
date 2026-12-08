@@ -1,0 +1,182 @@
+#!/usr/bin/env node
+// The detached runner (crow#1618): one Crow session's Agent SDK conversation,
+// in a process of its own that outlives crowd. Release builds ship it as
+// `agent-runner.mjs` beside the sidecar bundle (scripts/build-agent-runtime.sh).
+//
+// crowd starts it, once per SDK session, in its own session and process group:
+//
+//   node runner.mjs --session <uuid> --socket <rt>/<uuid>.sock --record <rt>/<uuid>.json
+//
+// stdin is /dev/null and stdout/stderr go to <rt>/<uuid>.log, which this
+// process also writes its own lines to (5 MiB, rotated once to .log.1). The
+// record is crowd's: it names this runner's id and versions, and crowd checks
+// the pid and start time in it before it trusts the socket. Everything else is
+// in runner-core.mjs.
+//
+// `node runner.mjs --check` prints one hello line and exits 0: the build's
+// smoke test that the bundled file starts.
+
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { query } from '@anthropic-ai/claude-agent-sdk';
+import { createBridge, PROTOCOL_VERSION } from './bridge.mjs';
+import { createDescendantTracker, killGroup, spawnClaudeGroup } from './claude-process.mjs';
+import { createRunner, RUNNER_PROTOCOL_VERSION } from './runner-core.mjs';
+import { createJournal } from './runner-journal.mjs';
+
+const LOG_CAP_BYTES = 5 * 1024 * 1024;
+const MAX_LINE_BYTES = 16 * 1024 * 1024;
+
+function sdkVersion() {
+  // eslint-disable-next-line no-undef
+  if (typeof __CROW_AGENT_SDK_VERSION__ === 'string') return __CROW_AGENT_SDK_VERSION__;
+  try {
+    const url = new URL('./node_modules/@anthropic-ai/claude-agent-sdk/package.json', import.meta.url);
+    return JSON.parse(fs.readFileSync(url, 'utf8')).version || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Appends timestamped lines to `file`, renaming it to `file.1` past 5 MiB. */
+function createLogger(file, cap = LOG_CAP_BYTES) {
+  let size = 0;
+  try { size = fs.statSync(file).size; } catch (_) { size = 0; }
+  return (line) => {
+    const text = `${new Date().toISOString()} ${line}\n`;
+    try {
+      if (size + Buffer.byteLength(text) > cap) {
+        fs.renameSync(file, file + '.1');
+        size = 0;
+      }
+      fs.appendFileSync(file, text, { mode: 0o600 });
+      size += Buffer.byteLength(text);
+    } catch (_) { /* a log line is never worth crashing over */ }
+  };
+}
+
+const { values: args } = parseArgs({
+  options: {
+    session: { type: 'string' },
+    socket: { type: 'string' },
+    record: { type: 'string' },
+    check: { type: 'boolean' },
+  },
+});
+
+if (args.check) {
+  process.stdout.write(JSON.stringify({
+    type: 'hello', role: 'runner', protocol: PROTOCOL_VERSION, runner_protocol: RUNNER_PROTOCOL_VERSION,
+    sdk_version: sdkVersion(), node_version: process.version,
+  }) + '\n');
+  process.exit(0);
+}
+
+for (const flag of ['session', 'socket', 'record']) {
+  if (!args[flag]) {
+    process.stderr.write(`runner: --${flag} is required\n`);
+    process.exit(2);
+  }
+}
+
+// Sockets, journals and logs: owner only.
+process.umask(0o077);
+
+const dir = path.dirname(args.record);
+const log = createLogger(path.join(dir, `${args.session}.log`));
+
+let record;
+try {
+  record = JSON.parse(fs.readFileSync(args.record, 'utf8'));
+} catch (e) {
+  log(`runner: can't read ${args.record}: ${e.message}`);
+  process.exit(2);
+}
+if (record.session_id !== args.session || typeof record.runner_id !== 'string' || !record.runner_id) {
+  log('runner: the record names another session or no runner id');
+  process.exit(2);
+}
+const runnerId = record.runner_id;
+
+const server = net.createServer();
+const journal = createJournal({ path: path.join(dir, `${args.session}.journal`) });
+
+const runner = createRunner({
+  sessionId: args.session,
+  runnerId,
+  versions: {
+    bundle: record.bundle_version || null,
+    node: process.version,
+    sdk: sdkVersion(),
+    claude: record.claude_version || null,
+  },
+  journal,
+  log,
+  createBridge,
+  query,
+  spawnClaude: spawnClaudeGroup,
+  createTracker: (pid, marker) => createDescendantTracker(pid, marker),
+  killGroup: (pid, signal) => killGroup(pid, signal),
+  closeServer: () => server.close(),
+  cleanupFiles: ({ keepJournal }) => {
+    try { fs.unlinkSync(args.socket); } catch (_) { /* gone */ }
+    if (keepJournal) return;
+    // Only this runner's record: never a successor's.
+    try {
+      const current = JSON.parse(fs.readFileSync(args.record, 'utf8'));
+      if (current.runner_id === runnerId) fs.unlinkSync(args.record);
+    } catch (_) { /* gone */ }
+  },
+  exit: (code) => process.exit(code),
+});
+
+server.on('connection', (sock) => {
+  sock.setEncoding('utf8');
+  let buffer = '';
+  const conn = {
+    send(frame) { if (!sock.destroyed) sock.write(JSON.stringify(frame) + '\n'); },
+    close() { sock.destroy(); },
+  };
+  sock.on('data', (chunk) => {
+    buffer += chunk;
+    let nl;
+    while ((nl = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, nl);
+      buffer = buffer.slice(nl + 1);
+      if (!line.trim()) continue;
+      let frame;
+      try { frame = JSON.parse(line); } catch (_) { log('dropped a line that is not JSON'); continue; }
+      runner.handleFrame(conn, frame);
+    }
+    if (buffer.length > MAX_LINE_BYTES) {
+      log('a line over 16 MiB; closing the connection');
+      sock.destroy();
+    }
+  });
+  sock.on('error', () => {});
+  sock.on('close', () => runner.detach(conn));
+});
+
+server.on('error', (e) => {
+  log(`runner: socket error: ${e.message}`);
+  process.exit(1);
+});
+
+// A socket file left by a dead runner. crowd creates the record with O_EXCL
+// before it starts a runner, so no live runner can own this path.
+try { fs.unlinkSync(args.socket); } catch (_) { /* none */ }
+server.listen(args.socket, () => {
+  try { fs.chmodSync(args.socket, 0o600); } catch (_) { /* umask already did */ }
+  log(`runner ${runnerId} for ${args.session} listening (pid ${process.pid}, protocol ${RUNNER_PROTOCOL_VERSION})`);
+});
+
+process.on('SIGTERM', () => runner.shutdown('signal', 'now'));
+process.on('SIGINT', () => runner.shutdown('signal', 'now'));
+// Detached from any terminal, but a stray SIGHUP must not end the session.
+process.on('SIGHUP', () => {});
+process.on('uncaughtException', (e) => {
+  log(`runner: uncaught ${(e && e.stack) || e}`);
+  process.exit(70);
+});

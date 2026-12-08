@@ -40,6 +40,18 @@ The default, until crow#1632 removes the spike.
 
 The options match the terminal agent (the `claude_code` prompt; user, project and local settings) with one exception: **hooks are off** (`settings: {disableAllHooks: true}`). Crow's hooks live in the worktree's `settings.local.json` and name the Crow session, so an SDK turn would otherwise repoint the session's recorded conversation at the SDK one. Request ids are unique per sidecar.
 
+## The detached runner (crow#1618)
+
+A session on the SDK runtime runs its agent in `runner.mjs` (bundled as `agent-runner.mjs`), not in the stdio sidecar. `crowd`'s `AgentRuntimeSupervisor` starts one per session and talks to it over a Unix socket. The runner is detached: it outlives `crowd`, so a `crowd` restart or upgrade only closes the connection, and the next `crowd` reconnects.
+
+- **Launch.** `node agent-runner.mjs --session <uuid> --socket <path> --record <path>`, started with `posix_spawn` in its own session (`setsid`; on macOS every descriptor not named is closed, on Linux `crowd` closes its own). Stdin is `/dev/null`; stdout and stderr go to the runner log. It is never a tmux window. Under systemd (`INVOCATION_ID` set) it starts in its own user scope (`systemd-run --user --scope`) so stopping `crowd`'s unit leaves it running; when a user scope can't be made, the runner stays in `crowd`'s cgroup and `KillMode=process` (or `CROW_AGENT_RUNNER_SYSTEMD=0` to skip the probe) is the fallback.
+- **Files** in `~/.local/share/crow/rt/` (0700): `<uuid>.sock` (0600), `<uuid>.json` (the record `crowd` creates with O_EXCL: pid, process start time, a random `runner_id`, protocol and versions), `<uuid>.journal`, `<uuid>.log` (5 MiB, rotated once), and `bundles/<version>/`, the copy of the bundle each runner runs from, so replacing `crowd`'s own bundle never changes a live runner's script. A socket path longer than `sun_path` allows (104 bytes on macOS, 108 on Linux) is refused with the reason.
+- **`claude`** runs in its own process group under a `/bin/sh` watcher (`claude-process.mjs`). The watcher holds a pipe only the runner holds: when the runner dies, the pipe closes and the watcher sends the group SIGTERM, then SIGKILL 5 s later. Processes `claude` leaves behind are killed when it exits.
+- **Protocol** (`runner-core.mjs`, `RUNNER_PROTOCOL_VERSION`), one JSON object per line. `crowd` → runner: `hello {protocol, crowd_version, ack_through}`, `start`, `message` (content blocks, mode `start` | `steer` | `queue`), `respond`, `interrupt`, `force_stop`, `set_options`, `ack {through}`, `shutdown {reason, when: now|idle}`. Runner → `crowd`: `welcome`, `event {runner_seq, event_id, event}`, `result {command_id, ok, error?}`. Commands carry ids and are applied once. One connection at a time: a newer `hello` replaces the older connection. `hello`, `welcome` and `shutdown` never change shape, so a `crowd` and a runner of different protocols can still agree to part.
+- **Journal** (`runner-journal.mjs`). Every event is written to the journal before it is sent, and kept until `crowd` acks it; `crowd` acks only after its event sink stored the event, and on reconnect says `hello` with the last one stored. Only the newest snapshot of a streaming item is kept. At 64 MiB unacked the turn is interrupted and a `journal_full` notice says why.
+- **Conversation.** Resumed by id (`resume`), never `continue`. Hooks stay on (`settingSources: user, project, local`), so `crow hook-event` fires for an SDK session as for a terminal one. A work session starts in `plan`, or `auto` when `coderViewAutoPermissionMode` is on, and keeps its mode in `Session.agentPermissionMode`.
+- **Stop.** The runner closes its query, gives `claude` 5 s, sends its last events, and removes its socket, record and journal once they are acked. A journal `crowd` never acked stays with the record, and the next `crowd` stores it. **Force stop** kills `claude`'s group (SIGTERM, then SIGKILL after 3 s) and keeps the runner for the next message. With no `crowd` connected for 24 h and nothing running or waiting, the runner exits on its own.
+
 ## What it runs, and as whom
 
 - **Node 18.14.0 or newer** on the host. Crow does not ship Node; `crowd` checks the version at startup (`crow agents runtime-status`).
@@ -62,11 +74,11 @@ It runs one isolated `query()`: `persistSession: false`, user / project / local 
 `scripts/build-agent-runtime.sh` (run by `make daemon` and `scripts/package-release.sh`):
 
 1. runs `npm ci --no-audit --no-fund --omit=optional` here;
-2. bundles `sidecar.mjs` with esbuild into one ESM file, `Packages/CrowDaemon/Sources/CrowDaemon/Resources/agent-runtime/agent-runtime.mjs`;
-3. writes `versions.json` beside it (`protocol`, `sdk_version`, `claude_code_version`, `node_min`);
+2. bundles `sidecar.mjs` and `runner.mjs` with esbuild, each into one ESM file: `agent-runtime.mjs` and `agent-runner.mjs` in `Packages/CrowDaemon/Sources/CrowDaemon/Resources/agent-runtime/`;
+3. writes `versions.json` beside them (`protocol`, `runner_protocol`, `sdk_version`, `claude_code_version`, `node_min`);
 4. copies the licence file of every third-party package in the bundle into `THIRD_PARTY_LICENSES/`;
 5. fails if any output file is Mach-O;
-6. runs the built `agent-runtime.mjs` as `crowd` starts it, and fails unless it says `hello` first, with this build's protocol and SDK version, and exits 0. esbuild can defer a failure to run time (a bundled package's `require()` of a non-built-in module), so this is what proves the shipped file starts. CI also builds and runs it on Node 18.14, the floor.
+6. runs the built `agent-runtime.mjs` as `crowd` starts it (and `agent-runner.mjs --check`), and fails unless each says `hello` first, with this build's protocol and SDK version, and exits 0. esbuild can defer a failure to run time (a bundled package's `require()` of a non-built-in module), so this is what proves the shipped file starts. CI also builds and runs it on Node 18.14, the floor.
 
 The generated files are gitignored. Without `npm`, or when `npm ci` fails (offline), `make daemon` warns once and still builds `crowd`, which keeps the bundle it had or reports "bundle missing". A node older than 18.14 skips step 6 with a warning. A release build (`--require`) fails in all three cases instead.
 
@@ -91,7 +103,9 @@ Then turn on Chat view (`crow ui set --chat-view true`), open a Claude work sess
   - `runtime-events.test.mjs`: the golden tests. Each `fixtures/sdk/<scenario>.ndjson` (SDK messages, commands and clock steps) plays through the canonical bridge, and the events, without their timestamps, must equal the contract's golden `<scenario>.json` (read in place from `Packages/CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/`). Every event must also validate against `schema.json`. It also covers the translator: coalescing, caps, todo lists, subagent buffering, usage and failure classes.
   - `canonical-bridge.test.mjs`: commands, approvals and questions, steering and queueing, interrupt escalation, the stall watchdog, `get_usage`, hooks, the query options, and the real `sidecar.mjs --protocol canonical`.
   - `live.test.mjs`: replays `fixtures/sdk/live-turn.ndjson`, one recorded live turn, and checks what it must show.
+  - `runner.test.mjs`: the detached runner's the journal, acks and resends, commands and their ids, `shutdown {when: "idle"}`, force stop, the orphan exit, the `claude` watcher against real processes, and a real `runner.mjs` over its socket.
 - `CROW_LIVE_AGENT_SDK=1 npm test` also runs that turn for real: it edits a temp file, runs a Bash command, keeps a todo list and starts a subagent, then checks the events. It calls the model, about a dollar on Opus. `live.test.mjs` lists its variables, including how to record a new `live-turn.ndjson`.
+- `swift test --package-path Packages/CrowDaemon --filter AgentRuntimeSupervisor` runs `crowd`'s half of the runner against a fake world (pids, signals, runners by socket path; records and journals on a temp dir). `CROW_LIVE_AGENT_SDK=1` adds one real runner: a turn, a `crowd` restart, and a clean stop.
 - `bash scripts/build-agent-runtime_test.sh` tests the build script's licence and Mach-O checks.
 - `swift test --package-path Packages/CrowDaemon --filter AgentRuntimeBundle` tests how `crowd` finds the bundle and checks the handshake.
 - `swift test --package-path Packages/CrowDaemon --filter AgentSDKSpike` runs `crowd`'s half of the spike (a fake launcher, plus `/bin/sh` standing in for node).

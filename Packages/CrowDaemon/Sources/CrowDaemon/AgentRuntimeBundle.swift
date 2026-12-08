@@ -11,12 +11,24 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
     var claudeCodeVersion: String
     /// The oldest Node the bundle runs on (its esbuild target).
     var nodeMin: String
+    /// The socket protocol its detached runner (`agent-runner.mjs`, crow#1618)
+    /// speaks. Nil in a bundle built before the runner existed.
+    var runnerProtocol: Int?
+
+    init(protocolVersion: Int, sdkVersion: String, claudeCodeVersion: String, nodeMin: String, runnerProtocol: Int? = nil) {
+        self.protocolVersion = protocolVersion
+        self.sdkVersion = sdkVersion
+        self.claudeCodeVersion = claudeCodeVersion
+        self.nodeMin = nodeMin
+        self.runnerProtocol = runnerProtocol
+    }
 
     enum CodingKeys: String, CodingKey {
         case protocolVersion = "protocol"
         case sdkVersion = "sdk_version"
         case claudeCodeVersion = "claude_code_version"
         case nodeMin = "node_min"
+        case runnerProtocol = "runner_protocol"
     }
 }
 
@@ -36,12 +48,15 @@ struct AgentRuntimeBundle: Sendable, Equatable {
     static let dirEnvKey = "CROW_AGENT_RUNTIME_DIR"
     static let subdirectory = "agent-runtime"
     static let scriptName = "agent-runtime.mjs"
+    /// The detached runner's bundled entry point (crow#1618).
+    static let runnerScriptName = "agent-runner.mjs"
     static let versionsName = "versions.json"
 
     var directory: URL
     var versions: AgentRuntimeVersions
 
     var script: URL { directory.appendingPathComponent(Self.scriptName) }
+    var runnerScript: URL { directory.appendingPathComponent(Self.runnerScriptName) }
 
     enum LoadError: Error, Equatable, CustomStringConvertible {
         /// No folder, or no `agent-runtime.mjs` / `versions.json` in it.

@@ -360,6 +360,36 @@ import Testing
     }
 }
 
+// MARK: - SDK permission mode (crow#1618)
+
+@Test func sessionRoundTripsAgentPermissionMode() throws {
+    #expect(Session(name: "work").agentPermissionMode == nil)
+    let session = Session(name: "sdk-one", agentRuntime: .sdk, agentPermissionMode: "plan")
+    let data = try JSONEncoder().encode(session)
+    let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(object["agentPermissionMode"] as? String == "plan")
+    #expect(try JSONDecoder().decode(Session.self, from: data).agentPermissionMode == "plan")
+}
+
+/// Rows written before the field existed, and a wrong-typed value, read as unset.
+@Test func sessionDecodesMissingOrWrongTypedAgentPermissionModeAsNil() throws {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime]
+    let dateStr = formatter.string(from: Date())
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    for mode: Any? in [nil, 42, NSNull()] {
+        var json: [String: Any] = [
+            "id": UUID().uuidString, "name": "legacy", "status": "active", "kind": "work",
+            "createdAt": dateStr, "updatedAt": dateStr,
+        ]
+        if let mode { json["agentPermissionMode"] = mode }
+        let session = try decoder.decode(Session.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(session.agentPermissionMode == nil, "\(String(describing: mode))")
+        #expect(session.name == "legacy")
+    }
+}
+
 // MARK: - Ticket Badge Label (CROW-463)
 
 @Test func ticketBadgeLabelGitHubUsesNumber() {
