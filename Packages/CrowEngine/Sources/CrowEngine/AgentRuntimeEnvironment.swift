@@ -94,30 +94,66 @@ public enum AgentRuntimeEnvironment {
     /// only, so this is safe on the MainActor (unlike
     /// `workspaceGatewayResolved`, which runs `op read` per header).
     ///
-    /// The Claude account is the one the session's workspace names
-    /// (`ClaudeAccounts`); a Manager, or a session no workspace claims, runs
-    /// as the default account. `workspaces` is read from config when nil.
+    /// The Claude account is ``account(for:match:workspaces:loginEnv:home:)``'s.
+    /// `workspaces` is read from config when nil.
     @MainActor
     public static func build(
         session: Session,
         sessionService: SessionService?,
         telemetryPort: UInt16?,
         base: [String: String] = ShellEnvironment.shared.env,
-        workspaces: [WorkspaceInfo]? = nil
+        workspaces: [WorkspaceInfo]? = nil,
+        home: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        readFile: (String) -> Data? = liveReadFile
     ) -> [String: String] {
         let match = session.kind == .manager
             ? sessionService?.managerGatewayMatch(for: session)
             : sessionService?.workspaceGatewayMatch(for: session.id)
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
         let known = workspaces
             ?? ConfigStore.loadDevRoot().flatMap { ConfigStore.loadConfig(devRoot: $0) }?.workspaces
             ?? []
-        let workspace = match?.workspaceID.flatMap { id in known.first { $0.id == id } }
-        let account = ClaudeAccounts.account(
-            for: workspace, in: ClaudeAccounts.resolve(workspaces: known, loginEnv: base, home: home))
+        return build(
+            session: session, match: match, workspaces: known, telemetryPort: telemetryPort, base: base,
+            home: home, readFile: readFile)
+    }
+
+    /// The environment for `session` once the workspace that claims it is
+    /// known (`match`, from the same lookup its terminal launch uses). Pure
+    /// apart from `readFile`.
+    public static func build(
+        session: Session,
+        match: SessionService.GatewayMatch?,
+        workspaces: [WorkspaceInfo],
+        telemetryPort: UInt16?,
+        base: [String: String],
+        home: String,
+        readFile: (String) -> Data? = liveReadFile
+    ) -> [String: String] {
+        let account = account(for: session.kind, match: match, workspaces: workspaces, loginEnv: base, home: home)
         return build(
             sessionID: session.id, base: base, telemetryPort: telemetryPort, gateway: match?.gateway,
-            account: account, home: home)
+            account: account, home: home, readFile: readFile)
+    }
+
+    /// The Claude account a session's runtime child runs as (crow#1616): the
+    /// account of the workspace that claims the session, or the default
+    /// account when none does.
+    ///
+    /// A Manager always runs as the default account, tagged with a workspace
+    /// or not. A workspace's `sessionEnv` reaches only the sessions that
+    /// `setup.sh` launches into its worktrees, never a Manager's terminal, and
+    /// an SDK child must sign in as the same account its terminal would.
+    public static func account(
+        for kind: SessionKind,
+        match: SessionService.GatewayMatch?,
+        workspaces: [WorkspaceInfo],
+        loginEnv: [String: String],
+        home: String
+    ) -> ClaudeAccount {
+        let accounts = ClaudeAccounts.resolve(workspaces: workspaces, loginEnv: loginEnv, home: home)
+        guard kind != .manager else { return ClaudeAccounts.account(for: nil, in: accounts) }
+        let workspace = match?.workspaceID.flatMap { id in workspaces.first { $0.id == id } }
+        return ClaudeAccounts.account(for: workspace, in: accounts)
     }
 
     // MARK: - The Claude process environment (crow#1616)

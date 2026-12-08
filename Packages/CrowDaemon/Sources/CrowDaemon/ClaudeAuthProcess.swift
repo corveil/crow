@@ -197,15 +197,31 @@ final class ClaudeChildProcess: @unchecked Sendable {
 
     /// SIGTERM to the whole process group, then SIGKILL to whatever is left of
     /// it after `grace`. Returns at once; the kill happens in the background.
+    ///
+    /// A process group's id is not reused while any process is still in the
+    /// group, so the group is signalled only while it has members: nothing is
+    /// sent when it is already empty (the leader reaped and no helper left).
+    /// During the grace it is checked every ``groupPoll``, and the SIGKILL is
+    /// skipped once it empties. So a group that has fully exited could only
+    /// have its id reused inside one poll interval, not across the whole grace.
     func terminateGroup(grace: Duration = ClaudeAuth.killGrace) {
         closeStdin()
         let group = pid
+        guard kill(-group, 0) == 0 else { return }
         _ = kill(-group, SIGTERM)
         Task.detached {
-            try? await Task.sleep(for: grace)
-            if kill(-group, 0) == 0 { _ = kill(-group, SIGKILL) }
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: grace)
+            while clock.now < deadline {
+                try? await Task.sleep(for: Self.groupPoll)
+                if kill(-group, 0) != 0 { return }
+            }
+            _ = kill(-group, SIGKILL)
         }
     }
+
+    /// How often ``terminateGroup(grace:)`` checks whether the group has emptied.
+    static let groupPoll: Duration = .milliseconds(100)
 }
 
 /// Run `body` with a NULL-terminated C string array.
