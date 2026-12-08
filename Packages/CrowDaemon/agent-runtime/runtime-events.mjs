@@ -518,12 +518,17 @@ export function createRuntimeTranslator(deps) {
     return rec;
   }
 
-  /** Forget a finished item, and the request it answered. */
+  /** Forget a finished item, the request it answered and, for a subagent, its thread's stream. */
   function forget(rec) {
     items.delete(rec.snap.item_id);
-    const reqId = ids.request(rec.snap.item_id.slice(`item:${HARNESS}:`.length));
+    const toolUseId = rec.snap.item_id.slice(`item:${HARNESS}:`.length);
+    const reqId = ids.request(toolUseId);
     const req = requests.get(reqId);
     if (req && req.status !== 'pending') requests.delete(reqId);
+    if (rec.meta.task) {
+      streams.delete(threadKey(toolUseId));
+      droppedFor.delete(toolUseId);
+    }
   }
 
   function nowIso() { return iso(clock.now()); }
@@ -644,11 +649,6 @@ export function createRuntimeTranslator(deps) {
     }
     for (const rec of [taskRec, ...thread]) {
       if (todoList && todoList.itemId === rec.snap.item_id) continue;
-      if (rec.meta.task) {
-        const toolUseId = rec.snap.item_id.slice(`item:${HARNESS}:`.length);
-        streams.delete(threadKey(toolUseId));
-        droppedFor.delete(toolUseId);
-      }
       forget(rec);
     }
   }
@@ -718,7 +718,7 @@ export function createRuntimeTranslator(deps) {
     // Keep what a later frame may still update; forget the rest.
     for (const id of t.items) {
       const rec = items.get(id);
-      if (rec && FINAL_ITEM.has(rec.snap.status) && !(todoList && todoList.itemId === id)) items.delete(id);
+      if (rec && FINAL_ITEM.has(rec.snap.status) && !(todoList && todoList.itemId === id)) forget(rec);
     }
     // A resolved request is kept while its tool runs (finishTool reads the
     // decision); a background subagent's goes with its thread.
@@ -1357,7 +1357,7 @@ export function createRuntimeTranslator(deps) {
   }
 
   /** `canUseTool` asked: the tool's item waits, and a request opens. Returns the request snapshot. */
-  function requestOpened({ toolName, input, toolUseID, agentID, decisionReason, blockedPath, suppressAlwaysAllow }) {
+  function requestOpened({ toolName, input, toolUseID, agentID, decisionReason, blockedPath, offerAlwaysAllow }) {
     const parent = (agentID && agentParents.get(agentID)) || null;
     const itemId = ids.item(toolUseID);
     let rec = items.get(itemId);
@@ -1374,7 +1374,7 @@ export function createRuntimeTranslator(deps) {
     if (typeof decisionReason === 'string' && decisionReason) req.reason = decisionReason;
     if (typeof blockedPath === 'string' && blockedPath) req.blocked_path = blockedPath;
     if (kind === 'user_input') req.questions = contractQuestions(input);
-    else req.offered_decisions = suppressAlwaysAllow ? ['accept', 'decline', 'cancel'] : ['accept', 'accept_for_session', 'decline', 'cancel'];
+    else req.offered_decisions = offerAlwaysAllow ? ['accept', 'accept_for_session', 'decline', 'cancel'] : ['accept', 'decline', 'cancel'];
     requests.set(req.request_id, req);
     emitEvent('request.opened', { ...req });
     return req;

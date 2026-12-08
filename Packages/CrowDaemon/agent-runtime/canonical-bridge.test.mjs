@@ -31,7 +31,10 @@ test('an approval carries the reason, the blocked path and the full input, and w
   const runner = createRunner();
   await startTurn(runner);
   const input = { file_path: '/etc/hosts', content: 'x'.repeat(2000) };
-  const answer = ask(runner, 'Write', input, { decisionReason: 'Outside the working directory', blockedPath: '/etc/hosts' });
+  const answer = ask(runner, 'Write', input, {
+    decisionReason: 'Outside the working directory', blockedPath: '/etc/hosts',
+    suggestions: [{ type: 'addDirectories', directories: ['/etc'], destination: 'session' }],
+  });
   const [req] = payloads(runner.events, 'request.opened');
   assert.deepEqual({ ...req, created_at: undefined }, {
     request_id: 'request:claude:toolu_1', item_id: 'item:claude:toolu_1', turn_id: `turn:claude:${uuid(1)}`,
@@ -63,8 +66,11 @@ test('decisions map onto the SDK\'s permission results', () => {
     behavior: 'allow', updatedInput: { command: 'ls' }, toolUseID: 't', decisionClassification: 'user_permanent',
     updatedPermissions: [{ ...suggestions[0], destination: 'session' }, { ...suggestions[1], destination: 'session' }],
   });
-  assert.deepEqual(sessionPermissionUpdates('Bash', undefined),
-    [{ type: 'addRules', rules: [{ toolName: 'Bash' }], behavior: 'allow', destination: 'session' }]);
+  // Nothing suggested: nothing to keep, never a rule for the whole tool.
+  for (const none of [undefined, [], [null, 'Bash']]) assert.deepEqual(sessionPermissionUpdates(none), []);
+  assert.deepEqual(permissionResultFromDecision({ ...base, decision: 'accept_for_session', suggestions: [] }), {
+    behavior: 'allow', updatedInput: { command: 'ls' }, toolUseID: 't', decisionClassification: 'user_temporary',
+  });
   assert.deepEqual(permissionResultFromDecision({ ...base, decision: 'decline', feedback: '  use git status  ' }), {
     behavior: 'deny', message: 'The user declined this tool call and said:\nuse git status', toolUseID: 't', decisionClassification: 'user_reject',
   });
@@ -85,9 +91,10 @@ test('decline with feedback, cancel and the camelCase alias go through respond',
   assert.match(runner.bridge.handle({ op: 'respond', request_id: 'request:claude:a', decision: 'maybe' }), /decision must be/);
   runner.bridge.handle({ op: 'respond', request_id: 'request:claude:a', decision: 'decline', feedback: 'not that' });
   assert.equal((await first).message, 'The user declined this tool call and said:\nnot that');
-  const second = ask(runner, 'Bash', { command: 'make' }, { toolUseID: 'b', suggestions: [] });
+  const make = { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'make:*' }], behavior: 'allow', destination: 'localSettings' };
+  const second = ask(runner, 'Bash', { command: 'make' }, { toolUseID: 'b', suggestions: [make] });
   runner.bridge.handle({ op: 'respond', request_id: 'request:claude:b', decision: 'acceptForSession' });
-  assert.deepEqual((await second).updatedPermissions, [{ type: 'addRules', rules: [{ toolName: 'Bash' }], behavior: 'allow', destination: 'session' }]);
+  assert.deepEqual((await second).updatedPermissions, [{ ...make, destination: 'session' }]);
   const third = ask(runner, 'Bash', { command: 'sleep 9' }, { toolUseID: 'c' });
   runner.bridge.handle({ op: 'respond', request_id: 'request:claude:c', decision: 'cancel' });
   assert.equal((await third).interrupt, true);
@@ -100,12 +107,34 @@ test('decline with feedback, cancel and the camelCase alias go through respond',
   assertValid(runner.events);
 });
 
-test('Always allow is refused where Claude asked not to offer it', async () => {
-  const runner = createRunner();
-  await startTurn(runner);
-  ask(runner, 'Bash', { command: 'x' }, { suppressAlwaysAllowRule: true });
-  assert.deepEqual(payloads(runner.events, 'request.opened')[0].offered_decisions, ['accept', 'decline', 'cancel']);
-  assert.match(runner.bridge.handle({ op: 'respond', request_id: 'request:claude:toolu_1', decision: 'accept_for_session' }), /not offered/);
+test('Always allow is offered only with something Claude suggested, and never where Claude asked not to offer it', async () => {
+  const scoped = [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'make:*' }], behavior: 'allow', destination: 'localSettings' }];
+  const cases = [
+    ['suggested', { suggestions: scoped }, true],
+    ['suppressed', { suggestions: scoped, suppressAlwaysAllowRule: true }, false],
+    ['no suggestions', {}, false],
+    ['an empty list', { suggestions: [] }, false],
+    ['nothing usable', { suggestions: [null, 'Bash'] }, false],
+  ];
+  for (const [label, options, offered] of cases) {
+    const runner = createRunner();
+    await startTurn(runner);
+    const answer = ask(runner, 'Bash', { command: 'make' }, options);
+    const [req] = payloads(runner.events, 'request.opened');
+    assert.deepEqual(req.offered_decisions,
+      offered ? ['accept', 'accept_for_session', 'decline', 'cancel'] : ['accept', 'decline', 'cancel'], label);
+    if (offered) {
+      assert.equal(runner.bridge.handle({ op: 'respond', request_id: req.request_id, decision: 'accept_for_session' }), null);
+      assert.deepEqual((await answer).updatedPermissions, [{ ...scoped[0], destination: 'session' }]);
+    } else {
+      // Refused, and the request stays open for an answer it does offer.
+      assert.match(runner.bridge.handle({ op: 'respond', request_id: req.request_id, decision: 'accept_for_session' }), /not offered/, label);
+      assert.equal(runner.bridge.handle({ op: 'respond', request_id: req.request_id, decision: 'accept' }), null);
+      const result = await answer;
+      assert.deepEqual([result.behavior, result.decisionClassification, 'updatedPermissions' in result], ['allow', 'user_temporary', false], label);
+    }
+    assertValid(runner.events);
+  }
 });
 
 test('questions are answered as data and validated', async () => {
@@ -262,6 +291,11 @@ async function agentCycle(runner, n, { background }) {
     assert.equal(runner.bridge.handle({ op: 'respond', request_id: `request:claude:${child}`, decision: 'accept' }), null);
     assert.equal((await answer).behavior, 'allow');
     await runner.fake.push(sdk.toolResult(child, 'x'.repeat(64 * 1024), {}, task));
+    // Its answer streams, so its thread has a stream of its own.
+    await runner.fake.push(sdk.start(`d${n}`, null, task));
+    await runner.fake.push(sdk.blockStart(0, 'text', task));
+    await runner.fake.push(sdk.delta(0, 'Nothing odd in the log.', task));
+    await runner.fake.push(sdk.stop(0, task));
     await runner.fake.push(sdk.assistant(`d${n}`, [{ type: 'text', text: 'Nothing odd in the log.' }], task, { agent_id: agentId }));
     await runner.fake.push(sdk.system('task_notification', { task_id: `k${n}`, tool_use_id: task, status: 'completed', summary: 'clean', output_file: '' }));
   };

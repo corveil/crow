@@ -599,26 +599,31 @@ export function parseMessageContent(content) {
   return { blocks, text: texts.join('\n'), images };
 }
 
-/** Claude's suggestions re-targeted to this session ("Always allow"), or a rule for the tool. */
-export function sessionPermissionUpdates(toolName, suggestions) {
-  const updates = (Array.isArray(suggestions) ? suggestions : [])
+/**
+ * Claude's suggestions re-targeted to this session: what "Always allow"
+ * grants. Without suggestions it grants nothing, so it isn't offered; a
+ * made-up rule for the whole tool would allow far more than the ask (every
+ * Bash command after one `make`).
+ */
+export function sessionPermissionUpdates(suggestions) {
+  return (Array.isArray(suggestions) ? suggestions : [])
     .filter((s) => s && typeof s === 'object')
     .map((s) => ({ ...s, destination: 'session' }));
-  if (updates.length) return updates;
-  return [{ type: 'addRules', rules: [{ toolName }], behavior: 'allow', destination: 'session' }];
 }
 
 /** An approval's decision → the SDK's `PermissionResult`. */
 export function permissionResultFromDecision({ toolName, decision, input, toolUseID, suggestions, feedback }) {
   if (decision === 'accept' || decision === 'accept_for_session') {
+    // With nothing suggested there is nothing to keep: a plain accept.
+    const grants = decision === 'accept_for_session' ? sessionPermissionUpdates(suggestions) : [];
     const result = {
       behavior: 'allow',
       updatedInput: input,
       toolUseID,
-      decisionClassification: decision === 'accept_for_session' ? 'user_permanent' : 'user_temporary',
+      decisionClassification: grants.length ? 'user_permanent' : 'user_temporary',
     };
-    if (decision === 'accept_for_session') {
-      result.updatedPermissions = sessionPermissionUpdates(toolName, suggestions);
+    if (grants.length) {
+      result.updatedPermissions = grants;
     } else if (toolName === 'ExitPlanMode' && Array.isArray(suggestions) && suggestions.length) {
       // Leaving plan mode the way the terminal does: its own setMode suggestion.
       result.updatedPermissions = suggestions;
@@ -738,7 +743,9 @@ export function createCanonicalBridge({
     return new Promise((resolve) => {
       const req = translator.requestOpened({
         toolName, input: toolInput, toolUseID, agentID: opts.agentID, decisionReason: opts.decisionReason,
-        blockedPath: opts.blockedPath, suppressAlwaysAllow: !!opts.suppressAlwaysAllowRule,
+        blockedPath: opts.blockedPath,
+        // Claude Code may hide "Always allow"; with nothing suggested, it would grant nothing.
+        offerAlwaysAllow: !opts.suppressAlwaysAllowRule && sessionPermissionUpdates(opts.suggestions).length > 0,
       });
       pending.set(requestId, {
         resolve, toolName, input: toolInput, toolUseID, suggestions: opts.suggestions,
