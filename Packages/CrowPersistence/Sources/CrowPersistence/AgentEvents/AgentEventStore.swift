@@ -1,0 +1,907 @@
+import CrowCore
+import Foundation
+
+/// The SDK runtime's event store (CROW-1619, ADR 0035): an append-only log of
+/// each SDK session's runtime events, and the projections they fold into.
+///
+/// It lives in `agent-runtime.sqlite`, beside `store.json`. The projections
+/// (items, turns, runtime requests, the status row and each session's stream
+/// marks) are the source of truth for runtime state. The event log is only a
+/// replay window for clients catching up: it is pruned, and a client whose
+/// cursor is older than the pruned-through mark takes a snapshot instead.
+///
+/// - **One transaction per batch.** `append` reserves the command's receipt,
+///   stores the new events with the next `session_seq`, folds them into the
+///   projections with `AgentProjection.apply` and moves the stream marks, all
+///   in one transaction. A failure anywhere rolls all of it back.
+/// - **Idempotent.** A command id is applied once: a retry gets the earlier
+///   result, or the earlier rejection. An event id is stored once: a runner's
+///   resend after a reconnect is skipped.
+/// - **Committed batches.** After each commit the stored events are published
+///   on `committedBatches()`. A rolled-back batch publishes nothing.
+///
+/// The store never reads or writes Claude's JSONL transcript; that stays the
+/// conversation record that log sync, handoff and resume read.
+public actor AgentEventStore {
+    /// The database's file name inside the data directory.
+    public static let fileName = "agent-runtime.sqlite"
+
+    /// The database file, or `:memory:`.
+    public nonisolated let path: String
+
+    private var db: SQLiteConnection?
+    private let retention: AgentEventRetention
+    private let now: @Sendable () -> Date
+    private var subscribers: [UUID: AsyncStream<AgentCommittedBatch>.Continuation] = [:]
+    private let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }()
+    private let decoder = JSONDecoder()
+
+    /// Test hook: `prune` stops after it commits the new pruned-through marks
+    /// and before it deletes a row, as a crash there would.
+    private var stopPruneBeforeDeleting = false
+
+    func setStopPruneBeforeDeleting(_ stop: Bool) {
+        stopPruneBeforeDeleting = stop
+    }
+
+    /// Opens (creating and migrating if needed) `agent-runtime.sqlite` in
+    /// `directory`, or in `AppSupportDirectory.url` beside `store.json` when
+    /// `directory` is nil. A nil `directory` inside a test process traps
+    /// (ADR 0012): tests pass a temporary directory, or use `inMemory()`.
+    public init(
+        directory: URL? = nil,
+        retention: AgentEventRetention = .standard,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) throws {
+        let dir: URL
+        if let directory {
+            dir = directory
+        } else {
+            Self.trapIfOpeningLivePathUnderTests()
+            dir = AppSupportDirectory.url
+        }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent(Self.fileName).path
+        self.path = path
+        self.retention = retention
+        self.now = now
+        self.db = try Self.connect(path: path)
+    }
+
+    private init(memoryWithRetention retention: AgentEventRetention, now: @escaping @Sendable () -> Date) throws {
+        self.path = ":memory:"
+        self.retention = retention
+        self.now = now
+        self.db = try Self.connect(path: ":memory:")
+    }
+
+    /// A private in-memory store, for tests and for callers that need no file.
+    public static func inMemory(
+        retention: AgentEventRetention = .standard,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) throws -> AgentEventStore {
+        try AgentEventStore(memoryWithRetention: retention, now: now)
+    }
+
+    private static func connect(path: String) throws -> SQLiteConnection {
+        do {
+            let db = try SQLiteConnection(path: path)
+            try AgentEventStoreSchema.open(db, inMemory: path == ":memory:")
+            return db
+        } catch let error as SQLiteError {
+            throw AgentEventStoreError.sqlite(error)
+        }
+    }
+
+    private static func trapIfOpeningLivePathUnderTests() {
+        guard JSONStore.isRunningUnderTests() else { return }
+        fatalError("""
+            AgentEventStore() was opened on the LIVE data directory \
+            (\(AppSupportDirectory.url.appendingPathComponent(fileName).path)) under a test \
+            process. Pass a temporary `directory:` or use `AgentEventStore.inMemory()`. \
+            See ADR 0012.
+            """)
+    }
+
+    /// Closes the database and ends every `committedBatches()` stream. crowd
+    /// calls it before it exits or re-execs. Later calls throw `.closed`.
+    public func close() {
+        db?.close()
+        db = nil
+        for continuation in subscribers.values { continuation.finish() }
+        subscribers.removeAll()
+    }
+
+    /// The schema version of the open database (`PRAGMA user_version`).
+    public func schemaVersion() throws -> Int {
+        try withDB { db in Int(try db.first("PRAGMA user_version") { $0.int(0) } ?? 0) }
+    }
+
+    // MARK: - Committed batches
+
+    /// A stream of every batch committed from now on, for any number of
+    /// consumers. It buffers without limit, so a consumer never misses a
+    /// batch; it ends when the store closes.
+    public func committedBatches() -> AsyncStream<AgentCommittedBatch> {
+        let (stream, continuation) = AsyncStream.makeStream(
+            of: AgentCommittedBatch.self, bufferingPolicy: .unbounded)
+        guard db != nil else {
+            continuation.finish()
+            return stream
+        }
+        let id = UUID()
+        subscribers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeSubscriber(id) }
+        }
+        return stream
+    }
+
+    private func removeSubscriber(_ id: UUID) {
+        subscribers[id] = nil
+    }
+
+    private func publish(_ batch: AgentCommittedBatch) {
+        for continuation in subscribers.values { continuation.yield(batch) }
+    }
+
+    // MARK: - Writes
+
+    /// Stores `events` for `session` in one transaction, and returns what it
+    /// stored.
+    ///
+    /// With a `command`, its receipt is reserved first: a command id already
+    /// accepted returns the earlier result and writes nothing, and one already
+    /// rejected throws `.commandRejected` with the earlier error. Events whose
+    /// id is already stored (or older than the newest stored from their
+    /// runner) are skipped. Each new event gets the session's next
+    /// `session_seq`, every event is applied to the projections, and the
+    /// stream marks move. An event of another session, or one with a newer
+    /// contract version, fails the batch, and a failure rolls back all of it.
+    @discardableResult
+    public func append(
+        session: UUID, events inputs: [AgentEventInput], command: AgentCommand? = nil
+    ) throws -> AgentAppendResult {
+        if let command, command.sessionID != session {
+            throw AgentEventStoreError.commandSessionMismatch(commandID: command.id)
+        }
+        let storedAt = now()
+        let result = try withDB { db in
+            try db.transaction(immediate: true) {
+                try appendInTransaction(db, session: session, inputs: inputs, command: command, storedAt: storedAt)
+            }
+        }
+        if !result.stored.isEmpty {
+            publish(AgentCommittedBatch(
+                sessionID: session, commandID: command?.id, events: result.stored,
+                highWater: result.highWater, status: result.status))
+        }
+        return result
+    }
+
+    private func appendInTransaction(
+        _ db: SQLiteConnection, session: UUID, inputs: [AgentEventInput], command: AgentCommand?,
+        storedAt: Date
+    ) throws -> AgentAppendResult {
+        let sessionKey = session.uuidString
+        if let command {
+            if let earlier = try readReceipt(db, command.id) {
+                switch earlier.status {
+                case .rejected:
+                    throw AgentEventStoreError.commandRejected(
+                        commandID: command.id, error: earlier.error ?? "rejected")
+                case .accepted:
+                    let marks = try readStream(db, session)
+                    return AgentAppendResult(
+                        sessionID: session, stored: [], duplicateEventIDs: [],
+                        replayedReceipt: earlier,
+                        resultSessionSeq: earlier.resultSessionSeq ?? marks.highWater,
+                        highWater: marks.highWater,
+                        status: try readStatus(db, session)?.status ?? AgentSessionStatus(sessionID: session))
+                }
+            }
+            try db.run("""
+                INSERT INTO agent_command_receipts
+                    (command_id, session_id, command_type, accepted_at, status)
+                VALUES (?, ?, ?, ?, 'accepted')
+                """, [.text(command.id), .text(sessionKey), .text(command.type),
+                      .double(storedAt.timeIntervalSince1970)])
+        }
+
+        let marks = try readStream(db, session)
+        var highWater = marks.highWater
+        let statusRow = try readStatus(db, session)
+        var state = try loadState(
+            db, session: session, events: inputs.map(\.event), statusRow: statusRow, highWater: highWater)
+
+        var stored: [AgentStoredEvent] = []
+        var duplicates: [String] = []
+        var seenInBatch: Set<String> = []
+        var cursors: [String: Int64] = [:]
+        var cursorEventIDs: [String: String] = [:]
+
+        for input in inputs {
+            let event = input.event
+            guard event.sessionID == session else {
+                throw AgentEventStoreError.sessionMismatch(
+                    eventID: input.eventID, expected: session, found: event.sessionID)
+            }
+            guard !event.isNewerThanThisBuild else {
+                throw AgentEventStoreError.newerContractVersion(eventID: input.eventID, version: event.v)
+            }
+            let alreadyStored = try seenInBatch.contains(input.eventID) || isStored(db, input.eventID)
+            if alreadyStored {
+                duplicates.append(input.eventID)
+                continue
+            }
+            if let runnerID = input.runnerID, let runnerSeq = event.runnerSeq {
+                let newest = try cursors[runnerID] ?? db.first(
+                    "SELECT last_runner_seq FROM agent_runner_cursors WHERE runner_id = ?",
+                    [.text(runnerID)]) { $0.int(0) } ?? 0
+                cursors[runnerID] = newest
+                if runnerSeq <= newest {
+                    duplicates.append(input.eventID)
+                    continue
+                }
+                cursors[runnerID] = runnerSeq
+                cursorEventIDs[runnerID] = input.eventID
+            }
+            seenInBatch.insert(input.eventID)
+
+            highWater += 1
+            var storedEvent = event
+            storedEvent.sessionSeq = highWater
+            let refs = Self.refs(of: event.body)
+            try db.run("""
+                INSERT INTO agent_events
+                    (session_id, session_seq, event_id, runner_id, runner_seq, command_id,
+                     turn_id, item_id, type, v, occurred_at, stored_at, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, [
+                    .text(sessionKey), .int(highWater), .text(input.eventID), .text(input.runnerID),
+                    .int(event.runnerSeq), .text(command?.id), .text(refs.turnID), .text(refs.itemID),
+                    .text(event.type.rawValue), .int(Int64(event.v)), .text(event.at),
+                    .double(storedAt.timeIntervalSince1970), .text(try encodePayload(event.body)),
+                ])
+            storedEvent.seq = db.lastInsertRowID
+            stored.append(AgentStoredEvent(eventID: input.eventID, commandID: command?.id, event: storedEvent))
+        }
+
+        if let command {
+            try db.run(
+                "UPDATE agent_command_receipts SET result_session_seq = ? WHERE command_id = ?",
+                [.int(highWater), .text(command.id)])
+        }
+        guard !stored.isEmpty else {
+            // Nothing new: the projections and marks stay as they are.
+            return AgentAppendResult(
+                sessionID: session, stored: [], duplicateEventIDs: duplicates, replayedReceipt: nil,
+                resultSessionSeq: highWater, highWater: highWater,
+                status: statusRow?.status ?? AgentSessionStatus(sessionID: session))
+        }
+
+        state.changes = AgentProjectionChanges()
+        AgentProjection.apply(stored.map(\.event), to: &state)
+        try writeProjections(db, state: state, storedAt: storedAt)
+
+        for (runnerID, runnerSeq) in cursors {
+            guard let eventID = cursorEventIDs[runnerID] else { continue }
+            try db.run("""
+                INSERT INTO agent_runner_cursors (runner_id, session_id, last_runner_seq, last_event_id, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(runner_id) DO UPDATE SET
+                    session_id = excluded.session_id, last_runner_seq = excluded.last_runner_seq,
+                    last_event_id = excluded.last_event_id, updated_at = excluded.updated_at
+                """, [.text(runnerID), .text(sessionKey), .int(runnerSeq), .text(eventID),
+                      .double(storedAt.timeIntervalSince1970)])
+        }
+
+        try db.run("""
+            INSERT INTO agent_streams (session_id, high_water, pruned_through, updated_at)
+            VALUES (?, ?, 0, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                high_water = excluded.high_water, updated_at = excluded.updated_at
+            """, [.text(sessionKey), .int(highWater), .double(storedAt.timeIntervalSince1970)])
+
+        return AgentAppendResult(
+            sessionID: session, stored: stored, duplicateEventIDs: duplicates, replayedReceipt: nil,
+            resultSessionSeq: highWater, highWater: highWater, status: state.status)
+    }
+
+    /// Stores a `rejected` receipt for `command`, so a retry of it keeps
+    /// failing with `error`. A command id that already has a receipt keeps
+    /// it; that receipt is returned.
+    @discardableResult
+    public func recordRejection(command: AgentCommand, error: String) throws -> AgentCommandReceipt {
+        let at = now()
+        return try withDB { db in
+            try db.transaction(immediate: true) {
+                if let earlier = try readReceipt(db, command.id) { return earlier }
+                try db.run("""
+                    INSERT INTO agent_command_receipts
+                        (command_id, session_id, command_type, accepted_at, status, error)
+                    VALUES (?, ?, ?, ?, 'rejected', ?)
+                    """, [.text(command.id), .text(command.sessionID.uuidString), .text(command.type),
+                          .double(at.timeIntervalSince1970), .text(error)])
+                return AgentCommandReceipt(
+                    commandID: command.id, sessionID: command.sessionID, commandType: command.type,
+                    acceptedAt: Date(timeIntervalSince1970: at.timeIntervalSince1970),
+                    resultSessionSeq: nil, status: .rejected, error: error)
+            }
+        }
+    }
+
+    // MARK: - Reads
+
+    /// Up to `limit` events of `session` after `session_seq` `after`, and no
+    /// more than `maxBytes` of payload (but always at least one event), with
+    /// the stream marks, read in one transaction. A cursor older than the
+    /// pruned-through mark gets `snapshotRequired` and no events.
+    public func events(
+        session: UUID, after: Int64 = 0, limit: Int = 500, maxBytes: Int = 1_048_576
+    ) throws -> AgentEventPage {
+        try withDB { db in
+            try db.transaction(immediate: false) {
+                let marks = try readStream(db, session)
+                if after < marks.prunedThrough {
+                    return AgentEventPage(
+                        events: [], highWater: marks.highWater, prunedThrough: marks.prunedThrough,
+                        snapshotRequired: true, hasMore: false)
+                }
+                var events: [AgentRuntimeEvent] = []
+                var bytes = 0
+                var hasMore = false
+                try db.query("""
+                    SELECT seq, session_seq, runner_seq, type, v, occurred_at, payload_json
+                    FROM agent_events WHERE session_id = ? AND session_seq > ?
+                    ORDER BY session_seq LIMIT ?
+                    """, [.text(session.uuidString), .int(after), .int(Int64(max(limit, 0)) + 1)]) { row in
+                    guard !hasMore else { return }
+                    let size = row.byteCount(6)
+                    if events.count >= limit || (!events.isEmpty && bytes + size > maxBytes) {
+                        hasMore = true
+                        return
+                    }
+                    bytes += size
+                    events.append(try decodeEvent(row, session: session))
+                }
+                return AgentEventPage(
+                    events: events, highWater: marks.highWater, prunedThrough: marks.prunedThrough,
+                    snapshotRequired: false, hasMore: hasMore)
+            }
+        }
+    }
+
+    /// The session's state from the projections, read in one transaction:
+    /// the status row, the pending requests, and the newest items before
+    /// `beforeOrdinal` (up to `itemLimit`, and `maxBytes` of payload but at
+    /// least one), with the high-water mark they reflect.
+    public func snapshot(
+        session: UUID, itemLimit: Int = 200, beforeOrdinal: Int64? = nil, maxBytes: Int = 1_048_576
+    ) throws -> AgentSessionSnapshot {
+        try withDB { db in
+            try db.transaction(immediate: false) {
+                let key = session.uuidString
+                let marks = try readStream(db, session)
+                let status = try readStatus(db, session)?.status
+                let open = try readPendingRequests(db, session)
+                var items: [AgentItemProjection] = []
+                var bytes = 0
+                var hasMore = false
+                try db.query("""
+                    SELECT \(Self.itemColumns) FROM agent_items
+                    WHERE session_id = ? AND ordinal < ? ORDER BY ordinal DESC LIMIT ?
+                    """, [.text(key), .int(beforeOrdinal ?? Int64.max), .int(Int64(max(itemLimit, 0)) + 1)]) { row in
+                    guard !hasMore else { return }
+                    let size = row.byteCount(5)
+                    if items.count >= itemLimit || (!items.isEmpty && bytes + size > maxBytes) {
+                        hasMore = true
+                        return
+                    }
+                    bytes += size
+                    items.append(try decodeItem(row))
+                }
+                items.reverse()
+                var turns: [AgentTurnProjection] = []
+                for turnID in Set(items.map(\.item.turnID)) {
+                    if let turn = try readTurn(db, session, turnID) { turns.append(turn) }
+                }
+                turns.sort { $0.ordinal < $1.ordinal }
+                return AgentSessionSnapshot(
+                    sessionID: session, status: status, openRequests: open.map(\.request), items: items,
+                    turns: turns, hasMoreBefore: hasMore, snapshotSessionSeq: marks.highWater,
+                    prunedThrough: marks.prunedThrough)
+            }
+        }
+    }
+
+    /// Every session's status row with its stream marks, for a cold load.
+    public func statusRows() throws -> [AgentStoredStatusRow] {
+        try withDB { db in
+            try db.transaction(immediate: false) { try readStatusRows(db) }
+        }
+    }
+
+    /// Everything crowd rebuilds its view of SDK sessions from after a
+    /// restart, read from the projections alone in one transaction.
+    public func coldLoad() throws -> AgentEventStoreColdState {
+        try withDB { db in
+            try db.transaction(immediate: false) {
+                let rows = try readStatusRows(db)
+                var pending: [UUID: [AgentRequestProjection]] = [:]
+                try db.query("""
+                    SELECT session_id, payload_json, created_session_seq, updated_session_seq
+                    FROM agent_runtime_requests WHERE status = 'pending'
+                    """) { row in
+                    guard let session = UUID(uuidString: row.text(0)) else { return }
+                    pending[session, default: []].append(try decodeRequest(row, from: 1))
+                }
+                return AgentEventStoreColdState(
+                    rows: rows,
+                    pendingRequests: pending.mapValues { AgentProjection.orderedPending($0).map(\.request) })
+            }
+        }
+    }
+
+    /// The session's pending requests, the one the status row names first.
+    public func pendingRequests(session: UUID) throws -> [AgentRuntimeRequest] {
+        try withDB { db in try readPendingRequests(db, session).map(\.request) }
+    }
+
+    /// The command id's receipt, if it has one.
+    public func receipt(commandID: String) throws -> AgentCommandReceipt? {
+        try withDB { db in try readReceipt(db, commandID) }
+    }
+
+    /// The id of the newest event stored from `runnerID`, so a reattaching
+    /// runner resends only what came after it. It survives pruning.
+    public func lastEventID(runnerID: String) throws -> String? {
+        try withDB { db in
+            try db.first(
+                "SELECT last_event_id FROM agent_runner_cursors WHERE runner_id = ?",
+                [.text(runnerID)]) { $0.text(0) }
+        }
+    }
+
+    /// The session's high-water and pruned-through marks.
+    public func streamMarks(session: UUID) throws -> (highWater: Int64, prunedThrough: Int64) {
+        try withDB { db in try readStream(db, session) }
+    }
+
+    // MARK: - Retention
+
+    /// Prunes the event log and old receipts, and deletes the rows of
+    /// sessions that are gone from Crow.
+    ///
+    /// - For each session it keeps the events of the last `eventAge` and at
+    ///   least the newest `minimumEventsPerSession`. The new pruned-through
+    ///   marks are committed before any event is deleted, so a reader never
+    ///   replays across a gap: it sees the mark and takes a snapshot.
+    /// - Receipts older than `receiptAge` are deleted, whether or not their
+    ///   events were.
+    /// - With `liveSessionIDs`, every row of a session not in it is deleted,
+    ///   one session per transaction. An empty set deletes nothing, so a
+    ///   `store.json` that failed to load can't wipe the projections.
+    /// - Then `PRAGMA incremental_vacuum` returns the free pages.
+    @discardableResult
+    public func prune(liveSessionIDs: Set<UUID>? = nil) throws -> AgentPruneReport {
+        let at = now()
+        let eventCutoff = at.addingTimeInterval(-retention.eventAge).timeIntervalSince1970
+        let receiptCutoff = at.addingTimeInterval(-retention.receiptAge).timeIntervalSince1970
+        var report = AgentPruneReport()
+        return try withDB { db in
+            if let live = liveSessionIDs, !live.isEmpty {
+                for session in try knownSessions(db) where !live.contains(session) {
+                    try deleteSession(db, session)
+                    report.sessionsDeleted.append(session)
+                }
+                report.sessionsDeleted.sort { $0.uuidString < $1.uuidString }
+            }
+
+            // 1. The new marks, committed on their own.
+            try db.transaction(immediate: true) {
+                var streams: [(session: String, highWater: Int64, prunedThrough: Int64)] = []
+                try db.query("SELECT session_id, high_water, pruned_through FROM agent_streams") { row in
+                    streams.append((row.text(0), row.int(1), row.int(2)))
+                }
+                for stream in streams {
+                    let byCount = stream.highWater - retention.minimumEventsPerSession
+                    // Below the oldest event young enough to keep; everything if none is.
+                    let firstRecent = try db.first("""
+                        SELECT MIN(session_seq) FROM agent_events WHERE session_id = ? AND stored_at >= ?
+                        """, [.text(stream.session), .double(eventCutoff)]) { $0.optionalInt(0) } ?? nil
+                    let byAge = firstRecent.map { $0 - 1 } ?? stream.highWater
+                    let mark = min(byCount, byAge)
+                    guard mark > stream.prunedThrough else { continue }
+                    try db.run(
+                        "UPDATE agent_streams SET pruned_through = ?, updated_at = ? WHERE session_id = ?",
+                        [.int(mark), .double(at.timeIntervalSince1970), .text(stream.session)])
+                    if let session = UUID(uuidString: stream.session) { report.prunedThrough[session] = mark }
+                }
+            }
+            if stopPruneBeforeDeleting { return report }
+
+            // 2. Rows at or below each mark (also any an interrupted prune left).
+            try db.transaction(immediate: true) {
+                var marks: [(String, Int64)] = []
+                try db.query("SELECT session_id, pruned_through FROM agent_streams WHERE pruned_through > 0") { row in
+                    marks.append((row.text(0), row.int(1)))
+                }
+                for (session, mark) in marks {
+                    try db.run(
+                        "DELETE FROM agent_events WHERE session_id = ? AND session_seq <= ?",
+                        [.text(session), .int(mark)])
+                    report.eventsDeleted += db.changes
+                }
+                try db.run("DELETE FROM agent_command_receipts WHERE accepted_at < ?", [.double(receiptCutoff)])
+                report.receiptsDeleted = db.changes
+            }
+            try db.run("PRAGMA incremental_vacuum")
+            return report
+        }
+    }
+
+    /// Deletes every row of `session` (events, receipts, projections, marks
+    /// and runner cursors) in one transaction.
+    public func deleteSession(_ session: UUID) throws {
+        try withDB { db in try deleteSession(db, session) }
+    }
+
+    /// Prunes now, then every `interval` until the calling task is cancelled.
+    /// `liveSessionIDs` names the sessions Crow still has, read afresh each
+    /// time; nil keeps every session's rows.
+    public func runMaintenance(
+        every interval: Duration = .seconds(600),
+        liveSessionIDs: @escaping @Sendable () async -> Set<UUID>?
+    ) async {
+        while !Task.isCancelled, db != nil {
+            let live = await liveSessionIDs()
+            do {
+                let report = try prune(liveSessionIDs: live)
+                if report.eventsDeleted > 0 || report.receiptsDeleted > 0 || !report.sessionsDeleted.isEmpty {
+                    CrowLog.info("[AgentEventStore] pruned \(report.eventsDeleted) events, "
+                        + "\(report.receiptsDeleted) receipts, \(report.sessionsDeleted.count) gone sessions")
+                }
+            } catch {
+                CrowLog.info("[AgentEventStore] prune failed: \(error)")
+            }
+            try? await Task.sleep(for: interval)
+        }
+    }
+
+    // MARK: - Projection rows
+
+    /// Loads what `AgentProjection.apply` needs for `events`: the status row
+    /// and counters, every row the events name, every pending request, and
+    /// the open items of the active turn and of every turn the events name.
+    private func loadState(
+        _ db: SQLiteConnection, session: UUID, events: [AgentRuntimeEvent],
+        statusRow: StatusRow?, highWater: Int64
+    ) throws -> AgentProjectionState {
+        var state = AgentProjectionState(
+            sessionID: session, status: statusRow?.status, latestTurnID: statusRow?.latestTurnID,
+            itemCount: statusRow?.itemCount ?? 0, turnCount: statusRow?.turnCount ?? 0, highWater: highWater)
+        let rows = AgentProjection.rowsToLoad(
+            for: events, status: statusRow?.status, latestTurnID: statusRow?.latestTurnID)
+        let key = session.uuidString
+        for itemID in rows.itemIDs {
+            if let item = try db.first(
+                "SELECT \(Self.itemColumns) FROM agent_items WHERE session_id = ? AND item_id = ?",
+                [.text(key), .text(itemID)], decodeItem) {
+                state.items[itemID] = item
+            }
+        }
+        for turnID in rows.turnIDs {
+            if let turn = try readTurn(db, session, turnID) { state.turns[turnID] = turn }
+            try db.query("""
+                SELECT \(Self.itemColumns) FROM agent_items
+                WHERE session_id = ? AND turn_id = ? AND status IN ('pending', 'running', 'waiting')
+                """, [.text(key), .text(turnID)]) { row in
+                let item = try decodeItem(row)
+                state.items[item.item.itemID] = item
+            }
+        }
+        for requestID in rows.requestIDs {
+            if let request = try db.first("""
+                SELECT payload_json, created_session_seq, updated_session_seq
+                FROM agent_runtime_requests WHERE session_id = ? AND request_id = ?
+                """, [.text(key), .text(requestID)], { try decodeRequest($0, from: 0) }) {
+                state.requests[requestID] = request
+            }
+        }
+        for request in try readPendingRequests(db, session) {
+            state.requests[request.request.requestID] = request
+        }
+        return state
+    }
+
+    private func writeProjections(_ db: SQLiteConnection, state: AgentProjectionState, storedAt: Date) throws {
+        let key = state.sessionID.uuidString
+        for itemID in state.changes.itemIDs.sorted() {
+            guard let row = state.items[itemID] else { continue }
+            let item = row.item
+            try db.run("""
+                INSERT INTO agent_items
+                    (session_id, item_id, turn_id, thread_id, parent_item_id, kind, status, ordinal,
+                     created_session_seq, updated_session_seq, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id, item_id) DO UPDATE SET
+                    turn_id = excluded.turn_id, thread_id = excluded.thread_id,
+                    parent_item_id = excluded.parent_item_id, kind = excluded.kind,
+                    status = excluded.status, updated_session_seq = excluded.updated_session_seq,
+                    payload_json = excluded.payload_json
+                """, [
+                    .text(key), .text(item.itemID), .text(item.turnID), .text(row.threadID),
+                    .text(item.parentItemID), .text(item.kind.rawValue), .text(item.status.rawValue),
+                    .int(row.ordinal), .int(row.createdSessionSeq), .int(row.updatedSessionSeq),
+                    .text(try encode(item)),
+                ])
+        }
+        for turnID in state.changes.turnIDs.sorted() {
+            guard let turn = state.turns[turnID] else { continue }
+            try db.run("""
+                INSERT INTO agent_turns
+                    (session_id, turn_id, status, ordinal, started_at, ended_at, failure_class,
+                     total_input_tokens, output_tokens, cost_usd, created_session_seq,
+                     updated_session_seq, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id, turn_id) DO UPDATE SET
+                    status = excluded.status, started_at = excluded.started_at,
+                    ended_at = excluded.ended_at, failure_class = excluded.failure_class,
+                    total_input_tokens = excluded.total_input_tokens,
+                    output_tokens = excluded.output_tokens, cost_usd = excluded.cost_usd,
+                    updated_session_seq = excluded.updated_session_seq,
+                    payload_json = excluded.payload_json
+                """, [
+                    .text(key), .text(turn.turnID), .text(turn.status.rawValue), .int(turn.ordinal),
+                    .text(turn.startedAt), .text(turn.endedAt), .text(turn.failure?.failureClass.rawValue),
+                    .int(turn.usage?.totalInputTokens), .int(turn.usage?.outputTokens),
+                    .double(turn.costUSD), .int(turn.createdSessionSeq), .int(turn.updatedSessionSeq),
+                    .text(try encode(turn)),
+                ])
+        }
+        for requestID in state.changes.requestIDs.sorted() {
+            guard let row = state.requests[requestID] else { continue }
+            let request = row.request
+            try db.run("""
+                INSERT INTO agent_runtime_requests
+                    (session_id, request_id, turn_id, item_id, kind, status, response_capability,
+                     created_at, resolved_at, created_session_seq, updated_session_seq, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id, request_id) DO UPDATE SET
+                    turn_id = excluded.turn_id, item_id = excluded.item_id, kind = excluded.kind,
+                    status = excluded.status, response_capability = excluded.response_capability,
+                    created_at = excluded.created_at, resolved_at = excluded.resolved_at,
+                    updated_session_seq = excluded.updated_session_seq,
+                    payload_json = excluded.payload_json
+                """, [
+                    .text(key), .text(request.requestID), .text(request.turnID), .text(request.itemID),
+                    .text(request.kind.rawValue), .text(request.status.rawValue),
+                    .text(request.responseCapability.type.rawValue), .text(request.createdAt),
+                    .text(request.resolvedAt), .int(row.createdSessionSeq), .int(row.updatedSessionSeq),
+                    .text(try encode(request)),
+                ])
+        }
+        try db.run("""
+            INSERT INTO agent_session_status
+                (session_id, run_status, active_turn_id, latest_turn_id, item_count, turn_count,
+                 updated_session_seq, payload_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                run_status = excluded.run_status, active_turn_id = excluded.active_turn_id,
+                latest_turn_id = excluded.latest_turn_id, item_count = excluded.item_count,
+                turn_count = excluded.turn_count, updated_session_seq = excluded.updated_session_seq,
+                payload_json = excluded.payload_json
+            """, [
+                .text(key), .text(state.status.runStatus?.rawValue), .text(state.status.activeTurnID),
+                .text(state.latestTurnID), .int(state.itemCount), .int(state.turnCount),
+                .int(state.highWater), .text(try encode(state.status)),
+            ])
+    }
+
+    // MARK: - Row readers
+
+    private struct StatusRow {
+        var status: AgentSessionStatus
+        var latestTurnID: String?
+        var itemCount: Int64
+        var turnCount: Int64
+    }
+
+    private static let itemColumns =
+        "thread_id, ordinal, created_session_seq, updated_session_seq, item_id, payload_json"
+
+    private func decodeItem(_ row: SQLiteRow) throws -> AgentItemProjection {
+        AgentItemProjection(
+            item: try decode(AgentRuntimeItem.self, row.text(5)),
+            threadID: row.text(0), ordinal: row.int(1),
+            createdSessionSeq: row.int(2), updatedSessionSeq: row.int(3))
+    }
+
+    private func decodeRequest(_ row: SQLiteRow, from column: Int32) throws -> AgentRequestProjection {
+        AgentRequestProjection(
+            request: try decode(AgentRuntimeRequest.self, row.text(column)),
+            createdSessionSeq: row.int(column + 1), updatedSessionSeq: row.int(column + 2))
+    }
+
+    private func readTurn(_ db: SQLiteConnection, _ session: UUID, _ turnID: String) throws -> AgentTurnProjection? {
+        try db.first(
+            "SELECT payload_json FROM agent_turns WHERE session_id = ? AND turn_id = ?",
+            [.text(session.uuidString), .text(turnID)]) { try decode(AgentTurnProjection.self, $0.text(0)) }
+    }
+
+    private func readStatus(_ db: SQLiteConnection, _ session: UUID) throws -> StatusRow? {
+        try db.first("""
+            SELECT payload_json, latest_turn_id, item_count, turn_count
+            FROM agent_session_status WHERE session_id = ?
+            """, [.text(session.uuidString)]) { row in
+            StatusRow(
+                status: try decode(AgentSessionStatus.self, row.text(0)),
+                latestTurnID: row.optionalText(1), itemCount: row.int(2), turnCount: row.int(3))
+        }
+    }
+
+    private func readStatusRows(_ db: SQLiteConnection) throws -> [AgentStoredStatusRow] {
+        var rows: [AgentStoredStatusRow] = []
+        try db.query("""
+            SELECT s.payload_json, COALESCE(m.high_water, 0), COALESCE(m.pruned_through, 0)
+            FROM agent_session_status s LEFT JOIN agent_streams m ON m.session_id = s.session_id
+            ORDER BY s.session_id
+            """) { row in
+            rows.append(AgentStoredStatusRow(
+                status: try decode(AgentSessionStatus.self, row.text(0)),
+                highWater: row.int(1), prunedThrough: row.int(2)))
+        }
+        return rows
+    }
+
+    private func readPendingRequests(_ db: SQLiteConnection, _ session: UUID) throws -> [AgentRequestProjection] {
+        var requests: [AgentRequestProjection] = []
+        try db.query("""
+            SELECT payload_json, created_session_seq, updated_session_seq
+            FROM agent_runtime_requests WHERE session_id = ? AND status = 'pending'
+            """, [.text(session.uuidString)]) { row in
+            requests.append(try decodeRequest(row, from: 0))
+        }
+        return AgentProjection.orderedPending(requests)
+    }
+
+    private func readStream(_ db: SQLiteConnection, _ session: UUID) throws -> (highWater: Int64, prunedThrough: Int64) {
+        try db.first(
+            "SELECT high_water, pruned_through FROM agent_streams WHERE session_id = ?",
+            [.text(session.uuidString)]) { ($0.int(0), $0.int(1)) } ?? (0, 0)
+    }
+
+    private func readReceipt(_ db: SQLiteConnection, _ commandID: String) throws -> AgentCommandReceipt? {
+        try db.first("""
+            SELECT session_id, command_type, accepted_at, result_session_seq, status, error
+            FROM agent_command_receipts WHERE command_id = ?
+            """, [.text(commandID)]) { row in
+            guard let session = UUID(uuidString: row.text(0)),
+                  let status = AgentCommandReceiptStatus(rawValue: row.text(4)) else {
+                throw AgentEventStoreError.corruptRow("receipt \(commandID)")
+            }
+            return AgentCommandReceipt(
+                commandID: commandID, sessionID: session, commandType: row.text(1),
+                acceptedAt: Date(timeIntervalSince1970: row.double(2)),
+                resultSessionSeq: row.optionalInt(3), status: status, error: row.optionalText(5))
+        }
+    }
+
+    private func isStored(_ db: SQLiteConnection, _ eventID: String) throws -> Bool {
+        try db.first("SELECT 1 FROM agent_events WHERE event_id = ?", [.text(eventID)]) { _ in true } ?? false
+    }
+
+    private func knownSessions(_ db: SQLiteConnection) throws -> [UUID] {
+        var sessions: Set<UUID> = []
+        try db.query("""
+            SELECT session_id FROM agent_streams
+            UNION SELECT session_id FROM agent_session_status
+            UNION SELECT session_id FROM agent_command_receipts
+            UNION SELECT session_id FROM agent_runner_cursors
+            """) { row in
+            if let id = UUID(uuidString: row.text(0)) { sessions.insert(id) }
+        }
+        return sessions.sorted { $0.uuidString < $1.uuidString }
+    }
+
+    private func deleteSession(_ db: SQLiteConnection, _ session: UUID) throws {
+        try db.transaction(immediate: true) {
+            for table in Self.sessionTables {
+                try db.run("DELETE FROM \(table) WHERE session_id = ?", [.text(session.uuidString)])
+            }
+        }
+    }
+
+    /// Every table with a `session_id` column. Constants of the build, never
+    /// outside input.
+    private static let sessionTables = [
+        "agent_events", "agent_command_receipts", "agent_items", "agent_turns",
+        "agent_runtime_requests", "agent_session_status", "agent_streams", "agent_runner_cursors",
+    ]
+
+    /// Test support: a raw query on the store's own connection, every value
+    /// as text (NULL as an empty string).
+    func rawRowsForTests(_ sql: String) throws -> [[String]] {
+        try withDB { db in
+            var rows: [[String]] = []
+            try db.query(sql) { row in
+                rows.append((0..<row.columnCount).map { row.text($0) })
+            }
+            return rows
+        }
+    }
+
+    // MARK: - Coding
+
+    private func withDB<T>(_ body: (SQLiteConnection) throws -> T) throws -> T {
+        guard let db else { throw AgentEventStoreError.closed }
+        do {
+            return try body(db)
+        } catch let error as SQLiteError {
+            throw AgentEventStoreError.sqlite(error)
+        }
+    }
+
+    private func encode<T: Encodable>(_ value: T) throws -> String {
+        do {
+            return String(decoding: try encoder.encode(value), as: UTF8.self)
+        } catch {
+            throw AgentEventStoreError.corruptRow("cannot encode \(T.self): \(error)")
+        }
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+        do {
+            return try decoder.decode(type, from: Data(json.utf8))
+        } catch {
+            throw AgentEventStoreError.corruptRow("cannot decode \(T.self): \(error)")
+        }
+    }
+
+    /// The event's `payload`, as JSON.
+    private func encodePayload(_ body: AgentRuntimeEventBody) throws -> String {
+        switch body {
+        case .sessionStarted(let payload): try encode(payload)
+        case .sessionEnded(let payload): try encode(payload)
+        case .turnStarted(let payload): try encode(payload)
+        case .turnCompleted(let payload): try encode(payload)
+        case .itemUpserted(let payload): try encode(payload)
+        case .itemDelta(let payload): try encode(payload)
+        case .requestOpened(let payload): try encode(payload)
+        case .requestResolved(let payload): try encode(payload)
+        case .usageUpdated(let payload): try encode(payload)
+        case .notice(let payload): try encode(payload)
+        case .unknown(_, let raw): try encode(raw)
+        }
+    }
+
+    /// Rebuilds a stored event from its row (`seq, session_seq, runner_seq,
+    /// type, v, occurred_at, payload_json`) through the contract's own decoder.
+    private func decodeEvent(_ row: SQLiteRow, session: UUID) throws -> AgentRuntimeEvent {
+        var json = "{\"v\":\(row.int(4)),\"session_id\":\"\(session.uuidString)\""
+        json += ",\"seq\":\(row.int(0)),\"session_seq\":\(row.int(1))"
+        if let runnerSeq = row.optionalInt(2) { json += ",\"runner_seq\":\(runnerSeq)" }
+        json += ",\"at\":\(try encode(row.text(5))),\"type\":\(try encode(row.text(3)))"
+        json += ",\"payload\":\(row.text(6))}"
+        return try decode(AgentRuntimeEvent.self, json)
+    }
+
+    /// The turn and item an event is about, for the log's indexed columns.
+    private static func refs(of body: AgentRuntimeEventBody) -> (turnID: String?, itemID: String?) {
+        switch body {
+        case .turnStarted(let p): (p.turnID, p.userItemID)
+        case .turnCompleted(let p): (p.turnID, nil)
+        case .itemUpserted(let p): (p.turnID, p.itemID)
+        case .itemDelta(let p): (p.turnID, p.itemID)
+        case .requestOpened(let p), .requestResolved(let p): (p.turnID, p.itemID)
+        case .usageUpdated(let p): (p.turnID, nil)
+        case .notice(let p): (p.turnID, nil)
+        case .sessionStarted, .sessionEnded, .unknown: (nil, nil)
+        }
+    }
+}

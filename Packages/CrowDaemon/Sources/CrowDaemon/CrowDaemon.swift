@@ -447,6 +447,15 @@ public enum CrowDaemon {
         rebuildScorecard = nil
         #endif
 
+        // The SDK runtime's event store (CROW-1619), beside store.json. Opened
+        // only when the runtime is on or an earlier run left the file; pruned
+        // now and every 10 minutes, keeping only sessions store.json still has.
+        let agentEventStore = AgentEventStoreHost.start(
+            directory: storeDirectory,
+            sdkRuntimeEnabled: ConfigStore.loadConfig(devRoot: options.devRoot)?.sdkRuntime.enabled ?? false,
+            liveSessionIDs: { Set(store.data.sessions.map(\.id)) },
+            log: { log($0) })
+
         // Write-actions that mutate session state run locally on the daemon's
         // own SessionService / store — the sole authority (ADR 0007).
 
@@ -856,6 +865,9 @@ public enum CrowDaemon {
         log("HTTP/WS listening on http://\(options.host):\(options.httpPort) (terminal at /)")
         try await app.runService()
         await agentSDKSpike?.stopAll()
+        // Close the event store's SQLite handle before we exit or re-exec, like
+        // telemetry.db below: the re-exec'd image opens the same file.
+        await agentEventStore?.stop()
         #if canImport(Network)
         // Close the OTLP listener and the SQLite handle before we exit or re-exec —
         // the re-exec'd image binds the same port and opens the same db file (#772).

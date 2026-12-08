@@ -1,0 +1,387 @@
+import Foundation
+import Testing
+@testable import CrowCore
+
+/// The projection reducer (CROW-1619): #1613's golden scenarios replayed
+/// through `AgentProjection.apply`, and the status-row rules, with no
+/// database.
+@Suite struct AgentProjectionTests {
+    static let session = UUID(uuidString: "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21")!
+
+    static func events(_ name: String) throws -> [AgentRuntimeEvent] {
+        try AgentRuntimeContractTests.events(name)
+    }
+
+    /// The state after the first `count` events of `name` (all by default).
+    static func replay(_ name: String, first count: Int? = nil) throws -> AgentProjectionState {
+        var state = AgentProjectionState(sessionID: session)
+        let events = try events(name)
+        AgentProjection.apply(Array(events.prefix(count ?? events.count)), to: &state)
+        return state
+    }
+
+    // MARK: - Every scenario
+
+    @Test(arguments: AgentRuntimeContractTests.scenarios)
+    func everyScenarioProjectsEveryItemTurnAndRequest(_ name: String) throws {
+        let events = try Self.events(name)
+        let state = try Self.replay(name)
+
+        // One sequence per event (a stored event keeps its own), and ordinals
+        // dense from 1 in first-seen order.
+        #expect(state.highWater == Self.expectedHighWater(events))
+        #expect(state.orderedItems.map(\.ordinal) == (0..<state.items.count).map { Int64($0 + 1) })
+        var firstSeen: [String] = []
+        var lastSnapshot: [String: AgentRuntimeItem] = [:]
+        var turns: Set<String> = []
+        var lastRequest: [String: AgentRuntimeRequest] = [:]
+        for event in events {
+            switch event.body {
+            case .itemUpserted(let item):
+                if !firstSeen.contains(item.itemID) { firstSeen.append(item.itemID) }
+                lastSnapshot[item.itemID] = item
+            case .itemDelta(let delta):
+                if !firstSeen.contains(delta.itemID) { firstSeen.append(delta.itemID) }
+            case .turnStarted(let turn): turns.insert(turn.turnID)
+            case .turnCompleted(let turn): turns.insert(turn.turnID)
+            case .requestOpened(let request), .requestResolved(let request):
+                lastRequest[request.requestID] = request
+            default: break
+            }
+        }
+        #expect(state.orderedItems.map(\.item.itemID) == firstSeen)
+        // Every item ends as its latest snapshot (deltas only fill in between).
+        for (id, snapshot) in lastSnapshot {
+            #expect(state.items[id]?.item == snapshot, "item \(id)")
+        }
+        #expect(Set(state.turns.keys) == turns)
+        #expect(state.turnCount == Int64(turns.count))
+        #expect(state.requests.mapValues(\.request) == lastRequest)
+        // Every scenario ends with no turn running and nothing open.
+        #expect(state.status.activeTurnID == nil)
+        #expect(state.status.pendingRequest == nil)
+        #expect(state.status.runningSubagents == 0)
+        #expect(state.status.doingNow == nil)
+    }
+
+    /// The rule: an event's `session_seq` if it has one, else one past the
+    /// highest so far.
+    static func expectedHighWater(_ events: [AgentRuntimeEvent]) -> Int64 {
+        events.reduce(Int64(0)) { highWater, event in max(highWater, event.sessionSeq ?? highWater + 1) }
+    }
+
+    @Test func allScenariosInOneSessionKeepOneOrderAndCountEveryTurn() throws {
+        var state = AgentProjectionState(sessionID: Self.session)
+        var all: [AgentRuntimeEvent] = []
+        for name in AgentRuntimeContractTests.scenarios {
+            let events = try Self.events(name)
+            all += events
+            AgentProjection.apply(events, to: &state)
+        }
+        #expect(state.highWater == Self.expectedHighWater(all))
+        #expect(state.orderedItems.map(\.ordinal) == (0..<state.items.count).map { Int64($0 + 1) })
+        #expect(state.turnCount == Int64(state.turns.count))
+        #expect(state.turns.values.allSatisfy { $0.status.isTerminal })
+        // The last scenario with a turn ran last: its turn is the latest.
+        #expect(state.status.runStatus == .completed)
+    }
+
+    // MARK: - Scenarios
+
+    @Test func textOnlyTurn() throws {
+        let state = try Self.replay("text-only-turn")
+        let items = state.orderedItems
+        #expect(items.map(\.item.kind) == [.userMessage, .assistantMessage])
+        #expect(items[1].item.text?.hasPrefix("ADR 0001 makes tmux the only terminal backend.") == true)
+        #expect(items[1].createdSessionSeq == 4)  // the first delta started it
+        #expect(items[1].updatedSessionSeq == 7)  // the snapshot replaced it
+        #expect(items.allSatisfy { $0.threadID == AgentProjection.mainThreadID })
+
+        let turn = try #require(state.turns["turn:claude:6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"])
+        #expect(turn.status == .completed)
+        #expect(turn.ordinal == 1)
+        #expect(turn.startedAt == "2026-12-08T19:20:00.750Z")
+        #expect(turn.endedAt == "2026-12-08T19:20:01.780Z")
+        #expect(turn.durationMs == 2140)
+        #expect(turn.costUSD == 0.0312)
+        #expect(turn.usage?.totalInputTokens != nil)
+        #expect(turn.context == AgentRuntimeContextUsage(usedTokens: 18234, windowTokens: 200000))
+        #expect(turn.userItemID == items[0].item.itemID)
+
+        #expect(state.status == AgentSessionStatus(
+            sessionID: Self.session, runStatus: .completed,
+            activityStartedAt: "2026-12-08T19:20:00.250Z",
+            latestTurnCompletedAt: "2026-12-08T19:20:01.780Z"))
+    }
+
+    @Test func streamingTextReadsWritingUntilItsSnapshot() throws {
+        let state = try Self.replay("text-only-turn", first: 5)
+        let message = try #require(state.items["item:claude:msg_01TextOnlyA1#0"])
+        #expect(message.item.kind == .assistantMessage)
+        #expect(message.item.status == .running)
+        #expect(message.item.text == "ADR 0001 makes tmux the only terminal backend.")
+        #expect(message.item.startedAt == "2026-12-08T19:20:00.830Z")
+        #expect(state.status.runStatus == .running)
+        #expect(state.status.activeTurnID == "turn:claude:6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
+        #expect(state.status.doingNow == "Writing")
+    }
+
+    @Test func thinkingThenBashThenASteer() throws {
+        #expect(try Self.replay("thinking-and-bash", first: 4).status.doingNow == "Thinking")
+        let running = try Self.replay("thinking-and-bash", first: 10)
+        // The steered message waits as `pending`; the command is still what runs.
+        #expect(running.items["item:claude:0a1b2c3d-1111-4a6b-8c7d-0000000000a2"]?.item.status == .pending)
+        #expect(running.status.doingNow == "Running swift")
+
+        let state = try Self.replay("thinking-and-bash")
+        #expect(state.orderedItems.map(\.item.kind) == [
+            .userMessage, .reasoning, .assistantMessage, .toolCall, .userMessage, .assistantMessage,
+        ])
+        #expect(state.items["item:claude:msg_01ThinkBash1#0"]?.item.kind == .reasoning)
+        #expect(state.items["item:claude:msg_01ThinkBash1#1"]?.item.kind == .assistantMessage)
+        #expect(state.status.runStatus == .completed)
+    }
+
+    @Test func editNamesTheFileOnly() throws {
+        let state = try Self.replay("edit-tool", first: 4)
+        #expect(state.status.doingNow == "Editing AppConfig.swift")
+    }
+
+    @Test func todoListDrivesDoingNowBetweenTools() throws {
+        #expect(try Self.replay("todo-list", first: 4).status.doingNow == "Updating the task list")
+        #expect(try Self.replay("todo-list", first: 6).status.doingNow == "Adding the contract types")
+        #expect(try Self.replay("todo-list", first: 9).status.doingNow == "Adding the fixtures")
+        let state = try Self.replay("todo-list")
+        let list = try #require(state.items["item:claude:toolu_01TodoFirst1#todo_list"])
+        #expect(list.item.kind == .todoList)
+        #expect(list.item.todos?.map(\.status) == [.completed, .inProgress, .pending])
+        #expect(list.createdSessionSeq == 6)
+        #expect(list.updatedSessionSeq == 9)
+    }
+
+    @Test func subagentCountsWhileItsTaskRuns() throws {
+        let launched = try Self.replay("subagent", first: 5)
+        #expect(launched.status.runningSubagents == 1)
+        #expect(launched.status.doingNow == "Running 1 subagent")
+        let child = try #require(launched.items["item:claude:toolu_01ChildGrep1"])
+        #expect(child.threadID == "item:claude:toolu_01TaskLaunch1")
+        #expect(child.item.parentItemID == "item:claude:toolu_01TaskLaunch1")
+
+        let childText = try Self.replay("subagent", first: 8).items["item:claude:msg_01ChildText1#0"]
+        #expect(childText?.threadID == "item:claude:toolu_01TaskLaunch1")
+        #expect(childText?.item.text == "Two files read it: AppState.swift defines it, EngineHookRPCHandlers.swift applies transitions.")
+
+        let done = try Self.replay("subagent", first: 10)
+        #expect(done.status.runningSubagents == 0)
+        #expect(done.status.doingNow == "Working")
+        #expect(try Self.replay("subagent").status.runningSubagents == 0)
+    }
+
+    @Test func approvalWaitsThenRuns() throws {
+        let turnID = "turn:claude:0a1b2c3d-5555-4a6b-8c7d-000000000006"
+        let waiting = try Self.replay("approval-always-allow", first: 5)
+        #expect(waiting.status.runStatus == .waiting)
+        #expect(waiting.turns[turnID]?.status == .waiting)
+        #expect(waiting.status.pendingRequest == AgentPendingRequestSummary(
+            requestID: "request:claude:toolu_01ApproveGit1", kind: .command, toolName: "Bash",
+            createdAt: "2026-12-08T19:25:01.000Z", responseCapability: .live(supportsFeedback: true)))
+        #expect(waiting.status.doingNow == "Waiting for approval: Bash")
+        #expect(waiting.status.activityStartedAt == "2026-12-08T19:25:00.250Z")
+
+        let resolved = try Self.replay("approval-always-allow", first: 6)
+        #expect(resolved.status.runStatus == .running)
+        #expect(resolved.turns[turnID]?.status == .running)
+        #expect(resolved.status.pendingRequest == nil)
+        #expect(resolved.requests["request:claude:toolu_01ApproveGit1"]?.request.decision == .acceptForSession)
+        #expect(resolved.requests["request:claude:toolu_01ApproveGit1"]?.createdSessionSeq == 5)
+        #expect(resolved.requests["request:claude:toolu_01ApproveGit1"]?.updatedSessionSeq == 6)
+
+        #expect(try Self.replay("approval-always-allow", first: 8).status.doingNow == "Working")
+        #expect(try Self.replay("approval-always-allow").status.runStatus == .completed)
+    }
+
+    @Test func questionAfterRestartStaysOpenUntilAnsweredByMessage() throws {
+        let asked = try Self.replay("question-after-restart", first: 5)
+        #expect(asked.status.runStatus == .waiting)
+        #expect(asked.status.pendingRequest?.kind == .userInput)
+        #expect(asked.status.doingNow == "Waiting for your answer")
+
+        // crowd closed the cut turn as failed and re-opened the question as
+        // answerable by message.
+        let reopened = try Self.replay("question-after-restart", first: 9)
+        #expect(reopened.status.activeTurnID == nil)
+        #expect(reopened.status.runStatus == .failed)
+        #expect(reopened.status.lastErrorClass == .transportError)
+        #expect(reopened.status.lastError == "The runner exited during the turn.")
+        #expect(reopened.status.pendingRequest?.responseCapability == .message)
+        #expect(reopened.status.doingNow == "Waiting for your answer")
+        #expect(reopened.turns["turn:claude:0a1b2c3d-6666-4a6b-8c7d-000000000007"]?.failure?.failureClass == .transportError)
+
+        let answered = try Self.replay("question-after-restart", first: 12)
+        #expect(answered.status.pendingRequest == nil)
+
+        let state = try Self.replay("question-after-restart")
+        #expect(state.status.runStatus == .completed)
+        #expect(state.status.lastErrorClass == nil)
+        #expect(state.status.lastError == nil)
+        #expect(state.status.activityStartedAt == "2026-12-08T19:26:36.500Z")
+        #expect(state.turnCount == 2)
+        #expect(state.latestTurnID == "turn:claude:0a1b2c3d-7777-4a6b-8c7d-000000000008")
+    }
+
+    @Test func interruptedTurnKeepsNoError() throws {
+        #expect(try Self.replay("interrupted-turn", first: 4).status.doingNow == "Running make")
+        let state = try Self.replay("interrupted-turn")
+        #expect(state.status.runStatus == .interrupted)
+        #expect(state.status.lastErrorClass == nil)
+        #expect(state.status.latestTurnCompletedAt == "2026-12-08T19:27:13.500Z")
+        #expect(state.items["item:claude:toolu_01Interrupt1"]?.item.status == .interrupted)
+    }
+
+    @Test func usageLimitFailureRecordsTheResetTime() throws {
+        let state = try Self.replay("usage-limit-failure")
+        #expect(state.status.runStatus == .failed)
+        #expect(state.status.lastErrorClass == .usageLimit)
+        #expect(state.status.lastError == "Claude usage limit reached. Your limit resets at 21:00 UTC.")
+        #expect(state.status.lastErrorResetAt == "2026-12-08T21:00:00.000Z")
+        let turn = try #require(state.turns["turn:claude:0a1b2c3d-9999-4a6b-8c7d-000000000010"])
+        #expect(turn.failure?.code == "rate_limit_error")
+    }
+
+    @Test func imagesAndTruncationFlagsAreKept() throws {
+        let images = try Self.replay("image-message").items["item:claude:0a1b2c3d-aaaa-4a6b-8c7d-000000000011"]
+        #expect(images?.item.images?.first?.mediaType == "image/png")
+        let cut = try Self.replay("truncated-tool")
+        #expect(cut.items["item:claude:toolu_01CapWrite1"]?.item.inputTruncated == true)
+        #expect(cut.items["item:claude:toolu_01CapCat1"]?.item.outputTruncated == true)
+    }
+
+    @Test func unknownEventsChangeNothingButTheSequence() throws {
+        let state = try Self.replay("unknown-event")
+        #expect(state.highWater == 43)  // the fixture's events carry a store's sequences
+        #expect(state.items.count == 1)
+        #expect(state.turns.isEmpty)
+        #expect(state.status.runStatus == nil)
+    }
+
+    // MARK: - Rules
+
+    static func event(_ body: AgentRuntimeEventBody, at: String = "2026-12-08T20:00:00.000Z", session: UUID = session, v: Int = 1) -> AgentRuntimeEvent {
+        AgentRuntimeEvent(v: v, sessionID: session, at: at, body: body)
+    }
+
+    static func request(
+        _ id: String, kind: AgentRequestKind, createdAt: String, turn: String = "turn:t1",
+        status: AgentRequestStatus = .pending
+    ) -> AgentRuntimeEventBody {
+        .requestOpened(AgentRuntimeRequest(
+            requestID: id, turnID: turn, kind: kind, status: status,
+            responseCapability: .live(supportsFeedback: nil), createdAt: createdAt, toolName: "Tool-\(id)"))
+    }
+
+    @Test func approvalsComeBeforeQuestionsAndNewerBeforeOlder() {
+        var state = AgentProjectionState(sessionID: Self.session)
+        AgentProjection.apply([
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:t1", status: .running))),
+            Self.event(Self.request("q-new", kind: .userInput, createdAt: "2026-12-08T20:00:09.000Z")),
+            Self.event(Self.request("a-old", kind: .command, createdAt: "2026-12-08T20:00:01.000Z")),
+            Self.event(Self.request("a-new", kind: .fileChange, createdAt: "2026-12-08T20:00:05.000Z")),
+        ], to: &state)
+        #expect(state.status.pendingRequest?.requestID == "a-new")
+        #expect(state.pendingRequests.map(\.requestID) == ["a-new", "a-old", "q-new"])
+        #expect(state.status.doingNow == "Waiting for approval: Tool-a-new")
+    }
+
+    @Test func aLateCompletionOfAnOlderTurnLeavesTheStatusAlone() {
+        var state = AgentProjectionState(sessionID: Self.session)
+        let usage = AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1)
+        AgentProjection.apply([
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:old", status: .running))),
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:new", status: .running))),
+            Self.event(.turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:old", status: .failed,
+                failure: AgentRuntimeFailure(failureClass: .providerError, message: "late"),
+                usage: usage, durationMs: 1)), at: "2026-12-08T20:00:09.000Z"),
+        ], to: &state)
+        #expect(state.turns["turn:old"]?.status == .failed)
+        #expect(state.status.activeTurnID == "turn:new")
+        #expect(state.status.runStatus == .running)
+        #expect(state.status.lastErrorClass == nil)
+        #expect(state.status.latestTurnCompletedAt == nil)
+    }
+
+    @Test func eventsOfAnotherSessionOrANewerVersionAreSkipped() {
+        var state = AgentProjectionState(sessionID: Self.session)
+        AgentProjection.apply([
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:x", status: .running)), session: UUID()),
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:y", status: .running)),
+                       v: AgentRuntimeProtocol.version + 1),
+        ], to: &state)
+        #expect(state.turns.isEmpty)
+        #expect(state.highWater == 0)
+        #expect(state.changes.isEmpty)
+    }
+
+    @Test func storedSequencesAreUsedAndChangesTracked() {
+        var state = AgentProjectionState(sessionID: Self.session, highWater: 40)
+        var event = Self.event(.itemDelta(AgentRuntimeItemDelta(
+            itemID: "item:a", turnID: "turn:t", stream: .thinking, text: "hm")))
+        event.sessionSeq = 41
+        AgentProjection.apply(event, to: &state)
+        #expect(state.highWater == 41)
+        #expect(state.items["item:a"]?.createdSessionSeq == 41)
+        #expect(state.items["item:a"]?.item.kind == .reasoning)
+        #expect(state.changes.itemIDs == ["item:a"])
+        #expect(state.changes.status)
+        // An unknown stream starts nothing.
+        AgentProjection.apply(Self.event(.itemDelta(AgentRuntimeItemDelta(
+            itemID: "item:b", turnID: "turn:t", stream: .unknown("audio"), text: "x"))), to: &state)
+        #expect(state.items["item:b"] == nil)
+    }
+
+    @Test func rowsToLoadNameEveryRowTheEventsTouch() {
+        let status = AgentSessionStatus(sessionID: Self.session, activeTurnID: "turn:active")
+        let rows = AgentProjection.rowsToLoad(for: [
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:t", status: .running, userItemID: "item:user"))),
+            Self.event(.itemDelta(AgentRuntimeItemDelta(itemID: "item:d", turnID: "turn:d", stream: .text, text: "x"))),
+            Self.event(Self.request("r", kind: .command, createdAt: "x", turn: "turn:r")),
+        ], status: status, latestTurnID: "turn:latest")
+        #expect(rows.itemIDs == ["item:user", "item:d"])
+        #expect(rows.turnIDs == ["turn:active", "turn:latest", "turn:t", "turn:d", "turn:r"])
+        #expect(rows.requestIDs == ["r"])
+    }
+
+    @Test(arguments: [
+        ("swift test --package-path Packages/CrowCore", "swift"),
+        ("cd Packages/CrowCore && FOO=1 /usr/bin/swift build", "swift"),
+        ("sudo -n make install", "make"),
+        ("env GH_TOKEN=secret gh pr view 12", "gh"),
+        ("  npm  run test", "npm"),
+        ("cd somewhere", nil),
+    ] as [(String, String?)])
+    func programNameNeverShowsArguments(_ command: String, _ expected: String?) {
+        #expect(AgentProjection.programName(command) == expected)
+    }
+
+    @Test func doingNowNamesToolsWithoutTheirArguments() {
+        func line(_ name: String, _ kind: AgentToolKind, _ input: AgentRuntimeJSON?) -> String? {
+            var state = AgentProjectionState(sessionID: Self.session)
+            AgentProjection.apply([
+                Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:t", status: .running))),
+                Self.event(.itemUpserted(AgentRuntimeItem(
+                    itemID: "item:tool", turnID: "turn:t", kind: .toolCall, status: .running,
+                    toolName: name, toolKind: kind, input: input))),
+            ], to: &state)
+            return state.status.doingNow
+        }
+        #expect(line("Read", .fileRead, .object(["file_path": .string("/a/b/Notes.md")])) == "Reading Notes.md")
+        #expect(line("NotebookEdit", .fileChange, .object(["notebook_path": .string("/x/n.ipynb")])) == "Editing n.ipynb")
+        #expect(line("Grep", .search, nil) == "Searching")
+        #expect(line("WebFetch", .web, .object(["url": .string("https://example.com/a?token=1")])) == "Fetching example.com")
+        #expect(line("WebSearch", .web, nil) == "Searching the web")
+        #expect(line("mcp__corveil__search", .mcp, nil) == "corveil: search")
+        #expect(line("Frobnicate", .other, nil) == "Using Frobnicate")
+        let long = String(repeating: "x", count: 300)
+        #expect(line(long, .other, nil)?.count == AgentProjection.maxDoingNowLength)
+    }
+}

@@ -1,0 +1,613 @@
+import Foundation
+
+// The projections an SDK-runtime session's events fold into (CROW-1619,
+// ADR 0035): its items, turns, runtime requests and status row.
+//
+// The event store keeps these rows in SQLite and calls `AgentProjection.apply`
+// inside the transaction that stores the events, so the rows and the log
+// never disagree. The reducer itself is pure: it reads and writes only the
+// `AgentProjectionState` it is given, so it is tested without a database.
+
+/// One item as the projections keep it: its latest snapshot, where it sits
+/// in the session, and the events that created and last changed it.
+public struct AgentItemProjection: Sendable, Equatable, Codable {
+    /// The latest snapshot, with any `item.delta` text since applied.
+    public var item: AgentRuntimeItem
+    /// `main`, or the `item_id` of the `task` tool call whose subagent the
+    /// item belongs to.
+    public var threadID: String
+    /// The order the session first saw the item in, from 1. A reader sorts
+    /// by it; it never changes once given.
+    public var ordinal: Int64
+    public var createdSessionSeq: Int64
+    public var updatedSessionSeq: Int64
+
+    public init(
+        item: AgentRuntimeItem, threadID: String, ordinal: Int64,
+        createdSessionSeq: Int64, updatedSessionSeq: Int64
+    ) {
+        self.item = item
+        self.threadID = threadID
+        self.ordinal = ordinal
+        self.createdSessionSeq = createdSessionSeq
+        self.updatedSessionSeq = updatedSessionSeq
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case item
+        case threadID = "thread_id"
+        case ordinal
+        case createdSessionSeq = "created_session_seq"
+        case updatedSessionSeq = "updated_session_seq"
+    }
+}
+
+/// One turn as the projections keep it.
+public struct AgentTurnProjection: Sendable, Equatable, Codable {
+    public var turnID: String
+    /// What `turn.started` and `turn.completed` said, except that a running
+    /// turn reads `waiting` while one of its requests is pending.
+    public var status: AgentRunStatus
+    public var userItemID: String?
+    /// ISO-8601 in UTC: the `at` of the turn's `turn.started`.
+    public var startedAt: String?
+    /// ISO-8601 in UTC: the `at` of the turn's `turn.completed`.
+    public var endedAt: String?
+    public var failure: AgentRuntimeFailure?
+    public var usage: AgentRuntimeTurnUsage?
+    public var durationMs: Int?
+    public var costUSD: Double?
+    /// The latest context-window reading taken in this turn.
+    public var context: AgentRuntimeContextUsage?
+    /// The order the session first saw the turn in, from 1.
+    public var ordinal: Int64
+    public var createdSessionSeq: Int64
+    public var updatedSessionSeq: Int64
+
+    public init(
+        turnID: String, status: AgentRunStatus, userItemID: String? = nil,
+        startedAt: String? = nil, endedAt: String? = nil, failure: AgentRuntimeFailure? = nil,
+        usage: AgentRuntimeTurnUsage? = nil, durationMs: Int? = nil, costUSD: Double? = nil,
+        context: AgentRuntimeContextUsage? = nil, ordinal: Int64,
+        createdSessionSeq: Int64, updatedSessionSeq: Int64
+    ) {
+        self.turnID = turnID
+        self.status = status
+        self.userItemID = userItemID
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.failure = failure
+        self.usage = usage
+        self.durationMs = durationMs
+        self.costUSD = costUSD
+        self.context = context
+        self.ordinal = ordinal
+        self.createdSessionSeq = createdSessionSeq
+        self.updatedSessionSeq = updatedSessionSeq
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case turnID = "turn_id"
+        case status
+        case userItemID = "user_item_id"
+        case startedAt = "started_at"
+        case endedAt = "ended_at"
+        case failure
+        case usage
+        case durationMs = "duration_ms"
+        case costUSD = "cost_usd"
+        case context
+        case ordinal
+        case createdSessionSeq = "created_session_seq"
+        case updatedSessionSeq = "updated_session_seq"
+    }
+}
+
+/// One runtime request as the projections keep it: its latest snapshot.
+public struct AgentRequestProjection: Sendable, Equatable, Codable {
+    public var request: AgentRuntimeRequest
+    public var createdSessionSeq: Int64
+    public var updatedSessionSeq: Int64
+
+    public init(request: AgentRuntimeRequest, createdSessionSeq: Int64, updatedSessionSeq: Int64) {
+        self.request = request
+        self.createdSessionSeq = createdSessionSeq
+        self.updatedSessionSeq = updatedSessionSeq
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case request
+        case createdSessionSeq = "created_session_seq"
+        case updatedSessionSeq = "updated_session_seq"
+    }
+}
+
+/// Which rows an `apply` changed, so a store writes back only those.
+public struct AgentProjectionChanges: Sendable, Equatable {
+    public var itemIDs: Set<String> = []
+    public var turnIDs: Set<String> = []
+    public var requestIDs: Set<String> = []
+    /// The status row, or the session's counters beside it, changed.
+    public var status = false
+
+    public init() {}
+
+    public var isEmpty: Bool {
+        itemIDs.isEmpty && turnIDs.isEmpty && requestIDs.isEmpty && !status
+    }
+}
+
+/// What the reducer reads and writes for one session.
+///
+/// A store needn't hold a session's every row in memory. Before applying
+/// events it loads the status row and counters, and then
+/// `AgentProjection.rowsToLoad(for:status:latestTurnID:)` says which rows
+/// the events need: every row they name, every pending request of the
+/// session, and the open items of the active turn and of every turn they
+/// name. A row missing from the state is treated as new, so leaving out a
+/// row the events name gives it a new ordinal.
+public struct AgentProjectionState: Sendable, Equatable {
+    public var sessionID: UUID
+    public var status: AgentSessionStatus
+    /// The newest turn the session has seen.
+    public var latestTurnID: String?
+    /// How many items, and turns, have been given an ordinal.
+    public var itemCount: Int64
+    public var turnCount: Int64
+    /// The highest `session_seq` applied so far.
+    public var highWater: Int64
+    public var items: [String: AgentItemProjection]
+    public var turns: [String: AgentTurnProjection]
+    public var requests: [String: AgentRequestProjection]
+    /// What `apply` changed since the caller last reset this.
+    public var changes: AgentProjectionChanges
+
+    public init(
+        sessionID: UUID, status: AgentSessionStatus? = nil, latestTurnID: String? = nil,
+        itemCount: Int64 = 0, turnCount: Int64 = 0, highWater: Int64 = 0,
+        items: [String: AgentItemProjection] = [:], turns: [String: AgentTurnProjection] = [:],
+        requests: [String: AgentRequestProjection] = [:]
+    ) {
+        self.sessionID = sessionID
+        self.status = status ?? AgentSessionStatus(sessionID: sessionID)
+        self.latestTurnID = latestTurnID
+        self.itemCount = itemCount
+        self.turnCount = turnCount
+        self.highWater = highWater
+        self.items = items
+        self.turns = turns
+        self.requests = requests
+        self.changes = AgentProjectionChanges()
+    }
+
+    /// Items sorted by ordinal.
+    public var orderedItems: [AgentItemProjection] {
+        items.values.sorted { $0.ordinal < $1.ordinal }
+    }
+
+    /// Pending requests, the one the status row names first: approvals ahead
+    /// of questions, newer ahead of older.
+    public var pendingRequests: [AgentRuntimeRequest] {
+        AgentProjection.orderedPending(requests.values.filter { $0.request.status == .pending })
+            .map(\.request)
+    }
+}
+
+/// The ids of the rows a batch of events needs loaded before it is applied.
+public struct AgentProjectionRowsToLoad: Sendable, Equatable {
+    public var itemIDs: Set<String> = []
+    /// Turns to load, and whose open items to load.
+    public var turnIDs: Set<String> = []
+    public var requestIDs: Set<String> = []
+
+    public init() {}
+}
+
+/// The projection reducer: folds runtime events into items, turns, requests
+/// and the session status row.
+public enum AgentProjection {
+    /// The `threadID` of the main conversation's items.
+    public static let mainThreadID = "main"
+    /// The longest `doing_now` line.
+    public static let maxDoingNowLength = 120
+
+    /// Applies `events`, in order. Events of another session, and events
+    /// whose contract version is newer than this build, are skipped.
+    public static func apply(_ events: [AgentRuntimeEvent], to state: inout AgentProjectionState) {
+        for event in events {
+            apply(event, to: &state)
+        }
+    }
+
+    /// Applies one event. An event without a `session_seq` (one not stored
+    /// yet) is given the one after `state.highWater`.
+    public static func apply(_ event: AgentRuntimeEvent, to state: inout AgentProjectionState) {
+        guard event.sessionID == state.sessionID, !event.isNewerThanThisBuild else { return }
+        let seq = event.sessionSeq ?? state.highWater + 1
+        state.highWater = max(state.highWater, seq)
+
+        switch event.body {
+        case .itemUpserted(let item):
+            upsertItem(item, seq: seq, in: &state)
+        case .itemDelta(let delta):
+            applyDelta(delta, at: event.at, seq: seq, in: &state)
+        case .turnStarted(let started):
+            startTurn(started, at: event.at, seq: seq, in: &state)
+        case .turnCompleted(let completed):
+            completeTurn(completed, at: event.at, seq: seq, in: &state)
+        case .requestOpened(let request), .requestResolved(let request):
+            upsertRequest(request, seq: seq, in: &state)
+        case .usageUpdated(let update):
+            if let turnID = update.turnID, let context = update.context,
+               var turn = state.turns[turnID] {
+                turn.context = context
+                turn.updatedSessionSeq = seq
+                state.turns[turnID] = turn
+                state.changes.turnIDs.insert(turnID)
+            }
+        case .sessionStarted, .sessionEnded, .notice, .unknown:
+            // Nothing to project. crowd closes a turn a dead runner left
+            // open with explicit events of its own.
+            break
+        }
+        refreshStatus(&state)
+    }
+
+    /// The rows `events` need in the state before they are applied, beyond
+    /// the session's pending requests, which a store always loads.
+    public static func rowsToLoad(
+        for events: [AgentRuntimeEvent], status: AgentSessionStatus?, latestTurnID: String?
+    ) -> AgentProjectionRowsToLoad {
+        var rows = AgentProjectionRowsToLoad()
+        if let active = status?.activeTurnID { rows.turnIDs.insert(active) }
+        if let latestTurnID { rows.turnIDs.insert(latestTurnID) }
+        for event in events {
+            switch event.body {
+            case .itemUpserted(let item):
+                rows.itemIDs.insert(item.itemID)
+                rows.turnIDs.insert(item.turnID)
+            case .itemDelta(let delta):
+                rows.itemIDs.insert(delta.itemID)
+                rows.turnIDs.insert(delta.turnID)
+            case .turnStarted(let started):
+                rows.turnIDs.insert(started.turnID)
+                if let user = started.userItemID { rows.itemIDs.insert(user) }
+            case .turnCompleted(let completed):
+                rows.turnIDs.insert(completed.turnID)
+            case .requestOpened(let request), .requestResolved(let request):
+                rows.requestIDs.insert(request.requestID)
+                rows.turnIDs.insert(request.turnID)
+            case .usageUpdated(let update):
+                if let turnID = update.turnID { rows.turnIDs.insert(turnID) }
+            case .sessionStarted, .sessionEnded, .notice, .unknown:
+                break
+            }
+        }
+        return rows
+    }
+
+    /// True for an item status that is not final: the item may still change,
+    /// and status readers look at it.
+    public static func isOpen(_ status: AgentItemStatus) -> Bool {
+        switch status {
+        case .pending, .running, .waiting: true
+        default: false
+        }
+    }
+
+    // MARK: - Items
+
+    private static func upsertItem(_ item: AgentRuntimeItem, seq: Int64, in state: inout AgentProjectionState) {
+        let threadID = item.parentItemID ?? mainThreadID
+        if var row = state.items[item.itemID] {
+            row.item = item
+            row.threadID = threadID
+            row.updatedSessionSeq = seq
+            state.items[item.itemID] = row
+        } else {
+            state.itemCount += 1
+            state.items[item.itemID] = AgentItemProjection(
+                item: item, threadID: threadID, ordinal: state.itemCount,
+                createdSessionSeq: seq, updatedSessionSeq: seq)
+            state.changes.status = true
+        }
+        state.changes.itemIDs.insert(item.itemID)
+    }
+
+    private static func applyDelta(
+        _ delta: AgentRuntimeItemDelta, at: String, seq: Int64, in state: inout AgentProjectionState
+    ) {
+        let kind: AgentItemKind
+        switch delta.stream {
+        case .text: kind = .assistantMessage
+        case .thinking: kind = .reasoning
+        case .unknown: return
+        }
+        if var row = state.items[delta.itemID] {
+            row.item.text = (row.item.text ?? "") + delta.text
+            row.updatedSessionSeq = seq
+            state.items[delta.itemID] = row
+            state.changes.itemIDs.insert(delta.itemID)
+            return
+        }
+        // A delta ahead of the item's first snapshot starts the item.
+        let item = AgentRuntimeItem(
+            itemID: delta.itemID, turnID: delta.turnID, parentItemID: delta.parentItemID,
+            kind: kind, status: .running, startedAt: at, text: delta.text)
+        upsertItem(item, seq: seq, in: &state)
+    }
+
+    // MARK: - Turns
+
+    private static func turnRow(
+        _ turnID: String, status: AgentRunStatus, seq: Int64, in state: inout AgentProjectionState
+    ) -> AgentTurnProjection {
+        if let row = state.turns[turnID] { return row }
+        state.turnCount += 1
+        state.latestTurnID = turnID
+        state.changes.status = true
+        return AgentTurnProjection(
+            turnID: turnID, status: status, ordinal: state.turnCount,
+            createdSessionSeq: seq, updatedSessionSeq: seq)
+    }
+
+    private static func startTurn(
+        _ started: AgentRuntimeTurnStarted, at: String, seq: Int64, in state: inout AgentProjectionState
+    ) {
+        var turn = turnRow(started.turnID, status: started.status, seq: seq, in: &state)
+        turn.status = started.status
+        turn.userItemID = started.userItemID ?? turn.userItemID
+        turn.startedAt = turn.startedAt ?? at
+        turn.updatedSessionSeq = seq
+        state.turns[started.turnID] = turn
+        state.changes.turnIDs.insert(started.turnID)
+
+        guard !started.status.isTerminal else { return }
+        if state.status.activeTurnID == nil {
+            // Idle to working: work began when the operator sent the
+            // message that opened the turn.
+            let sentAt = started.userItemID.flatMap { state.items[$0]?.item.startedAt }
+            state.status.activityStartedAt = sentAt ?? at
+        }
+        state.status.activeTurnID = started.turnID
+    }
+
+    private static func completeTurn(
+        _ completed: AgentRuntimeTurnCompleted, at: String, seq: Int64, in state: inout AgentProjectionState
+    ) {
+        var turn = turnRow(completed.turnID, status: completed.status, seq: seq, in: &state)
+        turn.status = completed.status
+        turn.endedAt = at
+        turn.failure = completed.failure
+        turn.usage = completed.usage
+        turn.durationMs = completed.durationMs
+        turn.costUSD = completed.costUSD
+        turn.updatedSessionSeq = seq
+        state.turns[completed.turnID] = turn
+        state.changes.turnIDs.insert(completed.turnID)
+
+        let wasActive = state.status.activeTurnID == completed.turnID
+        if wasActive { state.status.activeTurnID = nil }
+        // A late completion of an older turn changes that turn's row, not
+        // what the status row says about the latest one.
+        guard wasActive || completed.turnID == state.latestTurnID else { return }
+        state.status.latestTurnCompletedAt = at
+        switch completed.status {
+        case .completed:
+            state.status.lastErrorClass = nil
+            state.status.lastError = nil
+            state.status.lastErrorResetAt = nil
+        case .failed:
+            state.status.lastErrorClass = completed.failure?.failureClass ?? .unclassified
+            state.status.lastError = completed.failure?.message
+            state.status.lastErrorResetAt = completed.failure?.resetAt
+        default:
+            break
+        }
+    }
+
+    // MARK: - Requests
+
+    private static func upsertRequest(
+        _ request: AgentRuntimeRequest, seq: Int64, in state: inout AgentProjectionState
+    ) {
+        if var row = state.requests[request.requestID] {
+            row.request = request
+            row.updatedSessionSeq = seq
+            state.requests[request.requestID] = row
+        } else {
+            state.requests[request.requestID] = AgentRequestProjection(
+                request: request, createdSessionSeq: seq, updatedSessionSeq: seq)
+        }
+        state.changes.requestIDs.insert(request.requestID)
+    }
+
+    /// `requests` with the one a status row names first: approvals ahead of
+    /// questions, then newer ahead of older.
+    public static func orderedPending(_ requests: [AgentRequestProjection]) -> [AgentRequestProjection] {
+        requests.sorted { a, b in
+            if a.request.kind.isApproval != b.request.kind.isApproval { return a.request.kind.isApproval }
+            if a.request.createdAt != b.request.createdAt { return a.request.createdAt > b.request.createdAt }
+            return a.createdSessionSeq > b.createdSessionSeq
+        }
+    }
+
+    // MARK: - Status row
+
+    private static func refreshStatus(_ state: inout AgentProjectionState) {
+        let before = state.status
+        let activeID = state.status.activeTurnID
+
+        // A running turn waits while one of its requests is pending.
+        if let activeID, var turn = state.turns[activeID] {
+            let blocked = state.requests.values.contains {
+                $0.request.status == .pending && $0.request.turnID == activeID
+            }
+            if blocked, turn.status == .running {
+                turn.status = .waiting
+            } else if !blocked, turn.status == .waiting {
+                turn.status = .running
+            }
+            if turn != state.turns[activeID] {
+                state.turns[activeID] = turn
+                state.changes.turnIDs.insert(activeID)
+            }
+        }
+
+        var status = state.status
+        if let activeID, let turn = state.turns[activeID] {
+            status.runStatus = turn.status
+        } else if let latest = state.latestTurnID, let turn = state.turns[latest] {
+            status.runStatus = turn.status
+        }
+
+        let pending = orderedPending(state.requests.values.filter { $0.request.status == .pending })
+        status.pendingRequest = pending.first.map {
+            AgentPendingRequestSummary(
+                requestID: $0.request.requestID, kind: $0.request.kind,
+                toolName: $0.request.toolName, createdAt: $0.request.createdAt,
+                responseCapability: $0.request.responseCapability)
+        }
+
+        let activeItems = activeID.map { id in
+            state.items.values.filter { $0.item.turnID == id && isOpen($0.item.status) }
+        } ?? []
+        status.runningSubagents = activeItems.filter {
+            $0.item.kind == .toolCall && $0.item.toolKind == .task
+                && ($0.item.status == .running || $0.item.status == .waiting)
+        }.count
+
+        state.status = status
+        state.status.doingNow = doingNow(status: status, activeItems: activeItems, allItems: state.items)
+        if state.status != before { state.changes.status = true }
+    }
+
+    // MARK: - Doing now
+
+    /// A short line about what the session is doing now, or nil when it is
+    /// neither working nor waiting. Never a full command line, which can
+    /// hold secrets: a command is named by its program alone.
+    static func doingNow(
+        status: AgentSessionStatus, activeItems: [AgentItemProjection],
+        allItems: [String: AgentItemProjection]
+    ) -> String? {
+        if let pending = status.pendingRequest {
+            if pending.kind.isApproval {
+                return capped("Waiting for approval: \(pending.toolName ?? "a tool")")
+            }
+            return "Waiting for your answer"
+        }
+        guard status.activeTurnID != nil else { return nil }
+        if status.runningSubagents == 1 { return "Running 1 subagent" }
+        if status.runningSubagents > 1 { return "Running \(status.runningSubagents) subagents" }
+
+        let todo = inProgressTodo(in: allItems)
+        let current = activeItems
+            .filter {
+                $0.threadID == mainThreadID
+                    && ($0.item.status == .running || $0.item.status == .waiting)
+                    && [.toolCall, .assistantMessage, .reasoning].contains($0.item.kind)
+            }
+            .max { $0.ordinal < $1.ordinal }
+        if let current {
+            switch current.item.kind {
+            case .toolCall: return capped(toolLine(current.item, todo: todo))
+            case .reasoning: return "Thinking"
+            default: return "Writing"
+            }
+        }
+        return capped(todo ?? "Working")
+    }
+
+    /// The in-progress entry of the newest running task list, as its
+    /// `active_form` when it has one.
+    private static func inProgressTodo(in items: [String: AgentItemProjection]) -> String? {
+        let list = items.values
+            .filter { $0.item.kind == .todoList && $0.item.status == .running }
+            .max { $0.ordinal < $1.ordinal }
+        guard let todo = list?.item.todos?.first(where: { $0.status == .inProgress }) else { return nil }
+        return todo.activeForm ?? todo.content
+    }
+
+    private static func toolLine(_ item: AgentRuntimeItem, todo: String?) -> String {
+        let name = item.toolName ?? ""
+        let input = item.input
+        switch name {
+        case "Bash":
+            if let program = input?["command"]?.stringValue.flatMap(programName) {
+                return "Running \(program)"
+            }
+            return "Running a command"
+        case "Edit", "Write", "MultiEdit":
+            return fileLine("Editing", input?["file_path"]?.stringValue)
+        case "NotebookEdit":
+            return fileLine("Editing", input?["notebook_path"]?.stringValue)
+        case "Read":
+            return fileLine("Reading", input?["file_path"]?.stringValue)
+        case "Grep", "Glob":
+            return "Searching"
+        case "WebFetch":
+            if let host = input?["url"]?.stringValue.flatMap({ URL(string: $0)?.host }) {
+                return "Fetching \(host)"
+            }
+            return "Fetching a page"
+        case "WebSearch":
+            return "Searching the web"
+        case "TodoWrite":
+            return todo ?? "Updating the task list"
+        default:
+            break
+        }
+        if name.hasPrefix("mcp__") {
+            let parts = name.dropFirst("mcp__".count).components(separatedBy: "__")
+            if parts.count >= 2, !parts[0].isEmpty {
+                return "\(parts[0]): \(parts.dropFirst().joined(separator: "__"))"
+            }
+        }
+        switch item.toolKind {
+        case .command: return "Running a command"
+        case .fileChange: return "Editing files"
+        case .fileRead: return "Reading files"
+        case .search: return "Searching"
+        case .web: return "Searching the web"
+        case .task: return "Running 1 subagent"
+        case .question: return "Waiting for your answer"
+        default: return name.isEmpty ? "Working" : "Using \(name)"
+        }
+    }
+
+    private static func fileLine(_ verb: String, _ path: String?) -> String {
+        guard let path, let base = path.split(separator: "/").last, !base.isEmpty else {
+            return "\(verb) a file"
+        }
+        return "\(verb) \(base)"
+    }
+
+    /// The program a shell command runs, by its base name: `swift` for
+    /// `cd Packages/CrowCore && FOO=1 /usr/bin/swift test`. Never the
+    /// arguments.
+    static func programName(_ command: String) -> String? {
+        let wrappers: Set<String> = ["sudo", "env", "time", "nohup", "exec", "command"]
+        for segment in command.components(separatedBy: "&&") {
+            let words = segment.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" })
+            var program: Substring?
+            for word in words {
+                if word.contains("="), !word.hasPrefix("=") { continue }  // FOO=bar
+                if wrappers.contains(String(word)) || word.hasPrefix("-") { continue }
+                program = word
+                break
+            }
+            guard let program else { continue }
+            let trimmed = program.trimmingCharacters(in: CharacterSet(charactersIn: "\"'()"))
+            let base = trimmed.split(separator: "/").last.map(String.init) ?? trimmed
+            if base.isEmpty || base == "cd" { continue }
+            return base
+        }
+        return nil
+    }
+
+    private static func capped(_ line: String) -> String {
+        guard line.count > maxDoingNowLength else { return line }
+        return String(line.prefix(maxDoingNowLength - 1)) + "…"
+    }
+}

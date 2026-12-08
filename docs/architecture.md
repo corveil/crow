@@ -60,7 +60,7 @@ crow/
 │   ├── CrowTerminal/                # tmux backend + terminal cockpit
 │   ├── CrowGit/                     # Git operations
 │   ├── CrowProvider/                # GitHub/GitLab/Jira provider abstraction
-│   ├── CrowPersistence/             # JSON store, config persistence
+│   ├── CrowPersistence/             # JSON store, config persistence, SDK runtime event store
 │   ├── CrowClaude / CrowCodex / CrowCursor / CrowOpenCode  # coding-agent adapters
 │   └── CrowTelemetry/               # telemetry
 ├── scripts/                   # Build helpers (generate-build-info.sh, daemon-run.sh)
@@ -93,6 +93,7 @@ There are two `CrowCLI` directories:
 | **AutostartService**       | `Packages/CrowAutostart/`                              | Registers `crowd` to start at login (launchd LaunchAgent on macOS, systemd `--user` unit on Linux). Shared by `crow autostart` and the daemon's local-only `/autostart` routes |
 | **HostBridge**             | `Packages/CrowEngine/.../HostBridge.swift`             | Seam for host affordances (clipboard, open-in-editor, notifications). `crowd` uses a no-op default; the browser provides these itself where it can |
 | **JSONStore**              | `Packages/CrowPersistence/`                            | NSLock-serialized JSON persistence for sessions, worktrees, links, terminals                                      |
+| **AgentEventStore**        | `Packages/CrowPersistence/.../AgentEvents/`            | SQLite (`agent-runtime.sqlite`, beside `store.json`) for SDK-runtime sessions: an event log pruned to a replay window, and the item, turn, request and status projections folded from it by `AgentProjection` (CrowCore). See [agent-event-store.md](agent-event-store.md) |
 
 ## Coding-agent harnesses
 
