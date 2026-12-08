@@ -401,7 +401,7 @@ const realClock = {
  * @param {Function} [deps.onTurnClosed]   `(turnId) => void`.
  * @param {Function} [deps.withdrawMessages] `(uuids) => void`: ask Claude Code to drop these queued
  *   messages; the bridge calls `messageWithdrawn` for each one it confirms.
- * @param {Function} [deps.onStalled]      `() => void`: the bridge stops the stalled query.
+ * @param {Function} [deps.onStalled]      `(turnId) => void`: the bridge stops the stalled query.
  * @param {Function} [deps.onConversation] `(conversationId) => void`: the SDK session id to resume.
  */
 export function createRuntimeTranslator(deps) {
@@ -511,7 +511,19 @@ export function createRuntimeTranslator(deps) {
     const rec = { snap, meta, emitted: null };
     items.set(snap.item_id, rec);
     if (turn && snap.turn_id === turn.id) turn.items.add(snap.item_id);
+    // A subagent's thread is released with it (releaseThread), whichever
+    // turn its items were made in.
+    const parent = snap.parent_item_id ? items.get(snap.parent_item_id) : null;
+    if (parent) (parent.meta.children || (parent.meta.children = new Set())).add(snap.item_id);
     return rec;
+  }
+
+  /** Forget a finished item, and the request it answered. */
+  function forget(rec) {
+    items.delete(rec.snap.item_id);
+    const reqId = ids.request(rec.snap.item_id.slice(`item:${HARNESS}:`.length));
+    const req = requests.get(reqId);
+    if (req && req.status !== 'pending') requests.delete(reqId);
   }
 
   function nowIso() { return iso(clock.now()); }
@@ -602,6 +614,46 @@ export function createRuntimeTranslator(deps) {
   }
 
   /**
+   * A subagent ended after the turn that launched it closed, so no turn
+   * close will forget its thread: finish what it left open and forget it,
+   * task row included. A background subagent it launched that still runs
+   * keeps its own thread until it ends.
+   */
+  function releaseThread(taskRec, taskStatus) {
+    const thread = [];
+    const walk = (rec) => {
+      for (const id of rec.meta.children || []) {
+        const child = items.get(id);
+        if (!child || liveBackground(child)) continue;
+        thread.push(child);
+        walk(child);
+      }
+    };
+    walk(taskRec);
+    const at = nowIso();
+    for (const rec of thread) {
+      flushItem(rec.snap.item_id);
+      coalescing.delete(rec.snap.item_id);
+      if (FINAL_ITEM.has(rec.snap.status)) continue;
+      const { kind } = rec.snap;
+      if (kind === 'assistant_message' || kind === 'reasoning') {
+        put(rec, { status: taskStatus === 'completed' ? 'completed' : 'interrupted', completed_at: at });
+      } else {
+        put(rec, { status: 'interrupted', completed_at: at });
+      }
+    }
+    for (const rec of [taskRec, ...thread]) {
+      if (todoList && todoList.itemId === rec.snap.item_id) continue;
+      if (rec.meta.task) {
+        const toolUseId = rec.snap.item_id.slice(`item:${HARNESS}:`.length);
+        streams.delete(threadKey(toolUseId));
+        droppedFor.delete(toolUseId);
+      }
+      forget(rec);
+    }
+  }
+
+  /**
    * A steer Claude hasn't taken in becomes a queued message: Claude Code keeps
    * it in its queue and runs it as the next turn, under its own turn id.
    */
@@ -668,7 +720,13 @@ export function createRuntimeTranslator(deps) {
       const rec = items.get(id);
       if (rec && FINAL_ITEM.has(rec.snap.status) && !(todoList && todoList.itemId === id)) items.delete(id);
     }
-    for (const [id, req] of requests) if (req.turn_id === t.id && req.status !== 'pending') requests.delete(id);
+    // A resolved request is kept while its tool runs (finishTool reads the
+    // decision); a background subagent's goes with its thread.
+    for (const [id, req] of requests) {
+      if (req.turn_id !== t.id || req.status === 'pending') continue;
+      const owner = items.get(req.item_id);
+      if (!owner || FINAL_ITEM.has(owner.snap.status)) requests.delete(id);
+    }
     onTurnClosed(t.id);
     if (status === 'failed' && orphans.length) withdrawMessages(orphans);
   }
@@ -1147,8 +1205,11 @@ export function createRuntimeTranslator(deps) {
         const rec = taskRecord(msg.tool_use_id);
         if (!rec) return undefined;
         rec.meta.taskDone = true;
-        if (FINAL_ITEM.has(rec.snap.status)) return undefined;
         const status = msg.status === 'completed' ? 'completed' : msg.status === 'failed' ? 'failed' : 'interrupted';
+        // Every frame of the subagent comes before its notification. Still
+        // in its own turn, that turn's close forgets the thread instead.
+        const release = () => { if (!turn || turn.id !== rec.snap.turn_id) releaseThread(rec, status); };
+        if (FINAL_ITEM.has(rec.snap.status)) { release(); return undefined; }
         const changes = { status, completed_at: nowIso() };
         if (rec.snap.output_text === undefined && typeof msg.summary === 'string') {
           const out = capOutputText(msg.summary, maxOutput);
@@ -1156,7 +1217,9 @@ export function createRuntimeTranslator(deps) {
           if (out.truncated) changes.output_truncated = true;
         }
         if (status === 'failed') changes.is_error = true;
-        return put(rec, changes);
+        const emitted = put(rec, changes);
+        release();
+        return emitted;
       }
       case 'informational':
         return notice(msg.level === 'warning' ? 'warning' : 'info', 'informational', msg.content || 'Claude Code note.');
@@ -1186,7 +1249,7 @@ export function createRuntimeTranslator(deps) {
         code: 'stalled',
         retryable: true,
       });
-      onStalled();
+      onStalled(turnId);
     }, stallMs);
   }
 
@@ -1331,7 +1394,9 @@ export function createRuntimeTranslator(deps) {
     if (rec && status === 'resolved' && (decision === 'accept' || decision === 'accept_for_session' || answers)) {
       if (!FINAL_ITEM.has(rec.snap.status)) put(rec, { status: 'running' });
     }
-    if (status !== 'resolved' || (turn && req.turn_id !== turn.id)) requests.delete(requestId);
+    // Kept only while its tool runs, for finishTool to read the decision.
+    const owner = items.get(req.item_id);
+    if (status !== 'resolved' || !owner || FINAL_ITEM.has(owner.snap.status)) requests.delete(requestId);
   }
 
   /** The operator asked to stop the open turn. */
@@ -1369,9 +1434,12 @@ export function createRuntimeTranslator(deps) {
     }
     for (const uuid of Array.from(waiting.keys())) cancelMessage(uuid);
     // Background subagents ran in that process: their threads end with it.
-    flushAll();
-    const cutOff = Array.from(items.values()).filter((rec) => !FINAL_ITEM.has(rec.snap.status) && inLiveBackground(rec));
-    for (const rec of cutOff) put(rec, { status: 'interrupted', completed_at: nowIso() });
+    for (const rec of Array.from(items.values()).filter(liveBackground)) {
+      if (!items.has(rec.snap.item_id)) continue; // released with an outer one
+      rec.meta.taskDone = true;
+      put(rec, { status: 'interrupted', completed_at: nowIso() });
+      releaseThread(rec, 'interrupted');
+    }
   }
 
   /** The SDK ran one of the hooks the bridge registers. Hooks never change a decision. */
@@ -1423,5 +1491,7 @@ export function createRuntimeTranslator(deps) {
     request(id) { return requests.get(id) || null; },
     get bufferedParents() { return buffers.size; },
     get coalescingItems() { return coalescing.size; },
+    /** What the translator still holds, for leak tests. */
+    get held() { return { items: items.size, requests: requests.size, streams: streams.size }; },
   };
 }

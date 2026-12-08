@@ -698,6 +698,7 @@ export function createCanonicalBridge({
   // Commands are applied once: a message resent with the same id is ignored.
   const seenCommands = new Set();
   let escalation = null; // { turnId, handles }
+  let stallStop = null; // { query, handles, answered }: stopping a stalled query
 
   const translator = createRuntimeTranslator({
     sessionId, emit, sdkVersion, clock: timers, limits, stallMs,
@@ -716,7 +717,7 @@ export function createCanonicalBridge({
           .catch(() => {});
       }
     },
-    onStalled: () => { if (q && typeof q.interrupt === 'function') Promise.resolve().then(() => q && q.interrupt()).catch(() => {}); },
+    onStalled: (turnId) => stopStalled(turnId),
     onConversation: (id) => { resumeId = id; },
   });
 
@@ -790,6 +791,43 @@ export function createCanonicalBridge({
     }, interruptTimeoutMs));
   }
 
+  /**
+   * The watchdog failed a turn whose model request went silent. Stop the
+   * query the way an operator's interrupt does (escalate): interrupt, close
+   * when the interrupt gets no answer, then report a close that hangs too.
+   * The turn is already closed, so the interrupt's answer, not the turn's
+   * close, says it worked. It has its own slot, so an interrupt of a later
+   * turn still escalates.
+   */
+  function stopStalled(turnId) {
+    const liveQuery = q;
+    if (!liveQuery || typeof liveQuery.interrupt !== 'function') return;
+    clearStallStop();
+    const mine = { query: liveQuery, handles: [], answered: false };
+    stallStop = mine;
+    const done = liveQuery.done || { finished: false };
+    Promise.resolve()
+      .then(() => liveQuery.interrupt())
+      .then(() => { mine.answered = true; if (stallStop === mine) clearStallStop(); }, () => {});
+    mine.handles.push(timers.setTimeout(() => {
+      if (stallStop !== mine || mine.answered || done.finished) return;
+      try { if (typeof liveQuery.close === 'function') liveQuery.close(); } catch (_) { /* reported below if it hangs */ }
+      mine.handles.push(timers.setTimeout(() => {
+        if (stallStop !== mine) return;
+        stallStop = null;
+        if (done.finished) return;
+        translator.notice('warning', 'interrupt_unresponsive',
+          'Claude Code did not stop after its model request stalled. Force stop ends its process.', { turnId });
+      }, interruptTimeoutMs));
+    }, interruptTimeoutMs));
+  }
+
+  function clearStallStop() {
+    if (!stallStop) return;
+    for (const h of stallStop.handles) timers.clearTimeout(h);
+    stallStop = null;
+  }
+
   async function run(prompt) {
     const opts = {
       ...options, canUseTool, includePartialMessages: true, forwardSubagentText: true, hooks: hooks(),
@@ -813,6 +851,7 @@ export function createCanonicalBridge({
       }
       if (q === liveQuery) q = null;
       clearEscalation();
+      if (stallStop && stallStop.query === liveQuery) clearStallStop();
     }
   }
 

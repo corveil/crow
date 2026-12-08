@@ -239,6 +239,112 @@ test('a background subagent outlives a failed turn too, and ends with the query'
   assert.deepEqual([latest('item:claude:toolu_bg').status, latest('item:claude:c1#0').status], ['interrupted', 'interrupted']);
   const text = payloads(runner.events, 'item.delta').filter((d) => d.item_id === 'item:claude:c1#0').map((d) => d.text).join('');
   assert.equal(text, 'still reading the logs');
+  assert.deepEqual(runner.bridge.translator.held, { items: 0, requests: 0, streams: 0 });
+  assertValid(runner.events);
+});
+
+/**
+ * One turn that launches a subagent which runs Bash (asked and approved),
+ * reads a 64 KiB result and answers. In the background, the launching turn
+ * closes first and the subagent works on after it.
+ */
+async function agentCycle(runner, n, { background }) {
+  const task = `toolu_agent_${n}`;
+  const child = `toolu_bash_${n}`;
+  const agentId = `agent-${n}`;
+  await startTurn(runner, { id: uuid(100 + n), content: `audit ${n}` });
+  const input = { description: 'audit', prompt: 'p', ...(background ? {} : { run_in_background: false }) };
+  await runner.fake.push(sdk.assistant(`m${n}`, [sdk.toolUse(task, 'Agent', input)]));
+  await runner.fake.push(sdk.system('task_started', { task_id: `k${n}`, tool_use_id: task }));
+  const subagent = async () => {
+    await runner.fake.push(sdk.assistant(`c${n}`, [sdk.toolUse(child, 'Bash', { command: 'cat big.log' })], task, { agent_id: agentId }));
+    const answer = ask(runner, 'Bash', { command: 'cat big.log' }, { toolUseID: child, agentID: agentId });
+    assert.equal(runner.bridge.handle({ op: 'respond', request_id: `request:claude:${child}`, decision: 'accept' }), null);
+    assert.equal((await answer).behavior, 'allow');
+    await runner.fake.push(sdk.toolResult(child, 'x'.repeat(64 * 1024), {}, task));
+    await runner.fake.push(sdk.assistant(`d${n}`, [{ type: 'text', text: 'Nothing odd in the log.' }], task, { agent_id: agentId }));
+    await runner.fake.push(sdk.system('task_notification', { task_id: `k${n}`, tool_use_id: task, status: 'completed', summary: 'clean', output_file: '' }));
+  };
+  if (background) {
+    await runner.fake.push(sdk.toolResult(task, 'Async agent launched successfully.', { tool_use_result: { status: 'async_launched', agentId } }));
+    await runner.fake.push(sdk.assistant(`e${n}`, [{ type: 'text', text: 'The audit runs in the background.' }]));
+    await runner.fake.push(sdk.result());
+    await subagent();
+  } else {
+    await subagent();
+    await runner.fake.push(sdk.toolResult(task, [{ type: 'text', text: 'clean' }], { tool_use_result: { status: 'completed', agentId, content: [] } }));
+    await runner.fake.push(sdk.result());
+  }
+}
+
+test('a background subagent is forgotten when it ends, as a foreground one is when its turn closes', async () => {
+  const held = {};
+  for (const background of [false, true]) {
+    const runner = createRunner();
+    await agentCycle(runner, 1, { background });
+    assertValid(runner.events);
+    const after = { ...runner.bridge.translator.held };
+    for (let n = 2; n <= 40; n++) {
+      runner.events.length = 0;
+      await agentCycle(runner, n, { background });
+    }
+    assert.deepEqual(runner.bridge.translator.held, after, `${background ? 'background' : 'foreground'}: nothing piles up`);
+    held[background ? 'background' : 'foreground'] = after;
+  }
+  assert.deepEqual(held.background, held.foreground);
+  assert.deepEqual(held.background, { items: 0, requests: 0, streams: 0 });
+});
+
+test('a background subagent\'s declined tool is cancelled, declined before or after its launching turn closes', async () => {
+  for (const declineFirst of [true, false]) {
+    const runner = createRunner();
+    await startTurn(runner);
+    await runner.fake.push(sdk.assistant('m1', [sdk.toolUse('toolu_bg', 'Agent', { description: 'audit', prompt: 'p' })]));
+    await runner.fake.push(sdk.system('task_started', { task_id: 'k1', tool_use_id: 'toolu_bg' }));
+    await runner.fake.push(sdk.toolResult('toolu_bg', 'Async agent launched successfully.', { tool_use_result: { status: 'async_launched', agentId: 'a' } }));
+    await runner.fake.push(sdk.assistant('c1', [sdk.toolUse('toolu_child', 'Bash', { command: 'rm -rf build' })], 'toolu_bg', { agent_id: 'a' }));
+    const answer = ask(runner, 'Bash', { command: 'rm -rf build' }, { toolUseID: 'toolu_child', agentID: 'a' });
+    const decline = async () => {
+      assert.equal(runner.bridge.handle({ op: 'respond', request_id: 'request:claude:toolu_child', decision: 'decline' }), null);
+      assert.equal((await answer).behavior, 'deny');
+    };
+    if (declineFirst) await decline();
+    await runner.fake.push(sdk.result());
+    // A later turn is open when the declined tool's result comes back.
+    await startTurn(runner, { id: uuid(2), content: 'meanwhile' });
+    if (!declineFirst) await decline();
+    await runner.fake.push(sdk.toolResult('toolu_child', 'The user declined.', { is_error: true }, 'toolu_bg'));
+    const latest = (id) => payloads(runner.events, 'item.upserted').filter((p) => p.item_id === `item:claude:${id}`).at(-1);
+    assert.equal(latest('toolu_child').status, 'cancelled', declineFirst ? 'declined in the launching turn' : 'declined in a later turn');
+    await runner.fake.push(sdk.system('task_notification', { task_id: 'k1', tool_use_id: 'toolu_bg', status: 'completed', summary: 'done', output_file: '' }));
+    assert.equal(latest('toolu_bg').status, 'completed');
+    await runner.fake.push(sdk.result());
+    assert.deepEqual(runner.bridge.translator.held, { items: 0, requests: 0, streams: 0 });
+    assertValid(runner.events);
+  }
+});
+
+test('a background subagent that stops mid-stream finishes its thread, and is forgotten', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await runner.fake.push(sdk.assistant('m1', [sdk.toolUse('toolu_bg', 'Agent', { description: 'audit', prompt: 'p' })]));
+  await runner.fake.push(sdk.system('task_started', { task_id: 'k1', tool_use_id: 'toolu_bg' }));
+  await runner.fake.push(sdk.toolResult('toolu_bg', 'Async agent launched successfully.', { tool_use_result: { status: 'async_launched', agentId: 'a' } }));
+  await runner.fake.push(sdk.result());
+  await runner.fake.push(sdk.start('c1', null, 'toolu_bg'));
+  await runner.fake.push(sdk.blockStart(0, 'text', 'toolu_bg'));
+  await runner.fake.push(sdk.delta(0, 'half a sentence', 'toolu_bg'));
+  await runner.fake.push(sdk.assistant('c2', [sdk.toolUse('toolu_grep', 'Grep', { pattern: 'x' })], 'toolu_bg', { agent_id: 'a' }));
+  await runner.fake.push(sdk.system('task_notification', { task_id: 'k1', tool_use_id: 'toolu_bg', status: 'stopped', summary: '', output_file: '' }));
+  const latest = (id) => payloads(runner.events, 'item.upserted').filter((p) => p.item_id === id).at(-1);
+  assert.deepEqual([latest('item:claude:c1#0').status, latest('item:claude:c1#0').text], ['interrupted', 'half a sentence']);
+  assert.equal(latest('item:claude:toolu_grep').status, 'interrupted');
+  // The buffered text goes out before the item's last snapshot.
+  const deltas = payloads(runner.events, 'item.delta').filter((d) => d.item_id === 'item:claude:c1#0');
+  assert.equal(deltas.map((d) => d.text).join(''), 'half a sentence');
+  assert.equal(latest('item:claude:toolu_bg').status, 'interrupted');
+  assert.deepEqual(runner.bridge.translator.held, { items: 0, requests: 0, streams: 0 });
+  assert.equal(runner.bridge.translator.coalescingItems, 0);
   assertValid(runner.events);
 });
 
@@ -557,7 +663,50 @@ test('a model request silent for 10 minutes fails the turn as stalled; a long to
   const [done] = payloads(runner.events, 'turn.completed');
   assert.deepEqual([done.status, done.failure.class, done.failure.code, done.failure.retryable], ['failed', 'transport_error', 'stalled', true]);
   assert.equal(runner.fake.state.interrupts, 1);
+  // Claude Code answered the interrupt: nothing escalates.
+  clock.advance(3 * INTERRUPT_TIMEOUT_MS);
+  assert.equal(runner.fake.state.closed, false);
+  assert.equal(payloads(runner.events, 'notice').some((p) => p.code === 'interrupt_unresponsive'), false);
   assertValid(runner.events);
+});
+
+test('a stalled query that ignores the interrupt is closed after 10 s, and reported when the close hangs too', async () => {
+  for (const hangOnClose of [true, false]) {
+    const clock = fakeClock();
+    const runner = createRunner({ clock });
+    await startTurn(runner);
+    runner.fake.state.interruptReceipt = new Promise(() => {}); // Claude Code never answers
+    runner.fake.state.hangOnClose = hangOnClose;
+    await runner.fake.push(sdk.system('status', { status: 'requesting' }));
+    clock.advance(STALL_MS);
+    await settle();
+    assert.equal(payloads(runner.events, 'turn.completed')[0].failure.code, 'stalled');
+    assert.equal(runner.fake.state.interrupts, 1);
+    clock.advance(INTERRUPT_TIMEOUT_MS - 1);
+    assert.equal(runner.fake.state.closed, false);
+    clock.advance(1);
+    assert.equal(runner.fake.state.closed, true);
+    await settle();
+    clock.advance(INTERRUPT_TIMEOUT_MS);
+    const unresponsive = payloads(runner.events, 'notice').filter((p) => p.code === 'interrupt_unresponsive');
+    if (hangOnClose) {
+      assert.deepEqual(unresponsive.map((n) => [n.level, n.turn_id]), [['warning', `turn:claude:${uuid(1)}`]]);
+    } else {
+      // The close ended the query: nothing to report, and the next message resumes in a new one.
+      assert.equal(unresponsive.length, 0);
+      runner.fake.state.interruptReceipt = { still_queued: [] };
+      runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'again' });
+      await settle();
+      assert.equal(runner.fake.state.calls, 2);
+      assert.equal(payloads(runner.events, 'turn.started').at(-1).turn_id, `turn:claude:${uuid(2)}`);
+      // An interrupt of that turn escalates on its own.
+      runner.bridge.handle({ op: 'interrupt' });
+      await settle();
+      clock.advance(INTERRUPT_TIMEOUT_MS);
+      assert.equal(runner.fake.state.closed, true);
+    }
+    assertValid(runner.events);
+  }
 });
 
 test('get_usage reports plan limits when the SDK can, and says so when it can\'t', async () => {
