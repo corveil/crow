@@ -139,7 +139,8 @@
 .st-select:focus,
 .st-textarea:focus { outline: none; border-color: var(--accent); }
 .st-input.st-readonly,
-.st-readonly { opacity: 0.55; cursor: default; }
+.st-readonly,
+.st-select:disabled { opacity: 0.55; cursor: default; }
 
 /* Chip list (listField) — token editor matching the desktop. */
 .st-chips {

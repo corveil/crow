@@ -102,6 +102,8 @@ func makeEngineSessionHandlers(
                     // turn automations off for `.job`/`.review` (CROW-1526).
                     "kind": .string(s.kind.rawValue),
                     "agent_kind": .string(s.agentKind.rawValue),
+                    // `terminal` or `sdk`, as on `list-sessions` rows (#1614).
+                    "agent_runtime": .string(s.agentRuntime.rawValue),
                     "agent_display_name": .string(CrowAttribution.agentDisplayName(for: s.agentKind)),
                     "ticket_url": s.ticketURL.map { .string($0) } ?? .null,
                     "ticket_title": s.ticketTitle.map { .string($0) } ?? .null,

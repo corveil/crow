@@ -267,6 +267,84 @@ import CrowPersistence
         #expect(resp.error?.message.contains("claude-code") == true)
     }
 
+    // MARK: - SDK runtime flag (#1614)
+
+    @Test @MainActor func getReportsTheSDKRuntimeOffByDefault() async {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+
+        let block = agents(await call("agents-get", devRoot: devRoot))?["sdk_runtime"]?.objectValue
+        #expect(block?["enabled"] == .bool(false))
+        #expect(block?["by_kind"] == .object([:]))
+        #expect(block?["effective"]?.objectValue?["work"] == .string("terminal"))
+    }
+
+    /// Either key alone is something to set, and each leaves everything else
+    /// alone: the agent settings, the other SDK key and the Chat view.
+    @Test @MainActor func setSDKRuntimePersistsAndLeavesEverythingElseAlone() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        var seed = AppConfig()
+        seed.agentsByKind = ["review": .codex]
+        seed.chatView.enabled = true
+        try ConfigStore.saveConfig(seed, devRoot: devRoot)
+
+        let on = await call("agents-set", ["sdk_runtime_enabled": .bool(true)], devRoot: devRoot)
+        #expect(on.result?["saved"] == .bool(true))
+        var onDisk = try #require(ConfigStore.loadConfig(devRoot: devRoot))
+        #expect(onDisk.sdkRuntime == SDKRuntimeSettings(enabled: true, byKind: [:]))
+
+        let work = await call(
+            "agents-set", ["sdk_runtime_by_kind": .object(["work": .string("sdk")])], devRoot: devRoot)
+        let echoed = agents(work)?["sdk_runtime"]?.objectValue
+        #expect(echoed?["effective"]?.objectValue?["work"] == .string("sdk"))
+        onDisk = try #require(ConfigStore.loadConfig(devRoot: devRoot))
+        #expect(onDisk.sdkRuntime == SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk]))
+        #expect(onDisk.agentsByKind == ["review": .codex])
+        #expect(onDisk.chatView.enabled == true)
+
+        _ = await call("agents-set", ["sdk_runtime_enabled": .bool(false)], devRoot: devRoot)
+        onDisk = try #require(ConfigStore.loadConfig(devRoot: devRoot))
+        #expect(onDisk.sdkRuntime == SDKRuntimeSettings(enabled: false, byKind: ["work": .sdk]))
+        let off = agents(await call("agents-get", devRoot: devRoot))?["sdk_runtime"]?.objectValue
+        #expect(off?["effective"]?.objectValue?["work"] == .string("terminal"))
+    }
+
+    /// A bad SDK runtime param is rejected before `mutateConfig`, so config.json
+    /// keeps its bytes and its mtime (no spurious "Config reloaded" push).
+    @Test @MainActor func sdkRuntimeRejectionsLeaveConfigUntouched() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        try ConfigStore.saveConfig(AppConfig(), devRoot: devRoot)
+        let path = configPath(devRoot)
+        let before = try Data(contentsOf: URL(fileURLWithPath: path))
+        let mtime = try FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date
+
+        let cases: [(String, [String: JSONValue])] = [
+            ("string enabled", ["sdk_runtime_enabled": .string("maybe")]),
+            ("review", ["sdk_runtime_by_kind": .object(["review": .string("sdk")])]),
+            ("job", ["sdk_runtime_by_kind": .object(["job": .string("sdk")])]),
+            ("manager", ["sdk_runtime_by_kind": .object(["manager": .string("terminal")])]),
+            ("unknown runtime", ["sdk_runtime_by_kind": .object(["work": .string("rocket")])]),
+            ("valid flag plus a rejected kind", [
+                "sdk_runtime_enabled": .bool(true),
+                "sdk_runtime_by_kind": .object(["review": .string("sdk")]),
+            ]),
+        ]
+        for (label, params) in cases {
+            let resp = await call("agents-set", params, devRoot: devRoot)
+            #expect(resp.error?.code == RPCErrorCode.invalidParams, "\(label) must be rejected")
+            let after = try Data(contentsOf: URL(fileURLWithPath: path))
+            #expect(after == before, "\(label) must not write")
+            let mtimeAfter = try FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date
+            #expect(mtimeAfter == mtime, "\(label) must not touch mtime")
+        }
+
+        let review = await call(
+            "agents-set", ["sdk_runtime_by_kind": .object(["review": .string("sdk")])], devRoot: devRoot)
+        #expect(review.error?.message.contains("SDK runtime supports work sessions only in this release") == true)
+    }
+
     /// Treating an undecodable config as "missing" and falling back to defaults
     /// would silently reset every workspace, job and credential on this write.
     @Test @MainActor func setRefusesToOverwriteAnUndecodableConfig() async throws {

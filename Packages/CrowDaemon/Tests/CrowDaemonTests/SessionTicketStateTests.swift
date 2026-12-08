@@ -85,4 +85,20 @@ import CrowPersistence
         #expect(exploreRow?["is_explore"]?.boolValue == true)
         #expect(workRow?["is_explore"]?.boolValue == false)
     }
+
+    /// #1614: every row says how its agent runs, `terminal` by default.
+    @Test @MainActor func emitsAgentRuntime() async {
+        let appState = AppState()
+        let terminal = Session(name: "terminal-one")
+        let sdk = Session(name: "sdk-one", agentRuntime: .sdk)
+        appState.sessions = [terminal, sdk]
+
+        let resp = await router(appState).handle(request: JSONRPCRequest(id: 1, method: "list-sessions"))
+        #expect(resp.error == nil)
+        let rows = sessions(resp.result)
+        let terminalRow = rows.first { $0["id"]?.stringValue == terminal.id.uuidString }
+        let sdkRow = rows.first { $0["id"]?.stringValue == sdk.id.uuidString }
+        #expect(terminalRow?["agent_runtime"] == .string("terminal"))
+        #expect(sdkRow?["agent_runtime"] == .string("sdk"))
+    }
 }

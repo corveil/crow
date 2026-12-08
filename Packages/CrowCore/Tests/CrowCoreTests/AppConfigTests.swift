@@ -1515,6 +1515,101 @@ import Testing
     #expect(decoded.chatView.enabled == true)
 }
 
+// MARK: - sdkRuntime (the SDK runtime flag, #1614)
+
+@Test func sdkRuntimeIsOffByDefaultAndForOldConfigs() throws {
+    #expect(AppConfig().sdkRuntime == SDKRuntimeSettings(enabled: false, byKind: [:]))
+    // A config.json written before the block existed decodes as off.
+    let old = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"chatView":{"enabled":true}}"#.utf8))
+    #expect(old.sdkRuntime.enabled == false)
+    #expect(old.sdkRuntime.byKind.isEmpty)
+    // A present-but-empty block must not fail the whole decode.
+    let partial = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"sdkRuntime":{}}"#.utf8))
+    #expect(partial.sdkRuntime == SDKRuntimeSettings())
+}
+
+/// A hand-edited block must never fail the load: unknown kinds, unknown runtime
+/// strings and wrong-typed values are dropped or read as the defaults, and the
+/// rest of the config still decodes.
+@Test func sdkRuntimeToleratesUnknownKeysAndValues() throws {
+    let json = #"""
+    {
+      "sidebar": {"hideSessionDetails": true},
+      "sdkRuntime": {
+        "enabled": true,
+        "byKind": {"work": "sdk", "review": "rocket", "deploy": "sdk", "job": 7, "manager": "terminal"},
+        "futureField": {"x": 1}
+      }
+    }
+    """#
+    let config = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
+    #expect(config.sdkRuntime.enabled == true)
+    #expect(config.sdkRuntime.byKind == ["work": .sdk, "manager": .terminal])
+    #expect(config.sidebar.hideSessionDetails == true)
+
+    for block in [
+        #"{"sdkRuntime": true}"#,
+        #"{"sdkRuntime": {"enabled": "yes", "byKind": ["work"]}}"#,
+        #"{"sdkRuntime": {"enabled": null, "byKind": null}}"#,
+    ] {
+        let decoded = try JSONDecoder().decode(AppConfig.self, from: Data(block.utf8))
+        #expect(decoded.sdkRuntime == SDKRuntimeSettings(), "\(block)")
+    }
+}
+
+@Test func sdkRuntimeRoundTrips() throws {
+    var config = AppConfig()
+    config.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
+    let data = try JSONEncoder().encode(config)
+    let decoded = try JSONDecoder().decode(AppConfig.self, from: data)
+    #expect(decoded.sdkRuntime == config.sdkRuntime)
+    // Encoded as an object keyed by session kind, with raw-value runtimes.
+    let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let block = try #require(object["sdkRuntime"] as? [String: Any])
+    #expect(block["enabled"] as? Bool == true)
+    #expect(block["byKind"] as? [String: String] == ["work": "sdk"])
+}
+
+/// Layer one gates layer two: while the flag is off every kind is a terminal,
+/// whatever `byKind` says, and only `work` can resolve to the SDK in this release.
+@Test func sdkRuntimeResolvesPerKind() {
+    var settings = SDKRuntimeSettings(enabled: false, byKind: ["work": .sdk, "review": .sdk])
+    for kind in SessionKind.allCases { #expect(settings.runtime(for: kind) == .terminal) }
+
+    settings.enabled = true
+    #expect(settings.runtime(for: .work) == .sdk)
+    #expect(settings.runtime(for: .review) == .terminal, "review is not supported yet")
+    #expect(settings.runtime(for: .job) == .terminal)
+    #expect(settings.runtime(for: .manager) == .terminal)
+
+    settings.byKind = [:]
+    #expect(settings.runtime(for: .work) == .terminal, "an absent kind is a terminal")
+    #expect(SDKRuntimeSettings.supportedKinds == [.work])
+}
+
+/// The SDK runtime flag is its own setting: turning it on leaves the Chat view
+/// alone, and the other way round.
+@Test func sdkRuntimeIsIndependentOfChatView() throws {
+    let json = #"{"chatView": {"enabled": true}, "sdkRuntime": {"enabled": false}}"#
+    let config = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
+    #expect(config.chatView.enabled == true)
+    #expect(config.sdkRuntime.enabled == false)
+}
+
+@Test func agentRuntimeDecodesUnknownValuesAsTerminal() throws {
+    struct Box: Decodable { let runtime: AgentRuntime }
+    for (raw, expected) in [
+        (#"{"runtime":"sdk"}"#, AgentRuntime.sdk),
+        (#"{"runtime":"terminal"}"#, .terminal),
+        (#"{"runtime":"rocket"}"#, .terminal),
+        (#"{"runtime":"SDK"}"#, .terminal),
+        (#"{"runtime":3}"#, .terminal),
+    ] {
+        #expect(try JSONDecoder().decode(Box.self, from: Data(raw.utf8)).runtime == expected, "\(raw)")
+    }
+    #expect(try String(data: JSONEncoder().encode([AgentRuntime.sdk]), encoding: .utf8) == #"["sdk"]"#)
+}
+
 // MARK: - sidebar.brandmarkColor (CROW-1469)
 
 @Test func brandmarkColorDefaultsToGold() throws {

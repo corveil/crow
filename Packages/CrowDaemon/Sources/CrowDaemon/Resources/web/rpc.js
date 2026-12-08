@@ -404,6 +404,10 @@ const uiConfig = { hideSessionDetails: false, brandmarkColor: 'gold', notificati
   // Experimental Chat view (`crow ui set --chat-view`). null until the config
   // loads, so neither the toggle nor a sticky Chat mode flashes the wrong way.
   chatViewEnabled: null,
+  // SDK runtime flag (#1614, `crow agents set --sdk-runtime`): whether new
+  // sessions may run on the Agent SDK. Separate from the Chat view above. null
+  // until the config loads, like chatViewEnabled.
+  sdkRuntimeEnabled: null,
   // Debug mode (Settings → About, `crow ui set --debug-mode`): gates
   // diagnostic features such as the sidebar recording indicator.
   debugMode: false };
@@ -415,6 +419,12 @@ async function loadUIConfig() {
     // Particle crow color (CROW-1469): gold unless the setting says pink.
     uiConfig.brandmarkColor = (cfg.sidebar && cfg.sidebar.brandmarkColor === 'pink') ? 'pink' : 'gold';
     uiConfig.chatViewEnabled = !!(cfg.chatView && cfg.chatView.enabled);
+    uiConfig.sdkRuntimeEnabled = !!(cfg.sdkRuntime && cfg.sdkRuntime.enabled === true);
+    // An open Settings modal holds its own copy of the config; bring its SDK
+    // runtime controls up to date so a CLI write shows there too (#1614).
+    if (window.CrowSettingsTabs && typeof window.CrowSettingsTabs.syncSdkRuntime === 'function') {
+      window.CrowSettingsTabs.syncSdkRuntime(cfg.sdkRuntime);
+    }
     uiConfig.debugMode = !!(cfg.debugMode && cfg.debugMode.enabled);
     const sw = cfg.switcher || {};
     uiConfig.switcherEnabled = sw.enabled !== false;

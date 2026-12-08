@@ -1,0 +1,226 @@
+const vm = require('vm');
+const { JSDOM } = require('jsdom');
+const { loadClientSource, loadSettingsSource } = require('./load-client');
+
+// #1614: the SDK runtime flag on the web. Runs the real client + Settings
+// scripts under jsdom against a stubbed get-config, and checks:
+//   - loadUIConfig sets uiConfig.sdkRuntimeEnabled (null until the config loads)
+//     and leaves the Chat view flag alone;
+//   - a `configReloaded` push (what a `crow agents set` write produces)
+//     refreshes it without a reload;
+//   - Settings → General renders the toggle and the coding-session runtime
+//     select in the Agent group, the select is disabled while the toggle is off,
+//     and both save through set-config;
+//   - an open Settings modal follows a CLI write, unless it has unsaved edits.
+
+const epilogue = `
+;globalThis.__t = {
+  uiConfig,
+  loadUIConfig: () => loadUIConfig(),
+  notify: (params) => onServerNotify(params),
+  setRpc(fn) { rpc = fn; },
+  openSettings: (tab) => window.openSettings(tab),
+};
+`;
+
+const MARKUP = `<!doctype html><html><body>
+  <div id="app">
+    <aside id="sidebar"></aside>
+    <main id="detail">
+      <header id="detail-header"></header>
+      <div id="tabbar"></div>
+      <div id="terminal-wrap"><div id="terminal"></div></div>
+      <div id="board"></div>
+      <div id="detail-empty"><div class="empty-msg"></div></div>
+    </main>
+  </div>
+  <div id="statusbar"></div>
+</body></html>`;
+
+let pass = 0;
+let fail = 0;
+const check = (name, cond) => {
+  if (cond) { pass++; console.log('  ✓ ' + name); }
+  else { fail++; console.log('  ✗ ' + name); }
+};
+
+// `state.config` is what get-config returns next; `state.saved` collects every
+// set-config payload.
+function load() {
+  const dom = new JSDOM(MARKUP, {
+    runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/',
+  });
+  const { window } = dom;
+  window.WebSocket = function () {
+    return { send() {}, close() {},
+      set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {} };
+  };
+  window.setInterval = () => 0;
+  window.setTimeout = () => 0;
+  window.requestAnimationFrame = () => 0;
+  window.matchMedia = () => ({ matches: false, addListener() {}, addEventListener() {} });
+  window.fetch = () => Promise.resolve({ ok: false, json: () => Promise.reject(new Error('n/a')) });
+  const realGet = window.document.getElementById.bind(window.document);
+  window.document.getElementById = (id) => realGet(id) || window.document.createElement('div');
+
+  const ctx = dom.getInternalVMContext();
+  try {
+    vm.runInContext(loadClientSource() + epilogue + loadSettingsSource(), ctx, { filename: 'client.js' });
+  } catch (e) {
+    console.log('[load warn]', e.message);
+  }
+  const T = ctx.__t;
+  if (!T) { console.log('FATAL: epilogue did not run'); process.exit(2); }
+
+  const state = { config: {}, saved: [] };
+  T.setRpc((method, params) => {
+    if (method === 'get-config') {
+      return Promise.resolve({ config: JSON.stringify(state.config), dev_root: '/dev' });
+    }
+    if (method === 'set-config') {
+      state.saved.push(JSON.parse(params.config));
+      return Promise.resolve({ config: params.config });
+    }
+    return Promise.reject(new Error('not stubbed: ' + method));
+  });
+  return { T, window, doc: window.document, state };
+}
+
+const toggle = (doc) => doc.querySelector('.settings-body input.st-sdk-runtime-toggle');
+const workSelect = (doc) => doc.querySelector('.settings-body select.st-sdk-runtime-work');
+
+(async () => {
+  console.log('loadUIConfig sets uiConfig.sdkRuntimeEnabled:');
+  {
+    const { T, state } = load();
+    check('null before the config loads', T.uiConfig.sdkRuntimeEnabled === null);
+    state.config = {};
+    await T.loadUIConfig();
+    check('a config without sdkRuntime reads as off', T.uiConfig.sdkRuntimeEnabled === false);
+    state.config = { sdkRuntime: { enabled: true, byKind: { work: 'sdk' } } };
+    await T.loadUIConfig();
+    check('enabled: true reads as on', T.uiConfig.sdkRuntimeEnabled === true);
+    check('the Chat view flag is not touched by it', T.uiConfig.chatViewEnabled === false);
+    state.config = { chatView: { enabled: true } };
+    await T.loadUIConfig();
+    check('and the Chat view flag does not turn it on', T.uiConfig.sdkRuntimeEnabled === false
+      && T.uiConfig.chatViewEnabled === true);
+    state.config = { sdkRuntime: { enabled: 'yes' } };
+    await T.loadUIConfig();
+    check('a non-boolean enabled reads as off', T.uiConfig.sdkRuntimeEnabled === false);
+  }
+
+  console.log('\nA configReloaded push refreshes it:');
+  {
+    const { T, state } = load();
+    state.config = {};
+    await T.loadUIConfig();
+    state.config = { sdkRuntime: { enabled: true } };
+    await T.notify({ event: 'configReloaded', key: 'config', title: '', body: '' });
+    check('on after the push', T.uiConfig.sdkRuntimeEnabled === true);
+    state.config = { sdkRuntime: { enabled: false } };
+    await T.notify({ event: 'configReloaded', key: 'config', title: '', body: '' });
+    check('off again after the next push', T.uiConfig.sdkRuntimeEnabled === false);
+  }
+
+  console.log('\nSettings → General renders the toggle and the select:');
+  {
+    const { T, doc, state } = load();
+    state.config = { sdkRuntime: { enabled: false, byKind: {} } };
+    await T.openSettings('general');
+    const t = toggle(doc);
+    const s = workSelect(doc);
+    check('the toggle renders', !!t);
+    check('labelled for the Agent SDK',
+      !!t && /Run sessions on the Agent SDK \(experimental\)/.test(t.closest('.st-field').textContent));
+    check('its help names the CLI flag',
+      !!t && t.closest('.st-field').textContent.includes('crow agents set --sdk-runtime'));
+    check('the select renders', !!s);
+    check('labelled for coding sessions',
+      !!s && s.closest('.st-field').textContent.includes('New coding sessions run in'));
+    check('offers Terminal and Agent SDK',
+      !!s && Array.from(s.options).map((o) => o.value + ':' + o.textContent).join('|')
+        === 'terminal:Terminal|sdk:Agent SDK');
+    check('toggle is off', !!t && t.checked === false);
+    check('select shows Terminal when nothing is stored', !!s && s.value === 'terminal');
+    check('select is disabled while the toggle is off', !!s && s.disabled === true);
+
+    // Both sit in the Agent group, not the Chat view group.
+    const groups = Array.from(doc.querySelectorAll('.settings-body > .st-group, .settings-body > .st-field'));
+    const before = (node) => {
+      let last = null;
+      for (const g of groups) {
+        if (g === node) return last;
+        if (g.classList.contains('st-group')) last = g.textContent;
+      }
+      return null;
+    };
+    check('in the Agent group', !!t && before(t.closest('.st-field')) === 'Agent'
+      && before(s.closest('.st-field')) === 'Agent');
+
+    t.checked = true;
+    t.onchange();
+    check('turning the toggle on enables the select', s.disabled === false);
+    s.value = 'sdk';
+    s.onchange();
+    doc.querySelector('.settings-foot .action-primary').click();
+    await new Promise((r) => setImmediate(r));
+    const saved = state.saved[state.saved.length - 1];
+    check('Save sends sdkRuntime through set-config',
+      !!saved && saved.sdkRuntime && saved.sdkRuntime.enabled === true
+        && saved.sdkRuntime.byKind && saved.sdkRuntime.byKind.work === 'sdk');
+  }
+
+  console.log('\nAn open Settings modal follows a CLI write:');
+  {
+    const { T, doc, state } = load();
+    state.config = { sdkRuntime: { enabled: false, byKind: {} } };
+    await T.openSettings('general');
+    // `crow agents set --sdk-runtime true --work-runtime sdk`, then the poll's push.
+    state.config = { sdkRuntime: { enabled: true, byKind: { work: 'sdk' } } };
+    await T.notify({ event: 'configReloaded', key: 'config', title: '', body: '' });
+    check('the toggle turns on without a reopen', toggle(doc).checked === true);
+    check('the select shows Agent SDK and is enabled',
+      workSelect(doc).value === 'sdk' && workSelect(doc).disabled === false);
+    // `crow agents set --sdk-runtime false`.
+    state.config = { sdkRuntime: { enabled: false, byKind: { work: 'sdk' } } };
+    await T.notify({ event: 'configReloaded', key: 'config', title: '', body: '' });
+    check('and off again', toggle(doc).checked === false && workSelect(doc).disabled === true);
+    check('Save stays disabled: a CLI write is not an unsaved edit',
+      doc.querySelector('.settings-foot .action-primary').disabled === true);
+
+    // The synced values are the ones a later Save writes.
+    toggle(doc).checked = true;
+    toggle(doc).onchange();
+    doc.querySelector('.settings-foot .action-primary').click();
+    await new Promise((r) => setImmediate(r));
+    const saved = state.saved[state.saved.length - 1];
+    check('a later Save carries the synced byKind',
+      !!saved && saved.sdkRuntime.enabled === true && saved.sdkRuntime.byKind.work === 'sdk');
+  }
+
+  console.log('\nUnsaved edits win over a CLI write:');
+  {
+    const { T, doc, state } = load();
+    state.config = { sdkRuntime: { enabled: false, byKind: {} } };
+    await T.openSettings('general');
+    toggle(doc).checked = true;
+    toggle(doc).onchange();
+    state.config = { sdkRuntime: { enabled: false, byKind: {} } };
+    await T.notify({ event: 'configReloaded', key: 'config', title: '', body: '' });
+    check('the user\'s unsaved toggle is kept', toggle(doc).checked === true);
+  }
+
+  console.log('\nA hand-edited block renders as off/terminal:');
+  {
+    const { T, doc, state } = load();
+    state.config = { sdkRuntime: { enabled: 'yes', byKind: ['work'] } };
+    await T.openSettings('general');
+    check('toggle off', toggle(doc).checked === false);
+    check('select on Terminal and disabled',
+      workSelect(doc).value === 'terminal' && workSelect(doc).disabled === true);
+  }
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})().catch((e) => { console.log('FATAL', e); process.exit(1); });

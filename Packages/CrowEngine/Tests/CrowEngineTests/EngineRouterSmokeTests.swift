@@ -289,6 +289,38 @@ struct EngineRouterSmokeTests {
         }
     }
 
+    /// #1614: `get-session` reports how the session's agent runs, `terminal`
+    /// unless the session was created on the SDK.
+    @Test("get-session reports the agent runtime")
+    func getSessionReportsAgentRuntime() async throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("crow-engine-smoke-\(UUID().uuidString)")
+        let appState = AppState()
+        let store = JSONStore(directory: tmp)
+        let service = SessionService(store: store, appState: appState, hostBridge: NoopHostBridge())
+        let sessions = AgentRuntime.allCases.map { Session(name: "runtime-\($0.rawValue)", agentRuntime: $0) }
+        appState.sessions.append(contentsOf: sessions)
+
+        let router = makeEngineRouter(EngineContext(
+            appState: appState,
+            store: store,
+            sessionService: service,
+            issueTracker: nil,
+            telemetryPort: nil,
+            devRoot: tmp.path,
+            hostBridge: NoopHostBridge(),
+            loadConfig: { nil },
+            applyConfig: { _ in nil }
+        ))
+
+        for session in sessions {
+            let response = await router.handle(request: JSONRPCRequest(
+                id: 1, method: "get-session",
+                params: ["session_id": .string(session.id.uuidString)]))
+            #expect(response.result?["agent_runtime"] == .string(session.agentRuntime.rawValue))
+        }
+    }
+
     /// CROW-1476: `get-session` lists the agent conversations a session ran,
     /// and `find-session` maps one of them back to the session.
     @Test("get-session lists agent conversations and find-session maps them back")

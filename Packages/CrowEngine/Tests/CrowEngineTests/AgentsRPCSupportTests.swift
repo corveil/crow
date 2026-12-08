@@ -402,6 +402,143 @@ struct AgentsRPCSupportTests {
         #expect(json?["config_readable"] == .bool(false))
     }
 
+    // MARK: - SDK runtime (#1614)
+
+    @Test func agentsJSONReportsTheSDKRuntimeBlockOffByDefault() {
+        let json = AgentsRPC.agentsJSON(AppConfig(), available: available).objectValue
+        #expect(json?["sdk_runtime"] == .object([
+            "enabled": .bool(false),
+            "by_kind": .object([:]),
+            "effective": .object([
+                "work": .string("terminal"),
+                "review": .string("terminal"),
+                "job": .string("terminal"),
+                "manager": .string("terminal"),
+            ]),
+        ]))
+    }
+
+    /// `effective` is `terminal` for every kind while the flag is off, whatever is
+    /// stored; once on, `work` follows `by_kind`. A hand-edited `review: sdk` is
+    /// echoed in `by_kind` but resolves to `terminal`: review isn't supported yet,
+    /// and that difference is the tell.
+    @Test func agentsJSONSDKRuntimeEffectiveFollowsTheFlag() {
+        var config = AppConfig()
+        config.sdkRuntime = SDKRuntimeSettings(enabled: false, byKind: ["work": .sdk, "review": .sdk])
+        var block = AgentsRPC.agentsJSON(config, available: available).objectValue?["sdk_runtime"]?.objectValue
+        #expect(block?["enabled"] == .bool(false))
+        #expect(block?["by_kind"] == .object(["work": .string("sdk"), "review": .string("sdk")]))
+        #expect(block?["effective"]?.objectValue?["work"] == .string("terminal"))
+
+        config.sdkRuntime.enabled = true
+        block = AgentsRPC.agentsJSON(config, available: available).objectValue?["sdk_runtime"]?.objectValue
+        #expect(block?["enabled"] == .bool(true))
+        #expect(block?["effective"] == .object([
+            "work": .string("sdk"),
+            "review": .string("terminal"),
+            "job": .string("terminal"),
+            "manager": .string("terminal"),
+        ]))
+    }
+
+    /// The agent block's own `effective` is untouched by the new block, so
+    /// `warnAboutStrandedRoles` keeps reading agent kinds only.
+    @Test func agentsJSONKeepsTheAgentEffectiveSeparate() {
+        var config = AppConfig()
+        config.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
+        let json = AgentsRPC.agentsJSON(config, available: available).objectValue
+        #expect(json?["effective"]?.objectValue?["work"] == .string("claude-code"))
+    }
+
+    @Test func decodeSDKRuntimeEnabledReturnsNilForAbsentAndNull() throws {
+        #expect(try AgentsRPC.decodeSDKRuntimeEnabled([:]) == nil)
+        #expect(try AgentsRPC.decodeSDKRuntimeEnabled(["sdk_runtime_enabled": .null]) == nil)
+    }
+
+    @Test func decodeSDKRuntimeEnabledAcceptsBooleans() throws {
+        #expect(try AgentsRPC.decodeSDKRuntimeEnabled(["sdk_runtime_enabled": .bool(true)]) == true)
+        #expect(try AgentsRPC.decodeSDKRuntimeEnabled(["sdk_runtime_enabled": .bool(false)]) == false)
+    }
+
+    /// A string `"true"` is not coerced: a wrong-typed value is an error, not a
+    /// silent "leave unchanged".
+    @Test func decodeSDKRuntimeEnabledRejectsWrongTypes() {
+        for value: JSONValue in [.string("true"), .string("maybe"), .int(1), .array([])] {
+            #expect(throws: RPCError.self, "\(value)") {
+                _ = try AgentsRPC.decodeSDKRuntimeEnabled(["sdk_runtime_enabled": value])
+            }
+        }
+    }
+
+    @Test func decodeSDKRuntimeByKindReturnsEmptyForAbsentAndNull() throws {
+        #expect(try AgentsRPC.decodeSDKRuntimeByKind([:]).isEmpty)
+        #expect(try AgentsRPC.decodeSDKRuntimeByKind(["sdk_runtime_by_kind": .null]).isEmpty)
+    }
+
+    @Test func decodeSDKRuntimeByKindAcceptsWorkForBothRuntimes() throws {
+        for runtime in AgentRuntime.allCases {
+            let decoded = try AgentsRPC.decodeSDKRuntimeByKind(
+                ["sdk_runtime_by_kind": .object(["work": .string(runtime.rawValue)])])
+            #expect(decoded == [.work: runtime])
+        }
+    }
+
+    /// v1 is work-only. Review, job and Manager are real roles, so they get the
+    /// "not in this release" message rather than "not a session role".
+    @Test func decodeSDKRuntimeByKindRejectsEveryRoleButWork() {
+        for role in SessionKind.allCases where role != .work {
+            do {
+                _ = try AgentsRPC.decodeSDKRuntimeByKind(
+                    ["sdk_runtime_by_kind": .object([role.rawValue: .string("sdk")])])
+                Issue.record("\(role.rawValue) should be rejected")
+            } catch {
+                let message = String(describing: error)
+                #expect(message.contains("SDK runtime supports work sessions only in this release"))
+                #expect(message.contains(role.rawValue))
+            }
+        }
+    }
+
+    @Test func decodeSDKRuntimeByKindRejectsBadShapesAndValues() {
+        let cases: [(String, JSONValue)] = [
+            ("non-object", .string("sdk")),
+            ("unknown role", .object(["deploy": .string("sdk")])),
+            ("non-string runtime", .object(["work": .bool(true)])),
+            ("unknown runtime", .object(["work": .string("rocket")])),
+            ("wrong-case runtime", .object(["work": .string("SDK")])),
+        ]
+        for (label, value) in cases {
+            #expect(throws: RPCError.self, "\(label)") {
+                _ = try AgentsRPC.decodeSDKRuntimeByKind(["sdk_runtime_by_kind": value])
+            }
+        }
+    }
+
+    @Test func theUnknownRuntimeRejectionNamesTheValidOnes() {
+        do {
+            _ = try AgentsRPC.decodeSDKRuntimeByKind(
+                ["sdk_runtime_by_kind": .object(["work": .string("rocket")])])
+            Issue.record("expected a rejection")
+        } catch {
+            let message = String(describing: error)
+            #expect(message.contains("rocket"))
+            #expect(message.contains("terminal, sdk"))
+        }
+    }
+
+    @Test func applySDKRuntimePatchesOnlyWhatWasGiven() {
+        var stored = SDKRuntimeSettings(enabled: false, byKind: ["work": .sdk])
+        AgentsRPC.applySDKRuntime(&stored, enabled: true, byKind: [:])
+        #expect(stored == SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk]))
+
+        AgentsRPC.applySDKRuntime(&stored, enabled: nil, byKind: [.work: .terminal])
+        #expect(stored == SDKRuntimeSettings(enabled: true, byKind: ["work": .terminal]))
+
+        AgentsRPC.applySDKRuntime(&stored, enabled: false, byKind: [:])
+        #expect(stored.enabled == false)
+        #expect(stored.byKind == ["work": .terminal], "turning the flag off keeps the stored choice")
+    }
+
     @Test func agentsJSONHandlesAnEmptyRegistry() {
         let json = AgentsRPC.agentsJSON(AppConfig(), available: []).objectValue
         #expect(json?["known"] == .array([]))

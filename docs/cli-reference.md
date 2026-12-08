@@ -98,7 +98,7 @@ crow select-session --session <uuid>
 
 ### `crow list-sessions`
 
-Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_conversations` and `context`, the same values `crow get-session` returns.
+Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_runtime` (`terminal` or `sdk`), `agent_conversations` and `context`, the same values `crow get-session` returns.
 
 ```bash
 crow list-sessions
@@ -110,7 +110,7 @@ crow list-sessions
 crow get-session --session <uuid>
 ```
 
-Returns full session details: id, name, status, `kind` (`work`, `review`, `job` or `manager`), agent, ticket metadata, timestamps, lock state, org-goal/alignment fields, and `is_explore` (true when launched with Start Exploring / `crow:explore`). (Worktrees, terminals and links have their own verbs — `crow list-worktrees`, `crow list-terminals`, `crow list-links`.)
+Returns full session details: id, name, status, `kind` (`work`, `review`, `job` or `manager`), agent, `agent_runtime` (`terminal`, or `sdk` for a session that runs on the Agent SDK), ticket metadata, timestamps, lock state, org-goal/alignment fields, and `is_explore` (true when launched with Start Exploring / `crow:explore`). (Worktrees, terminals and links have their own verbs — `crow list-worktrees`, `crow list-terminals`, `crow list-links`.)
 
 It also reports whether the agent can take input (CROW-1475). `crow list-sessions` carries the same fields on every row.
 
@@ -975,9 +975,25 @@ Takes no flags.
       "job": "claude-code",
       "manager": "claude-code"
     },
-    "config_readable": true
+    "config_readable": true,
+    "sdk_runtime": {
+      "enabled": false,
+      "by_kind": {},
+      "effective": {
+        "work": "terminal",
+        "review": "terminal",
+        "job": "terminal",
+        "manager": "terminal"
+      }
+    }
   }
 }
+```
+
+`sdk_runtime` is the experimental SDK runtime flag (`AppConfig.sdkRuntime`): `enabled` is the global opt-in, `by_kind` the stored per-role runtimes, and `effective` the runtime (`terminal` or `sdk`) a new session of each role would get. Every role is `terminal` while `enabled` is false. Only `work` can run on the SDK in this release, so a hand-edited `review`, `job` or `manager` entry shows in `by_kind` but resolves to `terminal`.
+
+```bash
+crow agents list | jq .agents.sdk_runtime
 ```
 
 ### `crow agents set`
@@ -988,6 +1004,8 @@ Change the default agent or a per-role override. Only the flags you pass change;
 crow agents set --default codex
 crow agents set --work codex --review cursor
 crow agents set --clear review --clear job
+crow agents set --sdk-runtime true --work-runtime sdk
+crow agents set --sdk-runtime false
 ```
 
 | Flag              | Required | Description                                                        |
@@ -998,6 +1016,8 @@ crow agents set --clear review --clear job
 | `--job`           | no       | Agent for scheduled-job sessions                                   |
 | `--manager`       | no       | Agent for the Manager session                                      |
 | `--clear <role>`  | no       | Remove that role's override; repeatable (`work\|review\|job\|manager`) |
+| `--sdk-runtime`   | no       | Turn the experimental SDK runtime flag on or off (`true\|false`)  |
+| `--work-runtime`  | no       | Runtime for new coding sessions while the flag is on (`terminal\|sdk`) |
 
 Returns the same `agents` subtree as `list`, plus `"saved": true`.
 
@@ -1012,6 +1032,7 @@ Notes:
 - `config_readable: false` means `config.json` exists but would not decode. The values shown are then defaults, not your settings.
 - `effective` reports what a new session of each role *would* get. If it names a kind that isn't available — an agent whose binary left `PATH`, say — the CLI warns on stderr: that role's sessions will not launch.
 - `by_kind` echoes the stored map verbatim, including a hand-edited key that isn't a real role. Such a key shows up in `by_kind` and is absent from `effective`; that difference is the tell.
+- **The SDK runtime flag has two layers.** `--sdk-runtime` is the global opt-in; `--work-runtime` is the runtime new coding sessions get while it is on. Turning the flag off keeps the stored `--work-runtime` choice, but every role resolves to `terminal` until it is back on. Neither changes a session that already exists. The flag is separate from the Chat view (`crow ui set --chat-view`). Over RPC the params are `sdk_runtime_enabled` (a boolean) and `sdk_runtime_by_kind` (`{"work": "terminal"|"sdk"}`); only `work` is accepted in this release, and `review`, `job` or `manager` is rejected with "SDK runtime supports work sessions only in this release". A value other than `true`/`false` or `terminal`/`sdk` is rejected before anything is written.
 - Not to be confused with the older web-facing `list-agents` RPC, whose per-agent `default` flag means the *registry* default (whichever agent registered first). `default_agent_kind` here is the *configured* default; a `known` row deliberately carries no `default` field.
 
 ---

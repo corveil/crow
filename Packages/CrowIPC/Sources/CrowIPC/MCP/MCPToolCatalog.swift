@@ -761,7 +761,7 @@ public enum MCPToolCatalog {
     /// browser-only rendering fields (`agent_display_name`, `ticket_badge`,
     /// `can_set_project_status`, `labels`, `links`).
     static let sessionSummaryFields = [
-        "id", "name", "status", "kind", "agent_kind", "locked", "auto_merge",
+        "id", "name", "status", "kind", "agent_kind", "agent_runtime", "locked", "auto_merge",
         "ticket_title", "ticket_url", "ticket_state", "provider", "review_author",
         "org_goal", "repo", "branch", "worktree_path", "activity", "attention",
         "attention_since", "is_explore",

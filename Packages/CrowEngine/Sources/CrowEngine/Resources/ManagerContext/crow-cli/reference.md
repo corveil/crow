@@ -104,11 +104,13 @@ The review board filters on defaults ∪ every workspace's own `excludeReviewRep
 Which coding harness Crow launches — `AppConfig.defaultAgentKind` + `agentsByKind`, the Settings → General Agent pickers. Resolution is `agentsByKind[<role>] ?? defaultAgentKind`; roles are `work|review|job|manager`.
 
 ```
-crow agents list                                        → {"agents":{"known":[{kind,name,binary,available}],"default_agent_kind":…,"by_kind":{…},"effective":{work,review,job,manager},"config_readable":…}}
+crow agents list                                        → {"agents":{"known":[{kind,name,binary,available}],"default_agent_kind":…,"by_kind":{…},"effective":{work,review,job,manager},"config_readable":…,"sdk_runtime":{enabled,by_kind,effective}}}
 crow agents set [--default <kind>] [--work|--review|--job|--manager <kind>] [--clear <role>]…
+                [--sdk-runtime true|false] [--work-runtime terminal|sdk]
                                                         → patch; echoes the same subtree plus {"saved":true}; live within ~1 board poll
 ```
 
+- `sdk_runtime` is the experimental SDK runtime flag, off by default: `--sdk-runtime` is the global opt-in, `--work-runtime` the runtime new coding sessions get while it is on. `effective` is `terminal` for every role while it is off. Only `work` can run on the SDK in this release. Sessions report theirs as `agent_runtime` on `list-sessions` / `get-session`.
 - `known` lists **every** agent Crow ships, each with `available` — the same surface-but-disable roster the web pickers show (#879), so an off-PATH agent reads as "not installed" rather than vanishing. Availability is decided when `crowd` **starts**, so a newly installed agent needs a daemon restart.
 - Only `available: true` kinds are selectable. An unavailable one is **rejected and nothing is written** (stricter than `crow new-session --agent`, which falls back to the default); a known-but-uninstalled kind gets its own message naming the binary.
 - A role flag also rejects an agent that can't run that session kind — but **no agent is review-incapable today** (Antigravity's review dispatch landed in #902), so the gate refuses nothing right now; it's kept in lockstep with `crow handoff-agent` for a future harness. `--default` is not gated this way on purpose.

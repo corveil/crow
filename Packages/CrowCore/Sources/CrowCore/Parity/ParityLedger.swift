@@ -922,6 +922,10 @@ public enum ParityLedger {
 
         .field("defaultAgentKind", read: "agents list", write: "agents set"),
         .field("agentsByKind", read: "agents list", write: "agents set"),
+        // The SDK runtime flag (#1614): `agents list` prints the `sdk_runtime`
+        // block; `agents set --sdk-runtime` / `--work-runtime` write it.
+        .field("sdkRuntime.enabled", read: "agents list", write: "agents set"),
+        .field("sdkRuntime.byKind", read: "agents list", write: "agents set"),
 
         // MARK: Workspaces — `crow workspace` (CROW-809)
         //

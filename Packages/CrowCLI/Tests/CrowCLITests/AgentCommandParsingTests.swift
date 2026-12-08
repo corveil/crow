@@ -142,6 +142,78 @@ import CrowCore
     try cmd.validate()
 }
 
+// MARK: - set: SDK runtime flag (#1614)
+
+@Test func agentsSetParsesTheSDKRuntimeFlag() throws {
+    let on = try AgentsSet.parse(["--sdk-runtime", "true"])
+    #expect(on.sdkRuntime == true)
+    #expect(on.sentParams() == ["sdk_runtime_enabled": .bool(true)])
+
+    let off = try AgentsSet.parse(["--sdk-runtime", "false"])
+    #expect(off.sentParams() == ["sdk_runtime_enabled": .bool(false)])
+}
+
+@Test func agentsSetParsesTheWorkRuntime() throws {
+    for runtime in AgentRuntime.allCases {
+        let cmd = try AgentsSet.parse(["--work-runtime", runtime.rawValue])
+        #expect(cmd.workRuntime == runtime)
+        #expect(cmd.sentParams() == [
+            "sdk_runtime_by_kind": .object(["work": .string(runtime.rawValue)])
+        ])
+    }
+}
+
+/// Either flag alone is something to set, and they combine with the agent flags.
+@Test func agentsSetCombinesRuntimeAndAgentFlags() throws {
+    let cmd = try AgentsSet.parse(["--work", "codex", "--sdk-runtime", "true", "--work-runtime", "sdk"])
+    #expect(cmd.sentParams() == [
+        "by_kind": .object(["work": .string("codex")]),
+        "sdk_runtime_enabled": .bool(true),
+        "sdk_runtime_by_kind": .object(["work": .string("sdk")]),
+    ])
+}
+
+/// An omitted runtime flag sends nothing, so the stored value is left alone.
+@Test func agentsSetLeavesTheRuntimeOutWhenNotGiven() throws {
+    let cmd = try AgentsSet.parse(["--work", "codex"])
+    #expect(cmd.sdkRuntime == nil)
+    #expect(cmd.workRuntime == nil)
+    #expect(cmd.sentParams()["sdk_runtime_enabled"] == nil)
+    #expect(cmd.sentParams()["sdk_runtime_by_kind"] == nil)
+}
+
+/// Rejected by the parser, so nothing reaches the daemon and config.json is
+/// untouched. The message names the flag and the valid values.
+@Test func agentsSetRejectsABadSDKRuntimeValue() {
+    let message = setParseMessage(["--sdk-runtime", "maybe"])
+    #expect(message.contains("--sdk-runtime"))
+    #expect(message.contains("maybe"))
+}
+
+@Test func agentsSetRejectsABadWorkRuntime() {
+    let message = setParseMessage(["--work-runtime", "rocket"])
+    #expect(message.contains("--work-runtime"))
+    #expect(message.contains("terminal"))
+    #expect(message.contains("sdk"))
+}
+
+/// There is no `--review-runtime` (or job/manager) in this release.
+@Test func agentsSetHasNoRuntimeFlagForOtherRoles() {
+    for flag in ["--review-runtime", "--job-runtime", "--manager-runtime"] {
+        #expect(throws: (any Error).self, "\(flag)") { _ = try AgentsSet.parse([flag, "sdk"]) }
+    }
+}
+
+/// What ArgumentParser prints for a parse or validation error.
+private func setParseMessage(_ args: [String]) -> String {
+    do {
+        _ = try AgentsSet.parse(args)
+        return ""
+    } catch {
+        return AgentsSet.message(for: error)
+    }
+}
+
 /// The message a user actually sees on stderr, for asserting we point at the right
 /// flag rather than merely throwing something. `parse` runs `validate`, so the
 /// rejection surfaces here.

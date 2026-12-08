@@ -193,6 +193,7 @@ struct ParityGateTests {
                 )
             ],
             agentsByKind: ["work": .claudeCode],
+            sdkRuntime: SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk]),
             managerGateway: gateway,
             jiraCredential: JiraCredential(username: "probe", tokenRef: "op://probe/token"),
             webAuth: WebAuthConfig(hashB64: "aGFzaA==", saltB64: "c2FsdA==", iterations: 210_000),
