@@ -177,6 +177,13 @@ public enum ParityLedger {
         "skin-add",
     ]
 
+    /// Why the Claude sign-in writes have no `crow` verb (crow#1616).
+    static let claudeAuthNoCLI = """
+        The CLI path is Claude Code's own `claude auth login` / `claude auth \
+        logout`, which this runs unmodified for the Settings card (a phone has \
+        no terminal to run them in).
+        """
+
     /// Every method reachable through the live router pair — the daemon's
     /// `makeCommandRouter` unioned with the `makeEngineRouter` it falls back to.
     public static let rpcMethods: [RPCEntry] = [
@@ -392,6 +399,14 @@ public enum ParityLedger {
         .read("agents-get", cli: "agents list"),
         .write("agents-set", cli: "agents set"),
         .read("agent-runtime-status", cli: "agents runtime-status"),
+        // Claude sign-in for Agent SDK sessions (crow#1616). Status has a verb;
+        // the four writes run Claude Code's own `claude auth` unmodified, which
+        // is also the CLI path.
+        .read("claude-auth-status", cli: "agents auth-status"),
+        .write("claude-auth-login-start", noCLI: claudeAuthNoCLI),
+        .write("claude-auth-login-code", noCLI: claudeAuthNoCLI),
+        .write("claude-auth-login-cancel", noCLI: claudeAuthNoCLI),
+        .write("claude-auth-logout", noCLI: claudeAuthNoCLI),
         // CROW-812. Ledgered here rather than in #884 because that PR and the
         // gate itself (#883) landed concurrently, so neither saw the other —
         // `main` fails this check without these two rows.

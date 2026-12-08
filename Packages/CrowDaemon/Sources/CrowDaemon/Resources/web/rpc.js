@@ -132,6 +132,12 @@ function rpcConnect() {
         if (typeof onSdkChatEvent === 'function') onSdkChatEvent(msg.params);
         return;
       }
+      // Claude Code sign-in (crow#1616): a sign-in flow ended or an account
+      // signed out. Settings → Integrations re-reads the account status.
+      if (msg.id == null && msg.method === 'claude-auth-changed') {
+        if (typeof onClaudeAuthChanged === 'function') onClaudeAuthChanged(msg.params);
+        return;
+      }
       if (msg.id == null && msg.method === 'tui-record-event') {
         if (typeof onTuiRecordEvent === 'function') onTuiRecordEvent(msg.params);
         return;

@@ -335,6 +335,7 @@
   }
 
   function renderIntegrations(body) {
+    renderClaudeCard(body);
     body.appendChild(S.group('Corveil'));
     body.appendChild(el('div', 'st-help',
       'Connect Crow to your Corveil account to provision AI-gateway keys and ship '
@@ -609,7 +610,529 @@
     setTimeout(tick, 2500);
   }
 
+  // ---- Claude Code sign-in (crow#1616) ------------------------------------
+  //
+  // Which Claude account Agent SDK sessions run as: the default one, plus one
+  // per set of workspaces that give Claude Code its own config directory. crowd
+  // runs Claude Code's own `claude auth login` / `claude auth logout` and reports
+  // through the `claude-auth-*` RPCs. The browser only shows the sign-in link
+  // and, when Claude Code asks for one, forwards the one-time code the sign-in
+  // page shows. Crow never reads or stores the credentials. Unlike the Corveil
+  // card this is not local-only: a phone signs in through the same flow.
+
+  // The sign-in methods `claude auth login` offers, in picker order.
+  const CLAUDE_METHODS = [
+    ['claudeai', 'Claude subscription', 'Use a Claude Pro, Max, Team, or Enterprise plan.'],
+    ['console', 'Anthropic Console', 'Use API usage billing from an Anthropic Console account.'],
+    ['sso', 'Single sign-on', "Use your organization's SSO."],
+  ];
+  // A refresh re-runs Claude Code's status check (up to about a minute); a start
+  // waits for Claude Code to print its sign-in link.
+  const CLAUDE_STATUS_TIMEOUT_MS = 90000;
+  const CLAUDE_WRITE_TIMEOUT_MS = 60000;
+  // Push states that end a sign-in flow.
+  const CLAUDE_FLOW_ENDS = new Set(['signed_in', 'failed', 'cancelled', 'expired']);
+  const CLAUDE_REJECTED_LINK = "Claude Code returned a sign-in link Crow won't open.";
+
+  // The one rule for a sign-in link, the same one crowd applies before handing
+  // it over: an https link to claude.ai, claude.com or anthropic.com (or a
+  // subdomain), no credentials, no whitespace, at most 16,384 characters.
+  // Returns the trimmed link, or null when it fails any part.
+  const CLAUDE_SIGNIN_HOST = /(?:^|\.)(?:claude\.ai|claude\.com|anthropic\.com)$/i;
+  function claudeSignInURL(value) {
+    if (typeof value !== 'string') return null;
+    const s = value.trim();
+    if (!s || s.length > 16384 || /\s/.test(s)) return null;
+    let u;
+    try { u = new URL(s); } catch (_) { return null; }
+    if (u.protocol !== 'https:') return null;
+    if (u.username !== '' || u.password !== '') return null;
+    if (!CLAUDE_SIGNIN_HOST.test(u.hostname)) return null;
+    return s;
+  }
+
+  // Module-level so a re-render (tab switch, a Corveil repaint) keeps a sign-in
+  // where it was. All of it belongs to one Settings modal: renderClaudeCard
+  // resets it when the modal it was built for is gone (a close and reopen).
+  let claudeStatus = null;                     // last claude-auth-status answer
+  let claudeStatusError = '';                  // last status read failure
+  let claudeRechecking = false;                // a Recheck (refresh: true) is in flight
+  let claudeFlows = Object.create(null);       // account → sign-in flow (see claudeStartSignIn)
+  let claudeNotes = Object.create(null);       // account → inline message
+  let claudeSigningOut = Object.create(null);  // account → true while a logout runs
+  let claudeCard = null;                       // the mounted card, replaced on every repaint
+  let claudeBackdrop = null;                   // the Settings modal the state above belongs to
+  // Flows this tab cancelled. A push about one of them is old news: it must not
+  // end the flow that replaced it ("Use a code instead") or show its error.
+  // Kept across resets; ids are unique.
+  const claudeRetired = new Set();
+
+  function resetClaudeSignInState() {
+    claudeStatus = null;
+    claudeStatusError = '';
+    claudeRechecking = false;
+    claudeFlows = Object.create(null);
+    claudeNotes = Object.create(null);
+    claudeSigningOut = Object.create(null);
+  }
+
+  // Shown only while new sessions may run on the Agent SDK at all.
+  function claudeCardVisible() {
+    return typeof uiConfig !== 'undefined' && !!uiConfig && uiConfig.sdkRuntimeEnabled === true;
+  }
+
+  function claudeErrText(e) {
+    if (e && e.rpcTimeout) return 'crowd did not answer in time. Try again.';
+    return String((e && (e.message || e)) || 'Something went wrong.');
+  }
+
+  function renderClaudeCard(body) {
+    if (!claudeCardVisible()) { claudeCard = null; return; }
+    if (S.backdrop !== claudeBackdrop) {
+      resetClaudeSignInState();
+      claudeBackdrop = S.backdrop;
+    }
+    claudeCard = buildClaudeCard();
+    body.appendChild(claudeCard);
+    loadClaudeStatus(false);
+  }
+
+  // Repaint the card in place by swapping its node: no S.render(), which would
+  // rebuild the whole modal and drop focus. A focused control and a half-typed
+  // code carry over to their twins in the new node.
+  function paintClaudeCard(focusKey) {
+    const old = claudeCard;
+    if (!old || !old.isConnected) return;
+    const active = document.activeElement;
+    const key = focusKey || (active && old.contains(active) && active.dataset
+      ? active.dataset.claudeFocus || '' : '');
+    const drafts = Object.create(null);
+    old.querySelectorAll('input.st-claude-code').forEach((i) => { drafts[i.dataset.account] = i.value; });
+    const next = buildClaudeCard();
+    next.querySelectorAll('input.st-claude-code').forEach((i) => {
+      if (drafts[i.dataset.account]) i.value = drafts[i.dataset.account];
+    });
+    old.replaceWith(next);
+    claudeCard = next;
+    if (key) {
+      const target = Array.from(next.querySelectorAll('[data-claude-focus]'))
+        .find((n) => n.dataset.claudeFocus === key);
+      if (target && !target.disabled) target.focus();
+    }
+  }
+
+  // Apply a status answer unless it is older than the one shown (an overlapping
+  // read that finished late).
+  function claudeIsNewer(res) {
+    if (!claudeStatus) return true;
+    const a = Date.parse(res && res.checked_at);
+    const b = Date.parse(claudeStatus.checked_at);
+    return isNaN(a) || isNaN(b) || a >= b;
+  }
+
+  async function loadClaudeStatus(refresh) {
+    if (refresh) {
+      claudeRechecking = true;
+      paintClaudeCard();
+    }
+    const before = JSON.stringify(claudeStatus) + claudeStatusError;
+    try {
+      const res = await rpc('claude-auth-status', refresh ? { refresh: true } : {},
+        { timeoutMs: CLAUDE_STATUS_TIMEOUT_MS });
+      if (res && claudeIsNewer(res)) claudeStatus = res;
+      claudeStatusError = '';
+    } catch (e) {
+      claudeStatusError = claudeErrText(e);
+    }
+    if (refresh) claudeRechecking = false;
+    if (refresh || JSON.stringify(claudeStatus) + claudeStatusError !== before) paintClaudeCard();
+  }
+
+  function claudeButton(text, cls, focusKey) {
+    const b = el('button', 'action-btn' + (cls ? ' ' + cls : ''), text);
+    b.type = 'button';
+    if (focusKey) b.dataset.claudeFocus = focusKey;
+    return b;
+  }
+
+  function buildClaudeCard() {
+    const card = el('div', 'st-claude');
+    card.appendChild(S.group('Claude Code'));
+    card.appendChild(el('div', 'st-help',
+      "The Claude account Agent SDK sessions run as. Crow runs Claude Code's own sign-in; "
+      + 'it never reads or stores your credentials.'));
+
+    const st = claudeStatus;
+    if (!st) {
+      card.appendChild(el('div', 'st-perm-status st-claude-status', claudeStatusError
+        ? 'Could not read the Claude Code sign-in status: ' + claudeStatusError
+        : 'Checking…'));
+    } else {
+      if (claudeRechecking) {
+        card.appendChild(el('div', 'st-perm-status st-claude-status', 'Checking…'));
+      } else if (claudeStatusError) {
+        card.appendChild(el('div', 'st-perm-status st-claude-status',
+          'Could not refresh the sign-in status: ' + claudeStatusError));
+      }
+      const accounts = Array.isArray(st.accounts) ? st.accounts : [];
+      if (!accounts.length) {
+        card.appendChild(el('div', 'st-empty', st.claude_found === false
+          ? 'Claude Code (`claude`) was not found on the machine running crowd.'
+          : 'No Claude accounts to show.'));
+      }
+      for (const acct of accounts) {
+        if (acct && acct.account != null) card.appendChild(claudeAccountRow(acct));
+      }
+    }
+
+    const recheck = claudeButton(claudeRechecking ? 'Checking…' : 'Recheck', null, 'recheck');
+    recheck.disabled = claudeRechecking;
+    recheck.onclick = () => loadClaudeStatus(true);
+    const checked = st && st.checked_at ? new Date(st.checked_at) : null;
+    card.appendChild(S.field(null, recheck,
+      'Asks Claude Code again; it can take up to a minute.'
+      + (checked && !isNaN(checked.getTime()) ? ' Last checked ' + checked.toLocaleTimeString() + '.' : '')));
+    return card;
+  }
+
+  // "5-hour: 42% used · 7-day: 10% used" from the rate-limit windows that have a
+  // number (a percentage); null windows are skipped. Known windows come first in
+  // a fixed order, so the line reads the same whatever order the keys arrive in.
+  const CLAUDE_WINDOWS = [
+    ['five_hour', '5-hour'], ['seven_day', '7-day'],
+    ['seven_day_opus', '7-day Opus'], ['seven_day_sonnet', '7-day Sonnet'],
+  ];
+  function claudeWindowLabel(key) {
+    const known = CLAUDE_WINDOWS.find(([k]) => k === key);
+    if (known) return known[1];
+    const s = String(key).replace(/^five_hour/, '5-hour').replace(/^seven_day/, '7-day').replace(/_/g, ' ');
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+  function claudeUsageText(usage) {
+    const limits = usage && usage.rate_limits_available && usage.rate_limits;
+    if (!limits || typeof limits !== 'object') return 'Usage unavailable';
+    const order = CLAUDE_WINDOWS.map(([k]) => k);
+    const keys = Object.keys(limits).sort((a, b) => {
+      const ia = order.indexOf(a), ib = order.indexOf(b);
+      if (ia !== ib) return (ia < 0 ? order.length : ia) - (ib < 0 ? order.length : ib);
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    const parts = [];
+    for (const key of keys) {
+      const w = limits[key];
+      const u = w && typeof w.utilization === 'number' && isFinite(w.utilization) ? w.utilization : null;
+      if (u == null) continue;
+      parts.push(claudeWindowLabel(key) + ': ' + Math.round(u) + '% used');
+    }
+    return parts.length ? parts.join(' · ') : 'Usage unavailable';
+  }
+
+  function claudeAccountRow(acct) {
+    const id = String(acct.account);
+    const row = el('div', 'st-claude-account');
+    row.dataset.account = id;
+
+    const head = el('div', 'st-claude-head');
+    head.appendChild(el('span', 'st-claude-dot' + (acct.signed_in ? ' on' : '')));
+    head.appendChild(el('span', 'st-claude-name', acct.name || id));
+    head.appendChild(el('span', 'st-claude-state', acct.signed_in ? 'Signed in' : 'Not signed in'));
+    row.appendChild(head);
+
+    const who = [acct.label, acct.email, acct.organization]
+      .filter((v) => typeof v === 'string' && v.trim()).join(' · ');
+    if (who) row.appendChild(el('div', 'st-claude-sub', who));
+    if (acct.signed_in) row.appendChild(el('div', 'st-claude-usage', claudeUsageText(acct.usage)));
+    if (acct.problem) row.appendChild(el('div', 'st-claude-problem', String(acct.problem)));
+
+    const flow = claudeFlows[id];
+    if (!flow && acct.signing_in) {
+      row.appendChild(el('div', 'st-claude-note',
+        'A sign-in is already running for this account, from another window or tab.'));
+    }
+    if (claudeNotes[id]) row.appendChild(el('div', 'st-claude-note st-claude-error', claudeNotes[id]));
+    row.appendChild(flow ? claudeFlowPanel(acct, flow) : claudeActions(acct));
+    return row;
+  }
+
+  function claudeActions(acct) {
+    const id = String(acct.account);
+    const busy = !!claudeSigningOut[id];
+    const bar = el('div', 'st-claude-actions');
+    // Always offered: signing in again is how you switch accounts.
+    const signIn = claudeButton('Sign in', acct.signed_in ? null : 'action-primary', 'signin:' + id);
+    signIn.disabled = busy;
+    signIn.onclick = () => {
+      delete claudeNotes[id];
+      claudeFlows[id] = { phase: 'picking', method: 'claudeai' };
+      paintClaudeCard('method:' + id + ':claudeai');
+    };
+    bar.appendChild(signIn);
+    if (acct.signed_in) {
+      const out = claudeButton(busy ? 'Signing out…' : 'Sign out', 'action-danger', 'signout:' + id);
+      out.disabled = busy;
+      out.onclick = () => claudeSignOut(acct);
+      bar.appendChild(out);
+    }
+    return bar;
+  }
+
+  // A flow is { phase, method, flowId, url, acceptsCode, note, cancelled }:
+  //   picking    — choosing a method; nothing is running on crowd yet
+  //   starting   — claude-auth-login-start is waiting for Claude Code's link
+  //   waiting    — the link is shown (and the code field, when Claude Code takes one)
+  //   submitting — the code is on its way
+  //   finishing  — the code was accepted; the claude-auth-changed push ends it
+  function claudeFlowPanel(acct, flow) {
+    const id = String(acct.account);
+    const panel = el('div', 'st-claude-flow');
+    const bar = el('div', 'st-claude-actions');
+    const cancel = claudeButton('Cancel', null, 'cancel:' + id);
+
+    if (flow.phase === 'picking') {
+      const list = el('div', 'st-claude-methods');
+      list.setAttribute('role', 'radiogroup');
+      list.setAttribute('aria-label', 'Sign-in method');
+      for (const [value, name, desc] of CLAUDE_METHODS) {
+        const opt = el('label', 'st-claude-method');
+        const radio = el('input');
+        radio.type = 'radio';
+        radio.name = 'claude-method-' + id;
+        radio.value = value;
+        radio.checked = flow.method === value;
+        radio.dataset.claudeFocus = 'method:' + id + ':' + value;
+        radio.onchange = () => { if (radio.checked) flow.method = value; };
+        const text = el('span', 'st-claude-method-text');
+        text.appendChild(el('span', 'st-claude-method-name', name));
+        text.appendChild(el('span', 'st-claude-method-desc', desc));
+        opt.append(radio, text);
+        list.appendChild(opt);
+      }
+      panel.appendChild(list);
+      const go = claudeButton('Continue', 'action-primary', 'continue:' + id);
+      go.onclick = () => claudeStartSignIn(id, flow.method, null, null);
+      cancel.onclick = () => {
+        if (claudeFlows[id] === flow) delete claudeFlows[id];
+        paintClaudeCard('signin:' + id);
+      };
+      bar.append(go, cancel);
+      panel.appendChild(bar);
+      return panel;
+    }
+
+    cancel.onclick = () => claudeCancel(id, flow);
+    if (flow.phase === 'starting') {
+      panel.appendChild(el('div', 'st-perm-status', 'Starting sign-in…'));
+      bar.appendChild(cancel);
+      panel.appendChild(bar);
+      return panel;
+    }
+
+    // waiting / submitting / finishing: the link has passed claudeSignInURL.
+    const linkLine = el('div', 'st-claude-link-line');
+    const a = el('a', 'st-claude-link', 'Open the Claude sign-in page');
+    a.href = flow.url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.referrerPolicy = 'no-referrer';
+    linkLine.appendChild(a);
+    panel.appendChild(linkLine);
+
+    if (flow.acceptsCode) {
+      if (flow.phase === 'finishing') {
+        panel.appendChild(el('div', 'st-perm-status', 'Finishing sign-in…'));
+      } else {
+        panel.appendChild(el('div', 'st-help st-claude-code-help',
+          'After signing in, claude.ai shows a code. Paste it here.'));
+        const codeRow = el('div', 'st-claude-code-row');
+        const input = el('input', 'st-input st-claude-code');
+        input.type = 'text';
+        input.dataset.account = id;
+        input.dataset.claudeFocus = 'code:' + id;
+        input.autocomplete = 'off';
+        input.setAttribute('autocomplete', 'off');
+        input.setAttribute('autocapitalize', 'off');
+        input.setAttribute('autocorrect', 'off');
+        input.spellcheck = false;
+        input.setAttribute('spellcheck', 'false');
+        input.setAttribute('aria-label', 'Sign-in code');
+        input.placeholder = 'Paste the code';
+        const submitting = flow.phase === 'submitting';
+        const submit = claudeButton(submitting ? 'Submitting…' : 'Submit', 'action-primary', 'submit:' + id);
+        submit.disabled = submitting;
+        submit.onclick = () => claudeSubmitCode(id, flow, input);
+        input.onkeydown = (ev) => {
+          if (ev.key === 'Enter' && !submit.disabled) { ev.preventDefault(); claudeSubmitCode(id, flow, input); }
+        };
+        codeRow.append(input, submit);
+        panel.appendChild(codeRow);
+      }
+    } else {
+      panel.appendChild(el('div', 'st-perm-status',
+        "Finish signing in in the browser tab that opens. This updates when you're done."));
+      // A browser tunnelled in over SSH looks local to crowd but can't reach
+      // Claude Code's callback on crowd's localhost: restart with a code.
+      const useCode = claudeButton('Use a code instead', 'st-claude-secondary', 'usecode:' + id);
+      useCode.onclick = () => claudeUseCode(id, flow);
+      bar.appendChild(useCode);
+    }
+    if (flow.note) panel.appendChild(el('div', 'st-claude-note st-claude-error', flow.note));
+    bar.appendChild(cancel);
+    panel.appendChild(bar);
+    return panel;
+  }
+
+  // Start a sign-in for `account`. `callback` is forced to 'client' by "Use a
+  // code instead"; otherwise it is read from uiConfig.isLocal now, not at render.
+  // `before` runs first (cancelling the flow being replaced).
+  async function claudeStartSignIn(id, method, callback, before) {
+    const flow = { phase: 'starting', method, flowId: null, url: null, acceptsCode: false,
+      note: '', cancelled: false };
+    claudeFlows[id] = flow;
+    delete claudeNotes[id];
+    paintClaudeCard('cancel:' + id);
+    if (before) await before();
+    if (claudeFlows[id] !== flow) return;
+    const cb = callback || (typeof uiConfig !== 'undefined' && uiConfig && uiConfig.isLocal === true
+      ? 'server' : 'client');
+    let res;
+    try {
+      res = await rpc('claude-auth-login-start', { account: id, method, callback: cb },
+        { timeoutMs: CLAUDE_WRITE_TIMEOUT_MS });
+    } catch (e) {
+      if (claudeFlows[id] === flow) {
+        delete claudeFlows[id];
+        claudeNotes[id] = claudeErrText(e);
+        paintClaudeCard();
+      }
+      return;
+    }
+    const flowId = res && res.flow_id != null ? String(res.flow_id) : '';
+    if (claudeFlows[id] !== flow) {
+      // Cancelled while Claude Code was starting: don't leave its flow running.
+      if (flow.cancelled && flowId) claudeCancelFlow(flowId).catch(() => {});
+      return;
+    }
+    const url = claudeSignInURL(res && res.url);
+    if (!flowId || !url) {
+      delete claudeFlows[id];
+      claudeNotes[id] = flowId ? CLAUDE_REJECTED_LINK : 'crowd did not return a sign-in flow.';
+      if (flowId) claudeCancelFlow(flowId).catch(() => {});
+      paintClaudeCard();
+      return;
+    }
+    flow.flowId = flowId;
+    flow.url = url;
+    flow.acceptsCode = res.accepts_code === true;
+    flow.phase = 'waiting';
+    paintClaudeCard();
+  }
+
+  function claudeCancelFlow(flowId) {
+    claudeRetired.add(flowId);
+    return rpc('claude-auth-login-cancel', { flow_id: flowId });
+  }
+
+  async function claudeCancel(id, flow) {
+    flow.cancelled = true;
+    if (claudeFlows[id] === flow) delete claudeFlows[id];
+    paintClaudeCard('signin:' + id);
+    if (!flow.flowId) return; // still starting: claudeStartSignIn cancels it on arrival
+    try {
+      await claudeCancelFlow(flow.flowId);
+    } catch (e) {
+      claudeNotes[id] = 'Could not cancel the sign-in: ' + claudeErrText(e);
+      paintClaudeCard();
+    }
+  }
+
+  function claudeUseCode(id, flow) {
+    flow.cancelled = true;
+    const old = flow.flowId;
+    claudeStartSignIn(id, flow.method, 'client',
+      old ? () => claudeCancelFlow(old).catch(() => {}) : null);
+  }
+
+  // The code is sent once and dropped: never logged, never kept, and the field
+  // is cleared as it goes.
+  async function claudeSubmitCode(id, flow, input) {
+    if (claudeFlows[id] !== flow || flow.phase !== 'waiting') return;
+    const code = String(input.value || '').trim();
+    input.value = '';
+    if (!code) {
+      flow.note = 'Paste the code from the sign-in page first.';
+      paintClaudeCard('code:' + id);
+      return;
+    }
+    flow.phase = 'submitting';
+    flow.note = '';
+    paintClaudeCard();
+    try {
+      const res = await rpc('claude-auth-login-code', { flow_id: flow.flowId, code },
+        { timeoutMs: CLAUDE_WRITE_TIMEOUT_MS });
+      if (claudeFlows[id] !== flow) return;
+      if (!res || res.accepted !== true) throw new Error('Claude Code did not accept the code.');
+      flow.phase = 'finishing';
+      paintClaudeCard('cancel:' + id);
+    } catch (e) {
+      if (claudeFlows[id] !== flow) return;
+      flow.phase = 'waiting';
+      flow.note = claudeErrText(e);
+      paintClaudeCard('code:' + id);
+    }
+  }
+
+  async function claudeSignOut(acct) {
+    const id = String(acct.account);
+    const name = acct.name || id;
+    if (!await confirmModal(
+      'Sign out of Claude Code for ' + name + (acct.email ? ' (' + acct.email + ')' : '') + '? '
+      + 'Agent SDK sessions that run as this account stop working until you sign in again.',
+      { title: 'Sign out of Claude Code', okLabel: 'Sign out', danger: true })) return;
+    delete claudeNotes[id];
+    claudeSigningOut[id] = true;
+    paintClaudeCard();
+    try {
+      await rpc('claude-auth-logout', { account: id }, { timeoutMs: CLAUDE_WRITE_TIMEOUT_MS });
+    } catch (e) {
+      claudeNotes[id] = 'Could not sign out: ' + claudeErrText(e);
+    }
+    delete claudeSigningOut[id];
+    paintClaudeCard();
+    // The claude-auth-changed push re-reads too; this covers a missed one.
+    loadClaudeStatus(false);
+  }
+
+  // `claude-auth-changed` push (rpc.js): a flow ended, or an account signed out
+  // or changed. Ends the local flow it is about, shows its error, and re-reads
+  // the status (crowd has already dropped its cached copy).
+  function onClaudeAuthChanged(p) {
+    if (!p || typeof p !== 'object') return;
+    const id = p.account == null ? '' : String(p.account);
+    const flowId = p.flow_id ? String(p.flow_id) : '';
+    const stale = !!flowId && claudeRetired.has(flowId);
+    const flow = id ? claudeFlows[id] : null;
+    let ended = false;
+    if (flow && !stale) {
+      ended = (flowId && flow.flowId) ? flow.flowId === flowId : CLAUDE_FLOW_ENDS.has(p.state);
+      if (ended) delete claudeFlows[id];
+    }
+    if (id && !stale) {
+      if (p.error) claudeNotes[id] = String(p.error);
+      else if (ended && p.state === 'expired') claudeNotes[id] = 'The sign-in expired. Sign in again to start over.';
+      else if (ended && p.state === 'cancelled') claudeNotes[id] = 'The sign-in was cancelled.';
+      else if (ended && p.state === 'failed') claudeNotes[id] = 'The sign-in failed.';
+      else if (p.state === 'signed_in' || p.state === 'signed_out') delete claudeNotes[id];
+    }
+    if (claudeCard && claudeCard.isConnected) {
+      paintClaudeCard();
+      loadClaudeStatus(false);
+    }
+  }
+  window.onClaudeAuthChanged = onClaudeAuthChanged;
+
   T.integrations = renderIntegrations;
+  T.claudeSignInURL = claudeSignInURL;
+  T.resetClaudeSignInState = resetClaudeSignInState;
   T.orgGatewayEditor = orgGatewayEditor;
   T.forgetPickedOrg = forgetPickedOrg;
   T.corveilConnected = corveilConnected;

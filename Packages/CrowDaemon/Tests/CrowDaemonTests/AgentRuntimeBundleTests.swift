@@ -1,5 +1,6 @@
 import CrowCore
 import CrowIPC
+import CrowEngine
 import Foundation
 import Testing
 
@@ -107,6 +108,19 @@ struct AgentRuntimeBundleTests {
         let match = try #require(source.firstMatch(of: #/export const PROTOCOL_VERSION = (\d+);/#))
         #expect(Int(match.1) == AgentRuntimeProtocol.version,
                 "bridge.mjs PROTOCOL_VERSION and AgentRuntimeProtocol.version must change together")
+    }
+
+    @Test("The sidecar strips the same parent-session variables crowd does (crow#1616)")
+    func sidecarStripListMatchesCrowd() throws {
+        let bridge = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("agent-runtime/bridge.mjs")
+        let source = try String(contentsOf: bridge, encoding: .utf8)
+        let block = try #require(source.firstMatch(of: #/export const INHERITED_SESSION_VARS = \[([^\]]*)\];/#))
+        let names = String(block.1).matches(of: #/'([A-Z_]+)'/#).map { String($0.1) }
+        #expect(names == AgentRuntimeEnvironment.parentSessionVariables,
+                "bridge.mjs INHERITED_SESSION_VARS and AgentRuntimeEnvironment.parentSessionVariables must match")
+        #expect(!names.contains("CLAUDE_CODE_ENTRYPOINT"))
     }
 
     // MARK: - Handshake

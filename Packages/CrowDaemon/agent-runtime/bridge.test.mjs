@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import {
   createBridge, createInputQueue, toolInputSummary, normalizeQuestions, validateAnswers, contentText,
   sidecarOptions, INHERITED_SESSION_VARS, PROTOCOL_VERSION, helloEvent,
+  runProbe, probeOptions, probeEnv, planUsage, managedMcpConfigPath, USAGE_METHOD,
 } from './bridge.mjs';
 
 const QUESTION_INPUT = {
@@ -205,7 +206,11 @@ test('helpers match the transcript reader', async () => {
 });
 
 test('the options match the terminal agent but run no hooks', () => {
-  const env = { PATH: '/bin', ANTHROPIC_BASE_URL: 'https://gw', CLAUDE_CODE_SESSION_ID: 'parent', CLAUDECODE: '1' };
+  const env = {
+    PATH: '/bin', ANTHROPIC_BASE_URL: 'https://gw', CLAUDE_CODE_SESSION_ID: 'parent', CLAUDECODE: '1',
+    CLAUDE_CODE_HOST_SESSION_ID: 'h', CLAUDE_EFFORT: 'high', ELECTRON_RUN_AS_NODE: '1',
+    CLAUDE_CODE_ENTRYPOINT: 'crow', CLAUDE_CONFIG_DIR: '/Users/op/.claude-work',
+  };
   const o = sidecarOptions({ cwd: '/w', claude: '/bin/claude', resume: 'sdk-1', env });
   assert.deepEqual(o.systemPrompt, { type: 'preset', preset: 'claude_code' });
   assert.deepEqual(o.settingSources, ['user', 'project', 'local']);
@@ -217,6 +222,9 @@ test('the options match the terminal agent but run no hooks', () => {
   assert.equal(o.resume, 'sdk-1');
   assert.equal(o.env.ANTHROPIC_BASE_URL, 'https://gw');
   for (const k of INHERITED_SESSION_VARS) assert.equal(k in o.env, false);
+  // crowd sets the entrypoint and the account's config dir; both pass through.
+  assert.equal(o.env.CLAUDE_CODE_ENTRYPOINT, 'crow');
+  assert.equal(o.env.CLAUDE_CONFIG_DIR, '/Users/op/.claude-work');
   assert.equal(env.CLAUDECODE, '1'); // the parent env is not mutated
   const bare = sidecarOptions({ cwd: '/w', env: {} });
   assert.equal('pathToClaudeCodeExecutable' in bare, false);
@@ -278,4 +286,128 @@ test('hello is written even before the arguments are checked', async () => {
   assert.equal(JSON.parse(out.split('\n')[0]).type, 'hello');
   assert.deepEqual(helloEvent({ sdkVersion: null, nodeVersion: 'v1' }),
     { type: 'hello', protocol: PROTOCOL_VERSION, sdk_version: null, node_version: 'v1' });
+});
+
+// ---------------------------------------------------------------------------
+// Probe mode (crow#1616).
+
+const ACCOUNT = {
+  email: 'op@example.test', organization: 'Example', subscriptionType: 'max',
+  tokenSource: 'claude.ai', apiKeySource: 'none', apiProvider: 'firstParty',
+};
+
+// A fake query that records its arguments, never reads a prompt message, and
+// answers initializationResult (and the usage method when `usage` is given).
+function probeQuery(seen, { usage, init = { account: ACCOUNT }, hang = false } = {}) {
+  return ({ prompt, options }) => {
+    seen.options = options;
+    seen.prompt = prompt;
+    const q = {
+      initializationResult: () => (hang ? new Promise(() => {}) : Promise.resolve(init)),
+      close: () => { seen.closed = true; },
+    };
+    if (usage !== undefined) {
+      q[USAGE_METHOD] = (opts) => { seen.usageOpts = opts; return typeof usage === 'function' ? usage() : Promise.resolve(usage); };
+    }
+    return q;
+  };
+}
+
+test('probe mode builds exactly the isolated options and probe env', async () => {
+  const seen = {};
+  const env = {
+    PATH: '/bin', HOME: '/Users/op', CLAUDE_CONFIG_DIR: '/Users/op/.claude-work', CLAUDE_CODE_ENTRYPOINT: 'crow',
+    CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'parent', ELECTRON_RUN_AS_NODE: '1',
+  };
+  const result = await runProbe({ query: probeQuery(seen), claude: '/opt/claude', env });
+  const { abortController, stderr, env: childEnv, ...rest } = seen.options;
+  assert.deepEqual(rest, {
+    pathToClaudeCodeExecutable: '/opt/claude',
+    persistSession: false,
+    settingSources: ['user', 'project', 'local'],
+    settings: { disableAllHooks: true },
+    allowedTools: [],
+    mcpServers: {},
+    strictMcpConfig: true,
+  });
+  assert.ok(abortController instanceof AbortController);
+  assert.equal(typeof stderr, 'function'); // the child's stderr is ignored
+  assert.deepEqual(childEnv, {
+    PATH: '/bin', HOME: '/Users/op', CLAUDE_CONFIG_DIR: '/Users/op/.claude-work', CLAUDE_CODE_ENTRYPOINT: 'crow',
+    ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_CODE_AUTO_CONNECT_IDE: '0',
+    CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: '1', MISE_OFFLINE: '1',
+  });
+  assert.equal(env.CLAUDECODE, '1'); // the caller's env is not mutated
+  assert.deepEqual(result, {
+    type: 'probe', ok: true,
+    account: {
+      email: 'op@example.test', organization: 'Example', subscription_type: 'max',
+      token_source: 'claude.ai', api_key_source: 'none', api_provider: 'firstParty',
+    },
+    usage: null,
+  });
+  assert.equal(seen.closed, true);
+  assert.equal(abortController.signal.aborted, true); // the silent prompt ends with the probe
+});
+
+test('a managed MCP config forbids strictMcpConfig', () => {
+  const o = probeOptions({ claude: '/c', env: {}, hasManagedMcp: true });
+  assert.equal('strictMcpConfig' in o, false);
+  assert.equal(probeOptions({ claude: '/c', env: {}, hasManagedMcp: false }).strictMcpConfig, true);
+  assert.equal(managedMcpConfigPath('darwin'), '/Library/Application Support/ClaudeCode/managed-mcp.json');
+  assert.equal(managedMcpConfigPath('linux'), '/etc/claude-code/managed-mcp.json');
+  assert.equal(probeEnv({ MISE_OFFLINE: '0' }).MISE_OFFLINE, '1');
+});
+
+test('the probe prompt never yields a message', async () => {
+  const seen = {};
+  await runProbe({ query: probeQuery(seen), claude: '/c', env: {} });
+  const got = [];
+  for await (const m of seen.prompt) got.push(m); // returns once the probe aborted it
+  assert.deepEqual(got, []);
+});
+
+test('usage is skipped when the method is absent, and only plan rate limits are kept', async () => {
+  const absent = await runProbe({ query: probeQuery({}), claude: '/c', env: {} });
+  assert.equal(absent.usage, null);
+
+  const seen = {};
+  const limits = { five_hour: { utilization: 42, resets_at: '2026-12-08T20:00:00Z' }, seven_day: null };
+  const present = await runProbe({
+    query: probeQuery(seen, { usage: { rate_limits_available: true, rate_limits: limits, session: { total_cost_usd: 1 }, behaviors: null } }),
+    claude: '/c', env: {},
+  });
+  assert.deepEqual(seen.usageOpts, { skipBehaviors: true });
+  assert.deepEqual(present.usage, { rate_limits_available: true, rate_limits: limits });
+
+  // A usage call that fails or hangs past its own timeout reads as unavailable.
+  const failing = await runProbe({
+    query: probeQuery({}, { usage: () => Promise.reject(new Error('nope')) }), claude: '/c', env: {},
+  });
+  assert.equal(failing.ok, true);
+  assert.equal(failing.usage, null);
+  const slow = await runProbe({
+    query: probeQuery({}, { usage: () => new Promise(() => {}) }), claude: '/c', env: {}, usageTimeoutMs: 20,
+  });
+  assert.equal(slow.ok, true);
+  assert.equal(slow.usage, null);
+  assert.equal(planUsage({ rate_limits: {} }), null);
+});
+
+test('a probe past its deadline reports a failure instead of hanging', async () => {
+  const seen = {};
+  const result = await runProbe({ query: probeQuery(seen, { hang: true }), claude: '/c', env: {}, deadlineMs: 20 });
+  assert.deepEqual(result, { type: 'probe', ok: false, error: 'probe timed out' });
+  assert.equal(seen.closed, true);
+});
+
+test('--probe without --claude exits 2 after hello', async () => {
+  const child = spawn(process.execPath, ['sidecar.mjs', '--probe'], {
+    cwd: new URL('.', import.meta.url), stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  const code = await new Promise((resolve) => child.once('exit', resolve));
+  assert.equal(code, 2);
+  assert.equal(JSON.parse(out.split('\n')[0]).type, 'hello');
 });

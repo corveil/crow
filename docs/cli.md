@@ -19,6 +19,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow add-merge-label`](#crow-add-merge-label) | Add the crow:merge label to the session's PR |
 | [`crow add-worktree`](#crow-add-worktree) | Register a worktree for a session |
 | [`crow agents`](#crow-agents) | Show and change which coding agent Crow launches |
+| [`crow agents auth-status`](#crow-agents-auth-status) | Show which Claude account Agent SDK sessions run as, and whether it is signed in |
 | [`crow agents list`](#crow-agents-list) | Show known agents, the configured default, and the agent each role resolves to |
 | [`crow agents runtime-status`](#crow-agents-runtime-status) | Show whether this host can run the Agent SDK runtime: the bundle, Node and Claude Code |
 | [`crow agents set`](#crow-agents-set) | Change the default agent, a per-role override, or the SDK runtime flag |
@@ -267,16 +268,36 @@ crow add-worktree --session <session> --repo <repo> --path <path> --branch <bran
 Show and change which coding agent Crow launches.
 
 ```
-crow agents <list|set|runtime-status>
+crow agents <list|set|runtime-status|auth-status>
 ```
 
 Resolution is agentsByKind[<role>] falling back to defaultAgentKind. The four roles are work (coding sessions), review (PR reviews), job (scheduled jobs), and manager (the Manager session).
 
 Only agents whose CLI binary crowd found at startup can be selected — run `crow agents list` for the set. Changes apply within about one board poll; no restart.
 
-The SDK runtime flag (experimental, off by default) decides whether new sessions run their agent in a terminal or on the Agent SDK: --sdk-runtime turns it on or off, --work-runtime picks the runtime for new coding sessions while it is on.
+The SDK runtime flag (experimental, off by default) decides whether new sessions run their agent in a terminal or on the Agent SDK: --sdk-runtime turns it on or off, --work-runtime picks the runtime for new coding sessions while it is on. `crow agents runtime-status` says whether this host can run it, and `crow agents auth-status` which Claude account its sessions run as.
 
-Subcommands: [`list`](#crow-agents-list), [`set`](#crow-agents-set), [`runtime-status`](#crow-agents-runtime-status).
+Subcommands: [`list`](#crow-agents-list), [`set`](#crow-agents-set), [`runtime-status`](#crow-agents-runtime-status), [`auth-status`](#crow-agents-auth-status).
+
+---
+
+## `crow agents auth-status`
+
+Show which Claude account Agent SDK sessions run as, and whether it is signed in.
+
+```
+crow agents auth-status [--refresh]
+```
+
+One row per Claude account: `default` (the login shell's CLAUDE_CONFIG_DIR, or ~/.claude), plus one per distinct CLAUDE_CONFIG_DIR a workspace sets in its sessionEnv. Rows are named after their workspaces, never paths. Each has `signed_in`, `method` (subscription, api_key, bedrock, custom_endpoint or null), `label` (e.g. "Claude Max Subscription"), `email` and plan `usage` (null when unavailable).
+
+crowd runs `claude auth status --json` and asks the Agent SDK runtime's probe for the account; it never reads a credential. Answers are cached for a minute. --refresh checks again now (up to a minute).
+
+To sign in or out, run `claude auth login` / `claude auth logout` (with the account's CLAUDE_CONFIG_DIR), or use Settings → Integrations → Claude Code.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--refresh` | — | no | Check again now instead of answering from the cache |
 
 ---
 

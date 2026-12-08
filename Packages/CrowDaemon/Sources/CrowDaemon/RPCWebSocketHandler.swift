@@ -109,9 +109,12 @@ enum RPCWebSocketHandler {
                             case .binary(let buffer): payload = Data(buffer.readableBytesView)
                             }
                             guard let data = payload,
-                                  let request = try? decoder.decode(JSONRPCRequest.self, from: data) else {
+                                  let decoded = try? decoder.decode(JSONRPCRequest.self, from: data) else {
                                 continue
                             }
+                            // A remote browser can't reach the Claude CLI's
+                            // localhost callback (crow#1616).
+                            let request = localDirect ? decoded : ClaudeAuthRPC.forRemotePeer(decoded)
 
                             // The local-only gate stays on the sequential path. It
                             // is the security boundary, and for `set-config` it

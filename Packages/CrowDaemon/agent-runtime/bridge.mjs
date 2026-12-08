@@ -41,12 +41,23 @@ const MAX_TOOL_RESULT = 2000; // ChatTranscript.maxToolResultChars
 
 // crowd may itself run under a Claude Code session (a developer running a dev
 // build from an agent). These name *that* session; the child CLI must not
-// think it is nested inside it.
+// think it is part of it. The same list as crowd's
+// `AgentRuntimeEnvironment.parentSessionVariables` (crow#1616), which already
+// removes them; a Swift test keeps the two equal. CLAUDE_CODE_ENTRYPOINT is
+// not here: crowd sets it (`crow`, unless Claude's settings say otherwise).
 export const INHERITED_SESSION_VARS = [
-  'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION',
-  'CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN',
-  'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_PID',
+  'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_HOST_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION',
+  'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN',
+  'CLAUDE_CODE_EXECPATH', 'CLAUDE_CODE_DESKTOP_APP_VERSION', 'CLAUDE_EFFORT', 'CLAUDE_PID',
+  'CLAUDE_AGENT_SDK_VERSION', 'CLAUDE_CODE_CHILD_NOTES_DIR', 'ELECTRON_RUN_AS_NODE',
 ];
+
+/** A copy of `env` without the parent-session variables. */
+export function stripInheritedSession(env) {
+  const out = { ...env };
+  for (const k of INHERITED_SESSION_VARS) delete out[k];
+  return out;
+}
 
 /**
  * The `query()` options for one Crow session (the bridge adds `canUseTool`
@@ -67,8 +78,7 @@ export const INHERITED_SESSION_VARS = [
  *   SDK is installed with --omit=optional, so it has no binary of its own.
  */
 export function sidecarOptions({ cwd, claude, resume, model, env }) {
-  const childEnv = { ...env };
-  for (const k of INHERITED_SESSION_VARS) delete childEnv[k];
+  const childEnv = stripInheritedSession(env);
   const options = {
     cwd,
     env: childEnv,
@@ -394,4 +404,139 @@ export function createBridge({ query, emit, options = {} }) {
   }
 
   return { handle, close, get done() { return running; }, get pendingCount() { return pending.size; } };
+}
+
+// ---------------------------------------------------------------------------
+// Probe mode (crow#1616): which Claude account this environment signs in as.
+//
+// `node agent-runtime.mjs --probe --claude <path>` starts one isolated query,
+// reads the account the CLI reports at initialisation, optionally its plan
+// rate limits, prints one `probe` line and exits. No prompt is ever sent (the
+// prompt is an async iterable that never yields), no model request is made,
+// no session is persisted, no hook, tool or MCP server runs.
+
+export const PROBE_DEADLINE_MS = 25_000;
+export const PROBE_USAGE_TIMEOUT_MS = 4_000;
+export const USAGE_METHOD = 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET';
+
+/** Claude Code's managed MCP config; when present it forbids `strictMcpConfig`. */
+export function managedMcpConfigPath(platform = process.platform) {
+  if (platform === 'darwin') return '/Library/Application Support/ClaudeCode/managed-mcp.json';
+  if (platform === 'linux') return '/etc/claude-code/managed-mcp.json';
+  return null;
+}
+
+/**
+ * The probe's environment: the account's environment (crowd built it with
+ * `claudeProcessEnvironment`) with no IDE or claude.ai MCP connection, and no
+ * tool download by a version-manager shim on every status check.
+ */
+export function probeEnv(env) {
+  return Object.assign(stripInheritedSession(env), {
+    ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
+    CLAUDE_CODE_AUTO_CONNECT_IDE: '0',
+    CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: '1',
+    MISE_OFFLINE: '1',
+  });
+}
+
+/** The isolated `query()` options of a probe. */
+export function probeOptions({ claude, env, hasManagedMcp, abortController }) {
+  const options = {
+    pathToClaudeCodeExecutable: claude,
+    persistSession: false,
+    settingSources: ['user', 'project', 'local'],
+    settings: { disableAllHooks: true },
+    allowedTools: [],
+    mcpServers: {},
+    env: probeEnv(env),
+    stderr: () => {},
+  };
+  if (!hasManagedMcp) options.strictMcpConfig = true;
+  if (abortController) options.abortController = abortController;
+  return options;
+}
+
+/** A prompt that never yields: the query initialises and waits, sending nothing. */
+export function silentPrompt(signal) {
+  return {
+    async *[Symbol.asyncIterator]() {
+      await new Promise((resolve) => {
+        if (!signal) return;
+        if (signal.aborted) resolve();
+        else signal.addEventListener('abort', resolve, { once: true });
+      });
+    },
+  };
+}
+
+function str(v) {
+  return typeof v === 'string' && v.trim() ? v : null;
+}
+
+/** Only the plan rate limits of the usage answer, or null. */
+export function planUsage(answer) {
+  if (!answer || typeof answer !== 'object') return null;
+  if (typeof answer.rate_limits_available !== 'boolean') return null;
+  const limits = answer.rate_limits && typeof answer.rate_limits === 'object' ? answer.rate_limits : null;
+  return { rate_limits_available: answer.rate_limits_available, rate_limits: limits };
+}
+
+function withTimeout(promise, ms, what) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(what + ' timed out')), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Run one probe. Resolves to the `probe` line's object; never throws (a
+ * failure is `{type:'probe', ok:false, error}`).
+ */
+export async function runProbe({
+  query, claude, env, hasManagedMcp = false,
+  deadlineMs = PROBE_DEADLINE_MS, usageTimeoutMs = PROBE_USAGE_TIMEOUT_MS,
+}) {
+  const abortController = new AbortController();
+  const deadline = setTimeout(() => abortController.abort(), deadlineMs);
+  let q = null;
+  try {
+    const options = probeOptions({ claude, env, hasManagedMcp, abortController });
+    q = query({ prompt: silentPrompt(abortController.signal), options });
+    const aborted = new Promise((_, reject) => {
+      abortController.signal.addEventListener('abort', () => reject(new Error('probe timed out')), { once: true });
+    });
+    const init = await Promise.race([q.initializationResult(), aborted]);
+    const account = (init && init.account) || {};
+    let usage = null;
+    if (typeof q[USAGE_METHOD] === 'function') {
+      try {
+        usage = planUsage(await withTimeout(q[USAGE_METHOD]({ skipBehaviors: true }), usageTimeoutMs, 'usage'));
+      } catch (_) {
+        usage = null;
+      }
+    }
+    return {
+      type: 'probe',
+      ok: true,
+      account: {
+        email: str(account.email),
+        organization: str(account.organization),
+        subscription_type: str(account.subscriptionType),
+        token_source: str(account.tokenSource),
+        api_key_source: str(account.apiKeySource),
+        api_provider: str(account.apiProvider),
+      },
+      usage,
+    };
+  } catch (e) {
+    return { type: 'probe', ok: false, error: String((e && e.message) || e) };
+  } finally {
+    clearTimeout(deadline);
+    abortController.abort();
+    if (q && typeof q.close === 'function') {
+      try { q.close(); } catch (_) { /* already closed */ }
+    }
+  }
 }

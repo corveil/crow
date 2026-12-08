@@ -109,6 +109,7 @@ crow agents set [--default <kind>] [--work|--review|--job|--manager <kind>] [--c
                 [--sdk-runtime true|false] [--work-runtime terminal|sdk]
                                                         → patch; echoes the same subtree plus {"saved":true}; live within ~1 board poll
 crow agents runtime-status [--refresh]                  → {"bundle":{present,protocol,sdk_version,claude_code_version,node_min,problem},"node":{found,version,ok,warning,problem},"claude":{…},"ready":…}
+crow agents auth-status [--refresh]                     → {"accounts":[{account,name,default,workspaces,signed_in,method,label,email,usage,signing_in,problem,…}],"claude_found":…,"checked_at":…}
 ```
 
 - `sdk_runtime` is the experimental SDK runtime flag, off by default: `--sdk-runtime` is the global opt-in, `--work-runtime` the runtime new coding sessions get while it is on. `effective` is `terminal` for every role while it is off. Only `work` can run on the SDK in this release. Sessions report theirs as `agent_runtime` on `list-sessions` / `get-session`.
@@ -116,6 +117,7 @@ crow agents runtime-status [--refresh]                  → {"bundle":{present,p
 - Only `available: true` kinds are selectable. An unavailable one is **rejected and nothing is written** (stricter than `crow new-session --agent`, which falls back to the default); a known-but-uninstalled kind gets its own message naming the binary.
 - A role flag also rejects an agent that can't run that session kind — but **no agent is review-incapable today** (Antigravity's review dispatch landed in #902), so the gate refuses nothing right now; it's kept in lockstep with `crow handoff-agent` for a future harness. `--default` is not gated this way on purpose.
 - `--clear <role>` **removes** the override key, never writes a null — one null would make the whole `config.json` undecodable. Repeat per role; `--clear X` with `--X <kind>` is rejected.
+- `auth-status` lists the Claude accounts SDK sessions run as (#1616): `default` plus one per distinct workspace `sessionEnv.CLAUDE_CONFIG_DIR`, named after workspaces. `label` reads like "Claude Max Subscription", "Claude API Key" or "Gateway (<host>)". Cached a minute; `--refresh` rechecks. Sign in or out with `claude auth login` / `logout`, or Settings → Integrations → Claude Code (works from a phone).
 - `runtime-status` says whether this host can run the Agent SDK runtime (#1615): the bundle crowd ships, Node ≥ 18.14.0 and Claude Code (older than `bundle.claude_code_version` is a `warning`, not a failure). Cached from startup and config reloads; `--refresh` rechecks (up to 20 s). Versions only, never paths.
 - If `effective` names a kind that isn't available, the CLI warns on stderr — that role's sessions will not launch.
 

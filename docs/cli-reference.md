@@ -1140,6 +1140,61 @@ Notes:
 - **`ready`** is true when the bundle is present and speaks this `crowd`'s protocol, and `node` and `claude` are both `ok`.
 - Versions only, never paths, like `agents list`.
 - `crowd` checks at startup (off the startup path; it never blocks or fails it) and again when `config.json` changes, then answers from that cache. It logs one line per distinct result: "Agent SDK runtime ready: …" or "WARNING: Agent SDK runtime not ready: …".
+
+### `crow agents auth-status`
+
+Which Claude account Agent SDK sessions run as, and whether each is signed in ([#1616](https://github.com/corveil/crow/issues/1616)). Read-only.
+
+```bash
+crow agents auth-status
+crow agents auth-status | jq '.accounts[] | {account, signed_in, method, label}'
+crow agents auth-status --refresh | jq '.accounts[] | select(.signed_in | not) | .name'
+```
+
+| Flag        | Required | Description                                                  |
+| ----------- | -------- | ------------------------------------------------------------ |
+| `--refresh` | no       | Check again now instead of answering from the cache          |
+
+```json
+{
+  "accounts": [
+    {
+      "account": "default",
+      "name": "Default",
+      "default": true,
+      "workspaces": ["Acme"],
+      "signed_in": true,
+      "method": "subscription",
+      "label": "Claude Max Subscription",
+      "email": "op@example.com",
+      "organization": "Example",
+      "subscription_type": "max",
+      "token_source": "claude.ai",
+      "api_key_source": null,
+      "api_provider": "firstParty",
+      "usage": {
+        "rate_limits_available": true,
+        "rate_limits": { "five_hour": { "utilization": 42, "resets_at": "2026-12-08T22:00:00Z" } }
+      },
+      "signing_in": false,
+      "problem": null
+    }
+  ],
+  "claude_found": true,
+  "checked_at": "2026-12-08T19:30:00Z"
+}
+```
+
+Notes:
+
+- **An account is one Claude config dir.** `default` is the login shell's `CLAUDE_CONFIG_DIR`, or `~/.claude`. Each distinct `CLAUDE_CONFIG_DIR` that a workspace sets in its `sessionEnv` is one more account (`dir-…`, an opaque id), keyed by its real path, so two workspaces naming the same dir share a row. Rows are named after their workspaces, never paths. An SDK work session in such a workspace runs with that `CLAUDE_CONFIG_DIR`; `HOME` is never changed. A Manager always runs as the default account, even one tagged with the workspace, because `sessionEnv` never reaches a Manager's terminal either.
+- **`signed_in`** is `claude auth status --json` reporting `loggedIn: true` (exit 0), or the account the Agent SDK reports reading as signed in (a provider other than `firstParty`, such as Bedrock, always does).
+- **`method` and `label`**, first match wins: `bedrock` ("Amazon Bedrock"); `custom_endpoint` ("Gateway (<host>)", when every workspace on the account has a Crow gateway); `api_key` ("Claude API Key"); `subscription` ("Claude Max Subscription", "Claude Pro Subscription", …); else `null`. A login-shell `ANTHROPIC_BASE_URL` doesn't count: like a terminal launch, Crow removes it (and `ANTHROPIC_CUSTOM_HEADERS`) from every `claude` it starts, and only a Crow gateway sets them again, for its sessions.
+- **`usage`** is the plan's rate-limit windows when Claude Code reports them, else `null` ("Usage unavailable"). API keys, Bedrock and gateways have none.
+- `email`, `organization` and the source fields come from the Agent SDK runtime's probe (`node agent-runtime.mjs --probe`), which starts Claude Code without sending a prompt, persisting a session, or running hooks, tools or MCP servers. With no runtime they are `null`.
+- **Crow never reads a credential.** It runs `claude auth status` and the probe, and reads only `env.CLAUDE_CODE_ENTRYPOINT` from Claude's settings. Every `claude` crowd starts gets `CLAUDE_CODE_ENTRYPOINT=crow` unless those settings set it.
+- Answers are cached for a minute, and dropped after a sign-in or sign-out, when `config.json` changes, and when the `claude` binary is replaced. `--refresh` rechecks (accounts in parallel; up to a minute).
+- **Signing in and out** has no `crow` verb: run Claude Code's own `claude auth login` / `claude auth logout` (with the account's `CLAUDE_CONFIG_DIR`), or use Settings → Integrations → **Claude Code**, which runs those same commands for you, from the desktop or a phone. Over RPC: `claude-auth-login-start {account, method: claudeai|console|sso, callback: server|client}` → `{flow_id, url, accepts_code}`, `claude-auth-login-code {flow_id, code}`, `claude-auth-login-cancel {flow_id}`, `claude-auth-logout {account}`; each flow end pushes a `claude-auth-changed` notification.
 - Settings → About shows the same result in its **Agent SDK runtime** group; **Recheck** is `--refresh`.
 
 ---

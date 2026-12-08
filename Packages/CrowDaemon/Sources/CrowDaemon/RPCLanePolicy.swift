@@ -95,6 +95,14 @@ enum RPCLanePolicy {
         // The Agent SDK chat spike (CROW-1524): a message, an approval and a
         // stop for one session must reach its sidecar in the order sent.
         "sdk-chat-input": .on("session_id"),
+        // Claude sign-in (crow#1616). One flow per account, so a start and a
+        // sign-out for the same account run in the order sent; a start that
+        // replaces a running flow can't interleave with it. A code and a
+        // cancel are ordered on their flow.
+        "claude-auth-login-start": .on("account"),
+        "claude-auth-logout": .on("account"),
+        "claude-auth-login-code": .on("flow_id"),
+        "claude-auth-login-cancel": .on("flow_id"),
         // These two carry only a `terminal_id`.
         "launch-agent": .on("terminal_id"),
         "retry-readiness": .on("terminal_id"),

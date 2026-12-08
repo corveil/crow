@@ -225,12 +225,23 @@ public enum CrowDaemon {
         // do this host's node and claude run it? First run after the spike
         // wiring below, off the startup path; re-run on `configReloaded`.
         let agentRuntimeStatus = AgentRuntimeStatusService(log: { CrowLog.info("[crowd] \($0)") })
+        // Claude sign-in and account status for SDK sessions (crow#1616). Runs
+        // only `claude auth` and the runtime's probe; it never reads a
+        // credential. A config reload can add or move a workspace's
+        // CLAUDE_CONFIG_DIR, so it drops the status cache.
+        let claudeAuth = ClaudeAuthService(
+            host: .live(devRoot: options.devRoot),
+            push: { frame in await eventHub.broadcast(frame) },
+            log: { CrowLog.info("[crowd] \($0)") })
 
         // Live-reload the store so the web UI reflects the desktop app's writes
         // (new sessions/status/terminals/links) without a daemon restart.
         startStoreReloadPoll(
             store: store, appState: appState, eventHub: eventHub, devRoot: options.devRoot,
-            onConfigReloaded: { agentRuntimeStatus.refreshInBackground() })
+            onConfigReloaded: {
+                agentRuntimeStatus.refreshInBackground()
+                Task { await claudeAuth.invalidate() }
+            })
 
         // Terminal cockpit (tmux). Optional — RPC still works without tmux, but
         // the terminal handlers (new-terminal/close-terminal) and `/terminal`
@@ -706,6 +717,7 @@ public enum CrowDaemon {
             agentSDKSpike: agentSDKSpike,
             agentRuntimeEnvironment: agentRuntimeEnvironment,
             agentRuntimeStatus: agentRuntimeStatus,
+            claudeAuth: claudeAuth,
             reviewSerializer: reviewSerializer,
             fallback: engineFallback)
 
@@ -868,6 +880,8 @@ public enum CrowDaemon {
         // Close the event store's SQLite handle before we exit or re-exec, like
         // telemetry.db below: the re-exec'd image opens the same file.
         await agentEventStore?.stop()
+        // A sign-in still running stops with crowd (its whole process group).
+        await claudeAuth.shutdown()
         #if canImport(Network)
         // Close the OTLP listener and the SQLite handle before we exit or re-exec —
         // the re-exec'd image binds the same port and opens the same db file (#772).
