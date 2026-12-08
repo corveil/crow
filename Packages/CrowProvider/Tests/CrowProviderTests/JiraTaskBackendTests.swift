@@ -137,6 +137,7 @@ final class JiraTaskBackendTests: XCTestCase {
         XCTAssertEqual(second.priorityName, "P0 — Drop Everything")
         XCTAssertNil(second.parentKey)
         XCTAssertNil(second.parentSummary)
+        XCTAssertNil(second.parentURL)
 
         let args = fake.calls[0].args
         let fields = args[args.firstIndex(of: "--fields")! + 1]
@@ -324,6 +325,8 @@ final class JiraTaskBackendTests: XCTestCase {
         XCTAssertEqual(listing.open[0].priorityName, "High")
         XCTAssertEqual(listing.open[0].parentKey, "MAXX-90")
         XCTAssertEqual(listing.open[0].parentSummary, "Epic")
+        // CROW-1609: the epic links like the issue does, off the same site.
+        XCTAssertEqual(listing.open[0].parentURL, "https://acme.atlassian.net/browse/MAXX-90")
     }
 
     /// A REST failure degrades to an empty listing (like GitLab) without throwing.

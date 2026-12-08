@@ -115,10 +115,13 @@ extension JiraTaskBackend {
             let labels = (fields?["labels"] as? [String] ?? []).map { LabelInfo(name: $0) }
             let priorityName = Self.priorityName(fields)
             let parent = Self.parentInfo(fields)
-            let url = site.flatMap { s -> String? in
-                let host = s.hasPrefix("http") ? s : "https://\(s)"
-                return "\(host)/browse/\(parsed.key)"
-            } ?? parsed.key
+            let browse = { (key: String) -> String? in
+                site.map { s in
+                    let host = s.hasPrefix("http") ? s : "https://\(s)"
+                    return "\(host)/browse/\(key)"
+                }
+            }
+            let url = browse(parsed.key) ?? parsed.key
             return AssignedIssue(
                 id: "jira:\(parsed.key)",
                 number: parsed.number,
@@ -132,6 +135,7 @@ extension JiraTaskBackend {
                 priorityName: priorityName,
                 parentKey: parent.key,
                 parentSummary: parent.summary,
+                parentURL: parent.key.flatMap(browse),
                 projectStatus: status
             )
         }

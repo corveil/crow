@@ -143,6 +143,9 @@ const selectedReviewURLs = new Set();
 let ticketRepoFilter = 'All';     // repo selector; 'All' or a repo slug ("org/repo")
 let ticketSort = 'updated_desc';  // one of TICKET_SORT_OPTIONS keys
 const expandedIssueURLs = new Set(); // urls whose description excerpt is expanded
+// Epics (CROW-1609), session-only like the controls above.
+let ticketEpicFilter = 'All';     // 'All' or an epic id (ticketEpicId) — that epic's sub-tickets only
+let epicsCollapsed = false;       // the board's Epics section folded to its heading
 // Sort control options (value → label). Replaces the old hardcoded updated-desc.
 const TICKET_SORT_OPTIONS = [
   ['updated_desc', 'Updated (newest)'],

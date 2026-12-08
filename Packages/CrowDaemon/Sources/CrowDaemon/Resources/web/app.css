@@ -909,6 +909,50 @@ body.update-banner-visible #back-to-sidebar {
 .board-filter::placeholder { color: var(--text-muted); }
 .board-filter:focus { outline: none; border-color: var(--border-strong); }
 
+/* CROW-1609 Epics: a foldable section above the ticket list, one card per epic
+   (title, done/total bar, open PRs, Show tickets / View Epic / Cascade). */
+.epics-section { margin: 4px 0 14px; }
+.epics-head {
+  display: flex; align-items: center; gap: 6px; padding: 2px 0; margin-bottom: 8px;
+  background: none; border: none; cursor: pointer; font-family: inherit; color: var(--text-secondary);
+}
+.epics-head:hover .epics-title { color: var(--text-primary); }
+.epics-caret { width: 10px; font-size: 10px; color: var(--text-muted); }
+.epics-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; }
+.epics-count {
+  font-size: 10px; font-weight: 600; padding: 0 6px; border-radius: 9px;
+  color: var(--purple); background: color-mix(in srgb, var(--purple) 14%, transparent);
+}
+.epic-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
+.epic-card { border-left: 3px solid var(--purple); padding-left: 10px; display: flex; flex-direction: column; }
+.epic-card.active { border-color: var(--purple); background: var(--bg-selected); }
+.epic-card .card-foot { margin-top: auto; padding-top: 8px; }
+.epic-ref { color: var(--text-secondary); font-size: 11px; font-weight: 600; }
+.epic-progress { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.epic-bar {
+  flex: 1; height: 6px; border-radius: 3px; overflow: hidden;
+  background: color-mix(in srgb, var(--text-muted) 22%, transparent);
+}
+.epic-bar-fill { height: 100%; background: var(--purple); border-radius: 3px; }
+.epic-count { color: var(--text-secondary); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.epic-prs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.epic-prs-label { color: var(--text-muted); font-size: 11px; }
+/* A ticket's epic, on its card: clicking filters the board to that epic. */
+.epic-chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 260px;
+  padding: 1px 8px; border-radius: 9px; cursor: pointer; font-family: inherit; font-size: 10px; font-weight: 600;
+  color: var(--purple); background: var(--bg-card);
+  border: 1px solid color-mix(in srgb, var(--purple) 40%, transparent);
+}
+.epic-chip:hover, .epic-chip.active { background: color-mix(in srgb, var(--purple) 14%, transparent); }
+.epic-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.epic-badge {
+  padding: 1px 8px; border-radius: 9px; font-size: 10px; font-weight: 600; white-space: nowrap;
+  color: var(--purple); border: 1px solid color-mix(in srgb, var(--purple) 40%, transparent);
+}
+/* What a job-starting New Manager dialog (Cascade) will do, above its fields. */
+.new-manager-job { color: var(--text-primary); word-break: break-word; }
+
 .board-empty { color: var(--text-muted); text-align: center; padding: 48px 12px; }
 
 /* ---- Reviews board: three groups (CROW-982) ---- */

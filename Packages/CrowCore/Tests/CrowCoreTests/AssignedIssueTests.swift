@@ -99,3 +99,53 @@ import Testing
     #expect(decoded.parentSummary == nil)
     #expect(decoded.projectStatus == .inProgress)
 }
+
+// CROW-1609: epics — the parent's URL and progress, the issue's own sub-issue
+// progress, and `isEpic`.
+
+@Test func assignedIssueRoundTripsEpicFields() throws {
+    let issue = AssignedIssue(
+        id: "github:corveil/crow#1601", number: 1601, title: "Sub", state: "open",
+        url: "https://github.com/corveil/crow/issues/1601", repo: "corveil/crow",
+        provider: .github,
+        parentKey: "corveil/crow#1600", parentSummary: "Epics on the board",
+        parentURL: "https://github.com/corveil/crow/issues/1600",
+        parentProgress: SubIssueProgress(completed: 3, total: 7),
+        subIssueProgress: SubIssueProgress(completed: 1, total: 2)
+    )
+    let decoded = try JSONDecoder().decode(AssignedIssue.self, from: JSONEncoder().encode(issue))
+    #expect(decoded.parentKey == "corveil/crow#1600")
+    #expect(decoded.parentURL == "https://github.com/corveil/crow/issues/1600")
+    #expect(decoded.parentProgress == SubIssueProgress(completed: 3, total: 7))
+    #expect(decoded.subIssueProgress == SubIssueProgress(completed: 1, total: 2))
+}
+
+@Test func assignedIssueLegacyJSONWithoutEpicFieldsDecodes() throws {
+    // Persisted AppState predating CROW-1609 has none of the epic keys.
+    let json: [String: Any] = [
+        "id": "github:o/r#7", "number": 7, "title": "Legacy", "state": "open",
+        "url": "https://github.com/o/r/issues/7", "repo": "o/r", "labels": [],
+        "provider": "github", "projectStatus": "Backlog",
+    ]
+    let decoded = try JSONDecoder().decode(
+        AssignedIssue.self, from: JSONSerialization.data(withJSONObject: json))
+    #expect(decoded.parentURL == nil)
+    #expect(decoded.parentProgress == nil)
+    #expect(decoded.subIssueProgress == nil)
+    #expect(decoded.isEpic == false)
+}
+
+@Test func isEpicNeedsTheEpicLabelAndSubIssues() {
+    func issue(labels: [String], subIssues: SubIssueProgress?) -> AssignedIssue {
+        AssignedIssue(
+            id: "github:o/r#1", number: 1, title: "T", state: "open", url: "u", repo: "o/r",
+            labels: labels.map { LabelInfo(name: $0) }, provider: .github,
+            subIssueProgress: subIssues)
+    }
+    let some = SubIssueProgress(completed: 0, total: 3)
+    #expect(issue(labels: ["epic"], subIssues: some).isEpic)
+    #expect(issue(labels: ["Epic"], subIssues: some).isEpic, "the label matches case-insensitively")
+    #expect(!issue(labels: ["epic"], subIssues: nil).isEpic, "an epic label alone isn't enough")
+    #expect(!issue(labels: ["epic"], subIssues: SubIssueProgress(completed: 0, total: 0)).isEpic)
+    #expect(!issue(labels: ["enhancement"], subIssues: some).isEpic, "sub-issues alone aren't enough")
+}

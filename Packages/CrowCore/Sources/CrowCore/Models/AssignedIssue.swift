@@ -22,11 +22,22 @@ public struct AssignedIssue: Identifiable, Codable, Sendable {
     /// Raw tracker priority name (e.g. Jira "Critical"), preserved so custom
     /// priority schemes that normalize to `.unknown` stay inspectable.
     public var priorityName: String?
-    /// Epic/parent work-item key (Jira Cloud unified `parent` field). Fetched
-    /// for future epic-based goal inference; unused by the v1 alignment weight.
+    /// Epic/parent work-item key: Jira's unified `parent` field (`PROJ-100`),
+    /// or a GitHub issue's sub-issue parent as `org/repo#N` (CROW-1609). The
+    /// ticket board groups sub-tickets under their epic by it; the v1
+    /// alignment weight still ignores it.
     public var parentKey: String?
     /// Epic/parent summary, when the tracker provides it.
     public var parentSummary: String?
+    /// Link to the epic/parent (CROW-1609). nil when the tracker gives no URL.
+    public var parentURL: String?
+    /// The parent's sub-issue progress, counted over *all* its sub-issues, not
+    /// only the ones on this board (GitHub `subIssuesSummary`, CROW-1609). nil
+    /// when the tracker doesn't report it (Jira, GitLab).
+    public var parentProgress: SubIssueProgress?
+    /// This issue's own sub-issue progress (CROW-1609). nil when it has no
+    /// sub-issues or the tracker doesn't report them.
+    public var subIssueProgress: SubIssueProgress?
     /// Pipeline status from the GitHub/GitLab project board.
     public var projectStatus: TicketStatus
     /// Issue body, server-capped to bound the board payload (#751). Plain text
@@ -59,7 +70,9 @@ public struct AssignedIssue: Identifiable, Codable, Sendable {
         provider: Provider, prNumber: Int? = nil, prURL: String? = nil,
         updatedAt: Date? = nil, priority: TicketPriority? = nil,
         priorityName: String? = nil, parentKey: String? = nil,
-        parentSummary: String? = nil, projectStatus: TicketStatus = .unknown,
+        parentSummary: String? = nil, parentURL: String? = nil,
+        parentProgress: SubIssueProgress? = nil, subIssueProgress: SubIssueProgress? = nil,
+        projectStatus: TicketStatus = .unknown,
         body: String? = nil, author: String? = nil, createdAt: Date? = nil,
         commentsCount: Int? = nil, prState: String? = nil,
         checksState: String? = nil, failedCheckNames: [String]? = nil,
@@ -80,6 +93,9 @@ public struct AssignedIssue: Identifiable, Codable, Sendable {
         self.priorityName = priorityName
         self.parentKey = parentKey
         self.parentSummary = parentSummary
+        self.parentURL = parentURL
+        self.parentProgress = parentProgress
+        self.subIssueProgress = subIssueProgress
         self.projectStatus = projectStatus
         self.body = body
         self.author = author
@@ -89,5 +105,30 @@ public struct AssignedIssue: Identifiable, Codable, Sendable {
         self.checksState = checksState
         self.failedCheckNames = failedCheckNames
         self.mergeRequestsCount = mergeRequestsCount
+    }
+}
+
+extension AssignedIssue {
+    /// The label that marks an issue as an epic (CROW-1609), matched
+    /// case-insensitively. `/crow-diagnose` files epics with it.
+    public static let epicLabel = "epic"
+
+    /// Whether this issue is an epic in its own right: labelled `epic` and
+    /// with at least one sub-issue (CROW-1609). An issue that is only some
+    /// board ticket's parent is grouped as an epic by the board without this.
+    public var isEpic: Bool {
+        guard let progress = subIssueProgress, progress.total > 0 else { return false }
+        return labels.contains { $0.name.caseInsensitiveCompare(Self.epicLabel) == .orderedSame }
+    }
+}
+
+/// How many of an issue's sub-issues are done (CROW-1609).
+public struct SubIssueProgress: Codable, Sendable, Equatable {
+    public var completed: Int
+    public var total: Int
+
+    public init(completed: Int, total: Int) {
+        self.completed = completed
+        self.total = total
     }
 }

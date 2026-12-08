@@ -777,6 +777,9 @@ public enum MCPToolCatalog {
         "pr_url", "updated_at", "project_status", "labels", "author", "created_at",
         "comments_count", "pr_state", "checks", "linked_session_id",
         "linked_session_is_explore",
+        // Epics (CROW-1609).
+        "parent_key", "parent_summary", "parent_url", "parent_progress",
+        "sub_issues", "is_epic",
     ]
 
     static let todoFields = [
