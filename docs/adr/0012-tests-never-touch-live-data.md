@@ -88,3 +88,4 @@ by convention:
   - `Packages/CrowPersistence/Sources/CrowPersistence/JSONStore.swift` (init guardrail)
   - `Packages/CrowEngine/Sources/CrowEngine/IssueTracker.swift` (dropped live-store default)
   - `Packages/CrowDaemon/Tests/CrowDaemonTests/JSONStore+Temporary.swift` (`temporary()` helper)
+- Extended by #1646: the same rule now covers the dev-root pointer and the `crow` CLI links. Under a test process `ConfigStore` reads and writes a per-process temp `devroot` pointer, the stable fallback link `~/.local/share/crow/bin/crow` moves to a temp path, and writing any `crow` link under the home directory traps. Detection is shared as `TestProcess.isRunning` in `Packages/CrowCore/Sources/CrowCore/TestProcess.swift`.

@@ -509,3 +509,20 @@ import Testing
     let rewritten = try #require(ConfigStore.loadConfig(from: configURL))
     #expect(rewritten.workspaces[0].sessionEnv == ["AWS_PROFILE": "dev", "TZ": "UTC"])
 }
+
+/// #1646: engine code calls `ConfigStore.loadDevRoot()` directly, so any test
+/// that reached `resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())`
+/// rewrote the operator's real `{devRoot}/.claude/bin/crow`. A test process
+/// reads and writes a per-process temp pointer instead (ADR 0012).
+@Test func devRootPointerIsATempFileUnderTests() throws {
+    let pointer = ConfigStore.devRootPointerPath
+    #expect(pointer != AppSupportDirectory.url.appendingPathComponent("devroot"))
+    #expect(pointer.path.hasPrefix(NSTemporaryDirectory()))
+
+    // A save from a test lands in the temp pointer, never the live one.
+    defer { try? FileManager.default.removeItem(at: pointer) }
+    let devRoot = FileManager.default.temporaryDirectory.appendingPathComponent("crow-1646-\(UUID().uuidString)").path
+    try ConfigStore.saveDevRoot(devRoot)
+    #expect(ConfigStore.loadDevRoot() == devRoot)
+    #expect(try String(contentsOf: pointer, encoding: .utf8) == devRoot)
+}

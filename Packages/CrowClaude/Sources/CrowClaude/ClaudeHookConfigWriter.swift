@@ -273,30 +273,104 @@ public struct ClaudeHookConfigWriter: HookConfigWriter {
     /// release `.app` (`Contents/MacOS/crow`), or `.build/{config}/crow` in
     /// dev. Does not consult `{devRoot}/.claude/bin/crow`; use that for
     /// agent-facing resolution via `resolveCrowBinary(devRoot:)`.
+    ///
+    /// Never returns a Crow-managed link (see `isManagedCrowLink`). Inside an
+    /// agent session `{devRoot}/.claude/bin` is first on PATH, so a process
+    /// with no sibling `crow` (a test runner) used to "find" the very link it
+    /// was about to rewrite, and re-pointed it at itself (#1646).
     public static func appCrowBinary() -> String? {
+        appCrowBinary(
+            executablePath: ProcessInfo.processInfo.arguments[0],
+            searchPATH: ShellEnvironment.shared.resolvedPATH,
+            fallbackCandidates: [
+                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/crow").path,
+                "/usr/local/bin/crow",
+                "/opt/homebrew/bin/crow",
+            ])
+    }
+
+    /// `appCrowBinary()` with its inputs injectable, so a test can reproduce an
+    /// agent shell's PATH without touching the process-wide `ShellEnvironment`.
+    static func appCrowBinary(
+        executablePath: String, searchPATH: String, fallbackCandidates: [String]
+    ) -> String? {
+        let fm = FileManager.default
         // Same directory as the running executable (dev + release bundles).
-        let execURL = URL(fileURLWithPath: ProcessInfo.processInfo.arguments[0])
-        let sibling = execURL.deletingLastPathComponent().appendingPathComponent("crow").path
-        if FileManager.default.isExecutableFile(atPath: sibling) {
-            return sibling
-        }
-
-        // Walk the user's login-shell PATH (same order as CodingAgent.findBinary).
-        if let found = ShellEnvironment.shared.findExecutable("crow") {
-            return found
-        }
-
-        let candidates = [
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/crow").path,
-            "/usr/local/bin/crow",
-            "/opt/homebrew/bin/crow",
-        ]
-        for path in candidates {
-            if FileManager.default.isExecutableFile(atPath: path) {
-                return path
-            }
+        let sibling = URL(fileURLWithPath: executablePath)
+            .deletingLastPathComponent().appendingPathComponent("crow").path
+        // Then the user's login-shell PATH, in order (same as
+        // CodingAgent.findBinary), then the common install locations.
+        let onPATH = searchPATH.split(separator: ":").map { "\($0)/crow" }
+        for path in [sibling] + onPATH + fallbackCandidates
+        where fm.isExecutableFile(atPath: path) && !isManagedCrowLink(path) {
+            return path
         }
         return nil
+    }
+
+    /// Whether `path` is a `crow` link Crow manages, or reaches one through a
+    /// chain of symlinks: `{someDevRoot}/.claude/bin/crow` or the stable
+    /// fallback link. Such a path is never the app's own binary. Pointing a
+    /// managed link at it makes the link resolve through itself, which fails
+    /// with "Too many levels of symbolic links" (#1646).
+    static func isManagedCrowLink(_ path: String) -> Bool {
+        let fallbackDirs = Set([stableFallbackLinkPath(), liveStableFallbackLinkPath()]
+            .map { (canonicalLocation($0) as NSString).deletingLastPathComponent })
+        return symlinkChain(from: path).contains { hop in
+            let dir = (hop as NSString).deletingLastPathComponent
+            return dir.hasSuffix("/.claude/bin") || fallbackDirs.contains(dir)
+        }
+    }
+
+    /// Every directory entry `path` passes through on its way to a real file:
+    /// `path` itself, then each symlink hop. Entries are in `canonicalLocation`
+    /// form, so two spellings of one entry compare equal. Stops at a cycle or
+    /// after 32 hops (the kernel's `MAXSYMLINKS`).
+    static func symlinkChain(from path: String) -> [String] {
+        var chain: [String] = []
+        var current = path
+        for _ in 0..<32 {
+            let location = canonicalLocation(current)
+            guard !chain.contains(location) else { break }
+            chain.append(location)
+            guard let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: location)
+            else { break }
+            current = destination.hasPrefix("/")
+                ? destination
+                : ((location as NSString).deletingLastPathComponent as NSString)
+                    .appendingPathComponent(destination)
+        }
+        return chain
+    }
+
+    /// `path` with its parent directory resolved the way the kernel resolves it
+    /// (symlinks and `..`, via `realpath(3)`) but its last component left
+    /// alone. It names the directory entry itself, not what a link there points
+    /// at, so `/tmp/x` and `/private/tmp/x` compare equal while a link and its
+    /// target do not.
+    static func canonicalLocation(_ path: String) -> String {
+        let parent = canonicalDirectory((path as NSString).deletingLastPathComponent)
+        return (parent as NSString).appendingPathComponent((path as NSString).lastPathComponent)
+    }
+
+    /// `dir` through `realpath(3)`. A tail that doesn't exist yet is kept as
+    /// written, on top of its deepest existing ancestor, so a directory about
+    /// to be created still compares equal to itself once it exists.
+    static func canonicalDirectory(_ dir: String) -> String {
+        var head = dir
+        var missing: [String] = []
+        while true {
+            if let resolved = realpath(head, nil) {
+                defer { free(resolved) }
+                return missing.reversed().reduce(String(cString: resolved)) {
+                    ($0 as NSString).appendingPathComponent($1)
+                }
+            }
+            let next = (head as NSString).deletingLastPathComponent
+            guard !next.isEmpty, next != head else { return dir }
+            missing.append((head as NSString).lastPathComponent)
+            head = next
+        }
     }
 
     /// Find the `crow` binary agents and hook configs should invoke. Prefers
@@ -325,13 +399,8 @@ public struct ClaudeHookConfigWriter: HookConfigWriter {
     /// The link is the stable anchor that makes hook commands survive worktree
     /// churn: only its target moves when a dev build is rebuilt elsewhere, so
     /// one relink at boot heals every `settings.local.json` at once (#897).
-    ///
-    /// Two deliberate behaviors, both load-bearing:
-    /// - A link already pointing at `target` is left alone rather than
-    ///   unlink+relink'd — that window is one where a concurrently firing hook
-    ///   sees ENOENT.
-    /// - A **non-symlink** `crow` at that path is never replaced. We only ever
-    ///   own symlinks here; a real file is the user's.
+    /// The rules for when an existing link is kept, replaced or removed are on
+    /// `materializeCrowSymlink`.
     ///
     /// `appCrowPath` is injectable for tests. All errors are logged and
     /// swallowed — this is best-effort and must never fail a launch.
@@ -350,7 +419,20 @@ public struct ClaudeHookConfigWriter: HookConfigWriter {
     /// `resolveCrowBinary` always has *some* stable path to emit and never has
     /// to fall back to a `.build/` product (#915) — the failure that put a dead
     /// worktree's binary into every hook command in #897.
+    ///
+    /// Under a test process it is a per-process temp path instead (ADR 0012).
+    /// A test sees no dev root (`ConfigStore.loadDevRoot()` reads a temp
+    /// pointer there), so every `resolveCrowBinary(devRoot: nil)` lands here,
+    /// and it must not retarget the operator's real link (#1646).
     static func stableFallbackLinkPath() -> String {
+        if TestProcess.isRunning {
+            return TestProcess.scratchDirectory("bin").appendingPathComponent("crow").path
+        }
+        return liveStableFallbackLinkPath()
+    }
+
+    /// The real `~/.local/share/crow/bin/crow`, whatever process this is.
+    static func liveStableFallbackLinkPath() -> String {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".local/share/crow/bin/crow").path
     }
@@ -359,20 +441,33 @@ public struct ClaudeHookConfigWriter: HookConfigWriter {
     /// Returns the **link** path once it resolves to an executable, `nil`
     /// otherwise. Idempotent; safe to call on every launch.
     ///
-    /// Two deliberate behaviors, both load-bearing:
+    /// Deliberate behaviors, all load-bearing:
     /// - A link already pointing at `target` is left alone rather than
     ///   unlink+relink'd — that window is one where a concurrently firing hook
     ///   sees ENOENT.
     /// - A **non-symlink** `crow` at that path is never replaced. We only ever
     ///   own symlinks here; a real file is the user's.
+    /// - A target that *is* the link, or resolves through it, is refused and
+    ///   the link left as it is. Pointing the link there would make it point at
+    ///   itself, and every hook would fail with ELOOP (#1646).
+    /// - With no usable target, only a link that no longer resolves is
+    ///   removed. A working link is kept: having nothing better to point it at
+    ///   is no reason to break it.
     ///
     /// All errors are logged and swallowed — this is best-effort and must never
     /// fail a launch.
-    private static func materializeCrowSymlink(at link: String, target resolved: String?) -> String? {
+    static func materializeCrowSymlink(at link: String, target resolved: String?) -> String? {
         let fm = FileManager.default
         let binDir = (link as NSString).deletingLastPathComponent
+        trapIfWritingLiveLinkUnderTests(link)
 
         guard let target = resolved, fm.isExecutableFile(atPath: target) else {
+            if fm.isExecutableFile(atPath: link) {
+                if let resolved {
+                    CrowLog.info("[ClaudeHookConfigWriter] app crow binary not executable at \(resolved) — keeping \(link) as it is")
+                }
+                return link
+            }
             // Drop a link we can no longer back, so a broken pointer doesn't
             // shadow a working PATH install.
             if let attrs = try? fm.attributesOfItem(atPath: link),
@@ -383,6 +478,15 @@ public struct ClaudeHookConfigWriter: HookConfigWriter {
                 CrowLog.info("[ClaudeHookConfigWriter] app crow binary not executable at \(resolved) — skipping symlink")
             }
             return nil
+        }
+
+        // `target` is executable, so if its chain passes through `link` then
+        // `link` already resolves to that executable: keep it.
+        if symlinkChain(from: target).contains(canonicalLocation(link)) {
+            CrowLog.info(
+                "[ClaudeHookConfigWriter] refusing to point \(link) at \(target): it resolves"
+                + " through the link itself, so the link would point at itself (#1646). Leaving it as it is.")
+            return fm.isExecutableFile(atPath: link) ? link : nil
         }
 
         // Unlike Scaffolder, this can run against a dev root no scaffold pass
@@ -418,6 +522,32 @@ public struct ClaudeHookConfigWriter: HookConfigWriter {
         }
     }
 
+    /// Fail fast when a test process is about to create, retarget or remove a
+    /// `crow` link inside the operator's home directory (ADR 0012, #1646).
+    ///
+    /// Every real dev root and the real stable fallback link live under home;
+    /// test dev roots live under the temp directory. A test that gets here has
+    /// found a way to the operator's real links, the way `resolveCrowBinary(
+    /// devRoot: ConfigStore.loadDevRoot())` once did, and silently rewriting
+    /// them is how the link ended up pointing at itself. Checked before any
+    /// change, so tripping it costs the test run, never the link.
+    private static func trapIfWritingLiveLinkUnderTests(_ link: String) {
+        guard TestProcess.isRunning else { return }
+        let location = canonicalLocation(link)
+        func isInside(_ dir: String) -> Bool {
+            let root = canonicalDirectory(dir)
+            return location.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+        }
+        guard isInside(NSHomeDirectory()), !isInside(NSTemporaryDirectory()) else { return }
+        fatalError("""
+            A test tried to write the crow CLI link \(link), inside the operator's \
+            home directory. That is a live link every hook command runs through \
+            (#1646). Give the code under test a temp dev root, inject \
+            `appCrowPath` / `stableFallbackLink`, or override the call site's \
+            crow resolver (e.g. `SessionService.managerCrowBinary`). See ADR 0012.
+            """)
+    }
+
     /// The `crow` path to bake into a hook command (or any other file on disk).
     ///
     /// **Never returns a `.build/…` path.** A build product belongs to whichever
@@ -442,7 +572,9 @@ public struct ClaudeHookConfigWriter: HookConfigWriter {
     /// `precondition` — crashing the daemon would be worse than either.
     ///
     /// `appCrowPath` and `stableFallbackLink` are injectable for tests, which
-    /// must not write into the real `~/.local/share` (ADR 0012).
+    /// must not write into the real `~/.local/share` (ADR 0012). Under a test
+    /// process the default fallback link is already a temp path, and a write to
+    /// any link under the home directory traps (#1646).
     public static func resolveCrowBinary(
         devRoot: String?, appCrowPath: String? = nil, stableFallbackLink: String? = nil
     ) -> String? {

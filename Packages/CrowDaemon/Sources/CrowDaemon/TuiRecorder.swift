@@ -670,20 +670,8 @@ final class TuiRecorder: @unchecked Sendable {
         return try? JSONDecoder().decode(TuiReport.self, from: data)
     }
 
-    private static func isRunningUnderTests() -> Bool {
-        if NSClassFromString("XCTestCase") != nil { return true }
-        let env = ProcessInfo.processInfo.environment
-        if env["XCTestConfigurationFilePath"] != nil || env["XCTestBundlePath"] != nil { return true }
-        let arg0 = CommandLine.arguments.first
-        let runnerNames: Set<String> = ["swiftpm-testing-helper", "xctest"]
-        if let base = (arg0 as NSString?)?.lastPathComponent, runnerNames.contains(base) { return true }
-        if runnerNames.contains(ProcessInfo.processInfo.processName) { return true }
-        if arg0?.contains(".xctest") == true { return true }
-        return false
-    }
-
     private static func trapIfConstructingLivePathUnderTests() {
-        guard isRunningUnderTests() else { return }
+        guard TestProcess.isRunning else { return }
         fatalError("""
             TuiRecorder() was constructed with the default LIVE recordings path \
             under a test process (ADR 0012). Inject an explicit temp directory.

@@ -114,7 +114,7 @@ public actor AgentEventStore {
     }
 
     private static func trapIfOpeningLivePathUnderTests() {
-        guard JSONStore.isRunningUnderTests() else { return }
+        guard TestProcess.isRunning else { return }
         fatalError("""
             AgentEventStore() was opened on the LIVE data directory \
             (\(AppSupportDirectory.url.appendingPathComponent(fileName).path)) under a test \

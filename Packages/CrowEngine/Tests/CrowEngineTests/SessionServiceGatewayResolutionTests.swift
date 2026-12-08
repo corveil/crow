@@ -9,10 +9,10 @@ import CrowCore
 ///
 /// `gatewayMatch` takes its devRoot and config as parameters, so the whole
 /// two-lookup rule is exercised here directly. Only the thin
-/// `workspaceGatewayMatch(for:)` wrapper remains untestable — it reads
-/// `ConfigStore.loadDevRoot()`, which is all-static with no injection seam, so
-/// exercising it would mean touching the live devroot pointer, which ADR 0012
-/// forbids. That wrapper contributes no decisions of its own.
+/// `workspaceGatewayMatch(for:)` wrapper is left out — it reads
+/// `ConfigStore.loadDevRoot()`, which is all-static with no injection seam
+/// (and, in a test process, reads a temp pointer that is normally unset;
+/// ADR 0012). That wrapper contributes no decisions of its own.
 @Suite("Gateway workspace resolution")
 struct SessionServiceGatewayResolutionTests {
 

@@ -436,31 +436,15 @@ public enum CrowLog {
 
     private static func resolvedDirectoryLocked() -> URL {
         if let overrideDirectory { return overrideDirectory }
-        if isRunningUnderTests() {
+        if TestProcess.isRunning {
             // Never write into the developer's real log directory from a test
             // process (ADR 0012). Appending is not destructive the way a
             // full-store `mutate` is, but test noise in a diagnostic log is
             // exactly what makes the log untrustworthy later.
-            return URL(fileURLWithPath: NSTemporaryDirectory())
-                .appendingPathComponent("crow-test-logs-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+            return TestProcess.scratchDirectory("logs")
         }
         return FileManager.default
             .homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Logs/crow", isDirectory: true)
-    }
-
-    /// Mirrors `JSONStore.isRunningUnderTests()` — see ADR 0012 for why each
-    /// signal is checked. Duplicated rather than shared because `CrowCore` sits
-    /// below `CrowPersistence` in the package graph.
-    private static func isRunningUnderTests() -> Bool {
-        if NSClassFromString("XCTestCase") != nil { return true }
-        let env = ProcessInfo.processInfo.environment
-        if env["XCTestConfigurationFilePath"] != nil || env["XCTestBundlePath"] != nil { return true }
-        let arg0 = CommandLine.arguments.first
-        let runnerNames: Set<String> = ["swiftpm-testing-helper", "xctest"]
-        if let base = (arg0 as NSString?)?.lastPathComponent, runnerNames.contains(base) { return true }
-        if runnerNames.contains(ProcessInfo.processInfo.processName) { return true }
-        if arg0?.contains(".xctest") == true { return true }
-        return false
     }
 }
