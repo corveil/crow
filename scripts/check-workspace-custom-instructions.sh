@@ -471,6 +471,7 @@ for f in skills/crow-backlog-brief/SKILL.md Resources/crow-backlog-brief-SKILL.m
         '### The litmus' \
         '**Its confidence is `high`**' \
         '**It is one ticket, or a wave-1 sub-ticket**' \
+        "**It was written by the repo's own people**" \
         '**Auto kick-off labels only what passes the litmus, re-checked on GitHub.**' \
         'B autokick --config C --scope R/scope.json --prs R/prs.json --picks R/picks.json --log L'
 done
@@ -498,7 +499,10 @@ require skills/crow-backlog-brief/brief.sh \
     'def is_final:' \
     'def litmus:' \
     'def RISKY_LABEL_RE: "\\b(security|migrations?|breaking)\\b";' \
-    'if (( budget <= 0 )); then note held'
+    'def TRUSTED: ["OWNER", "MEMBER", "COLLABORATOR"];' \
+    'if ! live_pr "$key" hit; then' \
+    'state: "viewer_mismatch"' \
+    'if (( budget <= 0 )); then'
 require settings.json 'Bash(bash .claude/skills/crow-backlog-brief/brief.sh *)'
 for f in skills/crow-backlog-brief/SKILL.md Resources/crow-backlog-brief-SKILL.md.template; do
     if [ -f "$f" ] && grep -Fq '\|' "$f"; then
