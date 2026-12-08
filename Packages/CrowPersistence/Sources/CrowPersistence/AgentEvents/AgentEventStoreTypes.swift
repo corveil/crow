@@ -248,7 +248,8 @@ public enum AgentEventStoreError: Error, Sendable, Equatable, CustomStringConver
     /// The command's receipt is `rejected`; a retry keeps failing with the
     /// earlier error.
     case commandRejected(commandID: String, error: String)
-    /// The command names another session than the batch.
+    /// The command names another session than the batch, or its id already
+    /// belongs to a command of another session.
     case commandSessionMismatch(commandID: String)
     /// A stored row could not be decoded or an event encoded.
     case corruptRow(String)

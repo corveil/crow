@@ -139,13 +139,15 @@ public struct AgentProjectionChanges: Sendable, Equatable {
 
 /// What the reducer reads and writes for one session.
 ///
-/// A store needn't hold a session's every row in memory. Before applying
-/// events it loads the status row and counters, and then
-/// `AgentProjection.rowsToLoad(for:status:latestTurnID:)` says which rows
-/// the events need: every row they name, every pending request of the
-/// session, and the open items of the active turn and of every turn they
-/// name. A row missing from the state is treated as new, so leaving out a
-/// row the events name gives it a new ordinal.
+/// A store needn't hold a session's every row in memory. The reducer reads
+/// only the status row and counters, the rows the events name, the active
+/// and latest turns, every pending request of the session, and the open
+/// items of the active turn. Before applying events a store loads the status
+/// row and counters, then every pending request, then what
+/// `AgentProjection.rowsToLoad(for:status:latestTurnID:)` names. Because the
+/// reducer reads nothing else, its result doesn't depend on how the events
+/// were batched. A row missing from the state is treated as new, so leaving
+/// out a row the events name gives it a new ordinal.
 public struct AgentProjectionState: Sendable, Equatable {
     public var sessionID: UUID
     public var status: AgentSessionStatus
@@ -478,7 +480,7 @@ public enum AgentProjection {
         }.count
 
         state.status = status
-        state.status.doingNow = doingNow(status: status, activeItems: activeItems, allItems: state.items)
+        state.status.doingNow = doingNow(status: status, activeItems: activeItems)
         if state.status != before { state.changes.status = true }
     }
 
@@ -486,11 +488,9 @@ public enum AgentProjection {
 
     /// A short line about what the session is doing now, or nil when it is
     /// neither working nor waiting. Never a full command line, which can
-    /// hold secrets: a command is named by its program alone.
-    static func doingNow(
-        status: AgentSessionStatus, activeItems: [AgentItemProjection],
-        allItems: [String: AgentItemProjection]
-    ) -> String? {
+    /// hold secrets: a command is named by its program alone. It reads only
+    /// the status and `activeItems`, the active turn's open items.
+    static func doingNow(status: AgentSessionStatus, activeItems: [AgentItemProjection]) -> String? {
         if let pending = status.pendingRequest {
             if pending.kind.isApproval {
                 return capped("Waiting for approval: \(pending.toolName ?? "a tool")")
@@ -501,7 +501,7 @@ public enum AgentProjection {
         if status.runningSubagents == 1 { return "Running 1 subagent" }
         if status.runningSubagents > 1 { return "Running \(status.runningSubagents) subagents" }
 
-        let todo = inProgressTodo(in: allItems)
+        let todo = inProgressTodo(in: activeItems)
         let current = activeItems
             .filter {
                 $0.threadID == mainThreadID
@@ -519,11 +519,13 @@ public enum AgentProjection {
         return capped(todo ?? "Working")
     }
 
-    /// The in-progress entry of the newest running task list, as its
-    /// `active_form` when it has one.
-    private static func inProgressTodo(in items: [String: AgentItemProjection]) -> String? {
-        let list = items.values
-            .filter { $0.item.kind == .todoList && $0.item.status == .running }
+    /// The in-progress entry of the active turn's newest running main-thread
+    /// task list, as its `active_form` when it has one. A list stays running
+    /// after its turn ends, and a subagent's after the subagent ends, so
+    /// neither names what the session is doing now.
+    private static func inProgressTodo(in activeItems: [AgentItemProjection]) -> String? {
+        let list = activeItems
+            .filter { $0.threadID == mainThreadID && $0.item.kind == .todoList && $0.item.status == .running }
             .max { $0.ordinal < $1.ordinal }
         guard let todo = list?.item.todos?.first(where: { $0.status == .inProgress }) else { return nil }
         return todo.activeForm ?? todo.content

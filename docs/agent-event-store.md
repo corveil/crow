@@ -39,10 +39,10 @@ Every projection row holds its snapshot in `payload_json` and copies the fields 
 
 `append(session:events:command:)` does everything in one transaction:
 
-1. With a command, it reserves the command's receipt first. If the command id was already accepted, nothing is written and the earlier result comes back. If it was rejected, the earlier error is thrown again.
+1. With a command, it reserves the command's receipt first. If the command id was already accepted, nothing is written and the earlier result comes back. If it was rejected, the earlier error is thrown again. A command id another session already used is refused.
 2. It skips events whose `event_id` is already stored. It also skips any event at or below the newest `runner_seq` stored from that runner. A runner's resend after a reconnect is harmless, even for events already pruned or dropped as superseded.
 3. It gives each new event the session's next `session_seq`.
-4. It folds every event into the projections with `AgentProjection.apply`.
+4. It folds every event into the projections with `AgentProjection.apply`. It loads only the rows the reducer reads: the status row, the rows the batch names, the active and latest turns, the pending requests and the active turn's open items. The reducer reads nothing else, so the projections come out the same however the events were batched.
 5. It moves the session's high-water mark.
 
 If anything fails, for example an event of another session or one with a newer contract version, the whole batch rolls back. After a commit, the stored events are published on `committedBatches()`. A rolled-back batch publishes nothing.

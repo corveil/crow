@@ -159,6 +159,46 @@ import Testing
         #expect(list.updatedSessionSeq == 9)
     }
 
+    /// A task list stays `running` after its turn ends, and a subagent's after
+    /// the subagent ends. Neither says what the session is doing now, and a
+    /// store doesn't load either, so "doing now" reads only the active turn's
+    /// main-thread list.
+    @Test func aTaskListOfAnEndedTurnOrOfASubagentIsNotDoingNow() throws {
+        var state = try Self.replay("todo-list")
+        let earlier = try #require(state.items["item:claude:toolu_01TodoFirst1#todo_list"])
+        #expect(earlier.item.status == .running)
+        AgentProjection.apply([
+            Self.event(.itemUpserted(AgentRuntimeItem(
+                itemID: "item:user2", turnID: "turn:2", kind: .userMessage, status: .completed, text: "Thanks"))),
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:2", status: .running, userItemID: "item:user2"))),
+            Self.event(.itemUpserted(AgentRuntimeItem(
+                itemID: "item:think2", turnID: "turn:2", kind: .reasoning, status: .completed, text: "Done"))),
+        ], to: &state)
+        #expect(state.status.doingNow == "Working")
+
+        func todoList(_ id: String, parent: String?, _ activeForm: String) -> AgentRuntimeEventBody {
+            .itemUpserted(AgentRuntimeItem(
+                itemID: id, turnID: "turn:s", parentItemID: parent, kind: .todoList, status: .running,
+                todos: [AgentRuntimeTodo(content: activeForm, status: .inProgress, activeForm: activeForm)]))
+        }
+        func task(_ status: AgentItemStatus) -> AgentRuntimeEventBody {
+            .itemUpserted(AgentRuntimeItem(
+                itemID: "item:task", turnID: "turn:s", kind: .toolCall, status: status,
+                toolName: "Task", toolKind: .task))
+        }
+        var sub = AgentProjectionState(sessionID: Self.session)
+        AgentProjection.apply([
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:s", status: .running))),
+            Self.event(task(.running)),
+            Self.event(todoList("item:child#todo_list", parent: "item:task", "Checking the store")),
+        ], to: &sub)
+        #expect(sub.status.doingNow == "Running 1 subagent")
+        AgentProjection.apply([Self.event(task(.completed))], to: &sub)
+        #expect(sub.status.doingNow == "Working")
+        AgentProjection.apply([Self.event(todoList("item:main#todo_list", parent: nil, "Writing the summary"))], to: &sub)
+        #expect(sub.status.doingNow == "Writing the summary")
+    }
+
     @Test func subagentCountsWhileItsTaskRuns() throws {
         let launched = try Self.replay("subagent", first: 5)
         #expect(launched.status.runningSubagents == 1)

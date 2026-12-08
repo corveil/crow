@@ -268,6 +268,35 @@ import Testing
         #expect(try await store.recordRejection(command: accepted, error: "late").status == .accepted)
     }
 
+    /// A command id names one command of one session. Another session reusing
+    /// it is refused, not handed the first session's result or error.
+    @Test func aCommandIDOfAnotherSessionIsRefused() async throws {
+        let store = try AgentEventStore.inMemory()
+        let other = UUID()
+        try await store.append(
+            session: Self.session, events: [AgentEventInput(eventID: "e1", event: Self.delta(Self.session, "x"))],
+            command: AgentCommand(id: "cmd-shared", type: "send", sessionID: Self.session))
+        let reused = AgentCommand(id: "cmd-shared", type: "send", sessionID: other)
+        await #expect(throws: AgentEventStoreError.commandSessionMismatch(commandID: "cmd-shared")) {
+            try await store.append(
+                session: other, events: [AgentEventInput(eventID: "e2", event: Self.delta(other, "y"))],
+                command: reused)
+        }
+        await #expect(throws: AgentEventStoreError.commandSessionMismatch(commandID: "cmd-shared")) {
+            try await store.recordRejection(command: reused, error: "no")
+        }
+        #expect(try await store.events(session: other).events.isEmpty)
+        #expect(try await store.receipt(commandID: "cmd-shared")?.sessionID == Self.session)
+
+        // The same holds for a rejected command's id.
+        try await store.recordRejection(
+            command: AgentCommand(id: "cmd-no", type: "respond", sessionID: Self.session), error: "gone")
+        await #expect(throws: AgentEventStoreError.commandSessionMismatch(commandID: "cmd-no")) {
+            try await store.append(
+                session: other, events: [], command: AgentCommand(id: "cmd-no", type: "respond", sessionID: other))
+        }
+    }
+
     @Test func aFailingEventRollsBackTheWholeBatch() async throws {
         let store = try AgentEventStore.inMemory()
         let batches = await store.committedBatches()
@@ -330,30 +359,62 @@ import Testing
     // MARK: - Projections
 
     /// The store loads only the rows a batch needs, so replaying through it in
-    /// batches of any size must give what the pure reducer gives.
-    @Test(arguments: [1, 3, 1_000])
+    /// batches of any size must give what the pure reducer gives: the stored
+    /// status row after every batch, and every row at the end. All scenarios
+    /// run as one session, so later turns meet the rows earlier turns left
+    /// (a task list still running, items of an interrupted turn).
+    @Test(arguments: [1, 2, 3, 5, 1_000])
     func projectionsMatchThePureReducerInBatchesOf(_ size: Int) async throws {
         let store = try AgentEventStore.inMemory()
-        for name in Self.scenarios {
-            let session = UUID()
-            let inputs = try Self.inputs(name, session: session)
-            var expected = AgentProjectionState(sessionID: session)
-            var start = 0
-            while start < inputs.count {
-                let batch = Array(inputs[start..<min(start + size, inputs.count)])
-                try await store.append(session: session, events: batch)
-                start += size
-            }
-            AgentProjection.apply(inputs.map(\.event), to: &expected)
-
-            let snapshot = try await store.snapshot(session: session, itemLimit: 10_000)
-            #expect(snapshot.status == expected.status, "\(name)")
-            #expect(snapshot.items == expected.orderedItems, "\(name)")
-            #expect(snapshot.turns == expected.turns.values.sorted { $0.ordinal < $1.ordinal }, "\(name)")
-            #expect(snapshot.openRequests == expected.pendingRequests, "\(name)")
-            #expect(snapshot.snapshotSessionSeq == Int64(inputs.count))
-            #expect(!snapshot.hasMoreBefore)
+        let session = UUID()
+        var events: [AgentRuntimeEvent] = []
+        for name in Self.scenarios { events += try Self.events(name, session: session) }
+        let inputs = Self.inputs(events, prefix: "all")
+        var expected = AgentProjectionState(sessionID: session)
+        var start = 0
+        while start < inputs.count {
+            let batch = Array(inputs[start..<min(start + size, inputs.count)])
+            try await store.append(session: session, events: batch)
+            AgentProjection.apply(batch.map(\.event), to: &expected)
+            let stored = try await store.statusRows().first { $0.status.sessionID == session }
+            #expect(stored?.status == expected.status, "after event \(start + batch.count) of \(inputs.count)")
+            start += size
         }
+
+        let snapshot = try await store.snapshot(session: session, itemLimit: 10_000)
+        #expect(snapshot.status == expected.status)
+        #expect(snapshot.items == expected.orderedItems)
+        #expect(snapshot.turns == expected.turns.values.sorted { $0.ordinal < $1.ordinal })
+        #expect(snapshot.openRequests == expected.pendingRequests)
+        #expect(snapshot.snapshotSessionSeq == Int64(inputs.count))
+        #expect(!snapshot.hasMoreBefore)
+    }
+
+    /// A task list stays `running` after its turn ends. The next turn's status
+    /// row must not depend on whether that list was in the batch.
+    @Test(arguments: [1, 1_000])
+    func anEarlierTurnsTaskListLeavesTheNextTurnsStatusAlone(_ size: Int) async throws {
+        let store = try AgentEventStore.inMemory()
+        let at = "2026-12-08T20:00:00.000Z"
+        let secondTurn: [AgentRuntimeEvent] = [
+            .itemUpserted(AgentRuntimeItem(
+                itemID: "item:user2", turnID: "turn:2", kind: .userMessage, status: .completed, text: "Thanks")),
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:2", status: .running, userItemID: "item:user2")),
+            .itemUpserted(AgentRuntimeItem(
+                itemID: "item:think2", turnID: "turn:2", kind: .reasoning, status: .completed, text: "Done")),
+        ].map { AgentRuntimeEvent(sessionID: Self.session, at: at, body: $0) }
+        let events = try Self.events("todo-list") + secondTurn
+        let inputs = Self.inputs(events, prefix: "todo")
+        var start = 0
+        while start < inputs.count {
+            try await store.append(session: Self.session, events: Array(inputs[start..<min(start + size, inputs.count)]))
+            start += size
+        }
+        var expected = AgentProjectionState(sessionID: Self.session)
+        AgentProjection.apply(events, to: &expected)
+        let stored = try #require(try await store.statusRows().first)
+        #expect(stored.status == expected.status)
+        #expect(stored.status.doingNow == "Working")
     }
 
     @Test func midTurnProjectionsAreQueryable() async throws {

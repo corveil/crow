@@ -156,7 +156,8 @@ public actor AgentEventStore {
     ///
     /// With a `command`, its receipt is reserved first: a command id already
     /// accepted returns the earlier result and writes nothing, and one already
-    /// rejected throws `.commandRejected` with the earlier error. Events whose
+    /// rejected throws `.commandRejected` with the earlier error. A command id
+    /// another session already used throws `.commandSessionMismatch`. Events whose
     /// id is already stored (or older than the newest stored from their
     /// runner) are skipped. Each new event gets the session's next
     /// `session_seq`, every event is applied to the projections, and the
@@ -190,6 +191,11 @@ public actor AgentEventStore {
         let sessionKey = session.uuidString
         if let command {
             if let earlier = try readReceipt(db, command.id) {
+                // A command id names one command of one session: another
+                // session reusing it gets neither the result nor the error.
+                guard earlier.sessionID == session else {
+                    throw AgentEventStoreError.commandSessionMismatch(commandID: command.id)
+                }
                 switch earlier.status {
                 case .rejected:
                     throw AgentEventStoreError.commandRejected(
@@ -314,13 +320,19 @@ public actor AgentEventStore {
 
     /// Stores a `rejected` receipt for `command`, so a retry of it keeps
     /// failing with `error`. A command id that already has a receipt keeps
-    /// it; that receipt is returned.
+    /// it; that receipt is returned, unless it belongs to another session,
+    /// which throws `commandSessionMismatch`.
     @discardableResult
     public func recordRejection(command: AgentCommand, error: String) throws -> AgentCommandReceipt {
         let at = now()
         return try withDB { db in
             try db.transaction(immediate: true) {
-                if let earlier = try readReceipt(db, command.id) { return earlier }
+                if let earlier = try readReceipt(db, command.id) {
+                    guard earlier.sessionID == command.sessionID else {
+                        throw AgentEventStoreError.commandSessionMismatch(commandID: command.id)
+                    }
+                    return earlier
+                }
                 try db.run("""
                     INSERT INTO agent_command_receipts
                         (command_id, session_id, command_type, accepted_at, status, error)
