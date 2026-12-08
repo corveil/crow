@@ -184,6 +184,10 @@ enum RPCLanePolicy {
         "job-disable": .fixed(.config),
         "job-delete": .fixed(.config),
         "job-duplicate": .fixed(.config),
+        // Points config.json at a shared jobs repo, then fetches it once so the
+        // reply can say whether it worked. Rare, so the fetch on the config lane
+        // is acceptable.
+        "job-shared-repo-set": .fixed(.config),
         "version-update-set": .fixed(.config),
         // Long, user-initiated upload run — its own lane so it serializes against
         // itself (never two concurrent backfills) without blocking config writes
@@ -210,6 +214,11 @@ enum RPCLanePolicy {
         // this change removes. Keyed on the job so one job cannot double-spawn.
         "job-run": .on("job_id"),
         "run-job": .on("job_id"),
+        // Shared jobs (CROW-1607): each publishes to the shared repo over the
+        // network before touching config.json, so keyed on the job rather than
+        // parking every settings write behind a git push.
+        "job-share": .on("job_id"),
+        "job-unshare": .on("job_id"),
 
         // MARK: Scratch / pre-ticket ideas (CROW-1231)
         // New items have nothing to order against (same reasoning as

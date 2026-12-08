@@ -150,7 +150,7 @@ private func section(_ invocation: String, in markdown: String) -> String? {
     let jobAdd = try longFlagNames(of: JobAdd.self).sorted()
     #expect(jobAdd == [
         "--daily-at", "--disabled", "--interval-seconds", "--name", "--prompt",
-        "--prompt-file", "--repo", "--weekdays", "--workspace",
+        "--prompt-file", "--repo", "--shared", "--time-zone", "--weekdays", "--workspace",
     ])
     #expect(asserted > 100, "only \(asserted) flags were checked — the independent dump is failing open")
 }

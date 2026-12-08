@@ -189,9 +189,13 @@ struct ParityGateTests {
                     repo: "owner/repo",
                     prompts: ["probe"],
                     schedule: .interval(seconds: 3600),
-                    lastRunAt: Date()
+                    lastRunAt: Date(),
+                    timeZone: "UTC",
+                    sharedRecord: SharedJobRecord(
+                        periodsFrom: Date(), editedBy: "probe", editedOn: "probe", editedAt: Date())
                 )
             ],
+            sharedJobs: SharedJobsSettings(workspace: "probe", repo: "owner/repo"),
             agentsByKind: ["work": .claudeCode],
             sdkRuntime: SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk]),
             managerGateway: gateway,

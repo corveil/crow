@@ -83,6 +83,11 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// Scheduled jobs: named sets of prompts that fire automatically on a
     /// schedule, scoped to a repo. Driven by `JobScheduler` (CROW-317).
     public var jobs: [JobConfig]
+    /// Where shared jobs live (CROW-1607, ADR 0036): a repo both operators push
+    /// to. `nil` means this machine takes no part in shared jobs. Shared job
+    /// definitions are never copied into `jobs`; they live in the repo's
+    /// `refs/crow/jobs` and are read through `SharedJobsService`.
+    public var sharedJobs: SharedJobsSettings?
     /// The agent used for newly created sessions when none is specified.
     /// Existing persisted configs without this key decode to `.claudeCode`.
     public var defaultAgentKind: AgentKind
@@ -244,6 +249,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         cleanup: CleanupConfig = CleanupConfig(),
         versionUpdate: VersionUpdateConfig = VersionUpdateConfig(),
         jobs: [JobConfig] = [],
+        sharedJobs: SharedJobsSettings? = nil,
         defaultAgentKind: AgentKind = .claudeCode,
         agentsByKind: [String: AgentKind] = [:],
         sdkRuntime: SDKRuntimeSettings = SDKRuntimeSettings(),
@@ -280,6 +286,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.cleanup = cleanup
         self.versionUpdate = versionUpdate
         self.jobs = jobs
+        self.sharedJobs = sharedJobs
         self.defaultAgentKind = defaultAgentKind
         self.agentsByKind = agentsByKind
         self.sdkRuntime = sdkRuntime
@@ -330,6 +337,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         versionUpdate = try container.decodeIfPresent(VersionUpdateConfig.self, forKey: .versionUpdate)
             ?? VersionUpdateConfig()
         jobs = try container.decodeIfPresent([JobConfig].self, forKey: .jobs) ?? []
+        sharedJobs = try container.decodeIfPresent(SharedJobsSettings.self, forKey: .sharedJobs)
         defaultAgentKind = try container.decodeIfPresent(AgentKind.self, forKey: .defaultAgentKind) ?? .claudeCode
         agentsByKind = try container.decodeIfPresent([String: AgentKind].self, forKey: .agentsByKind) ?? [:]
         // `try?`: even a wrong-typed block (`"sdkRuntime": true`) must not fail
@@ -381,7 +389,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, cleanup, versionUpdate, jobs, defaultAgentKind, agentsByKind, sdkRuntime, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin
+        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin
     }
 
     /// Resolve the agent that should drive a newly-created session of the

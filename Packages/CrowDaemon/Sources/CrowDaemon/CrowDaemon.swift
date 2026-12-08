@@ -545,10 +545,27 @@ public enum CrowDaemon {
         // `tick()` from an explicit async loop, gated on authority (CROW-581).
         // Hoisted out of the `if let sessionService` block so it can also back the
         // `run-job` RPC's local path via `makeCommandRouter` below (ADR 0007).
+        // Shared jobs (CROW-1607, ADR 0036). Built whether or not tmux is here,
+        // so `crow job list` shows them on any daemon; only a scheduler fires
+        // them. It does nothing until `config.sharedJobs` names a repo.
+        let sharedJobs = await MainActor.run {
+            SharedJobsService(
+                devRoot: options.devRoot,
+                settingsProvider: { ConfigStore.loadConfig(devRoot: options.devRoot)?.sharedJobs })
+        }
+        startSharedJobsRefreshPoll(service: sharedJobs)
+
         let jobScheduler: JobScheduler? = await MainActor.run { () -> JobScheduler? in
             guard let sessionService else { return nil }
             let scheduler = JobScheduler(appState: appState, sessionService: sessionService)
             scheduler.jobsProvider = { ConfigStore.loadConfig(devRoot: options.devRoot)?.jobs ?? [] }
+            scheduler.sharedJobs = sharedJobs
+            // Claim a shared job's period only where it can run: its workspace
+            // must be configured on this machine.
+            scheduler.canRunProvider = { job in
+                ConfigStore.loadConfig(devRoot: options.devRoot)?.workspaces
+                    .contains { $0.name == job.workspace } ?? false
+            }
             scheduler.devRootProvider = { options.devRoot }
             scheduler.onJobRan = { jobID, ranAt in
                 // Jobs (incl. `lastRunAt`) live in config.json, not the store —
@@ -671,6 +688,7 @@ public enum CrowDaemon {
             appState: appState, store: store, git: git, devRoot: options.devRoot,
             cockpit: cockpit, tracker: tracker,
             sessionService: sessionService, autoRespond: autoRespond, jobScheduler: jobScheduler,
+            sharedJobs: sharedJobs,
             rebuildScorecard: rebuildScorecard, versionUpdateService: versionUpdateService,
             corveilAutoUpdateService: corveilAutoUpdateService,
             soundLibrary: soundLibrary,

@@ -72,3 +72,4 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0033 | [Crow chat on the Claude Agent SDK runs in a TypeScript sidecar that crowd supervises](./0033-agent-sdk-chat-typescript-sidecar.md) | Superseded in part by 0035 | 2026-11-25 |
 | 0034 | [Terminals are bound to a tagged tmux window, not a window index](./0034-tagged-tmux-window-identity.md) | Accepted | 2026-12-01 |
 | 0035 | [Claude sessions can run on Crow's SDK runtime instead of a tmux pane](./0035-sdk-runtime-for-claude-sessions.md) | Accepted | 2026-12-08 |
+| 0036 | [Shared jobs: one definition both operators see, fired once per period](./0036-shared-jobs-fire-once-per-period.md) | Accepted | 2026-12-08 |
