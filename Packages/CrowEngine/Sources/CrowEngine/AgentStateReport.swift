@@ -80,13 +80,22 @@ public enum AgentStateReport {
         "working_since", "latest_run_completed_at", "unseen_completion",
     ]
 
-    /// The SDK session's derived status as last published, or, before
-    /// anything was, what a session with no runner reads as.
+    /// The SDK session's derived status as crowd last published it, or nil
+    /// before the first publish: the first seconds after a restart, while the
+    /// supervisor reattaches the runners and the event store loads.
+    public static func publishedRuntimeStatus(for session: Session, appState: AppState) -> RuntimeSessionStatus? {
+        appState.existingHookState(for: session.id)?.runtimeStatus
+    }
+
+    /// The SDK session's derived status as last published. Before the first
+    /// publish its runner isn't known yet, so it reads as `starting` (not
+    /// ready for input), never as `exited`: a runner that is reattaching may
+    /// be mid-turn.
     public static func runtimeStatus(
         for session: Session, appState: AppState, now: Date = Date()
     ) -> RuntimeSessionStatus {
-        appState.existingHookState(for: session.id)?.runtimeStatus
-            ?? RuntimeSessionStatus.derive(.init(runner: .gone), now: now)
+        publishedRuntimeStatus(for: session, appState: appState)
+            ?? RuntimeSessionStatus.derive(.init(runner: .starting), now: now)
     }
 
     /// `agent_state` from the runtime, `agent_terminal_id` always null (the

@@ -126,9 +126,10 @@ struct AgentStateReportTests {
         let store = Self.tempStore()
         let router = makeRouter(appState, store: store)
 
-        // Nothing published yet: no runner.
+        // Nothing published yet (crowd restarting, its runners reattaching):
+        // not known, so not ready for input, and never `exited`.
         var result = try await getSession(router, session.id)
-        #expect(result["agent_state"] == .string("exited"))
+        #expect(result["agent_state"] == .string("starting"))
         #expect(result["agent_terminal_id"] == .null)
         for key in AgentStateReport.runtimeFieldNames {
             #expect(result[key] != nil, "\(key)")

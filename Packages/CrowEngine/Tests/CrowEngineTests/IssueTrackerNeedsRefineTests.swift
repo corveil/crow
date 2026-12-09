@@ -347,8 +347,9 @@ struct IssueTrackerNeedsRefineTests {
     /// An SDK session has no managed terminal: its agent runs in a detached
     /// runner, and its derived status says whether that runner is up and
     /// what the agent is doing.
+    /// `runner` nil: crowd hasn't published the session's status yet.
     private func makeSDKTracker(
-        runner: RuntimeRunnerPhase, activity: AgentActivityState
+        runner: RuntimeRunnerPhase?, activity: AgentActivityState
     ) -> (tracker: IssueTracker, captured: TransitionCapture) {
         let state = AppState()
         let session = Session(name: "feature/sdk", kind: .work, agentRuntime: .sdk)
@@ -358,9 +359,11 @@ struct IssueTrackerNeedsRefineTests {
         ]
         let hook = state.hookState(for: session.id)
         hook.activityState = activity
-        hook.runtimeStatus = RuntimeSessionStatus(
-            runner: runner, activity: activity,
-            agentState: runner == .gone ? .exited : (activity == .working ? .working : .idle))
+        hook.runtimeStatus = runner.map { runner in
+            RuntimeSessionStatus(
+                runner: runner, activity: activity,
+                agentState: runner == .gone ? .exited : (activity == .working ? .working : .idle))
+        }
         let tracker = IssueTracker(appState: state, providerManager: ProviderManager(), store: Self.tempStore())
         tracker.respondToChangesRequestedProvider = { true }
         let captured = TransitionCapture()
@@ -391,6 +394,13 @@ struct IssueTrackerNeedsRefineTests {
         gone.seenPRs.insert(prURL)
         gone.applyPRStatuses(viewerPRs: [pr])
         #expect(goneCaptured.changesRequestedCount == 0)
+
+        // Nothing published yet (crowd restarting), even with `idle`
+        // restored from store.json: not known to be at rest.
+        let (unknown, unknownCaptured) = makeSDKTracker(runner: nil, activity: .idle)
+        unknown.seenPRs.insert(prURL)
+        unknown.applyPRStatuses(viewerPRs: [pr])
+        #expect(unknownCaptured.changesRequestedCount == 0)
     }
 }
 

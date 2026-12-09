@@ -193,6 +193,15 @@ public final class RuntimeSessionStatusPublisher {
 
     // MARK: - Publishing
 
+    /// Reading a session's pending requests after a batch failed. The held
+    /// list stays, so a resolved request can read as pending until the next
+    /// batch reads them again (``needsPendingRequests(_:)`` notices the
+    /// mismatch); the log says why.
+    public func pendingRequestsFailed(session id: UUID, _ error: Error) {
+        log("SDK session status: reading \(id.uuidString)'s pending requests failed "
+            + "(\(error.localizedDescription)); its last known requests stand until its next event")
+    }
+
     /// The runners' states are known: the supervisor has reattached the
     /// runners a previous crowd left. Publishes once the cold load is in too.
     public func start() {
@@ -360,11 +369,13 @@ public final class RuntimeSessionStatusPublisher {
             await publisher.coldLoadFailed(error)
         }
         for await batch in batches {
-            let pending: [AgentRuntimeRequest]?
+            var pending: [AgentRuntimeRequest]?
             if await publisher.needsPendingRequests(batch) {
-                pending = try? await store.pendingRequests(session: batch.sessionID)
-            } else {
-                pending = nil
+                do {
+                    pending = try await store.pendingRequests(session: batch.sessionID)
+                } catch {
+                    await publisher.pendingRequestsFailed(session: batch.sessionID, error)
+                }
             }
             await publisher.apply(batch, pendingRequests: pending)
         }

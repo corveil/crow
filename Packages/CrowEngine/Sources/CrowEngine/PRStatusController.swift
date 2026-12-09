@@ -380,8 +380,8 @@ final class PRStatusController {
     private func isManagedTerminalIdle(sessionID: UUID) -> Bool {
         // An SDK session's agent runs in a detached runner, not a pane: a
         // live runner is its launched agent (#1621).
-        if let runtime = sdkRuntimeStatus(sessionID: sessionID) {
-            guard runtime.runnerIsLive else { return false }
+        if let sdk = sdkRuntimeState(sessionID: sessionID) {
+            guard case .published(let runtime) = sdk, runtime.runnerIsLive else { return false }
             return runtime.activity == .idle || runtime.activity == .done
         }
         guard let managedTerminal = appState.terminals(for: sessionID).first(where: { $0.isManaged }) else {
@@ -408,7 +408,10 @@ final class PRStatusController {
     /// while the agent is still working through finding 2 of 3.
     func agentSettled(sessionID: UUID) -> Bool {
         // An SDK session with no live runner has nothing in flight (#1621).
-        if let runtime = sdkRuntimeStatus(sessionID: sessionID) {
+        if let sdk = sdkRuntimeState(sessionID: sessionID) {
+            // Not known yet (crowd is restarting): a runner that is
+            // reattaching may be mid-turn, so nothing is settled.
+            guard case .published(let runtime) = sdk else { return false }
             guard runtime.runnerIsLive else { return true }
             return runtime.activity == .idle || runtime.activity == .done
         }
@@ -420,13 +423,21 @@ final class PRStatusController {
         return state == .idle || state == .done
     }
 
-    /// The derived status of an SDK-runtime session (#1621), nil for a
-    /// terminal session. One with nothing published yet reads as having no
-    /// runner.
-    private func sdkRuntimeStatus(sessionID: UUID) -> RuntimeSessionStatus? {
+    /// An SDK-runtime session's status as the gates see it (#1621).
+    private enum SDKRuntimeState {
+        /// crowd has published the session's derived status.
+        case published(RuntimeSessionStatus)
+        /// Nothing published yet: the first seconds after a restart, while
+        /// the runners reattach and the event store loads.
+        case notYetKnown
+    }
+
+    /// The SDK session's status, nil for a terminal session.
+    private func sdkRuntimeState(sessionID: UUID) -> SDKRuntimeState? {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
               session.agentRuntime == .sdk else { return nil }
-        return AgentStateReport.runtimeStatus(for: session, appState: appState)
+        return AgentStateReport.publishedRuntimeStatus(for: session, appState: appState)
+            .map(SDKRuntimeState.published) ?? .notYetKnown
     }
 
     /// True when no prior dispatch is recorded for this PR or the cooldown

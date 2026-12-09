@@ -276,9 +276,14 @@ struct RuntimeSessionStatusPublisherTests {
         publisher.refresh(sessionID: session.id)
         #expect(appState.hookState(for: session.id).runtimeStatus == nil)
         #expect(appState.hookState(for: session.id).activityState == .working)
+        // What get-session and the PR gates read meanwhile: not known yet,
+        // never `exited`.
+        #expect(AgentStateReport.publishedRuntimeStatus(for: session, appState: appState) == nil)
+        #expect(AgentStateReport.runtimeStatus(for: session, appState: appState).agentState == .starting)
 
         publisher.start()
         #expect(appState.hookState(for: session.id).activityState == .done)
+        #expect(AgentStateReport.runtimeStatus(for: session, appState: appState).agentState == .idle)
     }
 
     @Test("terminal sessions are never touched")
@@ -346,7 +351,9 @@ struct RuntimeSessionStatusPublisherTests {
     /// A session left waiting on an approval when crowd stopped, as
     /// `store.json` restores it, with a publisher that waits for the runners
     /// and the cold load.
-    static func restarted(logs: Lines = Lines()) -> (AppState, Session, RuntimeSessionStatusPublisher, Counter) {
+    static func restarted(
+        logs: Lines = Lines(), waitFor: RuntimeSessionStatusPublisher.StartGates = [.runners, .coldLoad]
+    ) -> (AppState, Session, RuntimeSessionStatusPublisher, Counter) {
         let appState = AppState()
         let session = Session(name: "sdk", agentRuntime: .sdk)
         appState.sessions = [session]
@@ -362,7 +369,7 @@ struct RuntimeSessionStatusPublisherTests {
                 .appendingPathComponent("crow-runtime-status-\(UUID().uuidString)")),
             runnerPhase: { _ in .live },
             broadcast: CoalescedBroadcast(interval: 0, send: { broadcasts.bump() }), wake: { _, _ in },
-            waitFor: [.runners, .coldLoad], log: { logs.append($0) })
+            waitFor: waitFor, log: { logs.append($0) })
         return (appState, session, publisher, broadcasts)
     }
 
@@ -385,6 +392,7 @@ struct RuntimeSessionStatusPublisherTests {
         #expect(hook.activityState == .waiting)
         #expect(hook.pendingNotification == before)
         #expect(broadcasts.value == 0)
+        #expect(AgentStateReport.runtimeStatus(for: session, appState: appState).agentState == .starting)
 
         let follow = Task.detached { await RuntimeSessionStatusPublisher.follow(eventStore, publisher: publisher) }
         await waitFor { hook.runtimeStatus != nil }
@@ -429,6 +437,26 @@ struct RuntimeSessionStatusPublisherTests {
         #expect(logs.all.first?.contains("cold load failed") == true)
         #expect(logs.all.first?.contains("database disk image is malformed") == true)
         #expect(appState.hookState(for: session.id).runtimeStatus != nil)
+    }
+
+    @Test("a failed pending-requests read is logged, and the held requests stand")
+    func pendingReadFailure() {
+        struct Broken: Error, LocalizedError { var errorDescription: String? { "database is locked" } }
+        let logs = Lines()
+        let (appState, session, publisher, _) = Self.restarted(logs: logs, waitFor: [])
+        var state = AgentProjectionState(sessionID: session.id)
+        Self.project(session.id, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:1", status: .running)),
+            .requestOpened(Self.approval("req:1")),
+        ], into: &state)
+        publisher.hold(session.id, status: state.status, highWater: state.highWater,
+                       pendingRequests: [Self.approval("req:1")])
+        publisher.pendingRequestsFailed(session: session.id, Broken())
+        #expect(logs.all.count == 1)
+        #expect(logs.all.first?.contains(session.id.uuidString) == true)
+        #expect(logs.all.first?.contains("database is locked") == true)
+        publisher.refresh(sessionID: session.id)
+        #expect(appState.hookState(for: session.id).runtimeStatus?.pendingRequest?.requestID == "req:1")
     }
 
     @Test("following the store: the cold load, then every committed batch")

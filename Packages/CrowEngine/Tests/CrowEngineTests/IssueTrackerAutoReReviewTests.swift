@@ -539,8 +539,9 @@ struct IssueTrackerAutoReReviewTests {
     }
     // MARK: - SDK-runtime sessions (#1621)
 
+    /// `runner` nil: crowd hasn't published the session's status yet.
     private func makeSDKTracker(
-        runner: RuntimeRunnerPhase, activity: AgentActivityState
+        runner: RuntimeRunnerPhase?, activity: AgentActivityState
     ) -> IssueTracker {
         let state = AppState()
         var session = Session(name: "feature/x", kind: .work, agentRuntime: .sdk)
@@ -551,9 +552,11 @@ struct IssueTrackerAutoReReviewTests {
         ]
         let hook = state.hookState(for: session.id)
         hook.activityState = activity
-        hook.runtimeStatus = RuntimeSessionStatus(
-            runner: runner, activity: activity,
-            agentState: runner == .gone ? .exited : (activity == .working ? .working : .idle))
+        hook.runtimeStatus = runner.map { runner in
+            RuntimeSessionStatus(
+                runner: runner, activity: activity,
+                agentState: runner == .gone ? .exited : (activity == .working ? .working : .idle))
+        }
         let tracker = IssueTracker(appState: state, providerManager: ProviderManager(), store: Self.tempStore())
         tracker.autoReRequestReviewProvider = { true }
         return tracker
@@ -568,6 +571,15 @@ struct IssueTrackerAutoReReviewTests {
         let waiting = makeSDKTracker(runner: .live, activity: .waiting)
         waiting.applyPRStatuses(viewerPRs: [fixedButUnrequestedPR()])
         #expect(waiting.autoReRequestInFlight.isEmpty)
+    }
+
+    @Test
+    func aReReviewRequestWaitsUntilAnSDKSessionsStatusIsKnown() {
+        // crowd is restarting: nothing published yet, and `done` restored
+        // from store.json. A runner that is reattaching may be mid-turn.
+        let unknown = makeSDKTracker(runner: nil, activity: .done)
+        unknown.applyPRStatuses(viewerPRs: [fixedButUnrequestedPR()])
+        #expect(unknown.autoReRequestInFlight.isEmpty)
     }
 
     @Test

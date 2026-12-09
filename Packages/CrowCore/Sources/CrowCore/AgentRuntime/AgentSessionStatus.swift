@@ -66,6 +66,12 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
     public var latestTurnCompletedAt: String?
     /// ISO-8601 in UTC, when the operator last opened the session. A turn
     /// that completed after it is an unseen completion.
+    ///
+    /// Not written: the reducer leaves visits alone, and the authoritative
+    /// visit time is `Session.lastVisitedAt`, which `mark-session-visited`
+    /// sets and `unseen_completion` reads (#1621). The slot stays because the
+    /// status row's contract (`schema.json`) names it; don't wire a reader
+    /// to it.
     public var lastVisitedAt: String?
 
     public init(
