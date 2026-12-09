@@ -769,6 +769,10 @@ public enum MCPToolCatalog {
         "agent_state", "last_prompt_at", "agent_terminal_id",
         // Context size and cache state (CROW-1493).
         "context",
+        // SDK-runtime sessions only (#1621): their rows carry these, terminal
+        // sessions' rows don't, and `pick` copies only what a row has.
+        "pending_request", "doing_now", "running_subagents", "last_error_class",
+        "working_since", "latest_run_completed_at", "unseen_completion",
     ]
 
     /// Every `list-tickets` field except `body`.

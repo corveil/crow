@@ -147,6 +147,12 @@ watcher verdicts — and reports each reason with its underlying message:
 `waiting_on_input` · `idle_too_long` · `checks_failing` · `auto_merge_stuck` ·
 `auto_rebase_stuck`
 
+`list_sessions` keeps each row's activity and readiness fields. An SDK-runtime
+session's row also has `pending_request`, `doing_now`, `running_subagents`,
+`last_error_class`, `working_since`, `latest_run_completed_at` and
+`unseen_completion`; a terminal session's row never does. Their meaning is in
+[`crow get-session`](cli-reference.md#crow-get-session).
+
 `get_session` returns everything `crow get-session` prints, plus what three other
 reads hold about the same session:
 
@@ -211,6 +217,16 @@ a short one, and the answer is bounded whatever the file holds. It returns:
 | `current_tool` | `{tool_name, tool_id, input, started_at}` of the latest tool call with no result yet, or `null` |
 | `pending_question` | `{tool_id, questions, asked_at}` of an `AskUserQuestion` waiting for an answer, or `null`. `questions` has the shape and option order the Chat view answers against |
 | `history_truncated` | `true` when the transcript is longer than the window, so older events are not in it |
+
+For an SDK-runtime session (#1621), the runtime knows what the agent is doing and what
+it waits on, so its answer wins over the transcript's. The tool adds `doing_now`,
+`running_subagents` and `pending_request` (`{id, kind, tool_name, since,
+response_capability}`). `current_tool` is `null` when the runtime says nothing is
+running, and otherwise carries `doing_now` plus the transcript's open call when there
+is one. `pending_question` comes from the runtime's pending question, with a
+`request_id` beside its `tool_id`, and is `null` when the pending request is an
+approval. `agent_state` is the runtime's, and `recent` and `last_prompt` still come
+from the transcript. These fields come back even before the session has a transcript.
 
 Text is cut at 2,000 characters and tool output at 500, never inside a character, and
 an event that was cut carries `truncated: true`. A pending question's strings are cut

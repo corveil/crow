@@ -1,0 +1,281 @@
+import Foundation
+
+// What an SDK-runtime session's status reads as (#1621): the `activity`,
+// `attention` and `agent_state` every Crow surface already shows for a
+// terminal session, plus the runtime-only fields (`doing_now`,
+// `pending_request`, …), derived from the session's projections (#1619) and
+// its runner (#1618).
+//
+// A terminal session gets these from Claude Code's hooks and its tmux pane.
+// An SDK session has no pane, and its projections know more than hooks can
+// say, so for an SDK session this derivation is the one source: hooks still
+// arrive, but no longer move its state.
+
+/// The session's runner, as the status derivation reads it.
+public enum RuntimeRunnerPhase: String, Sendable, Equatable {
+    /// No runner serves the session: it exited or was stopped, never started,
+    /// or the session fell back to the terminal.
+    case gone
+    /// Spawned, and its agent hasn't announced itself (`init`) yet.
+    case starting
+    /// Up: connected, or reconnecting while its process lives.
+    case live
+}
+
+/// What a pending request asks of the operator, as `attention` names it.
+public enum RuntimeAttention: String, Sendable, Equatable {
+    /// An approval of any kind: a command, a file change, an MCP elicitation,
+    /// a plan (an `ExitPlanMode` request is an ordinary approval).
+    case permissionPrompt = "permission_prompt"
+    /// A question for the operator to answer.
+    case question
+}
+
+/// One SDK session's status, derived. ``derive(_:now:)`` is the table;
+/// ``publish(_:previous:now:)`` adds the hold before leaving `working`.
+public struct RuntimeSessionStatus: Sendable, Equatable {
+    public var runner: RuntimeRunnerPhase
+    public var activity: AgentActivityState
+    public var attention: RuntimeAttention?
+    /// When the request behind `attention` opened.
+    public var attentionSince: Date?
+    public var agentState: AgentReadinessState
+    /// The request the session is blocked on: approvals ahead of questions,
+    /// newer ahead of older. Reported whatever the runner's state, since it
+    /// is what the store holds; `attention` is set only while a runner can
+    /// take the answer.
+    public var pendingRequest: AgentRuntimeRequest?
+    /// A short line about what the agent is doing; nil unless the session is
+    /// working, or waiting on a request.
+    public var doingNow: String?
+    public var runningSubagents: Int
+    public var lastErrorClass: AgentFailureClass?
+    public var lastError: String?
+    /// ISO-8601 in UTC: when the current working stretch began. Nil unless a
+    /// run is active.
+    public var workingSince: String?
+    /// The active run's status, else the latest run's. Nil before the first.
+    public var latestRunStatus: AgentRunStatus?
+    /// ISO-8601 in UTC: when the latest run ended.
+    public var latestRunCompletedAt: String?
+    /// For `usage_limited`: when the limit lifts.
+    public var usageLimitResetsAt: Date?
+    /// Set while `working` is held after the run ended
+    /// (``workingExitHold``): when the hold ends.
+    public var holdingWorkingUntil: Date?
+
+    public init(
+        runner: RuntimeRunnerPhase, activity: AgentActivityState, attention: RuntimeAttention? = nil,
+        attentionSince: Date? = nil, agentState: AgentReadinessState,
+        pendingRequest: AgentRuntimeRequest? = nil, doingNow: String? = nil, runningSubagents: Int = 0,
+        lastErrorClass: AgentFailureClass? = nil, lastError: String? = nil, workingSince: String? = nil,
+        latestRunStatus: AgentRunStatus? = nil, latestRunCompletedAt: String? = nil,
+        usageLimitResetsAt: Date? = nil, holdingWorkingUntil: Date? = nil
+    ) {
+        self.runner = runner
+        self.activity = activity
+        self.attention = attention
+        self.attentionSince = attentionSince
+        self.agentState = agentState
+        self.pendingRequest = pendingRequest
+        self.doingNow = doingNow
+        self.runningSubagents = runningSubagents
+        self.lastErrorClass = lastErrorClass
+        self.lastError = lastError
+        self.workingSince = workingSince
+        self.latestRunStatus = latestRunStatus
+        self.latestRunCompletedAt = latestRunCompletedAt
+        self.usageLimitResetsAt = usageLimitResetsAt
+        self.holdingWorkingUntil = holdingWorkingUntil
+    }
+
+    /// The facts the derivation reads.
+    public struct Inputs: Sendable, Equatable {
+        public var runner: RuntimeRunnerPhase
+        /// The session's status row; nil before its first event.
+        public var status: AgentSessionStatus?
+        /// The session's pending requests, in any order.
+        public var pendingRequests: [AgentRuntimeRequest]
+
+        public init(
+            runner: RuntimeRunnerPhase, status: AgentSessionStatus? = nil,
+            pendingRequests: [AgentRuntimeRequest] = []
+        ) {
+            self.runner = runner
+            self.status = status
+            self.pendingRequests = pendingRequests
+        }
+    }
+
+    /// How long `working` is held after a run ends before the session is
+    /// published as anything else. A queued message or a steer starts the
+    /// next run moments after the last one ends; without the hold the
+    /// session would blink to `done` between them, and the browser, which
+    /// derives "Task complete" from `activity`, would announce it.
+    public static let workingExitHold: TimeInterval = 2
+
+    // MARK: - The table
+
+    /// The status `inputs` read as at `now`. The first row that matches wins:
+    ///
+    /// | Runtime state | activity | attention | agent_state |
+    /// |---|---|---|---|
+    /// | Runner gone | idle | – | exited |
+    /// | Runner starting | idle | – | starting |
+    /// | Approval pending | waiting | permission_prompt | waiting_permission |
+    /// | Question pending | waiting | question | waiting_permission |
+    /// | Usage limit, resets later, no run active | waiting | – | usage_limited |
+    /// | Run active | working | – | working |
+    /// | Latest run completed | done | – | idle |
+    /// | Latest run failed | waiting | – | idle |
+    /// | Interrupted, cancelled, or no run yet | idle | – | idle |
+    public static func derive(_ inputs: Inputs, now: Date) -> RuntimeSessionStatus {
+        let row = inputs.status
+        let pending = orderedPending(inputs.pendingRequests).first
+        let active = row?.activeTurnID != nil
+        var out = RuntimeSessionStatus(
+            runner: inputs.runner, activity: .idle, agentState: .idle,
+            pendingRequest: pending,
+            runningSubagents: row?.runningSubagents ?? 0,
+            lastErrorClass: row?.lastErrorClass, lastError: row?.lastError,
+            workingSince: active ? row?.activityStartedAt : nil,
+            latestRunStatus: row?.runStatus,
+            latestRunCompletedAt: row?.latestTurnCompletedAt)
+
+        switch inputs.runner {
+        case .gone:
+            out.agentState = .exited
+            out.workingSince = nil
+            return out
+        case .starting:
+            out.agentState = .starting
+            out.workingSince = nil
+            return out
+        case .live:
+            break
+        }
+
+        if let pending {
+            let question = !pending.kind.isApproval
+            out.activity = .waiting
+            out.attention = question ? .question : .permissionPrompt
+            out.attentionSince = parseTimestamp(pending.createdAt)
+            out.agentState = .waitingPermission
+            out.doingNow = question
+                ? "Waiting for your answer"
+                : capped("Waiting for approval: \(pending.toolName ?? "a tool")")
+            return out
+        }
+
+        if !active, row?.lastErrorClass == .usageLimit,
+           let reset = row?.lastErrorResetAt.flatMap(parseTimestamp), reset > now {
+            out.activity = .waiting
+            out.agentState = .usageLimited
+            out.usageLimitResetsAt = reset
+            return out
+        }
+
+        if active {
+            out.activity = .working
+            out.agentState = .working
+            out.doingNow = row?.doingNow.map(capped) ?? "Working"
+            return out
+        }
+
+        switch row?.runStatus {
+        case .completed?:
+            out.activity = .done
+        case .failed?:
+            out.activity = .waiting
+        default:
+            out.activity = .idle
+        }
+        return out
+    }
+
+    // MARK: - The hold
+
+    /// What to publish, given the `derived` status and the one published
+    /// `previous`ly. Leaving `working` for anything but a pending request,
+    /// `exited` or `usage_limited` waits until the run has stayed ended for
+    /// ``workingExitHold``: until then the session still reads `working`, and
+    /// ``holdingWorkingUntil`` says when to look again. A run that starts
+    /// inside the hold keeps `working` (and its `working_since`) unbroken.
+    public static func publish(
+        _ derived: RuntimeSessionStatus, previous: RuntimeSessionStatus?, now: Date
+    ) -> RuntimeSessionStatus {
+        guard let previous, previous.activity == .working else { return derived }
+        if derived.activity == .working {
+            var out = derived
+            // One working stretch keeps one start, across a queued or steered
+            // next run.
+            out.workingSince = previous.workingSince ?? derived.workingSince
+            return out
+        }
+        switch derived.agentState {
+        case .waitingPermission, .exited, .usageLimited:
+            return derived
+        default:
+            break
+        }
+        let deadline = previous.holdingWorkingUntil ?? now.addingTimeInterval(workingExitHold)
+        guard now < deadline else { return derived }
+        var held = derived
+        held.activity = .working
+        held.agentState = .working
+        held.attention = nil
+        held.attentionSince = nil
+        held.doingNow = previous.doingNow
+        held.workingSince = previous.workingSince
+        held.holdingWorkingUntil = deadline
+        return held
+    }
+
+    // MARK: - Readers
+
+    /// True when the latest run completed (not interrupted or cancelled)
+    /// after `lastVisitedAt`. False when the session was never visited, and
+    /// while `working` is still held.
+    public func unseenCompletion(lastVisitedAt: Date?) -> Bool {
+        guard holdingWorkingUntil == nil, latestRunStatus == .completed,
+              let lastVisitedAt,
+              let completed = latestRunCompletedAt.flatMap(Self.parseTimestamp) else { return false }
+        return completed > lastVisitedAt
+    }
+
+    /// A runner is up to take input: what the PR automation gates call a
+    /// launched agent.
+    public var runnerIsLive: Bool { runner == .live }
+
+    /// `requests` still pending, the one the status names first: approvals
+    /// ahead of questions, then newer ahead of older.
+    public static func orderedPending(_ requests: [AgentRuntimeRequest]) -> [AgentRuntimeRequest] {
+        requests
+            .filter { $0.status == .pending }
+            .enumerated()
+            .sorted { a, b in
+                if a.element.kind.isApproval != b.element.kind.isApproval { return a.element.kind.isApproval }
+                let at = parseTimestamp(a.element.createdAt), bt = parseTimestamp(b.element.createdAt)
+                if let at, let bt, at != bt { return at > bt }
+                if at == nil || bt == nil, a.element.createdAt != b.element.createdAt {
+                    return a.element.createdAt > b.element.createdAt
+                }
+                // Same time: the later one in the list is the newer.
+                return a.offset > b.offset
+            }
+            .map(\.element)
+    }
+
+    /// ISO-8601, with or without fractional seconds.
+    public static func parseTimestamp(_ value: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: value) { return date }
+        return ISO8601DateFormatter().date(from: value)
+    }
+
+    private static func capped(_ line: String) -> String {
+        guard line.count > AgentProjection.maxDoingNowLength else { return line }
+        return String(line.prefix(AgentProjection.maxDoingNowLength - 1)) + "…"
+    }
+}

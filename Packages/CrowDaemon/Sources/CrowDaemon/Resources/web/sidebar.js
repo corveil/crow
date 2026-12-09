@@ -290,6 +290,26 @@ let managerReorderChainGen = 0;
 // destroy the row under the pointer.
 let managerDrag = null;
 
+// SDK sessions (#1621): `unseen_completion` is true when the latest turn
+// completed after the operator last opened the session. Opening one records
+// the visit; terminal sessions never call it. One call per session at a time.
+const markVisitedInFlight = new Set();
+function markSessionVisitedIfSDK(session) {
+  if (!session || session.agent_runtime !== 'sdk' || markVisitedInFlight.has(session.id)) return;
+  markVisitedInFlight.add(session.id);
+  Promise.resolve()
+    .then(() => rpc('mark-session-visited', { session_id: session.id }))
+    .catch(() => { /* the next open or refresh retries */ })
+    .then(() => { markVisitedInFlight.delete(session.id); });
+}
+
+// The open session finished a turn while it was on screen: it has been seen.
+function markOpenSessionSeen() {
+  if (!selectedId || selectedBoard || document.hidden) return;
+  const open = sessions.find((x) => x.id === selectedId);
+  if (open && open.unseen_completion === true) markSessionVisitedIfSDK(open);
+}
+
 async function refreshSessions() {
   const gen = ++sessionsRefreshGen;
   const reorderEpochAtStart = managerReorderEpoch;
@@ -313,6 +333,7 @@ async function refreshSessions() {
     sessionsLoaded = true;
     if (changed) persistSidebarCache();
     detectSessionSounds();
+    markOpenSessionSeen();
     // A deep link held back until the id could actually be judged (CROW-936).
     if (pendingRoute) {
       const route = pendingRoute;

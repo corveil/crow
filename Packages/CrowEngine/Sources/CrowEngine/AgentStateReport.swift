@@ -43,13 +43,17 @@ public enum AgentStateReport {
 
     /// The JSON fields. Each is always present: `null` when the session has
     /// no agent terminal (`agent_state`, `agent_terminal_id`) or no prompt has
-    /// been seen since `crowd` started (`last_prompt_at`).
+    /// been seen since `crowd` started (`last_prompt_at`). An SDK-runtime
+    /// session reads its runtime instead, and adds ``runtimeFieldNames``.
     public static func fields(
         for session: Session,
         appState: AppState,
         paneCommands: [UUID: String]?,
         now: Date = Date()
     ) -> [String: JSONValue] {
+        if session.agentRuntime == .sdk {
+            return runtimeFields(for: session, appState: appState, now: now)
+        }
         let state = AgentReadiness.state(
             inputs(for: session, appState: appState, paneCommands: paneCommands), now: now)
         let hook = appState.existingHookState(for: session.id)
@@ -64,6 +68,98 @@ public enum AgentStateReport {
             "agent_terminal_id": agentTerminal(for: session, appState: appState)
                 .map { .string($0.id.uuidString) } ?? .null,
             "usage_limit": usageLimitJSON(hook?.usageLimit),
+        ]
+    }
+
+    // MARK: - SDK-runtime sessions (#1621)
+
+    /// The fields only SDK-runtime sessions carry, on `list-sessions` and
+    /// `get-session` alike. Terminal sessions never have them.
+    public static let runtimeFieldNames = [
+        "pending_request", "doing_now", "running_subagents", "last_error_class",
+        "working_since", "latest_run_completed_at", "unseen_completion",
+    ]
+
+    /// The SDK session's derived status as last published, or, before
+    /// anything was, what a session with no runner reads as.
+    public static func runtimeStatus(
+        for session: Session, appState: AppState, now: Date = Date()
+    ) -> RuntimeSessionStatus {
+        appState.existingHookState(for: session.id)?.runtimeStatus
+            ?? RuntimeSessionStatus.derive(.init(runner: .gone), now: now)
+    }
+
+    /// `agent_state` from the runtime, `agent_terminal_id` always null (the
+    /// agent runs in a detached runner, not a pane), and the runtime fields.
+    static func runtimeFields(for session: Session, appState: AppState, now: Date) -> [String: JSONValue] {
+        let status = runtimeStatus(for: session, appState: appState, now: now)
+        let hook = appState.existingHookState(for: session.id)
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return [
+            "agent_state": .string(status.agentState.rawValue),
+            "last_prompt_at": hook?.lastPromptAt.map { .string(fmt.string(from: $0)) } ?? .null,
+            "agent_terminal_id": .null,
+            "usage_limit": usageLimitJSON(hook?.usageLimit),
+            "pending_request": pendingRequestJSON(status.pendingRequest),
+            "doing_now": status.doingNow.map { .string($0) } ?? .null,
+            "running_subagents": .int(status.runningSubagents),
+            "last_error_class": status.lastErrorClass.map { .string($0.rawValue) } ?? .null,
+            "working_since": status.workingSince.map { .string($0) } ?? .null,
+            "latest_run_completed_at": status.latestRunCompletedAt.map { .string($0) } ?? .null,
+            "unseen_completion": .bool(status.unseenCompletion(lastVisitedAt: session.lastVisitedAt)),
+        ]
+    }
+
+    /// `pending_request`: `{id, kind, tool_name, since, response_capability}`,
+    /// or null. `response_capability` is `live`, or `message` for a request
+    /// that is answered by sending a message and so doesn't block the turn
+    /// the way a live one does. With `questions`, a question's questions too.
+    public static func pendingRequestJSON(
+        _ request: AgentRuntimeRequest?, questions: Bool = false
+    ) -> JSONValue {
+        guard let request else { return .null }
+        var object: [String: JSONValue] = [
+            "id": .string(request.requestID),
+            "kind": .string(request.kind.rawValue),
+            "tool_name": request.toolName.map { .string($0) } ?? .null,
+            "since": .string(request.createdAt),
+            "response_capability": .string(request.responseCapability.type.rawValue),
+        ]
+        if questions, !request.kind.isApproval {
+            object["item_id"] = request.itemID.map { .string($0) } ?? .null
+            object["questions"] = .array((request.questions ?? []).map { question in
+                .object([
+                    "id": .string(question.id),
+                    "header": question.header.map { .string($0) } ?? .null,
+                    "question": .string(question.question),
+                    "multi_select": .bool(question.multiSelect),
+                    "options": .array(question.options.map { option in
+                        .object([
+                            "label": .string(option.label),
+                            "description": option.description.map { .string($0) } ?? .null,
+                        ])
+                    }),
+                ])
+            })
+        }
+        return .object(object)
+    }
+
+    /// What `get-session-transcript`'s `include_agent_state` adds for an SDK
+    /// session, so MCP's `get_session_activity` can prefer the runtime's view:
+    /// `doing_now`, `pending_request` (with a question's questions) and
+    /// `running_subagents`. Empty for a terminal session.
+    public static func transcriptRuntimeFields(
+        for session: Session, appState: AppState, now: Date = Date()
+    ) -> [String: JSONValue] {
+        guard session.agentRuntime == .sdk else { return [:] }
+        let status = runtimeStatus(for: session, appState: appState, now: now)
+        return [
+            "agent_runtime": .string(session.agentRuntime.rawValue),
+            "doing_now": status.doingNow.map { .string($0) } ?? .null,
+            "pending_request": pendingRequestJSON(status.pendingRequest, questions: true),
+            "running_subagents": .int(status.runningSubagents),
         ]
     }
 

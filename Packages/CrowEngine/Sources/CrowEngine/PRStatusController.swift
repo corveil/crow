@@ -378,6 +378,12 @@ final class PRStatusController {
     /// or blocked agent would interrupt it. A pre-launch terminal also
     /// gates, because the agent never had a chance to run.
     private func isManagedTerminalIdle(sessionID: UUID) -> Bool {
+        // An SDK session's agent runs in a detached runner, not a pane: a
+        // live runner is its launched agent (#1621).
+        if let runtime = sdkRuntimeStatus(sessionID: sessionID) {
+            guard runtime.runnerIsLive else { return false }
+            return runtime.activity == .idle || runtime.activity == .done
+        }
         guard let managedTerminal = appState.terminals(for: sessionID).first(where: { $0.isManaged }) else {
             return false
         }
@@ -401,12 +407,26 @@ final class PRStatusController {
     /// ping a reviewer (or, in auto-review repos, spawn a review session)
     /// while the agent is still working through finding 2 of 3.
     func agentSettled(sessionID: UUID) -> Bool {
+        // An SDK session with no live runner has nothing in flight (#1621).
+        if let runtime = sdkRuntimeStatus(sessionID: sessionID) {
+            guard runtime.runnerIsLive else { return true }
+            return runtime.activity == .idle || runtime.activity == .done
+        }
         guard let managedTerminal = appState.terminals(for: sessionID).first(where: { $0.isManaged }),
               appState.terminalReadiness[managedTerminal.id] == .agentLaunched else {
             return true
         }
         let state = appState.hookState(for: sessionID).activityState
         return state == .idle || state == .done
+    }
+
+    /// The derived status of an SDK-runtime session (#1621), nil for a
+    /// terminal session. One with nothing published yet reads as having no
+    /// runner.
+    private func sdkRuntimeStatus(sessionID: UUID) -> RuntimeSessionStatus? {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
+              session.agentRuntime == .sdk else { return nil }
+        return AgentStateReport.runtimeStatus(for: session, appState: appState)
     }
 
     /// True when no prior dispatch is recorded for this PR or the cooldown

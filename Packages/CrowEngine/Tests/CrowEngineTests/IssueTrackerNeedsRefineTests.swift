@@ -341,6 +341,57 @@ struct IssueTrackerNeedsRefineTests {
         tracker.applyPRStatuses(viewerPRs: [pr])
         #expect(captured.changesRequestedCount == 1)
     }
+
+    // MARK: - SDK-runtime sessions (#1621)
+
+    /// An SDK session has no managed terminal: its agent runs in a detached
+    /// runner, and its derived status says whether that runner is up and
+    /// what the agent is doing.
+    private func makeSDKTracker(
+        runner: RuntimeRunnerPhase, activity: AgentActivityState
+    ) -> (tracker: IssueTracker, captured: TransitionCapture) {
+        let state = AppState()
+        let session = Session(name: "feature/sdk", kind: .work, agentRuntime: .sdk)
+        state.sessions = [session]
+        state.links[session.id] = [
+            SessionLink(sessionID: session.id, label: "PR #123", url: prURL, linkType: .pr)
+        ]
+        let hook = state.hookState(for: session.id)
+        hook.activityState = activity
+        hook.runtimeStatus = RuntimeSessionStatus(
+            runner: runner, activity: activity,
+            agentState: runner == .gone ? .exited : (activity == .working ? .working : .idle))
+        let tracker = IssueTracker(appState: state, providerManager: ProviderManager(), store: Self.tempStore())
+        tracker.respondToChangesRequestedProvider = { true }
+        let captured = TransitionCapture()
+        tracker.onPRStatusTransitions = { captured.append($0) }
+        return (tracker, captured)
+    }
+
+    @Test(arguments: [AgentActivityState.idle, .done])
+    func needsRefineFiresForAnSDKSessionAtRest(_ activity: AgentActivityState) {
+        let (tracker, captured) = makeSDKTracker(runner: .live, activity: activity)
+        tracker.seenPRs.insert(prURL)
+        tracker.applyPRStatuses(viewerPRs: [
+            makeViewerPR(lastChangesRequestedAt: reviewAt, lastSubstantiveCommitAt: beforeReview)
+        ])
+        #expect(captured.changesRequestedCount == 1)
+    }
+
+    @Test
+    func needsRefineWaitsForAWorkingSDKSessionAndForOneWithNoRunner() {
+        let pr = makeViewerPR(lastChangesRequestedAt: reviewAt, lastSubstantiveCommitAt: beforeReview)
+        let (working, workingCaptured) = makeSDKTracker(runner: .live, activity: .working)
+        working.seenPRs.insert(prURL)
+        working.applyPRStatuses(viewerPRs: [pr])
+        #expect(workingCaptured.changesRequestedCount == 0)
+
+        // No live runner: nothing to prompt, like a pre-launch terminal.
+        let (gone, goneCaptured) = makeSDKTracker(runner: .gone, activity: .idle)
+        gone.seenPRs.insert(prURL)
+        gone.applyPRStatuses(viewerPRs: [pr])
+        #expect(goneCaptured.changesRequestedCount == 0)
+    }
 }
 
 /// Captures emitted transitions across multiple polls. Class so the test's

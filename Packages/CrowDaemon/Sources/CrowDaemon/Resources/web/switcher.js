@@ -596,6 +596,8 @@ async function selectSession(id, opts) {
   if (fromRoute && !pendingTerminalId) activeTerminal = null;
   const previousId = selectedId;
   selectedId = id;
+  // Opening an SDK session sees its finished turn (#1621).
+  markSessionVisitedIfSDK(sessions.find((x) => x.id === id));
   // #1594: swap the detail strips now, not after two round trips — the new
   // session's cached artifacts (or none), and no recordings or lightbox left
   // over from the session we just left.

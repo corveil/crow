@@ -1013,6 +1013,12 @@ public final class SessionHookState {
     /// resets. In memory only: the monitor reads it back from the transcript
     /// (or pane) on its first pass after a `crowd` restart.
     public var usageLimit: AgentUsageLimit?
+    /// An SDK-runtime session's derived status (#1621), as last published:
+    /// its `activityState` and `pendingNotification` above are written from
+    /// it, and `agent_state`, `doing_now`, `pending_request` and the PR
+    /// automation gates read it. Nil for terminal sessions. In memory only:
+    /// crowd rebuilds it from the event store at startup.
+    public var runtimeStatus: RuntimeSessionStatus?
 
     public init() {}
 

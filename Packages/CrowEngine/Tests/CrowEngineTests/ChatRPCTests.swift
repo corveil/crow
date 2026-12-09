@@ -407,6 +407,51 @@ struct ChatRPCTests {
         #expect(state.stringValue.map { AgentReadinessState(rawValue: $0) != nil } ?? (state == .null))
         #expect(reads.count == 1)
         #expect(asked["supported"] == .bool(true))
+        #expect(asked["doing_now"] == nil, "terminal sessions get no runtime fields")
+    }
+
+    @Test("for an SDK session, include_agent_state adds the runtime's doing_now, pending_request and subagents")
+    func transcriptAgentStateForAnSDKSession() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        let reads = PaneReadCounter()
+        let picker = AskUserQuestionDriverTests.FakePicker([AskUserQuestionDriverTests.pet])
+        let (session, handlers) = try questionFixture(
+            f, transcript: Self.petCall, picker: picker, paneCommands: { reads.bump(); return nil })
+        let index = try #require(f.appState.sessions.firstIndex { $0.id == session.id })
+        f.appState.sessions[index].agentRuntime = .sdk
+        let question = AgentRuntimeRequest(
+            requestID: "req:pet", itemID: "item:pet", turnID: "turn:1", kind: .userInput, status: .pending,
+            responseCapability: .live(supportsFeedback: nil), createdAt: "2026-12-08T20:00:04.000Z",
+            toolName: "AskUserQuestion",
+            questions: [AgentRuntimeQuestion(
+                id: "q1", header: "Pet", question: "Which pet?", multiSelect: false,
+                options: [.init(label: "Cat", description: "meow"), .init(label: "Dog")])])
+        f.appState.hookState(for: session.id).runtimeStatus = RuntimeSessionStatus.derive(
+            .init(runner: .live,
+                  status: AgentSessionStatus(sessionID: session.id, runStatus: .waiting, activeTurnID: "turn:1",
+                                             runningSubagents: 2),
+                  pendingRequests: [question]),
+            now: Date())
+
+        let transcript = try #require(handlers["get-session-transcript"])
+        let asked = try await transcript([
+            "session_id": .string(session.id.uuidString), "include_agent_state": .bool(true),
+        ])
+        #expect(reads.count == 0, "an SDK session reads no pane")
+        #expect(asked["agent_state"] == .string("waiting_permission"))
+        #expect(asked["doing_now"] == .string("Waiting for your answer"))
+        #expect(asked["running_subagents"] == .int(2))
+        let pending = try #require(asked["pending_request"]?.objectValue)
+        #expect(pending["id"] == .string("req:pet"))
+        #expect(pending["kind"] == .string("user_input"))
+        #expect(pending["item_id"] == .string("item:pet"))
+        let questions = try #require(pending["questions"]?.arrayValue)
+        #expect(questions.count == 1)
+        #expect(questions.first?.objectValue?["question"] == .string("Which pet?"))
+        #expect(questions.first?.objectValue?["options"]?.arrayValue?.count == 2)
+        // The transcript is still read.
+        #expect(asked["supported"] == .bool(true))
     }
 }
 

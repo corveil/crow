@@ -493,12 +493,34 @@ public enum CrowDaemon {
         if let agentRuntimeRecovery {
             await agentRuntimeSupervisor.onUnexpectedExit { await agentRuntimeRecovery.runnerExited(session: $0) }
         }
+        // SDK sessions' status (#1621): derived from the event store's
+        // projections and the runners, written where every reader of
+        // `activity` and attention already looks. Re-derived on every
+        // committed batch, at the cold load, and whenever a runner changes
+        // state; `changed` goes out at most once a second. Nothing is
+        // published until the supervisor has reattached the runners a
+        // previous crowd left: before that every runner would read as gone.
+        let runtimeStatus = await MainActor.run {
+            RuntimeSessionStatusPublisher(
+                appState: appState, store: store,
+                runnerPhase: { RuntimeRunnerPhase(agentRuntimeSupervisor.runnerInfo(session: $0)) },
+                broadcast: CoalescedBroadcast { await eventHub.broadcast() },
+                ready: false)
+        }
+        agentRuntimeSupervisor.board.observe { id in
+            Task { @MainActor in runtimeStatus.refresh(sessionID: id) }
+        }
+        if let eventStore = agentEventStore?.store {
+            Task.detached { await RuntimeSessionStatusPublisher.follow(eventStore, publisher: runtimeStatus) }
+        }
         // Reattach to the runners a previous crowd left, then recover the
         // sessions whose runner didn't survive. Off the startup path (a runner
         // that doesn't answer takes up to 5 s), but started before the board
-        // poll.
+        // poll. Status publishing starts between the two: a session whose
+        // runner died reads `exited` until recovery settles and resumes it.
         Task {
             await agentRuntimeSupervisor.bootstrap()
+            await MainActor.run { runtimeStatus.start() }
             await agentRuntimeRecovery?.recoverAll()
         }
 

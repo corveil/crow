@@ -180,6 +180,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     final class Board: @unchecked Sendable {
         private let lock = NSLock()
         private var infos: [UUID: AgentRunnerInfo] = [:]
+        private var observer: (@Sendable (UUID) -> Void)?
 
         func get(_ id: UUID) -> AgentRunnerInfo? {
             lock.lock()
@@ -189,7 +190,18 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
         func set(_ id: UUID, _ info: AgentRunnerInfo?) {
             lock.lock()
+            let changed = infos[id]?.state != info?.state
             infos[id] = info
+            let observer = changed ? self.observer : nil
+            lock.unlock()
+            observer?(id)
+        }
+
+        /// Called, outside the lock, with the session whose runner changed
+        /// state: what the SDK session status (#1621) re-derives on.
+        func observe(_ observer: @escaping @Sendable (UUID) -> Void) {
+            lock.lock()
+            self.observer = observer
             lock.unlock()
         }
     }

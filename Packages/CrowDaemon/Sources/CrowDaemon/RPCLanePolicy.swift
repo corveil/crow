@@ -42,6 +42,8 @@ enum RPCLanePolicy {
         "reorder-manager": .concurrent,
         "rename-session": .on("session_id"),
         "select-session": .on("session_id"),
+        // One MainActor write of the session's `lastVisitedAt` (#1621).
+        "mark-session-visited": .on("session_id"),
         "set-status": .on("session_id"),
         "set-locked": .on("session_id"),
         "set-mcp-writes-blocked": .on("session_id"),

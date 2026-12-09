@@ -96,6 +96,14 @@ Make the given session the active session in the web UI.
 crow select-session --session <uuid>
 ```
 
+### `crow mark-session-visited`
+
+Record that the operator opened a session, now. An SDK session's `unseen_completion` (see [`crow get-session`](#crow-get-session)) is true when its latest run completed after the last visit. The web UI calls it when it opens an SDK session, and when a refresh finds the open session with an unseen completion. Prints `{"session_id": "...", "visited_at": "<ISO 8601>"}`.
+
+```bash
+crow mark-session-visited --session <uuid>
+```
+
 ### `crow list-sessions`
 
 Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_runtime` (`terminal` or `sdk`), `agent_runner`, `agent_conversations` and `context`, the same values `crow get-session` returns.
@@ -116,12 +124,26 @@ It also reports whether the agent can take input (CROW-1475). `crow list-session
 
 | Field               | Meaning |
 | ------------------- | ------- |
-| `agent_state`       | `starting`, `idle`, `working`, `waiting_permission`, `usage_limited` or `exited`; `null` when the session has no agent terminal |
+| `agent_state`       | `starting`, `idle`, `working`, `waiting_permission`, `usage_limited` or `exited`; `null` when a terminal session has no agent terminal. Always set for an SDK session |
 | `last_prompt_at`    | When the agent last reported a submitted prompt (`UserPromptSubmit` hook), ISO 8601 with milliseconds; `null` until one arrives after `crowd` starts, and always `null` for a harness that sends no prompt-submit hook (Antigravity) |
-| `agent_terminal_id` | The agent's terminal — the one to `crow send` to; `null` when there is none |
-| `usage_limit`       | `{since, resets_at, source, message}` while the agent is stopped at its account's usage limit (CROW-1541), else `null`. `resets_at` is `null` when Crow couldn't read a reset time; `source` is `transcript` or `pane` |
+| `agent_terminal_id` | The agent's terminal — the one to `crow send` to; `null` when there is none, and always `null` for an SDK session, whose agent runs in a detached runner |
+| `usage_limit`       | `{since, resets_at, source, message}` while the agent is stopped at its account's usage limit (CROW-1541), else `null`. `resets_at` is `null` when Crow couldn't read a reset time; `source` is `transcript` or `pane`, or `runtime` for an SDK session |
 
 `agent_state` combines signals Crow already has. `starting` means the agent was launched but hasn't sent a hook yet, or sent its first one less than 1.5s ago (a composer can still be drawing). A work terminal whose launch hasn't been typed yet is also `starting`. A harness that sends no startup hook (Antigravity, and OpenCode before its first prompt) leaves `starting` 10s after launch once its process owns the pane. `idle`, `working` and `waiting_permission` follow the hook-driven activity (the sidebar dot). `exited` means the agent pane is back at a shell, the primary Manager's exit monitor fired, a work session's relaunch brought no agent up within 60s, or the terminal never came up. `usage_limited` means the agent stopped at its account's usage limit (Codex today, read from its rollout): text sent now is lost, so wait for `usage_limit.resets_at`. Crow holds its own auto-respond prompts until then. Wait on it with [`crow wait`](#crow-wait), or use `crow send --wait-ready`.
+
+An SDK session (`agent_runtime: sdk`) has no pane and its hooks don't move its state: `agent_state`, `activity` and `attention` come from its runtime events and its runner (#1621). `exited` means no runner serves it (it stopped, never started, or fell back to the terminal), and `starting` means the runner was spawned and hasn't connected yet. A pending approval of any kind is `waiting_permission` with `attention` `permission_prompt`; a pending question is `waiting_permission` with `attention` `question`. `usage_limited` means the latest run failed at the usage limit and the reset time is still ahead. A run in progress is `working`. After a run ends, the session still reads `working` for 2 s, so a queued or steered next run never blinks it to `done`; a pending request, `exited` and `usage_limited` show at once. Then a completed run is `activity: done`, a failed one `activity: waiting`, and an interrupted or cancelled one `activity: idle`, all with `agent_state: idle`.
+
+SDK sessions also carry these fields. Terminal sessions never have them.
+
+| Field                     | Meaning |
+| ------------------------- | ------- |
+| `pending_request`         | What the agent waits on: `{id, kind, tool_name, since, response_capability}`, or `null`. With several open, approvals come before questions and newer before older. `kind` is `command`, `file_read`, `file_change`, `mcp_elicitation`, `permission` or `user_input` (a question); `response_capability` is `live`, or `message` for a request answered by sending a message, which doesn't block the turn |
+| `doing_now`               | A short line about what the agent is doing (`Running swift`, `Editing Session.swift`, `Reading README.md`, `Searching`, `Fetching example.com`, `corveil: search`, `Running 2 subagents`, `Thinking`, `Writing`, `Waiting for approval: Bash`, `Waiting for your answer`), at most 120 characters. A command shows only its program's name, never its arguments. `null` unless the session is working or waiting on a request |
+| `running_subagents`       | How many subagents are running |
+| `last_error_class`        | The latest run's failure class (`usage_limit`, `provider_error`, `transport_error`, `permission_error`, `validation_error`, `unknown`), or `null` once a run completes |
+| `working_since`           | ISO 8601: when the current working stretch began; `null` when no run is active |
+| `latest_run_completed_at` | ISO 8601: when the latest run ended, or `null` |
+| `unseen_completion`       | `true` when the latest run completed (not interrupted or cancelled) after the operator last opened the session ([`crow mark-session-visited`](#crow-mark-session-visited)); `false` when it was never opened |
 
 It also reports which gateway the session launches with, so a rejected credential can be traced without starting a session:
 

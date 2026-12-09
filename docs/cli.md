@@ -100,6 +100,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow logsync set`](#crow-logsync-set) | Change session-log upload behavior knobs |
 | [`crow mark-in-review`](#crow-mark-in-review) | Move a session to In Review |
 | [`crow mark-issue-done`](#crow-mark-issue-done) | Close the session's linked issue and complete the session |
+| [`crow mark-session-visited`](#crow-mark-session-visited) | Record that a session was opened (clears an SDK session's unseen_completion) |
 | [`crow mcp`](#crow-mcp) | Serve Crow over MCP, and manage the tokens remote clients use |
 | [`crow mcp serve`](#crow-mcp-serve) | Serve the MCP surface over stdio (for a local client) |
 | [`crow mcp token`](#crow-mcp-token) | Mint, list and revoke MCP bearer tokens (local-only) |
@@ -1663,6 +1664,20 @@ crow mark-issue-done --session <session>
 ```
 
 GitHub/GitLab close the issue; Jira transitions it to the mapped done status. On success the session flips to completed. Requires a linked ticket and a provider-configured daemon.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+
+---
+
+## `crow mark-session-visited`
+
+Record that a session was opened (clears an SDK session's unseen_completion).
+
+```
+crow mark-session-visited --session <session>
+```
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

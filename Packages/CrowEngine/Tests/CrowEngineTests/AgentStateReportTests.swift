@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import CrowClaude
 import CrowCore
 import CrowPersistence
 import CrowIPC
@@ -11,10 +12,10 @@ import CrowIPC
 @MainActor
 struct AgentStateReportTests {
 
-    private func makeRouter(_ appState: AppState) -> CommandRouter {
+    private func makeRouter(_ appState: AppState, store given: JSONStore? = nil) -> CommandRouter {
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("crow-agent-state-\(UUID().uuidString)")
-        let store = JSONStore(directory: tmp)
+        let store = given ?? JSONStore(directory: tmp)
         let service = SessionService(store: store, appState: appState, hostBridge: NoopHostBridge())
         return makeEngineRouter(EngineContext(
             appState: appState,
@@ -84,5 +85,203 @@ struct AgentStateReportTests {
         let stamp = try #require(result["last_prompt_at"]?.stringValue)
         // Milliseconds, so `--wait-ack` sees two prompts in one second differ.
         #expect(stamp.contains("."))
+    }
+
+    // MARK: - SDK-runtime sessions (#1621)
+
+    private static func tempStore() -> JSONStore {
+        JSONStore(directory: URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("crow-agent-state-sdk-\(UUID().uuidString)"))
+    }
+
+    private func publisher(
+        _ appState: AppState, _ store: JSONStore, runner: RuntimeRunnerPhase = .live
+    ) -> RuntimeSessionStatusPublisher {
+        RuntimeSessionStatusPublisher(
+            appState: appState, store: store, runnerPhase: { _ in runner },
+            broadcast: CoalescedBroadcast(send: {}), wake: { _, _ in })
+    }
+
+    private func publish(
+        _ publisher: RuntimeSessionStatusPublisher, _ session: UUID,
+        _ bodies: [AgentRuntimeEventBody], into state: inout AgentProjectionState
+    ) {
+        AgentProjection.apply(
+            bodies.map { AgentRuntimeEvent(sessionID: session, at: "2026-12-08T20:00:00.000Z", body: $0) },
+            to: &state)
+        publisher.hold(session, status: state.status, highWater: state.highWater,
+                       pendingRequests: state.pendingRequests)
+        publisher.refresh(sessionID: session)
+    }
+
+    @Test("an SDK session with no agent terminal reports its runtime's agent_state")
+    func sdkSessionReportsTheRuntime() async throws {
+        let appState = AppState()
+        let session = Session(name: "sdk", agentRuntime: .sdk)
+        appState.sessions.append(session)
+        // Even a managed terminal isn't its agent: that runs in the runner.
+        let terminal = SessionTerminal(sessionID: session.id, name: "Claude Code", cwd: "/tmp", isManaged: true)
+        appState.terminals[session.id] = [terminal]
+        appState.terminalReadiness[terminal.id] = .agentLaunched
+        let store = Self.tempStore()
+        let router = makeRouter(appState, store: store)
+
+        // Nothing published yet: no runner.
+        var result = try await getSession(router, session.id)
+        #expect(result["agent_state"] == .string("exited"))
+        #expect(result["agent_terminal_id"] == .null)
+        for key in AgentStateReport.runtimeFieldNames {
+            #expect(result[key] != nil, "\(key)")
+        }
+
+        let publisher = publisher(appState, store)
+        var state = AgentProjectionState(sessionID: session.id)
+        publish(publisher, session.id, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:1", status: .running)),
+            .itemUpserted(AgentRuntimeItem(
+                itemID: "item:bash", turnID: "turn:1", kind: .toolCall, status: .running,
+                toolName: "Bash", toolKind: .command, input: .object(["command": .string("make test")]))),
+        ], into: &state)
+        result = try await getSession(router, session.id)
+        #expect(result["agent_state"] == .string("working"))
+        #expect(result["agent_terminal_id"] == .null)
+        #expect(result["doing_now"] == .string("Running make"))
+        #expect(result["working_since"] == .string("2026-12-08T20:00:00.000Z"))
+        #expect(result["running_subagents"] == .int(0))
+        #expect(result["pending_request"] == .null)
+        #expect(result["last_error_class"] == .null)
+        #expect(result["unseen_completion"] == .bool(false))
+
+        publish(publisher, session.id, [.requestOpened(AgentRuntimeRequest(
+            requestID: "req:1", itemID: "item:bash", turnID: "turn:1", kind: .command, status: .pending,
+            responseCapability: .live(supportsFeedback: true), createdAt: "2026-12-08T20:00:02.000Z",
+            toolName: "Bash"))], into: &state)
+        result = try await getSession(router, session.id)
+        #expect(result["agent_state"] == .string("waiting_permission"))
+        #expect(result["pending_request"] == .object([
+            "id": .string("req:1"), "kind": .string("command"), "tool_name": .string("Bash"),
+            "since": .string("2026-12-08T20:00:02.000Z"), "response_capability": .string("live"),
+        ]))
+        #expect(result["doing_now"] == .string("Waiting for approval: Bash"))
+    }
+
+    @Test("a runtime usage limit sets usage_limit from the runtime, and a new run clears it")
+    func sdkUsageLimit() async throws {
+        let appState = AppState()
+        let session = Session(name: "sdk", agentRuntime: .sdk)
+        appState.sessions.append(session)
+        let store = Self.tempStore()
+        let router = makeRouter(appState, store: store)
+        let publisher = publisher(appState, store)
+        var state = AgentProjectionState(sessionID: session.id)
+        let reset = "2999-01-01T00:00:00.000Z"
+        publish(publisher, session.id, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:1", status: .running)),
+            .turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:1", status: .failed,
+                failure: AgentRuntimeFailure(failureClass: .usageLimit, message: "limit reached", resetAt: reset),
+                usage: AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1), durationMs: 5)),
+        ], into: &state)
+
+        var result = try await getSession(router, session.id)
+        #expect(result["agent_state"] == .string("usage_limited"))
+        #expect(result["last_error_class"] == .string("usage_limit"))
+        let limit = try #require(result["usage_limit"]?.objectValue)
+        #expect(limit["source"] == .string("runtime"))
+        #expect(limit["message"] == .string("limit reached"))
+        let resets = try #require(limit["resets_at"]?.stringValue)
+        #expect(resets.hasPrefix("2999-01-01T00:00:00"))
+
+        publish(publisher, session.id, [.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:2", status: .running))],
+                into: &state)
+        result = try await getSession(router, session.id)
+        #expect(result["usage_limit"] == .null)
+        #expect(result["agent_state"] == .string("working"))
+    }
+
+    @Test("a terminal session's fields are exactly what they were")
+    func terminalSessionFieldsUnchanged() {
+        let appState = AppState()
+        let session = Session(name: "terminal")
+        appState.sessions.append(session)
+        let terminal = SessionTerminal(sessionID: session.id, name: "Claude Code", cwd: "/tmp", isManaged: true)
+        appState.terminals[session.id] = [terminal]
+        appState.terminalReadiness[terminal.id] = .agentLaunched
+        appState.hookState(for: session.id).activityState = .working
+        let fields = AgentStateReport.fields(for: session, appState: appState, paneCommands: [:])
+        #expect(Set(fields.keys) == ["agent_state", "last_prompt_at", "agent_terminal_id", "usage_limit"])
+        #expect(fields["agent_state"] == .string("working"))
+        #expect(fields["agent_terminal_id"] == .string(terminal.id.uuidString))
+        #expect(AgentStateReport.transcriptRuntimeFields(for: session, appState: appState).isEmpty)
+    }
+
+    @Test("a Stop hook doesn't end an SDK session's run; it still records the hook")
+    func stopHookLeavesTheRuntimeInCharge() async throws {
+        AgentRegistry.shared.register(ClaudeCodeAgent())
+        let appState = AppState()
+        let sdk = Session(name: "sdk", agentRuntime: .sdk)
+        let terminal = Session(name: "terminal")
+        appState.sessions = [sdk, terminal]
+        let store = Self.tempStore()
+        let router = makeRouter(appState, store: store)
+        let publisher = publisher(appState, store)
+        var state = AgentProjectionState(sessionID: sdk.id)
+        publish(publisher, sdk.id, [.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:1", status: .running))],
+                into: &state)
+        appState.hookState(for: terminal.id).activityState = .working
+
+        await hook(router, sdk.id, "Stop")
+        await hook(router, sdk.id, "UserPromptSubmit")
+        let hookState = appState.hookState(for: sdk.id)
+        #expect(hookState.activityState == .working)
+        #expect(hookState.hookEvents.map(\.eventName) == ["Stop", "UserPromptSubmit"])
+        #expect(hookState.lastPromptAt != nil)
+
+        // A terminal session's Stop still ends its turn.
+        await hook(router, terminal.id, "Stop")
+        #expect(appState.hookState(for: terminal.id).activityState == .done)
+    }
+
+    @Test("mark-session-visited records the visit, which clears unseen_completion")
+    func markSessionVisited() async throws {
+        let appState = AppState()
+        let session = Session(name: "sdk", agentRuntime: .sdk)
+        appState.sessions.append(session)
+        let store = Self.tempStore()
+        store.mutate { $0.sessions = [session] }
+        let router = makeRouter(appState, store: store)
+        let publisher = publisher(appState, store)
+        // Visited, then a run completed: unseen. (Published in one go, so no
+        // working is held first.)
+        appState.sessions[0].lastVisitedAt = Date(timeIntervalSince1970: 0)
+        var state = AgentProjectionState(sessionID: session.id)
+        AgentProjection.apply([
+            AgentRuntimeEvent(
+                sessionID: session.id, at: "2026-12-08T20:00:01.000Z",
+                body: .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:1", status: .running))),
+            AgentRuntimeEvent(
+                sessionID: session.id, at: "2026-12-08T20:00:09.000Z",
+                body: .turnCompleted(AgentRuntimeTurnCompleted(
+                    turnID: "turn:1", status: .completed,
+                    usage: AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1), durationMs: 5))),
+        ], to: &state)
+        publisher.hold(session.id, status: state.status, highWater: state.highWater, pendingRequests: [])
+        publisher.refresh(sessionID: session.id)
+        #expect(appState.hookState(for: session.id).activityState == .done)
+
+        var result = try await getSession(router, session.id)
+        #expect(result["unseen_completion"] == .bool(true))
+        #expect(result["latest_run_completed_at"] == .string("2026-12-08T20:00:09.000Z"))
+
+        let response = await router.handle(request: JSONRPCRequest(
+            id: 3, method: "mark-session-visited", params: ["session_id": .string(session.id.uuidString)]))
+        #expect(response.result?["visited_at"]?.stringValue != nil)
+        #expect(store.data.sessions.first?.lastVisitedAt != nil)
+        result = try await getSession(router, session.id)
+        #expect(result["unseen_completion"] == .bool(false))
+
+        let missing = await router.handle(request: JSONRPCRequest(
+            id: 4, method: "mark-session-visited", params: ["session_id": .string(UUID().uuidString)]))
+        #expect(missing.error != nil)
     }
 }

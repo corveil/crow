@@ -84,20 +84,28 @@ func makeEngineChatHandlers(
             // for it, and it costs a tmux read. MCP's get_session_activity asks,
             // so a transcripts:read caller needn't also hold sessions:read.
             let wantsAgentState = params["include_agent_state"]?.boolValue == true
-            let (ctx, agentState) = try await MainActor.run { () throws -> (ChatContext, JSONValue?) in
+            let (ctx, agentFields) = try await MainActor.run { () throws -> (ChatContext, [String: JSONValue]) in
                 let ctx = try chatContext(capturedAppState, id)
                 guard wantsAgentState,
-                      let session = capturedAppState.sessions.first(where: { $0.id == id }) else { return (ctx, nil) }
+                      let session = capturedAppState.sessions.first(where: { $0.id == id }) else { return (ctx, [:]) }
+                // An SDK session reads no pane (#1621).
                 let fields = AgentStateReport.fields(
-                    for: session, appState: capturedAppState, paneCommands: paneCommands())
-                return (ctx, fields["agent_state"] ?? .null)
+                    for: session, appState: capturedAppState,
+                    paneCommands: session.agentRuntime == .sdk ? nil : paneCommands())
+                var out: [String: JSONValue] = ["agent_state": fields["agent_state"] ?? .null]
+                // The runtime's own view of an SDK session: what it is doing,
+                // what it waits on, and its subagents.
+                out.merge(
+                    AgentStateReport.transcriptRuntimeFields(for: session, appState: capturedAppState),
+                    uniquingKeysWith: { _, new in new })
+                return (ctx, out)
             }
             var base: [String: JSONValue] = [
                 "session_id": .string(idStr),
                 "agent_kind": .string(ctx.kind.rawValue),
                 "terminal_id": ctx.terminalID.map { .string($0.uuidString) } ?? .null,
             ]
-            if let agentState { base["agent_state"] = agentState }
+            base.merge(agentFields, uniquingKeysWith: { _, new in new })
             // File I/O stays off the MainActor (#892).
             guard let source = HarnessTranscriptLocator.chatSource(
                 kind: ctx.kind, conversationID: ctx.conversationID, cwd: ctx.cwd, roots: transcriptRoots) else {

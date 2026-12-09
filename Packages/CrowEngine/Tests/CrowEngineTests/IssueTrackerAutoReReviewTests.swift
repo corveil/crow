@@ -537,6 +537,50 @@ struct IssueTrackerAutoReReviewTests {
         #expect(PRStatus.changesRequestedState(status: status) == .awaitingReviewer)
         #expect(!PRStatus.needsRefine(status: status, terminalIdle: true))
     }
+    // MARK: - SDK-runtime sessions (#1621)
+
+    private func makeSDKTracker(
+        runner: RuntimeRunnerPhase, activity: AgentActivityState
+    ) -> IssueTracker {
+        let state = AppState()
+        var session = Session(name: "feature/x", kind: .work, agentRuntime: .sdk)
+        session.provider = .jira
+        state.sessions = [session]
+        state.links[session.id] = [
+            SessionLink(sessionID: session.id, label: "PR #1898", url: prURL, linkType: .pr)
+        ]
+        let hook = state.hookState(for: session.id)
+        hook.activityState = activity
+        hook.runtimeStatus = RuntimeSessionStatus(
+            runner: runner, activity: activity,
+            agentState: runner == .gone ? .exited : (activity == .working ? .working : .idle))
+        let tracker = IssueTracker(appState: state, providerManager: ProviderManager(), store: Self.tempStore())
+        tracker.autoReRequestReviewProvider = { true }
+        return tracker
+    }
+
+    @Test
+    func aReReviewRequestWaitsWhileAnSDKSessionWorks() {
+        let working = makeSDKTracker(runner: .live, activity: .working)
+        working.applyPRStatuses(viewerPRs: [fixedButUnrequestedPR()])
+        #expect(working.autoReRequestInFlight.isEmpty)
+
+        let waiting = makeSDKTracker(runner: .live, activity: .waiting)
+        waiting.applyPRStatuses(viewerPRs: [fixedButUnrequestedPR()])
+        #expect(waiting.autoReRequestInFlight.isEmpty)
+    }
+
+    @Test
+    func aReReviewRequestGoesOutForASettledSDKSessionOrOneWithNoRunner() {
+        let done = makeSDKTracker(runner: .live, activity: .done)
+        done.applyPRStatuses(viewerPRs: [fixedButUnrequestedPR()])
+        #expect(done.autoReRequestInFlight.contains(prURL))
+
+        // No live runner: nothing in flight to wait for.
+        let gone = makeSDKTracker(runner: .gone, activity: .working)
+        gone.applyPRStatuses(viewerPRs: [fixedButUnrequestedPR()])
+        #expect(gone.autoReRequestInFlight.contains(prURL))
+    }
 }
 
 /// CROW-921 — the gated-evaluation log. `applyPRStatuses` used to log only
