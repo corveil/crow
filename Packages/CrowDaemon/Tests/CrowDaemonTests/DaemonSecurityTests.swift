@@ -884,7 +884,9 @@ import CrowPersistence
         #expect(!MW.isAuthExempt(path: "/auth/check"))
         var gated = ["/", "/index.html", "/rpc",
                      "/config/web-password", "/config/manager-gateway",
-                     "/sounds", "/sounds/chime.wav"]
+                     "/sounds", "/sounds/chime.wav",
+                     // The SDK session view's stylesheet (crow#1626).
+                     "/app.css", "/settings.css", "/agent-view.css"]
         // theme.js is the one client script the login page needs before sign-in
         // (CROW-1333: it paints the chosen skin), so it is exempt on purpose and
         // pinned in `exemptsLoginLogoutHealthBrandAndInstallAssets`. Every other

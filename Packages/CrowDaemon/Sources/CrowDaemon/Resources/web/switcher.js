@@ -588,8 +588,13 @@ async function selectSession(id, opts) {
   // dropping it while that tab stays open.
   const routedTerminal = pendingTerminalId
     || (fromRoute ? null : (id === selectedId && activeTerminal ? activeTerminal.id : null));
-  navigate({ view: 'session', sessionId: id, terminalId: routedTerminal,
-    chat: typeof chatViewShown === 'function' && chatViewShown() });
+  // An SDK session has one view and one URL (agent-view.js, crow#1626).
+  const sdkView = typeof sessionUsesAgentView === 'function'
+    && sessionUsesAgentView(sessions.find((x) => x.id === id));
+  navigate(sdkView
+    ? { view: 'session', sessionId: id }
+    : { view: 'session', sessionId: id, terminalId: routedTerminal,
+      chat: typeof chatViewShown === 'function' && chatViewShown() });
   // A bare #/sessions/<id> asked for no particular tab, so snap to terminals[0]
   // rather than leaving the previous one on screen — otherwise Back leaves the
   // URL bare while T2 is shown, and reloading that same URL would land on T1.
@@ -613,7 +618,9 @@ async function selectSession(id, opts) {
   renderHeader(sessions.find((x) => x.id === id));
   ensureTerminal();
   setTimeout(fitTerminal, 50); // detail pane just became visible (mobile) — refit
-  if (typeof applyChatView === 'function') applyChatView();
+  // The SDK view for an SDK session, else Chat or the terminal as before.
+  if (typeof applySessionView === 'function') applySessionView();
+  else if (typeof applyChatView === 'function') applyChatView();
   refreshArtifacts(id); // in parallel with list-terminals (#1594)
   await refreshTerminals();
   refreshLive();

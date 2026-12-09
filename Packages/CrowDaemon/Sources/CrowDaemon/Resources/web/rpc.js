@@ -135,12 +135,6 @@ function rpcConnect() {
       // Automation event push (CROW-768): a moment Crow acted on the user's
       // behalf, which no client can derive from polled state.
       if (msg.id == null && msg.method === 'notify') { onServerNotify(msg.params); return; }
-      // Agent SDK spike (chat-sdk.js, ADR 0033): one SDK conversation event,
-      // text deltas included.
-      if (msg.id == null && msg.method === 'sdk-chat-event') {
-        if (typeof onSdkChatEvent === 'function') onSdkChatEvent(msg.params);
-        return;
-      }
       // An SDK session's live events (agent-stream.js, crow#1620): pushed
       // only to connections subscribed to that session.
       if (msg.id == null && (msg.method === 'agent-event' || msg.method === 'agent-text-delta'
@@ -504,6 +498,13 @@ async function loadUIConfig() {
   if (window.crowBrand) window.crowBrand.setColor(uiConfig.brandmarkColor);
   renderSidebar();
   renderStatusBar();
-  if (typeof onChatConfigLoaded === 'function') onChatConfigLoaded();
+  // An open SDK session isn't Chat's to re-apply (agent-view.js, crow#1626);
+  // its header still follows the config.
+  const open = selectedId && !selectedBoard ? sessions.find((x) => x.id === selectedId) : null;
+  if (typeof sessionUsesAgentView === 'function' && sessionUsesAgentView(open)) {
+    renderHeader(open);
+  } else if (typeof onChatConfigLoaded === 'function') {
+    onChatConfigLoaded();
+  }
 }
 window.reloadUIConfig = loadUIConfig;

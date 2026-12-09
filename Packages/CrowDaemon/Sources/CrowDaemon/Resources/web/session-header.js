@@ -29,12 +29,17 @@ function renderHeader(s) {
   // Terminal | SDK runtime pill for work sessions (crow#1624, runtime-switch.js).
   const runtimePill = typeof runtimeSwitchControl === 'function' ? runtimeSwitchControl(s) : null;
   if (runtimePill) top.appendChild(runtimePill);
-  const chatToggle = typeof chatToggleControl === 'function' ? chatToggleControl() : null;
-  if (chatToggle) top.appendChild(chatToggle);
-  const autoRead = typeof chatAutoReadControl === 'function' ? chatAutoReadControl() : null;
-  if (autoRead) top.appendChild(autoRead);
-  const follow = typeof chatFollowControl === 'function' ? chatFollowControl() : null;
-  if (follow) top.appendChild(follow);
+  // An SDK session has its own view (agent-view.js, crow#1626): none of the
+  // Chat view's controls, and no terminal Reload or Attach below.
+  const sdkView = typeof sessionUsesAgentView === 'function' && sessionUsesAgentView(s);
+  if (!sdkView) {
+    const chatToggle = typeof chatToggleControl === 'function' ? chatToggleControl() : null;
+    if (chatToggle) top.appendChild(chatToggle);
+    const autoRead = typeof chatAutoReadControl === 'function' ? chatAutoReadControl() : null;
+    if (autoRead) top.appendChild(autoRead);
+    const follow = typeof chatFollowControl === 'function' ? chatFollowControl() : null;
+    if (follow) top.appendChild(follow);
+  }
   root.appendChild(top);
 
   if (s.ticket_title) root.appendChild(el('div', 'subtle', s.ticket_title));
@@ -66,7 +71,7 @@ function renderHeader(s) {
   }
   root.appendChild(el('div', 'meta', 'Agent: ' + (s.agent_display_name || s.agent_kind || '—')));
   // Chat view: model + context-window meter beside the agent (filled by chat.js).
-  if (typeof chatHeaderMeter === 'function') {
+  if (!sdkView && typeof chatHeaderMeter === 'function') {
     root.lastChild.classList.add('meta-has-meter');
     root.lastChild.appendChild(chatHeaderMeter(s.id));
   }
@@ -177,8 +182,10 @@ function renderHeader(s) {
     }
     actions.appendChild(actionBtn('Delete', 'trash', 'danger', () => deleteSession(s.id, s.name)));
   }
-  actions.appendChild(reload);
-  if (attachFile) actions.appendChild(attachFile);
+  if (!sdkView) {
+    actions.appendChild(reload);
+    if (attachFile) actions.appendChild(attachFile);
+  }
   // A "Merged" button stays until the board refresh drops Merge PR; once it
   // has, forget it so a later PR on this session gets a live button (CROW-1600).
   if (!(pr && pr.has_pr && !pr.is_merged && pr.ready_to_merge)) clearMergedPR(s.id);

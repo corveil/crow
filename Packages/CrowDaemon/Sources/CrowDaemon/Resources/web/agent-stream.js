@@ -23,6 +23,10 @@
 //     holds its items, and events continue from `snapshot_session_seq`.
 //   onEvent(event, stream) — one event, in order. A text delta arrives here as
 //     the `item.upserted` it stands for (`delta: true`), never as a delta.
+//   onSync(stream) — the stream is in sync: a subscribe's replay or snapshot,
+//     and the frames that arrived while it was in flight, are all applied.
+//     Every event before it (`stream.awaiting` is true while they arrive) is
+//     catch-up, so a view can hold them and render once here.
 //   onReset(reason, stream) — crowd dropped the subscription; it resubscribes.
 //   onError(error, stream) — a subscribe failed. The stream tries again on
 //     its own, after 1 s, 2 s, 4 s … up to 30 s apart while the socket stays
@@ -91,6 +95,9 @@ function agentStreamSubscribe(stream, fresh) {
       if (stream.awaiting || stream.closed) break;
       agentStreamApply(stream, method, frame);
     }
+    // A queued frame that showed a gap has already subscribed again; that
+    // subscribe's answer is the one that syncs.
+    if (!stream.awaiting && !stream.closed) agentStreamCall(stream, 'onSync');
   }, (err) => {
     if (stream.closed || generation !== stream.generation) return;
     stream.awaiting = false;

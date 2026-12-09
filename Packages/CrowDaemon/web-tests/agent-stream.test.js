@@ -7,8 +7,8 @@ const { loadClientSource } = require('./load-client');
 // the test settles by hand, and push frames delivered through rpc.js's own
 // `onAgentStreamFrame` entry point. Covers dedupe, the text-delta offset check,
 // gaps, resubscribe on reset and on socket reopen, a snapshot then live
-// frames, frames that arrive before the subscribe's answer, and the backoff
-// retry of a subscribe that failed.
+// frames, frames that arrive before the subscribe's answer, the backoff
+// retry of a subscribe that failed, and the sync signal (crow#1626).
 const epilogue = `
 ;globalThis.__t = {
   subscribeAgentEvents, onAgentStreamFrame, setWsConnected, agentStreams,
@@ -224,6 +224,45 @@ const deliver = ([method, params]) => T.onAgentStreamFrame(method, params);
   const count = seen.events.length;
   deliver(eventFrame(23, 22, { type: 'turn.started', payload: { turn_id: 't10' } }));
   check('an unsubscribed stream ignores frames', seen.events.length === count && !T.agentStreams.has(SID));
+
+  console.log('sync (crow#1626)');
+  {
+    const SYNC = 'CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC';
+    const log = [];
+    const s = T.subscribeAgentEvents(SYNC, {
+      onEvent: (e, st) => log.push(['event', e.session_seq, st.awaiting]),
+      onSnapshot: (snap, st) => log.push(['snapshot', st.awaiting]),
+      onSync: (st) => log.push(['sync', st.awaiting]),
+    });
+    const frame = (seq, prev) => ['agent-event', { session_id: SYNC, session_seq: seq, prev_session_seq: prev,
+      event: { session_seq: seq, type: 'turn.started', payload: { turn_id: 't' + seq } } }];
+    // A frame that beats the answer waits, then applies before sync.
+    T.onAgentStreamFrame(...frame(3, 2));
+    lastSubscribe().resolve({ session_id: SYNC, mode: 'replay', high_water: 2, events: [
+      { session_seq: 1, type: 'turn.started', payload: { turn_id: 'a' } },
+      { session_seq: 2, type: 'turn.started', payload: { turn_id: 'b' } },
+    ] });
+    await tick();
+    check('replayed events arrive while the stream is awaiting',
+      JSON.stringify(log.slice(0, 2)) === JSON.stringify([['event', 1, true], ['event', 2, true]]));
+    check('the queued frame applies next, then the stream syncs once',
+      JSON.stringify(log.slice(2)) === JSON.stringify([['event', 3, false], ['sync', false]]));
+    log.length = 0;
+    T.onAgentStreamFrame(...frame(4, 3));
+    check('a live frame does not sync again', JSON.stringify(log) === JSON.stringify([['event', 4, false]]));
+    // A queued frame that shows a gap resubscribes: only that answer syncs.
+    log.length = 0;
+    T.onAgentStreamFrame('agent-events-reset', { session_id: SYNC, reason: 'lagging' });
+    T.onAgentStreamFrame(...frame(9, 8));
+    lastSubscribe().resolve({ session_id: SYNC, mode: 'replay', high_water: 4, events: [] });
+    await tick();
+    check('no sync while a gap has the stream subscribing again', !log.some((l) => l[0] === 'sync'));
+    lastSubscribe().resolve({ session_id: SYNC, mode: 'snapshot', high_water: 9,
+      snapshot: { items: [], has_more_before: false } });
+    await tick();
+    check('the snapshot that follows syncs', JSON.stringify(log.slice(-2)) === JSON.stringify([['snapshot', true], ['sync', false]]));
+    s.unsubscribe();
+  }
 
   console.log(failed ? `\n${failed} FAILED` : '\nall passed');
   process.exit(failed ? 1 : 0);

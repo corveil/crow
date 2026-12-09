@@ -807,6 +807,56 @@ const SESSION = { id: 'sess-1', name: 'crow-936', status: 'active', kind: 'work'
     eq('and the URL no longer claims one', T.window.location.hash, '#/');
   }
 
+  // -------------------------------------------------------------------------
+  console.log('\nAn SDK session has one URL; /chat and /t/<id> are rewritten in place (crow#1626):');
+  {
+    const SDK = { id: 'sess-sdk', name: 'sdk', status: 'active', kind: 'work', agent_runtime: 'sdk' };
+    const T = load();
+    T.sessions = [SESSION, SDK];
+    T.sessionsLoaded = true;
+    T.setRpc(async (m) => (m === 'list-terminals' ? { terminals: [] } : {}));
+    T.window.localStorage.setItem('crow.chat.view', '0');
+    const H = historyModel(T);
+    await T.selectSessionReal('sess-1'); H.sync();
+
+    // A link to the SDK session's Chat URL, followed like any hash change.
+    T.window.location.hash = '#/sessions/sess-sdk/chat'; H.sync();
+    await T.onHashChange(); H.sync();
+    eq('/chat is rewritten to the bare session', H.here(), '#/sessions/sess-sdk');
+    eq('in place: no extra history entry', H.entries, ['#/', '#/sessions/sess-1', '#/sessions/sess-sdk']);
+    eq('and the Chat preference is untouched', T.window.localStorage.getItem('crow.chat.view'), '0');
+    eq('the SDK session is selected', T.selectedId, 'sess-sdk');
+
+    T.window.location.hash = '#/sessions/sess-sdk/t/term-9'; H.sync();
+    await T.onHashChange(); H.sync();
+    eq('/t/<id> is rewritten to the bare session too', H.here(), '#/sessions/sess-sdk');
+    eq('again in place', H.entries, ['#/', '#/sessions/sess-1', '#/sessions/sess-sdk', '#/sessions/sess-sdk']);
+    eq('no terminal is carried for it', T.pendingTerminalId, null);
+
+    await H.back();
+    eq('Back reaches the bare SDK entry', H.here(), '#/sessions/sess-sdk');
+    await H.back();
+    eq('Back again leaves for the terminal session', H.here(), '#/sessions/sess-1');
+    eq('which is selected', T.selectedId, 'sess-1');
+    // Forward: the history index moves right and the route applies.
+    H.idx += 1;
+    T.window.location.hash = H.entries[H.idx];
+    await T.onHashChange(); H.sync();
+    eq('Forward returns to the SDK session', H.here(), '#/sessions/sess-sdk');
+    eq('which is selected again', T.selectedId, 'sess-sdk');
+    eq('without pushing anything', H.entries.length, 4);
+
+    // Clicking it (selectSession) writes the bare URL, never /chat, even with
+    // the Chat view on for terminal sessions.
+    T.window.localStorage.setItem('crow.chat.view', '1');
+    vm.runInContext('chatViewActive = true; uiConfig.chatViewEnabled = true;', T.ctx);
+    await T.selectSessionReal('sess-1'); H.sync();
+    eq('a terminal session keeps /chat', H.here(), '#/sessions/sess-1/chat');
+    await T.selectSessionReal('sess-sdk'); H.sync();
+    eq('the SDK session is bare', H.here(), '#/sessions/sess-sdk');
+    eq('and the Chat preference stays on', T.window.localStorage.getItem('crow.chat.view'), '1');
+  }
+
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);
 })();

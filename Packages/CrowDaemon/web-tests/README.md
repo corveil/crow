@@ -288,7 +288,9 @@ session visit produces, driven through a small history model since jsdom doesn't
 model Back against a vm context; dead-end destinations (an unknown settings tab,
 the session you just deleted) replacing rather than pushing; and routing away
 from a dirty Settings modal prompting exactly like ✕ does, restoring the URL
-when the user cancels.
+when the user cancels; and an SDK session's `/chat` and `/t/<id>` URLs being
+rewritten in place to the bare one, with Back and Forward still working and
+the Chat preference untouched (crow#1626).
 
 Loads the real `app.js` at a deep-link `url:` to exercise the cold-load path —
 jsdom's `url` option is what makes `location.hash` real at boot. The Settings
@@ -296,6 +298,37 @@ assertions additionally load the real settings scripts (`settings-*.js` + `setti
 same context, the way `index.html` does, so `openSettings` / `setSettingsTab` are the shipped
 implementations rather than stubs — the tab-routing bug they guard (a re-entry
 that silently reset `dirty`) is invisible to a stub.
+
+## `agent-view.test.js` — the SDK session view (crow#1626)
+
+Drives the real `agent-view.js` / `agent-timeline.js` with a fake
+`subscribeAgentEvents` (the `agent-stream.js` helper) whose subscriptions the
+test feeds by hand, a stubbed rpc and a hand-run `requestAnimationFrame`, with
+`agent-view.css` in the page so visibility is the real cascade. Coverage: an SDK
+session opens `#agent-view` with `#app.agent-active`, the terminal, tabs and
+Chat hidden, no "No terminal" pane, and no Chat toggle, Auto-read, Follow,
+Reload or Attach in the header; with Chat on, opening it fetches no transcript
+and leaves `crow.chat.view` alone, and a terminal session comes back in Chat; a
+route to it never writes the Chat preference; a runtime switch in list-sessions
+dispatches again; `loadUIConfig` leaves it to this view. A replay or snapshot
+renders once, live events coalesce into one render per frame, and a reset or
+reconnect duplicates and loses no row. Streaming markdown keeps a finished
+block's node and redraws only the last block; a reference definition renders
+whole; raw HTML and `javascript:` links stay inert. Thinking and Thought rows,
+the live Thinking row (still while an approval is pending), "Working for" at
+the end of the log moved without a render by the same one-second tick as the
+sidebar's Working pills, and skipped while the page is hidden; the status line shows `doing_now` and empties
+without it. Tool groups: a single call in place, the live group's header from
+`doing_now`, a finished group naming its top two actions, a failed call marking
+its group, expanding listing each call's input and output, the open state
+surviving a redraw, new groups per turn, subagent launches never grouped.
+Folds: "Worked for", "You stopped after", "Continued for" after a steer, the
+final reply outside, a click expanding, the active run never folding. Unknown
+item types (and a renderer that throws) draw a generic row. The composer sends
+through `send`, keeps the text on failure, keeps a draft per session, and
+follows Chat's Enter rules on desktop and touch. Closing the view or opening
+another session unsubscribes. Plus the pure helpers (block splitting,
+durations, tool labels, group summaries) and the removal of the spike's UI.
 
 ## `version-banner.test.js` — version-update banner (#942)
 

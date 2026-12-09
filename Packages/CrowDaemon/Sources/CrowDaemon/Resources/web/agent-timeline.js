@@ -1,0 +1,820 @@
+'use strict';
+// Crow web UI — SDK session timeline (crow#1626): an SDK session's items as
+// rows. agent-view.js owns the subscription and the DOM; this file turns the
+// items it holds into rows and draws them.
+//
+// The derivation is pure, so tests drive it without a DOM:
+//   agentBuildTimeline(model) → rows
+//   agentMarkdownBlocks(text) → the text cut at block boundaries, or null
+//   agentToolLabel(item), agentGroupSummary(items), agentFormatDuration(ms)
+//
+// Rows, in order:
+//   - each turn's messages; adjacent tool calls (and thinking) of one turn
+//     group into one row, and a group of one shows that call in place;
+//   - a finished turn folds its work into "Worked for {duration}" ("You
+//     stopped after {duration}" when interrupted, "Continued for {duration}"
+//     after a steer), with its final reply left outside the fold;
+//   - while a run is active: a live "Thinking" row when nothing is in
+//     progress, then "Working for {timer}" at the very end.
+//
+// Drawing goes through a registry, `agentRowRenderers[type] = (row, ctx) =>
+// Node`, so typed rows (diffs, subagents, approvals) can register their own
+// renderer from their own file. An unknown type draws the generic row.
+
+const AGENT_TERMINAL_TURN = new Set(['completed', 'interrupted', 'failed', 'cancelled']);
+// An item the agent is still working on. `waiting` (blocked on the operator)
+// is not progress: the run shows a still "Thinking" row while it waits.
+const AGENT_IN_PROGRESS = new Set(['running', 'pending']);
+const AGENT_OPEN_ITEM = new Set(['running', 'pending', 'waiting']);
+
+// ---------------------------------------------------------------------------
+// Durations
+// ---------------------------------------------------------------------------
+
+// "45s", "1m 05s", "2h 03m". Empty for a negative or unknown span.
+function agentFormatDuration(ms) {
+  if (typeof ms !== 'number' || !(ms >= 0)) return '';
+  const total = Math.floor(ms / 1000);
+  if (total < 60) return total + 's';
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  if (m < 60) return m + 'm ' + String(s).padStart(2, '0') + 's';
+  return Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+}
+
+function agentTime(iso) {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? null : t;
+}
+
+// ---------------------------------------------------------------------------
+// Markdown, one block at a time
+//
+// While a reply streams, only its last block changes, so only that block is
+// rendered again. The text is cut at blank lines that close every open block,
+// and each piece renders exactly as it would inside the whole text. Syntax
+// that ties blocks together returns null, which means "render the whole
+// text": reference definitions, raw HTML, footnotes and repeated headings.
+// ---------------------------------------------------------------------------
+
+const AGENT_MD_WHOLE = /^ {0,3}<[A-Za-z!?/]|\[\^/m;
+const AGENT_MD_REFERENCE = /^[ \t]*(?:(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t]))[ \t]*)*\[(?:\\[\s\S]|[^[\]\\])+\]:/m;
+// A backtick fence's info string can't hold a backtick ("```a``` x" is code).
+const AGENT_MD_FENCE = /^ {0,3}(`{3,}(?![^`\n]*`)|~{3,})/;
+const AGENT_MD_BLANK = /^[ \t]*$/;
+// After a blank line these still continue the block above: indented content
+// or another list item.
+const AGENT_MD_CONTINUES = /^(?:[ \t]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/;
+const AGENT_MD_HEADING = /^(?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+
+function agentMarkdownBlocks(text) {
+  const src = String(text == null ? '' : text);
+  if (src.includes('\r') || src.startsWith('﻿')
+    || AGENT_MD_WHOLE.test(src) || AGENT_MD_REFERENCE.test(src)) return null;
+  const blocks = [];
+  const headings = new Set();
+  let blockStart = 0;
+  let lineStart = 0;
+  let fence = null;
+  let fenceIndent = 0;
+  let afterBlank = false;
+  for (const line of src.split('\n')) {
+    const opener = (AGENT_MD_FENCE.exec(line) || [])[1];
+    if (fence !== null) {
+      // A line left of an indented fence may end the list item around it.
+      if (/\S/.test(line.slice(0, fenceIndent))) return null;
+      if (opener && opener[0] === fence[0] && opener.length >= fence.length
+        && AGENT_MD_BLANK.test(line.slice(line.indexOf(opener) + opener.length))) fence = null;
+    } else if (AGENT_MD_BLANK.test(line)) {
+      afterBlank = true;
+    } else {
+      const heading = AGENT_MD_HEADING.exec(line);
+      if (heading && heading[1]) {
+        const key = heading[1].trim().toLowerCase();
+        if (headings.has(key)) return null;
+        headings.add(key);
+      }
+      if (afterBlank && lineStart > blockStart && !AGENT_MD_CONTINUES.test(line)) {
+        blocks.push(src.slice(blockStart, lineStart));
+        blockStart = lineStart;
+      }
+      afterBlank = false;
+      if (opener) { fence = opener; fenceIndent = line.indexOf(opener); }
+    }
+    lineStart += line.length + 1;
+  }
+  blocks.push(src.slice(blockStart));
+  return blocks;
+}
+
+// markdown-it 14.1.1, vendored at /markdown-it.min.js, with the Chat view's
+// options: raw HTML escaped, links limited to http(s)/mailto and opened in a
+// new tab, images shown as links (the CSP blocks remote images anyway).
+// Loaded on first use; an already-loaded copy is reused.
+let agentMd = null;
+let agentMdLoading = false;
+// Bumped when markdown arrives, so rows drawn as plain text draw again.
+let agentMdGeneration = 0;
+
+function agentMarkdown() {
+  if (agentMd) return agentMd;
+  if (typeof window.markdownit === 'function') {
+    agentMd = agentBuildMarkdown(window.markdownit);
+    agentMdGeneration += 1;
+    return agentMd;
+  }
+  if (!agentMdLoading && typeof document !== 'undefined' && document.head) {
+    agentMdLoading = true;
+    const tag = document.createElement('script');
+    tag.src = '/markdown-it.min.js';
+    tag.onload = () => {
+      if (typeof window.markdownit !== 'function') return;
+      agentMd = agentBuildMarkdown(window.markdownit);
+      agentMdGeneration += 1;
+      if (typeof onAgentMarkdownReady === 'function') onAgentMarkdownReady();
+    };
+    document.head.appendChild(tag);
+  }
+  return null;
+}
+
+function agentBuildMarkdown(markdownit) {
+  const md = markdownit({ html: false, linkify: true, breaks: true });
+  md.validateLink = (url) => /^(https?:|mailto:)/i.test(String(url).trim());
+  const linkOpen = md.renderer.rules.link_open
+    || ((tokens, idx, opts, env, self) => self.renderToken(tokens, idx, opts));
+  md.renderer.rules.link_open = (tokens, idx, opts, env, self) => {
+    tokens[idx].attrSet('target', '_blank');
+    tokens[idx].attrSet('rel', 'noopener noreferrer');
+    return linkOpen(tokens, idx, opts, env, self);
+  };
+  md.renderer.rules.image = (tokens, idx) => {
+    const t = tokens[idx];
+    const src = t.attrGet('src') || '';
+    const alt = md.utils.escapeHtml(t.content || src);
+    if (!md.validateLink(src)) return alt;
+    return '<a href="' + md.utils.escapeHtml(src) + '" target="_blank" rel="noopener noreferrer">' + alt + '</a>';
+  };
+  return md;
+}
+
+// One piece of markdown into `node`: rendered HTML (markdown-it escapes raw
+// HTML), or plain text until markdown-it has loaded.
+function agentFillMarkdown(node, text) {
+  const md = agentMarkdown();
+  if (md) { node.innerHTML = md.render(text); return; }
+  node.textContent = '';
+  node.appendChild(el('p', 'agent-md-plain', text));
+}
+
+// Draws `text` into `body`. While `streaming`, each block is its own child
+// and a block whose source didn't change keeps its node. Otherwise, or when
+// the text can't be cut, the whole text renders at once.
+function agentRenderMarkdown(body, text, streaming) {
+  const state = body.__agentMd || (body.__agentMd = { whole: null, blocks: [], gen: -1 });
+  const src = String(text == null ? '' : text);
+  const gen = agentMdGeneration;
+  const blocks = streaming ? agentMarkdownBlocks(src) : null;
+  if (!blocks) {
+    if (state.whole === src && state.gen === gen) return;
+    agentFillMarkdown(body, src);
+    // agentFillMarkdown may have just loaded markdown-it.
+    state.whole = src; state.blocks = []; state.gen = agentMdGeneration;
+    return;
+  }
+  if (state.whole !== null || state.gen !== gen) {
+    body.textContent = '';
+    state.whole = null; state.blocks = []; state.gen = gen;
+  }
+  blocks.forEach((block, i) => {
+    const held = state.blocks[i];
+    if (held && held.src === block) return;
+    const node = el('div', 'agent-md-block');
+    agentFillMarkdown(node, block);
+    if (held) body.replaceChild(node, held.node);
+    else body.appendChild(node);
+    state.blocks[i] = { src: block, node };
+  });
+  while (state.blocks.length > blocks.length) {
+    const gone = state.blocks.pop();
+    if (gone.node.parentNode === body) body.removeChild(gone.node);
+  }
+  state.gen = agentMdGeneration;
+}
+
+// ---------------------------------------------------------------------------
+// Tool labels
+// ---------------------------------------------------------------------------
+
+// The program a shell command runs, by base name: `swift` for
+// `cd Packages && FOO=1 /usr/bin/swift test`. Never its arguments.
+function agentProgramName(command) {
+  const wrappers = new Set(['sudo', 'env', 'time', 'nohup', 'exec', 'command']);
+  for (const segment of String(command || '').split('&&')) {
+    let program = null;
+    for (const word of segment.split(/[ \t\n]+/)) {
+      if (!word) continue;
+      if (word.includes('=') && !word.startsWith('=')) continue;
+      if (wrappers.has(word) || word.startsWith('-')) continue;
+      program = word;
+      break;
+    }
+    if (!program) continue;
+    const trimmed = program.replace(/^["'()]+|["'()]+$/g, '');
+    const base = trimmed.split('/').filter(Boolean).pop() || trimmed;
+    if (!base || base === 'cd') continue;
+    return base;
+  }
+  return null;
+}
+
+function agentBaseName(path) {
+  const parts = String(path || '').split('/').filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : null;
+}
+
+function agentInput(item) {
+  return item && item.input && typeof item.input === 'object' ? item.input : {};
+}
+
+// What a tool call does, as an action: its verb in each tense and its object.
+// `key` groups calls for a group's summary.
+function agentToolAction(item) {
+  const name = (item && item.tool_name) || '';
+  const input = agentInput(item);
+  const kind = item && item.tool_kind;
+  const file = (verbs, path) => Object.assign({ object: agentBaseName(path) || 'a file', file: path || null }, verbs);
+  const EDIT = { key: 'edit', present: 'Editing', past: 'Edited', base: 'Edit' };
+  const READ = { key: 'read', present: 'Reading', past: 'Read', base: 'Read' };
+  switch (name) {
+    case 'Bash':
+      return { key: 'command', present: 'Running', past: 'Ran', base: 'Run',
+        object: agentProgramName(input.command) || 'a command' };
+    case 'Edit': case 'Write': case 'MultiEdit': return file(EDIT, input.file_path);
+    case 'NotebookEdit': return file(EDIT, input.notebook_path);
+    case 'Read': return file(READ, input.file_path);
+    case 'Grep': case 'Glob':
+      return { key: 'search', present: 'Searching', past: 'Searched', base: 'Search', object: '' };
+    case 'WebFetch': {
+      let host = null;
+      try { host = new URL(String(input.url || '')).host || null; } catch (_) { host = null; }
+      return { key: 'web', present: 'Fetching', past: 'Fetched', base: 'Fetch', object: host || 'a page' };
+    }
+    case 'WebSearch':
+      return { key: 'web', present: 'Searching', past: 'Searched', base: 'Search', object: 'the web' };
+    case 'TodoWrite':
+      return { key: 'todo', present: 'Updating', past: 'Updated', base: 'Update', object: 'the task list' };
+    default: break;
+  }
+  if (name.startsWith('mcp__')) {
+    const parts = name.slice(5).split('__');
+    if (parts.length >= 2 && parts[0]) {
+      return { key: 'mcp', present: 'Calling', past: 'Called', base: 'Call',
+        object: parts[0] + ': ' + parts.slice(1).join('__') };
+    }
+  }
+  switch (kind) {
+    case 'command': return { key: 'command', present: 'Running', past: 'Ran', base: 'Run', object: 'a command' };
+    case 'file_change': return file(EDIT, input.file_path);
+    case 'file_read': return file(READ, input.file_path);
+    case 'search': return { key: 'search', present: 'Searching', past: 'Searched', base: 'Search', object: '' };
+    case 'web': return { key: 'web', present: 'Searching', past: 'Searched', base: 'Search', object: 'the web' };
+    case 'mcp': return { key: 'mcp', present: 'Calling', past: 'Called', base: 'Call', object: name || 'a tool' };
+    case 'task': return { key: 'task', present: 'Running', past: 'Ran', base: 'Run', object: 'a subagent' };
+    case 'question': return { key: 'question', present: 'Asking', past: 'Asked', base: 'Ask', object: 'a question' };
+    default:
+      return { key: 'other', present: 'Using', past: 'Used', base: 'Use', object: name || 'a tool' };
+  }
+}
+
+// in_progress | done | failed | declined | stopped
+function agentToolState(item) {
+  const status = item && item.status;
+  if (AGENT_OPEN_ITEM.has(status)) return 'in_progress';
+  if (status === 'failed' || (item && item.is_error === true)) return 'failed';
+  if (status === 'cancelled') return 'declined';
+  if (status === 'interrupted') return 'stopped';
+  return 'done';
+}
+
+// "Running ls" while it runs, "Ran ls" once it has. A call that failed, was
+// declined or was stopped reads "Run ls", with its state beside it.
+function agentToolLabel(item) {
+  const a = agentToolAction(item);
+  const state = agentToolState(item);
+  const verb = state === 'in_progress' ? a.present : state === 'done' ? a.past : a.base;
+  return a.object ? verb + ' ' + a.object : verb;
+}
+
+const AGENT_TOOL_STATE_LABEL = {
+  failed: 'Failed', declined: 'Declined', stopped: 'Stopped',
+};
+
+// The chip beside a call: Failed, Declined, Stopped, or what it waits on.
+function agentToolStateLabel(item) {
+  const state = agentToolState(item);
+  if (state !== 'in_progress') return AGENT_TOOL_STATE_LABEL[state] || '';
+  if (item.status === 'waiting') return 'Waiting';
+  if (item.status === 'pending') return 'Queued';
+  return '';
+}
+
+function agentPlural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+// How a finished group reads: its top two actions, by count, in the order
+// they first happened. "Edited 2 files, ran 3 commands".
+function agentGroupSummary(items) {
+  const tools = items.filter((i) => i && i.kind === 'tool_call');
+  if (!tools.length) {
+    const n = items.length;
+    return n === 1 ? 'Thought' : 'Thought ' + n + ' times';
+  }
+  const actions = new Map();
+  tools.forEach((item, index) => {
+    const a = agentToolAction(item);
+    let entry = actions.get(a.key);
+    if (!entry) { entry = { key: a.key, index, count: 0, files: new Set() }; actions.set(a.key, entry); }
+    entry.count += 1;
+    if (a.file) entry.files.add(a.file);
+  });
+  const phrase = (e) => {
+    const files = e.files.size || e.count;
+    switch (e.key) {
+      case 'command': return 'ran ' + agentPlural(e.count, 'command', 'commands');
+      case 'edit': return 'edited ' + agentPlural(files, 'file', 'files');
+      case 'read': return 'read ' + agentPlural(files, 'file', 'files');
+      case 'search': return e.count === 1 ? 'searched once' : 'searched ' + e.count + ' times';
+      case 'web': return 'made ' + agentPlural(e.count, 'web lookup', 'web lookups');
+      case 'mcp': return 'called ' + agentPlural(e.count, 'MCP tool', 'MCP tools');
+      case 'task': return 'ran ' + agentPlural(e.count, 'subagent', 'subagents');
+      case 'question': return 'asked ' + agentPlural(e.count, 'question', 'questions');
+      case 'todo': return 'updated the task list';
+      default: return 'used ' + agentPlural(e.count, 'tool', 'tools');
+    }
+  };
+  const top = [...actions.values()]
+    .sort((a, b) => b.count - a.count || a.index - b.index)
+    .slice(0, 2)
+    .sort((a, b) => a.index - b.index);
+  const text = top.map(phrase).join(', ');
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+// A call's input in one line: the command, the file, the pattern or the URL,
+// else its JSON.
+function agentToolInputSummary(item) {
+  const input = agentInput(item);
+  const pick = input.command || input.file_path || input.notebook_path || input.pattern
+    || input.url || input.query || input.description || input.prompt;
+  let text = typeof pick === 'string' ? pick : '';
+  if (!text) {
+    try { text = JSON.stringify(input); } catch (_) { text = ''; }
+    if (text === '{}') text = '';
+  }
+  text = text.replace(/\s+/g, ' ').trim();
+  return text.length > 200 ? text.slice(0, 199) + '…' : text;
+}
+
+function agentFirstLine(text) {
+  const line = String(text || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+  return line.length > 160 ? line.slice(0, 159) + '…' : line;
+}
+
+// ---------------------------------------------------------------------------
+// Items → rows
+// ---------------------------------------------------------------------------
+
+function agentIsGroupable(item) {
+  if (!item || item.parent_item_id) return false;
+  if (item.kind === 'reasoning') return true;
+  return item.kind === 'tool_call' && item.tool_kind !== 'question';
+}
+
+// Subagent launches never share a group with other work.
+function agentGroupLane(item) {
+  return item.kind === 'tool_call' && item.tool_kind === 'task' ? 'task' : 'work';
+}
+
+function agentItemRow(item, ctx) {
+  const key = item.item_id;
+  // Until subagent rows land, a subagent's own items draw as generic rows.
+  if (item.parent_item_id) return { type: 'generic', key, item };
+  switch (item.kind) {
+    case 'user_message': return { type: 'user', key, item };
+    case 'assistant_message':
+      return { type: 'assistant', key, item, streaming: item.status === 'running' && ctx.live };
+    case 'reasoning':
+      return { type: 'reasoning', key, item, live: AGENT_OPEN_ITEM.has(item.status) && ctx.live };
+    case 'tool_call':
+      return { type: 'tool', key, item, live: AGENT_OPEN_ITEM.has(item.status) && ctx.live };
+    case 'todo_list': return { type: 'todo', key, item };
+    case 'notice': return { type: 'notice', key, item };
+    default:
+      // A kind with a renderer of its own draws with it; any other is generic.
+      return { type: agentRowRenderers[item.kind] && !AGENT_LAYOUT_ROWS.has(item.kind) ? item.kind : 'generic', key, item };
+  }
+}
+
+// Row types the layout makes, never an item's kind.
+const AGENT_LAYOUT_ROWS = new Set([
+  'user', 'assistant', 'tool', 'todo', 'tool-group', 'call', 'fold', 'turn-error',
+  'thinking-live', 'working', 'generic',
+]);
+
+// Adjacent tool calls and thinking of one turn become one group; a group of
+// one shows that item in place. `ctx.live` is true inside the active turn.
+function agentGroupRows(entries, ctx) {
+  const rows = [];
+  let group = [];
+  const flush = () => {
+    if (!group.length) return;
+    if (group.length === 1) {
+      rows.push(agentItemRow(group[0], ctx));
+    } else {
+      const live = ctx.live && group.some((i) => AGENT_OPEN_ITEM.has(i.status));
+      const failed = group.some((i) => i.kind === 'tool_call' && agentToolState(i) === 'failed');
+      let header;
+      if (live) {
+        const current = group.filter((i) => AGENT_OPEN_ITEM.has(i.status)).pop();
+        header = ctx.doingNow || (current.kind === 'reasoning' ? 'Thinking' : agentToolLabel(current));
+      } else {
+        header = agentGroupSummary(group);
+      }
+      rows.push({
+        type: 'tool-group', key: 'group:' + group[0].item_id, items: group.slice(), live, failed, header,
+        children: group.map((i) => (i.kind === 'reasoning'
+          ? { type: 'reasoning', key: i.item_id, item: i, live: ctx.live && AGENT_OPEN_ITEM.has(i.status) }
+          : { type: 'call', key: i.item_id, item: i, live: ctx.live && AGENT_OPEN_ITEM.has(i.status) })),
+      });
+    }
+    group = [];
+  };
+  for (const item of entries) {
+    if (agentIsGroupable(item)) {
+      const prev = group[group.length - 1];
+      if (prev && (prev.turn_id !== item.turn_id || agentGroupLane(prev) !== agentGroupLane(item))) flush();
+      group.push(item);
+    } else {
+      flush();
+      rows.push(agentItemRow(item, ctx));
+    }
+  }
+  flush();
+  return rows;
+}
+
+function agentIsSteer(item) {
+  return item && item.kind === 'user_message' && item.delivery === 'steer' && !item.parent_item_id;
+}
+
+// A finished turn: its opening message, then each stretch of work folded,
+// with the steers that split it shown between, then the final reply.
+function agentFoldTurn(turnId, entries, turn) {
+  const rows = [];
+  let i = 0;
+  // The message that opened the turn stays visible.
+  while (i < entries.length && entries[i].kind === 'user_message' && !agentIsSteer(entries[i])) {
+    rows.push(agentItemRow(entries[i], { live: false }));
+    i += 1;
+  }
+  const rest = entries.slice(i);
+  // The final reply: the turn's last main-thread entry, when it is a reply.
+  let finalReply = null;
+  for (let k = rest.length - 1; k >= 0; k--) {
+    const e = rest[k];
+    if (e.parent_item_id || e.kind === 'notice') continue;
+    if (e.kind === 'assistant_message') finalReply = e;
+    break;
+  }
+  const segments = [{ steer: null, entries: [] }];
+  for (const e of rest) {
+    if (e === finalReply) continue;
+    if (agentIsSteer(e)) { segments.push({ steer: e, entries: [] }); continue; }
+    segments[segments.length - 1].entries.push(e);
+  }
+  const turnStart = agentTime(turn && turn.started_at);
+  const turnEnd = agentTime(turn && turn.ended_at);
+  const interrupted = !!turn && turn.status === 'interrupted';
+  segments.forEach((seg, index) => {
+    if (seg.steer) rows.push(agentItemRow(seg.steer, { live: false }));
+    if (!seg.entries.length) return;
+    const last = index === segments.length - 1;
+    let ms = null;
+    if (segments.length === 1 && turn && typeof turn.duration_ms === 'number') {
+      ms = turn.duration_ms;
+    } else {
+      const start = index === 0 ? turnStart : agentTime(seg.steer && (seg.steer.started_at || seg.steer.completed_at));
+      const next = segments[index + 1];
+      const end = last ? turnEnd : agentTime(next && next.steer && (next.steer.started_at || next.steer.completed_at));
+      if (start != null && end != null && end >= start) ms = end - start;
+    }
+    const d = agentFormatDuration(ms);
+    let label;
+    if (last && interrupted) label = d ? 'You stopped after ' + d : 'You stopped';
+    else if (index === 0) label = d ? 'Worked for ' + d : 'Worked';
+    else label = d ? 'Continued for ' + d : 'Continued';
+    rows.push({
+      type: 'fold', key: 'fold:' + turnId + ':' + index, label,
+      interrupted: last && interrupted,
+      children: agentGroupRows(seg.entries, { live: false }),
+    });
+  });
+  if (finalReply) rows.push(agentItemRow(finalReply, { live: false }));
+  if (turn && turn.status === 'failed') {
+    rows.push({ type: 'turn-error', key: 'turn-error:' + turnId, turn });
+  }
+  return rows;
+}
+
+// The model the view holds:
+//   entries      items (and notices) in the order the session first saw them
+//   turns        Map turn_id → { status, started_at, ended_at, duration_ms, failure }
+//   doingNow     the session's `doing_now` (crowd's, from list-sessions)
+//   workingSince the session's `working_since`
+//   approvalPending  a request is open
+function agentBuildTimeline(model) {
+  const entries = (model && model.entries) || [];
+  const turns = (model && model.turns) || new Map();
+  // The active turn: the newest one that hasn't ended. A turn queued behind
+  // it is open too, but isn't the one at work.
+  let activeTurnId = null;
+  let queuedTurnId = null;
+  let latestEnd = null;
+  for (const [id, t] of turns) {
+    if (!t) continue;
+    if (!AGENT_TERMINAL_TURN.has(t.status)) {
+      if (t.status === 'queued') queuedTurnId = id;
+      else activeTurnId = id;
+    }
+    const end = agentTime(t.ended_at);
+    if (end != null && (latestEnd == null || end > latestEnd)) latestEnd = end;
+  }
+  if (activeTurnId == null) activeTurnId = queuedTurnId;
+  // Busy before the first turn event lands (crowd is getting the runner
+  // ready), unless a turn has ended since the session went busy.
+  const since = agentTime(model && model.workingSince);
+  const runActive = activeTurnId != null || (since != null && !(latestEnd != null && latestEnd >= since));
+
+  // Blocks: one per turn, in the order the session first saw it.
+  const blocks = [];
+  const byKey = new Map();
+  for (const e of entries) {
+    const key = e.turn_id ? 'turn:' + e.turn_id : 'loose:' + e.item_id;
+    let block = byKey.get(key);
+    if (!block) { block = { turnId: e.turn_id || null, entries: [] }; byKey.set(key, block); blocks.push(block); }
+    block.entries.push(e);
+  }
+
+  const rows = [];
+  const live = { live: true, doingNow: (model && model.doingNow) || null };
+  for (const block of blocks) {
+    const turn = block.turnId ? turns.get(block.turnId) : null;
+    if (turn && AGENT_TERMINAL_TURN.has(turn.status) && block.turnId !== activeTurnId) {
+      rows.push(...agentFoldTurn(block.turnId, block.entries, turn));
+    } else {
+      // The active run never folds, and neither does a turn whose end we
+      // haven't seen.
+      const isActive = block.turnId != null && block.turnId === activeTurnId;
+      rows.push(...agentGroupRows(block.entries, isActive ? live : { live: false }));
+    }
+  }
+
+  if (runActive) {
+    const activeEntries = activeTurnId ? (byKey.get('turn:' + activeTurnId) || { entries: [] }).entries : [];
+    const busy = activeEntries.some((e) => AGENT_IN_PROGRESS.has(e.status)
+      && e.kind !== 'user_message' && e.kind !== 'todo_list' && e.kind !== 'notice');
+    if (!busy) {
+      rows.push({ type: 'thinking-live', key: 'thinking-live', shimmer: !(model && model.approvalPending) });
+    }
+    rows.push({ type: 'working', key: 'working', since: (model && model.workingSince) || null });
+  }
+  return rows;
+}
+
+// A row's signature: when it is unchanged the view keeps the row's node.
+// Item snapshots are replaced, never mutated, so an item's identity says
+// whether it changed.
+const agentItemStamps = new WeakMap();
+let agentNextStamp = 1;
+function agentStamp(item) {
+  if (!item || typeof item !== 'object') return '0';
+  let s = agentItemStamps.get(item);
+  if (!s) { s = agentNextStamp++; agentItemStamps.set(item, s); }
+  return String(s);
+}
+
+function agentRowSig(row) {
+  switch (row.type) {
+    case 'tool-group':
+      return [row.header, row.live, row.failed, row.items.map(agentStamp).join(',')].join('|');
+    case 'fold': return row.label;
+    case 'turn-error': return JSON.stringify(row.turn && row.turn.failure || null);
+    case 'thinking-live': return String(row.shimmer);
+    case 'working': return String(row.since);
+    case 'assistant': return agentStamp(row.item) + '|' + row.streaming + '|' + agentMdGeneration;
+    default: return agentStamp(row.item) + '|' + !!row.live + '|' + !!row.streaming;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Renderers: agentRowRenderers[type] = (row, ctx) => Node
+//
+// ctx.previous   the node this row's key drew last time, or null; a renderer
+//                may update it and return it
+// ctx.key        the row's key in the view (unique, stable)
+// ctx.isOpen(key) / ctx.setOpen(key, open)   whether a fold or group is open
+// ctx.renderChildren(container, rows)        draws nested rows
+// ---------------------------------------------------------------------------
+
+const agentRowRenderers = {};
+
+function agentRenderRow(row, ctx) {
+  const renderer = agentRowRenderers[row.type] || agentRowRenderers.generic;
+  try {
+    return renderer(row, ctx);
+  } catch (e) {
+    console.error('agent row ' + row.type, e);
+    return agentRowRenderers.generic(row, ctx);
+  }
+}
+
+// A collapsible row whose open state survives redraws.
+function agentDetails(className, ctx) {
+  const d = document.createElement('details');
+  d.className = className;
+  d.open = !!(ctx && ctx.isOpen && ctx.isOpen(ctx.key));
+  d.addEventListener('toggle', () => { if (ctx && ctx.setOpen) ctx.setOpen(ctx.key, d.open); });
+  return d;
+}
+
+agentRowRenderers.user = (row) => {
+  const item = row.item;
+  const node = el('div', 'agent-msg agent-user');
+  node.dataset.itemId = item.item_id;
+  const body = el('div', 'agent-msg-body');
+  body.appendChild(el('p', null, item.text || ''));
+  node.appendChild(body);
+  const images = Array.isArray(item.images) ? item.images.length : 0;
+  if (images) node.appendChild(el('div', 'agent-msg-meta', agentPlural(images, 'image', 'images')));
+  if (item.status === 'pending') node.appendChild(el('div', 'agent-msg-meta', 'Queued'));
+  else if (item.status === 'cancelled') node.appendChild(el('div', 'agent-msg-meta', 'Not sent'));
+  else if (item.delivery === 'steer') node.appendChild(el('div', 'agent-msg-meta', 'Sent while working'));
+  if (item.status === 'pending' || item.status === 'cancelled') node.classList.add('agent-msg-muted');
+  return node;
+};
+
+// The reply keeps its node while it streams, so finished blocks keep theirs.
+agentRowRenderers.assistant = (row, ctx) => {
+  let node = ctx && ctx.previous;
+  if (!node || !node.classList.contains('agent-assistant')) {
+    node = el('div', 'agent-msg agent-assistant');
+    node.appendChild(el('div', 'agent-msg-body agent-md'));
+  }
+  node.dataset.itemId = row.item.item_id;
+  node.classList.toggle('streaming', !!row.streaming);
+  agentRenderMarkdown(node.firstChild, row.item.text || '', !!row.streaming);
+  return node;
+};
+
+agentRowRenderers.reasoning = (row, ctx) => {
+  const item = row.item;
+  const label = row.live ? 'Thinking' : 'Thought';
+  const text = String(item.text || '').trim();
+  if (!text) {
+    const node = el('div', 'agent-row agent-reasoning' + (row.live ? ' live' : ''));
+    node.appendChild(el('span', 'agent-row-label', label));
+    return node;
+  }
+  const d = agentDetails('agent-row agent-reasoning' + (row.live ? ' live' : ''), ctx);
+  const sum = el('summary', 'agent-row-summary');
+  sum.appendChild(el('span', 'agent-row-label', label));
+  sum.appendChild(el('span', 'agent-row-preview', agentFirstLine(text)));
+  d.appendChild(sum);
+  d.appendChild(el('div', 'agent-reasoning-text', text));
+  return d;
+};
+
+function agentCallBody(item) {
+  const frag = document.createDocumentFragment();
+  const input = agentToolInputSummary(item);
+  if (input) frag.appendChild(el('div', 'agent-call-input', input));
+  if (item.output_text) {
+    const pre = el('pre', 'agent-call-output' + (agentToolState(item) === 'failed' ? ' error' : ''), item.output_text);
+    frag.appendChild(pre);
+    if (item.output_truncated) frag.appendChild(el('div', 'agent-call-note', 'Output cut short'));
+  }
+  return frag;
+}
+
+function agentStateChip(item) {
+  const text = agentToolStateLabel(item);
+  return text ? el('span', 'agent-chip agent-chip-' + agentToolState(item), text) : null;
+}
+
+// One call, in place: its label, and its input and output when opened.
+agentRowRenderers.tool = (row, ctx) => {
+  const item = row.item;
+  const state = agentToolState(item);
+  const d = agentDetails('agent-row agent-tool state-' + state + (row.live ? ' live' : ''), ctx);
+  d.dataset.itemId = item.item_id;
+  const sum = el('summary', 'agent-row-summary');
+  sum.appendChild(el('span', 'agent-row-label', agentToolLabel(item)));
+  const chip = agentStateChip(item);
+  if (chip) sum.appendChild(chip);
+  d.appendChild(sum);
+  const body = el('div', 'agent-row-body');
+  body.appendChild(agentCallBody(item));
+  d.appendChild(body);
+  return d;
+};
+
+// One call inside an open group: its name, input, state and output.
+agentRowRenderers.call = (row) => {
+  const item = row.item;
+  const node = el('div', 'agent-call state-' + agentToolState(item) + (row.live ? ' live' : ''));
+  node.dataset.itemId = item.item_id;
+  const head = el('div', 'agent-call-head');
+  head.appendChild(el('span', 'agent-call-name', item.tool_name || 'Tool'));
+  head.appendChild(el('span', 'agent-call-label', agentToolLabel(item)));
+  const chip = agentStateChip(item);
+  if (chip) head.appendChild(chip);
+  node.appendChild(head);
+  node.appendChild(agentCallBody(item));
+  return node;
+};
+
+agentRowRenderers['tool-group'] = (row, ctx) => {
+  const d = agentDetails('agent-row agent-group' + (row.live ? ' live' : '') + (row.failed ? ' failed' : ''), ctx);
+  const sum = el('summary', 'agent-row-summary');
+  sum.appendChild(el('span', 'agent-row-label', row.header));
+  sum.appendChild(el('span', 'agent-row-count', String(row.items.length)));
+  if (row.failed) sum.appendChild(el('span', 'agent-chip agent-chip-failed', 'Failed'));
+  d.appendChild(sum);
+  const body = el('div', 'agent-row-body agent-group-body');
+  d.appendChild(body);
+  d.__agentBody = body;
+  return d;
+};
+
+agentRowRenderers.fold = (row, ctx) => {
+  const d = agentDetails('agent-fold' + (row.interrupted ? ' interrupted' : ''), ctx);
+  const sum = el('summary', 'agent-fold-summary');
+  sum.appendChild(el('span', 'agent-fold-label', row.label));
+  d.appendChild(sum);
+  const body = el('div', 'agent-fold-body');
+  d.appendChild(body);
+  d.__agentBody = body;
+  return d;
+};
+
+agentRowRenderers['turn-error'] = (row) => {
+  const f = (row.turn && row.turn.failure) || {};
+  return el('div', 'agent-row agent-turn-error', 'Failed: ' + (f.message || 'the turn ended in an error'));
+};
+
+agentRowRenderers.todo = (row) => {
+  const todos = Array.isArray(row.item.todos) ? row.item.todos : [];
+  const done = todos.filter((t) => t && t.status === 'completed').length;
+  const node = el('div', 'agent-row agent-todo');
+  node.appendChild(el('span', 'agent-row-label', 'Task list'));
+  node.appendChild(el('span', 'agent-row-preview', done + ' of ' + todos.length + ' done'));
+  return node;
+};
+
+agentRowRenderers.notice = (row) => {
+  const item = row.item;
+  return el('div', 'agent-notice' + (item.level ? ' level-' + item.level : ''), item.text || item.code || 'Notice');
+};
+
+agentRowRenderers['thinking-live'] = (row) => {
+  const node = el('div', 'agent-row agent-thinking-live' + (row.shimmer ? ' shimmer' : ''));
+  node.appendChild(el('span', 'agent-row-label', 'Thinking'));
+  return node;
+};
+
+// The timer's text is written by agent-view.js's shared tick, never by a redraw.
+agentRowRenderers.working = (row) => {
+  const node = el('div', 'agent-working');
+  node.appendChild(el('span', 'agent-working-dot'));
+  if (!row.since) { node.appendChild(el('span', null, 'Working…')); return node; }
+  const label = el('span', null, 'Working for ');
+  const t = el('span', 'agent-timer', agentFormatDuration(Date.now() - (agentTime(row.since) || Date.now())));
+  t.dataset.since = row.since;
+  label.appendChild(t);
+  node.appendChild(label);
+  return node;
+};
+
+// Anything else, including item kinds this build doesn't know: one line.
+agentRowRenderers.generic = (row) => {
+  const item = row.item || {};
+  const node = el('div', 'agent-row agent-generic');
+  let label = item.kind ? String(item.kind).replace(/_/g, ' ') : row.type;
+  if (item.kind === 'tool_call') label = agentToolLabel(item);
+  if (item.parent_item_id) label = 'Subagent · ' + label;
+  node.appendChild(el('span', 'agent-row-label', label));
+  const preview = agentFirstLine(item.text);
+  if (preview) node.appendChild(el('span', 'agent-row-preview', preview));
+  return node;
+};

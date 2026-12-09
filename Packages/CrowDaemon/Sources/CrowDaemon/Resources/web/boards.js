@@ -14,6 +14,8 @@ function selectBoard(key) {
   if (typeof stopChatSpeech === 'function') stopChatSpeech();
   // …and drop any Chat Follow switch still waiting (#1507).
   if (typeof cancelChatFollow === 'function') cancelChatFollow();
+  // …and close an open SDK session's subscription (crow#1626).
+  if (typeof leaveAgentView === 'function') leaveAgentView();
   // Leaving a board (or re-entering) drops any stale selection on it.
   ticketSelectionMode = false;
   selectedIssueIDs.clear();

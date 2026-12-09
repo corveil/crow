@@ -1,0 +1,272 @@
+/* SDK session view (crow#1626, agent-view.js + agent-timeline.js). Replaces
+   #tabbar + #terminal-wrap while #app has .agent-active. #agent-log is a plain
+   overflow container, so scrolling is the browser's own: momentum and touch
+   included, even though coarse pointers set touch-action: none on html/body. */
+
+#agent-view { display: none; }
+#app.agent-active #tabbar,
+#app.agent-active #terminal-wrap,
+#app.agent-active #chat-view { display: none; }
+#app.agent-active #agent-view {
+  display: flex; flex-direction: column;
+  flex: 1; min-height: 0; position: relative;
+  background: var(--bg-deep);
+}
+#app.board-active #agent-view,
+#app:not(.has-selection) #agent-view { display: none; }
+
+#agent-log {
+  flex: 1; min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding: 16px 16px 8px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.agent-placeholder {
+  align-self: center; margin-top: 24px;
+  font-size: 13px; color: var(--text-muted);
+}
+
+/* ---- Messages ---- */
+.agent-msg {
+  max-width: min(760px, calc(100% - 48px));
+  padding: 8px 12px;
+  border-radius: 14px;
+  line-height: 1.45;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.agent-user {
+  align-self: flex-end;
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  border-bottom-right-radius: 4px;
+}
+.agent-user .agent-msg-body p { margin: 0; white-space: pre-wrap; }
+.agent-msg-muted { opacity: 0.65; }
+.agent-msg-meta { margin-top: 4px; font-size: 11px; color: var(--text-muted); text-align: right; }
+.agent-assistant {
+  align-self: flex-start;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-bottom-left-radius: 4px;
+}
+/* A streaming reply ends in a blinking caret. */
+.agent-assistant.streaming .agent-md::after {
+  content: '▍'; margin-left: 1px; color: var(--accent);
+  animation: agent-caret 1s steps(2, start) infinite;
+}
+@keyframes agent-caret { to { visibility: hidden; } }
+
+/* markdown-it output; each streamed block is a .agent-md-block. */
+.agent-md p, .agent-md ul, .agent-md ol, .agent-md pre,
+.agent-md blockquote, .agent-md table { margin: 0 0 8px; }
+.agent-md > :last-child,
+.agent-md > .agent-md-block:last-child > :last-child { margin-bottom: 0; }
+.agent-md .agent-md-plain { white-space: pre-wrap; }
+.agent-md h1, .agent-md h2, .agent-md h3, .agent-md h4, .agent-md h5, .agent-md h6 {
+  margin: 12px 0 6px; font-size: 14px; font-weight: 700; color: var(--text-primary);
+}
+.agent-md h1 { font-size: 16px; }
+.agent-md h2 { font-size: 15px; }
+.agent-md > :first-child,
+.agent-md > .agent-md-block:first-child > :first-child { margin-top: 0; }
+.agent-md ul, .agent-md ol { padding-left: 20px; }
+.agent-md li + li { margin-top: 2px; }
+.agent-md code {
+  font-family: var(--font-mono); font-size: 12.5px;
+  background: var(--badge-wash); border-radius: 4px; padding: 0 4px;
+}
+.agent-md pre {
+  font-family: var(--font-mono); font-size: 12px;
+  background: var(--term-bg); color: var(--term-fg);
+  border-radius: 6px; padding: 8px 10px;
+  overflow-x: auto; white-space: pre;
+}
+.agent-md pre code { background: none; padding: 0; font-size: inherit; }
+.agent-md blockquote {
+  border-left: 3px solid var(--border-strong); padding-left: 10px; color: var(--text-secondary);
+}
+.agent-md table { border-collapse: collapse; display: block; overflow-x: auto; }
+.agent-md th, .agent-md td { border: 1px solid var(--border-subtle); padding: 3px 8px; }
+.agent-md a { color: var(--accent); }
+
+/* ---- Work rows: thinking, tools, groups ---- */
+.agent-row {
+  align-self: flex-start;
+  max-width: min(760px, 100%);
+  font-size: 12.5px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+.agent-row > summary, div.agent-row {
+  display: flex; gap: 8px; align-items: center;
+  padding: 3px 8px; border-radius: 6px; min-width: 0;
+}
+.agent-row > summary {
+  cursor: pointer; list-style: none;
+  border: 1px dashed var(--border-subtle);
+}
+.agent-row > summary::-webkit-details-marker { display: none; }
+.agent-row > summary::before { content: '▸'; font-size: 10px; flex-shrink: 0; }
+.agent-row[open] > summary::before { content: '▾'; }
+.agent-row-label { color: var(--text-secondary); font-weight: 600; flex-shrink: 0; }
+.agent-row-preview {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+.agent-row-count {
+  font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--badge-wash);
+}
+.agent-row-body { padding: 6px 4px 2px 18px; }
+.agent-chip {
+  font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 8px;
+  background: var(--badge-wash); color: var(--text-secondary); flex-shrink: 0;
+}
+.agent-chip-failed { color: var(--red); }
+.agent-chip-declined, .agent-chip-stopped { color: var(--orange); }
+.agent-row.failed > summary, .agent-row.state-failed > summary { border-color: var(--red); }
+.agent-row.state-failed .agent-row-label { color: var(--red); }
+.agent-row.live > summary { border-style: solid; border-color: var(--accent-line); }
+.agent-row.live .agent-row-label { color: var(--accent); }
+.agent-reasoning-text {
+  padding: 6px 4px 2px 18px; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-style: italic; color: var(--text-muted);
+}
+.agent-group-body { display: flex; flex-direction: column; gap: 8px; }
+.agent-group-body > .agent-row { max-width: 100%; }
+.agent-call-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+.agent-call-name { color: var(--text-secondary); font-weight: 600; font-family: var(--font-mono); }
+.agent-call-label { color: var(--text-muted); }
+.agent-call.state-failed .agent-call-name { color: var(--red); }
+.agent-call-input {
+  font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary);
+  overflow-wrap: anywhere; margin-top: 2px;
+}
+.agent-call-output {
+  font-family: var(--font-mono); font-size: 12px;
+  background: var(--term-bg); color: var(--term-fg);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px; padding: 8px 10px; margin: 6px 0 0;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 320px; overflow: auto;
+}
+.agent-call-output.error { color: var(--red); }
+.agent-call-note { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+.agent-todo, .agent-generic { font-size: 12px; }
+.agent-turn-error { color: var(--red); }
+.agent-notice {
+  align-self: center;
+  font-size: 11px; color: var(--text-muted);
+  padding: 2px 10px; border-radius: 10px; background: var(--badge-wash);
+  max-width: 92%; overflow-wrap: anywhere;
+}
+.agent-notice.level-warning { color: var(--orange); }
+.agent-notice.level-error { color: var(--red); }
+
+/* The live "Thinking" row shimmers, except while an approval is pending. */
+.agent-thinking-live .agent-row-label { color: var(--text-muted); }
+.agent-thinking-live.shimmer .agent-row-label {
+  background: linear-gradient(90deg, var(--text-muted) 0%, var(--text-primary) 50%, var(--text-muted) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: agent-shimmer 1.6s linear infinite;
+}
+@keyframes agent-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .agent-thinking-live.shimmer .agent-row-label { animation: none; color: var(--text-secondary); background: none; }
+  .agent-assistant.streaming .agent-md::after, .agent-working-dot { animation: none; }
+}
+
+/* ---- Folds: a finished run's work ---- */
+.agent-fold { align-self: stretch; font-size: 12.5px; color: var(--text-muted); }
+.agent-fold > summary {
+  display: flex; align-items: center; gap: 8px;
+  cursor: pointer; list-style: none; padding: 2px 0;
+}
+.agent-fold > summary::-webkit-details-marker { display: none; }
+.agent-fold > summary::before { content: '▸'; font-size: 10px; }
+.agent-fold[open] > summary::before { content: '▾'; }
+.agent-fold > summary::after {
+  content: ''; flex: 1; height: 1px; background: var(--border-subtle);
+}
+.agent-fold.interrupted .agent-fold-label { color: var(--orange); }
+.agent-fold-body {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 6px 0 4px 12px; margin-left: 4px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+/* ---- Working timer and the status line ---- */
+.agent-working {
+  align-self: flex-start;
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12.5px; color: var(--accent);
+}
+.agent-working-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex-shrink: 0;
+  animation: agent-pulse 1.2s ease-in-out infinite;
+}
+@keyframes agent-pulse { 50% { opacity: 0.35; } }
+.agent-timer { font-variant-numeric: tabular-nums; }
+.agent-status {
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 16px; min-height: 0;
+  font-size: 12.5px; color: var(--accent);
+  white-space: nowrap; overflow: hidden;
+}
+.agent-status.active { padding: 4px 16px; border-top: 1px solid var(--border-subtle); }
+.agent-status-doing { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.agent-status-sep { color: var(--text-muted); }
+.agent-send-error {
+  padding: 4px 16px; font-size: 12px; color: var(--red);
+  border-top: 1px solid var(--border-subtle); background: var(--bg-surface);
+}
+.agent-send-error[hidden] { display: none; }
+
+.agent-jump {
+  position: absolute; right: 16px; bottom: 76px; z-index: 2;
+  background: var(--bg-elev); color: var(--text-primary);
+  border: 1px solid var(--border-strong); border-radius: 16px;
+  padding: 4px 12px; font: inherit; font-size: 12px; cursor: pointer;
+  box-shadow: var(--shadow-raised);
+}
+.agent-jump[hidden] { display: none; }
+
+/* ---- Composer ---- */
+.agent-composer {
+  display: flex; gap: 8px; align-items: flex-end;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+#agent-input {
+  flex: 1; min-width: 0; resize: none;
+  font: inherit; font-size: 16px; /* ≥16px: iOS won't zoom the page on focus */
+  line-height: 1.35;
+  color: var(--text-primary); background: var(--bg-deep);
+  border: 1px solid var(--border-subtle); border-radius: 10px;
+  padding: 8px 10px; max-height: 160px;
+}
+#agent-input:focus { outline: none; border-color: var(--accent-line); }
+.agent-send {
+  font: inherit; font-size: 14px; font-weight: 600;
+  background: var(--accent-fill); color: var(--on-accent);
+  border: 0; border-radius: 10px; padding: 8px 14px; cursor: pointer;
+}
+.agent-send:disabled { opacity: 0.5; cursor: default; }
+
+/* ---- Phone: one pane, touch targets, the hamburger ---- */
+@media (max-width: 720px) {
+  #agent-log { padding: 12px 12px 8px; }
+  .agent-msg { max-width: 96%; }
+  .agent-row { max-width: 100%; }
+}
+@media (max-width: 720px), (pointer: coarse) {
+  /* Fold and group toggles are finger-sized. */
+  .agent-row > summary, .agent-fold > summary { min-height: 44px; }
+  .agent-send { min-height: 44px; padding: 10px 16px; }
+  .agent-jump { bottom: 84px; padding: 8px 14px; }
+}
