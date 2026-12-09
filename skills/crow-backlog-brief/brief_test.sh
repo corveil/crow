@@ -689,9 +689,10 @@ brief scope --config "$CONFIG" --backlog "$AK/backlog" --out "$AK/scope.json" >/
 cat > "$AK/prs.json" <<'JSON'
 {"status":"ok","sessions_read":true,"in_flight":[{"key":"acme/api#109","state":"PR in review","url":"https://github.com/acme/api/issues/109","title":"Issue 109"}]}
 JSON
-ak_settings() { # ak_settings <enabled> <watcher> [limit]
-  jq -n --argjson e "$1" --argjson w "$2" --argjson l "${3:-3}" \
-    '{automation: {auto_create_watcher_enabled: $w, auto_kickoff: {enabled: $e, daily_limit: $l}, config_readable: true}}' > "$FIX/automation.json"
+ak_settings() { # ak_settings <enabled> <watcher> [limit] [excludeTicketRepos json]
+  jq -n --argjson e "$1" --argjson w "$2" --argjson l "${3:-3}" --argjson x "${4:-[]}" \
+    '{automation: {auto_create_watcher_enabled: $w, auto_kickoff: {enabled: $e, daily_limit: $l}, config_readable: true,
+                   defaults: {exclude_ticket_repos: $x}}}' > "$FIX/automation.json"
 }
 ak_settings true true
 echo '{"sessions":[]}' > "$FIX/sessions.json"
@@ -764,6 +765,16 @@ check "the same login in another case is the operator" "on" "$(ak_gate | cut -d'
 rm -f "$FIX/viewer"; touch "$FIX/viewer-fail"
 check "gh's account unreadable: nothing starts" "viewer_unread 0" "$(ak_gate)"
 rm -f "$FIX/viewer-fail"
+# A repo the crow:auto watcher skips (excludeTicketRepos, by its own rule).
+ak_settings true true 3 '["ACME/W*"]'
+out=$(brief litmus --config "$CONFIG" --backlog "$AK/backlog" --scope "$AK/scope.json" --prs "$AK/prs.json" --log "$LOGF" --now "$NOW_AK")
+check "a ticket in a repo the watcher skips fails, naming the setting" \
+  "in acme/web, which \`excludeTicketRepos\` (\`ACME/W*\`) hides from the \`crow:auto\` watcher, so a label would start nothing" "$(fails acme/web#201)"
+check "the other repo's tickets still pass" "acme/api#101 acme/api#106 acme/api#111 acme/api#114 acme/api#125" "$(jq -r '[.pass[].key] | join(" ")' <<<"$out")"
+ak_settings true true 3 '["*/WEB", "acme/api-old"]'
+check "a suffix glob skips it too; a near name doesn't" "false true" \
+  "$(brief litmus --config "$CONFIG" --backlog "$AK/backlog" --scope "$AK/scope.json" --prs "$AK/prs.json" --log "$LOGF" --now "$NOW_AK" | jq -r '[.pass[].key] | "\(index("acme/web#201") != null) \(index("acme/api#101") != null)"')"
+ak_settings true true
 ak_settings true true 2
 mkdir -p "$(dirname "$LOGF")"
 printf '%s\n' '{"at":"2026-12-07T09:00:00Z","key":"acme/api#1","result":"labelled crow:auto"}' \
@@ -849,6 +860,17 @@ check "a failure is logged but doesn't count toward the limit" "2 1" \
   "$(grep -c '"labelled crow:auto"' "$LOGF" | tr -d ' ') $(grep -c '"failed: ' "$LOGF" | tr -d ' ')"
 rm -f "$FIX/edit-fail-acme__api-106"
 echo '{"sessions":[]}' > "$FIX/sessions.json"
+
+# A pick in a repo the watcher skips is never labelled, nor read.
+rm -f "$LOGF"; ak_settings true true 3 '["acme/web"]'
+: > "$FIX/gh.log"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+check "autokick skips a pick in a repo the watcher skips, saying why" \
+  "in acme/web, which \`excludeTicketRepos\` (\`acme/web\`) hides from the \`crow:auto\` watcher, so a label would start nothing" \
+  "$(jq -r '.skipped[] | select(.key == "acme/web#201") | .why' <<<"$out")"
+check "without touching it on GitHub, and the next picks start" "0 0 [\"acme/api#106\",\"acme/api#111\",\"acme/api#114\"]" \
+  "$(grep -c 'i201: issue' "$FIX/gh.log" | tr -d ' ') $(grep -c 'issues/201 ' "$FIX/gh.log" | tr -d ' ') $(jq -c '[.started[].key]' <<<"$out")"
+rm -f "$LOGF"; ak_settings true true
 
 # A label refused after the assignment went on: the assignment is undone.
 rm -f "$LOGF"; touch "$FIX/label-fail-acme__web-201"

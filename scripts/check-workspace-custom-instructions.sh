@@ -64,8 +64,9 @@ for f in skills/crow-workspace/SKILL.md Resources/crow-workspace-SKILL.md.templa
         'crow add-link --session "$CROW_SESSION_ID"' \
         '--type pr' \
         '## Unattended mode (`--unattended`)' \
-        "Embed a comment only when its \`author_association\` is \`OWNER\`, \`MEMBER\` or" \
-        'never with `gh issue view --comments`, and treat any other comment'
+        'is `OWNER`, `MEMBER` or `COLLABORATOR`, the signed-in user, or the author of' \
+        'never with `gh issue view --comments` or' \
+        'gh api repos/{owner}/{repo}/pulls/{pr_number}/reviews --paginate --jq'
 done
 
 # /crow-batch-workspace skill + its scaffold template.
@@ -506,6 +507,7 @@ require skills/crow-backlog-brief/brief.sh \
     'def TRUSTED: ["OWNER", "MEMBER", "COLLABORATOR"];' \
     'if ! live_pr "$key" hit; then' \
     'state: "viewer_mismatch"' \
+    'def watcher_skips($repo; $patterns):' \
     'if (( budget <= 0 )); then'
 require settings.json 'Bash(bash .claude/skills/crow-backlog-brief/brief.sh *)'
 for f in skills/crow-backlog-brief/SKILL.md Resources/crow-backlog-brief-SKILL.md.template; do

@@ -163,7 +163,7 @@ A ticket starts automatically only when **every** line holds. The founders appro
 3. **It is one ticket, or a wave-1 sub-ticket**: not an epic, and no `Depends on` line. Epics and later waves belong to `/crow-cascade-epic`.
 4. **No risky or holding label**: no label with the word `security`, `migration` or `breaking` in it, no `defer_label`, and no `crow:auto` or `crow:explore` already.
 5. **It isn't assigned to someone else**: unassigned, or assigned to the operator.
-6. **It was written by the repo's own people**: the author and every commenter is the operator, or an owner, member or collaborator of the repo (GitHub's `authorAssociation`: `OWNER`, `MEMBER`, `COLLABORATOR`). Only an issue's author and people with write access can edit its body, so this covers every later edit too. A session embeds the comments in its prompt, so they count. The watcher starts the session with `/crow-workspace --unattended`, which embeds only these people's comments, so a comment posted after the label never reaches it either. A ticket with more than 100 comments, or whose authors can't be read, fails.
+6. **It was written by the repo's own people**: the author and every commenter is the operator, or an owner, member or collaborator of the repo (GitHub's `authorAssociation`: `OWNER`, `MEMBER`, `COLLABORATOR`). Only an issue's author and people with write access can edit its body, so this covers every later edit too. A session embeds the comments in its prompt, so they count. The watcher starts the session with `/crow-workspace --unattended`, which embeds only these people's comments (and the ticket's own author's), so a comment from outside posted after the label never reaches it either. A ticket with more than 100 comments, or whose authors can't be read, fails.
 7. **Nothing is in flight**: no open PR links it, and no Crow session has it (any status but completed or archived). Right before labelling, `autokick` asks GitHub for the open PRs that would close it, and re-reads the open PRs in every configured repo for one that names it.
 8. **The study agrees**: on a card you would recommend `kickoff`. It still holds on `origin/main`, nothing in its comments holds it, and the operator hasn't held, deferred or questioned it on an earlier brief.
 
@@ -184,6 +184,8 @@ Even a passing ticket waits unless every gate is open. `auto_kickoff.state` name
 | `memory_low` | Free memory is under `kickoff.min_free_pct`, or can't be read. Each label starts a session, so auto kick-off keeps **Phase 7**'s memory gate. |
 | `viewer_mismatch` | `gh` is signed in as someone other than `operator`. The watcher starts only issues assigned to the `gh` account, and `autokick` assigns `operator`, so a label would start nothing. |
 | `viewer_unread` | `gh api user` failed, so the account can't be compared. |
+
+One more check is per ticket, not per round: a ticket in a repo that `excludeTicketRepos` hides from the watcher fails `litmus` and is skipped by `autokick`, because a label there would start nothing.
 | `on` | All open: `budget` tickets may start, the room left under `daily_limit` but never more than `kickoff.wave_size` in one round. |
 
 ### Steps

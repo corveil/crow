@@ -1392,6 +1392,17 @@ def section($h):
   | if $s == null then null
     else $ls[$s + 1:] | ([ .[] | test("^##[ \\t]") ] | index(true)) as $e
          | (if $e == null then . else .[:$e] end) | join("\n") end;
+# The first excludeTicketRepos pattern that hides a repo from the crow:auto
+# watcher, by the watcher'"'"'s own rule (repoMatchesPatterns, CrowCore): case
+# folded, an exact name, or one `*` with a prefix and a suffix. null if none.
+def watcher_skips($repo; $patterns):
+  ($repo | ascii_downcase) as $r
+  | [ ($patterns // [])[] | select(type == "string") | . as $orig | ascii_downcase | split("*") as $parts
+      | select(if ($parts | length) > 1 then ($r | startswith($parts[0])) and ($r | endswith($parts[1:] | join("*")))
+               else $r == $parts[0] end)
+      | $orig ] | .[0];
+def skips_reason($repo; $pattern):
+  "in \($repo), which `excludeTicketRepos` (`\($pattern)`) hides from the `crow:auto` watcher, so a label would start nothing";
 def litmus:
   .issue as $i
   | ($i.labels | names("name")) as $labels
@@ -1468,9 +1479,10 @@ automation_settings() { # automation_settings <var>
       | {read: (.config_readable != false),
          enabled: (.auto_kickoff.enabled == true),
          watcher: (.auto_create_watcher_enabled == true),
-         daily_limit: ((.auto_kickoff.daily_limit // 3) | if type == "number" then ([([., 1] | max), 25] | min | floor) else 3 end)}' <<<"$__as")
+         daily_limit: ((.auto_kickoff.daily_limit // 3) | if type == "number" then ([([., 1] | max), 25] | min | floor) else 3 end),
+         exclude_ticket_repos: ((.defaults.exclude_ticket_repos // []) | if type == "array" then map(select(type == "string")) else [] end)}' <<<"$__as")
   else
-    __as='{"read":false,"enabled":false,"watcher":false,"daily_limit":0}'
+    __as='{"read":false,"enabled":false,"watcher":false,"daily_limit":0,"exclude_ticket_repos":[]}'
   fi
   printf -v "$1" '%s' "$__as"
 }
@@ -1494,6 +1506,7 @@ $s.daily_limit as $lim | $log.used_24h as $used
    elif ($mem.ok | not) then {state: "memory_low", message: "Only \($mem.free_pct)% of memory is free, under the \($mem.min_free)% floor (`kickoff.min_free_pct`), so nothing was labelled: each label starts a session."}
    else {state: "on", message: "Auto kick-off is on: up to \($lim) tickets in any 24 hours, \($used) used so far, at most \($wave) in one round."} end) as $st
 | $st + {enabled: $s.enabled, watcher: $s.watcher, daily_limit: $lim, used_24h: $used, round_cap: $wave,
+         exclude_ticket_repos: ($s.exclude_ticket_repos // []),
          budget: (if $st.state == "on" then ([$lim - $used, $wave] | min) else 0 end)}
 '
 
@@ -1553,6 +1566,9 @@ LITMUS_FILTER='
 | [ $units[] | . as $u | $issues[$u.key] as $i | select($i != null)
     | ($u.key | ascii_downcase) as $k
     | ({issue: $i, is_epic: $u.is_epic, parent: $u.parent, flight: ($flight[$k] // $live[$k]), operator: $cfg.operator, defer_label: $cfg.defer_label} | litmus)
+    | ($u.key | sub("#[0-9]+$"; "")) as $repo
+    | watcher_skips($repo; $gate.exclude_ticket_repos) as $skip
+    | (if $skip == null then . else .pass = false | .failed += [skips_reason($repo; $skip)] end)
       + {key: $u.key, url: ($i.url // null), title: ($i.title // ""), parent: $u.parent, created: ($i.createdAt // "")} ] as $rows
 | ([ $rows[] | select(.pass) ] | sort_by([.created, .key]) | map(del(.failed, .pass))) as $pass
 | ([ $rows[] | select(.pass | not) ] | map({key, url, title, failed})) as $fail
@@ -1704,7 +1720,7 @@ cmd_autokick() {
   ctx=$(jq -cn --argjson cfg "$CONFIG_JSON" --slurpfile scope "$SCOPE" --slurpfile prs "$PRS" --slurpfile sessions "$sessions" \
         --slurpfile picks "$PICKS" "$JQ_LIB$LIVE_SESSIONS_LIB$AUTOKICK_CTX" 2>&1) || die "autokick" "pick filter failed: $ctx"
 
-  local state budget left24 started=0 operator row key url repo fresh verdict err assigned line closing hit
+  local state budget left24 started=0 operator row key url repo fresh verdict err assigned line closing hit skip
   state=$(jq -r .state <<<"$gate"); budget=$(jq -r .budget <<<"$gate")
   left24=$(jq -r '.daily_limit - .used_24h' <<<"$gate")
   operator=$(jq -r .operator <<<"$CONFIG_JSON")
@@ -1734,6 +1750,11 @@ cmd_autokick() {
       note skipped "$row" "already started automatically: it is in the log"; continue
     fi
     if ! jq_true '.in_scope' <<<"$row" || [[ -z "$url" ]]; then note skipped "$row" "not in this round's scope"; continue; fi
+    # A repo the watcher skips: a label there would start nothing.
+    # shellcheck disable=SC2016  # jq's
+    skip=$(jq -r --arg repo "$repo" "$JQ_LIB$LITMUS_LIB"'watcher_skips($repo; .exclude_ticket_repos) as $p
+             | if $p == null then "" else skips_reason($repo; $p) end' <<<"$gate")
+    if [[ -n "$skip" ]]; then note skipped "$row" "$skip"; continue; fi
     if (( budget <= 0 )); then
       if (( started >= left24 )); then
         note held "$row" "the limit of $(jq -r .daily_limit <<<"$gate") in 24 hours is used up"
