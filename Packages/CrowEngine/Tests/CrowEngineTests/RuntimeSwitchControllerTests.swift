@@ -495,6 +495,26 @@ struct RuntimeSwitchControllerTests {
         #expect(f.log.all == ["destroy Claude Code", "kill 301", "start"])
     }
 
+    /// What the switch kills is the pane's process tree as it stands when the
+    /// windows close. A job the agent detached earlier (`nohup … &` from a
+    /// shell that has since exited) belongs to launchd by then, so the switch
+    /// neither waits for it nor kills it; a child still under the agent is
+    /// waited for and, if it outlives the wait, killed.
+    @Test func aJobAlreadyDetachedFromThePaneIsLeftRunning() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        addTerminals(f, panePID: 320)
+        f.world.add(320, exitsAt: 0.2)               // the pane's claude
+        f.world.add(321, parent: 1, exitsAt: nil)    // a dev server it detached
+        f.world.add(322, parent: 320, exitsAt: nil)  // a tool still under it
+
+        _ = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+
+        #expect(f.world.killed.map(\.pid) == [322])
+        #expect(f.world.anyAlive([321]))
+        #expect(!f.log.all.contains("kill 321"))
+    }
+
     /// A pid the kernel hands to another process after ours exited is
     /// neither waited for nor signalled.
     @Test func aReusedPidIsNeitherWaitedForNorKilled() async throws {
@@ -829,6 +849,45 @@ struct RuntimeSwitchControllerTests {
         #expect(!f.log.all.contains("open"))
     }
 
+    // MARK: - No terminal agent beside the runner
+
+    /// After a switch to the SDK the session has no agent terminal, and the
+    /// web's empty pane used to offer "Relaunch agent". A relaunch would run
+    /// `claude --resume <id>` beside the runner, on the same transcript.
+    @Test func relaunchIsRefusedForASessionOnTheSDKRuntime() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        addTerminals(f, panePID: 700)
+        f.world.add(700, exitsAt: 0.5)
+        _ = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        #expect(f.managed.isEmpty)
+        let opened = f.log.all.filter { $0 == "open" }.count
+
+        do {
+            _ = try f.service.relaunchSessionAgent(sessionID: f.session.id, devRoot: f.root.path)
+            Issue.record("relaunch-agent opened a terminal agent beside the SDK runner")
+        } catch let RPCError.invalidParams(message) {
+            #expect(message.contains("runs on the SDK runtime"))
+            #expect(message.contains("crow start-agent --session \(f.session.id.uuidString)"))
+            #expect(message.contains("crow set-runtime --session \(f.session.id.uuidString) terminal"))
+        }
+        #expect(f.managed.isEmpty)
+        #expect(f.log.all.filter { $0 == "open" }.count == opened)
+        #expect(f.appState.autoLaunchTerminals.isEmpty)
+        #expect(f.appState.terminalReadiness.isEmpty)
+        #expect(f.current.agentRuntime == .sdk)
+    }
+
+    /// The control: the same fixture relaunches a terminal session, so the
+    /// refusal above is the runtime's doing.
+    @Test func relaunchStillOpensATerminalForATerminalSession() throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        let id = try f.service.relaunchSessionAgent(sessionID: f.session.id, devRoot: f.root.path)
+        #expect(f.managed.map(\.id) == [id])
+        #expect(f.log.all.contains("open"))
+    }
+
     // MARK: - Crash-loop fallback (#1618)
 
     @Test func theFallbackEndsWithOneManagedTerminalResumingById() async throws {
@@ -950,6 +1009,11 @@ struct RuntimeSwitchControllerTests {
         #expect(f.managed.isEmpty)
         #expect(f.host.problems.count == 1)
         #expect(f.host.problems.first?.1.contains("crow relaunch-agent --session \(f.session.id.uuidString)") == true)
+
+        // The advice works: the session is on the terminal runtime now.
+        f.host.tmuxUp = true
+        _ = try f.service.relaunchSessionAgent(sessionID: f.session.id, devRoot: f.root.path)
+        #expect(f.managed.count == 1)
     }
 
     @Test func flagOnLeavesSDKSessionsAlone() async throws {

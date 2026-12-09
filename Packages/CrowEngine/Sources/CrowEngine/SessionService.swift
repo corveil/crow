@@ -473,15 +473,31 @@ public final class SessionService {
 
     // MARK: - Terminal Tab Management
 
+    /// A session on the SDK runtime runs its agent in the SDK runner, so no
+    /// terminal may start a second one on the same conversation (crow#1624).
+    /// It mirrors the supervisor, which won't start a runner beside a live
+    /// terminal agent. Only `set-runtime` (and the paths that use it: the
+    /// crash fallback, the flag-off move, a handoff) brings a session back to
+    /// a terminal, and each stops the runner and sets the runtime first.
+    func refuseTerminalAgentOnSDKRuntime(_ session: Session) throws {
+        guard session.agentRuntime == .sdk else { return }
+        let id = session.id.uuidString
+        throw RPCError.invalidParams(
+            "Session \(session.name) runs on the SDK runtime, so its agent runs in the SDK runner, not a terminal. "
+                + "A session runs one agent: start it with crow start-agent --session \(id), "
+                + "or move it to a terminal with crow set-runtime --session \(id) terminal.")
+    }
+
     /// Open a managed agent terminal for a session whose tmux window was pruned
     /// away (CROW-1295) and arm the recovered-terminal launch path, so
     /// `.shellReady` runs `launchAgent` → `autoLaunchCommand` (resume /
     /// `--continue`) instead of re-pasting the original first-launch command.
     ///
-    /// Refuses a Manager (`restart-manager` owns that window), a session that
-    /// already has a managed terminal, and a session that is not ready to
-    /// launch. A failed tmux register leaves no window-less row behind — that
-    /// row is what made the pane stay on the previous session.
+    /// Refuses a Manager (`restart-manager` owns that window), a session on
+    /// the SDK runtime, a session that already has a managed terminal, and a
+    /// session that is not ready to launch. A failed tmux register leaves no
+    /// window-less row behind — that row is what made the pane stay on the
+    /// previous session.
     @discardableResult
     public func relaunchSessionAgent(sessionID: UUID, devRoot: String) throws -> UUID {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
@@ -490,6 +506,7 @@ public final class SessionService {
         guard !session.isManager else {
             throw RPCError.invalidParams("manager sessions relaunch via restart-manager")
         }
+        try refuseTerminalAgentOnSDKRuntime(session)
         if appState.terminals(for: sessionID).contains(where: \.isManaged) {
             throw RPCError.invalidParams("session already has a managed terminal")
         }

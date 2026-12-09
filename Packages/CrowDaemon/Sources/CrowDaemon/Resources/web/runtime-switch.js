@@ -112,7 +112,12 @@ async function refreshAfterRuntimeSwitch(sessionId) {
 }
 
 function repaintRuntimeHeader(sessionId) {
-  if (selectedId !== sessionId || typeof renderHeader !== 'function') return;
+  if (selectedId !== sessionId) return;
   const s = sessions.find((x) => x.id === sessionId);
-  if (s) renderHeader(s);
+  if (s && typeof renderHeader === 'function') renderHeader(s);
+  // An SDK session with no terminal offers the same switch in its empty pane
+  // (session-tabs.js); repaint it so its button follows the switch.
+  if (typeof terminalDetached !== 'undefined' && terminalDetached && typeof showNoTerminalPane === 'function') {
+    showNoTerminalPane();
+  }
 }

@@ -44,6 +44,14 @@ func makeEngineTerminalHandlers(
             guard let idStr = params["session_id"]?.stringValue, let sessionID = UUID(uuidString: idStr) else {
                 throw RPCError.invalidParams("session_id required")
             }
+            // A managed terminal is where the terminal runtime runs the agent;
+            // an SDK session's runs in its runner (crow#1624). Shells are fine.
+            if params["managed"]?.boolValue == true {
+                try await MainActor.run {
+                    guard let session = capturedAppState.sessions.first(where: { $0.id == sessionID }) else { return }
+                    try capturedService.refuseTerminalAgentOnSDKRuntime(session)
+                }
+            }
             // cwd is optional (#639): the web UI's "+" add-terminal button
             // sends only session_id — it can't reliably know the worktree
             // path. Default to the session's primary worktree — mirroring

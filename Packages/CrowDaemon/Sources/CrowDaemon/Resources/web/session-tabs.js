@@ -88,6 +88,22 @@ let relaunchAgentSession = null;
 let noTerminalError = null;
 let noTerminalErrorSession = null;
 
+// crow#1624: an SDK session's agent runs in its runner, not a terminal.
+// Relaunching would start a second agent on the same conversation (crowd
+// refuses it), so its pane offers the switch back to a terminal instead.
+function noTerminalSessionOnSDK(s) {
+  return !!(s && s.kind !== 'manager' && s.agent_runtime === 'sdk');
+}
+
+function noTerminalAction() {
+  const sel = sessions.find((x) => x.id === selectedId);
+  if (noTerminalSessionOnSDK(sel)) {
+    if (typeof switchSessionRuntime === 'function') switchSessionRuntime(sel, 'terminal');
+    return;
+  }
+  relaunchSessionAgent();
+}
+
 function showNoTerminalPane() {
   terminalDetached = true;
   attachedWindow = null;
@@ -105,7 +121,7 @@ function showNoTerminalPane() {
     const sub = el('div', 'terminal-empty-sub', '');
     const btn = el('button', 'terminal-empty-relaunch', 'Relaunch agent');
     btn.type = 'button';
-    btn.onclick = () => { relaunchSessionAgent(); };
+    btn.onclick = () => { noTerminalAction(); };
     pane.appendChild(msg);
     pane.appendChild(sub);
     pane.appendChild(btn);
@@ -113,20 +129,23 @@ function showNoTerminalPane() {
   }
   const sel = sessions.find((x) => x.id === selectedId);
   const manager = !!(sel && sel.kind === 'manager');
+  const sdk = noTerminalSessionOnSDK(sel);
   const sub = pane.querySelector('.terminal-empty-sub');
   const btn = pane.querySelector('.terminal-empty-relaunch');
   const errorHere = noTerminalErrorSession === selectedId ? noTerminalError : null;
   const busyHere = relaunchAgentBusy && relaunchAgentSession === selectedId;
+  const switching = sdk && typeof runtimeSwitchBusy !== 'undefined' && runtimeSwitchBusy.has(sel.id);
   if (sub) {
-    sub.textContent = errorHere
-      || (manager
-        ? 'This Manager has no terminal attached.'
-        : "This session's agent window is gone. Relaunch to resume it.");
+    let text = "This session's agent window is gone. Relaunch to resume it.";
+    if (manager) text = 'This Manager has no terminal attached.';
+    else if (sdk) text = "This session runs on the SDK runtime, so its agent isn't in a terminal. Switch it to the terminal runtime to work with it here.";
+    sub.textContent = errorHere || text;
   }
   if (btn) {
     btn.hidden = manager;
-    btn.disabled = busyHere;
-    btn.textContent = busyHere ? 'Relaunching…' : 'Relaunch agent';
+    btn.disabled = busyHere || switching;
+    if (sdk) btn.textContent = switching ? 'Switching…' : 'Switch to terminal runtime';
+    else btn.textContent = busyHere ? 'Relaunching…' : 'Relaunch agent';
   }
 }
 
@@ -145,6 +164,7 @@ async function relaunchSessionAgent() {
   const sessionId = selectedId;
   const sel = sessions.find((x) => x.id === sessionId);
   if (sel && sel.kind === 'manager') return;
+  if (noTerminalSessionOnSDK(sel)) return;
   relaunchAgentBusy = true;
   relaunchAgentSession = sessionId;
   noTerminalError = null;

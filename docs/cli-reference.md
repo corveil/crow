@@ -359,7 +359,7 @@ crow set-runtime --session <uuid> terminal --force   # interrupt a running turn 
 `terminal_id` is present when the switch opened a terminal. Switching to the runtime the session already uses returns `"changed": false` and does nothing.
 
 - **SDK → terminal:** the runner stops (interrupted first with `--force`), and Crow returns once no process holds the transcript. A new managed terminal launches `claude --resume <id>` in the session's permission mode (the work-session default when none is stored). Shell tabs stay. A completed or archived session moves to the terminal runtime with no terminal opened, as the crash fallback and the flag-off move do; `crow relaunch-agent` starts one.
-- **Terminal → SDK:** Crow closes the managed agent terminals (Shell tabs stay), waits up to 8 seconds for the agent's processes to exit, kills any that are left, then starts the SDK runner resuming the same id. If tmux can't say what runs in an agent terminal, the switch is refused before anything closes, since Crow couldn't wait for that agent.
+- **Terminal → SDK:** Crow closes the managed agent terminals (Shell tabs stay), waits up to 8 seconds for the agent's processes to exit, kills any that are left, then starts the SDK runner resuming the same id. The processes are the pane's process tree when its window closes: a job the agent had already detached (`nohup … &` from a shell that has exited) isn't in it and keeps running. If tmux can't say what runs in an agent terminal, the switch is refused before anything closes, since Crow couldn't wait for that agent.
 - **If the SDK runner fails to start,** the session ends on the terminal runtime with a new terminal resuming the conversation, in the permission mode it had before, and the error says why. If that terminal can't be opened either, the error says to run `crow relaunch-agent --session <uuid>`.
 - **A switch can take up to about 45 seconds** when an agent won't exit or a runner won't answer; `crow` and the web wait 90 seconds for it.
 - **Refused, with nothing changed:**
@@ -368,6 +368,7 @@ crow set-runtime --session <uuid> terminal --force   # interrupt a running turn 
   - a completed or archived session, for `sdk`;
   - a session with no conversation id yet, or whose transcript is missing;
   - mid-turn, without `--force`. On the SDK that means a turn is running or a request is waiting; in a terminal it means the agent is working, waiting on a question, or still starting.
+- **One agent at a time, on every path:** while a session is on the SDK runtime, `crow relaunch-agent` and `crow new-terminal --managed` are refused (Shell tabs are fine), and the web's empty terminal pane offers **Switch to terminal runtime** instead of **Relaunch agent**.
 - **The switch persists** `resumeByID` on the session: from then on a relaunch resumes the conversation by id rather than `--continue`.
 - **Flag off:** turning the SDK runtime flag off moves every SDK session back to the terminal at its next idle moment. Crow checks at start-up and on every config reload, and rechecks a busy session each time its runner's status changes. If a runner won't stop (Crow retries) or no terminal can be opened, Crow sends an `agentRuntimeFallback` notification.
 
@@ -1765,6 +1766,8 @@ crow new-terminal --session <uuid> --cwd "/path/to/worktree" --name "Claude Code
 | `--command` | no       | Command to run once the shell is ready                                   |
 | `--managed` | no       | Flag — mark as a managed Claude Code terminal (readiness tracking, auto-launch) |
 
+`--managed` is refused for a session on the SDK runtime: its agent runs in the SDK runner (`crow start-agent`), and a terminal agent would run a second one on the same conversation. A Shell tab (no `--managed`) is fine. `crow set-runtime --session <uuid> terminal` moves the session to a terminal.
+
 ### `crow list-terminals`
 
 ```bash
@@ -1789,7 +1792,7 @@ crow recreate-terminal --session <uuid> --terminal <uuid>
 
 ### `crow relaunch-agent`
 
-Open a managed terminal for a session that no longer has one — its tmux window was pruned, so selecting it left the previous session's pane on screen (CROW-1295). Resumes the agent the way a recovered terminal does (`--continue` / `resume`), rather than re-pasting the original first-launch command. Refuses a Manager session and a session that already has a managed terminal.
+Open a managed terminal for a session that no longer has one — its tmux window was pruned, so selecting it left the previous session's pane on screen (CROW-1295). Resumes the agent the way a recovered terminal does (`--continue` / `resume`), rather than re-pasting the original first-launch command. Refuses a Manager session, a session that already has a managed terminal, and a session on the SDK runtime, whose agent runs in the SDK runner: start it with `crow start-agent`, or move it to a terminal with `crow set-runtime --session <uuid> terminal` (crow#1624).
 
 ```bash
 crow relaunch-agent --session <uuid>
