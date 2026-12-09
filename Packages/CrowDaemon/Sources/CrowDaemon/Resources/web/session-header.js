@@ -26,7 +26,8 @@ function renderHeader(s) {
   badge.style.color = STATUS_COLOR[s.status] || 'var(--text-muted)';
   top.appendChild(badge);
   if (s.is_explore) top.appendChild(el('span', 'explore-badge', 'Exploring'));
-  // Terminal | SDK runtime pill for work sessions (crow#1624, runtime-switch.js).
+  // Terminal | SDK runtime pill for work sessions and Managers (crow#1624,
+  // crow#1634, runtime-switch.js).
   const runtimePill = typeof runtimeSwitchControl === 'function' ? runtimeSwitchControl(s) : null;
   if (runtimePill) top.appendChild(runtimePill);
   // An SDK session has its own view (agent-view.js, crow#1626): none of the

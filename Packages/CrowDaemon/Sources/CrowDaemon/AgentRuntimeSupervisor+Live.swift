@@ -24,8 +24,15 @@ extension AgentRuntimeSupervisor.Sessions {
                 return ConfigStore.loadConfig(devRoot: root)?.sdkRuntime.enabled ?? false
             },
             coderViewAutoPermissionMode: { await MainActor.run { appState.coderViewAutoPermissionMode } },
+            managerAutoPermissionMode: { await MainActor.run { appState.managerAutoPermissionMode } },
             terminalAgent: { id in
-                let managed = await MainActor.run { (appState.terminals[id] ?? []).filter(\.isManaged).map(\.id) }
+                // A work session's agent runs in its managed terminal; a
+                // Manager's in the terminal whose command is the agent
+                // (`isAgentSurface`, crow#1634).
+                let managed = await MainActor.run { () -> [UUID] in
+                    let session = appState.sessions.first { $0.id == id }
+                    return (appState.terminals[id] ?? []).filter { $0.isAgentSurface(session: session) }.map(\.id)
+                }
                 guard !managed.isEmpty else { return .none }
                 // A read can fail for a moment (a tmux call that timed out): try once more.
                 var commands = await MainActor.run { TerminalRouter.paneCurrentCommands() }
@@ -41,6 +48,9 @@ extension AgentRuntimeSupervisor.Sessions {
             },
             prepareLaunch: { id in
                 await MainActor.run { sessionService?.prepareAgentRuntimeLaunch(sessionID: id) }
+            },
+            additionalDirectories: { id in
+                await MainActor.run { sessionService?.agentRuntimeAdditionalDirectories(sessionID: id) ?? [] }
             },
             environment: { id in
                 await MainActor.run {

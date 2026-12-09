@@ -310,7 +310,7 @@ Resolution is agentsByKind[<role>] falling back to defaultAgentKind. The four ro
 
 Only agents whose CLI binary crowd found at startup can be selected — run `crow agents list` for the set. Changes apply within about one board poll; no restart.
 
-The SDK runtime flag (experimental, off by default) decides whether new sessions run their agent in a terminal or on the Agent SDK: --sdk-runtime turns it on or off, --work-runtime picks the runtime for new coding sessions while it is on, and --job-runtime the runtime for scheduled job runs. `crow agents runtime-status` says whether this host can run it, and `crow agents auth-status` which Claude account its sessions run as.
+The SDK runtime flag (experimental, off by default) decides whether new sessions run their agent in a terminal or on the Agent SDK: --sdk-runtime turns it on or off, --work-runtime picks the runtime for new coding sessions while it is on, --job-runtime the runtime for scheduled job runs, and --manager-runtime the one for new Managers. `crow agents runtime-status` says whether this host can run it, and `crow agents auth-status` which Claude account its sessions run as.
 
 Subcommands: [`list`](#crow-agents-list), [`set`](#crow-agents-set), [`runtime-status`](#crow-agents-runtime-status), [`auth-status`](#crow-agents-auth-status).
 
@@ -375,12 +375,12 @@ crowd checks at startup and when config.json changes, and answers from that cach
 Change the default agent, a per-role override, or the SDK runtime flag.
 
 ```
-crow agents set [--default <default>] [--work <work>] [--review <review>] [--job <job>] [--manager <manager>] [--clear <clear> ...] [--sdk-runtime <sdk-runtime>] [--work-runtime <work-runtime>] [--job-runtime <job-runtime>] [--sdk-continue-after-restart <sdk-continue-after-restart>]
+crow agents set [--default <default>] [--work <work>] [--review <review>] [--job <job>] [--manager <manager>] [--clear <clear> ...] [--sdk-runtime <sdk-runtime>] [--work-runtime <work-runtime>] [--job-runtime <job-runtime>] [--manager-runtime <manager-runtime>] [--sdk-continue-after-restart <sdk-continue-after-restart>]
 ```
 
 Only the flags you pass change; at least one is required.
 
---sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on, and --job-runtime terminal|sdk the runtime of scheduled job runs whose job doesn't pick one (`crow job edit --runtime`). Only coding sessions and scheduled jobs can run on the SDK in this release. --sdk-continue-after-restart true|false decides whether, after an SDK session's runner exits mid-turn and Crow resumes the conversation, Crow asks the agent to continue the cut turn (on by default; at most 3 times in 5 minutes). Off, the session waits for your next message.
+--sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on, --job-runtime terminal|sdk the runtime of scheduled job runs whose job doesn't pick one (`crow job edit --runtime`), and --manager-runtime terminal|sdk the one new Managers (the primary Manager, when it is first created, included) get. Coding sessions, scheduled jobs and Managers can run on the SDK in this release, with Claude Code only; a Manager on another agent stays in a terminal. --sdk-continue-after-restart true|false decides whether, after an SDK session's runner exits mid-turn and Crow resumes the conversation, Crow asks the agent to continue the cut turn (on by default; at most 3 times in 5 minutes). Off, the session waits for your next message.
 
 --clear <role> removes that role's override so the role falls back to the default; repeat the flag per role. Setting and clearing the same role in one call is rejected.
 
@@ -397,6 +397,7 @@ An agent kind that is not currently available is rejected and nothing is written
 | `--sdk-runtime` | `<sdk-runtime>` | no | Turn the experimental SDK runtime flag on or off (true\|false) |
 | `--work-runtime` | `<work-runtime>` | no | Runtime for new coding sessions while the SDK runtime flag is on. Values: `terminal`, `sdk`. |
 | `--job-runtime` | `<job-runtime>` | no | Runtime for scheduled job runs while the SDK runtime flag is on (a job's --runtime overrides it). Values: `terminal`, `sdk`. |
+| `--manager-runtime` | `<manager-runtime>` | no | Runtime for new Managers while the SDK runtime flag is on. Values: `terminal`, `sdk`. |
 | `--sdk-continue-after-restart` | `<sdk-continue-after-restart>` | no | Continue an SDK session's turn after its runner exits mid-turn (true\|false) |
 
 ---
@@ -997,16 +998,19 @@ Prints `{"ok": true|false, "message": "…", "path": "…"}`. Branch on `ok`, no
 Create an additional Manager session.
 
 ```
-crow create-manager [--agent <agent>] [--workspace <workspace>] [--name <name>] [--prompt <prompt>] [--prompt-file <prompt-file>]
+crow create-manager [--agent <agent>] [--runtime <terminal|sdk>] [--workspace <workspace>] [--name <name>] [--prompt <prompt>] [--prompt-file <prompt-file>]
 ```
 
 --workspace tags the new Manager with a workspace for its whole life: it launches with that workspace's AI gateway (and with none when the workspace has none; it never uses the Manager gateway), ships its transcripts when the workspace has session-log upload on, and starts with the workspace's provider, repos and custom instructions. Every extra Manager needs one. Omitted, it comes from the tagged Manager this runs in ($CROW_SESSION_ID), then `defaults.managerWorkspace` (`crow defaults set --manager-workspace`); if neither resolves, the command fails rather than guess. The tag cannot be changed later, and the primary Manager is never tagged.
 
 --prompt / --prompt-file hand the new Manager a brief in the same call: the text is written to a brief file and passed to the agent as its first prompt on launch (argv, nothing pasted), after the workspace brief. --prompt-file - reads stdin. The response's `seeded` says whether it rode the launch. --name names the Manager at creation (same rules as rename-session), so it never comes up as "Manager N" and skips the Manager context's rename step.
 
+--runtime terminal|sdk picks how the Manager's agent runs; omitted, it is the configured runtime for new Managers (`crow agents set --manager-runtime`). sdk needs the SDK runtime on (`crow agents set --sdk-runtime true`) and Claude Code; an explicit sdk the Manager can't use is refused, and no Manager is created. An SDK Manager has no terminal: it opens in the session view, its prompt is its first message, and `seeded` says whether the agent acknowledged it.
+
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--agent` | `<agent>` | no | Coding agent kind (claude-code, cursor, codex, opencode, antigravity, grok, muse); default agent when omitted |
+| `--runtime` | `<terminal\|sdk>` | no | How the Manager's agent runs: terminal or sdk. Defaults to the configured runtime for new Managers. |
 | `--workspace` | `<workspace>` | no | Workspace to tag the Manager with (name or UUID); when omitted, the calling Manager's workspace, then defaults.managerWorkspace |
 | `--name` | `<name>` | no | Session name (same rules as rename-session); the lowest unused "Manager N" when omitted |
 | `--prompt` | `<prompt>` | no | First prompt for the new Manager, passed as argv on launch |

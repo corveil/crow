@@ -163,6 +163,24 @@ import CrowCore
     }
 }
 
+/// `--manager-runtime` (crow#1634) goes in the same `sdk_runtime_by_kind`
+/// object as `--work-runtime`, alone or with it.
+@Test func agentsSetParsesTheManagerRuntime() throws {
+    for runtime in AgentRuntime.allCases {
+        let cmd = try AgentsSet.parse(["--manager-runtime", runtime.rawValue])
+        try cmd.validate()
+        #expect(cmd.managerRuntime == runtime)
+        #expect(cmd.sentParams() == [
+            "sdk_runtime_by_kind": .object(["manager": .string(runtime.rawValue)])
+        ])
+    }
+    let both = try AgentsSet.parse(["--work-runtime", "terminal", "--manager-runtime", "sdk"])
+    #expect(both.sentParams() == [
+        "sdk_runtime_by_kind": .object(["work": .string("terminal"), "manager": .string("sdk")])
+    ])
+    #expect(setParseMessage(["--manager-runtime", "rocket"]).contains("--manager-runtime"))
+}
+
 /// Either flag alone is something to set, and they combine with the agent flags.
 @Test func agentsSetCombinesRuntimeAndAgentFlags() throws {
     let cmd = try AgentsSet.parse(["--work", "codex", "--sdk-runtime", "true", "--work-runtime", "sdk"])
@@ -225,9 +243,19 @@ import CrowCore
     #expect(message.contains("terminal"))
 }
 
-/// There is no `--review-runtime` (or manager) in this release.
+/// All three per-kind runtimes ride one `sdk_runtime_by_kind` object.
+@Test func agentsSetSendsWorkJobAndManagerRuntimesTogether() throws {
+    let all = try AgentsSet.parse(["--work-runtime", "sdk", "--job-runtime", "terminal", "--manager-runtime", "sdk"])
+    #expect(all.sentParams() == [
+        "sdk_runtime_by_kind": .object([
+            "work": .string("sdk"), "job": .string("terminal"), "manager": .string("sdk"),
+        ])
+    ])
+}
+
+/// There is no `--review-runtime` in this release.
 @Test func agentsSetHasNoRuntimeFlagForOtherRoles() {
-    for flag in ["--review-runtime", "--manager-runtime"] {
+    for flag in ["--review-runtime"] {
         #expect(throws: (any Error).self, "\(flag)") { _ = try AgentsSet.parse([flag, "sdk"]) }
     }
 }

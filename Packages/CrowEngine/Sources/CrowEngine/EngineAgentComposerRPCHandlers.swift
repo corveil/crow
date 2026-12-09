@@ -87,9 +87,12 @@ func makeEngineAgentComposerHandlers(
                 catalog = AgentRuntimeCatalog(models: shared.models)
                 source = "cached"
             }
-            let coderAuto = await MainActor.run { appState.coderViewAutoPermissionMode }
+            let (coderAuto, managerAuto) = await MainActor.run {
+                (appState.coderViewAutoPermissionMode, appState.managerAutoPermissionMode)
+            }
             return agentOptionsJSON(
-                session: session, info: info, catalog: catalog, source: source, coderAuto: coderAuto)
+                session: session, info: info, catalog: catalog, source: source, coderAuto: coderAuto,
+                managerAuto: managerAuto)
         },
 
         "set-agent-options": { @Sendable params in
@@ -321,12 +324,14 @@ private func persistAgentOptions(
 /// What `get-agent-options` answers: the session's model, effort and mode,
 /// what the pickers offer, and the context window for the meter.
 func agentOptionsJSON(
-    session: Session, info: AgentRunnerInfo, catalog: AgentRuntimeCatalog?, source: String, coderAuto: Bool
+    session: Session, info: AgentRunnerInfo, catalog: AgentRuntimeCatalog?, source: String, coderAuto: Bool,
+    managerAuto: Bool = true
 ) -> [String: JSONValue] {
     let model = session.agentModel ?? catalog?.model
     let chosen = catalog?.model(model)
     let mode = session.agentPermissionMode
-        ?? AgentRuntimePermissionMode.initial(for: session.kind, coderViewAutoPermissionMode: coderAuto)
+        ?? AgentRuntimePermissionMode.initial(
+            for: session.kind, coderViewAutoPermissionMode: coderAuto, managerAutoPermissionMode: managerAuto)
     let effortLevels = chosen?.supportedEffortLevels ?? []
     // Auto shows only for a model that has it (unknown: not offered).
     let modes = AgentComposerOptions.pickerModes.filter {

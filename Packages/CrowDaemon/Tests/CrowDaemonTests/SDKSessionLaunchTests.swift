@@ -116,7 +116,11 @@ struct SDKSessionLaunchTests {
         let h = try await harness(Self.on)
         let manager = await h.create(["runtime": .string("sdk"), "kind": .string("manager")])
         #expect(manager.error?.code == RPCErrorCode.invalidParams)
-        #expect(manager.error?.message.contains("work sessions and scheduled jobs only") == true)
+        // Managers run on the SDK through create-manager (crow#1634), which the error names.
+        #expect(manager.error?.message.contains("crow create-manager --runtime sdk") == true)
+        let review = await h.create(["runtime": .string("sdk"), "kind": .string("review")])
+        #expect(review.error?.code == RPCErrorCode.invalidParams)
+        #expect(review.error?.message.contains("not review sessions") == true)
         for bad: JSONValue in [.string("tmux"), .string(""), .bool(true)] {
             let response = await h.create(["runtime": bad])
             #expect(response.error?.code == RPCErrorCode.invalidParams)

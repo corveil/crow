@@ -346,6 +346,8 @@ public enum ParityLedger {
         .write("work-on-issue", cli: "work-on-issue", mcp: .write(scope: .sessionsSpawn)),
         .write("batch-work-on-issues", cli: "batch-work-on-issues"),
         .write("start-review", cli: "start-review", mcp: .write(scope: .sessionsSpawn)),
+        // `create-manager --runtime terminal|sdk` (crow#1634) is a param of
+        // the same verb.
         .write("create-manager", cli: "create-manager", mcp: .write(scope: .sessionsSpawn)),
         .write("quick-action", cli: "quick-action"),
         .read(
@@ -1031,7 +1033,7 @@ public enum ParityLedger {
         .field("agentsByKind", read: "agents list", write: "agents set"),
         // The SDK runtime flag (#1614): `agents list` prints the `sdk_runtime`
         // block; `agents set --sdk-runtime` / `--work-runtime` / `--job-runtime`
-        // write it.
+        // / `--manager-runtime` (crow#1634) write it.
         .field("sdkRuntime.enabled", read: "agents list", write: "agents set"),
         .field("sdkRuntime.byKind", read: "agents list", write: "agents set"),
         // Restart recovery (#1625): `agents set --sdk-continue-after-restart`.

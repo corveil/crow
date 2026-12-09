@@ -201,6 +201,10 @@ public struct StartReview: ParsableCommand {
 /// lowest unused "Manager N" (or `--name`). Same behavior as the sidebar's `+`
 /// button. `--prompt` / `--prompt-file` seed its first prompt as argv, the way
 /// `crow todo explore` does (CROW-1474).
+/// Longer than `create-manager`'s own 40 s wait for an SDK Manager's runner
+/// to take its prompt (crow#1634).
+let createManagerTimeout = 75
+
 public struct CreateManager: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "create-manager",
@@ -224,11 +228,24 @@ public struct CreateManager: ParsableCommand {
         the launch. --name names the Manager at creation (same rules as \
         rename-session), so it never comes up as "Manager N" and skips the \
         Manager context's rename step.
+
+        --runtime terminal|sdk picks how the Manager's agent runs; omitted, it is \
+        the configured runtime for new Managers (`crow agents set \
+        --manager-runtime`). sdk needs the SDK runtime on (`crow agents set \
+        --sdk-runtime true`) and Claude Code; an explicit sdk the Manager can't \
+        use is refused, and no Manager is created. An SDK Manager has no \
+        terminal: it opens in the session view, its prompt is its first \
+        message, and `seeded` says whether the agent acknowledged it.
         """
     )
 
     @Option(name: .long, help: "Coding agent kind (claude-code, cursor, codex, opencode, antigravity, grok, muse); default agent when omitted")
     var agent: String?
+
+    @Option(name: .long, help: ArgumentHelp(
+        "How the Manager's agent runs: terminal or sdk. Defaults to the configured runtime for new Managers.",
+        valueName: "terminal|sdk"))
+    var runtime: String?
 
     @Option(name: .long, help: "Workspace to tag the Manager with (name or UUID); when omitted, the calling Manager's workspace, then defaults.managerWorkspace")
     var workspace: String?
@@ -266,6 +283,9 @@ public struct CreateManager: ParsableCommand {
         if prompt != nil, promptFile != nil {
             throw ValidationError("Pass --prompt or --prompt-file, not both.")
         }
+        if let runtime, !["terminal", "sdk"].contains(runtime) {
+            throw ValidationError("runtime must be one of: terminal, sdk")
+        }
         if let promptFile, promptFile.isEmpty {
             throw ValidationError("--prompt-file must not be empty — pass a path, or '-' for stdin.")
         }
@@ -287,6 +307,7 @@ public struct CreateManager: ParsableCommand {
         if let agent { params["agent_kind"] = .string(agent) }
         if let workspace { params["workspace"] = .string(workspace) }
         if let name { params["name"] = .string(name) }
+        if let runtime { params["runtime"] = .string(runtime) }
         if let text = try resolvedPrompt() { params["prompt"] = .string(text) }
         // Context for an omitted --workspace (CROW-1386): run from inside a
         // tagged Manager, the new one inherits its workspace. The daemon
@@ -294,8 +315,9 @@ public struct CreateManager: ParsableCommand {
         if let caller = ProcessInfo.processInfo.environment["CROW_SESSION_ID"], !caller.isEmpty {
             params["from_session"] = .string(caller)
         }
-        // Spawns a tmux window and launches the agent in it.
-        let result = try rpc("create-manager", params: params, timeoutSeconds: boardTimeout)
+        // Spawns a tmux window and launches the agent in it, or (SDK) starts
+        // its runner and waits up to 40 s for it to take the prompt.
+        let result = try rpc("create-manager", params: params, timeoutSeconds: createManagerTimeout)
         printJSON(result)
     }
 }

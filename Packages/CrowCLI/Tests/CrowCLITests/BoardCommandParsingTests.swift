@@ -146,6 +146,18 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
     #expect(cmd.agent == "some-future-agent")
 }
 
+// MARK: create-manager --runtime (crow#1634)
+
+@Test func createManagerParsesRuntime() throws {
+    #expect(try CreateManager.parse([]).runtime == nil)
+    for runtime in ["terminal", "sdk"] {
+        #expect(try CreateManager.parse(["--runtime", runtime]).runtime == runtime)
+    }
+    #expect(throws: (any Error).self) { _ = try CreateManager.parse(["--runtime", "rocket"]) }
+    // Longer than the daemon's own wait for an SDK Manager's runner.
+    #expect(createManagerTimeout > 40)
+}
+
 // MARK: create-manager --name / --prompt / --prompt-file (CROW-1474)
 
 @Test func createManagerParsesNameAndPrompt() throws {

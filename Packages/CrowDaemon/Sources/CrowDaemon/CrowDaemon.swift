@@ -549,7 +549,12 @@ public enum CrowDaemon {
         // is in too): a session whose runner died reads `exited` until
         // recovery settles and resumes it.
         // Runtime switches stop and start runners through it (crow#1624).
-        await MainActor.run { sessionService?.agentRuntime = agentRuntimeSupervisor }
+        // An SDK Manager's brief is recorded in the event store's receipts,
+        // and its handoff reads its recent conversation there (crow#1634).
+        await MainActor.run {
+            sessionService?.agentRuntime = agentRuntimeSupervisor
+            sessionService?.agentRecords = runtimeEventStore
+        }
         // Scheduled jobs on the SDK runtime (crow#1633): one turn per prompt,
         // read from the event store's turns and receipts. It needs the store
         // and the job scheduler's SessionService (tmux). Each committed batch
@@ -569,7 +574,13 @@ public enum CrowDaemon {
             await agentRuntimeSupervisor.bootstrap()
             await MainActor.run { runtimeStatus.start() }
             await agentRuntimeRecovery?.recoverAll()
-            await MainActor.run { _ = sdkJobRunner?.markReady() }
+            await MainActor.run {
+                _ = sdkJobRunner?.markReady()
+                // SDK Managers start only now (crow#1634): a start before the
+                // reattach could miss a runner the previous crowd left, and
+                // with the flag off the reconciler below moves them instead.
+                sessionService?.markSDKRuntimeReady()
+            }
             // With the runners reattached (and recovery starting none while
             // the flag is off) their turns are known: while the SDK runtime
             // flag is off, move SDK sessions back to the terminal at their next

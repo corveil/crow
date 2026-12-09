@@ -68,11 +68,20 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// `AppConfig.sdkRuntime.enabled`.
         var flagEnabled: @Sendable () async -> Bool
         var coderViewAutoPermissionMode: @Sendable () async -> Bool
+        /// `AppConfig.managerAutoPermissionMode` (ADR 0004): a Manager's first
+        /// start runs in `auto` while it is on, else `default` (crow#1634).
+        var managerAutoPermissionMode: @Sendable () async -> Bool = { true }
         /// Whether an agent (not a shell) runs in the session's managed tmux panes.
         var terminalAgent: @Sendable (UUID) async -> TerminalAgent
         /// Hooks, gateway env and the launch gate in the worktree, as for a
-        /// terminal launch. Returns the worktree, nil when there is none.
+        /// terminal launch. Returns the worktree, nil when there is none. A
+        /// Manager has no worktree: its folder is the one its terminal would
+        /// run in (crow#1634).
         var prepareLaunch: @Sendable (UUID) async -> String?
+        /// Folders the agent may use besides its own: an extra Manager's
+        /// development root, as its terminal's `--add-dir` (crow#1634). Never
+        /// a blanket list (ADR 0004).
+        var additionalDirectories: @Sendable (UUID) async -> [String] = { _ in [] }
         /// The runner's environment (`AgentRuntimeEnvironment`).
         var environment: @Sendable (UUID) async -> [String: String]
         /// Persist the SDK conversation id, as a SessionStart hook does.
@@ -576,7 +585,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             throw AgentRuntimeError.refused(
                 "The SDK runtime runs Claude Code only; session \(session.name) uses \(session.agentKind.rawValue).")
         }
-        // Work sessions (#1622) and scheduled job runs (#1633).
+        // Work sessions (#1622), scheduled job runs (#1633) and Managers (crow#1634).
         guard SDKRuntimeSettings.supportedKinds.contains(session.kind) else {
             throw AgentRuntimeError.refused(
                 "SDK runtime supports \(SDKRuntimeSettings.supportedKindsDescription) only in this release.")
@@ -635,7 +644,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             mode = stored
         } else {
             mode = AgentRuntimePermissionMode.initial(
-                for: session.kind, coderViewAutoPermissionMode: await sessions.coderViewAutoPermissionMode())
+                for: session.kind, coderViewAutoPermissionMode: await sessions.coderViewAutoPermissionMode(),
+                managerAutoPermissionMode: await sessions.managerAutoPermissionMode())
             await sessions.setPermissionMode(id, mode)
         }
         let version = Self.bundleVersion(tools.bundle)
@@ -722,6 +732,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         if let effort = session.agentEffort, AgentComposerOptions.effortLevels.contains(effort) {
             options["effort"] = .string(effort)
         }
+        let extra = await sessions.additionalDirectories(id)
+        if !extra.isEmpty { options["additional_directories"] = .array(extra.map { .string($0) }) }
         do {
             _ = try await command(id, "start", ["options": .object(options)], commandID: "start-\(record.runnerID)")
         } catch {

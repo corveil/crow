@@ -38,15 +38,22 @@ public enum ScratchManagerOpen {
         /// (the daemon's `sendToManager`). Local calls only: MCP mode types
         /// through ``MCP/deliverText`` after its own checks.
         public var sendLine: @Sendable (UUID, String) async -> Bool
+        /// For a Manager on the SDK runtime (crow#1634): whether its runner
+        /// acknowledged the brief, its first message (receipt
+        /// `seed:<session>`), once its launch is done. Nil for a Manager in a
+        /// terminal, whose brief rides its launch as argv.
+        public var runtimeSeeded: @Sendable (UUID) async -> Bool?
 
         public init(
             createManager: @escaping @MainActor @Sendable (String, AgentKind?, String, UUID?) -> UUID,
             managerTerminal: @escaping @Sendable (UUID) async -> SessionTerminal?,
-            sendLine: @escaping @Sendable (UUID, String) async -> Bool
+            sendLine: @escaping @Sendable (UUID, String) async -> Bool,
+            runtimeSeeded: @escaping @Sendable (UUID) async -> Bool? = { _ in nil }
         ) {
             self.createManager = createManager
             self.managerTerminal = managerTerminal
             self.sendLine = sendLine
+            self.runtimeSeeded = runtimeSeeded
         }
     }
 
@@ -66,17 +73,22 @@ public enum ScratchManagerOpen {
         public var caller: MCPCaller
         public var paneCommands: @MainActor @Sendable () -> [UUID: String]?
         public var deliverText: @MainActor @Sendable (SessionTerminal, String) throws -> Void
+        /// The input route to a live Manager on the SDK runtime (crow#1634).
+        /// Nil where crowd runs no SDK runtime: such a Manager is refused.
+        public var router: AgentInputRouter?
 
         public init(
             caller: MCPCaller,
             paneCommands: @escaping @MainActor @Sendable () -> [UUID: String]? = { TerminalRouter.paneCurrentCommands() },
             deliverText: @escaping @MainActor @Sendable (SessionTerminal, String) throws -> Void = {
                 try TerminalRouter.deliver($0, text: $1)
-            }
+            },
+            router: AgentInputRouter? = nil
         ) {
             self.caller = caller
             self.paneCommands = paneCommands
             self.deliverText = deliverText
+            self.router = router
         }
     }
 
@@ -127,7 +139,7 @@ public enum ScratchManagerOpen {
         // stamped, so a refusal leaves the item as it was.
         if let mcp, let manager = liveManager {
             try await MainActor.run {
-                _ = try livePane(managerID: manager.id, appState: appState, mcp: mcp)
+                _ = try liveTarget(managerID: manager.id, appState: appState, mcp: mcp)
             }
         }
         // The item's agent and workspace (CROW-1387); `agent_kind` /
@@ -166,13 +178,21 @@ public enum ScratchManagerOpen {
         // with it as argv. Do not paste anything afterwards: a second, offset
         // copy of the brief racing a slow SessionStart is what mangled it
         // (CROW-1327).
+        // An SDK Manager (crow#1634) took the brief as its first message:
+        // seeded is what its runner acknowledged, not whether a pane came up.
         let path = TodoRPC.explorePromptPath(sessionID: sessionID)
-        let delivery = TodoRPC.briefDelivery(
-            managerAlive: false,
-            briefWritten: FileManager.default.fileExists(atPath: path),
-            path: path)
-        let paneUp = await effects.managerTerminal(sessionID) != nil
-        let seeded = delivery == .launchArgv && paneUp
+        let runtimeSeeded = await effects.runtimeSeeded(sessionID)
+        let seeded: Bool
+        if let runtimeSeeded {
+            seeded = runtimeSeeded
+        } else {
+            let delivery = TodoRPC.briefDelivery(
+                managerAlive: false,
+                briefWritten: FileManager.default.fileExists(atPath: path),
+                path: path)
+            let paneUp = await effects.managerTerminal(sessionID) != nil
+            seeded = delivery == .launchArgv && paneUp
+        }
         item.links.append(TodoLink(type: .session, sessionID: sessionID, label: name))
         item.state = .exploring
         item.updatedAt = Date()
@@ -186,8 +206,9 @@ public enum ScratchManagerOpen {
             "workspace_name": launch.workspace.map { .string($0.name) } ?? .null,
         ]
         if !seeded {
-            result["warning"] = .string(
-                "The Manager launched without its brief (\(path) was not written or the pane never appeared) — use `crow todo talk` once it is ready")
+            result["warning"] = .string(runtimeSeeded != nil
+                ? "The Manager started without its brief (its SDK runner didn't acknowledge it) — open it in the session view, or use `crow todo talk` once it is ready"
+                : "The Manager launched without its brief (\(path) was not written or the pane never appeared) — use `crow todo talk` once it is ready")
         }
         if let mcp { result["marked_as"] = .string(markerLabel(mcp.caller)) }
         return result
@@ -225,12 +246,25 @@ public enum ScratchManagerOpen {
                 // operator may have blocked the Manager, or its agent exited,
                 // since the first check. Typed before the ticket stamp, so a
                 // refused paste leaves the dispatch window open.
-                try await MainActor.run {
-                    let terminal = try livePane(managerID: existing, appState: appState, mcp: mcp)
+                let target = try await MainActor.run {
+                    try liveTarget(managerID: existing, appState: appState, mcp: mcp)
+                }
+                switch target {
+                case .terminal(let terminal):
+                    try await MainActor.run {
+                        do {
+                            try mcp.deliverText(terminal, line)
+                        } catch {
+                            throw EngineMCPGuard.Refusal(message: "The pointer did not reach the Manager: \(error)")
+                        }
+                    }
+                case .runtime(let router):
+                    // One queued turn with a command id (crow#1634).
                     do {
-                        try mcp.deliverText(terminal, line)
+                        try await router.deliver(sessionID: existing, text: line, mode: .queue, origin: .mcp)
                     } catch {
-                        throw EngineMCPGuard.Refusal(message: "The pointer did not reach the Manager: \(error)")
+                        throw EngineMCPGuard.Refusal(
+                            message: "The pointer did not reach the Manager: \(error.localizedDescription)")
                     }
                 }
             } catch {
@@ -287,6 +321,46 @@ public enum ScratchManagerOpen {
             } else {
                 try? FileManager.default.removeItem(atPath: path)
             }
+        }
+    }
+
+    /// Where MCP mode writes into a live Manager.
+    enum LiveTarget {
+        case terminal(SessionTerminal)
+        case runtime(AgentInputRouter)
+    }
+
+    /// The live Manager's way in, or why MCP mode won't write to it. A
+    /// terminal Manager: ``livePane(managerID:appState:mcp:)``. A Manager on
+    /// the SDK runtime (crow#1634): the same primary rule (3e) and opt-out
+    /// (3d), then the SDK check `send_prompt` uses in place of the pane's
+    /// (its runner attached, no approval or question open, no usage limit).
+    @MainActor
+    static func liveTarget(managerID: UUID, appState: AppState, mcp: MCP) throws -> LiveTarget {
+        guard let manager = appState.sessions.first(where: { $0.id == managerID }),
+              manager.agentRuntime == .sdk else {
+            return .terminal(try livePane(managerID: managerID, appState: appState, mcp: mcp))
+        }
+        try refuseLiveWrite(manager)
+        guard let router = mcp.router else {
+            throw EngineMCPGuard.Refusal(message:
+                "This item's Manager (\(manager.name)) runs on the SDK runtime, which this Crow process doesn't run.")
+        }
+        try EngineMCPGuard.runtimeRefusal(session: manager, router: router, tool: "This tool")
+        return .runtime(router)
+    }
+
+    /// The primary rule (3e) and the operator's opt-out (3d).
+    @MainActor
+    private static func refuseLiveWrite(_ manager: Session) throws {
+        if manager.id == AppState.managerSessionID {
+            throw EngineMCPGuard.Refusal(message:
+                "This item is linked to the primary Manager, and Crow doesn't type MCP text into it. "
+                    + "Explore or Ticket it from Crow instead.")
+        }
+        if manager.mcpWritesBlocked {
+            throw EngineMCPGuard.Refusal(message:
+                "The operator has blocked MCP writes to this item's Manager (\(manager.name)). They can unblock it in Crow.")
         }
     }
 

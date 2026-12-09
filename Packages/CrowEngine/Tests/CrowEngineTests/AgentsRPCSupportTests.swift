@@ -508,11 +508,11 @@ struct AgentsRPCSupportTests {
         #expect(try AgentsRPC.decodeSDKRuntimeByKind(["sdk_runtime_by_kind": .null]).isEmpty)
     }
 
-    @Test func decodeSDKRuntimeByKindAcceptsWorkForBothRuntimes() throws {
+    @Test func decodeSDKRuntimeByKindAcceptsWorkAndManagerForBothRuntimes() throws {
         for runtime in AgentRuntime.allCases {
             let decoded = try AgentsRPC.decodeSDKRuntimeByKind(
-                ["sdk_runtime_by_kind": .object(["work": .string(runtime.rawValue)])])
-            #expect(decoded == [.work: runtime])
+                ["sdk_runtime_by_kind": .object(["work": .string(runtime.rawValue), "manager": .string(runtime.rawValue)])])
+            #expect(decoded == [.work: runtime, .manager: runtime])
         }
     }
 
@@ -525,10 +525,10 @@ struct AgentsRPCSupportTests {
         }
     }
 
-    /// Work and job only in this release. Review and Manager are real roles,
-    /// so they get the "not in this release" message rather than "not a
-    /// session role".
-    @Test func decodeSDKRuntimeByKindRejectsEveryRoleButWorkAndJob() {
+    /// Work, job and Manager only in this release (crow#1633, crow#1634).
+    /// Review is a real role, so it gets the "not in this release" message
+    /// rather than "not a session role".
+    @Test func decodeSDKRuntimeByKindRejectsEveryRoleButWorkJobAndManager() {
         for role in SessionKind.allCases where !SDKRuntimeSettings.supportedKinds.contains(role) {
             do {
                 _ = try AgentsRPC.decodeSDKRuntimeByKind(
@@ -537,8 +537,8 @@ struct AgentsRPCSupportTests {
             } catch {
                 let message = String(describing: error)
                 #expect(message.contains(
-                    "SDK runtime supports work sessions and scheduled jobs only in this release"))
-                #expect(message.contains(role.rawValue))
+                    "SDK runtime supports work sessions, scheduled jobs and Managers only in this release"))
+                #expect(message.contains("sdk_runtime_by_kind.\(role.rawValue)"))
             }
         }
     }

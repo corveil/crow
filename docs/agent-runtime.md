@@ -1,6 +1,6 @@
 # The SDK runtime
 
-A Claude Code work session, or a scheduled job's run, can run its agent on Crow's **SDK runtime** instead of in a tmux terminal. Crow drives your own installed Claude Code through the Claude Agent SDK, in a runner process that outlives `crowd`, and shows the session in its own view: a live timeline, approvals and questions you answer with buttons, Stop that works, and a status you can trust. The terminal runtime stays the default, and nothing about it changes.
+A Claude Code work session, a scheduled job's run, or a Manager can run its agent on Crow's **SDK runtime** instead of in a tmux terminal. Crow drives your own installed Claude Code through the Claude Agent SDK, in a runner process that outlives `crowd`, and shows the session in its own view: a live timeline, approvals and questions you answer with buttons, Stop that works, and a status you can trust. The terminal runtime stays the default, and nothing about it changes.
 
 The SDK runtime is **experimental and off by default**. You turn it on for this Crow, then each session runs on one runtime or the other, and you can move a session between them without losing its conversation. The design is [ADR 0035](adr/0035-sdk-runtime-for-claude-sessions.md).
 
@@ -13,6 +13,7 @@ The SDK runtime is **experimental and off by default**. You turn it on for this 
 - [Drive it from the CLI](#drive-it-from-the-cli)
 - [Scheduled jobs](#scheduled-jobs)
 - [Switch back and forth](#switch-back-and-forth)
+- [Managers](#managers)
 - [crowd restarts and runner crashes](#crowd-restarts-and-runner-crashes)
 - [Where data lives](#where-data-lives)
 - [Troubleshooting](#troubleshooting)
@@ -21,7 +22,7 @@ The SDK runtime is **experimental and off by default**. You turn it on for this 
 
 ## What it is
 
-- **Claude Code only, work sessions and scheduled jobs only.** This release runs Claude Code work sessions and [scheduled job runs](#scheduled-jobs). Reviews and Managers still run in a terminal, and so does every other agent.
+- **Claude Code only; work sessions, scheduled jobs and Managers.** This release runs Claude Code work sessions, [scheduled job runs](#scheduled-jobs) and [Managers](#managers). Reviews still run in a terminal, and so does every other agent.
 - **No tmux window for the agent.** `crowd` starts one detached runner per SDK session (`node agent-runner.mjs`). The runner runs your `claude` through the Agent SDK and reports what happens as typed events. The session's Shell tabs are still tmux terminals.
 - **Events, not screen scraping.** `crowd` stores the runner's events in a SQLite event store and folds them into the session's state: its turns, its tool calls, the requests it waits on and its status. The web UI renders those events. Hooks still fire for SDK sessions, but they no longer decide the session's status.
 - **One conversation, one owner.** Claude Code's JSONL transcript stays the conversation's record, as it is for a terminal session. Only one runtime runs a conversation at a time, so two Claude Code processes never write one transcript.
@@ -43,7 +44,7 @@ crow agents runtime-status --refresh | jq '{ready, node: .node.version, claude: 
 
 ## Turn it on
 
-The flag has two layers: a global opt-in, then the runtime new work sessions (and [scheduled jobs](#scheduled-jobs)) get while it is on.
+The flag has two layers: a global opt-in, then the runtime new work sessions (and [scheduled jobs](#scheduled-jobs) and [Managers](#managers)) get while it is on.
 
 ```bash
 crow agents set --sdk-runtime true --work-runtime sdk
@@ -56,7 +57,7 @@ Or in **Settings → General → Agent**: turn on **Run sessions on the Agent SD
 - With the opt-in off, every session runs in a terminal, whatever the work runtime says. See [Turn it all off](#turn-it-all-off).
 - A change applies within about two seconds. No restart.
 
-The keys are `sdkRuntime.enabled`, `sdkRuntime.byKind.work`, `sdkRuntime.byKind.job` and `sdkRuntime.continueAfterRestart` in `{devRoot}/.claude/config.json` ([configuration](configuration.md#agent-selection)).
+The keys are `sdkRuntime.enabled`, `sdkRuntime.byKind.work`, `sdkRuntime.byKind.job`, `sdkRuntime.byKind.manager` and `sdkRuntime.continueAfterRestart` in `{devRoot}/.claude/config.json` ([configuration](configuration.md#agent-selection)).
 
 ## Sign-in
 
@@ -95,7 +96,7 @@ crow add-worktree --session <uuid> --repo repo --repo-path "$DEV_ROOT/Workspace/
 crow start-agent --session <uuid> --prompt-file brief.md
 ```
 
-- `crow new-session --runtime sdk` is refused, with no session created, while the SDK runtime is off, for an agent other than Claude Code, and for a Manager.
+- `crow new-session --runtime sdk` is refused, with no session created, while the SDK runtime is off, for an agent other than Claude Code, and for a Manager (make one with `crow create-manager --runtime sdk`, [Managers](#managers)).
 - `crow start-agent` starts the runner in the session's primary worktree and sends the prompt as the first message. It returns once the runner has taken the prompt, or fails after 60 seconds naming the step that didn't finish. Running it again after a failure finishes that launch, without delivering the prompt twice.
 - A work session starts in plan mode, or in auto mode when **Settings → Automation → Coder Views: launch new coder views in auto permission mode** is on: the same mode a terminal launch uses. You can change it per session ([pickers](#the-composer)).
 - Remote control and `--agent-binary` / `--claude-binary` overrides don't apply to SDK sessions.
@@ -132,7 +133,7 @@ Opening an SDK session shows the SDK view instead of a terminal or the Chat view
 ### The sidebar and the header
 
 - **Status pill.** An SDK session's sidebar row shows one pill: **Pending approval**, **Awaiting input**, **Working** with the time since the run started, **Agent exited**, the usage-limit label or **Failed**, then **Completed** for a run that finished since you last opened the session. A bot badge counts running subagents.
-- **Runtime pill.** A work session's header shows **Terminal** or **SDK**; click it to move the conversation to the other runtime. The session menu has the same as **Switch to SDK runtime** / **Switch to terminal runtime**. The pill shows while the SDK runtime is on, and always on a session already on the SDK, so you can bring it back.
+- **Runtime pill.** A work session's or Manager's header shows **Terminal** or **SDK**; click it to move the conversation to the other runtime. The session menu has the same as **Switch to SDK runtime** / **Switch to terminal runtime**. The pill shows while the SDK runtime is on, and always on a session already on the SDK, so you can bring it back.
 
 ### On a phone
 
@@ -189,7 +190,7 @@ Or click the header's **Terminal** / **SDK** pill, or use **Switch to SDK runtim
 
 - **The conversation comes along.** Crow stops the agent on one runtime and resumes the same conversation by its id on the other. To the terminal, a managed terminal runs `claude --resume <id>` in the session's permission mode. To the SDK, Crow closes the agent's terminals (Shell tabs stay), waits for them to exit, then starts the runner.
 - **One agent at a time.** If the runner fails to start, the session stays on a terminal that resumes the conversation.
-- **Refused, with nothing changed,** for `sdk` while the SDK runtime is off, for a session that isn't a Claude Code work session, for a session with no conversation yet, and mid-turn without `--force`.
+- **Refused, with nothing changed,** for `sdk` while the SDK runtime is off, for a review or job session or an agent other than Claude Code, for a session with no conversation yet, and mid-turn without `--force`. Managers switch too: see [Managers](#managers).
 - A completed or archived session switches without opening a terminal. `crow` and the web wait up to 90 seconds for a switch.
 - While a session is on the SDK, `crow relaunch-agent` and `crow new-terminal --managed` are refused, so no terminal agent runs next to the runner. `crow handoff-agent` moves the session to the terminal first.
 
@@ -200,6 +201,28 @@ crow agents set --sdk-runtime false
 ```
 
 Or turn off **Run sessions on the Agent SDK** in Settings → General. `crowd` then moves every SDK session back to a terminal at its next idle moment (and at its next start), resuming each conversation. When it can't finish a move, it sends an **SDK Runtime Fell Back** notification naming the session. New sessions start in a terminal. Your `byKind` choice is kept for when you turn it back on.
+
+## Managers
+
+The primary Manager and extra Managers can run on the SDK runtime too. A Manager on the SDK has no tmux terminal for its agent: it opens in the SDK view (phone layout included), and every input Crow sends it arrives as a turn.
+
+```bash
+crow agents set --sdk-runtime true --manager-runtime sdk      # new Managers start on the SDK
+crow create-manager --workspace Corveil --runtime sdk --prompt-file brief.md
+crow set-runtime --session 00000000-0000-0000-0000-000000000000 sdk   # move the primary over
+```
+
+Or in **Settings → General → Agent**, set **New Managers run in** to **Agent SDK**. The sidebar's **New Manager** uses that setting.
+
+- **When a Manager runs on the SDK.** Only while the SDK runtime is on, its runtime is `sdk`, and its agent is Claude Code. A new Manager takes **New Managers run in**; the primary Manager takes it when it is first created, and after that you move it with `crow set-runtime` or its header pill. A Manager on another agent (a Scratch Manager opened with `--agent codex`, say) stays in a terminal.
+- **Startup and restart.** When `crowd` starts, it first reconnects to the runners a previous `crowd` left running, then starts the SDK Managers that have none, each resuming its conversation by id. `crow restart-manager` stops the primary Manager's runner and starts a new one on the same conversation; a runner that won't stop is reported and left running, not doubled.
+- **When a runner won't start.** With the SDK runtime turned off, nothing starts, and each SDK Manager moves back to a terminal at its next idle moment. Otherwise a refused start is tried again a few times, since some refusals clear in a moment (a previous runner still stopping). If it is still refused and none of the Manager's runners may be running, Crow moves the Manager back to a terminal that resumes its conversation, and sends an **SDK Runtime Fell Back** notification. If one may still be running, Crow tells you and leaves the Manager on the SDK, because a terminal on the same conversation would be a second agent. The crash-loop fallback moves a Manager to a terminal too, so the primary Manager stays usable.
+- **Auto mode is kept ([ADR 0004](adr/0004-manager-auto-permission-mode.md)).** A Manager starts in `auto` while **Manager: auto permission mode** is on (the default), else in `default`: the mode its terminal would launch with. Never with permissions bypassed. An extra Manager runs in its own folder and may also use the development root, as its terminal's `--add-dir` allows; no other folder is added. A read outside those, like any request the classifier doesn't allow, arrives as an approval in the SDK view, never answered for you. The gateway, hooks and `CLAUDE_CODE_AUTO_MODE_SERVER` match the terminal launch.
+- **Every input path.** These reach an SDK Manager as one queued turn each, with a command id, through the session's input route: the board's **Start Working** and `crow work-on-issue` (and the batch form), `crow:auto` dispatches, `crow todo work`, `crow todo talk`, `crow todo explore` / `ticket` (a new Manager's brief, or the pointer to a live one), and MCP `start_work`, `explore_todo` and `ticket_todo` (with the same rate limit, audit and opt-out as before). A `crow:auto` dispatch to a Manager whose runner is still starting is held and retried until it lands or the Manager is gone, never dropped.
+- **Not yet: scheduled jobs that target a Manager.** A job with `--manager` still types into the Manager's terminal. With a workspace name, each run's fresh Manager gets a terminal, whatever **New Managers run in** says. With the id of a Manager on the SDK, the run is skipped with "The Manager has no agent terminal, so nothing was sent", and nothing is lost. Move that Manager back with `crow set-runtime --session <id> terminal` to run such jobs.
+- **Seeded means acknowledged.** A Manager's brief (from `create-manager --prompt`, `todo explore`, an MCP spawn or a `crow:auto` dispatch) is its first message. `seeded: true` means the runner acknowledged that message; it is sent once, however often the Manager restarts. A `warning` points at the session view and `crow send`, since there is no terminal to look at.
+- **No terminal-only commands.** Renaming an SDK Manager doesn't type `/rename`, and remote control doesn't apply.
+- **Flip back.** `crow set-runtime --session <manager-id> terminal` stops the runner, then opens the Manager's terminal with `claude --resume <id>`, in the permission mode the Manager last ran in on the SDK (never with permissions bypassed), as a work session comes back; `sdk` closes that terminal (Shell tabs stay) and starts a runner on the same conversation. With the runtime turned off, every SDK Manager moves back to a terminal at its next idle moment. An agent handoff of an SDK extra Manager moves it to a terminal first; the new agent's brief carries the Manager's recent messages instead of terminal scrollback.
 
 ## crowd restarts and runner crashes
 
@@ -237,7 +260,7 @@ Or turn off **Run sessions on the Agent SDK** in Settings → General. `crowd` t
 
 - **Plan mode's own plan card, and checkpoints with rewind.** A session can plan, and its plan arrives as an approval (Keep planning or Approve), but there is no plan card that follows it, and no rewind.
 - **Other agents.** The SDK runtime runs Claude Code only. Other agents may join later through the same event contract.
-- **Reviews and Managers.** Work sessions and scheduled jobs only. Reviews and Managers come next, and this page will cover them.
+- **Reviews.** Work sessions, scheduled jobs and Managers only. Reviews come next, and this page will cover them.
 - **Auto-compact.** Crow's opt-in compaction before the prompt cache expires ([context-compaction.md](context-compaction.md)) skips SDK sessions.
 
 ## Check it works
@@ -284,6 +307,10 @@ The checks a release review runs, in the [`/crow-release-review` test-step forma
   - needs: `human`
   - how: with the SDK runtime on, `crow job add --name sdk-job-check --workspace <ws> --repo <owner/repo> --interval-seconds 86400 --prompt "Reply with the word one." --prompt "Reply with the word two." --runtime sdk`, then `crow job run --id <job-uuid>`
   - expect: the output has `agent_runtime: "sdk"` and `terminal_id: null`; the session opens in the SDK view with two turns, the second sent after the first finished; the session is marked completed after the second
+- **An SDK Manager takes work**
+  - needs: `human`
+  - how: `crow agents set --manager-runtime sdk`, then `crow create-manager --workspace <ws> --prompt "Say hello, then wait."`, then `crow work-on-issue --url <issue-url>` to the primary after `crow set-runtime --session 00000000-0000-0000-0000-000000000000 sdk`
+  - expect: `create-manager` answers `"agent_runtime": "sdk", "seeded": true` and the Manager opens in the SDK view with the prompt as its first message; the primary runs `/crow-workspace` as a new turn; `crow list-terminals` shows no agent terminal for either
 - **The doc works from scratch**
   - needs: `human`
   - how: on a Mac with Crow from the release, follow this page from [Turn it on](#turn-it-on) through [Switch back and forth](#switch-back-and-forth)
