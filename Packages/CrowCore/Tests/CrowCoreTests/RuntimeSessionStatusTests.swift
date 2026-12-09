@@ -286,6 +286,39 @@ import Testing
         Self.expectRow(limited, .waiting, nil, .usageLimited)
     }
 
+    @Test func aFailedRunIsPublishedAtOnce() {
+        // A failed run needs the operator (#1627): it reads `waiting` at once,
+        // with nothing held.
+        let t0 = Self.now
+        let working = RuntimeSessionStatus.publish(
+            Self.derive(Self.row(run: .running, active: true, doingNow: "Running swift"), now: t0),
+            previous: nil, now: t0)
+        let failed = RuntimeSessionStatus.publish(
+            Self.derive(Self.row(run: .failed, error: .providerError, completedAt: "2026-12-08T20:00:10.000Z"), now: t0),
+            previous: working, now: t0)
+        Self.expectRow(failed, .waiting, nil, .idle)
+        #expect(failed.holdingWorkingUntil == nil)
+        #expect(failed.workingSince == nil)
+        #expect(failed.lastErrorClass == .providerError)
+
+        // A queued message that starts the next run afterwards reads working
+        // again, from its own start.
+        let t1 = t0.addingTimeInterval(0.5)
+        let next = RuntimeSessionStatus.publish(
+            Self.derive(Self.row(run: .running, active: true, error: .providerError,
+                                 startedAt: "2026-12-08T20:00:10.500Z"), now: t1),
+            previous: failed, now: t1)
+        Self.expectRow(next, .working, nil, .working)
+        #expect(next.workingSince == "2026-12-08T20:00:10.500Z")
+
+        // An interrupted run is still held, like a completed one.
+        let interrupted = RuntimeSessionStatus.publish(
+            Self.derive(Self.row(run: .interrupted, completedAt: "2026-12-08T20:00:10.000Z"), now: t0),
+            previous: working, now: t0)
+        #expect(interrupted.activity == .working)
+        #expect(interrupted.holdingWorkingUntil == t0.addingTimeInterval(2))
+    }
+
     @Test func nothingIsHeldWithoutAPublishedWorking() {
         // A cold load (nothing published yet) or a session that wasn't
         // working publishes the derived status as it is.

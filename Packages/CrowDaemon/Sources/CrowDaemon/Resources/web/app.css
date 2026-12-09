@@ -260,6 +260,28 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
    inline style on the span; this rule only handles sizing (CROW-773). */
 .pr-badge .pr-ico { font-size: 9px; line-height: 1; }
 .activity-badge { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; }
+/* An SDK session's status pill (#1627): one state per row, spelled out (a
+   phone has no hover). Its color is set inline from the theme's status colors;
+   the small dot pulses, the label never does. The label wraps inside the pill
+   only if the pill is wider than the whole badge line. */
+.sdk-pill {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.sdk-pill-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: 0 0 auto; }
+.sdk-pill.pulse .sdk-pill-dot { animation: crow-pulse 1.5s ease-in-out infinite; }
+.sdk-pill-label { min-width: 0; }
+/* Equal-width digits, so the ticking time doesn't jiggle the row. */
+.sdk-elapsed { font-variant-numeric: tabular-nums; }
+.subagent-badge {
+  display: inline-flex; align-items: center; gap: 3px;
+  color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+}
+.subagent-badge .ico { display: inline-flex; }
+@media (prefers-reduced-motion: reduce) {
+  .sdk-pill.pulse .sdk-pill-dot,
+  .dot.sdk-dot.pulse { animation: none; }
+}
 /* Org-goal tag (#723): the sidebar glyph reuses .badge sizing (non-clickable);
    the detail-header .meta-goal row shows the full text and turns accent on hover
    to read as clickable. The header pill needs its own `pointer` because the

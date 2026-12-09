@@ -111,7 +111,8 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
     /// published as anything else. A queued message or a steer starts the
     /// next run moments after the last one ends; without the hold the
     /// session would blink to `done` between them, and the browser, which
-    /// derives "Task complete" from `activity`, would announce it.
+    /// derives "Task complete" from `activity`, would announce it. A state
+    /// that needs the operator (a pending request, a failed run) is not held.
     public static let workingExitHold: TimeInterval = 2
 
     // MARK: - The table
@@ -197,10 +198,16 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
 
     /// What to publish, given the `derived` status and the one published
     /// `previous`ly. Leaving `working` for anything but a pending request,
-    /// `exited` or `usage_limited` waits until the run has stayed ended for
-    /// ``workingExitHold``: until then the session still reads `working`, and
-    /// ``holdingWorkingUntil`` says when to look again. A run that starts
-    /// inside the hold keeps `working` (and its `working_since`) unbroken.
+    /// `exited`, `usage_limited` or a failed run waits until the run has
+    /// stayed ended for ``workingExitHold``: until then the session still
+    /// reads `working`, and ``holdingWorkingUntil`` says when to look again.
+    /// A run that starts inside the hold keeps `working` (and its
+    /// `working_since`) unbroken.
+    ///
+    /// A failed run needs the operator, so it shows at once (#1627). Holding
+    /// it would buy nothing: it reads `waiting` with no attention, which fires
+    /// no browser notification, and the PR gates treat only `idle` and `done`
+    /// as settled.
     public static func publish(
         _ derived: RuntimeSessionStatus, previous: RuntimeSessionStatus?, now: Date
     ) -> RuntimeSessionStatus {
@@ -218,6 +225,7 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
         default:
             break
         }
+        if derived.latestRunStatus == .failed { return derived }
         let deadline = previous.holdingWorkingUntil ?? now.addingTimeInterval(workingExitHold)
         guard now < deadline else { return derived }
         var held = derived

@@ -51,6 +51,155 @@ function usageLimitLabel(limit, now) {
     : at.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + time);
 }
 
+// ---------------------------------------------------------------------------
+// SDK session status pill (#1627)
+// ---------------------------------------------------------------------------
+
+// Active SDK-runtime sessions draw their state as one pill. Every other row,
+// terminal sessions included, keeps `activityIndicator` unchanged.
+function usesSdkPill(s) {
+  return s.agent_runtime === 'sdk' && s.status === 'active';
+}
+
+// The pill for an active SDK session, from #1621's `list-sessions` fields, or
+// null for an idle row (plain green dot, no pill). The first match wins:
+// Pending approval, Awaiting input, Working, then the red states (agent
+// exited, usage limit, failed run), then Completed.
+//
+// crowd already holds `working` for 2 s after a run ends, and publishes a
+// pending request, an exited agent or a usage limit at once. The pill draws the
+// fields it is given and holds nothing itself: a second hold here would make
+// the total 4 s.
+//
+// `since` is the run's start for the Working timer: the elapsed text is not
+// part of the row data (see tickSdkElapsed). `now` is for tests.
+function sdkStatusPill(s, now) {
+  // An exited agent can't take an answer, so a request it left open is stale,
+  // as on terminal rows (CROW-1540).
+  const exited = agentExited(s);
+  const pending = !exited && s.pending_request;
+  if (pending && pending.kind !== 'user_input') {
+    return {
+      kind: 'approval', label: 'Pending approval', color: 'var(--orange)', pulse: true,
+      title: 'Waiting for you to approve ' + (pending.tool_name || 'a tool'),
+    };
+  }
+  if (pending) {
+    return { kind: 'question', label: 'Awaiting input', color: 'var(--blue)', pulse: true,
+      title: 'The agent asked you a question' };
+  }
+  if (!exited && s.activity === 'working') {
+    const since = s.working_since && !isNaN(Date.parse(s.working_since)) ? s.working_since : null;
+    return { kind: 'working', label: 'Working', color: 'var(--green)', pulse: true, since,
+      title: s.doing_now || 'Working' };
+  }
+  if (exited) {
+    return { kind: 'exited', label: 'Agent exited', color: 'var(--red)',
+      title: 'The agent is not running.\nCrow holds automated prompts until it is relaunched.' };
+  }
+  if (s.usage_limit) {
+    return { kind: 'usage_limit', label: usageLimitLabel(s.usage_limit, now), color: 'var(--red)',
+      title: (s.usage_limit.message || 'The agent hit its usage limit.')
+        + '\nCrow holds automated prompts until it resets.' };
+  }
+  // A failed run reads `waiting` with no request. `last_error_class` outlives
+  // an interrupted or cancelled run, which reads `idle`, so it alone isn't enough.
+  if (s.last_error_class && s.activity === 'waiting') {
+    return { kind: 'failed', label: 'Failed', color: 'var(--red)',
+      title: 'The last run failed (' + String(s.last_error_class).replace(/_/g, ' ') + ')' };
+  }
+  // The latest run completed after the session was last opened. Opening it
+  // (`mark-session-visited`) clears the flag on the server.
+  if (s.unseen_completion === true) {
+    return { kind: 'completed', label: 'Completed', color: 'var(--accent)',
+      title: 'Finished since you last opened it' };
+  }
+  return null;
+}
+
+// `45s`, `1m 05s`, `2h 03m`: how long a run has been working.
+function formatElapsed(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  const pad = (n) => (n < 10 ? '0' : '') + n;
+  if (h) return h + 'h ' + pad(m) + 'm';
+  if (m) return m + 'm ' + pad(sec) + 's';
+  return sec + 's';
+}
+
+function sdkPillNode(pill, now) {
+  const node = el('span', 'badge sdk-pill' + (pill.pulse ? ' pulse' : ''));
+  node.dataset.state = pill.kind;
+  node.style.color = pill.color;
+  if (pill.title) node.title = pill.title;
+  node.appendChild(el('span', 'sdk-pill-dot'));
+  const label = el('span', 'sdk-pill-label', pill.label);
+  if (pill.since) {
+    label.appendChild(document.createTextNode(' '));
+    const elapsed = el('span', 'sdk-elapsed',
+      formatElapsed((now ? now.getTime() : Date.now()) - Date.parse(pill.since)));
+    elapsed.dataset.since = pill.since;
+    label.appendChild(elapsed);
+    startSdkElapsedTimer();
+  }
+  node.appendChild(label);
+  return node;
+}
+
+// An SDK row's left accent and background tint, from its pill: the orange
+// "needs you" accent and wash for either kind of request, as on terminal rows
+// (the pill and dot tell the two apart), red for the red states, and the done
+// green only while a completion is unseen.
+function sdkRowTone(pill) {
+  const kind = pill && pill.kind;
+  if (kind === 'approval' || kind === 'question') return { accent: 'var(--orange)', wash: 'var(--attention-wash)' };
+  if (kind === 'completed') return { accent: 'var(--green)', wash: 'var(--bg-done)' };
+  if (pill && pill.color === 'var(--red)') return { accent: 'var(--red)', wash: '' };
+  return { accent: 'var(--border-subtle)', wash: '' };
+}
+
+// The bot badge: how many subagents the run has going.
+function subagentBadge(count) {
+  const text = count === 1 ? '1 subagent running' : count + ' subagents running';
+  const b = el('span', 'badge subagent-badge');
+  b.appendChild(icon('bot', 11));
+  b.appendChild(el('span', 'subagent-count', String(count)));
+  b.title = text;
+  b.setAttribute('role', 'img');
+  b.setAttribute('aria-label', text);
+  return b;
+}
+
+// One 1-second ticker for every Working pill. It rewrites only the text of the
+// `[data-since]` nodes, so the sidebar's signature doesn't change each second
+// and no row is rebuilt. It runs while such a node is on the page and stops
+// while the page is hidden. `setInterval` may return 0, hence `!== null`.
+let sdkElapsedTimer = null;
+function tickSdkElapsed(now) {
+  const nodes = document.querySelectorAll('[data-since]');
+  if (!nodes.length || document.hidden) { stopSdkElapsedTimer(); return; }
+  const t = now != null ? now : Date.now();
+  nodes.forEach((n) => {
+    const since = Date.parse(n.dataset.since);
+    if (!isNaN(since)) n.textContent = formatElapsed(t - since);
+  });
+}
+function startSdkElapsedTimer() {
+  if (sdkElapsedTimer !== null || document.hidden) return;
+  sdkElapsedTimer = setInterval(() => tickSdkElapsed(), 1000);
+}
+function stopSdkElapsedTimer() {
+  if (sdkElapsedTimer === null) return;
+  clearInterval(sdkElapsedTimer);
+  sdkElapsedTimer = null;
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { stopSdkElapsedTimer(); return; }
+  if (document.querySelector('[data-since]')) { tickSdkElapsed(); startSdkElapsedTimer(); }
+});
+
 // Context size for the sidebar (CROW-1493): `512k`, `1.2M`.
 function formatContextTokens(n) {
   if (n >= 1000000) return (n / 1000000).toFixed(n >= 10000000 ? 0 : 1) + 'M';
@@ -110,21 +259,27 @@ function sessionRow(s) {
     if (selectionMode) return;
     showSessionMenu({ preventDefault() {}, clientX: x, clientY: y }, s);
   });
-  const ind = activityIndicator(s);
+  // An active SDK session's row is drawn from its pill (#1627): the dot takes
+  // the pill's color and pulse, and an idle one is a plain green dot.
+  const sdk = usesSdkPill(s);
+  const pill = sdk ? sdkStatusPill(s) : null;
+  const ind = sdk ? (pill || { color: 'var(--green)' }) : activityIndicator(s);
   // Left accent hue: amber for attention (permission/question), green for done,
   // neutral otherwise (mirrors the desktop rowBackgroundColor logic).
   // A usage-limited session never reads as done (CROW-1541).
   // An exited agent (CROW-1540) never reads as done either.
   const exited = agentExited(s);
   const done = s.activity === 'done' && !s.usage_limit && !exited;
-  row.style.borderLeftColor = exited ? 'var(--red)' : s.attention ? 'var(--orange)'
+  let accent = exited ? 'var(--red)' : s.attention ? 'var(--orange)'
     : (s.usage_limit ? 'var(--red)' : (done ? 'var(--green)' : 'var(--border-subtle)'));
+  let wash = s.attention ? 'var(--attention-wash)' : (done ? 'var(--bg-done)' : '');
+  if (sdk) ({ accent, wash } = sdkRowTone(pill));
+  row.style.borderLeftColor = accent;
   // Full-card background tint by state, matching the desktop rowBackgroundColor
   // (orange tint on attention, green tint when done). Left unset when the row is
   // selected (single or multi) so the selected background wins (CROW-593).
   if (!multiSel && !(s.id === selectedId && !selectionMode)) {
-    row.style.background = s.attention ? 'var(--attention-wash)'
-      : (done ? 'var(--bg-done)' : '');
+    row.style.background = wash;
   }
 
   // In multi-select mode a checkbox leads the row; the rest of the content is
@@ -168,7 +323,7 @@ function sessionRow(s) {
   // can distinguish "armed" from "Crow gave up" — two ⛙ marks on one row
   // meaning different things would be worse than the bug (#888, CROW-773).
   // Trailing glowing status dot.
-  const dot = el('span', 'dot glow' + (ind.pulse ? ' pulse' : ''));
+  const dot = el('span', 'dot glow' + (ind.pulse ? ' pulse' : '') + (sdk ? ' sdk-dot' : ''));
   dot.style.background = ind.color;
   dot.style.color = ind.color; // drives the glow ring (box-shadow: currentColor)
   trail.appendChild(dot);
@@ -213,8 +368,9 @@ function sessionRow(s) {
   }
   // Usage limit (CROW-1541) as text, not just the dot's color: the web UI is
   // driven from a phone, where there's no hover.
+  // On an SDK row the pill says it when it is the row's state (#1627).
   const showsUsageLimit = s.status === 'active' && !!s.usage_limit;
-  if (showsUsageLimit) {
+  if (showsUsageLimit && !(pill && pill.kind === 'usage_limit')) {
     const ul = el('span', 'badge usage-limit-badge', usageLimitLabel(s.usage_limit));
     ul.title = (s.usage_limit.message || 'The agent hit its usage limit.')
       + '\nCrow holds automated prompts until it resets.';
@@ -222,7 +378,7 @@ function sessionRow(s) {
   }
   // Agent exited (CROW-1540) as text too, for the same reason. A session in
   // review counts: auto-respond acts on those.
-  if (agentExited(s)) {
+  if (agentExited(s) && !(pill && pill.kind === 'exited')) {
     const ex = el('span', 'badge agent-exited-badge', 'Agent exited');
     ex.title = 'The agent is not running: its terminal is back at a shell.'
       + '\nCrow holds automated prompts, and crow send refuses, until it is relaunched.';
@@ -277,11 +433,15 @@ function sessionRow(s) {
   // it would say it twice; a permission prompt on top still gets its badge.
   const labelIsUsageLimit = showsUsageLimit && !s.attention;
   // Same for an exited agent (CROW-1540), whose badge is already there.
-  if (ind.label && s.kind !== 'manager' && !labelIsUsageLimit && !agentExited(s)) {
+  // An SDK row shows its pill instead (#1627), and the running subagents.
+  if (!sdk && ind.label && s.kind !== 'manager' && !labelIsUsageLimit && !agentExited(s)) {
     const activity = el('span', 'activity-badge', ind.label);
     activity.style.color = ind.color;
     badges.appendChild(activity);
   }
+  if (pill) badges.appendChild(sdkPillNode(pill));
+  const subagents = sdk && !exited ? Number(s.running_subagents) || 0 : 0;
+  if (subagents > 0) badges.appendChild(subagentBadge(subagents));
   if (badges.children.length) content.appendChild(badges);
 
   // Visible actions affordance (tap = same menu as right-click / long-press).

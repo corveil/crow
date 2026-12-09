@@ -173,6 +173,23 @@ auto-merge-enabled glyph, the composed `aria-label`, graceful degradation when
 the live `pr` entry is missing or `has_pr: false`, and the ticket-label pills
 (2-pill cap + `+N` overflow, hidden under `hideSessionDetails`).
 
+The SDK status pill (#1627), on active rows whose `agent_runtime` is `sdk`:
+each state alone (Pending approval, Awaiting input, Working with its elapsed
+time, the usage-limit label, Failed, Completed) as one text pill whose color and
+pulse the trailing dot shares, and no `.activity-badge`; every pair of states
+set at once, the higher one winning; Agent exited outranking a request the
+exited agent left open; an idle row with no pill and a plain green dot; an
+interrupted run after a failure, and a completion already seen, showing no
+pill; the row's accent and tint following the pill; `formatElapsed`; one 1 s
+ticker shared by every Working row, rewriting the `[data-since]` text in place
+so `sidebarSignature` doesn't change and the row node survives the next
+render, stopping while the page is hidden and once no row is working; the bot
+badge and its "N subagents running" label; no browser-side hold (the next
+payload after crowd's held Working shows at once, and drawing schedules no
+timeout); terminal rows still drawing through `activityIndicator`; and the
+`app.css` rules (the existing pulse, none under `prefers-reduced-motion`, a
+badge line that wraps rather than truncates).
+
 ## `rpc-timeout.test.js` — JSON-RPC deadlines + late responses (#931)
 
 Drives `rpc`, `rpcTimeoutFor`, `sessionAction` and `dismissModalDialog` against
