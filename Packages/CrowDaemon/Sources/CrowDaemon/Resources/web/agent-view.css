@@ -380,6 +380,133 @@ div.agent-row.agent-row-flat { padding: 0; }
 .agent-task.status-completed .agent-task-text { color: var(--text-muted); text-decoration: line-through; }
 .agent-task.status-in-progress .agent-task-mark,
 .agent-task.status-in-progress .agent-task-text { color: var(--accent); }
+/* ---- Approvals and questions (crow#1630, agent-requests.js) ---- */
+.agent-request {
+  align-self: stretch;
+  max-width: min(760px, 100%);
+  border: 1px solid var(--accent-line);
+  border-radius: 10px;
+  background: var(--bg-card);
+  padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 8px;
+  font-size: 13px; color: var(--text-primary);
+  min-width: 0;
+}
+.agent-request.not-live { border-color: var(--border-strong); }
+.agent-request-head {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0;
+}
+.agent-request-title { font-weight: 700; color: var(--text-primary); }
+.agent-request-state { font-size: 12px; color: var(--accent); }
+.agent-request.not-live .agent-request-state { color: var(--orange); }
+.agent-request-count, .agent-question-progress {
+  font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 8px;
+  background: var(--badge-wash); color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.agent-request-summary {
+  font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 120px;
+}
+.agent-request-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.agent-request-field { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+.agent-request-label { font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.agent-request-value { overflow-wrap: anywhere; min-width: 0; }
+.agent-request-value.mono { font-family: var(--font-mono); font-size: 12px; }
+.agent-request-code {
+  margin: 0; font-family: var(--font-mono); font-size: 12px;
+  background: var(--term-bg); color: var(--term-fg);
+  border: 1px solid var(--border-subtle); border-radius: 6px; padding: 8px 10px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 240px; overflow: auto;
+}
+.agent-request-desc { color: var(--text-secondary); overflow-wrap: anywhere; }
+.agent-request-reason {
+  font-size: 12px; color: var(--text-secondary);
+  border-left: 3px solid var(--border-strong); padding-left: 8px;
+}
+.agent-request-plan {
+  max-height: min(50vh, 420px); overflow-y: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch; touch-action: pan-y;
+  border: 1px solid var(--border-subtle); border-radius: 6px; padding: 8px 10px;
+  background: var(--bg-deep); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.agent-request-error { font-size: 12px; color: var(--red); }
+.agent-request-error[hidden] { display: none; }
+.agent-request-actions {
+  display: flex; gap: 8px; justify-content: flex-end; align-items: center; flex-wrap: wrap;
+}
+.agent-request-btn {
+  font: inherit; font-size: 13px; font-weight: 600;
+  border-radius: 8px; padding: 6px 14px; cursor: pointer;
+  border: 1px solid var(--border-strong); background: var(--bg-elev); color: var(--text-primary);
+}
+.agent-request-btn.primary { background: var(--accent-fill); color: var(--on-accent); border-color: transparent; }
+.agent-request-btn:disabled { opacity: 0.5; cursor: default; }
+.agent-request-more { position: relative; margin-right: auto; }
+.agent-request-more-btn { padding: 6px 10px; letter-spacing: 0.1em; }
+.agent-request-menu {
+  position: absolute; left: 0; bottom: calc(100% + 4px); z-index: 5;
+  display: flex; flex-direction: column; min-width: 220px;
+  background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: 8px;
+  box-shadow: var(--shadow-raised); padding: 4px;
+}
+.agent-request-menu[hidden] { display: none; }
+/* In the timeline the menu opens downward, where the log can scroll to it. */
+#agent-log .agent-request-menu { top: calc(100% + 4px); bottom: auto; }
+.agent-request-btn.menu-item {
+  border: 0; background: none; text-align: left; font-weight: 500; border-radius: 6px;
+}
+.agent-request-btn.menu-item:hover:not(:disabled) { background: var(--badge-wash); }
+/* A settled request: one line with its outcome. */
+.agent-request-done .agent-chip-ok { color: var(--accent); }
+.agent-request-done .agent-chip-declined { color: var(--orange); }
+
+/* The bar and the question panel sit directly above the composer. */
+.agent-request-bar {
+  padding: 8px 12px; border-top: 1px solid var(--border-subtle); background: var(--bg-surface);
+}
+.agent-request-bar[hidden], .agent-question[hidden] { display: none; }
+.agent-request-bar .agent-request { max-width: none; padding: 8px 10px; }
+.agent-question {
+  padding: 10px 12px; border-top: 1px solid var(--border-subtle); background: var(--bg-surface);
+  display: flex; flex-direction: column; gap: 8px;
+  max-height: 45vh; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y;
+  font-size: 13px; color: var(--text-primary);
+}
+.agent-question-head { display: flex; align-items: center; gap: 8px; }
+.agent-question-header { font-weight: 700; }
+.agent-question-dismiss {
+  margin-left: auto; font: inherit; font-size: 12px; cursor: pointer;
+  background: none; border: 1px solid var(--border-strong); border-radius: 8px;
+  color: var(--text-secondary); padding: 4px 10px;
+}
+.agent-question-text { font-size: 14px; overflow-wrap: anywhere; }
+.agent-question-note { font-size: 12px; color: var(--text-muted); }
+.agent-question-options { display: flex; flex-direction: column; gap: 6px; }
+.agent-question-option {
+  display: flex; align-items: flex-start; gap: 10px; text-align: left;
+  font: inherit; font-size: 13px; cursor: pointer;
+  background: var(--bg-deep); color: var(--text-primary);
+  border: 1px solid var(--border-subtle); border-radius: 8px; padding: 8px 10px;
+}
+.agent-question-option.selected { border-color: var(--accent); background: var(--accent-soft); }
+.agent-question-option:disabled { opacity: 0.6; cursor: default; }
+.agent-question-key {
+  flex-shrink: 0; min-width: 18px; text-align: center;
+  font-size: 11px; font-weight: 700; color: var(--text-muted);
+  border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0 4px;
+}
+.agent-question-option-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.agent-question-option-label { font-weight: 600; }
+.agent-question-option-desc { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.agent-prev {
+  font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+  background: var(--bg-elev); color: var(--text-primary);
+  border: 1px solid var(--border-strong); border-radius: 10px; padding: 8px 12px;
+}
+.agent-prev[hidden] { display: none; }
+.agent-prev:disabled { opacity: 0.5; cursor: default; }
 
 /* ---- Phone: one pane, touch targets, the hamburger ---- */
 @media (max-width: 720px) {
@@ -398,4 +525,12 @@ div.agent-row.agent-row-flat { padding: 0; }
   .agent-tasks-toggle { min-height: 44px; }
   .agent-send { min-height: 44px; padding: 10px 16px; }
   .agent-jump { bottom: 84px; padding: 8px 14px; }
+  /* Every approval button, menu item and answer is finger-sized. */
+  .agent-request-btn, .agent-question-option, .agent-question-dismiss, .agent-prev { min-height: 44px; }
+  .agent-request-btn { padding: 10px 16px; }
+  .agent-request-btn.menu-item { padding: 12px 14px; }
+  .agent-request-actions .agent-request-btn.primary,
+  .agent-request-actions .agent-request-btn.secondary { flex: 1 1 0; }
+  .agent-request-menu { min-width: min(260px, 80vw); }
+  .agent-question-option { padding: 10px 12px; }
 }

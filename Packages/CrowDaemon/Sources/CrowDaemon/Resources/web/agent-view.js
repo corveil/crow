@@ -21,6 +21,8 @@
 //     derives them); the view never works them out from items.
 //   - Rows: agent-timeline.js derives and draws them; agent-tools.js gives
 //     tool calls typed rows and draws the Tasks panel (crow#1628).
+//   - Requests: agent-requests.js draws approvals and questions and answers
+//     them (crow#1630); this file holds them and calls it after each render.
 
 function sessionUsesAgentView(s) {
   return !!s && s.agent_runtime === 'sdk';
@@ -44,6 +46,8 @@ function newAgentViewState(sessionId) {
     turns: new Map(),
     // request_id → the open request.
     requests: new Map(),
+    // request_id → a request this view saw settle, for its outcome.
+    resolved: new Map(),
     // False until the first subscribe syncs: the log shows "Loading…".
     synced: false,
     error: null,
@@ -184,6 +188,7 @@ function openAgentSession(sessionId) {
 function closeAgentSession() {
   const view = agentView;
   if (!view) return;
+  if (typeof agentRequestsClosed === 'function') agentRequestsClosed(view);
   const input = document.getElementById('agent-input');
   if (input) agentDrafts.set(view.sessionId, input.value);
   agentView = null;
@@ -275,7 +280,7 @@ function agentOnEvent(view, event, stream) {
       if (p.request_id) view.requests.set(p.request_id, p);
       break;
     case 'request.resolved':
-      if (p.request_id) view.requests.delete(p.request_id);
+      if (p.request_id) { view.requests.delete(p.request_id); view.resolved.set(p.request_id, p); }
       break;
     case 'notice':
       agentUpsertItem(view, {
@@ -323,8 +328,9 @@ function scheduleAgentRender() {
 
 function agentTimelineModel(view) {
   const s = sessions.find((x) => x.id === view.sessionId) || {};
+  const entries = view.order.map((id) => view.items.get(id)).filter(Boolean);
   return {
-    entries: view.order.map((id) => view.items.get(id)).filter(Boolean),
+    entries: typeof agentRequestEntries === 'function' ? agentRequestEntries(view, entries) : entries,
     turns: view.turns,
     doingNow: s.doing_now || null,
     workingSince: s.working_since || null,
@@ -355,6 +361,7 @@ function renderAgentView() {
   if (view.stuck) log.scrollTop = log.scrollHeight;
   const jump = document.getElementById('agent-jump');
   if (jump) jump.hidden = view.stuck;
+  if (typeof renderAgentRequests === 'function') renderAgentRequests(view);
 }
 
 // Draws `rows` into `container`, keeping the node of every row whose
@@ -541,6 +548,8 @@ function ensureAgentDom() {
   input.setAttribute('aria-label', 'Message the agent');
   input.addEventListener('input', () => {
     agentAutosize(input);
+    // In a question the text is that question's answer, not the draft.
+    if (typeof agentRequestsTakeInput === 'function' && agentRequestsTakeInput(agentView, input)) return;
     if (agentView) agentDrafts.set(agentView.sessionId, input.value);
   });
   input.addEventListener('keydown', (e) => {
@@ -570,6 +579,7 @@ function renderAgentSendState() {
     error.textContent = msg || '';
     error.hidden = !msg;
   }
+  if (typeof renderAgentComposerMode === 'function') renderAgentComposerMode();
 }
 
 // Sends the composer's text as one message through `send`, which crowd routes
@@ -578,6 +588,10 @@ async function sendAgentMessage() {
   const view = agentView;
   const input = document.getElementById('agent-input');
   if (!view || !input || view.sending) return false;
+  // A pending approval takes the text as decline feedback, and a question
+  // as its answer (agent-requests.js).
+  const routed = typeof agentComposerRoute === 'function' ? agentComposerRoute(view, input) : null;
+  if (routed) return routed;
   const text = input.value;
   if (!text.trim()) return false;
   view.sending = true;

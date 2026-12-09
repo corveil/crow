@@ -221,6 +221,7 @@ func makeEngineChatHandlers(
             if await MainActor.run(body: { router.isRuntimeSession(id) }) {
                 return try await answerRuntimeQuestion(
                     sessionID: id, toolID: givenToolID, requestID: requestID, answers: answers,
+                    commandID: try parseAnswerCommandID(params),
                     origin: origin, appState: capturedAppState, router: router, limiter: mcpRateLimiter)
             }
             if requestID != nil {
