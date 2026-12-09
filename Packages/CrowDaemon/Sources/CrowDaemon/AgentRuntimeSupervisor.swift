@@ -735,6 +735,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         // replace the fields above.
         for (key, value) in await sessions.startOptions(id) where options[key] == nil { options[key] = value }
         do {
+            // A review's runner loads user settings only, always: without
+            // those sources from crowd nothing keeps the clone's config out,
+            // so the start goes no further.
+            if session.kind == .review, options["setting_sources"] != Self.reviewSettingSources {
+                throw AgentRuntimeError.refused(
+                    "Crow couldn't build this review's runner options, so it won't start a runner that could load "
+                        + "the pull request's own config.")
+            }
             let reply = try await command(id, "start", ["options": .object(options)], commandID: "start-\(record.runnerID)")
             // A runner that doesn't report the sources it applied is older
             // than this crowd and would load the clone's config: never run a
@@ -751,6 +759,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         if slot.state == .starting { setState(slot, .running) }
         return info(slot)
     }
+
+    /// The settings sources every review runner starts with (#1635).
+    static let reviewSettingSources = JSONValue.array(ReviewSDKLaunch.settingSources.map { .string($0) })
 
     /// Connect to a runner that was just spawned: it listens once Node is up.
     private func connectNew(_ slot: Slot, socket: String) async -> RunnerWelcome? {

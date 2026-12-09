@@ -833,6 +833,28 @@ struct AgentRuntimeSupervisorTests {
         #expect(supervisor.runnerInfo(session: work.id).state == .running)
     }
 
+    /// Defense in depth (#1635): a review whose start options carry no
+    /// `["user"]` settings sources, whatever the reason, never gets a `start`.
+    @Test("a review start without crowd's settings sources is refused before the start frame")
+    func reviewRefusedWithoutSettingSources() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let none = f.sessions.add(kind: .review)
+        let project = f.sessions.add(kind: .review)
+        f.sessions.update { $0.startOptions[project.id] = ["setting_sources": .array([.string("user"), .string("project")])] }
+        let supervisor = f.supervisor()
+        for review in [none, project] {
+            do {
+                _ = try await supervisor.start(session: review.id)
+                Issue.record("a review started without user-only settings sources")
+            } catch AgentRuntimeError.refused(let why) {
+                #expect(why.contains("won't start a runner that could load the pull request's own config"))
+            }
+            #expect(supervisor.runnerInfo(session: review.id).state == .stopped)
+        }
+        #expect(f.world.read { $0.runners }.allSatisfy { $0.frames("start").isEmpty })
+    }
+
     @Test("auto permission mode when coderViewAutoPermissionMode is on; a stored mode wins")
     func permissionModePerKind() async throws {
         let f = try Fixture()
@@ -1863,7 +1885,10 @@ struct AgentRuntimeSupervisorTests {
         let f = try Fixture()
         defer { f.cleanUp() }
         let session = f.sessions.add(kind: .review)
-        f.sessions.update { $0.fallbackStays = "Crow couldn't make this review's clone safe for a terminal agent." }
+        f.sessions.update {
+            $0.startOptions[session.id] = ["setting_sources": .array([.string("user")])]
+            $0.fallbackStays = "Crow couldn't make this review's clone safe for a terminal agent."
+        }
         f.world.configure = { $0.crashAfterStart = 1 << 8 }
         let supervisor = f.supervisor()
         for round in 1...3 {

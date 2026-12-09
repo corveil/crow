@@ -99,6 +99,32 @@ struct ReReviewPromptTests {
         #expect(prompt.contains("Review the whole PR diff (`gh pr diff https://github.com/corveil/crow/pull/753`)"))
     }
 
+    /// crow#1635: an SDK review's runner has no `/crow-review-pr`, so its
+    /// re-review points at Crow's skill copy in the clone; a terminal
+    /// review's prompt doesn't change.
+    @Test func anSDKReviewIsPointedAtCrowsSkillCopy() {
+        let file = "/dev/crow-reviews/crow-pr-753/.claude/skills/crow-review-pr/SKILL.md"
+        let sdk = QuickActionPrompts.build(
+            action: .reReview,
+            codeBackend: FakeCodeBackend(provider: .github, cliName: "gh"),
+            prURL: "https://github.com/corveil/crow/pull/753",
+            prNumber: 753,
+            reviewSkillFile: file
+        )
+        #expect(sdk.contains("Its full text, as Crow wrote it, is in `\(file)`: read that file again before you review and post"))
+        #expect(sdk.hasSuffix("\n"))
+        #expect(!sdk.dropLast().contains("\n"))
+
+        let terminal = QuickActionPrompts.build(
+            action: .reReview,
+            codeBackend: FakeCodeBackend(provider: .github, cliName: "gh"),
+            prURL: "https://github.com/corveil/crow/pull/753",
+            prNumber: 753
+        )
+        #expect(!terminal.contains("SKILL.md"))
+        #expect(!terminal.contains("isn't loaded as a command"))
+    }
+
     @Test func noLastReviewedHeadDropsThePointerButKeepsTheFreshPass() {
         let prompt = QuickActionPrompts.build(
             action: .reReview,

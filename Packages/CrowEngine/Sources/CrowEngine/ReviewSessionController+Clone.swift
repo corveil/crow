@@ -253,8 +253,7 @@ extension ReviewSessionController {
         // commonly Cursor, so that failure mode is the normal case, not an edge
         // one. `expandSkillBody` runs the same expansion again downstream with the
         // default set; it is idempotent, so that pass finds no placeholders left.
-        let policySkillBody = ReviewVerdictPolicy.expand(
-            Scaffolder.bundledReviewSkill(), blocking: reviewBlocking)
+        let policySkillBody = Self.policySkillBody(reviewBlocking: reviewBlocking)
 
         // Write review prompt file into the clone directory. Write failures
         // MUST surface (CROW-439): the launcher's prompt-file shell substitution
@@ -263,7 +262,9 @@ extension ReviewSessionController {
         let promptPath = (clonePath as NSString).appendingPathComponent(".crow-review-prompt.md")
         // An SDK review (crow#1635) gets the skill inlined even on Claude: its
         // runner loads no project skills, so `/crow-review-pr` wouldn't resolve.
-        let reviewPrompt = Self.buildReviewPrompt(prURL: prURL, prTitle: prTitle, repoSlug: repoSlug, prNumber: prNumber, agentKind: reviewAgentKind, skillBody: policySkillBody, reviewInstructions: reviewInstructions, inlineSkill: inlinePrompt)
+        let reviewPrompt = Self.clonePrompt(
+            prURL: prURL, prTitle: prTitle, repoSlug: repoSlug, prNumber: prNumber, agentKind: reviewAgentKind,
+            reviewBlocking: reviewBlocking, reviewInstructions: reviewInstructions, inlineSkill: inlinePrompt)
         try reviewPrompt.write(toFile: promptPath, atomically: true, encoding: .utf8)
         guard fm.fileExists(atPath: promptPath) else {
             throw NSError(
@@ -286,14 +287,12 @@ extension ReviewSessionController {
         // `name`/`description` block to load it at all. Only the *inlined* prompt written
         // above is frontmatter-stripped (`cursorReviewPrompt`, CROW-968); don't be tempted
         // to hoist that strip up to `policySkillBody`, which would break this file.
-        let cloneSkillsDir = (clonePath as NSString).appendingPathComponent(".claude/skills/crow-review-pr")
-        try? fm.createDirectory(atPath: cloneSkillsDir, withIntermediateDirectories: true)
+        let cloneSkillFile = (clonePath as NSString).appendingPathComponent(Self.cloneSkillFile)
+        try? fm.createDirectory(
+            atPath: (cloneSkillFile as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         let resolvedSkillContent = CrowAttribution.expandSkillBody(
             policySkillBody, agentKind: reviewAgentKind, reviewInstructions: reviewInstructions)
-        try? resolvedSkillContent.write(
-            toFile: (cloneSkillsDir as NSString).appendingPathComponent("SKILL.md"),
-            atomically: true, encoding: .utf8
-        )
+        try? resolvedSkillContent.write(toFile: cloneSkillFile, atomically: true, encoding: .utf8)
 
         // (Re)write `.claude/settings.json` with Crow's bundled-safe permissions
         // at creation. `stripGrokConfigFromReviewClone` above already removed any
@@ -315,6 +314,37 @@ extension ReviewSessionController {
             clonePath: clonePath,
             initialPrompt: reviewPrompt
         )
+    }
+
+    /// Crow's copy of the review skill in a clone, relative to its root. A
+    /// terminal Claude review loads it as `/crow-review-pr`; an SDK review's
+    /// re-review prompt points the agent at it (crow#1635).
+    nonisolated static let cloneSkillFile = ".claude/skills/crow-review-pr/SKILL.md"
+
+    /// The bundled review skill with the workspace's verdict policy rendered
+    /// in (CROW-963).
+    ///
+    /// - Parameter bundledSkill: `Scaffolder.bundledReviewSkill()`, injectable
+    ///   so tests can render the skill the repo ships.
+    nonisolated static func policySkillBody(
+        reviewBlocking: [ReviewSeverity], bundledSkill: String = Scaffolder.bundledReviewSkill()
+    ) -> String {
+        ReviewVerdictPolicy.expand(bundledSkill, blocking: reviewBlocking)
+    }
+
+    /// The first prompt `prepareReviewClone` writes to `.crow-review-prompt.md`
+    /// and returns as `ReviewClonePrep.initialPrompt`: `buildReviewPrompt` over
+    /// the policy-rendered skill. With `inlineSkill` (an SDK review,
+    /// crow#1635) it is the skill itself, never `/crow-review-pr`.
+    nonisolated static func clonePrompt(
+        prURL: String, prTitle: String, repoSlug: String, prNumber: Int, agentKind: AgentKind,
+        reviewBlocking: [ReviewSeverity], reviewInstructions: String?, inlineSkill: Bool,
+        bundledSkill: String = Scaffolder.bundledReviewSkill()
+    ) -> String {
+        buildReviewPrompt(
+            prURL: prURL, prTitle: prTitle, repoSlug: repoSlug, prNumber: prNumber, agentKind: agentKind,
+            skillBody: policySkillBody(reviewBlocking: reviewBlocking, bundledSkill: bundledSkill),
+            reviewInstructions: reviewInstructions, inlineSkill: inlineSkill)
     }
 
     /// Remove the clone's `.claude/settings.json`, then write Crow's bundled

@@ -28,8 +28,9 @@ import Foundation
 ///   never through these options, so the key is in neither the start frame
 ///   nor a command line.
 /// - **The skill is inlined** in the first message
-///   (``firstMessage(prURL:prTitle:repoSlug:prNumber:skillBody:reviewInstructions:)``):
-///   the runner can't resolve `/crow-review-pr` from the clone's skills.
+///   (`ReviewSessionController.clonePrompt(…inlineSkill: true)`, the prompt
+///   file's content): the runner can't resolve `/crow-review-pr` from the
+///   clone's skills.
 ///
 /// The clone still gets the skill copy, the bundled `settings.json` and Crow's
 /// hooks when the session moves to a terminal (`crow set-runtime terminal`):
@@ -64,19 +65,6 @@ public enum ReviewSDKLaunch {
             "setting_sources": .array(settingSources.map { .string($0) }),
             "settings": settings(sessionID: sessionID, crowPath: crowPath, bundledSettings: bundledSettings),
         ]
-    }
-
-    /// The first message: the review skill inlined, as for an agent with no
-    /// slash-command engine, with the PR URL and the workspace's review
-    /// instructions. Never `/crow-review-pr`, which only the clone's skills
-    /// folder could resolve.
-    public static func firstMessage(
-        prURL: String, prTitle: String, repoSlug: String, prNumber: Int, skillBody: String? = nil,
-        reviewInstructions: String? = nil
-    ) -> String {
-        ReviewSessionController.buildReviewPrompt(
-            prURL: prURL, prTitle: prTitle, repoSlug: repoSlug, prNumber: prNumber, agentKind: .claudeCode,
-            skillBody: skillBody, reviewInstructions: reviewInstructions, inlineSkill: true)
     }
 
     /// The bundled settings file as an object; empty when it doesn't parse

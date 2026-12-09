@@ -570,6 +570,12 @@ public enum CrowDaemon {
             await MainActor.run { runtimeStatus.start() }
             await agentRuntimeRecovery?.recoverAll()
             await MainActor.run { _ = sdkJobRunner?.markReady() }
+            // An SDK review whose kickoff the last crowd cut short (its runner
+            // never got the first message) gets it now, under the same
+            // command id, or falls back to a terminal review (crow#1635).
+            // Awaited, so the flag-off reconciler below never sees one
+            // mid-kickoff.
+            await sessionService?.resumeCutSDKReviewKickoffs()
             // With the runners reattached (and recovery starting none while
             // the flag is off) their turns are known: while the SDK runtime
             // flag is off, move SDK sessions back to the terminal at their next

@@ -336,6 +336,13 @@ public final class AutoRespondCoordinator {
                   let parsed = Session.parseReviewPR(url: prLink.url) else { return nil }
             return reviewInstructionsProvider("\(parsed.owner)/\(parsed.repo)")
         }()
+        // An SDK review's runner has no `/crow-review-pr` (crow#1635): its
+        // re-review points at Crow's skill copy in the clone.
+        let reviewSkillFile: String? = {
+            guard action == .reReview, let session, session.kind == .review, session.agentRuntime == .sdk,
+                  let clone = appState.primaryWorktree(for: sessionID)?.worktreePath, !clone.isEmpty else { return nil }
+            return (clone as NSString).appendingPathComponent(ReviewSessionController.cloneSkillFile)
+        }()
         let prompt = QuickActionPrompts.build(
             action: action,
             codeBackend: resolveCodeBackend(forSessionID: sessionID),
@@ -343,7 +350,8 @@ public final class AutoRespondCoordinator {
             prNumber: prNumber,
             lastReviewedHeadSha: diffAnchorSha,
             reviewInstructions: reviewInstructions,
-            prUpdateStrategy: action == .fixConflicts ? prUpdateStrategyProvider(sessionID) : .rebase
+            prUpdateStrategy: action == .fixConflicts ? prUpdateStrategyProvider(sessionID) : .rebase,
+            reviewSkillFile: reviewSkillFile
         )
         guard let terminal else {
             // The SDK runtime. A re-review's anchor is recorded once the
@@ -803,7 +811,7 @@ public enum QuickActionPrompts {
     static func build(
         action: QuickAction, codeBackend: CodeBackend, prURL: String, prNumber: Int?,
         lastReviewedHeadSha: String? = nil, reviewInstructions: String? = nil,
-        prUpdateStrategy: PRUpdateStrategy = .rebase
+        prUpdateStrategy: PRUpdateStrategy = .rebase, reviewSkillFile: String? = nil
     ) -> String {
         let prRef = prNumber.map { "PR #\($0)" } ?? "the PR"
         let cli = codeBackend.cliName
@@ -866,7 +874,8 @@ public enum QuickActionPrompts {
                 prURL: prURL,
                 prNumber: prNumber,
                 lastReviewedHeadSha: lastReviewedHeadSha,
-                reviewInstructions: reviewInstructions
+                reviewInstructions: reviewInstructions,
+                reviewSkillFile: reviewSkillFile
             )
         }
     }
@@ -893,9 +902,14 @@ public enum QuickActionPrompts {
     /// ``WorkspaceInfo/reviewInstructions`` (CROW-1340), restated on one line
     /// (``ReviewWorkspaceInstructions/singleLine(_:)``) because this prompt is
     /// typed into a live terminal. `nil` or blank appends nothing.
+    ///
+    /// `reviewSkillFile` is set for a review on the SDK runtime (crow#1635),
+    /// whose runner can't load `/crow-review-pr`: the skill reached it once,
+    /// inlined in its first message, and a compacted context may have lost
+    /// it. The prompt then points the agent at Crow's copy in the clone.
     static func reReviewPrompt(
         codeBackend: CodeBackend, prURL: String, prNumber: Int?, lastReviewedHeadSha: String?,
-        reviewInstructions: String? = nil
+        reviewInstructions: String? = nil, reviewSkillFile: String? = nil
     ) -> String {
         let prRef = prNumber.map { "PR #\($0)" } ?? "the PR"
         let cli = codeBackend.cliName
@@ -932,13 +946,18 @@ public enum QuickActionPrompts {
             reviewHint = "Post a fresh verdict, `--request-changes` or `--approve` (never `--comment`), following the crow-review-pr skill's format and verdict rules, and post it through the skill's Step 5a Write and post: write the body to a new `crow review body-dir --pr \(prURL)` directory, then run `crow review post --pr \(prURL) --body-file <body_file> --request-changes` (or `--approve`), which runs `\(cli) pr review` only when the body's `**PR:**` and `**Recommendation:**` lines match. Never post a body from a fixed `$TMPDIR` file or with a bare `\(cli) pr review`."
         }
 
+        // No skill engine on the SDK runtime: the rules are in Crow's copy.
+        let skillHint = reviewSkillFile.map {
+            " The crow-review-pr skill isn't loaded as a command in this session. Its full text, as Crow wrote it, is in `\($0)`: read that file again before you review and post, and follow its steps, format and verdict rules."
+        } ?? ""
+
         // Same precedence as the kickoff section: the instructions add to the
         // rubric and never relax the verdict rule or the posting requirement.
         let instructionsHint = ReviewWorkspaceInstructions.singleLine(reviewInstructions).map {
             " This workspace's review instructions still apply — they add to the review rubric and do not change the verdict rules or the requirement to post a verdict: \($0)"
         } ?? ""
 
-        return "The author pushed new changes to \(prRef) (\(prURL)) since your last review. Re-review it. \(syncHint) \(scopeHint) \(reviewHint) You are the reviewer: do NOT modify code, commit, or push — never touch the branch under review; only read, review, and post the review.\(instructionsHint)\n"
+        return "The author pushed new changes to \(prRef) (\(prURL)) since your last review. Re-review it.\(skillHint) \(syncHint) \(scopeHint) \(reviewHint) You are the reviewer: do NOT modify code, commit, or push — never touch the branch under review; only read, review, and post the review.\(instructionsHint)\n"
     }
 
     /// Extract the trailing numeric segment from a PR/MR URL (e.g.

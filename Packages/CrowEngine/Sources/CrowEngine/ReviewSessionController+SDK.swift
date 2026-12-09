@@ -25,6 +25,53 @@ extension ReviewSessionController {
     /// which the runner applies once.
     static let firstMessageRetries = 1
 
+    /// The first message's command id, derived from the session the way
+    /// recovery derives its own (#1625): every send of it, a retry or a
+    /// re-drive after a `crowd` restart, is the same message, which a runner
+    /// applies once.
+    nonisolated static func firstMessageID(sessionID: UUID) -> UUID {
+        AgentRuntimeRecoveryPolicy.messageUUID(for: "review:\(sessionID.uuidString.lowercased()):kickoff")
+    }
+
+    /// An SDK review whose kickoff a `crowd` exit cut short: still open, on
+    /// the SDK runtime, with no conversation and its prompt never sent.
+    /// Nothing else re-drives one: recovery acts on a cut turn, and there is
+    /// no terminal to launch the prompt file.
+    nonisolated static func kickoffWasCut(_ session: Session) -> Bool {
+        session.kind == .review && session.agentRuntime == .sdk && !session.reviewPromptDispatched
+            && (session.harnessConversationID ?? "").isEmpty
+            && session.status != .completed && session.status != .archived
+    }
+
+    /// Re-drive every SDK review whose kickoff a `crowd` exit cut short
+    /// (crow#1635), and wait for them. crowd calls it once at startup, after
+    /// the runners are reattached and recovery has run, and before the
+    /// flag-off reconciler. Each review gets its prompt file's content under
+    /// its first message's id, or falls back to a terminal review launched
+    /// from that file, as at kickoff. Returns the reviews it re-drove.
+    @discardableResult
+    func resumeCutSDKKickoffs() async -> [UUID] {
+        let cut = appState.sessions.filter(Self.kickoffWasCut).map(\.id).filter { !sdkKickoffsInFlight.contains($0) }
+        // Side by side, each bounded by the supervisor's start and send.
+        let kickoffs = cut.map { id in Task { @MainActor in await self.resumeCutKickoff(id) } }
+        for kickoff in kickoffs { await kickoff.value }
+        return cut
+    }
+
+    private func resumeCutKickoff(_ sessionID: UUID) async {
+        CrowLog.automation("[ReviewKickoff] resume sdk session \(sessionID): crowd stopped before its first message went out")
+        guard let clone = appState.primaryWorktree(for: sessionID)?.worktreePath, !clone.isEmpty,
+              let name = Self.initialPromptFileName(for: .review),
+              let prompt = try? String(
+                contentsOfFile: (clone as NSString).appendingPathComponent(name), encoding: .utf8),
+              !prompt.isEmpty else {
+            await fallBackToTerminalReview(
+                sessionID, why: "Crow restarted before the review's first message went out, and its prompt file can't be read.")
+            return
+        }
+        await launchSDKReview(sessionID: sessionID, prompt: prompt)
+    }
+
     /// Start an SDK review's runner and send it the review prompt. The
     /// supervisor bounds each step (the runner coming up, then the message).
     ///
@@ -33,13 +80,15 @@ extension ReviewSessionController {
     /// terminal launches the review from its prompt file, as any terminal
     /// review starts. The operator is told why.
     func launchSDKReview(sessionID: UUID, prompt: String) async {
+        guard sdkKickoffsInFlight.insert(sessionID).inserted else { return }
+        defer { sdkKickoffsInFlight.remove(sessionID) }
         guard let runtime = owner.agentRuntime else {
             await fallBackToTerminalReview(sessionID, why: "this host has no SDK runtime")
             return
         }
         do {
             _ = try await runtime.start(session: sessionID)
-            let messageID = UUID()
+            let messageID = Self.firstMessageID(sessionID: sessionID)
             var attempt = 0
             while true {
                 do {
@@ -146,6 +195,13 @@ extension ReviewSessionController {
 }
 
 extension SessionService {
+    /// Re-drive SDK reviews whose kickoff a `crowd` exit cut short
+    /// (crow#1635). crowd's startup awaits it before the flag-off reconciler.
+    @discardableResult
+    public func resumeCutSDKReviewKickoffs() async -> [UUID] {
+        await review.resumeCutSDKKickoffs()
+    }
+
     /// The runtime a new review would get (crow#1635), or the reason an
     /// explicit `sdk` is refused. The `start-review` RPCs check it before
     /// anything is cloned.

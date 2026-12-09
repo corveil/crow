@@ -27,6 +27,9 @@ final class ReviewSessionController {
     // reads them (Swift `private` is file-scoped).
     var appState: AppState { owner.appState }
     var store: JSONStore { owner.store }
+    /// SDK reviews whose kickoff (runner start and first message) is running
+    /// now, so the startup re-drive never doubles one (crow#1635).
+    var sdkKickoffsInFlight: Set<UUID> = []
     private var providerManager: ProviderManager? { owner.providerManager }
     private var telemetryPort: UInt16? { owner.telemetryPort }
 

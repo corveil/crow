@@ -112,35 +112,62 @@ struct ReviewSDKLaunchTests {
 
     // MARK: - The first message
 
-    @Test func theFirstMessageInlinesTheSkillNotTheSlashCommand() {
-        let message = ReviewSDKLaunch.firstMessage(
-            prURL: Self.prURL, prTitle: "Fix it", repoSlug: "acme/widgets", prNumber: 7, skillBody: Self.skill,
-            reviewInstructions: "Check the migrations twice.")
-        #expect(!message.contains("/crow-review-pr"))
-        #expect(message.contains("Review \(Self.prURL) and post it with gh pr review."))
+    /// The review skill the repo ships (`skills/crow-review-pr/SKILL.md`).
+    /// `Scaffolder.bundledReviewSkill()` falls back to a stub under
+    /// `swift test`, so the tests below hand the real one to `clonePrompt`.
+    static func shippedSkill() throws -> String {
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: repo.appendingPathComponent("skills/crow-review-pr/SKILL.md"), encoding: .utf8)
+    }
+
+    /// The prompt production writes to `.crow-review-prompt.md` and an SDK
+    /// review sends as its first message (`clonePrompt`, the function
+    /// `prepareReviewClone` calls), over the skill the repo ships: the
+    /// policy-rendered skill, inlined, with the PR URL and the workspace's
+    /// review instructions.
+    @Test func theFirstMessageInlinesTheRenderedSkillNotTheSlashCommand() throws {
+        let skill = try Self.shippedSkill()
+        let message = ReviewSessionController.clonePrompt(
+            prURL: Self.prURL, prTitle: "Fix it", repoSlug: "acme/widgets", prNumber: 7, agentKind: .claudeCode,
+            reviewBlocking: ReviewSeverity.defaultBlocking, reviewInstructions: "Check the migrations twice.",
+            inlineSkill: true, bundledSkill: skill)
+        #expect(!message.contains("/crow-review-pr \(Self.prURL)"))
+        #expect(message.contains("review on PR \(Self.prURL)"))
         #expect(message.contains("Check the migrations twice."))
         #expect(!message.hasPrefix("---"), "frontmatter stripped")
         #expect(!message.contains("$ARGUMENTS"))
-        #expect(!message.contains(ReviewWorkspaceInstructions.placeholder))
-        // The restrip instruction the skill carries survives.
-        #expect(message.contains("crow review restrip"))
+        for placeholder in [
+            ReviewWorkspaceInstructions.placeholder, ReviewVerdictPolicy.rulePlaceholder,
+            ReviewVerdictPolicy.gradingGuidancePlaceholder, ReviewVerdictPolicy.notesPlaceholder,
+        ] {
+            #expect(skill.contains(placeholder), "the shipped skill has \(placeholder)")
+            #expect(!message.contains(placeholder), "\(placeholder) left in the first message")
+        }
+        // The re-strip instruction survives, with Crow's exact command.
+        #expect(message.contains(ReviewCloneRestrip.cliCommand))
 
         // A terminal Claude review is unchanged: the slash command.
-        let terminal = ReviewSessionController.buildReviewPrompt(
+        let terminal = ReviewSessionController.clonePrompt(
             prURL: Self.prURL, prTitle: "Fix it", repoSlug: "acme/widgets", prNumber: 7, agentKind: .claudeCode,
-            skillBody: Self.skill)
+            reviewBlocking: ReviewSeverity.defaultBlocking, reviewInstructions: nil, inlineSkill: false,
+            bundledSkill: skill)
         #expect(terminal == "/crow-review-pr \(Self.prURL)")
     }
 
-    /// The real bundled skill, inlined, still tells the agent to re-strip
-    /// after checkout with Crow's exact command.
-    @Test func theInlinedBundledSkillKeepsTheRestripCommand() {
-        let message = ReviewSDKLaunch.firstMessage(
-            prURL: Self.prURL, prTitle: "Fix it", repoSlug: "acme/widgets", prNumber: 7)
-        #expect(!message.contains("/crow-review-pr \(Self.prURL)"))
-        if Scaffolder.bundledReviewSkill().contains(ReviewCloneRestrip.cliCommand) {
-            #expect(message.contains(ReviewCloneRestrip.cliCommand))
+    /// The workspace's verdict policy reaches the first message: a workspace
+    /// where only Red blocks gets a different rule than the default.
+    @Test func theFirstMessageCarriesTheWorkspacesVerdictPolicy() throws {
+        let skill = try Self.shippedSkill()
+        func message(_ blocking: [ReviewSeverity]) -> String {
+            ReviewSessionController.clonePrompt(
+                prURL: Self.prURL, prTitle: "Fix it", repoSlug: "acme/widgets", prNumber: 7, agentKind: .claudeCode,
+                reviewBlocking: blocking, reviewInstructions: nil, inlineSkill: true, bundledSkill: skill)
         }
+        #expect(message([.red]).contains(ReviewVerdictPolicy.ruleBlock(blocking: [.red])))
+        #expect(message(ReviewSeverity.defaultBlocking).contains(ReviewVerdictPolicy.defaultRuleBlock))
+        #expect(message([.red]) != message(ReviewSeverity.defaultBlocking))
     }
 
     // MARK: - A hostile clone
@@ -338,6 +365,99 @@ struct ReviewSDKLaunchTests {
         #expect(f.appState.autoLaunchTerminals.contains(managed[0].id))
         #expect(problems.count == 1)
         #expect(problems.first?.contains("No node to run the SDK runtime with.") == true)
+    }
+
+    // MARK: - A kickoff a crowd restart cut short
+
+    /// Every send of a review's first message, a retry or a re-drive, carries
+    /// one id derived from the session, so a runner applies it once.
+    @Test func theFirstMessageIDIsOnePerReview() async throws {
+        let a = UUID(), b = UUID()
+        #expect(ReviewSessionController.firstMessageID(sessionID: a) == ReviewSessionController.firstMessageID(sessionID: a))
+        #expect(ReviewSessionController.firstMessageID(sessionID: a) != ReviewSessionController.firstMessageID(sessionID: b))
+
+        let f = try Self.fixture()
+        defer { f.cleanUp() }
+        let runtime = FakeRuntime()
+        f.service.agentRuntime = runtime
+        await f.service.review.launchSDKReview(sessionID: f.session.id, prompt: "p")
+        #expect(runtime.commandIDs == [ReviewSessionController.firstMessageID(sessionID: f.session.id)])
+    }
+
+    @Test func whichKickoffsWereCut() {
+        var cut = Session(name: "r", kind: .review, agentRuntime: .sdk)
+        #expect(ReviewSessionController.kickoffWasCut(cut))
+        var dispatched = cut
+        dispatched.reviewPromptDispatched = true
+        var conversing = cut
+        conversing.harnessConversationID = "conv-1"
+        var closed = cut
+        closed.status = .completed
+        var archived = cut
+        archived.status = .archived
+        var terminal = cut
+        terminal.agentRuntime = .terminal
+        var work = cut
+        work.kind = .work
+        for session in [dispatched, conversing, closed, archived, terminal, work] {
+            #expect(!ReviewSessionController.kickoffWasCut(session))
+        }
+        cut.status = .paused
+        #expect(ReviewSessionController.kickoffWasCut(cut), "a paused review still never got its prompt")
+    }
+
+    /// crowd stopped after the review was saved but before its first message
+    /// went out. At the next start the review gets its prompt file's content,
+    /// once, under its first message's id, and a later pass leaves it alone.
+    @Test func aCutKickoffIsReDrivenOnceAtStartup() async throws {
+        let f = try Self.fixture()
+        defer { f.cleanUp() }
+        try "the inlined review prompt".write(toFile: f.path(".crow-review-prompt.md"), atomically: true, encoding: .utf8)
+        let runtime = FakeRuntime()
+        f.service.agentRuntime = runtime
+
+        let resumed = await f.service.resumeCutSDKReviewKickoffs()
+        #expect(resumed == [f.session.id])
+        #expect(runtime.calls == ["start", "send start: the inlined review prompt"])
+        #expect(runtime.commandIDs == [ReviewSessionController.firstMessageID(sessionID: f.session.id)])
+        #expect(f.current.reviewPromptDispatched)
+        #expect(f.stored?.reviewPromptDispatched == true)
+        #expect(f.current.agentRuntime == .sdk)
+
+        #expect(await f.service.resumeCutSDKReviewKickoffs().isEmpty)
+        #expect(runtime.calls.count == 2)
+    }
+
+    /// A kickoff that is running now is never started a second time.
+    @Test func aKickoffInFlightIsNotDoubled() async throws {
+        let f = try Self.fixture()
+        defer { f.cleanUp() }
+        try "p".write(toFile: f.path(".crow-review-prompt.md"), atomically: true, encoding: .utf8)
+        let runtime = FakeRuntime()
+        f.service.agentRuntime = runtime
+        f.service.review.sdkKickoffsInFlight.insert(f.session.id)
+        #expect(await f.service.resumeCutSDKReviewKickoffs().isEmpty)
+        await f.service.review.launchSDKReview(sessionID: f.session.id, prompt: "p")
+        #expect(runtime.calls.isEmpty)
+        #expect(!f.current.reviewPromptDispatched)
+    }
+
+    /// No prompt file to send: the review falls back to a terminal review,
+    /// as a failed kickoff does, and the operator is told why.
+    @Test func aCutKickoffWithNoPromptFileFallsBackToATerminalReview() async throws {
+        let f = try Self.fixture()
+        defer { f.cleanUp() }
+        let runtime = FakeRuntime()
+        f.service.agentRuntime = runtime
+        f.service.runtimeSwitch.ports.prepareReviewTerminal = { _, _ in }
+        var problems: [String] = []
+        f.service.onRuntimeSwitchProblem = { _, body in problems.append(body) }
+
+        #expect(await f.service.resumeCutSDKReviewKickoffs() == [f.session.id])
+        #expect(!runtime.calls.contains { $0.hasPrefix("send") })
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.appState.terminals(for: f.session.id).filter(\.isManaged).count == 1)
+        #expect(problems.first?.contains("prompt file can't be read") == true)
     }
 
     // MARK: - Fixture

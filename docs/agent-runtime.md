@@ -130,9 +130,10 @@ crow agents set --review-runtime sdk          # every new review, while the SDK 
 | Crow's allowlist and sandbox settings | Given to the runner by `crowd` | Written to the clone's `settings.json` |
 | The review skill | Sent inline as the first message | `/crow-review-pr`, from the clone's skill copy |
 
-- The runner loads **user settings only** (Claude Code's `settingSources: ["user"]`). Crow's hooks and its bundled allowlist reach it as flag settings from `crowd`, never from a file in the clone, so a PR can't replace them.
+- The runner loads **user settings only** (Claude Code's `settingSources: ["user"]`). Crow's hooks and its bundled allowlist reach it as flag settings from `crowd`, never from a file in the clone, so a PR can't replace them. `crowd` won't start a review's runner without those sources.
 - **Behind an AI gateway**, the review gets the gateway through its runner's environment, since the clone's `settings.local.json` isn't loaded. Bash commands the agent runs don't inherit the headers. The key never goes into the runner's start options or its log.
 - The clone is still prepared for a terminal: the copy of the review skill and Crow's `settings.json` are written as for any review, so the review can move to a terminal later.
+- **A `crowd` restart during kickoff.** If `crowd` stops after the review is created but before its first message reaches the runner, the next `crowd` sends it once its runners are reattached. It sends the content of the review's prompt file, under the same message id, so the runner applies it once. If that send fails, the review starts in a terminal from the same file, as a failed kickoff does.
 
 ### Permission mode
 
@@ -140,7 +141,7 @@ A review starts in **Auto** when **Settings → Automation → Code Reviews: lau
 
 ### Re-review and re-strip
 
-- A new round from the Reviews board's **Re-review** starts a new review session, on the review runtime, as for any review. A re-review prompt sent to an open SDK review arrives as a message.
+- A new round from the Reviews board's **Re-review** starts a new review session, on the review runtime, as for any review. A re-review prompt sent to an open SDK review arrives as a message. It points the agent at Crow's copy of the review skill in the clone (`.claude/skills/crow-review-pr/SKILL.md`), since `/crow-review-pr` isn't loaded and a long conversation may have compacted the first message away.
 - The brief still tells the agent to run `crow review restrip --session "$CROW_SESSION_ID"` right after `gh pr checkout`. On the SDK nothing in the clone is loaded either way; the re-strip keeps the clone ready for a terminal.
 
 ### Move a review to a terminal
@@ -283,6 +284,7 @@ Or turn off **Run sessions on the Agent SDK** in Settings → General. `crowd` t
 | Signed out | `crow agents auth-status` shows `signed_in: false` for the session's account. Sign in from Settings → Integrations → Claude Code, or run `claude auth login` yourself. |
 | A runner that won't start, or keeps exiting | Read its log, `~/.local/share/crow/rt/<session-uuid>.log`: the runner's and Claude Code's own output. `crowd`'s log (`~/Library/Logs/crow/crowd.log` under autostart) has an `agent runner for <session-uuid> …` line for each start, reconnect and exit. |
 | A review stays on the SDK after you turn the runtime off, or after a crash loop: "Crow couldn't make this review's clone safe for a terminal agent…" | Something in the clone stops the re-strip, such as a `.claude` committed as a symlink. Crow won't start a terminal agent there. Remove the symlink with `rm` (it isn't followed), or end the review. |
+| A review won't start on the SDK: "Crow couldn't build this review's runner options…" | `crowd` had no user-only settings sources for the review's runner, so it refused to start one that could load the clone's config. Restart Crow; if it persists, run `crow set-runtime --session <review-uuid> terminal` and report it. |
 | A review won't start on the SDK: "The SDK runtime bundle is older than crowd…" | The runner didn't report applying the review's settings sources, so it could have loaded the clone's config; Crow stopped it. Rebuild with `make daemon`, or reinstall the release. |
 | The session fell back to the terminal | That was the crash-loop fallback. Fix what the runner log shows, then `crow set-runtime --session <uuid> sdk` moves it back, same conversation. |
 | "Agent not responding to Stop" | Use **Force stop**, or `crow interrupt --session <uuid> --force`. The session stays on the SDK, ready for your next message. |
