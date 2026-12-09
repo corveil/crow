@@ -10,8 +10,9 @@ import Foundation
 /// own copy of the role list.
 extension SessionKind: @retroactive ExpressibleByArgument {}
 
-/// Same for `--work-runtime`: `terminal|sdk` come from the model enum, and a
-/// typo is rejected by the parser with the valid values listed (#1614).
+/// Same for `--work-runtime` and `--job-runtime`: `terminal|sdk` come from the
+/// model enum, and a typo is rejected by the parser with the valid values
+/// listed (#1614).
 extension AgentRuntime: @retroactive ExpressibleByArgument {}
 
 /// Parent command for agent selection: `crow agents <subcommand>`.
@@ -37,7 +38,8 @@ public struct Agents: ParsableCommand {
         The SDK runtime flag (experimental, off by default) decides whether new \
         sessions run their agent in a terminal or on the Agent SDK: \
         --sdk-runtime turns it on or off, --work-runtime picks the runtime for \
-        new coding sessions while it is on. `crow agents runtime-status` says \
+        new coding sessions while it is on, and --job-runtime the runtime for \
+        scheduled job runs. `crow agents runtime-status` says \
         whether this host can run it, and `crow agents auth-status` which \
         Claude account its sessions run as.
         """,
@@ -153,8 +155,10 @@ public struct AgentsSet: ParsableCommand {
 
         --sdk-runtime true|false is the global SDK runtime opt-in (experimental, \
         off by default). --work-runtime terminal|sdk is the runtime new coding \
-        sessions get while it is on. Only coding sessions can run on the SDK in \
-        this release. --sdk-continue-after-restart true|false decides whether, \
+        sessions get while it is on, and --job-runtime terminal|sdk the runtime \
+        of scheduled job runs whose job doesn't pick one (`crow job edit \
+        --runtime`). Only coding sessions and scheduled jobs can run on the SDK \
+        in this release. --sdk-continue-after-restart true|false decides whether, \
         after an SDK session's runner exits mid-turn and Crow resumes the \
         conversation, Crow asks the agent to continue the cut turn (on by \
         default; at most 3 times in 5 minutes). Off, the session waits for your \
@@ -200,6 +204,11 @@ public struct AgentsSet: ParsableCommand {
     var workRuntime: AgentRuntime?
 
     @Option(
+        name: .customLong("job-runtime"),
+        help: "Runtime for scheduled job runs while the SDK runtime flag is on (a job's --runtime overrides it)")
+    var jobRuntime: AgentRuntime?
+
+    @Option(
         name: .customLong("sdk-continue-after-restart"),
         help: "Continue an SDK session's turn after its runner exits mid-turn (true|false)")
     var sdkContinueAfterRestart: Bool?
@@ -240,11 +249,12 @@ public struct AgentsSet: ParsableCommand {
                         .joined(separator: ", ") + ".")
         }
         guard defaultAgent != nil || !overrides.isEmpty || !clear.isEmpty
-            || sdkRuntime != nil || workRuntime != nil || sdkContinueAfterRestart != nil
+            || sdkRuntime != nil || workRuntime != nil || jobRuntime != nil || sdkContinueAfterRestart != nil
         else {
             throw ValidationError(
                 "Nothing to set — provide --default, one of --work/--review/--job/--manager, "
-                    + "--clear <role>, --sdk-runtime, --work-runtime or --sdk-continue-after-restart.")
+                    + "--clear <role>, --sdk-runtime, --work-runtime, --job-runtime or "
+                    + "--sdk-continue-after-restart.")
         }
         // A blank kind would reach the daemon as "" and come back as "'' is not an
         // available agent", which points at the wrong thing. Deliberately NOT
@@ -280,9 +290,10 @@ public struct AgentsSet: ParsableCommand {
                 SessionKind.allCases.filter(unique.contains).map { .string($0.rawValue) })
         }
         if let sdkRuntime { params["sdk_runtime_enabled"] = .bool(sdkRuntime) }
-        if let workRuntime {
-            params["sdk_runtime_by_kind"] = .object([SessionKind.work.rawValue: .string(workRuntime.rawValue)])
-        }
+        var runtimeByKind: [String: JSONValue] = [:]
+        if let workRuntime { runtimeByKind[SessionKind.work.rawValue] = .string(workRuntime.rawValue) }
+        if let jobRuntime { runtimeByKind[SessionKind.job.rawValue] = .string(jobRuntime.rawValue) }
+        if !runtimeByKind.isEmpty { params["sdk_runtime_by_kind"] = .object(runtimeByKind) }
         if let sdkContinueAfterRestart { params["sdk_continue_after_restart"] = .bool(sdkContinueAfterRestart) }
         return params
     }

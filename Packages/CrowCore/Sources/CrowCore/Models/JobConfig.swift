@@ -56,6 +56,13 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
     /// and who last changed it (ADR 0036). `nil` on every local job, and set by
     /// the shared store, never by a caller.
     public var sharedRecord: SharedJobRecord?
+    /// Where a repo job's runs run their agent (crow#1633): in a terminal, or
+    /// on the SDK runtime, one turn per prompt. `nil` follows the per-kind
+    /// default, `sdkRuntime.byKind.job`. A run uses the SDK only while the
+    /// global flag is on and the job agent is Claude Code; otherwise it runs
+    /// in a terminal. A Manager job always types into a Manager's terminal.
+    /// Missing in older files, and an unknown value reads as `nil`.
+    public var agentRuntime: AgentRuntime?
 
     /// How many run records a job keeps.
     public static let maxRunRecords = 20
@@ -74,7 +81,8 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
         createdAt: Date = Date(),
         shared: Bool = false,
         timeZone: String? = nil,
-        sharedRecord: SharedJobRecord? = nil
+        sharedRecord: SharedJobRecord? = nil,
+        agentRuntime: AgentRuntime? = nil
     ) {
         self.id = id
         self.name = name
@@ -90,6 +98,7 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
         self.shared = shared
         self.timeZone = timeZone
         self.sharedRecord = sharedRecord
+        self.agentRuntime = agentRuntime
     }
 
     public init(from decoder: Decoder) throws {
@@ -112,6 +121,10 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
         shared = try container.decodeIfPresent(Bool.self, forKey: .shared) ?? false
         timeZone = try container.decodeIfPresent(String.self, forKey: .timeZone)
         sharedRecord = try container.decodeIfPresent(SharedJobRecord.self, forKey: .sharedRecord)
+        // Read as a string: `AgentRuntime`'s own decoder maps an unknown value
+        // to `.terminal`, but here it must mean "follow the default".
+        agentRuntime = ((try? container.decodeIfPresent(String.self, forKey: .agentRuntime)) ?? nil)
+            .flatMap(AgentRuntime.init(rawValue:))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -135,11 +148,12 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
         try container.encode(shared, forKey: .shared)
         try container.encodeIfPresent(timeZone, forKey: .timeZone)
         try container.encodeIfPresent(sharedRecord, forKey: .sharedRecord)
+        try container.encodeIfPresent(agentRuntime, forKey: .agentRuntime)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, workspace, repo, prompts, schedule, enabled, target, managerSessionId
-        case lastRunAt, runs, createdAt, shared, timeZone, sharedRecord
+        case lastRunAt, runs, createdAt, shared, timeZone, sharedRecord, agentRuntime
     }
 
     /// Add `record` to the front of `runs`, keeping at most `maxRunRecords`.
@@ -220,8 +234,8 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
     /// A new job seeded from this one as the starting point for a duplicate:
     /// fresh `id` + `createdAt`, cleared `lastRunAt` and `runs`, and
     /// `enabled = false` so it can't fire before the user reviews it.
-    /// `workspace`, `repo`, `target`, `prompts`, and `schedule` are copied
-    /// verbatim. The name is made unique against
+    /// `workspace`, `repo`, `target`, `prompts`, `schedule` and `agentRuntime`
+    /// are copied verbatim. The name is made unique against
     /// `existingNames` by appending " copy" (then " copy 2", " copy 3", …).
     /// A shared job's copy is shared too, in the same time zone.
     public func duplicated(existingNames: [String]) -> JobConfig {
@@ -238,7 +252,8 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
             runs: [],
             createdAt: Date(),
             shared: shared,
-            timeZone: timeZone
+            timeZone: timeZone,
+            agentRuntime: agentRuntime
         )
     }
 

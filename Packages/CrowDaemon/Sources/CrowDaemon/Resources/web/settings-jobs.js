@@ -15,6 +15,47 @@
     ['manager', 'A Manager (its prompts go to that Manager)'],
     ['newManager', 'A new Manager each run'],
   ];
+  // Where a repo job's runs run their agent (crow#1633). '' is the default:
+  // follow Settings → General "Scheduled jobs run in". Local jobs keep it as
+  // `agentRuntime` in config.json, shared jobs as `agent_runtime` (job-edit).
+  const RUNTIMES = [['terminal', 'Terminal'], ['sdk', 'Agent SDK']];
+
+  function sdkRuntimeOn() {
+    return !!(S.cfg.sdkRuntime && S.cfg.sdkRuntime.enabled === true);
+  }
+
+  function defaultJobRuntime() {
+    const byKind = S.cfg.sdkRuntime && S.cfg.sdkRuntime.byKind;
+    return byKind && byKind.job === 'sdk' ? 'sdk' : 'terminal';
+  }
+
+  function jobRuntimeLabel(value) {
+    const hit = RUNTIMES.find((r) => r[0] === value);
+    return hit ? hit[1] : value;
+  }
+
+  // The job's Runtime select. Shown only while the SDK runtime flag is on and
+  // only for repo jobs: a Manager job types into a Manager's terminal.
+  function runtimeField(d, key) {
+    const sel = el('select', 'st-select st-job-runtime');
+    const options = [['', 'Default (' + jobRuntimeLabel(defaultJobRuntime()) + ')']].concat(RUNTIMES);
+    for (const [val, lab] of options) {
+      const o = el('option', null, lab);
+      o.value = val;
+      if ((d[key] || '') === val) o.selected = true;
+      sel.appendChild(o);
+    }
+    sel.onchange = () => {
+      if (sel.value) d[key] = sel.value;
+      else if (key === 'agentRuntime') delete d[key];
+      else d[key] = null;
+      S.markDirty();
+    };
+    return S.field('Runtime', sel,
+      'Agent SDK runs each prompt as one turn, the next sent once the last one finished, and opens the run in the SDK view. '
+        + 'Claude Code only: with another agent the run uses a terminal. CLI: crow job edit --runtime terminal|sdk|default.');
+  }
+
   // Manager sessions from the sidebar's list (sidebar.js), for the picker.
   function managerSessions() {
     const list = (typeof sessions !== 'undefined' && Array.isArray(sessions)) ? sessions : [];
@@ -73,7 +114,7 @@
     S.cfg.jobs = S.cfg.jobs || [];
     body.appendChild(S.group('Auto-permission mode'));
     body.appendChild(S.toggleField('Run scheduled jobs in auto permission mode', S.cfg, 'jobsAutoPermissionMode',
-      'Passes --permission-mode auto so jobs can run crow/gh/git without per-call approval. Takes effect on next run.'));
+      'Passes --permission-mode auto so jobs can run crow/gh/git without per-call approval (a run on the Agent SDK starts in auto mode). Takes effect on next run.'));
 
     body.appendChild(S.group('Jobs'));
     if (!S.cfg.jobs.length) body.appendChild(el('div', 'st-empty', 'No jobs configured.'));
@@ -82,7 +123,9 @@
       const last = (job.runs || [])[0];
       const row = S.listRow(
         job.name || '(unnamed)',
-        jobScope(job) + ' · ' + scheduleSummary(job.schedule) + (job.enabled ? '' : ' · disabled')
+        jobScope(job) + ' · ' + scheduleSummary(job.schedule)
+          + (job.agentRuntime === 'sdk' && job.target !== 'manager' && job.target !== 'newManager' ? ' · Agent SDK' : '')
+          + (job.enabled ? '' : ' · disabled')
           + (last ? ' · last run ' + runOutcome(last) : ''),
         () => { S.subForm = { kind: 'job', draft: S.deepCopy(job), isNew: false }; S.render(); },
         () => { S.cfg.jobs = S.cfg.jobs.filter((x) => x.id !== job.id); S.markDirty(); S.render(); });
@@ -231,6 +274,7 @@
 
   function sharedSummary(job) {
     const parts = [jobScope(job), scheduleSummary(job.schedule) + (job.time_zone ? ' ' + job.time_zone : '')];
+    if (job.agent_runtime === 'sdk') parts.push('Agent SDK');
     if (job.last_run_at) {
       parts.push('last run by ' + (job.last_run_by || '?') + ' on ' + (job.last_run_machine || '?')
         + ', ' + new Date(job.last_run_at).toLocaleString());
@@ -250,6 +294,9 @@
       prompts: d.prompts, schedule: d.schedule,
     };
     if (d.time_zone) params.time_zone = d.time_zone.trim();
+    // Always present on a listed shared job (null = default), so this restates
+    // the stored choice unless the Runtime select changed it.
+    if ('agent_runtime' in d) params.agent_runtime = d.agent_runtime || 'default';
     try {
       await rpc('job-edit', params);
       if (!!before.enabled !== !!d.enabled) await rpc(d.enabled ? 'job-enable' : 'job-disable', { job_id: d.id });
@@ -311,6 +358,7 @@
       body.appendChild(S.textField('Repo', d, 'repo', { placeholder: 'owner/repo' }));
       body.appendChild(S.readonlyNote('Shared job: Done saves it for every operator right away.'));
       body.appendChild(S.textField('Time zone', d, 'time_zone', { placeholder: 'America/New_York' }));
+      if (sdkRuntimeOn()) body.appendChild(runtimeField(d, 'agent_runtime'));
     } else {
       d.target = d.target || 'repo';
       const targetSel = el('select', 'st-select');
@@ -343,6 +391,7 @@
       } else {
         body.appendChild(S.selectField('Workspace', d, 'workspace', wsOptions));
         body.appendChild(S.textField('Repo', d, 'repo', { placeholder: 'owner/repo' }));
+        if (sdkRuntimeOn()) body.appendChild(runtimeField(d, 'agentRuntime'));
       }
     }
 

@@ -345,13 +345,24 @@ public enum AgentRuntimePermissionMode {
     /// The mode a session's first SDK start uses: what its terminal launch
     /// would use (D12). A work session starts in `plan`, or `auto` when
     /// `coderViewAutoPermissionMode` is on, as `setup.sh` launches it.
+    ///
+    /// A scheduled job's session (#1633) gets its mode when the run creates
+    /// it, from ``job(autoPermissionMode:)``, so the supervisor never falls
+    /// back to this for one.
     public static func initial(for kind: SessionKind, coderViewAutoPermissionMode: Bool) -> String {
         switch kind {
         case .work: coderViewAutoPermissionMode ? "auto" : "plan"
-        // Only work sessions run on the SDK runtime in v1; #1633–#1635 set
-        // the others' rules. `default` asks before anything runs.
+        // #1634 and #1635 set the review and Manager rules. `default` asks
+        // before anything runs.
         default: "default"
         }
+    }
+
+    /// A scheduled job's mode (#1633, D12): `auto` while
+    /// `jobsAutoPermissionMode` is on, as its terminal launch passes
+    /// `--permission-mode auto`, else `default`.
+    public static func job(autoPermissionMode: Bool) -> String {
+        autoPermissionMode ? "auto" : "default"
     }
 }
 

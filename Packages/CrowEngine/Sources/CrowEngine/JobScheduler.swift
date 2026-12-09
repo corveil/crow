@@ -14,6 +14,12 @@ import CrowTerminal
 /// - `.manager` / `.newManager` (CROW-1606): hands off to `ManagerJobRunner`,
 ///   which types the prompts into a Manager — no repo, worktree or branch.
 ///
+/// A repo job's run uses the SDK runtime (crow#1633) when the global flag is
+/// on, the job (or `sdkRuntime.byKind.job`) says `sdk`, and the job agent is
+/// Claude Code (`runRuntime`). Its session has no terminal, and
+/// `SDKJobRunner` sends the prompts one turn each and completes it from the
+/// runtime's turns.
+///
 /// Job config (including `lastRunAt` and the run history) lives in
 /// `AppConfig`; this class reads it through `jobsProvider`/`devRootProvider`
 /// closures and reports each run back via `onJobRun` so the daemon can
@@ -78,9 +84,15 @@ public final class JobScheduler {
     /// configured here. A machine that can't run a shared job must not claim
     /// its period, or the period would be spent on a launch that can't work.
     public var canRunProvider: (JobConfig) -> Bool = { _ in true }
-    /// Creates the worktree, session and agent terminal for a run. Defaults to
-    /// `SessionService.runJob`; tests swap in a stub.
-    public var launchJob: (JobConfig, String) async -> (sessionID: UUID, terminalID: UUID)?
+    /// Creates the worktree, session and agent terminal for a run, on the
+    /// runtime given. Defaults to `SessionService.runJob`; tests swap in a stub.
+    public var launchJob: (JobConfig, String, AgentRuntime) async -> JobLaunch?
+
+    /// The SDK runtime settings (`AppConfig.sdkRuntime`), read at each run.
+    public var sdkRuntimeProvider: () -> SDKRuntimeSettings = { SDKRuntimeSettings() }
+    /// Drives SDK job runs (crow#1633). Nil where crowd runs no SDK runtime
+    /// or has no event store: every run is a terminal run then.
+    public var sdkJobs: SDKJobRunner?
 
     /// The period this process last settled for each shared job (won or lost),
     /// so a tick doesn't push again for a period that is already held. In
@@ -98,8 +110,8 @@ public final class JobScheduler {
     public init(appState: AppState, sessionService: SessionService, managerIO: ManagerJobIO? = nil) {
         self.appState = appState
         self.sessionService = sessionService
-        self.launchJob = { [unowned sessionService] job, devRoot in
-            await sessionService.runJob(job, devRoot: devRoot)
+        self.launchJob = { [unowned sessionService] job, devRoot, runtime in
+            await sessionService.runJob(job, devRoot: devRoot, runtime: runtime)
         }
         self.managerJobs = ManagerJobRunner(
             appState: appState,
@@ -162,6 +174,9 @@ public final class JobScheduler {
         // Auto-complete any job runs that have finished successfully. Runs on
         // every tick regardless of whether jobs are due (CROW-561).
         checkFinishedRuns(now: now)
+        // SDK runs move on their turns' ends; the tick is the fallback for a
+        // poke that never came (crow#1633).
+        sdkJobs?.advanceAll()
 
         guard let devRoot = devRootProvider() else { return [] }
         var started: [Task<Void, Never>] = []
@@ -292,8 +307,10 @@ public final class JobScheduler {
     /// Fire a job on demand and report the launched session/terminal, so the
     /// `job run` RPC can return them to the CLI (CROW-604). Same semantics as
     /// `runNow(_:)` — the enabled flag and schedule are ignored — but launch
-    /// problems surface as `RunNowError` instead of being dropped.
-    public func runNowReporting(_ jobID: UUID) async throws -> (sessionID: UUID, terminalID: UUID) {
+    /// problems surface as `RunNowError` instead of being dropped. An SDK run
+    /// (crow#1633) has no terminal, and returns once its first prompt went to
+    /// the runner (or couldn't yet: delivery keeps trying).
+    public func runNowReporting(_ jobID: UUID) async throws -> JobLaunch {
         if let error = Self.runNowPrecheck(
             jobID: jobID, jobs: allJobs(), devRoot: devRootProvider(), inFlight: inFlight
         ) {
@@ -333,14 +350,20 @@ public final class JobScheduler {
     /// Requires a successful `markInFlight`; clears the mark when done.
     private func launchMarked(
         _ job: JobConfig, devRoot: String, manual: Bool
-    ) async throws -> (sessionID: UUID, terminalID: UUID) {
+    ) async throws -> JobLaunch {
         defer { inFlight.remove(job.id) }
         if job.target.isManager {
             return try await launchManagerJob(job, devRoot: devRoot, manual: manual)
         }
+        let choice = Self.runRuntime(
+            job: job, settings: sdkRuntimeProvider(), agent: appState.agentKind(for: .job),
+            sdkAvailable: sdkJobs != nil)
+        if let warning = choice.warning {
+            CrowLog.info("[JobScheduler] WARNING: job '\(job.name)': \(warning)")
+        }
         // A shared job's run is its claim, already published (ADR 0036), so
         // it gets no record here.
-        guard let result = await launchJob(job, devRoot) else {
+        guard let result = await launchJob(job, devRoot, choice.runtime) else {
             // Not advancing the schedule keeps the old retry-next-tick
             // behavior; `recordRun` keeps one record for a failing streak.
             if !job.shared {
@@ -356,14 +379,45 @@ public final class JobScheduler {
             onJobRun(job.id, JobRunRecord(
                 at: Date(), outcome: .launched, sessionID: result.sessionID, manual: manual), true)
         }
+        guard let terminalID = result.terminalID else {
+            // An SDK run (crow#1633): its turns, not a terminal, drive it.
+            await sdkJobs?.begin(sessionID: result.sessionID)
+            return result
+        }
         // Watch this run so its session auto-completes on success (CROW-561).
         watchedRuns[result.sessionID] = RunWatch(
-            terminalID: result.terminalID,
+            terminalID: terminalID,
             startedAt: Date(),
             promptsDeliveredAt: nil
         )
-        deliverRemainingPrompts(job, sessionID: result.sessionID, terminalID: result.terminalID)
+        deliverRemainingPrompts(job, sessionID: result.sessionID, terminalID: terminalID)
         return result
+    }
+
+    /// The runtime a run of `job` uses (crow#1633), and a warning to log when
+    /// the job asked for the SDK and can't have it. Pure so it's
+    /// unit-testable.
+    ///
+    /// The SDK only when all hold: the global flag is on, the job's own
+    /// choice (else `sdkRuntime.byKind.job`) is `sdk`, the job agent is
+    /// Claude Code, and this process drives SDK jobs. Otherwise a terminal,
+    /// as before. A Manager job types into a Manager's terminal whatever it
+    /// says.
+    public nonisolated static func runRuntime(
+        job: JobConfig, settings: SDKRuntimeSettings, agent: AgentKind, sdkAvailable: Bool
+    ) -> (runtime: AgentRuntime, warning: String?) {
+        guard !job.target.isManager, settings.enabled else { return (.terminal, nil) }
+        let wanted = job.agentRuntime ?? settings.runtime(for: .job)
+        guard wanted == .sdk else { return (.terminal, nil) }
+        guard agent == .claudeCode else {
+            return (.terminal, "the SDK runtime runs Claude Code only and the job agent is "
+                + "\(agent.rawValue), so this run uses a terminal")
+        }
+        guard sdkAvailable else {
+            return (.terminal, "this Crow process can't run jobs on the SDK runtime (no event store: restart Crow "
+                + "after turning the SDK runtime on), so this run uses a terminal")
+        }
+        return (.sdk, nil)
     }
 
     /// A Manager job's run (CROW-1606). Every outcome is recorded; a
@@ -371,11 +425,11 @@ public final class JobScheduler {
     /// only when it sent.
     private func launchManagerJob(
         _ job: JobConfig, devRoot: String, manual: Bool
-    ) async throws -> (sessionID: UUID, terminalID: UUID) {
+    ) async throws -> JobLaunch {
         do {
             let run = try await managerJobs.run(job, devRoot: devRoot, manual: manual, startedAt: Date())
             onJobRun(job.id, run.record, true)
-            return (run.sessionID, run.terminalID)
+            return JobLaunch(sessionID: run.sessionID, terminalID: run.terminalID, runtime: .terminal)
         } catch let notRun as ManagerJobRunner.NotRun {
             onJobRun(job.id, notRun.record, !manual)
             throw notRun.error
@@ -477,6 +531,12 @@ public final class JobScheduler {
             status: session.status,
             alreadyWatched: watchedRuns[session.id] != nil
         ) {
+            // An SDK run (crow#1633) has no terminal to judge: it resumes from
+            // its stored prompts and the store's turns and receipts.
+            if session.agentRuntime == .sdk {
+                sdkJobs?.adopt(session.id)
+                continue
+            }
             // Need the managed terminal to read readiness/activity; if it's gone
             // (e.g. the session was torn down mid-run) there's nothing to judge —
             // leave it `.active` so the anomaly surfaces rather than completing it.
@@ -590,5 +650,19 @@ public final class JobScheduler {
         case .done:
             return .complete
         }
+    }
+}
+
+/// What one job run launched (crow#1633): its session, its agent terminal (nil
+/// for an SDK run, which has none), and the runtime it runs on.
+public struct JobLaunch: Sendable, Equatable {
+    public var sessionID: UUID
+    public var terminalID: UUID?
+    public var runtime: AgentRuntime
+
+    public init(sessionID: UUID, terminalID: UUID?, runtime: AgentRuntime) {
+        self.sessionID = sessionID
+        self.terminalID = terminalID
+        self.runtime = runtime
     }
 }

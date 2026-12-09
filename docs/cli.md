@@ -310,7 +310,7 @@ Resolution is agentsByKind[<role>] falling back to defaultAgentKind. The four ro
 
 Only agents whose CLI binary crowd found at startup can be selected — run `crow agents list` for the set. Changes apply within about one board poll; no restart.
 
-The SDK runtime flag (experimental, off by default) decides whether new sessions run their agent in a terminal or on the Agent SDK: --sdk-runtime turns it on or off, --work-runtime picks the runtime for new coding sessions while it is on. `crow agents runtime-status` says whether this host can run it, and `crow agents auth-status` which Claude account its sessions run as.
+The SDK runtime flag (experimental, off by default) decides whether new sessions run their agent in a terminal or on the Agent SDK: --sdk-runtime turns it on or off, --work-runtime picks the runtime for new coding sessions while it is on, and --job-runtime the runtime for scheduled job runs. `crow agents runtime-status` says whether this host can run it, and `crow agents auth-status` which Claude account its sessions run as.
 
 Subcommands: [`list`](#crow-agents-list), [`set`](#crow-agents-set), [`runtime-status`](#crow-agents-runtime-status), [`auth-status`](#crow-agents-auth-status).
 
@@ -375,12 +375,12 @@ crowd checks at startup and when config.json changes, and answers from that cach
 Change the default agent, a per-role override, or the SDK runtime flag.
 
 ```
-crow agents set [--default <default>] [--work <work>] [--review <review>] [--job <job>] [--manager <manager>] [--clear <clear> ...] [--sdk-runtime <sdk-runtime>] [--work-runtime <work-runtime>] [--sdk-continue-after-restart <sdk-continue-after-restart>]
+crow agents set [--default <default>] [--work <work>] [--review <review>] [--job <job>] [--manager <manager>] [--clear <clear> ...] [--sdk-runtime <sdk-runtime>] [--work-runtime <work-runtime>] [--job-runtime <job-runtime>] [--sdk-continue-after-restart <sdk-continue-after-restart>]
 ```
 
 Only the flags you pass change; at least one is required.
 
---sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on. Only coding sessions can run on the SDK in this release. --sdk-continue-after-restart true|false decides whether, after an SDK session's runner exits mid-turn and Crow resumes the conversation, Crow asks the agent to continue the cut turn (on by default; at most 3 times in 5 minutes). Off, the session waits for your next message.
+--sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on, and --job-runtime terminal|sdk the runtime of scheduled job runs whose job doesn't pick one (`crow job edit --runtime`). Only coding sessions and scheduled jobs can run on the SDK in this release. --sdk-continue-after-restart true|false decides whether, after an SDK session's runner exits mid-turn and Crow resumes the conversation, Crow asks the agent to continue the cut turn (on by default; at most 3 times in 5 minutes). Off, the session waits for your next message.
 
 --clear <role> removes that role's override so the role falls back to the default; repeat the flag per role. Setting and clearing the same role in one call is rejected.
 
@@ -396,6 +396,7 @@ An agent kind that is not currently available is rejected and nothing is written
 | `--clear` | `<clear>` _(repeatable)_ | no | Role whose override to remove, falling back to the default (repeatable). Values: `work`, `review`, `job`, `manager`. |
 | `--sdk-runtime` | `<sdk-runtime>` | no | Turn the experimental SDK runtime flag on or off (true\|false) |
 | `--work-runtime` | `<work-runtime>` | no | Runtime for new coding sessions while the SDK runtime flag is on. Values: `terminal`, `sdk`. |
+| `--job-runtime` | `<job-runtime>` | no | Runtime for scheduled job runs while the SDK runtime flag is on (a job's --runtime overrides it). Values: `terminal`, `sdk`. |
 | `--sdk-continue-after-restart` | `<sdk-continue-after-restart>` | no | Continue an SDK session's turn after its runner exits mid-turn (true\|false) |
 
 ---
@@ -1358,12 +1359,14 @@ Subcommands: [`list`](#crow-job-list), [`get`](#crow-job-get), [`add`](#crow-job
 Create a job.
 
 ```
-crow job add --name <name> [--workspace <workspace>] [--repo <repo>] [--manager <manager>] [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--disabled] [--shared] [--time-zone <time-zone>]
+crow job add --name <name> [--workspace <workspace>] [--repo <repo>] [--manager <manager>] [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--disabled] [--shared] [--time-zone <time-zone>] [--runtime <runtime>]
 ```
 
 A job runs in a repo (--workspace and --repo: each run makes a fresh worktree and session) or in a Manager (--manager: no repo, no worktree). --manager takes a Manager's session id, whose agent terminal gets the prompts once it is idle (a scheduled run waits for a busy Manager, then skips), or a workspace name, which opens a fresh Manager there each run. Those Managers stay open until you close them, so give such a job a schedule measured in hours or days.
 
 Prompts are sent in order: every --prompt first, then the contents of every --prompt-file. Exactly one schedule is required: --interval-seconds or --daily-at HH:MM (optionally restricted with --weekdays). --shared publishes the job to the shared jobs repo (`crow job shared-repo set`) instead of this machine's config: every machine that uses the repo sees it, and one of them fires it per period.
+
+--runtime terminal|sdk|default picks where a repo job's runs run their agent. sdk runs each prompt as one turn on the Agent SDK runtime, the next one sent once the last one finished. A run uses it only while the SDK runtime flag is on (`crow agents set --sdk-runtime true`) and the job agent is Claude Code; otherwise it runs in a terminal. default (the default) follows `crow agents set --job-runtime`. A Manager job always types into its Manager's terminal, so it takes no sdk.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1379,6 +1382,7 @@ Prompts are sent in order: every --prompt first, then the contents of every --pr
 | `--disabled` | — | no | Create the job disabled |
 | `--shared` | — | no | Publish to the shared jobs repo; one machine fires it per period |
 | `--time-zone` | `<time-zone>` | no | IANA time zone for --daily-at, e.g. America/New_York (shared jobs default to this machine's) |
+| `--runtime` | `<runtime>` | no | Where runs run their agent: terminal, sdk, or default (follow --job-runtime). Values: `terminal`, `sdk`, `default`. |
 
 ---
 
@@ -1429,10 +1433,10 @@ crow job duplicate --id <id>
 Update fields on an existing job.
 
 ```
-crow job edit --id <id> [--name <name>] [--workspace <workspace>] [--repo <repo>] [--manager <manager>] [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--time-zone <time-zone>]
+crow job edit --id <id> [--name <name>] [--workspace <workspace>] [--repo <repo>] [--manager <manager>] [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--time-zone <time-zone>] [--runtime <runtime>]
 ```
 
-Only the provided flags change; everything else keeps its value. Any --prompt/--prompt-file replaces the job's whole prompt list, and any schedule flag replaces the whole schedule — so changing --weekdays requires restating --daily-at. --manager makes it a Manager job; --repo makes it a repo job again. Use enable/disable to toggle the enabled flag. Editing a shared job publishes the change for every machine; use share/unshare to move a job in or out of the shared repo.
+Only the provided flags change; everything else keeps its value. Any --prompt/--prompt-file replaces the job's whole prompt list, and any schedule flag replaces the whole schedule — so changing --weekdays requires restating --daily-at. --manager makes it a Manager job; --repo makes it a repo job again. --runtime terminal|sdk|default changes where its runs run their agent (see `crow job add --help`); a run already going keeps the prompts it started with. Use enable/disable to toggle the enabled flag. Editing a shared job publishes the change for every machine; use share/unshare to move a job in or out of the shared repo.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1447,6 +1451,7 @@ Only the provided flags change; everything else keeps its value. Any --prompt/--
 | `--daily-at` | `<daily-at>` | no | Run daily at HH:MM (24-hour, local time) |
 | `--weekdays` | `<weekdays>` | no | Comma-separated weekdays for --daily-at (sun,mon,… or 1-7); omit for every day |
 | `--time-zone` | `<time-zone>` | no | IANA time zone the schedule is read in, e.g. America/New_York |
+| `--runtime` | `<runtime>` | no | Where runs run their agent: terminal, sdk, or default (follow --job-runtime). Values: `terminal`, `sdk`, `default`. |
 
 ---
 
@@ -1496,7 +1501,7 @@ Run a job now, regardless of its schedule or enabled flag.
 crow job run --id <id>
 ```
 
-Returns the launched session and terminal ids; for a Manager job, the Manager's. A Manager job doesn't wait for a busy Manager: it fails, and its run history records the skip. The run continues in the app even if the CLI times out waiting (e.g. while a repo is cloned on demand).
+Returns the launched session and terminal ids, and agent_runtime; for a Manager job, the Manager's. A run on the SDK runtime (agent_runtime sdk) has no terminal: terminal_id is null, the session opens in the SDK view, and the command returns once its first prompt went to the agent. A Manager job doesn't wait for a busy Manager: it fails, and its run history records the skip. The run continues in the app even if the CLI times out waiting (e.g. while a repo is cloned on demand).
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

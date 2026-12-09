@@ -195,7 +195,8 @@ struct ParityGateTests {
                         waitedSeconds: 60, detail: "probe", manual: true)],
                     timeZone: "UTC",
                     sharedRecord: SharedJobRecord(
-                        periodsFrom: Date(), editedBy: "probe", editedOn: "probe", editedAt: Date())
+                        periodsFrom: Date(), editedBy: "probe", editedOn: "probe", editedAt: Date()),
+                    agentRuntime: .sdk
                 )
             ],
             sharedJobs: SharedJobsSettings(workspace: "probe", repo: "owner/repo"),

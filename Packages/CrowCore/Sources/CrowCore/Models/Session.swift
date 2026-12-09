@@ -34,6 +34,13 @@ public struct Session: Identifiable, Codable, Sendable {
     // completion (`unseen_completion` on SDK sessions). Nil until the first
     // visit, and for every row written before this field existed.
     public var lastVisitedAt: Date?
+    // The prompts a scheduled job's SDK run sends, one turn each (crow#1633),
+    // as the job held them when the run started. Kept on the session so a
+    // `crow job edit` mid-run doesn't change a running run, and so a crowd
+    // restart resumes delivery where it stopped. Nil for every other session,
+    // and for terminal job runs. Decoded tolerantly: a wrong-typed value
+    // reads as nil.
+    public var jobPrompts: [String]?
     // Set by every runtime switch (crow#1624): the conversation moved between
     // the terminal and the SDK runtime, so a later terminal launch must resume
     // it by `harnessConversationID`, never with `--continue` (which skips
@@ -354,6 +361,7 @@ public struct Session: Identifiable, Codable, Sendable {
         agentEffort: String? = nil,
         agentQueue: AgentMessageQueueState? = nil,
         lastVisitedAt: Date? = nil,
+        jobPrompts: [String]? = nil,
         resumeByID: Bool = false,
         ticketURL: String? = nil,
         ticketTitle: String? = nil,
@@ -390,6 +398,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.agentEffort = agentEffort
         self.agentQueue = agentQueue
         self.lastVisitedAt = lastVisitedAt
+        self.jobPrompts = jobPrompts
         self.resumeByID = resumeByID
         self.ticketURL = ticketURL
         self.ticketTitle = ticketTitle
@@ -449,6 +458,7 @@ public struct Session: Identifiable, Codable, Sendable {
         agentQueue = (try? container.decodeIfPresent(AgentMessageQueueState.self, forKey: .agentQueue)) ?? nil
         // Tolerant too: a wrong-typed value reads as never visited.
         lastVisitedAt = (try? container.decodeIfPresent(Date.self, forKey: .lastVisitedAt)) ?? nil
+        jobPrompts = (try? container.decodeIfPresent([String].self, forKey: .jobPrompts)) ?? nil
 
         resumeByID = (try? container.decodeIfPresent(Bool.self, forKey: .resumeByID)) ?? nil ?? false
         ticketURL = try container.decodeIfPresent(String.self, forKey: .ticketURL)
