@@ -611,6 +611,63 @@ test('a shutdown crowd never acks keeps the journal and record for crowd to read
   assert.deepEqual(cleaned, [{ keepJournal: true }]);
 });
 
+/** A started runner with a working `claude` whose query won't end on close,
+ *  which ignores SIGTERM, and whose events crowd never acks. */
+async function stuckShutdownSetup() {
+  const exitsOfClaude = [];
+  const spawnClaude = (opts, hooks) => {
+    exitsOfClaude.push(hooks.onExit);
+    return { child: { pid: 900 }, marker: 'm' };
+  };
+  const env = setup({ spawnClaude });
+  const c = await connect(env.runner);
+  await command(env.runner, c, START);
+  const bridge = env.bridges.made[0];
+  bridge.hang = true;
+  bridge.options.spawnClaudeCodeProcess({ command: '/bin/claude', args: [], cwd: '/w', env: {} });
+  await command(env.runner, c, { type: 'message', command_id: 'm', text: 'go' });
+  return { ...env, c, bridge };
+}
+
+test('a shutdown that waits out every step still ends inside crowd\'s 8 s stop window', async () => {
+  const { runner, c, exits, kills, cleaned, clock } = await stuckShutdownSetup();
+  runner.handleFrame(c, { type: 'shutdown', reason: 'stopped', when: 'now' });
+  // 5 s for the query, 1 s after SIGTERM to claude, 1 s for the last acks.
+  await clock.advance(6_990);
+  assert.equal(exits.length, 0);
+  assert.deepEqual(kills, [[900, 'SIGTERM'], [900, 'SIGKILL']]);
+  await clock.advance(20);
+  assert.deepEqual(exits, [0]);
+  assert.deepEqual(cleaned, [{ keepJournal: true }], 'unacked events stay for crowd');
+});
+
+test('SIGTERM during a shutdown cuts it short: claude gets SIGKILL and the runner exits', async () => {
+  const { runner, c, exits, kills, cleaned, clock } = await stuckShutdownSetup();
+  runner.handleFrame(c, { type: 'shutdown', reason: 'stopped', when: 'now' });
+  await clock.advance(100);
+  assert.equal(exits.length, 0, 'still waiting for the query');
+  runner.terminate();
+  await flush();
+  assert.deepEqual(exits, [0]);
+  assert.deepEqual(kills, [[900, 'SIGTERM'], [900, 'SIGKILL']]);
+  assert.deepEqual(cleaned, [{ keepJournal: true }]);
+  assert.equal(c.events().at(-1).event.type, 'session.ended');
+});
+
+test('SIGTERM with no shutdown running starts one', async () => {
+  const { runner, exits, clock } = setup();
+  const c = await connect(runner);
+  await command(runner, c, START);
+  runner.terminate();
+  await flush();
+  assert.equal(runner.state.closing, true);
+  const last = c.events().at(-1);
+  assert.equal(last.event.type, 'session.ended');
+  runner.handleFrame(c, { type: 'ack', through: last.runner_seq });
+  await clock.advance(10);
+  assert.deepEqual(exits, [0]);
+});
+
 test('with no crowd for 24 hours and nothing running, the runner exits', async () => {
   const { runner, bridges, exits, clock } = setup();
   const c = await connect(runner);

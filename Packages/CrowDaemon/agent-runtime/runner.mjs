@@ -172,8 +172,8 @@ server.listen(args.socket, () => {
   log(`runner ${runnerId} for ${args.session} listening (pid ${process.pid}, protocol ${RUNNER_PROTOCOL_VERSION})`);
 });
 
-process.on('SIGTERM', () => runner.shutdown('signal', 'now'));
-process.on('SIGINT', () => runner.shutdown('signal', 'now'));
+process.on('SIGTERM', () => runner.terminate());
+process.on('SIGINT', () => runner.terminate());
 // Detached from any terminal, but a stray SIGHUP must not end the session.
 process.on('SIGHUP', () => {});
 process.on('uncaughtException', (e) => {

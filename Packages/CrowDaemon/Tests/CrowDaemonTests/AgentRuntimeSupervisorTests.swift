@@ -94,6 +94,8 @@ struct AgentRuntimeSupervisorTests {
         var silent: Set<String> = []
         /// Seconds the process outlives its socket when it exits.
         var lingerAfterClose: Double?
+        /// Seconds before each frame from crowd is handled: a busy runner.
+        var receiveDelay: Double = 0
         var onExit: (@Sendable (Int32) -> Void)?
 
         // What happened.
@@ -122,7 +124,11 @@ struct AgentRuntimeSupervisorTests {
         var isConnected: Bool { snapshot { $0.connection != nil } }
 
         func receive(_ frame: [String: JSONValue], from conn: FakeConnection) {
-            queue.async { self.process(frame, conn) }
+            if receiveDelay > 0 {
+                queue.asyncAfter(deadline: .now() + receiveDelay) { self.process(frame, conn) }
+            } else {
+                queue.async { self.process(frame, conn) }
+            }
         }
 
         func detach(_ conn: FakeConnection) {
@@ -1089,8 +1095,12 @@ struct AgentRuntimeSupervisorTests {
         let old = f.world.adopt(record, socket: f.directory.socketPath(session.id), recordPath: f.directory.recordPath(session.id))
         old.protocolVersion = 99
         old.turnRunning = true
+        // Busy: `shutdown` is handled a moment after crowd sends it.
+        old.receiveDelay = 0.05
         let supervisor = f.supervisor()
         await supervisor.bootstrap()
+        // Sent without waiting for an answer, so it lands after bootstrap returns.
+        #expect(await Self.eventually { !old.frames("shutdown").isEmpty })
         let shutdown = try #require(old.frames("shutdown").first)
         #expect(shutdown["when"]?.stringValue == "idle")
         #expect(supervisor.runnerInfo(session: session.id).state == .replacing)
@@ -1178,7 +1188,7 @@ struct AgentRuntimeSupervisorTests {
         try await supervisor.stop(session: session.id, reason: "stopped")
         let took = ContinuousClock.now - began
         #expect(took < .seconds(5), "stop took \(took)")
-        #expect(runner.frames("shutdown").count == 1)
+        #expect(await Self.eventually { runner.frames("shutdown").count == 1 })
         #expect(f.world.read { $0.signals.map(\.signal) } == [SIGTERM, SIGKILL])
         #expect(!exists(f.directory.recordPath(session.id)))
         #expect(supervisor.runnerInfo(session: session.id).state == .stopped)
@@ -1536,6 +1546,20 @@ struct AgentRuntimeSupervisorTests {
         let source = try String(contentsOf: Self.agentRuntimeDir.appendingPathComponent("runner-core.mjs"), encoding: .utf8)
         let match = try #require(source.firstMatch(of: /export const RUNNER_PROTOCOL_VERSION = (\d+);/))
         #expect(Int(match.1) == AgentRuntimeSupervisor.runnerProtocols.upperBound)
+    }
+
+    @Test("the runner's own shutdown fits inside crowd's stop window, so crowd's SIGTERM only meets a stuck runner")
+    func runnerShutdownFitsTheStopWindow() throws {
+        let source = try String(contentsOf: Self.agentRuntimeDir.appendingPathComponent("runner-core.mjs"), encoding: .utf8)
+        func timeout(_ name: String) throws -> Int {
+            let match = try #require(source.firstMatch(of: try Regex("\\b\(name): ([0-9_]+),")))
+            let digits = String(match.output[1].substring ?? "").replacingOccurrences(of: "_", with: "")
+            return try #require(Int(digits))
+        }
+        let runnerWorst = try timeout("claudeExit") + timeout("shutdownKill") + timeout("finalAck")
+        let window = AgentRuntimeSupervisor.Timing().stopWait.components
+        let windowMs = Int(window.seconds) * 1_000 + Int(window.attoseconds / 1_000_000_000_000_000)
+        #expect(runnerWorst < windowMs, "runner shutdown \(runnerWorst) ms, crowd's window \(windowMs) ms")
     }
 
     @Test("the runner's query options never set continue, and keep hooks on")

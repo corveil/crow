@@ -51,10 +51,16 @@ export const DEFAULT_TIMEOUTS = {
   closeConfirm: 5_000,
   /** Force stop: SIGTERM to `claude`'s group, then SIGKILL after this long. */
   forceKill: 3_000,
+  // A shutdown's three waits. Together they stay under crowd's 8 s stop
+  // window (a Swift test checks), so crowd's SIGTERM after it only comes to
+  // a runner that is stuck, and that SIGTERM cuts the shutdown short.
   /** Shutdown waits this long for the query (and its `claude`) to end. */
   claudeExit: 5_000,
-  /** Shutdown waits this long for crowd to ack the last events. */
-  finalAck: 5_000,
+  /** Then SIGTERM to a `claude` still there, and SIGKILL after this long. */
+  shutdownKill: 1_000,
+  /** Shutdown waits this long for crowd to ack the last events. Unacked ones
+   *  stay in the journal, which crowd reads once the runner is gone. */
+  finalAck: 1_000,
   /** With no crowd connected for this long, and nothing running or waiting, the runner exits. */
   orphan: 24 * 60 * 60 * 1000,
   orphanCheck: 10 * 60 * 1000,
@@ -591,6 +597,9 @@ export function createRunner(deps) {
    * last events are sent, and the files go once crowd has acked them all. A
    * journal crowd never acked stays, with the record, for crowd to read.
    */
+  /** Set while a shutdown runs: ends its remaining waits (`terminate`). */
+  let cutShort = null;
+
   async function shutdown(reason, when = 'now') {
     if (closing) return;
     if (when === 'idle' && (busy() || pending.size || queue.length)) {
@@ -603,20 +612,22 @@ export function createRunner(deps) {
     queue.length = 0;
     if (orphanTimer) clearTimer(orphanTimer);
     log(`stopping (${reason})`);
+    const cut = new Promise((resolve) => { cutShort = resolve; });
+    const orCut = (wait) => Promise.race([wait, cut.then(() => false)]);
     if (bridge) {
       if (claude) claude.expected = true;
       const done = bridge.done;
       bridge.close();
-      await settles(done, timeouts.claudeExit);
+      await orCut(settles(done, timeouts.claudeExit));
     }
     const rec = claude;
     if (rec) {
       rec.expected = true;
       killGroup(rec.pid, 'SIGTERM');
-      if (!(await waitFor(() => rec.exited, timeouts.forceKill))) killGroup(rec.pid, 'SIGKILL');
+      if (!(await orCut(waitFor(() => rec.exited, timeouts.shutdownKill)))) killGroup(rec.pid, 'SIGKILL');
     }
     publish(runnerEvent('session.ended', { reason: reason === 'flipped' ? 'flipped' : 'stopped' }));
-    if (conn) await waitFor(() => journal.pending === 0 || !conn, timeouts.finalAck);
+    if (conn) await orCut(waitFor(() => journal.pending === 0 || !conn, timeouts.finalAck));
     const allAcked = journal.pending === 0;
     try { closeServer(); } catch (_) { /* ignore */ }
     try { cleanupFiles({ keepJournal: !allAcked }); } catch (e) { log('cleanup failed: ' + (e && e.message)); }
@@ -625,6 +636,23 @@ export function createRunner(deps) {
     log(allAcked ? 'stopped' : `stopped with ${journal.pending} unacked event(s) left in the journal`);
     if (conn) { try { conn.close(); } catch (_) { /* gone */ } }
     exit(0);
+  }
+
+  /**
+   * SIGTERM (or SIGINT): shut down now. During a shutdown already running,
+   * it stops waiting: `claude`'s group gets SIGKILL, unacked events stay in
+   * the journal, and the runner cleans up and exits. crowd sends it only
+   * after its stop window, to a runner that hasn't gone by then.
+   */
+  function terminate() {
+    if (!closing) {
+      shutdown('signal', 'now');
+      return;
+    }
+    if (cutShort) {
+      log('SIGTERM during shutdown: not waiting any longer');
+      cutShort();
+    }
   }
 
   function checkOrphan() {
@@ -640,6 +668,7 @@ export function createRunner(deps) {
     handleFrame,
     detach,
     shutdown,
+    terminate,
     get state() {
       return {
         turnState, pending: [...pending], lastSeq, sdkSessionId, connected: !!conn,
