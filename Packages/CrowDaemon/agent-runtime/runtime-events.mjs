@@ -28,6 +28,11 @@ export const HARNESS = 'claude';
 /** `AgentRuntimeLimits` in CrowCore. */
 export const MAX_TOOL_INPUT_BYTES = 1_048_576;
 export const MAX_TOOL_OUTPUT_TEXT_BYTES = 262_144;
+export const MAX_TOOL_RESULT_BYTES = 262_144;
+// A tool call's item goes out in one 1 MiB frame. Its `result` gets only what
+// the rest of the item leaves below this, so adding it never pushes an item
+// over; the gap is room for the event around the item.
+export const MAX_TOOL_ITEM_BYTES = 917_504;
 
 /** Text and thinking are flushed at most once per item per this many ms. */
 export const COALESCE_MS = 50;
@@ -102,6 +107,14 @@ function compactBytes(value) {
   return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
 
+/** Bytes of `value` as crowd writes it: compact JSON with each `/` escaped. */
+export function wireBytes(value) {
+  const json = JSON.stringify(value);
+  let slashes = 0;
+  for (let i = json.indexOf('/'); i !== -1; i = json.indexOf('/', i + 1)) slashes += 1;
+  return Buffer.byteLength(json, 'utf8') + slashes;
+}
+
 function longestString(value) {
   if (typeof value === 'string') return Buffer.byteLength(value, 'utf8');
   if (Array.isArray(value)) return value.reduce((m, v) => Math.max(m, longestString(v)), 0);
@@ -109,12 +122,16 @@ function longestString(value) {
   return 0;
 }
 
-function cutStrings(value, limit) {
+// Every string cut to `limit` bytes, but a string that is the value of a field
+// named in `keep` stays whole.
+function cutStrings(value, limit, keep) {
   if (typeof value === 'string') return utf8Prefix(value, limit);
-  if (Array.isArray(value)) return value.map((v) => cutStrings(v, limit));
+  if (Array.isArray(value)) return value.map((v) => cutStrings(v, limit, keep));
   if (value && typeof value === 'object') {
     const out = {};
-    for (const [k, v] of Object.entries(value)) out[k] = cutStrings(v, limit);
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = keep && keep.has(k) && typeof v === 'string' ? v : cutStrings(v, limit, keep);
+    }
     return out;
   }
   return value;
@@ -125,18 +142,28 @@ function cutStrings(value, limit) {
  * only string values are cut, every long one to the same largest prefix that
  * makes the whole fit. `input` is undefined when even the structure doesn't fit.
  */
-export function capToolInput(input, maxBytes = MAX_TOOL_INPUT_BYTES) {
+export function capToolInput(input, maxBytes = MAX_TOOL_INPUT_BYTES, keep) {
   if (input === undefined) return { input: undefined, truncated: false };
   if (compactBytes(input) <= maxBytes) return { input, truncated: false };
-  if (compactBytes(cutStrings(input, 0)) > maxBytes) return { input: undefined, truncated: true };
+  if (compactBytes(cutStrings(input, 0, keep)) > maxBytes) return { input: undefined, truncated: true };
   let low = 0;
   let high = longestString(input);
   while (low < high) {
     const mid = Math.floor((low + high + 1) / 2);
-    if (compactBytes(cutStrings(input, mid)) <= maxBytes) low = mid;
+    if (compactBytes(cutStrings(input, mid, keep)) <= maxBytes) low = mid;
     else high = mid - 1;
   }
-  return { input: cutStrings(input, low), truncated: true };
+  return { input: cutStrings(input, low, keep), truncated: true };
+}
+
+// The fields of a result that name what it is (its type, a path, a query, a
+// link's URL): a cut leaves them whole, so a cut result keeps its shape and
+// still describes the same thing.
+export const WHOLE_RESULT_FIELDS = new Set(['type', 'change', 'file_path', 'edit_mode', 'query', 'url']);
+
+/** A structured result cut like an input, its naming fields left whole. */
+export function capToolResult(result, maxBytes = MAX_TOOL_RESULT_BYTES) {
+  return capToolInput(result, maxBytes, WHOLE_RESULT_FIELDS);
 }
 
 /** Output text cut to its first `maxBytes` UTF-8 bytes. */
@@ -157,6 +184,102 @@ export function contentText(content) {
     if (b && b.type === 'image') return '[image]';
     return '';
   }).filter(Boolean).join('\n');
+}
+
+// --- Structured tool results ---
+
+function isRecord(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+function isCount(n) { return Number.isInteger(n) && n >= 0; }
+
+/** One `structuredPatch` hunk in the contract's shape, or null. */
+function diffHunk(h) {
+  if (!isRecord(h) || !isCount(h.oldStart) || !isCount(h.oldLines) || !isCount(h.newStart) || !isCount(h.newLines)
+    || !Array.isArray(h.lines)) return null;
+  return {
+    old_start: h.oldStart, old_lines: h.oldLines, new_start: h.newStart, new_lines: h.newLines,
+    lines: h.lines.filter((l) => typeof l === 'string'),
+  };
+}
+
+/**
+ * A tool's structured result (the SDK's `tool_use_result`) in the contract's
+ * own shape (`AgentRuntimeItem.result`), for the tools whose rows draw from
+ * it. Only the fields a row uses are kept: an edit's whole original file, its
+ * git patch and a write's text (already the input's `content`) stay out.
+ * Undefined for any other tool, and for a result that isn't the object the
+ * tool reports on success (a failed call's result is its error text).
+ */
+export function structuredToolResult(name, raw) {
+  if (!isRecord(raw)) return undefined;
+  switch (name) {
+    case 'Bash':
+      if (typeof raw.stdout !== 'string' && typeof raw.stderr !== 'string') return undefined;
+      return {
+        type: 'command',
+        // Image data (`isImage`) isn't text to show or keep: it reads as
+        // `[image]`, as an image block does in the output text.
+        stdout: raw.isImage === true ? '[image]' : typeof raw.stdout === 'string' ? raw.stdout : '',
+        stderr: typeof raw.stderr === 'string' ? raw.stderr : '',
+        interrupted: raw.interrupted === true,
+      };
+    case 'Edit': case 'MultiEdit': case 'Write': {
+      if (typeof raw.filePath !== 'string' || !Array.isArray(raw.structuredPatch)) return undefined;
+      const out = {
+        type: 'file_change',
+        change: raw.type === 'create' ? 'create' : 'update',
+        file_path: raw.filePath,
+        hunks: raw.structuredPatch.map(diffHunk).filter(Boolean),
+      };
+      // Held for review instead of written: the file is unchanged.
+      if (raw.staged === true) out.staged = true;
+      // An update with no hunks changed nothing only when the old text is known
+      // and the same as the new. Otherwise the diff timed out or the file was
+      // too large to diff (an Edit always changes something), and the hunks
+      // don't describe the change.
+      const unchanged = name === 'Write' && typeof raw.originalFile === 'string' && raw.originalFile === raw.content;
+      if (out.change === 'update' && !out.hunks.length && !unchanged) out.diff_unavailable = true;
+      return out;
+    }
+    case 'NotebookEdit': {
+      if (typeof raw.notebook_path !== 'string' || typeof raw.new_source !== 'string') return undefined;
+      const out = { type: 'notebook_edit', file_path: raw.notebook_path, new_source: raw.new_source };
+      if (typeof raw.old_source === 'string') out.old_source = raw.old_source;
+      if (typeof raw.edit_mode === 'string' && raw.edit_mode) out.edit_mode = raw.edit_mode;
+      return out;
+    }
+    case 'WebSearch': {
+      if (!Array.isArray(raw.results)) return undefined;
+      const links = [];
+      for (const r of raw.results) {
+        if (!isRecord(r) || !Array.isArray(r.content)) continue; // a string is the model's commentary
+        for (const hit of r.content) {
+          if (isRecord(hit) && typeof hit.url === 'string') {
+            links.push({ title: typeof hit.title === 'string' ? hit.title : '', url: hit.url });
+          }
+        }
+      }
+      return { type: 'web_search', query: typeof raw.query === 'string' ? raw.query : '', links };
+    }
+    default:
+      return undefined;
+  }
+}
+
+// Leading blank lines and trailing whitespace, which a tool's result text
+// trims from the output it reports.
+function trimBlank(s) {
+  return String(s == null ? '' : s).replace(/^(?:[ \t]*\r?\n)+/, '').replace(/\s+$/, '');
+}
+
+/**
+ * Whether a command's structured result only repeats its result text: no
+ * stderr, not interrupted, and stdout the same text. A reader falls back to
+ * the result text, so such a result isn't kept and the output isn't stored
+ * twice.
+ */
+export function commandResultRepeats(result, text) {
+  return isRecord(result) && result.type === 'command' && !result.stderr && result.interrupted !== true
+    && trimBlank(result.stdout) === trimBlank(text);
 }
 
 const TASK_TOOLS = new Set(['Task', 'Agent']);
@@ -417,6 +540,8 @@ export function createRuntimeTranslator(deps) {
   } = deps;
   const maxInput = limits.maxToolInputBytes || MAX_TOOL_INPUT_BYTES;
   const maxOutput = limits.maxToolOutputTextBytes || MAX_TOOL_OUTPUT_TEXT_BYTES;
+  const maxResult = limits.maxToolResultBytes || MAX_TOOL_RESULT_BYTES;
+  const maxItem = limits.maxToolItemBytes || MAX_TOOL_ITEM_BYTES;
 
   let runnerSeq = 0;
   // Turn and item events wait for the first `session.started`, so a reader
@@ -1012,8 +1137,25 @@ export function createRuntimeTranslator(deps) {
     });
   }
 
+  // The result gets what the rest of the item leaves of `maxItem`, up to its
+  // own cap, measured as crowd writes it; left out (flagged) when not even
+  // its structure fits.
+  function addResult(rec, changes, structured) {
+    const room = Math.min(maxResult, maxItem - wireBytes({ ...rec.snap, ...changes, result_truncated: true }));
+    let capped = capToolResult(structured, Math.max(room, 0));
+    // Its own escaped `/` count too. A tighter cut only shortens strings, so
+    // it never adds one.
+    const escapes = capped.input === undefined ? 0 : wireBytes(capped.input) - compactBytes(capped.input);
+    if (escapes > 0 && compactBytes(capped.input) + escapes > room) {
+      capped = capToolResult(structured, Math.max(room - escapes, 0));
+    }
+    changes.result = capped.input;
+    changes.result_truncated = capped.truncated || undefined;
+  }
+
   function finishTool(rec, b, msg) {
-    const out = capOutputText(contentText(b.content), maxOutput);
+    const text = contentText(b.content);
+    const out = capOutputText(text, maxOutput);
     const isError = !!b.is_error;
     const changes = { output_text: out.text, is_error: isError, output_truncated: out.truncated || undefined };
     const req = requests.get(ids.request(rec.snap.item_id.slice(`item:${HARNESS}:`.length)));
@@ -1039,6 +1181,9 @@ export function createRuntimeTranslator(deps) {
       changes.status = status;
       changes.completed_at = nowIso();
     }
+    // Last, so the item it has to fit is otherwise complete.
+    const structured = structuredToolResult(rec.snap.tool_name, msg && msg.tool_use_result);
+    if (structured && !commandResultRepeats(structured, text)) addResult(rec, changes, structured);
     put(rec, changes);
     if (!isError) taskListFromTool(rec, msg);
   }

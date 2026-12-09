@@ -509,7 +509,8 @@ async function openSDK(T, id) {
     T.flushFrames();
     const single = log(T).querySelector('.agent-tool');
     check('a single call renders in place', !!single && !log(T).querySelector('.agent-group'));
-    eq('labelled by what it did', single.querySelector('.agent-row-label').textContent, 'Ran ls');
+    // Bash draws as a typed command row (agent-tools.js, crow#1628).
+    eq('it shows its command', single.querySelector('.agent-tool-target').textContent, 'ls');
     live(stream, upsert(edit('e1', 't1', '/r/a.swift')));
     live(stream, upsert(bash('b2', 't1', 'cd x && swift build', 'running')));
     T.flushFrames();
@@ -527,10 +528,10 @@ async function openSDK(T, id) {
     eq('a finished group names its top actions', g2.querySelector('.agent-row-label').textContent, 'Ran 3 commands, edited 2 files');
     check('a failed call marks its group', g2.classList.contains('failed'));
     g2.open = true;
-    const calls = g2.querySelectorAll('.agent-call');
+    const calls = g2.querySelectorAll('.agent-group-body > .agent-row');
     eq('expanding lists each call', calls.length, 5);
-    check('with its input', calls[2].querySelector('.agent-call-input').textContent === 'cd x && swift build');
-    check('and its output in a <pre>', calls[2].querySelector('pre.agent-call-output').textContent === 'Build complete!');
+    check('with its input', calls[2].querySelector('.agent-tool-target').textContent === 'cd x && swift build');
+    check('and its output in a <pre>', calls[2].querySelector('pre.agent-output').textContent === 'Build complete!');
     check('a failed call shows Failed', calls[4].textContent.includes('Failed'));
     // The open state survives a redraw of the group.
     live(stream, upsert(reply('a1', 't1', 'Mostly done. More', 'running')));

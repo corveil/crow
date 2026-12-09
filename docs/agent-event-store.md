@@ -56,7 +56,7 @@ A runner's events must arrive in `runner_seq` order. Gaps are fine, because a ru
 Each read runs in one read transaction:
 
 - `events(session:after:limit:maxBytes:)` returns a page and both marks. It sets `snapshotRequired` when the cursor is older than the pruned-through mark.
-- `snapshot(session:itemLimit:beforeOrdinal:maxBytes:)` returns the status row, the pending requests and the newest items, with `hasMoreBefore` and the `snapshotSessionSeq` they reflect.
+- `snapshot(session:itemLimit:beforeOrdinal:maxBytes:)` returns the status row, the pending requests and the newest items, with `hasMoreBefore` and the `snapshotSessionSeq` they reflect. The newest page (no `beforeOrdinal`) also returns `taskList`, the main conversation's most recently updated `todo_list` item, wherever it sits. A list keeps the ordinal of the call that started it, so in a long run it can be older than every item in the page.
 - `statusRows()` and `coldLoad()` rebuild crowd's view after a restart from the projections alone, with no transcript and no runner.
 - `pendingRequests(session:)`, `receipt(commandID:)` and `lastEventID(runnerID:)` read one thing each.
 - `recoveryView(session:turnLimit:)` is restart recovery's read (#1625), in one transaction: the status row, the newest turns first, the latest turn's requests whatever their status, the pending requests, and the active turn's open items. Recovery settles a dead runner's turn with explicit events of its own, ids `crowd:recovery:<session>:…`, so a batch written twice is stored once.

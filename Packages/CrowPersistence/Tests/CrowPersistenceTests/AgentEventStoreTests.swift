@@ -561,6 +561,43 @@ import Testing
         #expect(empty.snapshotSessionSeq == 0)
     }
 
+    /// The newest page carries the main conversation's most recently updated
+    /// task list, wherever its item sits (crow#1628).
+    @Test func snapshotsCarryTheCurrentTaskListWhereverItSits() async throws {
+        let store = try AgentEventStore.inMemory()
+        try await store.append(session: Self.session, events: try Self.inputs("task-progress"))
+        let mainList = "item:claude:toolu_01TodoProgress1#todo_list"
+        let newest = try await store.snapshot(session: Self.session, itemLimit: 1)
+        #expect(!newest.items.contains { $0.item.itemID == mainList }, "the page is only the reply")
+        #expect(newest.taskList?.item.itemID == mainList)
+        #expect(newest.taskList?.item.todos?.count == 5)
+        #expect(try await store.snapshot(session: Self.session, itemLimit: 1, beforeOrdinal: 4).taskList == nil,
+                "an older page doesn't repeat it")
+
+        let turn = "turn:claude:0a1b2c3d-1628-4a6b-8c7d-000000000006"
+        func list(_ id: String, parent: String? = nil, _ content: String) -> AgentEventInput {
+            AgentEventInput(eventID: "crowd:\(id):\(content)", event: AgentRuntimeEvent(
+                sessionID: Self.session, at: "2026-12-08T20:00:00.000Z",
+                body: .itemUpserted(AgentRuntimeItem(
+                    itemID: id, turnID: turn, parentItemID: parent, kind: .todoList, status: .running,
+                    todos: [AgentRuntimeTodo(content: content, status: .pending)]))))
+        }
+        // A subagent's list isn't the session's.
+        try await store.append(session: Self.session, events: [list("sub#todo_list", parent: "item:claude:task", "Sub")])
+        #expect(try await store.snapshot(session: Self.session, itemLimit: 1).taskList?.item.itemID == mainList)
+        // A newer list takes over; an update to the first makes it the latest again.
+        try await store.append(session: Self.session, events: [list("next#todo_list", "Next")])
+        #expect(try await store.snapshot(session: Self.session, itemLimit: 1).taskList?.item.itemID == "next#todo_list")
+        try await store.append(session: Self.session, events: [list(mainList, "Again")])
+        let again = try await store.snapshot(session: Self.session, itemLimit: 1).taskList
+        #expect(again?.item.itemID == mainList)
+        #expect(again?.item.todos?.first?.content == "Again")
+
+        let none = UUID()
+        try await store.append(session: none, events: try Self.inputs("thinking-and-bash", session: none))
+        #expect(try await store.snapshot(session: none).taskList == nil, "a session with no list has none")
+    }
+
     @Test func reopeningGivesTheSameRowsWithNoJSONLAndNoRunner() async throws {
         let dir = Self.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

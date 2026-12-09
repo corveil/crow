@@ -7,6 +7,7 @@ import { readdirSync } from 'node:fs';
 import {
   CONTRACT_VERSION, CLAUDE_CAPABILITIES, COALESCE_MS, MAX_BUFFERED_FRAMES, MAX_BUFFERED_PARENTS,
   capToolInput, capOutputText, classifyResult, normalizeTurnUsage, toolKind, requestKind, ids, utf8Prefix, oneLine,
+  structuredToolResult, commandResultRepeats, wireBytes, MAX_TOOL_RESULT_BYTES, MAX_TOOL_ITEM_BYTES,
 } from './runtime-events.mjs';
 import { PROTOCOL_VERSION } from './bridge.mjs';
 import {
@@ -340,6 +341,169 @@ test('TaskCreate and TaskUpdate results update the same list', async () => {
     ['Write tests:pending'], ['Write tests:pending', 'Ship:pending'], ['Write tests:in_progress', 'Ship:pending'], ['Write tests:in_progress'],
   ]);
   assert.equal(lists[0].todos[0].active_form, 'Writing tests');
+});
+
+test('a tool call carries its structured result in the contract\'s shape (crow#1628)', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  const call = async (id, name, input, content, extra = {}) => {
+    await runner.fake.push(sdk.assistant(`msg_${id}`, [sdk.toolUse(id, name, input)]));
+    await runner.fake.push(sdk.toolResult(id, content, extra));
+  };
+  const whole = 'x'.repeat(5000);
+  const editInput = { file_path: '/w/a.txt', old_string: 'a\n', new_string: 'b\n', replace_all: false };
+  await call('e1', 'Edit', editInput, 'The file /w/a.txt has been updated.', { tool_use_result: {
+    filePath: '/w/a.txt', oldString: 'a\n', newString: 'b\n', originalFile: whole, userModified: false, replaceAll: false,
+    structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-a', '+b'] }, { bogus: true }],
+    gitDiff: { filename: 'a.txt', status: 'modified', additions: 1, deletions: 1, changes: 2, patch: whole },
+  } });
+  await call('w1', 'Write', { file_path: '/w/new.txt', content: 'one\ntwo\n' }, 'File created successfully at: /w/new.txt',
+    { tool_use_result: { type: 'create', filePath: '/w/new.txt', content: 'one\ntwo\n', structuredPatch: [], originalFile: null } });
+  await call('m1', 'MultiEdit', { file_path: '/w/b.txt', edits: [{ old_string: 'x', new_string: 'y' }] }, 'Applied 1 edit to /w/b.txt',
+    { tool_use_result: { filePath: '/w/b.txt', structuredPatch: [{ oldStart: 4, oldLines: 1, newStart: 4, newLines: 1, lines: ['-x', '+y'] }] } });
+  await call('n1', 'NotebookEdit', { notebook_path: '/w/n.ipynb', cell_id: 'c1', new_source: 'b', edit_mode: 'replace' }, 'Updated cell c1',
+    { tool_use_result: { new_source: 'b', old_source: 'a', cell_id: 'c1', cell_type: 'code', language: 'python',
+      edit_mode: 'replace', notebook_path: '/w/n.ipynb', original_file: whole, updated_file: whole } });
+  await call('b1', 'Bash', { command: 'make' }, 'built\nwarn', { tool_use_result: {
+    stdout: 'built', stderr: 'warn', interrupted: false, isImage: false, noOutputExpected: false } });
+  await call('b2', 'Bash', { command: 'false' }, 'Exit code 1', { is_error: true, tool_use_result: 'Error: Exit code 1' });
+  await call('s1', 'WebSearch', { query: 'crow' }, 'Web search results for query: "crow"', { tool_use_result: {
+    query: 'crow', durationSeconds: 1,
+    results: ['Some commentary.', { tool_use_id: 'srv_1', content: [{ title: 'Crow', url: 'https://example.com', snippet: 's' }, { title: 'No url' }] }],
+  } });
+  await call('r1', 'Read', { file_path: '/w/a.txt' }, '1\ta', { tool_use_result: { type: 'text', file: { filePath: '/w/a.txt', content: 'a' } } });
+  await call('f1', 'WebFetch', { url: 'https://example.com', prompt: 'p' }, 'answer', { tool_use_result: { code: 200, url: 'https://example.com', result: 'answer' } });
+  assertValid(runner.events);
+  const done = new Map(payloads(runner.events, 'item.upserted')
+    .filter((p) => p.kind === 'tool_call' && p.status !== 'running')
+    .map((p) => [p.item_id.slice('item:claude:'.length), p]));
+  assert.deepEqual(done.get('e1').result, { type: 'file_change', change: 'update', file_path: '/w/a.txt',
+    hunks: [{ old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, lines: ['-a', '+b'] }] });
+  assert.deepEqual(done.get('e1').input, editInput, 'the input stays whole');
+  assert.equal(done.get('e1').result_truncated, undefined);
+  assert.deepEqual(done.get('w1').result, { type: 'file_change', change: 'create', file_path: '/w/new.txt', hunks: [] });
+  assert.deepEqual(done.get('m1').result.hunks[0].lines, ['-x', '+y']);
+  assert.deepEqual(done.get('n1').result, { type: 'notebook_edit', file_path: '/w/n.ipynb', new_source: 'b', old_source: 'a', edit_mode: 'replace' });
+  assert.deepEqual(done.get('b1').result, { type: 'command', stdout: 'built', stderr: 'warn', interrupted: false });
+  assert.equal(done.get('b1').output_text, 'built\nwarn', 'the text result is still there');
+  assert.equal(done.get('b2').status, 'failed');
+  assert.equal('result' in done.get('b2'), false, 'an error string is not a structured result');
+  assert.deepEqual(done.get('s1').result, { type: 'web_search', query: 'crow', links: [{ title: 'Crow', url: 'https://example.com' }] });
+  for (const id of ['r1', 'f1']) assert.equal('result' in done.get(id), false, `${id} has no typed result`);
+  // Nothing of the whole files rides along.
+  assert.ok(!JSON.stringify([...done.values()].map((p) => p.result)).includes(whole));
+});
+
+test('a structured result over its cap is cut like an input and flagged', async () => {
+  const runner = createRunner({ limits: { maxToolResultBytes: 200 } });
+  await startTurn(runner);
+  const stdout = 'line\n'.repeat(100);
+  await runner.fake.push(sdk.assistant('msg_big', [sdk.toolUse('big', 'Bash', { command: 'yes line | head -100' })]));
+  await runner.fake.push(sdk.toolResult('big', stdout, { tool_use_result: { stdout, stderr: 'e', interrupted: false } }));
+  assertValid(runner.events);
+  const item = payloads(runner.events, 'item.upserted').filter((p) => p.item_id === 'item:claude:big').pop();
+  assert.equal(item.result_truncated, true);
+  assert.equal(item.result.type, 'command');
+  assert.equal(item.result.stderr, 'e');
+  assert.ok(stdout.startsWith(item.result.stdout) && item.result.stdout.length < stdout.length);
+  assert.ok(Buffer.byteLength(JSON.stringify(item.result)) <= 200);
+  assert.equal(item.output_truncated, undefined, 'the text result has its own cap');
+});
+
+test('a result flags what its hunks can\'t say: held for review, or no diff (crow#1628)', () => {
+  const patch = [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-a', '+b'] }];
+  const hunks = [{ old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, lines: ['-a', '+b'] }];
+  // Held for review instead of written: the hunks are the proposal.
+  assert.deepEqual(structuredToolResult('Edit', { filePath: '/w/a', structuredPatch: patch, originalFile: 'a\n', staged: true }),
+    { type: 'file_change', change: 'update', file_path: '/w/a', hunks, staged: true });
+  assert.equal('staged' in structuredToolResult('Edit', { filePath: '/w/a', structuredPatch: patch, staged: false }), false);
+  // An Edit always changes something: no hunks means the diff wasn't made.
+  assert.equal(structuredToolResult('Edit', { filePath: '/w/a', structuredPatch: [], originalFile: 'a\n' }).diff_unavailable, true);
+  assert.equal(structuredToolResult('MultiEdit', { filePath: '/w/a', structuredPatch: [{ bogus: 1 }] }).diff_unavailable, true);
+  // A Write over a file too large to include, or whose diff timed out.
+  assert.equal(structuredToolResult('Write', { type: 'update', filePath: '/w/a', content: 'b\n', structuredPatch: [], originalFile: null })
+    .diff_unavailable, true);
+  assert.equal(structuredToolResult('Write', { type: 'update', filePath: '/w/a', content: 'b\n', structuredPatch: [], originalFile: 'a\n' })
+    .diff_unavailable, true);
+  // A Write that changed nothing, and a created file, have no hunks and no flag.
+  assert.deepEqual(structuredToolResult('Write', { type: 'update', filePath: '/w/a', content: 'a\n', structuredPatch: [], originalFile: 'a\n' }),
+    { type: 'file_change', change: 'update', file_path: '/w/a', hunks: [] });
+  assert.deepEqual(structuredToolResult('Write', { type: 'create', filePath: '/w/a', content: 'a\n', structuredPatch: [], originalFile: null }),
+    { type: 'file_change', change: 'create', file_path: '/w/a', hunks: [] });
+  assert.equal('diff_unavailable' in structuredToolResult('Edit', { filePath: '/w/a', structuredPatch: patch }), false);
+});
+
+test('a command\'s image data reads [image], and a result that repeats its text isn\'t kept (crow#1628)', async () => {
+  const data = 'data:image/png;base64,' + 'A'.repeat(4000);
+  assert.deepEqual(structuredToolResult('Bash', { stdout: data, stderr: 'note', interrupted: false, isImage: true }),
+    { type: 'command', stdout: '[image]', stderr: 'note', interrupted: false });
+  assert.equal(commandResultRepeats({ type: 'command', stdout: '\nfile\n\n', stderr: '', interrupted: false }, 'file'), true);
+  assert.equal(commandResultRepeats({ type: 'command', stdout: '  indented\n', stderr: '', interrupted: false }, 'indented'), false);
+  assert.equal(commandResultRepeats({ type: 'command', stdout: 'a', stderr: 'b', interrupted: false }, 'a\nb'), false);
+  assert.equal(commandResultRepeats({ type: 'command', stdout: 'a', stderr: '', interrupted: true }, 'a'), false);
+  assert.equal(commandResultRepeats({ type: 'file_change', hunks: [] }, ''), false);
+
+  const runner = createRunner();
+  await startTurn(runner);
+  const call = async (id, input, content, result) => {
+    await runner.fake.push(sdk.assistant(`msg_${id}`, [sdk.toolUse(id, 'Bash', input)]));
+    await runner.fake.push(sdk.toolResult(id, content, { tool_use_result: result }));
+  };
+  await call('img', { command: 'cat a.png' }, [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }],
+    { stdout: data, stderr: '', interrupted: false, isImage: true });
+  await call('ls', { command: 'ls' }, 'a\nb', { stdout: 'a\nb\n', stderr: '', interrupted: false });
+  await call('warn', { command: 'make' }, 'a\nwarn', { stdout: 'a', stderr: 'warn', interrupted: false });
+  assertValid(runner.events);
+  const done = new Map(payloads(runner.events, 'item.upserted')
+    .filter((p) => p.kind === 'tool_call' && p.status !== 'running')
+    .map((p) => [p.item_id.slice('item:claude:'.length), p]));
+  assert.equal(done.get('img').output_text, '[image]');
+  assert.equal('result' in done.get('img'), false, 'the image result only repeats [image]');
+  assert.ok(!JSON.stringify(runner.events).includes('A'.repeat(100)), 'no image data is kept');
+  assert.equal('result' in done.get('ls'), false, 'stdout alone repeats the text');
+  assert.deepEqual(done.get('warn').result, { type: 'command', stdout: 'a', stderr: 'warn', interrupted: false });
+});
+
+test('a result gets only the room the rest of its item leaves, so the item still fits a frame (crow#1628)', async () => {
+  assert.equal(wireBytes({ p: 'a/b' }), JSON.stringify({ p: 'a/b' }).length + 1, 'crowd escapes each /');
+  const maxItem = 6_000;
+  const runner = createRunner({ limits: { maxToolItemBytes: maxItem } });
+  await startTurn(runner);
+  const write = async (id, content) => {
+    const path = `/w/${id}.txt`;
+    const lines = content.split('\n');
+    await runner.fake.push(sdk.assistant(`msg_${id}`, [sdk.toolUse(id, 'Write', { file_path: path, content })]));
+    await runner.fake.push(sdk.toolResult(id, `The file ${path} has been updated.`, { tool_use_result: {
+      type: 'update', filePath: path, content, originalFile: '',
+      structuredPatch: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: lines.length, lines: lines.map((l) => '+' + l) }],
+    } }));
+  };
+  const line = (n) => Array.from({ length: n }, (_, i) => `line ${i} of a/b`).join('\n');
+  await write('small', line(20)); // ~350 bytes of input: the whole result fits
+  await write('large', line(200)); // ~3.5 KB of input: the result is cut to what's left
+  await write('full', line(400)); // ~7 KB of input: no room at all
+  assertValid(runner.events);
+  const done = new Map(payloads(runner.events, 'item.upserted')
+    .filter((p) => p.kind === 'tool_call' && p.status !== 'running')
+    .map((p) => [p.item_id.slice('item:claude:'.length), p]));
+  assert.equal(done.get('small').result_truncated, undefined);
+  assert.equal(done.get('small').result.hunks[0].lines.length, 20);
+  assert.equal(done.get('large').result_truncated, true);
+  assert.equal(done.get('large').result.type, 'file_change', 'cut, not dropped');
+  assert.ok(wireBytes(done.get('large')) <= maxItem, `the item stays within its budget (${wireBytes(done.get('large'))})`);
+  assert.equal(done.get('full').result_truncated, true);
+  assert.equal('result' in done.get('full'), false, 'no room: left out, flagged');
+});
+
+test('structuredToolResult ignores what it does not know', () => {
+  assert.equal(structuredToolResult('Bash', 'Error: Exit code 1'), undefined);
+  assert.equal(structuredToolResult('Bash', { interrupted: true }), undefined);
+  assert.equal(structuredToolResult('Edit', { filePath: '/w/a' }), undefined);
+  assert.equal(structuredToolResult('Grep', { filenames: [] }), undefined);
+  assert.equal(structuredToolResult('mcp__x__y', { stdout: 'a', stderr: '' }), undefined);
+  assert.deepEqual(structuredToolResult('Bash', { stdout: 'a' }), { type: 'command', stdout: 'a', stderr: '', interrupted: false });
+  assert.equal(MAX_TOOL_RESULT_BYTES, 262_144);
+  assert.equal(MAX_TOOL_ITEM_BYTES, 917_504);
 });
 
 test('subagent frames wait for their task, then land in its thread', async () => {

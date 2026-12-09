@@ -27,6 +27,9 @@
 // show: the main one (null) or a subagent's. A thread never shows another's
 // items; a subagent's launch shows in its parent's thread as the row
 // agent-subagents.js builds (`agentSubagentRow`, `agentSubagentGroupRow`).
+//
+// Typed tool rows (agent-tools.js, crow#1628) draw through `tool` and `call`.
+// A task list (`todo_list`) is never a row: the Tasks panel shows it.
 
 const AGENT_TERMINAL_TURN = new Set(['completed', 'interrupted', 'failed', 'cancelled']);
 // An item the agent is still working on. `waiting` (blocked on the operator)
@@ -253,12 +256,15 @@ function agentToolAction(item) {
   const kind = item && item.tool_kind;
   const file = (verbs, path) => Object.assign({ object: agentBaseName(path) || 'a file', file: path || null }, verbs);
   const EDIT = { key: 'edit', present: 'Editing', past: 'Edited', base: 'Edit' };
+  // Held for review instead of written (the result's `staged`).
+  const HELD = { key: 'held', present: 'Editing', past: 'Held an edit to', base: 'Edit' };
   const READ = { key: 'read', present: 'Reading', past: 'Read', base: 'Read' };
+  const held = !!item && !!item.result && item.result.type === 'file_change' && item.result.staged === true;
   switch (name) {
     case 'Bash':
       return { key: 'command', present: 'Running', past: 'Ran', base: 'Run',
         object: agentProgramName(input.command) || 'a command' };
-    case 'Edit': case 'Write': case 'MultiEdit': return file(EDIT, input.file_path);
+    case 'Edit': case 'Write': case 'MultiEdit': return file(held ? HELD : EDIT, input.file_path);
     case 'NotebookEdit': return file(EDIT, input.notebook_path);
     case 'Read': return file(READ, input.file_path);
     case 'Grep': case 'Glob':
@@ -295,13 +301,15 @@ function agentToolAction(item) {
   }
 }
 
-// in_progress | done | failed | declined | stopped
+// in_progress | done | failed | declined | stopped. A declined or stopped
+// call also has `is_error` (its result is the refusal or the interrupt), so
+// the status decides first.
 function agentToolState(item) {
   const status = item && item.status;
   if (AGENT_OPEN_ITEM.has(status)) return 'in_progress';
-  if (status === 'failed' || (item && item.is_error === true)) return 'failed';
   if (status === 'cancelled') return 'declined';
   if (status === 'interrupted') return 'stopped';
+  if (status === 'failed' || (item && item.is_error === true)) return 'failed';
   return 'done';
 }
 
@@ -350,6 +358,7 @@ function agentGroupSummary(items) {
     switch (e.key) {
       case 'command': return 'ran ' + agentPlural(e.count, 'command', 'commands');
       case 'edit': return 'edited ' + agentPlural(files, 'file', 'files');
+      case 'held': return 'held ' + agentPlural(e.count, 'edit', 'edits') + ' for review';
       case 'read': return 'read ' + agentPlural(files, 'file', 'files');
       case 'search': return e.count === 1 ? 'searched once' : 'searched ' + e.count + ' times';
       case 'web': return 'made ' + agentPlural(e.count, 'web lookup', 'web lookups');
@@ -414,7 +423,6 @@ function agentItemRow(item, ctx) {
       return { type: 'reasoning', key, item, live: AGENT_OPEN_ITEM.has(item.status) && ctx.live };
     case 'tool_call':
       return { type: 'tool', key, item, live: AGENT_OPEN_ITEM.has(item.status) && ctx.live };
-    case 'todo_list': return { type: 'todo', key, item };
     case 'notice': return { type: 'notice', key, item };
     default:
       // A kind with a renderer of its own draws with it; any other is generic.
@@ -473,7 +481,7 @@ function agentWithStandIns(entries) {
 // Row types the layout makes, never an item's kind. A file that makes rows
 // of its own adds their types.
 const AGENT_LAYOUT_ROWS = new Set([
-  'user', 'assistant', 'tool', 'todo', 'tool-group', 'call', 'fold', 'turn-error',
+  'user', 'assistant', 'tool', 'tool-group', 'call', 'fold', 'turn-error',
   'thinking-live', 'working', 'generic',
 ]);
 
@@ -595,7 +603,8 @@ function agentFoldTurn(turnId, entries, turn, ctx) {
 //   approvalPending  a request is open
 //   requests     the open requests, for the subagent rows that wait on one
 function agentBuildTimeline(model) {
-  const all = agentWithStandIns((model && model.entries) || []);
+  // Task lists stay out of the timeline (the Tasks panel shows the latest).
+  const all = agentWithStandIns(((model && model.entries) || []).filter((e) => e && e.kind !== 'todo_list'));
   const thread = (model && model.thread) || null;
   const turns = (model && model.turns) || new Map();
   // Each subagent's own items, for its row's progress line.
@@ -847,15 +856,6 @@ agentRowRenderers.fold = (row, ctx) => {
 agentRowRenderers['turn-error'] = (row) => {
   const f = (row.turn && row.turn.failure) || {};
   return el('div', 'agent-row agent-turn-error', 'Failed: ' + (f.message || 'the turn ended in an error'));
-};
-
-agentRowRenderers.todo = (row) => {
-  const todos = Array.isArray(row.item.todos) ? row.item.todos : [];
-  const done = todos.filter((t) => t && t.status === 'completed').length;
-  const node = el('div', 'agent-row agent-todo');
-  node.appendChild(el('span', 'agent-row-label', 'Task list'));
-  node.appendChild(el('span', 'agent-row-preview', done + ' of ' + todos.length + ' done'));
-  return node;
 };
 
 agentRowRenderers.notice = (row) => {

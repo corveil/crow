@@ -126,7 +126,7 @@
   background: var(--badge-wash); color: var(--text-secondary); flex-shrink: 0;
 }
 .agent-chip-failed { color: var(--red); }
-.agent-chip-declined, .agent-chip-stopped { color: var(--orange); }
+.agent-chip-declined, .agent-chip-stopped, .agent-chip-held { color: var(--orange); }
 .agent-row.failed > summary, .agent-row.state-failed > summary { border-color: var(--red); }
 .agent-row.state-failed .agent-row-label { color: var(--red); }
 .agent-row.live > summary { border-style: solid; border-color: var(--accent-line); }
@@ -258,6 +258,128 @@
 }
 .agent-send:disabled { opacity: 0.5; cursor: default; }
 
+/* ---- Typed tool rows (crow#1628, agent-tools.js) ----
+   One line that expands. Paths, commands and patterns are monospace and cut
+   with an ellipsis; diffs and output scroll inside their own box, both ways,
+   so a long line never widens the page. */
+.agent-row.agent-typed { align-self: stretch; max-width: 760px; }
+.agent-group-body > .agent-row.agent-typed { max-width: 100%; }
+.agent-typed > summary, .agent-typed > .agent-row-summary { min-width: 0; }
+div.agent-row.agent-row-flat { padding: 0; }
+.agent-row-flat > .agent-row-summary {
+  display: flex; gap: 8px; align-items: center; flex: 1 1 auto; min-width: 0;
+  padding: 3px 8px 3px 24px; border: 1px dashed transparent;
+}
+.agent-tool-target {
+  font-family: var(--font-mono); font-size: 12px; color: var(--text-primary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  min-width: 0; flex: 0 1 auto;
+}
+.agent-tool-text { color: var(--text-muted); flex-shrink: 0; }
+.agent-tool-meta {
+  color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  min-width: 0; flex: 0 1 auto;
+}
+.agent-diffstat { font-family: var(--font-mono); font-size: 11.5px; white-space: nowrap; flex-shrink: 0; }
+.agent-diffstat-add { color: var(--green); }
+.agent-diffstat-del { color: var(--red); }
+.agent-chip-running { color: var(--accent); }
+.agent-chip-running .agent-timer { font-weight: 400; }
+.agent-typed > .agent-row-body {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+}
+.agent-cmd {
+  font-family: var(--font-mono); font-size: 12px; color: var(--text-primary);
+  background: var(--badge-wash); border-radius: 6px; padding: 6px 10px; margin: 0;
+  white-space: pre; overflow-x: auto; max-width: 100%;
+}
+.agent-output-wrap, .agent-diff-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.agent-output {
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.45;
+  background: var(--term-bg); color: var(--term-fg);
+  border: 1px solid var(--border-subtle); border-radius: 6px;
+  padding: 8px 10px; margin: 0; box-sizing: border-box;
+  white-space: pre; overflow: auto; overscroll-behavior: contain;
+  max-height: 20rem; width: 100%; max-width: 100%;
+}
+.agent-output.error { color: var(--red); }
+.agent-show-all {
+  font: inherit; font-size: 12px; color: var(--accent);
+  background: none; border: 0; padding: 2px 0; cursor: pointer;
+}
+.agent-tool-args > summary { cursor: pointer; color: var(--text-secondary); padding: 2px 0; }
+.agent-tool-args > .agent-output { margin-top: 4px; }
+
+/* The diff: a gutter of old and new line numbers, the sign, the line. */
+.agent-diff {
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.5;
+  background: var(--bg-card); color: var(--text-primary);
+  border: 1px solid var(--border-subtle); border-radius: 6px;
+  overflow: auto; overscroll-behavior: contain;
+  max-height: 20rem; width: 100%; max-width: 100%; box-sizing: border-box;
+}
+.agent-diff-body { width: max-content; min-width: 100%; padding: 2px 0; }
+.agent-diff-hunk {
+  padding: 1px 8px; color: var(--text-muted); background: var(--badge-wash);
+  white-space: pre;
+}
+.agent-diff-line { display: flex; white-space: pre; }
+.agent-diff-ln {
+  flex: 0 0 auto; width: var(--agent-ln, 3ch); padding: 0 4px;
+  text-align: right; color: var(--text-muted); user-select: none; -webkit-user-select: none;
+}
+.agent-diff-sign { flex: 0 0 2ch; text-align: center; user-select: none; -webkit-user-select: none; }
+.agent-diff-text { padding-right: 12px; }
+.agent-diff-line.add { background: color-mix(in srgb, var(--green) 16%, transparent); }
+.agent-diff-line.add .agent-diff-sign { color: var(--green); }
+.agent-diff-line.del { background: color-mix(in srgb, var(--red) 16%, transparent); }
+.agent-diff-line.del .agent-diff-sign { color: var(--red); }
+.agent-diff-line.meta { color: var(--text-muted); font-style: italic; }
+
+/* Web rows: the links and a fetch's URL and prompt. */
+.agent-links { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.agent-links-item { display: flex; flex-direction: column; min-width: 0; }
+.agent-link { color: var(--accent); overflow-wrap: anywhere; }
+.agent-link-text { color: var(--text-secondary); overflow-wrap: anywhere; }
+.agent-link-url {
+  font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.agent-tool-fields { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.agent-tool-field { display: flex; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.agent-tool-field-name { color: var(--text-muted); flex: 0 0 auto; min-width: 48px; }
+.agent-tool-field-value { color: var(--text-secondary); white-space: pre-wrap; min-width: 0; }
+
+/* ---- Tasks panel: the latest task list, above the composer ---- */
+.agent-tasks {
+  border-top: 1px solid var(--border-subtle); background: var(--bg-surface);
+  font-size: 12.5px; color: var(--text-secondary);
+}
+.agent-tasks[hidden] { display: none; }
+.agent-tasks-toggle {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0;
+  padding: 6px 16px; background: none; border: 0; cursor: pointer;
+  font: inherit; color: inherit; text-align: left;
+}
+.agent-tasks-toggle::before { content: '▸'; font-size: 10px; flex-shrink: 0; }
+.agent-tasks.open .agent-tasks-toggle::before { content: '▾'; }
+.agent-tasks-title { font-weight: 600; color: var(--text-primary); flex-shrink: 0; }
+.agent-tasks-count { font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.agent-tasks-sep { color: var(--text-muted); flex-shrink: 0; }
+.agent-tasks-current {
+  color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+.agent-tasks-list {
+  list-style: none; margin: 0; padding: 0 16px 8px 30px;
+  max-height: 40vh; overflow-y: auto; overscroll-behavior: contain;
+}
+.agent-task { display: flex; gap: 8px; padding: 2px 0; min-width: 0; }
+.agent-task-mark { flex: 0 0 1.2em; text-align: center; color: var(--text-muted); }
+.agent-task-text { min-width: 0; overflow-wrap: anywhere; }
+.agent-task.status-completed .agent-task-mark { color: var(--green); }
+.agent-task.status-completed .agent-task-text { color: var(--text-muted); text-decoration: line-through; }
+.agent-task.status-in-progress .agent-task-mark,
+.agent-task.status-in-progress .agent-task-text { color: var(--accent); }
 /* ---- Approvals and questions (crow#1630, agent-requests.js) ---- */
 .agent-request {
   align-self: stretch;
@@ -480,6 +602,8 @@
 .agent-thread-title { font-weight: 600; color: var(--text-primary); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #agent-view.thread-open .agent-composer,
 #agent-view.thread-open .agent-send-error { display: none; }
+/* The Tasks panel is the main conversation's list: a subagent's thread hides it. */
+#agent-view.thread-open .agent-tasks { display: none; }
 #agent-view.thread-open .agent-jump { bottom: 64px; }
 .agent-thread-note {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -516,10 +640,16 @@
   #agent-log { padding: 12px 12px 8px; }
   .agent-msg { max-width: 96%; }
   .agent-row { max-width: 100%; }
+  .agent-row.agent-typed { max-width: 100%; }
+  .agent-tasks-toggle { padding: 6px 12px; }
+  .agent-tasks-list { padding: 0 12px 8px 26px; }
 }
 @media (max-width: 720px), (pointer: coarse) {
   /* Fold and group toggles are finger-sized. */
   .agent-row > summary, .agent-fold > summary { min-height: 44px; }
+  .agent-row-flat > .agent-row-summary { min-height: 44px; }
+  .agent-tool-args > summary, .agent-show-all { min-height: 44px; display: flex; align-items: center; }
+  .agent-tasks-toggle { min-height: 44px; }
   .agent-send { min-height: 44px; padding: 10px 16px; }
   .agent-jump { bottom: 84px; padding: 8px 14px; }
   /* Every approval button, menu item and answer is finger-sized. */

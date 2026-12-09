@@ -774,6 +774,50 @@ function scrollBox(node, height) {
   }
 
   // -------------------------------------------------------------------------
+  console.log('\nA subagent\'s thread draws typed tool rows; the Tasks panel stays the main thread\'s:');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    const editId = 'item:claude:toolu_01ChildEdit1';
+    replay(stream, upTo(9).concat([
+      upsert({ item_id: 'item:claude:main#todo_list', turn_id: TURN, kind: 'todo_list', status: 'running',
+        todos: [{ content: 'Find the readers', status: 'in_progress', active_form: 'Finding the readers' },
+          { content: 'Report', status: 'pending' }] }),
+      upsert({ item_id: 'item:claude:child#todo_list', turn_id: TURN, parent_item_id: TASK_ID, kind: 'todo_list',
+        status: 'running', todos: [{ content: 'Grep', status: 'in_progress', active_form: 'Grepping' }] }),
+      upsert({ item_id: editId, turn_id: TURN, parent_item_id: TASK_ID, kind: 'tool_call', status: 'completed',
+        tool_name: 'Edit', tool_kind: 'file_change',
+        input: { file_path: '/w/notes.txt', old_string: 'one', new_string: 'two' },
+        result: { type: 'file_change', change: 'update', file_path: '/w/notes.txt', hunks: [
+          { old_start: 3, old_lines: 1, new_start: 3, new_lines: 1, lines: ['-one', '+two'] }] } }),
+    ]));
+    T.flushFrames();
+    const panel = T.doc.getElementById('agent-tasks');
+    check('the main thread shows its Tasks panel', !!panel && !panel.hidden && display(T, '#agent-tasks') !== 'none');
+    eq('with the main conversation\'s list', panel.querySelector('.agent-tasks-count').textContent, '0/2');
+    check('no task list is a row', !rowFor(T, 'item:claude:main#todo_list') && !rowFor(T, 'item:claude:child#todo_list'));
+    check('the child\'s edit stays out of the main thread', !rowFor(T, editId));
+
+    log(T).querySelector('.agent-subagent').click();
+    T.H.sync();
+    eq('the thread is open', T.H.here(), threadHash(TASK_ID));
+    const edit = rowFor(T, editId);
+    check('the child\'s edit draws as a typed row', !!edit && edit.querySelector('.agent-row-summary').textContent.includes('Edited'));
+    edit.querySelector('.agent-row-summary').click();
+    T.flushFrames();
+    eq('which opens to its diff', [...rowFor(T, editId).querySelectorAll('.agent-diff-line')].map((l) => l.className.includes('del') ? '-' : l.className.includes('add') ? '+' : ' ').join(''), '-+');
+    check('the child\'s task list is not a row in its thread', !rowFor(T, 'item:claude:child#todo_list'));
+    eq('the Tasks panel is hidden in a subagent\'s thread', display(T, '#agent-tasks'), 'none');
+
+    T.doc.querySelector('.agent-thread-back').click();
+    await T.H.pending;
+    await settle();
+    T.flushFrames();
+    check('back in the main thread, the panel shows again', display(T, '#agent-tasks') !== 'none');
+    eq('still the main list', T.doc.getElementById('agent-tasks').querySelector('.agent-tasks-count').textContent, '0/2');
+  }
+
+  // -------------------------------------------------------------------------
   console.log('\nLeaving the session clears the thread:');
   {
     const T = load();

@@ -20,7 +20,8 @@
 //   - Status: `doing_now`, `working_since` and `running_subagents` come from
 //     list-sessions (crowd derives them); the view never works them out from
 //     items. While subagents run, items only name the one at work.
-//   - Rows: agent-timeline.js derives and draws them.
+//   - Rows: agent-timeline.js derives and draws them; agent-tools.js gives
+//     tool calls typed rows and draws the Tasks panel (crow#1628).
 //   - Requests: agent-requests.js draws approvals and questions and answers
 //     them (crow#1630); this file holds them and calls it after each render.
 //   - Threads (crow#1629): the URL names the thread on screen, the main one
@@ -65,6 +66,15 @@ function newAgentViewState(sessionId) {
     sessionSig: null,
     sending: false,
     sendError: null,
+    // The main conversation's most recently updated task list, { id, seq },
+    // and whether the Tasks panel is open.
+    todoList: null,
+    tasksOpen: false,
+    // The conversation's working directory (session.started), when the
+    // session row has no worktree path.
+    cwd: null,
+    // The folder tool rows show paths relative to, as last drawn.
+    root: null,
     // The thread on screen: null for the main one, else the item id of the
     // subagent's task tool call. `syncAgentThread` sets it from the URL.
     thread: null,
@@ -208,13 +218,21 @@ function closeAgentSession() {
   if (log) log.textContent = '';
   const status = document.getElementById('agent-status');
   if (status) { status.textContent = ''; status.__sig = null; }
+  if (typeof renderAgentTasks === 'function') renderAgentTasks(null);
   if (typeof renderAgentThreadChrome === 'function') renderAgentThreadChrome(null);
 }
 
-function agentUpsertItem(view, item) {
+// `seq` orders updates (the event's session_seq, or a snapshot row's
+// updated_session_seq); without one the update counts as the newest.
+function agentUpsertItem(view, item, seq) {
   if (!item || !item.item_id) return;
   if (!view.items.has(item.item_id)) view.order.push(item.item_id);
   view.items.set(item.item_id, item);
+  if (item.kind === 'todo_list' && !item.parent_item_id) {
+    const held = view.todoList;
+    const at = typeof seq === 'number' ? seq : (held ? held.seq + 1 : 0);
+    if (!held || at >= held.seq) view.todoList = { id: item.item_id, seq: at };
+  }
 }
 
 function agentSetTurn(view, turnId, patch) {
@@ -229,9 +247,19 @@ function agentOnSnapshot(view, snapshot) {
   view.order = [];
   view.turns = new Map();
   view.requests = new Map();
+  view.todoList = null;
   const rows = (snap.items || []).filter((r) => r && r.item && r.item.item_id)
     .slice().sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0));
-  for (const row of rows) agentUpsertItem(view, row.item);
+  for (const row of rows) {
+    agentUpsertItem(view, row.item, typeof row.updated_session_seq === 'number' ? row.updated_session_seq : row.ordinal);
+  }
+  // The current task list comes with the snapshot whether or not its item is
+  // in the page: a list keeps the ordinal of the call that started it, so a
+  // long run pushes it out of the newest items (crow#1628).
+  const list = snap.task_list;
+  if (list && list.item && list.item.item_id && !view.items.has(list.item.item_id)) {
+    agentUpsertItem(view, list.item, typeof list.updated_session_seq === 'number' ? list.updated_session_seq : list.ordinal);
+  }
   for (const t of snap.turns || []) {
     if (!t || !t.turn_id) continue;
     view.turns.set(t.turn_id, {
@@ -253,14 +281,18 @@ function agentOnEvent(view, event, stream) {
   const p = event.payload || {};
   switch (event.type) {
     case 'item.upserted':
-      agentUpsertItem(view, p);
+      agentUpsertItem(view, p, event.session_seq);
       break;
     case 'item.delta': {
       // The stream appended the text to its own copy of the item.
       const held = stream && stream.items && stream.items.get(p.item_id);
-      if (held) agentUpsertItem(view, held);
+      if (held) agentUpsertItem(view, held, event.session_seq);
       break;
     }
+    case 'session.started':
+      // Paths in tool rows read relative to it (agent-tools.js).
+      if (typeof p.cwd === 'string' && p.cwd) view.cwd = p.cwd;
+      return;
     case 'turn.started':
       agentSetTurn(view, p.turn_id, {
         status: p.status || 'running', user_item_id: p.user_item_id || null,
@@ -360,10 +392,13 @@ function renderAgentView() {
     if (!rows.length) rows = [{ type: 'placeholder', key: 'empty', text: 'No messages yet. Send one to start.' }];
   }
   const seen = new Set();
+  // Tool rows show paths relative to it, so a row redraws when it changes.
+  view.root = agentSessionRoot(view);
   // Fold, group and call keys are per thread: one turn's folds in the main
   // thread and in a subagent's open on their own.
   agentReconcile(log, rows, view, view.thread ? 'thread:' + view.thread + '/' : '', seen);
   for (const key of [...view.nodes.keys()]) if (!seen.has(key)) view.nodes.delete(key);
+  if (typeof renderAgentTasks === 'function') renderAgentTasks(view.synced ? view : null);
   agentTickNow();
   if (view.restoreScroll) {
     log.scrollTop = view.restoreScroll.top;
@@ -498,7 +533,7 @@ function agentReconcile(container, rows, view, prefix, seen) {
     const key = prefix + row.key;
     seen.add(key);
     const held = view.nodes.get(key);
-    const sig = agentRowSig(row);
+    const sig = agentRowSig(row) + '|' + (view.root || '');
     let node;
     if (held && held.type === row.type && held.sig === sig) {
       node = held.node;
@@ -523,10 +558,18 @@ function agentReconcile(container, rows, view, prefix, seen) {
   }
 }
 
+// The folder that tool rows show paths relative to: the session's worktree,
+// else the conversation's working directory.
+function agentSessionRoot(view) {
+  const s = sessions.find((x) => x.id === view.sessionId);
+  return (s && s.worktree_path) || view.cwd || null;
+}
+
 function agentRenderCtx(view, key, previous) {
   return {
     key,
     previous,
+    root: view.root || null,
     isOpen: (k) => view.open.has(k),
     setOpen: (k, open) => { if (open) view.open.add(k); else view.open.delete(k); },
   };

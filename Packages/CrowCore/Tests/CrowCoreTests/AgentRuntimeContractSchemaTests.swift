@@ -110,7 +110,11 @@ extension AgentRuntimeContractTests {
             kind: .toolCall, status: .completed, startedAt: at, completedAt: at,
             text: "t", delivery: .steer, images: [image], toolName: "Bash", toolKind: .command,
             input: .object(["command": .string("ls")]), outputText: "o", isError: false,
-            inputTruncated: true, outputTruncated: true, todos: [todo]
+            inputTruncated: true, outputTruncated: true,
+            result: .object([
+                "type": .string("command"), "stdout": .string("o"), "stderr": .string(""), "interrupted": .bool(false),
+            ]),
+            resultTruncated: true, todos: [todo]
         )
         let option = AgentRuntimeQuestionOption(label: "Yes", description: "Do it")
         let question = AgentRuntimeQuestion(id: "q1", header: "H", question: "Q?", multiSelect: true, options: [option])
@@ -320,6 +324,89 @@ extension AgentRuntimeContractTests {
         }
         let output = AgentRuntimeLimits.cappedOutputText(String(repeating: "é", count: 10), maxBytes: 7)
         #expect(output == ("ééé", true))
+    }
+
+    /// Each `result` shape a producer emits validates, and a shape it never
+    /// emits doesn't (CROW-1628).
+    @Test func toolResultShapesMatchTheSchema() throws {
+        let validator = try Self.validator()
+        let hunk = AgentRuntimeJSON.object([
+            "old_start": .number(1), "old_lines": .number(1), "new_start": .number(1), "new_lines": .number(2),
+            "lines": .array([.string("-a"), .string("+b"), .string("+c")]),
+        ])
+        let good: [AgentRuntimeJSON] = [
+            .object(["type": .string("command"), "stdout": .string("ok\n"), "stderr": .string(""), "interrupted": .bool(false)]),
+            .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"), "hunks": .array([hunk])]),
+            .object(["type": .string("file_change"), "change": .string("create"), "file_path": .string("/w/b"), "hunks": .array([])]),
+            .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
+                     "hunks": .array([hunk]), "staged": .bool(true)]),
+            .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
+                     "hunks": .array([]), "diff_unavailable": .bool(true)]),
+            .object(["type": .string("notebook_edit"), "file_path": .string("/w/n.ipynb"), "new_source": .string("x = 2"),
+                     "old_source": .string("x = 1"), "edit_mode": .string("replace")]),
+            .object(["type": .string("web_search"), "query": .string("crow"),
+                     "links": .array([.object(["title": .string("Crow"), "url": .string("https://example.com")])])]),
+        ]
+        for value in good {
+            #expect(validator.errors(value, against: "tool_result").isEmpty, "\(value)")
+        }
+        let bad: [AgentRuntimeJSON] = [
+            .object(["type": .string("command"), "stdout": .string("ok")]),
+            .object(["type": .string("file_change"), "change": .string("delete"), "file_path": .string("/w/a"), "hunks": .array([])]),
+            .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
+                     "hunks": .array([]), "originalFile": .string("whole file")]),
+            // The flags are only ever set, never false.
+            .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
+                     "hunks": .array([]), "staged": .bool(false)]),
+            .object(["type": .string("image"), "data": .string("x")]),
+        ]
+        for value in bad {
+            #expect(!validator.errors(value, against: "tool_result").isEmpty, "\(value)")
+        }
+    }
+
+    /// `result` is cut by the `input` rule, to its own cap.
+    @Test func aCutResultKeepsItsShape() throws {
+        let stdout = String(repeating: "line\n", count: 100)
+        let result = AgentRuntimeJSON.object([
+            "type": .string("command"), "stdout": .string(stdout), "stderr": .string("e"), "interrupted": .bool(false),
+        ])
+        #expect(AgentRuntimeLimits.cappedToolResult(result) == (result, false))
+        let cut = AgentRuntimeLimits.cappedToolResult(result, maxBytes: 120)
+        #expect(cut.truncated)
+        let kept = try #require(cut.result)
+        #expect(kept["type"] == .string("command"))
+        #expect(kept["stderr"] == .string("e"))
+        #expect(stdout.hasPrefix(try #require(kept["stdout"]?.stringValue)))
+        #expect(AgentRuntimeLimits.compactByteCount(kept) <= 120)
+        #expect(AgentRuntimeLimits.maxToolResultBytes == 262_144)
+        #expect(AgentRuntimeLimits.maxToolItemBytes == 917_504)
+
+        // However tight the cut, the fields that name the result stay whole.
+        let path = "/w/Sources/Crow/AVeryLongFileName.swift"
+        let change = AgentRuntimeJSON.object([
+            "type": .string("file_change"), "change": .string("update"), "file_path": .string(path),
+            "hunks": .array([.object([
+                "old_start": .number(1), "old_lines": .number(0), "new_start": .number(1), "new_lines": .number(40),
+                "lines": .array((0..<40).map { .string("+line \($0) of the new text") }),
+            ])]),
+        ])
+        let tight = try #require(AgentRuntimeLimits.cappedToolResult(change, maxBytes: 700).result)
+        #expect(tight["type"] == .string("file_change"))
+        #expect(tight["change"] == .string("update"))
+        #expect(tight["file_path"] == .string(path))
+        #expect(AgentRuntimeLimits.compactByteCount(tight) <= 700)
+        let validator = try Self.validator()
+        #expect(validator.errors(tight, against: "tool_result").isEmpty)
+        let links = AgentRuntimeJSON.object([
+            "type": .string("web_search"), "query": .string("crow"),
+            "links": .array([.object(["title": .string(String(repeating: "t", count: 400)), "url": .string("https://example.com/a/b")])]),
+        ])
+        let cutLinks = try #require(AgentRuntimeLimits.cappedToolResult(links, maxBytes: 120).result)
+        guard case .array(let kept)? = cutLinks["links"] else { Issue.record("links aren't a list"); return }
+        #expect(kept.first?["url"] == .string("https://example.com/a/b"))
+        // Not even the whole fields fit: left out.
+        #expect(AgentRuntimeLimits.cappedToolResult(change, maxBytes: 40).result == nil)
     }
 
     @Test func anInputWhoseStructureCannotFitIsLeftOut() {
