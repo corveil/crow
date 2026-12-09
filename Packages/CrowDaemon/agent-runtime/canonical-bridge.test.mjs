@@ -971,6 +971,82 @@ test('a stalled query that ignores the interrupt is closed after 10 s, and repor
   }
 });
 
+/** A runner whose first turn the watchdog failed; Claude Code answered the interrupt. */
+async function stalledRunner() {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  const first = await startTurn(runner);
+  await runner.fake.push(sdk.system('status', { status: 'requesting' }));
+  clock.advance(STALL_MS);
+  await settle();
+  assert.deepEqual(payloads(runner.events, 'turn.completed').map((p) => [p.turn_id, p.status, p.failure.code]),
+    [[`turn:claude:${first}`, 'failed', 'stalled']]);
+  return { runner, first };
+}
+
+test('after the watchdog fails a turn, its late frames and result touch no other turn, and a retry waits for its own', async () => {
+  const { runner, first } = await stalledRunner();
+  // The operator retries at once. Claude Code is still in the stalled turn: the retry waits.
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'again' });
+  await settle();
+  assert.equal(runner.fake.state.prompts.at(-1).priority, 'later');
+  assert.deepEqual([itemOf(runner, uuid(2)).status, itemOf(runner, uuid(2)).delivery], ['pending', 'queue']);
+  assert.equal(runner.bridge.translator.openTurnId, null);
+  // The stalled request's late frames, then the interrupted turn's result.
+  await runner.fake.push(sdk.start('m_late'));
+  await runner.fake.push(sdk.assistant('m_late', [{ type: 'text', text: 'late text' }]));
+  await runner.fake.push(sdk.result({ subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming',
+    user_message_uuid: first, user_message_uuids: [first], total_cost_usd: 0.5 }));
+  assert.equal(payloads(runner.events, 'turn.started').length, 1, 'the late frames opened no turn');
+  assert.equal(payloads(runner.events, 'turn.completed').length, 1, 'the late result closed nothing');
+  assert.equal(replyTurn(runner, 'late text'), undefined);
+  assert.equal(itemOf(runner, uuid(2)).status, 'pending');
+  // The retry runs as its own turn and ends with its own result.
+  await runner.fake.push(sdk.start('m2', null, null, { user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+  await runner.fake.push(sdk.assistant('m2', [{ type: 'text', text: 'reply to retry' }]));
+  await runner.fake.push(sdk.result({ user_message_uuid: uuid(2), user_message_uuids: [uuid(2)], total_cost_usd: 0.7 }));
+  assert.deepEqual(payloads(runner.events, 'turn.started').map((p) => [p.turn_id, p.user_item_id]), [
+    [`turn:claude:${first}`, `item:claude:${first}`],
+    [`turn:claude:${uuid(2)}`, `item:claude:${uuid(2)}`],
+  ]);
+  const done = payloads(runner.events, 'turn.completed');
+  assert.deepEqual(done.map((p) => [p.turn_id, p.status]), [[`turn:claude:${first}`, 'failed'], [`turn:claude:${uuid(2)}`, 'completed']]);
+  assert.ok(Math.abs(done[1].cost_usd - 0.2) < 1e-9, 'the stalled turn\'s spend is not the retry\'s');
+  assert.equal(replyTurn(runner, 'reply to retry'), `turn:claude:${uuid(2)}`);
+  assert.equal(runner.fake.state.closed, false);
+  assertValid(runner.events);
+});
+
+test('a stalled turn\'s late approval files under it; after its result, the next message starts as usual', async () => {
+  const { runner, first } = await stalledRunner();
+  ask(runner, 'Bash', { command: 'ls' }, { toolUseID: 'toolu_late' });
+  const [req] = payloads(runner.events, 'request.opened');
+  assert.equal(req.turn_id, `turn:claude:${first}`);
+  assert.equal(payloads(runner.events, 'turn.started').length, 1, 'the late ask opened no turn');
+  assert.equal(runner.bridge.handle({ op: 'respond', request_id: req.request_id, decision: 'decline' }), null);
+  await runner.fake.push(sdk.start('m_late')); // a CLI that never echoes, too
+  await runner.fake.push(sdk.result({ subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming' }));
+  assert.deepEqual([payloads(runner.events, 'turn.started').length, payloads(runner.events, 'turn.completed').length], [1, 1]);
+  // Claude Code is done with that turn: a new message opens its turn at once.
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'next' });
+  await settle();
+  assert.equal(runner.fake.state.prompts.at(-1).priority, undefined);
+  assert.equal(runner.bridge.translator.openTurnId, `turn:claude:${uuid(2)}`);
+  assertValid(runner.events);
+});
+
+test('when Claude Code names the waiting retry with no result for the stalled turn, the retry\'s turn opens', async () => {
+  const { runner, first } = await stalledRunner();
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'again' });
+  await settle();
+  await runner.fake.push(sdk.start('m2', null, null, { user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+  assert.equal(runner.bridge.translator.openTurnId, `turn:claude:${uuid(2)}`);
+  await runner.fake.push(sdk.result({ user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+  assert.deepEqual(payloads(runner.events, 'turn.completed').map((p) => [p.turn_id, p.status]),
+    [[`turn:claude:${first}`, 'failed'], [`turn:claude:${uuid(2)}`, 'completed']]);
+  assertValid(runner.events);
+});
+
 test('get_usage reports plan limits when the SDK can, and says so when it can\'t', async () => {
   const runner = createRunner();
   runner.fake.state.usageResponse = {

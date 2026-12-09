@@ -420,12 +420,18 @@ export function createRuntimeTranslator(deps) {
 
   let runnerSeq = 0;
   // Turn and item events wait for the first `session.started`, so a reader
-  // always sees the session before its first turn.
+  // sees the session before its first turn. If Claude Code dies before it
+  // starts, the query's end lets them out anyway, without one, so the turn
+  // and its failure are still recorded.
   let sessionStarted = false;
   const held = [];
   let conversation = null; // the last session.started payload
 
   let turn = null; // the open turn
+  // The turn the stall watchdog failed before Claude Code reported its
+  // result. Claude Code is still in it until that result comes: its late
+  // frames and its result open and close nothing, and a new message waits.
+  let stalledTurn = null;
   /** item id → { snap, meta } */
   const items = new Map();
   /** request id → snapshot */
@@ -1271,6 +1277,7 @@ export function createRuntimeTranslator(deps) {
         code: 'stalled',
         retryable: true,
       });
+      stalledTurn = turnId;
       onStalled(turnId);
     }, stallMs);
   }
@@ -1296,6 +1303,9 @@ export function createRuntimeTranslator(deps) {
     }
     learnWindow(msg);
     acceptMessages(echoedUuids(msg));
+    // With no turn open this is the result of a turn already closed (the
+    // stalled one, for example): its cost is counted above, nothing closes.
+    stalledTurn = null;
     if (!turn) return;
     turn.results.push({ usage: msg.usage, duration_ms: msg.duration_ms, _cost: cost });
     const outcome = classifyResult(msg, turn);
@@ -1307,6 +1317,12 @@ export function createRuntimeTranslator(deps) {
   }
 
   // --- the one switch ---
+
+  /** A main-thread frame Claude Code sent for the turn the watchdog failed: it opens no turn. */
+  function lateForStalledTurn(msg) {
+    if (!stalledTurn || turn) return false;
+    return !echoedUuids(msg).some((u) => waiting.has(u));
+  }
 
   function frame(msg) {
     if (!msg || typeof msg !== 'object') return;
@@ -1325,16 +1341,21 @@ export function createRuntimeTranslator(deps) {
     switch (msg.type) {
       case 'system': systemFrame(msg); return;
       case 'stream_event':
+        if (lateForStalledTurn(msg)) return;
         acceptMessages(echoedUuids(msg));
         ensureTurn(msg);
         streamEvent(msg.event, null);
         return;
       case 'assistant':
+        if (lateForStalledTurn(msg)) return;
         acceptMessages(echoedUuids(msg));
         ensureTurn(msg);
         assistantRecord(msg, null);
         return;
-      case 'user': userRecord(msg, null); return;
+      case 'user':
+        if (lateForStalledTurn(msg)) return;
+        userRecord(msg, null);
+        return;
       case 'result': resultFrame(msg); return;
       case 'rate_limit_event': rateLimit(msg.rate_limit_info); return;
       case 'command_lifecycle':
@@ -1366,8 +1387,9 @@ export function createRuntimeTranslator(deps) {
   function userMessage({ uuid, text, images = [], mode = 'start' }) {
     // With no turn open, a message still waits while Claude Code holds
     // queued ones (a steer an interrupt kept, a queued message whose turn
-    // hasn't begun): they run first, and its turn opens when it is named.
-    const delivery = turn ? (mode === 'steer' ? 'steer' : 'queue') : queued.length ? 'queue' : 'start';
+    // hasn't begun) or is still in a turn the watchdog failed: those come
+    // first, and its turn opens when it is named.
+    const delivery = turn ? (mode === 'steer' ? 'steer' : 'queue') : (queued.length || stalledTurn) ? 'queue' : 'start';
     const itemId = ids.item(uuid);
     const at = nowIso();
     const turnId = delivery === 'steer' ? turn.id : ids.turn(uuid);
@@ -1391,8 +1413,8 @@ export function createRuntimeTranslator(deps) {
     const parent = (agentID && agentParents.get(agentID)) || null;
     const itemId = ids.item(toolUseID);
     let rec = items.get(itemId);
-    if (!rec && !parent) ensureTurn({ uuid: toolUseID });
-    const turnId = (rec && rec.snap.turn_id) || turnFor(parent) || (turn && turn.id);
+    if (!rec && !parent && !stalledTurn) ensureTurn({ uuid: toolUseID });
+    const turnId = (rec && rec.snap.turn_id) || turnFor(parent) || (turn && turn.id) || stalledTurn;
     rec = toolItem({ id: toolUseID, name: toolName, input: rec ? rec.meta.rawInput : input }, parent, turnId, 'waiting');
     put(rec, { status: 'waiting' });
     const kind = requestKind(toolName);
@@ -1460,6 +1482,7 @@ export function createRuntimeTranslator(deps) {
     disarmStall();
     if (!sessionStarted) releaseHeld();
     lastTotalCost = null; // until the next query says where it starts
+    stalledTurn = null; // nothing more comes from that process
     streams.clear();
     if (error) notice('error', 'query_error', `Claude Code stopped: ${(error && error.message) || error}`);
     if (turn) {
