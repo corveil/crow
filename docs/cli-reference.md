@@ -98,7 +98,7 @@ crow select-session --session <uuid>
 
 ### `crow list-sessions`
 
-Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_runtime` (`terminal` or `sdk`), `agent_conversations` and `context`, the same values `crow get-session` returns.
+Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_runtime` (`terminal` or `sdk`), `agent_runner`, `agent_conversations` and `context`, the same values `crow get-session` returns.
 
 ```bash
 crow list-sessions
@@ -110,7 +110,7 @@ crow list-sessions
 crow get-session --session <uuid>
 ```
 
-Returns full session details: id, name, status, `kind` (`work`, `review`, `job` or `manager`), agent, `agent_runtime` (`terminal`, or `sdk` for a session that runs on the Agent SDK), ticket metadata, timestamps, lock state, org-goal/alignment fields, and `is_explore` (true when launched with Start Exploring / `crow:explore`). (Worktrees, terminals and links have their own verbs — `crow list-worktrees`, `crow list-terminals`, `crow list-links`.)
+Returns full session details: id, name, status, `kind` (`work`, `review`, `job` or `manager`), agent, `agent_runtime` (`terminal`, or `sdk` for a session that runs on the Agent SDK), `agent_runner` (an SDK session's detached runner: `{state, pid, runner_id, connected, protocol, versions, turn_state, pending_requests}`, where `state` is `stopped`, `starting`, `running`, `reconnecting`, `stopping` or `replacing`; null for a terminal session), ticket metadata, timestamps, lock state, org-goal/alignment fields, and `is_explore` (true when launched with Start Exploring / `crow:explore`). (Worktrees, terminals and links have their own verbs — `crow list-worktrees`, `crow list-terminals`, `crow list-links`.)
 
 It also reports whether the agent can take input (CROW-1475). `crow list-sessions` carries the same fields on every row.
 

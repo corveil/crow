@@ -7,7 +7,10 @@
 # Packages/CrowDaemon/Sources/CrowDaemon/Resources/agent-runtime/:
 #
 #   agent-runtime.mjs         sidecar.mjs and the SDK, bundled into one ESM file
-#   versions.json             protocol, sdk_version, claude_code_version, node_min
+#   agent-runner.mjs          runner.mjs, the detached runner (crow#1618), bundled
+#                             the same way
+#   versions.json             protocol, runner_protocol, sdk_version,
+#                             claude_code_version, node_min
 #   THIRD_PARTY_LICENSES/     the licence file of every third-party package in
 #                             the bundle, copied from node_modules
 #
@@ -22,10 +25,10 @@
 # file is Mach-O: the bundle must stay plain JavaScript, so release signing
 # (macos-sign-notarize.sh, which signs Mach-O only) never has to know about it.
 #
-# It then runs the bundle it built, as crowd starts it, and fails unless the
-# first line is the hello with this build's protocol and SDK version. A node
-# older than node_min can't prove anything: that skips the run with a warning,
-# or fails under --require.
+# It then runs both bundles it built, as crowd starts them, and fails unless the
+# first line is the hello with this build's protocol and SDK version (the
+# runner is run with --check). A node older than node_min can't prove
+# anything: that skips the run with a warning, or fails under --require.
 #
 # Env overrides (tests): AGENT_RUNTIME_SRC, AGENT_RUNTIME_OUT.
 #
@@ -42,7 +45,7 @@ AGENT_RUNTIME_OUT="${AGENT_RUNTIME_OUT:-$AGENT_RUNTIME_ROOT/Packages/CrowDaemon/
 AGENT_RUNTIME_SDK="@anthropic-ai/claude-agent-sdk"
 # The generated names. Everything else in the output folder (README.md) is
 # committed and left alone.
-AGENT_RUNTIME_GENERATED="agent-runtime.mjs versions.json THIRD_PARTY_LICENSES"
+AGENT_RUNTIME_GENERATED="agent-runtime.mjs agent-runner.mjs versions.json THIRD_PARTY_LICENSES"
 # 1 under --require: a node too old to run the bundle fails the build.
 AGENT_RUNTIME_REQUIRE=0
 
@@ -95,6 +98,16 @@ agent_runtime_protocol() {
     if (!Number.isInteger(m.PROTOCOL_VERSION)) { console.error("bridge.mjs exports no integer PROTOCOL_VERSION"); process.exit(1); }
     process.stdout.write(String(m.PROTOCOL_VERSION));
   ' "$1/bridge.mjs"
+}
+
+# RUNNER_PROTOCOL_VERSION, the runner socket protocol's (runner-core.mjs).
+agent_runtime_runner_protocol() {
+  node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const m = await import(pathToFileURL(process.argv[1]).href);
+    if (!Number.isInteger(m.RUNNER_PROTOCOL_VERSION)) { console.error("runner-core.mjs exports no integer RUNNER_PROTOCOL_VERSION"); process.exit(1); }
+    process.stdout.write(String(m.RUNNER_PROTOCOL_VERSION));
+  ' "$1/runner-core.mjs"
 }
 
 # One line per third-party package in the bundle: its directory under
@@ -161,30 +174,32 @@ agent_runtime_require_no_macho() {
   fi
 }
 
-# Run <stage>/agent-runtime.mjs the way crowd starts it (`--cwd`, `--claude`,
-# stdin closed) and check what it says first. esbuild's ESM output can fail at
+# Run <stage>/<entry> (agent-runtime.mjs by default) the way crowd starts it
+# (`--cwd`, `--claude`, stdin closed; agent-runner.mjs with `--check`) and
+# check what it says first. esbuild's ESM output can fail at
 # run time rather than build time (a bundled dependency's `require()` of a
 # non-built-in module), so a bundle that built is not yet one that starts.
 # Returns 0 when the first line is the hello with <protocol> and <sdk_version>
 # and the process exits 0; 3 when this node is older than <node_min>, so the
 # run would prove nothing; 1 otherwise, quoting the error it printed.
 agent_runtime_smoke() {
-  local stage=$1 protocol=$2 sdk_version=$3 node_min=$4
+  local stage=$1 protocol=$2 sdk_version=$3 node_min=$4 entry=${5:-agent-runtime.mjs}
   # shellcheck disable=SC2016 # ${...} below is JavaScript, not shell.
   node -e '
     const { spawn } = require("child_process");
     const fs = require("fs"), os = require("os"), path = require("path");
     const [script, protocol, sdk, nodeMin] = process.argv.slice(1);
+    const name = path.basename(script);
     const parts = (v) => v.replace(/^v/, "").split(/[.+-]/).slice(0, 3).map(Number);
     const [have, need] = [parts(process.version), parts(nodeMin)];
     const i = have.findIndex((n, k) => n !== need[k]);
     if (i >= 0 && have[i] < need[i]) {
-      console.error(`WARNING: Node ${process.version} is older than ${nodeMin}; the built agent-runtime.mjs was not run.`);
+      console.error(`WARNING: Node ${process.version} is older than ${nodeMin}; the built ${name} was not run.`);
       process.exit(3);
     }
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "crow-agent-runtime-smoke-"));
-    const child = spawn(process.execPath, [script, "--cwd", cwd, "--claude", "/nonexistent/claude"],
-      { stdio: ["ignore", "pipe", "pipe"] });
+    const args = name === "agent-runner.mjs" ? ["--check"] : ["--cwd", cwd, "--claude", "/nonexistent/claude"];
+    const child = spawn(process.execPath, [script, ...args], { stdio: ["ignore", "pipe", "pipe"] });
     let out = "", err = "";
     child.stdout.on("data", (d) => { out += d; });
     child.stderr.on("data", (d) => { err += d; });
@@ -192,7 +207,7 @@ agent_runtime_smoke() {
       clearTimeout(timer);
       fs.rmSync(cwd, { recursive: true, force: true });
       if (!why) return;
-      console.error(`ERROR: the built agent-runtime.mjs ${why}`);
+      console.error(`ERROR: the built ${name} ${why}`);
       // The line naming the thrown error; node prints its stack after it.
       const lines = err.trim().split("\n").filter(Boolean);
       const thrown = lines.find((l) => /^[A-Za-z]*Error\b/.test(l));
@@ -211,53 +226,62 @@ agent_runtime_smoke() {
       if (hello.sdk_version !== sdk) return done(`said SDK ${hello.sdk_version}; this build bundles ${sdk}`);
       if (code !== 0) return done(`said hello, then exited (status ${code ?? signal})`);
       done(null);
-      console.log(`agent-runtime: the bundle starts on Node ${process.version} and says hello (protocol ${hello.protocol}, SDK ${hello.sdk_version})`);
+      console.log(`agent-runtime: ${name} starts on Node ${process.version} and says hello (protocol ${hello.protocol}, SDK ${hello.sdk_version})`);
     });
-  ' "$stage/agent-runtime.mjs" "$protocol" "$sdk_version" "$node_min"
+  ' "$stage/$entry" "$protocol" "$sdk_version" "$node_min"
 }
 
-# Bundle into <stage>: agent-runtime.mjs, versions.json, THIRD_PARTY_LICENSES/.
+# Bundle into <stage>: agent-runtime.mjs, agent-runner.mjs, versions.json,
+# THIRD_PARTY_LICENSES/.
 agent_runtime_bundle() {
   local src=$1 stage=$2
   local sdk_json="$src/node_modules/$AGENT_RUNTIME_SDK/package.json"
-  local sdk_version claude_code_version node_min protocol
+  local sdk_version claude_code_version node_min protocol runner_protocol entry out
   sdk_version="$(agent_runtime_package_field "$sdk_json" version)"
   claude_code_version="$(agent_runtime_package_field "$sdk_json" claudeCodeVersion)"
   node_min="$(agent_runtime_node_min "$src")"
   protocol="$(agent_runtime_protocol "$src")"
+  runner_protocol="$(agent_runtime_runner_protocol "$src")"
 
-  echo "==> esbuild agent-runtime.mjs (SDK $sdk_version, protocol $protocol)"
-  ( cd "$src" && ./node_modules/.bin/esbuild sidecar.mjs \
-      --bundle --platform=node --format=esm "--target=node$node_min" \
-      "--define:__CROW_AGENT_SDK_VERSION__=\"$sdk_version\"" \
-      --log-level=warning \
-      "--metafile=$stage/.metafile.json" \
-      "--outfile=$stage/agent-runtime.mjs" )
-
-  agent_runtime_copy_licenses "$stage/.metafile.json" "$src" "$stage"
-  rm -f "$stage/.metafile.json"
+  for entry in sidecar.mjs:agent-runtime.mjs runner.mjs:agent-runner.mjs; do
+    out="${entry#*:}"
+    entry="${entry%%:*}"
+    echo "==> esbuild $out (SDK $sdk_version, protocol $protocol)"
+    ( cd "$src" && ./node_modules/.bin/esbuild "$entry" \
+        --bundle --platform=node --format=esm "--target=node$node_min" \
+        "--define:__CROW_AGENT_SDK_VERSION__=\"$sdk_version\"" \
+        --log-level=warning \
+        "--metafile=$stage/.metafile.json" \
+        "--outfile=$stage/$out" )
+    # Both bundle the same SDK; the second pass rewrites the same files.
+    agent_runtime_copy_licenses "$stage/.metafile.json" "$src" "$stage"
+    rm -f "$stage/.metafile.json"
+  done
 
   node -e '
-    const [protocol, sdk, claude, nodeMin] = process.argv.slice(1);
+    const [protocol, runnerProtocol, sdk, claude, nodeMin] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
-      protocol: Number(protocol), sdk_version: sdk, claude_code_version: claude, node_min: nodeMin,
+      protocol: Number(protocol), runner_protocol: Number(runnerProtocol),
+      sdk_version: sdk, claude_code_version: claude, node_min: nodeMin,
     }, null, 2) + "\n");
-  ' "$protocol" "$sdk_version" "$claude_code_version" "$node_min" > "$stage/versions.json"
+  ' "$protocol" "$runner_protocol" "$sdk_version" "$claude_code_version" "$node_min" > "$stage/versions.json"
 
   agent_runtime_require_no_macho "$stage"
 
-  local smoke=0
-  agent_runtime_smoke "$stage" "$protocol" "$sdk_version" "$node_min" || smoke=$?
-  case "$smoke" in
-    0) ;;
-    3)
-      if [ "$AGENT_RUNTIME_REQUIRE" -eq 1 ]; then
-        echo "ERROR: --require needs Node $node_min or newer, to run the bundle it ships" >&2
-        return 1
-      fi
-      ;;
-    *) return 1 ;;
-  esac
+  for entry in agent-runtime.mjs agent-runner.mjs; do
+    local smoke=0
+    agent_runtime_smoke "$stage" "$protocol" "$sdk_version" "$node_min" "$entry" || smoke=$?
+    case "$smoke" in
+      0) ;;
+      3)
+        if [ "$AGENT_RUNTIME_REQUIRE" -eq 1 ]; then
+          echo "ERROR: --require needs Node $node_min or newer, to run the bundle it ships" >&2
+          return 1
+        fi
+        ;;
+      *) return 1 ;;
+    esac
+  done
 }
 
 # Swap the generated files in <out> for the ones in <stage>.

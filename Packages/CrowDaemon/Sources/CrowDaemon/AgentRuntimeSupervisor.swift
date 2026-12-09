@@ -1,0 +1,1331 @@
+#if canImport(Glibc)
+import Glibc
+#else
+import Darwin
+#endif
+import Crypto
+import CrowCore
+import CrowEngine
+import CrowIPC
+import Foundation
+
+/// Runs each SDK session's agent in a detached runner process (crow#1618,
+/// ADR 0035), and is the only thing in crowd that talks to one.
+///
+/// A runner is `node agent-runner.mjs` in its own session (setsid), so it
+/// outlives crowd: a crowd restart or upgrade only closes the connection, and
+/// the next crowd reconnects (`bootstrap`). While no crowd is connected the
+/// turn goes on and the runner journals its events; crowd stores each event
+/// in the sink before it acks it, and on reconnect asks for everything after
+/// the last one the sink stored.
+///
+/// Calls for one session run in the order they were made. Engine code reaches
+/// this through `AgentRuntimeControl`.
+actor AgentRuntimeSupervisor: AgentRuntimeControl {
+    /// The runner socket protocols this crowd speaks. The upper bound is
+    /// `RUNNER_PROTOCOL_VERSION` in `agent-runtime/runner-core.mjs` (a test
+    /// keeps them equal). A runner outside the range is asked to stop once
+    /// idle, and a fresh one resumes the conversation.
+    static let runnerProtocols: ClosedRange<Int> = 1...1
+
+    struct Timing: Sendable {
+        /// A runner found at startup that doesn't welcome crowd in this long is
+        /// killed (SIGTERM, then SIGKILL after `killGrace`).
+        var welcome: Duration = .seconds(5)
+        /// A new runner has this long to start Node and listen.
+        var startConnect: Duration = .seconds(15)
+        var killGrace: Duration = .seconds(5)
+        /// `stop` waits this long for the runner to exit on its own.
+        var stopWait: Duration = .seconds(8)
+        /// A `start` right after a `stop` waits this long for the old runner.
+        var startWait: Duration = .seconds(8)
+        /// A command the runner doesn't answer in this long fails as unavailable.
+        var command: Duration = .seconds(30)
+        var backoffMin: Duration = .milliseconds(100)
+        var backoffMax: Duration = .seconds(5)
+        var poll: Duration = .milliseconds(100)
+        /// Three failures in ten minutes send the session back to the terminal.
+        var crashWindow: TimeInterval = 600
+        var crashLimit = 3
+        var reaperInterval: Duration = .seconds(30)
+    }
+
+    /// What a runner is started with. `tools()` only returns it when the
+    /// host check (`AgentRuntimeStatusService`) passes.
+    struct Tools: Sendable, Equatable {
+        var nodePath: String
+        var claudePath: String
+        var bundle: AgentRuntimeBundle
+        var nodeVersion: String?
+        var claudeVersion: String?
+    }
+
+    /// What the supervisor reads from, and does to, Crow's sessions.
+    struct Sessions: Sendable {
+        var session: @Sendable (UUID) async -> Session?
+        var all: @Sendable () async -> [Session]
+        /// `AppConfig.sdkRuntime.enabled`.
+        var flagEnabled: @Sendable () async -> Bool
+        var coderViewAutoPermissionMode: @Sendable () async -> Bool
+        /// Whether an agent (not a shell) runs in the session's managed tmux panes.
+        var terminalAgent: @Sendable (UUID) async -> TerminalAgent
+        /// Hooks, gateway env and the launch gate in the worktree, as for a
+        /// terminal launch. Returns the worktree, nil when there is none.
+        var prepareLaunch: @Sendable (UUID) async -> String?
+        /// The runner's environment (`AgentRuntimeEnvironment`).
+        var environment: @Sendable (UUID) async -> [String: String]
+        /// Persist the SDK conversation id, as a SessionStart hook does.
+        var recordConversationID: @Sendable (UUID, String) async -> Void
+        var setPermissionMode: @Sendable (UUID, String) async -> Void
+        /// Set the session's runtime back to `terminal` and persist it.
+        var fallBackToTerminal: @Sendable (UUID) async -> Void
+        /// Push an `agentRuntimeFallback` notification.
+        var notifyFallback: @Sendable (_ session: UUID, _ body: String) async -> Void
+    }
+
+    private final class Pending {
+        let frame: [String: JSONValue]
+        var waiters: [CheckedContinuation<[String: JSONValue], Error>] = []
+        init(frame: [String: JSONValue]) { self.frame = frame }
+    }
+
+    /// One runner crowd knows about.
+    private final class Slot {
+        let token = UUID()
+        let session: UUID
+        var record: AgentRunnerRecord
+        var state: AgentRunnerState
+        /// crowd's child, so its exit arrives through `childExited`.
+        let spawned: Bool
+        var connection: (any AgentRunnerConnection)?
+        var epoch = 0
+        var welcome: RunnerWelcome?
+        var welcomeEpoch = -1
+        var welcomeWaiters: [(epoch: Int, continuation: CheckedContinuation<RunnerWelcome?, Never>)] = []
+        /// The highest `runner_seq` whose store started, and whose store returned.
+        var reserved = 0
+        var stored = 0
+        /// Woken whenever a store finishes, stored or failed.
+        var storeWaiters: [CheckedContinuation<Void, Never>] = []
+        /// A connection whose store failed: the rest of its events are
+        /// dropped unacked, and the runner resends them after a reconnect.
+        var failedEpoch = -1
+        /// Stores failed in a row; reconnects back off by it, so a sink that
+        /// keeps failing isn't retried ten times a second.
+        var storeFailures = 0
+        /// Which `reconnect` owns `reconnecting`, so a finished one never
+        /// clears a newer one's.
+        var reconnectGeneration = 0
+        var pending: [String: Pending] = [:]
+        var reconnecting: Task<Void, Never>?
+        /// A start or reattach is connecting: a dropped attempt is its to retry.
+        var connecting = false
+        var exited = false
+        var exitHandled = false
+        var expectedExit = false
+        var replaceAfterExit = false
+        var sawEnded = false
+        var conversationID: String?
+        var turnState: String?
+        var openRequests: Set<String> = []
+
+        init(session: UUID, record: AgentRunnerRecord, state: AgentRunnerState, spawned: Bool) {
+            self.session = session
+            self.record = record
+            self.state = state
+            self.spawned = spawned
+        }
+
+        var greeted: Bool { connection != nil && welcomeEpoch == epoch }
+    }
+
+    struct RunnerWelcome: Sendable, Equatable {
+        var runnerID: String
+        var protocolVersion: Int
+        var versions: [String: String]
+        var pid: Int32
+        var sdkSessionID: String?
+        var turnState: String?
+        var pendingRequests: [String]
+        var lastSeq: Int
+        var started: Bool
+        var closing: Bool
+
+        init?(_ frame: [String: JSONValue]) {
+            guard frame["type"]?.stringValue == "welcome", let id = frame["runner_id"]?.stringValue,
+                  let proto = frame["protocol"]?.intValue, let pid = frame["pid"]?.intValue else { return nil }
+            runnerID = id
+            protocolVersion = proto
+            self.pid = Int32(truncatingIfNeeded: pid)
+            var versions: [String: String] = [:]
+            for (key, value) in frame["versions"]?.objectValue ?? [:] {
+                switch value {
+                case .string(let s): versions[key] = s
+                case .int(let i): versions[key] = String(i)
+                case .double(let d): versions[key] = String(d)
+                default: break
+                }
+            }
+            self.versions = versions
+            sdkSessionID = frame["sdk_session_id"]?.stringValue
+            turnState = frame["turn_state"]?.stringValue
+            pendingRequests = (frame["pending_requests"]?.arrayValue ?? []).compactMap(\.stringValue)
+            lastSeq = frame["last_seq"]?.intValue ?? 0
+            started = frame["started"]?.boolValue ?? false
+            closing = frame["closing"]?.boolValue ?? false
+        }
+    }
+
+    /// The latest state of every runner, readable without waiting on the actor.
+    final class Board: @unchecked Sendable {
+        private let lock = NSLock()
+        private var infos: [UUID: AgentRunnerInfo] = [:]
+
+        func get(_ id: UUID) -> AgentRunnerInfo? {
+            lock.lock()
+            defer { lock.unlock() }
+            return infos[id]
+        }
+
+        func set(_ id: UUID, _ info: AgentRunnerInfo?) {
+            lock.lock()
+            infos[id] = info
+            lock.unlock()
+        }
+    }
+
+    nonisolated let board = Board()
+    let directory: AgentRunnerDirectory
+    private let host: any AgentRunnerHost
+    private let sink: any AgentRuntimeEventSink
+    private let sessions: Sessions
+    private let tools: @Sendable () async -> Result<Tools, AgentRuntimeError>
+    private let timing: Timing
+    private let crowdVersion: String
+    private let log: @Sendable (String) -> Void
+    private let now: @Sendable () -> Date
+
+    private var slots: [UUID: Slot] = [:]
+    private var tails: [UUID: Task<Void, Never>] = [:]
+    private var failures: [UUID: [Date]] = [:]
+    private var reaper: Task<Void, Never>?
+    private var detached = false
+
+    init(
+        directory: AgentRunnerDirectory,
+        host: any AgentRunnerHost,
+        sink: any AgentRuntimeEventSink,
+        sessions: Sessions,
+        tools: @escaping @Sendable () async -> Result<Tools, AgentRuntimeError>,
+        timing: Timing = Timing(),
+        crowdVersion: String,
+        log: @escaping @Sendable (String) -> Void,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.directory = directory
+        self.host = host
+        self.sink = sink
+        self.sessions = sessions
+        self.tools = tools
+        self.timing = timing
+        self.crowdVersion = crowdVersion
+        self.log = log
+        self.now = now
+    }
+
+    // MARK: - AgentRuntimeControl
+
+    func start(session: UUID) async throws -> AgentRunnerInfo {
+        try await inOrder(session) { try await self.startNow(session) }
+    }
+
+    func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
+        guard !content.isEmpty else { throw AgentRuntimeError.refused("A message needs content.") }
+        _ = try await inOrder(session) {
+            try await self.command(session, "message", [
+                "content": .array(content.map(\.json)), "mode": .string(mode.rawValue),
+            ], commandID: commandID.uuidString.lowercased())
+        }
+    }
+
+    func respond(session: UUID, requestID: String, response: AgentRuntimeResponse, commandID: String) async throws {
+        var fields: [String: JSONValue] = [
+            "request_id": .string(requestID), "decision": .string(response.decision.rawValue),
+        ]
+        if let feedback = response.feedback { fields["feedback"] = .string(feedback) }
+        if let answers = response.answers {
+            fields["answers"] = .object(answers.mapValues { .array($0.map { .string($0) }) })
+        }
+        let frame = fields
+        _ = try await inOrder(session) { try await self.command(session, "respond", frame, commandID: commandID) }
+    }
+
+    func interrupt(session: UUID, commandID: String) async throws {
+        _ = try await inOrder(session) { try await self.command(session, "interrupt", [:], commandID: commandID) }
+    }
+
+    func forceStop(session: UUID, commandID: String) async throws {
+        _ = try await inOrder(session) { try await self.command(session, "force_stop", [:], commandID: commandID) }
+    }
+
+    func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws {
+        if let mode = options.permissionMode, !AgentRuntimePermissionMode.all.contains(mode) {
+            throw AgentRuntimeError.refused(
+                "Unknown permission mode \(mode). Use one of: \(AgentRuntimePermissionMode.all.joined(separator: ", ")).")
+        }
+        try await inOrder(session) { try await self.setOptionsNow(session, options, commandID: commandID) }
+    }
+
+    func stop(session: UUID, reason: String) async throws {
+        try await inOrder(session) { await self.stopNow(session, reason: reason) }
+    }
+
+    func status(session: UUID) async -> AgentRunnerInfo {
+        slots[session].map(info) ?? .stopped
+    }
+
+    nonisolated func runnerInfo(session: UUID) -> AgentRunnerInfo {
+        board.get(session) ?? .stopped
+    }
+
+    // MARK: - Startup and shutdown
+
+    /// Reattach to the runners a previous crowd left (`rt/*.json`): connect,
+    /// check each is the process its record names, and resume from the last
+    /// event the sink stored. Then clear files no runner owns and start the
+    /// reaper. Run once, off the startup path.
+    func bootstrap() async {
+        do {
+            try directory.ensure()
+        } catch {
+            log("WARNING: agent runners off: \(error.localizedDescription)")
+            return
+        }
+        let all = await sessions.all()
+        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let found = directory.recordFiles()
+        await withTaskGroup(of: Void.self) { group in
+            for (id, record) in found {
+                let session = byID[id]
+                group.addTask {
+                    try? await self.inOrder(id) { await self.reattach(id, record: record, session: session) }
+                }
+            }
+        }
+        // Files no record owns. Checked at the moment of each removal: a
+        // `start` may have created a record since the scan.
+        func orphaned(_ id: UUID) -> Bool {
+            slots[id] == nil && !FileManager.default.fileExists(atPath: directory.recordPath(id))
+        }
+        for id in directory.sessionsWith(ext: "sock") where orphaned(id) {
+            unlink(directory.socketPath(id))
+        }
+        for id in directory.sessionsWith(ext: "journal") where orphaned(id) {
+            if await drainJournal(id, runnerID: nil, after: 0), orphaned(id) { unlink(directory.journalPath(id)) }
+        }
+        for id in directory.sessionsWith(ext: "log") where byID[id] == nil && orphaned(id) {
+            directory.removeLog(id)
+        }
+        directory.pruneBundles(keeping: [])
+        if !found.isEmpty { log("agent runners: \(slots.count) reattached of \(found.count) found") }
+        startReaper()
+    }
+
+    /// crowd is exiting: close every connection and leave the runners running.
+    /// The next crowd reattaches.
+    func detachAll() {
+        detached = true
+        reaper?.cancel()
+        for slot in slots.values {
+            slot.reconnecting?.cancel()
+            slot.connection?.close()
+            slot.connection = nil
+            failPending(slot, "crowd is shutting down.")
+            resumeWelcomeWaiters(slot, epoch: nil)
+            publish(slot.session, nil)
+        }
+        // Forget them: a runner's exit after this is the next crowd's to see.
+        slots = [:]
+    }
+
+    /// Stop the runners of sessions that were deleted, completed or archived,
+    /// or moved back to the terminal runtime. Turning the global flag off
+    /// stops nothing.
+    private func startReaper() {
+        guard reaper == nil else { return }
+        let interval = timing.reaperInterval
+        reaper = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard let self, !Task.isCancelled else { return }
+                await self.reap()
+            }
+        }
+    }
+
+    func reap() async {
+        for (id, slot) in slots where [.running, .reconnecting].contains(slot.state) {
+            let session = await sessions.session(id)
+            if let why = Self.retireReason(session) {
+                log("agent runner for \(id.uuidString): \(why); stopping it")
+                Task { try? await self.stop(session: id, reason: "stopped") }
+            }
+        }
+    }
+
+    /// Why a session's runner must go, nil when it may stay.
+    private static func retireReason(_ session: Session?) -> String? {
+        guard let session else { return "the session was deleted" }
+        if session.status == .completed || session.status == .archived {
+            return "the session is \(session.status.rawValue)"
+        }
+        if session.agentRuntime != .sdk { return "the session is on the terminal runtime" }
+        return nil
+    }
+
+    // MARK: - Ordering
+
+    private func inOrder<T: Sendable>(_ id: UUID, _ op: @escaping @Sendable () async throws -> T) async throws -> T {
+        let previous = tails[id]
+        let task = Task<T, Error> {
+            await previous?.value
+            return try await op()
+        }
+        tails[id] = Task { _ = try? await task.value }
+        return try await task.value
+    }
+
+    // MARK: - Start
+
+    private func startNow(_ id: UUID) async throws -> AgentRunnerInfo {
+        if let slot = slots[id] {
+            switch slot.state {
+            case .starting, .running, .reconnecting, .replacing:
+                return info(slot)
+            case .stopping, .stopped:
+                guard await waitExit(slot, timing.startWait) else {
+                    throw AgentRuntimeError.refused("The session's previous runner is still stopping. Try again in a moment.")
+                }
+                await handleExit(slot, status: nil)
+            }
+        }
+        let (session, tools) = try await checkGates(id)
+        do {
+            try directory.ensure()
+        } catch {
+            throw AgentRuntimeError.refused(error.localizedDescription)
+        }
+        if let leftover = directory.readRecord(id) {
+            // A runner no slot tracks: one a reattach couldn't verify, or one
+            // left by a crowd that died mid-spawn.
+            if let slot = await adopt(id, record: leftover) { return info(slot) }
+        } else if FileManager.default.fileExists(atPath: directory.recordPath(id)) {
+            directory.removeRunnerFiles(id)
+        }
+        return try await spawn(session, tools: tools)
+    }
+
+    private func checkGates(_ id: UUID) async throws -> (Session, Tools) {
+        guard await sessions.flagEnabled() else {
+            throw AgentRuntimeError.refused(
+                "The SDK runtime is off. Turn it on in Settings → General, or with crow agents set --sdk-runtime true.")
+        }
+        guard let session = await sessions.session(id) else {
+            throw AgentRuntimeError.refused("No session \(id.uuidString).")
+        }
+        guard session.agentRuntime == .sdk else {
+            throw AgentRuntimeError.refused("Session \(session.name) runs on the terminal runtime, not the SDK runtime.")
+        }
+        guard session.agentKind == .claudeCode else {
+            throw AgentRuntimeError.refused(
+                "The SDK runtime runs Claude Code only; session \(session.name) uses \(session.agentKind.rawValue).")
+        }
+        guard session.kind == .work else {
+            throw AgentRuntimeError.refused("SDK runtime supports work sessions only in this release.")
+        }
+        if session.status == .completed || session.status == .archived {
+            throw AgentRuntimeError.refused("Session \(session.name) is \(session.status.rawValue).")
+        }
+        switch await sessions.terminalAgent(id) {
+        case .none: break
+        case .live:
+            throw AgentRuntimeError.refused(
+                "An agent is running in session \(session.name)'s terminal. A session runs one agent: exit it first.")
+        case .unknown:
+            // Starting anyway could put two agents on one transcript.
+            throw AgentRuntimeError.refused(
+                "Crow couldn't read session \(session.name)'s terminal panes, so it can't tell whether an agent "
+                    + "is running in one. Try again in a moment.")
+        }
+        switch await tools() {
+        case .success(let tools): return (session, tools)
+        case .failure(let error): throw error
+        }
+    }
+
+    /// The runner bundle's folder name: its SDK version and a hash of the
+    /// runner script, so a rebuilt bundle never reuses an older copy.
+    static func bundleVersion(_ bundle: AgentRuntimeBundle) -> String {
+        let data = (try? Data(contentsOf: bundle.runnerScript)) ?? Data()
+        let hash = SHA256.hash(data: data).prefix(6).map { String(format: "%02x", $0) }.joined()
+        return "\(bundle.versions.sdkVersion)-\(hash)"
+    }
+
+    private func spawn(_ session: Session, tools: Tools) async throws -> AgentRunnerInfo {
+        let id = session.id
+        let socket = directory.socketPath(id)
+        do {
+            try AgentRunnerDirectory.checkSocketPath(socket)
+        } catch {
+            throw AgentRuntimeError.refused(error.localizedDescription)
+        }
+        // Events a previous runner left that the sink couldn't take yet: a new
+        // runner journals to the same file, so they are stored first.
+        if FileManager.default.fileExists(atPath: directory.journalPath(id)) {
+            guard await drainJournal(id, runnerID: nil, after: 0) else {
+                throw AgentRuntimeError.unavailable(
+                    "Crow couldn't store the events session \(session.name)'s previous runner left. Try again.")
+            }
+            unlink(directory.journalPath(id))
+        }
+        guard let cwd = await sessions.prepareLaunch(id) else {
+            throw AgentRuntimeError.refused("Session \(session.name) has no worktree to run in.")
+        }
+        let environment = await sessions.environment(id)
+        let mode: String
+        if let stored = session.agentPermissionMode, AgentRuntimePermissionMode.all.contains(stored) {
+            mode = stored
+        } else {
+            mode = AgentRuntimePermissionMode.initial(
+                for: session.kind, coderViewAutoPermissionMode: await sessions.coderViewAutoPermissionMode())
+            await sessions.setPermissionMode(id, mode)
+        }
+        let version = Self.bundleVersion(tools.bundle)
+        var record = AgentRunnerRecord(
+            sessionID: id, runnerID: AgentRunnerRecord.newRunnerID(), pid: nil, processStartTime: nil,
+            protocolVersion: tools.bundle.versions.runnerProtocol ?? Self.runnerProtocols.upperBound,
+            bundleVersion: version, nodeVersion: tools.nodeVersion, sdkVersion: tools.bundle.versions.sdkVersion,
+            claudeVersion: tools.claudeVersion, createdAt: now())
+        // The record first: it names the bundle folder before it exists, so
+        // a prune never takes a copy a runner is about to start from.
+        do {
+            try directory.createRecord(record)
+        } catch {
+            throw AgentRuntimeError.refused(error.localizedDescription)
+        }
+        let script: String
+        do {
+            script = try directory.installBundle(from: tools.bundle, version: version)
+        } catch {
+            directory.removeRunnerFiles(id)
+            throw AgentRuntimeError.refused(error.localizedDescription)
+        }
+        directory.rotateLogIfNeeded(id)
+
+        let slot = Slot(session: id, record: record, state: .starting, spawned: true)
+        slot.connecting = true
+        slots[id] = slot
+        publish(slot)
+        let token = slot.token
+        let launch = AgentRunnerLaunch(
+            executable: tools.nodePath,
+            arguments: [script, "--session", id.uuidString, "--socket", socket, "--record", directory.recordPath(id)],
+            environment: environment, logPath: directory.logPath(id), workingDirectory: directory.root.path)
+        let pid: Int32
+        do {
+            pid = try host.launch(launch) { [weak self] status in
+                Task { await self?.childExited(id, token: token, status: status) }
+            }
+        } catch {
+            slots[id] = nil
+            publish(id, nil)
+            directory.removeRunnerFiles(id)
+            noteFailureLater(id, "The runner didn't start: \(error.localizedDescription)")
+            throw AgentRuntimeError.refused("Can't start the runner: \(error.localizedDescription)")
+        }
+        record.pid = pid
+        record.processStartTime = host.startTime(pid)
+        slot.record = record
+        do {
+            try directory.replaceRecord(record)
+        } catch {
+            log("WARNING: agent runner for \(id.uuidString): \(error.localizedDescription)")
+        }
+        log("agent runner for \(id.uuidString) started (pid \(pid), runner \(record.runnerID), bundle \(version))")
+
+        let connected = await connectNew(slot, socket: socket)
+        slot.connecting = false
+        guard let welcome = connected else {
+            if !slot.exited {
+                slot.expectedExit = true
+                await terminate(slot)
+                await handleExit(slot, status: nil)
+                noteFailureLater(id, "The runner never answered on its socket.")
+            }
+            throw AgentRuntimeError.unavailable(
+                "The SDK runtime didn't come up for \(session.name). See \(directory.logPath(id)).")
+        }
+        guard welcome.runnerID == record.runnerID, welcome.pid == pid else {
+            slot.expectedExit = true
+            await terminate(slot)
+            await handleExit(slot, status: nil)
+            throw AgentRuntimeError.unavailable("Another process answered on the runner's socket.")
+        }
+
+        // Resume by the session's conversation id, never `continue`: that
+        // picks whichever conversation last ran in the worktree.
+        var options: [String: JSONValue] = [
+            "cwd": .string(cwd), "claude": .string(tools.claudePath), "permission_mode": .string(mode),
+        ]
+        if let resume = session.harnessConversationID, !resume.isEmpty { options["resume"] = .string(resume) }
+        do {
+            _ = try await command(id, "start", ["options": .object(options)], commandID: "start-\(record.runnerID)")
+        } catch {
+            await stopRunner(slot, reason: "stopped")
+            throw error
+        }
+        if slot.state == .starting { setState(slot, .running) }
+        return info(slot)
+    }
+
+    /// Connect to a runner that was just spawned: it listens once Node is up.
+    private func connectNew(_ slot: Slot, socket: String) async -> RunnerWelcome? {
+        let deadline = ContinuousClock.now + timing.startConnect
+        while ContinuousClock.now < deadline {
+            if slot.exited || detached { return nil }
+            if let connection = try? host.connect(socket) {
+                let epoch = attach(slot, connection)
+                if let welcome = await greet(slot, epoch: epoch, timeout: timing.welcome) { return welcome }
+                connection.close()
+            }
+            try? await Task.sleep(for: timing.poll)
+        }
+        return nil
+    }
+
+    // MARK: - Reattach
+
+    private func reattach(_ id: UUID, record: AgentRunnerRecord?, session: Session?) async {
+        guard let record, record.sessionID == id else {
+            log("agent runner for \(id.uuidString): its record doesn't parse; removing it")
+            directory.removeRunnerFiles(id)
+            return
+        }
+        // A `start` that ran first already took this session over, or replaced
+        // the runner this scan found.
+        if slots[id] != nil { return }
+        guard directory.readRecord(id)?.runnerID == record.runnerID else { return }
+        guard let slot = await adopt(id, record: record) else { return }
+        if let why = Self.retireReason(session) {
+            log("agent runner for \(id.uuidString): \(why); stopping it")
+            await stopRunner(slot, reason: "stopped")
+        }
+    }
+
+    /// Take over a runner from its record: check it is alive and is the
+    /// process the record names, connect, and check its welcome. Returns its
+    /// slot, or nil after clearing what it left.
+    private func adopt(_ id: UUID, record: AgentRunnerRecord) async -> Slot? {
+        let socket = directory.socketPath(id)
+        var record = record
+        if let pid = record.pid {
+            // A pid that is gone, or now another process (its start time
+            // differs), is never signalled: only its files go.
+            guard host.isAlive(pid), let started = host.startTime(pid),
+                  record.processStartTime == nil || record.processStartTime == started else {
+                log("agent runner for \(id.uuidString): pid \(pid) is gone or reused; clearing its files")
+                // From the last event the sink has, as `handleExit` does: one
+                // stored whose ack never reached the journal isn't stored twice.
+                let after = await sink.lastStoredSeq(session: id, runnerID: record.runnerID)
+                let drained = await drainJournal(id, runnerID: record.runnerID, after: after)
+                directory.removeRunnerFiles(id, keepJournal: !drained)
+                return nil
+            }
+        }
+        let slot = Slot(session: id, record: record, state: .reconnecting, spawned: false)
+        slot.connecting = true
+        defer { slot.connecting = false }
+        slots[id] = slot
+        publish(slot)
+
+        var welcome: RunnerWelcome?
+        let deadline = ContinuousClock.now + timing.welcome
+        while welcome == nil, ContinuousClock.now < deadline, !detached {
+            if let connection = try? host.connect(socket) {
+                let epoch = attach(slot, connection)
+                let left = deadline - ContinuousClock.now
+                welcome = await greet(slot, epoch: epoch, timeout: max(left, .milliseconds(1)))
+                if welcome == nil { connection.close() }
+            } else {
+                try? await Task.sleep(for: timing.poll)
+            }
+            if let pid = record.pid, !host.isAlive(pid) { break }
+        }
+
+        guard let welcome, welcome.runnerID == record.runnerID, record.pid == nil || welcome.pid == record.pid else {
+            slot.connection?.close()
+            slot.expectedExit = true
+            if welcome != nil {
+                // Something else answers on this socket: not this runner.
+                log("agent runner for \(id.uuidString): the socket answers as another runner; clearing its files")
+                slot.exited = true
+            } else if record.pid != nil, !processAlive(slot) {
+                log("agent runner for \(id.uuidString) exited before it answered")
+                slot.exited = true
+            } else if record.pid != nil {
+                log("agent runner for \(id.uuidString): no answer in \(timing.welcome); killing it")
+                await terminate(slot)
+            } else {
+                // Spawn never finished; nothing to signal.
+                slot.exited = true
+            }
+            await handleExit(slot, status: nil)
+            return nil
+        }
+        if record.pid == nil {
+            record.pid = welcome.pid
+            record.processStartTime = host.startTime(welcome.pid)
+            slot.record = record
+            try? directory.replaceRecord(record)
+        }
+        if let conversation = welcome.sdkSessionID { await noteConversation(slot, conversation) }
+
+        if !Self.runnerProtocols.contains(welcome.protocolVersion) {
+            // A runner from another crowd version: it finishes what it is
+            // doing, then a fresh runner resumes the conversation by id.
+            log("agent runner for \(id.uuidString) speaks protocol \(welcome.protocolVersion), "
+                + "not \(Self.runnerProtocols); replacing it once idle")
+            slot.expectedExit = true
+            slot.replaceAfterExit = true
+            setState(slot, .replacing)
+            try? slot.connection?.send(["type": .string("shutdown"), "reason": .string("replaced"), "when": .string("idle")])
+            return slot
+        }
+        if !welcome.started {
+            // crowd died before it sent `start`: nothing to resume.
+            log("agent runner for \(id.uuidString) was never started; stopping it")
+            await stopRunner(slot, reason: "stopped")
+            return nil
+        }
+        setState(slot, welcome.closing ? .stopping : .running)
+        if welcome.closing {
+            // Found mid-shutdown: see it out as `stop` would, after whatever
+            // runs in this session's queue now.
+            slot.expectedExit = true
+            let token = slot.token
+            Task { [weak self] in
+                guard let self else { return }
+                _ = try? await self.inOrder(id) { [weak self] in await self?.finishClosing(id, token: token) }
+            }
+        }
+        log("agent runner for \(id.uuidString) reattached (pid \(welcome.pid), runner \(welcome.runnerID))")
+        return slot
+    }
+
+    /// A runner adopted while it was already shutting down: wait for its
+    /// exit (it goes once crowd has acked its last events), kill it after the
+    /// stop window, then clear it.
+    private func finishClosing(_ id: UUID, token: UUID) async {
+        guard let slot = slots[id], slot.token == token, slot.state == .stopping, !slot.exitHandled else { return }
+        if !(await waitExit(slot, timing.stopWait)) {
+            log("agent runner for \(id.uuidString) didn't finish shutting down in \(timing.stopWait); killing it")
+            await terminate(slot)
+        }
+        await handleExit(slot, status: nil)
+    }
+
+    // MARK: - Connections
+
+    private func attach(_ slot: Slot, _ connection: any AgentRunnerConnection) -> Int {
+        slot.connection?.close()
+        slot.epoch += 1
+        let epoch = slot.epoch
+        slot.connection = connection
+        let id = slot.session
+        let token = slot.token
+        Task { [weak self] in
+            for await frame in connection.frames {
+                await self?.received(frame, session: id, token: token, epoch: epoch)
+            }
+            await self?.connectionClosed(session: id, token: token, epoch: epoch)
+        }
+        return epoch
+    }
+
+    /// Say hello, with the last event the sink stored, and wait for the welcome.
+    private func greet(_ slot: Slot, epoch: Int, timeout: Duration) async -> RunnerWelcome? {
+        let stored = await sink.lastStoredSeq(session: slot.session, runnerID: slot.record.runnerID)
+        slot.stored = max(slot.stored, stored)
+        slot.reserved = max(slot.reserved, slot.stored)
+        guard slot.epoch == epoch, let connection = slot.connection else { return nil }
+        do {
+            try connection.send([
+                "type": .string("hello"), "protocol": .int(Self.runnerProtocols.upperBound),
+                "crowd_version": .string(crowdVersion), "ack_through": .int(slot.stored),
+            ])
+        } catch {
+            return nil
+        }
+        if slot.welcomeEpoch == epoch, let welcome = slot.welcome { return welcome }
+        let id = slot.session
+        let token = slot.token
+        Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            await self?.welcomeTimedOut(session: id, token: token, epoch: epoch)
+        }
+        return await withCheckedContinuation { continuation in
+            slot.welcomeWaiters.append((epoch, continuation))
+        }
+    }
+
+    private func welcomeTimedOut(session: UUID, token: UUID, epoch: Int) {
+        guard let slot = slots[session], slot.token == token else { return }
+        resumeWelcomeWaiters(slot, epoch: epoch)
+    }
+
+    /// Resume welcome waiters with nothing: those of `epoch`, or all.
+    private func resumeWelcomeWaiters(_ slot: Slot, epoch: Int?) {
+        let (matching, rest) = slot.welcomeWaiters.reduce(into: ([CheckedContinuation<RunnerWelcome?, Never>](), [(epoch: Int, continuation: CheckedContinuation<RunnerWelcome?, Never>)]())) {
+            if epoch == nil || $1.epoch == epoch { $0.0.append($1.continuation) } else { $0.1.append($1) }
+        }
+        slot.welcomeWaiters = rest
+        for continuation in matching { continuation.resume(returning: nil) }
+    }
+
+    private func received(_ frame: [String: JSONValue], session: UUID, token: UUID, epoch: Int) async {
+        guard let slot = slots[session], slot.token == token, slot.epoch == epoch else { return }
+        switch frame["type"]?.stringValue {
+        case "welcome":
+            guard let welcome = RunnerWelcome(frame) else { return }
+            slot.welcome = welcome
+            slot.welcomeEpoch = epoch
+            slot.turnState = welcome.turnState
+            slot.openRequests = Set(welcome.pendingRequests)
+            let waiting = slot.welcomeWaiters.filter { $0.epoch == epoch }
+            slot.welcomeWaiters.removeAll { $0.epoch == epoch }
+            for waiter in waiting { waiter.continuation.resume(returning: welcome) }
+            // Commands sent before the connection dropped: the runner answers
+            // a repeated id with its first answer.
+            for pending in slot.pending.values { try? slot.connection?.send(pending.frame) }
+            publish(slot)
+        case "event":
+            guard slot.failedEpoch != epoch else { return }
+            await storeEvent(slot, frame, epoch: epoch)
+        case "result":
+            guard let id = frame["command_id"]?.stringValue, let pending = slot.pending.removeValue(forKey: id) else { return }
+            for waiter in pending.waiters {
+                if frame["ok"]?.boolValue == true {
+                    waiter.resume(returning: frame)
+                } else {
+                    waiter.resume(throwing: AgentRuntimeError.runnerFailed(
+                        frame["error"]?.stringValue ?? "The runner refused the command."))
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    private func storeEvent(_ slot: Slot, _ frame: [String: JSONValue], epoch: Int) async {
+        guard let seq = frame["runner_seq"]?.intValue, let eventID = frame["event_id"]?.stringValue,
+              let event = frame["event"] else { return }
+        // The last connection may still be storing this one. Wait for it, so
+        // stores stay in order and no ack covers an event not yet stored.
+        while seq > slot.stored, seq <= slot.reserved {
+            await withCheckedContinuation { slot.storeWaiters.append($0) }
+        }
+        if seq > slot.reserved {
+            slot.reserved = seq
+            do {
+                try await sink.store(AgentRuntimeStoredEvent(
+                    sessionID: slot.session, eventID: eventID, runnerID: slot.record.runnerID, runnerSeq: seq, event: event))
+            } catch {
+                // Nothing past `stored` is acked. Reconnecting makes the
+                // runner resend from there.
+                slot.reserved = slot.stored
+                slot.storeFailures += 1
+                wakeStoreWaiters(slot)
+                log("agent runner for \(slot.session.uuidString): event \(eventID) wasn't stored "
+                    + "(\(error.localizedDescription)); reconnecting to get it again")
+                if slot.epoch == epoch {
+                    slot.failedEpoch = epoch
+                    slot.connection?.close()
+                }
+                return
+            }
+            slot.stored = max(slot.stored, seq)
+            slot.storeFailures = 0
+            wakeStoreWaiters(slot)
+            await observe(slot, event)
+        }
+        if slot.epoch == epoch, slot.failedEpoch != epoch {
+            try? slot.connection?.send(["type": .string("ack"), "through": .int(slot.stored)])
+        }
+    }
+
+    private func wakeStoreWaiters(_ slot: Slot) {
+        let waiters = slot.storeWaiters
+        slot.storeWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// What crowd tracks from the runtime events: the conversation id, the
+    /// turn, open requests, and Claude Code start failures. The runner's
+    /// translator opens a turn only once the last one closed, so these two
+    /// events are the turn's whole state.
+    private func observe(_ slot: Slot, _ event: JSONValue) async {
+        guard let e = event.objectValue else { return }
+        let payload = e["payload"]?.objectValue ?? [:]
+        switch e["type"]?.stringValue ?? "" {
+        case "session.started":
+            if let id = payload["conversation_id"]?.stringValue { await noteConversation(slot, id) }
+        case "turn.started": slot.turnState = "running"
+        case "turn.completed":
+            slot.turnState = payload["status"]?.stringValue == "interrupted" ? "interrupted" : "idle"
+        case "session.ended":
+            slot.sawEnded = true
+            if slot.turnState == "running" { slot.turnState = "idle" }
+        case "request.opened":
+            if let id = payload["request_id"]?.stringValue { slot.openRequests.insert(id) }
+        case "request.resolved":
+            if let id = payload["request_id"]?.stringValue { slot.openRequests.remove(id) }
+        case "notice":
+            if payload["code"]?.stringValue == "claude_start_failed" {
+                let text = payload["text"]?.stringValue ?? "Claude Code failed to start."
+                noteFailureLater(slot.session, text)
+            }
+        default: break
+        }
+        publish(slot)
+    }
+
+    private func noteConversation(_ slot: Slot, _ id: String) async {
+        guard !id.isEmpty, slot.conversationID != id else { return }
+        slot.conversationID = id
+        await sessions.recordConversationID(slot.session, id)
+    }
+
+    private func connectionClosed(session: UUID, token: UUID, epoch: Int) async {
+        guard let slot = slots[session], slot.token == token, slot.epoch == epoch else { return }
+        slot.connection = nil
+        resumeWelcomeWaiters(slot, epoch: epoch)
+        publish(slot)
+        guard !slot.exited, !detached, !slot.connecting, slot.state != .starting else { return }
+        if slot.state == .stopping {
+            // `stopRunner` waits for the exit; its shutdown command needs no answer.
+            failPending(slot, "The SDK runtime is stopping.")
+        }
+        if !slot.spawned, !processAlive(slot) {
+            await handleExit(slot, status: nil)
+            return
+        }
+        if slot.state == .stopping { return }
+        reconnect(slot)
+    }
+
+    /// Reconnect while the runner lives, backing off from 100 ms to 5 s.
+    private func reconnect(_ slot: Slot) {
+        guard slot.reconnecting == nil else { return }
+        if slot.state == .running { setState(slot, .reconnecting) }
+        let id = slot.session
+        let token = slot.token
+        let (low, high) = (timing.backoffMin, timing.backoffMax)
+        var first = low
+        for _ in 0..<min(slot.storeFailures, 16) { first = min(first * 2, high) }
+        slot.reconnectGeneration += 1
+        let generation = slot.reconnectGeneration
+        slot.reconnecting = Task { [weak self, first] in
+            var delay = first
+            while !Task.isCancelled {
+                try? await Task.sleep(for: delay)
+                guard let self, await self.reconnectOnce(id, token: token, generation: generation) else { break }
+                delay = min(delay * 2, high)
+            }
+            await self?.reconnectEnded(id, token: token, generation: generation)
+        }
+    }
+
+    /// One attempt. True to try again.
+    private func reconnectOnce(_ id: UUID, token: UUID, generation: Int) async -> Bool {
+        guard let slot = slots[id], slot.token == token, slot.reconnectGeneration == generation,
+              !slot.exited, !detached else { return false }
+        if slot.greeted { return false }
+        if !slot.spawned, !processAlive(slot) {
+            await handleExit(slot, status: nil)
+            return false
+        }
+        guard let connection = try? host.connect(directory.socketPath(id)) else { return true }
+        let epoch = attach(slot, connection)
+        guard let welcome = await greet(slot, epoch: epoch, timeout: timing.welcome) else {
+            connection.close()
+            return true
+        }
+        guard welcome.runnerID == slot.record.runnerID else {
+            log("agent runner for \(id.uuidString): the socket answers as another runner")
+            connection.close()
+            return false
+        }
+        // Closed again before this resumed (a store failed on the resend,
+        // say): its close found this reconnect still running, so try again.
+        guard slot.epoch == epoch, slot.connection != nil else { return true }
+        if slot.state == .reconnecting { setState(slot, .running) }
+        log("agent runner for \(id.uuidString) reconnected")
+        // Done now, not after the next hop: a close from here on must start
+        // a new reconnect.
+        slot.reconnecting = nil
+        return false
+    }
+
+    private func reconnectEnded(_ id: UUID, token: UUID, generation: Int) {
+        guard let slot = slots[id], slot.token == token, slot.reconnectGeneration == generation else { return }
+        slot.reconnecting = nil
+    }
+
+    // MARK: - Commands
+
+    private func command(
+        _ id: UUID, _ type: String, _ fields: [String: JSONValue], commandID: String
+    ) async throws -> [String: JSONValue] {
+        guard let slot = slots[id], !slot.exited, slot.state != .stopped else { throw AgentRuntimeError.notRunning }
+        if type != "start", type != "shutdown", slot.state == .starting || slot.state == .stopping {
+            throw AgentRuntimeError.notRunning
+        }
+        var frame = fields
+        frame["type"] = .string(type)
+        frame["command_id"] = .string(commandID)
+        let token = slot.token
+        let timeout = timing.command
+        Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            await self?.commandTimedOut(id, token: token, commandID: commandID)
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            if let pending = slot.pending[commandID] {
+                pending.waiters.append(continuation)
+                return
+            }
+            let pending = Pending(frame: frame)
+            pending.waiters.append(continuation)
+            slot.pending[commandID] = pending
+            // Not connected: it goes out on the next welcome.
+            if slot.greeted { try? slot.connection?.send(frame) }
+        }
+    }
+
+    private func commandTimedOut(_ id: UUID, token: UUID, commandID: String) {
+        guard let slot = slots[id], slot.token == token, let pending = slot.pending.removeValue(forKey: commandID) else { return }
+        for waiter in pending.waiters {
+            waiter.resume(throwing: AgentRuntimeError.unavailable(
+                "The SDK runtime didn't answer in \(timing.command). Retrying with the same command id is safe."))
+        }
+    }
+
+    private func failPending(_ slot: Slot, _ why: String) {
+        let pending = slot.pending
+        slot.pending = [:]
+        for entry in pending.values {
+            for waiter in entry.waiters { waiter.resume(throwing: AgentRuntimeError.unavailable(why)) }
+        }
+    }
+
+    private func setOptionsNow(_ id: UUID, _ options: AgentRuntimeOptionsChange, commandID: String) async throws {
+        if let slot = slots[id], [.running, .reconnecting].contains(slot.state) {
+            var change: [String: JSONValue] = [:]
+            if let mode = options.permissionMode { change["permission_mode"] = .string(mode) }
+            if let model = options.model { change["model"] = .string(model) }
+            _ = try await command(id, "set_options", ["options": .object(change)], commandID: commandID)
+        } else if options.model != nil {
+            throw AgentRuntimeError.notRunning
+        }
+        if let mode = options.permissionMode { await sessions.setPermissionMode(id, mode) }
+    }
+
+    // MARK: - Stop
+
+    private func stopNow(_ id: UUID, reason: String) async {
+        if let slot = slots[id] {
+            await stopRunner(slot, reason: reason)
+            return
+        }
+        // A record no slot tracks.
+        guard let record = directory.readRecord(id) else { return }
+        guard let slot = await adopt(id, record: record) else { return }
+        await stopRunner(slot, reason: reason)
+    }
+
+    /// Ask the runner to stop; it closes its query, gives `claude` 5 s, sends
+    /// its last events and removes its files once crowd acks them. After 8 s
+    /// crowd signals its group: SIGTERM, then SIGKILL.
+    private func stopRunner(_ slot: Slot, reason: String) async {
+        if slot.exited {
+            await handleExit(slot, status: nil)
+            return
+        }
+        slot.expectedExit = true
+        slot.replaceAfterExit = false
+        setState(slot, .stopping)
+        if slot.greeted, let connection = slot.connection {
+            // Not awaited: the stop budget runs from here whether or not a
+            // wedged runner ever answers.
+            try? connection.send([
+                "type": .string("shutdown"), "reason": .string(reason), "when": .string("now"),
+                "command_id": .string("shutdown-\(UUID().uuidString.lowercased())"),
+            ])
+        } else if let pid = slot.record.pid {
+            // Its SIGTERM handler runs the same shutdown.
+            host.signalGroup(pid, SIGTERM)
+        }
+        if !(await waitExit(slot, timing.stopWait)) {
+            log("agent runner for \(slot.session.uuidString) didn't stop in \(timing.stopWait); killing it")
+            await terminate(slot)
+        }
+        await handleExit(slot, status: nil)
+    }
+
+    /// SIGTERM to the group, SIGKILL after the grace period. Then the
+    /// runner's `claude`, which runs in a group of its own.
+    private func terminate(_ slot: Slot) async {
+        guard let pid = slot.record.pid, !slot.exited else { return }
+        // Noted while they are still the runner's children, with their start
+        // times so a reused pid is never signalled.
+        let claudes = host.childGroupLeaders(of: pid).compactMap { child in host.startTime(child).map { (child, $0) } }
+        host.signalGroup(pid, SIGTERM)
+        if !(await waitExit(slot, timing.killGrace)) {
+            host.signalGroup(pid, SIGKILL)
+            _ = await waitExit(slot, timing.killGrace)
+            if !slot.spawned { slot.exited = true }
+        }
+        await endClaudes(claudes)
+    }
+
+    /// A killed runner's watcher sends its `claude` SIGTERM, then SIGKILL
+    /// 5 s later. Wait for that here, and SIGKILL the group after the grace
+    /// period, so when `stop` returns no process holds the transcript.
+    private func endClaudes(_ claudes: [(pid: Int32, started: UInt64)]) async {
+        func alive(_ c: (pid: Int32, started: UInt64)) -> Bool {
+            host.isAlive(c.pid) && host.startTime(c.pid) == c.started
+        }
+        let deadline = ContinuousClock.now + timing.killGrace
+        while claudes.contains(where: alive), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: timing.poll)
+        }
+        let left = claudes.filter(alive)
+        for claude in left {
+            log("agent runner's claude (pid \(claude.pid)) outlived it; killing its group")
+            host.signalGroup(claude.pid, SIGKILL)
+        }
+        let killed = ContinuousClock.now + timing.killGrace
+        while left.contains(where: alive), ContinuousClock.now < killed {
+            try? await Task.sleep(for: timing.poll)
+        }
+    }
+
+    private func processAlive(_ slot: Slot) -> Bool {
+        guard let pid = slot.record.pid else { return false }
+        guard host.isAlive(pid) else { return false }
+        if let expected = slot.record.processStartTime, let started = host.startTime(pid), started != expected { return false }
+        return true
+    }
+
+    private func waitExit(_ slot: Slot, _ timeout: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            if slot.exited { return true }
+            if !slot.spawned, !processAlive(slot) {
+                slot.exited = true
+                return true
+            }
+            if ContinuousClock.now >= deadline { return false }
+            try? await Task.sleep(for: timing.poll)
+        }
+    }
+
+    // MARK: - Exit
+
+    private func childExited(_ id: UUID, token: UUID, status: Int32) async {
+        guard let slot = slots[id], slot.token == token else { return }
+        await handleExit(slot, status: status)
+    }
+
+    /// The runner is gone: store what it journaled and never sent, write its
+    /// `session.ended` if it couldn't, and clear its files. An unexpected exit
+    /// counts toward the crash-loop fallback.
+    private func handleExit(_ slot: Slot, status: Int32?) async {
+        guard !slot.exitHandled else { return }
+        slot.exitHandled = true
+        slot.exited = true
+        let id = slot.session
+        slot.reconnecting?.cancel()
+        slot.reconnecting = nil
+        slot.connection?.close()
+        slot.connection = nil
+        failPending(slot, "The SDK runtime exited.")
+        resumeWelcomeWaiters(slot, epoch: nil)
+
+        // A store the last connection started finishes first.
+        while slot.reserved > slot.stored {
+            await withCheckedContinuation { slot.storeWaiters.append($0) }
+        }
+        let after = max(slot.stored, await sink.lastStoredSeq(session: id, runnerID: slot.record.runnerID))
+        let drained = await drainJournal(id, runnerID: slot.record.runnerID, after: after, slot: slot)
+        let exitCode = status.flatMap(Self.exitCode)
+        if !slot.sawEnded {
+            let reason: AgentSessionEndReason = slot.expectedExit ? .stopped : .crashed
+            await storeCrowdEvent(id, .sessionEnded(AgentRuntimeSessionEnded(reason: reason, exitCode: exitCode)))
+        }
+        if (directory.readRecord(id)?.runnerID ?? slot.record.runnerID) == slot.record.runnerID {
+            directory.removeRunnerFiles(id, keepJournal: !drained)
+        }
+        if slots[id] === slot {
+            slots[id] = nil
+            publish(id, nil)
+        }
+        directory.pruneBundles(keeping: [])
+        let described = status.map(Self.describe) ?? "exited"
+        if !slot.expectedExit, !detached {
+            log("agent runner for \(id.uuidString) \(described) unexpectedly")
+            noteFailureLater(id, "The SDK runtime \(described) unexpectedly.")
+        } else {
+            log("agent runner for \(id.uuidString) stopped")
+        }
+        if slot.replaceAfterExit, !detached {
+            Task {
+                do {
+                    _ = try await self.start(session: id)
+                } catch {
+                    self.log("agent runner for \(id.uuidString): no replacement: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// Store a dead runner's unacked events (`runnerID` nil: a journal with
+    /// no record, whose event ids name their runner). False when the sink
+    /// failed: the journal must then be kept.
+    @discardableResult
+    private func drainJournal(_ id: UUID, runnerID: String?, after: Int, slot: Slot? = nil) async -> Bool {
+        let journal = directory.readJournal(id)
+        var count = 0
+        defer { if count > 0 { log("agent runner for \(id.uuidString): stored \(count) event(s) from its journal") } }
+        for entry in journal.entries where entry.runnerSeq > after {
+            let runner = runnerID ?? String(entry.eventID.split(separator: ":").first ?? "")
+            if runnerID == nil, entry.runnerSeq <= (await sink.lastStoredSeq(session: id, runnerID: runner)) { continue }
+            do {
+                try await sink.store(AgentRuntimeStoredEvent(
+                    sessionID: id, eventID: entry.eventID, runnerID: runner, runnerSeq: entry.runnerSeq, event: entry.event))
+            } catch {
+                log("WARNING: agent runner for \(id.uuidString): its journal wasn't stored "
+                    + "(\(error.localizedDescription)); keeping it for the next try")
+                return false
+            }
+            if let slot {
+                slot.reserved = max(slot.reserved, entry.runnerSeq)
+                slot.stored = max(slot.stored, entry.runnerSeq)
+                await observe(slot, entry.event)
+            }
+            count += 1
+        }
+        return true
+    }
+
+    private func storeCrowdEvent(_ id: UUID, _ body: AgentRuntimeEventBody) async {
+        let event = AgentRuntimeEvent(sessionID: id, at: Self.timestamp(now()), body: body)
+        guard let data = try? JSONEncoder().encode(event),
+              let json = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
+        do {
+            try await sink.store(AgentRuntimeStoredEvent(
+                sessionID: id, eventID: "crowd:\(UUID().uuidString.lowercased())",
+                runnerID: AgentRuntimeStoredEvent.crowdRunnerID, runnerSeq: 0, event: json))
+        } catch {
+            log("WARNING: session \(id.uuidString): crowd's \(body.type.rawValue) event wasn't stored: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Crash loop
+
+    private func noteFailureLater(_ id: UUID, _ why: String) {
+        Task { await self.noteFailure(id, why) }
+    }
+
+    /// Three unexpected runner exits or Claude Code start failures in ten
+    /// minutes: back to the terminal runtime, stopped, and the operator told.
+    func noteFailure(_ id: UUID, _ why: String) async {
+        let cutoff = now().addingTimeInterval(-timing.crashWindow)
+        var list = (failures[id] ?? []).filter { $0 > cutoff }
+        list.append(now())
+        failures[id] = list
+        guard list.count >= timing.crashLimit else { return }
+        failures[id] = nil
+        await fallBack(id, why: why)
+    }
+
+    private func fallBack(_ id: UUID, why: String) async {
+        let name = await sessions.session(id)?.name ?? id.uuidString
+        let text = "The SDK runtime failed \(timing.crashLimit) times in \(Int(timing.crashWindow / 60)) minutes, "
+            + "so Crow moved this session back to the terminal runtime and left it stopped. Last failure: \(why) "
+            + "Relaunching it in its terminal resumes the same conversation."
+        log("agent runner for \(id.uuidString) (\(name)): falling back to the terminal runtime. \(why)")
+        await sessions.fallBackToTerminal(id)
+        await storeCrowdEvent(id, .notice(AgentRuntimeNotice(level: .error, code: "runtime_fallback", text: text)))
+        await sessions.notifyFallback(id, text)
+        if slots[id] != nil { try? await stop(session: id, reason: "stopped") }
+    }
+
+    // MARK: - State
+
+    private func setState(_ slot: Slot, _ state: AgentRunnerState) {
+        slot.state = state
+        publish(slot)
+    }
+
+    private func publish(_ slot: Slot) {
+        guard slots[slot.session] === slot else { return }
+        board.set(slot.session, info(slot))
+    }
+
+    private func publish(_ id: UUID, _ info: AgentRunnerInfo?) {
+        board.set(id, info)
+    }
+
+    private func info(_ slot: Slot) -> AgentRunnerInfo {
+        var versions = slot.welcome?.versions ?? [:]
+        if versions.isEmpty {
+            versions["bundle"] = slot.record.bundleVersion
+            versions["sdk"] = slot.record.sdkVersion
+            if let node = slot.record.nodeVersion { versions["node"] = node }
+            if let claude = slot.record.claudeVersion { versions["claude"] = claude }
+        }
+        return AgentRunnerInfo(
+            state: slot.state, pid: slot.record.pid, runnerID: slot.record.runnerID, connected: slot.greeted,
+            protocolVersion: slot.welcome?.protocolVersion ?? slot.record.protocolVersion, versions: versions,
+            turnState: slot.turnState, pendingRequests: slot.openRequests.sorted())
+    }
+
+    // MARK: - Helpers
+
+    static func exitCode(_ status: Int32) -> Int? {
+        (status & 0x7f) == 0 ? Int((status >> 8) & 0xff) : nil
+    }
+
+    static func describe(_ status: Int32) -> String {
+        if let code = exitCode(status) { return "exited with status \(code)" }
+        return "was killed by signal \(status & 0x7f)"
+    }
+
+    static func timestamp(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        return formatter.string(from: date)
+    }
+}
+
+/// What the one-agent gate found in a session's managed tmux panes.
+enum TerminalAgent: Sendable, Equatable {
+    /// No managed terminal, or only shells in them.
+    case none
+    /// An agent runs in one.
+    case live
+    /// The session has managed terminals, but tmux couldn't be read.
+    case unknown
+}

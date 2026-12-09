@@ -23,6 +23,7 @@ const DEFAULT_EVENT_SOUND = {
   autoRebasePushed: 'Bottle', autoRebaseConflicts: 'Basso', autoRebaseStuck: 'Basso',
   claudeOutsideReadsBlocked: 'Funk',
   agentExited: 'Basso',
+  agentRuntimeFallback: 'Basso',
   configReloaded: 'Tink',
 };
 
@@ -38,6 +39,7 @@ const EVENT_LABEL = {
   autoRebaseStuck: 'Rebase Stuck',
   claudeOutsideReadsBlocked: 'Claude Outside Reads Blocked',
   agentExited: 'Agent Exited',
+  agentRuntimeFallback: 'SDK Runtime Fell Back',
   configReloaded: 'Config Reloaded',
 };
 const EVENT_DESC = {
@@ -54,6 +56,7 @@ const EVENT_DESC = {
   autoRebaseStuck: "An auto-rebase can't proceed and needs you",
   claudeOutsideReadsBlocked: 'A Claude auto-mode session will wait for approval on outside-path commands',
   agentExited: "A session's agent exited and its terminal is back at a shell",
+  agentRuntimeFallback: 'An SDK session kept crashing, so Crow moved it back to the terminal',
   configReloaded: 'Crow reloaded its configuration',
 };
 
@@ -62,7 +65,7 @@ const EVENT_DESC = {
 const AUTOMATION_EVENTS = [
   'autoWorkspaceCreated', 'autoMergeEnabled', 'autoMergeBlocked', 'autoRebasePushed',
   'autoRebaseConflicts', 'autoRebaseStuck', 'claudeOutsideReadsBlocked', 'agentExited',
-  'configReloaded',
+  'agentRuntimeFallback', 'configReloaded',
 ];
 // Every event the notification layer knows about, in the Settings tab's order.
 const ALL_EVENTS = [
@@ -369,6 +372,7 @@ const VOICE_DEFAULTS = {
   autoRebaseStuck: { enabled: true, template: 'Rebase stuck on {session}' },
   claudeOutsideReadsBlocked: { enabled: true, template: '{session} may stall on approvals' },
   agentExited: { enabled: true, template: 'Agent exited on {session}' },
+  agentRuntimeFallback: { enabled: true, template: '{session} fell back to the terminal' },
   configReloaded: { enabled: false, template: 'Config reloaded' },
 };
 // What a burst of 3+ of the same event says instead of reading each one.

@@ -1,0 +1,900 @@
+// node --test — the detached runner (crow#1618): its query options, journal,
+// protocol core, the `claude` process group, and the real runner.mjs over a
+// socket. The core runs the real canonical bridge (bridge.mjs, crow#1617) over
+// a scripted query, so what it relays is the runtime event contract. No
+// network, no Claude Code.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { createCanonicalBridge, INTERRUPT_TIMEOUT_MS, PROTOCOL_VERSION } from './bridge.mjs';
+import {
+  createDescendantTracker, descendantsOf, GROUP_WATCH_SCRIPT, parseProcessTable, spawnClaudeGroup,
+} from './claude-process.mjs';
+import { CONV, SESSION_ID, schemaErrors, scriptedQuery, sdk, uuid } from './fixtures/harness.mjs';
+import { CONTRACT_VERSION } from './runtime-events.mjs';
+import {
+  createRunner, PERMISSION_MODES, RUNNER_PROTOCOL_VERSION, runnerQueryOptions,
+} from './runner-core.mjs';
+import { createJournal, JOURNAL_CAP_BYTES, readJournal, streamKey } from './runner-journal.mjs';
+
+// --- Helpers ---------------------------------------------------------------
+
+/** A manual clock: timers fire only when the test advances it. */
+function manualClock() {
+  let t = 1_000_000;
+  let timers = [];
+  let nextId = 1;
+  const clock = {
+    now: () => t,
+    setTimer(fn, ms) {
+      const id = nextId++;
+      timers.push({ id, at: t + Math.max(0, ms || 0), fn });
+      return id;
+    },
+    clearTimer(id) { timers = timers.filter((x) => x.id !== id); },
+    async advance(ms) {
+      const end = t + ms;
+      for (;;) {
+        await flush();
+        const due = timers.filter((x) => x.at <= end).sort((a, b) => a.at - b.at)[0];
+        if (!due) break;
+        timers = timers.filter((x) => x !== due);
+        t = Math.max(t, due.at);
+        due.fn();
+      }
+      t = end;
+      await flush();
+    },
+  };
+  return clock;
+}
+
+async function flush() {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+}
+
+function fakeConn() {
+  const frames = [];
+  return {
+    frames, closed: false,
+    send(f) { frames.push(JSON.parse(JSON.stringify(f))); },
+    close() { this.closed = true; },
+    of(type) { return frames.filter((f) => f.type === type); },
+    result(id) { return frames.find((f) => f.type === 'result' && f.command_id === id); },
+    events() { return frames.filter((f) => f.type === 'event'); },
+  };
+}
+
+/** The events crowd got, in order, and those of one type. */
+const sent = (c) => c.events().map((f) => f.event);
+const ofType = (c, type) => sent(c).filter((e) => e.type === type);
+const codes = (c) => ofType(c, 'notice').map((e) => e.payload.code);
+
+/** Every event crowd got is the contract's envelope, valid against schema.json. */
+function assertContract(c) {
+  for (const e of sent(c)) {
+    const errors = schemaErrors(e);
+    assert.equal(errors, null, `${e.type} fails schema.json: ${JSON.stringify(errors)}\n${JSON.stringify(e)}`);
+  }
+}
+
+const signal = () => new AbortController().signal;
+
+function setup(overrides = {}) {
+  const clock = manualClock();
+  const fake = scriptedQuery();
+  const bridges = [];
+  const journal = createJournal({ path: null, capBytes: overrides.capBytes });
+  const kills = [];
+  const exits = [];
+  const cleaned = [];
+  const runner = createRunner({
+    sessionId: SESSION_ID, runnerId: 'R1', versions: { bundle: 'b1', node: 'v22', sdk: '0.3.332', claude: '2.1' },
+    journal,
+    createBridge: (deps) => { const b = createCanonicalBridge(deps); bridges.push(b); return b; },
+    query: fake,
+    spawnClaude: overrides.spawnClaude || (() => { throw new Error('no claude in this test'); }),
+    killGroup: (pid, sig) => { kills.push([pid, sig]); return true; },
+    now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
+    cleanupFiles: (o) => cleaned.push(o), closeServer: () => {}, exit: (c) => exits.push(c),
+    env: { PATH: '/bin', CLAUDECODE: '1' }, pid: 4242,
+    ...overrides.deps,
+  });
+  return { runner, clock, fake, bridges, journal, kills, exits, cleaned };
+}
+
+async function connect(runner, ackThrough = 0) {
+  const c = fakeConn();
+  runner.handleFrame(c, { type: 'hello', protocol: RUNNER_PROTOCOL_VERSION, crowd_version: 't', ack_through: ackThrough });
+  await flush();
+  return c;
+}
+
+async function command(runner, conn, frame) {
+  runner.handleFrame(conn, frame);
+  await flush();
+  return conn.result(frame.command_id);
+}
+
+const START = { type: 'start', command_id: 'c-start', options: { cwd: '/w', claude: '/bin/claude', permission_mode: 'plan' } };
+
+/** Start the runner, send a first message (`uuid(1)`) and let Claude Code start: a turn is open. */
+async function started(env, { text = 'go' } = {}) {
+  const c = await connect(env.runner);
+  assert.equal((await command(env.runner, c, START)).ok, true);
+  const r = await command(env.runner, c, { type: 'message', command_id: uuid(1), text });
+  assert.equal(r.ok, true, r.error);
+  await env.fake.push(sdk.init());
+  await flush();
+  return c;
+}
+
+/** A `claude` the SDK starts through the runner's `spawnClaudeCodeProcess`. */
+function fakeClaude(pid = 777) {
+  const exits = [];
+  const spawnClaude = (opts, hooks) => {
+    exits.push(hooks.onExit);
+    return { child: { pid }, marker: 'm' };
+  };
+  return { spawnClaude, exits };
+}
+function spawnFromSdk(fake) {
+  fake.state.options.spawnClaudeCodeProcess({ command: '/bin/claude', args: [], cwd: '/w', env: {} });
+}
+
+// --- Query options -----------------------------------------------------------
+
+test('query options keep Crow hooks on, use the session permission mode and never continue', () => {
+  const o = runnerQueryOptions({
+    cwd: '/w', claude: '/usr/local/bin/claude', resume: 'conv-1', permissionMode: 'plan',
+    env: { PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'x' },
+  });
+  assert.deepEqual(o.settingSources, ['user', 'project', 'local']);
+  assert.equal(o.settings, undefined, 'no disableAllHooks: the runner is the only agent');
+  assert.equal(o.permissionMode, 'plan');
+  assert.equal(o.resume, 'conv-1');
+  assert.equal('continue' in o, false);
+  assert.equal(o.pathToClaudeCodeExecutable, '/usr/local/bin/claude');
+  assert.equal(o.env.CLAUDECODE, undefined);
+  assert.equal(o.env.CLAUDE_CODE_SESSION_ID, undefined);
+  assert.equal(o.env.PATH, '/bin');
+  assert.equal(runnerQueryOptions({ cwd: '/w', env: {} }).permissionMode, 'default');
+  assert.equal(PERMISSION_MODES.includes('bypassPermissions'), false);
+});
+
+test('start never passes continue, whatever crowd sends, and the query resumes by id', async () => {
+  const { runner, fake } = setup();
+  const c = await connect(runner);
+  const r = await command(runner, c, {
+    type: 'start', command_id: 'c1', options: { cwd: '/w', claude: '/c', continue: true, resume: 'conv-9' },
+  });
+  assert.equal(r.ok, true);
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+  assert.equal('continue' in fake.state.options, false);
+  assert.equal(fake.state.options.resume, 'conv-9');
+  assert.deepEqual(fake.state.options.settingSources, ['user', 'project', 'local']);
+  assert.equal(c.of('welcome')[0].sdk_session_id, null);
+});
+
+test('a message\'s content blocks reach Claude Code as its user message; bad content and ids are refused', async () => {
+  const { runner, fake } = setup();
+  const c = await connect(runner);
+  await command(runner, c, START);
+  const img = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } };
+  const r = await command(runner, c, { type: 'message', command_id: uuid(1), content: [{ type: 'text', text: 'look' }, img] });
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(fake.state.prompts[0].message.content, [{ type: 'text', text: 'look' }, img]);
+  assert.equal(fake.state.prompts[0].uuid, uuid(1), 'the command id is the SDK message uuid');
+  for (const [id, frame, error] of [
+    [uuid(2), { content: [] }, /content required/],
+    [uuid(3), { content: [{ type: 'video' }] }, /unsupported content block/],
+    [uuid(4), { text: 'x', mode: 'fly' }, /mode must be/],
+    ['m-5', { text: 'x' }, /command_id must be a UUID/],
+  ]) {
+    const bad = await command(runner, c, { type: 'message', command_id: id, ...frame });
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, error);
+  }
+  assert.equal(fake.state.prompts.length, 1);
+});
+
+// --- Journal -------------------------------------------------------------------
+
+test('the journal keeps events until acked and resends what is after the ack', () => {
+  const j = createJournal({ path: null });
+  for (let i = 1; i <= 4; i++) j.append({ runner_seq: i, event_id: `R:${i}`, event: { type: 'notice', payload: { text: String(i) } } });
+  assert.equal(j.pending, 4);
+  j.ack(2);
+  assert.deepEqual(j.after(0).map((e) => e.runner_seq), [3, 4]);
+  assert.deepEqual(j.after(3).map((e) => e.runner_seq), [4]);
+  j.ack(1); // an old ack changes nothing
+  assert.equal(j.pending, 2);
+  j.ack(4);
+  assert.equal(j.pending, 0);
+});
+
+test('only the newest snapshot of a streaming item is kept', () => {
+  const j = createJournal({ path: null });
+  const up = (seq, item, text) => j.append({ runner_seq: seq, event_id: `R:${seq}`,
+    event: { v: 1, type: 'item.upserted', payload: { item_id: item, text } } });
+  const delta = (seq, item) => j.append({ runner_seq: seq, event_id: `R:${seq}`,
+    event: { v: 1, type: 'item.delta', payload: { item_id: item, text: 'x' } } });
+  up(1, 'item:claude:a#0', 'H');
+  delta(2, 'item:claude:a#0');
+  up(3, 'item:claude:b#0', 'other');
+  delta(4, 'item:claude:a#0');
+  up(5, 'item:claude:a#0', 'Hello');
+  assert.deepEqual(j.after(0).map((e) => e.runner_seq), [3, 5]);
+  assert.deepEqual(streamKey({ type: 'notice', payload: {} }), { tag: null, drops: null });
+});
+
+test('the journal reports when unacked events reach the cap', () => {
+  assert.equal(JOURNAL_CAP_BYTES, 64 * 1024 * 1024);
+  const j = createJournal({ path: null, capBytes: 300 });
+  assert.equal(j.append({ runner_seq: 1, event_id: 'R:1', event: { text: 'x'.repeat(100) } }).overCap, false);
+  assert.equal(j.append({ runner_seq: 2, event_id: 'R:2', event: { text: 'x'.repeat(200) } }).overCap, true);
+  j.ack(2);
+  assert.equal(j.append({ runner_seq: 3, event_id: 'R:3', event: { text: 'y' } }).overCap, false);
+});
+
+test('the journal file reads back to what was never acked, and compacts', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crow-journal-'));
+  try {
+    const file = path.join(dir, 'j');
+    const j = createJournal({ path: file });
+    j.append({ runner_seq: 1, event_id: 'R:1', event: { kind: 'notice', text: 'one' } });
+    j.append({ runner_seq: 2, event_id: 'R:2', event: { kind: 'notice', text: 'two' } });
+    j.ack(1);
+    j.append({ runner_seq: 3, event_id: 'R:3', event: { kind: 'notice', text: 'three' } });
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    let back = readJournal(fs.readFileSync(file, 'utf8') + '{"runner_seq":4,"eve'); // a torn last line
+    assert.equal(back.acked, 1);
+    assert.deepEqual(back.events.map((e) => e.event_id), ['R:2', 'R:3']);
+    j.compact();
+    back = readJournal(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(back.events.map((e) => e.event_id), ['R:2', 'R:3']);
+    assert.equal(fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length, 3);
+    j.ack(3);
+    j.remove();
+    assert.equal(fs.existsSync(file), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- Protocol --------------------------------------------------------------------
+
+test('hello gets a welcome with the runner\'s identity and state', async () => {
+  const { runner } = setup();
+  const c = await connect(runner);
+  const [w] = c.of('welcome');
+  assert.equal(w.runner_id, 'R1');
+  assert.equal(w.session_id, SESSION_ID);
+  assert.equal(w.protocol, RUNNER_PROTOCOL_VERSION);
+  assert.equal(w.pid, 4242);
+  assert.deepEqual(w.versions, { events: CONTRACT_VERSION, bundle: 'b1', node: 'v22', sdk: '0.3.332', claude: '2.1' });
+  assert.equal(w.turn_state, 'not_started');
+  assert.equal(w.started, false);
+  assert.deepEqual(w.pending_requests, []);
+  assert.equal(w.last_seq, 0);
+});
+
+test('commands before hello are refused, and a newer connection replaces the old one', async () => {
+  const { runner } = setup();
+  const stranger = fakeConn();
+  runner.handleFrame(stranger, START);
+  await flush();
+  assert.equal(stranger.result('c-start').ok, false);
+  const a = await connect(runner);
+  const b = await connect(runner);
+  assert.equal(a.closed, true);
+  assert.equal((await command(runner, b, START)).ok, true);
+  runner.handleFrame(a, { type: 'interrupt', command_id: 'late' });
+  await flush();
+  assert.equal(a.result('late').ok, false);
+});
+
+test('events are numbered, journaled before they are sent, and resent after a reconnect', async () => {
+  const env = setup();
+  const { runner, fake, journal } = env;
+  const a = await started(env);
+  const first = a.events();
+  const n = first.length;
+  assert.ok(n >= 3, 'the session, the turn and the message');
+  assert.deepEqual(first.map((e) => e.runner_seq), Array.from({ length: n }, (_, i) => i + 1));
+  assert.deepEqual(first.map((e) => e.event_id), first.map((e) => `R1:${e.runner_seq}`));
+  assert.ok(first.every((e) => e.event.runner_seq === e.runner_seq), 'the envelope carries the runner\'s seq');
+  assert.equal(journal.pending, n);
+  runner.handleFrame(a, { type: 'ack', through: 1 });
+  assert.equal(journal.pending, n - 1);
+
+  // crowd goes away; the turn goes on and ends.
+  runner.detach(a);
+  await fake.push(sdk.result());
+  await flush();
+  assert.ok(journal.pending > n - 1);
+  const last = journal.after(0).at(-1).runner_seq;
+
+  // crowd comes back having stored through 2.
+  const b = await connect(runner, 2);
+  const [w] = b.of('welcome');
+  assert.equal(w.sdk_session_id, CONV);
+  assert.equal(w.last_seq, last);
+  assert.equal(w.turn_state, 'idle');
+  assert.deepEqual(b.events().map((e) => e.runner_seq), Array.from({ length: last - 2 }, (_, i) => i + 3));
+  assert.equal(b.frames[0].type, 'welcome');
+  assert.ok(sent(b).some((e) => e.type === 'turn.completed'));
+});
+
+test('every event the runner sends is the runtime contract\'s envelope, its own notices and session end included', async () => {
+  const { spawnClaude, exits: claudeExits } = fakeClaude();
+  const env = setup({ spawnClaude, capBytes: 64 * 1024 });
+  const { runner, fake, bridges, clock } = env;
+  const c = await started(env);
+  spawnFromSdk(fake);
+  const answer = fake.state.options.canUseTool('Bash', { command: 'ls' }, { signal: signal(), toolUseID: 'toolu_1' });
+  await flush();
+  await command(runner, c, { type: 'respond', command_id: 'r', request_id: 'request:claude:toolu_1', decision: 'accept' });
+  await answer;
+  // The journal cap's notice, while crowd is away.
+  runner.detach(c);
+  // A notice's text is cut at 1000 characters: 80 of them pass the 64 KiB cap.
+  for (let i = 0; i < 80; i++) bridges[0].translator.notice('info', 'filler', 'x'.repeat(1_000));
+  const b = await connect(runner, 0);
+  await command(runner, b, { type: 'force_stop', command_id: 'f' });
+  await clock.advance(3_000);
+  claudeExits[0](null, 'SIGKILL');
+  await fake.fail(new Error('Claude Code process terminated by signal SIGKILL'));
+  await flush();
+  runner.handleFrame(b, { type: 'shutdown', command_id: 's', reason: 'stopped', when: 'now' });
+  await clock.advance(10);
+  const types = new Set(sent(b).map((e) => e.type));
+  for (const t of ['session.started', 'turn.started', 'item.upserted', 'request.opened', 'request.resolved', 'turn.completed', 'notice', 'session.ended']) {
+    assert.ok(types.has(t), t);
+  }
+  assert.ok(codes(b).includes('journal_full') && codes(b).includes('force_stopped'), JSON.stringify(codes(b).filter((x) => x !== 'filler')));
+  assert.ok(sent(b).every((e) => e.v === CONTRACT_VERSION && e.session_id === SESSION_ID));
+  assertContract(b);
+
+  // A runner stopped before it was started says so in the same envelope.
+  const other = setup();
+  const o = await connect(other.runner);
+  other.runner.handleFrame(o, { type: 'shutdown', command_id: 's', reason: 'flipped', when: 'now' });
+  await other.clock.advance(10);
+  assert.deepEqual(sent(o).map((e) => [e.type, e.payload.reason]), [['session.ended', 'flipped']]);
+  assertContract(o);
+});
+
+test('a repeated command id is applied once and answered the same', async () => {
+  const { runner, fake } = setup();
+  const c = await connect(runner);
+  await command(runner, c, START);
+  const msg = { type: 'message', command_id: uuid(1), content: [{ type: 'text', text: 'go' }], mode: 'start' };
+  assert.equal((await command(runner, c, msg)).ok, true);
+  runner.handleFrame(c, msg);
+  await flush();
+  assert.equal(fake.state.prompts.length, 1);
+  assert.equal(c.frames.filter((f) => f.type === 'result' && f.command_id === uuid(1)).length, 2);
+});
+
+test('message modes: mid-turn, start and queue wait in Claude Code\'s queue and steer joins the turn', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  const c = await started(env);
+  assert.equal(runner.state.turnState, 'running');
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(2), text: 'next', mode: 'start' })).ok, true);
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(3), text: 'steer', mode: 'steer' })).ok, true);
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(4), text: 'later', mode: 'queue' })).ok, true);
+  assert.deepEqual(fake.state.prompts.map((m) => [m.uuid, m.priority]),
+    [[uuid(1), undefined], [uuid(2), 'later'], [uuid(3), 'next'], [uuid(4), 'later']]);
+  const deliveries = Object.fromEntries(ofType(c, 'item.upserted')
+    .filter((e) => e.payload.kind === 'user_message').map((e) => [e.payload.item_id, e.payload.delivery]));
+  assert.deepEqual(deliveries, {
+    [`item:claude:${uuid(1)}`]: 'start', [`item:claude:${uuid(2)}`]: 'queue',
+    [`item:claude:${uuid(3)}`]: 'steer', [`item:claude:${uuid(4)}`]: 'queue',
+  });
+  assert.equal(runner.state.waiting, 3);
+});
+
+test('a steer Claude runs after the turn\'s result keeps the turn running: an interrupt reaches the query, and shutdown when idle waits', async () => {
+  const env = setup();
+  const { runner, fake, exits } = env;
+  const c = await started(env);
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(2), text: 'one more thing', mode: 'steer' })).ok, true);
+  // Turn 1's result comes before Claude has taken the steer in.
+  await fake.push(sdk.result({ user_message_uuid: uuid(1), user_message_uuids: [uuid(1)] }));
+  await flush();
+  assert.equal(runner.state.turnState, 'running', 'Claude still has the steer to run');
+  assert.equal(c.of('welcome').length, 1);
+  assert.equal((await command(runner, c, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' })).ok, true);
+  // Claude runs the steer.
+  await fake.push(sdk.start('m2', null, null, { user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+  await flush();
+  assert.equal(runner.state.turnState, 'running');
+  const i = await command(runner, c, { type: 'interrupt', command_id: 'i' });
+  assert.deepEqual([i.ok, i.idle], [true, undefined]);
+  assert.equal(fake.state.interrupts, 1, 'the interrupt reached the query');
+  assert.equal(runner.state.closing, false, 'shutdown {when: "idle"} waits for the steer\'s turn');
+  assert.equal(exits.length, 0);
+  await fake.push(sdk.result({ user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+  await flush();
+  assert.equal(runner.state.closing, true, 'and stops once it ends');
+  assert.equal(ofType(c, 'turn.completed').length, 1);
+});
+
+test('an interrupt with no turn running is answered idle and reaches nothing', async () => {
+  const { runner, fake } = setup();
+  const c = await connect(runner);
+  await command(runner, c, START);
+  const r = await command(runner, c, { type: 'interrupt', command_id: 'i' });
+  assert.deepEqual([r.ok, r.idle], [true, true]);
+  assert.equal(fake.state.interrupts, 0);
+});
+
+test('approvals keep waiting while crowd is away and are reported on reconnect', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  const a = await started(env);
+  runner.detach(a);
+  const answer = fake.state.options.canUseTool('Bash', { command: 'ls' }, { signal: signal(), toolUseID: 'toolu_1' });
+  await flush();
+  const b = await connect(runner, 0);
+  const [w] = b.of('welcome');
+  assert.deepEqual(w.pending_requests, ['request:claude:toolu_1']);
+  assert.equal(w.turn_state, 'running');
+  const legacy = await command(runner, b, { type: 'respond', command_id: 'r0', request_id: 'request:claude:toolu_1', behavior: 'allow' });
+  assert.equal(legacy.ok, false, 'a decision is required');
+  const r = await command(runner, b, { type: 'respond', command_id: 'r', request_id: 'request:claude:toolu_1', decision: 'accept' });
+  assert.equal(r.ok, true, r.error);
+  assert.equal((await answer).behavior, 'allow');
+  assert.deepEqual(runner.state.pending, []);
+  const [resolved] = ofType(b, 'request.resolved');
+  assert.deepEqual([resolved.payload.status, resolved.payload.decision], ['resolved', 'accept']);
+  assert.equal((await command(runner, b, { type: 'respond', command_id: 'r2', request_id: 'nope', decision: 'accept' })).ok, false);
+});
+
+test('a decline carries its feedback to Claude Code', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  const c = await started(env);
+  const answer = fake.state.options.canUseTool('Bash', { command: 'rm -rf build' }, { signal: signal(), toolUseID: 'toolu_2' });
+  await flush();
+  const r = await command(runner, c, {
+    type: 'respond', command_id: 'r', request_id: 'request:claude:toolu_2', decision: 'decline', feedback: 'use make clean',
+  });
+  assert.equal(r.ok, true, r.error);
+  const result = await answer;
+  assert.equal(result.behavior, 'deny');
+  assert.match(result.message, /use make clean/);
+});
+
+test('set_options changes the live query and the next one', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  const c = await started(env);
+  const modes = [];
+  const models = [];
+  fake.state.queries[0].setPermissionMode = async (m) => { modes.push(m); };
+  fake.state.queries[0].setModel = async (m) => { models.push(m); };
+  const r = await command(runner, c, { type: 'set_options', command_id: 's', options: { permission_mode: 'auto', model: 'opus' } });
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual([modes, models], [['auto'], ['opus']]);
+  assert.equal(runner.queryOptions.permissionMode, 'auto');
+  assert.equal((await command(runner, c, { type: 'set_options', command_id: 's2', options: { permission_mode: 'bypassPermissions' } })).ok, false);
+});
+
+// --- Interrupt and force stop ---------------------------------------------------
+
+test('an interrupt the turn ignores escalates to closing the query, then reports Claude unresponsive', async () => {
+  const env = setup();
+  const { runner, fake, clock } = env;
+  const c = await started(env);
+  fake.state.hangOnClose = true;
+  assert.equal((await command(runner, c, { type: 'interrupt', command_id: 'i' })).ok, true);
+  assert.equal(fake.state.interrupts, 1);
+  await clock.advance(INTERRUPT_TIMEOUT_MS - 1);
+  assert.equal(fake.state.closed, false);
+  await clock.advance(1);
+  assert.equal(fake.state.closed, true, 'closed after 10 s');
+  await clock.advance(INTERRUPT_TIMEOUT_MS);
+  assert.ok(codes(c).includes('interrupt_unresponsive'));
+});
+
+test('an interrupt that ends the turn does not escalate', async () => {
+  const env = setup();
+  const { runner, fake, clock } = env;
+  const c = await started(env);
+  await command(runner, c, { type: 'interrupt', command_id: 'i' });
+  await fake.push(sdk.result({ subtype: 'error_during_execution', is_error: true }));
+  await clock.advance(30_000);
+  assert.equal(fake.state.closed, false);
+  assert.equal(runner.state.turnState, 'interrupted');
+  assert.deepEqual(ofType(c, 'turn.completed').map((e) => e.payload.status), ['interrupted']);
+});
+
+test('force stop kills claude\'s group (TERM, then KILL after 3 s), interrupts the turn and cancels its requests', async () => {
+  const { spawnClaude, exits } = fakeClaude();
+  const env = setup({ spawnClaude });
+  const { runner, fake, clock, kills } = env;
+  const c = await started(env);
+  spawnFromSdk(fake);
+  const answer = fake.state.options.canUseTool('Bash', { command: 'ls' }, { signal: signal(), toolUseID: 'toolu_1' });
+  await flush();
+  await command(runner, c, { type: 'message', command_id: uuid(2), text: 'later', mode: 'queue' });
+
+  const r = await command(runner, c, { type: 'force_stop', command_id: 'f' });
+  assert.deepEqual([r.ok, r.killed], [true, true]);
+  assert.deepEqual(kills, [[777, 'SIGTERM']]);
+  await clock.advance(3_000);
+  assert.deepEqual(kills, [[777, 'SIGTERM'], [777, 'SIGKILL']]);
+  // The query ends with its claude.
+  exits[0](null, 'SIGKILL');
+  await fake.fail(new Error('Claude Code process terminated by signal SIGKILL'));
+  await flush();
+  assert.equal(runner.state.turnState, 'interrupted');
+  assert.deepEqual(ofType(c, 'turn.completed').map((e) => e.payload.status), ['interrupted']);
+  assert.equal((await answer).behavior, 'deny');
+  assert.deepEqual(ofType(c, 'request.resolved').map((e) => e.payload.status), ['cancelled']);
+  assert.deepEqual(runner.state.pending, []);
+  assert.equal(runner.state.waiting, 0, 'the queued message went with the query');
+  assert.ok(codes(c).includes('force_stopped'));
+  assert.ok(!codes(c).includes('claude_start_failed'), 'a killed claude is not a start failure');
+  // The runner stays for the next message, which resumes the conversation in a new query.
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(3), text: 'again' })).ok, true);
+  assert.equal(fake.state.calls, 2);
+  assert.equal(fake.state.options.resume, CONV);
+  assert.equal(runner.state.turnState, 'running');
+});
+
+test('a message sent after force stop, before the old query ends, waits for it and goes to a new query', async () => {
+  const { spawnClaude, exits } = fakeClaude(778);
+  const env = setup({ spawnClaude });
+  const { runner, fake, clock } = env;
+  const c = await started(env);
+  spawnFromSdk(fake);
+  await command(runner, c, { type: 'force_stop', command_id: 'f' });
+  // claude hasn't died yet, so the old query is still running.
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(2), text: 'next' })).ok, true);
+  assert.equal(fake.state.prompts.length, 1, 'not sent into the dying query');
+  assert.equal(fake.state.calls, 1);
+  assert.equal(runner.state.waiting, 1);
+
+  await clock.advance(3_000);
+  exits[0](null, 'SIGKILL');
+  await fake.fail(new Error('Claude Code process terminated by signal SIGKILL'));
+  await flush();
+  assert.equal(fake.state.calls, 2, 'a new query took it');
+  assert.equal(fake.state.options.resume, CONV);
+  assert.equal(fake.state.prompts.at(-1).uuid, uuid(2));
+  assert.equal(runner.state.turnState, 'running');
+  const message = ofType(c, 'item.upserted').filter((e) => e.payload.item_id === `item:claude:${uuid(2)}`).at(-1);
+  assert.equal(message.payload.status, 'completed', 'not cancelled with the old query');
+});
+
+test('a message sent while an escalated interrupt is closing the query waits for it to end', async () => {
+  const env = setup();
+  const { runner, fake, clock } = env;
+  const c = await started(env);
+  fake.state.hangOnClose = true;
+  await command(runner, c, { type: 'interrupt', command_id: 'i' });
+  await clock.advance(INTERRUPT_TIMEOUT_MS);
+  assert.equal(fake.state.closed, true, 'the interrupt escalated to closing the query');
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(2), text: 'next', mode: 'start' })).ok, true);
+  assert.equal(fake.state.prompts.length, 1);
+  await fake.end();
+  await flush();
+  assert.equal(fake.state.calls, 2);
+  assert.equal(fake.state.prompts.at(-1).uuid, uuid(2));
+  assert.equal(runner.state.turnState, 'running');
+});
+
+test('claude exiting before the conversation starts is reported as a start failure', async () => {
+  let onExit;
+  const spawnClaude = (opts, hooks) => {
+    onExit = hooks.onExit;
+    hooks.onStderr('Error: not logged in\n');
+    return { child: { pid: 778 }, marker: 'm' };
+  };
+  const { runner, fake } = setup({ spawnClaude });
+  const c = await connect(runner);
+  await command(runner, c, START);
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+  spawnFromSdk(fake);
+  onExit(1, null);
+  await flush();
+  const [e] = ofType(c, 'notice');
+  assert.equal(e.payload.code, 'claude_start_failed');
+  assert.match(e.payload.text, /status 1/);
+  assert.match(e.payload.text, /not logged in/);
+});
+
+test('the journal cap interrupts the turn and says why', async () => {
+  const env = setup({ capBytes: 2_000 });
+  const { runner, fake, bridges } = env;
+  const c = await started(env);
+  runner.detach(c);
+  for (let i = 0; i < 20; i++) bridges[0].translator.notice('info', 'filler', 'x'.repeat(200));
+  await flush();
+  assert.equal(fake.state.interrupts, 1);
+  const b = await connect(runner);
+  assert.equal(codes(b).filter((code) => code === 'journal_full').length, 1);
+});
+
+// --- Shutdown and orphans -----------------------------------------------------
+
+test('shutdown {when: "idle"} waits for the turn and open requests, then exits once acked', async () => {
+  const env = setup();
+  const { runner, fake, exits, cleaned, journal } = env;
+  const c = await started(env);
+  const answer = fake.state.options.canUseTool('Bash', { command: 'ls' }, { signal: signal(), toolUseID: 'toolu_1' });
+  await flush();
+  assert.equal((await command(runner, c, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' })).ok, true);
+  await flush();
+  assert.equal(runner.state.exitWhenIdle, 'upgrade');
+  assert.equal(c.of('welcome').length, 1);
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(2), text: 'x', mode: 'steer' })).ok, false);
+  await command(runner, c, { type: 'respond', command_id: 'r', request_id: 'request:claude:toolu_1', decision: 'accept' });
+  await answer;
+  assert.equal(exits.length, 0, 'still waiting on the turn');
+  assert.equal(runner.state.closing, false);
+  await fake.push(sdk.result());
+  await flush();
+  assert.equal(runner.state.closing, true);
+  // It closed the query and sent session.ended; it waits for crowd's ack.
+  assert.equal(fake.state.closed, true);
+  const last = c.events().at(-1);
+  assert.equal(last.event.type, 'session.ended');
+  assert.equal(last.event.payload.reason, 'stopped');
+  assert.equal(exits.length, 0);
+  runner.handleFrame(c, { type: 'ack', through: last.runner_seq });
+  await flush();
+  assert.deepEqual(exits, [0]);
+  assert.deepEqual(cleaned, [{ keepJournal: false }]);
+  assert.equal(journal.pending, 0);
+});
+
+test('a shutdown crowd never acks keeps the journal and record for crowd to read', async () => {
+  const { runner, exits, cleaned, clock } = setup();
+  const c = await connect(runner);
+  await command(runner, c, START);
+  await command(runner, c, { type: 'force_stop', command_id: 'f' });
+  runner.handleFrame(c, { type: 'shutdown', reason: 'stopped', when: 'now' });
+  await clock.advance(10);
+  await clock.advance(6_000);
+  assert.deepEqual(exits, [0]);
+  assert.deepEqual(cleaned, [{ keepJournal: true }]);
+});
+
+/** A started runner with a working `claude` whose query won't end on close,
+ *  which ignores SIGTERM, and whose events crowd never acks. */
+async function stuckShutdownSetup() {
+  const { spawnClaude } = fakeClaude(900);
+  const env = setup({ spawnClaude });
+  const c = await started(env);
+  env.fake.state.hangOnClose = true;
+  spawnFromSdk(env.fake);
+  return { ...env, c };
+}
+
+test('a shutdown that waits out every step still ends inside crowd\'s 8 s stop window', async () => {
+  const { runner, c, exits, kills, cleaned, clock } = await stuckShutdownSetup();
+  runner.handleFrame(c, { type: 'shutdown', reason: 'stopped', when: 'now' });
+  // 5 s for the query, 1 s after SIGTERM to claude, 1 s for the last acks.
+  await clock.advance(6_990);
+  assert.equal(exits.length, 0);
+  assert.deepEqual(kills, [[900, 'SIGTERM'], [900, 'SIGKILL']]);
+  await clock.advance(20);
+  assert.deepEqual(exits, [0]);
+  assert.deepEqual(cleaned, [{ keepJournal: true }], 'unacked events stay for crowd');
+});
+
+test('SIGTERM during a shutdown cuts it short: claude gets SIGKILL and the runner exits', async () => {
+  const { runner, c, exits, kills, cleaned, clock } = await stuckShutdownSetup();
+  runner.handleFrame(c, { type: 'shutdown', reason: 'stopped', when: 'now' });
+  await clock.advance(100);
+  assert.equal(exits.length, 0, 'still waiting for the query');
+  runner.terminate();
+  await flush();
+  assert.deepEqual(exits, [0]);
+  assert.deepEqual(kills, [[900, 'SIGTERM'], [900, 'SIGKILL']]);
+  assert.deepEqual(cleaned, [{ keepJournal: true }]);
+  assert.equal(c.events().at(-1).event.type, 'session.ended');
+});
+
+test('SIGTERM with no shutdown running starts one', async () => {
+  const { runner, exits, clock } = setup();
+  const c = await connect(runner);
+  await command(runner, c, START);
+  runner.terminate();
+  await flush();
+  assert.equal(runner.state.closing, true);
+  const last = c.events().at(-1);
+  assert.equal(last.event.type, 'session.ended');
+  runner.handleFrame(c, { type: 'ack', through: last.runner_seq });
+  await clock.advance(10);
+  assert.deepEqual(exits, [0]);
+});
+
+test('with no crowd for 24 hours and nothing running, the runner exits', async () => {
+  const env = setup();
+  const { runner, fake, exits, clock } = env;
+  const c = await started(env);
+  runner.detach(c);
+  await clock.advance(25 * 3600 * 1000);
+  assert.equal(exits.length, 0, 'a running turn keeps it');
+  // Idle now, and away for over 24 h: it goes at the next check.
+  await fake.push(sdk.result());
+  await clock.advance(11 * 60 * 1000);
+  assert.deepEqual(exits, [0]);
+});
+
+test('a runner idle for under 24 hours without crowd stays', async () => {
+  const { runner, exits, clock } = setup();
+  const c = await connect(runner);
+  await command(runner, c, START);
+  runner.detach(c);
+  await clock.advance(23 * 3600 * 1000);
+  assert.equal(exits.length, 0);
+  // crowd looks in, then leaves again: the clock starts over.
+  const b = await connect(runner);
+  runner.detach(b);
+  await clock.advance(23 * 3600 * 1000);
+  assert.equal(exits.length, 0);
+  await clock.advance(1 * 3600 * 1000 + 11 * 60 * 1000);
+  assert.deepEqual(exits, [0]);
+});
+
+// --- claude's process group ------------------------------------------------------
+
+test('ps rows parse, and descendants are found through the tree', () => {
+  const rows = parseProcessTable([
+    '  100     1   100 Tue Dec  8 19:20:01 2026',
+    '  200   100   200 Tue Dec  8 19:20:02 2026',
+    '  300   200   200 Tue Dec  8 19:20:03 2026',
+    '  400     1   400 Tue Dec  8 19:20:04 2026',
+    'garbage',
+  ].join('\n'));
+  assert.equal(rows.length, 4);
+  assert.equal(rows[0].start, Math.floor(Date.UTC(2026, 11, 8, 19, 20, 1) / 1000));
+  assert.deepEqual(descendantsOf(rows, [100]).map((r) => r.pid).sort(), [200, 300]);
+});
+
+test('the tracker kills what claude left, but not a reused pid', async () => {
+  const start = 1_800_000_000;
+  let table = [
+    { pid: 50, ppid: 1, pgid: 50, start: start - 10 },  // the runner
+    { pid: 60, ppid: 50, pgid: 60, start },              // claude
+    { pid: 61, ppid: 60, pgid: 60, start: start + 1 },   // an MCP server
+    { pid: 62, ppid: 61, pgid: 62, start: start + 2 },   // a setsid daemon
+  ];
+  const killed = [];
+  const tracker = createDescendantTracker(60, 'mk', {
+    readTable: async () => table, readMarked: async (pids) => pids.filter((p) => p === 70),
+    kill: (row) => killed.push(row.pid), selfPid: 50,
+  });
+  await tracker.poll();
+  // claude exits; 62 survives (reparented), 61 died and its pid was reused; 70 slipped out between polls.
+  table = [
+    { pid: 50, ppid: 1, pgid: 50, start: start - 10 },
+    { pid: 61, ppid: 1, pgid: 61, start: start + 99 },
+    { pid: 62, ppid: 1, pgid: 62, start: start + 2 },
+    { pid: 70, ppid: 1, pgid: 70, start: start + 5 },
+    { pid: 80, ppid: 1, pgid: 80, start: start - 100 },
+  ];
+  const pids = await tracker.cleanup();
+  assert.deepEqual(pids.sort(), [62, 70]);
+  assert.deepEqual(killed.sort(), [62, 70]);
+});
+
+test('the watcher script holds fd 3 and execs the command without it', () => {
+  assert.match(GROUP_WATCH_SCRIPT, /read -r _ <&3; kill -TERM 0; sleep 5; kill -KILL 0/);
+  assert.match(GROUP_WATCH_SCRIPT, /exec "\$@" 3<&-/);
+});
+
+function alive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+async function until(pred, ms = 8000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (pred()) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return pred();
+}
+
+test('claude never outlives its runner: the group is ended when the runner dies', { timeout: 20000 }, async () => {
+  // A stand-in runner: starts `sleep` through spawnClaudeGroup, prints its pid, then dies.
+  const helper = `
+    import { spawnClaudeGroup } from ${JSON.stringify(new URL('./claude-process.mjs', import.meta.url).href)};
+    const { child } = spawnClaudeGroup({ command: '/bin/sleep', args: ['60'], cwd: '/', env: process.env });
+    child.on('spawn', () => { process.stdout.write(child.pid + '\\n'); setTimeout(() => process.kill(process.pid, 'SIGKILL'), 300); });
+  `;
+  const runner = spawn(process.execPath, ['--input-type=module', '-e', helper], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  runner.stdout.on('data', (d) => { out += d; });
+  await new Promise((r) => runner.on('exit', r));
+  const pid = Number(out.trim());
+  assert.ok(pid > 1, 'the helper printed the CLI pid');
+  // The watcher saw EOF on fd 3 and sent the group SIGTERM.
+  assert.equal(await until(() => !alive(pid)), true, `pid ${pid} outlived its runner`);
+});
+
+test('claude\'s exit takes the rest of its group with it', { timeout: 20000 }, async () => {
+  const sh = '/bin/sleep 60 & echo $!; exit 0';
+  let out = '';
+  await new Promise((resolve) => {
+    const { child } = spawnClaudeGroup({ command: '/bin/sh', args: ['-c', sh], cwd: '/', env: process.env }, {
+      onExit: resolve,
+    });
+    child.stdout.on('data', (d) => { out += d; });
+  });
+  const pid = Number(out.trim());
+  assert.ok(pid > 1);
+  assert.equal(await until(() => !alive(pid)), true, `pid ${pid} outlived claude`);
+});
+
+// --- The real runner.mjs over its socket -----------------------------------------
+
+test('runner.mjs serves the socket, then stops and removes its files', { timeout: 20000 }, async () => {
+  // Short: sun_path is 104 bytes on macOS.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crt-'));
+  const sock = path.join(dir, 's.sock');
+  const rec = path.join(dir, 's.json');
+  fs.writeFileSync(rec, JSON.stringify({ session_id: 's', runner_id: 'run-1', bundle_version: 'b', claude_version: '2.1' }));
+  const child = spawn(process.execPath, [new URL('./runner.mjs', import.meta.url).pathname,
+    '--session', 's', '--socket', sock, '--record', rec], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  const exited = new Promise((r) => child.on('exit', (code) => r(code)));
+  try {
+    assert.equal(await until(() => fs.existsSync(sock)), true, 'socket appeared: ' + stderr);
+    assert.equal(fs.statSync(sock).mode & 0o777, 0o600);
+    const s = net.connect(sock);
+    s.setEncoding('utf8');
+    const lines = [];
+    let buf = '';
+    s.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) { lines.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1); }
+    });
+    s.write(JSON.stringify({ type: 'hello', protocol: RUNNER_PROTOCOL_VERSION, crowd_version: 't', ack_through: 0 }) + '\n');
+    assert.equal(await until(() => lines.length >= 1), true);
+    assert.equal(lines[0].type, 'welcome');
+    assert.equal(lines[0].runner_id, 'run-1');
+    assert.equal(lines[0].pid, child.pid);
+    s.write(JSON.stringify({ type: 'shutdown', command_id: 'x', reason: 'stopped', when: 'now' }) + '\n');
+    assert.equal(await until(() => lines.some((l) => l.type === 'event')), true);
+    const ended = lines.find((l) => l.type === 'event');
+    assert.equal(ended.event.type, 'session.ended');
+    s.write(JSON.stringify({ type: 'ack', through: ended.runner_seq }) + '\n');
+    assert.equal(await exited, 0);
+    assert.equal(fs.existsSync(sock), false);
+    assert.equal(fs.existsSync(rec), false);
+    assert.equal(fs.existsSync(path.join(dir, 's.journal')), false);
+    assert.match(fs.readFileSync(path.join(dir, 's.log'), 'utf8'), /listening/);
+  } finally {
+    child.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runner.mjs --check says hello and exits', async () => {
+  const child = spawn(process.execPath, [new URL('./runner.mjs', import.meta.url).pathname, '--check'],
+    { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  const code = await new Promise((r) => child.on('exit', r));
+  assert.equal(code, 0);
+  const hello = JSON.parse(out.split('\n')[0]);
+  assert.equal(hello.type, 'hello');
+  assert.equal(hello.role, 'runner');
+  assert.equal(hello.protocol, PROTOCOL_VERSION);
+  assert.equal(hello.runner_protocol, RUNNER_PROTOCOL_VERSION);
+});

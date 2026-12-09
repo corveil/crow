@@ -162,6 +162,23 @@ struct AgentRuntimeEnvironmentTests {
         #expect(runner["CLAUDE_CODE_ENTRYPOINT"] == "crow")
     }
 
+    /// crowd launches a detached runner as `systemd-run --user --scope … node`
+    /// with the runner's environment, while it probes `systemd-run` with its
+    /// own. The user manager is reached through these two, so the runner's
+    /// environment must keep them for the launch to work wherever the probe did.
+    @Test("The user-bus variables systemd-run --user needs reach the runner's environment")
+    func userBusVariablesKept() {
+        var base = Self.parentSession
+        base["PATH"] = "/usr/bin"
+        base["XDG_RUNTIME_DIR"] = "/run/user/1000"
+        base["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/run/user/1000/bus"
+        let runner = AgentRuntimeEnvironment.build(
+            sessionID: Self.session, base: base, telemetryPort: nil, gateway: nil,
+            home: "/Users/op", readFile: Self.none)
+        #expect(runner["XDG_RUNTIME_DIR"] == "/run/user/1000")
+        #expect(runner["DBUS_SESSION_BUS_ADDRESS"] == "unix:path=/run/user/1000/bus")
+    }
+
     @Test("A login-shell gateway's variables never reach claude auth or the probe; an API key does")
     func gatewayVariablesRemoved() {
         let base = Self.parent.merging(["ANTHROPIC_API_KEY": "sk-ant-test"]) { $1 }

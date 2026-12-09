@@ -1,0 +1,614 @@
+// The detached runner's core (crow#1618): one Crow session's Agent SDK
+// conversation, served to crowd over a Unix socket. `runner.mjs` wires it to
+// the real socket, files and process; the tests drive it directly.
+//
+// The runner outlives crowd. While no crowd is connected, turns keep running,
+// approvals keep waiting and events pile up in the journal; when crowd comes
+// back it says `hello` with the last event it stored, and the runner resends
+// everything after it.
+//
+// Wire protocol: one JSON object per line, `type` names it.
+//
+//   crowd → runner
+//     hello      {protocol, crowd_version, ack_through}   first, on every connection
+//     start      {command_id, options:{cwd, claude, resume?, permission_mode?, model?}}
+//     message    {command_id (a UUID), content:[blocks] | text, mode: start|steer|queue}
+//     respond    {command_id, request_id, decision: accept|accept_for_session|decline|cancel,
+//                 feedback?, answers?}
+//     interrupt  {command_id}
+//     force_stop {command_id}
+//     set_options {command_id, options:{permission_mode?, model?}}
+//     ack        {through}
+//     shutdown   {reason, when: now|idle, command_id?}
+//
+//   runner → crowd
+//     welcome    {runner_id, session_id, protocol, versions, pid, sdk_session_id,
+//                 turn_state, pending_requests, last_seq, started, closing}
+//     event      {runner_seq, event_id, event}   `event`: the runtime event
+//                contract's envelope (ADR 0035), from bridge.mjs's canonical bridge
+//     result     {command_id, ok, error?, …}
+//
+// `hello`, `welcome` and `shutdown` never change shape, whatever the protocol
+// version: they are how a crowd and a runner of different versions agree to
+// part (`shutdown {when: "idle"}`).
+//
+// Commands carry ids and are applied once: a repeated `command_id` (crowd
+// retrying after a reconnect) gets the first answer again. A message's id is
+// also its SDK message uuid, so its turn and item ids derive from it.
+
+import { stripInheritedSession } from './bridge.mjs';
+import { CONTRACT_VERSION } from './runtime-events.mjs';
+
+/** The socket protocol's version. crowd refuses a runner outside the range it
+ *  speaks (`AgentRuntimeSupervisor.runnerProtocols`); a Swift test keeps the
+ *  two equal. Bump only for a change an older crowd would misread. */
+export const RUNNER_PROTOCOL_VERSION = 1;
+
+/** The permission modes a session may run in. `bypassPermissions` is not one:
+ *  Crow never launches Claude Code that way. */
+export const PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk'];
+
+export const DEFAULT_TIMEOUTS = {
+  // An interrupt's escalation (close the query after 10 s, report Claude
+  // unresponsive 10 s later) is the canonical bridge's own.
+  /** Force stop: SIGTERM to `claude`'s group, then SIGKILL after this long. */
+  forceKill: 3_000,
+  // A shutdown's three waits. Together they stay under crowd's 8 s stop
+  // window (a Swift test checks), so crowd's SIGTERM after it only comes to
+  // a runner that is stuck, and that SIGTERM cuts the shutdown short.
+  /** Shutdown waits this long for the query (and its `claude`) to end. */
+  claudeExit: 5_000,
+  /** Then SIGTERM to a `claude` still there, and SIGKILL after this long. */
+  shutdownKill: 1_000,
+  /** Shutdown waits this long for crowd to ack the last events. Unacked ones
+   *  stay in the journal, which crowd reads once the runner is gone. */
+  finalAck: 1_000,
+  /** With no crowd connected for this long, and nothing running or waiting, the runner exits. */
+  orphan: 24 * 60 * 60 * 1000,
+  orphanCheck: 10 * 60 * 1000,
+  /** How often a working `claude`'s descendants are recorded. */
+  descendantPoll: 2_000,
+};
+
+const REMEMBERED_RESULTS = 500;
+
+/**
+ * The SDK `query()` options for a runner's session. Unlike the chat spike's
+ * `sidecarOptions`, Crow's hooks stay on (the runner is the session's only
+ * agent, so `crow hook-event` must fire as it does for the terminal agent),
+ * the permission mode is the session's, and the conversation resumes by id.
+ * There is never a `continue`: it would pick whichever conversation ran last
+ * in the worktree, not this session's.
+ */
+export function runnerQueryOptions({ cwd, claude, resume, permissionMode, model, env, spawnClaudeCodeProcess }) {
+  const childEnv = stripInheritedSession(env);
+  const options = {
+    cwd,
+    env: childEnv,
+    systemPrompt: { type: 'preset', preset: 'claude_code' },
+    settingSources: ['user', 'project', 'local'],
+    permissionMode: permissionMode || 'default',
+  };
+  if (claude) options.pathToClaudeCodeExecutable = claude;
+  if (resume) options.resume = resume;
+  if (model) options.model = model;
+  if (spawnClaudeCodeProcess) options.spawnClaudeCodeProcess = spawnClaudeCodeProcess;
+  return options;
+}
+
+/**
+ * @param {object} deps
+ * @param {string} deps.sessionId     The Crow session.
+ * @param {string} deps.runnerId      This runner's random id (from its record).
+ * @param {object} deps.versions      {bundle, node, sdk, claude} for the welcome.
+ * @param {object} deps.journal       `createJournal(...)`.
+ * @param {Function} deps.createBridge  bridge.mjs `createCanonicalBridge`.
+ * @param {Function} deps.query       The SDK's `query`.
+ * @param {Function} deps.spawnClaude `spawnClaudeGroup`.
+ * @param {Function} [deps.createTracker]  `(pid, marker) => tracker`.
+ * @param {Function} deps.killGroup   `(pid, signal) => bool`.
+ * @param {Function} deps.cleanupFiles  `({keepJournal}) => void`: socket and record.
+ * @param {Function} deps.closeServer
+ * @param {Function} deps.exit
+ */
+export function createRunner(deps) {
+  const {
+    sessionId, runnerId, versions = {}, journal, log = () => {},
+    createBridge, query, spawnClaude, createTracker = null, killGroup,
+    env = process.env, pid = process.pid,
+    now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout,
+    cleanupFiles = () => {}, closeServer = () => {}, exit = (code) => process.exit(code),
+  } = deps;
+  const timeouts = Object.assign({}, DEFAULT_TIMEOUTS, deps.timeouts || {});
+
+  let conn = null;
+  let lastSeen = now();
+  let lastSeq = 0;
+  let bridge = null;
+  let queryOptions = null;
+  let sdkSessionId = null;
+  /** How the last turn ended: `idle`, or `interrupted`. */
+  let lastTurnEnd = 'idle';
+  const results = new Map();
+  let closing = false;
+  let exitWhenIdle = null;
+  let capInterrupted = false;
+  /** The live `claude`: {child, pid, marker, sawInit, expected, tracker, pollTimer, stderrTail}. */
+  let claude = null;
+  let waiters = [];
+  let orphanTimer = null;
+
+  // The canonical bridge's translator owns the turn: it opens one when Claude
+  // Code runs a message (a steer it runs as the next turn included) and
+  // closes it with Claude Code's result, so its state is the turn's.
+  const busy = () => !!(bridge && bridge.translator.openTurnId);
+  /** Nothing running, asked or waiting to run: what `shutdown {when: "idle"}` and the orphan exit wait for. */
+  const idle = () => !busy() && !(bridge && (bridge.pendingCount || bridge.waitingMessages));
+  /** not_started | idle | running | interrupted */
+  const turnState = () => (!bridge ? 'not_started' : busy() ? 'running' : lastTurnEnd);
+
+  function send(frame) {
+    if (!conn) return;
+    try { conn.send(frame); } catch (e) { log('send failed: ' + (e && e.message)); }
+  }
+
+  // --- Waiting on state -----------------------------------------------------
+
+  function wake() {
+    for (const w of waiters.slice()) {
+      if (w.pred()) {
+        clearTimer(w.timer);
+        waiters = waiters.filter((x) => x !== w);
+        w.resolve(true);
+      }
+    }
+  }
+
+  /** True once `pred()` holds, false after `ms`. */
+  function waitFor(pred, ms) {
+    if (pred()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const w = { pred, resolve };
+      w.timer = setTimer(() => {
+        waiters = waiters.filter((x) => x !== w);
+        resolve(false);
+      }, ms);
+      waiters.push(w);
+    });
+  }
+
+  function settles(promise, ms) {
+    if (!promise) return Promise.resolve(true);
+    let settled = false;
+    promise.then(() => { settled = true; wake(); }, () => { settled = true; wake(); });
+    return waitFor(() => settled, ms);
+  }
+
+  // --- Events -----------------------------------------------------------------
+
+  function at() { return new Date(now()).toISOString(); }
+
+  /** An event before any bridge exists, in the contract's envelope. */
+  function runnerEvent(type, payload) {
+    return { v: CONTRACT_VERSION, session_id: sessionId, at: at(), type, payload };
+  }
+
+  /** A notice the runner makes, through the translator so it carries the open turn. */
+  function notice(level, code, text) {
+    if (bridge) bridge.translator.notice(level, code, text);
+    else publish(runnerEvent('notice', { level, code, text }));
+  }
+
+  /** Number, journal, then send one event. */
+  function publish(event) {
+    const seq = ++lastSeq;
+    if (event && typeof event === 'object' && event.v != null && typeof event.type === 'string') {
+      event.runner_seq = seq;
+    }
+    const entry = { runner_seq: seq, event_id: `${runnerId}:${seq}`, event };
+    const { overCap } = journal.append(entry);
+    send(Object.assign({ type: 'event' }, entry));
+    if (overCap && !capInterrupted && busy()) {
+      capInterrupted = true;
+      const mib = Math.round(journal.liveBytes / (1024 * 1024));
+      log(`journal at ${mib} MiB unacked; interrupting the turn`);
+      notice('error', 'journal_full',
+        `crowd hasn't stored the last ${mib} MiB of this session's events, so the turn was interrupted before any more could pile up.`);
+      interrupt();
+    }
+  }
+
+  /** What the welcome reports and the polling follows: the conversation and the turn. */
+  function observe(e) {
+    if (!e || typeof e !== 'object') return;
+    const p = e.payload && typeof e.payload === 'object' ? e.payload : {};
+    switch (e.type) {
+      case 'session.started':
+        if (p.conversation_id) sdkSessionId = p.conversation_id;
+        if (claude) claude.sawInit = true;
+        break;
+      case 'turn.started':
+        startPolling();
+        break;
+      case 'turn.completed':
+        lastTurnEnd = p.status === 'interrupted' ? 'interrupted' : 'idle';
+        capInterrupted = false;
+        stopPolling();
+        break;
+      default:
+        break;
+    }
+    maybeExitWhenIdle();
+  }
+
+  function onBridgeEvent(event) {
+    publish(event);
+    observe(event);
+    wake();
+  }
+
+  function maybeExitWhenIdle() {
+    if (exitWhenIdle && !closing && idle()) {
+      const reason = exitWhenIdle;
+      exitWhenIdle = null;
+      shutdown(reason, 'now');
+    }
+  }
+
+  // --- claude -----------------------------------------------------------------
+
+  function spawnClaudeCodeProcess(spawnOptions) {
+    const rec = { pid: null, sawInit: false, expected: false, tracker: null, pollTimer: null, stderrTail: '' };
+    const { child, marker } = spawnClaude(spawnOptions, {
+      onStderr: (text) => {
+        rec.stderrTail = (rec.stderrTail + text).slice(-2000);
+        log('claude: ' + String(text).trimEnd());
+      },
+      onExit: (code, signal) => claudeExited(rec, code, signal),
+    });
+    rec.child = child;
+    rec.pid = child.pid;
+    rec.marker = marker;
+    rec.tracker = createTracker && child.pid ? createTracker(child.pid, marker) : null;
+    claude = rec;
+    log(`claude started (pid ${child.pid})`);
+    if (busy()) startPolling();
+    return child;
+  }
+
+  function claudeExited(rec, code, signal) {
+    rec.exited = true;
+    if (rec.pollTimer) { clearTimer(rec.pollTimer); rec.pollTimer = null; }
+    if (claude === rec) claude = null;
+    log(`claude exited (${code != null ? 'status ' + code : signal})`);
+    if (rec.tracker) {
+      rec.tracker.cleanup().then((pids) => {
+        if (pids.length) log(`killed ${pids.length} process(es) claude left behind: ${pids.join(', ')}`);
+      }, () => {});
+    }
+    if (!rec.sawInit && !rec.expected && !closing) {
+      const tail = rec.stderrTail.trim().split('\n').slice(-3).join(' ').slice(0, 500);
+      notice('error', 'claude_start_failed',
+        `Claude Code exited (${code != null ? 'status ' + code : signal}) before the conversation started.`
+        + (tail ? ' ' + tail : ''));
+    }
+    wake();
+  }
+
+  function startPolling() {
+    const rec = claude;
+    if (!rec || !rec.tracker || rec.pollTimer) return;
+    const tick = () => {
+      rec.tracker.poll().catch(() => {}).then(() => {
+        if (rec.pollTimer) rec.pollTimer = setTimer(tick, timeouts.descendantPoll);
+      });
+    };
+    rec.pollTimer = setTimer(tick, 0);
+  }
+
+  function stopPolling() {
+    const rec = claude;
+    if (!rec || !rec.pollTimer) return;
+    clearTimer(rec.pollTimer);
+    rec.pollTimer = null;
+    // One last look: anything the turn started is recorded before it settles.
+    if (rec.tracker) rec.tracker.poll().catch(() => {});
+  }
+
+  // --- Commands -----------------------------------------------------------------
+
+  const ok = (extra) => Object.assign({ ok: true }, extra);
+  const fail = (error) => ({ ok: false, error });
+
+  function start(frame) {
+    if (bridge) return ok({ already_started: true });
+    const o = frame.options && typeof frame.options === 'object' ? frame.options : {};
+    if (typeof o.cwd !== 'string' || !o.cwd || typeof o.claude !== 'string' || !o.claude) {
+      return fail('options.cwd and options.claude are required');
+    }
+    if (o.permission_mode != null && !PERMISSION_MODES.includes(o.permission_mode)) {
+      return fail('unknown permission_mode ' + o.permission_mode);
+    }
+    queryOptions = runnerQueryOptions({
+      cwd: o.cwd, claude: o.claude, resume: typeof o.resume === 'string' ? o.resume : null,
+      permissionMode: o.permission_mode, model: typeof o.model === 'string' ? o.model : null,
+      env, spawnClaudeCodeProcess,
+    });
+    bridge = createBridge({
+      query, emit: onBridgeEvent, sessionId, options: queryOptions, sdkVersion: versions.sdk || null,
+      clock: { now, setTimeout: setTimer, clearTimeout: clearTimer },
+    });
+    if (o.resume) sdkSessionId = o.resume;
+    log(`started in ${o.cwd} (${queryOptions.permissionMode}${o.resume ? ', resuming ' + o.resume : ''})`);
+    return ok();
+  }
+
+  /**
+   * One message. Its `command_id` is its SDK uuid. With a turn running,
+   * `start` and `queue` wait in Claude Code's queue and run as the next turn;
+   * `steer` joins the running turn. Sent while a killed or closed query is
+   * still ending, it waits and goes to the next query (the bridge holds it).
+   */
+  function message(frame) {
+    if (!bridge) return fail('the runner has not been started');
+    if (closing || exitWhenIdle) return fail('the runner is shutting down');
+    const problem = bridge.handle({
+      op: 'message', command_id: frame.command_id,
+      content: frame.content !== undefined ? frame.content : frame.text,
+      mode: frame.mode === undefined ? 'start' : frame.mode,
+    });
+    return problem ? fail(problem) : ok();
+  }
+
+  function respond(frame) {
+    if (!bridge) return fail('the runner has not been started');
+    const problem = bridge.handle({
+      op: 'respond', request_id: frame.request_id, decision: frame.decision,
+      feedback: frame.feedback, answers: frame.answers,
+    });
+    return problem ? fail(problem) : ok();
+  }
+
+  /**
+   * The SDK's interrupt, for the open turn. The bridge escalates one the turn
+   * ignores: it closes the query after 10 s, then reports Claude unresponsive
+   * 10 s later, which leaves Force stop to the operator.
+   */
+  function interrupt() {
+    if (!busy()) return ok({ idle: true });
+    const problem = bridge.handle({ op: 'interrupt' });
+    return problem ? fail(problem) : ok();
+  }
+
+  /**
+   * Kill `claude`'s whole group now. Its query ends with it: the open turn
+   * closes as interrupted and its requests as cancelled. The runner stays for
+   * the next message, which waits for that end and resumes by id.
+   */
+  function forceStop() {
+    const rec = claude;
+    if (bridge) {
+      bridge.translator.interruptRequested();
+      bridge.holdUntilQueryEnds();
+    }
+    if (rec) {
+      rec.expected = true;
+      killGroup(rec.pid, 'SIGTERM');
+      setTimer(() => { if (!rec.exited) killGroup(rec.pid, 'SIGKILL'); }, timeouts.forceKill);
+    }
+    notice('warning', 'force_stopped',
+      'Force stopped: Claude Code was killed and its open requests were cancelled. The next message resumes the conversation.');
+    return ok({ killed: !!rec });
+  }
+
+  async function setOptions(frame) {
+    if (!bridge) return fail('the runner has not been started');
+    const o = frame.options && typeof frame.options === 'object' ? frame.options : {};
+    if (o.permission_mode != null && !PERMISSION_MODES.includes(o.permission_mode)) {
+      return fail('unknown permission_mode ' + o.permission_mode);
+    }
+    // For the next query (after a close or a crash) …
+    if (o.permission_mode) queryOptions.permissionMode = o.permission_mode;
+    if (typeof o.model === 'string' && o.model) queryOptions.model = o.model;
+    // … and for the live one.
+    const q = bridge.query;
+    try {
+      if (q && o.permission_mode && typeof q.setPermissionMode === 'function') await q.setPermissionMode(o.permission_mode);
+      if (q && typeof o.model === 'string' && o.model && typeof q.setModel === 'function') await q.setModel(o.model);
+    } catch (e) {
+      return fail('Claude Code refused the change: ' + ((e && e.message) || e));
+    }
+    return ok();
+  }
+
+  function apply(frame) {
+    switch (frame.type) {
+      case 'start': return start(frame);
+      case 'message': return message(frame);
+      case 'respond': return respond(frame);
+      case 'interrupt': return interrupt();
+      case 'force_stop': return forceStop();
+      case 'set_options': return setOptions(frame);
+      case 'shutdown':
+        // `command` starts it once the answer is out: it takes seconds.
+        return ok();
+      default: return fail('unknown command ' + frame.type);
+    }
+  }
+
+  function command(frame) {
+    const id = frame.command_id;
+    const stop = () => shutdown(frame.reason || 'stopped', frame.when === 'idle' ? 'idle' : 'now');
+    if (typeof id !== 'string' || !id) {
+      // Shutdown may come without an id; every other command needs one.
+      if (frame.type === 'shutdown') stop();
+      else log('dropped a command without command_id: ' + frame.type);
+      return;
+    }
+    let answer = results.get(id);
+    if (!answer) {
+      answer = Promise.resolve()
+        .then(() => apply(frame))
+        .catch((e) => fail(String((e && e.message) || e)));
+      results.set(id, answer);
+      if (results.size > REMEMBERED_RESULTS) results.delete(results.keys().next().value);
+    }
+    answer.then((r) => {
+      send(Object.assign({ type: 'result', command_id: id }, r));
+      if (frame.type === 'shutdown' && r.ok) stop();
+    });
+  }
+
+  // --- Connections ------------------------------------------------------------
+
+  function welcome() {
+    return {
+      type: 'welcome',
+      runner_id: runnerId,
+      session_id: sessionId,
+      protocol: RUNNER_PROTOCOL_VERSION,
+      versions: Object.assign({ events: CONTRACT_VERSION }, versions),
+      pid,
+      sdk_session_id: sdkSessionId,
+      turn_state: turnState(),
+      pending_requests: bridge ? bridge.pendingRequestIds : [],
+      last_seq: lastSeq,
+      started: !!bridge,
+      closing: closing || !!exitWhenIdle,
+    };
+  }
+
+  function hello(c, frame) {
+    if (conn && conn !== c) {
+      log('a newer crowd connection replaces the old one');
+      try { conn.close(); } catch (_) { /* already closed */ }
+    }
+    conn = c;
+    lastSeen = now();
+    const through = Number.isInteger(frame.ack_through) && frame.ack_through <= lastSeq ? frame.ack_through : 0;
+    journal.ack(through);
+    log(`crowd ${frame.crowd_version || '?'} connected (protocol ${frame.protocol}, acked through ${through})`);
+    send(welcome());
+    for (const entry of journal.after(through)) send(Object.assign({ type: 'event' }, entry));
+    wake();
+  }
+
+  function handleFrame(c, frame) {
+    if (!frame || typeof frame !== 'object') return;
+    if (frame.type === 'hello') return hello(c, frame);
+    if (c !== conn) {
+      // Not this runner's crowd (an older connection, or no hello yet).
+      if (frame.command_id) {
+        try { c.send({ type: 'result', command_id: frame.command_id, ok: false, error: 'say hello first' }); } catch (_) { /* gone */ }
+      }
+      return;
+    }
+    lastSeen = now();
+    if (frame.type === 'ack') {
+      if (Number.isInteger(frame.through) && frame.through <= lastSeq) journal.ack(frame.through);
+      wake();
+      return;
+    }
+    command(frame);
+  }
+
+  function detach(c) {
+    if (conn !== c) return;
+    conn = null;
+    lastSeen = now();
+    log('crowd disconnected');
+    wake();
+  }
+
+  // --- Lifetime -----------------------------------------------------------------
+
+  /**
+   * Stop. `idle` waits until no turn runs and nothing is pending. The query is
+   * closed and its `claude` given 5 s to exit (then its group is killed), the
+   * last events are sent, and the files go once crowd has acked them all. A
+   * journal crowd never acked stays, with the record, for crowd to read.
+   */
+  /** Set while a shutdown runs: ends its remaining waits (`terminate`). */
+  let cutShort = null;
+
+  async function shutdown(reason, when = 'now') {
+    if (closing) return;
+    if (when === 'idle' && !idle()) {
+      if (!exitWhenIdle) log(`will stop once idle (${reason})`);
+      exitWhenIdle = reason;
+      return;
+    }
+    closing = true;
+    exitWhenIdle = null;
+    if (orphanTimer) clearTimer(orphanTimer);
+    log(`stopping (${reason})`);
+    const cut = new Promise((resolve) => { cutShort = resolve; });
+    const orCut = (wait) => Promise.race([wait, cut.then(() => false)]);
+    if (bridge) {
+      if (claude) claude.expected = true;
+      const done = bridge.done;
+      bridge.close();
+      await orCut(settles(done, timeouts.claudeExit));
+    }
+    const rec = claude;
+    if (rec) {
+      rec.expected = true;
+      killGroup(rec.pid, 'SIGTERM');
+      if (!(await orCut(waitFor(() => rec.exited, timeouts.shutdownKill)))) killGroup(rec.pid, 'SIGKILL');
+    }
+    const ended = reason === 'flipped' ? 'flipped' : 'stopped';
+    if (bridge) bridge.translator.sessionEnded(ended);
+    else publish(runnerEvent('session.ended', { reason: ended }));
+    if (conn) await orCut(waitFor(() => journal.pending === 0 || !conn, timeouts.finalAck));
+    const allAcked = journal.pending === 0;
+    try { closeServer(); } catch (_) { /* ignore */ }
+    try { cleanupFiles({ keepJournal: !allAcked }); } catch (e) { log('cleanup failed: ' + (e && e.message)); }
+    if (allAcked) journal.remove();
+    else journal.close();
+    log(allAcked ? 'stopped' : `stopped with ${journal.pending} unacked event(s) left in the journal`);
+    if (conn) { try { conn.close(); } catch (_) { /* gone */ } }
+    exit(0);
+  }
+
+  /**
+   * SIGTERM (or SIGINT): shut down now. During a shutdown already running,
+   * it stops waiting: `claude`'s group gets SIGKILL, unacked events stay in
+   * the journal, and the runner cleans up and exits. crowd sends it only
+   * after its stop window, to a runner that hasn't gone by then.
+   */
+  function terminate() {
+    if (!closing) {
+      shutdown('signal', 'now');
+      return;
+    }
+    if (cutShort) {
+      log('SIGTERM during shutdown: not waiting any longer');
+      cutShort();
+    }
+  }
+
+  function checkOrphan() {
+    if (!conn && !closing && idle() && now() - lastSeen >= timeouts.orphan) {
+      shutdown('orphaned', 'now');
+      return;
+    }
+    orphanTimer = setTimer(checkOrphan, timeouts.orphanCheck);
+  }
+  orphanTimer = setTimer(checkOrphan, timeouts.orphanCheck);
+
+  return {
+    handleFrame,
+    detach,
+    shutdown,
+    terminate,
+    get state() {
+      return {
+        turnState: turnState(), pending: bridge ? bridge.pendingRequestIds : [], lastSeq, sdkSessionId,
+        connected: !!conn, started: !!bridge, closing, exitWhenIdle,
+        waiting: bridge ? bridge.waitingMessages : 0, claudePid: claude ? claude.pid : null,
+      };
+    },
+    /** For tests: the options the next query starts with. */
+    get queryOptions() { return queryOptions; },
+  };
+}

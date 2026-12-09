@@ -45,7 +45,8 @@ func makeSessionHandlers(
     cockpit: TerminalCockpit?,
     tracker: IssueTracker?,
     sessionService: SessionService?,
-    autoRespond: AutoRespondCoordinator?
+    autoRespond: AutoRespondCoordinator?,
+    agentRuntime: (any AgentRuntimeControl)? = nil
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -132,6 +133,9 @@ func makeSessionHandlers(
                         "agent_kind": .string(session.agentKind.rawValue),
                         // `terminal` or `sdk` (#1614). Additive; older clients ignore it.
                         "agent_runtime": .string(session.agentRuntime.rawValue),
+                        // An SDK session's detached runner (crow#1618); null
+                        // for terminal sessions.
+                        "agent_runner": AgentRunnerInfo.field(for: session, runtime: agentRuntime),
                         "agent_display_name": .string(CrowAttribution.agentDisplayName(for: session.agentKind)),
                         "locked": .bool(session.locked),
                         // The MCP write opt-out (CROW-1562); the web session

@@ -650,6 +650,23 @@ public enum CrowDaemon {
         // SessionService — its EngineContext is non-optional; with no tmux there's
         // nothing to fall back to (spawn/terminal RPCs were already disabled).
         let engineDevRoot = options.devRoot
+        // The SDK runtime supervisor (crow#1618): each SDK session's agent runs
+        // in a detached runner under `~/.local/share/crow/rt/` that outlives
+        // this process. Reattaching to the runners a previous crowd left runs
+        // in the background; crowd's exit only closes the connections.
+        let agentRuntimeSupervisor = AgentRuntimeSupervisor(
+            directory: .live,
+            host: LiveAgentRunnerHost(
+                findExecutable: { ShellEnvironment.shared.findExecutable($0) },
+                log: { CrowLog.info("[crowd] \($0)") }),
+            sink: InMemoryAgentRuntimeEventSink(),
+            sessions: .live(
+                appState: appState, store: store, sessionService: sessionService,
+                telemetryPort: telemetryPort, devRoot: options.devRoot, eventHub: eventHub),
+            tools: { await AgentRuntimeSupervisor.liveTools(status: agentRuntimeStatus) },
+            crowdVersion: buildInfo.version,
+            log: { CrowLog.info("[crowd] \($0)") })
+        Task { await agentRuntimeSupervisor.bootstrap() }
         let engineFallback: CommandRouter? = await MainActor.run { () -> CommandRouter? in
             guard let sessionService else { return nil }
             let ctx = EngineContext(
@@ -664,7 +681,8 @@ public enum CrowDaemon {
                 applyConfig: { incoming in
                     try? ConfigStore.saveConfig(incoming, devRoot: engineDevRoot)
                     return ConfigStore.loadConfig(devRoot: engineDevRoot)
-                })
+                },
+                agentRuntime: agentRuntimeSupervisor)
             return makeEngineRouter(ctx)
         }
 
@@ -718,6 +736,7 @@ public enum CrowDaemon {
             agentRuntimeEnvironment: agentRuntimeEnvironment,
             agentRuntimeStatus: agentRuntimeStatus,
             claudeAuth: claudeAuth,
+            agentRuntime: agentRuntimeSupervisor,
             reviewSerializer: reviewSerializer,
             fallback: engineFallback)
 
@@ -877,6 +896,9 @@ public enum CrowDaemon {
         log("HTTP/WS listening on http://\(options.host):\(options.httpPort) (terminal at /)")
         try await app.runService()
         await agentSDKSpike?.stopAll()
+        // Runners keep going; the next crowd reattaches (crow#1618). Detach
+        // first, so no runner event is being handled while the store closes.
+        await agentRuntimeSupervisor.detachAll()
         // Close the event store's SQLite handle before we exit or re-exec, like
         // telemetry.db below: the re-exec'd image opens the same file.
         await agentEventStore?.stop()

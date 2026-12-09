@@ -3,10 +3,10 @@ import Testing
 @testable import CrowCore
 
 @Test func notificationEventAllCasesCount() {
-    // 5 agent/PR events + 9 automation events (CROW-768, plus autoMergeBlocked
-    // in #888, autoRebaseStuck in #944, claudeOutsideReadsBlocked in CROW-1527
-    // and agentExited in CROW-1540).
-    #expect(NotificationEvent.allCases.count == 14)
+    // 5 agent/PR events + 10 automation events (CROW-768, plus autoMergeBlocked
+    // in #888, autoRebaseStuck in #944, claudeOutsideReadsBlocked in CROW-1527,
+    // agentExited in CROW-1540 and agentRuntimeFallback in crow#1618).
+    #expect(NotificationEvent.allCases.count == 15)
 }
 
 @Test func autoMergeBlockedIsAnAutomationEvent() {
@@ -94,7 +94,7 @@ import Testing
     let automation: [NotificationEvent] = [
         .autoWorkspaceCreated, .autoMergeEnabled, .autoMergeBlocked, .autoRebasePushed,
         .autoRebaseConflicts, .autoRebaseStuck, .claudeOutsideReadsBlocked, .agentExited,
-        .configReloaded,
+        .agentRuntimeFallback, .configReloaded,
     ]
     for event in automation {
         #expect(NotificationEvent.allCases.contains(event))
@@ -140,4 +140,12 @@ import Testing
     #expect(NotificationEvent.agentExited.defaultVoiceEnabled)
     #expect(NotificationEvent.agentExited.defaultSound == "Basso")
     #expect(NotificationEvent.from(eventName: "agentExited") == nil)
+}
+
+@Test func agentRuntimeFallbackIsAHarshAutomationEvent() {
+    // crowd pushes it when it moves a crash-looping SDK session back to the
+    // terminal (crow#1618); the session then waits for a human.
+    #expect(NotificationEvent.agentRuntimeFallback.isAutomationEvent)
+    #expect(NotificationEvent.agentRuntimeFallback.defaultSound == "Basso")
+    #expect(NotificationEvent.agentRuntimeFallback.defaultVoiceEnabled)
 }

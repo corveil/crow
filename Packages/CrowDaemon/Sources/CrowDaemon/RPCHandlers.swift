@@ -70,6 +70,9 @@ func makeCommandRouter(
     // Claude sign-in and account status (crow#1616). Nil: its RPCs answer
     // with an application error.
     claudeAuth: ClaudeAuthService? = nil,
+    // The SDK runtime supervisor (crow#1618): `agent_runner` on
+    // `list-sessions` rows. Nil reports a stopped runner for SDK sessions.
+    agentRuntime: (any AgentRuntimeControl)? = nil,
     // The auto-review watcher and `start-review` must share this chain.
     // A second instance lets a manual start race an auto kickoff (CROW-406)
     // and hides a wedged auto queue behind a still-working RPC (CROW-1323).
@@ -86,7 +89,7 @@ func makeCommandRouter(
         makeSessionHandlers(
             appState: appState, store: store, git: git, devRoot: devRoot,
             cockpit: cockpit, tracker: tracker, sessionService: sessionService,
-            autoRespond: autoRespond)
+            autoRespond: autoRespond, agentRuntime: agentRuntime)
     ) { existing, _ in existing }
     handlers.merge(
         makeBoardHandlers(

@@ -11,6 +11,12 @@ public struct Session: Identifiable, Codable, Sendable {
     // SDK (#1612). Defaults to `.terminal`; legacy rows and unknown values
     // decode as `.terminal`. Nothing writes `.sdk` yet (#1622, #1624).
     public var agentRuntime: AgentRuntime
+    // The permission mode an SDK-runtime agent runs in (`plan`, `auto`, …),
+    // set the first time its runner starts (D12: the mode the terminal launch
+    // would use for this session kind) and changed per session after that
+    // (crow#1618, #1631). Later starts resume in it. Nil until then, and for
+    // every terminal session and every row written before this field existed.
+    public var agentPermissionMode: String?
     public var ticketURL: String?
     public var ticketTitle: String?
     public var ticketNumber: Int?
@@ -318,6 +324,7 @@ public struct Session: Identifiable, Codable, Sendable {
         kind: SessionKind = .work,
         agentKind: AgentKind = .claudeCode,
         agentRuntime: AgentRuntime = .terminal,
+        agentPermissionMode: String? = nil,
         ticketURL: String? = nil,
         ticketTitle: String? = nil,
         ticketNumber: Int? = nil,
@@ -348,6 +355,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.kind = kind
         self.agentKind = agentKind
         self.agentRuntime = agentRuntime
+        self.agentPermissionMode = agentPermissionMode
         self.ticketURL = ticketURL
         self.ticketTitle = ticketTitle
         self.ticketNumber = ticketNumber
@@ -399,6 +407,8 @@ public struct Session: Identifiable, Codable, Sendable {
         agentKind = try container.decodeIfPresent(AgentKind.self, forKey: .agentKind) ?? .claudeCode
         // `AgentRuntime` maps an unknown value to `.terminal` itself.
         agentRuntime = try container.decodeIfPresent(AgentRuntime.self, forKey: .agentRuntime) ?? .terminal
+        // Tolerant like `agentRuntime`: a wrong-typed value reads as unset.
+        agentPermissionMode = (try? container.decodeIfPresent(String.self, forKey: .agentPermissionMode)) ?? nil
         ticketURL = try container.decodeIfPresent(String.self, forKey: .ticketURL)
         ticketTitle = try container.decodeIfPresent(String.self, forKey: .ticketTitle)
         ticketNumber = try container.decodeIfPresent(Int.self, forKey: .ticketNumber)

@@ -46,6 +46,11 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
     /// auto-respond prompts until it is relaunched and never relaunches it on
     /// its own. Fires once per terminal per exit.
     case agentExited
+    /// An SDK-runtime session's runner, or the Claude Code it starts, failed
+    /// three times in ten minutes (crow#1618). Crow moved the session back to
+    /// the terminal runtime and left it stopped; relaunching it there resumes
+    /// the same conversation.
+    case agentRuntimeFallback
     case configReloaded
 
     public var id: String { rawValue }
@@ -65,6 +70,7 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         case .autoRebaseStuck: "Rebase Stuck"
         case .claudeOutsideReadsBlocked: "Claude Outside Reads Blocked"
         case .agentExited: "Agent Exited"
+        case .agentRuntimeFallback: "SDK Runtime Fell Back"
         case .configReloaded: "Config Reloaded"
         }
     }
@@ -84,6 +90,7 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         case .autoRebaseStuck: "An auto-rebase can't proceed and needs you"
         case .claudeOutsideReadsBlocked: "A Claude auto-mode session will wait for approval on outside-path commands"
         case .agentExited: "A session's agent exited and its terminal is back at a shell"
+        case .agentRuntimeFallback: "An SDK session kept crashing, so Crow moved it back to the terminal"
         case .configReloaded: "Crow reloaded its configuration"
         }
     }
@@ -106,7 +113,10 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         // only a human changes the outcome (#944).
         // `agentExited` too: nothing runs in that session until a human
         // relaunches it.
-        case .autoRebaseConflicts, .autoMergeBlocked, .autoRebaseStuck, .agentExited: "Basso"
+        // `agentRuntimeFallback` as well: the session is stopped until a human
+        // relaunches it.
+        case .autoRebaseConflicts, .autoMergeBlocked, .autoRebaseStuck, .agentExited,
+             .agentRuntimeFallback: "Basso"
         // The "may need you later" sound, same as `agentWaiting`: the stall it
         // warns about is an approval dialog.
         case .claudeOutsideReadsBlocked: "Funk"
@@ -143,6 +153,7 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         case .autoRebaseStuck: "Rebase stuck on {session}"
         case .claudeOutsideReadsBlocked: "{session} may stall on approvals"
         case .agentExited: "Agent exited on {session}"
+        case .agentRuntimeFallback: "{session} fell back to the terminal"
         case .configReloaded: "Config reloaded"
         }
     }
@@ -154,7 +165,7 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         switch self {
         case .autoWorkspaceCreated, .autoMergeEnabled, .autoMergeBlocked, .autoRebasePushed,
              .autoRebaseConflicts, .autoRebaseStuck, .claudeOutsideReadsBlocked, .agentExited,
-             .configReloaded:
+             .agentRuntimeFallback, .configReloaded:
             true
         case .taskComplete, .agentWaiting, .reviewRequested, .changesRequested, .checksFailing:
             false
