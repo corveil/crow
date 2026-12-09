@@ -217,3 +217,19 @@ extension CrowDaemon {
         }
     }
 }
+
+/// An action a config reload runs once something built later in startup arms
+/// it (crow#1624: the SDK runtime flag reconciler, which needs the runner
+/// supervisor to have reattached first). Until then a reload runs nothing.
+final class ConfigReloadHook: @unchecked Sendable {
+    private let lock = NSLock()
+    private var action: (@Sendable () -> Void)?
+
+    func arm(_ action: @escaping @Sendable () -> Void) {
+        lock.withLock { self.action = action }
+    }
+
+    func fire() {
+        lock.withLock { action }?()
+    }
+}

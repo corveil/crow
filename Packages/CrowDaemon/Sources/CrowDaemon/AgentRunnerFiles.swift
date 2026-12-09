@@ -3,6 +3,7 @@ import Glibc
 #else
 import Darwin
 #endif
+import CrowEngine
 import CrowIPC
 import Foundation
 
@@ -366,25 +367,9 @@ enum AgentRunnerProcesses {
         #endif
     }
 
-    /// When the process started, in units that only need to compare equal
-    /// for the same process: microseconds since the epoch on macOS, clock
-    /// ticks since boot on Linux. Nil when the process is gone.
+    /// When the process started (`ProcessFacts.startTime`, which a runtime
+    /// switch reads too). Nil when the process is gone.
     static func startTime(_ pid: Int32) -> UInt64? {
-        guard pid > 0 else { return nil }
-        #if os(Linux)
-        guard let stat = try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8),
-              let close = stat.lastIndex(of: ")") else { return nil }
-        // Fields after `comm`: state is field 3, starttime field 22.
-        let fields = stat[stat.index(after: close)...].split(separator: " ")
-        guard fields.count > 19 else { return nil }
-        return UInt64(fields[19])
-        #else
-        var info = kinfo_proc()
-        var size = MemoryLayout<kinfo_proc>.stride
-        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
-        let start = info.kp_proc.p_starttime
-        return UInt64(start.tv_sec) * 1_000_000 + UInt64(start.tv_usec)
-        #endif
+        ProcessFacts.startTime(pid)
     }
 }

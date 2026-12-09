@@ -219,6 +219,10 @@ public enum ParityLedger {
         .write("handoff-agent", cli: "handoff-agent"),
         // Start an SDK session's runner with its first prompt (#1622).
         .write("start-agent", cli: "start-agent"),
+        // Move a work session's conversation between the terminal and the SDK
+        // runtime (crow#1624): stop one, resume the same conversation by id
+        // on the other.
+        .write("set-runtime", cli: "set-runtime"),
         .read(
             "list-sessions-live",
             noCLI: """

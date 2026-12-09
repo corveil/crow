@@ -47,9 +47,9 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
     /// its own. Fires once per terminal per exit.
     case agentExited
     /// An SDK-runtime session's runner, or the Claude Code it starts, failed
-    /// three times in ten minutes (crow#1618). Crow moved the session back to
-    /// the terminal runtime and left it stopped; relaunching it there resumes
-    /// the same conversation.
+    /// three times in ten minutes (crow#1618). Crow stopped the runner and
+    /// moved the session back to the terminal runtime, where a new terminal
+    /// resumes the same conversation (crow#1624).
     case agentRuntimeFallback
     case configReloaded
 

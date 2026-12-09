@@ -19,6 +19,7 @@ crow set-status --session <uuid> active|paused|inReview|completed|archived
 crow set-locked --session <uuid> true|false     → exempt a session from (or return it to) the retention reaper
 crow set-mcp-writes-blocked --session <uuid> true|false   → block (or allow) MCP send_prompt/answer_question/approve_request/interrupt_session/set_session_status on it; on the primary also start_work, on a live Scratch Manager also explore_todo/ticket_todo
 crow handoff-agent --session <uuid> --agent cursor [--note "..."] → {"session_id":"...","agent_kind":"...","terminal_id":"..."}
+crow set-runtime --session <uuid> terminal|sdk [--force] → {"session_id":"...","agent_runtime":"...","conversation_id":"...","changed":true,"terminal_id":"..."}  move a Claude work session between the terminal and the SDK runtime, resuming the same conversation by id; changed:false if already there
 crow delete-session --session <uuid>            → {"deleted":true}
 crow reorder-manager --session <uuid> (--before <uuid> | --after <uuid>) → {"session_id":"...","order":["..."]}
 ```
@@ -26,6 +27,8 @@ crow reorder-manager --session <uuid> (--before <uuid> | --after <uuid>) → {"s
 `--runtime` picks how the agent runs. Without it, a work session is `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true --work-runtime sdk`) and its agent is `claude-code`, else `terminal`. An explicit `--runtime sdk` is refused (no session created) when the flag is off, the agent isn't Claude Code, or the kind isn't `work`. Creating a session starts nothing; `setup.sh` starts the agent (`--runtime sdk` there runs `start-agent`).
 
 `start-agent` runs an SDK session's agent in its primary worktree, in `plan` mode (`auto` with `coderViewAutoPermissionMode`), and sends the prompt as the first message; a session with a conversation resumes it by id. The CLI reads `--prompt-file`. Refused for a terminal session, a session with no worktree, or one whose agent is already running. Fails after 60 s, naming the step that didn't finish; running it again finishes a launch that failed between its steps (the runner up without its first message), sending the prompt once. `conversation_id` is null for a new conversation until Claude Code reports it.
+
+`set-runtime` refuses, changing nothing: `sdk` while the SDK runtime flag is off; non-work sessions and agents other than Claude Code; no conversation id or no transcript; and a session mid-turn (SDK: a turn running or a request pending; terminal: working, waiting on a question, or starting) unless `--force`, which interrupts the turn. Terminal → SDK closes the managed agent terminal (Shell tabs stay), waits up to 8s for it to exit, then starts the runner. If the runner fails to start, the session lands back on a terminal resuming the same conversation and the error says why; if no terminal can be opened, run `crow relaunch-agent`. With the flag off, Crow moves every SDK session back to the terminal at its next idle moment. `handoff-agent` on an SDK session switches it to the terminal first.
 
 ## Session Lifecycle
 

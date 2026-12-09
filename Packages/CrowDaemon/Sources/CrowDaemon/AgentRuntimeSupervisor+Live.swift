@@ -78,11 +78,19 @@ extension AgentRuntimeSupervisor.Sessions {
             },
             fallBackToTerminal: { id in
                 await MainActor.run {
+                    if let sessionService {
+                        // The terminal half of a runtime switch (crow#1624): a
+                        // managed terminal that resumes the conversation by id.
+                        sessionService.fallBackToTerminalRuntime(sessionID: id)
+                        return
+                    }
                     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
                     appState.sessions[idx].agentRuntime = .terminal
+                    appState.sessions[idx].resumeByID = true
                     store.mutate { data in
                         if let i = data.sessions.firstIndex(where: { $0.id == id }) {
                             data.sessions[i].agentRuntime = .terminal
+                            data.sessions[i].resumeByID = true
                         }
                     }
                 }
@@ -93,6 +101,11 @@ extension AgentRuntimeSupervisor.Sessions {
                 await eventHub.broadcastNotification(
                     event: .agentRuntimeFallback, key: id.uuidString,
                     title: "SDK runtime fell back — \(name)", body: body)
+            },
+            statusChanged: { id in
+                // A session the flag-off reconciler waits on may be idle now.
+                guard let sessionService else { return }
+                await sessionService.agentRunnerStatusChanged(sessionID: id)
             })
     }
 }

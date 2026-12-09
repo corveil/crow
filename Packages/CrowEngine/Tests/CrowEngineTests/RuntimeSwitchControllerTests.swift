@@ -1,0 +1,775 @@
+import Foundation
+import Testing
+import CrowClaude
+import CrowCore
+import CrowPersistence
+@testable import CrowEngine
+
+/// crow#1624: switching a work session between the terminal and the SDK
+/// runtime keeps its conversation. Fakes stand in for the SDK runner
+/// supervisor (#1618), tmux, the process table and the clock, so nothing here
+/// reads live config, transcripts, tmux or processes (ADR 0012).
+@Suite("RuntimeSwitchController")
+@MainActor
+struct RuntimeSwitchControllerTests {
+
+    // MARK: - Fakes
+
+    /// One ordered log the runtime, tmux and the process table all write to,
+    /// so a test can tell what happened before what.
+    final class Log: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String] = []
+        func add(_ entry: String) { lock.withLock { entries.append(entry) } }
+        var all: [String] { lock.withLock { entries } }
+    }
+
+    /// A process table and a clock. `sleep` moves time; a process is gone once
+    /// its `exitsAt` passes or it gets SIGKILL (unless it ignores that too).
+    final class World: AgentProcessTable, @unchecked Sendable {
+        struct Proc {
+            var parent: Int32
+            var started: UInt64
+            var exitsAt: TimeInterval?
+            var killed = false
+            /// Once it exits, an unrelated process gets the same pid.
+            var reusedBy: (at: TimeInterval, started: UInt64)?
+        }
+        private let lock = NSLock()
+        private var t: TimeInterval = 0
+        private var procs: [Int32: Proc] = [:]
+        private var kills: [(Int32, Int32)] = []
+        let log: Log
+
+        init(log: Log) { self.log = log }
+
+        func add(
+            _ pid: Int32, parent: Int32 = 1, started: UInt64? = nil, exitsAt: TimeInterval?,
+            reusedBy: (at: TimeInterval, started: UInt64)? = nil
+        ) {
+            lock.withLock {
+                procs[pid] = Proc(
+                    parent: parent, started: started ?? UInt64(pid) * 10, exitsAt: exitsAt, reusedBy: reusedBy)
+            }
+        }
+
+        var time: TimeInterval { lock.withLock { t } }
+        var now: Date { Date(timeIntervalSince1970: 1_800_000_000 + time) }
+        var killed: [(pid: Int32, signal: Int32)] { lock.withLock { kills.map { ($0.0, $0.1) } } }
+
+        func advance(_ d: Duration) {
+            let c = d.components
+            lock.withLock { t += Double(c.seconds) + Double(c.attoseconds) / 1e18 }
+        }
+
+        func descendants(of pid: Int32) -> [Int32] {
+            lock.withLock {
+                var out: [Int32] = []
+                var queue = [pid]
+                while let next = queue.first {
+                    queue.removeFirst()
+                    let children = procs.filter { $0.value.parent == next }.map(\.key).sorted()
+                    out += children
+                    queue += children
+                }
+                return out
+            }
+        }
+
+        func startTime(_ pid: Int32) -> UInt64? {
+            lock.withLock {
+                guard let p = procs[pid], !p.killed else { return nil }
+                if let exits = p.exitsAt, t >= exits {
+                    if let reuse = p.reusedBy, t >= reuse.at { return reuse.started }
+                    return nil
+                }
+                return p.started
+            }
+        }
+
+        /// Any of `pids` still alive with the start time it had.
+        func anyAlive(_ pids: [Int32]) -> Bool { pids.contains { startTime($0) != nil } }
+
+        func kill(_ pid: Int32, signal: Int32) {
+            lock.withLock {
+                kills.append((pid, signal))
+                if signal == SIGKILL { procs[pid]?.killed = true }
+            }
+            log.add("kill \(pid)")
+        }
+    }
+
+    /// The SDK runner supervisor (#1618), as the switch sees it.
+    final class FakeRuntime: AgentRuntimeControl, @unchecked Sendable {
+        private let lock = NSLock()
+        private var info: AgentRunnerInfo = .stopped
+        private var startFailure: AgentRuntimeError?
+        private var stopFailure: AgentRuntimeError?
+        private var calls: [String] = []
+        let log: Log
+        /// Runs inside `start`, before it returns: what the world looked like.
+        var onStart: (@Sendable () -> Void)?
+
+        init(log: Log) { self.log = log }
+
+        func set(turnState: String? = nil, pending: [String] = [], state: AgentRunnerState = .running) {
+            lock.withLock { info = AgentRunnerInfo(state: state, turnState: turnState, pendingRequests: pending) }
+        }
+        func failStart(_ why: String) { lock.withLock { startFailure = .refused(why) } }
+        func failStop(_ why: String) { lock.withLock { stopFailure = .unavailable(why) } }
+        var recorded: [String] { lock.withLock { calls } }
+
+        private func record(_ call: String) {
+            lock.withLock { calls.append(call) }
+            log.add(call)
+        }
+
+        func start(session: UUID) async throws -> AgentRunnerInfo {
+            record("start")
+            onStart?()
+            if let failure = lock.withLock({ startFailure }) { throw failure }
+            set(turnState: "idle")
+            return runnerInfo(session: session)
+        }
+        func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
+            record("send")
+        }
+        func respond(session: UUID, requestID: String, response: AgentRuntimeResponse, commandID: String) async throws {
+            record("respond")
+        }
+        func interrupt(session: UUID, commandID: String) async throws {
+            record("interrupt")
+            set(turnState: "interrupted")
+        }
+        func forceStop(session: UUID, commandID: String) async throws { record("force_stop") }
+        func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws {
+            record("set_options")
+        }
+        func stop(session: UUID, reason: String) async throws {
+            record("stop \(reason)")
+            if let failure = lock.withLock({ stopFailure }) { throw failure }
+            lock.withLock { info = .stopped }
+        }
+        func status(session: UUID) async -> AgentRunnerInfo {
+            record("status")
+            return runnerInfo(session: session)
+        }
+        nonisolated func runnerInfo(session: UUID) -> AgentRunnerInfo { lock.withLock { info } }
+    }
+
+    /// What the switch reads from the host besides the runtime.
+    final class Host {
+        var flag = true
+        var transcripts: Set<String> = ["conv-1"]
+        var panePIDs: [UUID: Int32] = [:]
+        var destroyed: [UUID] = []
+        var tmuxUp = true
+    }
+
+    @MainActor
+    struct Fixture {
+        let service: SessionService
+        let appState: AppState
+        let store: JSONStore
+        let runtime: FakeRuntime
+        let world: World
+        let host: Host
+        let log: Log
+        let session: Session
+        let root: URL
+
+        var current: Session { appState.sessions.first { $0.id == session.id }! }
+        var terminals: [SessionTerminal] { appState.terminals(for: session.id) }
+        var managed: [SessionTerminal] { terminals.filter(\.isManaged) }
+        var stored: Session? { store.data.sessions.first { $0.id == session.id } }
+    }
+
+    private func fixture(
+        runtime: AgentRuntime = .sdk,
+        kind: SessionKind = .work,
+        agent: AgentKind = .claudeCode,
+        conversation: String? = "conv-1",
+        mode: String? = "acceptEdits",
+        withRuntime: Bool = true
+    ) -> Fixture {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("crow-1624-\(UUID().uuidString)")
+        let worktree = root.appendingPathComponent("repo-1624")
+        try? FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        let store = JSONStore(directory: root.appendingPathComponent("store"))
+        let appState = AppState()
+        let service = SessionService(store: store, appState: appState)
+        let log = Log()
+        let world = World(log: log)
+        let fake = FakeRuntime(log: log)
+        let host = Host()
+
+        var session = Session(name: "switchy", kind: kind, agentKind: agent, agentRuntime: runtime, agentPermissionMode: mode)
+        session.harnessConversationID = conversation
+        appState.sessions = [session]
+        appState.worktrees[session.id] = [
+            SessionWorktree(
+                sessionID: session.id, repoName: "repo", repoPath: root.appendingPathComponent("repo").path,
+                worktreePath: worktree.path, branch: "feature/crow-1624", isPrimary: true),
+        ]
+        store.mutate { data in data.sessions = [session] }
+
+        service.terminalRegistrar = { registration in
+            guard host.tmuxUp else { return nil }
+            log.add("open")
+            return TmuxBinding(
+                socketPath: root.appendingPathComponent("tmux.sock").path, sessionName: "crow-cockpit",
+                windowIndex: 1, windowID: "@1")
+        }
+        service.handoffCrowBinary = { "/opt/crow/bin/crow" }
+        if withRuntime { service.agentRuntime = fake }
+        service.runtimeSwitch.ports = RuntimeSwitchController.Ports(
+            sdkRuntimeEnabled: { host.flag },
+            transcriptExists: { id, _ in host.transcripts.contains(id) },
+            panePID: { host.panePIDs[$0.id] },
+            destroyTerminal: { terminal in
+                host.destroyed.append(terminal.id)
+                log.add("destroy \(terminal.name)")
+            },
+            paneCommands: { [:] },
+            processes: world,
+            now: { world.now },
+            sleep: { world.advance($0) })
+        return Fixture(
+            service: service, appState: appState, store: store, runtime: fake, world: world, host: host,
+            log: log, session: session, root: root)
+    }
+
+    /// A managed agent terminal (already launched) and a Shell tab.
+    @discardableResult
+    private func addTerminals(_ f: Fixture, panePID: Int32? = nil) -> (agent: SessionTerminal, shell: SessionTerminal) {
+        let agent = SessionTerminal(sessionID: f.session.id, name: "Claude Code", cwd: "/wt", isManaged: true)
+        let shell = SessionTerminal(sessionID: f.session.id, name: "Shell", cwd: "/wt", isManaged: false)
+        f.appState.terminals[f.session.id] = [agent, shell]
+        f.appState.terminalReadiness[agent.id] = .agentLaunched
+        f.appState.activeTerminalID[f.session.id] = agent.id
+        f.store.mutate { data in data.terminals = [agent, shell] }
+        if let panePID { f.host.panePIDs[agent.id] = panePID }
+        return (agent, shell)
+    }
+
+    private func cleanUp(_ f: Fixture) {
+        try? FileManager.default.removeItem(at: f.root)
+    }
+
+    // MARK: - No change
+
+    @Test func switchingToTheCurrentRuntimeChangesNothing() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        #expect(result == RuntimeSwitchResult(
+            sessionID: f.session.id, runtime: .sdk, conversationID: "conv-1", changed: false))
+        #expect(result.json["changed"] == .bool(false))
+        #expect(result.json["terminal_id"] == nil)
+        #expect(f.runtime.recorded.isEmpty)
+        #expect(f.log.all.isEmpty)
+        #expect(f.current.resumeByID == false)
+    }
+
+    // MARK: - SDK → terminal
+
+    @Test func sdkToTerminalStopsTheRunnerThenOpensATerminalResumingById() async throws {
+        let f = fixture(runtime: .sdk, mode: "acceptEdits")
+        defer { cleanUp(f) }
+        let shell = SessionTerminal(sessionID: f.session.id, name: "Shell", cwd: "/wt", isManaged: false)
+        f.appState.terminals[f.session.id] = [shell]
+        let hook = f.appState.hookState(for: f.session.id)
+        hook.activityState = .done
+
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+
+        #expect(result.changed)
+        #expect(result.runtime == .terminal)
+        #expect(result.conversationID == "conv-1")
+        let terminalID = try #require(result.terminalID)
+        #expect(result.json["terminal_id"] == .string(terminalID.uuidString))
+        #expect(result.json["agent_runtime"] == .string("terminal"))
+        // The runner stopped (as a flip) before the terminal opened.
+        #expect(f.log.all == ["status", "stop flipped", "open"])
+        // Same conversation, now resumed by id, in the mode it ran in.
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.harnessConversationID == "conv-1")
+        #expect(f.current.resumeByID)
+        #expect(f.current.agentPermissionMode == "acceptEdits")
+        #expect(f.stored?.agentRuntime == .terminal)
+        #expect(f.stored?.resumeByID == true)
+        // One managed terminal, launched by `launchAgent` on `.shellReady`; Shell kept.
+        #expect(f.managed.map(\.id) == [terminalID])
+        #expect(f.terminals.contains { $0.id == shell.id })
+        #expect(f.appState.autoLaunchTerminals.contains(terminalID))
+        #expect(f.appState.pendingLaunchCommands[terminalID] == nil)
+        #expect(f.appState.terminalReadiness[terminalID] == .uninitialized)
+        #expect(f.appState.activeTerminalID[f.session.id] == terminalID)
+        #expect(f.store.data.terminals.contains { $0.id == terminalID && $0.isManaged })
+        // Fresh hook state for the new agent.
+        #expect(hook.activityState == .idle)
+        #expect(hook.agentLaunchPending)
+        // The launch that terminal gets resumes the same conversation.
+        let launch = try #require(ClaudeCodeAgent().autoLaunchCommand(
+            session: f.current, worktreePath: "/wt", remoteControlEnabled: false,
+            autoPermissionMode: false, telemetryPort: nil))
+        #expect(launch.contains("--resume 'conv-1' --permission-mode acceptEdits"))
+        #expect(!launch.contains("--continue"))
+    }
+
+    @Test func sdkToTerminalWithNoStoredModeUsesTheWorkDefault() async throws {
+        let f = fixture(runtime: .sdk, mode: nil)
+        defer { cleanUp(f) }
+        f.appState.coderViewAutoPermissionMode = false
+        _ = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        #expect(f.current.agentPermissionMode == "plan")
+        #expect(f.stored?.agentPermissionMode == "plan")
+
+        let g = fixture(runtime: .sdk, mode: nil)
+        defer { cleanUp(g) }
+        g.appState.coderViewAutoPermissionMode = true
+        _ = try await g.service.setRuntime(sessionID: g.session.id, to: .terminal)
+        #expect(g.current.agentPermissionMode == "auto")
+    }
+
+    @Test func midTurnSDKSessionIsRefusedWithoutForce() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.runtime.set(turnState: "running")
+        await #expect(throws: RuntimeSwitchError.midTurn(name: "switchy", why: "a turn is running")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        #expect(f.runtime.recorded == ["status"])
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.managed.isEmpty)
+
+        f.runtime.set(turnState: "idle", pending: ["req-1", "req-2"])
+        await #expect(throws: RuntimeSwitchError.midTurn(name: "switchy", why: "it is waiting on 2 requests")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        #expect(f.current.agentRuntime == .sdk)
+    }
+
+    @Test func forceInterruptsTheTurnBeforeTheStop() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.runtime.set(turnState: "running")
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal, force: true)
+        #expect(result.changed)
+        #expect(f.runtime.recorded == ["status", "interrupt", "stop flipped"])
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.managed.count == 1)
+    }
+
+    @Test func forceOnAnIdleSessionDoesNotInterrupt() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        _ = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal, force: true)
+        #expect(f.runtime.recorded == ["status", "stop flipped"])
+    }
+
+    @Test func aStopThatFailsChangesNothing() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.runtime.failStop("the runner didn't answer")
+        await #expect(throws: RuntimeSwitchError.stopFailed("the runner didn't answer")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.current.resumeByID == false)
+        #expect(f.managed.isEmpty)
+    }
+
+    @Test func noTerminalAfterTheStopSaysToRelaunch() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.host.tmuxUp = false
+        do {
+            _ = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+            Issue.record("expected an error")
+        } catch let error as RuntimeSwitchError {
+            guard case .terminalUnavailable = error else { Issue.record("\(error)"); return }
+            #expect(error.localizedDescription.contains("crow relaunch-agent --session \(f.session.id.uuidString)"))
+        }
+        // The runner is stopped and the session is ready for `relaunch-agent`.
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.resumeByID)
+        #expect(f.managed.isEmpty)
+        #expect(f.appState.autoLaunchTerminals.isEmpty)
+        #expect(f.appState.terminalReadiness.isEmpty)
+    }
+
+    // MARK: - Terminal → SDK
+
+    @Test func terminalToSDKClosesTheAgentPanesKeepsShellsAndStartsTheRunner() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        let (agent, shell) = addTerminals(f, panePID: 100)
+        f.world.add(100, exitsAt: 0.3)
+        f.world.add(101, parent: 100, exitsAt: 0.5)
+        f.appState.pendingLaunchCommands[agent.id] = "claude"
+        f.appState.remoteControlActiveTerminals.insert(agent.id)
+        let hook = f.appState.hookState(for: f.session.id)
+        hook.activityState = .done
+
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+
+        #expect(result == RuntimeSwitchResult(
+            sessionID: f.session.id, runtime: .sdk, conversationID: "conv-1", changed: true))
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.current.harnessConversationID == "conv-1")
+        #expect(f.current.resumeByID)
+        #expect(f.stored?.agentRuntime == .sdk)
+        #expect(f.host.destroyed == [agent.id])
+        #expect(f.terminals.map(\.id) == [shell.id])
+        #expect(f.appState.activeTerminalID[f.session.id] == shell.id)
+        #expect(f.store.data.terminals.map(\.id) == [shell.id])
+        #expect(f.appState.terminalReadiness[agent.id] == nil)
+        #expect(f.appState.pendingLaunchCommands[agent.id] == nil)
+        #expect(!f.appState.remoteControlActiveTerminals.contains(agent.id))
+        #expect(f.runtime.recorded == ["start"])
+        #expect(hook.activityState == .idle)
+        #expect(f.world.killed.isEmpty)
+    }
+
+    /// The runner starts only once every process from the closed pane is gone.
+    @Test func theRunnerStartsOnlyAfterTheTerminalAgentExited() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        addTerminals(f, panePID: 200)
+        f.world.add(200, exitsAt: 1.0)              // the pane's shell
+        f.world.add(201, parent: 200, exitsAt: 3.0) // claude
+        f.world.add(202, parent: 201, exitsAt: 2.5) // one of its tools
+        let world = f.world
+        nonisolated(unsafe) var seen: (time: TimeInterval, alive: Bool)?
+        f.runtime.onStart = { seen = (world.time, world.anyAlive([200, 201, 202])) }
+
+        _ = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+
+        let atStart = try #require(seen)
+        #expect(atStart.alive == false)
+        #expect(atStart.time >= 3.0)
+        #expect(atStart.time < 3.5)
+        #expect(f.world.killed.isEmpty)
+        #expect(f.log.all == ["destroy Claude Code", "start"])
+    }
+
+    @Test func aProcessThatOutlivesTheWaitIsKilledBeforeTheRunnerStarts() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        addTerminals(f, panePID: 300)
+        f.world.add(300, exitsAt: 0.2)
+        f.world.add(301, parent: 300, exitsAt: nil) // ignores the hangup
+        let world = f.world
+        nonisolated(unsafe) var seen: (time: TimeInterval, alive: Bool)?
+        f.runtime.onStart = { seen = (world.time, world.anyAlive([300, 301])) }
+
+        _ = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+
+        #expect(f.world.killed.map(\.pid) == [301])
+        #expect(f.world.killed.map(\.signal) == [SIGKILL])
+        let atStart = try #require(seen)
+        #expect(atStart.alive == false)
+        #expect(atStart.time >= 7.99)
+        #expect(f.log.all == ["destroy Claude Code", "kill 301", "start"])
+    }
+
+    /// A pid the kernel hands to another process after ours exited is
+    /// neither waited for nor signalled.
+    @Test func aReusedPidIsNeitherWaitedForNorKilled() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        addTerminals(f, panePID: 400)
+        f.world.add(400, exitsAt: 0.1)
+        f.world.add(401, parent: 400, started: 4010, exitsAt: 0.5, reusedBy: (at: 0.5, started: 9999))
+        let world = f.world
+        nonisolated(unsafe) var startedAt: TimeInterval?
+        f.runtime.onStart = { startedAt = world.time }
+
+        _ = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+
+        #expect(f.world.killed.isEmpty)
+        #expect(f.world.startTime(401) == 9999)
+        let at = try #require(startedAt)
+        #expect(at >= 0.5)
+        #expect(at < 1.0)
+    }
+
+    @Test func aRunnerThatFailsToStartLeavesTheSessionOnItsTerminal() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        let (agent, shell) = addTerminals(f, panePID: nil)
+        f.runtime.failStart("The SDK runtime can't run on this host.")
+
+        await #expect(throws: RuntimeSwitchError.startFailed("The SDK runtime can't run on this host.")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        // Never with no agent: a fresh managed terminal resumes the same conversation.
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.resumeByID)
+        #expect(f.current.harnessConversationID == "conv-1")
+        #expect(f.stored?.agentRuntime == .terminal)
+        #expect(f.managed.count == 1)
+        #expect(f.managed.first?.id != agent.id)
+        #expect(f.terminals.contains { $0.id == shell.id })
+        #expect(f.appState.autoLaunchTerminals.contains(f.managed[0].id))
+        #expect(f.log.all == ["destroy Claude Code", "start", "open"])
+    }
+
+    @Test func aRunnerThatFailsAndNoTerminalSaysToRelaunch() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        addTerminals(f)
+        f.runtime.failStart("no node")
+        f.host.tmuxUp = false
+        do {
+            _ = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+            Issue.record("expected an error")
+        } catch let error as RuntimeSwitchError {
+            guard case .terminalUnavailable = error else { Issue.record("\(error)"); return }
+            #expect(error.localizedDescription.contains("no node"))
+            #expect(error.localizedDescription.contains("crow relaunch-agent"))
+        }
+        #expect(f.current.agentRuntime == .terminal)
+    }
+
+    @Test func midTurnTerminalSessionIsRefusedWithoutForce() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        let (agent, _) = addTerminals(f, panePID: 500)
+        f.world.add(500, exitsAt: 0.1)
+        let hook = f.appState.hookState(for: f.session.id)
+
+        hook.activityState = .working
+        await #expect(throws: RuntimeSwitchError.midTurn(name: "switchy", why: "its agent is working")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        hook.activityState = .waiting
+        hook.pendingNotification = HookNotification(message: "Allow?", notificationType: "permission_prompt")
+        await #expect(throws: RuntimeSwitchError.midTurn(name: "switchy", why: "its agent is waiting for an answer")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        hook.activityState = .idle
+        hook.pendingNotification = nil
+        f.appState.terminalReadiness[agent.id] = .shellReady
+        await #expect(throws: RuntimeSwitchError.midTurn(name: "switchy", why: "its agent is starting")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        #expect(f.host.destroyed.isEmpty)
+        #expect(f.runtime.recorded.isEmpty)
+        #expect(f.current.agentRuntime == .terminal)
+
+        // --force switches anyway.
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk, force: true)
+        #expect(result.changed)
+        #expect(f.host.destroyed == [agent.id])
+        #expect(f.current.agentRuntime == .sdk)
+    }
+
+    // MARK: - Refusals
+
+    @Test func toSDKIsRefusedWhileTheFlagIsOff() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        addTerminals(f)
+        f.host.flag = false
+        await #expect(throws: RuntimeSwitchError.flagOff) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        #expect(f.host.destroyed.isEmpty)
+        #expect(f.runtime.recorded.isEmpty)
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.resumeByID == false)
+    }
+
+    @Test func toTerminalStillWorksWhileTheFlagIsOff() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.host.flag = false
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        #expect(result.changed)
+    }
+
+    @Test func nonWorkAndNonClaudeSessionsAreRefused() async throws {
+        let review = fixture(runtime: .terminal, kind: .review)
+        defer { cleanUp(review) }
+        await #expect(throws: RuntimeSwitchError.notWorkSession(name: "switchy", kind: "review")) {
+            try await review.service.setRuntime(sessionID: review.session.id, to: .sdk)
+        }
+        let cursor = fixture(runtime: .terminal, agent: .cursor)
+        defer { cleanUp(cursor) }
+        await #expect(throws: RuntimeSwitchError.notClaude(name: "switchy", agent: "cursor")) {
+            try await cursor.service.setRuntime(sessionID: cursor.session.id, to: .sdk)
+        }
+        #expect(review.current.agentRuntime == .terminal)
+        #expect(cursor.current.agentRuntime == .terminal)
+    }
+
+    @Test func aSessionWithNoConversationOrTranscriptIsRefused() async throws {
+        let none = fixture(runtime: .sdk, conversation: nil)
+        defer { cleanUp(none) }
+        await #expect(throws: RuntimeSwitchError.noConversation(name: "switchy")) {
+            try await none.service.setRuntime(sessionID: none.session.id, to: .terminal)
+        }
+        #expect(none.runtime.recorded.isEmpty)
+
+        let missing = fixture(runtime: .terminal, conversation: "conv-gone")
+        defer { cleanUp(missing) }
+        addTerminals(missing)
+        await #expect(throws: RuntimeSwitchError.noTranscript(name: "switchy", conversationID: "conv-gone")) {
+            try await missing.service.setRuntime(sessionID: missing.session.id, to: .sdk)
+        }
+        #expect(missing.host.destroyed.isEmpty)
+        #expect(missing.current.agentRuntime == .terminal)
+    }
+
+    @Test func closedSessionsAndUnknownSessionsAreRefused() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        f.appState.sessions[0].status = .completed
+        await #expect(throws: RuntimeSwitchError.sessionClosed(name: "switchy", status: "completed")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        await #expect(throws: RuntimeSwitchError.sessionNotFound) {
+            try await f.service.setRuntime(sessionID: UUID(), to: .sdk)
+        }
+    }
+
+    @Test func noRuntimeSupervisorIsRefused() async throws {
+        let f = fixture(runtime: .sdk, withRuntime: false)
+        defer { cleanUp(f) }
+        await #expect(throws: RuntimeSwitchError.runtimeUnavailable) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        #expect(f.current.agentRuntime == .sdk)
+    }
+
+    @Test func theMidTurnRefusalNamesForceForTheWebRetry() {
+        let message = RuntimeSwitchError.midTurn(name: "s", why: "a turn is running").localizedDescription
+        #expect(message.contains("mid-turn"))
+        #expect(message.contains("--force"))
+    }
+
+    // MARK: - Crash-loop fallback (#1618)
+
+    @Test func theFallbackEndsWithOneManagedTerminalResumingById() async throws {
+        let f = fixture(runtime: .sdk, mode: "plan")
+        defer { cleanUp(f) }
+        // The supervisor already stopped the runner and calls the fallback.
+        f.service.fallBackToTerminalRuntime(sessionID: f.session.id)
+        // A second call (or a switch's rollback landing too) opens nothing more.
+        f.service.fallBackToTerminalRuntime(sessionID: f.session.id)
+
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.resumeByID)
+        #expect(f.stored?.resumeByID == true)
+        #expect(f.managed.count == 1)
+        let terminal = try #require(f.managed.first)
+        #expect(f.appState.autoLaunchTerminals.contains(terminal.id))
+        let launch = try #require(ClaudeCodeAgent().autoLaunchCommand(
+            session: f.current, worktreePath: "/wt", remoteControlEnabled: false,
+            autoPermissionMode: false, telemetryPort: nil))
+        #expect(launch.contains("--resume 'conv-1' --permission-mode plan"))
+        #expect(!launch.contains("--continue"))
+        #expect(f.runtime.recorded.isEmpty)
+    }
+
+    @Test func theFallbackOfAClosedSessionOpensNothing() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.appState.sessions[0].status = .archived
+        f.service.fallBackToTerminalRuntime(sessionID: f.session.id)
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.managed.isEmpty)
+    }
+
+    // MARK: - handoff-agent on an SDK session
+
+    @Test func leavingTheSDKForAHandoffStopsTheRunnerAndOpensNoTerminal() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.runtime.set(turnState: "running")
+        try await f.service.runtimeSwitch.leaveSDKForHandoff(sessionID: f.session.id)
+        #expect(f.runtime.recorded == ["status", "interrupt", "stop flipped"])
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.resumeByID)
+        #expect(f.managed.isEmpty)
+    }
+
+    // MARK: - Flag off
+
+    @Test func flagOffMovesAnIdleSessionNowAndABusyOneWhenItsTurnEnds() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.host.flag = false
+        f.runtime.set(turnState: "running")
+
+        await f.service.reconcileSDKRuntimeFlag()
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.service.runtimeSwitch.waitingForIdle == [f.session.id])
+        #expect(!f.runtime.recorded.contains { $0.hasPrefix("stop") })
+
+        // A status change while still busy: still waiting.
+        await f.service.agentRunnerStatusChanged(sessionID: f.session.id)
+        #expect(f.current.agentRuntime == .sdk)
+
+        // The turn ends.
+        f.runtime.set(turnState: "idle")
+        await f.service.agentRunnerStatusChanged(sessionID: f.session.id)
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.resumeByID)
+        #expect(f.managed.count == 1)
+        #expect(f.service.runtimeSwitch.waitingForIdle.isEmpty)
+        #expect(f.runtime.recorded.contains("stop flipped"))
+        #expect(!f.runtime.recorded.contains("interrupt"))
+    }
+
+    @Test func flagOffMovesAnIdleSessionAtOnce() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.host.flag = false
+        await f.service.reconcileSDKRuntimeFlag()
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.managed.count == 1)
+        #expect(f.service.runtimeSwitch.waitingForIdle.isEmpty)
+    }
+
+    @Test func flagOnLeavesSDKSessionsAlone() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        await f.service.reconcileSDKRuntimeFlag()
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.runtime.recorded.isEmpty)
+    }
+
+    @Test func flagOffWithNothingToResumeStopsAndMovesWithoutATerminal() async throws {
+        let f = fixture(runtime: .sdk, conversation: nil)
+        defer { cleanUp(f) }
+        f.host.flag = false
+        await f.service.reconcileSDKRuntimeFlag()
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.managed.isEmpty)
+        #expect(f.runtime.recorded.contains("stop flipped"))
+    }
+
+    @Test func flagTurnedBackOnStopsWaiting() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.host.flag = false
+        f.runtime.set(turnState: "running")
+        await f.service.reconcileSDKRuntimeFlag()
+        #expect(f.service.runtimeSwitch.waitingForIdle == [f.session.id])
+        f.host.flag = true
+        f.runtime.set(turnState: "idle")
+        await f.service.agentRunnerStatusChanged(sessionID: f.session.id)
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.service.runtimeSwitch.waitingForIdle.isEmpty)
+    }
+
+    // MARK: - Shared lists
+
+    @Test func resumablePermissionModesMatchTheSDKRuntimes() {
+        #expect(ClaudeLaunchArgs.resumablePermissionModes == AgentRuntimePermissionMode.all)
+    }
+}

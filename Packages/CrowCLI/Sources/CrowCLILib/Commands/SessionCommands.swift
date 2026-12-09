@@ -400,3 +400,43 @@ public struct HandoffAgent: ParsableCommand {
         printJSON(result)
     }
 }
+
+/// Move a work session's conversation between the terminal and the SDK
+/// runtime (crow#1624). The conversation id never changes: the new runtime
+/// resumes it by id once the old one has stopped.
+public struct SetRuntime: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "set-runtime",
+        abstract: "Switch a work session between the terminal and the SDK runtime, keeping its conversation",
+        discussion: """
+        Stops the session's agent on one runtime and resumes the same conversation by id on \
+        the other. Refused (and nothing changes) for a session mid-turn unless --force is \
+        given, for sessions that aren't Claude Code work sessions, for a session with no \
+        conversation to resume, and for sdk while the SDK runtime flag is off. Switching to \
+        the runtime the session already uses prints changed:false.
+        """
+    )
+    @Option(name: .long, help: "Session UUID") var session: String
+    @Argument(help: "Target runtime: terminal or sdk") var runtime: String
+    @Flag(name: .long, help: "Switch even mid-turn: an SDK turn is interrupted, a terminal agent is closed")
+    var force: Bool = false
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(session, label: "session UUID")
+        guard ["terminal", "sdk"].contains(runtime) else {
+            throw ValidationError("runtime must be terminal or sdk (got '\(runtime)')")
+        }
+    }
+
+    public func run() throws {
+        var params: [String: JSONValue] = [
+            "session_id": .string(session),
+            "runtime": .string(runtime),
+        ]
+        if force { params["force"] = .bool(true) }
+        let result = try rpc("set-runtime", params: params)
+        printJSON(result)
+    }
+}

@@ -1,0 +1,583 @@
+#if canImport(Glibc)
+import Glibc
+#else
+import Darwin
+#endif
+import CrowClaude
+import CrowCore
+import CrowIPC
+import CrowPersistence
+import Foundation
+
+// Switch a work session between the terminal and the SDK runtime without
+// losing its conversation (crow#1624, part of the SDK runtime epic #1612).
+//
+// The switch is the handoff's teardown and relaunch (`AgentHandoffController`)
+// with the conversation kept: the old runtime stops, then the new one resumes
+// the same conversation by id. Only one agent ever runs for the session: the
+// SDK runner's `stop` returns once no process holds the transcript, and a
+// terminal agent's processes are waited out (then killed) before the runner
+// starts. Every switch sets `Session.resumeByID`, so a later terminal launch
+// resumes by id rather than with `--continue`, which skips SDK-written
+// conversations.
+//
+// Reached from `crow set-runtime` (the `set-runtime` RPC), the web header pill
+// and row menu, `handoff-agent` on an SDK session, the SDK runner's
+// crash-loop fallback, and the reconciler that moves SDK sessions back to the
+// terminal when the global flag is turned off.
+
+/// Why a runtime switch was refused or failed. A refusal changes nothing.
+public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded {
+    case sessionNotFound
+    /// The target is `sdk` and the global SDK runtime flag is off.
+    case flagOff
+    case notWorkSession(name: String, kind: String)
+    case notClaude(name: String, agent: String)
+    /// A completed or archived session can't start on the SDK runtime.
+    case sessionClosed(name: String, status: String)
+    case noWorktree(name: String)
+    case noConversation(name: String)
+    case noTranscript(name: String, conversationID: String)
+    /// The agent is mid-turn and `force` wasn't given.
+    case midTurn(name: String, why: String)
+    case inProgress(name: String)
+    /// No SDK runtime supervisor on this host.
+    case runtimeUnavailable
+    case stopFailed(String)
+    /// The SDK runtime didn't start; the session is back on its terminal,
+    /// resuming the same conversation.
+    case startFailed(String)
+    /// No terminal could be opened for the session.
+    case terminalUnavailable(sessionID: UUID, why: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .sessionNotFound:
+            "Session not found."
+        case .flagOff:
+            "The SDK runtime is off. Turn it on in Settings → General, or with crow agents set --sdk-runtime true."
+        case .notWorkSession(let name, let kind):
+            "Only work sessions switch runtimes in this release; \(name) is a \(kind) session."
+        case .notClaude(let name, let agent):
+            "The SDK runtime runs Claude Code only; \(name) uses \(agent)."
+        case .sessionClosed(let name, let status):
+            "\(name) is \(status), so it can't start on the SDK runtime."
+        case .noWorktree(let name):
+            "\(name) has no worktree to run its agent in."
+        case .noConversation(let name):
+            "\(name) has no conversation yet, so there is nothing to resume on the other runtime. Let its agent start first."
+        case .noTranscript(let name, let id):
+            "Crow can't find the transcript of \(name)'s conversation \(id), so it can't resume it on the other runtime."
+        case .midTurn(let name, let why):
+            // The web pill matches "mid-turn" to offer "Switch anyway".
+            "\(name) is mid-turn (\(why)). Wait for the turn to end, or switch anyway with --force."
+        case .inProgress(let name):
+            "\(name) is already switching runtimes."
+        case .runtimeUnavailable:
+            "This host has no SDK runtime: runtime switches run in crowd."
+        case .stopFailed(let why):
+            "The SDK runtime didn't stop: \(why)"
+        case .startFailed(let why):
+            "The SDK runtime didn't start: \(why) The session stays on the terminal runtime and resumes its conversation there."
+        case .terminalUnavailable(let id, let why):
+            "\(why) Crow couldn't open a terminal for the session either: run crow relaunch-agent --session \(id.uuidString)."
+        }
+    }
+
+    public var rpcErrorCode: Int {
+        self == .sessionNotFound ? RPCErrorCode.invalidParams : RPCErrorCode.applicationError
+    }
+}
+
+/// What a switch did: the `set-runtime` RPC's result.
+public struct RuntimeSwitchResult: Sendable, Equatable {
+    public var sessionID: UUID
+    public var runtime: AgentRuntime
+    public var conversationID: String?
+    /// False when the session was already on the target runtime.
+    public var changed: Bool
+    /// The managed terminal the switch opened (to the terminal runtime).
+    public var terminalID: UUID?
+
+    public var json: [String: JSONValue] {
+        var out: [String: JSONValue] = [
+            "session_id": .string(sessionID.uuidString),
+            "agent_runtime": .string(runtime.rawValue),
+            "conversation_id": conversationID.map { .string($0) } ?? .null,
+            "changed": .bool(changed),
+        ]
+        if let terminalID { out["terminal_id"] = .string(terminalID.uuidString) }
+        return out
+    }
+}
+
+@MainActor
+final class RuntimeSwitchController {
+    /// What the switch reads from and does to the host. Tests replace it, so
+    /// a switch never reads live config, transcripts, tmux or processes
+    /// (ADR 0012).
+    struct Ports {
+        /// `AppConfig.sdkRuntime.enabled`.
+        var sdkRuntimeEnabled: @MainActor () -> Bool
+        /// The conversation's transcript is on disk for this worktree.
+        var transcriptExists: @MainActor (_ conversationID: String, _ cwd: String) -> Bool
+        /// The shell pid in a terminal's pane.
+        var panePID: @MainActor (SessionTerminal) -> Int32?
+        var destroyTerminal: @MainActor (SessionTerminal) -> Void
+        /// Every pane's foreground command, for `agent_state`.
+        var paneCommands: @MainActor () -> [UUID: String]?
+        var processes: any AgentProcessTable
+        var now: @Sendable () -> Date
+        var sleep: @Sendable (Duration) async -> Void
+
+        static var live: Ports {
+            Ports(
+                sdkRuntimeEnabled: {
+                    ConfigStore.loadDevRoot().flatMap { ConfigStore.loadConfig(devRoot: $0) }?.sdkRuntime.enabled ?? false
+                },
+                transcriptExists: { id, cwd in
+                    HarnessTranscriptLocator.path(kind: .claudeCode, conversationID: id, cwd: cwd) != nil
+                },
+                panePID: { TerminalRouter.panePID($0) },
+                destroyTerminal: { TerminalRouter.destroy($0) },
+                paneCommands: { TerminalRouter.paneCurrentCommands() },
+                processes: LiveAgentProcessTable(),
+                now: { Date() },
+                sleep: { try? await Task.sleep(for: $0) })
+        }
+    }
+
+    struct Timing {
+        /// How long a terminal agent gets to exit after its window closes,
+        /// the same budget the SDK runner's stop gives `claude`.
+        var exitWait: TimeInterval = 8
+        /// After SIGKILL, how long to wait for the kernel to finish.
+        var killWait: TimeInterval = 2
+        var poll: Duration = .milliseconds(100)
+    }
+
+    unowned let owner: SessionService
+    var ports: Ports = .live
+    var timing = Timing()
+    private var appState: AppState { owner.appState }
+    private var store: JSONStore { owner.store }
+
+    /// Sessions a switch is running for. A second switch is refused.
+    private var switching: Set<UUID> = []
+    /// SDK sessions the flag-off reconciler waits on: busy when it last
+    /// looked, checked again on each runner status change.
+    private(set) var waitingForIdle: Set<UUID> = []
+
+    init(owner: SessionService) { self.owner = owner }
+
+    // MARK: - Switch
+
+    func setRuntime(sessionID: UUID, to target: AgentRuntime, force: Bool) async throws -> RuntimeSwitchResult {
+        guard let session = session(sessionID) else { throw RuntimeSwitchError.sessionNotFound }
+        if session.agentRuntime == target {
+            return RuntimeSwitchResult(
+                sessionID: sessionID, runtime: target, conversationID: session.harnessConversationID, changed: false)
+        }
+        guard switching.insert(sessionID).inserted else { throw RuntimeSwitchError.inProgress(name: session.name) }
+        defer { switching.remove(sessionID) }
+
+        let conversation = try checkSwitch(session, to: target)
+        let busy = await midTurn(session)
+        if let busy, !force { throw RuntimeSwitchError.midTurn(name: session.name, why: busy) }
+        // The await above let other work run: start from the session as it is now.
+        guard let current = self.session(sessionID) else { throw RuntimeSwitchError.sessionNotFound }
+        guard current.agentRuntime != target else {
+            return RuntimeSwitchResult(
+                sessionID: sessionID, runtime: target, conversationID: current.harnessConversationID, changed: false)
+        }
+        let result: RuntimeSwitchResult
+        switch target {
+        case .terminal:
+            result = try await sdkToTerminal(current, conversationID: conversation, interrupt: busy != nil)
+        case .sdk:
+            result = try await terminalToSDK(current, conversationID: conversation)
+        }
+        CrowLog.info("[CrowTelemetry runtime:switch] session=\(sessionID.uuidString) to=\(target.rawValue) "
+            + "conversation=\(conversation) force=\(force) terminal=\(result.terminalID?.uuidString ?? "-")")
+        return result
+    }
+
+    /// The refusals, in order. Returns the conversation to resume.
+    private func checkSwitch(_ session: Session, to target: AgentRuntime) throws -> String {
+        if target == .sdk, !ports.sdkRuntimeEnabled() { throw RuntimeSwitchError.flagOff }
+        guard session.kind == .work else {
+            throw RuntimeSwitchError.notWorkSession(name: session.name, kind: session.kind.rawValue)
+        }
+        guard session.agentKind == .claudeCode else {
+            throw RuntimeSwitchError.notClaude(name: session.name, agent: session.agentKind.rawValue)
+        }
+        if target == .sdk, session.status == .completed || session.status == .archived {
+            throw RuntimeSwitchError.sessionClosed(name: session.name, status: session.status.rawValue)
+        }
+        guard let worktree = appState.primaryWorktree(for: session.id) else {
+            throw RuntimeSwitchError.noWorktree(name: session.name)
+        }
+        guard let conversation = HarnessConversationID.sanitize(session.harnessConversationID, rejecting: session.id) else {
+            throw RuntimeSwitchError.noConversation(name: session.name)
+        }
+        guard ports.transcriptExists(conversation, worktree.worktreePath) else {
+            throw RuntimeSwitchError.noTranscript(name: session.name, conversationID: conversation)
+        }
+        return conversation
+    }
+
+    /// Why the session's agent is mid-turn, or nil when it isn't. An SDK
+    /// session is mid-turn while a run is active or a request is pending; a
+    /// terminal one while its hooks say working, waiting with a prompt open,
+    /// or its `agent_state` is `starting`.
+    private func midTurn(_ session: Session) async -> String? {
+        switch session.agentRuntime {
+        case .sdk:
+            return await sdkBusy(session.id)
+        case .terminal:
+            let hook = appState.existingHookState(for: session.id)
+            if hook?.activityState == .working { return "its agent is working" }
+            if hook?.activityState == .waiting, hook?.pendingNotification != nil {
+                return "its agent is waiting for an answer"
+            }
+            let state = AgentReadiness.state(
+                AgentStateReport.inputs(for: session, appState: appState, paneCommands: ports.paneCommands()),
+                now: ports.now())
+            return state == .starting ? "its agent is starting" : nil
+        }
+    }
+
+    private func sdkBusy(_ id: UUID) async -> String? {
+        guard let runtime = owner.agentRuntime else { return nil }
+        let info = await runtime.status(session: id)
+        if info.turnState == "running" { return "a turn is running" }
+        if !info.pendingRequests.isEmpty {
+            let n = info.pendingRequests.count
+            return "it is waiting on \(n) request\(n == 1 ? "" : "s")"
+        }
+        return nil
+    }
+
+    // MARK: SDK → terminal
+
+    private func sdkToTerminal(_ session: Session, conversationID: String, interrupt: Bool) async throws -> RuntimeSwitchResult {
+        guard let runtime = owner.agentRuntime else { throw RuntimeSwitchError.runtimeUnavailable }
+        try await stopSDK(session.id, runtime: runtime, interrupt: interrupt)
+        let terminalID = try finishOnTerminal(session.id, openTerminal: true)
+        return RuntimeSwitchResult(
+            sessionID: session.id, runtime: .terminal, conversationID: conversationID, changed: true,
+            terminalID: terminalID)
+    }
+
+    /// Interrupt the turn when asked, then stop the runner. `stop` returns
+    /// once no process holds the transcript (it waits up to 8 s, then kills
+    /// the group), so the terminal can resume it.
+    private func stopSDK(_ id: UUID, runtime: any AgentRuntimeControl, interrupt: Bool) async throws {
+        if interrupt {
+            // Best effort: the stop below ends the turn regardless.
+            try? await runtime.interrupt(session: id, commandID: "switch-\(UUID().uuidString.lowercased())")
+        }
+        do {
+            try await runtime.stop(session: id, reason: "flipped")
+        } catch {
+            throw RuntimeSwitchError.stopFailed(error.localizedDescription)
+        }
+    }
+
+    /// The terminal half every SDK-to-terminal path shares (the switch, its
+    /// rollback, `handoff-agent` and the crash-loop fallback): the terminal
+    /// runtime, resume by id, the permission mode the conversation ran in,
+    /// fresh hook state, and a managed terminal whose launch
+    /// (`ClaudeCodeAgent.autoLaunchCommand`) resumes the conversation by id.
+    /// Returns the terminal's id, nil when `openTerminal` is false.
+    @discardableResult
+    func finishOnTerminal(_ id: UUID, openTerminal: Bool) throws -> UUID? {
+        guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else {
+            throw RuntimeSwitchError.sessionNotFound
+        }
+        var session = appState.sessions[idx]
+        session.agentRuntime = .terminal
+        session.resumeByID = true
+        if session.agentPermissionMode == nil {
+            session.agentPermissionMode = AgentRuntimePermissionMode.initial(
+                for: session.kind, coderViewAutoPermissionMode: appState.coderViewAutoPermissionMode)
+        }
+        session.updatedAt = ports.now()
+        appState.sessions[idx] = session
+        persistRuntime(session)
+        appState.resetHookStateForAgentRelaunch(sessionID: id)
+        guard openTerminal else { return nil }
+        return try openManagedTerminal(id)
+    }
+
+    /// A managed agent terminal for the session, launched by `launchAgent`
+    /// once its shell is ready (the restored-terminal path, so the command
+    /// carries the env prefix, gateway env and remote-control args). One per
+    /// session: a managed terminal that is already there is kept.
+    private func openManagedTerminal(_ id: UUID) throws -> UUID {
+        if let existing = appState.terminals(for: id).first(where: \.isManaged) { return existing.id }
+        guard let session = session(id), appState.isReadyToLaunchAgent(session),
+              let worktree = appState.primaryWorktree(for: id), !worktree.worktreePath.isEmpty else {
+            throw RuntimeSwitchError.terminalUnavailable(sessionID: id, why: "The session has no worktree with a branch to open a terminal in.")
+        }
+        let raw = SessionTerminal(
+            sessionID: id, name: session.agentKind.displayName, cwd: worktree.worktreePath,
+            command: nil, isManaged: true)
+        // Seeded before register, as `relaunch-agent` does: `.shellReady`
+        // must find both or `launchAgent` does nothing.
+        appState.terminalReadiness[raw.id] = .uninitialized
+        appState.autoLaunchTerminals.insert(raw.id)
+        let prepared = owner.prepareTerminal(raw, trackReadiness: true)
+        guard prepared.tmuxBinding != nil else {
+            appState.terminalReadiness.removeValue(forKey: raw.id)
+            appState.autoLaunchTerminals.remove(raw.id)
+            throw RuntimeSwitchError.terminalUnavailable(sessionID: id, why: "tmux didn't open a window for the session.")
+        }
+        appState.terminals[id, default: []].append(prepared)
+        appState.activeTerminalID[id] = prepared.id
+        store.mutate { data in data.terminals.append(prepared) }
+        return prepared.id
+    }
+
+    // MARK: Terminal → SDK
+
+    private func terminalToSDK(_ session: Session, conversationID: String) async throws -> RuntimeSwitchResult {
+        guard let runtime = owner.agentRuntime else { throw RuntimeSwitchError.runtimeUnavailable }
+        let id = session.id
+        // What runs in the agent panes, read before the windows close.
+        var watched: [(pid: Int32, started: UInt64)] = []
+        for terminal in appState.terminals(for: id) where terminal.isManaged {
+            guard let pane = ports.panePID(terminal) else { continue }
+            for pid in [pane] + ports.processes.descendants(of: pane) {
+                if let started = ports.processes.startTime(pid) { watched.append((pid, started)) }
+            }
+        }
+        tearDownManagedTerminals(id)
+        await waitForExit(watched, session: id)
+
+        guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else {
+            throw RuntimeSwitchError.sessionNotFound
+        }
+        appState.sessions[idx].agentRuntime = .sdk
+        appState.sessions[idx].resumeByID = true
+        appState.sessions[idx].updatedAt = ports.now()
+        persistRuntime(appState.sessions[idx])
+        appState.resetHookStateForAgentRelaunch(sessionID: id)
+
+        do {
+            // Resumes by the session's conversation id, never `continue`.
+            _ = try await runtime.start(session: id)
+        } catch {
+            let why = error.localizedDescription
+            CrowLog.info("[RuntimeSwitch] session \(id.uuidString): the SDK runtime didn't start (\(why)); back to the terminal")
+            do {
+                try finishOnTerminal(id, openTerminal: true)
+            } catch RuntimeSwitchError.terminalUnavailable(_, let terminalWhy) {
+                throw RuntimeSwitchError.terminalUnavailable(
+                    sessionID: id, why: "The SDK runtime didn't start: \(why) \(terminalWhy)")
+            }
+            throw RuntimeSwitchError.startFailed(why)
+        }
+        return RuntimeSwitchResult(sessionID: id, runtime: .sdk, conversationID: conversationID, changed: true)
+    }
+
+    /// Close the managed agent terminals and keep the Shell tabs, as the
+    /// handoff does.
+    private func tearDownManagedTerminals(_ id: UUID) {
+        let existing = appState.terminals(for: id)
+        let managed = existing.filter(\.isManaged)
+        guard !managed.isEmpty else { return }
+        let unmanaged = existing.filter { !$0.isManaged }
+        for terminal in managed {
+            appState.terminalReadiness.removeValue(forKey: terminal.id)
+            appState.autoLaunchTerminals.remove(terminal.id)
+            appState.pendingLaunchCommands.removeValue(forKey: terminal.id)
+            appState.remoteControlActiveTerminals.remove(terminal.id)
+            appState.agentExitedTerminals.removeValue(forKey: terminal.id)
+            ports.destroyTerminal(terminal)
+        }
+        appState.terminals[id] = unmanaged
+        if let active = appState.activeTerminalID[id], managed.contains(where: { $0.id == active }) {
+            appState.activeTerminalID[id] = unmanaged.first?.id
+        }
+        store.mutate { data in
+            data.terminals.removeAll { $0.sessionID == id && $0.isManaged }
+        }
+    }
+
+    /// Wait for the processes that ran in the closed panes to exit, up to
+    /// `exitWait`, then SIGKILL what is left and wait for it to go. Processes
+    /// are matched by pid and start time, so a reused pid is never signalled.
+    private func waitForExit(_ watched: [(pid: Int32, started: UInt64)], session: UUID) async {
+        let processes = ports.processes
+        let alive = { (p: (pid: Int32, started: UInt64)) in processes.startTime(p.pid) == p.started }
+        let deadline = ports.now().addingTimeInterval(timing.exitWait)
+        while watched.contains(where: alive), ports.now() < deadline {
+            await ports.sleep(timing.poll)
+        }
+        let left = watched.filter(alive)
+        guard !left.isEmpty else { return }
+        CrowLog.info("[RuntimeSwitch] session \(session.uuidString): \(left.count) process(es) outlived the terminal; "
+            + "killing \(left.map { String($0.pid) }.joined(separator: ","))")
+        for p in left { processes.kill(p.pid, signal: SIGKILL) }
+        let killed = ports.now().addingTimeInterval(timing.killWait)
+        while left.contains(where: alive), ports.now() < killed {
+            await ports.sleep(timing.poll)
+        }
+    }
+
+    // MARK: - Other paths onto the terminal
+
+    /// `handoff-agent` on an SDK session: stop the runner (interrupting a
+    /// running turn, as a handoff ends a terminal agent mid-turn) and move
+    /// the session to the terminal runtime. The handoff opens the terminal.
+    func leaveSDKForHandoff(sessionID: UUID) async throws {
+        guard let session = session(sessionID), session.agentRuntime == .sdk else { return }
+        guard let runtime = owner.agentRuntime else { throw RuntimeSwitchError.runtimeUnavailable }
+        guard switching.insert(sessionID).inserted else { throw RuntimeSwitchError.inProgress(name: session.name) }
+        defer { switching.remove(sessionID) }
+        let busy = await sdkBusy(sessionID)
+        try await stopSDK(sessionID, runtime: runtime, interrupt: busy != nil)
+        try finishOnTerminal(sessionID, openTerminal: false)
+        CrowLog.info("[CrowTelemetry runtime:switch] session=\(sessionID.uuidString) to=terminal reason=handoff")
+    }
+
+    /// The SDK runner's crash-loop fallback (crow#1618). The supervisor has
+    /// stopped the runner; this brings the session back in tmux on its own,
+    /// resuming the same conversation. A completed or archived session only
+    /// moves runtime: nothing runs it on either.
+    func fallBackToTerminal(sessionID: UUID) {
+        guard let session = session(sessionID) else { return }
+        let open = session.kind == .work && session.status != .completed && session.status != .archived
+        do {
+            let terminal = try finishOnTerminal(sessionID, openTerminal: open)
+            CrowLog.info("[CrowTelemetry runtime:switch] session=\(sessionID.uuidString) to=terminal reason=fallback "
+                + "terminal=\(terminal?.uuidString ?? "-")")
+        } catch {
+            CrowLog.info("[RuntimeSwitch] session \(sessionID.uuidString): fallback to the terminal: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Flag off
+
+    /// While the global SDK runtime flag is off, move every SDK session back
+    /// to the terminal at its next idle moment: now when no run is active and
+    /// no request is pending, otherwise on a later runner status change. Run
+    /// at crowd start and on every config reload.
+    func reconcileSDKRuntimeFlag() async {
+        guard !ports.sdkRuntimeEnabled() else {
+            waitingForIdle.removeAll()
+            return
+        }
+        for id in appState.sessions.filter({ $0.agentRuntime == .sdk }).map(\.id) {
+            await flipBackIfIdle(id)
+        }
+    }
+
+    /// A runner's status changed: a session the reconciler waits on may be idle now.
+    func runnerStatusChanged(sessionID: UUID) async {
+        guard waitingForIdle.contains(sessionID) else { return }
+        guard !ports.sdkRuntimeEnabled() else {
+            waitingForIdle.removeAll()
+            return
+        }
+        await flipBackIfIdle(sessionID)
+    }
+
+    private func flipBackIfIdle(_ id: UUID) async {
+        guard let session = session(id), session.agentRuntime == .sdk else {
+            waitingForIdle.remove(id)
+            return
+        }
+        // Nothing runs a closed session on either runtime: move it, open nothing.
+        if session.status == .completed || session.status == .archived {
+            waitingForIdle.remove(id)
+            await moveToTerminalStopped(id)
+            return
+        }
+        // A switch in flight finishes first; the next status change retries.
+        guard !switching.contains(id) else {
+            waitingForIdle.insert(id)
+            return
+        }
+        if await sdkBusy(id) != nil {
+            waitingForIdle.insert(id)
+            return
+        }
+        waitingForIdle.remove(id)
+        do {
+            _ = try await setRuntime(sessionID: id, to: .terminal, force: false)
+            CrowLog.info("[RuntimeSwitch] session \(id.uuidString): the SDK runtime flag is off; moved to the terminal")
+        } catch RuntimeSwitchError.midTurn {
+            // A turn started in between.
+            waitingForIdle.insert(id)
+        } catch RuntimeSwitchError.inProgress {
+            waitingForIdle.insert(id)
+        } catch RuntimeSwitchError.terminalUnavailable(_, let why) {
+            CrowLog.info("[RuntimeSwitch] session \(id.uuidString): on the terminal runtime with no terminal: \(why)")
+        } catch {
+            // Nothing to resume (no conversation, no transcript, not a Claude
+            // work session): stop what runs and put it on the terminal runtime
+            // without a terminal. `crow relaunch-agent` starts one.
+            CrowLog.info("[RuntimeSwitch] session \(id.uuidString): the SDK runtime flag is off and "
+                + "\(error.localizedDescription) Moving it to the terminal runtime, stopped.")
+            await moveToTerminalStopped(id)
+        }
+    }
+
+    private func moveToTerminalStopped(_ id: UUID) async {
+        guard switching.insert(id).inserted else { return }
+        defer { switching.remove(id) }
+        if let runtime = owner.agentRuntime {
+            do {
+                try await stopSDK(id, runtime: runtime, interrupt: false)
+            } catch {
+                CrowLog.info("[RuntimeSwitch] session \(id.uuidString): \(error.localizedDescription)")
+                return
+            }
+        }
+        guard session(id)?.agentRuntime == .sdk else { return }
+        _ = try? finishOnTerminal(id, openTerminal: false)
+    }
+
+    // MARK: - Helpers
+
+    private func session(_ id: UUID) -> Session? {
+        appState.sessions.first { $0.id == id }
+    }
+
+    private func persistRuntime(_ session: Session) {
+        store.mutate { data in
+            if let i = data.sessions.firstIndex(where: { $0.id == session.id }) {
+                data.sessions[i].agentRuntime = session.agentRuntime
+                data.sessions[i].resumeByID = session.resumeByID
+                data.sessions[i].agentPermissionMode = session.agentPermissionMode
+                data.sessions[i].updatedAt = session.updatedAt
+            }
+        }
+    }
+}
+
+// MARK: - SessionService facades
+
+extension SessionService {
+    /// Switch a work session's runtime, keeping its conversation (crow#1624).
+    public func setRuntime(sessionID: UUID, to runtime: AgentRuntime, force: Bool = false) async throws -> RuntimeSwitchResult {
+        try await runtimeSwitch.setRuntime(sessionID: sessionID, to: runtime, force: force)
+    }
+
+    /// The SDK runner's crash-loop fallback hands the session to the terminal.
+    public func fallBackToTerminalRuntime(sessionID: UUID) {
+        runtimeSwitch.fallBackToTerminal(sessionID: sessionID)
+    }
+
+    /// Move SDK sessions back to the terminal while the global flag is off.
+    public func reconcileSDKRuntimeFlag() async {
+        await runtimeSwitch.reconcileSDKRuntimeFlag()
+    }
+
+    /// A runner's status changed (the flag-off reconciler's retry).
+    public func agentRunnerStatusChanged(sessionID: UUID) async {
+        await runtimeSwitch.runnerStatusChanged(sessionID: sessionID)
+    }
+}

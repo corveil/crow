@@ -26,6 +26,9 @@ function renderHeader(s) {
   badge.style.color = STATUS_COLOR[s.status] || 'var(--text-muted)';
   top.appendChild(badge);
   if (s.is_explore) top.appendChild(el('span', 'explore-badge', 'Exploring'));
+  // Terminal | SDK runtime pill for work sessions (crow#1624, runtime-switch.js).
+  const runtimePill = typeof runtimeSwitchControl === 'function' ? runtimeSwitchControl(s) : null;
+  if (runtimePill) top.appendChild(runtimePill);
   const chatToggle = typeof chatToggleControl === 'function' ? chatToggleControl() : null;
   if (chatToggle) top.appendChild(chatToggle);
   const autoRead = typeof chatAutoReadControl === 'function' ? chatAutoReadControl() : null;

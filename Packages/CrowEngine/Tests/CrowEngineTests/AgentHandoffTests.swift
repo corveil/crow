@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import CrowClaude
 import CrowCore
 import CrowPersistence
 @testable import CrowEngine
@@ -448,5 +449,128 @@ struct AgentHandoffErrorTests {
         #expect(AgentHandoffError.sameAgent.localizedDescription.contains("already"))
         #expect(AgentHandoffError.agentBinaryMissing("cursor").localizedDescription.contains("cursor"))
         #expect(AgentHandoffError.noWorktree.localizedDescription.contains("worktree"))
+    }
+}
+
+/// crow#1624: `handoff-agent` on an SDK session first moves it to the terminal
+/// runtime through the runtime switch's own path, so the SDK runner never
+/// keeps running next to the incoming tmux agent.
+@Suite("handoff-agent on an SDK session (crow#1624)")
+@MainActor
+struct AgentHandoffSDKSessionTests {
+    private final class NoopHookWriter: HookConfigWriter, @unchecked Sendable {
+        func writeHookConfig(worktreePath: String, sessionID: UUID, crowPath: String) throws {}
+        func removeHookConfig(worktreePath: String) {}
+    }
+
+    private struct NoopSignals: StateSignalSource {
+        func transition(
+            for event: AgentHookEvent, currentActivityState: AgentActivityState,
+            currentNotificationType: String?, currentLastTopLevelStopAt: Date?
+        ) -> AgentStateTransition { AgentStateTransition() }
+    }
+
+    /// A test-only agent kind: registering it can't change what any other
+    /// test sees for a real kind.
+    nonisolated static let stubKind = AgentKind(rawValue: "crow-1624-handoff-stub")
+
+    private struct StubTarget: CodingAgent {
+        var kind: AgentKind { AgentHandoffSDKSessionTests.stubKind }
+        var displayName: String { "Stub" }
+        var iconSystemName: String { "sparkles" }
+        var supportsRemoteControl: Bool { false }
+        var launchCommandToken: String { "true" }
+        let hookConfigWriter: any HookConfigWriter = NoopHookWriter()
+        let stateSignalSource: any StateSignalSource = NoopSignals()
+        func findBinary() -> String? { "/usr/bin/true" }
+        func autoLaunchCommand(
+            session: Session, worktreePath: String, remoteControlEnabled: Bool,
+            autoPermissionMode: Bool, telemetryPort: UInt16?
+        ) -> String? { nil }
+        func generatePrompt(
+            session: Session, worktrees: [SessionWorktree], ticketURL: String?,
+            provider: Provider?, codeProvider: Provider?
+        ) async -> String { "context" }
+        func launchCommand(sessionID: UUID, worktreePath: String, prompt: String) async throws -> String {
+            "true\n"
+        }
+        func managerLaunchCommand(
+            sessionName: String, remoteControlEnabled: Bool, autoPermissionMode: Bool,
+            telemetryPort: UInt16?, conversationID: String?
+        ) -> String { "true" }
+    }
+
+    private struct Fixture {
+        let service: SessionService
+        let appState: AppState
+        let runtime: RuntimeSwitchControllerTests.FakeRuntime
+        let log: RuntimeSwitchControllerTests.Log
+        let session: Session
+        let root: URL
+    }
+
+    private func fixture() -> Fixture {
+        AgentRegistry.shared.register(ClaudeCodeAgent())
+        AgentRegistry.shared.register(StubTarget())
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("crow-1624-handoff-\(UUID().uuidString)")
+        let worktree = root.appendingPathComponent("repo")
+        try? FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        let store = JSONStore(directory: root.appendingPathComponent("store"))
+        let appState = AppState()
+        let service = SessionService(store: store, appState: appState)
+        let log = RuntimeSwitchControllerTests.Log()
+        let runtime = RuntimeSwitchControllerTests.FakeRuntime(log: log)
+        var session = Session(name: "sdk-handoff", kind: .work, agentKind: .claudeCode, agentRuntime: .sdk)
+        session.harnessConversationID = "conv-sdk"
+        appState.sessions = [session]
+        appState.worktrees[session.id] = [
+            SessionWorktree(
+                sessionID: session.id, repoName: "repo", repoPath: root.path, worktreePath: worktree.path,
+                branch: "feature/x", isPrimary: true),
+        ]
+        store.mutate { $0.sessions = [session] }
+        service.agentRuntime = runtime
+        service.handoffCrowBinary = { "/opt/crow/bin/crow" }
+        service.terminalRegistrar = { _ in
+            log.add("open")
+            return TmuxBinding(socketPath: root.appendingPathComponent("t.sock").path, sessionName: "s", windowIndex: 1)
+        }
+        return Fixture(service: service, appState: appState, runtime: runtime, log: log, session: session, root: root)
+    }
+
+    @Test func theRunnerStopsThroughTheSwitchBeforeTheNewAgentsTerminalOpens() async throws {
+        let f = fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        f.runtime.set(turnState: "running")
+
+        let terminalID = try await f.service.handoffAgent(sessionID: f.session.id, to: Self.stubKind)
+
+        // A handoff ends a running turn, so the switch interrupts, then stops.
+        #expect(f.log.all == ["status", "interrupt", "stop flipped", "open"])
+        let session = try #require(f.appState.sessions.first)
+        #expect(session.agentKind == Self.stubKind)
+        #expect(session.agentRuntime == .terminal)
+        #expect(session.resumeByID)
+        // A handoff starts a new chat, as for any terminal session.
+        #expect(session.harnessConversationID == nil)
+        let managed = f.appState.terminals(for: f.session.id).filter(\.isManaged)
+        #expect(managed.map(\.id) == [terminalID])
+        #expect(f.appState.pendingLaunchCommands[terminalID] == "true\n")
+    }
+
+    @Test func aRunnerThatWontStopAbortsTheHandoff() async throws {
+        let f = fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        f.runtime.failStop("wedged")
+
+        await #expect(throws: AgentHandoffError.runtimeSwitchFailed("The SDK runtime didn't stop: wedged")) {
+            try await f.service.handoffAgent(sessionID: f.session.id, to: Self.stubKind)
+        }
+        let session = try #require(f.appState.sessions.first)
+        #expect(session.agentKind == .claudeCode)
+        #expect(session.agentRuntime == .sdk)
+        #expect(!f.log.all.contains("open"))
+        #expect(f.appState.terminals(for: f.session.id).isEmpty)
     }
 }

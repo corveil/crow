@@ -136,6 +136,23 @@ final class AgentHandoffController {
             throw AgentHandoffError.launchFailed(error.localizedDescription)
         }
 
+        // An SDK session's runner must never keep running next to the incoming
+        // tmux agent (crow#1624). Stop it and move the session to the terminal
+        // runtime through the runtime switch's own path, then hand off as for
+        // any terminal session. After the launch command is built, so a build
+        // failure leaves the SDK agent running.
+        if session.agentRuntime == .sdk {
+            do {
+                try await owner.runtimeSwitch.leaveSDKForHandoff(sessionID: sessionID)
+            } catch {
+                throw AgentHandoffError.runtimeSwitchFailed(error.localizedDescription)
+            }
+            guard let current = appState.sessions.first(where: { $0.id == sessionID }) else {
+                throw AgentHandoffError.sessionNotFound
+            }
+            session = current
+        }
+
         // Agent-specific prep before the new process starts. Idempotent file
         // writes — safe to run before teardown. Handoff dispatches via
         // `pendingLaunchCommands`, which `pasteDeferredLaunch` consumes on
@@ -156,9 +173,7 @@ final class AgentHandoffController {
         SessionService.prepareWorktreeForAgentLaunch(
             agentKind: target.kind, sessionKind: session.kind, sessionID: sessionID,
             worktreePath: worktree.worktreePath,
-            ownership: SessionService.HookOwnership.snapshot(
-                appState,
-                crowPath: ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())))
+            ownership: SessionService.HookOwnership.snapshot(appState, crowPath: owner.handoffCrowBinary()))
         if target.kind == .claudeCode {
             // Claude inherits the workspace AI gateway env on handoff.
             ClaudeHookConfigWriter.writeGatewayEnv(
@@ -216,9 +231,13 @@ final class AgentHandoffController {
         // attribution / hooks all see the target kind, and a failed build
         // leaves the prior agent untouched. `applyAgentKind` also drops the
         // prior harness conversation id (CROW-1281).
+        // Found again: the awaits above let sessions be added or removed.
+        guard let currentIdx = appState.sessions.firstIndex(where: { $0.id == sessionID }) else {
+            throw AgentHandoffError.sessionNotFound
+        }
         _ = session.applyAgentKind(targetKind)
         session.updatedAt = Date()
-        appState.sessions[sessionIdx] = session
+        appState.sessions[currentIdx] = session
         store.mutate { data in
             if let i = data.sessions.firstIndex(where: { $0.id == sessionID }) {
                 data.sessions[i].agentKind = session.agentKind

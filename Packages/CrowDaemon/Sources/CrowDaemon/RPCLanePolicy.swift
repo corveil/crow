@@ -54,6 +54,9 @@ enum RPCLanePolicy {
         // a second start for the same session waits, so it finds the runner
         // running and is refused instead of racing the first.
         "start-agent": .on("session_id"),
+        // Stops one runtime and starts the other for the session; a second
+        // switch, or a handoff, of the same session must wait for it.
+        "set-runtime": .on("session_id"),
 
         // MARK: Lifecycle
         // `mark-issue-done` is the one that makes this mandatory: it awaits a

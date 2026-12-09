@@ -234,6 +234,11 @@ public enum CrowDaemon {
             push: { frame in await eventHub.broadcast(frame) },
             log: { CrowLog.info("[crowd] \($0)") })
 
+        // The SDK runtime flag reconciler (crow#1624) needs the session service
+        // and the runner supervisor, built further down; armed once the
+        // supervisor has reattached its runners.
+        let sdkFlagReconciler = ConfigReloadHook()
+
         // Live-reload the store so the web UI reflects the desktop app's writes
         // (new sessions/status/terminals/links) without a daemon restart.
         startStoreReloadPoll(
@@ -241,6 +246,7 @@ public enum CrowDaemon {
             onConfigReloaded: {
                 agentRuntimeStatus.refreshInBackground()
                 Task { await claudeAuth.invalidate() }
+                sdkFlagReconciler.fire()
             })
 
         // Terminal cockpit (tmux). Optional — RPC still works without tmux, but
@@ -542,10 +548,18 @@ public enum CrowDaemon {
         // poll. Status publishing starts between the two (once the cold load
         // is in too): a session whose runner died reads `exited` until
         // recovery settles and resumes it.
+        // Runtime switches stop and start runners through it (crow#1624).
+        await MainActor.run { sessionService?.agentRuntime = agentRuntimeSupervisor }
         Task {
             await agentRuntimeSupervisor.bootstrap()
             await MainActor.run { runtimeStatus.start() }
             await agentRuntimeRecovery?.recoverAll()
+            // With the runners reattached (and recovery starting none while
+            // the flag is off) their turns are known: while the SDK runtime
+            // flag is off, move SDK sessions back to the terminal at their next
+            // idle moment, now and on every config reload (crow#1624).
+            await sessionService?.reconcileSDKRuntimeFlag()
+            sdkFlagReconciler.arm { Task { await sessionService?.reconcileSDKRuntimeFlag() } }
         }
         // One input route per session (crow#1623). SDK sessions' open
         // requests come from the event store's projection; with no store,

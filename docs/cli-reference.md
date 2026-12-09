@@ -303,6 +303,8 @@ crow handoff-agent --session <uuid> --agent claude-code --note "Hit credit limit
 
 Returns `{"session_id":"…","agent_kind":"…","terminal_id":"…"}`. Manager sessions are not supported — change the Manager agent in Settings and restart instead.
 
+On a session running on the SDK runtime, `handoff-agent` first moves it to the terminal runtime the way `crow set-runtime … terminal` does (the runner stops, interrupting a running turn), then hands off. If the runner won't stop, the handoff is refused and nothing changes.
+
 ### `crow start-agent`
 
 Start an SDK session's agent and give it its first prompt. This is the SDK runtime's launch, as a managed terminal running `claude` is the terminal runtime's; `setup.sh --runtime sdk` calls it.
@@ -333,6 +335,42 @@ Refused for a session on the `terminal` runtime, a session with no worktree, and
 **Retrying a failed launch.** A launch can fail between its steps: the runner is up, or comes up after the deadline, without its first message. Running `crow start-agent` again finishes that launch rather than being refused as already running: it waits for the runner and sends the prompt. While the first message's outcome is unknown (the deadline, or the runner not answering in time), the retry resends it under the same command id, which the runner applies once, so a message that lands late isn't delivered twice. That holds only for the runner it went to: each runner remembers command ids for itself. If that runner has stopped since and the new one resumes the session's conversation, the message may already be in it, so the retry starts the runner, sends nothing, and fails saying so: check the conversation (`crow get-session` lists it under `agent_conversations`) before sending the prompt another way. With no conversation to resume, the new runner holds a new conversation and gets the prompt. If the runner refused the message, the retry sends it under a new id. Once a launch has finished, `start-agent` is refused for that runner. `crowd` keeps unfinished launches in memory, so after a `crowd` restart a running runner counts as launched.
 
 Remote control (`--rc`) is a flag on the terminal launch's `claude` command line, so it doesn't apply to an SDK session.
+
+### `crow set-runtime`
+
+Move a Claude Code work session between the terminal and the SDK runtime without losing its conversation. The agent stops on one runtime and the other resumes the **same conversation by id**, so `conversation_id` never changes and only one agent runs at a time.
+
+```bash
+crow set-runtime --session <uuid> sdk
+crow set-runtime --session <uuid> terminal
+crow set-runtime --session <uuid> terminal --force   # interrupt a running turn first
+```
+
+| Flag / Arg  | Required | Description                                                   |
+| ----------- | -------- | ------------------------------------------------------------- |
+| `--session` | yes      | Session UUID                                                  |
+| `<runtime>` | yes      | `terminal` or `sdk`                                           |
+| `--force`   | no       | Switch even mid-turn: an SDK turn is interrupted; a terminal agent is closed |
+
+```json
+{"session_id":"…","agent_runtime":"terminal","conversation_id":"…","changed":true,"terminal_id":"…"}
+```
+
+`terminal_id` is present when the switch opened a terminal. Switching to the runtime the session already uses returns `"changed": false` and does nothing.
+
+- **SDK → terminal:** the runner stops (interrupted first with `--force`), and Crow returns once no process holds the transcript. A new managed terminal launches `claude --resume <id>` in the session's permission mode (the work-session default when none is stored). Shell tabs stay.
+- **Terminal → SDK:** Crow closes the managed agent terminals (Shell tabs stay), waits up to 8 seconds for the agent's processes to exit, kills any that are left, then starts the SDK runner resuming the same id.
+- **If the SDK runner fails to start,** the session ends on the terminal runtime with a new terminal resuming the conversation, and the error says why. If that terminal can't be opened either, the error says to run `crow relaunch-agent --session <uuid>`.
+- **Refused, with nothing changed:**
+  - `sdk` while the SDK runtime flag is off (`crow agents set --sdk-runtime`);
+  - a session that isn't a work session, or whose agent isn't Claude Code;
+  - a completed or archived session, for `sdk`;
+  - a session with no conversation id yet, or whose transcript is missing;
+  - mid-turn, without `--force`. On the SDK that means a turn is running or a request is waiting; in a terminal it means the agent is working, waiting on a question, or still starting.
+- **The switch persists** `resumeByID` on the session: from then on a relaunch resumes the conversation by id rather than `--continue`.
+- **Flag off:** turning the SDK runtime flag off moves every SDK session back to the terminal at its next idle moment. Crow checks at start-up and on every config reload, and rechecks a busy session each time its runner's status changes.
+
+The web UI shows the same switch as a **Terminal / SDK** pill in a work session's header (while the flag is on, or for a session already on the SDK), and as **Switch to SDK runtime** / **Switch to terminal runtime** in the session menu.
 
 ### `crow delete-session`
 

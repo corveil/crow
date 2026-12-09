@@ -144,6 +144,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow set-locked`](#crow-set-locked) | Lock/unlock a session to protect it from auto-cleanup |
 | [`crow set-mcp-writes-blocked`](#crow-set-mcp-writes-blocked) | Block/allow MCP writes (send_prompt, answer_question, set_session_status, start_work, explore_todo, ticket_todo) for a session |
 | [`crow set-pinned`](#crow-set-pinned) | Deprecated alias for set-locked |
+| [`crow set-runtime`](#crow-set-runtime) | Switch a work session between the terminal and the SDK runtime, keeping its conversation |
 | [`crow set-session-active`](#crow-set-session-active) | Return a session to active |
 | [`crow set-status`](#crow-set-status) | Set session status |
 | [`crow set-ticket`](#crow-set-ticket) | Set ticket metadata |
@@ -2416,6 +2417,24 @@ crow set-pinned --session <session> <pinned>
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
 | _(positional)_ | `<pinned>` | yes | Locked state: true or false |
+
+---
+
+## `crow set-runtime`
+
+Switch a work session between the terminal and the SDK runtime, keeping its conversation.
+
+```
+crow set-runtime --session <session> <runtime> [--force]
+```
+
+Stops the session's agent on one runtime and resumes the same conversation by id on the other. Refused (and nothing changes) for a session mid-turn unless --force is given, for sessions that aren't Claude Code work sessions, for a session with no conversation to resume, and for sdk while the SDK runtime flag is off. Switching to the runtime the session already uses prints changed:false.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| _(positional)_ | `<runtime>` | yes | Target runtime: terminal or sdk |
+| `--force` | — | no | Switch even mid-turn: an SDK turn is interrupted, a terminal agent is closed |
 
 ---
 

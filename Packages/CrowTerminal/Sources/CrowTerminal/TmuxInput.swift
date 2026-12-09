@@ -158,6 +158,22 @@ extension TmuxBackend {
         }
     }
 
+    /// `#{pane_pid}` of the terminal's pane: the shell tmux started in it, whose
+    /// descendants are the agent and its tools. Nil when the window is not
+    /// bound or tmux failed. A runtime switch (crow#1624) reads it before it
+    /// closes the window, so it can wait for the agent to exit.
+    public func panePID(id: UUID) -> Int32? {
+        guard let resolved = resolvedTargetIfLive(id: id, operation: "panePID") else { return nil }
+        let (ctrl, target) = resolved
+        do {
+            let raw = try ctrl.displayMessage(target: target, format: "#{pane_pid}")
+            return Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        } catch {
+            reportIfTimeout(error)
+            return nil
+        }
+    }
+
     /// Live `#{pane_current_command}` for every bound terminal, from one
     /// `list-windows` call (CROW-1475: `agent_state` on `list-sessions` reads
     /// every session per poll). Nil when tmux isn't running or the read

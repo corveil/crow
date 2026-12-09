@@ -390,6 +390,36 @@ import Testing
     }
 }
 
+// MARK: - Resume by id after a runtime switch (crow#1624)
+
+@Test func sessionRoundTripsResumeByID() throws {
+    #expect(Session(name: "work").resumeByID == false)
+    let session = Session(name: "switched", resumeByID: true)
+    let data = try JSONEncoder().encode(session)
+    let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(object["resumeByID"] as? Bool == true)
+    #expect(try JSONDecoder().decode(Session.self, from: data).resumeByID == true)
+}
+
+/// Rows written before the field existed, and a wrong-typed value, read as false.
+@Test func sessionDecodesMissingOrWrongTypedResumeByIDAsFalse() throws {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime]
+    let dateStr = formatter.string(from: Date())
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    for value: Any? in [nil, "yes", 7, NSNull()] {
+        var json: [String: Any] = [
+            "id": UUID().uuidString, "name": "legacy", "status": "active", "kind": "work",
+            "createdAt": dateStr, "updatedAt": dateStr,
+        ]
+        if let value { json["resumeByID"] = value }
+        let session = try decoder.decode(Session.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(session.resumeByID == false, "\(String(describing: value))")
+        #expect(session.name == "legacy")
+    }
+}
+
 // MARK: - Ticket Badge Label (CROW-463)
 
 @Test func ticketBadgeLabelGitHubUsesNumber() {

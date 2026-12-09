@@ -185,4 +185,71 @@ struct ClaudeCodeAgentLaunchTests {
         )
         #expect(!blank.contains("--resume"))
     }
+
+    // MARK: - Resume by id after a runtime switch (crow#1624)
+
+    private func switched(
+        conversation: String? = "c0ffee00-1111-2222-3333-444455556666",
+        mode: String? = nil,
+        resumeByID: Bool = true
+    ) -> Session {
+        var session = Session(name: "switch me", kind: .work, agentPermissionMode: mode, resumeByID: resumeByID)
+        session.harnessConversationID = conversation
+        return session
+    }
+
+    private func launch(_ session: Session, rc: Bool = false, auto: Bool = false, telemetry: UInt16? = nil) throws -> String {
+        try #require(agent.autoLaunchCommand(
+            session: session, worktreePath: "/tmp/wt",
+            remoteControlEnabled: rc, autoPermissionMode: auto, telemetryPort: telemetry))
+    }
+
+    @Test func switchedWorkSessionResumesByIdNeverContinue() throws {
+        let cmd = try launch(switched(mode: "plan"))
+        #expect(cmd.contains(" --resume 'c0ffee00-1111-2222-3333-444455556666'"))
+        #expect(!cmd.contains("--continue"))
+        #expect(cmd.contains(" --permission-mode plan"))
+        #expect(cmd.hasSuffix("\n"))
+    }
+
+    @Test func switchedSessionKeepsTheEnvPrefixAndRemoteControlArgs() throws {
+        let cmd = try launch(switched(mode: "acceptEdits"), rc: true, telemetry: 4318)
+        #expect(cmd.hasPrefix("export "))
+        #expect(cmd.contains("--resume 'c0ffee00-1111-2222-3333-444455556666' --permission-mode acceptEdits --rc --name 'switch me'"))
+    }
+
+    @Test func storedModeReplacesTheAutoFlag() throws {
+        let cmd = try launch(switched(mode: "plan"), auto: true)
+        #expect(cmd.contains("--permission-mode plan"))
+        #expect(!cmd.contains("--permission-mode auto"))
+    }
+
+    @Test func noStoredModeFallsBackToTheAutoFlag() throws {
+        #expect(try launch(switched(mode: nil), auto: true).contains("--permission-mode auto"))
+        #expect(!(try launch(switched(mode: nil), auto: false)).contains("--permission-mode"))
+    }
+
+    @Test func bypassAndUnknownModesAreNeverEmitted() throws {
+        for mode in ["bypassPermissions", "yolo", "plan; rm -rf /", ""] {
+            let cmd = try launch(switched(mode: mode))
+            #expect(!cmd.contains("--permission-mode"), "\(mode)")
+            #expect(!cmd.contains("bypassPermissions"), "\(mode)")
+            #expect(cmd.contains("--resume"), "\(mode)")
+        }
+    }
+
+    @Test func withoutAnIdOrTheFlagItStillContinues() throws {
+        #expect(try launch(switched(conversation: nil)).hasSuffix(" --continue\n"))
+        #expect(try launch(switched(conversation: "   ")).hasSuffix(" --continue\n"))
+        let unflagged = try launch(switched(mode: "plan", resumeByID: false))
+        #expect(unflagged.hasSuffix(" --continue\n"))
+        #expect(!unflagged.contains("--resume"))
+        // The stored mode only rides a resume-by-id launch.
+        #expect(!unflagged.contains("--permission-mode plan"))
+    }
+
+    @Test func aHostileIdIsQuoted() throws {
+        let cmd = try launch(switched(conversation: "x'; touch /tmp/pwned; '"))
+        #expect(cmd.contains("--resume 'x'\\''; touch /tmp/pwned; '\\'''"))
+    }
 }

@@ -113,6 +113,19 @@ public struct ClaudeCodeAgent: CodingAgent {
                 prefix: claudePath + rcArgs,
                 promptPath: promptPath)
         }
+        // A session whose conversation moved between the terminal and the SDK
+        // runtime (crow#1624) resumes it by id, in the permission mode it ran
+        // in. `--continue` would skip a conversation the SDK wrote and could
+        // open a different one. With no id yet there is nothing to resume by,
+        // so it falls through to `--continue` like any work session.
+        if session.resumeByID, HarnessConversationID.sanitize(session.harnessConversationID) != nil {
+            let args = ClaudeLaunchArgs.argsSuffix(
+                remoteControl: remoteControlEnabled,
+                sessionName: session.name,
+                autoPermissionMode: autoPermissionMode,
+                permissionMode: session.agentPermissionMode)
+            return "\(envPrefix)\(claudePath)\(ClaudeLaunchArgs.resumeSuffix(session.harnessConversationID))\(args)\n"
+        }
         // Production Managers launch via `managerLaunchCommand`, not this path
         // (`isManaged: false`). Keep the branch honest anyway: resume-by-id,
         // never cwd-scoped `--continue` (CROW-1281).

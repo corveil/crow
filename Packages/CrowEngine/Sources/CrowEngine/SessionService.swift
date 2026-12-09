@@ -154,12 +154,22 @@ public final class SessionService {
     var managerCrowBinary: () -> String? = {
         ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
     }
+    /// The same `crow` path for an agent handoff's hook ownership snapshot.
+    /// Tests return a fixed path, so a handoff never touches the live links
+    /// either (ADR 0012, crow#1624).
+    var handoffCrowBinary: () -> String? = {
+        ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
+    }
     /// Called when a Claude auto-mode launch finds
     /// `permissions.blockReadsOutsideWorkingDirectories` on (CROW-1527). The
     /// daemon wires it to the `claudeOutsideReadsBlocked` notification. Nil in
     /// tests and on hosts with no notification channel; the log line is written
     /// either way.
     public var onClaudeOutsideReadsBlocked: (@MainActor (Session, ClaudeOutsideReadsBlock.Finding) -> Void)?
+    /// crowd's SDK runtime supervisor (crow#1618), set once crowd builds it.
+    /// A runtime switch stops and starts SDK runners through it (crow#1624).
+    /// Nil in the app and in tests that don't switch runtimes.
+    public var agentRuntime: (any AgentRuntimeControl)?
 
     public init(
         store: JSONStore,
@@ -214,6 +224,9 @@ public final class SessionService {
 
     /// Mid-flight agent handoff orchestration (CROW-627; CROW-1113).
     lazy var handoff = AgentHandoffController(owner: self)
+
+    /// Terminal ⇄ SDK runtime switches, keeping the conversation (crow#1624).
+    lazy var runtimeSwitch = RuntimeSwitchController(owner: self)
 
     /// tmux surface lifecycle + crash recovery (CROW-1113).
     lazy var surfaces = SessionSurfaceController(owner: self)
