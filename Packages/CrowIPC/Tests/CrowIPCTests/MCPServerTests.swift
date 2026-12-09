@@ -271,6 +271,41 @@ struct MCPServerTests {
         #expect(session["agent_display_name"] == nil)
     }
 
+    /// #1621: `doing_now` and `pending_request` carry agent-written text, so
+    /// every tool that hands them out scrubs them as `get_session_activity`
+    /// does.
+    @Test("list_sessions, list_stuck_sessions and get_session scrub an SDK session's doing_now")
+    func runtimeFieldsAreScrubbed() async throws {
+        let key = "sk-citadel-TESTTESTTEST"
+        let id = "5B0E9A3C-2F4D-4C1B-9E7A-6D8F0A1B2C3D"
+        let row: [String: JSONValue] = [
+            "id": .string(id), "name": .string("sdk-one"), "status": .string("active"),
+            "kind": .string("work"), "agent_runtime": .string("sdk"),
+            "activity": .string("waiting"), "attention": .string("permission_prompt"),
+            "doing_now": .string("Exporting \(key)"),
+            "pending_request": .object([
+                "id": .string("req:1"), "kind": .string("command"), "tool_name": .string("mcp__\(key)"),
+            ]),
+        ]
+        let spy = InvokeSpy(responses: [
+            "list-sessions": ["sessions": .array([.object(row)])],
+            "list-sessions-live": ["sessions": .object([:])],
+            "get-session": row,
+        ])
+        for (tool, arguments) in [
+            ("list_sessions", [String: JSONValue]()),
+            ("list_stuck_sessions", [:]),
+            ("get_session", ["session_id": .string(id)]),
+        ] {
+            let result = try result(await send(
+                "tools/call", params: ["name": .string(tool), "arguments": .object(arguments)],
+                invoke: spy.invoke))
+            let text = String(decoding: try JSONEncoder().encode(JSONValue.object(result)), as: UTF8.self)
+            #expect(text.contains("Exporting"), "\(tool) keeps the field")
+            #expect(!text.contains(key), "\(tool) leaks the key")
+        }
+    }
+
     @Test("A downed daemon is a tool execution error, not a dropped connection")
     func daemonDownIsRecoverable() async throws {
         let spy = InvokeSpy(failure: DaemonDown())

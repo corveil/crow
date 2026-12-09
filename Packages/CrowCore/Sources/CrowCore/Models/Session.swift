@@ -17,6 +17,11 @@ public struct Session: Identifiable, Codable, Sendable {
     // (crow#1618, #1631). Later starts resume in it. Nil until then, and for
     // every terminal session and every row written before this field existed.
     public var agentPermissionMode: String?
+    // When the operator last opened this session (#1621), set by
+    // `mark-session-visited`. A run that completed after it is an unseen
+    // completion (`unseen_completion` on SDK sessions). Nil until the first
+    // visit, and for every row written before this field existed.
+    public var lastVisitedAt: Date?
     public var ticketURL: String?
     public var ticketTitle: String?
     public var ticketNumber: Int?
@@ -325,6 +330,7 @@ public struct Session: Identifiable, Codable, Sendable {
         agentKind: AgentKind = .claudeCode,
         agentRuntime: AgentRuntime = .terminal,
         agentPermissionMode: String? = nil,
+        lastVisitedAt: Date? = nil,
         ticketURL: String? = nil,
         ticketTitle: String? = nil,
         ticketNumber: Int? = nil,
@@ -356,6 +362,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.agentKind = agentKind
         self.agentRuntime = agentRuntime
         self.agentPermissionMode = agentPermissionMode
+        self.lastVisitedAt = lastVisitedAt
         self.ticketURL = ticketURL
         self.ticketTitle = ticketTitle
         self.ticketNumber = ticketNumber
@@ -409,6 +416,8 @@ public struct Session: Identifiable, Codable, Sendable {
         agentRuntime = try container.decodeIfPresent(AgentRuntime.self, forKey: .agentRuntime) ?? .terminal
         // Tolerant like `agentRuntime`: a wrong-typed value reads as unset.
         agentPermissionMode = (try? container.decodeIfPresent(String.self, forKey: .agentPermissionMode)) ?? nil
+        // Tolerant too: a wrong-typed value reads as never visited.
+        lastVisitedAt = (try? container.decodeIfPresent(Date.self, forKey: .lastVisitedAt)) ?? nil
         ticketURL = try container.decodeIfPresent(String.self, forKey: .ticketURL)
         ticketTitle = try container.decodeIfPresent(String.self, forKey: .ticketTitle)
         ticketNumber = try container.decodeIfPresent(Int.self, forKey: .ticketNumber)

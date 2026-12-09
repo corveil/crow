@@ -437,6 +437,13 @@ public final class AppState {
         _sessionState[sessionID]
     }
 
+    /// True once crowd's SDK session status publisher has started (#1621):
+    /// the runners are reattached and the event store is loaded. Before it,
+    /// an SDK session with nothing published isn't known yet; after it, one
+    /// with nothing published has had no runner and no events (created, not
+    /// started), so it reads as having no runner.
+    public var runtimeStatusPublishing = false
+
     /// Remove hook state for a deleted session.
     public func removeHookState(for sessionID: UUID) {
         _sessionState.removeValue(forKey: sessionID)
@@ -1013,6 +1020,12 @@ public final class SessionHookState {
     /// resets. In memory only: the monitor reads it back from the transcript
     /// (or pane) on its first pass after a `crowd` restart.
     public var usageLimit: AgentUsageLimit?
+    /// An SDK-runtime session's derived status (#1621), as last published:
+    /// its `activityState` and `pendingNotification` above are written from
+    /// it, and `agent_state`, `doing_now`, `pending_request` and the PR
+    /// automation gates read it. Nil for terminal sessions. In memory only:
+    /// crowd rebuilds it from the event store at startup.
+    public var runtimeStatus: RuntimeSessionStatus?
 
     public init() {}
 

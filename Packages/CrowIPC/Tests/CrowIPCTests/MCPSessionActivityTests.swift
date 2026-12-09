@@ -63,6 +63,99 @@ struct MCPSessionActivityTests {
         MCPToolCatalog.sessionActivity(from: rpc, turns: turns)
     }
 
+    // MARK: - SDK-runtime sessions (#1621)
+
+    /// What the transcript RPC adds for an SDK session.
+    static func sdkRPC(
+        _ events: [JSONValue], doingNow: String?, pending: JSONValue = .null, subagents: Int = 0,
+        agentState: String = "working", supported: Bool = true
+    ) -> [String: JSONValue] {
+        var o = rpc(events, supported: supported, agentState: agentState)
+        o["agent_runtime"] = .string("sdk")
+        o["doing_now"] = doingNow.map { .string($0) } ?? .null
+        o["pending_request"] = pending
+        o["running_subagents"] = .int(subagents)
+        return o
+    }
+
+    @Test("For an SDK session the runtime's doing_now decides current_tool, and recent stays the transcript's")
+    func sdkCurrentTool() throws {
+        let events = [
+            Self.event("user", "run the tests"),
+            Self.event("tool_call", "swift test", tool: "Bash", id: "toolu_2", ts: "2026-12-01T10:01:00Z"),
+        ]
+        let out = activity(Self.sdkRPC(events, doingNow: "Running swift", subagents: 1))
+        #expect(out["doing_now"] == .string("Running swift"))
+        #expect(out["running_subagents"] == .int(1))
+        #expect(out["pending_request"] == .null)
+        let current = try #require(out["current_tool"]?.objectValue)
+        #expect(current["doing_now"] == .string("Running swift"))
+        #expect(current["tool_name"] == .string("Bash"))
+        #expect(out["recent"]?.arrayValue?.count == 2)
+
+        // The runtime says the turn is over: an unpaired call in the
+        // transcript is not running.
+        let idle = activity(Self.sdkRPC(events, doingNow: nil, agentState: "idle"))
+        #expect(idle["current_tool"] == .null)
+        #expect(idle["agent_state"] == .string("idle"))
+    }
+
+    @Test("For an SDK session a pending question comes from the runtime, an approval is no question")
+    func sdkPendingQuestion() throws {
+        let question: JSONValue = .object([
+            "id": .string("req:pet"), "kind": .string("user_input"), "tool_name": .string("AskUserQuestion"),
+            "since": .string("2026-12-08T20:00:04.000Z"), "response_capability": .string("live"),
+            "item_id": .string("item:pet"),
+            "questions": .array([.object([
+                "id": .string("q1"), "header": .string("Pet"), "question": .string("Which pet?"),
+                "multi_select": .bool(false),
+                "options": .array([.object(["label": .string("Cat"), "description": .string("meow")])]),
+            ])]),
+        ])
+        let out = activity(Self.sdkRPC(
+            [Self.event("user", "ask me")], doingNow: "Waiting for your answer", pending: question,
+            agentState: "waiting_permission"))
+        let pending = try #require(out["pending_question"]?.objectValue)
+        #expect(pending["tool_id"] == .string("item:pet"))
+        #expect(pending["request_id"] == .string("req:pet"))
+        #expect(pending["asked_at"] == .string("2026-12-08T20:00:04.000Z"))
+        let first = try #require(pending["questions"]?.arrayValue?.first?.objectValue)
+        #expect(first["question"] == .string("Which pet?"))
+        #expect(first["options"]?.arrayValue?.count == 1)
+        // The summary carries no questions.
+        let summary = try #require(out["pending_request"]?.objectValue)
+        #expect(summary["id"] == .string("req:pet"))
+        #expect(summary["questions"] == nil)
+
+        // An unpaired AskUserQuestion in the transcript isn't pending when
+        // the runtime's request is an approval.
+        let approval: JSONValue = .object([
+            "id": .string("req:1"), "kind": .string("command"), "tool_name": .string("Bash"),
+            "since": .string("2026-12-08T20:00:04.000Z"), "response_capability": .string("live"),
+        ])
+        let asked = activity(Self.sdkRPC(
+            [Self.event("tool_call", "", tool: "AskUserQuestion", id: "toolu_q",
+                        extra: ["questions": Self.petQuestions])],
+            doingNow: "Waiting for approval: Bash", pending: approval, agentState: "waiting_permission"))
+        #expect(asked["pending_question"] == .null)
+        #expect(asked["pending_request"]?.objectValue?["kind"] == .string("command"))
+    }
+
+    @Test("A terminal session's result has no runtime fields")
+    func terminalSessionHasNoRuntimeFields() {
+        let out = activity(Self.rpc([Self.event("user", "hi")]))
+        #expect(out["doing_now"] == nil)
+        #expect(out["pending_request"] == nil)
+        #expect(out["running_subagents"] == nil)
+    }
+
+    @Test("An SDK session with no transcript yet still reports what its runtime says")
+    func sdkWithoutTranscript() {
+        let out = activity(Self.sdkRPC([], doingNow: "Thinking", supported: false))
+        #expect(out["supported"] == .bool(false))
+        #expect(out["doing_now"] == .string("Thinking"))
+    }
+
     // MARK: - Shape
 
     @Test("A pending AskUserQuestion is reported with its tool_id and questions as answer-question takes them")

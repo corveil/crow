@@ -164,8 +164,11 @@ public final class UsageLimitMonitor {
         }
         // A session handed off to another harness isn't limited by Codex's
         // account any more.
+        // An SDK session's limit is the runtime's own (#1621): its status
+        // publisher sets and clears it.
         for session in appState.sessions where session.agentKind != .codex {
-            if let state = appState.existingHookState(for: session.id), state.usageLimit != nil {
+            if let state = appState.existingHookState(for: session.id), state.usageLimit != nil,
+               state.usageLimit?.source != .runtime {
                 CrowLog.info("[UsageLimit] session=\(session.id.uuidString) cleared: no longer a Codex session")
                 Self.endLimit(on: state)
             }

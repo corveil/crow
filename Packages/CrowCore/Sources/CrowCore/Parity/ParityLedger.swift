@@ -199,6 +199,9 @@ public enum ParityLedger {
         .write("new-session", cli: "new-session"),
         .write("rename-session", cli: "rename-session"),
         .write("select-session", cli: "select-session"),
+        // When the operator last opened the session; drives SDK sessions'
+        // `unseen_completion` (#1621). The web UI calls it on open.
+        .write("mark-session-visited", cli: "mark-session-visited"),
         .read("list-sessions", cli: "list-sessions", mcp: .read(scope: .sessionsRead)),
         .read("get-session", cli: "get-session", mcp: .read(scope: .sessionsRead)),
         .read("find-session", cli: "find-session"),

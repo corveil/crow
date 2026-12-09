@@ -513,12 +513,38 @@ public enum CrowDaemon {
         if let agentRuntimeRecovery {
             await agentRuntimeSupervisor.onUnexpectedExit { await agentRuntimeRecovery.runnerExited(session: $0) }
         }
+        // SDK sessions' status (#1621): derived from the event store's
+        // projections and the runners, written where every reader of
+        // `activity` and attention already looks. Re-derived on every
+        // committed batch, at the cold load, and whenever a runner changes
+        // state; `changed` goes out at most once a second. Nothing is
+        // published until the supervisor has reattached the runners a
+        // previous crowd left and the store's rows are loaded: before either,
+        // a session would flash a wrong state and re-fire its notifications.
+        let runtimeEventStore = agentEventStore?.store
+        let runtimeStatus = await MainActor.run {
+            RuntimeSessionStatusPublisher(
+                appState: appState, store: store,
+                runnerPhase: { RuntimeRunnerPhase(agentRuntimeSupervisor.runnerInfo(session: $0)) },
+                broadcast: CoalescedBroadcast { await eventHub.broadcast() },
+                waitFor: runtimeEventStore == nil ? [.runners] : [.runners, .coldLoad],
+                log: { log($0) })
+        }
+        agentRuntimeSupervisor.board.observe { id in
+            Task { @MainActor in runtimeStatus.refresh(sessionID: id) }
+        }
+        if let runtimeEventStore {
+            Task.detached { await RuntimeSessionStatusPublisher.follow(runtimeEventStore, publisher: runtimeStatus) }
+        }
         // Reattach to the runners a previous crowd left, then recover the
         // sessions whose runner didn't survive. Off the startup path (a runner
         // that doesn't answer takes up to 5 s), but started before the board
-        // poll.
+        // poll. Status publishing starts between the two (once the cold load
+        // is in too): a session whose runner died reads `exited` until
+        // recovery settles and resumes it.
         Task {
             await agentRuntimeSupervisor.bootstrap()
+            await MainActor.run { runtimeStatus.start() }
             await agentRuntimeRecovery?.recoverAll()
         }
 

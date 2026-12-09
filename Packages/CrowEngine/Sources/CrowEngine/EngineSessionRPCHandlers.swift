@@ -55,6 +55,32 @@ func makeEngineSessionHandlers(
             return ["session_id": .string(idStr)]
         },
 
+        // The operator opened the session (#1621). A run that completed
+        // after this is an unseen completion (`unseen_completion` on SDK
+        // sessions). The web UI calls it when it opens an SDK session, and
+        // when a refresh finds the open one with an unseen completion.
+        "mark-session-visited": { @Sendable params in
+            guard let idStr = params["session_id"]?.stringValue,
+                  let id = UUID(uuidString: idStr) else {
+                throw RPCError.invalidParams("session_id required")
+            }
+            return try await MainActor.run {
+                guard let index = capturedAppState.sessions.firstIndex(where: { $0.id == id }) else {
+                    throw RPCError.applicationError("Session not found")
+                }
+                let at = Date()
+                capturedAppState.sessions[index].lastVisitedAt = at
+                capturedStore.mutate { data in
+                    if let i = data.sessions.firstIndex(where: { $0.id == id }) {
+                        data.sessions[i].lastVisitedAt = at
+                    }
+                }
+                let fmt = ISO8601DateFormatter()
+                fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                return ["session_id": .string(idStr), "visited_at": .string(fmt.string(from: at))]
+            }
+        },
+
         "get-session": { @Sendable params in
             guard let idStr = params["session_id"]?.stringValue, let id = UUID(uuidString: idStr) else {
                 throw RPCError.invalidParams("session_id required")

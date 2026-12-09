@@ -140,6 +140,26 @@ public struct SelectSession: ParsableCommand {
     }
 }
 
+/// Record that the operator opened a session (#1621). An SDK session's
+/// `unseen_completion` is true when its latest run completed after this.
+public struct MarkSessionVisited: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "mark-session-visited",
+        abstract: "Record that a session was opened (clears an SDK session's unseen_completion)")
+    @Option(name: .long, help: "Session UUID") var session: String
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(session, label: "session UUID")
+    }
+
+    public func run() throws {
+        let result = try rpc("mark-session-visited", params: ["session_id": .string(session)])
+        printJSON(result)
+    }
+}
+
 /// List all sessions.
 public struct ListSessions: ParsableCommand {
     public static let configuration = CommandConfiguration(commandName: "list-sessions", abstract: "List all sessions")

@@ -391,6 +391,13 @@ func makeEngineHookHandlers(
                 }
 
                 let state = capturedAppState.hookState(for: sessionID)
+                // An SDK-runtime session's status comes from its runtime
+                // events (#1621): its hooks still arrive (#1618 keeps Crow's
+                // hooks on) and still feed the ring buffer, the conversation
+                // id, compactions and `last_prompt_at`, but they don't move
+                // its activity, attention or usage limit. If both sources
+                // wrote them, they would fight.
+                let runtimeOwnsState = session?.agentRuntime == .sdk
                 let stateBefore = state.activityState
                 // Snapshot the color-driving subset so we can persist only on a
                 // real change (keeps sidebar colors correct after relaunch — #367).
@@ -405,7 +412,7 @@ func makeEngineHookHandlers(
                 // A usage limit ends when the agent runs again, even before its
                 // reset time (CROW-1541). If the new turn hits the limit too,
                 // the usage-limit monitor reads it again on its next pass.
-                if state.usageLimit != nil,
+                if !runtimeOwnsState, state.usageLimit != nil,
                    AgentUsageLimit.clearingHookEvents.contains(eventName) {
                     CrowLog.info("[UsageLimit] session=\(sessionIDStr) cleared by \(eventName)")
                     state.usageLimit = nil
@@ -434,7 +441,7 @@ func makeEngineHookHandlers(
                 // Ask the agent for the state transition and apply it.
                 // The signal source is pure — all side effects (persistence,
                 // notifications, etc.) stay here in the handler.
-                if let signalSource {
+                if let signalSource, !runtimeOwnsState {
                     let transition = signalSource.transition(
                         for: agentEvent,
                         currentActivityState: state.activityState,

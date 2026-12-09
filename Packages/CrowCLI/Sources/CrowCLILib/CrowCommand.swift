@@ -15,6 +15,7 @@ public struct CrowCommand: ParsableCommand {
             NewSession.self,
             RenameSession.self,
             SelectSession.self,
+            MarkSessionVisited.self,
             ListSessions.self,
             GetSession.self,
             FindSession.self,
