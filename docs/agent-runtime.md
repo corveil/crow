@@ -129,12 +129,12 @@ crow agents set --review-runtime sdk          # every new review, while the SDK 
 | The clone's `CLAUDE.md`, `.claude/agents/`, `.claude/commands/` and `.claude/skills/` | Not loaded | Loaded |
 | Crow's hooks (status, activity) | Given to the runner by `crowd` | Written to the clone's `settings.local.json` |
 | Crow's allowlist and sandbox settings | Given to the runner by `crowd` | Written to the clone's `settings.json` |
-| The review skill | Sent inline as the first message | `/crow-review-pr`, from the clone's skill copy |
+| The review skill | Sent inline, in the first message and again with every re-review; never read from the clone | `/crow-review-pr`, from the clone's skill copy |
 
 - The runner loads **user settings only** (Claude Code's `settingSources: ["user"]`). Crow's hooks and its bundled allowlist reach it as flag settings from `crowd`, never from a file in the clone, so a PR can't replace them. `crowd` won't start a review's runner without those sources.
 - **Behind an AI gateway**, the review gets the gateway through its runner's environment, since the clone's `settings.local.json` isn't loaded. Bash commands the agent runs don't inherit the headers. The key never goes into the runner's start options or its log.
 - The clone is still prepared for a terminal: the copy of the review skill and Crow's `settings.json` are written as for any review, so the review can move to a terminal later.
-- **A `crowd` restart during kickoff.** If `crowd` stops after the review is created but before its first message reaches the runner, the next `crowd` sends it once its runners are reattached. It sends the content of the review's prompt file, under the same message id, so the runner applies it once. If that send fails, the review starts in a terminal from the same file, as a failed kickoff does.
+- **A `crowd` restart during kickoff.** If `crowd` stops after the review is created but before its first message reaches the runner, the next `crowd` sends it once its runners are reattached. It renders the review's first message again from Crow's bundled skill and the workspace's review settings (never from a file in the clone) and sends it under the same message id, so the runner applies it once. If that send fails, the review starts in a terminal from its prompt file, as a failed kickoff does.
 
 ### Permission mode
 
@@ -142,7 +142,7 @@ A review starts in **Auto** when **Settings → Automation → Code Reviews: lau
 
 ### Re-review and re-strip
 
-- A new round from the Reviews board's **Re-review** starts a new review session, on the review runtime, as for any review. A re-review prompt sent to an open SDK review arrives as a message. It points the agent at Crow's copy of the review skill in the clone (`.claude/skills/crow-review-pr/SKILL.md`), since `/crow-review-pr` isn't loaded and a long conversation may have compacted the first message away.
+- A new round from the Reviews board's **Re-review** starts a new review session, on the review runtime, as for any review. A re-review prompt sent to an open SDK review arrives as a message, and it carries the review skill again, rendered as for the first message, since `/crow-review-pr` isn't loaded and a long conversation may have compacted the first message away. It never points the agent at the skill copy in the clone: the sync it asks for (`gh pr checkout`) can replace that file with the PR author's.
 - The brief still tells the agent to run `crow review restrip --session "$CROW_SESSION_ID"` right after `gh pr checkout`. On the SDK nothing in the clone is loaded either way; the re-strip keeps the clone ready for a terminal.
 
 ### Move a review to a terminal

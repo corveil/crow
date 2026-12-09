@@ -1,5 +1,6 @@
 import Foundation
 import CrowCore
+import CrowPersistence
 import CrowProvider
 
 // MARK: - Review clone preparation (CROW-1302)
@@ -317,8 +318,9 @@ extension ReviewSessionController {
     }
 
     /// Crow's copy of the review skill in a clone, relative to its root. A
-    /// terminal Claude review loads it as `/crow-review-pr`; an SDK review's
-    /// re-review prompt points the agent at it (crow#1635).
+    /// terminal Claude review loads it as `/crow-review-pr`. An SDK review
+    /// never reads it (crow#1635): the clone holds the PR head, and a
+    /// `gh pr checkout` can replace the file with the author's.
     nonisolated static let cloneSkillFile = ".claude/skills/crow-review-pr/SKILL.md"
 
     /// The bundled review skill with the workspace's verdict policy rendered
@@ -341,10 +343,43 @@ extension ReviewSessionController {
         reviewBlocking: [ReviewSeverity], reviewInstructions: String?, inlineSkill: Bool,
         bundledSkill: String = Scaffolder.bundledReviewSkill()
     ) -> String {
-        buildReviewPrompt(
+        if inlineSkill {
+            return sdkReviewBrief(
+                prURL: prURL, agentKind: agentKind, reviewBlocking: reviewBlocking,
+                reviewInstructions: reviewInstructions, bundledSkill: bundledSkill)
+        }
+        return buildReviewPrompt(
             prURL: prURL, prTitle: prTitle, repoSlug: repoSlug, prNumber: prNumber, agentKind: agentKind,
             skillBody: policySkillBody(reviewBlocking: reviewBlocking, bundledSkill: bundledSkill),
-            reviewInstructions: reviewInstructions, inlineSkill: inlineSkill)
+            reviewInstructions: reviewInstructions, inlineSkill: false)
+    }
+
+    /// The review skill as an SDK review is told it (crow#1635): Crow's bundled
+    /// skill with the workspace's verdict policy and review instructions
+    /// rendered in, for `prURL`. Built only from Crow's own inputs, never read
+    /// from the clone, so nothing the pull request commits can change it. Its
+    /// first message (`clonePrompt(…inlineSkill: true)`), a kickoff re-driven
+    /// after a restart and every re-review prompt carry this text.
+    nonisolated static func sdkReviewBrief(
+        prURL: String, agentKind: AgentKind, reviewBlocking: [ReviewSeverity], reviewInstructions: String?,
+        bundledSkill: String = Scaffolder.bundledReviewSkill()
+    ) -> String {
+        buildReviewPrompt(
+            prURL: prURL, prTitle: "", repoSlug: "", prNumber: 0, agentKind: agentKind,
+            skillBody: policySkillBody(reviewBlocking: reviewBlocking, bundledSkill: bundledSkill),
+            reviewInstructions: reviewInstructions, inlineSkill: true)
+    }
+
+    /// The verdict policy and review instructions of the workspace that claims
+    /// `repoSlug` (CROW-963, CROW-1340). Looked up by repo slug, never by the
+    /// clone's path, which names no workspace. No workspace, or none set, is
+    /// Crow's default policy and no instructions.
+    nonisolated static func workspaceReviewPolicy(
+        repoSlug: String, devRoot: String
+    ) -> (blocking: [ReviewSeverity], instructions: String?) {
+        let workspace = ConfigStore.loadConfig(devRoot: devRoot)?.workspace(forRepoSlug: repoSlug)
+        return (workspace?.effectiveReviewBlockingSeverities ?? ReviewSeverity.defaultBlocking,
+                workspace?.reviewInstructions)
     }
 
     /// Remove the clone's `.claude/settings.json`, then write Crow's bundled

@@ -381,8 +381,8 @@ public enum AgentsRPC {
 
         // Same shape as the agent block: what is stored, then what a new session
         // of each kind would get. `effective` goes through
-        // `SDKRuntimeSettings.runtime(for:)`, so a hand-edited `manager: sdk`
-        // shows in `by_kind` but resolves to `terminal` until Managers are supported.
+        // `SDKRuntimeSettings.runtime(for:)`: `terminal` for every kind while the
+        // flag is off, and for a kind `by_kind` doesn't name.
         var runtimeByKind: [String: JSONValue] = [:]
         for (role, runtime) in config.sdkRuntime.byKind { runtimeByKind[role] = .string(runtime.rawValue) }
         var runtimeEffective: [String: JSONValue] = [:]

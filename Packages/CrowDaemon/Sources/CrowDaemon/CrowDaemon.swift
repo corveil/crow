@@ -411,6 +411,12 @@ public enum CrowDaemon {
                     ConfigStore.loadConfig(devRoot: options.devRoot)?
                         .workspace(forRepoSlug: slug)?.reviewInstructions
                 },
+                // An SDK review's re-review carries the policy-rendered skill (crow#1635).
+                reviewBlockingProvider: { slug in
+                    ConfigStore.loadConfig(devRoot: options.devRoot)?
+                        .workspace(forRepoSlug: slug)?.effectiveReviewBlockingSeverities
+                        ?? ReviewSeverity.defaultBlocking
+                },
                 // CROW-1544: the conflict prompt follows the session's PR update
                 // strategy, resolved the same way auto-rebase resolves it.
                 prUpdateStrategyProvider: { [appState] sessionID in

@@ -46,9 +46,11 @@ extension ReviewSessionController {
     /// Re-drive every SDK review whose kickoff a `crowd` exit cut short
     /// (crow#1635), and wait for them. crowd calls it once at startup, after
     /// the runners are reattached and recovery has run, and before the
-    /// flag-off reconciler. Each review gets its prompt file's content under
-    /// its first message's id, or falls back to a terminal review launched
-    /// from that file, as at kickoff. Returns the reviews it re-drove.
+    /// flag-off reconciler. Each review gets its brief under its first
+    /// message's id, rendered again from Crow's own inputs
+    /// (``sdkReviewBrief(prURL:agentKind:reviewBlocking:reviewInstructions:bundledSkill:)``),
+    /// never read from the clone. If it can't be sent, the review falls back
+    /// to a terminal review, as at kickoff. Returns the reviews it re-drove.
     @discardableResult
     func resumeCutSDKKickoffs() async -> [UUID] {
         let cut = appState.sessions.filter(Self.kickoffWasCut).map(\.id).filter { !sdkKickoffsInFlight.contains($0) }
@@ -60,15 +62,21 @@ extension ReviewSessionController {
 
     private func resumeCutKickoff(_ sessionID: UUID) async {
         CrowLog.automation("[ReviewKickoff] resume sdk session \(sessionID): crowd stopped before its first message went out")
-        guard let clone = appState.primaryWorktree(for: sessionID)?.worktreePath, !clone.isEmpty,
-              let name = Self.initialPromptFileName(for: .review),
-              let prompt = try? String(
-                contentsOfFile: (clone as NSString).appendingPathComponent(name), encoding: .utf8),
-              !prompt.isEmpty else {
+        // The PR the review was created for, from Crow's own record of it.
+        // The clone's prompt file isn't read: the clone holds the PR head.
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
+              let prURL = appState.links(for: sessionID).first(where: { $0.linkType == .pr })?.url
+                ?? session.ticketURL,
+              let parsed = Session.parseReviewPR(url: prURL) else {
             await fallBackToTerminalReview(
-                sessionID, why: "Crow restarted before the review's first message went out, and its prompt file can't be read.")
+                sessionID,
+                why: "Crow restarted before the review's first message went out, and the review has no pull request link to rebuild it from.")
             return
         }
+        let policy = reviewPolicy("\(parsed.owner)/\(parsed.repo)")
+        let prompt = Self.sdkReviewBrief(
+            prURL: prURL, agentKind: session.agentKind, reviewBlocking: policy.blocking,
+            reviewInstructions: policy.instructions)
         await launchSDKReview(sessionID: sessionID, prompt: prompt)
     }
 

@@ -30,6 +30,12 @@ final class ReviewSessionController {
     /// SDK reviews whose kickoff (runner start and first message) is running
     /// now, so the startup re-drive never doubles one (crow#1635).
     var sdkKickoffsInFlight: Set<UUID> = []
+    /// The review policy of the workspace claiming a repo slug, as a re-driven
+    /// kickoff renders it (crow#1635). Tests inject one (ADR 0012).
+    var reviewPolicy: (String) -> (blocking: [ReviewSeverity], instructions: String?) = { slug in
+        guard let devRoot = ConfigStore.loadDevRoot() else { return (ReviewSeverity.defaultBlocking, nil) }
+        return ReviewSessionController.workspaceReviewPolicy(repoSlug: slug, devRoot: devRoot)
+    }
     private var providerManager: ProviderManager? { owner.providerManager }
     private var telemetryPort: UInt16? { owner.telemetryPort }
 
@@ -108,11 +114,7 @@ final class ReviewSessionController {
         // the same sampling point, for the same reasons. Only `reviewInstructions`
         // is read — `customInstructions` is work-session guidance and must never
         // reach a reviewer.
-        let reviewWorkspace = ConfigStore.loadConfig(devRoot: devRoot)?
-            .workspace(forRepoSlug: repoSlug)
-        let reviewBlocking = reviewWorkspace?
-            .effectiveReviewBlockingSeverities ?? ReviewSeverity.defaultBlocking
-        let reviewInstructions = reviewWorkspace?.reviewInstructions
+        let (reviewBlocking, reviewInstructions) = Self.workspaceReviewPolicy(repoSlug: repoSlug, devRoot: devRoot)
         let env = ShellEnvironment.shared.env
 
         // Fetch PR metadata via the GitHub CodeBackend (ADR 0005) before
