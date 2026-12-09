@@ -380,6 +380,33 @@ extension AgentRuntimeContractTests {
         #expect(stdout.hasPrefix(try #require(kept["stdout"]?.stringValue)))
         #expect(AgentRuntimeLimits.compactByteCount(kept) <= 120)
         #expect(AgentRuntimeLimits.maxToolResultBytes == 262_144)
+        #expect(AgentRuntimeLimits.maxToolItemBytes == 917_504)
+
+        // However tight the cut, the fields that name the result stay whole.
+        let path = "/w/Sources/Crow/AVeryLongFileName.swift"
+        let change = AgentRuntimeJSON.object([
+            "type": .string("file_change"), "change": .string("update"), "file_path": .string(path),
+            "hunks": .array([.object([
+                "old_start": .number(1), "old_lines": .number(0), "new_start": .number(1), "new_lines": .number(40),
+                "lines": .array((0..<40).map { .string("+line \($0) of the new text") }),
+            ])]),
+        ])
+        let tight = try #require(AgentRuntimeLimits.cappedToolResult(change, maxBytes: 700).result)
+        #expect(tight["type"] == .string("file_change"))
+        #expect(tight["change"] == .string("update"))
+        #expect(tight["file_path"] == .string(path))
+        #expect(AgentRuntimeLimits.compactByteCount(tight) <= 700)
+        let validator = try Self.validator()
+        #expect(validator.errors(tight, against: "tool_result").isEmpty)
+        let links = AgentRuntimeJSON.object([
+            "type": .string("web_search"), "query": .string("crow"),
+            "links": .array([.object(["title": .string(String(repeating: "t", count: 400)), "url": .string("https://example.com/a/b")])]),
+        ])
+        let cutLinks = try #require(AgentRuntimeLimits.cappedToolResult(links, maxBytes: 120).result)
+        guard case .array(let kept)? = cutLinks["links"] else { Issue.record("links aren't a list"); return }
+        #expect(kept.first?["url"] == .string("https://example.com/a/b"))
+        // Not even the whole fields fit: left out.
+        #expect(AgentRuntimeLimits.cappedToolResult(change, maxBytes: 40).result == nil)
     }
 
     @Test func anInputWhoseStructureCannotFitIsLeftOut() {

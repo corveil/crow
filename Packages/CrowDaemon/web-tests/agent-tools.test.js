@@ -364,6 +364,29 @@ const tool = (id, name, input, extra) => Object.assign({ item_id: 'item:claude:'
     stream.handlers.onSync(stream);
     T.flushFrames();
     eq('and follows update order, not creation order', text(T.doc.getElementById('agent-tasks')), 'Tasks 2/5 · Writing the tests');
+    // A long run pushes the list's item out of the newest page: the snapshot's
+    // `task_list` still brings it.
+    const list = items.filter((it) => it.kind === 'todo_list').pop();
+    const listRow = rows.find((r) => r.item.item_id === list.item_id);
+    const later = Array.from({ length: 3 }, (_, i) => ({ item: { item_id: 'item:claude:late' + i, turn_id: 'turn:late',
+      kind: 'assistant_message', status: 'completed', text: 'later ' + i }, ordinal: 500 + i, updated_session_seq: 600 + i }));
+    const page = { items: later, turns: [], open_requests: [], has_more_before: true, before_ordinal: 500 };
+    stream.handlers.onSnapshot(page, stream);
+    stream.handlers.onSync(stream);
+    T.flushFrames();
+    check('without it, a page with no task list shows no panel', T.doc.getElementById('agent-tasks').hidden === true);
+    stream.handlers.onSnapshot(Object.assign({}, page, { task_list: Object.assign({}, listRow, { updated_session_seq: 650 }) }), stream);
+    stream.handlers.onSync(stream);
+    T.flushFrames();
+    eq('a page whose window leaves the list out still rebuilds the panel from task_list',
+      text(T.doc.getElementById('agent-tasks')), 'Tasks 2/5 · Writing the tests');
+    check('and the list stays out of the timeline', !log(T).textContent.includes('Write the tests'));
+    // A list in the page that was updated earlier doesn't win over task_list.
+    stream.handlers.onSnapshot(Object.assign({}, page, { items: [{ item: older, ordinal: 499, updated_session_seq: 640 }].concat(later),
+      task_list: Object.assign({}, listRow, { updated_session_seq: 650 }) }), stream);
+    stream.handlers.onSync(stream);
+    T.flushFrames();
+    eq('task_list is the latest, over an older list in the page', text(T.doc.getElementById('agent-tasks')), 'Tasks 2/5 · Writing the tests');
     // Leaving the session hides it.
     T.ctx.leaveAgentView ? T.ctx.leaveAgentView() : vm.runInContext('leaveAgentView()', T.ctx);
     check('closing the view hides the panel', T.doc.getElementById('agent-tasks').hidden === true);

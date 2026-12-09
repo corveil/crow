@@ -316,6 +316,33 @@ struct AgentEventHubTests {
         await temp.cleanUp()
     }
 
+    @Test("a snapshot carries the current task list even when its item is older than the page (crow#1628)")
+    func snapshotCarriesTheTaskList() async throws {
+        let temp = try TempStore()
+        let session = UUID()
+        let big = String(repeating: "y", count: 3_000)
+        let list = AgentRuntimeItem(
+            itemID: "list", turnID: "t1", kind: .todoList, status: .running,
+            todos: [AgentRuntimeTodo(content: "Ship it", status: .inProgress, activeForm: "Shipping it")])
+        try await Self.append(temp.store, session, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "t1", status: .running)),
+            .itemUpserted(list),
+        ] + (1...6).map { Self.running("i\($0)", big, status: .completed) })
+        var limits = AgentEventHub.Limits()
+        limits.frameBytes = 10_000
+        let hub = AgentEventHub(store: temp.store, limits: limits)
+        let wire = Wire()
+        await Self.subscribe(hub, wire, connection: UUID(), session: session)
+        let snapshot = try #require(wire.result(id: 1)?["snapshot"]?.objectValue)
+        let ids = (snapshot["items"]?.arrayValue ?? []).compactMap { $0.objectValue?["item"]?.objectValue?["item_id"]?.stringValue }
+        #expect(!ids.contains("list"), "the page is the newest items")
+        let taskList = try #require(snapshot["task_list"]?.objectValue)
+        #expect(taskList["item"]?.objectValue?["item_id"]?.stringValue == "list")
+        #expect(taskList["item"]?.objectValue?["todos"]?.arrayValue?.count == 1)
+        #expect(try JSONEncoder().encode(wire.all.first ?? [:]).count <= limits.frameBytes)
+        await temp.cleanUp()
+    }
+
     @Test("an SDK event goes only to the connections subscribed to its session")
     func fanOutBySession() async throws {
         let temp = try TempStore()

@@ -7,7 +7,7 @@ import { readdirSync } from 'node:fs';
 import {
   CONTRACT_VERSION, CLAUDE_CAPABILITIES, COALESCE_MS, MAX_BUFFERED_FRAMES, MAX_BUFFERED_PARENTS,
   capToolInput, capOutputText, classifyResult, normalizeTurnUsage, toolKind, requestKind, ids, utf8Prefix, oneLine,
-  structuredToolResult, commandResultRepeats, MAX_TOOL_RESULT_BYTES,
+  structuredToolResult, commandResultRepeats, wireBytes, MAX_TOOL_RESULT_BYTES, MAX_TOOL_ITEM_BYTES,
 } from './runtime-events.mjs';
 import { PROTOCOL_VERSION } from './bridge.mjs';
 import {
@@ -464,6 +464,37 @@ test('a command\'s image data reads [image], and a result that repeats its text 
   assert.deepEqual(done.get('warn').result, { type: 'command', stdout: 'a', stderr: 'warn', interrupted: false });
 });
 
+test('a result gets only the room the rest of its item leaves, so the item still fits a frame (crow#1628)', async () => {
+  assert.equal(wireBytes({ p: 'a/b' }), JSON.stringify({ p: 'a/b' }).length + 1, 'crowd escapes each /');
+  const maxItem = 6_000;
+  const runner = createRunner({ limits: { maxToolItemBytes: maxItem } });
+  await startTurn(runner);
+  const write = async (id, content) => {
+    const path = `/w/${id}.txt`;
+    const lines = content.split('\n');
+    await runner.fake.push(sdk.assistant(`msg_${id}`, [sdk.toolUse(id, 'Write', { file_path: path, content })]));
+    await runner.fake.push(sdk.toolResult(id, `The file ${path} has been updated.`, { tool_use_result: {
+      type: 'update', filePath: path, content, originalFile: '',
+      structuredPatch: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: lines.length, lines: lines.map((l) => '+' + l) }],
+    } }));
+  };
+  const line = (n) => Array.from({ length: n }, (_, i) => `line ${i} of a/b`).join('\n');
+  await write('small', line(20)); // ~350 bytes of input: the whole result fits
+  await write('large', line(200)); // ~3.5 KB of input: the result is cut to what's left
+  await write('full', line(400)); // ~7 KB of input: no room at all
+  assertValid(runner.events);
+  const done = new Map(payloads(runner.events, 'item.upserted')
+    .filter((p) => p.kind === 'tool_call' && p.status !== 'running')
+    .map((p) => [p.item_id.slice('item:claude:'.length), p]));
+  assert.equal(done.get('small').result_truncated, undefined);
+  assert.equal(done.get('small').result.hunks[0].lines.length, 20);
+  assert.equal(done.get('large').result_truncated, true);
+  assert.equal(done.get('large').result.type, 'file_change', 'cut, not dropped');
+  assert.ok(wireBytes(done.get('large')) <= maxItem, `the item stays within its budget (${wireBytes(done.get('large'))})`);
+  assert.equal(done.get('full').result_truncated, true);
+  assert.equal('result' in done.get('full'), false, 'no room: left out, flagged');
+});
+
 test('structuredToolResult ignores what it does not know', () => {
   assert.equal(structuredToolResult('Bash', 'Error: Exit code 1'), undefined);
   assert.equal(structuredToolResult('Bash', { interrupted: true }), undefined);
@@ -472,6 +503,7 @@ test('structuredToolResult ignores what it does not know', () => {
   assert.equal(structuredToolResult('mcp__x__y', { stdout: 'a', stderr: '' }), undefined);
   assert.deepEqual(structuredToolResult('Bash', { stdout: 'a' }), { type: 'command', stdout: 'a', stderr: '', interrupted: false });
   assert.equal(MAX_TOOL_RESULT_BYTES, 262_144);
+  assert.equal(MAX_TOOL_ITEM_BYTES, 917_504);
 });
 
 test('subagent frames wait for their task, then land in its thread', async () => {

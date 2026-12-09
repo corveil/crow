@@ -121,7 +121,8 @@ enum AgentEventsRPC {
     /// `frameBytes` (`has_more_before` then says older items exist). With
     /// `keepOne` the newest item stays even when it alone is larger, so a
     /// page always moves on. `before_ordinal` is where the next older page
-    /// starts.
+    /// starts. `task_list` is the current task list, whether or not its item
+    /// is in the page, so a reload rebuilds the Tasks panel (crow#1628).
     static func fit(_ snapshot: AgentSessionSnapshot, frameBytes: Int, keepOne: Bool) -> [String: JSONValue] {
         let items = snapshot.items.map(json)
         let sizes = items.map { encodedSize($0) + 1 }
@@ -134,7 +135,13 @@ enum AgentEventsRPC {
             "before_ordinal": .null,
             "snapshot_session_seq": .int(Int(snapshot.snapshotSessionSeq)),
             "pruned_through": .int(Int(snapshot.prunedThrough)),
+            "task_list": .null,
         ]
+        // Counted in the envelope below, unless it alone would crowd out the
+        // items.
+        if let list = snapshot.taskList.map(json), encodedSize(list) <= frameBytes / 4 {
+            shape["task_list"] = list
+        }
         // The envelope around the snapshot: the response and subscribe fields.
         let overhead = encodedSize(.object(shape)) + 512
         var first = 0

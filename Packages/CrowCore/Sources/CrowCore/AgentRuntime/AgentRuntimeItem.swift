@@ -272,7 +272,8 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
     /// - `{"type": "web_search", "query", "links": [{"title", "url"}]}`
     ///   (WebSearch): the result links, as the search returned them (a reader
     ///   checks each URL before it links it).
-    /// At most `AgentRuntimeLimits.maxToolResultBytes`, cut like `input`.
+    /// At most `AgentRuntimeLimits.maxToolResultBytes`, and no more than the
+    /// rest of the item leaves of `maxToolItemBytes`; cut like `input`.
     public var result: AgentRuntimeJSON?
     /// `tool_call`: `result` was over its cap: some of its strings were cut,
     /// or, when `result` is left out, even its structure didn't fit.

@@ -124,13 +124,13 @@
       },
       "output_text": "\u001b[1mCompiling\u001b[0m CrowCLI main.swift\n\u001b[32mBuild complete!\u001b[0m (4.21s)\nwarning: 'launch' is deprecated",
       "is_error": false,
+      "completed_at": "2026-12-08T19:20:04.300Z",
       "result": {
         "type": "command",
         "stdout": "\u001b[1mCompiling\u001b[0m CrowCLI main.swift\n\u001b[32mBuild complete!\u001b[0m (4.21s)",
         "stderr": "warning: 'launch' is deprecated",
         "interrupted": false
-      },
-      "completed_at": "2026-12-08T19:20:04.300Z"
+      }
     }
   },
   {

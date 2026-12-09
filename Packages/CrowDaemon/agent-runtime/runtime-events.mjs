@@ -29,6 +29,10 @@ export const HARNESS = 'claude';
 export const MAX_TOOL_INPUT_BYTES = 1_048_576;
 export const MAX_TOOL_OUTPUT_TEXT_BYTES = 262_144;
 export const MAX_TOOL_RESULT_BYTES = 262_144;
+// A tool call's item goes out in one 1 MiB frame. Its `result` gets only what
+// the rest of the item leaves below this, so adding it never pushes an item
+// over; the gap is room for the event around the item.
+export const MAX_TOOL_ITEM_BYTES = 917_504;
 
 /** Text and thinking are flushed at most once per item per this many ms. */
 export const COALESCE_MS = 50;
@@ -103,6 +107,14 @@ function compactBytes(value) {
   return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
 
+/** Bytes of `value` as crowd writes it: compact JSON with each `/` escaped. */
+export function wireBytes(value) {
+  const json = JSON.stringify(value);
+  let slashes = 0;
+  for (let i = json.indexOf('/'); i !== -1; i = json.indexOf('/', i + 1)) slashes += 1;
+  return Buffer.byteLength(json, 'utf8') + slashes;
+}
+
 function longestString(value) {
   if (typeof value === 'string') return Buffer.byteLength(value, 'utf8');
   if (Array.isArray(value)) return value.reduce((m, v) => Math.max(m, longestString(v)), 0);
@@ -110,12 +122,16 @@ function longestString(value) {
   return 0;
 }
 
-function cutStrings(value, limit) {
+// Every string cut to `limit` bytes, but a string that is the value of a field
+// named in `keep` stays whole.
+function cutStrings(value, limit, keep) {
   if (typeof value === 'string') return utf8Prefix(value, limit);
-  if (Array.isArray(value)) return value.map((v) => cutStrings(v, limit));
+  if (Array.isArray(value)) return value.map((v) => cutStrings(v, limit, keep));
   if (value && typeof value === 'object') {
     const out = {};
-    for (const [k, v] of Object.entries(value)) out[k] = cutStrings(v, limit);
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = keep && keep.has(k) && typeof v === 'string' ? v : cutStrings(v, limit, keep);
+    }
     return out;
   }
   return value;
@@ -126,18 +142,28 @@ function cutStrings(value, limit) {
  * only string values are cut, every long one to the same largest prefix that
  * makes the whole fit. `input` is undefined when even the structure doesn't fit.
  */
-export function capToolInput(input, maxBytes = MAX_TOOL_INPUT_BYTES) {
+export function capToolInput(input, maxBytes = MAX_TOOL_INPUT_BYTES, keep) {
   if (input === undefined) return { input: undefined, truncated: false };
   if (compactBytes(input) <= maxBytes) return { input, truncated: false };
-  if (compactBytes(cutStrings(input, 0)) > maxBytes) return { input: undefined, truncated: true };
+  if (compactBytes(cutStrings(input, 0, keep)) > maxBytes) return { input: undefined, truncated: true };
   let low = 0;
   let high = longestString(input);
   while (low < high) {
     const mid = Math.floor((low + high + 1) / 2);
-    if (compactBytes(cutStrings(input, mid)) <= maxBytes) low = mid;
+    if (compactBytes(cutStrings(input, mid, keep)) <= maxBytes) low = mid;
     else high = mid - 1;
   }
-  return { input: cutStrings(input, low), truncated: true };
+  return { input: cutStrings(input, low, keep), truncated: true };
+}
+
+// The fields of a result that name what it is (its type, a path, a query, a
+// link's URL): a cut leaves them whole, so a cut result keeps its shape and
+// still describes the same thing.
+export const WHOLE_RESULT_FIELDS = new Set(['type', 'change', 'file_path', 'edit_mode', 'query', 'url']);
+
+/** A structured result cut like an input, its naming fields left whole. */
+export function capToolResult(result, maxBytes = MAX_TOOL_RESULT_BYTES) {
+  return capToolInput(result, maxBytes, WHOLE_RESULT_FIELDS);
 }
 
 /** Output text cut to its first `maxBytes` UTF-8 bytes. */
@@ -515,6 +541,7 @@ export function createRuntimeTranslator(deps) {
   const maxInput = limits.maxToolInputBytes || MAX_TOOL_INPUT_BYTES;
   const maxOutput = limits.maxToolOutputTextBytes || MAX_TOOL_OUTPUT_TEXT_BYTES;
   const maxResult = limits.maxToolResultBytes || MAX_TOOL_RESULT_BYTES;
+  const maxItem = limits.maxToolItemBytes || MAX_TOOL_ITEM_BYTES;
 
   let runnerSeq = 0;
   // Turn and item events wait for the first `session.started`, so a reader
@@ -1110,17 +1137,27 @@ export function createRuntimeTranslator(deps) {
     });
   }
 
+  // The result gets what the rest of the item leaves of `maxItem`, up to its
+  // own cap, measured as crowd writes it; left out (flagged) when not even
+  // its structure fits.
+  function addResult(rec, changes, structured) {
+    const room = Math.min(maxResult, maxItem - wireBytes({ ...rec.snap, ...changes, result_truncated: true }));
+    let capped = capToolResult(structured, Math.max(room, 0));
+    // Its own escaped `/` count too. A tighter cut only shortens strings, so
+    // it never adds one.
+    const escapes = capped.input === undefined ? 0 : wireBytes(capped.input) - compactBytes(capped.input);
+    if (escapes > 0 && compactBytes(capped.input) + escapes > room) {
+      capped = capToolResult(structured, Math.max(room - escapes, 0));
+    }
+    changes.result = capped.input;
+    changes.result_truncated = capped.truncated || undefined;
+  }
+
   function finishTool(rec, b, msg) {
     const text = contentText(b.content);
     const out = capOutputText(text, maxOutput);
     const isError = !!b.is_error;
     const changes = { output_text: out.text, is_error: isError, output_truncated: out.truncated || undefined };
-    const structured = structuredToolResult(rec.snap.tool_name, msg && msg.tool_use_result);
-    if (structured && !commandResultRepeats(structured, text)) {
-      const capped = capToolInput(structured, maxResult);
-      changes.result = capped.input;
-      changes.result_truncated = capped.truncated || undefined;
-    }
     const req = requests.get(ids.request(rec.snap.item_id.slice(`item:${HARNESS}:`.length)));
     let status = 'completed';
     if (isError) {
@@ -1144,6 +1181,9 @@ export function createRuntimeTranslator(deps) {
       changes.status = status;
       changes.completed_at = nowIso();
     }
+    // Last, so the item it has to fit is otherwise complete.
+    const structured = structuredToolResult(rec.snap.tool_name, msg && msg.tool_use_result);
+    if (structured && !commandResultRepeats(structured, text)) addResult(rec, changes, structured);
     put(rec, changes);
     if (!isError) taskListFromTool(rec, msg);
   }

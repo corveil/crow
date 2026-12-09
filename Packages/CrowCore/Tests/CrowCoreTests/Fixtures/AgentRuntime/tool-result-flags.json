@@ -214,6 +214,7 @@
       },
       "output_text": "The edit to /Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/Sources/Crow/Release.swift was held for review. The file is unchanged.",
       "is_error": false,
+      "completed_at": "2026-12-08T19:20:00.750Z",
       "result": {
         "type": "file_change",
         "change": "update",
@@ -232,8 +233,7 @@
           }
         ],
         "staged": true
-      },
-      "completed_at": "2026-12-08T19:20:00.750Z"
+      }
     }
   },
   {
@@ -280,14 +280,14 @@
       },
       "output_text": "The file /Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/Sources/Crow/Generated/Strings.swift has been updated successfully.",
       "is_error": false,
+      "completed_at": "2026-12-08T19:20:01.000Z",
       "result": {
         "type": "file_change",
         "change": "update",
         "file_path": "/Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/Sources/Crow/Generated/Strings.swift",
         "hunks": [],
         "diff_unavailable": true
-      },
-      "completed_at": "2026-12-08T19:20:01.000Z"
+      }
     }
   },
   {
@@ -330,14 +330,14 @@
       },
       "output_text": "The file /Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/data/catalog.json has been updated successfully.",
       "is_error": false,
+      "completed_at": "2026-12-08T19:20:01.250Z",
       "result": {
         "type": "file_change",
         "change": "update",
         "file_path": "/Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/data/catalog.json",
         "hunks": [],
         "diff_unavailable": true
-      },
-      "completed_at": "2026-12-08T19:20:01.250Z"
+      }
     }
   },
   {
@@ -380,13 +380,13 @@
       },
       "output_text": "The file /Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/VERSION has been updated successfully.",
       "is_error": false,
+      "completed_at": "2026-12-08T19:20:01.500Z",
       "result": {
         "type": "file_change",
         "change": "update",
         "file_path": "/Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/VERSION",
         "hunks": []
-      },
-      "completed_at": "2026-12-08T19:20:01.500Z"
+      }
     }
   },
   {

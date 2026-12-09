@@ -419,7 +419,8 @@ public actor AgentEventStore {
     /// The session's state from the projections, read in one transaction:
     /// the status row, the pending requests, and the newest items before
     /// `beforeOrdinal` (up to `itemLimit`, and `maxBytes` of payload but at
-    /// least one), with the high-water mark they reflect.
+    /// least one), with the high-water mark they reflect. The newest page
+    /// also carries the current task list, wherever it sits.
     public func snapshot(
         session: UUID, itemLimit: Int = 200, beforeOrdinal: Int64? = nil, maxBytes: Int = 1_048_576
     ) throws -> AgentSessionSnapshot {
@@ -451,10 +452,20 @@ public actor AgentEventStore {
                     if let turn = try readTurn(db, session, turnID) { turns.append(turn) }
                 }
                 turns.sort { $0.ordinal < $1.ordinal }
+                var taskList: AgentItemProjection?
+                if beforeOrdinal == nil {
+                    try db.query("""
+                        SELECT \(Self.itemColumns) FROM agent_items
+                        WHERE session_id = ? AND kind = ? AND parent_item_id IS NULL
+                        ORDER BY updated_session_seq DESC, ordinal DESC LIMIT 1
+                        """, [.text(key), .text(AgentItemKind.todoList.rawValue)]) { row in
+                        taskList = try decodeItem(row)
+                    }
+                }
                 return AgentSessionSnapshot(
                     sessionID: session, status: status, openRequests: open.map(\.request), items: items,
                     turns: turns, hasMoreBefore: hasMore, snapshotSessionSeq: marks.highWater,
-                    prunedThrough: marks.prunedThrough)
+                    prunedThrough: marks.prunedThrough, taskList: taskList)
             }
         }
     }

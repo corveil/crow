@@ -184,6 +184,12 @@ public struct AgentSessionSnapshot: Sendable, Equatable {
     /// same transaction: replay or subscribe from here.
     public var snapshotSessionSeq: Int64
     public var prunedThrough: Int64
+    /// The main conversation's most recently updated task list, wherever it
+    /// sits, so a reader shows the current list without paging back to it:
+    /// a list keeps the ordinal of the call that started it, however late it
+    /// was last updated (crow#1628). Only on the newest page (no
+    /// `beforeOrdinal`); nil when the session has none.
+    public var taskList: AgentItemProjection? = nil
 }
 
 /// What restart recovery (crow#1625) reads about one session, in one read

@@ -64,36 +64,54 @@ public enum AgentRuntimeLimits {
     /// Most bytes of a tool call's `result`, measured as compact UTF-8 JSON.
     /// It is cut like `input` (`cappedToolResult`).
     public static let maxToolResultBytes = 262_144
+    /// A tool call's item goes out in one 1 MiB frame, so its `result` gets
+    /// at most what the rest of the item leaves below this (measured as
+    /// crowd writes it, each `/` escaped), and is left out, flagged, when
+    /// not even its structure fits. Adding a result never pushes an item
+    /// over a frame; the gap is room for the event around the item.
+    public static let maxToolItemBytes = 917_504
 
     /// `input` cut to fit `maxBytes`, by the rule above. `input` is nil when
     /// even its structure does not fit.
     public static func cappedToolInput(
         _ input: AgentRuntimeJSON, maxBytes: Int = maxToolInputBytes
     ) -> (input: AgentRuntimeJSON?, truncated: Bool) {
+        capped(input, maxBytes: maxBytes, keeping: [])
+    }
+
+    /// The fields of a `result` that name what it is (its `type`, a path, a
+    /// query, a link's `url`): a cut leaves them whole, so a cut result still
+    /// matches its shape and describes the same thing.
+    public static let wholeResultFields: Set<String> = ["type", "change", "file_path", "edit_mode", "query", "url"]
+
+    /// A tool call's `result` cut to fit `maxBytes`, by the same rule as
+    /// `input`, except that `wholeResultFields` are never cut: its shape
+    /// stays and only its content strings are cut. nil when even its
+    /// structure, with those fields, does not fit.
+    public static func cappedToolResult(
+        _ result: AgentRuntimeJSON, maxBytes: Int = maxToolResultBytes
+    ) -> (result: AgentRuntimeJSON?, truncated: Bool) {
+        let cut = capped(result, maxBytes: maxBytes, keeping: wholeResultFields)
+        return (cut.input, cut.truncated)
+    }
+
+    private static func capped(
+        _ input: AgentRuntimeJSON, maxBytes: Int, keeping: Set<String>
+    ) -> (input: AgentRuntimeJSON?, truncated: Bool) {
         if compactByteCount(input) <= maxBytes { return (input, false) }
-        if compactByteCount(cuttingStrings(of: input, to: 0)) > maxBytes { return (nil, true) }
+        if compactByteCount(cuttingStrings(of: input, to: 0, keeping: keeping)) > maxBytes { return (nil, true) }
         // The size only grows with `limit`, so search for the largest that fits.
         var low = 0
         var high = longestStringByteCount(input)
         while low < high {
             let mid = (low + high + 1) / 2
-            if compactByteCount(cuttingStrings(of: input, to: mid)) <= maxBytes {
+            if compactByteCount(cuttingStrings(of: input, to: mid, keeping: keeping)) <= maxBytes {
                 low = mid
             } else {
                 high = mid - 1
             }
         }
-        return (cuttingStrings(of: input, to: low), true)
-    }
-
-    /// A tool call's `result` cut to fit `maxBytes`, by the same rule as
-    /// `input`: its shape stays and only its long strings are cut. nil when
-    /// even its structure does not fit.
-    public static func cappedToolResult(
-        _ result: AgentRuntimeJSON, maxBytes: Int = maxToolResultBytes
-    ) -> (result: AgentRuntimeJSON?, truncated: Bool) {
-        let capped = cappedToolInput(result, maxBytes: maxBytes)
-        return (capped.input, capped.truncated)
+        return (cuttingStrings(of: input, to: low, keeping: keeping), true)
     }
 
     /// `text` cut to fit `maxBytes`, by the rule above.
@@ -147,11 +165,19 @@ public enum AgentRuntimeLimits {
         }
     }
 
-    private static func cuttingStrings(of value: AgentRuntimeJSON, to limit: Int) -> AgentRuntimeJSON {
+    /// Every string cut to `limit` bytes, but a string that is the value of a
+    /// field named in `keeping` stays whole.
+    private static func cuttingStrings(
+        of value: AgentRuntimeJSON, to limit: Int, keeping: Set<String> = []
+    ) -> AgentRuntimeJSON {
         switch value {
         case .string(let string): .string(prefix(of: string, maxBytes: limit))
-        case .array(let values): .array(values.map { cuttingStrings(of: $0, to: limit) })
-        case .object(let fields): .object(fields.mapValues { cuttingStrings(of: $0, to: limit) })
+        case .array(let values): .array(values.map { cuttingStrings(of: $0, to: limit, keeping: keeping) })
+        case .object(let fields):
+            .object(Dictionary(uniqueKeysWithValues: fields.map { key, field in
+                if keeping.contains(key), case .string = field { return (key, field) }
+                return (key, cuttingStrings(of: field, to: limit, keeping: keeping))
+            }))
         case .null, .bool, .number: value
         }
     }

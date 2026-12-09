@@ -231,6 +231,13 @@ function agentOnSnapshot(view, snapshot) {
   for (const row of rows) {
     agentUpsertItem(view, row.item, typeof row.updated_session_seq === 'number' ? row.updated_session_seq : row.ordinal);
   }
+  // The current task list comes with the snapshot whether or not its item is
+  // in the page: a list keeps the ordinal of the call that started it, so a
+  // long run pushes it out of the newest items (crow#1628).
+  const list = snap.task_list;
+  if (list && list.item && list.item.item_id && !view.items.has(list.item.item_id)) {
+    agentUpsertItem(view, list.item, typeof list.updated_session_seq === 'number' ? list.updated_session_seq : list.ordinal);
+  }
   for (const t of snap.turns || []) {
     if (!t || !t.turn_id) continue;
     view.turns.set(t.turn_id, {

@@ -124,13 +124,13 @@
       },
       "output_text": "File created successfully at: /Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/notes.txt",
       "is_error": false,
+      "completed_at": "2026-12-08T19:20:00.250Z",
       "result": {
         "type": "file_change",
         "change": "create",
         "file_path": "/Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/notes.txt",
         "hunks": []
-      },
-      "completed_at": "2026-12-08T19:20:00.250Z"
+      }
     }
   },
   {
@@ -177,6 +177,7 @@
       },
       "output_text": "The file /Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/Packages/CrowCore/Sources/CrowCore/Models/AppConfig.swift has been updated successfully.",
       "is_error": false,
+      "completed_at": "2026-12-08T19:20:00.500Z",
       "result": {
         "type": "file_change",
         "change": "update",
@@ -198,8 +199,7 @@
             ]
           }
         ]
-      },
-      "completed_at": "2026-12-08T19:20:00.500Z"
+      }
     }
   },
   {
@@ -307,14 +307,14 @@
       },
       "output_text": "Updated cell cell-3 with df = load()\ndf.describe()",
       "is_error": false,
+      "completed_at": "2026-12-08T19:20:01.000Z",
       "result": {
         "type": "notebook_edit",
         "file_path": "/Users/operator/Dev/Crow/crow-1613-adr-runtime-contract/notebooks/usage.ipynb",
         "new_source": "df = load()\ndf.describe()",
         "old_source": "df = load()\ndf.head()",
         "edit_mode": "replace"
-      },
-      "completed_at": "2026-12-08T19:20:01.000Z"
+      }
     }
   },
   {
