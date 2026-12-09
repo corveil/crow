@@ -44,6 +44,45 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
         return byKind[kind.rawValue] ?? .terminal
     }
 
+    /// Why a new session can't run on the SDK runtime it asked for (#1622).
+    public enum Refusal: Error, LocalizedError, Equatable, Sendable {
+        case flagOff
+        case unsupportedKind(SessionKind)
+        case unsupportedAgent(AgentKind)
+
+        public var errorDescription: String? {
+            switch self {
+            case .flagOff:
+                "The SDK runtime is off: crow agents set --sdk-runtime true"
+            case .unsupportedKind(let kind):
+                "The SDK runtime runs work sessions only in this release, not \(kind.rawValue) sessions."
+            case .unsupportedAgent(let agent):
+                "The SDK runtime runs Claude Code only; this session's agent is \(agent.rawValue)."
+            }
+        }
+    }
+
+    /// The runtime a new session gets (#1622). An explicit `requested` value
+    /// wins, and an explicit `.sdk` the session can't use is refused rather
+    /// than quietly turned into a terminal session. With none, the configured
+    /// default for `kind` applies, but only for Claude Code: a config default
+    /// never fails a create, so a session on any other agent gets `.terminal`.
+    public func newSessionRuntime(
+        requested: AgentRuntime?, kind: SessionKind, agent: AgentKind
+    ) throws -> AgentRuntime {
+        switch requested {
+        case .terminal:
+            return .terminal
+        case .sdk:
+            guard enabled else { throw Refusal.flagOff }
+            guard Self.supportedKinds.contains(kind) else { throw Refusal.unsupportedKind(kind) }
+            guard agent == .claudeCode else { throw Refusal.unsupportedAgent(agent) }
+            return .sdk
+        case nil:
+            return agent == .claudeCode ? runtime(for: kind) : .terminal
+        }
+    }
+
     /// Tolerant: a hand-edited config must never fail to load. A wrong-typed
     /// `enabled` reads as off. In `byKind`, an entry whose key isn't a session
     /// kind or whose value isn't a known runtime is dropped, which for a runtime

@@ -1,0 +1,296 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034
+# Unit tests for setup.sh's runtime choice (#1622): `--runtime terminal|sdk`,
+# the argv `crow new-session` gets, the SDK launch through `crow start-agent`
+# (no managed terminal), and the `runtime` field of the result.
+#
+# Sources setup.sh (sourcing is side-effect free thanks to the BASH_SOURCE
+# guard at the bottom) and drives parse_args / create_session / launch_agent /
+# emit_result against a fake `crow` that records argv.
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SETUP_SH="$SCRIPT_DIR/setup.sh"
+
+pass=0; fail=0
+check() { # check <description> <expected> <actual>
+  if [[ "$2" == "$3" ]]; then
+    pass=$((pass+1)); echo "  ok: $1"
+  else
+    fail=$((fail+1)); echo "  FAIL: $1"; echo "    expected: [$2]"; echo "    actual:   [$3]"
+  fi
+}
+contains() { # contains <description> <haystack> <needle>
+  if [[ "$2" == *"$3"* ]]; then
+    pass=$((pass+1)); echo "  ok: $1"
+  else
+    fail=$((fail+1)); echo "  FAIL: $1"; echo "    [$2] does not contain [$3]"
+  fi
+}
+not_contains() { # not_contains <description> <haystack> <needle>
+  if [[ "$2" != *"$3"* ]]; then
+    pass=$((pass+1)); echo "  ok: $1"
+  else
+    fail=$((fail+1)); echo "  FAIL: $1"; echo "    [$2] should NOT contain [$3]"
+  fi
+}
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/crow-1622-runtime-test.XXXXXX")
+# A setup.sh function that dies in this shell (the terminal runs keep
+# launch_agent here, since emit_result reads TERMINAL_ID) ends the script:
+# say so rather than stop without a summary.
+finished=false
+on_exit() {
+  rm -rf "$TMP"
+  if [[ "$finished" != true ]]; then
+    echo "FAIL: a setup.sh step exited the test early ($fail failed, $pass passed before it)."
+    exit 1
+  fi
+}
+trap on_exit EXIT
+
+# shellcheck disable=SC1090
+source "$SETUP_SH"
+
+SID="11112222-3333-4444-5555-666677778888"
+TID="99998888-7777-6666-5555-444433332222"
+DEV="$TMP/dev"
+mkdir -p "$DEV/.claude/prompts"
+
+CROW_LOG="$TMP/crow.log"
+FAKE_CROW="$TMP/fake-crow"
+cat > "$FAKE_CROW" <<'SH'
+#!/usr/bin/env bash
+# argv[1] is the subcommand. Log every invocation, then answer from
+# CROW_FAKE_* env.
+printf '%s\n' "$*" >> "${CROW_LOG:?}"
+case "$1" in
+  new-session)
+    printf '{\n  "agent_kind" : "claude-code",\n  "agent_runtime" : "%s",\n  "name" : "x",\n  "session_id" : "%s"\n}\n' \
+      "${CROW_FAKE_RUNTIME:-terminal}" "$CROW_FAKE_SID"
+    ;;
+  get-session)
+    if [[ "${CROW_FAKE_GET_SESSION:-ok}" == fail ]]; then
+      echo "daemon unreachable" >&2
+      exit 1
+    fi
+    printf '{\n  "agent_runtime" : "%s",\n  "id" : "%s"\n}\n' "${CROW_FAKE_RUNTIME:-terminal}" "$CROW_FAKE_SID"
+    ;;
+  start-agent)
+    if [[ "${CROW_FAKE_START_AGENT:-ok}" == fail ]]; then
+      echo "Error: Session x's SDK runtime didn't start in 60 s: the runner didn't report ready." >&2
+      exit 1
+    fi
+    printf '{"session_id":"%s","agent_runtime":"sdk","conversation_id":null}\n' "$CROW_FAKE_SID"
+    ;;
+  new-terminal)
+    printf '{"terminal_id":"%s"}\n' "$CROW_FAKE_TID"
+    ;;
+  list-terminals)
+    printf '{"terminals":[{"id":"%s","readiness":"agentLaunched"}]}\n' "$CROW_FAKE_TID"
+    ;;
+  list-worktrees)
+    echo '{"worktrees":[{"id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","repo":"crow","path":"/wt","branch":"feature/x","primary":true}]}'
+    ;;
+  add-worktree|add-link|set-ticket|select-session)
+    echo '{"ok":true}'
+    ;;
+  *)
+    echo "unexpected crow subcommand: $1" >&2
+    exit 1
+    ;;
+esac
+SH
+chmod +x "$FAKE_CROW"
+CROW_FAKE_SID="$SID"
+CROW_FAKE_TID="$TID"
+export CROW_LOG CROW_FAKE_SID CROW_FAKE_TID
+
+# The required arguments, as the skill passes them.
+REQUIRED=(--dev-root "$DEV" --workspace RadiusMethod --repo crow --repo-path "$TMP/repo"
+  --slug 1622-sdk --branch feature/crow-1622 --worktree-path "$TMP/wt"
+  --session-name crow-1622-test --provider github --cli gh)
+
+# Fresh globals for one setup.sh run, then parse_args with the given flags.
+# parse_args runs in this shell, so a die would end the test: callers that
+# expect one use `expect_parse_death` instead.
+reset_run() {
+  : > "$CROW_LOG"
+  DEV_ROOT=""; WORKSPACE=""; REPO=""; REPO_PATH=""; SLUG=""; BRANCH=""; WORKTREE_PATH=""
+  SESSION_NAME=""; PROVIDER=""; CLI_TOOL=""; PROMPT_CONTENT=""; CLAUDE_BINARY=""; AGENT_BINARY=""
+  AGENT_KIND=""; SESSION_ID=""; PRIMARY=false; SKIP_LAUNCH=false; EXPLORE=false
+  RUNTIME=""; SESSION_RUNTIME=""; TERMINAL_ID=""; TICKET_URL=""; PR_URL=""; PR_NUMBER=""
+  WS_GATEWAY_RESOLVED=false; WS_HAS_GATEWAY=false
+  CROW_FAKE_RUNTIME=terminal; CROW_FAKE_START_AGENT=ok; CROW_FAKE_GET_SESSION=ok
+  export CROW_FAKE_RUNTIME CROW_FAKE_START_AGENT CROW_FAKE_GET_SESSION
+  rm -f "$DEV/.claude/config.json" "$DEV/.claude/prompts/crow-prompt-crow-1622-test.md"
+  parse_args "${REQUIRED[@]}" "$@"
+  CROW_BIN="$FAKE_CROW"
+}
+
+expect_parse_death() { # expect_parse_death <description> <message needle> <flags…>
+  local description="$1" needle="$2"; shift 2
+  : > "$CROW_LOG"
+  local out status
+  out=$(CROW_BIN="$FAKE_CROW"; parse_args "${REQUIRED[@]}" "$@" 2>&1)
+  status=$?
+  check "$description: exits non-zero" "1" "$status"
+  contains "$description: step is parse_args" "$out" '"step":"parse_args"'
+  contains "$description: says why" "$out" "$needle"
+  check "$description: no crow call" "" "$(cat "$CROW_LOG")"
+}
+
+# A prompt the skill wrote, copied into place the way write_prompt does.
+write_test_prompt() {
+  PROMPT_CONTENT="$TMP/prompt-src.md"
+  printf 'Work on #1622.\n' > "$PROMPT_CONTENT"
+  write_prompt 2>/dev/null
+}
+
+prompt_dest() { echo "$DEV/.claude/prompts/crow-prompt-crow-1622-test.md"; }
+
+new_session_line() { grep '^new-session' "$CROW_LOG"; }
+
+echo "== --runtime sdk: new-session asks for sdk + claude-code, start-agent gets the prompt, no terminal =="
+reset_run --runtime sdk
+CROW_FAKE_RUNTIME=sdk   # what crowd answers
+create_session >/dev/null 2>&1
+check "new-session argv" "new-session --name crow-1622-test --runtime sdk --agent claude-code" "$(new_session_line)"
+check "session runtime read from new-session" "sdk" "$SESSION_RUNTIME"
+write_test_prompt
+launch_out=$(launch_agent 2>&1)
+launch_status=$?
+check "launch_agent succeeds" "0" "$launch_status"
+contains "start-agent called with the prompt file" "$(cat "$CROW_LOG")" "start-agent --session $SID --prompt-file $(prompt_dest)"
+not_contains "no new-terminal" "$(cat "$CROW_LOG")" "new-terminal"
+not_contains "no list-terminals poll" "$(cat "$CROW_LOG")" "list-terminals"
+not_contains "the prompt text is not in argv" "$(cat "$CROW_LOG")" "Work on #1622"
+not_contains "no error JSON" "$launch_out" '"status":"error"'
+
+echo "== --runtime sdk result JSON: runtime sdk, no terminal_id =="
+result=$(emit_result 2>/dev/null)
+contains "runtime is sdk" "$result" '"runtime":"sdk"'
+not_contains "no terminal_id" "$result" "terminal_id"
+contains "session id" "$result" "\"session_id\":\"$SID\""
+
+echo "== --runtime sdk without a prompt: start-agent without --prompt-file =="
+reset_run --runtime sdk
+CROW_FAKE_RUNTIME=sdk
+create_session >/dev/null 2>&1
+(launch_agent) >/dev/null 2>&1
+noprompt_status=$?
+check "launch_agent succeeds" "0" "$noprompt_status"
+check "start-agent argv" "start-agent --session $SID" "$(grep '^start-agent' "$CROW_LOG")"
+
+echo "== --runtime sdk refusals at parse_args, before new-session =="
+expect_parse_death "--agent-kind codex" "runs Claude Code only" --runtime sdk --agent-kind codex
+mkdir -p "$DEV/.claude"
+printf '{"agentsByKind":{"work":"cursor"}}\n' > "$DEV/.claude/config.json"
+expect_parse_death "config's work agent is cursor" "the agent kind is cursor" --runtime sdk
+rm -f "$DEV/.claude/config.json"
+expect_parse_death "--agent-binary" "no --agent-binary" --runtime sdk --agent-binary /opt/claude
+expect_parse_death "--claude-binary" "no --agent-binary or --claude-binary" --runtime sdk --claude-binary /opt/claude
+expect_parse_death "an unknown runtime" "Unknown --runtime: tmux" --runtime tmux
+# The explicit flag wins over the config for the check too.
+printf '{"agentsByKind":{"work":"cursor"}}\n' > "$DEV/.claude/config.json"
+flag_ok=$( (parse_args "${REQUIRED[@]}" --runtime sdk --agent-kind claude-code >/dev/null 2>&1 && echo ok) )
+check "--agent-kind claude-code passes over a cursor config" "ok" "$flag_ok"
+rm -f "$DEV/.claude/config.json"
+
+echo "== no --runtime, crowd picks sdk (the configured default): the SDK path =="
+reset_run
+CROW_FAKE_RUNTIME=sdk
+create_session >/dev/null 2>&1
+check "new-session argv as before" "new-session --name crow-1622-test" "$(new_session_line)"
+write_test_prompt
+(launch_agent) >/dev/null 2>&1
+default_status=$?
+check "launch_agent succeeds" "0" "$default_status"
+contains "start-agent called" "$(cat "$CROW_LOG")" "start-agent --session $SID --prompt-file $(prompt_dest)"
+not_contains "no new-terminal" "$(cat "$CROW_LOG")" "new-terminal"
+contains "result says sdk" "$(emit_result 2>/dev/null)" '"runtime":"sdk"'
+
+echo "== --agent-kind without --runtime: crowd sees the real harness =="
+reset_run --agent-kind codex
+create_session >/dev/null 2>&1
+check "new-session gets --agent" "new-session --name crow-1622-test --agent codex" "$(new_session_line)"
+
+echo "== --runtime terminal: same launch as with no runtime =="
+reset_run --agent-binary /fake/claude
+create_session >/dev/null 2>&1
+write_test_prompt
+launch_agent >/dev/null 2>&1
+baseline_terminal=$(grep '^new-terminal' "$CROW_LOG")
+baseline_result=$(emit_result 2>/dev/null)
+
+reset_run --runtime terminal --agent-binary /fake/claude
+create_session >/dev/null 2>&1
+check "new-session asks for terminal" "new-session --name crow-1622-test --runtime terminal" "$(new_session_line)"
+write_test_prompt
+launch_agent >/dev/null 2>&1
+terminal_status=$?
+check "launch_agent succeeds" "0" "$terminal_status"
+check "new-terminal argv is unchanged" "$baseline_terminal" "$(grep '^new-terminal' "$CROW_LOG")"
+contains "the terminal launch runs claude in plan mode" "$baseline_terminal" "/fake/claude --permission-mode plan"
+not_contains "no start-agent" "$(cat "$CROW_LOG")" "start-agent"
+terminal_result=$(emit_result 2>/dev/null)
+contains "result says terminal" "$terminal_result" '"runtime":"terminal"'
+contains "result has the terminal id" "$terminal_result" "\"terminal_id\": \"$TID\""
+check "result is the same as with no runtime" "$baseline_result" "$terminal_result"
+
+echo "== a failing start-agent dies with step launch_agent =="
+reset_run --runtime sdk
+CROW_FAKE_RUNTIME=sdk
+create_session >/dev/null 2>&1
+write_test_prompt
+CROW_FAKE_START_AGENT=fail
+export CROW_FAKE_START_AGENT
+fail_out=$(launch_agent 2>&1)
+fail_status=$?
+check "launch_agent exits non-zero" "1" "$fail_status"
+contains "JSON step is launch_agent" "$fail_out" '"step":"launch_agent"'
+contains "crowd's error is in the message" "$fail_out" "didn't start in 60 s"
+contains "partial session_id present" "$fail_out" "$SID"
+not_contains "no terminal fallback" "$(cat "$CROW_LOG")" "new-terminal"
+
+echo "== an existing session (--session-id): its runtime comes from get-session =="
+reset_run --session-id "$SID"
+CROW_FAKE_RUNTIME=sdk
+create_session >/dev/null 2>&1
+not_contains "no new-session" "$(cat "$CROW_LOG")" "new-session"
+(launch_agent) >/dev/null 2>&1
+existing_status=$?
+check "launch_agent succeeds" "0" "$existing_status"
+contains "get-session asked" "$(cat "$CROW_LOG")" "get-session --session $SID"
+contains "start-agent called" "$(cat "$CROW_LOG")" "start-agent --session $SID"
+not_contains "no new-terminal" "$(cat "$CROW_LOG")" "new-terminal"
+
+reset_run --session-id "$SID"
+CROW_FAKE_GET_SESSION=fail
+export CROW_FAKE_GET_SESSION
+create_session >/dev/null 2>&1
+unknown_out=$(launch_agent 2>&1)
+unknown_status=$?
+check "an unreadable runtime fails the launch" "1" "$unknown_status"
+contains "step is launch_agent" "$unknown_out" '"step":"launch_agent"'
+not_contains "no guess at a terminal" "$(cat "$CROW_LOG")" "new-terminal"
+not_contains "no start-agent either" "$(cat "$CROW_LOG")" "start-agent"
+
+echo "== --skip-launch: nothing starts, the result still names the runtime =="
+reset_run --runtime sdk --skip-launch
+CROW_FAKE_RUNTIME=sdk
+create_session >/dev/null 2>&1
+(launch_agent) >/dev/null 2>&1
+not_contains "no start-agent" "$(cat "$CROW_LOG")" "start-agent"
+contains "result says sdk" "$(emit_result 2>/dev/null)" '"runtime":"sdk"'
+
+echo
+finished=true
+if [[ "$fail" -eq 0 ]]; then
+  echo "All $pass checks passed."
+  exit 0
+else
+  echo "$fail failed, $pass passed."
+  exit 1
+fi

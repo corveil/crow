@@ -19,6 +19,12 @@ public struct NewSession: ParsableCommand {
     var agent: String?
     @Flag(name: .long, help: "Mark this as an exploration session (read/explain only; no build)")
     var explore: Bool = false
+    @Option(name: .long, help: ArgumentHelp(
+        "How the agent runs: terminal or sdk. Defaults to the configured runtime for work sessions.",
+        discussion: "sdk needs the SDK runtime on (crow agents set --sdk-runtime true), a work session and Claude Code; "
+            + "an explicit sdk the session can't use is refused, and no session is created.",
+        valueName: "terminal|sdk"))
+    var runtime: String?
 
     public init() {}
 
@@ -29,6 +35,12 @@ public struct NewSession: ParsableCommand {
         if explore, kind == "manager" {
             throw ValidationError("--explore is only valid for work sessions")
         }
+        if let runtime, !["terminal", "sdk"].contains(runtime) {
+            throw ValidationError("runtime must be one of: terminal, sdk")
+        }
+        if runtime == "sdk", kind == "manager" {
+            throw ValidationError("--runtime sdk is only valid for work sessions")
+        }
     }
 
     public func run() throws {
@@ -38,7 +50,55 @@ public struct NewSession: ParsableCommand {
             params["agent_kind"] = .string(agent)
         }
         if explore { params["explore"] = .bool(true) }
+        if let runtime { params["runtime"] = .string(runtime) }
         let result = try rpc("new-session", params: params)
+        printJSON(result)
+    }
+}
+
+/// Start an SDK session's agent (#1622).
+///
+/// Starts the session's runner in its primary worktree, in the permission
+/// mode a terminal launch would use, and sends the prompt as the first
+/// message. A session that already has a conversation resumes it. The prompt
+/// file is read here, so crowd never opens a path a caller names.
+public struct StartAgent: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "start-agent",
+        abstract: "Start an SDK session's agent with its first prompt",
+        discussion: """
+        For a session created with `crow new-session --runtime sdk` (or with the \
+        SDK runtime as the configured default). The agent runs in the session's \
+        primary worktree, in plan mode, or auto mode when Settings → Automation \
+        launches new coder views in auto. A session that already has a \
+        conversation resumes it by id. Refused for a terminal session, a session \
+        with no worktree, and a session whose agent is already running. Returns \
+        once the runner is up and, with a prompt, has accepted it; fails after \
+        60 s, naming the step that didn't finish.
+        """
+    )
+    @Option(name: .long, help: "Session UUID") var session: String
+    @Option(name: .customLong("prompt-file"), help: "Read the first prompt from a file; '-' reads stdin")
+    var promptFile: String?
+    @Option(name: .long, help: "The first prompt's text") var prompt: String?
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(session, label: "session UUID")
+        if promptFile != nil, prompt != nil {
+            throw ValidationError("Pass --prompt-file or --prompt, not both.")
+        }
+    }
+
+    public func run() throws {
+        var params: [String: JSONValue] = ["session_id": .string(session)]
+        if let text = try promptFile.map(JobScheduleArgs.readPromptText) ?? prompt {
+            params["prompt"] = .string(text)
+        }
+        // crowd gives up after 60 s and names the step; wait past that so the
+        // CLI prints crowd's error, not its own timeout.
+        let result = try rpc("start-agent", params: params, timeoutSeconds: 90)
         printJSON(result)
     }
 }

@@ -23,6 +23,7 @@ This skill activates when:
 - User invokes `/crow-batch-workspace` command
 - User invokes `/crow-batch-workspace --explore <url> <url> …` (CROW-1149)
 - Crow's `crow:auto` / `crow:explore` watcher invokes `/crow-batch-workspace [--explore] --unattended <url> <url> …` (see **Unattended mode**)
+- User invokes `/crow-batch-workspace --runtime sdk <url> <url> …` (or `--runtime terminal`) to choose how every session's agent runs (see **Runtime**)
 - User asks to "set up multiple workspaces", "batch workspace setup", or provides multiple ticket URLs at once
 
 ## Explore mode (`--explore`)
@@ -43,6 +44,15 @@ to every workspace in the batch: embed only comments from trusted commenters
 ticket's or PR's own author), write the withheld line for each other one, and
 give each session only the filtered re-fetches. Don't pass `--unattended` to
 `setup.sh`.
+
+## Runtime (`--runtime terminal|sdk`)
+
+When the invocation includes `--runtime sdk` or `--runtime terminal`, pass it
+to every `setup.sh` call, as `--explore` is. Without it, pass none: each
+session gets the configured default. `--runtime sdk` runs Claude Code on the
+Agent SDK runtime with no terminal (`crow start-agent` instead of a managed
+terminal); a workspace whose agent isn't Claude Code fails at `parse_args`
+and the others go on. See `/crow-workspace` **Runtime** for the full contract.
 
 ## Concurrency Safety
 
@@ -152,6 +162,8 @@ Then, in a **single message**, fire one Bash tool call per workspace:
 ```
 
 **Explore mode** — add `--explore` to every `setup.sh` call (and do not pass `--pr-*`).
+
+**Runtime** — when the invocation had `--runtime sdk` (or `--runtime terminal`), add it to every `setup.sh` call. An SDK session's result has `"runtime": "sdk"` and no `terminal_id`.
 
 Each call must use `dangerouslyDisableSandbox: true`.
 

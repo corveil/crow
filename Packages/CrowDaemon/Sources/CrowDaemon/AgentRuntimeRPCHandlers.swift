@@ -1,8 +1,9 @@
 import CrowCore
+import CrowEngine
 import CrowIPC
 import Foundation
 
-/// The Agent SDK runtime's host check (crow#1615).
+/// The Agent SDK runtime's host check (crow#1615), and the SDK launch (crow#1622).
 ///
 /// - `agent-runtime-status` — read. Whether crowd ships the bundle (protocol,
 ///   SDK and Claude Code versions), and whether this host's `node` and
@@ -10,10 +11,18 @@ import Foundation
 ///   reruns the check (`node --version` and `claude --version`, up to 20 s).
 ///   No absolute paths, like `agents list`. `crow agents runtime-status` and
 ///   Settings → About read it.
+/// - `start-agent` — write. Start an SDK session's runner in its primary
+///   worktree and send the first prompt (`AgentRuntimeLaunch`). `crow
+///   start-agent` and `setup.sh --runtime sdk` call it.
 ///
 /// Always registered so the parity ledger doesn't depend on wiring; a router
-/// built without the service (tests) answers with an application error.
-func makeAgentRuntimeHandlers(status: AgentRuntimeStatusService?) -> [String: CommandRouter.Handler] {
+/// built without the service or the supervisor (tests) answers with an
+/// application error.
+func makeAgentRuntimeHandlers(
+    status: AgentRuntimeStatusService?,
+    appState: AppState,
+    agentRuntime: (any AgentRuntimeControl)?
+) -> [String: CommandRouter.Handler] {
     [
         "agent-runtime-status": { params in
             try await mapRPCError {
@@ -25,6 +34,23 @@ func makeAgentRuntimeHandlers(status: AgentRuntimeStatusService?) -> [String: Co
                 }
                 return await status.status(refresh: params["refresh"]?.boolValue ?? false).json
             }
+        },
+        "start-agent": { params in
+            guard let raw = params["session_id"]?.stringValue, let sessionID = UUID(uuidString: raw) else {
+                throw DaemonRPCError.invalidParams("session_id must be a session UUID")
+            }
+            let prompt: String?
+            switch params["prompt"] {
+            case nil, .null?: prompt = nil
+            case let value?:
+                guard let text = value.stringValue else { throw DaemonRPCError.invalidParams("prompt must be a string") }
+                prompt = text
+            }
+            guard let agentRuntime else {
+                throw DaemonRPCError.applicationError("The SDK runtime supervisor isn't running in this crowd.")
+            }
+            return try await AgentRuntimeLaunch.start(
+                sessionID: sessionID, prompt: prompt, appState: appState, runtime: agentRuntime)
         },
     ]
 }

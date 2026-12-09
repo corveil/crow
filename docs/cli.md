@@ -153,6 +153,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow skin get`](#crow-skin-get) | Show one skin with every token resolved |
 | [`crow skin list`](#crow-skin-list) | List the skins crowd serves, built in and custom, and the default |
 | [`crow skin remove`](#crow-skin-remove) | Remove a custom skin (built-ins cannot be removed) |
+| [`crow start-agent`](#crow-start-agent) | Start an SDK session's agent with its first prompt |
 | [`crow start-review`](#crow-start-review) | Start a review session for a pull request |
 | [`crow telemetry`](#crow-telemetry) | View or change session-analytics collection |
 | [`crow telemetry get`](#crow-telemetry-get) | Show the current telemetry settings |
@@ -1784,7 +1785,7 @@ Revoke by --id (from `crow mcp token list`), or by --name when only one token or
 Create a new session.
 
 ```
-crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore]
+crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--runtime <terminal|sdk>]
 ```
 
 | Flag | Value | Required | Description |
@@ -1793,6 +1794,7 @@ crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore]
 | `--kind` | `<kind>` | no | Session kind: work (default) or manager |
 | `--agent` | `<agent>` | no | Agent kind (e.g. claude-code). Defaults to the configured default agent. |
 | `--explore` | — | no | Mark this as an exploration session (read/explain only; no build) |
+| `--runtime` | `<terminal\|sdk>` | no | How the agent runs: terminal or sdk. Defaults to the configured runtime for work sessions. |
 
 ---
 
@@ -2528,6 +2530,24 @@ Browsers using it fall back to the default. If it was the default, the default i
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--id` | `<id>` | yes | Custom skin id |
+
+---
+
+## `crow start-agent`
+
+Start an SDK session's agent with its first prompt.
+
+```
+crow start-agent --session <session> [--prompt-file <prompt-file>] [--prompt <prompt>]
+```
+
+For a session created with `crow new-session --runtime sdk` (or with the SDK runtime as the configured default). The agent runs in the session's primary worktree, in plan mode, or auto mode when Settings → Automation launches new coder views in auto. A session that already has a conversation resumes it by id. Refused for a terminal session, a session with no worktree, and a session whose agent is already running. Returns once the runner is up and, with a prompt, has accepted it; fails after 60 s, naming the step that didn't finish.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--prompt-file` | `<prompt-file>` | no | Read the first prompt from a file; '-' reads stdin |
+| `--prompt` | `<prompt>` | no | The first prompt's text |
 
 ---
 

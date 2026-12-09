@@ -58,10 +58,24 @@ func makeSessionHandlers(
                 throw DaemonRPCError.invalidParams(
                     "Invalid session name (max \(Validation.maxSessionNameLength) chars, no control characters)")
             }
+            // `terminal` or `sdk` (#1622). Absent: the configured default.
+            let requestedRuntime: AgentRuntime?
+            switch params["runtime"] {
+            case nil, .null?: requestedRuntime = nil
+            case let value?:
+                guard let raw = value.stringValue, let runtime = AgentRuntime(rawValue: raw) else {
+                    throw DaemonRPCError.invalidParams("runtime must be terminal or sdk")
+                }
+                requestedRuntime = runtime
+            }
             // The daemon creates only `work` sessions. `manager` sessions need
             // the app's `SessionService` (terminal + agent wiring), which is
             // AppKit-locked and out of scope for M0.
             let kindStr = params["kind"]?.stringValue
+            if requestedRuntime == .sdk, let kindStr, let kind = SessionKind(rawValue: kindStr), kind != .work {
+                throw DaemonRPCError.invalidParams(
+                    SDKRuntimeSettings.Refusal.unsupportedKind(kind).localizedDescription)
+            }
             guard kindStr == nil || kindStr == "work" else {
                 throw DaemonRPCError.invalidParams(
                     "Only work sessions are supported by the daemon (manager sessions require the desktop app)")
@@ -69,20 +83,32 @@ func makeSessionHandlers(
             let requestedAgentKind = params["agent_kind"]?.stringValue
                 .flatMap { $0.isEmpty ? nil : AgentKind(rawValue: $0) }
             let isExplore = params["explore"]?.boolValue == true
-            return await MainActor.run {
+            // Read once, off the main actor, as `list-sessions` does.
+            let sdkRuntime = ConfigStore.loadConfig(devRoot: devRoot)?.sdkRuntime ?? SDKRuntimeSettings()
+            return try await MainActor.run {
                 // Registry gate (CROW-593; #834), matching the app's new-session
                 // surface: honor the requested kind only if registered, else the
                 // configured default — no unregistered kind persists here either.
                 let agentKind = AgentRegistry.shared.registeredKind(requestedAgentKind)
                     ?? appState.agentKind(for: .work)
+                // Refused before anything is created: an explicit `sdk` the
+                // session can't run on never becomes a terminal session.
+                let runtime: AgentRuntime
+                do {
+                    runtime = try sdkRuntime.newSessionRuntime(
+                        requested: requestedRuntime, kind: .work, agent: agentKind)
+                } catch {
+                    throw DaemonRPCError.applicationError(error.localizedDescription)
+                }
                 let session = Session(name: name, kind: .work, agentKind: agentKind,
-                                      isExplore: isExplore)
+                                      agentRuntime: runtime, isExplore: isExplore)
                 appState.sessions.append(session)
                 store.mutate { $0.sessions.append(session) }
                 return [
                     "session_id": .string(session.id.uuidString),
                     "name": .string(session.name),
                     "agent_kind": .string(session.agentKind.rawValue),
+                    "agent_runtime": .string(session.agentRuntime.rawValue),
                 ]
             }
         },

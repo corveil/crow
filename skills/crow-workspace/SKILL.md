@@ -24,6 +24,7 @@ This skill activates when:
 - User invokes `/crow-workspace` command
 - User invokes `/crow-workspace --explore <url>` (exploration / bootstrap-only session)
 - Crow's `crow:auto` / `crow:explore` watcher invokes `/crow-workspace [--explore] --unattended <url>` (see **Unattended mode**)
+- User invokes `/crow-workspace <url> --runtime sdk` (or `--runtime terminal`) to choose how the agent runs (see **Runtime**)
 - User asks to "set up crow workspace" or "start working on" a feature in Crow
 - User asks to "start exploring" a ticket in Crow
 
@@ -115,6 +116,28 @@ verbatim anyway, so their comments add nothing they couldn't already say.
 3. **Nothing else changes.** Don't pass `--unattended` to `setup.sh`. The
    ticket body is embedded verbatim as usual: only its author and people with
    write access can edit it.
+
+## Runtime (`--runtime terminal|sdk`)
+
+A work session's agent runs in a managed terminal (`terminal`) or on the Agent
+SDK runtime (`sdk`): Claude Code in a runner `crowd` supervises, with no tmux
+terminal. When the invocation includes `--runtime sdk` or `--runtime
+terminal`, pass it unchanged to the primary repo's `setup.sh` call (secondary
+repos use `--skip-launch` and need none). Without it, pass none: `crowd` then
+uses the configured default (`crow agents set --sdk-runtime true
+--work-runtime sdk`), which applies only when the agent is Claude Code. That
+is also what the board's Start Working and the `crow:auto` pickup get, since
+they pass no flag.
+
+With `--runtime sdk`, `setup.sh` creates the session with `crow new-session
+--runtime sdk --agent claude-code` and starts the agent with `crow start-agent
+--session <id> --prompt-file <prompt>` instead of a terminal: in `plan` mode,
+or `auto` when Settings → Automation launches new coder views in auto, as the
+terminal launch does. `setup.sh` refuses it at `parse_args`, before anything
+is created, when the agent kind (`--agent-kind`, else the config) isn't
+`claude-code`, or with `--agent-binary` / `--claude-binary`. `crow new-session`
+refuses it while the SDK runtime is off. Don't retry those as a terminal
+session; report the message to the user.
 
 ## Configuration
 
@@ -435,7 +458,7 @@ PROMPT
 
 #### Step 2: Run setup.sh
 
-`setup.sh` resolves the coding agent automatically from `{devRoot}/.claude/config.json`: it prefers `agentsByKind["work"]`, falls back to `defaultAgentKind`, and finally to `claude-code`. Pass `--agent-kind <claude-code|cursor|codex>` only if you need to override the configured choice for a single invocation (e.g. for testing). The binary is looked up on PATH and in the standard install locations for the selected agent — pass `--agent-binary <path>` to pin it explicitly.
+`setup.sh` resolves the coding agent automatically from `{devRoot}/.claude/config.json`: it prefers `agentsByKind["work"]`, falls back to `defaultAgentKind`, and finally to `claude-code`. Pass `--agent-kind <claude-code|cursor|codex>` only if you need to override the configured choice for a single invocation (e.g. for testing). The binary is looked up on PATH and in the standard install locations for the selected agent — pass `--agent-binary <path>` to pin it explicitly. Pass `--runtime sdk` or `--runtime terminal` only when the invocation had one (see **Runtime**).
 
 ```bash
 .claude/skills/crow-workspace/setup.sh \
@@ -463,6 +486,12 @@ PROMPT
   --explore
 ```
 
+**Runtime** — when the invocation had `--runtime sdk` (or `--runtime terminal`), add it:
+
+```
+  --runtime sdk
+```
+
 If an existing PR was detected **and this is not explore mode**, also pass:
 ```
   --pr-number {pr_number} \
@@ -483,10 +512,15 @@ The script outputs JSON to stdout. On success:
   "status": "ok",
   "session_id": "uuid",
   "terminal_id": "uuid",
+  "runtime": "terminal",
   "worktree_path": "/path/to/worktree",
   "branch": "feature/name"
 }
 ```
+
+An SDK session reports `"runtime": "sdk"` and has no `terminal_id`: its agent
+runs in a runner, not a terminal. Follow it with `crow get-session` (its
+`agent_runner`), not `crow list-terminals`.
 
 On failure:
 ```json
@@ -759,13 +793,17 @@ If `setup.sh` returns a JSON error (`"status": "error"`):
 | `set_ticket` — crow set-ticket failed | Ticket metadata is required. Read `message` for the RPC error; retry with `--session-id` from `partial.session_id`. A ticket link is not a substitute — do not continue. |
 | `add_worktree` — crow add-worktree failed | Worktree registration is required for PR auto-link. Read `message` for the RPC error; retry with `--session-id`. A git checkout is not a substitute — do not continue into `new-terminal` / launch. |
 | `launch_agent` — no registered worktree | `crow list-worktrees` was empty. Call `crow add-worktree` (the first worktree is primary even without `--primary`) and re-run setup with `--session-id`. Do not launch. |
+| `parse_args` — `--runtime sdk runs Claude Code only` / `takes no --agent-binary` | The SDK runtime runs Claude Code only, with Crow's configured `claude`. Report it; don't retry as a terminal session unless the user asks. |
+| `new_session` — `The SDK runtime is off` | Report it: the user turns it on with `crow agents set --sdk-runtime true`. |
+| `launch_agent` — crow start-agent failed | The SDK session exists but its agent didn't start. `message` names the step (the runner, or the first message). Report it. Once the cause is fixed, retry with `crow start-agent --session <id> --prompt-file <prompt>` (refused if the runner came up after all: `crow get-session` shows `agent_runner`). Never fall back to `crow new-terminal` for an SDK session. |
 | `new_terminal` — crow new-terminal failed / could not create window | Session may not exist (check session_id), or tmux couldn't spawn a window under load |
 | `write_prompt` — prompt file not found | Verify prompt was written before calling setup.sh |
 
 ## crow CLI Reference
 
 ```
-crow new-session --name "name"
+crow new-session --name "name" [--runtime terminal|sdk]
+crow start-agent --session <uuid> [--prompt-file <path>|-]
 crow rename-session --session <uuid> "name"
 crow select-session --session <uuid>
 crow list-sessions

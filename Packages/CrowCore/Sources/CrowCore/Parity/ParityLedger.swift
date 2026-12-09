@@ -206,6 +206,8 @@ public enum ParityLedger {
         .write("delete-session", cli: "delete-session"),
         .write("reorder-manager", cli: "reorder-manager"),
         .write("handoff-agent", cli: "handoff-agent"),
+        // Start an SDK session's runner with its first prompt (#1622).
+        .write("start-agent", cli: "start-agent"),
         .read(
             "list-sessions-live",
             noCLI: """
