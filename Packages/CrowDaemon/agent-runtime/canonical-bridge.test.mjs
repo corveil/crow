@@ -433,6 +433,18 @@ test('a query that throws fails the turn, and the next message resumes the conve
   assertValid(runner.events);
 });
 
+test('Claude Code dying before init still records the turn and its failure, with no session.started', async () => {
+  const runner = createRunner();
+  runner.bridge.handle({ op: 'message', command_id: uuid(1), content: 'hi' });
+  await settle();
+  assert.deepEqual(runner.events.map((e) => e.type), [], 'held until session.started');
+  await runner.fake.fail(Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' }));
+  await settle();
+  assert.deepEqual(runner.events.map((e) => e.type), ['item.upserted', 'turn.started', 'notice', 'turn.completed']);
+  assert.equal(payloads(runner.events, 'turn.completed')[0].failure.class, 'transport_error');
+  assertValid(runner.events);
+});
+
 test('a resumed query\'s first turn reports no cost, not the saved conversation\'s; later turns report their own', async () => {
   // A sidecar started with --resume: Claude Code's total starts from what the transcript saved.
   const resumed = createRunner({ options: { resume: 'c3a1f9e2-7b4d-4e15-9a0c-2f6d8b1e4a70' } });
