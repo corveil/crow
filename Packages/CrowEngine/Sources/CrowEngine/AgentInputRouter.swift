@@ -96,8 +96,13 @@ public enum AgentInputError: Error, LocalizedError, Equatable {
     case emptyMessage
     /// No request store in this process.
     case requestsUnavailable
-    /// The tmux paste, or the runtime, failed.
+    /// The tmux paste failed, or the runtime's answer never came (a late
+    /// ack, a dropped connection): the runner may have applied it.
     case notDelivered(String)
+    /// The runner answered the message with an error: it wasn't applied.
+    /// The runner keeps that answer for the command id, so a retry needs a
+    /// new one.
+    case runtimeRefused(String)
 
     public var errorDescription: String? {
         switch self {
@@ -118,7 +123,7 @@ public enum AgentInputError: Error, LocalizedError, Equatable {
             "There is nothing to send: the message is empty."
         case .requestsUnavailable:
             "Crow can't read this session's requests: its SDK event store isn't open."
-        case .notDelivered(let why):
+        case .notDelivered(let why), .runtimeRefused(let why):
             why
         }
     }
@@ -254,16 +259,17 @@ public final class AgentInputRouter {
         }
     }
 
-    /// Why a prompt Crow generates must wait before it goes to this SDK
-    /// session, nil when it can go now. Terminal sessions have their own
-    /// holds (the usage limit and an exited agent), checked against the pane.
-    /// All three read the runner's own board: the usage limit is the one its
-    /// runner reported, until its reset (``AgentRunnerInfo/usageLimitInForce(at:)``).
-    /// The usage limit an SDK session's runner reported, while it lasts.
+    /// The usage limit an SDK session's runner reported, while it lasts
+    /// (``AgentRunnerInfo/usageLimitInForce(at:)``).
     public func runtimeUsageLimit(sessionID: UUID) -> AgentUsageLimit? {
         runnerInfo(sessionID).usageLimitInForce(at: now())
     }
 
+    /// Why a prompt Crow generates must wait before it goes to this SDK
+    /// session, nil when it can go now: the runner isn't attached, it holds
+    /// an approval or question, or its usage limit is in force. All three
+    /// read the runner's own board. Terminal sessions have their own holds
+    /// (the usage limit and an exited agent), checked against the pane.
     public func runtimeHold(sessionID: UUID) -> AgentInputHold? {
         let info = runnerInfo(sessionID)
         guard info.state == .running, info.connected else { return .runnerDetached }
@@ -334,7 +340,9 @@ public final class AgentInputRouter {
             try await runtime.send(session: sessionID, content: [.text(message)], commandID: commandID, mode: mode.runtimeMode)
         } catch {
             CrowLog.info("[AgentInput] \(origin.rawValue) → SDK session \(sessionID.uuidString) not accepted: \(error.localizedDescription)")
-            throw AgentInputError.notDelivered("The SDK runtime didn't take the message: \(error.localizedDescription)")
+            let why = "The SDK runtime didn't take the message: \(error.localizedDescription)"
+            if case AgentRuntimeError.runnerFailed = error { throw AgentInputError.runtimeRefused(why) }
+            throw AgentInputError.notDelivered(why)
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) → SDK session \(sessionID.uuidString) accepted (\(mode.rawValue), \(message.count) chars, command \(commandID.uuidString.lowercased()))")
         return commandID

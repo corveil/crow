@@ -161,10 +161,12 @@ public final class AutoRespondCoordinator {
         /// after ``maxRuntimeAttempts``, so a message the runner keeps
         /// refusing isn't retried forever.
         public var runtimeAttempts = 0
-        /// SDK sessions: the message's command id, the same on every attempt.
-        /// A send that failed after the runner applied it (a late ack, a
-        /// dropped connection) is resent under this id, and the runner
-        /// applies a repeated id once, so the agent never gets it twice.
+        /// SDK sessions: the message's command id. A send that failed after
+        /// the runner may have applied it (a late ack, a dropped connection)
+        /// is resent under this id, and the runner applies a repeated id
+        /// once, so the agent never gets it twice. A send the runner refused
+        /// wasn't applied, and the runner replays its refusal for the id, so
+        /// that retry gets a new one.
         public var commandID = UUID()
     }
 
@@ -677,6 +679,13 @@ public final class AutoRespondCoordinator {
             return
         }
         inFlight[sessionID]?.prompt.runtimeAttempts = attempts
+        if case AgentInputError.runtimeRefused = error {
+            // The runner said no, so it didn't apply the message, and it
+            // replays that answer for the same id: the retry gets a new one.
+            // A late ack or a dropped connection keeps the id
+            // (``HeldPrompt/commandID``).
+            inFlight[sessionID]?.prompt.commandID = UUID()
+        }
         let reason = delivery.runtimeHold(sessionID).map(HoldReason.init) ?? .runnerDetached
         CrowLog.info("[AutoRespond] SDK session \(sessionID.uuidString) didn't take \(key): \(error.localizedDescription)")
         requeueInFlight(sessionID: sessionID, reason: reason)

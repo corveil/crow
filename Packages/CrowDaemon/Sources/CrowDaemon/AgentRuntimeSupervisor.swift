@@ -140,6 +140,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// The usage limit the runner reported (crow#1623); see
         /// ``AgentRunnerInfo/usageLimit``.
         var usageLimit: AgentUsageLimit?
+        /// When the runner last reported ``usageLimit`` (each report renews it).
+        var usageLimitReportedAt: Date?
 
         init(session: UUID, record: AgentRunnerRecord, state: AgentRunnerState, spawned: Bool) {
             self.session = session
@@ -947,6 +949,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             if slot.usageLimit != nil,
                !limits.contains(where: { $0.objectValue?["status"]?.stringValue == "rejected" }) {
                 slot.usageLimit = nil
+                slot.usageLimitReportedAt = nil
             }
         case "session.ended":
             slot.sawEnded = true
@@ -974,6 +977,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         switch payload["status"]?.stringValue {
         case "completed":
             slot.usageLimit = nil
+            slot.usageLimitReportedAt = nil
         case "failed":
             guard let failure = payload["failure"]?.objectValue,
                   failure["class"]?.stringValue == "usage_limit" else { return }
@@ -984,16 +988,20 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
     }
 
-    /// Record the runner's usage limit, keeping the later reset when it
-    /// reports the same limit again.
+    /// Record the runner's usage limit. A repeated report keeps the first
+    /// `detectedAt` and the later reset, and renews the limit from now
+    /// (``AgentRunnerInfo/usageLimitInForce(at:)`` counts from the latest
+    /// report), so a limit the runner still reports never lapses.
     private func noteLimit(_ slot: Slot, resetsAt: String?, message: String?, turnID: String?) {
+        let reportedAt = now()
         let resets = resetsAt.flatMap(Self.date(iso:))
         var limit = slot.usageLimit
-            ?? AgentUsageLimit(detectedAt: now(), source: .runtime)
+            ?? AgentUsageLimit(detectedAt: reportedAt, source: .runtime)
         if let resets, limit.resetsAt.map({ resets > $0 }) ?? true { limit.resetsAt = resets }
         if let message, !message.isEmpty { limit.message = message }
         if let turnID { limit.turnID = turnID }
         slot.usageLimit = limit
+        slot.usageLimitReportedAt = reportedAt
     }
 
     /// An ISO 8601 time from the runner, with or without fractional seconds.
@@ -1412,7 +1420,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         return AgentRunnerInfo(
             state: slot.state, pid: slot.record.pid, runnerID: slot.record.runnerID, connected: slot.greeted,
             protocolVersion: slot.welcome?.protocolVersion ?? slot.record.protocolVersion, versions: versions,
-            turnState: slot.turnState, pendingRequests: slot.openRequests.sorted(), usageLimit: slot.usageLimit)
+            turnState: slot.turnState, pendingRequests: slot.openRequests.sorted(), usageLimit: slot.usageLimit,
+            usageLimitReportedAt: slot.usageLimitReportedAt)
     }
 
     // MARK: - Helpers

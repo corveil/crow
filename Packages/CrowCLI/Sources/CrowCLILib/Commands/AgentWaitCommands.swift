@@ -59,8 +59,9 @@ public enum AgentWait {
                 ?? (agentRuntime == "sdk" ? Self.runnerState(runner) : nil)
         }
 
-        /// An SDK session's readiness read from its runner, for when crowd
-        /// reports no `agent_state` for it: `starting` while the runner
+        /// An SDK session's readiness read from its runner, for a crowd that
+        /// reports no `agent_state` for it (crowd derives one since #1621;
+        /// its value always wins): `starting` while the runner
         /// connects, `waiting_permission` while it holds a request, else
         /// `working` or `idle` by its turn. Nil with no runner.
         static func runnerState(_ runner: [String: JSONValue]?) -> String? {

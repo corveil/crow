@@ -296,7 +296,7 @@ is pressed. The agent-in-pane check becomes a runner check: it refuses while the
 runner isn't attached, while the agent waits on an approval or a question (answer
 it with `approve_request` or `answer_question`), and while the runner reports a usage
 limit (`agent_runner.usage_limit` on `get_session`, until its reset). `agent_state`
-comes from the runner's turn when Crow has no derived state yet. Every other refusal is
+is the state crowd derives from the session's runtime, as `get_session` reports it. Every other refusal is
 the same.
 
 ### `answer_question`

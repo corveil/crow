@@ -18,7 +18,8 @@ public struct AnswerQuestion: ParsableCommand {
             data ("delivered": "runtime"); for a terminal session Crow picks them in the \
             agent's picker ("delivered": "picker", or "fallback" when it had to send them \
             as a message). Name the question with --tool-id (the AskUserQuestion tool call) \
-            or, on an SDK session, --request (pending_request.id in get-session); without \
+            or, on an SDK session, --request (pending_request.id in get-session, or any id \
+            in agent_runner.pending_requests when several are open); without \
             either it answers the session's one open question, and fails when there is \
             none or more than one. A question that is no longer pending or live is \
             refused: answer it with crow send instead.
@@ -95,8 +96,10 @@ public struct Approve: ParsableCommand {
             accept-for-session also allows calls like it for the rest of the session \
             ("Always allow", only where the request offers it); decline refuses it and the \
             turn goes on, with --message telling the agent what to do instead; cancel \
-            refuses it and stops the turn. Without --request it answers the session's one \
-            open approval, and fails when there is none or several (listing their ids). \
+            refuses it and stops the turn. --request names it (pending_request.id in \
+            get-session, or any id in agent_runner.pending_requests); without it, it answers \
+            the session's one open approval, and fails when there is none or several \
+            (listing their ids). \
             Refused for terminal sessions and for a request that is no longer pending or \
             live. Prints {session_id, request_id, decision}.
             """)

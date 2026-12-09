@@ -401,7 +401,7 @@ Answer the question a session's agent is waiting on.
 crow answer-question --session <session> [--tool-id <tool-id>] [--request <request>] --answers <answers>
 ```
 
---answers is a JSON array with one object per question, in the order asked: {"selected": [0], "other": "…"}, where selected holds 0-based option indices and other holds free text instead of (or, for a multi-select question, as well as) an option. For a session on the SDK runtime the answers go to the agent as data ("delivered": "runtime"); for a terminal session Crow picks them in the agent's picker ("delivered": "picker", or "fallback" when it had to send them as a message). Name the question with --tool-id (the AskUserQuestion tool call) or, on an SDK session, --request (pending_request.id in get-session); without either it answers the session's one open question, and fails when there is none or more than one. A question that is no longer pending or live is refused: answer it with crow send instead.
+--answers is a JSON array with one object per question, in the order asked: {"selected": [0], "other": "…"}, where selected holds 0-based option indices and other holds free text instead of (or, for a multi-select question, as well as) an option. For a session on the SDK runtime the answers go to the agent as data ("delivered": "runtime"); for a terminal session Crow picks them in the agent's picker ("delivered": "picker", or "fallback" when it had to send them as a message). Name the question with --tool-id (the AskUserQuestion tool call) or, on an SDK session, --request (pending_request.id in get-session, or any id in agent_runner.pending_requests when several are open); without either it answers the session's one open question, and fails when there is none or more than one. A question that is no longer pending or live is refused: answer it with crow send instead.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -420,7 +420,7 @@ Answer an approval an SDK session's agent is waiting on.
 crow approve --session <session> [--request <request>] --decision <decision> [--message <message>]
 ```
 
-For a session on the SDK runtime. --decision accept lets this one tool call run; accept-for-session also allows calls like it for the rest of the session ("Always allow", only where the request offers it); decline refuses it and the turn goes on, with --message telling the agent what to do instead; cancel refuses it and stops the turn. Without --request it answers the session's one open approval, and fails when there is none or several (listing their ids). Refused for terminal sessions and for a request that is no longer pending or live. Prints {session_id, request_id, decision}.
+For a session on the SDK runtime. --decision accept lets this one tool call run; accept-for-session also allows calls like it for the rest of the session ("Always allow", only where the request offers it); decline refuses it and the turn goes on, with --message telling the agent what to do instead; cancel refuses it and stops the turn. --request names it (pending_request.id in get-session, or any id in agent_runner.pending_requests); without it, it answers the session's one open approval, and fails when there is none or several (listing their ids). Refused for terminal sessions and for a request that is no longer pending or live. Prints {session_id, request_id, decision}.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

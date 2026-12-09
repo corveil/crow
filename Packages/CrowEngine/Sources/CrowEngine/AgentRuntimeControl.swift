@@ -128,7 +128,11 @@ public struct AgentRunnerInfo: Sendable, Equatable {
     /// usage-limit notice or a turn that failed at the limit, cleared by a
     /// turn that completes or a rate-limit update with nothing rejected. Read
     /// it through ``usageLimitInForce(at:)``, which also ends it at its reset.
+    /// Its `detectedAt` is the first report.
     public var usageLimit: AgentUsageLimit?
+    /// When the runner last reported ``usageLimit``. Each report keeps the
+    /// limit in force from that moment, however long ago it began.
+    public var usageLimitReportedAt: Date?
 
     /// How long a limit the runtime gave no reset time for holds Crow's
     /// prompts: a bare rate limit may lift on its own.
@@ -137,7 +141,7 @@ public struct AgentRunnerInfo: Sendable, Equatable {
     public init(
         state: AgentRunnerState, pid: Int32? = nil, runnerID: String? = nil, connected: Bool = false,
         protocolVersion: Int? = nil, versions: [String: String] = [:], turnState: String? = nil,
-        pendingRequests: [String] = [], usageLimit: AgentUsageLimit? = nil
+        pendingRequests: [String] = [], usageLimit: AgentUsageLimit? = nil, usageLimitReportedAt: Date? = nil
     ) {
         self.state = state
         self.pid = pid
@@ -148,14 +152,20 @@ public struct AgentRunnerInfo: Sendable, Equatable {
         self.turnState = turnState
         self.pendingRequests = pendingRequests
         self.usageLimit = usageLimit
+        self.usageLimitReportedAt = usageLimitReportedAt
     }
 
-    /// The runner's usage limit while it lasts: until its reset time, or for
-    /// ``limitWithoutReset`` when the runtime gave none.
+    /// The runner's usage limit while it lasts, counted from its latest
+    /// report (``usageLimitReportedAt``): until a reset time still ahead at
+    /// that report, else for ``limitWithoutReset`` after it. So a limit the
+    /// runner keeps reporting stays in force, and a report that comes after
+    /// the old reset time passed (the account is still limited) starts a
+    /// new window instead of reading the stale reset as lifted.
     public func usageLimitInForce(at now: Date) -> AgentUsageLimit? {
         guard let usageLimit else { return nil }
-        if let resetsAt = usageLimit.resetsAt { return now < resetsAt ? usageLimit : nil }
-        return now.timeIntervalSince(usageLimit.detectedAt) < Self.limitWithoutReset ? usageLimit : nil
+        let reported = usageLimitReportedAt ?? usageLimit.detectedAt
+        if let resetsAt = usageLimit.resetsAt, resetsAt > reported { return now < resetsAt ? usageLimit : nil }
+        return now.timeIntervalSince(reported) < Self.limitWithoutReset ? usageLimit : nil
     }
 
     public static let stopped = AgentRunnerInfo(state: .stopped)

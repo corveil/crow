@@ -28,6 +28,7 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     private var _sendError: Error?
     private var _sendRefusals = 0
     private var _lostAcks = 0
+    private var _refusedIDs: Set<UUID> = []
     private var _attempts: [UUID] = []
 
     private func locked<T>(_ body: () -> T) -> T {
@@ -62,13 +63,18 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
         locked {
             infos[session] = AgentRunnerInfo(
                 state: .running, pid: 4242, runnerID: "runner-1", connected: true, protocolVersion: 1,
-                turnState: turn, pendingRequests: pending, usageLimit: infos[session]?.usageLimit)
+                turnState: turn, pendingRequests: pending, usageLimit: infos[session]?.usageLimit,
+                usageLimitReportedAt: infos[session]?.usageLimitReportedAt)
         }
     }
 
-    /// The usage limit the runner reports, or none.
-    func limit(_ session: UUID, _ limit: AgentUsageLimit?) {
-        locked { infos[session]?.usageLimit = limit }
+    /// The usage limit the runner reports, or none. `reportedAt` is its
+    /// latest report (nil: the first one, at `detectedAt`).
+    func limit(_ session: UUID, _ limit: AgentUsageLimit?, reportedAt: Date? = nil) {
+        locked {
+            infos[session]?.usageLimit = limit
+            infos[session]?.usageLimitReportedAt = limit == nil ? nil : reportedAt
+        }
     }
 
     /// No runner connected: reconnecting, or none at all.
@@ -84,8 +90,11 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
         try lockedThrowing {
             _attempts.append(commandID)
             if let error = _sendError { throw error }
+            // Like the runner: the answer to a command id is kept, a refusal too.
+            if _refusedIDs.contains(commandID) { throw AgentRuntimeError.runnerFailed("the sidecar is stopping") }
             if _sendRefusals > 0 {
                 _sendRefusals -= 1
+                _refusedIDs.insert(commandID)
                 throw AgentRuntimeError.runnerFailed("the sidecar is stopping")
             }
             let text = content.compactMap { block -> String? in

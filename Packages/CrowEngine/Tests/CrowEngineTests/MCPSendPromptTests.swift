@@ -328,6 +328,9 @@ extension MCPSendPromptTests {
         let f = try runtimeFixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
         f.runtime.attach(f.session.id, turn: "running")
+        // crowd's published state for the session (#1621) is what agent_state reports.
+        f.appState.hookState(for: f.session.id).runtimeStatus = RuntimeSessionStatus(
+            runner: .live, activity: .working, agentState: .working)
         let result = try await sendSDK(f, "check the logs")
         #expect(result["sent"] == .bool(true))
         #expect(result["marked_as"] == .string("[via MCP: Claude 1a2b3c4d]"))

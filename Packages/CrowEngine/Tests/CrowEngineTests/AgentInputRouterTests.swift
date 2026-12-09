@@ -120,6 +120,22 @@ struct AgentInputRouterTests {
         #expect(f.pane.typed.isEmpty, "no keystrokes")
     }
 
+    @Test("deliver tells a runner's refusal from a send whose answer never came")
+    func refusalIsTyped() async {
+        let f = Self.fixture()
+        f.runtime.attach(f.sdk.id)
+        f.runtime.refuseNextSends(1)
+        await #expect(throws: AgentInputError.runtimeRefused(
+            "The SDK runtime didn't take the message: the sidecar is stopping")) {
+            try await f.router.deliver(sessionID: f.sdk.id, text: "x", origin: .operatorSend)
+        }
+        f.runtime.loseNextAcks(1)
+        await #expect(throws: AgentInputError.notDelivered(
+            "The SDK runtime didn't take the message: The runner didn't answer in time.")) {
+            try await f.router.deliver(sessionID: f.sdk.id, text: "y", origin: .operatorSend)
+        }
+    }
+
     @Test("A caller's command id names the SDK message; none mints one")
     func deliverWithCommandID() async throws {
         let f = Self.fixture()
@@ -216,6 +232,49 @@ struct AgentInputRouterTests {
         #expect(router.runtimeHold(sessionID: f.sdk.id) == .usageLimit)
         clock.now = clock.now.addingTimeInterval(1)
         #expect(router.runtimeHold(sessionID: f.sdk.id) == nil, "a limit with no reset time lapses")
+    }
+
+    @Test("A limit the runner reports again stays in force from that report, past its first 15 minutes or a stale reset")
+    func usageLimitRenewedByReport() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        func at(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }
+        func info(resetsAt: Date?, reportedAt: Date?) -> AgentRunnerInfo {
+            AgentRunnerInfo(
+                state: .running, connected: true,
+                usageLimit: RuntimeFixtures.limit(since: t0, resetsAt: resetsAt), usageLimitReportedAt: reportedAt)
+        }
+        // No reset, reported again at 14 min: in force until 29 min, not 15.
+        let renewed = info(resetsAt: nil, reportedAt: at(14))
+        #expect(renewed.usageLimitInForce(at: at(20)) != nil)
+        #expect(renewed.usageLimitInForce(at: at(29)) == nil)
+        #expect(renewed.usageLimitInForce(at: at(20))?.detectedAt == t0, "still says when it began")
+        // A reset ahead at the latest report holds until the reset.
+        let ahead = info(resetsAt: at(10), reportedAt: at(5))
+        #expect(ahead.usageLimitInForce(at: at(9)) != nil)
+        #expect(ahead.usageLimitInForce(at: at(10)) == nil)
+        // Reported again after the reset passed: still limited, for 15 min from that report.
+        let stale = info(resetsAt: at(10), reportedAt: at(12))
+        #expect(stale.usageLimitInForce(at: at(20)) != nil)
+        #expect(stale.usageLimitInForce(at: at(27)) == nil)
+        // No report time (an older runner board) counts from detectedAt, as before.
+        #expect(info(resetsAt: nil, reportedAt: nil).usageLimitInForce(at: at(15)) == nil)
+    }
+
+    @Test("The router holds through a renewed limit and releases once it lapses")
+    func routerHoldsThroughRenewedLimit() {
+        let f = Self.fixture()
+        final class Clock: @unchecked Sendable { var now = Date(timeIntervalSince1970: 1_800_000_000) }
+        let clock = Clock()
+        let router = AgentInputRouter(appState: f.appState, runtime: f.runtime, now: { clock.now })
+        let t0 = clock.now
+        f.runtime.attach(f.sdk.id)
+        f.runtime.limit(f.sdk.id, RuntimeFixtures.limit(since: t0, resetsAt: nil))
+        clock.now = t0.addingTimeInterval(14 * 60)
+        f.runtime.limit(f.sdk.id, RuntimeFixtures.limit(since: t0, resetsAt: nil), reportedAt: clock.now)
+        clock.now = t0.addingTimeInterval(20 * 60)
+        #expect(router.runtimeHold(sessionID: f.sdk.id) == .usageLimit, "the second report renewed it")
+        clock.now = t0.addingTimeInterval(29 * 60)
+        #expect(router.runtimeHold(sessionID: f.sdk.id) == nil)
     }
 
     @Test("agent_runner carries the limit while it lasts")
@@ -420,6 +479,9 @@ struct AgentInputRouterAutoRespondTests {
         await settle(f) { f.runtime.sent.count == 1 }
         #expect(f.runtime.sent.count == 1)
         #expect(f.coordinator.held[f.sdk.id] == nil)
+        // The runner replays a refusal for the same id, so the retry needed a new one.
+        #expect(f.runtime.attempts.count == 2)
+        #expect(Set(f.runtime.attempts).count == 2)
 
         f.runtime.refuseNextSends(AutoRespondCoordinator.maxRuntimeAttempts)
         f.coordinator.handle([f.transition(.checksFailing, pr: 6)])

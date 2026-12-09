@@ -130,7 +130,8 @@ extension MCPToolCatalog {
                 "request_id": .object([
                     "type": .string("string"),
                     "description": .string(
-                        "SDK sessions only: the question's request id (pending_request.id from get_session), instead of tool_id."),
+                        "SDK sessions only: the question's request id (pending_request.id from get_session, "
+                            + "or an id in agent_runner.pending_requests when several are open), instead of tool_id."),
                 ]),
                 "answers": .object([
                     "type": .string("array"),
@@ -246,7 +247,8 @@ extension MCPToolCatalog {
             this one tool call run, decline refuses it and the turn goes on (with \
             message, what the agent should do instead), cancel refuses it and stops \
             the turn. Name the request with request_id (pending_request.id from \
-            get_session), or leave it out to answer the session's one open \
+            get_session, or an id in its agent_runner.pending_requests when several \
+            are open), or leave it out to answer the session's one open \
             approval. Allowing a tool for the rest of the session is not offered \
             here: that stays with the operator. Crow prefixes message with [via \
             MCP: <client> <id>] and logs the call. Refused for terminal sessions, \
@@ -263,7 +265,9 @@ extension MCPToolCatalog {
                 ]),
                 "request_id": .object([
                     "type": .string("string"),
-                    "description": .string("pending_request.id from get_session. Leave out to answer the one open approval."),
+                    "description": .string(
+                        "pending_request.id from get_session (agent_runner.pending_requests lists every open one). "
+                            + "Leave out to answer the one open approval."),
                 ]),
                 "decision": .object([
                     "type": .string("string"),

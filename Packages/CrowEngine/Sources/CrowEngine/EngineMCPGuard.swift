@@ -161,7 +161,7 @@ public enum EngineMCPGuard {
                 } catch {
                     throw Refusal(message: error.localizedDescription)
                 }
-                agentState = runtimeAgentState(session: session, appState: appState, router: router)
+                agentState = runtimeAgentState(session: session, appState: appState)
             } else {
                 let (terminal, state) = try agentPane(
                     session: session, appState: appState, paneCommands: paneCommands(), allowWaiting: false)
@@ -224,15 +224,10 @@ public enum EngineMCPGuard {
         }
     }
 
-    /// `agent_state` for an SDK session: the session's derived state when
-    /// crowd has one, else the runner's turn.
-    static func runtimeAgentState(session: Session, appState: AppState, router: AgentInputRouter) -> String {
-        if let state = AgentStateReport.fields(for: session, appState: appState, paneCommands: nil)["agent_state"]?
-            .stringValue {
-            return state
-        }
-        return router.runnerInfo(session.id).turnState == "running"
-            ? AgentReadinessState.working.rawValue : AgentReadinessState.idle.rawValue
+    /// `agent_state` for an SDK session: the state crowd derives from its
+    /// runtime events and runner (#1621), as `get_session` reports it.
+    static func runtimeAgentState(session: Session, appState: AppState) -> String {
+        AgentStateReport.runtimeStatus(for: session, appState: appState).agentState.rawValue
     }
 
     // MARK: - answer_question
