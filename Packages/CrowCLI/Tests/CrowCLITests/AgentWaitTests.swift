@@ -169,6 +169,35 @@ private func sdkSession(state: String?, turn: String?, lastPrompt: String? = nil
     #expect(!AgentWait.Snapshot(["agent_state": .string("idle")]).isSDK)
 }
 
+@Test func anSDKSnapshotWithoutAgentStateReadsTheRunner() {
+    func runner(_ state: String, connected: Bool = true, turn: String? = "idle", pending: Int = 0) -> [String: JSONValue] {
+        [
+            "agent_runtime": .string("sdk"), "agent_state": .null,
+            "agent_runner": .object([
+                "state": .string(state), "connected": .bool(connected),
+                "turn_state": turn.map { .string($0) } ?? .null,
+                "pending_requests": .array(Array(repeating: .string("request:claude:x"), count: pending)),
+            ]),
+        ]
+    }
+    #expect(AgentWait.Snapshot(runner("running", turn: "running")).agentState == "working")
+    #expect(AgentWait.Snapshot(runner("running", turn: "idle")).agentState == "idle")
+    #expect(AgentWait.Snapshot(runner("running", turn: "interrupted")).agentState == "idle")
+    #expect(AgentWait.Snapshot(runner("running", turn: "running", pending: 1)).agentState == "waiting_permission")
+    #expect(AgentWait.Snapshot(runner("running", connected: false)).agentState == "starting")
+    #expect(AgentWait.Snapshot(runner("starting", connected: false)).agentState == "starting")
+    #expect(AgentWait.Snapshot(runner("reconnecting", connected: false)).agentState == "starting")
+    #expect(AgentWait.Snapshot(runner("stopped", connected: false)).agentState == nil)
+    // crowd's own agent_state wins.
+    var reported = runner("running", turn: "idle")
+    reported["agent_state"] = .string("usage_limited")
+    #expect(AgentWait.Snapshot(reported).agentState == "usage_limited")
+    // A terminal session never reads a runner.
+    var term = runner("running", turn: "running")
+    term["agent_runtime"] = .string("terminal")
+    #expect(AgentWait.Snapshot(term).agentState == nil)
+}
+
 @Test func waitTargetForAnSDKSessionIsTheAgentWithNoTerminal() throws {
     let sdk = AgentWait.Snapshot(sdkSession(state: "idle", turn: "idle"))
     try Send.checkWaitTarget(sdk, terminal: nil)

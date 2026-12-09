@@ -49,12 +49,35 @@ public enum AgentWait {
         }
 
         public init(_ result: [String: JSONValue]) {
-            agentState = result["agent_state"]?.stringValue
+            let runner = result["agent_runner"]?.objectValue
             lastPromptAt = result["last_prompt_at"]?.stringValue
             agentTerminalID = result["agent_terminal_id"]?.stringValue
             context = result["context"]?.objectValue
             agentRuntime = result["agent_runtime"]?.stringValue
-            turnState = result["agent_runner"]?.objectValue?["turn_state"]?.stringValue
+            turnState = runner?["turn_state"]?.stringValue
+            agentState = result["agent_state"]?.stringValue
+                ?? (agentRuntime == "sdk" ? Self.runnerState(runner) : nil)
+        }
+
+        /// An SDK session's readiness read from its runner, for when crowd
+        /// reports no `agent_state` for it: `starting` while the runner
+        /// connects, `waiting_permission` while it holds a request, else
+        /// `working` or `idle` by its turn. Nil with no runner.
+        static func runnerState(_ runner: [String: JSONValue]?) -> String? {
+            guard let runner, let state = runner["state"]?.stringValue else { return nil }
+            switch state {
+            case "starting", "reconnecting":
+                return AgentReadinessState.starting.rawValue
+            case "running":
+                guard runner["connected"]?.boolValue == true else { return AgentReadinessState.starting.rawValue }
+                if let pending = runner["pending_requests"]?.arrayValue, !pending.isEmpty {
+                    return AgentReadinessState.waitingPermission.rawValue
+                }
+                return runner["turn_state"]?.stringValue == "running"
+                    ? AgentReadinessState.working.rawValue : AgentReadinessState.idle.rawValue
+            default:
+                return nil
+            }
         }
 
         /// The session's agent runs on the SDK runtime.
