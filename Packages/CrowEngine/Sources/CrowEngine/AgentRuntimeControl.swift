@@ -348,16 +348,26 @@ public enum AgentRuntimePermissionMode {
     /// review (#1635) starts in `auto` when `reviewAutoPermissionMode` is on
     /// (its default), else `default`, as `launchAgent` launches one. Never
     /// `bypassPermissions`.
+    ///
+    /// A scheduled job's session (#1633) gets its mode when the run creates
+    /// it, from ``job(autoPermissionMode:)``, so the supervisor never falls
+    /// back to this for one.
     public static func initial(
         for kind: SessionKind, coderViewAutoPermissionMode: Bool, reviewAutoPermissionMode: Bool = true
     ) -> String {
         switch kind {
         case .work: coderViewAutoPermissionMode ? "auto" : "plan"
         case .review: reviewAutoPermissionMode ? "auto" : "default"
-        // Jobs and Managers don't run on the SDK runtime yet; #1633 and #1634
-        // set their rules. `default` asks before anything runs.
+        // #1634 sets the Manager rule. `default` asks before anything runs.
         default: "default"
         }
+    }
+
+    /// A scheduled job's mode (#1633, D12): `auto` while
+    /// `jobsAutoPermissionMode` is on, as its terminal launch passes
+    /// `--permission-mode auto`, else `default`.
+    public static func job(autoPermissionMode: Bool) -> String {
+        autoPermissionMode ? "auto" : "default"
     }
 }
 

@@ -268,8 +268,8 @@ public enum AgentsRPC {
     /// - Returns: empty when the key is absent or null ("leave unchanged").
     /// - Throws: `RPCError.invalidParams` for a non-object, an unknown role, a
     ///   value that isn't `terminal` or `sdk`, or a role outside
-    ///   `SDKRuntimeSettings.supportedKinds` (`work` and `review` in this
-    ///   release).
+    ///   `SDKRuntimeSettings.supportedKinds` (`work`, `review` and `job` in
+    ///   this release).
     ///   Strict where the config decoder is tolerant: a hand edit is dropped
     ///   quietly on load, but a caller asking for something must be told no.
     public static func decodeSDKRuntimeByKind(
@@ -285,7 +285,8 @@ public enum AgentsRPC {
             let role = try decodeRole(roleName, context: key)
             guard SDKRuntimeSettings.supportedKinds.contains(role) else {
                 throw RPCError.invalidParams(
-                    "SDK runtime supports work and review sessions only in this release (\(key).\(roleName)).")
+                    "SDK runtime supports \(SDKRuntimeSettings.supportedKindsDescription) only in this release "
+                        + "(\(key).\(roleName)).")
             }
             guard let raw = runtimeValue.stringValue else {
                 throw RPCError.invalidParams("\(key).\(roleName) must be a string")
@@ -380,8 +381,8 @@ public enum AgentsRPC {
 
         // Same shape as the agent block: what is stored, then what a new session
         // of each kind would get. `effective` goes through
-        // `SDKRuntimeSettings.runtime(for:)`, so a hand-edited `job: sdk`
-        // shows in `by_kind` but resolves to `terminal` until jobs are supported.
+        // `SDKRuntimeSettings.runtime(for:)`, so a hand-edited `manager: sdk`
+        // shows in `by_kind` but resolves to `terminal` until Managers are supported.
         var runtimeByKind: [String: JSONValue] = [:]
         for (role, runtime) in config.sdkRuntime.byKind { runtimeByKind[role] = .string(runtime.rawValue) }
         var runtimeEffective: [String: JSONValue] = [:]

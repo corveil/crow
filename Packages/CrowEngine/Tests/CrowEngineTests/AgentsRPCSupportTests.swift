@@ -517,6 +517,15 @@ struct AgentsRPCSupportTests {
         }
     }
 
+    /// Scheduled jobs run on the SDK too (#1633): `--job-runtime`.
+    @Test func decodeSDKRuntimeByKindAcceptsJobForBothRuntimes() throws {
+        for runtime in AgentRuntime.allCases {
+            let decoded = try AgentsRPC.decodeSDKRuntimeByKind(
+                ["sdk_runtime_by_kind": .object(["job": .string(runtime.rawValue), "work": .string("sdk")])])
+            #expect(decoded == [.job: runtime, .work: .sdk])
+        }
+    }
+
     /// Reviews run on the SDK too (#1635).
     @Test func decodeSDKRuntimeByKindAcceptsReviewForBothRuntimes() throws {
         for runtime in AgentRuntime.allCases {
@@ -526,17 +535,20 @@ struct AgentsRPCSupportTests {
         }
     }
 
-    /// Work and review only. Job and Manager are real roles, so they get the
-    /// "not in this release" message rather than "not a session role".
-    @Test func decodeSDKRuntimeByKindRejectsEveryRoleButWorkAndReview() {
-        for role in SessionKind.allCases where role != .work && role != .review {
+    /// Work, review and job only in this release. Manager is a real role, so
+    /// it gets the "not in this release" message rather than "not a session
+    /// role".
+    @Test func decodeSDKRuntimeByKindRejectsEveryUnsupportedRole() {
+        #expect(SessionKind.allCases.filter { !SDKRuntimeSettings.supportedKinds.contains($0) } == [.manager])
+        for role in SessionKind.allCases where !SDKRuntimeSettings.supportedKinds.contains(role) {
             do {
                 _ = try AgentsRPC.decodeSDKRuntimeByKind(
                     ["sdk_runtime_by_kind": .object([role.rawValue: .string("sdk")])])
                 Issue.record("\(role.rawValue) should be rejected")
             } catch {
                 let message = String(describing: error)
-                #expect(message.contains("SDK runtime supports work and review sessions only in this release"))
+                #expect(message.contains(
+                    "SDK runtime supports work sessions, reviews and scheduled jobs only in this release"))
                 #expect(message.contains(role.rawValue))
             }
         }

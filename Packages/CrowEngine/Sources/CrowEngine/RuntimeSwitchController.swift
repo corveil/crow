@@ -239,10 +239,15 @@ final class RuntimeSwitchController {
         return result
     }
 
+    /// The session kinds `set-runtime` moves: work sessions and reviews
+    /// (crow#1635). A scheduled job runs on the SDK (#1633) but doesn't
+    /// switch: its runner sends one prompt per turn.
+    static let switchableKinds: Set<SessionKind> = [.work, .review]
+
     /// The refusals, in order. Returns the conversation to resume.
     private func checkSwitch(_ session: Session, to target: AgentRuntime) throws -> String {
         if target == .sdk, !ports.sdkRuntimeEnabled() { throw RuntimeSwitchError.flagOff }
-        guard SDKRuntimeSettings.supportedKinds.contains(session.kind) else {
+        guard Self.switchableKinds.contains(session.kind) else {
             throw RuntimeSwitchError.notWorkSession(name: session.name, kind: session.kind.rawValue)
         }
         guard session.agentKind == .claudeCode else {
@@ -541,7 +546,7 @@ final class RuntimeSwitchController {
     /// moves runtime: nothing runs it on either.
     func fallBackToTerminal(sessionID: UUID) {
         guard let session = session(sessionID) else { return }
-        let open = SDKRuntimeSettings.supportedKinds.contains(session.kind) && !Self.isClosed(session)
+        let open = Self.switchableKinds.contains(session.kind) && !Self.isClosed(session)
         do {
             let terminal = try finishOnTerminal(sessionID, openTerminal: open)
             CrowLog.info("[CrowTelemetry runtime:switch] session=\(sessionID.uuidString) to=terminal reason=fallback "

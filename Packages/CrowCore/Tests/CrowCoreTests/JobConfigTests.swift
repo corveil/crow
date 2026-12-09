@@ -153,3 +153,53 @@ import Testing
     // the suggested name must itself pass the validator against the originals
     #expect(JobConfig.validateName(copy.name, existingNames: ["Audit"]) == nil)
 }
+
+// MARK: - agentRuntime (crow#1633)
+
+/// A job saved before the runtime choice existed decodes with no choice: its
+/// runs follow `sdkRuntime.byKind.job`.
+@Test func jobConfigWithoutAgentRuntimeDecodesAsDefault() throws {
+    let json = """
+    {"id":"\(UUID().uuidString)","name":"Old","workspace":"ws","repo":"o/r",
+     "prompts":["go"],"schedule":{"type":"interval","seconds":3600},
+     "enabled":true,"createdAt":0}
+    """
+    let decoded = try JSONDecoder().decode(JobConfig.self, from: Data(json.utf8))
+    #expect(decoded.agentRuntime == nil)
+    #expect(decoded.name == "Old")
+    // Nothing written back for a job with no choice.
+    let reencoded = try #require(String(data: JSONEncoder().encode(decoded), encoding: .utf8))
+    #expect(!reencoded.contains("agentRuntime"))
+}
+
+@Test func jobConfigAgentRuntimeRoundTrips() throws {
+    for runtime in [AgentRuntime.terminal, .sdk] {
+        let job = JobConfig(
+            name: "J", workspace: "ws", repo: "o/r", prompts: ["go"], schedule: .interval(seconds: 60),
+            agentRuntime: runtime)
+        let decoded = try JSONDecoder().decode(JobConfig.self, from: JSONEncoder().encode(job))
+        #expect(decoded.agentRuntime == runtime)
+    }
+}
+
+/// A value this build doesn't know (a newer Crow wrote it) falls back to the
+/// default instead of failing the whole config.
+@Test func jobConfigUnknownAgentRuntimeDecodesAsDefault() throws {
+    for value in ["\"warp\"", "7", "null"] {
+        let json = """
+        {"id":"\(UUID().uuidString)","name":"J","workspace":"ws","repo":"o/r",
+         "prompts":["go"],"schedule":{"type":"interval","seconds":3600},
+         "enabled":true,"createdAt":0,"agentRuntime":\(value)}
+        """
+        let decoded = try JSONDecoder().decode(JobConfig.self, from: Data(json.utf8))
+        #expect(decoded.agentRuntime == nil, "\(value)")
+        #expect(decoded.name == "J")
+    }
+}
+
+@Test func jobConfigDuplicatedKeepsAgentRuntime() {
+    let src = JobConfig(
+        name: "Audit", workspace: "ws", repo: "o/r", prompts: ["a"], schedule: .interval(seconds: 3600),
+        agentRuntime: .sdk)
+    #expect(src.duplicated(existingNames: ["Audit"]).agentRuntime == .sdk)
+}

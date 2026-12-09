@@ -52,6 +52,8 @@ public enum AgentInputOrigin: String, Sendable {
     case heldPrompt = "held_prompt"
     /// The notice after a direct merge.
     case mergeNotice = "merge_notice"
+    /// A scheduled job's prompt, one turn each (crow#1633).
+    case scheduledJob = "job"
 }
 
 /// The way into a session's agent right now.

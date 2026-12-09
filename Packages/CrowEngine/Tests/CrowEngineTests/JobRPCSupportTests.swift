@@ -193,4 +193,47 @@ struct JobRPCSupportTests {
         #expect(run["session_id"] == .string(manager.uuidString))
         #expect(run["at"] == .string("2025-12-08T15:00:00Z"))
     }
+
+    // MARK: - agent_runtime (crow#1633)
+
+    @Test func decodeAgentRuntimeTakesTerminalSDKOrDefault() throws {
+        #expect(try JobRPC.decodeAgentRuntime(nil) == nil, "absent: leave the job's choice alone")
+        #expect(try JobRPC.decodeAgentRuntime(.string("terminal")) == .some(.terminal))
+        #expect(try JobRPC.decodeAgentRuntime(.string("sdk")) == .some(.sdk))
+        // default and null both clear the choice: the run follows byKind.job.
+        #expect(try JobRPC.decodeAgentRuntime(.string("default")) == .some(nil))
+        #expect(try JobRPC.decodeAgentRuntime(.null) == .some(nil))
+    }
+
+    @Test func decodeAgentRuntimeRejectsAnythingElse() throws {
+        // A stray space or capital is what the caller meant.
+        #expect(try JobRPC.decodeAgentRuntime(.string(" SDK ")) == .some(.sdk))
+        #expect(try JobRPC.decodeAgentRuntime(.string("Default")) == .some(nil))
+        for value: JSONValue in [.string("warp"), .string(""), .int(1), .bool(true), .array([])] {
+            #expect(throws: RPCError.self, "\(value)") { _ = try JobRPC.decodeAgentRuntime(value) }
+        }
+    }
+
+    @Test func jobJSONPrintsAgentRuntimeNullWhenDefault() throws {
+        var job = JobConfig(
+            name: "j", workspace: "ws", repo: "o/r", prompts: ["p"], schedule: .interval(seconds: 60))
+        #expect(try #require(JobRPC.jobJSON(job).objectValue)["agent_runtime"] == .null)
+        job.agentRuntime = .sdk
+        #expect(try #require(JobRPC.jobJSON(job).objectValue)["agent_runtime"] == .string("sdk"))
+        job.agentRuntime = .terminal
+        #expect(try #require(JobRPC.jobJSON(job).objectValue)["agent_runtime"] == .string("terminal"))
+    }
+
+    @Test func runtimeRefusalOnlyForAManagerJobOnTheSDK() {
+        func job(_ target: JobTarget, _ runtime: AgentRuntime?) -> JobConfig {
+            JobConfig(
+                name: "j", workspace: "ws", repo: "o/r", prompts: ["p"], schedule: .interval(seconds: 60),
+                target: target, agentRuntime: runtime)
+        }
+        #expect(JobRPC.runtimeRefusal(job(.repo, .sdk)) == nil)
+        #expect(JobRPC.runtimeRefusal(job(.newManager, nil)) == nil)
+        #expect(JobRPC.runtimeRefusal(job(.newManager, .terminal)) == nil)
+        #expect(JobRPC.runtimeRefusal(job(.newManager, .sdk)) == JobRPC.managerSDKRefusal)
+        #expect(JobRPC.runtimeRefusal(job(.manager(sessionID: UUID()), .sdk)) == JobRPC.managerSDKRefusal)
+    }
 }

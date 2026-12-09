@@ -208,6 +208,23 @@ import CrowCore
     #expect(message.contains("sdk"))
 }
 
+/// `--job-runtime` (crow#1633) is the per-kind default for scheduled job
+/// runs; it rides the same `sdk_runtime_by_kind` object as `--work-runtime`.
+@Test func agentsSetParsesTheJobRuntime() throws {
+    for runtime in AgentRuntime.allCases {
+        let cmd = try AgentsSet.parse(["--job-runtime", runtime.rawValue])
+        #expect(cmd.jobRuntime == runtime)
+        #expect(cmd.sentParams() == ["sdk_runtime_by_kind": .object(["job": .string(runtime.rawValue)])])
+    }
+    let both = try AgentsSet.parse(["--work-runtime", "terminal", "--job-runtime", "sdk"])
+    #expect(both.sentParams() == [
+        "sdk_runtime_by_kind": .object(["work": .string("terminal"), "job": .string("sdk")])
+    ])
+    let message = setParseMessage(["--job-runtime", "rocket"])
+    #expect(message.contains("--job-runtime"))
+    #expect(message.contains("terminal"))
+}
+
 /// `--review-runtime` (crow#1635) sets the runtime new reviews get, alone or
 /// with `--work-runtime` in one `sdk_runtime_by_kind` object.
 @Test func agentsSetParsesTheReviewRuntime() throws {
@@ -228,9 +245,18 @@ import CrowCore
     #expect(message.contains("terminal"))
 }
 
-/// There is no `--job-runtime` or `--manager-runtime` in this release.
+/// Review, work and job runtimes together ride one `sdk_runtime_by_kind`.
+@Test func agentsSetCombinesEveryRuntimeFlag() throws {
+    let all = try AgentsSet.parse(["--work-runtime", "sdk", "--review-runtime", "sdk", "--job-runtime", "terminal"])
+    try all.validate()
+    #expect(all.sentParams() == [
+        "sdk_runtime_by_kind": .object(["work": .string("sdk"), "review": .string("sdk"), "job": .string("terminal")])
+    ])
+}
+
+/// There is no `--manager-runtime` in this release.
 @Test func agentsSetHasNoRuntimeFlagForOtherRoles() {
-    for flag in ["--job-runtime", "--manager-runtime"] {
+    for flag in ["--manager-runtime"] {
         #expect(throws: (any Error).self, "\(flag)") { _ = try AgentsSet.parse([flag, "sdk"]) }
     }
 }

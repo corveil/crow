@@ -169,7 +169,7 @@ struct SDKSessionLaunchTests {
         let h = try await harness(Self.on)
         let manager = await h.create(["runtime": .string("sdk"), "kind": .string("manager")])
         #expect(manager.error?.code == RPCErrorCode.invalidParams)
-        #expect(manager.error?.message.contains("work and review sessions only") == true)
+        #expect(manager.error?.message.contains("work sessions, reviews and scheduled jobs only") == true)
         // A review comes from its pull request (crow#1635).
         let review = await h.create(["runtime": .string("sdk"), "kind": .string("review")])
         #expect(review.error?.code == RPCErrorCode.invalidParams)

@@ -1623,8 +1623,8 @@ import Testing
 }
 
 /// Layer one gates layer two: while the flag is off every kind is a terminal,
-/// whatever `byKind` says, and only `work` and `review` (#1635) can resolve to
-/// the SDK in this release.
+/// whatever `byKind` says, and only `work`, `review` (#1635) and `job` (#1633)
+/// can resolve to the SDK in this release.
 @Test func sdkRuntimeResolvesPerKind() {
     var settings = SDKRuntimeSettings(
         enabled: false, byKind: ["work": .sdk, "review": .sdk, "job": .sdk, "manager": .sdk])
@@ -1633,13 +1633,14 @@ import Testing
     settings.enabled = true
     #expect(settings.runtime(for: .work) == .sdk)
     #expect(settings.runtime(for: .review) == .sdk)
-    #expect(settings.runtime(for: .job) == .terminal, "jobs are not supported yet")
+    #expect(settings.runtime(for: .job) == .sdk)
     #expect(settings.runtime(for: .manager) == .terminal, "Managers are not supported yet")
 
     settings.byKind = [:]
     #expect(settings.runtime(for: .work) == .terminal, "an absent kind is a terminal")
     #expect(settings.runtime(for: .review) == .terminal, "an absent kind is a terminal")
-    #expect(SDKRuntimeSettings.supportedKinds == [.work, .review])
+    #expect(settings.runtime(for: .job) == .terminal)
+    #expect(SDKRuntimeSettings.supportedKinds == [.work, .review, .job])
 }
 
 /// A new session's runtime (#1622): an explicit choice wins, an explicit `sdk`
@@ -1672,9 +1673,6 @@ import Testing
     }
     #expect(throws: SDKRuntimeSettings.Refusal.unsupportedKind(.manager)) {
         try on.newSessionRuntime(requested: .sdk, kind: .manager, agent: .claudeCode)
-    }
-    #expect(throws: SDKRuntimeSettings.Refusal.unsupportedKind(.job)) {
-        try on.newSessionRuntime(requested: .sdk, kind: .job, agent: .claudeCode)
     }
     // Explicit sdk doesn't need the per-kind default to be sdk.
     #expect(try SDKRuntimeSettings(enabled: true).newSessionRuntime(
