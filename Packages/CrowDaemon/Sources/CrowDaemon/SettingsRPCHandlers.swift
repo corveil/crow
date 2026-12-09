@@ -210,8 +210,8 @@ func makeSettingsHandlers(
         // likewise un-gated on remote `/rpc` — see the ledger in
         // `RPCWebSocketHandler.localOnlyDenial`.
         //
-        // Writes the automation booleans and the `contextCompaction` knobs
-        // (CROW-1493) only. The Automation tab also renders three
+        // Writes the automation booleans, the `contextCompaction` knobs
+        // (CROW-1493) and the backlog brief's `autoKickoff` (#1608) only. The Automation tab also renders three
         // board-filter lists, but those are `AppConfig.defaults` fields owned by
         // `defaults-set` (CROW-810) — two writers for one field with two sets of
         // list semantics is exactly the drift the parity work exists to prevent.
@@ -256,14 +256,17 @@ func makeSettingsHandlers(
                     in: ContextCompactionSettings.minContextTokensRange)
                 let compactIdleMinutes = try SettingsRPC.patchInt(
                     params, "auto_compact_idle_minutes", in: ContextCompactionSettings.idleMinutesRange)
+                let autoKickoff = try SettingsRPC.patchBool(params, "auto_kickoff_enabled")
+                let autoKickoffLimit = try SettingsRPC.patchInt(
+                    params, "auto_kickoff_daily_limit", in: AutoKickoffSettings.dailyLimitRange)
 
                 let booleans = [
                     remoteControl, managerMode, reviewMode, coderViewMode, jobsMode, trailers,
                     attributionModel,
                     autoCreate, autoMerge, reviewInProgress, changesRequested, failedChecks,
-                    autoRebase, autoReRequest,
+                    autoRebase, autoReRequest, autoKickoff,
                 ]
-                let numbers = [compactMinTokens, compactIdleMinutes]
+                let numbers = [compactMinTokens, compactIdleMinutes, autoKickoffLimit]
                 guard booleans.contains(where: { $0 != nil }) || autoCompact != nil
                     || numbers.contains(where: { $0 != nil }) || prUpdateStrategy != nil else {
                     throw RPCError.invalidParams("Nothing to set — provide at least one field")
@@ -298,6 +301,8 @@ func makeSettingsHandlers(
                     if let autoCompact { config.contextCompaction.autoCompact = autoCompact }
                     if let compactMinTokens { config.contextCompaction.minContextTokens = compactMinTokens }
                     if let compactIdleMinutes { config.contextCompaction.idleMinutes = compactIdleMinutes }
+                    if let autoKickoff { config.autoKickoff.enabled = autoKickoff }
+                    if let autoKickoffLimit { config.autoKickoff.dailyLimit = autoKickoffLimit }
                     return (config, managerModeBefore != config.managerAutoPermissionMode)
                 }
                 return [

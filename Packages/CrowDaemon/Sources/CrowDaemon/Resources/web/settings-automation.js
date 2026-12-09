@@ -89,6 +89,19 @@
     body.appendChild(S.toggleField('Auto-launch workspaces for crow:auto / crow:explore labeled issues', S.cfg, 'autoCreateWatcherEnabled',
       'The Manager detects assigned issues tagged crow:auto or crow:explore and runs /crow-workspace (or --explore) automatically. Off by default.'));
 
+    // The backlog brief's auto kick-off (#1608).
+    S.cfg.autoKickoff = S.cfg.autoKickoff || {};
+    const ak = S.cfg.autoKickoff;
+    if (ak.dailyLimit == null) ak.dailyLimit = 3;
+    body.appendChild(S.toggleField('Auto kick-off: let the backlog brief start tickets that pass its litmus', ak, 'enabled',
+      'A /crow-backlog-brief round labels crow:auto on diagnosed, triaged, high-confidence single tickets with release checks, '
+      + 'and names each one with its reason on the brief\'s page. The watcher above starts them, so it labels nothing while '
+      + 'that is off. Every other ticket still goes to you as a card. Off by default.'));
+    body.appendChild(S.textField('Auto kick-off: tickets per day', ak, 'dailyLimit', {
+      type: 'number', number: true,
+      help: 'The most tickets the brief starts in any 24 hours, across every brief. 1 to 25.',
+    }));
+
     body.appendChild(S.group('Auto-merge'));
     body.appendChild(S.toggleField('Enable crow:merge auto-merge for Crow-authored PRs', S.cfg, 'autoMergeWatcherEnabled',
       'A crow:merge label on a Crow-authored PR enables GitHub native auto-merge (squash + delete branch). Off by default.'));

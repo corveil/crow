@@ -449,6 +449,8 @@ The settings behind **Settings → Automation**, editable there or from the CLI 
 | `autoCreateWatcherEnabled`                   | `false` | The `crow:auto` / `crow:explore` issue watcher                    |
 | `autoMergeWatcherEnabled`                    | `false` | The `crow:merge` PR watcher                                       |
 | `reviewInProgressLabelEnabled`               | `false` | The `crow:reviewing` label while a Crow review is in progress     |
+| `autoKickoff.enabled`                        | `false` | Whether `/crow-backlog-brief` labels `crow:auto` on tickets that pass its litmus (#1608) |
+| `autoKickoff.dailyLimit`                     | `3`     | The most tickets it labels in any 24 hours, across every brief (1–25) |
 | `autoRespond.respondToChangesRequested`      | `true`  | Changes-requested reviews                                         |
 | `autoRespond.respondToFailedChecks`          | `false` | Failed CI checks                                                  |
 | `autoRespond.autoRebaseAndResolveConflicts`  | `false` | Behind or conflicted PRs (updated per `prUpdateStrategy`)        |

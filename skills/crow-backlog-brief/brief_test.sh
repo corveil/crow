@@ -3,7 +3,8 @@
 # graph batching, scope's epic grouping and assignment rules (deterministic
 # claims), the PR snapshot, the burndown, compose's carry-forward, the card
 # format check, build's publish guards and escaping, readback's round closing,
-# and the DEFERRED / memory / corveil safety rails.
+# auto kick-off's litmus, gates and labelling (#1608), and the DEFERRED /
+# memory / corveil safety rails.
 #
 # Drives brief.sh as a subprocess against a fake `gh` (answers from fixture
 # files, logs every call), a fake `crow` and a fake `corveil`, so nothing
@@ -49,6 +50,13 @@ export FIX
 # $FIX/checks-o__n-N.json (exit code from .rc; a .none file means "no checks
 # reported"); `api graphql` answers the aliased issues from $FIX/graph-o__n.json
 # (a graph-fail-o__n file makes it fail). A missing fixture is an outage.
+# autokick's one-issue re-read (`api graphql` naming closedByPullRequestsReferences)
+# → $FIX/view-o__n-N.json; `issue edit URL` succeeds unless
+# $FIX/edit-fail-o__n-N exists, and --add-label fails "not found" while
+# $FIX/label-missing-o__n exists (`label create … -R o/n` removes it), and
+# fails 422 while $FIX/label-fail-o__n-N exists.
+# `api user` prints the signed-in login: $FIX/viewer, else jdoe (fails while
+# $FIX/viewer-fail exists).
 # Every call is appended to $FIX/gh.log.
 cat > "$TMP/fake-gh" <<'SH'
 #!/usr/bin/env bash
@@ -80,10 +88,28 @@ case "$sub" in
     exit "$(cat "$f.rc" 2>/dev/null || echo 0)" ;;
   "api graphql")
     r=$(sed -E 's/.*repository\(owner: "([^"]+)", name: "([^"]+)"\).*/\1__\2/' <<<"$q")
+    if [[ "$q" == *closedByPullRequestsReferences* ]]; then
+      n=$(grep -oE 'i[0-9]+: issue' <<<"$q" | grep -oE '[0-9]+')
+      [[ -f "$FIX/view-$r-$n.json" ]] || { echo "HTTP 502: fake outage" >&2; exit 1; }
+      jq -c --arg a "i$n" '{data: {r: {($a): .}}}' "$FIX/view-$r-$n.json"
+      exit 0
+    fi
     [[ -f "$FIX/graph-fail-$r" ]] && { echo "GraphQL: Field 'subIssuesSummary' doesn't exist on type 'Issue'" >&2; exit 1; }
     nums=$(grep -oE 'i[0-9]+: issue' <<<"$q" | grep -oE '[0-9]+' | paste -sd, -)
     jq -c --arg nums "$nums" '($nums | split(",") | map(tonumber)) as $n
       | {data: {r: (reduce (.[] | select(.number as $x | ($n | index($x)) != null)) as $i ({}; .["i\($i.number)"] = $i))}}' "$FIX/graph-$r.json" ;;
+  "issue edit")
+    r=$(sed -E 's#^https?://github\.com/([^/]+)/([^/]+)/issues/([0-9]+)$#\1__\2-\3#' <<<"$3")
+    [[ -f "$FIX/edit-fail-$r" ]] && { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; }
+    if [[ "$4" == "--add-label" && -f "$FIX/label-missing-${r%-*}" ]]; then echo "failed to update: '$5' not found" >&2; exit 1; fi
+    if [[ "$4" == "--add-label" && -f "$FIX/label-fail-$r" ]]; then echo "HTTP 422: Validation Failed" >&2; exit 1; fi
+    exit 0 ;;
+  "api user")
+    [[ -f "$FIX/viewer-fail" ]] && { echo "HTTP 401: Bad credentials" >&2; exit 1; }
+    cat "$FIX/viewer" 2>/dev/null || echo jdoe ;;
+  "label create")
+    rm -f "$FIX/label-missing-${5//\//__}"
+    exit 0 ;;
   *) echo "fake gh: unexpected call: $*" >&2; exit 1 ;;
 esac
 SH
@@ -91,6 +117,7 @@ cat > "$TMP/fake-crow" <<'SH'
 #!/usr/bin/env bash
 case "$1" in
   list-sessions) [[ -f "$FIX/sessions.json" ]] || { echo "crow.sock unreachable" >&2; exit 1; }; cat "$FIX/sessions.json" ;;
+  automation) [[ "$2" == "get" && -f "$FIX/automation.json" ]] || { echo "crow.sock unreachable" >&2; exit 1; }; cat "$FIX/automation.json" ;;
   *) echo "fake crow: unexpected call: $*" >&2; exit 1 ;;
 esac
 SH
@@ -593,6 +620,389 @@ echo '{"round_id":"r20261028","round":"2026-10-28"}' > "$TMP/round3b.json"
 out=$(brief compose --config "$CONFIG" --round "$TMP/round3b.json" --cards "$TMP/cards3.json" --prev-brief "$TMP/rp2/brief.json" --decisions "$P2" \
       --now 2026-10-28T08:00:00Z --out "$TMP/rp3/brief.json")
 check "an earlier action stays carried until its result is final" '["r20261026-api-10"]' "$(jq -c .earlier <<<"$out")"
+
+# ─── auto kick-off: litmus / autokick / compose (#1608) ──────────────────────
+echo "auto kick-off"
+AK="$TMP/ak"
+export BRIEF_FREE_PCT=50
+for r in acme__api acme__web; do mv "$FIX/prs-$r-open.json" "$FIX/prs-$r-open.json.saved"; echo '[]' > "$FIX/prs-$r-open.json"; done
+mkdir -p "$AK/backlog/acme__api" "$AK/backlog/acme__web"
+# A diagnosed ticket that meets the ticket standard, and its variations.
+ak_body() { # ak_body [confidence] [extra line]
+  # shellcheck disable=SC2016  # the backticks are ticket markup
+  printf '## Observation\n\n> it breaks\n\n## Diagnosis\n\n- **Code:** `a.go:1`\n- **Confidence:** `%s`. Read the code.\n\n## Shape\n\nOne ticket. %s\n\n## Acceptance and verification\n\n**Done when**\n\n- [ ] fixed\n\n**Verify after release**\n\n- **It works**\n  - needs: `agent`\n  - how: `crow list-sessions`\n  - expect: it works\n' "${1:-high}" "${2:-}"
+}
+ak_issue() { # ak_issue <n> <created day> <labels csv> <assignee or ""> <body> — one open issue as gh prints it
+  jq -cn --argjson n "$1" --arg day "$2" --arg labels "$3" --arg who "$4" --arg body "$5" '
+    {number: $n, title: "Issue \($n)", body: $body, url: "https://github.com/acme/api/issues/\($n)",
+     labels: [$labels | split(",")[] | select(length > 0) | {name: .}],
+     assignees: (if $who == "" then [] else [{login: $who}] end),
+     createdAt: "2026-11-\($day)T00:00:00Z", updatedAt: "2026-11-\($day)T00:00:00Z"}'
+}
+GOOD=$(ak_body)
+{
+  echo '['
+  ak_issue 101 01 "triaged,bug" "" "$GOOD"; echo ','
+  ak_issue 102 02 "triaged" "" "$(ak_body medium)"; echo ','
+  ak_issue 103 03 "bug" "" "$GOOD"; echo ','
+  ak_issue 104 04 "triaged,breaking-change" "" "$GOOD"; echo ','
+  ak_issue 105 05 "triaged" "" "$(ak_body high 'Depends on #101.')"; echo ','
+  ak_issue 106 06 "triaged" "JDoe" "$GOOD"; echo ','
+  ak_issue 107 07 "triaged" "sam" "$GOOD"; echo ','
+  ak_issue 108 08 "triaged,P3" "" "$GOOD"; echo ','
+  ak_issue 109 09 "triaged" "" "$GOOD"; echo ','
+  ak_issue 110 10 "triaged,epic" "" $'## Diagnosis\n\n**Confidence:** `high`\n\n## Shape\n\nAn epic.\n\n- [ ] #111\n- [ ] #112'; echo ','
+  ak_issue 111 11 "triaged" "" "$(ak_body high 'Part of #110.')"; echo ','
+  ak_issue 112 12 "triaged" "" "$(ak_body high 'Part of #110. Depends on T1.')"; echo ','
+  ak_issue 113 13 "triaged" "" "${GOOD%%\*\*Verify after release*}"; echo ','
+  ak_issue 114 14 "Triaged" "" "$(ak_body | sed 's/$/\r/')"; echo ','
+  ak_issue 115 15 "triaged,crow:auto" "" "$GOOD"; echo ','
+  ak_issue 116 16 "triaged,security" "" "$GOOD"; echo ','
+  ak_issue 117 17 "triaged" "" "$(ak_body low)"; echo ','
+  ak_issue 118 18 "triaged" "" "$GOOD"; echo ','
+  ak_issue 119 19 "triaged" "" "$GOOD"; echo ','
+  ak_issue 120 20 "triaged" "" "$GOOD"; echo ','
+  ak_issue 121 21 "triaged" "" "$GOOD"; echo ','
+  # shellcheck disable=SC2016  # the backticks are ticket markup
+  ak_issue 122 22 "triaged" "" "$(ak_body medium '**Confidence:** `high` per the reporter.')"; echo ','
+  # shellcheck disable=SC2016
+  ak_issue 123 23 "triaged" "" "$(ak_body high '**Confidence:** `high`, quoted.' | grep -v '^- \*\*Confidence')"; echo ','
+  ak_issue 124 24 "triaged" "" "${GOOD%%\*\*Verify after release*}"$'There are no **Verify after release** checks yet.\n'; echo ','
+  ak_issue 125 25 "triaged" "" "${GOOD/\*\*Verify after release\*\*/**Verify after release:**}"
+  echo ']'
+} > "$AK/backlog/acme__api/open.json"
+ak_issue 201 01 "triaged" "" "$GOOD" | jq '[. + {url: "https://github.com/acme/web/issues/201", createdAt: "2026-10-01T00:00:00Z"}]' \
+  > "$AK/backlog/acme__web/open.json"
+# Who wrote each issue and who commented, as fetch's graph has it: the repo's
+# own people, except an outside author (#118), an outside commenter (#119),
+# too many comments to read (#120), and no graph row at all (#121). The
+# operator wrote #201, with no association to the repo.
+jq '[ .[] | {repo: "acme/api", number, author: {login: "sam"}, authorAssociation: "MEMBER", comments: {totalCount: 0, nodes: []}}
+      | select(.number != 121)
+      | if .number == 118 then .author.login = "mallory" | .authorAssociation = "NONE"
+        elif .number == 119 then .comments = {totalCount: 2, nodes: [{author: {login: "sam"}, authorAssociation: "MEMBER"}, {author: {login: "Eve"}, authorAssociation: "CONTRIBUTOR"}]}
+        elif .number == 120 then .comments = {totalCount: 150, nodes: [range(100) | {author: {login: "sam"}, authorAssociation: "OWNER"}]}
+        else . end ]' "$AK/backlog/acme__api/open.json" > "$AK/backlog/acme__api/graph.json"
+echo '[{"repo":"acme/web","number":201,"author":{"login":"JDoe"},"authorAssociation":"NONE","comments":{"totalCount":1,"nodes":[{"author":{"login":"jdoe"},"authorAssociation":"NONE"}]}}]' \
+  > "$AK/backlog/acme__web/graph.json"
+brief scope --config "$CONFIG" --backlog "$AK/backlog" --out "$AK/scope.json" >/dev/null
+cat > "$AK/prs.json" <<'JSON'
+{"status":"ok","sessions_read":true,"in_flight":[{"key":"acme/api#109","state":"PR in review","url":"https://github.com/acme/api/issues/109","title":"Issue 109"}]}
+JSON
+ak_settings() { # ak_settings <enabled> <watcher> [limit] [excludeTicketRepos json]
+  jq -n --argjson e "$1" --argjson w "$2" --argjson l "${3:-3}" --argjson x "${4:-[]}" \
+    '{automation: {auto_create_watcher_enabled: $w, auto_kickoff: {enabled: $e, daily_limit: $l}, config_readable: true,
+                   defaults: {exclude_ticket_repos: $x}}}' > "$FIX/automation.json"
+}
+ak_settings true true
+echo '{"sessions":[]}' > "$FIX/sessions.json"
+LOGF="$AK/state/auto-kickoff.jsonl"
+NOW_AK=2026-12-08T08:00:00Z
+
+out=$(brief litmus --config "$CONFIG" --backlog "$AK/backlog" --scope "$AK/scope.json" --prs "$AK/prs.json" --log "$LOGF" --now "$NOW_AK")
+check "litmus is ok and the round may start up to 3" "ok on 3" "$(jq -r '"\(.status) \(.auto_kickoff.state) \(.auto_kickoff.budget)"' <<<"$out")"
+check "passing tickets, oldest first" "acme/web#201 acme/api#101 acme/api#106 acme/api#111 acme/api#114 acme/api#125" "$(jq -r '[.pass[].key] | join(" ")' <<<"$out")"
+fails() { jq -r --arg k "$1" '.fail[] | select(.key == $k) | .failed | join("; ")' <<<"$out"; }
+check "confidence below high fails" "confidence is \`medium\`, not \`high\`" "$(fails acme/api#102)"
+check "low confidence fails too" "confidence is \`low\`, not \`high\`" "$(fails acme/api#117)"
+check "not triaged fails" "not labelled \`triaged\`" "$(fails acme/api#103)"
+check "a breaking label fails, by word" "labelled \`breaking-change\`" "$(fails acme/api#104)"
+check "a security label fails" "labelled \`security\`" "$(fails acme/api#116)"
+check "Depends on fails: a later wave" "depends on other tickets (wave 2 or later): \`/crow-cascade-epic\` starts it" "$(fails acme/api#105)"
+check "Depends on a T label fails too" "depends on other tickets (wave 2 or later): \`/crow-cascade-epic\` starts it" "$(fails acme/api#112)"
+check "the defer label fails" "deprioritized (\`P3\`)" "$(fails acme/api#108)"
+check "in flight fails" "already in flight: PR in review" "$(fails acme/api#109)"
+contains "an epic fails" "$(fails acme/api#110)" "an epic: \`/crow-cascade-epic\` starts its waves"
+check "no Verify after release fails" "no **Verify after release** checks" "$(fails acme/api#113)"
+check "already crow:auto fails" "already labelled \`crow:auto\`" "$(fails acme/api#115)"
+check "someone else's ticket is out of scope, so never checked" "" "$(jq -r '.fail[] | select(.key == "acme/api#107") | .key' <<<"$out")"
+check "a wave-1 sub-ticket passes, named as one" "true" "$(jq '.pass[] | select(.key == "acme/api#111") | .checks | contains("a wave-1 sub-ticket of acme/api#110")' <<<"$out")"
+check "the operator's own ticket passes (case-insensitive)" "true" "$(jq '.pass[] | select(.key == "acme/api#106") | .checks | contains("assigned to the operator")' <<<"$out")"
+check "CRLF bodies and a Triaged label pass" "true" "$(jq '[.pass[].key] | index("acme/api#114") != null' <<<"$out")"
+check "an outside author fails, whoever triaged it" "written by @mallory (\`NONE\`), who isn't an owner, member or collaborator of the repo" "$(fails acme/api#118)"
+check "a comment from outside the repo's people fails" "commented on by @Eve, outside the repo's owners, members and collaborators" "$(fails acme/api#119)"
+check "too many comments to check fails" "more than 100 comments, too many to check who wrote them" "$(fails acme/api#120)"
+check "who wrote it, unread (no graph), fails" "who wrote it could not be read; who commented could not be read" "$(fails acme/api#121)"
+check "the operator's own ticket and comments pass, whatever their association" "true" "$(jq '[.pass[].key] | index("acme/web#201") != null' <<<"$out")"
+check "a Confidence outside the diagnosis doesn't count" "confidence is \`medium\`, not \`high\`" "$(fails acme/api#122)"
+check "a Confidence only outside the diagnosis is none" "no **Confidence** in its diagnosis" "$(fails acme/api#123)"
+check "Verify after release named in prose isn't the checks" "no **Verify after release** checks" "$(fails acme/api#124)"
+contains "what passed names the trust line" "$(jq -r '.pass[0].checks' <<<"$out")" "written and commented on only by the repo's own people"
+check "the standard's own **Verify after release:** form passes" "true" "$(jq '[.pass[].key] | index("acme/api#125") != null' <<<"$out")"
+check "counts" '{"checked":25,"pass":6,"fail":19}' "$(jq -c .counts <<<"$out")"
+# A paused Crow session still holds its ticket, for litmus as for autokick.
+echo '{"sessions":[{"id":"S-7","name":"api-114","status":"paused","ticket_url":"https://github.com/acme/api/issues/114"}]}' > "$FIX/sessions.json"
+out=$(brief litmus --config "$CONFIG" --backlog "$AK/backlog" --scope "$AK/scope.json" --prs "$AK/prs.json" --log "$LOGF" --now "$NOW_AK")
+check "a paused session is in flight in litmus too" "already in flight: Crow session api-114 (paused)" "$(fails acme/api#114)"
+echo '{"sessions":[]}' > "$FIX/sessions.json"
+
+ak_gate() { brief litmus --config "$CONFIG" --backlog "$AK/backlog" --scope "$AK/scope.json" --prs "$AK/prs.json" --log "$LOGF" --now "$NOW_AK" | jq -r '"\(.auto_kickoff.state) \(.auto_kickoff.budget)"'; }
+ak_settings false true;  check "off by default: nothing starts" "off 0" "$(ak_gate)"
+ak_settings true false;  check "the crow:auto watcher off: nothing starts" "watcher_off 0" "$(ak_gate)"
+ak_settings true true
+mv "$FIX/sessions.json" "$FIX/sessions.json.off"
+check "Crow sessions unread: nothing starts" "sessions_unread 0" "$(ak_gate)"
+mv "$FIX/sessions.json.off" "$FIX/sessions.json"
+mv "$FIX/automation.json" "$FIX/automation.json.off"
+check "settings unread (Crow down): nothing starts" "unread 0" "$(ak_gate)"
+mv "$FIX/automation.json.off" "$FIX/automation.json"
+jq '.automation.config_readable = false' "$FIX/automation.json" > "$FIX/a.json" && mv "$FIX/a.json" "$FIX/automation.json"
+check "an undecodable config.json: nothing starts" "unread 0" "$(ak_gate)"
+ak_settings true true 99
+check "the limit is clamped to 25, and one round starts at most kickoff.wave_size" "on 25 10" \
+  "$(brief litmus --config "$CONFIG" --backlog "$AK/backlog" --scope "$AK/scope.json" --prs "$AK/prs.json" --log "$LOGF" --now "$NOW_AK" | jq -r '.auto_kickoff | "\(.state) \(.daily_limit) \(.budget)"')"
+mem_gate() { # mem_gate <free pct> — the litmus gate with that much memory free
+  BRIEF_FREE_PCT="$1" bash "$BRIEF_SH" litmus --config "$CONFIG" --backlog "$AK/backlog" --scope "$AK/scope.json" --prs "$AK/prs.json" --log "$LOGF" --now "$NOW_AK"
+}
+check "too little free memory: nothing starts" "memory_low 0" "$(mem_gate 5 | jq -r '"\(.auto_kickoff.state) \(.auto_kickoff.budget)"')"
+contains "and says so, with the floor" "$(mem_gate 5 | jq -r .auto_kickoff.message)" "under the 20% floor"
+check "free memory unreadable: nothing starts" "memory_low 0" "$(mem_gate lots | jq -r '"\(.auto_kickoff.state) \(.auto_kickoff.budget)"')"
+echo SAM > "$FIX/viewer"
+check "gh signed in as someone other than the operator: nothing starts" "viewer_mismatch 0" "$(ak_gate)"
+contains "and says whose issues the watcher starts" "$(brief litmus --config "$CONFIG" --backlog "$AK/backlog" --scope "$AK/scope.json" --prs "$AK/prs.json" --log "$LOGF" --now "$NOW_AK" | jq -r .auto_kickoff.message)" "starts only issues assigned to @SAM"
+echo JDoe > "$FIX/viewer"
+check "the same login in another case is the operator" "on" "$(ak_gate | cut -d' ' -f1)"
+rm -f "$FIX/viewer"; touch "$FIX/viewer-fail"
+check "gh's account unreadable: nothing starts" "viewer_unread 0" "$(ak_gate)"
+rm -f "$FIX/viewer-fail"
+# A repo the crow:auto watcher skips (excludeTicketRepos, by its own rule).
+ak_settings true true 3 '["ACME/W*"]'
+out=$(brief litmus --config "$CONFIG" --backlog "$AK/backlog" --scope "$AK/scope.json" --prs "$AK/prs.json" --log "$LOGF" --now "$NOW_AK")
+check "a ticket in a repo the watcher skips fails, naming the setting" \
+  "in acme/web, which \`excludeTicketRepos\` (\`ACME/W*\`) hides from the \`crow:auto\` watcher, so a label would start nothing" "$(fails acme/web#201)"
+check "the other repo's tickets still pass" "acme/api#101 acme/api#106 acme/api#111 acme/api#114 acme/api#125" "$(jq -r '[.pass[].key] | join(" ")' <<<"$out")"
+ak_settings true true 3 '["*/WEB", "acme/api-old"]'
+check "a suffix glob skips it too; a near name doesn't" "false true" \
+  "$(brief litmus --config "$CONFIG" --backlog "$AK/backlog" --scope "$AK/scope.json" --prs "$AK/prs.json" --log "$LOGF" --now "$NOW_AK" | jq -r '[.pass[].key] | "\(index("acme/web#201") != null) \(index("acme/api#101") != null)"')"
+ak_settings true true
+ak_settings true true 2
+mkdir -p "$(dirname "$LOGF")"
+printf '%s\n' '{"at":"2026-12-07T09:00:00Z","key":"acme/api#1","result":"labelled crow:auto"}' \
+  '{"at":"2026-12-07T07:00:00Z","key":"acme/api#2","result":"labelled crow:auto"}' \
+  '{"at":"2026-12-07T10:00:00Z","key":"acme/api#3","result":"failed: HTTP 403"}' > "$LOGF"
+check "only labelled lines in the last 24 hours count" "on 1" "$(ak_gate)"
+echo '{"at":"2026-12-08T07:00:00Z","key":"acme/api#4","result":"labelled crow:auto"}' >> "$LOGF"
+check "the limit reached: nothing starts" "limit_reached 0" "$(ak_gate)"
+echo '{"at": "2026-12-08T07:' >> "$LOGF"
+check "an unreadable log line stops it rather than undercounting" "log_unreadable 0" "$(ak_gate)"
+rm -f "$LOGF"
+ak_settings true true 3
+
+# autokick re-reads each pick on GitHub before labelling it.
+ak_view() { # ak_view <owner__name> <n> <jq edit> — the issue as autokick's GraphQL re-read returns it
+  local dir="$AK/backlog/${1}"
+  jq -c --argjson n "$2" --slurpfile g "$dir/graph.json" "
+    .[] | select(.number == \$n)
+    | . + ([\$g[0][] | select(.number == \$n) | {author, authorAssociation, comments}] | .[0] // {})
+    | . + {state: \"OPEN\", closedByPullRequestsReferences: {nodes: []}}
+    | $3
+    | .labels = {nodes: .labels} | .assignees = {nodes: .assignees}" "$dir/open.json" > "$FIX/view-$1-$2.json"
+}
+for n in 101 106 111 114; do ak_view acme__api "$n" '.'; done
+ak_view acme__web 201 '.'
+# Since the fetch, #101 picked up a security label.
+ak_view acme__api 101 '.labels += [{name: "security"}]'
+cat > "$AK/picks.json" <<'JSON'
+[{"key":"acme/web#201","why":"Users hit it daily; the fix is one function."},
+ {"key":"acme/api#101","why":"Small and contained."},
+ {"key":"acme/api#106","why":"Already yours."},
+ {"key":"acme/api#111","why":"Wave 1 of billing."},
+ {"key":"acme/api#114","why":"Also good."}]
+JSON
+: > "$FIX/gh.log"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF" \
+      --round-id r20261208 --now "$NOW_AK" --out "$AK/autokick.json")
+check "autokick is ok" "ok on" "$(jq -r '"\(.status) \(.auto_kickoff.state)"' <<<"$out")"
+check "started up to the limit, in the picks' order" '["acme/web#201","acme/api#106","acme/api#111"]' "$(jq -c .started <<<"$out")"
+check "a pick that fails the re-check is skipped, with why" "fails the litmus now: labelled \`security\`" "$(jq -r '.skipped[] | select(.key == "acme/api#101") | .why' <<<"$out")"
+check "a pick past the limit is held" '["acme/api#114"]' "$(jq -c .held <<<"$out")"
+check "the unassigned ticket is assigned to the operator first" "1" "$(grep -c '^issue edit https://github.com/acme/web/issues/201 --add-assignee jdoe' "$FIX/gh.log" | tr -d ' ')"
+check "the operator's own ticket isn't reassigned" "0" "$(grep -c 'issues/106 --add-assignee' "$FIX/gh.log" | tr -d ' ')"
+check "each started ticket is labelled crow:auto" "3" "$(grep -c -- '--add-label crow:auto' "$FIX/gh.log" | tr -d ' ')"
+check "nothing is labelled for the skipped or held picks" "0" "$(grep -cE 'issues/(101|114) --add-label' "$FIX/gh.log" | tr -d ' ')"
+check "the log has one line per started ticket" "3" "$(wc -l < "$LOGF" | tr -d ' ')"
+check "each log line names the round, the reason and the litmus" "r20261208|Users hit it daily; the fix is one function.|labelled crow:auto|true" \
+  "$(head -1 "$LOGF" | jq -r '"\(.round_id)|\(.why)|\(.result)|\(.assigned)"')"
+contains "and what passed" "$(head -1 "$LOGF")" "Verify after release"
+check "the full result is in --out" "3 1 1" "$(jq -r '"\(.started | length) \(.held | length) \(.skipped | length)"' "$AK/autokick.json")"
+check "with its message" "Started 3 this round: 3 of 3 in the last 24 hours. 1 more passed and wait for a later round." "$(jq -r .auto_kickoff.message "$AK/autokick.json")"
+check "the lock is released" "no" "$([[ -e "$LOGF.lock" ]] && echo yes || echo no)"
+
+: > "$FIX/gh.log"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+check "a second run the same day starts nothing" "limit_reached []" "$(jq -c '"\(.auto_kickoff.state) \(.started)"' <<<"$out" | jq -r .)"
+check "and calls GitHub for nothing" "0" "$(wc -l < "$FIX/gh.log" | tr -d ' ')"
+
+# A day later: the log still remembers what it started.
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF" --round-id r20261209 --now 2026-12-09T09:00:00Z)
+check "a ticket already in the log is never labelled twice" "already started automatically: it is in the log" "$(jq -r '.skipped[] | select(.key == "acme/web#201") | .why' <<<"$out")"
+check "the next day starts the one held over" '["acme/api#114"]' "$(jq -c '[.started[].key]' <<<"$out")"
+
+# A live Crow session, a ticket outside the scope, a repo without the label, a refused edit.
+rm -f "$LOGF"
+cat > "$FIX/sessions.json" <<'JSON'
+{"sessions":[{"id":"S-9","name":"api-111","status":"paused","ticket_url":"https://github.com/ACME/api/issues/111"},
+             {"id":"S-8","name":"old","status":"completed","ticket_url":"https://github.com/acme/api/issues/114"}]}
+JSON
+touch "$FIX/label-missing-acme__web"
+touch "$FIX/edit-fail-acme__api-106"
+echo '[{"key":"acme/web#201","why":"a"},{"key":"acme/api#106","why":"b"},{"key":"acme/api#111","why":"c"},{"key":"acme/api#107","why":"d"},{"key":"acme/api#114","why":"e"}]' > "$AK/picks2.json"
+: > "$FIX/gh.log"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks2.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+check "a live session (any status but completed or archived) is in flight" "fails the litmus now: already in flight: Crow session api-111 (paused)" \
+  "$(jq -r '.skipped[] | select(.key == "acme/api#111") | .why' <<<"$out")"
+check "a pick outside the round's scope is skipped" "not in this round's scope" "$(jq -r '.skipped[] | select(.key == "acme/api#107") | .why' <<<"$out")"
+check "a repo without crow:auto gets the label created, then labelled" "1 2" \
+  "$(grep -c '^label create crow:auto -R acme/web' "$FIX/gh.log" | tr -d ' ') $(grep -c 'issues/201 --add-label' "$FIX/gh.log" | tr -d ' ')"
+contains "a refused edit fails, with why" "$(jq -r '.failed[] | select(.key == "acme/api#106") | .why' <<<"$out")" "HTTP 403"
+check "started: the label-created one and the completed-session one" '["acme/web#201","acme/api#114"]' "$(jq -c '[.started[].key]' <<<"$out")"
+check "a failure is logged but doesn't count toward the limit" "2 1" \
+  "$(grep -c '"labelled crow:auto"' "$LOGF" | tr -d ' ') $(grep -c '"failed: ' "$LOGF" | tr -d ' ')"
+rm -f "$FIX/edit-fail-acme__api-106"
+echo '{"sessions":[]}' > "$FIX/sessions.json"
+
+# A pick in a repo the watcher skips is never labelled, nor read.
+rm -f "$LOGF"; ak_settings true true 3 '["acme/web"]'
+: > "$FIX/gh.log"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+check "autokick skips a pick in a repo the watcher skips, saying why" \
+  "in acme/web, which \`excludeTicketRepos\` (\`acme/web\`) hides from the \`crow:auto\` watcher, so a label would start nothing" \
+  "$(jq -r '.skipped[] | select(.key == "acme/web#201") | .why' <<<"$out")"
+check "without touching it on GitHub, and the next picks start" "0 0 [\"acme/api#106\",\"acme/api#111\",\"acme/api#114\"]" \
+  "$(grep -c 'i201: issue' "$FIX/gh.log" | tr -d ' ') $(grep -c 'issues/201 ' "$FIX/gh.log" | tr -d ' ') $(jq -c '[.started[].key]' <<<"$out")"
+rm -f "$LOGF"; ak_settings true true
+
+# A label refused after the assignment went on: the assignment is undone.
+rm -f "$LOGF"; touch "$FIX/label-fail-acme__web-201"
+echo '[{"key":"acme/web#201","why":"a"}]' > "$AK/picks-201.json"
+: > "$FIX/gh.log"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks-201.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+contains "a refused label fails, with why" "$(jq -r '.failed[0].why' <<<"$out")" "HTTP 422"
+check "the operator assigned for it is removed again" "1" "$(grep -c '^issue edit https://github.com/acme/web/issues/201 --remove-assignee jdoe' "$FIX/gh.log" | tr -d ' ')"
+check "and the log says the ticket isn't left assigned" "false" "$(jq -r .assigned "$LOGF")"
+rm -f "$FIX/label-fail-acme__web-201" "$LOGF"
+
+# Read on GitHub right before labelling: open PRs opened since prs ran, and
+# who has commented since the fetch.
+rm -f "$LOGF"
+ak_view acme__web 201 '.closedByPullRequestsReferences.nodes = [{number: 77, state: "OPEN", repository: {nameWithOwner: "someone/fork"}}]'
+ak_view acme__api 106 '.comments = {totalCount: 1, nodes: [{author: {login: "eve"}, authorAssociation: "NONE"}]}'
+jq -n '[{number: 88, url: "https://github.com/acme/web/pull/88", body: "Refs acme/api#111: a first pass."}]' > "$FIX/prs-acme__web-open.json"
+echo '[{"key":"acme/web#201","why":"a"},{"key":"acme/api#106","why":"b"},{"key":"acme/api#111","why":"c"},{"key":"acme/api#114","why":"d"}]' > "$AK/picks3.json"
+: > "$FIX/gh.log"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks3.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+check "an open PR that would close it, opened since prs ran, is in flight" "fails the litmus now: already in flight: open PR someone/fork#77" \
+  "$(jq -r '.skipped[] | select(.key == "acme/web#201") | .why' <<<"$out")"
+check "so is an open PR in a configured repo that refs it" "fails the litmus now: already in flight: open PR acme/web#88" \
+  "$(jq -r '.skipped[] | select(.key == "acme/api#111") | .why' <<<"$out")"
+check "a comment from outside the repo's people since the fetch fails" "fails the litmus now: commented on by @eve, outside the repo's owners, members and collaborators" \
+  "$(jq -r '.skipped[] | select(.key == "acme/api#106") | .why' <<<"$out")"
+check "the clear one starts" '["acme/api#114"]' "$(jq -c '[.started[].key]' <<<"$out")"
+check "nothing is labelled for the others" "0" "$(grep -cE 'issues/(201|106|111) --add-label' "$FIX/gh.log" | tr -d ' ')"
+check "open PRs are re-read in every configured repo for each pick that passes the re-read" "4" "$(grep -c '^pr list' "$FIX/gh.log" | tr -d ' ')"
+rm -f "$LOGF"
+rm "$FIX/prs-acme__api-open.json"
+echo '[{"key":"acme/api#114","why":"d"}]' > "$AK/picks4.json"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks4.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+contains "open PRs that can't be re-read fail the pick" "$(jq -r '.failed[] | select(.key == "acme/api#114") | .why' <<<"$out")" "could not re-read open PRs in acme/api"
+check "and nothing starts" "0" "$(jq '.started | length' <<<"$out")"
+echo '[]' > "$FIX/prs-acme__api-open.json"; echo '[]' > "$FIX/prs-acme__web-open.json"
+ak_view acme__web 201 '.'; ak_view acme__api 106 '.'
+
+# One round starts at most kickoff.wave_size, as Phase 7's kickoffs do.
+rm -f "$LOGF"
+jq '.kickoff = {wave_size: 2, min_free_pct: 20}' "$CONFIG" > "$AK/config-wave.json"
+out=$(brief autokick --config "$AK/config-wave.json" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+check "a wave of 2 starts 2 of the 3 allowed" '["acme/web#201","acme/api#106"]' "$(jq -c '[.started[].key]' <<<"$out")"
+check "and holds the rest for a later round, saying why" "this round started 2, the most one round starts (\`kickoff.wave_size\`)" \
+  "$(jq -r '.held[] | select(.key == "acme/api#111") | .why' <<<"$out")"
+
+# A log that can't be written stops autokick before any label goes on.
+rm -f "$LOGF"; : > "$LOGF"; chmod 444 "$LOGF"
+: > "$FIX/gh.log"
+if [[ ! -w "$LOGF" ]]; then
+  o=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK"); rc=$?
+  check "an unwritable log: autokick fails before labelling anything" "2 0" "$rc $(grep -c -- '--add-label' "$FIX/gh.log" | tr -d ' ')"
+  contains "and says so" "$o" "cannot write the log"
+  check "and releases its lock" "no" "$([[ -e "$LOGF.lock" ]] && echo yes || echo no)"
+fi
+chmod 644 "$LOGF"; rm -f "$LOGF"
+
+# Gates and bad picks.
+rm -f "$LOGF"
+ak_settings false true
+: > "$FIX/gh.log"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+check "off: every pick is held and GitHub is untouched" "off 5 0" "$(jq -r '"\(.auto_kickoff.state) \(.held | length)"' <<<"$out") $(wc -l < "$FIX/gh.log" | tr -d ' ')"
+check "with the setting named" "true" "$(jq '.auto_kickoff.message | contains("Settings → Automation")' <<<"$out")"
+ak_settings true true
+rm "$FIX/sessions.json"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+check "Crow sessions unreadable now: nothing starts" "sessions_unread 0" "$(jq -r '"\(.auto_kickoff.state) \(.started | length)"' <<<"$out")"
+echo '{"sessions":[]}' > "$FIX/sessions.json"
+mkdir -p "$LOGF.lock"; touch -t 202001010000 "$LOGF.lock"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+check "a stale lock (10+ minutes) is taken over" "ok" "$(jq -r .status <<<"$out")"
+mkdir -p "$LOGF.lock" "$LOGF.lock.takeover"; touch -t 202001010000 "$LOGF.lock" "$LOGF.lock.takeover"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+check "so is a stale lock whose takeover crashed, and neither is left behind" "ok no no" \
+  "$(jq -r .status <<<"$out") $([[ -e "$LOGF.lock" ]] && echo yes || echo no) $([[ -e "$LOGF.lock.takeover" ]] && echo yes || echo no)"
+expect_picks_error() { # expect_picks_error <description> <picks json> <needle>
+  printf '%s\n' "$2" > "$AK/bad-picks.json"
+  local o rc
+  o=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/bad-picks.json" --log "$LOGF" --round-id r20261208); rc=$?
+  check "$1: exits 1" "1" "$rc"
+  contains "$1: says why" "$o" "$3"
+}
+expect_picks_error "picks not an array" '{"key":"acme/api#1"}' "must be a JSON array"
+expect_picks_error "a pick without why" '[{"key":"acme/api#101"}]' "why is required"
+expect_picks_error "a pick that isn't owner/name#N" '[{"key":"101","why":"x"}]' "key must be owner/name#N"
+expect_picks_error "a pick twice" '[{"key":"acme/api#101","why":"x"},{"key":"ACME/api#101","why":"y"}]' "picked more than once"
+check "autokick needs --round-id" "2" "$(rc_of brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF")"
+check "litmus needs --log" "2" "$(rc_of brief litmus --config "$CONFIG" --backlog "$AK/backlog" --scope "$AK/scope.json" --prs "$AK/prs.json")"
+
+# compose puts what started on the brief, and never on a card.
+out=$(brief compose --config "$CONFIG" --round "$ROUND" --cards "$CARDS" --autokick "$AK/autokick.json" --now 2026-10-26T08:00:00Z --out "$AK/brief.json")
+check "compose with --autokick is ok" "ok" "$(jq -r .status <<<"$out")"
+check "the brief lists what started, with why" "acme/web#201|Users hit it daily; the fix is one function." "$(jq -r '.auto_kickoff.started[0] | "\(.key)|\(.why)"' "$AK/brief.json")"
+check "and what was held" '["acme/api#114"]' "$(jq -c '[.auto_kickoff.held[].key]' "$AK/brief.json")"
+check "and the round's message" "true" "$(jq '.auto_kickoff.message | startswith("Started 3 this round")' "$AK/brief.json")"
+check "the brief checks clean" "ok" "$(brief check --brief "$AK/brief.json" | jq -r .status)"
+jq '. + [{"section":"kickoff","key":"acme/api#106","title":"Again","rec":"kickoff","effort":"Hours","timing":"any-time","summary":"Dup.",
+  "who_notices":{"today":"a","after":"b","asked_by":"c","internal":true},"pros":["p"],"cons":["c"],
+  "risk":{"level":"low","if_wrong":"a","undo":"b","notice":"c"},"why_now":"now"}]' "$CARDS" > "$AK/cards-dup.json"
+o=$(brief compose --config "$CONFIG" --round "$ROUND" --cards "$AK/cards-dup.json" --autokick "$AK/autokick.json" --out "$AK/never.json"); rc=$?
+check "a card for a ticket that started automatically is refused" "1" "$rc"
+contains "and says why" "$o" "auto kick-off started it this round"
+# An undecided card from the last round whose ticket just started isn't carried.
+jq '.started = [{"key":"acme/web#7","url":"https://github.com/acme/web/issues/7","title":"Dark mode contrast","why":"x","checks":"y"}]' "$AK/autokick.json" > "$AK/autokick-web7.json"
+mkdir -p "$AK/empty-decisions"
+echo '{"round_id":"r20261027","round":"2026-10-27"}' > "$AK/round2.json"
+out=$(brief compose --config "$CONFIG" --round "$AK/round2.json" --cards "$TMP/cards3.json" --prev-brief "$R1" --decisions "$AK/empty-decisions" \
+      --autokick "$AK/autokick-web7.json" --now 2026-10-27T08:00:00Z --out "$AK/brief2.json")
+check "a carried card that started automatically is retired" '["r20261026-acme-web-7"]' "$(jq -c .auto_retired <<<"$out")"
+check "the rest still carry" "false true" "$(jq -r '[.cards[].key] | "\(index("acme/web#7") != null) \(index("acme/web#9") != null)"' "$AK/brief2.json")"
+jq '.auto_kickoff.started = "lots"' "$AK/brief.json" > "$AK/bad-brief.json"
+contains "a malformed auto_kickoff fails the check" "$(brief check --brief "$AK/bad-brief.json")" "auto_kickoff must be"
+
+# The page shows the section.
+out=$(brief build --brief "$AK/brief.json" --out "$AK/page.html" --first-publish)
+check "a brief with auto kick-off builds" "ok" "$(jq -r .status <<<"$out")"
+contains "the page has the Started automatically section" "$(cat "$AK/page.html")" 'id="auto-sec"'
+if command -v node >/dev/null 2>&1; then
+  rt=$(node -e '
+    const fs = require("fs");
+    const h = fs.readFileSync(process.argv[1], "utf8");
+    const m = h.match(/<script type="application\/json" id="brief-data">\n([\s\S]*?)\n<\/script>/);
+    const d = JSON.parse(m[1]);
+    new Function(h.split("<script>\n")[1].split("</script>")[0]);
+    console.log(d.auto_kickoff.started.map(function (s) { return s.key; }).join(","));
+  ' "$AK/page.html" 2>&1)
+  check "auto kick-off data round-trips (node)" "acme/web#201,acme/api#106,acme/api#111" "$rt"
+fi
+
+for r in acme__api acme__web; do mv "$FIX/prs-$r-open.json.saved" "$FIX/prs-$r-open.json"; done
+unset BRIEF_FREE_PCT
 
 # ─── deferred ────────────────────────────────────────────────────────────────
 echo "deferred"

@@ -62,7 +62,11 @@ for f in skills/crow-workspace/SKILL.md Resources/crow-workspace-SKILL.md.templa
         "verbatim" \
         'do not** read `defaults`' \
         'crow add-link --session "$CROW_SESSION_ID"' \
-        '--type pr'
+        '--type pr' \
+        '## Unattended mode (`--unattended`)' \
+        'is `OWNER`, `MEMBER` or `COLLABORATOR`, the signed-in user, or the author of' \
+        'never with `gh issue view --comments` or' \
+        'gh api repos/{owner}/{repo}/pulls/{pr_number}/reviews --paginate --jq'
 done
 
 # /crow-batch-workspace skill + its scaffold template.
@@ -71,7 +75,8 @@ for f in skills/crow-batch-workspace/SKILL.md Resources/crow-batch-workspace-SKI
     require "$f" \
         'workspaces["{workspace}"].customInstructions' \
         "## Custom Instructions" \
-        'not `defaults`'
+        'not `defaults`' \
+        "apply \`/crow-workspace\`'s **Unattended mode**"
 done
 
 # Claude Code 2.1.x registers slash commands only when SKILL.md has YAML
@@ -467,7 +472,13 @@ for f in skills/crow-backlog-brief/SKILL.md Resources/crow-backlog-brief-SKILL.m
         'B deferred --issue' \
         '/crow-backlog-brief {slug} check' \
         'crow job add --name "Backlog brief ({slug})" --manager {manager_session_id}' \
-        '`CronCreate`'
+        '`CronCreate`' \
+        '### The litmus' \
+        '**Its confidence is `high`**' \
+        '**It is one ticket, or a wave-1 sub-ticket**' \
+        "**It was written by the repo's own people**" \
+        '**Auto kick-off labels only what passes the litmus, re-checked on GitHub.**' \
+        'B autokick --config C --scope R/scope.json --prs R/prs.json --picks R/picks.json --log L'
 done
 # shellcheck disable=SC2016
 for f in skills/crow-backlog-brief/page.html Resources/crow-backlog-brief-page.html.template; do
@@ -478,7 +489,8 @@ for f in skills/crow-backlog-brief/page.html Resources/crow-backlog-brief-page.h
         'db.collection("decisions")' \
         'db.collection("rounds")' \
         'ref.update(patch)' \
-        "I'm done with this brief"
+        "I'm done with this brief" \
+        'id="auto-sec"'
 done
 # The card format is enforced in brief.sh, not only described in the skill.
 # shellcheck disable=SC2016  # the needles are literal shell, not expansions
@@ -489,7 +501,14 @@ require skills/crow-backlog-brief/brief.sh \
     'a close needs verified evidence' \
     'export CORVEIL_NO_CAPTURE=1' \
     'exec "$CORVEIL_BIN" "$verb" --no-capture "$@"' \
-    'def is_final:'
+    'def is_final:' \
+    'def litmus:' \
+    'def RISKY_LABEL_RE: "\\b(security|migrations?|breaking)\\b";' \
+    'def TRUSTED: ["OWNER", "MEMBER", "COLLABORATOR"];' \
+    'if ! live_pr "$key" hit; then' \
+    'state: "viewer_mismatch"' \
+    'def watcher_skips($repo; $patterns):' \
+    'if (( budget <= 0 )); then'
 require settings.json 'Bash(bash .claude/skills/crow-backlog-brief/brief.sh *)'
 for f in skills/crow-backlog-brief/SKILL.md Resources/crow-backlog-brief-SKILL.md.template; do
     if [ -f "$f" ] && grep -Fq '\|' "$f"; then

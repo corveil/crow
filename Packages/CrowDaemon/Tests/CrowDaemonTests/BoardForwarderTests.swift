@@ -94,6 +94,22 @@ import CrowPersistence
             == "/crow-batch-workspace --explore https://github.com/o/r/issues/1 https://github.com/o/r/issues/2\n")
     }
 
+    /// The `crow:auto` / `crow:explore` watcher starts sessions no one is
+    /// watching, so its command is always `--unattended` (#1608); the board's
+    /// own buttons are not.
+    @Test func autoDispatchLaunchCommandIsUnattended() {
+        #expect(autoDispatchLaunchCommand(urls: ["https://github.com/o/r/issues/1"], explore: false)
+            == "/crow-workspace --unattended https://github.com/o/r/issues/1\n")
+        #expect(autoDispatchLaunchCommand(urls: ["https://github.com/o/r/issues/1"], explore: true)
+            == "/crow-workspace --explore --unattended https://github.com/o/r/issues/1\n")
+        #expect(autoDispatchLaunchCommand(
+            urls: ["https://github.com/o/r/issues/1", "https://github.com/o/r/issues/2"],
+            explore: false)
+            == "/crow-batch-workspace --unattended https://github.com/o/r/issues/1 https://github.com/o/r/issues/2\n")
+        #expect(workspaceLaunchCommand(urls: ["https://github.com/o/r/issues/1"], explore: false)
+            == "/crow-workspace https://github.com/o/r/issues/1\n")
+    }
+
     /// Params validation is reached only once tmux is available; with the app
     /// down the applicationError guard fires first (same ordering as
     /// `work-on-issue`), which `boardActionsErrorWhenAppDown` already pins.

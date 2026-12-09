@@ -107,6 +107,18 @@ import Testing
     _ = try AutomationSet.parse(["--auto-merge-watcher-enabled", "true"])
     _ = try AutomationSet.parse(["--respond-to-failed-checks", "true"])
     _ = try AutomationSet.parse(["--auto-compact-idle-minutes", "45"])
+    _ = try AutomationSet.parse(["--auto-kickoff-enabled", "false"])
+}
+
+/// The backlog brief's auto kick-off (#1608): a literal boolean and an integer,
+/// each sent alone when passed alone.
+@Test func automationSetParsesTheAutoKickoffGroup() throws {
+    let cmd = try AutomationSet.parse(["--auto-kickoff-enabled", "true"])
+    #expect(cmd.params == ["auto_kickoff_enabled": .bool(true)])
+    let limit = try AutomationSet.parse(["--auto-kickoff-daily-limit", "5"])
+    #expect(limit.params == ["auto_kickoff_daily_limit": .int(5)])
+    #expect(throws: (any Error).self) { try AutomationSet.parse(["--auto-kickoff-enabled"]) }
+    #expect(throws: (any Error).self) { try AutomationSet.parse(["--auto-kickoff-daily-limit", "lots"]) }
 }
 
 /// The compaction knobs are integers on the wire, and the boolean takes a literal
@@ -185,6 +197,8 @@ private func setParseError(_ args: [String]) -> String {
         "--auto-compact", "true",
         "--auto-compact-min-context-tokens", "300000",
         "--auto-compact-idle-minutes", "40",
+        "--auto-kickoff-enabled", "true",
+        "--auto-kickoff-daily-limit", "5",
     ])
 
     #expect(Set(cmd.params.keys) == Set(automationWireKeys))
@@ -221,4 +235,6 @@ let automationWireKeys = [
     "auto_compact",
     "auto_compact_min_context_tokens",
     "auto_compact_idle_minutes",
+    "auto_kickoff_enabled",
+    "auto_kickoff_daily_limit",
 ]

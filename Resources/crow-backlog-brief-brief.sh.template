@@ -10,9 +10,10 @@
 #                                                     open PRs (latest check runs, mergeable), in-flight issues, merged PRs
 #   stats    --config F --backlog DIR --scope F [--days N] [--now T] [--out F]
 #                                                     open-issue burndown and the week's flow
-#   compose  --config F --round F --cards F [--stats F] [--prs F]
+#   compose  --config F --round F --cards F [--stats F] [--prs F] [--autokick F]
 #            [--prev-brief F --decisions PATH] [--now T] --out F
-#                                                     round + cards (+ the previous round's undecided cards) -> brief.json
+#                                                     round + cards (+ the previous round's undecided cards,
+#                                                     + what autokick started) -> brief.json
 #   check    --brief F                                validate brief.json, including the card format
 #   build    --brief F --out F (--decisions PATH | --first-publish) [--active-minutes N] [--now T]
 #                                                     validate, refuse to publish over fresh answers, write the page
@@ -23,6 +24,13 @@
 #                                                     DEFERRED(#N) markers still in the code
 #   memory   [--min-free PCT]                         free memory, to gate kickoffs
 #   corveil  VERB [ARGS...]                           a read-only corveil call with CORVEIL_NO_CAPTURE=1
+#   litmus   --config F --backlog DIR --scope F --prs F --log F [--now T] [--out F]
+#                                                     auto kick-off (#1608): which tickets pass the written
+#                                                     litmus, and whether this round may start any
+#   autokick --config F --scope F --prs F --picks F --log F --round-id ID [--now T] [--out F]
+#                                                     re-check each pick and its open PRs on GitHub, then
+#                                                     label crow:auto on those that still pass, up to the
+#                                                     limit and kickoff.wave_size; log each
 #
 # Exit codes: 0 ok; 1 invalid input (an `errors` list says what); 2 usage or
 # environment error; 3 hold (build: the operator wrote in the last
@@ -36,6 +44,10 @@
 # out_dir (<out_dir>/<collection>/<doc_id>.json), or one JSON file: an array of
 # docs, an {id: doc} map, or the inline list output (one {id, data, version}
 # per line). Viewers wrote those docs, so bad fields are reported, never trusted.
+#
+# litmus and autokick read `crow automation get` (auto_kickoff and the crow:auto
+# watcher) and `crow list-sessions`. --log is the shared auto kick-off log, one
+# JSON object per line: the 24-hour limit spans every brief.
 
 set -uo pipefail
 
@@ -53,11 +65,16 @@ CONFIG=""; OUT=""; BACKLOG=""; SCOPE=""; ROUND=""; CARDS=""; STATS=""; PRS=""
 PREV=""; DECISIONS=""; ROUNDS=""; BRIEF=""; TEMPLATE="$SCRIPT_DIR/page.html"
 NOW=""; MERGED_SINCE=""; DAYS=60; ISSUE=""; REF=""; MIN_FREE=""; COUNT=""
 ACTIVE_MINUTES=""; IDLE_MINUTES=""; ROUND_HOURS=""; MAX_READ_AGE=600; FIRST_PUBLISH=0
+PICKS=""; LOG=""; ROUND_ID=""; AUTOKICK=""
 REPO_PATHS=()
 CONFIG_JSON=""; CHECK_RESULT=""
 TMP_FILES=()
 
-cleanup() { [[ ${#TMP_FILES[@]} -eq 0 ]] || rm -f "${TMP_FILES[@]}"; }
+LOCK_DIR=""
+cleanup() {
+  [[ ${#TMP_FILES[@]} -eq 0 ]] || rm -f "${TMP_FILES[@]}"
+  [[ -z "$LOCK_DIR" ]] || rmdir "$LOCK_DIR" 2>/dev/null
+}
 trap cleanup EXIT
 
 die() { # die <step> <message>
@@ -66,7 +83,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,50p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -117,7 +134,7 @@ require_jq_16() {
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --config|--out|--backlog|--scope|--round|--cards|--stats|--prs|--prev-brief|--decisions|--rounds|--brief|--template|--now|--merged-since|--days|--issue|--ref|--repo-path|--min-free|--active-minutes|--idle-minutes|--round-hours|--max-read-age|--count)
+      --config|--out|--backlog|--scope|--round|--cards|--stats|--prs|--prev-brief|--decisions|--rounds|--brief|--template|--now|--merged-since|--days|--issue|--ref|--repo-path|--min-free|--active-minutes|--idle-minutes|--round-hours|--max-read-age|--count|--picks|--log|--round-id|--autokick)
         [[ $# -ge 2 ]] || die "parse_args" "$1 needs a value"
         case "$1" in
           --config)         CONFIG="$2" ;;
@@ -145,6 +162,10 @@ parse_args() {
           --round-hours)    ROUND_HOURS="$2" ;;
           --max-read-age)   MAX_READ_AGE="$2" ;;
           --count)          COUNT="$2" ;;
+          --picks)          PICKS="$2" ;;
+          --log)            LOG="$2" ;;
+          --round-id)       ROUND_ID="$2" ;;
+          --autokick)       AUTOKICK="$2" ;;
         esac
         shift 2 ;;
       --first-publish) FIRST_PUBLISH=1; shift ;;
@@ -295,7 +316,9 @@ emit() { # emit <step> <json> <summary-filter>
 
 # ─── fetch ───────────────────────────────────────────────────────────────────
 
-GRAPH_FIELDS='number state parent { number state repository { nameWithOwner } } subIssuesSummary { total completed } subIssues(first: 100) { nodes { number state repository { nameWithOwner } } }'
+# Who wrote each issue and who commented on it ride along: auto kick-off's
+# litmus (#1608) starts only tickets written by the repo's own people.
+GRAPH_FIELDS='number state parent { number state repository { nameWithOwner } } subIssuesSummary { total completed } subIssues(first: 100) { nodes { number state repository { nameWithOwner } } } author { login } authorAssociation comments(first: 100) { totalCount nodes { authorAssociation author { login } } }'
 
 graph_chunk() { # graph_chunk <owner/name> <n>... — one GraphQL call, one JSON line per issue
   local repo="$1"; shift
@@ -483,17 +506,21 @@ PR_ROW='
   author: (.author.login // null), body: (.body // ""), checks_raw: $checks }
 '
 
-# A PR links an issue with a closing or reference keyword in its body. Check
-# state comes from `gh pr checks`, which reports only the latest run of each
-# check; the status rollup keeps stale runs.
+# A PR links an issue with a closing or reference keyword in its body. prs
+# and autokick (#1608) share the rule. Check state comes from `gh pr checks`,
+# which reports only the latest run of each check; the status rollup keeps
+# stale runs.
 # shellcheck disable=SC2016
-PRS_FILTER='
+PR_LINKS_LIB='
 def canon($name): ([$cfg.repos[] | select(ascii_downcase == ($name | ascii_downcase))] | .[0]) // $name;
 def links($repo):
   [ .body | match("\\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\\b:?\\s+(?:https?://github\\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([0-9]+)|(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([0-9]+))"; "gi")
     | .captures | map(.string)
     | {verb: (.[0] | ascii_downcase), key: (if .[1] != null then "\(canon(.[1]))#\(.[2])" else "\(canon(.[3] // $repo))#\(.[4])" end)} ]
   | unique_by(.key);
+'
+# shellcheck disable=SC2016
+PRS_FILTER="$PR_LINKS_LIB"'
 def check_state:
   if . == null then "unknown"
   else (map(.bucket) as $b
@@ -813,6 +840,12 @@ else
         + objlist("reviewed"; ["key"]; "{key, url, title, why}")
         + objlist("history"; ["round"]; "{round, go, later, drop, carried, open_after}")
         + objlist("earlier"; ["id", "key", "title", "round"]; "{id, key, title, round} as compose writes them")
+        + (if (.auto_kickoff // null) == null then []
+           elif (.auto_kickoff | type) == "object"
+                and ((.auto_kickoff.message // "") | type) == "string"
+                and ((.auto_kickoff.started // []) | type == "array" and all(type == "object" and (.key | nonempty) and ((.why // "") | type) == "string"))
+                and ((.auto_kickoff.held // []) | type == "array" and all(type == "object" and (.key | nonempty))) then []
+           else ["auto_kickoff must be {state, message, started: [{key, url, title, why}], held} as compose writes it"] end)
         + (if (.carry // null) == null then []
            elif (.carry | type) == "object" and (.carry.from_round | nonempty) and (.carry.basis | type) == "array" then []
            else ["carry must be {from_round, basis} as compose writes it"] end)
@@ -875,6 +908,8 @@ def STATUSES: ["go", "later", "drop"];
 | ($prev[0] // null) as $p
 | ($stats[0] // null) as $st
 | ($prs[0] // null) as $pr
+| ($ak[0] // null) as $ak
+| ([ (if ($ak | type) == "object" then ($ak.started // []) else [] end)[] | .key | select(type == "string") | ascii_downcase ]) as $auto
 | ($r.round_id | tostring) as $rid
 | ($now | epoch) as $t
 | (if $p then "\($p.round_id)-" else null end) as $pp
@@ -888,7 +923,8 @@ def STATUSES: ["go", "later", "drop"];
 | ($new0 | map(._slug)) as $new_slugs
 | (if $p then [ ($p.cards // [])[] | (.id | ltrimstr($pp)) as $s | {card: ., slug: $s, d: $dmap[.id]} ] else [] end) as $prevs
 | [ $prevs[] | select(undecided(.d)) ] as $und
-| [ $und[] | select((.slug | member($new_slugs) | not) and (.slug | member($retire) | not))
+| def auto_started: ((.key // "") | tostring | ascii_downcase) | member($auto);
+  [ $und[] | select((.slug | member($new_slugs) | not) and (.slug | member($retire) | not) and (.card | auto_started | not))
     | .card + {id: "\($rid)-\(.slug)", carried_from: (.card.carried_from // $p.round_id)} ] as $carried
 | ([ $und[] | select(.slug | member($new_slugs)) | {key: .slug, value: (.card.carried_from // $p.round_id)} ] | obj) as $refreshed
 | [ $new0[] | (if $refreshed[._slug] then . + {carried_from: $refreshed[._slug]} else . end) | del(._slug) ] as $new
@@ -942,6 +978,13 @@ def STATUSES: ["go", "later", "drop"];
     method: ($r.method // []),
     carry: (if $p then {from_round: $p.round_id, basis: basis($pp)} else null end),
     earlier: (if ($earlier | length) > 0 then $earlier else null end),
+    auto_kickoff: (if ($ak | type) == "object" then
+                     ($ak.auto_kickoff // {}) as $g
+                     | {state: ($g.state // null), message: ($g.message // null), daily_limit: ($g.daily_limit // null), used_24h: ($g.used_24h // null),
+                        started: [ ($ak.started // [])[] | {key, url: (.url // null), title: (.title // ""), why: (.why // ""), checks: (.checks // "")} ],
+                        held: [ ($ak.held // [])[] | {key, url: (.url // null), title: (.title // ""), why: (.why // "")} ]}
+                     | with_entries(select(.value != null))
+                   else null end),
     cards: $all
   }
   | with_entries(select(.value != null))
@@ -955,7 +998,10 @@ def STATUSES: ["go", "later", "drop"];
         decided_prev: [ $prevs[] | select((.d | type) == "object" and (.d.status | member(STATUSES))) | .card.id ],
         noted_prev: [ $prevs[] | select(noted(.d)) | .card.id ],
         earlier: [ $earlier[] | .id ],
+        auto_started: [ (if ($ak | type) == "object" then ($ak.started // []) else [] end)[] | .key ],
+        auto_retired: [ $und[] | select((.slug | member($new_slugs) | not) and (.slug | member($retire) | not) and (.card | auto_started)) | .card.id ],
         errors: ([ $cs[] | select(type == "object" and has("id")) | "card \(.key // "?" | tostring): cards.json carries no id; compose derives it from slug (or key)" ]
+                 + [ $cs[] | select(type == "object" and auto_started) | "card \(.key): auto kick-off started it this round, so it is not a card" ]
                  + (if $p and $p.round_id == $rid then ["round_id \($rid) is the previous round'"'"'s: a new round needs a new id"] else [] end)
                  + (if ($cs | type) == "array" then [] else ["cards must be a JSON array of cards"] end))
       }
@@ -970,6 +1016,7 @@ cmd_compose() {
   [[ -n "$OUT" ]] || die "parse_args" "--out is required: where to write brief.json"
   [[ -z "$STATS" ]] || require_file --stats "$STATS"
   [[ -z "$PRS" ]] || require_file --prs "$PRS"
+  [[ -z "$AUTOKICK" ]] || require_file --autokick "$AUTOKICK"
   local prev=/dev/null docs out brief
   if [[ -n "$PREV" ]]; then
     require_file --prev-brief "$PREV"
@@ -981,10 +1028,10 @@ cmd_compose() {
     tmpfile docs
     echo '[]' > "$docs"
   fi
-  local stats_f="${STATS:-/dev/null}" prs_f="${PRS:-/dev/null}"
+  local stats_f="${STATS:-/dev/null}" prs_f="${PRS:-/dev/null}" ak_f="${AUTOKICK:-/dev/null}"
   out=$(jq -cn --argjson cfg "$CONFIG_JSON" --arg now "$(now_iso)" \
         --slurpfile round "$ROUND" --slurpfile cards "$CARDS" --slurpfile prev "$prev" \
-        --slurpfile stats "$stats_f" --slurpfile prs "$prs_f" --slurpfile docsw "$docs" \
+        --slurpfile stats "$stats_f" --slurpfile prs "$prs_f" --slurpfile ak "$ak_f" --slurpfile docsw "$docs" \
         "$JQ_LIB"'($docsw[0]) as $docs | '"$COMPOSE" 2>&1) \
     || die "compose" "compose filter failed: $out"
   if [[ "$(jq -r '.report.errors | length' <<<"$out")" != "0" ]]; then
@@ -1288,15 +1335,21 @@ cmd_deferred() {
 
 # Free memory as a percentage, to gate each kickoff. Unknown means not ok:
 # ask the operator before starting more sessions.
-cmd_memory() {
-  local min="${MIN_FREE:-20}" pct="" src=""
+free_memory() { # free_memory <pct var> <source var> — the pct is not a number when it can't be read
+  local __fm_pct="" __fm_src=""
   if [[ -n "${BRIEF_FREE_PCT:-}" ]]; then
-    pct="$BRIEF_FREE_PCT"; src="BRIEF_FREE_PCT"
+    __fm_pct="$BRIEF_FREE_PCT"; __fm_src="BRIEF_FREE_PCT"
   elif command -v memory_pressure >/dev/null 2>&1; then
-    pct=$(memory_pressure 2>/dev/null | awk -F': *' '/free percentage/ {gsub(/%/, "", $2); print $2; exit}'); src="memory_pressure"
+    __fm_pct=$(memory_pressure 2>/dev/null | awk -F': *' '/free percentage/ {gsub(/%/, "", $2); print $2; exit}'); __fm_src="memory_pressure"
   elif [[ -r /proc/meminfo ]]; then
-    pct=$(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} END {if (t > 0) printf "%d", a * 100 / t}' /proc/meminfo); src="/proc/meminfo"
+    __fm_pct=$(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} END {if (t > 0) printf "%d", a * 100 / t}' /proc/meminfo); __fm_src="/proc/meminfo"
   fi
+  printf -v "$1" '%s' "$__fm_pct"; printf -v "$2" '%s' "$__fm_src"
+}
+
+cmd_memory() {
+  local min="${MIN_FREE:-20}" pct src
+  free_memory pct src
   if is_uint "$pct"; then
     jq -cn --argjson pct "$pct" --argjson min "$min" --arg src "$src" \
       '{status: "ok", free_pct: $pct, min_free: $min, ok: ($pct >= $min), source: $src}'
@@ -1305,6 +1358,481 @@ cmd_memory() {
       '{status: "ok", free_pct: null, min_free: $min, ok: false, source: "unknown",
         message: "could not read free memory: ask the operator before kicking off more sessions"}'
   fi
+}
+
+# ─── auto kick-off (#1608) ───────────────────────────────────────────────────
+
+# The written litmus, one issue at a time. SKILL.md ("Auto kick-off") has the
+# same rules in prose; change both together. Input: {issue, is_epic, parent,
+# flight, operator, defer_label}, where issue is GitHub's issue JSON: labels
+# and assignees as objects or plain strings, author and authorAssociation, and
+# comments as {totalCount, nodes: [{author, authorAssociation}]} (GraphQL) or
+# a plain list. Output: {pass, failed, checks}.
+#
+# The trust line: the author and every commenter must be the operator, or an
+# owner, member or collaborator of the repo (GitHub's authorAssociation). Only
+# an issue's author and people with write access can edit its body, so a
+# trusted author also covers every later edit; the work session reads the
+# comments too, so they count. Missing data fails, never passes.
+# shellcheck disable=SC2016
+LITMUS_LIB='
+def RISKY_LABEL_RE: "\\b(security|migrations?|breaking)\\b";
+def DEPENDS_RE: "\\bDepends on:?[ \\t]+(#[0-9]+|T[0-9]+\\b|https?://|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+)";
+def TRUSTED: ["OWNER", "MEMBER", "COLLABORATOR"];
+def heading($h): test("(^|\\n)##[ \\t]+" + $h + "[ \\t]*\\r?(\\n|$)");
+def names($f): [ .[]? | if type == "object" then .[$f] else . end | select(type == "string") ];
+def login_of: (if type == "object" then .login else . end) | if type == "string" then ascii_downcase else null end;
+def trusted($op): ((.author | login_of) as $l | $l != null and $l == $op)
+  or ((.authorAssociation // "") | tostring | ascii_upcase | member(TRUSTED));
+def handle: "@\(((.author | if type == "object" then .login else . end) | select(type == "string")) // "ghost")";
+# The text of one level-2 section, up to the next level-2 heading; null without one.
+def section($h):
+  (split("\n") | map(sub("\r$"; ""))) as $ls
+  | ([ $ls | to_entries[] | select(.value | test("^##[ \\t]+" + $h + "[ \\t]*$")) | .key ] | .[0]) as $s
+  | if $s == null then null
+    else $ls[$s + 1:] | ([ .[] | test("^##[ \\t]") ] | index(true)) as $e
+         | (if $e == null then . else .[:$e] end) | join("\n") end;
+# The first excludeTicketRepos pattern that hides a repo from the crow:auto
+# watcher, by the watcher'"'"'s own rule (repoMatchesPatterns, CrowCore): case
+# folded, an exact name, or one `*` with a prefix and a suffix. null if none.
+def watcher_skips($repo; $patterns):
+  ($repo | ascii_downcase) as $r
+  | [ ($patterns // [])[] | select(type == "string") | . as $orig | ascii_downcase | split("*") as $parts
+      | select(if ($parts | length) > 1 then ($r | startswith($parts[0])) and ($r | endswith($parts[1:] | join("*")))
+               else $r == $parts[0] end)
+      | $orig ] | .[0];
+def skips_reason($repo; $pattern):
+  "in \($repo), which `excludeTicketRepos` (`\($pattern)`) hides from the `crow:auto` watcher, so a label would start nothing";
+def litmus:
+  .issue as $i
+  | ($i.labels | names("name")) as $labels
+  | ($labels | map(ascii_downcase)) as $lc
+  | ($i.assignees | names("login") | map(ascii_downcase)) as $who
+  | (if ($i.body | type) == "string" then $i.body else "" end) as $b
+  # Confidence counts only inside the diagnosis, not quoted from elsewhere.
+  | ([ ($b | section("Diagnosis") // "") | match("\\*\\*Confidence:?\\*\\*:?[ \\t]*`?([A-Za-z]+)`?"; "i") | .captures[0].string | ascii_downcase ] | .[0]) as $conf
+  | ((.operator // "") | ascii_downcase) as $op
+  | (($i.comments // null) | if type == "object" and (.nodes | type) == "array" then {total: (.totalCount // (.nodes | length)), rows: .nodes}
+                             elif type == "array" then {total: length, rows: .} else null end) as $cm
+  | (if (.defer_label | type) == "string" then (.defer_label | ascii_downcase) else null end) as $defer
+  | ((.is_epic == true) or ("epic" | member($lc)) or (($i.title // "") | tostring | test("^\\W*epic\\b"; "i"))) as $epic
+  | [ (if "triaged" | member($lc) then empty else "not labelled `triaged`" end),
+      (if $b | heading("Diagnosis") then empty else "no `## Diagnosis` section" end),
+      (if $b | heading("Shape") then empty else "no `## Shape` section" end),
+      (if $b | test("(^|\\n)[ \\t]*(\\*\\*Verify after release:?\\*\\*|#{2,4}[ \\t]+Verify after release)") then empty else "no **Verify after release** checks" end),
+      (if $conf == null then "no **Confidence** in its diagnosis" elif $conf == "high" then empty else "confidence is `\($conf)`, not `high`" end),
+      (if $epic then "an epic: `/crow-cascade-epic` starts its waves" else empty end),
+      (if $b | test(DEPENDS_RE) then "depends on other tickets (wave 2 or later): `/crow-cascade-epic` starts it" else empty end),
+      ($labels[] | select(ascii_downcase | test(RISKY_LABEL_RE)) | "labelled `\(.)`"),
+      (if $defer != null and ($defer | member($lc)) then "deprioritized (`\(.defer_label)`)" else empty end),
+      (if "crow:auto" | member($lc) then "already labelled `crow:auto`" else empty end),
+      (if "crow:explore" | member($lc) then "labelled `crow:explore`" else empty end),
+      (if ($who | map(select(. != $op)) | length) > 0 then "assigned to someone else" else empty end),
+      (if $i | trusted($op) then empty
+       elif ($i.authorAssociation // null) == null then "who wrote it could not be read"
+       else "written by \($i | handle) (`\($i.authorAssociation)`), who isn'"'"'t an owner, member or collaborator of the repo" end),
+      (if $cm == null then "who commented could not be read"
+       elif $cm.total > ($cm.rows | length) then "more than \($cm.rows | length) comments, too many to check who wrote them"
+       else ([ $cm.rows[] | select(type == "object") | select(trusted($op) | not) | handle ] | unique) as $out
+            | if ($out | length) > 0 then "commented on by \($out | join(", ")), outside the repo'"'"'s owners, members and collaborators" else empty end end),
+      (if (.flight | type) == "string" then "already in flight: \(.flight)" else empty end),
+      (if (($i.state // "OPEN") | ascii_upcase) == "OPEN" then empty else "not open" end) ] as $failed
+  | { pass: (($failed | length) == 0),
+      failed: $failed,
+      checks: ("`triaged`, `high` confidence, "
+               + (if (.parent | type) == "string" then "a wave-1 sub-ticket of \(.parent)" else "one ticket" end)
+               + ", **Verify after release** checks, written and commented on only by the repo'"'"'s own people"
+               + ", no security, migration or breaking label, "
+               + (if ($who | length) > 0 then "assigned to the operator" else "unassigned" end)
+               + ", nothing in flight") };
+'
+
+# The auto kick-off log: one JSON object per line. Only "labelled …" lines
+# count toward the limit. An unreadable line stops auto kick-off rather than
+# being skipped, since skipping it could undercount.
+# shellcheck disable=SC2016
+LOG_FILTER='
+($now | epoch) as $t
+| [ split("\n")[] | select(test("\\S")) | (try fromjson catch null) ] as $all
+| [ $all[] | select(type == "object" and ((.result // "") | tostring | startswith("labelled"))) ] as $done
+| { used_24h: ([ $done[] | (.at | epoch) | select(. != null and . > $t - 86400) ] | length),
+    started: ([ $done[] | .key | select(type == "string") ] | unique),
+    unreadable: ([ $all[] | select(type != "object") ] | length) }
+'
+
+log_state() { # log_state <var> — the auto kick-off log, counted
+  local __ls
+  if [[ -f "$LOG" ]]; then
+    __ls=$(jq -Rsc --arg now "$(now_iso)" "$JQ_LIB$LOG_FILTER" "$LOG" 2>&1) || die "autokick" "could not read the log $LOG: $__ls"
+  else
+    __ls='{"used_24h":0,"started":[],"unreadable":0}'
+  fi
+  printf -v "$1" '%s' "$__ls"
+}
+
+# `crow automation get`, reduced to the auto kick-off gates. Unreadable (Crow
+# down, or a config.json it can't decode) means off.
+automation_settings() { # automation_settings <var>
+  local __as
+  if __as=$("$CROW_BIN" automation get 2>/dev/null </dev/null) && jq_true '(.automation | type) == "object"' <<<"$__as"; then
+    __as=$(jq -c '.automation
+      | {read: (.config_readable != false),
+         enabled: (.auto_kickoff.enabled == true),
+         watcher: (.auto_create_watcher_enabled == true),
+         daily_limit: ((.auto_kickoff.daily_limit // 3) | if type == "number" then ([([., 1] | max), 25] | min | floor) else 3 end),
+         exclude_ticket_repos: ((.defaults.exclude_ticket_repos // []) | if type == "array" then map(select(type == "string")) else [] end)}' <<<"$__as")
+  else
+    __as='{"read":false,"enabled":false,"watcher":false,"daily_limit":0,"exclude_ticket_repos":[]}'
+  fi
+  printf -v "$1" '%s' "$__as"
+}
+
+# Whether this round may label anything, and how many. Every gate must pass:
+# the setting, the crow:auto watcher (it starts the sessions), a readable list
+# of Crow sessions, a readable log, room under the 24-hour limit, and free
+# memory. Each label starts a session, so auto kick-off keeps Phase 7's rail:
+# memory-gated, at most kickoff.wave_size in one round. autokick_gate adds the
+# last gate: gh's signed-in account is the operator.
+# shellcheck disable=SC2016
+GATE_FILTER='
+$s.daily_limit as $lim | $log.used_24h as $used
+| (if ($s.read | not) then {state: "unread", message: "Crow could not read its automation settings, so auto kick-off labelled nothing."}
+   elif ($s.enabled | not) then {state: "off", message: "Auto kick-off is off, so every ticket is a card. Turn it on in Settings → Automation."}
+   elif ($s.watcher | not) then {state: "watcher_off", message: "Auto kick-off is on, but the `crow:auto` watcher (Auto-launch workspaces) is off, so nothing was labelled. Turn it on with `crow automation set --auto-create-watcher-enabled true`."}
+   elif ($sessions | not) then {state: "sessions_unread", message: "Crow sessions could not be read, so nothing was labelled: a ticket might already be in flight."}
+   elif $log.unreadable > 0 then {state: "log_unreadable", message: "The auto kick-off log has \($log.unreadable) unreadable line(s), so nothing was labelled. Fix the log first."}
+   elif $used >= $lim then {state: "limit_reached", message: "All \($lim) auto kick-offs for the last 24 hours are used, so passing tickets wait for a later round."}
+   elif $mem.free_pct == null then {state: "memory_low", message: "Free memory could not be read, so nothing was labelled: each label starts a session."}
+   elif ($mem.ok | not) then {state: "memory_low", message: "Only \($mem.free_pct)% of memory is free, under the \($mem.min_free)% floor (`kickoff.min_free_pct`), so nothing was labelled: each label starts a session."}
+   else {state: "on", message: "Auto kick-off is on: up to \($lim) tickets in any 24 hours, \($used) used so far, at most \($wave) in one round."} end) as $st
+| $st + {enabled: $s.enabled, watcher: $s.watcher, daily_limit: $lim, used_24h: $used, round_cap: $wave,
+         exclude_ticket_repos: ($s.exclude_ticket_repos // []),
+         budget: (if $st.state == "on" then ([$lim - $used, $wave] | min) else 0 end)}
+'
+
+autokick_gate() { # autokick_gate <var> <sessions read: true|false> <log state>
+  local __settings __gate __pct __src __mem __viewer
+  automation_settings __settings
+  free_memory __pct __src
+  is_uint "$__pct" || __pct=null
+  __mem=$(jq -cn --argjson p "$__pct" --argjson cfg "$CONFIG_JSON" \
+            '{free_pct: $p, min_free: $cfg.kickoff.min_free_pct, ok: ($p != null and $p >= $cfg.kickoff.min_free_pct)}')
+  __gate=$(jq -cn --argjson s "$__settings" --argjson sessions "$2" --argjson log "$3" --argjson mem "$__mem" \
+             --argjson wave "$(jq '.kickoff.wave_size' <<<"$CONFIG_JSON")" "$GATE_FILTER" 2>&1) \
+    || die "autokick" "gate filter failed: $__gate"
+  # Last gate, read only when the rest are open: the crow:auto watcher starts
+  # only issues assigned to the account gh is signed in as, and autokick
+  # assigns the operator, so the two must be one login.
+  if jq_true '.state == "on"' <<<"$__gate"; then
+    __viewer=$("$GH_BIN" api user --jq .login 2>/dev/null </dev/null) || __viewer=""
+    # shellcheck disable=SC2016  # jq's
+    __gate=$(jq -c --arg v "$__viewer" --argjson cfg "$CONFIG_JSON" '
+      if $v == "" then . + {state: "viewer_unread", budget: 0,
+          message: "Could not read which GitHub account `gh` is signed in as, so nothing was labelled: the `crow:auto` watcher starts only issues assigned to it."}
+      elif ($v | ascii_downcase) != ($cfg.operator | ascii_downcase) then . + {state: "viewer_mismatch", budget: 0,
+          message: "The brief'"'"'s operator is @\($cfg.operator), but `gh` is signed in as @\($v), and the `crow:auto` watcher starts only issues assigned to @\($v). Nothing was labelled: make `operator` in the brief'"'"'s config match."}
+      else . end' <<<"$__gate")
+  fi
+  printf -v "$1" '%s' "$__gate"
+}
+
+# The Crow sessions that hold a ticket, keyed by lowercased owner/name#N: any
+# status but completed or archived (a paused session still holds its ticket).
+# litmus and autokick share it, so both agree on what is in flight.
+# shellcheck disable=SC2016
+LIVE_SESSIONS_LIB='
+def canon($name): ([$cfg.repos[] | select(ascii_downcase == ($name | ascii_downcase))] | .[0]) // $name;
+def live_sessions($ss):
+  [ (if ($ss | type) == "object" then ($ss.sessions // []) else [] end)[]
+    | select(type == "object" and ((.status // "") | member(["completed", "archived"]) | not) and (.ticket_url | type) == "string")
+    | . as $s
+    | (.ticket_url | capture("^https?://github\\.com/(?<r>[^/]+/[^/]+)/issues/(?<n>[0-9]+)"))
+    | {key: ("\(canon(.r))#\(.n)" | ascii_downcase), value: "Crow session \($s.name // $s.id) (\($s.status))"} ]
+  | reduce .[] as $e ({}; if .[$e.key] == null then .[$e.key] = $e.value else . end);
+'
+
+# Every in-scope unit against the litmus: freestanding tickets, each epic, and
+# each epic's children. Passing tickets are listed oldest first.
+# shellcheck disable=SC2016
+LITMUS_FILTER='
+($scope[0]) as $sc | ($prs[0]) as $pr | live_sessions($sessions[0]) as $live
+| ([ .[] | .repo as $r | (.graph // [])[] | select(type == "object" and (.number | type) == "number")
+     | {key: "\($r)#\(.number)", value: ({authorAssociation, comments} + (if (.author | type) == "object" then {author} else {} end))} ] | obj) as $trust
+| ([ .[] | .repo as $r | (.open // [])[] | select(type == "object")
+     | {key: "\($r)#\(.number)", value: (. + ($trust["\($r)#\(.number)"] // {}))} ] | obj) as $issues
+| ([ ($pr.in_flight // [])[] | {key: (.key | ascii_downcase), value: (.state // "in flight")} ] | obj) as $flight
+| [ (($sc.free // [])[] | {key, parent: null, is_epic: false}),
+    (($sc.epics // [])[] | .key as $p | ({key, parent: null, is_epic: true}, ((.children // [])[] | {key, parent: $p, is_epic: false}))) ] as $units
+| [ $units[] | . as $u | $issues[$u.key] as $i | select($i != null)
+    | ($u.key | ascii_downcase) as $k
+    | ({issue: $i, is_epic: $u.is_epic, parent: $u.parent, flight: ($flight[$k] // $live[$k]), operator: $cfg.operator, defer_label: $cfg.defer_label} | litmus)
+    | ($u.key | sub("#[0-9]+$"; "")) as $repo
+    | watcher_skips($repo; $gate.exclude_ticket_repos) as $skip
+    | (if $skip == null then . else .pass = false | .failed += [skips_reason($repo; $skip)] end)
+      + {key: $u.key, url: ($i.url // null), title: ($i.title // ""), parent: $u.parent, created: ($i.createdAt // "")} ] as $rows
+| ([ $rows[] | select(.pass) ] | sort_by([.created, .key]) | map(del(.failed, .pass))) as $pass
+| ([ $rows[] | select(.pass | not) ] | map({key, url, title, failed})) as $fail
+| { status: "ok",
+    auto_kickoff: $gate,
+    counts: {checked: ($rows | length), pass: ($pass | length), fail: ($fail | length)},
+    pass: $pass,
+    fail: $fail }
+'
+
+cmd_litmus() {
+  load_config
+  [[ -n "$BACKLOG" && -d "$BACKLOG" ]] || die "parse_args" "--backlog must be the directory fetch wrote"
+  require_file --scope "$SCOPE"
+  require_file --prs "$PRS"
+  [[ -n "$LOG" ]] || die "parse_args" "--log is required: the shared auto kick-off log (it need not exist yet)"
+  local bundle repo dir g sessions logst gate out
+  tmpfile bundle; tmpfile sessions
+  while IFS= read -r repo; do
+    dir="$BACKLOG/$(repo_dir "$repo")"
+    [[ -f "$dir/open.json" ]] || die "litmus" "no open issues for $repo in $BACKLOG: run fetch first"
+    g="$dir/graph.json"
+    [[ -f "$g" ]] || g=/dev/null
+    jq -cn --arg repo "$repo" --slurpfile o "$dir/open.json" --slurpfile g "$g" '{repo: $repo, open: ($o[0] // []), graph: ($g[0] // [])}' >> "$bundle" 2>/dev/null \
+      || die "litmus" "unreadable $dir/open.json or graph.json"
+  done < <(jq -r '.repos[]' <<<"$CONFIG_JSON")
+  # Crow sessions read now, by autokick's rule (LIVE_SESSIONS_LIB).
+  if ! "$CROW_BIN" list-sessions > "$sessions" 2>/dev/null </dev/null || ! jq_true '(.sessions | type) == "array"' "$sessions"; then
+    echo 'null' > "$sessions"
+  fi
+  log_state logst
+  autokick_gate gate "$(jq -r 'type == "object"' "$sessions")" "$logst"
+  out=$(jq -cs --argjson cfg "$CONFIG_JSON" --slurpfile scope "$SCOPE" --slurpfile prs "$PRS" --slurpfile sessions "$sessions" --argjson gate "$gate" \
+        "$JQ_LIB$LITMUS_LIB$LIVE_SESSIONS_LIB$LITMUS_FILTER" "$bundle" 2>&1) || die "litmus" "litmus filter failed: $out"
+  emit "litmus" "$out" '{status, auto_kickoff, counts, pass: [.pass[].key]}'
+}
+
+# Each pick, with what the round already knows about it: its unit in scope,
+# and anything in flight (an open PR from prs.json, or a live Crow session
+# read just now; any session not completed or archived counts).
+# shellcheck disable=SC2016
+AUTOKICK_CTX='
+($scope[0]) as $sc | ($prs[0]) as $pr | live_sessions($sessions[0]) as $live
+| ([ (($sc.free // [])[] | {key, url, title, parent: null, is_epic: false}),
+     (($sc.epics // [])[] | .key as $p | ({key, url, title, parent: null, is_epic: true},
+                                          ((.children // [])[] | {key, url, title, parent: $p, is_epic: false}))) ]
+   | map({key: (.key | ascii_downcase), value: .}) | obj) as $units
+| ([ ($pr.in_flight // [])[] | {key: (.key | ascii_downcase), value: (.state // "in flight")} ] | obj) as $flight
+| [ $picks[0][] | (.key | ascii_downcase) as $k | $units[$k] as $u
+    | {key: (if $u then $u.key else .key end), why, in_scope: ($u != null), url: ($u.url // null), title: ($u.title // null),
+       parent: ($u.parent // null), is_epic: ($u.is_epic // false), flight: ($flight[$k] // $live[$k] // null)} ]
+'
+
+# shellcheck disable=SC2016
+PICKS_CHECK='
+if type != "array" then ["picks must be a JSON array of {key, why}"]
+else
+  [ to_entries[] | .key as $i | .value
+    | if type != "object" then "pick \($i + 1) must be an object"
+      elif (.key | type) != "string" or (.key | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$") | not) then "pick \($i + 1): key must be owner/name#N"
+      elif (.why | nonempty | not) then "pick \($i + 1) (\(.key)): why is required, one line on why the study agrees"
+      else empty end ]
+  + [ map(.key? | select(type == "string") | ascii_downcase) | group_by(.)[] | select(length > 1) | "\(.[0]) is picked more than once" ]
+end
+'
+
+# One autokick at a time per log, so two briefs can't spend the same budget.
+lock_age() { echo $(( $(date +%s) - $(mtime "$1" || date +%s) )); }
+
+lock_log() {
+  local lock="$LOG.lock" tries=0
+  mkdir -p "$(dirname "$LOG")" || die "autokick" "cannot create $(dirname "$LOG")"
+  until mkdir "$lock" 2>/dev/null; do
+    # A lock 10+ minutes old was left by a crash. Take it over only while
+    # holding $lock.takeover, and check its age again there: two waiters can
+    # both see it stale, and the second must not remove the lock the first
+    # has just taken. A takeover lock that old was left by a crash too.
+    if [[ -d "$lock.takeover" ]] && (( $(lock_age "$lock.takeover") > 600 )); then rmdir "$lock.takeover" 2>/dev/null; fi
+    if (( $(lock_age "$lock") > 600 )) && mkdir "$lock.takeover" 2>/dev/null; then
+      (( $(lock_age "$lock") > 600 )) && rmdir "$lock" 2>/dev/null
+      rmdir "$lock.takeover"
+      continue
+    fi
+    tries=$((tries + 1))
+    (( tries <= 30 )) || die "autokick" "another autokick holds $lock; run it again in a minute"
+    sleep 1
+  done
+  LOCK_DIR="$lock"
+}
+
+AUTO_LABEL="crow:auto"
+
+# The issue as GitHub has it now, in the shape the litmus reads. One GraphQL
+# call: the fields gh issue view gives, plus authorAssociation (the trust
+# line) and the open PRs that would close it (nothing in flight).
+ISSUE_READ_FIELDS='number title url state body author { login } authorAssociation labels(first: 100) { nodes { name } } assignees(first: 50) { nodes { login } } comments(first: 100) { totalCount nodes { authorAssociation author { login } } } closedByPullRequestsReferences(first: 25) { nodes { number state repository { nameWithOwner } } }'
+
+read_issue() { # read_issue <owner/name> <n> <var> — fails with why in <var>
+  local __out
+  if ! __out=$("$GH_BIN" api graphql -f query="query { r: repository(owner: \"${1%%/*}\", name: \"${1#*/}\") { i$2: issue(number: $2) { $ISSUE_READ_FIELDS } } }" 2>&1 </dev/null); then
+    printf -v "$3" '%s' "$(head -c 200 <<<"$__out")"; return 1
+  fi
+  __out=$(jq -c --arg a "i$2" '.data.r[$a] | select(type == "object")
+    | .labels = (.labels.nodes? // .labels // []) | .assignees = (.assignees.nodes? // .assignees // [])' <<<"$__out" 2>/dev/null)
+  if [[ -z "$__out" ]]; then printf -v "$3" '%s' "unreadable GraphQL response"; return 1; fi
+  printf -v "$3" '%s' "$__out"
+}
+
+# The first open PR in a configured repo that links <key> right now, by the
+# same rule as prs, so a PR opened while the study ran is caught.
+live_pr() { # live_pr <key> <var> — "" when none; fails with why in <var>
+  local __repo __list __rows="" __hit
+  while IFS= read -r __repo; do
+    if ! __list=$("$GH_BIN" pr list -R "$__repo" --state open --limit 200 --json number,url,body 2>&1 </dev/null) \
+       || ! jq_true 'type == "array"' <<<"$__list"; then
+      printf -v "$2" '%s' "could not re-read open PRs in $__repo: $(head -c 200 <<<"$__list")"; return 1
+    fi
+    __rows+=$(jq -c --arg repo "$__repo" '.[] | {repo: $repo, number, body: (.body // "")}' <<<"$__list")$'\n'
+  done < <(jq -r '.repos[]' <<<"$CONFIG_JSON")
+  # shellcheck disable=SC2016  # $k and $p are jq's
+  __hit=$(jq -rs --argjson cfg "$CONFIG_JSON" --arg k "$1" "$JQ_LIB$PR_LINKS_LIB"'
+    [ .[] | . as $p | links($p.repo)[] | select((.key | ascii_downcase) == ($k | ascii_downcase)) | "open PR \($p.repo)#\($p.number)" ]
+    | .[0] // ""' <<<"$__rows" 2>&1) || die "autokick" "PR link filter failed: $__hit"
+  printf -v "$2" '%s' "$__hit"
+}
+
+cmd_autokick() {
+  load_config
+  require_file --scope "$SCOPE"
+  require_file --prs "$PRS"
+  require_file --picks "$PICKS"
+  [[ -n "$LOG" ]] || die "parse_args" "--log is required: the shared auto kick-off log"
+  [[ "$ROUND_ID" =~ ^[A-Za-z0-9_.~:@+-]{1,80}$ ]] || die "parse_args" "--round-id is required: this round's id, such as r20261208"
+  local perr
+  perr=$(jq -c "$JQ_LIB$PICKS_CHECK" "$PICKS" 2>&1) || die "autokick" "could not read --picks: $perr"
+  if [[ "$(jq 'length' <<<"$perr")" != "0" ]]; then
+    jq -c '{status: "error", step: "autokick", errors: .}' <<<"$perr"
+    exit 1
+  fi
+
+  lock_log
+  local sessions results logst gate ctx
+  tmpfile sessions; tmpfile results
+  if ! "$CROW_BIN" list-sessions > "$sessions" 2>/dev/null </dev/null || ! jq_true '(.sessions | type) == "array"' "$sessions"; then
+    echo 'null' > "$sessions"
+  fi
+  log_state logst
+  autokick_gate gate "$(jq -r 'type == "object"' "$sessions")" "$logst"
+  ctx=$(jq -cn --argjson cfg "$CONFIG_JSON" --slurpfile scope "$SCOPE" --slurpfile prs "$PRS" --slurpfile sessions "$sessions" \
+        --slurpfile picks "$PICKS" "$JQ_LIB$LIVE_SESSIONS_LIB$AUTOKICK_CTX" 2>&1) || die "autokick" "pick filter failed: $ctx"
+
+  local state budget left24 started=0 operator row key url repo fresh verdict err assigned line closing hit skip
+  state=$(jq -r .state <<<"$gate"); budget=$(jq -r .budget <<<"$gate")
+  left24=$(jq -r '.daily_limit - .used_24h' <<<"$gate")
+  operator=$(jq -r .operator <<<"$CONFIG_JSON")
+  # A label goes on before its log line, so find out now, before any label,
+  # whether the log can be written.
+  if [[ "$state" == "on" ]]; then
+    : >> "$LOG" 2>/dev/null || die "autokick" "cannot write the log $LOG, so nothing was labelled"
+  fi
+  note() { # note <kind> <row> <why> [extra json] — one result line
+    local extra="${4:-}"
+    [[ -n "$extra" ]] || extra='{}'
+    jq -c --arg kind "$1" --arg why "$3" --argjson extra "$extra" \
+      '{kind: $kind, key, url, title, why: $why} + $extra' <<<"$2" >> "$results"
+  }
+  record() { # record <row> <result> <checks> <assigned> — one line in the shared log
+    line=$(jq -c --arg at "$(now_iso)" --arg rid "$ROUND_ID" --arg result "$2" --arg checks "$3" --argjson assigned "$4" \
+      '{at: $at, round_id: $rid, key, url, title, why, checks: $checks, assigned: $assigned, result: $result}' <<<"$1")
+    printf '%s\n' "$line" >> "$LOG" \
+      || die "autokick" "could not append to $LOG after $2 on $(jq -r .key <<<"$1"): that one isn't counted toward the limit"
+  }
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    key=$(jq -r .key <<<"$row"); url=$(jq -r '.url // ""' <<<"$row"); repo="${key%#*}"
+    if [[ "$state" != "on" ]]; then note held "$row" "$(jq -r .message <<<"$gate")"; continue; fi
+    # shellcheck disable=SC2016  # $k is jq's
+    if jq_true --arg k "$key" '.started | map(ascii_downcase) | index($k | ascii_downcase) != null' <<<"$logst"; then
+      note skipped "$row" "already started automatically: it is in the log"; continue
+    fi
+    if ! jq_true '.in_scope' <<<"$row" || [[ -z "$url" ]]; then note skipped "$row" "not in this round's scope"; continue; fi
+    # A repo the watcher skips: a label there would start nothing.
+    # shellcheck disable=SC2016  # jq's
+    skip=$(jq -r --arg repo "$repo" "$JQ_LIB$LITMUS_LIB"'watcher_skips($repo; .exclude_ticket_repos) as $p
+             | if $p == null then "" else skips_reason($repo; $p) end' <<<"$gate")
+    if [[ -n "$skip" ]]; then note skipped "$row" "$skip"; continue; fi
+    if (( budget <= 0 )); then
+      if (( started >= left24 )); then
+        note held "$row" "the limit of $(jq -r .daily_limit <<<"$gate") in 24 hours is used up"
+      else
+        note held "$row" "this round started $started, the most one round starts (\`kickoff.wave_size\`)"
+      fi
+      continue
+    fi
+    # Re-read the issue now: the backlog was fetched before the study.
+    if ! read_issue "$repo" "${key##*#}" fresh; then
+      note failed "$row" "could not re-read the issue: $fresh"; continue
+    fi
+    # shellcheck disable=SC2016  # jq's
+    closing=$(jq -r '[ (.closedByPullRequestsReferences.nodes // [])[] | select(.state == "OPEN")
+                       | "open PR \(.repository.nameWithOwner)#\(.number)" ] | .[0] // ""' <<<"$fresh")
+    verdict=$(jq -c --argjson ctx "$row" --argjson cfg "$CONFIG_JSON" --arg closing "$closing" "$JQ_LIB$LITMUS_LIB"'
+      {issue: ., is_epic: $ctx.is_epic, parent: $ctx.parent, flight: ($ctx.flight // (if $closing == "" then null else $closing end)),
+       operator: $cfg.operator, defer_label: $cfg.defer_label} | litmus' <<<"$fresh" 2>&1) \
+      || die "autokick" "litmus filter failed: $verdict"
+    if ! jq_true '.pass' <<<"$verdict"; then
+      note skipped "$row" "fails the litmus now: $(jq -r '.failed | join("; ")' <<<"$verdict")"; continue
+    fi
+    # Nothing in flight, on GitHub now: an open PR that names it with refs or
+    # a closing keyword, opened since prs ran.
+    if ! live_pr "$key" hit; then note failed "$row" "$hit"; continue; fi
+    if [[ -n "$hit" ]]; then note skipped "$row" "fails the litmus now: already in flight: $hit"; continue; fi
+    # The crow:auto watcher only sees issues assigned to the operator, so
+    # assign first; the label is what starts the session.
+    assigned=false
+    # shellcheck disable=SC2016  # $op is jq's
+    if ! jq_true --arg op "$operator" '[(.assignees // [])[] | if type == "object" then .login else . end | select(type == "string") | ascii_downcase] | index($op | ascii_downcase) != null' <<<"$fresh"; then
+      if ! err=$("$GH_BIN" issue edit "$url" --add-assignee "$operator" 2>&1 </dev/null); then
+        record "$row" "failed: could not assign $operator: $(head -c 200 <<<"$err")" "$(jq -r .checks <<<"$verdict")" false
+        note failed "$row" "could not assign $operator: $(head -c 200 <<<"$err")"; continue
+      fi
+      assigned=true
+    fi
+    if ! err=$("$GH_BIN" issue edit "$url" --add-label "$AUTO_LABEL" 2>&1 </dev/null); then
+      # A repo that has never had crow:auto: create the label, then try once more.
+      if grep -qi 'not found' <<<"$err"; then
+        "$GH_BIN" label create "$AUTO_LABEL" -R "$repo" --color 0E8A16 \
+          --description "Crow starts a work session for this issue" >/dev/null 2>&1 </dev/null || true
+        err=$("$GH_BIN" issue edit "$url" --add-label "$AUTO_LABEL" 2>&1 </dev/null) && err=""
+      fi
+      if [[ -n "$err" ]]; then
+        # Undo the assignment this run made, so a refused label leaves the
+        # ticket as it found it.
+        if [[ "$assigned" == "true" ]] && "$GH_BIN" issue edit "$url" --remove-assignee "$operator" >/dev/null 2>&1 </dev/null; then
+          assigned=false
+        fi
+        record "$row" "failed: could not label $AUTO_LABEL: $(head -c 200 <<<"$err")" "$(jq -r .checks <<<"$verdict")" "$assigned"
+        note failed "$row" "could not label $AUTO_LABEL: $(head -c 200 <<<"$err")"; continue
+      fi
+    fi
+    record "$row" "labelled $AUTO_LABEL" "$(jq -r .checks <<<"$verdict")" "$assigned"
+    note started "$row" "$(jq -r .why <<<"$row")" "$(jq -c --argjson a "$assigned" '{checks, assigned: $a}' <<<"$verdict")"
+    budget=$((budget - 1)); started=$((started + 1))
+  done < <(jq -c '.[]' <<<"$ctx")
+
+  log_state logst
+  local out
+  out=$(jq -cs --argjson gate "$gate" --argjson log "$logst" --arg rid "$ROUND_ID" '
+    [ .[] | select(.kind == "started") | del(.kind) ] as $started
+    | [ .[] | select(.kind == "held") | del(.kind) ] as $held
+    | (if $gate.state == "on" then
+         (if ($started | length) > 0 then "Started \($started | length) this round" else "Started nothing this round" end)
+         + ": \($log.used_24h) of \($gate.daily_limit) in the last 24 hours."
+         + (if ($held | length) > 0 then " \($held | length) more passed and wait for a later round." else "" end)
+       else $gate.message end) as $msg
+    | { status: "ok", round_id: $rid,
+        auto_kickoff: (($gate | del(.budget)) + {used_24h: $log.used_24h, message: $msg}),
+        started: $started, held: $held,
+        skipped: [ .[] | select(.kind == "skipped") | del(.kind) ],
+        failed: [ .[] | select(.kind == "failed") | del(.kind) ] }' "$results" 2>&1) \
+    || die "autokick" "result filter failed: $out"
+  rmdir "$LOCK_DIR" 2>/dev/null; LOCK_DIR=""
+  emit "autokick" "$out" '{status, auto_kickoff: (.auto_kickoff | {state, used_24h, daily_limit, message}),
+    started: [.started[].key], held: [.held[].key], skipped: [.skipped[] | {key, why}], failed: [.failed[] | {key, why}]}'
 }
 
 # ─── corveil ─────────────────────────────────────────────────────────────────
@@ -1354,7 +1882,9 @@ case "$sub" in
   mark-read) parse_args "$@"; cmd_mark_read ;;
   deferred) parse_args "$@"; cmd_deferred ;;
   memory)   parse_args "$@"; cmd_memory ;;
+  litmus)   parse_args "$@"; cmd_litmus ;;
+  autokick) parse_args "$@"; cmd_autokick ;;
   corveil)  require_jq_16; cmd_corveil "$@" ;;
   --help|-h|"") usage ;;
-  *) die "parse_args" "unknown subcommand: $sub (expected config, fetch, scope, prs, stats, compose, check, build, mark-read, readback, deferred, memory or corveil)" ;;
+  *) die "parse_args" "unknown subcommand: $sub (expected config, fetch, scope, prs, stats, compose, check, build, mark-read, readback, deferred, memory, litmus, autokick or corveil)" ;;
 esac

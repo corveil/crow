@@ -237,7 +237,7 @@ import CrowPersistence
     /// while silently dropping the field on the wire.
     ///
     /// This is the exact dictionary `AutomationSet.params` produces with every
-    /// flag passed — fifteen booleans, two integers, one strategy name, no lists — kept in step with
+    /// flag passed — sixteen booleans, three integers, one strategy name, no lists — kept in step with
     /// `AutomationCommandParsingTests.automationSetEmitsTheExpectedWireKeys`,
     /// which asserts the CLI emits precisely these keys and no others.
     @Test @MainActor func setAcceptsEveryWireKeyTheCLIEmits() async throws {
@@ -268,6 +268,8 @@ import CrowPersistence
             "auto_compact": .bool(true),
             "auto_compact_min_context_tokens": .int(300_000),
             "auto_compact_idle_minutes": .int(40),
+            "auto_kickoff_enabled": .bool(true),
+            "auto_kickoff_daily_limit": .int(5),
         ], devRoot: devRoot)
 
         #expect(resp.error == nil)
@@ -293,6 +295,8 @@ import CrowPersistence
         #expect(onDisk.contextCompaction.autoCompact == true)
         #expect(onDisk.contextCompaction.minContextTokens == 300_000)
         #expect(onDisk.contextCompaction.idleMinutes == 40)
+        #expect(onDisk.autoKickoff.enabled == true)
+        #expect(onDisk.autoKickoff.dailyLimit == 5)
         // The board-filter lists are `crow defaults`' to write; a stray key here
         // must not touch them.
         #expect(onDisk.defaults.excludeReviewRepos == ["old/one"])
@@ -301,6 +305,58 @@ import CrowPersistence
 
         #expect(resp.result?["manager_restart_required"] == .bool(true))
         #expect(resp.result?["restart_required"] == .bool(false))
+    }
+
+    // MARK: - Auto kick-off (#1608)
+
+    /// Off by default after an upgrade: a config written before the setting
+    /// existed reads as off, with the default limit. This is the ticket's
+    /// "Verify after release" check, run against the real handler.
+    @Test @MainActor func autoKickoffStaysOffForAnExistingConfig() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        var seed = AppConfig()
+        seed.autoCreateWatcherEnabled = true
+        try ConfigStore.saveConfig(seed, devRoot: devRoot)
+        // Strip the key, as a pre-#1608 config.json would have it.
+        let url = ConfigStore.configURL(devRoot: devRoot)
+        var raw = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(raw["autoKickoff"] != nil)
+        raw.removeValue(forKey: "autoKickoff")
+        try JSONSerialization.data(withJSONObject: raw).write(to: url)
+
+        let resp = await call("automation-get", devRoot: devRoot)
+        let automation = try #require(resp.result?["automation"]?.objectValue)
+        #expect(automation["auto_kickoff"] == .object(["enabled": .bool(false), "daily_limit": .int(3)]))
+        #expect(automation["auto_create_watcher_enabled"] == .bool(true))
+    }
+
+    /// Turning auto kick-off off touches nothing else: not its limit, not the
+    /// crow:auto watcher.
+    @Test @MainActor func autoKickoffToggleLeavesTheRestAlone() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        var seed = AppConfig()
+        seed.autoCreateWatcherEnabled = true
+        seed.autoKickoff = AutoKickoffSettings(enabled: true, dailyLimit: 7)
+        try ConfigStore.saveConfig(seed, devRoot: devRoot)
+
+        let resp = await call("automation-set", ["auto_kickoff_enabled": .bool(false)], devRoot: devRoot)
+        #expect(resp.error == nil)
+        let onDisk = try #require(ConfigStore.loadConfig(devRoot: devRoot))
+        #expect(onDisk.autoKickoff == AutoKickoffSettings(enabled: false, dailyLimit: 7))
+        #expect(onDisk.autoCreateWatcherEnabled == true)
+    }
+
+    @Test @MainActor func autoKickoffLimitOutsideItsRangeIsRefused() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        for limit in [0, 26, -1] {
+            let resp = await call("automation-set", ["auto_kickoff_daily_limit": .int(limit)], devRoot: devRoot)
+            #expect(resp.error?.code == RPCErrorCode.invalidParams, "\(limit)")
+        }
+        let wrongType = await call("automation-set", ["auto_kickoff_enabled": .string("true")], devRoot: devRoot)
+        #expect(wrongType.error?.code == RPCErrorCode.invalidParams)
     }
 
     // MARK: - Rejections

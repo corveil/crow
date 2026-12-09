@@ -1466,6 +1466,17 @@ crow automation set --pr-update-strategy merge
 crow automation set --auto-compact true --auto-compact-idle-minutes 45
 ```
 
+**Auto kick-off** (#1608) — lets [`/crow-backlog-brief`](automation.md#auto-kick-off) label `crow:auto` on tickets that pass its written litmus, so the `crow:auto` watcher starts them. It needs `--auto-create-watcher-enabled true` to start anything. Every other ticket still goes to the operator as a card.
+
+| Flag                          | Default | Description                                                          |
+| ----------------------------- | ------- | -------------------------------------------------------------------- |
+| `--auto-kickoff-enabled`      | `false` | Let the brief label tickets that pass its litmus                      |
+| `--auto-kickoff-daily-limit`  | `3`     | The most tickets in any 24 hours, across every brief (1–25)           |
+
+```bash
+crow automation set --auto-kickoff-enabled true --auto-kickoff-daily-limit 3
+```
+
 At least one flag from any group is required.
 
 Returns:
@@ -1493,6 +1504,10 @@ Returns:
       "auto_compact": false,
       "min_context_tokens": 200000,
       "idle_minutes": 50
+    },
+    "auto_kickoff": {
+      "enabled": false,
+      "daily_limit": 3
     },
     "defaults": {
       "exclude_review_repos": ["corveil/*"],

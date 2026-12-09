@@ -206,7 +206,7 @@ extension CrowDaemon {
         let autoDispatch = AutoDispatchController(
             appState: appState,
             configProvider: { config() },
-            launchCommand: { urls, explore in workspaceLaunchCommand(urls: urls, explore: explore) },
+            launchCommand: { urls, explore in autoDispatchLaunchCommand(urls: urls, explore: explore) },
             io: AutoDispatchController.IO(
                 send: { terminal, text in TerminalRouter.send(terminal, text: text) },
                 paneCommands: { TerminalRouter.paneCurrentCommands() },
