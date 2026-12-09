@@ -18,6 +18,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow add-link`](#crow-add-link) | Add a link to a session (idempotent for --type pr) |
 | [`crow add-merge-label`](#crow-add-merge-label) | Add the crow:merge label to the session's PR |
 | [`crow add-worktree`](#crow-add-worktree) | Register a worktree for a session |
+| [`crow agent-events`](#crow-agent-events) | Print an SDK session's runtime events after a cursor |
 | [`crow agents`](#crow-agents) | Show and change which coding agent Crow launches |
 | [`crow agents auth-status`](#crow-agents-auth-status) | Show which Claude account Agent SDK sessions run as, and whether it is signed in |
 | [`crow agents list`](#crow-agents-list) | Show known agents, the configured default, and the agent each role resolves to |
@@ -154,6 +155,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow skin get`](#crow-skin-get) | Show one skin with every token resolved |
 | [`crow skin list`](#crow-skin-list) | List the skins crowd serves, built in and custom, and the default |
 | [`crow skin remove`](#crow-skin-remove) | Remove a custom skin (built-ins cannot be removed) |
+| [`crow start-agent`](#crow-start-agent) | Start an SDK session's agent with its first prompt |
 | [`crow start-review`](#crow-start-review) | Start a review session for a pull request |
 | [`crow telemetry`](#crow-telemetry) | View or change session-analytics collection |
 | [`crow telemetry get`](#crow-telemetry-get) | Show the current telemetry settings |
@@ -261,6 +263,28 @@ crow add-worktree --session <session> --repo <repo> --path <path> --branch <bran
 | `--branch` | `<branch>` | yes | Branch name |
 | `--repo-path` | `<repo-path>` | no | Main repo path (for git commands) |
 | `--primary` | — | no | Mark as primary worktree. The first worktree of a session is primary even without this flag. |
+
+---
+
+## `crow agent-events`
+
+Print an SDK session's runtime events after a cursor.
+
+```
+crow agent-events --session <session> [--after <after>] [--limit <limit>]
+```
+
+Reads the session's events from crowd's event store, oldest first: those whose `session_seq` is above --after (default 0), up to --limit (default 100, at most 1000) and about 1 MiB. `high_water` is the session's newest `session_seq` and `has_more` says more follow; to read on, pass the last event's `session_seq` as --after.
+
+The store keeps a day of events, and at least the newest 2000 of each session. A cursor older than `pruned_through` gets `snapshot_required: true` and no events: start again from `pruned_through`.
+
+Only sessions that run, or ran, on the SDK runtime have events. A browser follows the same stream live over its /rpc WebSocket.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--after` | `<after>` | no | Print events after this session_seq (default 0) |
+| `--limit` | `<limit>` | no | Print at most this many events, 1 to 1000 (default 100) |
 
 ---
 
@@ -1799,7 +1823,7 @@ Revoke by --id (from `crow mcp token list`), or by --name when only one token or
 Create a new session.
 
 ```
-crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore]
+crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--runtime <terminal|sdk>]
 ```
 
 | Flag | Value | Required | Description |
@@ -1808,6 +1832,7 @@ crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore]
 | `--kind` | `<kind>` | no | Session kind: work (default) or manager |
 | `--agent` | `<agent>` | no | Agent kind (e.g. claude-code). Defaults to the configured default agent. |
 | `--explore` | — | no | Mark this as an exploration session (read/explain only; no build) |
+| `--runtime` | `<terminal\|sdk>` | no | How the agent runs: terminal or sdk. Defaults to the configured runtime for work sessions. |
 
 ---
 
@@ -2543,6 +2568,24 @@ Browsers using it fall back to the default. If it was the default, the default i
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--id` | `<id>` | yes | Custom skin id |
+
+---
+
+## `crow start-agent`
+
+Start an SDK session's agent with its first prompt.
+
+```
+crow start-agent --session <session> [--prompt-file <prompt-file>] [--prompt <prompt>]
+```
+
+For a session created with `crow new-session --runtime sdk` (or with the SDK runtime as the configured default). The agent runs in the session's primary worktree, in plan mode, or auto mode when Settings → Automation launches new coder views in auto. A session that already has a conversation resumes it by id. Refused for a terminal session, a session with no worktree, and a session whose agent is already running. Returns once the runner is up and, with a prompt, has accepted it; fails after 60 s, naming the step that didn't finish. Running it again after a failure finishes that launch: the runner left without its first message gets the prompt, once.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--prompt-file` | `<prompt-file>` | no | Read the first prompt from a file; '-' reads stdin |
+| `--prompt` | `<prompt>` | no | The first prompt's text |
 
 ---
 

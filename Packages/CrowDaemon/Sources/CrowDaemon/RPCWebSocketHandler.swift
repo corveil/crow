@@ -13,9 +13,17 @@ import HummingbirdWebSocket
 /// server uses), and write the ``JSONRPCResponse`` back. No semaphore bridge —
 /// unlike `SocketServer`, we're already in an async context (CROW-581).
 ///
-/// A single writer task owns `outbound`: both RPC responses and `EventHub`
-/// broadcast notifications flow through one per-connection `AsyncStream`, so
-/// they never interleave frames on the socket (CROW-581, M-D).
+/// A single writer task owns `outbound`: RPC responses, `EventHub` broadcast
+/// notifications and `AgentEventHub` pushes all flow through one per-connection
+/// `AsyncStream`, so they never interleave frames on the socket (CROW-581,
+/// M-D). Each frame can carry a `written` callback, which the writer runs once
+/// the frame is on the socket: that is how `AgentEventHub` measures a
+/// subscriber's backlog (crow#1620).
+///
+/// `agent-events-subscribe` and `agent-events-unsubscribe` never reach the
+/// `CommandRouter`: they bind a push stream to this connection, which a router
+/// handler can't see, so the reader hands them to `AgentEventHub` itself. The
+/// connection's subscriptions are dropped when the socket closes.
 ///
 /// The reader does **not** run handlers itself. It hands each request to a
 /// per-connection ``RPCDispatcher`` and immediately reads the next frame, so a
@@ -29,6 +37,7 @@ enum RPCWebSocketHandler {
         on router: Router<CrowWSContext>,
         commandRouter: CommandRouter,
         eventHub: EventHub,
+        agentEvents: AgentEventHub,
         boundHost: String,
         sessions: SessionStore,
         devRoot: String
@@ -61,8 +70,10 @@ enum RPCWebSocketHandler {
             // One outbound channel per connection: RPC responses (from the
             // dispatched operations) and hub notifications (fanned in via
             // `subscribe`) both feed the single writer below.
-            let (outStream, outCont) = AsyncStream.makeStream(of: String.self)
-            let subscription = await eventHub.subscribe(outCont)
+            let (outStream, outCont) = AsyncStream.makeStream(of: RPCOutboundFrame.self)
+            let subscription = await eventHub.subscribe { outCont.yield(RPCOutboundFrame(text: $0)) }
+            // This connection's key in `AgentEventHub` (crow#1620).
+            let connectionID = UUID()
             // Handlers no longer run on the read loop (#931).
             let dispatcher = RPCDispatcher()
             // Carries an abnormal read failure past the task group so it can be
@@ -87,8 +98,9 @@ enum RPCWebSocketHandler {
                 // one frame at a time from one task, and the client correlates
                 // by JSON-RPC id.
                 group.addTask {
-                    for await text in outStream {
-                        try await outbound.write(.text(text))
+                    for await frame in outStream {
+                        try await outbound.write(.text(frame.text))
+                        frame.written?()
                     }
                 }
                 // Reader — decode, hand off, read the next frame.
@@ -115,6 +127,27 @@ enum RPCWebSocketHandler {
                             // A remote browser can't reach the Claude CLI's
                             // localhost callback (crow#1616).
                             let request = localDirect ? decoded : ClaudeAuthRPC.forRemotePeer(decoded)
+
+                            // Bound to this connection, so the hub answers them
+                            // (crow#1620). Laned per session: a subscribe and an
+                            // unsubscribe for one session run in the order sent.
+                            if request.method == AgentEventHub.subscribeMethod
+                                || request.method == AgentEventHub.unsubscribeMethod {
+                                let lane = request.params?["session_id"]?.stringValue
+                                    .map { RPCDispatcher.Lane.param(name: "agent-events", value: $0) }
+                                let accepted = await dispatcher.dispatch(lane: lane) {
+                                    await agentEvents.handle(request, connection: connectionID) { outCont.yield($0) }
+                                }
+                                if !accepted {
+                                    Self.emit(
+                                        .error(
+                                            id: request.id,
+                                            code: RPCErrorCode.applicationError,
+                                            message: "Too many requests in flight on this connection"),
+                                        to: outCont)
+                                }
+                                continue
+                            }
 
                             // The local-only gate stays on the sequential path. It
                             // is the security boundary, and for `set-config` it
@@ -199,6 +232,7 @@ enum RPCWebSocketHandler {
             }
 
             await eventHub.unsubscribe(subscription)
+            await agentEvents.unsubscribeAll(connection: connectionID)
             // After teardown, never before: `WSCore` turns this into the close
             // code the client sees (1009 for an over-limit message), so it has
             // to escape `onUpgrade` rather than die with its child task.
@@ -224,13 +258,13 @@ enum RPCWebSocketHandler {
     /// produced the response.
     private static func emit(
         _ response: JSONRPCResponse,
-        to continuation: AsyncStream<String>.Continuation
+        to continuation: AsyncStream<RPCOutboundFrame>.Continuation
     ) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let out = try? encoder.encode(response),
               let text = String(data: out, encoding: .utf8) else { return }
-        continuation.yield(text)
+        continuation.yield(RPCOutboundFrame(text: text))
     }
 
     /// Methods / fields that must stay local-direct (loopback, no XFF), matching

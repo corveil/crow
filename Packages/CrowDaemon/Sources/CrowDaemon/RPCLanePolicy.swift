@@ -50,6 +50,10 @@ enum RPCLanePolicy {
         "set-pinned": .on("session_id"),
         "delete-session": .on("session_id"),
         "handoff-agent": .on("session_id"),
+        // Starts the session's SDK runner and sends its first prompt (#1622):
+        // a second start for the same session waits, so it finds the runner
+        // running and is refused instead of racing the first.
+        "start-agent": .on("session_id"),
 
         // MARK: Lifecycle
         // `mark-issue-done` is the one that makes this mandatory: it awaits a

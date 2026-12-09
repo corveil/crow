@@ -378,7 +378,9 @@ struct AgentRuntimeStatusTests {
     func rpc() async throws {
         let calls = Calls()
         let service = AgentRuntimeStatusService(host: host(calls: calls), log: { _ in })
-        let router = CommandRouter(handlers: makeAgentRuntimeHandlers(status: service))
+        let appState = await MainActor.run { AppState() }
+        let router = CommandRouter(handlers: makeAgentRuntimeHandlers(
+            status: service, appState: appState, agentRuntime: nil))
         let first = await router.handle(request: JSONRPCRequest(id: 1, method: "agent-runtime-status", params: [:]))
         #expect(first.result?["ready"] == .bool(true))
         _ = await router.handle(request: JSONRPCRequest(id: 2, method: "agent-runtime-status", params: [:]))
@@ -390,7 +392,8 @@ struct AgentRuntimeStatusTests {
             id: 4, method: "agent-runtime-status", params: ["refresh": .string("yes")]))
         #expect(bad.error?.code == RPCErrorCode.invalidParams)
 
-        let off = CommandRouter(handlers: makeAgentRuntimeHandlers(status: nil))
+        let off = CommandRouter(handlers: makeAgentRuntimeHandlers(
+            status: nil, appState: appState, agentRuntime: nil))
         let none = await off.handle(request: JSONRPCRequest(id: 5, method: "agent-runtime-status", params: [:]))
         #expect(none.error != nil)
     }

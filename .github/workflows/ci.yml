@@ -152,6 +152,9 @@ jobs:
       - name: setup.sh set-ticket / worktree launch gate (CROW-1166 / CROW-1218)
         run: bash skills/crow-workspace/setup_session_test.sh
 
+      - name: setup.sh runtime choice / SDK launch via start-agent (#1622)
+        run: bash skills/crow-workspace/setup_runtime_test.sh
+
       - name: setup.sh worktree-path placement (CROW-1396)
         run: bash skills/crow-workspace/setup_worktree_path_test.sh
 

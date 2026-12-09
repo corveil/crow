@@ -66,6 +66,7 @@ Create a new session.
 ```bash
 crow new-session --name "feature-name"
 crow new-session --name "crow-1149-explore-jwt" --explore
+crow new-session --name "crow-1622-sdk-launch" --runtime sdk --agent claude-code
 ```
 
 | Flag        | Required | Description                                                                 |
@@ -74,8 +75,11 @@ crow new-session --name "crow-1149-explore-jwt" --explore
 | `--kind`    | no       | `work` (default) or `manager`                                               |
 | `--agent`   | no       | Agent kind; defaults to the configured default                              |
 | `--explore` | no       | Stamp the session as exploration (read/explain only). Invalid with `--kind manager`. |
+| `--runtime` | no       | How the agent runs: `terminal` or `sdk`. Defaults to the configured runtime (see below). Any other value is rejected. |
 
-Returns `{"session_id": "<uuid>", "name": "..."}`. The `isExplore` tag is what the board/sidebar "Exploring" badge reads. `setup.sh --explore` passes this flag.
+Returns `{"session_id": "<uuid>", "name": "...", "agent_kind": "...", "agent_runtime": "terminal"|"sdk"}`. The `isExplore` tag is what the board/sidebar "Exploring" badge reads. `setup.sh --explore` passes this flag.
+
+**The runtime.** An explicit `--runtime` wins. Without one, a work session gets `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true`), its work runtime is `sdk` (`--work-runtime sdk`) and the session's agent is `claude-code`; otherwise `terminal`. So a configured default never fails a create: with another agent it falls back to `terminal`. An explicit `--runtime sdk` is refused, and no session is created, when the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the agent is not Claude Code ("The SDK runtime runs Claude Code only"), or for a Manager. Creating a session starts nothing: an SDK session's agent starts with [`crow start-agent`](#crow-start-agent), a terminal session's with a managed terminal (`setup.sh` does both).
 
 ### `crow rename-session`
 
@@ -298,6 +302,37 @@ crow handoff-agent --session <uuid> --agent claude-code --note "Hit credit limit
 | `--note`      | no       | Optional resume note for the incoming agent              |
 
 Returns `{"session_id":"…","agent_kind":"…","terminal_id":"…"}`. Manager sessions are not supported — change the Manager agent in Settings and restart instead.
+
+### `crow start-agent`
+
+Start an SDK session's agent and give it its first prompt. This is the SDK runtime's launch, as a managed terminal running `claude` is the terminal runtime's; `setup.sh --runtime sdk` calls it.
+
+```bash
+crow start-agent --session <uuid> --prompt-file "$DEV_ROOT/.claude/prompts/crow-prompt-my-session.md"
+crow start-agent --session <uuid> --prompt "Read the ticket and plan the fix."
+printf '%s' "$PROMPT" | crow start-agent --session <uuid> --prompt-file -
+crow start-agent --session <uuid>
+```
+
+| Flag            | Required | Description                                                          |
+| --------------- | -------- | -------------------------------------------------------------------- |
+| `--session`     | yes      | Session UUID                                                         |
+| `--prompt-file` | no       | Read the first prompt from a file; `-` reads stdin                   |
+| `--prompt`      | no       | The first prompt's text. Not with `--prompt-file`.                   |
+
+The CLI reads the file and sends its text, so `crowd` never opens a path a caller names. The agent runs in the session's primary worktree, in `plan` mode, or `auto` when Settings → Automation launches new coder views in auto (`coderViewAutoPermissionMode`), the same mode the terminal launch uses. A session that already has a conversation resumes it by id instead of starting another; with a prompt, that prompt is the next message in it. With no prompt the runner starts and waits for one.
+
+Refused for a session on the `terminal` runtime, a session with no worktree, and a session whose agent is already running; the SDK runtime's own checks (the flag, Claude Code, a ready host, no agent in the session's terminal) apply too. It returns once the runner reports ready and, with a prompt, has accepted it:
+
+```json
+{"session_id": "<uuid>", "agent_runtime": "sdk", "conversation_id": "<id>"}
+```
+
+`conversation_id` is the conversation being resumed, or `null` for a new one until Claude Code reports its id, shortly after the first message (`crow get-session` shows `agent_conversations` then). After 60 s it fails with an error that names the step that didn't finish (the runner becoming ready, or the first message). The prompt is never logged.
+
+**Retrying a failed launch.** A launch can fail between its steps: the runner is up, or comes up after the deadline, without its first message. Running `crow start-agent` again finishes that launch rather than being refused as already running: it waits for the runner and sends the prompt. While the first message's outcome is unknown (the deadline, or the runner not answering in time), the retry resends it under the same command id, which the runner applies once, so a message that lands late isn't delivered twice. That holds only for the runner it went to: each runner remembers command ids for itself. If that runner has stopped since and the new one resumes the session's conversation, the message may already be in it, so the retry starts the runner, sends nothing, and fails saying so: check the conversation (`crow get-session` lists it under `agent_conversations`) before sending the prompt another way. With no conversation to resume, the new runner holds a new conversation and gets the prompt. If the runner refused the message, the retry sends it under a new id. Once a launch has finished, `start-agent` is refused for that runner. `crowd` keeps unfinished launches in memory, so after a `crowd` restart a running runner counts as launched.
+
+Remote control (`--rc`) is a flag on the terminal launch's `claude` command line, so it doesn't apply to an SDK session.
 
 ### `crow delete-session`
 
@@ -1222,6 +1257,53 @@ Notes:
 - Answers are cached for a minute, and dropped after a sign-in or sign-out, when `config.json` changes, and when the `claude` binary is replaced. `--refresh` rechecks (accounts in parallel; up to a minute).
 - **Signing in and out** has no `crow` verb: run Claude Code's own `claude auth login` / `claude auth logout` (with the account's `CLAUDE_CONFIG_DIR`), or use Settings → Integrations → **Claude Code**, which runs those same commands for you, from the desktop or a phone. Over RPC: `claude-auth-login-start {account, method: claudeai|console|sso, callback: server|client}` → `{flow_id, url, accepts_code}`, `claude-auth-login-code {flow_id, code}`, `claude-auth-login-cancel {flow_id}`, `claude-auth-logout {account}`; each flow end pushes a `claude-auth-changed` notification.
 - Settings → About shows the same result in its **Agent SDK runtime** group; **Recheck** is `--refresh`.
+
+### `crow agent-events`
+
+An SDK session's runtime events, read from `crowd`'s event store by cursor ([#1620](https://github.com/corveil/crow/issues/1620)). Read-only. Prints `get-agent-events`.
+
+```bash
+crow agent-events --session 3f2a9c1e-7b4d-4e8a-9f61-2c5d8e0b7a14
+crow agent-events --session 3f2a9c1e-7b4d-4e8a-9f61-2c5d8e0b7a14 --after 120 --limit 50 | jq '.events[] | {session_seq, type}'
+crow agent-events --session 3f2a9c1e-7b4d-4e8a-9f61-2c5d8e0b7a14 --after 120 | jq '{high_water, has_more, snapshot_required}'
+```
+
+| Flag        | Required | Description                                                   |
+| ----------- | -------- | ------------------------------------------------------------- |
+| `--session` | yes      | Session UUID                                                  |
+| `--after`   | no       | Print events after this `session_seq` (default 0)             |
+| `--limit`   | no       | Print at most this many events, 1 to 1000 (default 100)       |
+
+```json
+{
+  "session_id": "3F2A9C1E-7B4D-4E8A-9F61-2C5D8E0B7A14",
+  "events": [
+    {
+      "v": 1,
+      "session_id": "3F2A9C1E-7B4D-4E8A-9F61-2C5D8E0B7A14",
+      "runner_seq": 58,
+      "seq": 9312,
+      "session_seq": 121,
+      "at": "2026-12-08T19:30:00.000Z",
+      "type": "turn.started",
+      "payload": { "turn_id": "t-7", "status": "running" }
+    }
+  ],
+  "high_water": 121,
+  "pruned_through": 0,
+  "snapshot_required": false,
+  "has_more": false
+}
+```
+
+Notes:
+
+- **Oldest first**, those whose `session_seq` is above `--after`, up to `--limit` and about 1 MiB. `high_water` is the session's newest `session_seq`; `has_more` says more follow. To read on, pass the last event's `session_seq` as `--after`.
+- **Pruned cursors.** The store keeps a day of events, and at least each session's newest 2,000. A cursor older than `pruned_through` gets `snapshot_required: true` and no events; read on from `pruned_through`, or take the session's current state from the `get-agent-snapshot` RPC.
+- Only sessions that run, or ran, on the SDK runtime have events; any other session is refused.
+- **Browsers follow the same stream live** over the `/rpc` WebSocket: `agent-events-subscribe {session_id, after_session_seq?}` answers `{mode: "replay"|"snapshot", high_water, events | snapshot}`, then pushes `agent-event` and `agent-text-delta` frames until `agent-events-unsubscribe` or the socket closes, or an `agent-events-reset {session_id, reason}` asks the client to subscribe again. Those two methods have no `crow` verb, because the stream belongs to one WebSocket connection; over the Unix socket or `POST /rpc` they return an error naming `get-agent-events`.
+- **`get-agent-snapshot {session_id, before_ordinal?, limit?}`** returns the session's status row, its open requests and its newest items, kept under 1 MiB, with `has_more_before` and the `before_ordinal` to page older items from.
+- **An item larger than one 1 MiB frame** (a tool call near the 1 MiB input cap) can't go out live: its subscriber gets a `too_large` reset, and the snapshot that follows leaves it out (`has_more_before`). `get-agent-snapshot` with that `before_ordinal` returns it on its own.
 
 ---
 

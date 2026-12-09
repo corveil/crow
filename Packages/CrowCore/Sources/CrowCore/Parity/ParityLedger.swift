@@ -184,6 +184,14 @@ public enum ParityLedger {
         no terminal to run them in).
         """
 
+    /// Why the live agent-event stream has no `crow` verb (crow#1620).
+    static let agentEventsStreamNoCLI = """
+        Binds a push stream to one WebSocket connection: the browser's `/rpc` \
+        socket gets a session's events live from its cursor. The Unix socket and \
+        `POST /rpc` can't push, so the CLI reads the same events with \
+        `crow agent-events`.
+        """
+
     /// Every method reachable through the live router pair — the daemon's
     /// `makeCommandRouter` unioned with the `makeEngineRouter` it falls back to.
     public static let rpcMethods: [RPCEntry] = [
@@ -209,6 +217,8 @@ public enum ParityLedger {
         .write("delete-session", cli: "delete-session"),
         .write("reorder-manager", cli: "reorder-manager"),
         .write("handoff-agent", cli: "handoff-agent"),
+        // Start an SDK session's runner with its first prompt (#1622).
+        .write("start-agent", cli: "start-agent"),
         .read(
             "list-sessions-live",
             noCLI: """
@@ -402,6 +412,19 @@ public enum ParityLedger {
         .read("agents-get", cli: "agents list"),
         .write("agents-set", cli: "agents set"),
         .read("agent-runtime-status", cli: "agents runtime-status"),
+        // An SDK session's events (crow#1620). The live stream binds to one
+        // `/rpc` WebSocket connection, so its two methods have no verb; the
+        // CLI reads the same events by cursor.
+        .read("get-agent-events", cli: "agent-events"),
+        .read(
+            "get-agent-snapshot",
+            noCLI: """
+            Pages the browser's SDK session view back through older items, from \
+            the snapshot `agent-events-subscribe` answers with. The CLI reads the \
+            same session by cursor with `crow agent-events`.
+            """),
+        .read("agent-events-subscribe", noCLI: agentEventsStreamNoCLI),
+        .read("agent-events-unsubscribe", noCLI: agentEventsStreamNoCLI),
         // Claude sign-in for Agent SDK sessions (crow#1616). Status has a verb;
         // the four writes run Claude Code's own `claude auth` unmodified, which
         // is also the CLI path.

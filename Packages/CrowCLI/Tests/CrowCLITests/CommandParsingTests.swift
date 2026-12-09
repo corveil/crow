@@ -67,6 +67,52 @@ private let validUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
     }
 }
 
+// #1622: the runtime choice at creation, and the SDK launch verb.
+
+@Test func newSessionParsesRuntime() throws {
+    for runtime in ["terminal", "sdk"] {
+        let cmd = try NewSession.parse(["--name", "x", "--runtime", runtime])
+        #expect(cmd.runtime == runtime)
+    }
+    #expect(try NewSession.parse(["--name", "x"]).runtime == nil)
+}
+
+@Test func newSessionRejectsOtherRuntimes() {
+    for runtime in ["tmux", "SDK", ""] {
+        #expect(throws: (any Error).self) {
+            _ = try NewSession.parse(["--name", "x", "--runtime", runtime])
+        }
+    }
+    #expect(throws: (any Error).self) {
+        _ = try NewSession.parse(["--name", "Manager 2", "--kind", "manager", "--runtime", "sdk"])
+    }
+}
+
+@Test func newSessionHelpListsBothRuntimes() {
+    let help = NewSession.helpMessage()
+    #expect(help.contains("--runtime"))
+    #expect(help.contains("terminal") && help.contains("sdk"))
+}
+
+@Test func startAgentParsesArgs() throws {
+    let bare = try StartAgent.parse(["--session", validUUID])
+    #expect(bare.session == validUUID && bare.promptFile == nil && bare.prompt == nil)
+    let file = try StartAgent.parse(["--session", validUUID, "--prompt-file", "-"])
+    #expect(file.promptFile == "-")
+    let text = try StartAgent.parse(["--session", validUUID, "--prompt", "Fix the bug"])
+    #expect(text.prompt == "Fix the bug")
+    let help = StartAgent.helpMessage()
+    for flag in ["--session", "--prompt-file", "--prompt"] { #expect(help.contains(flag)) }
+}
+
+@Test func startAgentRejectsBadArgs() {
+    #expect(throws: (any Error).self) { _ = try StartAgent.parse([]) }
+    #expect(throws: (any Error).self) { _ = try StartAgent.parse(["--session", "not-a-uuid"]) }
+    #expect(throws: (any Error).self) {
+        _ = try StartAgent.parse(["--session", validUUID, "--prompt-file", "/tmp/p.md", "--prompt", "x"])
+    }
+}
+
 @Test func setStatusParsesArgs() throws {
     let cmd = try SetStatus.parse(["--session", validUUID, "active"])
     #expect(cmd.session == validUUID)

@@ -1639,6 +1639,47 @@ import Testing
     #expect(SDKRuntimeSettings.supportedKinds == [.work])
 }
 
+/// A new session's runtime (#1622): an explicit choice wins, an explicit `sdk`
+/// the session can't use is refused, and the config default never fails a
+/// create — it falls back to a terminal for any agent but Claude Code.
+@Test func sdkRuntimeResolvesANewSessionsRuntime() throws {
+    let on = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
+    let off = SDKRuntimeSettings(enabled: false, byKind: ["work": .sdk])
+    let codex = AgentKind(rawValue: "codex")
+
+    // No choice: the config default, for Claude Code only.
+    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .claudeCode) == .sdk)
+    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: codex) == .terminal)
+    #expect(try off.newSessionRuntime(requested: nil, kind: .work, agent: .claudeCode) == .terminal)
+    #expect(try SDKRuntimeSettings(enabled: true).newSessionRuntime(
+        requested: nil, kind: .work, agent: .claudeCode) == .terminal)
+    #expect(try on.newSessionRuntime(requested: nil, kind: .manager, agent: .claudeCode) == .terminal)
+
+    // An explicit terminal always wins, even over an SDK default.
+    #expect(try on.newSessionRuntime(requested: .terminal, kind: .work, agent: .claudeCode) == .terminal)
+    #expect(try off.newSessionRuntime(requested: .terminal, kind: .work, agent: codex) == .terminal)
+
+    // An explicit sdk: allowed, or refused with the reason.
+    #expect(try on.newSessionRuntime(requested: .sdk, kind: .work, agent: .claudeCode) == .sdk)
+    #expect(throws: SDKRuntimeSettings.Refusal.flagOff) {
+        try off.newSessionRuntime(requested: .sdk, kind: .work, agent: .claudeCode)
+    }
+    #expect(throws: SDKRuntimeSettings.Refusal.unsupportedAgent(codex)) {
+        try on.newSessionRuntime(requested: .sdk, kind: .work, agent: codex)
+    }
+    #expect(throws: SDKRuntimeSettings.Refusal.unsupportedKind(.manager)) {
+        try on.newSessionRuntime(requested: .sdk, kind: .manager, agent: .claudeCode)
+    }
+    // Explicit sdk doesn't need the per-kind default to be sdk.
+    #expect(try SDKRuntimeSettings(enabled: true).newSessionRuntime(
+        requested: .sdk, kind: .work, agent: .claudeCode) == .sdk)
+
+    #expect(SDKRuntimeSettings.Refusal.flagOff.localizedDescription
+        == "The SDK runtime is off: crow agents set --sdk-runtime true")
+    #expect(SDKRuntimeSettings.Refusal.unsupportedAgent(codex).localizedDescription
+        .hasPrefix("The SDK runtime runs Claude Code only"))
+}
+
 /// The SDK runtime flag is its own setting: turning it on leaves the Chat view
 /// alone, and the other way round.
 @Test func sdkRuntimeIsIndependentOfChatView() throws {

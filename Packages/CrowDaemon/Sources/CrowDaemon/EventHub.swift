@@ -17,14 +17,20 @@ actor EventHub {
     /// to correlate), so broadcasting is safe even to older web builds.
     static let changedFrame = #"{"jsonrpc":"2.0","method":"changed"}"#
 
-    private var subscribers: [UUID: AsyncStream<String>.Continuation] = [:]
+    private var subscribers: [UUID: @Sendable (String) -> Void] = [:]
 
     /// Register a connection's outbound continuation. Returns a token to pass to
     /// `unsubscribe` when the socket closes. The hub does not own the stream's
     /// lifetime — the connection finishes it on disconnect.
     func subscribe(_ continuation: AsyncStream<String>.Continuation) -> UUID {
+        subscribe { continuation.yield($0) }
+    }
+
+    /// Register a connection's outbound writer as a closure: `/rpc` wraps each
+    /// frame for its single writer (crow#1620).
+    func subscribe(_ yield: @escaping @Sendable (String) -> Void) -> UUID {
         let id = UUID()
-        subscribers[id] = continuation
+        subscribers[id] = yield
         return id
     }
 
@@ -36,8 +42,8 @@ actor EventHub {
     /// continuation is a harmless no-op, so a disconnect racing a broadcast is
     /// safe.
     func broadcast(_ text: String = changedFrame) {
-        for continuation in subscribers.values {
-            continuation.yield(text)
+        for yield in subscribers.values {
+            yield(text)
         }
     }
 

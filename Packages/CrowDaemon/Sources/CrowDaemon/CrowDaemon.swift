@@ -466,6 +466,25 @@ public enum CrowDaemon {
             sdkRuntimeEnabled: ConfigStore.loadConfig(devRoot: options.devRoot)?.sdkRuntime.enabled ?? false,
             liveSessionIDs: { Set(store.data.sessions.map(\.id)) },
             log: { log($0) })
+        // Live SDK session events for the browsers that follow a session
+        // (crow#1620): committed events fan out per session over `/rpc`.
+        let agentEventHub = AgentEventHub(
+            store: agentEventStore?.store,
+            authorize: { session in
+                guard let store = agentEventStore?.store else {
+                    throw DaemonRPCError.applicationError(AgentEventsRPC.storeClosed)
+                }
+                try await AgentEventsRPC.authorize(session, store: store, appState: appState)
+            },
+            log: { CrowLog.info("[crowd] \($0)") })
+        // The runner's events go to the store in batches; each commit acks the
+        // runner, then reaches the hub. Without the store (the runtime was off
+        // at startup) they are kept in memory, as before #1620.
+        let agentRuntimeSink: any AgentRuntimeEventSink = agentEventStore.map { host in
+            StoreAgentRuntimeEventSink(
+                store: host.store, log: { CrowLog.info("[crowd] \($0)") },
+                publish: { session, events in await agentEventHub.publish(session: session, events: events) })
+        } ?? InMemoryAgentRuntimeEventSink()
 
         // The SDK runtime supervisor (crow#1618): each SDK session's agent runs
         // in a detached runner under `~/.local/share/crow/rt/` that outlives
@@ -475,7 +494,7 @@ public enum CrowDaemon {
             host: LiveAgentRunnerHost(
                 findExecutable: { ShellEnvironment.shared.findExecutable($0) },
                 log: { CrowLog.info("[crowd] \($0)") }),
-            sink: InMemoryAgentRuntimeEventSink(),
+            sink: agentRuntimeSink,
             sessions: .live(
                 appState: appState, store: store, sessionService: sessionService,
                 telemetryPort: telemetryPort, devRoot: options.devRoot, eventHub: eventHub),
@@ -488,7 +507,8 @@ public enum CrowDaemon {
         let agentRuntimeRecovery = agentEventStore.map { host in
             AgentRuntimeRecovery(
                 store: host.store, runtime: agentRuntimeSupervisor,
-                environment: .live(devRoot: options.devRoot, appState: appState))
+                environment: .live(devRoot: options.devRoot, appState: appState),
+                published: { session, events in await agentEventHub.publish(session: session, events: events) })
         }
         if let agentRuntimeRecovery {
             await agentRuntimeSupervisor.onUnexpectedExit { await agentRuntimeRecovery.runnerExited(session: $0) }
@@ -781,6 +801,7 @@ public enum CrowDaemon {
             agentRuntimeStatus: agentRuntimeStatus,
             claudeAuth: claudeAuth,
             agentRuntime: agentRuntimeSupervisor,
+            agentEventStore: agentEventStore?.store,
             reviewSerializer: reviewSerializer,
             fallback: engineFallback)
 
@@ -814,7 +835,7 @@ public enum CrowDaemon {
 
         // WebSocket router: JSON-RPC at /rpc, terminal byte-stream at /terminal.
         let wsRouter = Router(context: CrowWSContext.self)
-        RPCWebSocketHandler.mount(on: wsRouter, commandRouter: commandRouter, eventHub: eventHub, boundHost: options.host, sessions: sessions, devRoot: options.devRoot)
+        RPCWebSocketHandler.mount(on: wsRouter, commandRouter: commandRouter, eventHub: eventHub, agentEvents: agentEventHub, boundHost: options.host, sessions: sessions, devRoot: options.devRoot)
         if let cockpit { TerminalWebSocket.mount(on: wsRouter, cockpit: cockpit, boundHost: options.host, sessions: sessions, devRoot: options.devRoot, tuiRecorder: tuiRecorder) }
 
         // HTTP router: web UI, xterm assets, health.

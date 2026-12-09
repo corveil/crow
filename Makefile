@@ -199,6 +199,8 @@ parity:
 	@bash scripts/check-workspace-custom-instructions.sh
 	@echo "==> setup.sh set-ticket / worktree launch gate (CROW-1166 / CROW-1218)..."
 	@bash skills/crow-workspace/setup_session_test.sh
+	@echo "==> setup.sh runtime choice / SDK launch via start-agent (#1622)..."
+	@bash skills/crow-workspace/setup_runtime_test.sh
 	@echo "==> setup.sh worktree-path placement (CROW-1396)..."
 	@bash skills/crow-workspace/setup_worktree_path_test.sh
 	@echo "==> setup.sh Grok Build 2.x ask-mode pin (CROW-1572)..."
