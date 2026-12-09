@@ -1,0 +1,1562 @@
+// The canonical translator: Claude Agent SDK messages to Crow's runtime event
+// contract (ADR 0035, crow#1613; this file is crow#1617).
+//
+// `createRuntimeTranslator` keeps the state one runner needs to turn the
+// SDK's frames into typed events: the open turn, item snapshots with derived
+// ids, streaming text, subagent threads, task lists, usage and rate limits.
+// It emits whole envelopes (`v`, `session_id`, `runner_seq`, `at`, `type`,
+// `payload`) and nothing past this file knows an SDK message type.
+//
+// The bridge (`createCanonicalBridge` in bridge.mjs) owns the query, the
+// commands from crowd and the deferred approvals; it calls in here for every
+// frame and every change it makes.
+//
+// The contract is strict for producers: the Swift types in
+// Packages/CrowCore/Sources/CrowCore/AgentRuntime/ and
+// Packages/CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/schema.json. The
+// Node tests validate every event this file emits against that schema.
+//
+// Only Node built-ins: scripts/build-agent-runtime.sh imports bridge.mjs (and
+// so this file) with plain `node` to read PROTOCOL_VERSION.
+
+import { createHash } from 'node:crypto';
+
+/** The runtime event contract's version, `v` on every event. Equals bridge.mjs `PROTOCOL_VERSION` (tested). */
+export const CONTRACT_VERSION = 1;
+export const HARNESS = 'claude';
+
+/** `AgentRuntimeLimits` in CrowCore. */
+export const MAX_TOOL_INPUT_BYTES = 1_048_576;
+export const MAX_TOOL_OUTPUT_TEXT_BYTES = 262_144;
+
+/** Text and thinking are flushed at most once per item per this many ms. */
+export const COALESCE_MS = 50;
+/** A model request that stays silent this long fails the turn as stalled. */
+export const STALL_MS = 10 * 60 * 1000;
+/** Subagent frames that arrive before their task is registered wait here. */
+export const MAX_BUFFERED_PARENTS = 64;
+export const MAX_BUFFERED_FRAMES = 256;
+
+/** `AgentRuntimeCapabilities.claude`: every flag on except plan mode and checkpoints. */
+export const CLAUDE_CAPABILITIES = Object.freeze({
+  turns: {
+    supports_interrupt: true,
+    supports_active_steering: true,
+    supports_queued_messages: true,
+    terminal_status_quality: 'strong',
+  },
+  streaming: { streams_assistant_text: true, streams_reasoning: true },
+  tools: {
+    exposes_tool_item_ids: true,
+    emits_tool_started: true,
+    emits_tool_completed: true,
+    emits_tool_output: true,
+  },
+  approvals: {
+    supports_command_approval: true,
+    supports_file_read_approval: true,
+    supports_file_change_approval: true,
+    approval_callbacks_are_live_only: true,
+  },
+  planning: { emits_todo_list: true, supports_structured_questions: true, emits_proposed_plan: false },
+  subagents: { supports_subagents: true, emits_subagent_lifecycle: true },
+  input: { images_as_content_blocks: true },
+  checkpointing: { supported: false },
+});
+
+/** `AgentRuntimeID`: every id is derived from Claude's own ids, never random. */
+export const ids = {
+  /** A tool call (its tool use id) or a user message (its uuid). */
+  item: (nativeId) => `item:${HARNESS}:${nativeId}`,
+  /** One text or thinking block; the index counts every block of the model's message. */
+  block: (messageId, blockIndex) => `item:${HARNESS}:${messageId}#${blockIndex}`,
+  todoList: (toolUseId) => `item:${HARNESS}:${toolUseId}#todo_list`,
+  turn: (userMessageUuid) => `turn:${HARNESS}:${userMessageUuid}`,
+  request: (toolUseId) => `request:${HARNESS}:${toolUseId}`,
+};
+
+// --- Size caps (AgentRuntimeLimits.cappedToolInput / cappedOutputText) ---
+
+function utf8Width(codePoint) {
+  if (codePoint < 0x80) return 1;
+  if (codePoint < 0x800) return 2;
+  if (codePoint < 0x10000) return 3;
+  return 4;
+}
+
+/** The longest prefix of `s` of at most `maxBytes` UTF-8 bytes, ending on a code point boundary. */
+export function utf8Prefix(s, maxBytes) {
+  if (Buffer.byteLength(s, 'utf8') <= maxBytes) return s;
+  let bytes = 0;
+  let end = 0;
+  for (const ch of s) {
+    const w = utf8Width(ch.codePointAt(0));
+    if (bytes + w > maxBytes) break;
+    bytes += w;
+    end += ch.length;
+  }
+  return s.slice(0, end);
+}
+
+function compactBytes(value) {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
+}
+
+function longestString(value) {
+  if (typeof value === 'string') return Buffer.byteLength(value, 'utf8');
+  if (Array.isArray(value)) return value.reduce((m, v) => Math.max(m, longestString(v)), 0);
+  if (value && typeof value === 'object') return Object.values(value).reduce((m, v) => Math.max(m, longestString(v)), 0);
+  return 0;
+}
+
+function cutStrings(value, limit) {
+  if (typeof value === 'string') return utf8Prefix(value, limit);
+  if (Array.isArray(value)) return value.map((v) => cutStrings(v, limit));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = cutStrings(v, limit);
+    return out;
+  }
+  return value;
+}
+
+/**
+ * A tool input cut to fit `maxBytes` of compact JSON. It keeps its shape:
+ * only string values are cut, every long one to the same largest prefix that
+ * makes the whole fit. `input` is undefined when even the structure doesn't fit.
+ */
+export function capToolInput(input, maxBytes = MAX_TOOL_INPUT_BYTES) {
+  if (input === undefined) return { input: undefined, truncated: false };
+  if (compactBytes(input) <= maxBytes) return { input, truncated: false };
+  if (compactBytes(cutStrings(input, 0)) > maxBytes) return { input: undefined, truncated: true };
+  let low = 0;
+  let high = longestString(input);
+  while (low < high) {
+    const mid = Math.floor((low + high + 1) / 2);
+    if (compactBytes(cutStrings(input, mid)) <= maxBytes) low = mid;
+    else high = mid - 1;
+  }
+  return { input: cutStrings(input, low), truncated: true };
+}
+
+/** Output text cut to its first `maxBytes` UTF-8 bytes. */
+export function capOutputText(text, maxBytes = MAX_TOOL_OUTPUT_TEXT_BYTES) {
+  const s = String(text == null ? '' : text);
+  if (Buffer.byteLength(s, 'utf8') <= maxBytes) return { text: s, truncated: false };
+  return { text: utf8Prefix(s, maxBytes), truncated: true };
+}
+
+// --- Small helpers ---
+
+/** Tool-result `content` is a string or an array of `{type: text|image}`. */
+export function contentText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.map((b) => {
+    if (b && typeof b.text === 'string') return b.text;
+    if (b && b.type === 'image') return '[image]';
+    return '';
+  }).filter(Boolean).join('\n');
+}
+
+const TASK_TOOLS = new Set(['Task', 'Agent']);
+
+/** What a tool does, so a reader can pick a row without knowing every tool name. */
+export function toolKind(name) {
+  if (typeof name !== 'string') return 'other';
+  if (name.startsWith('mcp__')) return 'mcp';
+  switch (name) {
+    case 'Bash': case 'BashOutput': case 'KillShell': case 'KillBash': case 'PowerShell': return 'command';
+    case 'Read': case 'NotebookRead': return 'file_read';
+    case 'Edit': case 'Write': case 'MultiEdit': case 'NotebookEdit': return 'file_change';
+    case 'Grep': case 'Glob': case 'LS': return 'search';
+    case 'WebFetch': case 'WebSearch': return 'web';
+    case 'Task': case 'Agent': return 'task';
+    case 'AskUserQuestion': return 'question';
+    default: return 'other';
+  }
+}
+
+/** What a runtime request asks the operator for. */
+export function requestKind(name) {
+  if (name === 'AskUserQuestion') return 'user_input';
+  switch (toolKind(name)) {
+    case 'command': return 'command';
+    case 'file_read': case 'search': return 'file_read';
+    case 'file_change': return 'file_change';
+    default: return 'permission';
+  }
+}
+
+/** AskUserQuestion input → the contract's questions, with ids q1, q2, … in order. */
+export function contractQuestions(input) {
+  const qs = input && Array.isArray(input.questions) ? input.questions : [];
+  return qs.map((q, i) => {
+    const out = { id: `q${i + 1}`, question: String((q && q.question) || '') || `Question ${i + 1}`,
+      multi_select: !!(q && q.multiSelect), options: [] };
+    if (q && typeof q.header === 'string' && q.header) out.header = q.header;
+    for (const o of (q && Array.isArray(q.options) ? q.options : [])) {
+      const label = String((o && o.label) || '');
+      if (!label) continue;
+      const opt = { label };
+      if (o && typeof o.description === 'string' && o.description) opt.description = o.description;
+      out.options.push(opt);
+    }
+    return out;
+  });
+}
+
+function iso(ms) {
+  return new Date(ms).toISOString();
+}
+
+function isoFromEpochSeconds(s) {
+  return typeof s === 'number' && Number.isFinite(s) && s > 0 ? new Date(s * 1000).toISOString() : undefined;
+}
+
+function count(n) {
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+const SECRET_PATTERNS = [
+  /sk-ant-[A-Za-z0-9_-]+/g,
+  /sk-[A-Za-z0-9]{20,}/g,
+  /(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /(x-api-key|api[_-]?key|authorization|token)(["']?\s*[:=]\s*["']?)[^\s"',}]+/gi,
+];
+
+/** One readable line, with credentials and tokens removed, at most `max` characters. */
+export function oneLine(text, max = 4096) {
+  let s = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+  for (const re of SECRET_PATTERNS) {
+    s = s.replace(re, (m, a, b) => (b !== undefined && typeof a === 'string' && /[:=]/.test(b) ? a + b + '[redacted]' : '[redacted]'));
+  }
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+/** Tokens of one turn, added up over every result it took (`turn_usage`). */
+export function normalizeTurnUsage(usages) {
+  let input = 0; let cacheRead = 0; let cacheCreation = 0; let output = 0; let thinking = 0;
+  for (const u of usages) {
+    if (!u || typeof u !== 'object') continue;
+    input += count(u.input_tokens);
+    cacheRead += count(u.cache_read_input_tokens);
+    cacheCreation += count(u.cache_creation_input_tokens);
+    output += count(u.output_tokens);
+    const details = u.output_tokens_details;
+    if (details && typeof details === 'object') thinking += count(details.thinking_tokens);
+  }
+  const usage = { total_input_tokens: input + cacheRead + cacheCreation, output_tokens: output };
+  if (cacheRead) usage.cache_read_input_tokens = cacheRead;
+  if (cacheCreation) usage.cache_creation_input_tokens = cacheCreation;
+  if (thinking) usage.reasoning_output_tokens = Math.min(thinking, output);
+  return usage;
+}
+
+/** The Anthropic API's error type for an HTTP status, the failure's `code`. */
+function apiErrorType(status) {
+  switch (status) {
+    case 400: return 'invalid_request_error';
+    case 401: return 'authentication_error';
+    case 403: return 'permission_error';
+    case 404: return 'not_found_error';
+    case 413: return 'request_too_large';
+    case 429: return 'rate_limit_error';
+    case 500: return 'api_error';
+    case 529: return 'overloaded_error';
+    default: return typeof status === 'number' ? `api_error_${status}` : undefined;
+  }
+}
+
+const AUTH_ERRORS = new Set(['authentication_failed', 'oauth_org_not_allowed', 'account_on_hold',
+  'verification_required', 'cloud_credential_error']);
+const PROVIDER_ERRORS = new Set(['overloaded', 'server_error', 'max_output_tokens']);
+const VALIDATION_ERRORS = new Set(['invalid_request', 'model_not_found']);
+
+/**
+ * How a `result` ends its turn: `{status, failure?}`. `facts` is what the turn
+ * saw before it: an interrupt the operator asked for, a plan limit that
+ * blocked it (`blockedResetAt`), and the error a synthetic assistant message
+ * carried.
+ */
+export function classifyResult(result, facts = {}) {
+  const r = result || {};
+  if (facts.interruptRequested && r.terminal_reason !== 'completed') return { status: 'interrupted' };
+  const status = typeof r.api_error_status === 'number' ? r.api_error_status : null;
+  const assistantError = facts.assistantError || null;
+  const failed = r.subtype !== 'success' || !!r.is_error;
+  if (!failed) return { status: 'completed' };
+
+  const text = (r.subtype === 'success' ? r.result : Array.isArray(r.errors) ? r.errors.join(' ') : '')
+    || facts.assistantErrorText || '';
+  let cls = 'unknown';
+  let code;
+  let retryable;
+  let resetAt;
+  if (facts.blocked || status === 429 || assistantError === 'rate_limit' || assistantError === 'billing_error') {
+    cls = 'usage_limit';
+    code = assistantError === 'billing_error' ? 'billing_error' : 'rate_limit_error';
+    // A plan limit waits for its reset; a bare 429 may clear on its own.
+    retryable = !(facts.blocked || assistantError === 'billing_error');
+    if (facts.blocked && facts.blockedResetAt) resetAt = facts.blockedResetAt;
+  } else if (status === 401 || status === 403 || AUTH_ERRORS.has(assistantError)) {
+    cls = 'permission_error';
+    retryable = false;
+  } else if (status === 400 || status === 404 || status === 413 || status === 422
+    || VALIDATION_ERRORS.has(assistantError)
+    || r.terminal_reason === 'prompt_too_long' || r.terminal_reason === 'image_error') {
+    cls = 'validation_error';
+    retryable = false;
+  } else if ((status !== null && status >= 500) || PROVIDER_ERRORS.has(assistantError)
+    || r.terminal_reason === 'model_error' || r.terminal_reason === 'api_error') {
+    cls = 'provider_error';
+    retryable = true;
+  }
+  if (code === undefined) {
+    code = apiErrorType(status) || (assistantError && assistantError !== 'unknown' ? assistantError : undefined)
+      || (r.subtype !== 'success' ? r.subtype : r.terminal_reason) || undefined;
+  }
+  const fallback = {
+    usage_limit: 'Claude usage limit reached.',
+    permission_error: 'Claude could not sign in or is not allowed to use this model.',
+    validation_error: 'Claude rejected the request.',
+    provider_error: 'The Claude API returned an error.',
+    unknown: r.subtype === 'error_max_turns' ? 'The turn reached its turn limit.'
+      : r.subtype === 'error_max_budget_usd' ? 'The turn reached its budget.' : 'The turn failed.',
+  }[cls];
+  const failure = { class: cls, message: oneLine(text) || fallback };
+  if (code) failure.code = String(code).slice(0, 128);
+  if (retryable !== undefined) failure.retryable = retryable;
+  if (resetAt) failure.reset_at = resetAt;
+  return { status: 'failed', failure };
+}
+
+function rateLimitStatus(s) {
+  if (s === 'rejected') return 'rejected';
+  if (s === 'allowed_warning') return 'warning';
+  return 'allowed';
+}
+
+function percent(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return undefined;
+  return Math.min(100, Math.max(0, Math.round(n * 100) / 100));
+}
+
+/** The plan windows the SDK's experimental usage call reports, as the contract's rate limits. */
+export function usageResponseRateLimits(response) {
+  const limits = response && response.rate_limits;
+  if (!response || !response.rate_limits_available || !limits || typeof limits !== 'object') return null;
+  const out = [];
+  for (const window of ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_oauth_apps']) {
+    const w = limits[window];
+    if (!w || typeof w !== 'object') continue;
+    const entry = { window, status: 'allowed' };
+    const used = percent(w.utilization);
+    if (used !== undefined) {
+      entry.used_percent = used;
+      if (used >= 100) entry.status = 'rejected';
+    }
+    const resets = typeof w.resets_at === 'string' && !Number.isNaN(Date.parse(w.resets_at))
+      ? new Date(Date.parse(w.resets_at)).toISOString() : undefined;
+    if (resets) entry.resets_at = resets;
+    out.push(entry);
+  }
+  return out;
+}
+
+function hhmmUTC(isoString, nowMs) {
+  const d = new Date(isoString);
+  const hhmm = `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`;
+  const sameDay = new Date(nowMs).toISOString().slice(0, 10) === isoString.slice(0, 10);
+  return sameDay ? hhmm : `${hhmm} on ${isoString.slice(0, 10)}`;
+}
+
+function echoedUuids(msg) {
+  if (Array.isArray(msg.user_message_uuids)) return msg.user_message_uuids.filter((u) => typeof u === 'string');
+  return typeof msg.user_message_uuid === 'string' ? [msg.user_message_uuid] : [];
+}
+
+function hasEchoFields(msg) {
+  return Array.isArray(msg.user_message_uuids) || typeof msg.user_message_uuid === 'string';
+}
+
+const FINAL_ITEM = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+const ORDERED_EVENTS = new Set(['turn.started', 'turn.completed', 'item.upserted', 'item.delta',
+  'request.opened', 'request.resolved']);
+
+const realClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h),
+};
+
+/**
+ * @param {object} deps
+ * @param {string}   deps.sessionId   The Crow session's UUID.
+ * @param {Function} deps.emit        Called with one envelope object per event.
+ * @param {object}  [deps.clock]      `{now, setTimeout, clearTimeout}`; tests pass a fake.
+ * @param {string}  [deps.sdkVersion] The Agent SDK's version, for `session.started`.
+ * @param {object}  [deps.limits]     `{maxToolInputBytes, maxToolOutputTextBytes}` (tests use small caps).
+ * @param {number}  [deps.stallMs]
+ * @param {Function} [deps.onTurnClosed]   `(turnId) => void`.
+ * @param {Function} [deps.withdrawMessages] `(uuids) => void`: ask Claude Code to drop these queued
+ *   messages; the bridge calls `messageWithdrawn` for each one it confirms.
+ * @param {Function} [deps.onStalled]      `(turnId) => void`: the bridge stops the stalled query.
+ * @param {Function} [deps.onConversation] `(conversationId) => void`: the SDK session id to resume.
+ */
+export function createRuntimeTranslator(deps) {
+  const {
+    sessionId, emit, sdkVersion,
+    clock = realClock,
+    limits = {},
+    stallMs = STALL_MS,
+    onTurnClosed = () => {},
+    withdrawMessages = () => {},
+    onStalled = () => {},
+    onConversation = () => {},
+  } = deps;
+  const maxInput = limits.maxToolInputBytes || MAX_TOOL_INPUT_BYTES;
+  const maxOutput = limits.maxToolOutputTextBytes || MAX_TOOL_OUTPUT_TEXT_BYTES;
+
+  let runnerSeq = 0;
+  // Turn and item events wait for the first `session.started`, so a reader
+  // sees the session before its first turn. If Claude Code dies before it
+  // starts, the query's end lets them out anyway, without one, so the turn
+  // and its failure are still recorded.
+  let sessionStarted = false;
+  const held = [];
+  let conversation = null; // the last session.started payload
+
+  let turn = null; // the open turn
+  // The turn the stall watchdog failed before Claude Code reported its
+  // result. Claude Code is still in it until that result comes: its late
+  // frames and its result open and close nothing, and a new message waits.
+  let stalledTurn = null;
+  /** item id → { snap, meta } */
+  const items = new Map();
+  /** request id → snapshot */
+  const requests = new Map();
+  /** user message uuid → { itemId, delivery, turnId } for messages Claude hasn't taken in yet */
+  const waiting = new Map();
+  const queued = []; // uuids of queued messages, oldest first
+  // Claude Code names the user messages a turn runs (echo fields on its first
+  // stream event and its result, or command_lifecycle). Once it has, a turn
+  // that names none is one Claude started itself, not the next queued message.
+  let cliEchoes = false;
+  const openedTurns = new Set(); // turn ids already used: a turn id is never reused
+
+  // Streaming: per thread ('' = main), the message being streamed.
+  const streams = new Map();
+  /** message id → blocks seen in its assistant records (the read-back block index) */
+  const recordBlocks = new Map();
+  /** item id → { stream, buffer, timer } */
+  const coalescing = new Map();
+
+  // Subagents.
+  const registered = new Set(); // parent tool use ids whose task has started
+  const buffers = new Map(); // parent tool use id → frames
+  const droppedFor = new Set();
+  const agentParents = new Map(); // SDK agent id → parent tool use id
+
+  // Task list (TodoWrite, TaskCreate / TaskUpdate).
+  let todoList = null; // { itemId, turnId, startedAt, completed, source }
+  const tasks = new Map(); // TaskCreate id → todo
+
+  // Usage.
+  let windowTokens = null;
+  const rootUsage = { input: 0, cacheRead: 0, cacheCreation: 0, output: 0, seen: false };
+  let lastContext = null; // JSON of the last context emitted
+  const rateLimits = new Map(); // window → rate_limit
+  let rateLimitsDirty = false;
+  let rateLimitTimer = null;
+  const announcedLimits = new Set();
+  // The query's running cost so far. Null when unknown: a resumed query
+  // starts from the total its transcript saved, and no frame states it.
+  let lastTotalCost = 0;
+
+  let stallTimer = null;
+
+  // --- emission ---
+
+  function stamp(type, payload) {
+    runnerSeq += 1;
+    emit({ v: CONTRACT_VERSION, session_id: sessionId, runner_seq: runnerSeq, at: iso(clock.now()), type, payload });
+  }
+
+  function emitEvent(type, payload) {
+    if (!sessionStarted && ORDERED_EVENTS.has(type)) { held.push([type, payload]); return; }
+    stamp(type, payload);
+  }
+
+  function releaseHeld() {
+    sessionStarted = true;
+    while (held.length) stamp(...held.shift());
+  }
+
+  function notice(level, code, text, extra = {}) {
+    const payload = { level, code, text: oneLine(text, 1000) || code };
+    const turnId = extra.turnId !== undefined ? extra.turnId : turn && turn.id;
+    if (turnId) payload.turn_id = turnId;
+    if (extra.data !== undefined) payload.data = extra.data;
+    emitEvent('notice', payload);
+  }
+
+  // --- items ---
+
+  function snapshotOf(rec) {
+    const out = {};
+    for (const [k, v] of Object.entries(rec.snap)) if (v !== undefined) out[k] = v;
+    return out;
+  }
+
+  function put(rec, changes = {}, force = false) {
+    const before = rec.emitted;
+    Object.assign(rec.snap, changes);
+    const snap = snapshotOf(rec);
+    const json = JSON.stringify(snap);
+    if (!force && json === before) return false;
+    rec.emitted = json;
+    emitEvent('item.upserted', snap);
+    return true;
+  }
+
+  function newItem(snap, meta = {}) {
+    const rec = { snap, meta, emitted: null };
+    items.set(snap.item_id, rec);
+    if (turn && snap.turn_id === turn.id) turn.items.add(snap.item_id);
+    // A subagent's thread is released with it (releaseThread), whichever
+    // turn its items were made in.
+    const parent = snap.parent_item_id ? items.get(snap.parent_item_id) : null;
+    if (parent) (parent.meta.children || (parent.meta.children = new Set())).add(snap.item_id);
+    return rec;
+  }
+
+  /** Forget a finished item, the request it answered and, for a subagent, its thread's stream. */
+  function forget(rec) {
+    items.delete(rec.snap.item_id);
+    const toolUseId = rec.snap.item_id.slice(`item:${HARNESS}:`.length);
+    const reqId = ids.request(toolUseId);
+    const req = requests.get(reqId);
+    if (req && req.status !== 'pending') requests.delete(reqId);
+    if (rec.meta.task) {
+      streams.delete(threadKey(toolUseId));
+      droppedFor.delete(toolUseId);
+    }
+  }
+
+  function nowIso() { return iso(clock.now()); }
+
+  // --- turns ---
+
+  function openTurn(turnId, userItemId) {
+    openedTurns.add(turnId);
+    if (openedTurns.size > 4096) openedTurns.delete(openedTurns.values().next().value);
+    turn = {
+      id: turnId, userItemId, startedMs: clock.now(), items: new Set(), results: [],
+      interruptRequested: false, assistantError: null, assistantErrorText: null,
+      blocked: false, blockedResetAt: null, steers: new Set(),
+    };
+    if (userItemId) turn.items.add(userItemId);
+    rootUsage.seen = false;
+    const payload = { turn_id: turnId, status: 'running' };
+    if (userItemId) payload.user_item_id = userItemId;
+    emitEvent('turn.started', payload);
+    return turn;
+  }
+
+  /** Make sure a frame of the main thread has a turn to land in. */
+  function ensureTurn(msg) {
+    if (turn) return turn;
+    const echoed = msg ? echoedUuids(msg) : [];
+    if (echoed.some((u) => waiting.has(u))) { acceptMessages(echoed); if (turn) return turn; }
+    // A CLI that never echoes: the oldest queued message is the one it runs next.
+    if (!cliEchoes && queued.length) { acceptMessages([queued[0]]); if (turn) return turn; }
+    // A turn Claude started on its own (a background task's wake, for example);
+    // queued messages keep waiting for the turn that names them.
+    const frameUuid = msg && typeof msg.uuid === 'string' && msg.uuid;
+    let anchor = echoed[0] || frameUuid || `${sessionId}-${runnerSeq + 1}`;
+    if (openedTurns.has(ids.turn(anchor))) anchor = frameUuid || `${sessionId}-${runnerSeq + 1}`;
+    return openTurn(ids.turn(anchor));
+  }
+
+  /** Claude took these user messages in: steers join the open turn, a queued message opens its own. */
+  function acceptMessages(uuids) {
+    const mine = uuids.filter((u) => waiting.has(u));
+    if (!mine.length) return;
+    if (!turn) {
+      // A batch runs as one turn named for its last member.
+      const anchor = mine[mine.length - 1];
+      openTurn(ids.turn(anchor), ids.item(anchor));
+    }
+    for (const uuid of mine) {
+      const w = waiting.get(uuid);
+      waiting.delete(uuid);
+      const qi = queued.indexOf(uuid);
+      if (qi >= 0) queued.splice(qi, 1);
+      if (turn) { turn.steers.delete(uuid); turn.held = null; }
+      const rec = items.get(w.itemId);
+      if (!rec) continue;
+      if (turn) turn.items.add(w.itemId);
+      put(rec, { status: 'completed', completed_at: nowIso(), turn_id: turn ? turn.id : rec.snap.turn_id });
+    }
+  }
+
+  function cancelMessage(uuid) {
+    const w = waiting.get(uuid);
+    if (!w) return;
+    waiting.delete(uuid);
+    const qi = queued.indexOf(uuid);
+    if (qi >= 0) queued.splice(qi, 1);
+    if (turn) turn.steers.delete(uuid);
+    const rec = items.get(w.itemId);
+    if (rec) put(rec, { status: 'cancelled', completed_at: nowIso() });
+    closeIfDone();
+  }
+
+  /** A background subagent that hasn't finished: its thread outlives turns. */
+  function liveBackground(rec) {
+    return !!(rec && rec.meta.task && rec.meta.background && !rec.meta.taskDone && !FINAL_ITEM.has(rec.snap.status));
+  }
+
+  /** The item is a running background subagent, or sits in one's thread. */
+  function inLiveBackground(rec) {
+    for (let r = rec, depth = 0; r && depth < 8; depth++) {
+      if (liveBackground(r)) return true;
+      r = r.snap.parent_item_id ? items.get(r.snap.parent_item_id) : null;
+    }
+    return false;
+  }
+
+  /**
+   * A turn whose result is in, held open for steers Claude hadn't taken in,
+   * closes once the last of them is dropped, unless Claude took one in and
+   * is running again (acceptMessages clears the hold).
+   */
+  function closeIfDone() {
+    if (turn && turn.held && !turn.closing && !turn.steers.size) closeTurn(turn.held.status, turn.held.failure);
+  }
+
+  /**
+   * A subagent ended after the turn that launched it closed, so no turn
+   * close will forget its thread: finish what it left open and forget it,
+   * task row included. A background subagent it launched that still runs
+   * keeps its own thread until it ends.
+   */
+  function releaseThread(taskRec, taskStatus) {
+    const thread = [];
+    const walk = (rec) => {
+      for (const id of rec.meta.children || []) {
+        const child = items.get(id);
+        if (!child || liveBackground(child)) continue;
+        thread.push(child);
+        walk(child);
+      }
+    };
+    walk(taskRec);
+    const at = nowIso();
+    for (const rec of thread) {
+      flushItem(rec.snap.item_id);
+      coalescing.delete(rec.snap.item_id);
+      if (FINAL_ITEM.has(rec.snap.status)) continue;
+      const { kind } = rec.snap;
+      if (kind === 'assistant_message' || kind === 'reasoning') {
+        put(rec, { status: taskStatus === 'completed' ? 'completed' : 'interrupted', completed_at: at });
+      } else {
+        put(rec, { status: 'interrupted', completed_at: at });
+      }
+    }
+    for (const rec of [taskRec, ...thread]) {
+      if (todoList && todoList.itemId === rec.snap.item_id) continue;
+      forget(rec);
+    }
+  }
+
+  /**
+   * A steer Claude hasn't taken in becomes a queued message: Claude Code keeps
+   * it in its queue and runs it as the next turn, under its own turn id.
+   */
+  function requeue(uuid) {
+    const w = waiting.get(uuid);
+    if (!w || w.delivery !== 'steer') return;
+    if (turn) turn.steers.delete(uuid);
+    w.delivery = 'queue';
+    w.turnId = ids.turn(uuid);
+    if (!queued.includes(uuid)) queued.push(uuid);
+    const rec = items.get(w.itemId);
+    if (rec) put(rec, { delivery: 'queue', turn_id: w.turnId });
+  }
+
+  function closeTurn(status, failure) {
+    if (!turn || turn.closing) return;
+    const t = turn;
+    t.closing = true;
+    flushAll();
+    // Every block got its last delta; a block cut off without its stop
+    // frame must not keep a coalescer for the rest of the sidecar's life.
+    coalescing.clear();
+    flushRateLimits();
+    // Subagent frames still held for this turn land before it closes.
+    for (const parent of Array.from(buffers.keys())) {
+      const rec = items.get(ids.item(parent));
+      if (!rec || rec.snap.turn_id === t.id) register(parent);
+    }
+    // Open requests are not settled here: Claude Code withdraws its own
+    // prompts (the SDK aborts them), and a background subagent's request
+    // stays answerable after the turn that launched it ends.
+    const at = nowIso();
+    for (const id of t.items) {
+      const rec = items.get(id);
+      if (!rec || FINAL_ITEM.has(rec.snap.status)) continue;
+      // A background subagent outlives the turn that launched it; its own
+      // task_notification, or the query's end, finishes its thread.
+      if (inLiveBackground(rec)) continue;
+      const { kind } = rec.snap;
+      if (kind === 'assistant_message' || kind === 'reasoning') {
+        put(rec, { status: status === 'completed' ? 'completed' : 'interrupted', completed_at: at });
+      } else if (kind === 'tool_call' && status !== 'completed') {
+        put(rec, { status: 'interrupted', completed_at: at });
+      }
+    }
+    // Steers the turn never took in stay queued in Claude Code, which runs
+    // them next. After a failure, the bridge asks it to drop them instead;
+    // each is cancelled only when Claude Code confirms (messageWithdrawn).
+    const orphans = Array.from(t.steers);
+    for (const uuid of orphans) requeue(uuid);
+    if (rootUsage.seen) emitContext(true);
+    const usage = normalizeTurnUsage(t.results.map((r) => r.usage));
+    const payload = { turn_id: t.id, status, usage, duration_ms: 0 };
+    if (failure) payload.failure = failure;
+    const durations = t.results.map((r) => r.duration_ms).filter((d) => typeof d === 'number' && d >= 0);
+    payload.duration_ms = Math.round(durations.length ? durations.reduce((a, b) => a + b, 0) : clock.now() - t.startedMs);
+    // A turn with a result of unknown cost reports none, not part of it.
+    if (!t.results.some((r) => r._cost === null)) {
+      const cost = t.results.reduce((sum, r) => sum + (r._cost || 0), 0);
+      if (cost > 0) payload.cost_usd = Math.round(cost * 1e6) / 1e6;
+    }
+    turn = null;
+    disarmStall();
+    emitEvent('turn.completed', payload);
+    // Keep what a later frame may still update; forget the rest.
+    for (const id of t.items) {
+      const rec = items.get(id);
+      if (rec && FINAL_ITEM.has(rec.snap.status) && !(todoList && todoList.itemId === id)) forget(rec);
+    }
+    // A resolved request is kept while its tool runs (finishTool reads the
+    // decision); a background subagent's goes with its thread.
+    for (const [id, req] of requests) {
+      if (req.turn_id !== t.id || req.status === 'pending') continue;
+      const owner = items.get(req.item_id);
+      if (!owner || FINAL_ITEM.has(owner.snap.status)) requests.delete(id);
+    }
+    onTurnClosed(t.id);
+    if (status === 'failed' && orphans.length) withdrawMessages(orphans);
+  }
+
+  // --- usage ---
+
+  function emitContext(atTurnEnd) {
+    const used = rootUsage.input + rootUsage.cacheRead + rootUsage.cacheCreation + rootUsage.output;
+    if (!atTurnEnd && windowTokens === null) return; // live updates once the window is known
+    const context = { used_tokens: used };
+    if (windowTokens !== null) context.window_tokens = windowTokens;
+    const json = JSON.stringify(context);
+    if (json === lastContext) return;
+    lastContext = json;
+    const payload = { context };
+    if (turn) payload.turn_id = turn.id;
+    emitEvent('usage.updated', payload);
+  }
+
+  function learnWindow(result) {
+    const mu = result && result.modelUsage;
+    if (!mu || typeof mu !== 'object') return;
+    const model = conversation && conversation.model;
+    let best = null;
+    for (const [name, u] of Object.entries(mu)) {
+      if (!u || typeof u.contextWindow !== 'number' || u.contextWindow <= 0) continue;
+      if (model && (name === model || name.startsWith(model))) { best = u.contextWindow; break; }
+      best = Math.max(best || 0, u.contextWindow);
+    }
+    if (best) windowTokens = best;
+  }
+
+  function flushRateLimits() {
+    if (rateLimitTimer) { clock.clearTimeout(rateLimitTimer); rateLimitTimer = null; }
+    if (!rateLimitsDirty) return;
+    rateLimitsDirty = false;
+    const payload = { rate_limits: Array.from(rateLimits.values()).map((r) => ({ ...r })), rate_limits_available: true };
+    if (turn) payload.turn_id = turn.id;
+    emitEvent('usage.updated', payload);
+    for (const limit of rateLimits.values()) {
+      if (limit.status !== 'rejected' || !limit.blocking) continue;
+      const key = `${limit.window}:${limit.resets_at || ''}`;
+      if (announcedLimits.has(key)) continue;
+      announcedLimits.add(key);
+      const data = { window: limit.window };
+      if (limit.resets_at) data.resets_at = limit.resets_at;
+      notice('warning', 'usage_limit',
+        limit.resets_at ? `Usage limit reached. It resets at ${hhmmUTC(limit.resets_at, clock.now())}.` : 'Usage limit reached.',
+        { data });
+    }
+  }
+
+  function rateLimit(info) {
+    if (!info || typeof info !== 'object') return;
+    const window = typeof info.rateLimitType === 'string' && info.rateLimitType ? info.rateLimitType : 'unknown';
+    const entry = { window, status: rateLimitStatus(info.status) };
+    const used = percent(typeof info.utilization === 'number' ? info.utilization * 100 : undefined);
+    if (used !== undefined) entry.used_percent = used;
+    const resets = isoFromEpochSeconds(info.resetsAt);
+    if (resets) entry.resets_at = resets;
+    const overage = info.overageStatus === 'allowed' || info.overageStatus === 'allowed_warning'
+      || info.isUsingOverage === true || info.overageInUse === true;
+    const blocking = entry.status === 'rejected' && !overage;
+    // Kept apart from the entry so it never reaches the wire.
+    Object.defineProperty(entry, 'blocking', { value: blocking, enumerable: false });
+    rateLimits.delete(window);
+    rateLimits.set(window, entry);
+    rateLimitsDirty = true;
+    // A limit that blocks this turn explains its failure (classifyResult).
+    if (turn && blocking) {
+      turn.blocked = true;
+      if (resets && (!turn.blockedResetAt || resets > turn.blockedResetAt)) turn.blockedResetAt = resets;
+    }
+    // Several limits arrive together: one update for the burst.
+    if (!rateLimitTimer) rateLimitTimer = clock.setTimeout(() => { rateLimitTimer = null; flushRateLimits(); }, COALESCE_MS);
+  }
+
+  // --- streaming text and thinking ---
+
+  function flushItem(itemId) {
+    const c = coalescing.get(itemId);
+    if (!c) return;
+    if (c.timer) { clock.clearTimeout(c.timer); c.timer = null; }
+    if (!c.buffer) return;
+    const rec = items.get(itemId);
+    const text = c.buffer;
+    c.buffer = '';
+    if (!rec) return;
+    const payload = { item_id: itemId, turn_id: rec.snap.turn_id, stream: c.stream, text };
+    if (rec.snap.parent_item_id) payload.parent_item_id = rec.snap.parent_item_id;
+    rec.meta.streamedText = (rec.meta.streamedText || '') + text;
+    // A delta changes the reader's text, so the next snapshot must go out.
+    rec.emitted = null;
+    emitEvent('item.delta', payload);
+  }
+
+  function flushAll() {
+    for (const id of Array.from(coalescing.keys())) flushItem(id);
+  }
+
+  function appendText(rec, stream, text) {
+    if (!text) return;
+    rec.snap.text = (rec.snap.text || '') + text;
+    let c = coalescing.get(rec.snap.item_id);
+    if (!c) { c = { stream, buffer: '', timer: null }; coalescing.set(rec.snap.item_id, c); }
+    c.buffer += text;
+    if (!c.timer) c.timer = clock.setTimeout(() => { c.timer = null; flushItem(rec.snap.item_id); }, COALESCE_MS);
+  }
+
+  function completeBlock(rec, finalText) {
+    flushItem(rec.snap.item_id);
+    coalescing.delete(rec.snap.item_id);
+    const changes = { status: 'completed', completed_at: rec.snap.completed_at || nowIso() };
+    if (typeof finalText === 'string') changes.text = finalText;
+    if (!changes.text && !rec.snap.text && !rec.meta.streamedText) {
+      // Nothing to show (thinking the model kept to itself).
+      Object.assign(rec.snap, changes);
+      return;
+    }
+    put(rec, changes);
+  }
+
+  function threadKey(parent) { return parent || ''; }
+
+  function parentItemId(parent) { return parent ? ids.item(parent) : undefined; }
+
+  function turnFor(parent) {
+    if (!parent) return turn && turn.id;
+    const rec = items.get(ids.item(parent));
+    return (rec && rec.snap.turn_id) || (turn && turn.id) || null;
+  }
+
+  function streamEvent(ev, parent) {
+    if (!ev || typeof ev !== 'object') return;
+    const key = threadKey(parent);
+    switch (ev.type) {
+      case 'message_start': {
+        const m = ev.message || {};
+        streams.set(key, { messageId: m.id || null, blocks: new Map() });
+        if (!parent && m.usage) {
+          rootUsage.input = count(m.usage.input_tokens);
+          rootUsage.cacheRead = count(m.usage.cache_read_input_tokens);
+          rootUsage.cacheCreation = count(m.usage.cache_creation_input_tokens);
+          rootUsage.output = count(m.usage.output_tokens);
+          rootUsage.seen = true;
+        }
+        return;
+      }
+      case 'content_block_start': {
+        const s = streams.get(key);
+        const block = ev.content_block || {};
+        if (!s || !s.messageId || (block.type !== 'text' && block.type !== 'thinking')) return;
+        const turnId = turnFor(parent);
+        if (!turnId) return;
+        const itemId = ids.block(s.messageId, ev.index);
+        s.blocks.set(ev.index, itemId);
+        let rec = items.get(itemId);
+        if (!rec) {
+          rec = newItem({
+            item_id: itemId, turn_id: turnId, parent_item_id: parentItemId(parent),
+            kind: block.type === 'thinking' ? 'reasoning' : 'assistant_message',
+            status: 'running', started_at: nowIso(), text: '',
+          });
+        }
+        const initial = block.type === 'thinking' ? block.thinking : block.text;
+        if (initial) appendText(rec, block.type === 'thinking' ? 'thinking' : 'text', initial);
+        return;
+      }
+      case 'content_block_delta': {
+        const s = streams.get(key);
+        const d = ev.delta || {};
+        if (!s) return;
+        const rec = items.get(s.blocks.get(ev.index));
+        if (!rec || FINAL_ITEM.has(rec.snap.status)) return;
+        if (d.type === 'text_delta') appendText(rec, 'text', d.text);
+        else if (d.type === 'thinking_delta') appendText(rec, 'thinking', d.thinking);
+        return;
+      }
+      case 'content_block_stop': {
+        const s = streams.get(key);
+        if (!s) return;
+        const rec = items.get(s.blocks.get(ev.index));
+        if (rec && !FINAL_ITEM.has(rec.snap.status)) completeBlock(rec);
+        return;
+      }
+      case 'message_delta': {
+        if (!parent && ev.usage) {
+          const u = ev.usage;
+          if (typeof u.input_tokens === 'number') rootUsage.input = count(u.input_tokens);
+          if (typeof u.cache_read_input_tokens === 'number') rootUsage.cacheRead = count(u.cache_read_input_tokens);
+          if (typeof u.cache_creation_input_tokens === 'number') rootUsage.cacheCreation = count(u.cache_creation_input_tokens);
+          if (typeof u.output_tokens === 'number') rootUsage.output = count(u.output_tokens);
+          rootUsage.seen = true;
+          emitContext(false);
+        }
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  // --- assistant and user records ---
+
+  function toolItem(block, parent, turnId, status) {
+    const itemId = ids.item(block.id);
+    let rec = items.get(itemId);
+    const capped = capToolInput(block.input, maxInput);
+    const changes = { tool_name: block.name, input: capped.input, input_truncated: capped.truncated || undefined };
+    if (!rec) {
+      rec = newItem({
+        item_id: itemId, turn_id: turnId, parent_item_id: parentItemId(parent), kind: 'tool_call',
+        status, started_at: nowIso(), tool_name: block.name, tool_kind: toolKind(block.name),
+      }, { rawInput: block.input });
+    }
+    rec.meta.rawInput = block.input;
+    if (TASK_TOOLS.has(block.name)) {
+      rec.meta.task = true;
+      // A hint only: Claude Code runs agents in the background by default,
+      // so the launch's result (finishTool) has the final word.
+      if (block.input && block.input.run_in_background === true) rec.meta.background = true;
+    }
+    put(rec, changes);
+    return rec;
+  }
+
+  function assistantRecord(msg, parent) {
+    const m = msg.message || {};
+    const blocks = Array.isArray(m.content) ? m.content : [];
+    if (!parent && msg.error) {
+      // A synthetic API-error message: it explains the result, it isn't a reply.
+      if (turn) {
+        turn.assistantError = msg.error;
+        turn.assistantErrorText = contentText(blocks) || turn.assistantErrorText;
+      }
+      return;
+    }
+    const turnId = turnFor(parent);
+    if (!turnId) return;
+    const messageId = m.id || msg.uuid;
+    const base = recordBlocks.get(messageId) || 0;
+    recordBlocks.set(messageId, base + blocks.length);
+    if (recordBlocks.size > 512) recordBlocks.delete(recordBlocks.keys().next().value);
+    blocks.forEach((b, j) => {
+      if (!b || typeof b !== 'object') return;
+      if (b.type === 'text' || b.type === 'thinking') {
+        const text = b.type === 'thinking' ? b.thinking : b.text;
+        const itemId = ids.block(messageId, base + j);
+        let rec = items.get(itemId);
+        if (!rec) {
+          if (typeof text !== 'string' || !text) return;
+          rec = newItem({
+            item_id: itemId, turn_id: turnId, parent_item_id: parentItemId(parent),
+            kind: b.type === 'thinking' ? 'reasoning' : 'assistant_message',
+            status: 'running', started_at: nowIso(),
+          });
+        }
+        completeBlock(rec, typeof text === 'string' && text ? text : undefined);
+      } else if (b.type === 'tool_use' && b.id) {
+        toolItem(b, parent, turnId, 'running');
+      }
+    });
+  }
+
+  function finishTool(rec, b, msg) {
+    const out = capOutputText(contentText(b.content), maxOutput);
+    const isError = !!b.is_error;
+    const changes = { output_text: out.text, is_error: isError, output_truncated: out.truncated || undefined };
+    const req = requests.get(ids.request(rec.snap.item_id.slice(`item:${HARNESS}:`.length)));
+    let status = 'completed';
+    if (isError) {
+      if (req && (req.decision === 'decline' || req.decision === 'cancel')) status = 'cancelled';
+      else if (turn && turn.interruptRequested && rec.snap.turn_id === turn.id) status = 'interrupted';
+      else status = 'failed';
+    }
+    if (rec.meta.task) {
+      const launch = msg && msg.tool_use_result;
+      if (launch && typeof launch === 'object'
+        && (launch.status === 'async_launched' || launch.status === 'remote_launched' || launch.isAsync === true)) {
+        rec.meta.background = true;
+      }
+      const toolUseId = b.tool_use_id;
+      if (buffers.has(toolUseId)) register(toolUseId); // its frames land before it finishes
+      if (FINAL_ITEM.has(rec.snap.status)) { put(rec, changes); return; } // finished by task_notification
+      // A background subagent keeps running after its launch returns.
+      if (rec.meta.background && !isError && !rec.meta.taskDone) { put(rec, changes); return; }
+    }
+    if (!FINAL_ITEM.has(rec.snap.status) || rec.snap.status !== status) {
+      changes.status = status;
+      changes.completed_at = nowIso();
+    }
+    put(rec, changes);
+    if (!isError) taskListFromTool(rec, msg);
+  }
+
+  function userRecord(msg, parent) {
+    const content = msg.message && msg.message.content;
+    if (!Array.isArray(content) || msg.isReplay) return;
+    const results = content.filter((b) => b && b.type === 'tool_result' && b.tool_use_id);
+    if (!results.length) return;
+    if (!parent) ensureTurn(msg);
+    for (const b of results) {
+      const rec = items.get(ids.item(b.tool_use_id));
+      if (!rec) continue;
+      finishTool(rec, b, msg);
+    }
+  }
+
+  // --- task lists ---
+
+  function emitTodoList(todos, toolUseId, turnId, source) {
+    const allDone = todos.length === 0 || todos.every((t) => t.status === 'completed');
+    if (!todoList || (todoList.completed && source === 'todo_write')) {
+      todoList = { itemId: ids.todoList(toolUseId), turnId, startedAt: nowIso(), completed: false, source };
+    }
+    let rec = items.get(todoList.itemId);
+    if (!rec) {
+      rec = newItem({ item_id: todoList.itemId, turn_id: todoList.turnId, kind: 'todo_list',
+        status: 'running', started_at: todoList.startedAt });
+    }
+    todoList.completed = allDone;
+    put(rec, {
+      todos: todos.map((t) => ({ ...t })),
+      status: allDone ? 'completed' : 'running',
+      completed_at: allDone ? (rec.snap.completed_at || nowIso()) : undefined,
+    });
+  }
+
+  function todoStatus(s) {
+    return s === 'in_progress' || s === 'completed' ? s : 'pending';
+  }
+
+  function taskListFromTool(rec, msg) {
+    const name = rec.snap.tool_name;
+    const input = rec.meta.rawInput || {};
+    const toolUseId = rec.snap.item_id.slice(`item:${HARNESS}:`.length);
+    if (rec.snap.parent_item_id) return; // a subagent's own list isn't the session's
+    if (name === 'TodoWrite' && Array.isArray(input.todos)) {
+      const todos = input.todos.filter((t) => t && typeof t.content === 'string').map((t) => {
+        const todo = { content: t.content, status: todoStatus(t.status) };
+        if (typeof t.activeForm === 'string' && t.activeForm) todo.active_form = t.activeForm;
+        return todo;
+      });
+      emitTodoList(todos, toolUseId, rec.snap.turn_id, 'todo_write');
+    } else if (name === 'TaskCreate') {
+      const structured = msg && msg.tool_use_result;
+      let id = structured && structured.task && structured.task.id;
+      if (!id) {
+        const m = /Task #?(\S+?)\b created/i.exec(rec.snap.output_text || '');
+        id = m && m[1];
+      }
+      if (!id) id = String(tasks.size + 1);
+      const todo = { content: String(input.subject || (structured && structured.task && structured.task.subject) || ''), status: 'pending' };
+      if (typeof input.activeForm === 'string' && input.activeForm) todo.active_form = input.activeForm;
+      tasks.set(String(id), todo);
+      emitTodoList(Array.from(tasks.values()), toolUseId, rec.snap.turn_id, 'tasks');
+    } else if (name === 'TaskUpdate' && input.taskId !== undefined) {
+      const id = String(input.taskId);
+      const todo = tasks.get(id);
+      if (!todo) return;
+      if (input.status === 'deleted') tasks.delete(id);
+      else {
+        if (input.status) todo.status = todoStatus(input.status);
+        if (typeof input.subject === 'string' && input.subject) todo.content = input.subject;
+        if (typeof input.activeForm === 'string' && input.activeForm) todo.active_form = input.activeForm;
+      }
+      emitTodoList(Array.from(tasks.values()), toolUseId, rec.snap.turn_id, 'tasks');
+    }
+  }
+
+  // --- subagents ---
+
+  function register(parent) {
+    registered.add(parent);
+    if (registered.size > 4096) registered.delete(registered.values().next().value);
+    const frames = buffers.get(parent);
+    buffers.delete(parent);
+    if (frames) for (const f of frames) childFrame(parent, f);
+  }
+
+  function bufferChild(parent, msg) {
+    let frames = buffers.get(parent);
+    if (!frames) {
+      if (buffers.size >= MAX_BUFFERED_PARENTS) {
+        const oldest = buffers.keys().next().value;
+        buffers.delete(oldest);
+        dropped(oldest);
+      }
+      frames = [];
+      buffers.set(parent, frames);
+    }
+    if (frames.length >= MAX_BUFFERED_FRAMES) { frames.shift(); dropped(parent); }
+    frames.push(msg);
+  }
+
+  function dropped(parent) {
+    if (droppedFor.has(parent)) return;
+    droppedFor.add(parent);
+    notice('warning', 'subagent_frames_dropped',
+      'Some of a subagent\'s messages arrived before it started and were dropped.',
+      { data: { parent_item_id: ids.item(parent) } });
+  }
+
+  function childFrame(parent, msg) {
+    switch (msg.type) {
+      case 'stream_event': return streamEvent(msg.event, parent);
+      case 'assistant': return assistantRecord(msg, parent);
+      case 'user': return userRecord(msg, parent);
+      default: return undefined;
+    }
+  }
+
+  function taskRecord(toolUseId) {
+    if (typeof toolUseId !== 'string') return null;
+    const rec = items.get(ids.item(toolUseId));
+    return rec && rec.meta.task ? rec : null;
+  }
+
+  // --- system frames ---
+
+  function sessionInit(msg) {
+    if (typeof msg.session_id === 'string' && msg.session_id) onConversation(msg.session_id);
+    const payload = { conversation_id: msg.session_id || (conversation && conversation.conversation_id) || 'unknown', harness: HARNESS };
+    for (const [key, value] of [['model', msg.model], ['permission_mode', msg.permissionMode], ['cwd', msg.cwd],
+      ['harness_version', msg.claude_code_version], ['sdk_version', sdkVersion], ['api_key_source', msg.apiKeySource]]) {
+      if (typeof value === 'string' && value) payload[key] = value;
+    }
+    payload.capabilities = CLAUDE_CAPABILITIES;
+    const changed = !conversation || conversation.conversation_id !== payload.conversation_id;
+    conversation = payload;
+    if (changed) stamp('session.started', JSON.parse(JSON.stringify(payload)));
+    if (!sessionStarted) releaseHeld();
+  }
+
+  function systemFrame(msg) {
+    switch (msg.subtype) {
+      case 'init': return sessionInit(msg);
+      case 'status':
+        if (msg.status === 'requesting') armStall();
+        else if (msg.status === 'compacting') notice('info', 'compacting', 'Compacting the conversation.');
+        if (msg.compact_result === 'failed') {
+          notice('warning', 'compact_failed', `Compaction failed${msg.compact_error ? ': ' + msg.compact_error : '.'}`);
+        }
+        return undefined;
+      case 'compact_boundary': {
+        const meta = msg.compact_metadata || {};
+        const data = {};
+        if (meta.trigger) data.trigger = meta.trigger;
+        if (typeof meta.pre_tokens === 'number') data.pre_tokens = meta.pre_tokens;
+        if (typeof meta.post_tokens === 'number') data.post_tokens = meta.post_tokens;
+        // The window was just emptied: the next update must go out.
+        lastContext = null;
+        return notice('info', 'compacted', 'Conversation compacted.', Object.keys(data).length ? { data } : {});
+      }
+      case 'api_retry': {
+        const what = msg.error_status ? `${msg.error_status}` : String(msg.error || 'connection error').replace(/_/g, ' ');
+        const secs = Math.max(0, Math.round((msg.retry_delay_ms || 0) / 1000));
+        return notice('warning', 'api_retry',
+          `Claude API error (${what}); retrying in ${secs}s (attempt ${msg.attempt} of ${msg.max_retries}).`,
+          { data: { attempt: msg.attempt, max_retries: msg.max_retries, retry_delay_ms: msg.retry_delay_ms,
+            error_status: msg.error_status === undefined ? null : msg.error_status, error: msg.error || null } });
+      }
+      case 'task_started': {
+        const parent = msg.tool_use_id;
+        if (typeof parent !== 'string') return undefined;
+        const rec = taskRecord(parent);
+        if (rec && rec.snap.status !== 'running' && !FINAL_ITEM.has(rec.snap.status)) put(rec, { status: 'running' });
+        // A subagent's task_id is its agent_id: an approval it asks before
+        // any of its frames is read still lands in its thread.
+        const agentTask = msg.task_type === undefined || msg.task_type === 'local_agent';
+        if (agentTask && typeof msg.task_id === 'string' && msg.task_id) {
+          agentParents.set(msg.task_id, parent);
+          if (agentParents.size > 1024) agentParents.delete(agentParents.keys().next().value);
+        }
+        return register(parent);
+      }
+      case 'task_progress': {
+        const rec = taskRecord(msg.tool_use_id);
+        if (rec && (rec.snap.status === 'pending' || rec.snap.status === 'waiting')) put(rec, { status: 'running' });
+        return undefined;
+      }
+      case 'task_notification': {
+        const rec = taskRecord(msg.tool_use_id);
+        if (!rec) return undefined;
+        rec.meta.taskDone = true;
+        const status = msg.status === 'completed' ? 'completed' : msg.status === 'failed' ? 'failed' : 'interrupted';
+        // Every frame of the subagent comes before its notification. Still
+        // in its own turn, that turn's close forgets the thread instead.
+        const release = () => { if (!turn || turn.id !== rec.snap.turn_id) releaseThread(rec, status); };
+        if (FINAL_ITEM.has(rec.snap.status)) { release(); return undefined; }
+        const changes = { status, completed_at: nowIso() };
+        if (rec.snap.output_text === undefined && typeof msg.summary === 'string') {
+          const out = capOutputText(msg.summary, maxOutput);
+          changes.output_text = out.text;
+          if (out.truncated) changes.output_truncated = true;
+        }
+        if (status === 'failed') changes.is_error = true;
+        const emitted = put(rec, changes);
+        release();
+        return emitted;
+      }
+      case 'informational':
+        return notice(msg.level === 'warning' ? 'warning' : 'info', 'informational', msg.content || 'Claude Code note.');
+      case 'notification':
+        return notice('info', 'notification', msg.text || 'Claude Code notification.', { data: { key: msg.key } });
+      case 'model_refusal_fallback':
+      case 'model_refusal_no_fallback':
+        return notice('warning', 'model_refusal', msg.content || 'The model declined the request.');
+      default:
+        return undefined;
+    }
+  }
+
+  // --- the watchdog ---
+
+  function armStall() {
+    disarmStall();
+    if (!turn) return;
+    const turnId = turn.id;
+    stallTimer = clock.setTimeout(() => {
+      stallTimer = null;
+      if (!turn || turn.id !== turnId) return;
+      const minutes = Math.round(stallMs / 60000);
+      closeTurn('failed', {
+        class: 'transport_error',
+        message: `Claude's model request got no response for ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+        code: 'stalled',
+        retryable: true,
+      });
+      stalledTurn = turnId;
+      onStalled(turnId);
+    }, stallMs);
+  }
+
+  function disarmStall() {
+    if (stallTimer) { clock.clearTimeout(stallTimer); stallTimer = null; }
+  }
+
+  // --- results ---
+
+  function resultFrame(msg) {
+    flushAll();
+    flushRateLimits();
+    // Per-turn cost: the CLI reports the query's running total. With no
+    // known start (the first result of a resumed query) the turn's own
+    // spend is unknown (null), and no cost is reported rather than the
+    // conversation's. A total that drops was restarted (/clear).
+    let cost = 0;
+    if (typeof msg.total_cost_usd === 'number' && msg.total_cost_usd >= 0) {
+      if (lastTotalCost === null) cost = null;
+      else cost = msg.total_cost_usd >= lastTotalCost ? msg.total_cost_usd - lastTotalCost : msg.total_cost_usd;
+      lastTotalCost = msg.total_cost_usd;
+    }
+    learnWindow(msg);
+    acceptMessages(echoedUuids(msg));
+    // With no turn open this is the result of a turn already closed (the
+    // stalled one, for example): its cost is counted above, nothing closes.
+    stalledTurn = null;
+    if (!turn) return;
+    turn.results.push({ usage: msg.usage, duration_ms: msg.duration_ms, _cost: cost });
+    const outcome = classifyResult(msg, turn);
+    // A steer Claude hasn't taken in runs next, as part of this turn.
+    if (outcome.status === 'completed' && turn.steers.size && hasEchoFields(msg)) { turn.held = outcome; return; }
+    // Without echoes there is no telling; count the steers in.
+    if (outcome.status === 'completed' && turn.steers.size) acceptMessages(Array.from(turn.steers));
+    closeTurn(outcome.status, outcome.failure);
+  }
+
+  // --- the one switch ---
+
+  /** A main-thread frame Claude Code sent for the turn the watchdog failed: it opens no turn. */
+  function lateForStalledTurn(msg) {
+    if (!stalledTurn || turn) return false;
+    return !echoedUuids(msg).some((u) => waiting.has(u));
+  }
+
+  function frame(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    disarmStall();
+    if (hasEchoFields(msg) || msg.type === 'command_lifecycle') cliEchoes = true;
+    const parent = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id ? msg.parent_tool_use_id : null;
+    if (parent && (msg.type === 'stream_event' || msg.type === 'assistant' || msg.type === 'user')) {
+      if (typeof msg.agent_id === 'string') {
+        agentParents.set(msg.agent_id, parent);
+        if (agentParents.size > 1024) agentParents.delete(agentParents.keys().next().value);
+      }
+      if (!registered.has(parent)) { bufferChild(parent, msg); return; }
+      childFrame(parent, msg);
+      return;
+    }
+    switch (msg.type) {
+      case 'system': systemFrame(msg); return;
+      case 'stream_event':
+        if (lateForStalledTurn(msg)) return;
+        acceptMessages(echoedUuids(msg));
+        ensureTurn(msg);
+        streamEvent(msg.event, null);
+        return;
+      case 'assistant':
+        if (lateForStalledTurn(msg)) return;
+        acceptMessages(echoedUuids(msg));
+        ensureTurn(msg);
+        assistantRecord(msg, null);
+        return;
+      case 'user':
+        if (lateForStalledTurn(msg)) return;
+        userRecord(msg, null);
+        return;
+      case 'result': resultFrame(msg); return;
+      case 'rate_limit_event': rateLimit(msg.rate_limit_info); return;
+      case 'command_lifecycle':
+        if (typeof msg.command_uuid !== 'string') return;
+        if (msg.state === 'started') acceptMessages([msg.command_uuid]);
+        else if (msg.state === 'cancelled' || msg.state === 'discarded' || msg.state === 'refused') cancelMessage(msg.command_uuid);
+        return;
+      case 'conversation_reset':
+        if (typeof msg.new_conversation_id === 'string' && conversation) {
+          sessionInit({ ...conversation, session_id: msg.new_conversation_id, permissionMode: conversation.permission_mode,
+            claude_code_version: conversation.harness_version, apiKeySource: conversation.api_key_source });
+        }
+        return;
+      case 'auth_status':
+        if (msg.error) notice('error', 'auth', `Claude sign-in failed: ${msg.error}`);
+        return;
+      default:
+        return;
+    }
+  }
+
+  // --- what the bridge tells us ---
+
+  /**
+   * The operator sent a message. `mode` is `start`, `steer` or `queue`; a
+   * steer or a queued message with no turn running starts one, and a start
+   * while one is running waits as a queued message.
+   */
+  function userMessage({ uuid, text, images = [], mode = 'start' }) {
+    // With no turn open, a message still waits while Claude Code holds
+    // queued ones (a steer an interrupt kept, a queued message whose turn
+    // hasn't begun) or is still in a turn the watchdog failed: those come
+    // first, and its turn opens when it is named.
+    const delivery = turn ? (mode === 'steer' ? 'steer' : 'queue') : (queued.length || stalledTurn) ? 'queue' : 'start';
+    const itemId = ids.item(uuid);
+    const at = nowIso();
+    const turnId = delivery === 'steer' ? turn.id : ids.turn(uuid);
+    const snap = { item_id: itemId, turn_id: turnId, kind: 'user_message',
+      status: delivery === 'start' ? 'completed' : 'pending', started_at: at, delivery };
+    if (text) snap.text = text;
+    if (images.length) snap.images = images.map((i) => ({ ...i }));
+    if (delivery === 'start') snap.completed_at = at;
+    const rec = newItem(snap);
+    if (delivery !== 'start') {
+      waiting.set(uuid, { itemId, delivery, turnId });
+      if (delivery === 'steer') { turn.steers.add(uuid); turn.items.add(itemId); } else queued.push(uuid);
+    }
+    put(rec, {}, true);
+    if (delivery === 'start') openTurn(turnId, itemId);
+    return { delivery, turnId, itemId };
+  }
+
+  /** `canUseTool` asked: the tool's item waits, and a request opens. Returns the request snapshot. */
+  function requestOpened({ toolName, input, toolUseID, agentID, decisionReason, blockedPath, offerAlwaysAllow }) {
+    const parent = (agentID && agentParents.get(agentID)) || null;
+    const itemId = ids.item(toolUseID);
+    let rec = items.get(itemId);
+    if (!rec && !parent && !stalledTurn) ensureTurn({ uuid: toolUseID });
+    const turnId = (rec && rec.snap.turn_id) || turnFor(parent) || (turn && turn.id) || stalledTurn;
+    rec = toolItem({ id: toolUseID, name: toolName, input: rec ? rec.meta.rawInput : input }, parent, turnId, 'waiting');
+    put(rec, { status: 'waiting' });
+    const kind = requestKind(toolName);
+    const req = {
+      request_id: ids.request(toolUseID), item_id: itemId, turn_id: turnId, kind, status: 'pending',
+      response_capability: { type: 'live', supports_feedback: kind !== 'user_input' },
+      created_at: nowIso(), tool_name: toolName,
+    };
+    if (typeof decisionReason === 'string' && decisionReason) req.reason = decisionReason;
+    if (typeof blockedPath === 'string' && blockedPath) req.blocked_path = blockedPath;
+    if (kind === 'user_input') req.questions = contractQuestions(input);
+    else req.offered_decisions = offerAlwaysAllow ? ['accept', 'accept_for_session', 'decline', 'cancel'] : ['accept', 'decline', 'cancel'];
+    requests.set(req.request_id, req);
+    emitEvent('request.opened', { ...req });
+    return req;
+  }
+
+  /** A request is settled: by the operator (`resolved`), or because the turn or the query ended (`cancelled`). */
+  function requestResolved(requestId, { status, decision, feedback, answers }) {
+    const req = requests.get(requestId);
+    if (!req || req.status !== 'pending') return;
+    req.status = status;
+    req.resolved_at = nowIso();
+    if (decision) req.decision = decision;
+    if (feedback) req.feedback = feedback;
+    if (answers) req.answers = answers;
+    emitEvent('request.resolved', { ...req });
+    const rec = items.get(req.item_id);
+    if (rec && status === 'resolved' && (decision === 'accept' || decision === 'accept_for_session' || answers)) {
+      if (!FINAL_ITEM.has(rec.snap.status)) put(rec, { status: 'running' });
+    }
+    // Kept only while its tool runs, for finishTool to read the decision.
+    const owner = items.get(req.item_id);
+    if (status !== 'resolved' || !owner || FINAL_ITEM.has(owner.snap.status)) requests.delete(requestId);
+  }
+
+  /** The operator asked to stop the open turn. */
+  function interruptRequested() {
+    if (turn) turn.interruptRequested = true;
+  }
+
+  /** `query.interrupt()` answered; `still_queued` lists steers that now run as their own turn. */
+  function interruptReceipt(receipt) {
+    const survivors = receipt && Array.isArray(receipt.still_queued) ? receipt.still_queued : [];
+    for (const uuid of survivors) requeue(uuid);
+    // A turn held only for those steers has its result: it closes with it
+    // (which also ends the interrupt's escalation), and they run on their own.
+    closeIfDone();
+  }
+
+  /**
+   * The query's stream ended. With a turn still open: the operator's stop
+   * (`stopping`) or an interrupt closes it as interrupted; anything else is
+   * a broken transport.
+   */
+  /**
+   * The bridge started a query. A fresh one's cost runs from zero; a resumed
+   * one's from its transcript's saved total, which isn't known here.
+   */
+  function queryStarted({ resumed } = {}) {
+    lastTotalCost = resumed ? null : 0;
+  }
+
+  function queryEnded({ error, stopping } = {}) {
+    disarmStall();
+    if (!sessionStarted) releaseHeld();
+    lastTotalCost = null; // until the next query says where it starts
+    stalledTurn = null; // nothing more comes from that process
+    streams.clear();
+    if (error) notice('error', 'query_error', `Claude Code stopped: ${(error && error.message) || error}`);
+    if (turn) {
+      if (stopping || turn.interruptRequested) closeTurn('interrupted');
+      else {
+        closeTurn('failed', {
+          class: 'transport_error',
+          message: error ? oneLine(`Claude Code stopped during the turn: ${(error && error.message) || error}`)
+            : 'Claude Code stopped during the turn.',
+          retryable: true,
+        });
+      }
+    }
+    for (const uuid of Array.from(waiting.keys())) cancelMessage(uuid);
+    // Background subagents ran in that process: their threads end with it.
+    for (const rec of Array.from(items.values()).filter(liveBackground)) {
+      if (!items.has(rec.snap.item_id)) continue; // released with an outer one
+      rec.meta.taskDone = true;
+      put(rec, { status: 'interrupted', completed_at: nowIso() });
+      releaseThread(rec, 'interrupted');
+    }
+  }
+
+  /** The SDK ran one of the hooks the bridge registers. Hooks never change a decision. */
+  function hook(name, input = {}) {
+    const data = { hook_event_name: name };
+    for (const key of ['agent_id', 'agent_type', 'notification_type', 'title', 'trigger', 'stop_hook_active']) {
+      if (input[key] !== undefined && input[key] !== null) data[key] = input[key];
+    }
+    switch (name) {
+      case 'Stop': return notice('info', 'hook_stop', 'Claude finished responding.', { data });
+      case 'SubagentStart': return notice('info', 'hook_subagent_start', `A subagent (${input.agent_type || 'agent'}) started.`, { data });
+      case 'SubagentStop': return notice('info', 'hook_subagent_stop', `A subagent (${input.agent_type || 'agent'}) finished.`, { data });
+      case 'Notification': return notice('info', 'hook_notification', input.message || 'Claude Code notification.', { data });
+      case 'PreCompact': return notice('info', 'hook_pre_compact', 'Claude Code is about to compact the conversation.', { data });
+      default: return notice('info', 'hook', `${name} hook.`, { data });
+    }
+  }
+
+  /** The answer to `get_usage`; null when the SDK couldn't give rate limits. */
+  function usageReport(response) {
+    const limitsList = usageResponseRateLimits(response);
+    const payload = limitsList ? { rate_limits: limitsList, rate_limits_available: true } : { rate_limits_available: false };
+    if (turn) payload.turn_id = turn.id;
+    emitEvent('usage.updated', payload);
+  }
+
+  return {
+    frame,
+    userMessage,
+    requestOpened,
+    requestResolved,
+    interruptRequested,
+    interruptReceipt,
+    queryStarted,
+    queryEnded,
+    hook,
+    usageReport,
+    notice,
+    flushAll,
+    /** Claude Code confirmed it dropped this queued message. */
+    messageWithdrawn(uuid) { cancelMessage(uuid); },
+    sessionEnded(reason, exitCode) {
+      const payload = { reason };
+      if (Number.isInteger(exitCode)) payload.exit_code = exitCode;
+      stamp('session.ended', payload);
+    },
+    get openTurnId() { return turn ? turn.id : null; },
+    get conversationId() { return conversation ? conversation.conversation_id : null; },
+    get sessionStarted() { return sessionStarted; },
+    request(id) { return requests.get(id) || null; },
+    get bufferedParents() { return buffers.size; },
+    get coalescingItems() { return coalescing.size; },
+    /** What the translator still holds, for leak tests. */
+    get held() { return { items: items.size, requests: requests.size, streams: streams.size }; },
+  };
+}
