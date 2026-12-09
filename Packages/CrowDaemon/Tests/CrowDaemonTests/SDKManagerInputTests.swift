@@ -117,6 +117,12 @@ struct SDKManagerInputTests {
         let runtime = RecordingRuntime()
         runtime.attach(primary.id)
         runtime.attach(extra.id)
+        let settings = config.sdkRuntime
+        service.managerSDKSettings = { settings }
+        // crowd has reattached its runners already. Marked before the runtime
+        // is wired, so the startup launch starts nothing: each test starts
+        // from running Managers.
+        service.markSDKRuntimeReady()
         service.agentRuntime = runtime
         let router = makeCommandRouter(
             appState: appState, store: store, git: GitManager(), devRoot: devRoot, cockpit: nil,

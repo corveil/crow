@@ -11,9 +11,11 @@ import Foundation
 // started at crowd start and on demand, resumed by its conversation id. Its
 // first message is its brief, and `seeded` means the runner acknowledged it.
 // Every Crow-generated input reaches it as a queued turn through
-// `AgentInputRouter`, never as keystrokes. If its runner can't start, it goes
-// back to a terminal, resuming the same conversation, so the Manager is never
-// left unusable.
+// `AgentInputRouter`, never as keystrokes. Nothing starts a runner before
+// crowd has reattached the ones a previous crowd left. If a runner still can't
+// start after a few tries, and none of this Manager's runners may be running,
+// the Manager goes back to a terminal resuming the same conversation, so it is
+// never left unusable.
 
 /// What crowd's SDK event store (#1619) gives a Manager: the receipts its
 /// brief is recorded under, and its recent conversation for a handoff brief.
@@ -74,6 +76,11 @@ struct ManagerSDKTiming {
     /// An auto-dispatch held for a Manager that can't take it yet tries
     /// again after this long, until it is delivered or the Manager is gone.
     var holdRetry: Duration = .seconds(5)
+    /// A refused start is tried this many times in all, `startRetry` apart,
+    /// before the launch settles on what the refusal means: a runner still
+    /// stopping, or panes Crow couldn't read, clear in a moment.
+    var startAttempts = 3
+    var startRetry: Duration = .seconds(2)
     var now: @Sendable () -> Date = { Date() }
     var sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 }
@@ -127,13 +134,42 @@ extension ManagerSessionController {
     // MARK: - Launch
 
     /// Start every SDK Manager's runner that isn't launching already: at
-    /// crowd start, through `ensureManagerSession`. A runner a previous crowd
-    /// left is reattached by the supervisor, so its conversation goes on.
+    /// crowd start, once the supervisor has reattached the runners a previous
+    /// crowd left (``markSDKRuntimeReady()``), so a runner still running is
+    /// kept and its conversation goes on. Before that it starts nothing:
+    /// marking the runtime ready starts them. While the flag is off it starts
+    /// nothing either: the flag-off reconciler moves each SDK Manager to a
+    /// terminal at its next idle moment.
     func startSDKManagers() {
+        guard sdkRuntimeReady, owner.agentRuntime != nil, sdkSettings().enabled else { return }
         for session in appState.managerSessions where session.agentRuntime == .sdk {
             guard session.status != .completed, session.status != .archived, sdkLaunches[session.id] == nil else { continue }
             launchSDKManager(session.id, brief: nil)
         }
+    }
+
+    /// crowd's supervisor has reattached the runners a previous crowd left,
+    /// and recovery has run: SDK Managers may start. Starts the ones waiting.
+    func markSDKRuntimeReady() {
+        guard !sdkRuntimeReady else { return }
+        sdkRuntimeReady = true
+        let waiters = sdkReadyWaiters
+        sdkReadyWaiters = []
+        for waiter in waiters { waiter.resume() }
+        startSDKManagers()
+    }
+
+    /// Wait for ``markSDKRuntimeReady()``.
+    func awaitSDKRuntimeReady() async {
+        guard !sdkRuntimeReady else { return }
+        await withCheckedContinuation { sdkReadyWaiters.append($0) }
+    }
+
+    /// Wait up to `wait` for ``markSDKRuntimeReady()``; whether it came.
+    func awaitSDKRuntimeReady(within wait: TimeInterval) async -> Bool {
+        let deadline = sdkTiming.now().addingTimeInterval(wait)
+        while !sdkRuntimeReady, sdkTiming.now() < deadline { await sdkTiming.sleep(sdkTiming.poll) }
+        return sdkRuntimeReady
     }
 
     /// Start an SDK Manager's runner, then send its brief as its first
@@ -159,20 +195,81 @@ extension ManagerSessionController {
         guard let runtime = owner.agentRuntime else {
             return moveToTerminal(id, why: "This Crow process doesn't run the SDK runtime.", brief: brief)
         }
-        do {
-            _ = try await runtime.start(session: id)
-        } catch AgentRuntimeError.refused(let why) {
-            // Nothing will start it while this holds (the flag, the agent,
-            // the host): the Manager runs in a terminal instead.
-            return moveToTerminal(id, why: why, brief: brief)
-        } catch {
-            CrowLog.info("[Manager] SDK runner for \(id.uuidString) didn't start: \(error.localizedDescription)")
-            return .failed("The SDK runtime didn't start: \(error.localizedDescription)")
+        // A runner a previous crowd left is reattached first, so this start
+        // finds it instead of putting a second agent on its conversation.
+        await awaitSDKRuntimeReady()
+        var attempt = 1
+        while true {
+            do {
+                _ = try await runtime.start(session: id)
+                break
+            } catch AgentRuntimeError.refused(let why) {
+                switch refusedStart(id, attempt: attempt, runtime: runtime) {
+                case .giveUp:
+                    CrowLog.info("[Manager] SDK runner for \(id.uuidString) not started: \(why)")
+                    return .failed(why)
+                case .retry:
+                    attempt += 1
+                    await sdkTiming.sleep(sdkTiming.startRetry)
+                case .report:
+                    return reportRefusedStart(id, why: why)
+                case .moveToTerminal:
+                    return moveToTerminal(id, why: why, brief: brief)
+                }
+            } catch {
+                CrowLog.info("[Manager] SDK runner for \(id.uuidString) didn't start: \(error.localizedDescription)")
+                return .failed("The SDK runtime didn't start: \(error.localizedDescription)")
+            }
         }
         guard let brief, !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .running(seeded: nil)
         }
         return .running(seeded: await seedSDKManager(id, brief: brief, runtime: runtime))
+    }
+
+    /// What a refused start of an SDK Manager's runner leads to.
+    enum RefusedStart: Equatable {
+        /// Nothing more to do here (see ``refusedStart(_:attempt:runtime:)``).
+        case giveUp
+        /// Try again after `startRetry`.
+        case retry
+        /// Tell the operator, and leave the Manager on the SDK runtime.
+        case report
+        /// Move the Manager to a terminal resuming its conversation.
+        case moveToTerminal
+    }
+
+    /// A refusal changes the Manager's runtime only once it has outlasted a
+    /// few tries and nothing of this Manager's may still be running:
+    /// - no longer an SDK Manager to start (switched, completed, archived,
+    ///   gone): give up;
+    /// - the flag is off: give up, and leave it to the flag-off reconciler,
+    ///   which moves it to a terminal at its next idle moment;
+    /// - otherwise try again, `startAttempts` times in all, since some
+    ///   refusals clear in a moment (a runner still stopping, panes Crow
+    ///   couldn't read);
+    /// - then, while one of its runners may still be running (stopping, say),
+    ///   report it and leave the Manager where it is: a terminal on the same
+    ///   conversation would be a second agent;
+    /// - else move it to a terminal, so it stays usable.
+    func refusedStart(_ id: UUID, attempt: Int, runtime: any AgentRuntimeControl) -> RefusedStart {
+        guard let session = appState.sessions.first(where: { $0.id == id }), session.isManager,
+              session.agentRuntime == .sdk, session.status != .completed, session.status != .archived,
+              sdkSettings().enabled
+        else { return .giveUp }
+        if attempt < sdkTiming.startAttempts { return .retry }
+        return runtime.runnerInfo(session: id).state == .stopped ? .moveToTerminal : .report
+    }
+
+    private func reportRefusedStart(_ id: UUID, why: String) -> ManagerSDKLaunchOutcome {
+        let text = "The SDK runtime didn't start this Manager (\(why)), and its previous runner may still be "
+            + "running, so it stays on the SDK runtime. Send it a message to try again, or move it to a terminal "
+            + "with crow set-runtime --session \(id.uuidString) terminal."
+        CrowLog.info("[Manager] \(text)")
+        if let session = appState.sessions.first(where: { $0.id == id }) {
+            owner.onRuntimeSwitchProblem?(session, text)
+        }
+        return .failed(text)
     }
 
     /// Send the brief once, as the Manager's first message, and record that
@@ -256,7 +353,8 @@ extension ManagerSessionController {
     // MARK: - Restart and exit
 
     /// `crow restart-manager` for an SDK primary Manager: stop its runner and
-    /// start a new one, resuming the same conversation by id.
+    /// start a new one, resuming the same conversation by id. A runner that
+    /// won't stop is reported and left running: never a runtime change.
     func restartSDKManager() {
         let id = AppState.managerSessionID
         guard let runtime = owner.agentRuntime else { return }
@@ -264,7 +362,20 @@ extension ManagerSessionController {
         sdkLaunching.insert(id)
         CrowLog.info("[CrowTelemetry manager:restart] runtime=sdk")
         Task { @MainActor [weak self] in
-            try? await runtime.stop(session: id, reason: "stopped")
+            do {
+                try await runtime.stop(session: id, reason: "stopped")
+            } catch {
+                guard let self else { return }
+                self.sdkLaunching.remove(id)
+                let text = "Crow couldn't stop the Manager's SDK runner to restart it: \(error.localizedDescription). "
+                    + "It wasn't restarted; try again in a moment."
+                CrowLog.info("[Manager] \(text)")
+                if let session = self.appState.sessions.first(where: { $0.id == id }) {
+                    self.owner.onRuntimeSwitchProblem?(session, text)
+                }
+                self.sdkRunnerStatusChanged(id)
+                return
+            }
             guard let self else { return }
             self.sdkLaunching.remove(id)
             self.launchSDKManager(id, brief: nil)
@@ -346,6 +457,19 @@ extension SessionService {
     /// Whether the session is a Manager on the SDK runtime.
     public func isSDKManager(_ sessionID: UUID) -> Bool { manager.usesSDK(sessionID) }
 
+    /// crowd calls this once its SDK runtime supervisor has reattached the
+    /// runners a previous crowd left and recovery has run. SDK Managers start
+    /// then, never before.
+    public func markSDKRuntimeReady() { manager.markSDKRuntimeReady() }
+
+    /// The SDK runtime settings Managers read: a new Manager's runtime, and
+    /// whether SDK Managers start. Tests point it at a temp config, never the
+    /// live one (ADR 0012).
+    public var managerSDKSettings: @MainActor () -> SDKRuntimeSettings {
+        get { manager.sdkSettings }
+        set { manager.sdkSettings = newValue }
+    }
+
     /// Wait (bounded) for an SDK Manager's launch: what `create-manager`
     /// reports as `seeded`. Nil when no launch runs.
     public func awaitManagerLaunch(sessionID: UUID) async -> ManagerSDKLaunchOutcome? {
@@ -381,6 +505,13 @@ extension SessionService {
         }
         guard let runtime = agentRuntime else {
             throw AgentInputError.noRoute("This Crow process doesn't run the SDK runtime, so it can't reach \(session.name).")
+        }
+        // Until crowd has reattached the runners a previous crowd left, a
+        // start here could miss the one this Manager has. A caller that
+        // holds its input (auto-dispatch) tries again.
+        guard await manager.awaitSDKRuntimeReady(within: manager.sdkTiming.attachWait) else {
+            throw AgentInputError.noRoute(
+                "Crow is still reattaching SDK runners, so \(session.name) can't take input yet. Try again in a moment.")
         }
         if let launch = manager.sdkLaunches[sessionID] {
             _ = await launch.value

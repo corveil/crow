@@ -48,6 +48,13 @@ final class ManagerSessionController {
     /// SDK Managers being started or restarted: their runner's `stopped`
     /// on the way is not an exit.
     var sdkLaunching: Set<UUID> = []
+    /// Whether crowd's supervisor has reattached the runners a previous crowd
+    /// left, and restart recovery has run (`markSDKRuntimeReady`). No SDK
+    /// Manager's runner starts before that: a start could miss the runner
+    /// this Manager already has.
+    var sdkRuntimeReady = false
+    /// Launches waiting for ``sdkRuntimeReady``.
+    var sdkReadyWaiters: [CheckedContinuation<Void, Never>] = []
 
     // MARK: - Ensure / restart Manager
     public func ensureManagerSession(devRoot: String) {
@@ -128,9 +135,11 @@ final class ManagerSessionController {
         } else {
             armManagerExitMonitor()
         }
-        // Every SDK Manager's runner, the primary's and the extras': started,
-        // or reattached when a previous crowd left it running.
-        if owner.agentRuntime != nil { startSDKManagers() }
+        // Every SDK Manager's runner, the primary's and the extras': started
+        // once crowd has reattached the runners a previous crowd left (until
+        // then `markSDKRuntimeReady` starts them), so a runner still running
+        // is kept rather than doubled.
+        startSDKManagers()
     }
 
     /// Start the `TmuxBackend` poll that flips `appState.managerProcessExited`
@@ -225,6 +234,16 @@ final class ManagerSessionController {
                 telemetryPort: telemetryPort,
                 conversationID: session.harnessConversationID,
                 gatewayRoute: owner.codexGatewayRoute(for: session))
+        } else if let claude = resolved as? ClaudeCodeAgent {
+            // A Manager that ran on the SDK runtime comes back in the mode it
+            // ran in there (crow#1634), as a work session does.
+            cmd = claude.managerLaunchCommand(
+                sessionName: session.name,
+                remoteControlEnabled: appState.remoteControlEnabled,
+                autoPermissionMode: appState.managerAutoPermissionMode,
+                telemetryPort: telemetryPort,
+                conversationID: session.harnessConversationID,
+                permissionMode: Self.resumedPermissionMode(session))
         } else if let agent = resolved {
             cmd = agent.managerLaunchCommand(
                 sessionName: session.name,
@@ -242,7 +261,8 @@ final class ManagerSessionController {
                 + ClaudeLaunchArgs.argsSuffix(
                     remoteControl: appState.remoteControlEnabled,
                     sessionName: session.name,
-                    autoPermissionMode: appState.managerAutoPermissionMode
+                    autoPermissionMode: appState.managerAutoPermissionMode,
+                    permissionMode: Self.resumedPermissionMode(session)
                 )
             // CROW-402: prefix the command with the Manager's own gateway (a
             // tagged Manager's workspace's, or none; an untagged one's
@@ -717,6 +737,13 @@ final class ManagerSessionController {
     /// hand. Builds a Claude-style command keyed only on `sessionName` and
     /// the live remote-control / auto-permission state. New call sites
     /// should use `managerCommand(for:)` instead so the agent is honored.
+    /// The permission mode a Manager's terminal launch resumes in: the one
+    /// its conversation ran in on the SDK runtime, once it moved between
+    /// runtimes (`resumeByID`). Nil otherwise: the Manager auto setting.
+    static func resumedPermissionMode(_ session: Session) -> String? {
+        session.resumeByID ? session.agentPermissionMode : nil
+    }
+
     func managerCommand(sessionName: String) -> String {
         let stub = Session(name: sessionName, kind: .manager, agentKind: .claudeCode)
         return managerCommand(for: stub)

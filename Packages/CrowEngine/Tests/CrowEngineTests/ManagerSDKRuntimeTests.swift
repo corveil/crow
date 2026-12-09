@@ -51,9 +51,13 @@ struct ManagerSDKRuntimeTests {
 
     final class Opened { var ids: [UUID] = [] }
     final class Prepared { var calls: [(UUID, String)] = [] }
+    final class Problems { var texts: [String] = [] }
 
+    /// `ready: false` is crowd before its supervisor has reattached the
+    /// runners a previous crowd left (`markSDKRuntimeReady`).
     private func fixture(
-        enabled: Bool = true, byKind: [String: AgentRuntime] = ["manager": .sdk], withRuntime: Bool = true
+        enabled: Bool = true, byKind: [String: AgentRuntime] = ["manager": .sdk], withRuntime: Bool = true,
+        ready: Bool = true
     ) -> Fixture {
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("crow-1634-\(UUID().uuidString)")
@@ -82,7 +86,8 @@ struct ManagerSDKRuntimeTests {
         let settings = SDKRuntimeSettings(enabled: enabled, byKind: byKind)
         service.manager.sdkSettings = { settings }
         service.manager.sdkTiming = ManagerSDKTiming(
-            attachWait: 1, poll: .milliseconds(1), launchWait: 5, holdRetry: .zero)
+            attachWait: 1, poll: .milliseconds(1), launchWait: 5, holdRetry: .zero, startRetry: .zero)
+        if ready { service.markSDKRuntimeReady() }
         return Fixture(
             service: service, appState: appState, store: store, runtime: runtime, records: records,
             devRoot: devRoot, root: root, opened: opened, prepared: prepared)
@@ -183,6 +188,121 @@ struct ManagerSDKRuntimeTests {
         #expect(f.runtime.starts.count == 2)
         #expect(Set(f.runtime.starts) == [AppState.managerSessionID, extra.id])
         #expect(!f.runtime.starts.contains(done.id))
+    }
+
+    @Test func nothingStartsBeforeCrowdHasReattachedThePreviousRunners() async throws {
+        let f = fixture(ready: false)
+        defer { cleanUp(f) }
+        var extra = Session(name: "Manager 2", kind: .manager, agentKind: .claudeCode, agentRuntime: .sdk)
+        extra.harnessConversationID = "conv-extra"
+        f.appState.sessions = [extra]
+
+        f.service.ensureManagerSession(devRoot: f.devRoot)
+        let created = f.service.createManagerSession(name: "new", cwd: f.devRoot, agentKind: .claudeCode)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(f.runtime.starts.isEmpty, "a start now could miss a runner the previous crowd left")
+        // Input waits for the reattach too, and says so (a held dispatch retries).
+        await #expect(throws: AgentInputError.self) {
+            try await f.service.deliverToSDKManager(sessionID: extra.id, text: "hi", origin: .scratch)
+        }
+        #expect(f.runtime.starts.isEmpty)
+
+        f.service.markSDKRuntimeReady()
+        for id in [AppState.managerSessionID, extra.id, created] {
+            _ = await f.service.awaitManagerLaunch(sessionID: id)
+            #expect(f.runtime.runnerInfo(session: id).state == .running)
+        }
+        #expect(f.runtime.starts.count == 3, "each once: \(f.runtime.starts)")
+        #expect(Set(f.runtime.starts) == [AppState.managerSessionID, extra.id, created])
+        #expect(f.opened.ids.isEmpty)
+    }
+
+    @Test func withTheFlagOffNothingStartsAndTheManagerIsLeftToTheReconciler() async throws {
+        let f = fixture(enabled: false, ready: false)
+        defer { cleanUp(f) }
+        let extra = Session(name: "Manager 2", kind: .manager, agentKind: .claudeCode, agentRuntime: .sdk)
+        f.appState.sessions = [extra]
+
+        f.service.markSDKRuntimeReady()
+        #expect(f.runtime.starts.isEmpty)
+        // A launch the supervisor refuses for the flag changes nothing either:
+        // the flag-off reconciler moves it at its next idle moment.
+        f.runtime.startError = AgentRuntimeError.refused("The SDK runtime is off.")
+        let outcome = await f.service.manager.launchSDKManager(extra.id, brief: nil).value
+        #expect(outcome == .failed("The SDK runtime is off."))
+        #expect(f.runtime.starts == [extra.id], "never retried")
+        #expect(f.session(extra.id)?.agentRuntime == .sdk)
+        #expect(f.opened.ids.isEmpty)
+    }
+
+    @Test func aRefusalThatClearsIsTriedAgainAndTheManagerStaysOnTheSDK() async throws {
+        let f = fixture()
+        defer { cleanUp(f) }
+        f.runtime.startError = AgentRuntimeError.refused(
+            "The session's previous runner is still stopping. Try again in a moment.")
+        f.runtime.startErrorCount = 1
+        let id = f.service.createManagerSession(name: "triage", cwd: f.devRoot, agentKind: .claudeCode)
+
+        #expect(await f.service.awaitManagerLaunch(sessionID: id) == .running(seeded: nil))
+        #expect(f.runtime.starts == [id, id])
+        #expect(f.session(id)?.agentRuntime == .sdk)
+        #expect(f.opened.ids.isEmpty)
+    }
+
+    @Test func aRefusalThatOutlastsTheTriesWhileARunnerMayRunIsReportedNotMoved() async throws {
+        let f = fixture()
+        defer { cleanUp(f) }
+        let problems = Problems()
+        f.service.onRuntimeSwitchProblem = { _, text in problems.texts.append(text) }
+        f.runtime.attachOnStart = false
+        f.runtime.startError = AgentRuntimeError.refused(
+            "The session's previous runner is still stopping. Try again in a moment.")
+        let id = UUID()
+        f.runtime.detach(id, state: .stopping)
+        f.appState.sessions.append(Session(id: id, name: "slow", kind: .manager, agentKind: .claudeCode, agentRuntime: .sdk))
+
+        let outcome = await f.service.manager.launchSDKManager(id, brief: nil).value
+        guard case .failed(let why) = outcome else {
+            Issue.record("expected .failed, got \(outcome)")
+            return
+        }
+        #expect(why.contains("crow set-runtime --session \(id.uuidString) terminal"))
+        #expect(f.runtime.starts.count == 3, "tried startAttempts times")
+        #expect(f.session(id)?.agentRuntime == .sdk, "a terminal on its conversation would be a second agent")
+        #expect(f.opened.ids.isEmpty)
+        #expect(problems.texts == [why])
+    }
+
+    /// The whole policy, without opening a terminal (ADR 0012).
+    @Test func whatARefusedStartLeadsTo() {
+        let f = fixture()
+        defer { cleanUp(f) }
+        let id = UUID()
+        f.appState.sessions.append(Session(id: id, name: "m", kind: .manager, agentKind: .claudeCode, agentRuntime: .sdk))
+        let manager = f.service.manager
+        let attempts = manager.sdkTiming.startAttempts
+        let idx = try! #require(f.appState.sessions.firstIndex { $0.id == id })
+
+        #expect(manager.refusedStart(id, attempt: 1, runtime: f.runtime) == .retry)
+        #expect(manager.refusedStart(id, attempt: attempts - 1, runtime: f.runtime) == .retry)
+        // Outlasted the tries: with no runner of its own left, a terminal keeps it usable.
+        #expect(manager.refusedStart(id, attempt: attempts, runtime: f.runtime) == .moveToTerminal)
+        for state in [AgentRunnerState.starting, .running, .stopping, .reconnecting, .replacing] {
+            f.runtime.detach(id, state: state)
+            #expect(manager.refusedStart(id, attempt: attempts, runtime: f.runtime) == .report, "\(state)")
+        }
+        // Not an SDK Manager to start any more: nothing to do.
+        f.appState.sessions[idx].status = .completed
+        #expect(manager.refusedStart(id, attempt: 1, runtime: f.runtime) == .giveUp)
+        f.appState.sessions[idx].status = .active
+        f.appState.sessions[idx].agentRuntime = .terminal
+        #expect(manager.refusedStart(id, attempt: 1, runtime: f.runtime) == .giveUp)
+        #expect(manager.refusedStart(UUID(), attempt: 1, runtime: f.runtime) == .giveUp)
+
+        let off = fixture(enabled: false)
+        defer { cleanUp(off) }
+        off.appState.sessions.append(Session(id: id, name: "m", kind: .manager, agentKind: .claudeCode, agentRuntime: .sdk))
+        #expect(off.service.manager.refusedStart(id, attempt: 1, runtime: off.runtime) == .giveUp)
     }
 
     // MARK: - Folders, permission mode
@@ -324,6 +444,27 @@ struct ManagerSDKRuntimeTests {
         #expect(f.opened.ids.isEmpty)
     }
 
+    @Test func aRunnerThatWontStopIsReportedAndNotRestarted() async throws {
+        let f = fixture()
+        defer { cleanUp(f) }
+        let problems = Problems()
+        f.service.onRuntimeSwitchProblem = { _, text in problems.texts.append(text) }
+        f.service.ensureManagerSession(devRoot: f.devRoot)
+        let id = AppState.managerSessionID
+        _ = await f.service.awaitManagerLaunch(sessionID: id)
+
+        f.runtime.stopError = AgentRuntimeError.unavailable("The runner didn't answer in time.")
+        f.service.restartManager(devRoot: f.devRoot)
+        for _ in 0..<200 where problems.texts.isEmpty { await Task.yield() }
+
+        #expect(f.runtime.stops.map(\.session) == [id])
+        #expect(f.runtime.starts == [id], "no second runner while the first may still run")
+        #expect(problems.texts.only?.contains("wasn't restarted") == true)
+        #expect(f.session(id)?.agentRuntime == .sdk)
+        #expect(f.appState.managerProcessExited == false, "its runner still runs")
+        #expect(f.service.manager.sdkLaunching.isEmpty)
+    }
+
     @Test func theExitedFlagFollowsThePrimarysRunner() async throws {
         let f = fixture()
         defer { cleanUp(f) }
@@ -428,6 +569,31 @@ struct ManagerSDKRuntimeTests {
         // Auto mode, as ADR 0004 keeps it; never bypass.
         #expect(command.contains("--permission-mode auto"))
         #expect(!command.contains("dangerously"))
+    }
+
+    @Test func flippingBackKeepsTheModeTheManagerRanInNeverBypass() throws {
+        AgentRegistry.shared.register(ClaudeCodeAgent())
+        let f = fixture()
+        defer { cleanUp(f) }
+        var session = Session(name: "Manager 2", kind: .manager, agentKind: .claudeCode, agentRuntime: .terminal)
+        session.harnessConversationID = "11111111-2222-3333-4444-555555555555"
+        session.resumeByID = true
+        session.agentPermissionMode = "plan"
+        f.appState.sessions.append(session)
+        let cwd = try #require(f.service.managerRuntimeCwd(session))
+        func command(_ s: Session) -> String { f.service.manager.managerCommand(for: s, cwd: cwd, devRoot: f.devRoot) }
+
+        // The mode the operator picked in the SDK view, as a work session keeps it (crow#1624).
+        #expect(command(session).contains("--permission-mode plan"))
+        #expect(!command(session).contains("--permission-mode auto"))
+        // Never bypassed permissions: anything off the list is the Manager auto setting.
+        session.agentPermissionMode = "bypassPermissions"
+        #expect(command(session).contains("--permission-mode auto"))
+        #expect(!command(session).contains("bypass"))
+        // A Manager that never left its terminal has no stored mode to keep.
+        session.agentPermissionMode = "plan"
+        session.resumeByID = false
+        #expect(command(session).contains("--permission-mode auto"))
     }
 
     @Test func renamingAnSDKManagerTypesNothing() async throws {

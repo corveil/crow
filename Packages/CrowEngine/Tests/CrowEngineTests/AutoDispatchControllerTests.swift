@@ -314,6 +314,22 @@ struct AutoDispatchControllerTests {
         #expect(f.recorder.sent.isEmpty)
     }
 
+    /// A held delivery forgets itself once its line lands: crowd runs for
+    /// days, and the list must not grow with every dispatch.
+    @Test func aDeliveredHoldIsForgotten() async {
+        let inbox = RuntimeInbox()
+        inbox.failures = [AgentInputError.runnerDetached(name: "Manager")]
+        let f = fixture(idleMinutes: 10, inbox: inbox, configure: onSDK)
+        f.controller.enqueue(request(1))
+        f.controller.enqueue(request(2))
+        await f.controller.waitUntilDrained()
+        #expect(f.controller.heldCount > 0)
+        for _ in 0..<500 where f.controller.heldCount > 0 { await Task.yield() }
+
+        #expect(f.controller.heldCount == 0)
+        #expect(inbox.taken.count == 2)
+    }
+
     @Test func eachLineIsItsOwnQueuedTurn() async {
         let inbox = RuntimeInbox()
         let f = fixture(idleMinutes: 10, inbox: inbox, configure: onSDK)

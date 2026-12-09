@@ -133,8 +133,11 @@ public final class AutoDispatchController {
     private var draining = false
     /// Resumed when a drain finishes; see ``waitUntilDrained()``.
     private var drainWaiters: [CheckedContinuation<Void, Never>] = []
-    /// Lines held for SDK Managers that couldn't take them yet.
-    private var held: [Task<Void, Never>] = []
+    /// Lines held for SDK Managers that couldn't take them yet. Each entry
+    /// removes itself once its lines are delivered or dropped.
+    private var held: [UUID: Task<Void, Never>] = [:]
+    /// How many held deliveries are still running. Tests only.
+    var heldCount: Int { held.count }
 
     public init(
         appState: AppState,
@@ -172,10 +175,9 @@ public final class AutoDispatchController {
 
     /// Wait until every held line is delivered or dropped. Tests only.
     func waitUntilDelivered() async {
-        while !held.isEmpty {
-            let tasks = held
-            held = []
-            for task in tasks { await task.value }
+        while let (key, task) = held.first {
+            await task.value
+            held[key] = nil
         }
     }
 
@@ -297,7 +299,12 @@ public final class AutoDispatchController {
         let urls = batch.map(\.url)
         if io.deliverToRuntime != nil, appState.sessions.first(where: { $0.id == sessionID })?.agentRuntime == .sdk {
             let lines = batch.map { ($0.url, launchCommand([$0.url], $0.explore)) }
-            held.append(Task { @MainActor [weak self] in await self?.deliverHeld(lines, to: sessionID) })
+            // Main-actor work: the entry is in place before the task can run.
+            let key = UUID()
+            held[key] = Task { @MainActor [weak self] in
+                await self?.deliverHeld(lines, to: sessionID)
+                self?.held[key] = nil
+            }
             return Dispatch(requests: batch, target: target, sessionID: sessionID)
         }
         guard let terminal = terminal(for: sessionID) else {
