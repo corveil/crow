@@ -156,6 +156,8 @@ console.log('CROW-1035: switching to a Claude (alt-buffer) session is in-place:'
   check('select-window went out on the live socket', selectWindowCount(sock) === 1);
   check('in-place agent switch asks for the replay (crowd skips it for an alt-buffer pane)',
     selectWindowPayloads(sock)[0].replay === undefined);
+  check('#1678: the in-place select asks crowd to repaint, since the buffer was just cleared',
+    selectWindowPayloads(sock)[0].repaint === true);
   check('attachedWindow tracks the new window', T.attachedWindow === claude.window);
   fireTimersAt(T.SCROLLBACK_HEAL_MS);
   check('alt-buffer agent does not self-heal-recapture', selectWindowCount(sock) === 1);
@@ -183,6 +185,12 @@ console.log('\nplain shell tabs still take the #673 full reload:');
   check('reload opened a new WebSocket', sockets.length === socketsBefore + 1);
   check('old socket handlers were detached (reload path)', sock.closed === true || T.termWs !== sock);
   check('attachedWindow tracks the shell window', T.attachedWindow === shell.window);
+  const fresh = sockets[sockets.length - 1];
+  fresh.fireOpen();
+  const onOpen = selectWindowPayloads(fresh);
+  check('the fresh attach selects the shell window', onOpen.length === 1 && onOpen[0].window === shell.window);
+  check('#1678: and asks for no repaint (the attach paints it; a redraw on top would paint twice)',
+    onOpen[0] && onOpen[0].repaint === undefined);
 }
 
 console.log('\nre-clicking the already-attached window is a no-op:');

@@ -1251,6 +1251,7 @@ function selectWindow(win, opts) {
   if (termWs && termWs.readyState === WebSocket.OPEN) {
     const msg = { type: 'select-window', window: win };
     if (opts && opts.replay === false) msg.replay = false;
+    if (opts && opts.repaint) msg.repaint = true;
     termWs.send(JSON.stringify(msg));
   }
 }
@@ -1574,7 +1575,15 @@ function switchAgentWindow(win) {
   // (it trimmed the blank row under the agent's footer). The frame now keeps
   // every row and restores tmux's cursor, so the replayed screen and the live
   // redraw agree. crowd still skips the capture for a pane in the alt buffer.
-  selectWindow(win);
+  //
+  // #1678: `repaint`, because the buffer was just cleared. tmux redraws a
+  // client only when its window changes, and the socket can already be on
+  // `win`. Coming back from an SDK session does that: showNoTerminalPane
+  // detached without a select, so the socket stayed on the window you left,
+  // and an idle alt-buffer agent stayed blank until Reload. With the flag,
+  // crowd redraws when the window didn't change and leaves a real switch to
+  // tmux's own redraw.
+  selectWindow(win, { repaint: true });
   // CROW-1091: run the SAME sizing step the reload/connect attach runs, which
   // this in-place path had skipped. `reloadTerminal`/onopen call `applyTermFit()`
   // on attach — and `fitAddon.fit()` re-syncs xterm's scroll area, which is what

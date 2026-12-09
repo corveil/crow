@@ -86,6 +86,9 @@ let package = Package(
                 .product(name: "CrowCodex", package: "CrowCodex"),
                 .product(name: "CrowEngine", package: "CrowEngine"),
                 .product(name: "CrowProvider", package: "CrowProvider"),
+                // A real tmux view with a PTY client attached, for the
+                // select-window repaint tests (#1678).
+                .product(name: "CrowTerminal", package: "CrowTerminal"),
             ]
         ),
     ]
