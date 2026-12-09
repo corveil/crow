@@ -108,7 +108,10 @@ struct RuntimeSwitchControllerTests {
         private var calls: [String] = []
         let log: Log
         /// Runs inside `start`, before it returns: what the world looked like.
-        var onStart: (@Sendable () -> Void)?
+        var onStart: (@Sendable () async -> Void)?
+        /// Runs inside `status`, before it answers: work that slips into the
+        /// switch's await.
+        var onStatus: (@Sendable () async -> Void)?
 
         init(log: Log) { self.log = log }
 
@@ -126,7 +129,7 @@ struct RuntimeSwitchControllerTests {
 
         func start(session: UUID) async throws -> AgentRunnerInfo {
             record("start")
-            onStart?()
+            await onStart?()
             if let failure = lock.withLock({ startFailure }) { throw failure }
             set(turnState: "idle")
             return runnerInfo(session: session)
@@ -152,6 +155,7 @@ struct RuntimeSwitchControllerTests {
         }
         func status(session: UUID) async -> AgentRunnerInfo {
             record("status")
+            await onStatus?()
             return runnerInfo(session: session)
         }
         nonisolated func runnerInfo(session: UUID) -> AgentRunnerInfo { lock.withLock { info } }
@@ -517,6 +521,61 @@ struct RuntimeSwitchControllerTests {
         #expect(f.log.all == ["destroy Claude Code", "start", "open"])
     }
 
+    /// A switch that doesn't happen leaves the session's permission
+    /// behaviour as it was. The runner stores the SDK's work default (`plan`)
+    /// as it spawns; a terminal session that had no mode gets none back, so
+    /// its relaunch still follows the global auto toggle.
+    @Test func aFailedSwitchKeepsATerminalSessionsPermissionMode() async throws {
+        let f = fixture(runtime: .terminal, mode: nil)
+        defer { cleanUp(f) }
+        addTerminals(f)
+        let appState = f.appState
+        let store = f.store
+        let id = f.session.id
+        f.runtime.onStart = {
+            await MainActor.run {
+                appState.sessions[0].agentPermissionMode = "plan"
+                store.mutate { data in
+                    if let i = data.sessions.firstIndex(where: { $0.id == id }) {
+                        data.sessions[i].agentPermissionMode = "plan"
+                    }
+                }
+            }
+        }
+        f.runtime.failStart("no node")
+
+        await #expect(throws: RuntimeSwitchError.startFailed("no node")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.agentPermissionMode == nil)
+        #expect(f.stored?.agentPermissionMode == nil)
+        #expect(f.current.resumeByID)
+        let plain = try #require(ClaudeCodeAgent().autoLaunchCommand(
+            session: f.current, worktreePath: "/wt", remoteControlEnabled: false,
+            autoPermissionMode: false, telemetryPort: nil))
+        #expect(plain.contains("--resume 'conv-1'"))
+        #expect(!plain.contains("--permission-mode"))
+        let auto = try #require(ClaudeCodeAgent().autoLaunchCommand(
+            session: f.current, worktreePath: "/wt", remoteControlEnabled: false,
+            autoPermissionMode: true, telemetryPort: nil))
+        #expect(auto.contains("--resume 'conv-1' --permission-mode auto"))
+    }
+
+    @Test func aFailedSwitchKeepsAStoredPermissionMode() async throws {
+        let f = fixture(runtime: .terminal, mode: "acceptEdits")
+        defer { cleanUp(f) }
+        addTerminals(f)
+        let appState = f.appState
+        f.runtime.onStart = { await MainActor.run { appState.sessions[0].agentPermissionMode = "plan" } }
+        f.runtime.failStart("no node")
+        await #expect(throws: RuntimeSwitchError.startFailed("no node")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        #expect(f.current.agentPermissionMode == "acceptEdits")
+        #expect(f.stored?.agentPermissionMode == "acceptEdits")
+    }
+
     @Test func aRunnerThatFailsAndNoTerminalSaysToRelaunch() async throws {
         let f = fixture(runtime: .terminal)
         defer { cleanUp(f) }
@@ -643,6 +702,30 @@ struct RuntimeSwitchControllerTests {
             try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
         }
         #expect(f.current.agentRuntime == .sdk)
+    }
+
+    /// The refusals run again after the mid-turn check's await: whatever
+    /// changed meanwhile is refused cleanly, before anything stops.
+    @Test func whatChangesDuringTheMidTurnCheckIsRefusedBeforeAnythingStops() async throws {
+        let lost = fixture(runtime: .sdk)
+        defer { cleanUp(lost) }
+        let lostState = lost.appState
+        lost.runtime.onStatus = { await MainActor.run { lostState.sessions[0].harnessConversationID = nil } }
+        await #expect(throws: RuntimeSwitchError.noConversation(name: "switchy")) {
+            try await lost.service.setRuntime(sessionID: lost.session.id, to: .terminal)
+        }
+        #expect(lost.runtime.recorded == ["status"])
+        #expect(lost.current.agentRuntime == .sdk)
+        #expect(lost.managed.isEmpty)
+
+        let handedOff = fixture(runtime: .sdk)
+        defer { cleanUp(handedOff) }
+        let handedOffState = handedOff.appState
+        handedOff.runtime.onStatus = { await MainActor.run { handedOffState.sessions[0].agentKind = .cursor } }
+        await #expect(throws: RuntimeSwitchError.notClaude(name: "switchy", agent: "cursor")) {
+            try await handedOff.service.setRuntime(sessionID: handedOff.session.id, to: .terminal)
+        }
+        #expect(handedOff.runtime.recorded == ["status"])
     }
 
     @Test func theMidTurnRefusalNamesForceForTheWebRetry() {

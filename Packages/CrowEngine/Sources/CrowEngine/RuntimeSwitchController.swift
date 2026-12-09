@@ -181,15 +181,18 @@ final class RuntimeSwitchController {
         guard switching.insert(sessionID).inserted else { throw RuntimeSwitchError.inProgress(name: session.name) }
         defer { switching.remove(sessionID) }
 
-        let conversation = try checkSwitch(session, to: target)
+        _ = try checkSwitch(session, to: target)
         let busy = await midTurn(session)
         if let busy, !force { throw RuntimeSwitchError.midTurn(name: session.name, why: busy) }
-        // The await above let other work run: start from the session as it is now.
+        // The await above let other work run (the flag may have turned off,
+        // the session closed or lost its conversation): start from the
+        // session as it is now, and refuse it again if it no longer passes.
         guard let current = self.session(sessionID) else { throw RuntimeSwitchError.sessionNotFound }
         guard current.agentRuntime != target else {
             return RuntimeSwitchResult(
                 sessionID: sessionID, runtime: target, conversationID: current.harnessConversationID, changed: false)
         }
+        let conversation = try checkSwitch(current, to: target)
         let result: RuntimeSwitchResult
         switch target {
         case .terminal:
@@ -284,23 +287,41 @@ final class RuntimeSwitchController {
         }
     }
 
+    /// The permission mode a session lands on the terminal with.
+    enum TerminalPermissionMode: Equatable {
+        /// The mode the conversation ran in on the SDK, or the work default
+        /// when none is stored (a session coming off the SDK).
+        case conversation
+        /// Exactly this, nil included: what a terminal session had before a
+        /// switch to the SDK that didn't happen. The runner may have stored a
+        /// mode before it failed; it doesn't stick.
+        case restore(String?)
+    }
+
     /// The terminal half every SDK-to-terminal path shares (the switch, its
     /// rollback, `handoff-agent` and the crash-loop fallback): the terminal
-    /// runtime, resume by id, the permission mode the conversation ran in,
-    /// fresh hook state, and a managed terminal whose launch
-    /// (`ClaudeCodeAgent.autoLaunchCommand`) resumes the conversation by id.
-    /// Returns the terminal's id, nil when `openTerminal` is false.
+    /// runtime, resume by id, the permission mode, fresh hook state, and a
+    /// managed terminal whose launch (`ClaudeCodeAgent.autoLaunchCommand`)
+    /// resumes the conversation by id. Returns the terminal's id, nil when
+    /// `openTerminal` is false.
     @discardableResult
-    func finishOnTerminal(_ id: UUID, openTerminal: Bool) throws -> UUID? {
+    func finishOnTerminal(
+        _ id: UUID, openTerminal: Bool, permissionMode: TerminalPermissionMode = .conversation
+    ) throws -> UUID? {
         guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else {
             throw RuntimeSwitchError.sessionNotFound
         }
         var session = appState.sessions[idx]
         session.agentRuntime = .terminal
         session.resumeByID = true
-        if session.agentPermissionMode == nil {
-            session.agentPermissionMode = AgentRuntimePermissionMode.initial(
-                for: session.kind, coderViewAutoPermissionMode: appState.coderViewAutoPermissionMode)
+        switch permissionMode {
+        case .conversation:
+            if session.agentPermissionMode == nil {
+                session.agentPermissionMode = AgentRuntimePermissionMode.initial(
+                    for: session.kind, coderViewAutoPermissionMode: appState.coderViewAutoPermissionMode)
+            }
+        case .restore(let mode):
+            session.agentPermissionMode = mode
         }
         session.updatedAt = ports.now()
         appState.sessions[idx] = session
@@ -344,6 +365,9 @@ final class RuntimeSwitchController {
     private func terminalToSDK(_ session: Session, conversationID: String) async throws -> RuntimeSwitchResult {
         guard let runtime = owner.agentRuntime else { throw RuntimeSwitchError.runtimeUnavailable }
         let id = session.id
+        // A failed start puts the session back as it ran: nil means the
+        // terminal's own mode logic (the global auto toggle) still applies.
+        let modeBefore = session.agentPermissionMode
         // What runs in the agent panes, read before the windows close.
         var watched: [(pid: Int32, started: UInt64)] = []
         for terminal in appState.terminals(for: id) where terminal.isManaged {
@@ -352,7 +376,7 @@ final class RuntimeSwitchController {
                 if let started = ports.processes.startTime(pid) { watched.append((pid, started)) }
             }
         }
-        tearDownManagedTerminals(id)
+        owner.tearDownManagedAgentTerminals(id, destroy: ports.destroyTerminal)
         await waitForExit(watched, session: id)
 
         guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else {
@@ -371,7 +395,7 @@ final class RuntimeSwitchController {
             let why = error.localizedDescription
             CrowLog.info("[RuntimeSwitch] session \(id.uuidString): the SDK runtime didn't start (\(why)); back to the terminal")
             do {
-                try finishOnTerminal(id, openTerminal: true)
+                try finishOnTerminal(id, openTerminal: true, permissionMode: .restore(modeBefore))
             } catch RuntimeSwitchError.terminalUnavailable(_, let terminalWhy) {
                 throw RuntimeSwitchError.terminalUnavailable(
                     sessionID: id, why: "The SDK runtime didn't start: \(why) \(terminalWhy)")
@@ -379,30 +403,6 @@ final class RuntimeSwitchController {
             throw RuntimeSwitchError.startFailed(why)
         }
         return RuntimeSwitchResult(sessionID: id, runtime: .sdk, conversationID: conversationID, changed: true)
-    }
-
-    /// Close the managed agent terminals and keep the Shell tabs, as the
-    /// handoff does.
-    private func tearDownManagedTerminals(_ id: UUID) {
-        let existing = appState.terminals(for: id)
-        let managed = existing.filter(\.isManaged)
-        guard !managed.isEmpty else { return }
-        let unmanaged = existing.filter { !$0.isManaged }
-        for terminal in managed {
-            appState.terminalReadiness.removeValue(forKey: terminal.id)
-            appState.autoLaunchTerminals.remove(terminal.id)
-            appState.pendingLaunchCommands.removeValue(forKey: terminal.id)
-            appState.remoteControlActiveTerminals.remove(terminal.id)
-            appState.agentExitedTerminals.removeValue(forKey: terminal.id)
-            ports.destroyTerminal(terminal)
-        }
-        appState.terminals[id] = unmanaged
-        if let active = appState.activeTerminalID[id], managed.contains(where: { $0.id == active }) {
-            appState.activeTerminalID[id] = unmanaged.first?.id
-        }
-        store.mutate { data in
-            data.terminals.removeAll { $0.sessionID == id && $0.isManaged }
-        }
     }
 
     /// Wait for the processes that ran in the closed panes to exit, up to

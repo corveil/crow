@@ -559,6 +559,27 @@ struct AgentHandoffSDKSessionTests {
         #expect(f.appState.pendingLaunchCommands[terminalID] == "true\n")
     }
 
+    /// The handoff and the runtime switch close agent terminals through one
+    /// helper: the old terminal's agent-exited mark goes with it, and the
+    /// Shell tab stays.
+    @Test func theHandoffTearsDownThroughTheSharedHelper() async throws {
+        let f = fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let old = SessionTerminal(sessionID: f.session.id, name: "Claude Code", cwd: "/wt", isManaged: true)
+        let shell = SessionTerminal(sessionID: f.session.id, name: "Shell", cwd: "/wt", isManaged: false)
+        f.appState.terminals[f.session.id] = [old, shell]
+        f.appState.activeTerminalID[f.session.id] = old.id
+        f.appState.markAgentExited(terminalID: old.id, notify: false)
+        f.appState.remoteControlActiveTerminals.insert(old.id)
+
+        let terminalID = try await f.service.handoffAgent(sessionID: f.session.id, to: Self.stubKind)
+
+        #expect(f.appState.agentExitedTerminals[old.id] == nil)
+        #expect(!f.appState.remoteControlActiveTerminals.contains(old.id))
+        #expect(f.appState.terminals(for: f.session.id).map(\.id) == [shell.id, terminalID])
+        #expect(f.appState.activeTerminalID[f.session.id] == terminalID)
+    }
+
     @Test func aRunnerThatWontStopAbortsTheHandoff() async throws {
         let f = fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }

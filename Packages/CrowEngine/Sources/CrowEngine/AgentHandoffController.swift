@@ -247,19 +247,7 @@ final class AgentHandoffController {
         }
 
         // Tear down managed agent terminals only — keep unmanaged Shell tabs.
-        let existing = appState.terminals(for: sessionID)
-        let managed = existing.filter(\.isManaged)
-        let unmanaged = existing.filter { !$0.isManaged }
-        for terminal in managed {
-            appState.terminalReadiness.removeValue(forKey: terminal.id)
-            appState.autoLaunchTerminals.remove(terminal.id)
-            appState.pendingLaunchCommands.removeValue(forKey: terminal.id)
-            appState.remoteControlActiveTerminals.remove(terminal.id)
-            TerminalRouter.destroy(terminal)
-        }
-        store.mutate { data in
-            data.terminals.removeAll { $0.sessionID == sessionID && $0.isManaged }
-        }
+        let unmanaged = owner.tearDownManagedAgentTerminals(sessionID)
         // The old agent is gone: drop its activity, notification and
         // SessionStart, and mark the new launch pending, so `agent_state`
         // never reports the prior agent's `working` / `waiting_permission`
@@ -294,6 +282,37 @@ final class AgentHandoffController {
 // MARK: - SessionService facades (CROW-1113)
 
 extension SessionService {
+    /// Close a session's managed agent terminals and keep its Shell tabs:
+    /// their readiness, pending launch, remote-control and agent-exited state
+    /// go with them, and an active tab that was one of them moves to the
+    /// first Shell tab. Shared by the handoff and the runtime switch
+    /// (crow#1624), so the two can't drift. Returns the Shell tabs left.
+    @discardableResult
+    func tearDownManagedAgentTerminals(
+        _ sessionID: UUID, destroy: (SessionTerminal) -> Void = { TerminalRouter.destroy($0) }
+    ) -> [SessionTerminal] {
+        let existing = appState.terminals(for: sessionID)
+        let managed = existing.filter(\.isManaged)
+        let unmanaged = existing.filter { !$0.isManaged }
+        guard !managed.isEmpty else { return unmanaged }
+        for terminal in managed {
+            appState.terminalReadiness.removeValue(forKey: terminal.id)
+            appState.autoLaunchTerminals.remove(terminal.id)
+            appState.pendingLaunchCommands.removeValue(forKey: terminal.id)
+            appState.remoteControlActiveTerminals.remove(terminal.id)
+            appState.agentExitedTerminals.removeValue(forKey: terminal.id)
+            destroy(terminal)
+        }
+        appState.terminals[sessionID] = unmanaged
+        if let active = appState.activeTerminalID[sessionID], managed.contains(where: { $0.id == active }) {
+            appState.activeTerminalID[sessionID] = unmanaged.first?.id
+        }
+        store.mutate { data in
+            data.terminals.removeAll { $0.sessionID == sessionID && $0.isManaged }
+        }
+        return unmanaged
+    }
+
     @MainActor
     @discardableResult
     public func handoffAgent(
