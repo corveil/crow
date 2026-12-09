@@ -1236,6 +1236,53 @@ Notes:
 - **Signing in and out** has no `crow` verb: run Claude Code's own `claude auth login` / `claude auth logout` (with the account's `CLAUDE_CONFIG_DIR`), or use Settings → Integrations → **Claude Code**, which runs those same commands for you, from the desktop or a phone. Over RPC: `claude-auth-login-start {account, method: claudeai|console|sso, callback: server|client}` → `{flow_id, url, accepts_code}`, `claude-auth-login-code {flow_id, code}`, `claude-auth-login-cancel {flow_id}`, `claude-auth-logout {account}`; each flow end pushes a `claude-auth-changed` notification.
 - Settings → About shows the same result in its **Agent SDK runtime** group; **Recheck** is `--refresh`.
 
+### `crow agent-events`
+
+An SDK session's runtime events, read from `crowd`'s event store by cursor ([#1620](https://github.com/corveil/crow/issues/1620)). Read-only. Prints `get-agent-events`.
+
+```bash
+crow agent-events --session 3f2a9c1e-7b4d-4e8a-9f61-2c5d8e0b7a14
+crow agent-events --session 3f2a9c1e-7b4d-4e8a-9f61-2c5d8e0b7a14 --after 120 --limit 50 | jq '.events[] | {session_seq, type}'
+crow agent-events --session 3f2a9c1e-7b4d-4e8a-9f61-2c5d8e0b7a14 --after 120 | jq '{high_water, has_more, snapshot_required}'
+```
+
+| Flag        | Required | Description                                                   |
+| ----------- | -------- | ------------------------------------------------------------- |
+| `--session` | yes      | Session UUID                                                  |
+| `--after`   | no       | Print events after this `session_seq` (default 0)             |
+| `--limit`   | no       | Print at most this many events, 1 to 1000 (default 100)       |
+
+```json
+{
+  "session_id": "3F2A9C1E-7B4D-4E8A-9F61-2C5D8E0B7A14",
+  "events": [
+    {
+      "v": 1,
+      "session_id": "3F2A9C1E-7B4D-4E8A-9F61-2C5D8E0B7A14",
+      "runner_seq": 58,
+      "seq": 9312,
+      "session_seq": 121,
+      "at": "2026-12-08T19:30:00.000Z",
+      "type": "turn.started",
+      "payload": { "turn_id": "t-7", "status": "running" }
+    }
+  ],
+  "high_water": 121,
+  "pruned_through": 0,
+  "snapshot_required": false,
+  "has_more": false
+}
+```
+
+Notes:
+
+- **Oldest first**, those whose `session_seq` is above `--after`, up to `--limit` and about 1 MiB. `high_water` is the session's newest `session_seq`; `has_more` says more follow. To read on, pass the last event's `session_seq` as `--after`.
+- **Pruned cursors.** The store keeps a day of events, and at least each session's newest 2,000. A cursor older than `pruned_through` gets `snapshot_required: true` and no events; read on from `pruned_through`, or take the session's current state from the `get-agent-snapshot` RPC.
+- Only sessions that run, or ran, on the SDK runtime have events; any other session is refused.
+- **Browsers follow the same stream live** over the `/rpc` WebSocket: `agent-events-subscribe {session_id, after_session_seq?}` answers `{mode: "replay"|"snapshot", high_water, events | snapshot}`, then pushes `agent-event` and `agent-text-delta` frames until `agent-events-unsubscribe` or the socket closes, or an `agent-events-reset {session_id, reason}` asks the client to subscribe again. Those two methods have no `crow` verb, because the stream belongs to one WebSocket connection; over the Unix socket or `POST /rpc` they return an error naming `get-agent-events`.
+- **`get-agent-snapshot {session_id, before_ordinal?, limit?}`** returns the session's status row, its open requests and its newest items, kept under 1 MiB, with `has_more_before` and the `before_ordinal` to page older items from.
+- **An item larger than one 1 MiB frame** (a tool call near the 1 MiB input cap) can't go out live: its subscriber gets a `too_large` reset, and the snapshot that follows leaves it out (`has_more_before`). `get-agent-snapshot` with that `before_ordinal` returns it on its own.
+
 ---
 
 ## Corveil CLI Commands

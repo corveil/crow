@@ -1,0 +1,170 @@
+import CrowCore
+import CrowIPC
+import CrowPersistence
+import Foundation
+
+/// An SDK session's events, for any transport (crow#1620).
+///
+/// - `get-agent-events` — read. Events after `after_session_seq` (default 0),
+///   up to `limit` (default 100, at most 1,000) and about 1 MiB, with
+///   `high_water` and `pruned_through`. A cursor older than `pruned_through`
+///   gets `snapshot_required: true` and no events. `crow agent-events`.
+/// - `get-agent-snapshot` — read. The status row, the open requests and the
+///   newest items before `before_ordinal` (up to `limit`, default 200), with
+///   `has_more_before` and the `before_ordinal` to page from next.
+/// - `agent-events-subscribe` / `agent-events-unsubscribe` — the browser's
+///   live stream. Handled by `RPCWebSocketHandler` before the dispatcher,
+///   because they bind to the calling connection; over the Unix socket and
+///   `POST /rpc`, which can't push, they answer with an error naming
+///   `get-agent-events`.
+///
+/// Both reads refuse a session that never ran on the SDK runtime. Always
+/// registered so the parity ledger doesn't depend on wiring; a crowd without
+/// the event store answers with an application error.
+func makeAgentEventsHandlers(
+    store: AgentEventStore?,
+    appState: AppState
+) -> [String: CommandRouter.Handler] {
+    [
+        "get-agent-events": { params in
+            try await mapRPCError {
+                let (store, session) = try await AgentEventsRPC.open(params, store: store, appState: appState)
+                let after = try AgentEventsRPC.int(params, "after_session_seq", default: 0, range: 0...Int.max)
+                let limit = try AgentEventsRPC.int(params, "limit", default: 100, range: 1...1_000)
+                let page = try await store.events(session: session, after: Int64(after), limit: limit)
+                return AgentEventsRPC.pageJSON(session: session, page: page)
+            }
+        },
+        "get-agent-snapshot": { params in
+            try await mapRPCError {
+                let (store, session) = try await AgentEventsRPC.open(params, store: store, appState: appState)
+                let limit = try AgentEventsRPC.int(params, "limit", default: 200, range: 1...1_000)
+                var before: Int64?
+                if let raw = params["before_ordinal"], raw != .null {
+                    guard let value = raw.intValue, value > 0 else {
+                        throw DaemonRPCError.invalidParams("before_ordinal must be an item ordinal (1 or more)")
+                    }
+                    before = Int64(value)
+                }
+                let snapshot = try await store.snapshot(
+                    session: session, itemLimit: limit, beforeOrdinal: before, maxBytes: AgentEventsRPC.frameBytes)
+                var result = AgentEventsRPC.fit(snapshot, frameBytes: AgentEventsRPC.frameBytes, keepOne: true)
+                result["session_id"] = .string(session.uuidString)
+                result["high_water"] = .int(Int(snapshot.snapshotSessionSeq))
+                return result
+            }
+        },
+        "agent-events-subscribe": { _ in
+            throw DaemonRPCError.applicationError(AgentEventHub.needsWebSocket(AgentEventHub.subscribeMethod))
+        },
+        "agent-events-unsubscribe": { _ in
+            throw DaemonRPCError.applicationError(AgentEventHub.needsWebSocket(AgentEventHub.unsubscribeMethod))
+        },
+    ]
+}
+
+enum AgentEventsRPC {
+    static let storeClosed =
+        "The agent event store isn't open in this crowd. It opens at startup when the SDK runtime is on."
+
+    /// The WebSocket frame ceiling a snapshot is fitted to.
+    static let frameBytes = CrowDaemon.maxWebSocketFrameSize
+
+    /// The store and the session, once the session may be read.
+    static func open(
+        _ params: [String: JSONValue], store: AgentEventStore?, appState: AppState
+    ) async throws -> (AgentEventStore, UUID) {
+        guard let raw = params["session_id"]?.stringValue, let session = UUID(uuidString: raw) else {
+            throw DaemonRPCError.invalidParams("session_id must be a session UUID")
+        }
+        guard let store else { throw DaemonRPCError.applicationError(storeClosed) }
+        try await authorize(session, store: store, appState: appState)
+        return (store, session)
+    }
+
+    /// Throws unless `session` runs on the SDK runtime, or did: a session
+    /// that fell back to the terminal keeps its events.
+    static func authorize(_ session: UUID, store: AgentEventStore, appState: AppState) async throws {
+        let found = await MainActor.run { appState.sessions.first { $0.id == session }.map { ($0.name, $0.agentRuntime) } }
+        guard let (name, runtime) = found else {
+            throw DaemonRPCError.invalidParams("No session \(session.uuidString).")
+        }
+        if runtime == .sdk { return }
+        if try await store.streamMarks(session: session).highWater > 0 { return }
+        throw DaemonRPCError.applicationError(
+            "Session \(name) has never run on the SDK runtime, so it has no agent events.")
+    }
+
+    static func int(_ params: [String: JSONValue], _ key: String, default value: Int, range: ClosedRange<Int>) throws -> Int {
+        guard let raw = params[key], raw != .null else { return value }
+        guard let int = raw.intValue, range.contains(int) else {
+            throw DaemonRPCError.invalidParams(
+                "\(key) must be a whole number" + (range.upperBound == Int.max
+                    ? " of \(range.lowerBound) or more" : " from \(range.lowerBound) to \(range.upperBound)"))
+        }
+        return int
+    }
+
+    /// A page of events as `get-agent-events` and a replay carry it.
+    static func pageJSON(session: UUID, page: AgentEventPage) -> [String: JSONValue] {
+        [
+            "session_id": .string(session.uuidString),
+            "events": .array(page.events.map(json)),
+            "high_water": .int(Int(page.highWater)),
+            "pruned_through": .int(Int(page.prunedThrough)),
+            "snapshot_required": .bool(page.snapshotRequired),
+            "has_more": .bool(page.hasMore),
+        ]
+    }
+
+    /// A snapshot as JSON, its oldest items dropped until it encodes within
+    /// `frameBytes` (`has_more_before` then says older items exist). With
+    /// `keepOne` the newest item stays even when it alone is larger, so a
+    /// page always moves on. `before_ordinal` is where the next older page
+    /// starts.
+    static func fit(_ snapshot: AgentSessionSnapshot, frameBytes: Int, keepOne: Bool) -> [String: JSONValue] {
+        let items = snapshot.items.map(json)
+        let sizes = items.map { encodedSize($0) + 1 }
+        var shape: [String: JSONValue] = [
+            "status": snapshot.status.map(json) ?? .null,
+            "open_requests": .array(snapshot.openRequests.map(json)),
+            "items": .array([]),
+            "turns": .array(snapshot.turns.map(json)),
+            "has_more_before": .bool(snapshot.hasMoreBefore),
+            "before_ordinal": .null,
+            "snapshot_session_seq": .int(Int(snapshot.snapshotSessionSeq)),
+            "pruned_through": .int(Int(snapshot.prunedThrough)),
+        ]
+        // The envelope around the snapshot: the response and subscribe fields.
+        let overhead = encodedSize(.object(shape)) + 512
+        var first = 0
+        var total = overhead + sizes.reduce(0, +)
+        while first < items.count, total > frameBytes, !(keepOne && first == items.count - 1) {
+            total -= sizes[first]
+            first += 1
+        }
+        let kept = Array(snapshot.items[first...])
+        let keptIDs = Set(kept.map(\.item.turnID))
+        shape["items"] = .array(Array(items[first...]))
+        shape["turns"] = .array(snapshot.turns.filter { keptIDs.contains($0.turnID) }.map(json))
+        let hasMore = snapshot.hasMoreBefore || first > 0
+        shape["has_more_before"] = .bool(hasMore)
+        if hasMore {
+            // From the oldest item kept, or past every item dropped.
+            let next = kept.first?.ordinal ?? ((snapshot.items.last?.ordinal ?? 0) + 1)
+            shape["before_ordinal"] = .int(Int(next))
+        }
+        return shape
+    }
+
+    /// Any contract value as JSON.
+    static func json<T: Encodable>(_ value: T) -> JSONValue {
+        guard let data = try? JSONEncoder().encode(value),
+              let decoded = try? JSONDecoder().decode(JSONValue.self, from: data) else { return .null }
+        return decoded
+    }
+
+    private static func encodedSize(_ value: JSONValue) -> Int {
+        (try? JSONEncoder().encode(value))?.count ?? 0
+    }
+}

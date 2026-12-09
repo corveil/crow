@@ -15,9 +15,10 @@ import Foundation
 /// A runner is `node agent-runner.mjs` in its own session (setsid), so it
 /// outlives crowd: a crowd restart or upgrade only closes the connection, and
 /// the next crowd reconnects (`bootstrap`). While no crowd is connected the
-/// turn goes on and the runner journals its events; crowd stores each event
-/// in the sink before it acks it, and on reconnect asks for everything after
-/// the last one the sink stored.
+/// turn goes on and the runner journals its events. crowd hands each event to
+/// the sink, which commits them in batches, and acks an event only once the
+/// sink reports it committed (crow#1620). On reconnect it asks for everything
+/// after the last one the sink stored.
 ///
 /// Calls for one session run in the order they were made. Engine code reaches
 /// this through `AgentRuntimeControl`.
@@ -102,15 +103,23 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var welcome: RunnerWelcome?
         var welcomeEpoch = -1
         var welcomeWaiters: [(epoch: Int, continuation: CheckedContinuation<RunnerWelcome?, Never>)] = []
-        /// The highest `runner_seq` whose store started, and whose store returned.
+        /// The highest `runner_seq` whose hand-over to the sink started, and
+        /// whose hand-over returned. The sink keeps what it was handed until
+        /// it is committed, so a resend at or below `stored` is skipped.
         var reserved = 0
         var stored = 0
-        /// Woken whenever a store finishes, stored or failed.
+        /// The highest `runner_seq` the sink reported committed: what crowd
+        /// acks.
+        var committed = 0
+        /// The connection the last ack went out on, and what it covered.
+        var ackEpoch = -1
+        var ackSent = 0
+        /// Woken whenever a hand-over finishes.
         var storeWaiters: [CheckedContinuation<Void, Never>] = []
-        /// A connection whose store failed: the rest of its events are
+        /// A connection on which a commit failed: the rest of its events are
         /// dropped unacked, and the runner resends them after a reconnect.
         var failedEpoch = -1
-        /// Stores failed in a row; reconnects back off by it, so a sink that
+        /// Commits failed in a row; reconnects back off by it, so a sink that
         /// keeps failing isn't retried ten times a second.
         var storeFailures = 0
         /// Which `reconnect` owns `reconnecting`, so a finished one never
@@ -234,6 +243,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         self.crowdVersion = crowdVersion
         self.log = log
         self.now = now
+        sink.setCommitHandler { [weak self] commit in await self?.committed(commit) }
     }
 
     // MARK: - AgentRuntimeControl
@@ -765,17 +775,20 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     /// Say hello, with the last event the sink stored, and wait for the welcome.
     private func greet(_ slot: Slot, epoch: Int, timeout: Duration) async -> RunnerWelcome? {
         let stored = await sink.lastStoredSeq(session: slot.session, runnerID: slot.record.runnerID)
-        slot.stored = max(slot.stored, stored)
+        slot.committed = max(slot.committed, stored)
+        slot.stored = max(slot.stored, slot.committed)
         slot.reserved = max(slot.reserved, slot.stored)
         guard slot.epoch == epoch, let connection = slot.connection else { return nil }
         do {
             try connection.send([
                 "type": .string("hello"), "protocol": .int(Self.runnerProtocols.upperBound),
-                "crowd_version": .string(crowdVersion), "ack_through": .int(slot.stored),
+                "crowd_version": .string(crowdVersion), "ack_through": .int(slot.committed),
             ])
         } catch {
             return nil
         }
+        slot.ackEpoch = epoch
+        slot.ackSent = slot.committed
         if slot.welcomeEpoch == epoch, let welcome = slot.welcome { return welcome }
         let id = slot.session
         let token = slot.token
@@ -817,6 +830,13 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             // Commands sent before the connection dropped: the runner answers
             // a repeated id with its first answer.
             for pending in slot.pending.values { try? slot.connection?.send(pending.frame) }
+            // A commit that landed since the hello, and anything the sink
+            // still holds from the last connection (a commit that failed).
+            sendAck(slot)
+            if slot.stored > slot.committed {
+                let id = slot.session
+                Task { [sink] in try? await sink.flush(session: id) }
+            }
             publish(slot)
         case "event":
             guard slot.failedEpoch != epoch else { return }
@@ -836,41 +856,54 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
     }
 
+    /// Hand one event to the sink, in order. It is acked once the sink
+    /// reports it committed (`committed`).
     private func storeEvent(_ slot: Slot, _ frame: [String: JSONValue], epoch: Int) async {
         guard let seq = frame["runner_seq"]?.intValue, let eventID = frame["event_id"]?.stringValue,
               let event = frame["event"] else { return }
-        // The last connection may still be storing this one. Wait for it, so
-        // stores stay in order and no ack covers an event not yet stored.
+        // The last connection may still be handing this one over. Wait for
+        // it, so hand-overs stay in order and none is made twice.
         while seq > slot.stored, seq <= slot.reserved {
             await withCheckedContinuation { slot.storeWaiters.append($0) }
         }
-        if seq > slot.reserved {
-            slot.reserved = seq
-            do {
-                try await sink.store(AgentRuntimeStoredEvent(
-                    sessionID: slot.session, eventID: eventID, runnerID: slot.record.runnerID, runnerSeq: seq, event: event))
-            } catch {
-                // Nothing past `stored` is acked. Reconnecting makes the
-                // runner resend from there.
-                slot.reserved = slot.stored
-                slot.storeFailures += 1
-                wakeStoreWaiters(slot)
-                log("agent runner for \(slot.session.uuidString): event \(eventID) wasn't stored "
-                    + "(\(error.localizedDescription)); reconnecting to get it again")
-                if slot.epoch == epoch {
-                    slot.failedEpoch = epoch
-                    slot.connection?.close()
-                }
-                return
-            }
-            slot.stored = max(slot.stored, seq)
-            slot.storeFailures = 0
-            wakeStoreWaiters(slot)
-            await observe(slot, event)
+        guard seq > slot.reserved else { return }
+        slot.reserved = seq
+        await sink.submit(AgentRuntimeStoredEvent(
+            sessionID: slot.session, eventID: eventID, runnerID: slot.record.runnerID, runnerSeq: seq, event: event))
+        slot.stored = max(slot.stored, seq)
+        wakeStoreWaiters(slot)
+        await observe(slot, event)
+    }
+
+    /// The sink committed a batch, or failed to (crow#1620). A commit acks
+    /// the runner through the last event it stored. A failure acks nothing
+    /// more on this connection: crowd reconnects, backing off by the failures
+    /// in a row, and the runner resends from the last stored event while the
+    /// sink commits what it holds again.
+    private func committed(_ commit: AgentRuntimeCommit) {
+        guard let slot = slots[commit.sessionID] else { return }
+        if let why = commit.error {
+            slot.storeFailures += 1
+            guard slot.connection != nil, slot.failedEpoch != slot.epoch else { return }
+            log("agent runner for \(slot.session.uuidString): events weren't stored (\(why)); "
+                + "reconnecting to get them again")
+            slot.failedEpoch = slot.epoch
+            slot.connection?.close()
+            return
         }
-        if slot.epoch == epoch, slot.failedEpoch != epoch {
-            try? slot.connection?.send(["type": .string("ack"), "through": .int(slot.stored)])
-        }
+        guard let through = commit.ackThrough[slot.record.runnerID] else { return }
+        slot.storeFailures = 0
+        slot.committed = max(slot.committed, through)
+        sendAck(slot)
+    }
+
+    /// Ack what the sink committed, on the current connection once the
+    /// runner has welcomed it.
+    private func sendAck(_ slot: Slot) {
+        guard slot.greeted, slot.ackEpoch == slot.epoch, slot.failedEpoch != slot.epoch,
+              slot.committed > slot.ackSent else { return }
+        slot.ackSent = slot.committed
+        try? slot.connection?.send(["type": .string("ack"), "through": .int(slot.committed)])
     }
 
     private func wakeStoreWaiters(_ slot: Slot) {
@@ -1172,7 +1205,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         failPending(slot, "The SDK runtime exited.")
         resumeWelcomeWaiters(slot, epoch: nil)
 
-        // A store the last connection started finishes first.
+        // A hand-over the last connection started finishes first. The drain
+        // starts after what the sink was handed, and commits it too.
         while slot.reserved > slot.stored {
             await withCheckedContinuation { slot.storeWaiters.append($0) }
         }
@@ -1217,24 +1251,18 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     }
 
     /// Store a dead runner's unacked events (`runnerID` nil: a journal with
-    /// no record, whose event ids name their runner). False when the sink
+    /// no record, whose event ids name their runner), and commit them with
+    /// everything the sink holds for the session. False when that commit
     /// failed: the journal must then be kept.
     @discardableResult
     private func drainJournal(_ id: UUID, runnerID: String?, after: Int, slot: Slot? = nil) async -> Bool {
         let journal = directory.readJournal(id)
         var count = 0
-        defer { if count > 0 { log("agent runner for \(id.uuidString): stored \(count) event(s) from its journal") } }
         for entry in journal.entries where entry.runnerSeq > after {
             let runner = runnerID ?? String(entry.eventID.split(separator: ":").first ?? "")
             if runnerID == nil, entry.runnerSeq <= (await sink.lastStoredSeq(session: id, runnerID: runner)) { continue }
-            do {
-                try await sink.store(AgentRuntimeStoredEvent(
-                    sessionID: id, eventID: entry.eventID, runnerID: runner, runnerSeq: entry.runnerSeq, event: entry.event))
-            } catch {
-                log("WARNING: agent runner for \(id.uuidString): its journal wasn't stored "
-                    + "(\(error.localizedDescription)); keeping it for the next try")
-                return false
-            }
+            await sink.submit(AgentRuntimeStoredEvent(
+                sessionID: id, eventID: entry.eventID, runnerID: runner, runnerSeq: entry.runnerSeq, event: entry.event))
             if let slot {
                 slot.reserved = max(slot.reserved, entry.runnerSeq)
                 slot.stored = max(slot.stored, entry.runnerSeq)
@@ -1242,6 +1270,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             }
             count += 1
         }
+        do {
+            try await sink.flush(session: id)
+        } catch {
+            log("WARNING: agent runner for \(id.uuidString): its journal wasn't stored "
+                + "(\(error.localizedDescription)); keeping it for the next try")
+            return false
+        }
+        if count > 0 { log("agent runner for \(id.uuidString): stored \(count) event(s) from its journal") }
         return true
     }
 

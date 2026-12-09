@@ -130,7 +130,10 @@ import Testing
 
         var id: UUID { session.id }
 
-        func recovery(runtime: FakeRuntime? = nil) -> AgentRuntimeRecovery {
+        func recovery(
+            runtime: FakeRuntime? = nil,
+            published: @escaping @Sendable (UUID, [AgentStoredEvent]) async -> Void = { _, _ in }
+        ) -> AgentRuntimeRecovery {
             let world = world
             let clock = clock
             return AgentRuntimeRecovery(
@@ -139,7 +142,8 @@ import Testing
                     session: { world.session($0) },
                     flagEnabled: { world.flag },
                     continueAfterRestart: { world.continueAfterRestart },
-                    now: { clock.now }))
+                    now: { clock.now }),
+                published: published)
         }
 
         var at: String { Policy.timestamp(clock.now) }
@@ -321,6 +325,35 @@ import Testing
         await f.recovery().runnerExited(session: f.id)
         #expect(try await f.highWater() == mark)
         #expect(f.runtime.starts.count == 1)
+    }
+
+    @Test("what recovery stores is handed on, in session_seq order, so a browser following the session sees it live")
+    func recoveryPublishesWhatItStores() async throws {
+        let f = try Fixture()
+        _ = try await f.startTurn()
+        let mark = try await f.highWater()
+        final class Published: @unchecked Sendable {
+            private let lock = NSLock()
+            private var batches: [(UUID, [Int64])] = []
+            func add(_ session: UUID, _ events: [AgentStoredEvent]) {
+                lock.withLock { batches.append((session, events.compactMap(\.event.sessionSeq))) }
+            }
+            var all: [(UUID, [Int64])] { lock.withLock { batches } }
+        }
+        let published = Published()
+        await f.recovery(published: { published.add($0, $1) }).runnerExited(session: f.id)
+
+        let seqs = published.all.flatMap(\.1)
+        #expect(published.all.allSatisfy { $0.0 == f.id })
+        #expect(!seqs.isEmpty)
+        // Everything recovery wrote, once each, with no gap.
+        #expect(seqs == Array((mark + 1)...(try await f.highWater())))
+
+        // A second pass writes nothing, so hands nothing on.
+        let before = published.all.count
+        f.runtime.set(f.id, .stopped)
+        await f.recovery(published: { published.add($0, $1) }).recoverAll()
+        #expect(published.all.count == before)
     }
 
     @Test("the settlement batch is written in one transaction, in the contract's order")

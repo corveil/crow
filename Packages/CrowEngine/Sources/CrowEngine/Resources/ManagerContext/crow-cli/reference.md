@@ -115,6 +115,8 @@ crow agents set [--default <kind>] [--work|--review|--job|--manager <kind>] [--c
                                                         → patch; echoes the same subtree plus {"saved":true}; live within ~1 board poll
 crow agents runtime-status [--refresh]                  → {"bundle":{present,protocol,sdk_version,claude_code_version,node_min,problem},"node":{found,version,ok,warning,problem},"claude":{…},"ready":…}
 crow agents auth-status [--refresh]                     → {"accounts":[{account,name,default,workspaces,signed_in,method,label,email,usage,signing_in,problem,…}],"claude_found":…,"checked_at":…}
+crow agent-events --session <uuid> [--after N] [--limit N]
+                                                        → {"session_id":…,"events":[…],"high_water":…,"pruned_through":…,"snapshot_required":…,"has_more":…}
 ```
 
 - `sdk_runtime` is the experimental SDK runtime flag, off by default: `--sdk-runtime` is the global opt-in, `--work-runtime` the runtime new coding sessions get while it is on. `effective` is `terminal` for every role while it is off. Only `work` can run on the SDK in this release. Sessions report theirs as `agent_runtime` on `list-sessions` / `get-session`, and an SDK session's detached runner as `agent_runner` (`state`, `pid`, `connected`, …; null for terminal sessions).
@@ -125,6 +127,7 @@ crow agents auth-status [--refresh]                     → {"accounts":[{accoun
 - `--clear <role>` **removes** the override key, never writes a null — one null would make the whole `config.json` undecodable. Repeat per role; `--clear X` with `--X <kind>` is rejected.
 - `auth-status` lists the Claude accounts SDK sessions run as (#1616): `default` plus one per distinct workspace `sessionEnv.CLAUDE_CONFIG_DIR`, named after workspaces. `label` reads like "Claude Max Subscription", "Claude API Key" or "Gateway (<host>)". Cached a minute; `--refresh` rechecks. Sign in or out with `claude auth login` / `logout`, or Settings → Integrations → Claude Code (works from a phone).
 - `runtime-status` says whether this host can run the Agent SDK runtime (#1615): the bundle crowd ships, Node ≥ 18.14.0 and Claude Code (older than `bundle.claude_code_version` is a `warning`, not a failure). Cached from startup and config reloads; `--refresh` rechecks (up to 20 s). Versions only, never paths.
+- `agent-events` reads an SDK session's runtime events from crowd's store (#1620), oldest first after `--after` (default 0), up to `--limit` (default 100, max 1000). Read on by passing the last `session_seq` as `--after`. A cursor older than `pruned_through` gets `snapshot_required: true` and no events. Refused for sessions that never ran on the SDK. Browsers follow the same stream live over `/rpc` (`agent-events-subscribe`, WebSocket only).
 - If `effective` names a kind that isn't available, the CLI warns on stderr — that role's sessions will not launch.
 
 ## Corveil CLI

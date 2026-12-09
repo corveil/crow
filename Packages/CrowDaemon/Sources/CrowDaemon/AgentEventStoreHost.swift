@@ -8,8 +8,9 @@ import Foundation
 /// that never turned the runtime on gets no file. The store prunes at startup
 /// and every 10 minutes, and drops the rows of sessions that are gone from
 /// `store.json`. crowd closes it before it exits or re-execs, as it does the
-/// telemetry database. Nothing writes to it yet: the runner's events are
-/// wired in by #1620.
+/// telemetry database. The runners' events reach it through
+/// `StoreAgentRuntimeEventSink`, and the browsers that follow a session read
+/// it through `AgentEventHub` (#1620).
 final class AgentEventStoreHost: Sendable {
     let store: AgentEventStore
     private let maintenance: Task<Void, Never>
