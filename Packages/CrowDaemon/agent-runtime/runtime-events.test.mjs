@@ -7,7 +7,7 @@ import { readdirSync } from 'node:fs';
 import {
   CONTRACT_VERSION, CLAUDE_CAPABILITIES, COALESCE_MS, MAX_BUFFERED_FRAMES, MAX_BUFFERED_PARENTS,
   capToolInput, capOutputText, classifyResult, normalizeTurnUsage, toolKind, requestKind, ids, utf8Prefix, oneLine,
-  structuredToolResult, MAX_TOOL_RESULT_BYTES,
+  structuredToolResult, commandResultRepeats, MAX_TOOL_RESULT_BYTES,
 } from './runtime-events.mjs';
 import { PROTOCOL_VERSION } from './bridge.mjs';
 import {
@@ -408,6 +408,60 @@ test('a structured result over its cap is cut like an input and flagged', async 
   assert.ok(stdout.startsWith(item.result.stdout) && item.result.stdout.length < stdout.length);
   assert.ok(Buffer.byteLength(JSON.stringify(item.result)) <= 200);
   assert.equal(item.output_truncated, undefined, 'the text result has its own cap');
+});
+
+test('a result flags what its hunks can\'t say: held for review, or no diff (crow#1628)', () => {
+  const patch = [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-a', '+b'] }];
+  const hunks = [{ old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, lines: ['-a', '+b'] }];
+  // Held for review instead of written: the hunks are the proposal.
+  assert.deepEqual(structuredToolResult('Edit', { filePath: '/w/a', structuredPatch: patch, originalFile: 'a\n', staged: true }),
+    { type: 'file_change', change: 'update', file_path: '/w/a', hunks, staged: true });
+  assert.equal('staged' in structuredToolResult('Edit', { filePath: '/w/a', structuredPatch: patch, staged: false }), false);
+  // An Edit always changes something: no hunks means the diff wasn't made.
+  assert.equal(structuredToolResult('Edit', { filePath: '/w/a', structuredPatch: [], originalFile: 'a\n' }).diff_unavailable, true);
+  assert.equal(structuredToolResult('MultiEdit', { filePath: '/w/a', structuredPatch: [{ bogus: 1 }] }).diff_unavailable, true);
+  // A Write over a file too large to include, or whose diff timed out.
+  assert.equal(structuredToolResult('Write', { type: 'update', filePath: '/w/a', content: 'b\n', structuredPatch: [], originalFile: null })
+    .diff_unavailable, true);
+  assert.equal(structuredToolResult('Write', { type: 'update', filePath: '/w/a', content: 'b\n', structuredPatch: [], originalFile: 'a\n' })
+    .diff_unavailable, true);
+  // A Write that changed nothing, and a created file, have no hunks and no flag.
+  assert.deepEqual(structuredToolResult('Write', { type: 'update', filePath: '/w/a', content: 'a\n', structuredPatch: [], originalFile: 'a\n' }),
+    { type: 'file_change', change: 'update', file_path: '/w/a', hunks: [] });
+  assert.deepEqual(structuredToolResult('Write', { type: 'create', filePath: '/w/a', content: 'a\n', structuredPatch: [], originalFile: null }),
+    { type: 'file_change', change: 'create', file_path: '/w/a', hunks: [] });
+  assert.equal('diff_unavailable' in structuredToolResult('Edit', { filePath: '/w/a', structuredPatch: patch }), false);
+});
+
+test('a command\'s image data reads [image], and a result that repeats its text isn\'t kept (crow#1628)', async () => {
+  const data = 'data:image/png;base64,' + 'A'.repeat(4000);
+  assert.deepEqual(structuredToolResult('Bash', { stdout: data, stderr: 'note', interrupted: false, isImage: true }),
+    { type: 'command', stdout: '[image]', stderr: 'note', interrupted: false });
+  assert.equal(commandResultRepeats({ type: 'command', stdout: '\nfile\n\n', stderr: '', interrupted: false }, 'file'), true);
+  assert.equal(commandResultRepeats({ type: 'command', stdout: '  indented\n', stderr: '', interrupted: false }, 'indented'), false);
+  assert.equal(commandResultRepeats({ type: 'command', stdout: 'a', stderr: 'b', interrupted: false }, 'a\nb'), false);
+  assert.equal(commandResultRepeats({ type: 'command', stdout: 'a', stderr: '', interrupted: true }, 'a'), false);
+  assert.equal(commandResultRepeats({ type: 'file_change', hunks: [] }, ''), false);
+
+  const runner = createRunner();
+  await startTurn(runner);
+  const call = async (id, input, content, result) => {
+    await runner.fake.push(sdk.assistant(`msg_${id}`, [sdk.toolUse(id, 'Bash', input)]));
+    await runner.fake.push(sdk.toolResult(id, content, { tool_use_result: result }));
+  };
+  await call('img', { command: 'cat a.png' }, [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }],
+    { stdout: data, stderr: '', interrupted: false, isImage: true });
+  await call('ls', { command: 'ls' }, 'a\nb', { stdout: 'a\nb\n', stderr: '', interrupted: false });
+  await call('warn', { command: 'make' }, 'a\nwarn', { stdout: 'a', stderr: 'warn', interrupted: false });
+  assertValid(runner.events);
+  const done = new Map(payloads(runner.events, 'item.upserted')
+    .filter((p) => p.kind === 'tool_call' && p.status !== 'running')
+    .map((p) => [p.item_id.slice('item:claude:'.length), p]));
+  assert.equal(done.get('img').output_text, '[image]');
+  assert.equal('result' in done.get('img'), false, 'the image result only repeats [image]');
+  assert.ok(!JSON.stringify(runner.events).includes('A'.repeat(100)), 'no image data is kept');
+  assert.equal('result' in done.get('ls'), false, 'stdout alone repeats the text');
+  assert.deepEqual(done.get('warn').result, { type: 'command', stdout: 'a', stderr: 'warn', interrupted: false });
 });
 
 test('structuredToolResult ignores what it does not know', () => {

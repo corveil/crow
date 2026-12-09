@@ -183,10 +183,13 @@ function agentResultHunk(h) {
 const agentDiffCache = new WeakMap();
 
 // A file change's diff: { path, change: create | update | write, hunks,
-// added, removed, from: result | input, cut }. From the structured result
-// when the call has one; else worked out here from the input (a declined or
-// failed call, or a harness that reports none). null when there's nothing to
-// show.
+// added, removed, from: result | input, cut, held, unavailable }. From the
+// structured result when the call has one; else worked out here from the
+// input (a declined or failed call, a harness that reports none, or a result
+// whose hunks don't describe the change). `held`: the change was held for
+// review instead of written, so the hunks are a proposal. `unavailable`: there
+// is no diff to show (an update whose old text isn't known). null when
+// there's nothing to show.
 function agentFileDiff(item) {
   if (!item || typeof item !== 'object') return null;
   if (agentDiffCache.has(item)) return agentDiffCache.get(item);
@@ -199,15 +202,22 @@ function agentBuildFileDiff(item) {
   const input = agentInput(item);
   const name = item.tool_name;
   const r = item.result && typeof item.result === 'object' ? item.result : null;
+  const fileResult = r && r.type === 'file_change' && Array.isArray(r.hunks) ? r : null;
   let path = agentStr(input.file_path) || agentStr(input.notebook_path);
   let change = name === 'Write' ? 'write' : 'update';
+  const held = !!fileResult && fileResult.staged === true;
+  if (fileResult) {
+    path = agentStr(fileResult.file_path) || path;
+    change = fileResult.change === 'create' ? 'create' : 'update';
+  }
+  // No diff to show, though the result says the file changed.
+  const unavailable = () => ({ path, change, hunks: [], added: 0, removed: 0, from: 'result', cut: false, held,
+    unavailable: true });
   let hunks = null;
   let from = 'input';
-  if (r && r.type === 'file_change' && Array.isArray(r.hunks)) {
+  if (fileResult && fileResult.diff_unavailable !== true) {
     from = 'result';
-    path = agentStr(r.file_path) || path;
-    change = r.change === 'create' ? 'create' : 'update';
-    hunks = r.hunks.filter((h) => h && typeof h === 'object').map(agentResultHunk);
+    hunks = fileResult.hunks.filter((h) => h && typeof h === 'object').map(agentResultHunk);
     // A created file's text is the input's content: a patch from /dev/null.
     if (!hunks.length && change === 'create' && typeof input.content === 'string') {
       const lines = agentLines(input.content);
@@ -221,16 +231,23 @@ function agentBuildFileDiff(item) {
     hunks = [agentComputedHunk(agentStr(r.old_source), after, 'cell')];
   } else if (item.input_truncated) {
     // Cut strings aren't the whole edit: diffing them would invent a change.
-    return { path, change, hunks: [], added: 0, removed: 0, from, cut: true };
+    return { path, change, hunks: [], added: 0, removed: 0, from, cut: true, held, unavailable: false };
   } else if (name === 'Edit') {
-    if (typeof input.old_string !== 'string' && typeof input.new_string !== 'string') return null;
+    // The result's hunks, when it has some, place the edit in the file; else
+    // its strings are the change.
+    if (typeof input.old_string !== 'string' && typeof input.new_string !== 'string') {
+      return fileResult ? unavailable() : null;
+    }
     hunks = [agentComputedHunk(input.old_string, input.new_string, 'edit')];
   } else if (name === 'MultiEdit') {
     const edits = Array.isArray(input.edits) ? input.edits.filter((e) => e && typeof e === 'object') : [];
-    if (!edits.length) return null;
+    if (!edits.length) return fileResult ? unavailable() : null;
     hunks = edits.map((e, i) => agentComputedHunk(e.old_string, e.new_string,
       edits.length > 1 ? 'edit ' + (i + 1) + ' of ' + edits.length : 'edit'));
   } else if (name === 'Write') {
+    // A result means the file existed and its old text isn't known: the
+    // content alone isn't the change.
+    if (fileResult) return unavailable();
     if (typeof input.content !== 'string') return null;
     hunks = [agentComputedHunk('', input.content, 'content')];
   } else if (name === 'NotebookEdit') {
@@ -247,7 +264,8 @@ function agentBuildFileDiff(item) {
       else if (l[0] === '-') removed += 1;
     }
   }
-  return { path, change, hunks, added, removed, from, cut: from === 'result' && item.result_truncated === true };
+  return { path, change, hunks, added, removed, from, cut: from === 'result' && item.result_truncated === true, held,
+    unavailable: false };
 }
 
 // "+3 −1" (only the sides that aren't zero, or "+0" when both are).
@@ -452,8 +470,12 @@ agentToolRenderers.file_change = {
     const verbs = diff && diff.change === 'create' ? ['Creating', 'Created', 'Create']
       : diff && diff.change === 'write' ? ['Writing', 'Wrote', 'Write']
         : ['Editing', 'Edited', 'Edit'];
-    const parts = [agentVerb(item, verbs[0], verbs[1], verbs[2]), { code: agentRelPath(path, ctx && ctx.root) || 'a file' }];
-    if (diff && !diff.cut && agentTypedState(item) === 'done') parts.push(agentDiffStatNode(diff.added, diff.removed));
+    // A held change wasn't made: the base verb, and the chip says why.
+    const verb = diff && diff.held ? verbs[2] : agentVerb(item, verbs[0], verbs[1], verbs[2]);
+    const parts = [verb, { code: agentRelPath(path, ctx && ctx.root) || 'a file' }];
+    if (diff && !diff.cut && !diff.held && !diff.unavailable && agentTypedState(item) === 'done') {
+      parts.push(agentDiffStatNode(diff.added, diff.removed));
+    }
     return parts;
   },
   body(item, ctx) {
@@ -463,14 +485,18 @@ agentToolRenderers.file_change = {
     if (state !== 'done' && state !== 'in_progress' && item.output_text) {
       frag.appendChild(agentOutputNode(item.output_text, ctx, { error: state === 'failed', part: 'error' }));
     }
-    if (diff && diff.cut && !diff.hunks.length) {
+    if (diff && diff.unavailable) {
+      frag.appendChild(el('div', 'agent-call-note', diff.held ? 'Held for review: the file is unchanged.'
+        : 'No diff: the file was too large to diff, or the diff timed out.'));
+    } else if (diff && diff.cut && !diff.hunks.length) {
       frag.appendChild(el('div', 'agent-call-note', 'The change was too large to keep whole, so there is no diff.'));
     } else if (diff && diff.hunks.length) {
-      if (diff.from === 'input' && state !== 'done') frag.appendChild(el('div', 'agent-call-note', 'Proposed change'));
+      if (diff.held) frag.appendChild(el('div', 'agent-call-note', 'Proposed change. The file is unchanged.'));
+      else if (diff.from === 'input' && state !== 'done') frag.appendChild(el('div', 'agent-call-note', 'Proposed change'));
       frag.appendChild(agentDiffNode(diff, ctx));
       if (diff.cut) frag.appendChild(el('div', 'agent-call-note', 'Diff cut short'));
     } else if (state === 'done') {
-      frag.appendChild(el('div', 'agent-call-note', 'No changes'));
+      frag.appendChild(el('div', 'agent-call-note', diff && diff.held ? 'Held for review: the file is unchanged.' : 'No changes'));
     }
     return frag;
   },
@@ -661,6 +687,10 @@ function agentTypedChip(item, kind) {
     return chip;
   }
   if (state === 'stopped') return el('span', 'agent-chip agent-chip-stopped', 'Stopped');
+  if (state === 'done' && kind === 'file_change') {
+    const diff = agentFileDiff(item);
+    if (diff && diff.held) return el('span', 'agent-chip agent-chip-held', 'Held for review');
+  }
   return agentStateChip(item);
 }
 
@@ -721,7 +751,8 @@ function agentGroupDiffStat(items) {
   for (const item of items || []) {
     if (agentTypedToolKind(item) !== 'file_change' || agentTypedState(item) !== 'done') continue;
     const diff = agentFileDiff(item);
-    if (!diff || diff.cut) continue;
+    // Only changes that were made, and whose counts are known.
+    if (!diff || diff.cut || diff.held || diff.unavailable) continue;
     any = true;
     added += diff.added;
     removed += diff.removed;

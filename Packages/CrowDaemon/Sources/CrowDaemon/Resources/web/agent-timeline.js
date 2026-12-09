@@ -249,12 +249,15 @@ function agentToolAction(item) {
   const kind = item && item.tool_kind;
   const file = (verbs, path) => Object.assign({ object: agentBaseName(path) || 'a file', file: path || null }, verbs);
   const EDIT = { key: 'edit', present: 'Editing', past: 'Edited', base: 'Edit' };
+  // Held for review instead of written (the result's `staged`).
+  const HELD = { key: 'held', present: 'Editing', past: 'Held an edit to', base: 'Edit' };
   const READ = { key: 'read', present: 'Reading', past: 'Read', base: 'Read' };
+  const held = !!item && !!item.result && item.result.type === 'file_change' && item.result.staged === true;
   switch (name) {
     case 'Bash':
       return { key: 'command', present: 'Running', past: 'Ran', base: 'Run',
         object: agentProgramName(input.command) || 'a command' };
-    case 'Edit': case 'Write': case 'MultiEdit': return file(EDIT, input.file_path);
+    case 'Edit': case 'Write': case 'MultiEdit': return file(held ? HELD : EDIT, input.file_path);
     case 'NotebookEdit': return file(EDIT, input.notebook_path);
     case 'Read': return file(READ, input.file_path);
     case 'Grep': case 'Glob':
@@ -348,6 +351,7 @@ function agentGroupSummary(items) {
     switch (e.key) {
       case 'command': return 'ran ' + agentPlural(e.count, 'command', 'commands');
       case 'edit': return 'edited ' + agentPlural(files, 'file', 'files');
+      case 'held': return 'held ' + agentPlural(e.count, 'edit', 'edits') + ' for review';
       case 'read': return 'read ' + agentPlural(files, 'file', 'files');
       case 'search': return e.count === 1 ? 'searched once' : 'searched ' + e.count + ' times';
       case 'web': return 'made ' + agentPlural(e.count, 'web lookup', 'web lookups');

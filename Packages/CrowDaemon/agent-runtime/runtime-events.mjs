@@ -190,18 +190,29 @@ export function structuredToolResult(name, raw) {
       if (typeof raw.stdout !== 'string' && typeof raw.stderr !== 'string') return undefined;
       return {
         type: 'command',
-        stdout: typeof raw.stdout === 'string' ? raw.stdout : '',
+        // Image data (`isImage`) isn't text to show or keep: it reads as
+        // `[image]`, as an image block does in the output text.
+        stdout: raw.isImage === true ? '[image]' : typeof raw.stdout === 'string' ? raw.stdout : '',
         stderr: typeof raw.stderr === 'string' ? raw.stderr : '',
         interrupted: raw.interrupted === true,
       };
     case 'Edit': case 'MultiEdit': case 'Write': {
       if (typeof raw.filePath !== 'string' || !Array.isArray(raw.structuredPatch)) return undefined;
-      return {
+      const out = {
         type: 'file_change',
         change: raw.type === 'create' ? 'create' : 'update',
         file_path: raw.filePath,
         hunks: raw.structuredPatch.map(diffHunk).filter(Boolean),
       };
+      // Held for review instead of written: the file is unchanged.
+      if (raw.staged === true) out.staged = true;
+      // An update with no hunks changed nothing only when the old text is known
+      // and the same as the new. Otherwise the diff timed out or the file was
+      // too large to diff (an Edit always changes something), and the hunks
+      // don't describe the change.
+      const unchanged = name === 'Write' && typeof raw.originalFile === 'string' && raw.originalFile === raw.content;
+      if (out.change === 'update' && !out.hunks.length && !unchanged) out.diff_unavailable = true;
+      return out;
     }
     case 'NotebookEdit': {
       if (typeof raw.notebook_path !== 'string' || typeof raw.new_source !== 'string') return undefined;
@@ -226,6 +237,23 @@ export function structuredToolResult(name, raw) {
     default:
       return undefined;
   }
+}
+
+// Leading blank lines and trailing whitespace, which a tool's result text
+// trims from the output it reports.
+function trimBlank(s) {
+  return String(s == null ? '' : s).replace(/^(?:[ \t]*\r?\n)+/, '').replace(/\s+$/, '');
+}
+
+/**
+ * Whether a command's structured result only repeats its result text: no
+ * stderr, not interrupted, and stdout the same text. A reader falls back to
+ * the result text, so such a result isn't kept and the output isn't stored
+ * twice.
+ */
+export function commandResultRepeats(result, text) {
+  return isRecord(result) && result.type === 'command' && !result.stderr && result.interrupted !== true
+    && trimBlank(result.stdout) === trimBlank(text);
 }
 
 const TASK_TOOLS = new Set(['Task', 'Agent']);
@@ -1083,11 +1111,12 @@ export function createRuntimeTranslator(deps) {
   }
 
   function finishTool(rec, b, msg) {
-    const out = capOutputText(contentText(b.content), maxOutput);
+    const text = contentText(b.content);
+    const out = capOutputText(text, maxOutput);
     const isError = !!b.is_error;
     const changes = { output_text: out.text, is_error: isError, output_truncated: out.truncated || undefined };
     const structured = structuredToolResult(rec.snap.tool_name, msg && msg.tool_use_result);
-    if (structured) {
+    if (structured && !commandResultRepeats(structured, text)) {
       const capped = capToolInput(structured, maxResult);
       changes.result = capped.input;
       changes.result_truncated = capped.truncated || undefined;

@@ -321,14 +321,16 @@
         },
         {
           "type": "object",
-          "description": "Edit, MultiEdit, Write: the change as unified-diff hunks. A created file can have no hunks; its text is the input's content.",
+          "description": "Edit, MultiEdit, Write: the change as unified-diff hunks. A created file can have no hunks; its text is the input's content. `staged`: held for review instead of written, so the file is unchanged and the hunks are the proposed change. `diff_unavailable`: the hunks don't describe the change (the diff timed out or the file was too large to diff); an update without it and without hunks changed nothing.",
           "required": ["type", "change", "file_path", "hunks"],
           "additionalProperties": false,
           "properties": {
             "type": { "const": "file_change" },
             "change": { "enum": ["create", "update"] },
             "file_path": { "type": "string" },
-            "hunks": { "type": "array", "items": { "$ref": "#/$defs/diff_hunk" } }
+            "hunks": { "type": "array", "items": { "$ref": "#/$defs/diff_hunk" } },
+            "staged": { "const": true },
+            "diff_unavailable": { "const": true }
           }
         },
         {

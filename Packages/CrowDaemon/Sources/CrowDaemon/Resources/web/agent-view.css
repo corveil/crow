@@ -126,7 +126,7 @@
   background: var(--badge-wash); color: var(--text-secondary); flex-shrink: 0;
 }
 .agent-chip-failed { color: var(--red); }
-.agent-chip-declined, .agent-chip-stopped { color: var(--orange); }
+.agent-chip-declined, .agent-chip-stopped, .agent-chip-held { color: var(--orange); }
 .agent-row.failed > summary, .agent-row.state-failed > summary { border-color: var(--red); }
 .agent-row.state-failed .agent-row-label { color: var(--red); }
 .agent-row.live > summary { border-style: solid; border-color: var(--accent-line); }

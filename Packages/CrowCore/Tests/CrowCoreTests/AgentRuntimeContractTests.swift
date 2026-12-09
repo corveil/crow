@@ -28,6 +28,8 @@ import Testing
         "file-reads",
         "mcp-tool",
         "task-progress",
+        // Results whose flags change what a row may claim (CROW-1628).
+        "tool-result-flags",
     ]
 
     static var fixtureDirectory: URL {

@@ -253,12 +253,19 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
     /// for the tools whose rows draw from it, and left out for every other
     /// tool and for a result that has none (an error, say). One of:
     /// - `{"type": "command", "stdout", "stderr", "interrupted"}` (Bash):
-    ///   the command's two streams, kept apart;
+    ///   the command's two streams, kept apart. Image data in stdout reads
+    ///   `[image]`. Left out when it only repeats `output_text` (no stderr,
+    ///   not interrupted), so the output isn't stored twice;
     /// - `{"type": "file_change", "change": "create" | "update",
     ///   "file_path", "hunks": [{"old_start", "old_lines", "new_start",
-    ///   "new_lines", "lines"}]}` (Edit, MultiEdit, Write): the change as
-    ///   unified-diff hunks, each line starting with `+`, `-` or a space. A
-    ///   created file can have no hunks; its text is the input's `content`;
+    ///   "new_lines", "lines"}], "staged"?: true, "diff_unavailable"?: true}`
+    ///   (Edit, MultiEdit, Write): the change as unified-diff hunks, each line
+    ///   starting with `+`, `-` or a space. A created file can have no hunks;
+    ///   its text is the input's `content`. `staged`: held for review instead
+    ///   of written, so the file is unchanged and the hunks are the proposal.
+    ///   `diff_unavailable`: the hunks don't describe the change (the diff
+    ///   timed out, or the file was too large to diff); an update with
+    ///   neither it nor hunks changed nothing;
     /// - `{"type": "notebook_edit", "file_path", "new_source",
     ///   "old_source"?, "edit_mode"?}` (NotebookEdit): the cell before and
     ///   after;

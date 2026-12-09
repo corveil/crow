@@ -64,6 +64,8 @@ function newAgentViewState(sessionId) {
     // The conversation's working directory (session.started), when the
     // session row has no worktree path.
     cwd: null,
+    // The folder tool rows show paths relative to, as last drawn.
+    root: null,
   };
 }
 
@@ -344,6 +346,8 @@ function renderAgentView() {
     if (!rows.length) rows = [{ type: 'placeholder', key: 'empty', text: 'No messages yet. Send one to start.' }];
   }
   const seen = new Set();
+  // Tool rows show paths relative to it, so a row redraws when it changes.
+  view.root = agentSessionRoot(view);
   agentReconcile(log, rows, view, '', seen);
   for (const key of [...view.nodes.keys()]) if (!seen.has(key)) view.nodes.delete(key);
   if (typeof renderAgentTasks === 'function') renderAgentTasks(view.synced ? view : null);
@@ -361,7 +365,7 @@ function agentReconcile(container, rows, view, prefix, seen) {
     const key = prefix + row.key;
     seen.add(key);
     const held = view.nodes.get(key);
-    const sig = agentRowSig(row);
+    const sig = agentRowSig(row) + '|' + (view.root || '');
     let node;
     if (held && held.type === row.type && held.sig === sig) {
       node = held.node;
@@ -397,7 +401,7 @@ function agentRenderCtx(view, key, previous) {
   return {
     key,
     previous,
-    root: agentSessionRoot(view),
+    root: view.root || null,
     isOpen: (k) => view.open.has(k),
     setOpen: (k, open) => { if (open) view.open.add(k); else view.open.delete(k); },
   };

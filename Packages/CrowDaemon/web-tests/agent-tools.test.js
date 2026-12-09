@@ -429,6 +429,69 @@ const tool = (id, name, input, extra) => Object.assign({ item_id: 'item:claude:'
   }
 
   // -------------------------------------------------------------------------
+  console.log('\nResults that change what a row may claim (tool-result-flags.json):');
+  {
+    const T = await open(golden('tool-result-flags'));
+    const image = row(T, 'toolu_01CatChart1');
+    eq('a command whose stdout is an image reads [image]', image.querySelector('pre.agent-output').textContent, '[image]');
+    check('and no image data reaches the page', !log(T).textContent.includes('base64') && !log(T).textContent.includes('iVBORw0K'));
+    eq('a command whose result only repeats its text shows the text', row(T, 'toolu_01ListFixtures2').querySelector('pre.agent-output').textContent,
+      'edit-tool.ndjson\nfile-changes.ndjson');
+
+    const held = row(T, 'toolu_01HeldEdit3');
+    eq('an edit held for review reads Edit and Held for review, with no counts', text(summary(held)), 'Edit Sources/Crow/Release.swift Held for review');
+    check('not Edited, and no diffstat', !text(summary(held)).includes('Edited') && !held.querySelector('summary .agent-diffstat'));
+    eq('it shows the proposed change and says the file is unchanged', text(held.querySelector('.agent-call-note')), 'Proposed change. The file is unchanged.');
+    eq('the proposal, from the result', lines(held).map((l) => l.querySelector('.agent-diff-sign').textContent + l.querySelector('.agent-diff-text').textContent),
+      [' import Foundation', '-let channel = "beta"', '+let channel = "stable"']);
+
+    const slow = row(T, 'toolu_01SlowEdit4');
+    eq('an edit whose diff timed out is diffed from its input', text(summary(slow)), 'Edited Sources/Crow/Generated/Strings.swift +1');
+    eq('without line numbers', text(slow.querySelector('.agent-diff-hunk')), '@@ edit @@');
+    check('and never reads No changes', !slow.textContent.includes('No changes'));
+
+    const big = row(T, 'toolu_01BigWrite5');
+    eq('a write over a file too large to diff reads Edited, with no counts', text(summary(big)), 'Edited data/catalog.json');
+    eq('and says there is no diff, not No changes', text(big.querySelector('.agent-call-note')), 'No diff: the file was too large to diff, or the diff timed out.');
+    check('with no made-up diff', !big.querySelector('.agent-diff'));
+
+    const same = row(T, 'toolu_01SameWrite6');
+    eq('a write that changed nothing still reads No changes', text(same.querySelector('.agent-call-note')), 'No changes');
+
+    // The turn folds: one group, whose label and counts leave the held edit out.
+    const group = log(T).querySelector('.agent-group');
+    eq('the group counts only edits that were made and whose counts are known',
+      text(group.querySelector('summary > .agent-diffstat')), '+1');
+    eq('and its label counts the three edits that were made', text(group.querySelector('summary > .agent-row-label')),
+      'Ran 2 commands, edited 3 files');
+    eq('a held edit is named apart', vm.runInContext(`agentGroupSummary(${JSON.stringify([
+      { kind: 'tool_call', tool_name: 'Edit', status: 'completed', input: { file_path: '/w/a' },
+        result: { type: 'file_change', change: 'update', file_path: '/w/a', hunks: [], staged: true } },
+      { kind: 'tool_call', tool_name: 'Edit', status: 'completed', input: { file_path: '/w/b' } },
+    ])})`, T.ctx), 'Held 1 edit for review, edited 1 file');
+  }
+
+  {
+    // Paths read relative to a root that shows up after the rows were drawn.
+    const T = load();
+    T.sessions = [Object.assign({}, SDK, { worktree_path: undefined })];
+    await T.selectSession(SDK.id);
+    await settle();
+    const stream = T.stream();
+    replay(stream, []);
+    live(stream, upsert(tool('rel1', 'Read', { file_path: ROOT + '/docs/a.md' }, { output_text: 'a' })));
+    T.flushFrames();
+    eq('with no root, a path reads whole', text(summary(row(T, 'rel1'))), 'Read ' + ROOT + '/docs/a.md');
+    const before = row(T, 'rel1');
+    live(stream, { type: 'session.started', session_seq: ++seq, payload: { cwd: ROOT } });
+    // A reply draws the next frame; the Read row itself hasn't changed.
+    live(stream, upsert({ item_id: 'item:claude:reply1', turn_id: 'turn:x', kind: 'assistant_message', status: 'completed', text: 'Done.' }));
+    T.flushFrames();
+    check('the Read row is still its own row', !!row(T, 'rel1') && !row(T, 'rel1').closest('.agent-group'));
+    eq('once the working directory is known, a drawn row redraws relative to it', text(summary(row(T, 'rel1'))), 'Read docs/a.md');
+    check('(it is a new node)', row(T, 'rel1') !== before);
+  }
+
   console.log('\nLimits, safety and the generic row:');
   {
     const T = await open([]);

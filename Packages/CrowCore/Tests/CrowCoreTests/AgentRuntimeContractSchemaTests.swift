@@ -338,6 +338,10 @@ extension AgentRuntimeContractTests {
             .object(["type": .string("command"), "stdout": .string("ok\n"), "stderr": .string(""), "interrupted": .bool(false)]),
             .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"), "hunks": .array([hunk])]),
             .object(["type": .string("file_change"), "change": .string("create"), "file_path": .string("/w/b"), "hunks": .array([])]),
+            .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
+                     "hunks": .array([hunk]), "staged": .bool(true)]),
+            .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
+                     "hunks": .array([]), "diff_unavailable": .bool(true)]),
             .object(["type": .string("notebook_edit"), "file_path": .string("/w/n.ipynb"), "new_source": .string("x = 2"),
                      "old_source": .string("x = 1"), "edit_mode": .string("replace")]),
             .object(["type": .string("web_search"), "query": .string("crow"),
@@ -351,6 +355,9 @@ extension AgentRuntimeContractTests {
             .object(["type": .string("file_change"), "change": .string("delete"), "file_path": .string("/w/a"), "hunks": .array([])]),
             .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
                      "hunks": .array([]), "originalFile": .string("whole file")]),
+            // The flags are only ever set, never false.
+            .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
+                     "hunks": .array([]), "staged": .bool(false)]),
             .object(["type": .string("image"), "data": .string("x")]),
         ]
         for value in bad {

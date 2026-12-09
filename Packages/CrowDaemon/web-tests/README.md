@@ -355,7 +355,7 @@ become links (`target=_blank`, `rel` with `noopener`), a `javascript:` URL is
 text, links read from the result text without a structured result, and
 WebFetch's URL and prompt. `file-reads` — one-line Read (with its line range),
 Grep, Glob and LS rows that expand to the result. `mcp-tool` — "server ·
-tool", collapsed arguments as indented JSON, and `[image]`. Also: a diff over
+tool", collapsed arguments as indented JSON, and `[image]`. `tool-result-flags` — a command whose stdout is an image reads `[image]` with no image data on the page; an edit held for review reads "Edit `path`" with a Held for review chip, no counts, and its proposal; an edit whose diff timed out is diffed from its input; a write over a file too large to diff says there is no diff rather than "No changes"; a write that changed nothing still reads "No changes"; and the group's counts and label leave out the held edit. Paths redraw relative to the working directory once it is known. Also: a diff over
 400 lines behind "Show all N lines", a declined Edit's proposed diff, a cut
 input left undiffed, tool data that never becomes markup, tools that keep the
 generic row, and the pure helpers.
