@@ -120,6 +120,7 @@ struct RuntimeSwitchControllerTests {
         }
         func failStart(_ why: String) { lock.withLock { startFailure = .refused(why) } }
         func failStop(_ why: String) { lock.withLock { stopFailure = .unavailable(why) } }
+        func stopWorks() { lock.withLock { stopFailure = nil } }
         var recorded: [String] { lock.withLock { calls } }
 
         private func record(_ call: String) {
@@ -166,8 +167,19 @@ struct RuntimeSwitchControllerTests {
         var flag = true
         var transcripts: Set<String> = ["conv-1"]
         var panePIDs: [UUID: Int32] = [:]
+        /// What tmux says runs in each pane with a window; nil when the read fails.
+        var paneCommands: [UUID: String]? = [:]
+        /// The next pane-pid reads that fail, as a tmux timeout would.
+        var panePIDFailures = 0
         var destroyed: [UUID] = []
         var tmuxUp = true
+        /// What the daemon would have turned into notifications.
+        var problems: [(UUID, String)] = []
+
+        func panePID(_ id: UUID) -> Int32? {
+            if panePIDFailures > 0 { panePIDFailures -= 1; return nil }
+            return panePIDs[id]
+        }
     }
 
     @MainActor
@@ -227,15 +239,16 @@ struct RuntimeSwitchControllerTests {
         }
         service.handoffCrowBinary = { "/opt/crow/bin/crow" }
         if withRuntime { service.agentRuntime = fake }
+        service.onRuntimeSwitchProblem = { session, body in host.problems.append((session.id, body)) }
         service.runtimeSwitch.ports = RuntimeSwitchController.Ports(
             sdkRuntimeEnabled: { host.flag },
             transcriptExists: { id, _ in host.transcripts.contains(id) },
-            panePID: { host.panePIDs[$0.id] },
+            panePID: { host.panePID($0.id) },
             destroyTerminal: { terminal in
                 host.destroyed.append(terminal.id)
                 log.add("destroy \(terminal.name)")
             },
-            paneCommands: { [:] },
+            paneCommands: { host.paneCommands },
             processes: world,
             now: { world.now },
             sleep: { world.advance($0) })
@@ -253,7 +266,10 @@ struct RuntimeSwitchControllerTests {
         f.appState.terminalReadiness[agent.id] = .agentLaunched
         f.appState.activeTerminalID[f.session.id] = agent.id
         f.store.mutate { data in data.terminals = [agent, shell] }
-        if let panePID { f.host.panePIDs[agent.id] = panePID }
+        if let panePID {
+            f.host.panePIDs[agent.id] = panePID
+            f.host.paneCommands?[agent.id] = "claude"
+        }
         return (agent, shell)
     }
 
@@ -500,6 +516,69 @@ struct RuntimeSwitchControllerTests {
         #expect(at < 1.0)
     }
 
+    /// Fails closed: if tmux can't list the panes, Crow can't wait for the
+    /// terminal agent, so nothing is torn down and the runner never starts.
+    @Test func anUnreadableTmuxRefusesTheSwitchBeforeAnyTeardown() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        addTerminals(f, panePID: 600)
+        f.world.add(600, exitsAt: nil)
+        f.host.paneCommands = nil
+
+        await #expect(throws: RuntimeSwitchError.terminalUnreadable(name: "switchy")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        #expect(f.host.destroyed.isEmpty)
+        #expect(f.runtime.recorded.isEmpty)
+        #expect(f.managed.count == 1)
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.resumeByID == false)
+        #expect(f.world.time >= 0.25) // it tried twice
+    }
+
+    @Test func aLiveAgentPaneWhosePidCantBeReadRefusesTheSwitch() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        let (agent, _) = addTerminals(f, panePID: 610)
+        f.world.add(610, exitsAt: nil)
+        f.host.panePIDs[agent.id] = nil // the window is there, its pid isn't
+
+        await #expect(throws: RuntimeSwitchError.terminalUnreadable(name: "switchy")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        #expect(f.host.destroyed.isEmpty)
+        #expect(f.runtime.recorded.isEmpty)
+        #expect(f.current.agentRuntime == .terminal)
+    }
+
+    @Test func oneFailedPanePidReadIsRetriedAndTheAgentWaitedFor() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        addTerminals(f, panePID: 620)
+        f.world.add(620, exitsAt: 1.5)
+        f.host.panePIDFailures = 1
+        let world = f.world
+        nonisolated(unsafe) var seen: (time: TimeInterval, alive: Bool)?
+        f.runtime.onStart = { seen = (world.time, world.anyAlive([620])) }
+
+        _ = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+
+        let atStart = try #require(seen)
+        #expect(atStart.alive == false)
+        #expect(atStart.time >= 1.5)
+    }
+
+    /// A managed terminal tmux lists no window for has nothing running in it.
+    @Test func aManagedTerminalWithNoWindowHasNothingToWaitFor() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        let (agent, _) = addTerminals(f)
+        _ = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        #expect(f.host.destroyed == [agent.id])
+        #expect(f.runtime.recorded == ["start"])
+        #expect(f.world.time == 0)
+    }
+
     @Test func aRunnerThatFailsToStartLeavesTheSessionOnItsTerminal() async throws {
         let f = fixture(runtime: .terminal)
         defer { cleanUp(f) }
@@ -734,6 +813,22 @@ struct RuntimeSwitchControllerTests {
         #expect(message.contains("--force"))
     }
 
+    /// One behaviour for a closed session on every path onto the terminal:
+    /// it moves, and nothing launches an agent for it.
+    @Test func aClosedSDKSessionMovesToTheTerminalWithoutOne() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.appState.sessions[0].status = .completed
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        #expect(result.changed)
+        #expect(result.terminalID == nil)
+        #expect(f.runtime.recorded.contains("stop flipped"))
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.resumeByID)
+        #expect(f.managed.isEmpty)
+        #expect(!f.log.all.contains("open"))
+    }
+
     // MARK: - Crash-loop fallback (#1618)
 
     @Test func theFallbackEndsWithOneManagedTerminalResumingById() async throws {
@@ -816,6 +911,45 @@ struct RuntimeSwitchControllerTests {
         #expect(f.current.agentRuntime == .terminal)
         #expect(f.managed.count == 1)
         #expect(f.service.runtimeSwitch.waitingForIdle.isEmpty)
+    }
+
+    /// A runner that won't stop leaves the session on the SDK with the flag
+    /// off: the operator hears once, and the next status change retries.
+    @Test func flagOffWithARunnerThatWontStopTellsTheOperatorAndRetries() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.host.flag = false
+        f.runtime.failStop("the runner didn't answer")
+
+        await f.service.reconcileSDKRuntimeFlag()
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.service.runtimeSwitch.waitingForIdle == [f.session.id])
+        #expect(f.host.problems.count == 1)
+        #expect(f.host.problems.first?.0 == f.session.id)
+        #expect(f.host.problems.first?.1.contains("the runner didn't answer") == true)
+
+        // Still failing: retried, not reported again.
+        await f.service.agentRunnerStatusChanged(sessionID: f.session.id)
+        #expect(f.host.problems.count == 1)
+        #expect(f.current.agentRuntime == .sdk)
+
+        f.runtime.stopWorks()
+        await f.service.agentRunnerStatusChanged(sessionID: f.session.id)
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.managed.count == 1)
+        #expect(f.service.runtimeSwitch.waitingForIdle.isEmpty)
+    }
+
+    @Test func flagOffWithNoTerminalTellsTheOperatorToRelaunch() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.host.flag = false
+        f.host.tmuxUp = false
+        await f.service.reconcileSDKRuntimeFlag()
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.managed.isEmpty)
+        #expect(f.host.problems.count == 1)
+        #expect(f.host.problems.first?.1.contains("crow relaunch-agent --session \(f.session.id.uuidString)") == true)
     }
 
     @Test func flagOnLeavesSDKSessionsAlone() async throws {

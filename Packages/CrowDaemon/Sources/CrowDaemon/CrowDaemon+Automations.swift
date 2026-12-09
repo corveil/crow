@@ -178,6 +178,14 @@ extension CrowDaemon {
                    body: finding.message)
         }
 
+        // crow#1624: the SDK runtime flag is off and a session couldn't be
+        // moved to the terminal (its runner won't stop, or no terminal
+        // opened). The runtime switch reports it once per problem.
+        sessionService.onRuntimeSwitchProblem = { session, body in
+            notify(.agentRuntimeFallback, key: session.id.uuidString,
+                   title: "SDK runtime switch didn't finish — \(session.name)", body: body)
+        }
+
         // CROW-1540: a work session's agent exited to a shell. Auto-respond
         // holds its prompts and the exit monitor marks the card; both announce
         // an exit once. Crow never relaunches it on its own.

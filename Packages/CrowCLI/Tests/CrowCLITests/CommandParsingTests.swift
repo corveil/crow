@@ -162,6 +162,13 @@ private let validUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
     try forced.validate()
 }
 
+/// The switch's worst case (an agent that won't exit, a runner that won't
+/// start, the rollback) is about 45 s; the default 30 s would report a timeout
+/// on a switch still running (crow#1624). The web uses the same 90 s.
+@Test func setRuntimeWaitsLongerThanTheDefaultDeadline() {
+    #expect(SetRuntime.clientTimeoutSeconds == 90)
+}
+
 @Test func setRuntimeRejectsUnknownRuntimesAndBadUUIDs() {
     #expect(throws: (any Error).self) {
         let cmd = try SetRuntime.parse(["--session", validUUID, "tmux"])

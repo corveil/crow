@@ -416,6 +416,11 @@ public struct SetRuntime: ParsableCommand {
         the runtime the session already uses prints changed:false.
         """
     )
+    /// A switch can wait on an agent's exit, a runner that won't answer and a
+    /// rollback; its worst case is about 45 s (`RuntimeSwitchController.Timing`).
+    /// The web client uses the same deadline (`RPC_TIMEOUTS_MS`).
+    static let clientTimeoutSeconds = 90
+
     @Option(name: .long, help: "Session UUID") var session: String
     @Argument(help: "Target runtime: terminal or sdk") var runtime: String
     @Flag(name: .long, help: "Switch even mid-turn: an SDK turn is interrupted, a terminal agent is closed")
@@ -436,7 +441,7 @@ public struct SetRuntime: ParsableCommand {
             "runtime": .string(runtime),
         ]
         if force { params["force"] = .bool(true) }
-        let result = try rpc("set-runtime", params: params)
+        let result = try rpc("set-runtime", params: params, timeoutSeconds: Self.clientTimeoutSeconds)
         printJSON(result)
     }
 }

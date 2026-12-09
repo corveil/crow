@@ -358,9 +358,10 @@ crow set-runtime --session <uuid> terminal --force   # interrupt a running turn 
 
 `terminal_id` is present when the switch opened a terminal. Switching to the runtime the session already uses returns `"changed": false` and does nothing.
 
-- **SDK → terminal:** the runner stops (interrupted first with `--force`), and Crow returns once no process holds the transcript. A new managed terminal launches `claude --resume <id>` in the session's permission mode (the work-session default when none is stored). Shell tabs stay.
-- **Terminal → SDK:** Crow closes the managed agent terminals (Shell tabs stay), waits up to 8 seconds for the agent's processes to exit, kills any that are left, then starts the SDK runner resuming the same id.
-- **If the SDK runner fails to start,** the session ends on the terminal runtime with a new terminal resuming the conversation, and the error says why. If that terminal can't be opened either, the error says to run `crow relaunch-agent --session <uuid>`.
+- **SDK → terminal:** the runner stops (interrupted first with `--force`), and Crow returns once no process holds the transcript. A new managed terminal launches `claude --resume <id>` in the session's permission mode (the work-session default when none is stored). Shell tabs stay. A completed or archived session moves to the terminal runtime with no terminal opened, as the crash fallback and the flag-off move do; `crow relaunch-agent` starts one.
+- **Terminal → SDK:** Crow closes the managed agent terminals (Shell tabs stay), waits up to 8 seconds for the agent's processes to exit, kills any that are left, then starts the SDK runner resuming the same id. If tmux can't say what runs in an agent terminal, the switch is refused before anything closes, since Crow couldn't wait for that agent.
+- **If the SDK runner fails to start,** the session ends on the terminal runtime with a new terminal resuming the conversation, in the permission mode it had before, and the error says why. If that terminal can't be opened either, the error says to run `crow relaunch-agent --session <uuid>`.
+- **A switch can take up to about 45 seconds** when an agent won't exit or a runner won't answer; `crow` and the web wait 90 seconds for it.
 - **Refused, with nothing changed:**
   - `sdk` while the SDK runtime flag is off (`crow agents set --sdk-runtime`);
   - a session that isn't a work session, or whose agent isn't Claude Code;
@@ -368,7 +369,7 @@ crow set-runtime --session <uuid> terminal --force   # interrupt a running turn 
   - a session with no conversation id yet, or whose transcript is missing;
   - mid-turn, without `--force`. On the SDK that means a turn is running or a request is waiting; in a terminal it means the agent is working, waiting on a question, or still starting.
 - **The switch persists** `resumeByID` on the session: from then on a relaunch resumes the conversation by id rather than `--continue`.
-- **Flag off:** turning the SDK runtime flag off moves every SDK session back to the terminal at its next idle moment. Crow checks at start-up and on every config reload, and rechecks a busy session each time its runner's status changes.
+- **Flag off:** turning the SDK runtime flag off moves every SDK session back to the terminal at its next idle moment. Crow checks at start-up and on every config reload, and rechecks a busy session each time its runner's status changes. If a runner won't stop (Crow retries) or no terminal can be opened, Crow sends an `agentRuntimeFallback` notification.
 
 The web UI shows the same switch as a **Terminal / SDK** pill in a work session's header (while the flag is on, or for a session already on the SDK), and as **Switch to SDK runtime** / **Switch to terminal runtime** in the session menu.
 

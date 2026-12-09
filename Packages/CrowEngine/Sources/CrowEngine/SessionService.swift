@@ -170,6 +170,11 @@ public final class SessionService {
     /// A runtime switch stops and starts SDK runners through it (crow#1624).
     /// Nil in the app and in tests that don't switch runtimes.
     public var agentRuntime: (any AgentRuntimeControl)?
+    /// Called when the SDK runtime flag is off and Crow couldn't finish moving
+    /// a session to the terminal (its runner won't stop, or no terminal could
+    /// be opened). The daemon wires it to the `agentRuntimeFallback`
+    /// notification (crow#1624). Nil in tests that don't check it.
+    public var onRuntimeSwitchProblem: (@MainActor (Session, String) -> Void)?
 
     public init(
         store: JSONStore,
