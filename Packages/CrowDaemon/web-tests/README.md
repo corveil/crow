@@ -391,11 +391,14 @@ back through history to the main thread with its nodes and scroll position;
 nested subagents (a thread shows its own launches; the breadcrumb names the
 chain; Back and the session crumb); a cold thread URL waiting for the stream,
 and an unknown or non-subagent id falling back to the session URL in place
-without throwing; the status line ("Running · {title}", "Running N subagents",
-"Waiting on N subagents" with N from `running_subagents`, background subagents
-after the turn ended, crowd's line kept for a pending request); and requests
-raised in a subagent (the row waiting, the "from {title}" line, and the thread's
-"Open approval" / "Open question" pointer back to the main thread).
+without throwing; a subagent whose launch is older than the loaded items (cut
+from crowd's 200-item snapshot) keeping a stand-in row and a thread that a link
+reaches; the status line ("Running · {title}", "Running N subagents",
+"Waiting on N subagents" with N from `running_subagents` alone, so an item left
+running that crowd doesn't count makes no line, and crowd's line kept for a
+pending request); and requests raised in a subagent (the row waiting, the
+"from {title}" line, and the thread's "Open approval" / "Open question" pointer
+back to the main thread).
 
 ## `version-banner.test.js` — version-update banner (#942)
 

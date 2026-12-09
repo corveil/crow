@@ -16,8 +16,11 @@
 //     agent-view.js switches threads; `agentThreadRows` builds the rows and
 //     `renderAgentThreadChrome` draws the bar.
 //   - Status line. While subagents run, "Running · {title}" for one, and
-//     "Running N subagents" or "Waiting on N subagents" for several, N being
-//     crowd's `running_subagents` (the sidebar badge's count).
+//     "Running N subagents" or "Waiting on N subagents" for several. N is
+//     crowd's `running_subagents` (the sidebar badge's count), never a count
+//     of items: the items only name the one that runs.
+//   - A subagent whose launch is older than the loaded items keeps a row and
+//     a thread through its stand-in (agent-timeline.js `agentWithStandIns`).
 //   - Requests. Claude's subagents ask on the main query: a request names its
 //     tool call (`item_id`), and that call's `parent_item_id` is the
 //     subagent. A request card's "from {title}" line comes from
@@ -39,8 +42,9 @@ for (const type of ['subagent', 'subagent-group', 'subagent-prompt', 'subagent-r
 // One subagent
 // ---------------------------------------------------------------------------
 
-// Its description, else its type.
+// Its description, else its type. A stand-in has neither.
 function agentSubagentTitle(item) {
+  if (item && item.stand_in) return 'Earlier subagent';
   const input = agentInput(item);
   const pick = [input.description, input.subagent_type].find((v) => typeof v === 'string' && v.trim());
   return pick ? pick.trim() : 'Subagent';
@@ -297,12 +301,14 @@ agentRowRenderers['subagent-result'] = (row) => {
 // thread's are, with the subagent standing in for the turn (its start, end
 // and status), then its result when no reply of its own carries it.
 function agentThreadRows(model) {
-  const all = model.entries || [];
+  const all = agentWithStandIns(model.entries || []);
   const task = agentItemIndex(all).get(model.thread);
   if (!task) return [];
   const request = agentRequestsBySubagent(model.requests, all).get(task.item_id) || null;
   const status = agentSubagentStatus(task, request);
-  const open = AGENT_SUBAGENT_OPEN.has(status);
+  // At work, or about to be: the thread's run is live. Idle (a stand-in with
+  // nothing open) reads as a finished run.
+  const open = status === 'running' || status === 'waiting' || status === 'queued';
   const start = agentTime(task.started_at);
   const end = agentTime(task.completed_at);
   const turn = {
@@ -317,23 +323,27 @@ function agentThreadRows(model) {
   const turns = new Map();
   for (const e of own) if (e.turn_id && !turns.has(e.turn_id)) turns.set(e.turn_id, turn);
   const rows = agentBuildTimeline(Object.assign({}, model, {
-    turns, doingNow: null,
+    entries: all, turns, doingNow: null,
     workingSince: open && status !== 'queued' ? task.started_at || null : null,
     approvalPending: !!request,
   }));
-  rows.unshift({ type: 'subagent-prompt', key: 'subagent-prompt', item: task });
+  rows.unshift(task.stand_in
+    ? { type: 'placeholder', key: 'subagent-stand-in',
+      text: 'This subagent started before the loaded history: its prompt and first steps aren’t shown.' }
+    : { type: 'subagent-prompt', key: 'subagent-prompt', item: task });
   if (!open && task.output_text && !own.some((e) => e.kind === 'assistant_message')) {
     rows.push({ type: 'subagent-result', key: 'subagent-result', item: task });
   }
   return rows;
 }
 
-// The subagents a thread sits under, outermost first.
-function agentThreadChain(view, threadId) {
+// The subagents a thread sits under, outermost first. `byId` holds the
+// view's items and their stand-ins.
+function agentThreadChain(byId, threadId) {
   const chain = [];
   let id = threadId;
   for (let depth = 0; id && depth < 16; depth++) {
-    const item = view.items.get(id);
+    const item = byId.get(id);
     if (!item) break;
     chain.unshift(item);
     id = item.parent_item_id || null;
@@ -357,10 +367,10 @@ function renderAgentThreadChrome(view) {
   const s = sessions.find((x) => x.id === view.sessionId) || {};
   // Until the stream syncs, the thread's subagent may not be known yet: the
   // bar still names the session and goes back to it.
-  const chain = agentThreadChain(view, thread);
+  const items = agentWithStandIns(view.order.map((id) => view.items.get(id)).filter(Boolean));
+  const chain = agentThreadChain(agentItemIndex(items), thread);
   const task = chain[chain.length - 1] || null;
   const requests = [...view.requests.values()];
-  const items = [...view.items.values()];
   const request = task ? agentRequestsBySubagent(requests, items).get(task.item_id) || null : null;
   const status = task ? agentSubagentStatus(task, request) : null;
   const elapsed = task ? agentSubagentElapsed(task, status) : { since: null, text: '' };
@@ -412,7 +422,7 @@ function renderAgentThreadChrome(view) {
     // A request card this thread draws itself (if a renderer ever puts one
     // here) needs no pointer elsewhere.
     const here = request && document.querySelector('#agent-log [data-request-id="'
-      + (window.CSS && CSS.escape ? CSS.escape(request.request_id) : request.request_id) + '"]');
+      + agentCssValue(request.request_id) + '"]');
     const show = request && !here ? request : null;
     const sig = show ? show.request_id + '|' + show.kind : '';
     if (note.__sig !== sig) {
@@ -440,39 +450,43 @@ function renderAgentThreadChrome(view) {
 // ---------------------------------------------------------------------------
 
 // The status line while subagents run, or null to show crowd's `doing_now`:
-// { text, since }. A pending request keeps crowd's line, which names it.
+// { text }; the timer beside it stays crowd's `working_since`. How many run is crowd's `running_subagents` alone, so the
+// line and the sidebar badge agree, and neither outlives what crowd reports
+// (an item a dead runner left `running` stays so). The items only name the
+// one that runs, and say whether they all wait. A pending request keeps
+// crowd's line, which names it.
 function agentSubagentStatusLine(view, s) {
   if (!view || !s || s.pending_request) return null;
+  const n = Number(s.running_subagents) || 0;
+  if (!n) return null;
   const open = view.order.map((id) => view.items.get(id))
     .filter((i) => agentLaunchesSubagent(i) && (i.status === 'running' || i.status === 'waiting'));
-  let n = Number(s.running_subagents) || 0;
-  // crowd counts the active turn's subagents. Once the main reply has ended
-  // the turn, the ones still running in the background are counted here.
-  if (!n && !s.doing_now) n = open.length;
-  if (!n) return null;
   const waiting = open.length > 0 && open.every((i) => i.status === 'waiting');
-  const starts = open.map((i) => agentTime(i.started_at)).filter((t) => t != null);
-  const since = starts.length ? new Date(Math.min(...starts)).toISOString() : null;
   if (n === 1) {
     const one = open.find((i) => !i.parent_item_id) || open[0];
-    if (!one) return { text: waiting ? 'Waiting on a subagent' : 'Running a subagent', since };
-    return { text: (one.status === 'waiting' ? 'Waiting' : 'Running') + ' · ' + agentSubagentTitle(one), since };
+    if (!one) return { text: 'Running a subagent' };
+    return { text: (one.status === 'waiting' ? 'Waiting' : 'Running') + ' · ' + agentSubagentTitle(one) };
   }
-  return { text: (waiting ? 'Waiting on ' : 'Running ') + n + ' subagents', since };
+  return { text: (waiting ? 'Waiting on ' : 'Running ') + n + ' subagents' };
 }
 
 // The subagent a request was raised in, or null for the main thread's own:
 // { item_id, title }.
+// A subagent whose launch isn't loaded (a stand-in's) has no title:
+// { item_id, title: null }.
 function agentRequestSubagent(request) {
   const view = agentView;
   if (!view || !request) return null;
   const item = view.items.get(request.item_id);
-  const parent = item && item.parent_item_id ? view.items.get(item.parent_item_id) : null;
+  if (!item || !item.parent_item_id) return null;
+  const parent = view.items.get(item.parent_item_id);
+  if (!parent) return { item_id: item.parent_item_id, title: null };
   return agentLaunchesSubagent(parent) ? { item_id: parent.item_id, title: agentSubagentTitle(parent) } : null;
 }
 
 // A request card's "from {title}" line, or null for the main thread's own.
 function agentRequestFromLine(request) {
   const sub = agentRequestSubagent(request);
-  return sub ? 'from ' + sub.title : null;
+  if (!sub) return null;
+  return sub.title ? 'from ' + sub.title : 'from a subagent';
 }

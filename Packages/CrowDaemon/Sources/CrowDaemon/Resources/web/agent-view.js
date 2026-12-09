@@ -17,8 +17,9 @@
 //     which owns the cursor, replays, snapshots, deltas and reconnects. Items
 //     are kept per open session, keyed by id. Catch-up is held until the
 //     stream syncs and renders once; live updates render once per frame.
-//   - Status: `doing_now` and `working_since` come from list-sessions (crowd
-//     derives them); the view never works them out from items.
+//   - Status: `doing_now`, `working_since` and `running_subagents` come from
+//     list-sessions (crowd derives them); the view never works them out from
+//     items. While subagents run, items only name the one at work.
 //   - Rows: agent-timeline.js derives and draws them.
 //   - Requests: agent-requests.js draws approvals and questions and answers
 //     them (crow#1630); this file holds them and calls it after each render.
@@ -342,7 +343,7 @@ function renderAgentView() {
   if (!view || !log) return;
   // A thread the session doesn't have (a stale or mistyped link): the main
   // thread, in place of the URL.
-  if (view.synced && view.thread && !agentLaunchesSubagent(view.items.get(view.thread))) {
+  if (view.synced && view.thread && !agentThreadKnown(view, view.thread)) {
     navigate({ view: 'session', sessionId: view.sessionId }, { replace: true });
     syncAgentThread();
     return;
@@ -389,6 +390,20 @@ function agentRoutedThread() {
 }
 
 function agentThreadShown() { return !!(agentView && agentView.thread); }
+
+// A subagent's launch is loaded, or (when it is older than the loaded items)
+// some of its own items are.
+function agentThreadKnown(view, id) {
+  if (agentLaunchesSubagent(view.items.get(id))) return true;
+  if (view.items.has(id)) return false;
+  for (const item of view.items.values()) if (item.parent_item_id === id) return true;
+  return false;
+}
+
+// A value for a quoted attribute selector.
+function agentCssValue(v) {
+  return window.CSS && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, '\\$&');
+}
 
 // Shows the thread the URL names. Called after the URL changed: by the router
 // (Back, Forward, a link), by `applyAgentView`, and by the view's own links.
@@ -454,9 +469,8 @@ function agentGoToThread(threadId, focus) {
 function agentApplyFocus(view, log) {
   const focus = view.focus;
   view.focus = null;
-  const esc = (v) => (window.CSS && CSS.escape ? CSS.escape(v) : String(v).replace(/["\\]/g, '\\$&'));
-  let node = focus.requestId ? log.querySelector('[data-request-id="' + esc(focus.requestId) + '"]') : null;
-  if (!node && focus.itemId) node = log.querySelector('[data-item-id="' + esc(focus.itemId) + '"]');
+  let node = focus.requestId ? log.querySelector('[data-request-id="' + agentCssValue(focus.requestId) + '"]') : null;
+  if (!node && focus.itemId) node = log.querySelector('[data-item-id="' + agentCssValue(focus.itemId) + '"]');
   if (!node) return;
   for (let p = node.parentNode; p && p !== log; p = p.parentNode) {
     if (p.tagName === 'DETAILS' && !p.open) p.open = true;
@@ -516,13 +530,10 @@ function renderAgentStatus() {
   if (!line || !agentView) return;
   const s = sessions.find((x) => x.id === agentView.sessionId) || {};
   let doing = s.doing_now || null;
-  let since = s.working_since || null;
+  const since = s.working_since || null;
   // While subagents run: which, or how many (agent-subagents.js).
   const sub = typeof agentSubagentStatusLine === 'function' ? agentSubagentStatusLine(agentView, s) : null;
-  if (sub) {
-    doing = sub.text;
-    since = since || sub.since || null;
-  }
+  if (sub) doing = sub.text;
   const sig = String(doing) + '|' + String(since);
   if (line.__sig === sig) return;
   line.__sig = sig;

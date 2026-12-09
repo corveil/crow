@@ -426,6 +426,50 @@ function agentLaunchesSubagent(item) {
   return !!item && item.kind === 'tool_call' && item.tool_kind === 'task';
 }
 
+// A subagent's launch can be missing while its own items are loaded: a view
+// starts from crowd's newest items (a snapshot holds 200), and a long
+// subagent's launch is older than its work. Each launch that is missing gets
+// a stand-in, placed just before its first item, so the subagent keeps its row
+// and its thread. A stand-in knows no title, prompt, start or result
+// (`stand_in: true`); it runs while one of its items is open. Stand-ins are
+// kept per id, so an unchanged one keeps its identity, and its row its node.
+const agentStandIns = new Map();
+function agentWithStandIns(entries) {
+  const known = new Set();
+  for (const e of entries) if (e && e.item_id) known.add(e.item_id);
+  const missing = new Map();
+  entries.forEach((e, index) => {
+    const parent = e && e.parent_item_id;
+    if (!parent || known.has(parent)) return;
+    let m = missing.get(parent);
+    if (!m) { m = { index, turnId: e.turn_id || null, open: false }; missing.set(parent, m); }
+    if (AGENT_OPEN_ITEM.has(e.status)) m.open = true;
+  });
+  // Only the launches missing now are kept (every caller passes the view's
+  // whole list), so the cache never outgrows the view.
+  for (const id of agentStandIns.keys()) if (!missing.has(id)) agentStandIns.delete(id);
+  if (!missing.size) return entries;
+  const before = new Map();
+  for (const [id, m] of missing) {
+    const status = m.open ? 'running' : 'idle';
+    const sig = m.turnId + '|' + status;
+    let held = agentStandIns.get(id);
+    if (!held || held.sig !== sig) {
+      held = { sig, item: { item_id: id, turn_id: m.turnId, kind: 'tool_call', tool_name: 'Task',
+        tool_kind: 'task', status, input: {}, stand_in: true } };
+      agentStandIns.set(id, held);
+    }
+    if (!before.has(m.index)) before.set(m.index, []);
+    before.get(m.index).push(held.item);
+  }
+  const out = [];
+  entries.forEach((e, index) => {
+    for (const standIn of before.get(index) || []) out.push(standIn);
+    out.push(e);
+  });
+  return out;
+}
+
 // Row types the layout makes, never an item's kind. A file that makes rows
 // of its own adds their types.
 const AGENT_LAYOUT_ROWS = new Set([
@@ -551,7 +595,7 @@ function agentFoldTurn(turnId, entries, turn, ctx) {
 //   approvalPending  a request is open
 //   requests     the open requests, for the subagent rows that wait on one
 function agentBuildTimeline(model) {
-  const all = (model && model.entries) || [];
+  const all = agentWithStandIns((model && model.entries) || []);
   const thread = (model && model.thread) || null;
   const turns = (model && model.turns) || new Map();
   // Each subagent's own items, for its row's progress line.

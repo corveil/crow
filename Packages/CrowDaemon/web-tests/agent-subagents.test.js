@@ -214,6 +214,13 @@ function live(stream, e) {
   stream.awaiting = false;
   feed(stream, e);
 }
+function snapshot(stream, snap) {
+  stream.awaiting = true;
+  stream.items = new Map((snap.items || []).map((r) => [r.item.item_id, r.item]));
+  stream.handlers.onSnapshot(snap, stream);
+  stream.awaiting = false;
+  stream.handlers.onSync(stream);
+}
 
 let seq = 1000;
 const ts = (ms) => new Date(Date.UTC(2026, 11, 8, 12, 0, 0) + ms).toISOString();
@@ -544,7 +551,12 @@ function scrollBox(node, height) {
     Object.assign(s, { running_subagents: 1, doing_now: 'Running 1 subagent', working_since: at(3).at });
     T.flushFrames();
     check('one: "Running · {title}"', status(T).startsWith('Running · ' + TITLE));
-    check('with the working timer', !!T.doc.querySelector('#agent-status .agent-timer[data-since]'));
+    check('with crowd\'s working timer', T.doc.querySelector('#agent-status .agent-timer[data-since]').dataset.since === at(3).at);
+    // crowd says the run ended (a runner that died mid-subagent leaves its
+    // item running): the line goes, though the item still says running.
+    Object.assign(s, { running_subagents: 0, doing_now: null, working_since: null });
+    T.renderAgentView();
+    eq('crowd reports nothing running: no line', T.doc.getElementById('agent-status').textContent, '');
 
     const view = { order: ['k1', 'k2', 'k3'], items: new Map([
       ['k1', task('k1', 't1', 'One')], ['k2', task('k2', 't1', 'Two')], ['k3', task('k3', 't1', 'Three')]]) };
@@ -555,9 +567,15 @@ function scrollBox(node, height) {
       T.agentSubagentStatusLine(waiting, { running_subagents: 3, doing_now: 'Running 3 subagents' }).text, 'Waiting on 3 subagents');
     eq('crowd\'s count wins over the items the view holds',
       T.agentSubagentStatusLine(view, { running_subagents: 2, doing_now: 'Running 2 subagents' }).text, 'Running 2 subagents');
-    eq('after the main reply ended the turn: the ones still running',
+    // N is crowd's alone: an item left running (a background subagent after
+    // the turn ended, or a runner that died mid-subagent) never makes a line
+    // crowd doesn't report, so the line and the sidebar badge agree.
+    eq('an item still running that crowd doesn\'t count makes no line',
       T.agentSubagentStatusLine({ order: ['k1'], items: new Map([['k1', task('k1', 't1', 'Background')]]) },
-        { running_subagents: 0, doing_now: null }).text, 'Running · Background');
+        { running_subagents: 0, doing_now: null }), null);
+    eq('crowd counts one the view doesn\'t hold: it is unnamed',
+      T.agentSubagentStatusLine({ order: [], items: new Map() }, { running_subagents: 1, doing_now: 'Running 1 subagent' }).text,
+      'Running a subagent');
     eq('a pending request keeps crowd\'s line',
       T.agentSubagentStatusLine(view, { running_subagents: 3, doing_now: 'Waiting for approval: Bash', pending_request: { kind: 'command' } }), null);
     eq('the main agent at work keeps crowd\'s line',
@@ -614,6 +632,75 @@ function scrollBox(node, height) {
     T.flushFrames();
     check('answered: the pointer goes', note.hidden);
     eq('and the subagent runs again', T.doc.querySelector('#agent-thread-bar .agent-subagent-label').textContent, 'Running');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nA subagent whose launch is older than the loaded items keeps its row and thread:');
+  {
+    // crowd's snapshot holds the newest 200 items, so a long subagent's
+    // launch can be cut while its own items aren't.
+    const T = load();
+    const kids = [];
+    for (let i = 0; i < 3; i++) {
+      kids.push({ item: bash('c' + i, TURN, 'grep -r x' + i, { parent_item_id: TASK_ID }), ordinal: 10 + i });
+    }
+    kids.push({ item: { item_id: 'c-reply', turn_id: TURN, parent_item_id: TASK_ID, kind: 'assistant_message',
+      status: 'running', text: 'Still looking' }, ordinal: 20 });
+    const built = T.agentBuildTimeline({ entries: [
+      { item_id: 'u1', turn_id: TURN, kind: 'user_message', status: 'completed', text: 'Go', delivery: 'start' },
+      ...kids.map((k) => k.item),
+      { item_id: 'a1', turn_id: TURN, kind: 'assistant_message', status: 'completed', text: 'Working on it.' },
+    ], turns: new Map([[TURN, { status: 'running' }]]) });
+    eq('the main thread draws a stand-in where its first item was', built.map((r) => r.type).slice(0, 3),
+      ['user', 'subagent', 'assistant']);
+    eq('named as one', built[1].title, 'Earlier subagent');
+    eq('running while one of its items is', built[1].status, 'running');
+    eq('its progress is its latest item', built[1].detail, 'Still looking');
+    const again = T.agentBuildTimeline({ entries: [...kids.map((k) => k.item)], turns: new Map() });
+    check('an unchanged stand-in is the same item, so its row keeps its node', again[0].item === built[1].item);
+
+    const stream = await openSDK(T);
+    snapshot(stream, { items: [
+      { item: { item_id: 'u1', turn_id: TURN, kind: 'user_message', status: 'completed', text: 'Go', delivery: 'start' }, ordinal: 5 },
+      ...kids,
+    ], turns: [{ turn_id: TURN, status: 'running' }], open_requests: [] });
+    T.flushFrames();
+    const row = rowFor(T, TASK_ID);
+    check('the view draws its row', !!row && row.querySelector('.agent-subagent-title').textContent === 'Earlier subagent');
+    check('none of its items in the main thread', !rowFor(T, 'c0') && !log(T).querySelector('.agent-assistant'));
+    row.click();
+    T.H.sync();
+    T.flushFrames();
+    eq('it opens its thread', T.H.here(), threadHash(TASK_ID));
+    check('which is not treated as unknown', T.doc.getElementById('agent-view').classList.contains('thread-open'));
+    eq('its items render there', ['c0', 'c1', 'c2'].map((id) => !!rowFor(T, id) || !!log(T).querySelector('[data-item-id="group:' + id + '"]')
+      || log(T).textContent.includes('grep')), [true, true, true]);
+    check('its reply too', log(T).querySelector('.agent-assistant').textContent.includes('Still looking'));
+    check('it says why there is no prompt', log(T).firstElementChild.textContent.includes('started before the loaded history'));
+    eq('the bar names it', T.doc.querySelector('#agent-thread-bar .agent-thread-title').textContent, 'Earlier subagent');
+    eq('with its status', T.doc.querySelector('#agent-thread-bar .agent-subagent-label').textContent, 'Running');
+
+    // A cold link to it, from another client, is not bounced either.
+    const T2 = load();
+    T2.window.location.hash = threadHash(TASK_ID);
+    T2.H.sync();
+    await T2.applyRoute(T2.parseRoute(T2.window.location.hash));
+    await settle();
+    snapshot(T2.stream(), { items: kids, turns: [{ turn_id: TURN, status: 'running' }], open_requests: [] });
+    T2.flushFrames();
+    T2.H.sync();
+    eq('a cold link to a thread with loaded items stays', T2.H.here(), threadHash(TASK_ID));
+    check('and shows them', T2.doc.getElementById('agent-view').classList.contains('thread-open') && !!T2.doc.querySelector('#agent-log [data-item-id]'));
+
+    // Its items finish: it isn't claimed to be running any more.
+    const done = kids.map((k) => ({ item: Object.assign({}, k.item, { status: 'completed' }), ordinal: k.ordinal }));
+    snapshot(stream, { items: done, turns: [{ turn_id: TURN, status: 'completed' }], open_requests: [] });
+    T.flushFrames();
+    eq('settled items: the stand-in is Idle, not Running', T.doc.querySelector('#agent-thread-bar .agent-subagent-label').textContent, 'Idle');
+    check('and its thread shows no live work', !log(T).querySelector('.agent-working') && !log(T).querySelector('.agent-thinking-live'));
+    // A request from it: "from a subagent".
+    T.agentView.items.set('c-ask', { item_id: 'c-ask', turn_id: TURN, parent_item_id: TASK_ID, kind: 'tool_call', status: 'waiting' });
+    eq('a request from it reads "from a subagent"', T.agentRequestFromLine({ request_id: 'r', item_id: 'c-ask' }), 'from a subagent');
   }
 
   // -------------------------------------------------------------------------

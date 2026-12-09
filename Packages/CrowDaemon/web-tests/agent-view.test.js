@@ -608,8 +608,10 @@ async function openSDK(T, id) {
     const generic = log(T).querySelectorAll('.agent-generic');
     eq('each draws a one-line generic row', generic.length, 2);
     check('naming its kind', generic[0].textContent.includes('hologram') && generic[0].textContent.includes('from the future'));
-    // crow#1629: a subagent's own items draw only in its thread.
-    check('a subagent\'s own item is not drawn in the main thread', !log(T).textContent.includes('sub'));
+    // crow#1629: a subagent's own items draw only in its thread; its launch
+    // (not loaded here) gets a stand-in row that opens it.
+    check('a subagent\'s own item is not drawn in the main thread', !log(T).querySelector('[data-item-id="z3"]'));
+    check('its unloaded launch gets a stand-in row', !!log(T).querySelector('.agent-subagent[data-item-id="k1"]'));
     // A renderer that throws falls back to the generic row.
     T.agentRowRenderers().hologram = () => { throw new Error('boom'); };
     const origError = T.window.console.error;
