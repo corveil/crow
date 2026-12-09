@@ -51,7 +51,8 @@ final class LatestRunPerCheckTests: XCTestCase {
     func testSupersededCIGateRedsAndCancelsDoNotReadAsFailure() throws {
         let contexts = Self.ticketRollup.map { checkRun($0.0, $0.1, startedAt: $0.2) }
         let rec = try XCTUnwrap(GitHubCodeBackend.parsePRNode(prNode(contexts: contexts)))
-        XCTAssertEqual(rec.checksState, "FAILURE")         // GitHub's aggregate, untouched
+        // GitHub's PR-level aggregate says FAILURE; the latest runs say SUCCESS (CROW-1675).
+        XCTAssertEqual(rec.checksState, "SUCCESS")
         XCTAssertTrue(rec.ciGatePresent)
         XCTAssertFalse(rec.anyCheckPending)
         XCTAssertEqual(rec.failedCheckNames, [])
@@ -135,6 +136,112 @@ final class LatestRunPerCheckTests: XCTestCase {
         let kept = GitHubCodeBackend.latestRunPerCheck(nodes)
         XCTAssertEqual(kept.compactMap { ($0["name"] ?? $0["context"]) as? String },
                        ["CI Gate", "Lint", "ci/legacy"])
+    }
+
+    // MARK: - CROW-1675: the effective checks state
+
+    /// corveil/corveil#5909 at `bbe6f1adf`: three `Test` runs before `ci:full`
+    /// each ended in a fail-closed `CI Gate` red, then the full suite passed.
+    /// The PR-level rollup is FAILURE; the head commit's rollup is SUCCESS.
+    static let supersededGateRollup: [(String, String, String)] = [
+        ("CI Gate", "FAILURE", "2026-12-08T17:35:10Z"),
+        ("Test (PostgreSQL)", "SKIPPED", "2026-12-08T17:35:02Z"),
+        ("CI Gate", "FAILURE", "2026-12-08T17:36:12Z"),
+        ("Test (PostgreSQL)", "SKIPPED", "2026-12-08T17:36:03Z"),
+        ("CI Gate", "FAILURE", "2026-12-08T17:37:20Z"),
+        ("Test (PostgreSQL)", "SKIPPED", "2026-12-08T17:37:11Z"),
+        ("Lint", "SUCCESS", "2026-12-08T17:40:05Z"),
+        ("UI Type Check", "SUCCESS", "2026-12-08T17:40:05Z"),
+        ("Test (PostgreSQL)", "SUCCESS", "2026-12-08T17:40:09Z"),
+        ("CI Gate", "SUCCESS", "2026-12-08T17:56:01Z"),
+    ]
+
+    func testSupersededGateRedsWithLatestGateGreenReadSuccess() throws {
+        let contexts = Self.supersededGateRollup.map { checkRun($0.0, $0.1, startedAt: $0.2) }
+        let rec = try XCTUnwrap(GitHubCodeBackend.parsePRNode(prNode(contexts: contexts)))
+        XCTAssertEqual(rec.checksState, "SUCCESS")
+        XCTAssertEqual(rec.failedCheckNames, [])
+        XCTAssertFalse(rec.anyCheckPending)
+    }
+
+    func testPreFullSuiteGateRedStaysFailure() throws {
+        // No `ci:full` yet: the workers skip and the latest `CI Gate` is the
+        // fail-closed red. That's not a pass.
+        let contexts = [
+            checkRun("Test (PostgreSQL)", "SKIPPED", startedAt: "2026-12-08T17:35:02Z"),
+            checkRun("Lint", "SKIPPED", startedAt: "2026-12-08T17:35:02Z"),
+            checkRun("CI Gate", "FAILURE", startedAt: "2026-12-08T17:35:10Z"),
+        ]
+        let rec = try XCTUnwrap(GitHubCodeBackend.parsePRNode(prNode(contexts: contexts, labels: [])))
+        XCTAssertEqual(rec.checksState, "FAILURE")
+        XCTAssertEqual(rec.failedCheckNames, ["CI Gate"])
+    }
+
+    func testLatestWorkerRedStaysFailure() throws {
+        let contexts = Self.supersededGateRollup.map { checkRun($0.0, $0.1, startedAt: $0.2) }
+            + [checkRun("Lint", "FAILURE", startedAt: "2026-12-08T18:10:00Z")]
+        let rec = try XCTUnwrap(GitHubCodeBackend.parsePRNode(prNode(contexts: contexts)))
+        XCTAssertEqual(rec.checksState, "FAILURE")
+        XCTAssertEqual(rec.failedCheckNames, ["Lint"])
+    }
+
+    func testLatestRunStillPendingStaysFailure() {
+        let latest = [
+            checkRun("Lint", "SUCCESS", startedAt: "2026-12-08T17:40:05Z"),
+            checkRun("CI Gate", nil, status: "IN_PROGRESS", startedAt: "2026-12-08T17:56:01Z"),
+        ]
+        XCTAssertEqual(GitHubCodeBackend.effectiveChecksState(
+            rollupState: "FAILURE", latestContexts: latest, fetchedCount: 5), "FAILURE")
+    }
+
+    func testTimedOutOrCancelledLatestRunStaysFailure() {
+        for conclusion in ["TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"] {
+            let latest = [
+                checkRun("Lint", conclusion, startedAt: "2026-12-08T17:40:05Z"),
+                checkRun("CI Gate", "SUCCESS", startedAt: "2026-12-08T17:56:01Z"),
+            ]
+            XCTAssertEqual(GitHubCodeBackend.effectiveChecksState(
+                rollupState: "FAILURE", latestContexts: latest, fetchedCount: 4), "FAILURE", conclusion)
+        }
+    }
+
+    func testPossiblyTruncatedPageIsNotTrusted() {
+        // A full page may hide a red check on the next one.
+        let latest = [checkRun("CI Gate", "SUCCESS", startedAt: "2026-12-08T17:56:01Z")]
+        XCTAssertEqual(GitHubCodeBackend.effectiveChecksState(
+            rollupState: "FAILURE", latestContexts: latest,
+            fetchedCount: GitHubCodeBackend.rollupContextsPageSize), "FAILURE")
+        XCTAssertEqual(GitHubCodeBackend.effectiveChecksState(
+            rollupState: "FAILURE", latestContexts: latest,
+            fetchedCount: GitHubCodeBackend.rollupContextsPageSize - 1), "SUCCESS")
+    }
+
+    func testNoContextsLeavesStateAlone() {
+        XCTAssertEqual(GitHubCodeBackend.effectiveChecksState(
+            rollupState: "FAILURE", latestContexts: [], fetchedCount: 0), "FAILURE")
+        XCTAssertEqual(GitHubCodeBackend.effectiveChecksState(rollup: nil), "")
+    }
+
+    func testOnlyFailureAndErrorAreCorrected() {
+        let latest = [checkRun("Lint", "SUCCESS", startedAt: "2026-12-08T17:40:05Z")]
+        for state in ["PENDING", "EXPECTED", "SUCCESS", ""] {
+            XCTAssertEqual(GitHubCodeBackend.effectiveChecksState(
+                rollupState: state, latestContexts: latest, fetchedCount: 1), state)
+        }
+    }
+
+    func testErrorRollupWithSupersededStatusContextReadsSuccess() {
+        let rollup: [String: Any] = [
+            "state": "ERROR",
+            "contexts": ["nodes": [
+                ["__typename": "StatusContext", "context": "ci/legacy", "state": "ERROR",
+                 "createdAt": "2026-12-08T17:00:00Z"],
+                ["__typename": "StatusContext", "context": "ci/legacy", "state": "SUCCESS",
+                 "createdAt": "2026-12-08T17:30:00Z"],
+                checkRun("Lint", "NEUTRAL", startedAt: "2026-12-08T17:40:05Z"),
+            ]],
+        ]
+        XCTAssertEqual(GitHubCodeBackend.effectiveChecksState(rollup: rollup), "SUCCESS")
     }
 
     func testMonitoredQuerySelectsWhatTheReductionNeeds() {
