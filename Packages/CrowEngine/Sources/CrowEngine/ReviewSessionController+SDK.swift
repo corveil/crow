@@ -85,8 +85,8 @@ extension ReviewSessionController {
             try owner.runtimeSwitch.finishOnTerminal(sessionID, openTerminal: true, permissionMode: .restore(nil))
             body = "The review couldn't start on the SDK runtime: \(why) Crow started it in a terminal instead."
         } catch {
-            body = "The review couldn't start on the SDK runtime: \(why) Crow couldn't open a terminal for it either "
-                + "(\(error.localizedDescription))."
+            body = "The review couldn't start on the SDK runtime: \(why) Crow couldn't open a terminal for it either: "
+                + error.localizedDescription
         }
         if let current = appState.sessions.first(where: { $0.id == sessionID }) {
             owner.onRuntimeSwitchProblem?(current, body)

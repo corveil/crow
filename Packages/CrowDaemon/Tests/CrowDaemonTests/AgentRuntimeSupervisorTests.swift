@@ -463,6 +463,9 @@ struct AgentRuntimeSupervisorTests {
         var onTurnCompleted: (@Sendable (UUID, String) -> Void)?
         /// Runs as the fallback reaches crowd's terminal half (crow#1624).
         var onFallback: (@Sendable (UUID) -> Void)?
+        /// Set, the fallback leaves the session on the SDK and says why: a
+        /// review whose clone can't be made safe (crow#1635).
+        var fallbackStays: String?
         private(set) var notifications: [(UUID, String)] = []
         private(set) var prepared: [UUID] = []
 
@@ -526,10 +529,15 @@ struct AgentRuntimeSupervisorTests {
                 },
                 fallBackToTerminal: { id in
                     self.read { $0.onFallback }?(id)
+                    if let stayed = self.read({ $0.fallbackStays }) {
+                        self.update { $0.fallbacks.append(id) }
+                        return stayed
+                    }
                     self.update {
                         $0.fallbacks.append(id)
                         $0.sessions[id]?.agentRuntime = .terminal
                     }
+                    return nil
                 },
                 notifyFallback: { id, body in self.update { $0.notifications.append((id, body)) } },
                 statusChanged: { id in self.update { $0.statusChanges.append(id) } })
@@ -1845,6 +1853,29 @@ struct AgentRuntimeSupervisorTests {
         }.count == 3)
         await #expect(throws: AgentRuntimeError.self) { _ = try await supervisor.start(session: session.id) }
         #expect(f.world.read { $0.launches.count } == 3)
+    }
+
+    /// A review whose clone can't be made safe stays on the SDK when its
+    /// runner crash-loops (crow#1635): the notice and the notification say
+    /// so, instead of claiming the move.
+    @Test("a crash loop that can't move the session says it stayed on the SDK")
+    func crashLoopThatCantMoveSaysSo() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add(kind: .review)
+        f.sessions.update { $0.fallbackStays = "Crow couldn't make this review's clone safe for a terminal agent." }
+        f.world.configure = { $0.crashAfterStart = 1 << 8 }
+        let supervisor = f.supervisor()
+        for round in 1...3 {
+            _ = try? await supervisor.start(session: session.id)
+            #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).state == .stopped }, "round \(round)")
+            #expect(await Self.eventually { await f.storedTypes(session.id).filter { $0 == "session.ended" }.count == round })
+        }
+        #expect(await Self.eventually { f.sessions.read { $0.notifications.count } == 1 })
+        let body = try #require(f.sessions.read { $0.notifications.first?.1 })
+        #expect(body.contains("couldn't make this review's clone safe"))
+        #expect(!body.contains("moved this session back"))
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentRuntime } == .sdk)
     }
 
     /// Restart recovery (crow#1625) hears of each exit crowd didn't ask for,

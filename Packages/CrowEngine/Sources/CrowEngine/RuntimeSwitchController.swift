@@ -33,6 +33,7 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
     case flagOff
     case notWorkSession(name: String, kind: String)
     /// A review clone couldn't be made safe for a terminal agent (crow#1635).
+    /// The review stays on the SDK runtime.
     case reviewCloneUnsafe(name: String, why: String)
     case notClaude(name: String, agent: String)
     /// A completed or archived session can't start on the SDK runtime.
@@ -64,7 +65,7 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
         case .notWorkSession(let name, let kind):
             "Only work and review sessions switch runtimes in this release; \(name) is a \(kind) session."
         case .reviewCloneUnsafe(let name, let why):
-            "Crow couldn't make \(name)'s review clone safe for a terminal agent: \(why) Nothing changed."
+            "Crow couldn't make \(name)'s review clone safe for a terminal agent: \(why) It stays on the SDK runtime."
         case .notClaude(let name, let agent):
             "The SDK runtime runs Claude Code only; \(name) uses \(agent)."
         case .sessionClosed(let name, let status):
@@ -306,15 +307,9 @@ final class RuntimeSwitchController {
         guard let runtime = owner.agentRuntime else { throw RuntimeSwitchError.runtimeUnavailable }
         // A review's clone is made safe first (crow#1635): a clone that can't
         // be is refused here, with the runner still running. `finishOnTerminal`
-        // does it again right before the terminal opens, for what the agent
-        // checked out in between.
-        if session.kind == .review {
-            do {
-                try ports.prepareReviewTerminal(session, appState.primaryWorktree(for: session.id))
-            } catch {
-                throw RuntimeSwitchError.reviewCloneUnsafe(name: session.name, why: error.localizedDescription)
-            }
-        }
+        // does it again before the session moves, for what the agent checked
+        // out in between.
+        try prepareReviewForTerminal(session)
         try await stopSDK(session.id, runtime: runtime, interrupt: interrupt)
         // Nothing runs a completed or archived session, whichever path moves
         // it (this, the crash fallback, the flag-off reconciler): it moves to
@@ -357,6 +352,12 @@ final class RuntimeSwitchController {
     /// managed terminal whose launch (`ClaudeCodeAgent.autoLaunchCommand`)
     /// resumes the conversation by id. Returns the terminal's id, nil when
     /// `openTerminal` is false.
+    ///
+    /// A review's clone is made safe before anything changes, whether or not
+    /// a terminal opens now (crow#1635): a later `crow relaunch-agent` starts
+    /// Claude Code straight in the clone. A clone that can't be made safe
+    /// throws ``RuntimeSwitchError/reviewCloneUnsafe(name:why:)`` and the
+    /// review stays on the SDK runtime.
     @discardableResult
     func finishOnTerminal(
         _ id: UUID, openTerminal: Bool, permissionMode: TerminalPermissionMode = .conversation
@@ -364,6 +365,7 @@ final class RuntimeSwitchController {
         guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else {
             throw RuntimeSwitchError.sessionNotFound
         }
+        try prepareReviewForTerminal(appState.sessions[idx])
         var session = appState.sessions[idx]
         session.agentRuntime = .terminal
         session.resumeByID = true
@@ -390,19 +392,20 @@ final class RuntimeSwitchController {
             if hook.usageLimit?.source == .runtime { hook.usageLimit = nil }
         }
         guard openTerminal else { return nil }
-        // Before a review's TUI starts (crow#1635): the re-strip, the bundled
-        // settings.json and Crow's hooks. A clone that can't be made safe
-        // gets no terminal.
-        if session.kind == .review {
-            do {
-                try ports.prepareReviewTerminal(session, appState.primaryWorktree(for: id))
-            } catch {
-                throw RuntimeSwitchError.terminalUnavailable(
-                    sessionID: id,
-                    why: "Crow couldn't make the review clone safe for a terminal agent: \(error.localizedDescription)")
-            }
-        }
         return try openManagedTerminal(id)
+    }
+
+    /// A review's clone made safe for a terminal agent (crow#1635, D6): the
+    /// re-strip, the bundled settings.json and Crow's hooks. Every path that
+    /// moves a review onto the terminal runtime runs it first. Other kinds
+    /// pass.
+    private func prepareReviewForTerminal(_ session: Session) throws {
+        guard session.kind == .review else { return }
+        do {
+            try ports.prepareReviewTerminal(session, appState.primaryWorktree(for: session.id))
+        } catch {
+            throw RuntimeSwitchError.reviewCloneUnsafe(name: session.name, why: error.localizedDescription)
+        }
     }
 
     /// A managed agent terminal for the session, launched by `launchAgent`
@@ -467,6 +470,11 @@ final class RuntimeSwitchController {
             } catch RuntimeSwitchError.terminalUnavailable(_, let terminalWhy) {
                 throw RuntimeSwitchError.terminalUnavailable(
                     sessionID: id, why: "The SDK runtime didn't start: \(why) \(terminalWhy)")
+            } catch RuntimeSwitchError.reviewCloneUnsafe(let name, let prepWhy) {
+                // The review can't go back to its terminal either: it stays
+                // on the SDK runtime, stopped, until the clone is fixed.
+                throw RuntimeSwitchError.reviewCloneUnsafe(
+                    name: name, why: "The SDK runtime didn't start (\(why)), and \(prepWhy)")
             }
             throw RuntimeSwitchError.startFailed(why)
         }
@@ -534,6 +542,9 @@ final class RuntimeSwitchController {
         guard let runtime = owner.agentRuntime else { throw RuntimeSwitchError.runtimeUnavailable }
         guard switching.insert(sessionID).inserted else { throw RuntimeSwitchError.inProgress(name: session.name) }
         defer { switching.remove(sessionID) }
+        // A review's clone is made safe while its runner still runs, so a
+        // clone that can't be refuses the handoff with nothing stopped.
+        try prepareReviewForTerminal(session)
         let busy = await sdkBusy(sessionID)
         try await stopSDK(sessionID, runtime: runtime, interrupt: busy != nil)
         try finishOnTerminal(sessionID, openTerminal: false)
@@ -544,16 +555,27 @@ final class RuntimeSwitchController {
     /// stopped the runner; this brings the session back in tmux on its own,
     /// resuming the same conversation. A completed or archived session only
     /// moves runtime: nothing runs it on either.
-    func fallBackToTerminal(sessionID: UUID) {
-        guard let session = session(sessionID) else { return }
+    ///
+    /// Returns why the session stayed on the SDK runtime, for the operator's
+    /// notice: a review whose clone can't be made safe for a terminal agent
+    /// (crow#1635). Nil when it moved.
+    @discardableResult
+    func fallBackToTerminal(sessionID: UUID) -> String? {
+        guard let session = session(sessionID) else { return nil }
         let open = Self.switchableKinds.contains(session.kind) && !Self.isClosed(session)
         do {
             let terminal = try finishOnTerminal(sessionID, openTerminal: open)
             CrowLog.info("[CrowTelemetry runtime:switch] session=\(sessionID.uuidString) to=terminal reason=fallback "
                 + "terminal=\(terminal?.uuidString ?? "-")")
+        } catch RuntimeSwitchError.reviewCloneUnsafe(_, let why) {
+            CrowLog.info("[RuntimeSwitch] session \(sessionID.uuidString): fallback refused, the review clone isn't safe: \(why)")
+            return "Crow couldn't make this review's clone safe for a terminal agent (\(why)), so the review stays on "
+                + "the SDK runtime, stopped. Fix the clone, then send the review a message or run "
+                + "crow set-runtime --session \(sessionID.uuidString) terminal."
         } catch {
             CrowLog.info("[RuntimeSwitch] session \(sessionID.uuidString): fallback to the terminal: \(error.localizedDescription)")
         }
+        return nil
     }
 
     // MARK: - Flag off
@@ -619,6 +641,8 @@ final class RuntimeSwitchController {
                 + "open a terminal: \(why) Run crow relaunch-agent --session \(id.uuidString) to start its agent.")
         } catch RuntimeSwitchError.stopFailed(let why) {
             stopFailed(id, why)
+        } catch RuntimeSwitchError.reviewCloneUnsafe(_, let why) {
+            keepUnsafeReviewOnSDK(id, why)
         } catch {
             // Nothing to resume (no conversation, no transcript, not a Claude
             // work session): stop what runs and put it on the terminal runtime
@@ -632,6 +656,17 @@ final class RuntimeSwitchController {
     private func moveToTerminalStopped(_ id: UUID) async {
         guard switching.insert(id).inserted else { return }
         defer { switching.remove(id) }
+        // A review whose clone can't be made safe keeps its runner and stays
+        // on the SDK (crow#1635): no path puts it on the terminal runtime
+        // unprepared.
+        if let session = session(id) {
+            do {
+                try prepareReviewForTerminal(session)
+            } catch {
+                keepUnsafeReviewOnSDK(id, Self.reason(error))
+                return
+            }
+        }
         if let runtime = owner.agentRuntime {
             do {
                 try await stopSDK(id, runtime: runtime, interrupt: false)
@@ -645,8 +680,32 @@ final class RuntimeSwitchController {
             }
         }
         guard session(id)?.agentRuntime == .sdk else { return }
-        _ = try? finishOnTerminal(id, openTerminal: false)
+        do {
+            try finishOnTerminal(id, openTerminal: false)
+        } catch RuntimeSwitchError.reviewCloneUnsafe(_, let why) {
+            keepUnsafeReviewOnSDK(id, why)
+            return
+        } catch {
+            CrowLog.info("[RuntimeSwitch] session \(id.uuidString): couldn't move it to the terminal runtime: \(error.localizedDescription)")
+        }
         reportedProblems.remove(id)
+    }
+
+    /// A review's clone can't be made safe for a terminal agent (crow#1635),
+    /// so the flag-off move leaves the review on the SDK. Tell the operator
+    /// once, and try again on its next status change or config reload.
+    private func keepUnsafeReviewOnSDK(_ id: UUID, _ why: String) {
+        CrowLog.info("[RuntimeSwitch] session \(id.uuidString): the review clone isn't safe for a terminal agent: \(why)")
+        waitingForIdle.insert(id)
+        report(id, "The SDK runtime is off, but Crow couldn't make this review's clone safe for a terminal agent: "
+            + "\(why) It stays on the SDK runtime; Crow tries again when the runner's state changes or the config "
+            + "reloads. Fix the clone, or end the review.")
+    }
+
+    /// The detail of a review prep failure, without the error's own framing.
+    private static func reason(_ error: Error) -> String {
+        if case RuntimeSwitchError.reviewCloneUnsafe(_, let why) = error { return why }
+        return error.localizedDescription
     }
 
     /// The runner wouldn't stop, so the session stays on the SDK with the flag
@@ -696,7 +755,9 @@ extension SessionService {
     }
 
     /// The SDK runner's crash-loop fallback hands the session to the terminal.
-    public func fallBackToTerminalRuntime(sessionID: UUID) {
+    /// Returns why it stayed on the SDK runtime, nil when it moved.
+    @discardableResult
+    public func fallBackToTerminalRuntime(sessionID: UUID) -> String? {
         runtimeSwitch.fallBackToTerminal(sessionID: sessionID)
     }
 

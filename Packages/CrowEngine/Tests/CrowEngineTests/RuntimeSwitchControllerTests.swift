@@ -832,6 +832,49 @@ struct RuntimeSwitchControllerTests {
         #expect(work.log.all == ["open"])
     }
 
+    /// The crash-loop fallback never puts a review whose clone can't be made
+    /// safe on the terminal runtime: it stays on the SDK, stopped, and the
+    /// fallback says why for the supervisor's notice.
+    @Test func theFallbackLeavesAnUnsafeReviewOnTheSDK() async throws {
+        let f = fixture(runtime: .sdk, kind: .review, mode: "auto")
+        defer { cleanUp(f) }
+        f.host.reviewPrepFailure = "Refusing to re-strip: .claude is a symlink"
+        let stayed = try #require(f.service.fallBackToTerminalRuntime(sessionID: f.session.id))
+        #expect(stayed.contains(".claude is a symlink"))
+        #expect(stayed.contains("crow set-runtime --session \(f.session.id.uuidString) terminal"))
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.stored?.agentRuntime == .sdk)
+        #expect(!f.log.all.contains("open"))
+
+        // A closed review takes the same prep, though nothing opens for it.
+        f.appState.sessions[0].status = .completed
+        #expect(f.service.fallBackToTerminalRuntime(sessionID: f.session.id) != nil)
+        #expect(f.current.agentRuntime == .sdk)
+        f.host.reviewPrepFailure = nil
+        #expect(f.service.fallBackToTerminalRuntime(sessionID: f.session.id) == nil)
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.managed.isEmpty)
+    }
+
+    /// `handoff-agent` on an SDK review makes its clone safe while the runner
+    /// still runs: a clone that can't be refuses the handoff, nothing stopped.
+    @Test func aHandoffOfAnUnsafeReviewStopsNothing() async throws {
+        let f = fixture(runtime: .sdk, kind: .review, mode: "auto")
+        defer { cleanUp(f) }
+        f.host.reviewPrepFailure = "Refusing to re-strip: .claude is a symlink"
+        await #expect(throws: RuntimeSwitchError.reviewCloneUnsafe(
+            name: "switchy", why: "Refusing to re-strip: .claude is a symlink")) {
+            try await f.service.runtimeSwitch.leaveSDKForHandoff(sessionID: f.session.id)
+        }
+        #expect(f.runtime.recorded.isEmpty)
+        #expect(f.current.agentRuntime == .sdk)
+
+        f.host.reviewPrepFailure = nil
+        try await f.service.runtimeSwitch.leaveSDKForHandoff(sessionID: f.session.id)
+        #expect(f.log.all.suffix(4) == ["review prep clone", "status", "stop flipped", "review prep clone"])
+        #expect(f.current.agentRuntime == .terminal)
+    }
+
     /// A terminal review moves to the SDK the way a work session does: its
     /// agent terminal closes, then the runner resumes the conversation.
     @Test func aTerminalReviewMovesToTheSDK() async throws {
@@ -1114,6 +1157,69 @@ struct RuntimeSwitchControllerTests {
         f.host.tmuxUp = true
         _ = try f.service.relaunchSessionAgent(sessionID: f.session.id, devRoot: f.root.path)
         #expect(f.managed.count == 1)
+    }
+
+    /// The flag-off reconciler never moves a review whose clone can't be
+    /// made safe onto the terminal runtime (crow#1635), on any of its paths:
+    /// the switch, the stopped move it falls back to, or a closed review. The
+    /// review keeps its runner on the SDK, the operator hears once, and the
+    /// next status change retries.
+    @Test func flagOffLeavesAnUnsafeReviewOnTheSDKAndTellsTheOperator() async throws {
+        let f = fixture(runtime: .sdk, kind: .review, mode: "auto")
+        defer { cleanUp(f) }
+        f.host.flag = false
+        f.host.reviewPrepFailure = "Refusing to re-strip: .claude is a symlink"
+
+        await f.service.reconcileSDKRuntimeFlag()
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(!f.runtime.recorded.contains { $0.hasPrefix("stop") }, "the runner keeps the review")
+        #expect(f.service.runtimeSwitch.waitingForIdle == [f.session.id])
+        #expect(f.host.problems.count == 1)
+        #expect(f.host.problems.first?.1.contains(".claude is a symlink") == true)
+        #expect(f.host.problems.first?.1.contains("stays on the SDK runtime") == true)
+
+        // Still unsafe: retried, not reported again.
+        await f.service.agentRunnerStatusChanged(sessionID: f.session.id)
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.host.problems.count == 1)
+
+        // Fixed: the next status change moves it, after the prep.
+        f.host.reviewPrepFailure = nil
+        await f.service.agentRunnerStatusChanged(sessionID: f.session.id)
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.managed.count == 1)
+        #expect(f.log.all.suffix(4) == ["review prep clone", "stop flipped", "review prep clone", "open"])
+        #expect(f.service.runtimeSwitch.waitingForIdle.isEmpty)
+    }
+
+    @Test func flagOffLeavesAnUnsafeReviewWithNothingToResumeOnTheSDK() async throws {
+        // No conversation: the switch is refused, and the reconciler's
+        // stopped move runs the prep before it stops anything.
+        let fresh = fixture(runtime: .sdk, kind: .review, conversation: nil, mode: "auto")
+        defer { cleanUp(fresh) }
+        fresh.host.flag = false
+        fresh.host.reviewPrepFailure = "Refusing to re-strip: .claude is a symlink"
+        await fresh.service.reconcileSDKRuntimeFlag()
+        #expect(fresh.current.agentRuntime == .sdk)
+        #expect(!fresh.runtime.recorded.contains { $0.hasPrefix("stop") })
+        #expect(fresh.host.problems.count == 1)
+
+        // A closed review: moved with no terminal, once its clone is safe.
+        let closed = fixture(runtime: .sdk, kind: .review, mode: "auto")
+        defer { cleanUp(closed) }
+        closed.appState.sessions[0].status = .archived
+        closed.host.flag = false
+        closed.host.reviewPrepFailure = "Refusing to re-strip: .claude is a symlink"
+        await closed.service.reconcileSDKRuntimeFlag()
+        #expect(closed.current.agentRuntime == .sdk)
+        #expect(!closed.runtime.recorded.contains { $0.hasPrefix("stop") })
+        #expect(closed.host.problems.count == 1)
+
+        closed.host.reviewPrepFailure = nil
+        await closed.service.reconcileSDKRuntimeFlag()
+        #expect(closed.current.agentRuntime == .terminal)
+        #expect(closed.runtime.recorded.contains("stop flipped"))
+        #expect(closed.managed.isEmpty)
     }
 
     @Test func flagOnLeavesSDKSessionsAlone() async throws {

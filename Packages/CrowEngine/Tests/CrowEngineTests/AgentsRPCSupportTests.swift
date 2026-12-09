@@ -420,15 +420,19 @@ struct AgentsRPCSupportTests {
     }
 
     /// `effective` is `terminal` for every kind while the flag is off, whatever is
-    /// stored; once on, `work` and `review` (crow#1635) follow `by_kind`. A
-    /// hand-edited `job: sdk` is echoed in `by_kind` but resolves to `terminal`:
-    /// jobs aren't supported yet, and that difference is the tell.
+    /// stored; once on, `work`, `review` (crow#1635) and `job` (crow#1633)
+    /// follow `by_kind`. A hand-edited `manager: sdk` is echoed in `by_kind` but
+    /// resolves to `terminal`: Managers aren't supported yet, and that
+    /// difference is the tell.
     @Test func agentsJSONSDKRuntimeEffectiveFollowsTheFlag() {
         var config = AppConfig()
-        config.sdkRuntime = SDKRuntimeSettings(enabled: false, byKind: ["work": .sdk, "review": .sdk, "job": .sdk])
+        config.sdkRuntime = SDKRuntimeSettings(
+            enabled: false, byKind: ["work": .sdk, "review": .sdk, "job": .sdk, "manager": .sdk])
         var block = AgentsRPC.agentsJSON(config, available: available).objectValue?["sdk_runtime"]?.objectValue
         #expect(block?["enabled"] == .bool(false))
-        #expect(block?["by_kind"] == .object(["work": .string("sdk"), "review": .string("sdk"), "job": .string("sdk")]))
+        #expect(block?["by_kind"] == .object([
+            "work": .string("sdk"), "review": .string("sdk"), "job": .string("sdk"), "manager": .string("sdk"),
+        ]))
         #expect(block?["effective"]?.objectValue?["work"] == .string("terminal"))
         #expect(block?["effective"]?.objectValue?["review"] == .string("terminal"))
 
@@ -438,7 +442,7 @@ struct AgentsRPCSupportTests {
         #expect(block?["effective"] == .object([
             "work": .string("sdk"),
             "review": .string("sdk"),
-            "job": .string("terminal"),
+            "job": .string("sdk"),
             "manager": .string("terminal"),
         ]))
     }

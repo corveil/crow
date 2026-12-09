@@ -151,6 +151,8 @@ crow set-runtime --session <review-uuid> terminal
 
 Before the terminal agent starts, Crow makes the clone safe for it: it runs the re-strip (`crow review restrip`'s, which never follows a symlinked `.claude`), writes Crow's `.claude/settings.json` again and writes Crow's hooks again. Then a terminal resumes the same conversation by its id. If the clone can't be made safe, the switch is refused with nothing changed and the review stays on the SDK. From then on it is a terminal review, with a terminal review's posture (the table above). `crow set-runtime --session <review-uuid> sdk` moves it back.
 
+Every other path that moves a review to the terminal runtime runs the same step first, even when it opens no terminal: turning the SDK runtime off, the crash-loop fallback, `crow handoff-agent`, and a completed or archived review. A later `crow relaunch-agent` starts Claude Code straight in the clone, so a review is never put on the terminal runtime without it. When the clone can't be made safe (the PR commits `.claude` as a symlink, say), the review stays on the SDK and you get an **SDK Runtime Fell Back** notification that says why. With the runtime turned off, Crow tries again whenever the runner's state changes or the config reloads. Fix the clone, or end the review.
+
 ## The SDK view
 
 Opening an SDK session shows the SDK view instead of a terminal or the Chat view, and its header has no Terminal | Chat toggle.
@@ -251,7 +253,7 @@ Or click the header's **Terminal** / **SDK** pill, or use **Switch to SDK runtim
 crow agents set --sdk-runtime false
 ```
 
-Or turn off **Run sessions on the Agent SDK** in Settings → General. `crowd` then moves every SDK session back to a terminal at its next idle moment (and at its next start), resuming each conversation. When it can't finish a move, it sends an **SDK Runtime Fell Back** notification naming the session. New sessions start in a terminal. Your `byKind` choice is kept for when you turn it back on.
+Or turn off **Run sessions on the Agent SDK** in Settings → General. `crowd` then moves every SDK session back to a terminal at its next idle moment (and at its next start), resuming each conversation. When it can't finish a move, it sends an **SDK Runtime Fell Back** notification naming the session. A review whose clone can't be made safe for a terminal agent stays on the SDK ([Move a review to a terminal](#move-a-review-to-a-terminal)). New sessions start in a terminal. Your `byKind` choice is kept for when you turn it back on.
 
 ## crowd restarts and runner crashes
 
@@ -280,6 +282,7 @@ Or turn off **Run sessions on the Agent SDK** in Settings → General. `crowd` t
 | Bundle missing or the wrong protocol | `bundle.present: false`, or a `bundle.problem`: `crowd` and its runtime bundle come from different builds. Rebuild with `make daemon` (it needs `npm`), or reinstall the release. A runner left by an older `crowd` finishes its turn, then a new runner resumes the conversation. |
 | Signed out | `crow agents auth-status` shows `signed_in: false` for the session's account. Sign in from Settings → Integrations → Claude Code, or run `claude auth login` yourself. |
 | A runner that won't start, or keeps exiting | Read its log, `~/.local/share/crow/rt/<session-uuid>.log`: the runner's and Claude Code's own output. `crowd`'s log (`~/Library/Logs/crow/crowd.log` under autostart) has an `agent runner for <session-uuid> …` line for each start, reconnect and exit. |
+| A review stays on the SDK after you turn the runtime off, or after a crash loop: "Crow couldn't make this review's clone safe for a terminal agent…" | Something in the clone stops the re-strip, such as a `.claude` committed as a symlink. Crow won't start a terminal agent there. Remove the symlink with `rm` (it isn't followed), or end the review. |
 | A review won't start on the SDK: "The SDK runtime bundle is older than crowd…" | The runner didn't report applying the review's settings sources, so it could have loaded the clone's config; Crow stopped it. Rebuild with `make daemon`, or reinstall the release. |
 | The session fell back to the terminal | That was the crash-loop fallback. Fix what the runner log shows, then `crow set-runtime --session <uuid> sdk` moves it back, same conversation. |
 | "Agent not responding to Stop" | Use **Force stop**, or `crow interrupt --session <uuid> --force`. The session stays on the SDK, ready for your next message. |

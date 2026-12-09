@@ -103,14 +103,19 @@ extension AgentRuntimeSupervisor.Sessions {
                 await sessionService?.agentTurnEnded(sessionID: id, status: status)
             },
             fallBackToTerminal: { id in
-                await MainActor.run {
+                let stayed: String? = await MainActor.run {
                     if let sessionService {
                         // The terminal half of a runtime switch (crow#1624): a
                         // managed terminal that resumes the conversation by id.
-                        sessionService.fallBackToTerminalRuntime(sessionID: id)
-                        return
+                        return sessionService.fallBackToTerminalRuntime(sessionID: id)
                     }
-                    guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
+                    guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return nil }
+                    // With no session service there is no review clone prep
+                    // (crow#1635), so a review stays on the SDK.
+                    if appState.sessions[idx].kind == .review {
+                        return "Crow couldn't make this review's clone safe for a terminal agent here, so the "
+                            + "review stays on the SDK runtime, stopped."
+                    }
                     appState.sessions[idx].agentRuntime = .terminal
                     appState.sessions[idx].resumeByID = true
                     store.mutate { data in
@@ -119,8 +124,10 @@ extension AgentRuntimeSupervisor.Sessions {
                             data.sessions[i].resumeByID = true
                         }
                     }
+                    return nil
                 }
                 await eventHub.broadcast()
+                return stayed
             },
             notifyFallback: { id, body in
                 let name = await MainActor.run { appState.sessions.first { $0.id == id }?.name ?? "session" }

@@ -93,8 +93,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var turnCompleted: @Sendable (UUID, _ status: String) async -> Void = { _, _ in }
         /// Put the session back on the terminal runtime. Called once its
         /// runner has stopped: crowd opens a terminal that resumes the same
-        /// conversation (crow#1624).
-        var fallBackToTerminal: @Sendable (UUID) async -> Void
+        /// conversation (crow#1624). Returns why the session stayed on the
+        /// SDK runtime instead (a review whose clone can't be made safe for a
+        /// terminal agent, crow#1635), nil when it moved.
+        var fallBackToTerminal: @Sendable (UUID) async -> String?
         /// Push an `agentRuntimeFallback` notification.
         var notifyFallback: @Sendable (_ session: UUID, _ body: String) async -> Void
         /// A runner's visible state changed (its turn, open requests or
@@ -1620,14 +1622,19 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     private func fallBack(_ id: UUID, why: String) async {
         let name = await sessions.session(id)?.name ?? id.uuidString
-        let text = "The SDK runtime failed \(timing.crashLimit) times in \(Int(timing.crashWindow / 60)) minutes, "
-            + "so Crow moved this session back to the terminal runtime, where it resumes the same conversation. "
-            + "Last failure: \(why)"
+        let failed = "The SDK runtime failed \(timing.crashLimit) times in \(Int(timing.crashWindow / 60)) minutes"
         log("agent runner for \(id.uuidString) (\(name)): falling back to the terminal runtime. \(why)")
         // The runner stops first, so the terminal that resumes the
         // conversation never runs beside it (crow#1624).
         if slots[id] != nil { try? await stop(session: id, reason: "stopped") }
-        await sessions.fallBackToTerminal(id)
+        let text: String
+        if let stayed = await sessions.fallBackToTerminal(id) {
+            log("agent runner for \(id.uuidString) (\(name)): stays on the SDK runtime, stopped. \(stayed)")
+            text = "\(failed). \(stayed) Last failure: \(why)"
+        } else {
+            text = "\(failed), so Crow moved this session back to the terminal runtime, where it resumes the same "
+                + "conversation. Last failure: \(why)"
+        }
         await storeCrowdEvent(id, .notice(AgentRuntimeNotice(level: .error, code: "runtime_fallback", text: text)))
         await sessions.notifyFallback(id, text)
     }
