@@ -290,7 +290,12 @@ the session you just deleted) replacing rather than pushing; and routing away
 from a dirty Settings modal prompting exactly like ✕ does, restoring the URL
 when the user cancels; and an SDK session's `/chat` and `/t/<id>` URLs being
 rewritten in place to the bare one, with Back and Forward still working and
-the Chat preference untouched (crow#1626).
+the Chat preference untouched (crow#1626); and an SDK session's subagent thread
+URL (`#/sessions/<id>/thread/<item id>`, crow#1629): parsed and encoded, kept
+when it opens the session, switched to and from the main thread in place
+without selecting the session again, dropped by a click on the session, an
+unknown thread replaced by the session URL, and a thread URL on a terminal
+session rewritten to the bare one.
 
 Loads the real `app.js` at a deep-link `url:` to exercise the cold-load path —
 jsdom's `url` option is what makes `location.hash` real at boot. The Settings
@@ -365,6 +370,38 @@ timeouts. It replays the runtime contract's own fixtures (crow#1613,
   and Approve.
 - **Independence and phones.** The file calls nothing from `chat.js`. On a
   phone, controls are 44 px tall.
+
+## `agent-subagents.test.js` — subagents in the SDK session view (crow#1629)
+
+Drives the real `agent-subagents.js` with `agent-view.js` / `agent-timeline.js`
+the same way as `agent-view.test.js`, fed #1613's golden `subagent.json`
+scenario (read in place from CrowCore's fixtures), plus a small history model
+for Back. Coverage: a launch drawn as one 44px button named "Open {title}" with
+its status label, title (the description, else the type), detail line (the
+latest progress while it runs, the first line of its result once settled) and
+elapsed time, which the shared one-second tick moves without a render and which
+stops once it settles, without a reload; a subagent's own items never drawn in
+the main thread; two or more adjacent launches as one collapsed group with a
+dot each up to three, "+N", "{n} subagents" and a status summary, staying open
+across redraws, and never sharing a group with tool calls; a row opening
+`#/sessions/<id>/thread/<item id>` as a new history entry, with the subagent's
+prompt, its own calls and reply through the timeline's renderers, a breadcrumb
+bar and no composer, streaming live and settling in place, and Back stepping
+back through history to the main thread with its nodes and scroll position;
+nested subagents (a thread shows its own launches; the breadcrumb names the
+chain; Back and the session crumb); a cold thread URL waiting for the stream,
+and an unknown or non-subagent id falling back to the session URL in place
+without throwing; a subagent whose launch is older than the loaded items (cut
+from crowd's 200-item snapshot) keeping a stand-in row and a thread that a link
+reaches; the status line ("Running · {title}", "Running N subagents",
+"Waiting on N subagents" with N from `running_subagents` alone, so an item left
+running that crowd doesn't count makes no line, and crowd's line kept for a
+pending request); and requests raised in a subagent through #1630's real cards
+(the row waiting; its approval card drawn in its thread, not the main one; the
+bar and the question panel saying "from {title}"; "Open approval" from a parent
+thread to a nested subagent's card; the question panel hidden in a thread, its
+digit keys off, and "Open question" focusing its first answer in the main
+thread; a launch needing approval drawn as its card only while it waits).
 
 ## `version-banner.test.js` — version-update banner (#942)
 

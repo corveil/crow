@@ -282,6 +282,8 @@
   background: var(--badge-wash); color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
+/* A request a subagent raised names it (crow#1629). */
+.agent-request-from { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; min-width: 0; }
 .agent-request-summary {
   font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 120px;
@@ -386,6 +388,129 @@
 .agent-prev[hidden] { display: none; }
 .agent-prev:disabled { opacity: 0.5; cursor: default; }
 
+/* ---- Subagents (crow#1629, agent-subagents.js) ---- */
+/* A launch: one button that opens its thread. The label says the status;
+   the dot only repeats it. */
+.agent-subagent {
+  align-self: flex-start;
+  display: flex; align-items: center; gap: 10px;
+  width: min(760px, 100%); min-height: 44px; min-width: 0;
+  padding: 6px 10px; border-radius: 10px;
+  background: var(--bg-card); border: 1px solid var(--border-subtle);
+  color: var(--text-primary); font: inherit; font-size: 13px; text-align: left;
+  cursor: pointer;
+}
+.agent-subagent:hover { border-color: var(--border-strong); }
+.agent-subagent:focus-visible, .agent-subagent-group > summary:focus-visible {
+  outline: 2px solid var(--accent-line); outline-offset: 1px;
+}
+.agent-subagent-state, .agent-thread-state {
+  display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+  font-size: 11.5px; font-weight: 600; color: var(--text-secondary);
+}
+.agent-subagent-state { min-width: 6.5em; }
+.agent-subagent-dot {
+  width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+  background: var(--text-muted);
+}
+.agent-subagent-dot.status-queued { background: transparent; border: 1.5px solid var(--text-muted); width: 5px; height: 5px; }
+.agent-subagent-dot.status-running { background: var(--accent); animation: agent-pulse 1.2s ease-in-out infinite; }
+.agent-subagent-dot.status-waiting { background: var(--orange); }
+.agent-subagent-dot.status-completed { background: var(--green); }
+.agent-subagent-dot.status-failed { background: var(--red); }
+.agent-subagent-dot.status-stopped { background: var(--orange); opacity: 0.6; }
+.agent-subagent.status-failed .agent-subagent-label,
+.agent-thread-state.status-failed .agent-subagent-label { color: var(--red); }
+.agent-subagent.status-waiting .agent-subagent-label,
+.agent-thread-state.status-waiting .agent-subagent-label { color: var(--orange); }
+.agent-subagent-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.agent-subagent-title, .agent-subagent-detail {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+.agent-subagent-title { font-weight: 600; }
+.agent-subagent-detail { font-size: 12px; color: var(--text-muted); }
+.agent-subagent-time { font-size: 11.5px; color: var(--text-muted); flex-shrink: 0; }
+.agent-subagent-chevron { font-size: 18px; line-height: 1; color: var(--text-muted); flex-shrink: 0; }
+
+/* Two or more adjacent launches: one collapsible group. */
+.agent-subagent-group { align-self: flex-start; width: min(760px, 100%); font-size: 13px; }
+.agent-subagent-group > summary {
+  display: flex; align-items: center; gap: 10px;
+  min-height: 44px; padding: 6px 10px; border-radius: 10px;
+  background: var(--bg-card); border: 1px solid var(--border-subtle);
+  color: var(--text-primary); cursor: pointer; list-style: none;
+}
+.agent-subagent-group > summary::-webkit-details-marker { display: none; }
+.agent-subagent-group > summary::before { content: '▸'; font-size: 10px; color: var(--text-muted); flex-shrink: 0; }
+.agent-subagent-group[open] > summary::before { content: '▾'; }
+.agent-subagent-dots { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.agent-subagent-more { font-size: 11px; color: var(--text-muted); margin-left: 2px; }
+.agent-subagent-group-count { font-weight: 600; flex-shrink: 0; }
+.agent-subagent-group-summary {
+  flex: 1; min-width: 0; font-size: 12px; color: var(--text-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.agent-subagent-group-body { display: flex; flex-direction: column; gap: 6px; padding: 6px 0 2px 12px; }
+.agent-subagent-group-body > .agent-subagent { width: 100%; }
+
+/* A subagent's thread: the bar above it, its prompt, no composer. */
+.agent-thread-bar {
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+  padding: 6px 12px; border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface); font-size: 13px;
+}
+.agent-thread-bar[hidden] { display: none; }
+.agent-thread-back {
+  flex-shrink: 0; min-height: 32px;
+  font: inherit; font-size: 13px; font-weight: 600; color: var(--text-primary);
+  background: none; border: 1px solid var(--border-subtle); border-radius: 8px;
+  padding: 4px 10px; cursor: pointer;
+}
+.agent-thread-crumbs {
+  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
+  overflow: hidden; white-space: nowrap;
+}
+.agent-thread-crumb {
+  flex: 0 1 auto; min-width: 0; max-width: 40%;
+  font: inherit; color: var(--text-secondary); background: none; border: 0; padding: 0;
+  overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+}
+.agent-thread-crumb:hover { text-decoration: underline; }
+.agent-thread-sep { color: var(--text-muted); flex-shrink: 0; }
+.agent-thread-title { font-weight: 600; color: var(--text-primary); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#agent-view.thread-open .agent-composer,
+#agent-view.thread-open .agent-send-error { display: none; }
+#agent-view.thread-open .agent-jump { bottom: 64px; }
+.agent-thread-note {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 16px calc(8px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border-subtle); background: var(--attention-wash);
+  font-size: 13px; color: var(--text-primary);
+}
+.agent-thread-note[hidden] { display: none; }
+.agent-thread-note-text { flex: 1; min-width: 12em; }
+.agent-thread-note-open {
+  min-height: 36px; font: inherit; font-size: 13px; font-weight: 600;
+  background: var(--accent-fill); color: var(--on-accent);
+  border: 0; border-radius: 10px; padding: 6px 14px; cursor: pointer;
+}
+.agent-subagent-prompt {
+  align-self: stretch; max-width: min(760px, 100%);
+  padding: 8px 12px; border-radius: 10px; border: 1px dashed var(--border-subtle);
+  font-size: 13px;
+}
+.agent-subagent-prompt-head {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 4px;
+  font-size: 11.5px; font-weight: 600; color: var(--text-muted);
+}
+.agent-subagent-prompt-text {
+  white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-secondary);
+  max-height: 12em; overflow-y: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-subagent-dot.status-running { animation: none; }
+}
+
 /* ---- Phone: one pane, touch targets, the hamburger ---- */
 @media (max-width: 720px) {
   #agent-log { padding: 12px 12px 8px; }
@@ -405,4 +530,13 @@
   .agent-request-actions .agent-request-btn.secondary { flex: 1 1 0; }
   .agent-request-menu { min-width: min(260px, 80vw); }
   .agent-question-option { padding: 10px 12px; }
+  /* A subagent's thread: Back and its links are finger-sized too. */
+  .agent-thread-bar { padding: 4px 8px; }
+  .agent-thread-back, .agent-thread-crumb, .agent-thread-note-open { min-height: 44px; }
+  #agent-view.thread-open .agent-jump { bottom: 72px; }
+}
+@media (max-width: 720px) {
+  /* The bar keeps the subagent's title; its status moves under it. */
+  .agent-thread-bar { flex-wrap: wrap; row-gap: 0; }
+  .agent-thread-crumb { max-width: 30%; }
 }

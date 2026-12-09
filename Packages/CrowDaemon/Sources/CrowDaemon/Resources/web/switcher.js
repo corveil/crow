@@ -588,11 +588,15 @@ async function selectSession(id, opts) {
   // dropping it while that tab stays open.
   const routedTerminal = pendingTerminalId
     || (fromRoute ? null : (id === selectedId && activeTerminal ? activeTerminal.id : null));
-  // An SDK session has one view and one URL (agent-view.js, crow#1626).
+  // An SDK session has one view and one URL (agent-view.js, crow#1626), plus
+  // one per subagent thread (crow#1629). Only a route keeps a thread: a click
+  // opens the session's main thread.
   const sdkView = typeof sessionUsesAgentView === 'function'
     && sessionUsesAgentView(sessions.find((x) => x.id === id));
+  const routed = sdkView && fromRoute ? currentRoute() : null;
   navigate(sdkView
-    ? { view: 'session', sessionId: id }
+    ? { view: 'session', sessionId: id,
+      threadId: routed && routed.sessionId === id ? routed.threadId || null : null }
     : { view: 'session', sessionId: id, terminalId: routedTerminal,
       chat: typeof chatViewShown === 'function' && chatViewShown() });
   // A bare #/sessions/<id> asked for no particular tab, so snap to terminals[0]

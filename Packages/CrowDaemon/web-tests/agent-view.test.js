@@ -546,7 +546,7 @@ async function openSDK(T, id) {
       { item_id: 'k1', turn_id: 'tA', kind: 'tool_call', tool_kind: 'task', tool_name: 'Task', status: 'completed', input: {} },
       bash('x2', 'tA', 'pwd'),
     ], turns: new Map() });
-    eq('a subagent launch never shares a group', sub.map((r) => r.type), ['tool', 'tool', 'tool']);
+    eq('a subagent launch never shares a group', sub.map((r) => r.type), ['tool', 'subagent', 'tool']);
   }
 
   // -------------------------------------------------------------------------
@@ -606,9 +606,12 @@ async function openSDK(T, id) {
     } catch (e) { threw = e; }
     check('nothing is thrown', threw === null);
     const generic = log(T).querySelectorAll('.agent-generic');
-    eq('each draws a one-line generic row', generic.length, 3);
+    eq('each draws a one-line generic row', generic.length, 2);
     check('naming its kind', generic[0].textContent.includes('hologram') && generic[0].textContent.includes('from the future'));
-    check('a subagent item is a generic row until subagent rows land', generic[2].textContent.startsWith('Subagent'));
+    // crow#1629: a subagent's own items draw only in its thread; its launch
+    // (not loaded here) gets a stand-in row that opens it.
+    check('a subagent\'s own item is not drawn in the main thread', !log(T).querySelector('[data-item-id="z3"]'));
+    check('its unloaded launch gets a stand-in row', !!log(T).querySelector('.agent-subagent[data-item-id="k1"]'));
     // A renderer that throws falls back to the generic row.
     T.agentRowRenderers().hologram = () => { throw new Error('boom'); };
     const origError = T.window.console.error;
@@ -617,7 +620,7 @@ async function openSDK(T, id) {
     let threw2 = null;
     try { T.flushFrames(); } catch (e) { threw2 = e; }
     T.window.console.error = origError;
-    check('a renderer that throws falls back to a generic row', threw2 === null && log(T).querySelectorAll('.agent-generic').length >= 4);
+    check('a renderer that throws falls back to a generic row', threw2 === null && log(T).querySelectorAll('.agent-generic').length >= 3);
   }
 
   // -------------------------------------------------------------------------
