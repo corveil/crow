@@ -181,6 +181,11 @@
     rt.byKind = (rt.byKind && typeof rt.byKind === 'object') ? rt.byKind : {};
     for (const k of Object.keys(rt.byKind)) delete rt.byKind[k];
     Object.assign(rt.byKind, fresh.byKind);
+    // No control here, but a save writes the whole block back: keep the
+    // value `crow agents set --sdk-continue-after-restart` stored (#1625).
+    const cont = block && typeof block === 'object' ? block.continueAfterRestart : undefined;
+    if (typeof cont === 'boolean') rt.continueAfterRestart = cont;
+    else delete rt.continueAfterRestart;
     if (sdkToggle && sdkToggle.isConnected) sdkToggle.checked = rt.enabled;
     if (sdkWorkSelect && sdkWorkSelect.isConnected) {
       sdkWorkSelect.value = rt.byKind.work === 'sdk' ? 'sdk' : 'terminal';

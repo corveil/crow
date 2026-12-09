@@ -1601,6 +1601,27 @@ import Testing
     #expect(block["byKind"] as? [String: String] == ["work": "sdk"])
 }
 
+/// `continueAfterRestart` (#1625) is on by default, for old configs, and for
+/// a wrong-typed value; an explicit false survives a round trip.
+@Test func sdkRuntimeContinueAfterRestartDefaultsOnAndRoundTrips() throws {
+    #expect(SDKRuntimeSettings().continueAfterRestart == true)
+    for block in [
+        #"{"sdkRuntime": {"enabled": true}}"#,
+        #"{"sdkRuntime": {"continueAfterRestart": "no"}}"#,
+        #"{"sdkRuntime": {"continueAfterRestart": null}}"#,
+    ] {
+        let decoded = try JSONDecoder().decode(AppConfig.self, from: Data(block.utf8))
+        #expect(decoded.sdkRuntime.continueAfterRestart == true, "\(block)")
+    }
+    var config = AppConfig()
+    config.sdkRuntime.continueAfterRestart = false
+    let data = try JSONEncoder().encode(config)
+    #expect(try JSONDecoder().decode(AppConfig.self, from: data).sdkRuntime.continueAfterRestart == false)
+    let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let block = try #require(object["sdkRuntime"] as? [String: Any])
+    #expect(block["continueAfterRestart"] as? Bool == false)
+}
+
 /// Layer one gates layer two: while the flag is off every kind is a terminal,
 /// whatever `byKind` says, and only `work` can resolve to the SDK in this release.
 @Test func sdkRuntimeResolvesPerKind() {

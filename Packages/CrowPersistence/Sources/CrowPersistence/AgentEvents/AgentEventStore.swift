@@ -492,6 +492,49 @@ public actor AgentEventStore {
         try withDB { db in try readPendingRequests(db, session).map(\.request) }
     }
 
+    /// What restart recovery (crow#1625) needs about `session`, read in one
+    /// transaction: the status row, the newest `turnLimit` turns (newest
+    /// first), the pending requests, every request of the newest turn, and the
+    /// active turn's open items.
+    public func recoveryView(session: UUID, turnLimit: Int = 20) throws -> AgentRecoveryView {
+        try withDB { db in
+            try db.transaction(immediate: false) {
+                let key = session.uuidString
+                let status = try readStatus(db, session)?.status
+                var turns: [AgentTurnProjection] = []
+                try db.query(
+                    "SELECT payload_json FROM agent_turns WHERE session_id = ? ORDER BY ordinal DESC LIMIT ?",
+                    [.text(key), .int(Int64(max(turnLimit, 1)))]) { row in
+                    turns.append(try decode(AgentTurnProjection.self, row.text(0)))
+                }
+                var latestRequests: [AgentRuntimeRequest] = []
+                if let latest = turns.first {
+                    try db.query("""
+                        SELECT payload_json, created_session_seq, updated_session_seq
+                        FROM agent_runtime_requests WHERE session_id = ? AND turn_id = ?
+                        ORDER BY created_session_seq
+                        """, [.text(key), .text(latest.turnID)]) { row in
+                        latestRequests.append(try decodeRequest(row, from: 0).request)
+                    }
+                }
+                var openItems: [AgentItemProjection] = []
+                if let active = status?.activeTurnID {
+                    try db.query("""
+                        SELECT \(Self.itemColumns) FROM agent_items
+                        WHERE session_id = ? AND turn_id = ? AND status IN ('pending', 'running', 'waiting')
+                        ORDER BY ordinal
+                        """, [.text(key), .text(active)]) { row in
+                        openItems.append(try decodeItem(row))
+                    }
+                }
+                return AgentRecoveryView(
+                    sessionID: session, status: status, recentTurns: turns,
+                    pendingRequests: try readPendingRequests(db, session).map(\.request),
+                    latestTurnRequests: latestRequests, openItems: openItems)
+            }
+        }
+    }
+
     /// The command id's receipt, if it has one.
     public func receipt(commandID: String) throws -> AgentCommandReceipt? {
         try withDB { db in try readReceipt(db, commandID) }

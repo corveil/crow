@@ -467,6 +467,41 @@ public enum CrowDaemon {
             liveSessionIDs: { Set(store.data.sessions.map(\.id)) },
             log: { log($0) })
 
+        // The SDK runtime supervisor (crow#1618): each SDK session's agent runs
+        // in a detached runner under `~/.local/share/crow/rt/` that outlives
+        // this process. crowd's exit only closes the connections.
+        let agentRuntimeSupervisor = AgentRuntimeSupervisor(
+            directory: .live,
+            host: LiveAgentRunnerHost(
+                findExecutable: { ShellEnvironment.shared.findExecutable($0) },
+                log: { CrowLog.info("[crowd] \($0)") }),
+            sink: InMemoryAgentRuntimeEventSink(),
+            sessions: .live(
+                appState: appState, store: store, sessionService: sessionService,
+                telemetryPort: telemetryPort, devRoot: options.devRoot, eventHub: eventHub),
+            tools: { await AgentRuntimeSupervisor.liveTools(status: agentRuntimeStatus) },
+            crowdVersion: buildInfo.version,
+            log: { CrowLog.info("[crowd] \($0)") })
+        // Restart recovery (crow#1625): a session whose runner is gone has what
+        // it left open settled, is resumed by id, and its cut turn continued.
+        // It needs the event store, and runs with or without tmux.
+        let agentRuntimeRecovery = agentEventStore.map { host in
+            AgentRuntimeRecovery(
+                store: host.store, runtime: agentRuntimeSupervisor,
+                environment: .live(devRoot: options.devRoot, appState: appState))
+        }
+        if let agentRuntimeRecovery {
+            await agentRuntimeSupervisor.onUnexpectedExit { await agentRuntimeRecovery.runnerExited(session: $0) }
+        }
+        // Reattach to the runners a previous crowd left, then recover the
+        // sessions whose runner didn't survive. Off the startup path (a runner
+        // that doesn't answer takes up to 5 s), but started before the board
+        // poll.
+        Task {
+            await agentRuntimeSupervisor.bootstrap()
+            await agentRuntimeRecovery?.recoverAll()
+        }
+
         // Write-actions that mutate session state run locally on the daemon's
         // own SessionService / store — the sole authority (ADR 0007).
 
@@ -650,23 +685,6 @@ public enum CrowDaemon {
         // SessionService — its EngineContext is non-optional; with no tmux there's
         // nothing to fall back to (spawn/terminal RPCs were already disabled).
         let engineDevRoot = options.devRoot
-        // The SDK runtime supervisor (crow#1618): each SDK session's agent runs
-        // in a detached runner under `~/.local/share/crow/rt/` that outlives
-        // this process. Reattaching to the runners a previous crowd left runs
-        // in the background; crowd's exit only closes the connections.
-        let agentRuntimeSupervisor = AgentRuntimeSupervisor(
-            directory: .live,
-            host: LiveAgentRunnerHost(
-                findExecutable: { ShellEnvironment.shared.findExecutable($0) },
-                log: { CrowLog.info("[crowd] \($0)") }),
-            sink: InMemoryAgentRuntimeEventSink(),
-            sessions: .live(
-                appState: appState, store: store, sessionService: sessionService,
-                telemetryPort: telemetryPort, devRoot: options.devRoot, eventHub: eventHub),
-            tools: { await AgentRuntimeSupervisor.liveTools(status: agentRuntimeStatus) },
-            crowdVersion: buildInfo.version,
-            log: { CrowLog.info("[crowd] \($0)") })
-        Task { await agentRuntimeSupervisor.bootstrap() }
         let engineFallback: CommandRouter? = await MainActor.run { () -> CommandRouter? in
             guard let sessionService else { return nil }
             let ctx = EngineContext(

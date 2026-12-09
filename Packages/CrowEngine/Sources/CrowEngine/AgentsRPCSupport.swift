@@ -248,6 +248,21 @@ public enum AgentsRPC {
         return enabled
     }
 
+    /// `sdk_continue_after_restart` (#1625): whether restart recovery
+    /// continues a turn the runner's exit cut short.
+    ///
+    /// - Returns: `nil` when the key is absent or null ("leave unchanged").
+    /// - Throws: `RPCError.invalidParams` when present but not a Bool.
+    public static func decodeSDKContinueAfterRestart(
+        _ params: [String: JSONValue], _ key: String = "sdk_continue_after_restart"
+    ) throws -> Bool? {
+        guard let value = params[key], value != .null else { return nil }
+        guard let on = value.boolValue else {
+            throw RPCError.invalidParams("\(key) must be a boolean (true or false)")
+        }
+        return on
+    }
+
     /// Decode the per-kind runtime map (`{"work": "sdk"}`).
     ///
     /// - Returns: empty when the key is absent or null ("leave unchanged").
@@ -289,10 +304,12 @@ public enum AgentsRPC {
     public static func applySDKRuntime(
         _ stored: inout SDKRuntimeSettings,
         enabled: Bool?,
-        byKind: [SessionKind: AgentRuntime]
+        byKind: [SessionKind: AgentRuntime],
+        continueAfterRestart: Bool? = nil
     ) {
         if let enabled { stored.enabled = enabled }
         for (role, runtime) in byKind { stored.byKind[role.rawValue] = runtime }
+        if let continueAfterRestart { stored.continueAfterRestart = continueAfterRestart }
     }
 
     // MARK: - Mutation
@@ -388,6 +405,7 @@ public enum AgentsRPC {
                 "enabled": .bool(config.sdkRuntime.enabled),
                 "by_kind": .object(runtimeByKind),
                 "effective": .object(runtimeEffective),
+                "continue_after_restart": .bool(config.sdkRuntime.continueAfterRestart),
             ]),
         ])
     }

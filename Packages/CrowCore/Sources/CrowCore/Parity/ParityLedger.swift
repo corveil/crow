@@ -1006,6 +1006,8 @@ public enum ParityLedger {
         // block; `agents set --sdk-runtime` / `--work-runtime` write it.
         .field("sdkRuntime.enabled", read: "agents list", write: "agents set"),
         .field("sdkRuntime.byKind", read: "agents list", write: "agents set"),
+        // Restart recovery (#1625): `agents set --sdk-continue-after-restart`.
+        .field("sdkRuntime.continueAfterRestart", read: "agents list", write: "agents set"),
 
         // MARK: Workspaces — `crow workspace` (CROW-809)
         //

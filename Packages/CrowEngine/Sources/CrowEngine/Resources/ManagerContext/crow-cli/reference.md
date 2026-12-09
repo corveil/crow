@@ -104,15 +104,16 @@ The review board filters on defaults ∪ every workspace's own `excludeReviewRep
 Which coding harness Crow launches — `AppConfig.defaultAgentKind` + `agentsByKind`, the Settings → General Agent pickers. Resolution is `agentsByKind[<role>] ?? defaultAgentKind`; roles are `work|review|job|manager`.
 
 ```
-crow agents list                                        → {"agents":{"known":[{kind,name,binary,available}],"default_agent_kind":…,"by_kind":{…},"effective":{work,review,job,manager},"config_readable":…,"sdk_runtime":{enabled,by_kind,effective}}}
+crow agents list                                        → {"agents":{"known":[{kind,name,binary,available}],"default_agent_kind":…,"by_kind":{…},"effective":{work,review,job,manager},"config_readable":…,"sdk_runtime":{enabled,by_kind,effective,continue_after_restart}}}
 crow agents set [--default <kind>] [--work|--review|--job|--manager <kind>] [--clear <role>]…
-                [--sdk-runtime true|false] [--work-runtime terminal|sdk]
+                [--sdk-runtime true|false] [--work-runtime terminal|sdk] [--sdk-continue-after-restart true|false]
                                                         → patch; echoes the same subtree plus {"saved":true}; live within ~1 board poll
 crow agents runtime-status [--refresh]                  → {"bundle":{present,protocol,sdk_version,claude_code_version,node_min,problem},"node":{found,version,ok,warning,problem},"claude":{…},"ready":…}
 crow agents auth-status [--refresh]                     → {"accounts":[{account,name,default,workspaces,signed_in,method,label,email,usage,signing_in,problem,…}],"claude_found":…,"checked_at":…}
 ```
 
 - `sdk_runtime` is the experimental SDK runtime flag, off by default: `--sdk-runtime` is the global opt-in, `--work-runtime` the runtime new coding sessions get while it is on. `effective` is `terminal` for every role while it is off. Only `work` can run on the SDK in this release. Sessions report theirs as `agent_runtime` on `list-sessions` / `get-session`, and an SDK session's detached runner as `agent_runner` (`state`, `pid`, `connected`, …; null for terminal sessions).
+- `--sdk-continue-after-restart` (default `true`, #1625): when an SDK session's runner dies mid-turn, Crow fails that turn (`runner_exited`), resumes the conversation by id, and asks the agent to continue — unless a request was open on the turn, the session is completed, archived or paused, or 3 continuations already chained within 5 minutes. Off, or refused, the session posts "Stopped when the runner exited. Send a message to continue." A `crowd` restart alone cuts nothing: the runner survives it.
 - `known` lists **every** agent Crow ships, each with `available` — the same surface-but-disable roster the web pickers show (#879), so an off-PATH agent reads as "not installed" rather than vanishing. Availability is decided when `crowd` **starts**, so a newly installed agent needs a daemon restart.
 - Only `available: true` kinds are selectable. An unavailable one is **rejected and nothing is written** (stricter than `crow new-session --agent`, which falls back to the default); a known-but-uninstalled kind gets its own message naming the binary.
 - A role flag also rejects an agent that can't run that session kind — but **no agent is review-incapable today** (Antigravity's review dispatch landed in #902), so the gate refuses nothing right now; it's kept in lockstep with `crow handoff-agent` for a future harness. `--default` is not gated this way on purpose.

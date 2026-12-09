@@ -9,6 +9,8 @@ import {
   sidecarOptions, INHERITED_SESSION_VARS, PROTOCOL_VERSION, helloEvent,
   runProbe, probeOptions, probeEnv, planUsage, managedMcpConfigPath, USAGE_METHOD,
 } from './bridge.mjs';
+import { createCanonicalBridge } from './bridge.mjs';
+import { runnerQueryOptions } from './runner-core.mjs';
 
 const QUESTION_INPUT = {
   questions: [{
@@ -410,4 +412,27 @@ test('--probe without --claude exits 2 after hello', async () => {
   const code = await new Promise((resolve) => child.once('exit', resolve));
   assert.equal(code, 2);
   assert.equal(JSON.parse(out.split('\n')[0]).type, 'hello');
+});
+
+// Restart recovery (#1625) resumes a conversation through `start` with its
+// id: the query gets `resume`, and never a `continue` key, which would pick
+// whichever conversation ran last in the directory.
+test('a start with resume reaches the query as resume, with no continue key', async () => {
+  const seen = [];
+  const query = ({ prompt, options }) => {
+    seen.push(options);
+    const gen = (async function* () { for await (const _ of prompt) return; })();
+    gen.interrupt = async () => {};
+    gen.close = () => {};
+    return gen;
+  };
+  const options = runnerQueryOptions({ cwd: '/w', claude: '/c', resume: 'conv-9', env: {} });
+  assert.equal('continue' in options, false);
+  const bridge = createCanonicalBridge({ query, emit: () => {}, sessionId: '5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21', options });
+  assert.equal(bridge.handle({ op: 'message', command_id: '0a1b2c3d-1625-4a6b-8c7d-000000000001', text: 'Continue where you left off.' }), null);
+  for (let i = 0; i < 5 && !seen.length; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].resume, 'conv-9');
+  assert.equal('continue' in seen[0], false);
+  await bridge.shutdown?.();
 });
