@@ -15,7 +15,10 @@
 //   #/                                   home / empty state
 //   #/sessions/:sessionId
 //   #/sessions/:sessionId/t/:terminalId   (terminal sessions; an SDK session
-//   #/sessions/:sessionId/chat             only has the bare form)
+//   #/sessions/:sessionId/chat             has the bare form, plus a thread)
+//   #/sessions/:sessionId/thread/:itemId  (an SDK session's subagent thread,
+//                                          crow#1629: the item id of the
+//                                          subagent's task tool call)
 //   #/tickets  #/reviews  #/scorecard  #/grid
 //   #/settings/:tab
 //
@@ -56,6 +59,10 @@ function parseRoute(hash) {
     if (seg.length === 4 && seg[2] === 't') {
       return { view: 'session', sessionId: seg[1], terminalId: seg[3] };
     }
+    // A subagent's thread in the SDK view (agent-subagents.js, crow#1629).
+    if (seg.length === 4 && seg[2] === 'thread') {
+      return { view: 'session', sessionId: seg[1], threadId: seg[3] };
+    }
     return null;
   }
   if (seg[0] === 'tui-recordings' && seg[1] && seg.length === 2) {
@@ -74,6 +81,9 @@ function routeToHash(route) {
   if (!route) return '#/';
   if (route.view === 'session' && route.sessionId) {
     if (route.chat) return '#/sessions/' + encodeURIComponent(route.sessionId) + '/chat';
+    if (route.threadId) {
+      return '#/sessions/' + encodeURIComponent(route.sessionId) + '/thread/' + encodeURIComponent(route.threadId);
+    }
     return '#/sessions/' + encodeURIComponent(route.sessionId)
       + (route.terminalId ? '/t/' + encodeURIComponent(route.terminalId) : '');
   }
@@ -168,14 +178,25 @@ async function applyRoute(route) {
     }
     const target = sessions.find((s) => s.id === route.sessionId);
     if (typeof sessionUsesAgentView === 'function' && sessionUsesAgentView(target)) {
-      // An SDK session has one view (agent-view.js, crow#1626) and one URL.
-      // Rewrite /chat and /t/<id> in place, and never let a visit change the
-      // Chat view's preference.
+      // An SDK session has one view (agent-view.js, crow#1626) and one URL,
+      // plus one per subagent thread (crow#1629). Rewrite /chat and /t/<id>
+      // in place, and never let a visit change the Chat view's preference.
       pendingTerminalId = null;
       if (route.chat || route.terminalId) {
         navigate({ view: 'session', sessionId: route.sessionId }, { replace: true });
       }
+      // Between the open session's main thread and a subagent's: the view
+      // switches in place, so its stream, folds and scroll positions stay.
+      // The view reads the thread from the URL.
+      if (selectedId === route.sessionId && !selectedBoard
+        && typeof agentViewOpen === 'function' && agentViewOpen()
+        && (route.threadId || (typeof agentThreadShown === 'function' && agentThreadShown()))) {
+        syncAgentThread();
+        return;
+      }
     } else {
+      // A thread is an SDK session's alone.
+      if (route.threadId) navigate({ view: 'session', sessionId: route.sessionId }, { replace: true });
       pendingTerminalId = route.terminalId || null;
       if (typeof setChatViewActive === 'function') setChatViewActive(!!route.chat);
     }

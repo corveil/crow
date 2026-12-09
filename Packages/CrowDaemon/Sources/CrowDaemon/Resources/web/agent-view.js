@@ -17,12 +17,17 @@
 //     which owns the cursor, replays, snapshots, deltas and reconnects. Items
 //     are kept per open session, keyed by id. Catch-up is held until the
 //     stream syncs and renders once; live updates render once per frame.
-//   - Status: `doing_now` and `working_since` come from list-sessions (crowd
-//     derives them); the view never works them out from items.
+//   - Status: `doing_now`, `working_since` and `running_subagents` come from
+//     list-sessions (crowd derives them); the view never works them out from
+//     items. While subagents run, items only name the one at work.
 //   - Rows: agent-timeline.js derives and draws them; agent-tools.js gives
 //     tool calls typed rows and draws the Tasks panel (crow#1628).
 //   - Requests: agent-requests.js draws approvals and questions and answers
 //     them (crow#1630); this file holds them and calls it after each render.
+//   - Threads (crow#1629): the URL names the thread on screen, the main one
+//     or a subagent's (`#/sessions/<id>/thread/<item id>`). A subagent's
+//     thread is read-only, under a bar agent-subagents.js draws. Switching
+//     keeps the stream; the main thread keeps its nodes and its scroll.
 
 function sessionUsesAgentView(s) {
   return !!s && s.agent_runtime === 'sdk';
@@ -70,6 +75,20 @@ function newAgentViewState(sessionId) {
     cwd: null,
     // The folder tool rows show paths relative to, as last drawn.
     root: null,
+    // The thread on screen: null for the main one, else the item id of the
+    // subagent's task tool call. `syncAgentThread` sets it from the URL.
+    thread: null,
+    // The main thread's nodes while a subagent's thread is up.
+    mainNodes: null,
+    // Thread ('' for the main one) → { top, stuck }: where the reader left it.
+    threadScroll: new Map(),
+    // Put back by the next render: a scroll position, and a request card or
+    // row to bring into view ({ thread, requestId, itemId }).
+    restoreScroll: null,
+    focus: null,
+    // The thread switches this view pushed, newest last ({ from, to } hashes),
+    // so its Back can step back through history instead of adding to it.
+    trail: [],
   };
 }
 
@@ -105,6 +124,7 @@ function applyAgentView() {
   app.classList.add('agent-active');
   ensureAgentDom();
   if (!agentView || agentView.sessionId !== selectedId) openAgentSession(selectedId);
+  syncAgentThread();
   renderAgentStatus();
   scheduleAgentRender();
 }
@@ -130,7 +150,8 @@ function onAgentViewSessions() {
   if (wants !== agentViewOpen()) { redispatchSessionView(s); return; }
   if (!wants || !agentView) return;
   renderAgentStatus();
-  const sig = [s.doing_now || '', s.working_since || '', JSON.stringify(s.pending_request || null)].join('|');
+  const sig = [s.doing_now || '', s.working_since || '', JSON.stringify(s.pending_request || null),
+    s.name || ''].join('|');
   if (agentView.sessionSig !== sig) {
     agentView.sessionSig = sig;
     scheduleAgentRender();
@@ -198,6 +219,7 @@ function closeAgentSession() {
   const status = document.getElementById('agent-status');
   if (status) { status.textContent = ''; status.__sig = null; }
   if (typeof renderAgentTasks === 'function') renderAgentTasks(null);
+  if (typeof renderAgentThreadChrome === 'function') renderAgentThreadChrome(null);
 }
 
 // `seq` orders updates (the event's session_seq, or a snapshot row's
@@ -338,10 +360,12 @@ function agentTimelineModel(view) {
   const entries = view.order.map((id) => view.items.get(id)).filter(Boolean);
   return {
     entries: typeof agentRequestEntries === 'function' ? agentRequestEntries(view, entries) : entries,
+    thread: view.thread,
     turns: view.turns,
     doingNow: s.doing_now || null,
     workingSince: s.working_since || null,
     approvalPending: view.requests.size > 0 || !!s.pending_request,
+    requests: [...view.requests.values()],
   };
 }
 
@@ -349,11 +373,20 @@ function renderAgentView() {
   const view = agentView;
   const log = document.getElementById('agent-log');
   if (!view || !log) return;
+  // A thread the session doesn't have (a stale or mistyped link): the main
+  // thread, in place of the URL.
+  if (view.synced && view.thread && !agentThreadKnown(view, view.thread)) {
+    navigate({ view: 'session', sessionId: view.sessionId }, { replace: true });
+    syncAgentThread();
+    return;
+  }
   agentRenderCount += 1;
   let rows;
   if (!view.synced) {
     rows = [{ type: 'placeholder', key: 'placeholder',
       text: view.error ? 'Couldn’t load this session’s events. Retrying…' : 'Loading…' }];
+  } else if (view.thread && typeof agentThreadRows === 'function') {
+    rows = agentThreadRows(agentTimelineModel(view));
   } else {
     rows = agentBuildTimeline(agentTimelineModel(view));
     if (!rows.length) rows = [{ type: 'placeholder', key: 'empty', text: 'No messages yet. Send one to start.' }];
@@ -361,14 +394,135 @@ function renderAgentView() {
   const seen = new Set();
   // Tool rows show paths relative to it, so a row redraws when it changes.
   view.root = agentSessionRoot(view);
-  agentReconcile(log, rows, view, '', seen);
+  // Fold, group and call keys are per thread: one turn's folds in the main
+  // thread and in a subagent's open on their own.
+  agentReconcile(log, rows, view, view.thread ? 'thread:' + view.thread + '/' : '', seen);
   for (const key of [...view.nodes.keys()]) if (!seen.has(key)) view.nodes.delete(key);
   if (typeof renderAgentTasks === 'function') renderAgentTasks(view.synced ? view : null);
   agentTickNow();
+  if (view.restoreScroll) {
+    log.scrollTop = view.restoreScroll.top;
+    view.restoreScroll = null;
+  }
+  // The request bar and question panel first: they size the log, and a
+  // focus may land in the panel.
+  if (typeof renderAgentRequests === 'function') renderAgentRequests(view);
+  if (view.focus && view.focus.thread === view.thread && view.synced) agentApplyFocus(view, log);
   if (view.stuck) log.scrollTop = log.scrollHeight;
   const jump = document.getElementById('agent-jump');
   if (jump) jump.hidden = view.stuck;
-  if (typeof renderAgentRequests === 'function') renderAgentRequests(view);
+  if (typeof renderAgentThreadChrome === 'function') renderAgentThreadChrome(view);
+  renderAgentStatus();
+}
+
+// ---------------------------------------------------------------------------
+// Threads (crow#1629)
+// ---------------------------------------------------------------------------
+
+// The thread the URL names for the open session: null for its main thread.
+function agentRoutedThread() {
+  if (!agentView || typeof currentRoute !== 'function') return null;
+  const r = currentRoute();
+  return r && r.view === 'session' && r.sessionId === agentView.sessionId ? r.threadId || null : null;
+}
+
+function agentThreadShown() { return !!(agentView && agentView.thread); }
+
+// A subagent's launch is loaded, or (when it is older than the loaded items)
+// some of its own items are.
+function agentThreadKnown(view, id) {
+  if (agentLaunchesSubagent(view.items.get(id))) return true;
+  if (view.items.has(id)) return false;
+  for (const item of view.items.values()) if (item.parent_item_id === id) return true;
+  return false;
+}
+
+// A value for a quoted attribute selector.
+function agentCssValue(v) {
+  return window.CSS && CSS.escape ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, '\\$&');
+}
+
+// Shows the thread the URL names. Called after the URL changed: by the router
+// (Back, Forward, a link), by `applyAgentView`, and by the view's own links.
+// The thread left behind keeps where it was scrolled, and the main thread its
+// nodes too, so coming back finds it as it was.
+function syncAgentThread() {
+  const view = agentView;
+  if (!view) return;
+  // History moved under the trail (the browser's Back or Forward): drop the
+  // steps that are no longer where we are.
+  const here = location.hash || '#/';
+  while (view.trail.length && view.trail[view.trail.length - 1].to !== here) view.trail.pop();
+  const next = agentRoutedThread();
+  if (next === view.thread) return;
+  const log = document.getElementById('agent-log');
+  view.threadScroll.set(view.thread || '', { top: log ? log.scrollTop : 0, stuck: view.stuck });
+  if (!view.thread) view.mainNodes = view.nodes;
+  view.thread = next;
+  view.nodes = (!next && view.mainNodes) || new Map();
+  if (!next) view.mainNodes = null;
+  const back = view.threadScroll.get(next || '');
+  view.restoreScroll = back || null;
+  view.stuck = back ? back.stuck : true;
+  if (log) {
+    // A thread swaps the log's content in one go, not a frame later.
+    renderAgentView();
+  }
+}
+
+// Opens a thread (null: the main one) as a new history entry, so Back
+// returns to the thread it was opened from. `focus` names what to bring into
+// view there: { requestId, itemId }.
+function agentOpenThread(threadId, focus) {
+  const view = agentView;
+  if (!view) return;
+  const from = location.hash || '#/';
+  view.focus = focus ? Object.assign({ thread: threadId || null }, focus) : null;
+  navigate({ view: 'session', sessionId: view.sessionId, threadId: threadId || null });
+  const to = location.hash || '#/';
+  if (to !== from) view.trail.push({ from, to });
+  syncAgentThread();
+}
+
+// Goes to a thread up the chain (the bar's Back and breadcrumb): back through
+// history when the entry behind this one is that thread, else as a new entry.
+function agentGoToThread(threadId, focus) {
+  const view = agentView;
+  if (!view) return;
+  const target = routeToHash({ view: 'session', sessionId: view.sessionId, threadId: threadId || null });
+  const last = view.trail[view.trail.length - 1];
+  if (last && last.from === target && last.to === (location.hash || '#/')) {
+    view.trail.pop();
+    view.focus = focus ? Object.assign({ thread: threadId || null }, focus) : null;
+    // The hashchange this fires reaches the router, which syncs the view.
+    history.back();
+    return;
+  }
+  agentOpenThread(threadId, focus);
+}
+
+// Brings a request's card, or else a row, into view, opening the folds and
+// groups around it.
+function agentApplyFocus(view, log) {
+  const focus = view.focus;
+  view.focus = null;
+  // An approval's card in the log (agent-requests.js marks it), or the
+  // question panel showing that question, whose first option takes focus.
+  let node = focus.requestId ? log.querySelector('[data-request="' + agentCssValue(focus.requestId) + '"]') : null;
+  const panel = !node && focus.requestId ? document.getElementById('agent-question') : null;
+  if (panel && !panel.hidden && panel.dataset.request === focus.requestId) {
+    try { panel.scrollIntoView({ block: 'nearest' }); } catch (_) { panel.scrollIntoView(); }
+    const first = panel.querySelector('.agent-question-option');
+    if (first) first.focus();
+    return;
+  }
+  if (!node && focus.itemId) node = log.querySelector('[data-item-id="' + agentCssValue(focus.itemId) + '"]');
+  if (!node) return;
+  for (let p = node.parentNode; p && p !== log; p = p.parentNode) {
+    if (p.tagName === 'DETAILS' && !p.open) p.open = true;
+  }
+  view.stuck = false;
+  try { node.scrollIntoView({ block: 'center' }); } catch (_) { node.scrollIntoView(); }
 }
 
 // Draws `rows` into `container`, keeping the node of every row whose
@@ -424,13 +578,16 @@ function agentRenderCtx(view, key, previous) {
 agentRowRenderers.placeholder = (row) => el('div', 'agent-placeholder', row.text);
 
 // The status line above the composer: crowd's `doing_now`, and the working
-// timer beside it. Empty when `doing_now` is null.
+// timer beside it. Empty when `doing_now` is null and no subagent runs.
 function renderAgentStatus() {
   const line = document.getElementById('agent-status');
   if (!line || !agentView) return;
   const s = sessions.find((x) => x.id === agentView.sessionId) || {};
-  const doing = s.doing_now || null;
+  let doing = s.doing_now || null;
   const since = s.working_since || null;
+  // While subagents run: which, or how many (agent-subagents.js).
+  const sub = typeof agentSubagentStatusLine === 'function' ? agentSubagentStatusLine(agentView, s) : null;
+  if (sub) doing = sub.text;
   const sig = String(doing) + '|' + String(since);
   if (line.__sig === sig) return;
   line.__sig = sig;
@@ -512,6 +669,12 @@ function ensureAgentDom() {
     if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(root, anchor.nextSibling);
     else (document.getElementById('detail') || document.body).appendChild(root);
   }
+  // A subagent's thread: the bar naming it, above the log (agent-subagents.js).
+  const bar = el('div', 'agent-thread-bar');
+  bar.id = 'agent-thread-bar';
+  bar.hidden = true;
+  root.appendChild(bar);
+
   const log = el('div', null);
   log.id = 'agent-log';
   log.setAttribute('role', 'log');
@@ -539,6 +702,14 @@ function ensureAgentDom() {
   status.id = 'agent-status';
   status.setAttribute('role', 'status');
   root.appendChild(status);
+
+  // A subagent's thread has no composer: when its subagent waits on the
+  // operator, this points to the request in the main thread.
+  const note = el('div', 'agent-thread-note');
+  note.id = 'agent-thread-note';
+  note.setAttribute('role', 'status');
+  note.hidden = true;
+  root.appendChild(note);
 
   const error = el('div', 'agent-send-error');
   error.id = 'agent-send-error';
