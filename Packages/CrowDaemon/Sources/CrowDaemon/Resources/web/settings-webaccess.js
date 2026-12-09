@@ -83,7 +83,8 @@
     body.appendChild(el('div', 'st-perm-status',
       'MCP for off-box clients at POST /mcp. Every scope reads except todos:write, which '
       + 'only adds Scratch items, sessions:status, which moves work sessions between active, paused '
-      + 'and in review, sessions:prompt, which types into running agents, and sessions:spawn, '
+      + 'and in review, sessions:prompt, which types into running agents (and on SDK sessions '
+      + 'approves their tool calls one at a time), and sessions:spawn, '
       + 'which starts new ones: mint those two with `crow mcp token mint`, and they must expire. '
       + 'transcripts:read reads what session agents said and did '
       + '(it can include file contents), so the "all" presets leave it out; pick it by name. '

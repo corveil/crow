@@ -29,22 +29,65 @@ public enum AgentWait {
         /// `get-session`'s `context` object (CROW-1493), read by `crow send`'s
         /// cold-cache warning (``ColdCacheWarning``).
         public var context: [String: JSONValue]?
+        /// `terminal` or `sdk` (crow#1623). An SDK session's agent has no
+        /// terminal: its `agent_state` comes from its runtime.
+        public var agentRuntime: String?
+        /// An SDK session's `agent_runner.turn_state`: `running` while a turn
+        /// runs (crow#1618).
+        public var turnState: String?
 
         public init(
             agentState: String?, lastPromptAt: String? = nil, agentTerminalID: String? = nil,
-            context: [String: JSONValue]? = nil
+            context: [String: JSONValue]? = nil, agentRuntime: String? = nil, turnState: String? = nil
         ) {
             self.agentState = agentState
             self.lastPromptAt = lastPromptAt
             self.agentTerminalID = agentTerminalID
             self.context = context
+            self.agentRuntime = agentRuntime
+            self.turnState = turnState
         }
 
         public init(_ result: [String: JSONValue]) {
-            agentState = result["agent_state"]?.stringValue
+            let runner = result["agent_runner"]?.objectValue
             lastPromptAt = result["last_prompt_at"]?.stringValue
             agentTerminalID = result["agent_terminal_id"]?.stringValue
             context = result["context"]?.objectValue
+            agentRuntime = result["agent_runtime"]?.stringValue
+            turnState = runner?["turn_state"]?.stringValue
+            agentState = result["agent_state"]?.stringValue
+                ?? (agentRuntime == "sdk" ? Self.runnerState(runner) : nil)
+        }
+
+        /// An SDK session's readiness read from its runner, for a crowd that
+        /// reports no `agent_state` for it (crowd derives one since #1621;
+        /// its value always wins): `starting` while the runner
+        /// connects, `waiting_permission` while it holds a request, else
+        /// `working` or `idle` by its turn. Nil with no runner.
+        static func runnerState(_ runner: [String: JSONValue]?) -> String? {
+            guard let runner, let state = runner["state"]?.stringValue else { return nil }
+            switch state {
+            case "starting", "reconnecting":
+                return AgentReadinessState.starting.rawValue
+            case "running":
+                guard runner["connected"]?.boolValue == true else { return AgentReadinessState.starting.rawValue }
+                if let pending = runner["pending_requests"]?.arrayValue, !pending.isEmpty {
+                    return AgentReadinessState.waitingPermission.rawValue
+                }
+                return runner["turn_state"]?.stringValue == "running"
+                    ? AgentReadinessState.working.rawValue : AgentReadinessState.idle.rawValue
+            default:
+                return nil
+            }
+        }
+
+        /// The session's agent runs on the SDK runtime.
+        public var isSDK: Bool { agentRuntime == "sdk" }
+
+        /// An SDK session's agent is still in a turn: its runner says a turn
+        /// runs, or its state reads working.
+        public var isWorking: Bool {
+            turnState == "running" || agentState == AgentReadinessState.working.rawValue
         }
     }
 
@@ -115,7 +158,9 @@ public enum AgentWait {
         case .reached:
             return ValidationError("internal: not a failure")
         case .noAgent:
-            return ValidationError("The session has no agent terminal, so there is no agent_state to wait on.")
+            return ValidationError(
+                "The session reports no agent_state: it has no agent terminal, or its SDK runtime hasn't "
+                + "reported a state yet, so there is nothing to wait on.")
         case .exited:
             return ValidationError(
                 "The agent exited (agent_state=exited) before it was \(waitingFor). "

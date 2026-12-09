@@ -67,7 +67,9 @@ public struct MCPServer: Sendable {
         inReview. With sessions:prompt, \
         send_prompt types one line into a running session's agent and \
         answer_question answers the question it is waiting on; Crow marks that \
-        text as coming over MCP and logs who sent it. With sessions:spawn, \
+        text as coming over MCP and logs who sent it. For a session on the SDK \
+        runtime, approve_request answers an approval it waits on and \
+        interrupt_session stops its running turn. With sessions:spawn, \
         create_manager starts a new Manager with a prompt, start_work starts a \
         work session on an issue and start_review a review of a pull request, in \
         repositories the operator's workspaces track, and explore_todo and \

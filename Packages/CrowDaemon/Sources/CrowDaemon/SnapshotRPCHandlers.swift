@@ -377,8 +377,9 @@ func snapshotLiveSessions(from appState: AppState, now: Date = Date()) -> [LiveS
             remoteControlAvailable: AgentRegistry.shared.agent(for: session.agentKind)?.supportsRemoteControl ?? false,
             // PR quick-actions need a managed terminal to dispatch into —
             // mirrors native `canDispatchQuickAction`. The web disables the
-            // quick-action buttons when false (CROW-749).
-            canDispatch: terminals.contains { $0.isManaged },
+            // quick-action buttons when false (CROW-749). An SDK session has
+            // no terminal: its quick actions go to its runtime (crow#1623).
+            canDispatch: terminals.contains { $0.isManaged } || session.agentRuntime == .sdk,
             canDirectMerge: AutoRespondCoordinator.supportsDirectMerge(session: session),
             prStatus: appState.prStatus[id],
             prLink: prLink,

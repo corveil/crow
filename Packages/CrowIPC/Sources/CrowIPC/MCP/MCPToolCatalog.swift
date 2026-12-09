@@ -94,7 +94,9 @@ public struct MCPToolInputError: Error {
 /// Reads by default; writes only by name. Every tool reads except `add_todo`,
 /// which adds a Scratch item under `todos:write` (CROW-1491); `send_prompt`
 /// and `answer_question`, which type into a running agent under
-/// `sessions:prompt` (CROW-1562); `set_session_status`, which moves a work
+/// `sessions:prompt` (CROW-1562), and `approve_request` and
+/// `interrupt_session`, which answer an SDK session's approval and stop its
+/// turn under the same scope (crow#1623); `set_session_status`, which moves a work
 /// session along the board under `sessions:status` (CROW-1564); and
 /// `create_manager`, `start_work` and `start_review`, which start a new agent
 /// under `sessions:spawn` (CROW-1563), as do `explore_todo` and `ticket_todo`
@@ -111,8 +113,8 @@ public enum MCPToolCatalog {
         listTodos, getTodo, addTodo,
         // CROW-1559, transcripts:read. Defined in MCPSessionActivity.swift.
         getSessionActivity,
-        // CROW-1562, sessions:prompt. Defined in MCPSessionPrompt.swift.
-        sendPrompt, answerQuestion,
+        // CROW-1562 and crow#1623, sessions:prompt. Defined in MCPSessionPrompt.swift.
+        sendPrompt, answerQuestion, approveRequest, interruptSession,
         // CROW-1564, sessions:status. Defined in MCPSessionStatus.swift.
         setSessionStatus,
         // CROW-1563 and #1496, sessions:spawn. Defined in MCPSessionSpawn.swift.

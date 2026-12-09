@@ -1,0 +1,351 @@
+import CrowCore
+import CrowIPC
+import Foundation
+
+/// `approve` and `interrupt` (crow#1623): answer an SDK session's approval,
+/// and stop its running turn, through the session's input route.
+///
+/// Both work on SDK sessions only. A terminal session's agent asks for
+/// approval in its own TUI, and is interrupted there. Both have an MCP mode
+/// (`approve_request`, `interrupt_session`, under `sessions:prompt`) entered
+/// when the params carry `mcp_origin`, with the ADR 0019 guards and an audit
+/// line. Widening the agent's permissions (`accept-for-session`) and killing
+/// its process (`force`) stay with the operator: the MCP mode refuses both.
+@MainActor
+func makeEngineAgentInputHandlers(
+    inputRouter: AgentInputRouter,
+    mcpRateLimiter: MCPRateLimiter = .shared
+) -> [String: CommandRouter.Handler] {
+    let router = inputRouter
+    let appState = inputRouter.appState
+    let handlers: [String: CommandRouter.Handler] = [
+        "approve": { @Sendable params in
+            try await approveRequest(params: params, appState: appState, router: router, limiter: mcpRateLimiter)
+        },
+
+        "interrupt": { @Sendable params in
+            try await interruptTurn(params: params, appState: appState, router: router, limiter: mcpRateLimiter)
+        },
+    ]
+    return handlers
+}
+
+// MARK: - approve
+
+/// The decision names `approve` takes: the CLI's (`accept-for-session`) and
+/// the runtime contract's (`accept_for_session`).
+func parseApprovalDecision(_ raw: String) -> AgentRequestDecision? {
+    switch raw {
+    case "accept": .accept
+    case "accept-for-session", "accept_for_session": .acceptForSession
+    case "decline": .decline
+    case "cancel": .cancel
+    default: nil
+    }
+}
+
+private func approveRequest(
+    params: [String: JSONValue], appState: AppState, router: AgentInputRouter, limiter: MCPRateLimiter
+) async throws -> [String: JSONValue] {
+    guard let idStr = params["session_id"]?.stringValue, let sessionID = UUID(uuidString: idStr) else {
+        throw RPCError.invalidParams("session_id required")
+    }
+    guard let rawDecision = params["decision"]?.stringValue, let decision = parseApprovalDecision(rawDecision) else {
+        throw RPCError.invalidParams("decision must be accept, accept-for-session, decline or cancel")
+    }
+    let requestID = (params["request_id"]?.stringValue?.trimmingCharacters(in: .whitespaces))
+        .flatMap { $0.isEmpty ? nil : $0 }
+    var message = (params["message"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines))
+        .flatMap { $0.isEmpty ? nil : $0 }
+    if message != nil, decision != .decline {
+        throw RPCError.invalidParams("message goes only with decision decline: it tells the agent what to do instead")
+    }
+    let origin: MCPWriteOrigin?
+    do { origin = try MCPWriteOrigin.from(params: params) } catch {
+        throw RPCError.invalidParams(error.localizedDescription)
+    }
+    var extra: [(String, String)] = [("rpc", "approve"), ("decision", decision.rawValue)]
+    do {
+        try await MainActor.run {
+            let session: Session
+            if let origin {
+                // Counts against the rate limit first, refused or not.
+                session = try EngineMCPGuard.admit(
+                    origin: origin, scope: .sessionsPrompt, sessionID: sessionID, appState: appState, limiter: limiter)
+                try EngineMCPGuard.refuseClosedOrPrimary(session, tool: "approve_request")
+                if decision == .acceptForSession {
+                    throw EngineMCPGuard.Refusal(message:
+                        "approve_request can't allow a tool for the rest of the session: widening the agent's "
+                            + "permissions stays with the operator. Use accept for this one call.")
+                }
+            } else {
+                guard let found = appState.sessions.first(where: { $0.id == sessionID }) else {
+                    throw RPCError.applicationError("Session not found")
+                }
+                session = found
+            }
+            guard session.agentRuntime == .sdk else {
+                throw RPCError.applicationError(
+                    AgentInputError.terminalSession(name: session.name, verb: "approve").localizedDescription
+                        + " Its agent asks for approval in its own terminal.")
+            }
+            if origin != nil {
+                try EngineMCPGuard.runtimeRefusal(
+                    session: session, router: router, tool: "approve_request", answering: true)
+            }
+        }
+        let pending: [AgentRuntimeRequest]
+        do { pending = try await router.pendingRequests(sessionID: sessionID) } catch {
+            throw RPCError.applicationError(error.localizedDescription)
+        }
+        let held = await MainActor.run { router.runnerInfo(sessionID).pendingRequests }
+        let request = try pickApproval(pending, requestID: requestID, runnerHeld: held)
+        extra.append(("request", request.requestID))
+        if let refusal = await MainActor.run(body: { router.answerRefusal(request, sessionID: sessionID) }) {
+            throw RPCError.applicationError(refusal)
+        }
+        if decision == .acceptForSession, request.offeredDecisions?.contains(.acceptForSession) != true {
+            throw RPCError.applicationError(
+                "Request \(request.requestID) doesn't offer accept-for-session (Always allow). Use accept for this one call.")
+        }
+        if let origin, let text = message { message = MCPRemoteMarker.mark(text, caller: origin.caller) }
+        do {
+            try await router.respond(
+                sessionID: sessionID, requestID: request.requestID,
+                response: AgentRuntimeResponse(decision: decision, feedback: message),
+                origin: origin == nil ? .operatorSend : .mcp)
+        } catch {
+            throw RPCError.applicationError(error.localizedDescription)
+        }
+        if let origin {
+            EngineMCPGuard.audit(origin, sessionID: sessionID, text: message, outcome: "applied", extra: extra)
+        }
+        return [
+            "session_id": .string(sessionID.uuidString),
+            "request_id": .string(request.requestID),
+            "decision": .string(decision.rawValue),
+        ]
+    } catch {
+        if let origin {
+            EngineMCPGuard.audit(
+                origin, sessionID: sessionID, text: message, outcome: EngineMCPGuard.refusedOutcome(error), extra: extra)
+        }
+        throw error
+    }
+}
+
+/// The approval `approve` answers: the one named, or the session's only open
+/// approval.
+/// What to say when the runner holds requests the event store hasn't
+/// recorded: Crow can't answer a request it has no details for, but the
+/// operator can still stop the turn. Empty when every request the runner
+/// holds is recorded.
+func unrecordedRequestsNote(_ pending: [AgentRuntimeRequest], runnerHeld: [String]) -> String {
+    let recorded = Set(pending.map(\.requestID))
+    let unrecorded = runnerHeld.filter { !recorded.contains($0) }
+    guard !unrecorded.isEmpty else { return "" }
+    return " The runner is waiting on \(unrecorded.joined(separator: ", ")), whose details haven't reached "
+        + "Crow's event store, so Crow can't answer it. Stop the turn with crow interrupt instead."
+}
+
+func pickApproval(
+    _ pending: [AgentRuntimeRequest], requestID: String?, runnerHeld: [String] = []
+) throws -> AgentRuntimeRequest {
+    let note = unrecordedRequestsNote(pending, runnerHeld: runnerHeld)
+    if let requestID {
+        guard let request = pending.first(where: { $0.requestID == requestID }) else {
+            throw RPCError.applicationError(
+                "Request \(requestID) isn't pending in this session: it was answered, or it ended with its turn."
+                    + note)
+        }
+        guard request.kind.isApproval else {
+            throw RPCError.applicationError(
+                "Request \(requestID) is a question, not an approval: answer it with crow answer-question.")
+        }
+        return request
+    }
+    let approvals = pending.filter { $0.kind.isApproval }
+    switch approvals.count {
+    case 0:
+        throw RPCError.applicationError("The session has no open approval." + note)
+    case 1:
+        return approvals[0]
+    default:
+        throw RPCError.applicationError(
+            "The session has \(approvals.count) open approvals: \(approvals.map(\.requestID).joined(separator: ", ")). "
+                + "Name one with --request.")
+    }
+}
+
+// MARK: - answer-question (SDK sessions)
+
+/// `answer-question` for an SDK session: the question is a pending request
+/// in the session's projection, and the answers go back through the runtime
+/// as data (`answers` keyed by question id). No keys are pressed.
+func answerRuntimeQuestion(
+    sessionID: UUID, toolID: String?, requestID: String?, answers: [AskUserQuestionPicker.Answer],
+    origin: MCPWriteOrigin?, appState: AppState, router: AgentInputRouter, limiter: MCPRateLimiter
+) async throws -> [String: JSONValue] {
+    let audit = EngineMCPGuard.answerAuditFields(answers)
+    do {
+        if let origin {
+            try await MainActor.run {
+                let session = try EngineMCPGuard.admit(
+                    origin: origin, scope: .sessionsPrompt, sessionID: sessionID, appState: appState, limiter: limiter)
+                try EngineMCPGuard.runtimeRefusal(
+                    session: session, router: router, tool: "answer_question", answering: true)
+            }
+        }
+        let pending: [AgentRuntimeRequest]
+        do { pending = try await router.pendingRequests(sessionID: sessionID) } catch {
+            throw RPCError.applicationError(error.localizedDescription)
+        }
+        let held = await MainActor.run { router.runnerInfo(sessionID).pendingRequests }
+        let request = try pickQuestion(
+            pending, requestID: requestID ?? toolID.map { AgentRuntimeID.request(toolUseID: $0) }, runnerHeld: held)
+        if let refusal = await MainActor.run(body: { router.answerRefusal(request, sessionID: sessionID) }) {
+            throw RPCError.applicationError(refusal)
+        }
+        let marked = origin.map { EngineMCPGuard.marking(answers, caller: $0.caller) } ?? answers
+        let keyed: [String: [String]]
+        do { keyed = try runtimeAnswers(marked, for: request.questions ?? []) } catch let problem as AnswerProblem {
+            throw RPCError.invalidParams(problem.message)
+        }
+        do {
+            try await router.respond(
+                sessionID: sessionID, requestID: request.requestID,
+                response: AgentRuntimeResponse(decision: .accept, answers: keyed),
+                origin: origin == nil ? .operatorSend : .mcp)
+        } catch {
+            throw RPCError.applicationError(error.localizedDescription)
+        }
+        let result: [String: JSONValue] = [
+            "delivered": .string("runtime"),
+            "request_id": .string(request.requestID),
+        ]
+        if let origin {
+            EngineMCPGuard.audit(
+                origin, sessionID: sessionID, text: audit.text, outcome: "delivered:runtime", extra: audit.extra)
+        }
+        return result
+    } catch {
+        if let origin {
+            EngineMCPGuard.audit(
+                origin, sessionID: sessionID, text: audit.text,
+                outcome: EngineMCPGuard.refusedOutcome(error), extra: audit.extra)
+        }
+        throw error
+    }
+}
+
+/// The question `answer-question` answers: the one named, or the session's
+/// only open question.
+func pickQuestion(
+    _ pending: [AgentRuntimeRequest], requestID: String?, runnerHeld: [String] = []
+) throws -> AgentRuntimeRequest {
+    let note = unrecordedRequestsNote(pending, runnerHeld: runnerHeld)
+    if let requestID {
+        guard let request = pending.first(where: { $0.requestID == requestID }) else {
+            if !note.isEmpty {
+                throw RPCError.applicationError("Request \(requestID) isn't recorded in this session." + note)
+            }
+            throw RPCError.applicationError(
+                "Request \(requestID) isn't pending in this session: it was answered, or it ended with its turn. "
+                    + "Answer with crow send instead.")
+        }
+        guard !request.kind.isApproval else {
+            throw RPCError.applicationError(
+                "Request \(requestID) is an approval, not a question: answer it with crow approve.")
+        }
+        return request
+    }
+    let questions = pending.filter { !$0.kind.isApproval }
+    switch questions.count {
+    case 0:
+        throw RPCError.applicationError("The session has no open question." + note)
+    case 1:
+        return questions[0]
+    default:
+        throw RPCError.applicationError(
+            "The session has \(questions.count) open questions: \(questions.map(\.requestID).joined(separator: ", ")). "
+                + "Name one with --request.")
+    }
+}
+
+struct AnswerProblem: Error {
+    let message: String
+}
+
+/// `answers` (one per question, in order) as the runtime takes them:
+/// question id → the chosen option labels, then the free text. Checked with
+/// the picker's rules: one answer per question, options that exist, none
+/// twice, exactly one answer for a single-select question.
+func runtimeAnswers(
+    _ answers: [AskUserQuestionPicker.Answer], for questions: [AgentRuntimeQuestion]
+) throws -> [String: [String]] {
+    guard !questions.isEmpty else { throw AnswerProblem(message: "The request holds no questions.") }
+    let chat = questions.map { q in
+        ChatQuestion(
+            question: q.question, header: q.header ?? "", multiSelect: q.multiSelect,
+            options: q.options.map { ChatQuestion.Option(label: $0.label, description: $0.description ?? "") })
+    }
+    if let problem = AskUserQuestionPicker.validate(answers, for: chat) { throw AnswerProblem(message: problem) }
+    var keyed: [String: [String]] = [:]
+    for (question, answer) in zip(questions, answers) {
+        var labels = answer.selected.map { question.options[$0].label }
+        if let other = AskUserQuestionPicker.cleanedOther(answer.other) { labels.append(other) }
+        keyed[question.id] = labels
+    }
+    return keyed
+}
+
+// MARK: - interrupt
+
+private func interruptTurn(
+    params: [String: JSONValue], appState: AppState, router: AgentInputRouter, limiter: MCPRateLimiter
+) async throws -> [String: JSONValue] {
+    guard let idStr = params["session_id"]?.stringValue, let sessionID = UUID(uuidString: idStr) else {
+        throw RPCError.invalidParams("session_id required")
+    }
+    let force = params["force"]?.boolValue == true
+    let origin: MCPWriteOrigin?
+    do { origin = try MCPWriteOrigin.from(params: params) } catch {
+        throw RPCError.invalidParams(error.localizedDescription)
+    }
+    let extra: [(String, String)] = [("rpc", "interrupt"), ("force", force ? "true" : "false")]
+    do {
+        try await MainActor.run {
+            if let origin {
+                let session = try EngineMCPGuard.admit(
+                    origin: origin, scope: .sessionsPrompt, sessionID: sessionID, appState: appState, limiter: limiter)
+                try EngineMCPGuard.refuseClosedOrPrimary(session, tool: "interrupt_session")
+                if force {
+                    throw EngineMCPGuard.Refusal(message:
+                        "interrupt_session has no force stop: killing the agent's process stays with the operator.")
+                }
+            }
+        }
+        let outcome: AgentInterruptOutcome
+        do {
+            outcome = try await router.interrupt(
+                sessionID: sessionID, force: force, origin: origin == nil ? .operatorSend : .mcp)
+        } catch {
+            throw RPCError.applicationError(error.localizedDescription)
+        }
+        if let origin {
+            EngineMCPGuard.audit(origin, sessionID: sessionID, text: nil, outcome: outcome.rawValue, extra: extra)
+        }
+        return [
+            "session_id": .string(sessionID.uuidString),
+            "outcome": .string(outcome.rawValue),
+            "interrupted": .bool(outcome != .idle),
+            "force": .bool(force),
+        ]
+    } catch {
+        if let origin {
+            EngineMCPGuard.audit(
+                origin, sessionID: sessionID, text: nil, outcome: EngineMCPGuard.refusedOutcome(error), extra: extra)
+        }
+        throw error
+    }
+}

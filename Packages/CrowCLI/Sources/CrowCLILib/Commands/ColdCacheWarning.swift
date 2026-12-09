@@ -19,10 +19,14 @@ public enum ColdCacheWarning {
     /// to warn about: the context isn't both large and expired, the token
     /// count is unknown, or `terminal` isn't the session's agent terminal (a
     /// shell tab never reaches the model).
-    public static func message(for snap: AgentWait.Snapshot, terminal: String) -> String? {
-        guard let agentTerminal = snap.agentTerminalID,
-              agentTerminal.caseInsensitiveCompare(terminal) == .orderedSame,
-              let context = snap.context,
+    public static func message(for snap: AgentWait.Snapshot, terminal: String?) -> String? {
+        // No terminal: the text went to the session's agent, wherever it runs
+        // (crow#1623). A named terminal counts only when it is the agent's.
+        if let terminal {
+            guard let agentTerminal = snap.agentTerminalID,
+                  agentTerminal.caseInsensitiveCompare(terminal) == .orderedSame else { return nil }
+        }
+        guard let context = snap.context,
               context["large"]?.boolValue == true,
               context["cache_expired"]?.boolValue == true,
               let tokens = context["tokens"]?.intValue else { return nil }

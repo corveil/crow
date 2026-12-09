@@ -4,7 +4,8 @@ Crow serves an MCP surface, so clients that speak the Model Context Protocol —
 Cowork, a Grok bot, Claude on the web, Desktop and mobile — can read the board, and
 capture Scratch items, without a Crow-launched agent session. It reads by default,
 and writes only behind named write scopes: `add_todo` behind `todos:write`,
-`send_prompt` and `answer_question` behind `sessions:prompt`, `set_session_status`
+`send_prompt`, `answer_question`, `approve_request` and `interrupt_session` behind
+`sessions:prompt`, `set_session_status`
 behind `sessions:status`, and `create_manager`, `start_work`, `start_review`,
 `explore_todo` and `ticket_todo` behind `sessions:spawn`.
 
@@ -17,9 +18,10 @@ behind `sessions:status`, and `create_manager`, `start_work`, `start_review`,
 ## What it can and cannot do
 
 **Read-only by default, and structurally so.** The tool catalog is a closed allowlist
-of eighteen tools: nine read tools over ten read RPC methods, plus nine writes:
+of twenty tools: nine read tools over ten read RPC methods, plus eleven writes:
 `add_todo` over `todo-add`, `send_prompt` over `send`, `answer_question` over
-`answer-question`, `set_session_status` over `set-status` and `mark-in-review`,
+`answer-question`, `approve_request` over `approve`, `interrupt_session` over
+`interrupt`, `set_session_status` over `set-status` and `mark-in-review`,
 `create_manager` over `create-manager`, `start_work` over `work-on-issue`,
 `start_review` over `start-review`, `explore_todo` over `todo-explore`, and
 `ticket_todo` over `todo-ticket`. There is no passthrough tool and no way to name an RPC method from the
@@ -34,7 +36,9 @@ consent page never ticks for you. Explore and Ticket on an item open a Manager, 
 they are `sessions:spawn` tools (below); Work and Talk are not exported.
 
 **Prompting a running agent is the dangerous write.** `send_prompt` types one line
-into a session's agent and `answer_question` answers the question it is waiting on.
+into a session's agent, `answer_question` answers the question it is waiting on,
+`approve_request` answers an approval it asked for, and `interrupt_session` stops
+its turn.
 The agent runs with your permissions, so a holder of `sessions:prompt` can do anything
 your shell can, one prompt at a time. The scope is never ticked for you, a minted token
 carrying it must expire, `crow mcp serve` serves it only when named, and crowd puts
@@ -87,7 +91,7 @@ an app you approved with the web password.
 | `todos:read` | `list_todos`, `get_todo` |
 | `todos:write` | `add_todo` — capture only |
 | `transcripts:read` | `get_session_activity` — what a session's agent said and did |
-| `sessions:prompt` | `send_prompt`, `answer_question` — type into a running agent |
+| `sessions:prompt` | `send_prompt`, `answer_question`, `approve_request`, `interrupt_session` — prompt, answer or stop a running agent |
 | `sessions:status` | `set_session_status` — move a work session between active, paused and in review |
 | `sessions:spawn` | `create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo` — start a new agent |
 
@@ -132,6 +136,8 @@ deny-after-call would still teach the model that they do.
 | `get_session_activity` | `transcripts:read` | What one session's agent is doing: recent events, last prompt, running tool, open question |
 | `send_prompt` | `sessions:prompt` | Types one line into a session's agent and presses Enter |
 | `answer_question` | `sessions:prompt` | Answers the `AskUserQuestion` a Claude Code session is waiting on |
+| `approve_request` | `sessions:prompt` | Accepts, declines or cancels an approval an SDK session's agent is waiting on |
+| `interrupt_session` | `sessions:prompt` | Stops an SDK session's running turn |
 | `set_session_status` | `sessions:status` | Sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket |
 | `create_manager` | `sessions:spawn` | Starts a new Manager with the caller's prompt and returns its id |
 | `start_work` | `sessions:spawn` | Has the primary Manager start a work (or explore) session on an issue |
@@ -249,7 +255,7 @@ which is why the scope is opt-in.
 Claude Code and Codex sessions only. For other agents, and for a session with no
 transcript yet, `supported` is `false` with a `reason`.
 
-## `sessions:prompt`: `send_prompt` and `answer_question`
+## `sessions:prompt`: `send_prompt`, `answer_question`, `approve_request`, `interrupt_session`
 
 [ADR 0019's session-writes amendment](adr/0019-read-only-mcp-server.md#amendment-session-writes-over-mcp-crow-1561)
 (CROW-1561) is the spec. The tools only shape arguments: each builds its RPC params
@@ -284,12 +290,22 @@ Delivery differs from `crow send` on purpose. It never rewrites `\n`/`\t` escape
 it never treats the text as an agent launch, so no hook config is written and no
 `export … &&` prefix is added.
 
+On an SDK session (`agent_runtime: sdk`, crow#1623) there is no pane: the marked text
+goes to the session's runner as one message that steers the running turn, and no Enter
+is pressed. The agent-in-pane check becomes a runner check: it refuses while the
+runner isn't attached, while the agent waits on an approval or a question (answer
+it with `approve_request` or `answer_question`), and while the runner reports a usage
+limit (`agent_runner.usage_limit` on `get_session`, until its reset). `agent_state`
+is the state crowd derives from the session's runtime, as `get_session` reports it. Every other refusal is
+the same.
+
 ### `answer_question`
 
 | Argument | |
 | --- | --- |
 | `session_id` | Required. The session's UUID. |
-| `tool_id` | Required. `pending_question.tool_id` from `get_session_activity`. |
+| `tool_id` | `pending_question.tool_id` from `get_session_activity`. Required for a terminal session. |
+| `request_id` | An SDK session's request id (`request:claude:<tool_use_id>`), instead of `tool_id`. Never both. |
 | `answers` | Required. One `{selected, other}` per question, in order: `selected` holds 0-based option indices, `other` free text (at most 2,000 characters). |
 
 It passes the answers to `answer-question` unchanged, which plans the key presses
@@ -304,14 +320,50 @@ message, it reads the opt-out and the pane again just before it dismisses the pi
 and again just before it pastes, and refuses rather than paste into a session you
 blocked meanwhile or a pane that has gone back to a shell.
 
+On an SDK session no keys are pressed: the answers go to the runner as data, keyed by
+question, and the tool returns `{delivered: "runtime", request_id}`. With neither id it
+answers the session's one open question. It refuses while the runner isn't attached,
+and a question that is no longer live (the runner restarted, or it was answered), with
+the operator's `crow send` as the way out.
+
+### `approve_request`
+
+| Argument | |
+| --- | --- |
+| `session_id` | Required. An SDK session's UUID. |
+| `decision` | Required. `accept`, `decline` or `cancel`. |
+| `request_id` | The approval to answer. Optional when the session has exactly one open approval. |
+| `message` | With `decline` only: why, sent to the agent behind the marker (at most 2,000 characters). |
+
+It answers a command, edit or tool approval an SDK session's agent is waiting on, and
+returns `{session_id, request_id, decision}`. "Always allow" (`accept-for-session`)
+is not offered over MCP: it widens what the agent may do for the rest of the session,
+so it stays with the operator (`crow approve`). Like `send_prompt`, it refuses the
+primary Manager and a `completed` or `archived` session. It also refuses a terminal
+session (its agent asks in its own terminal), a question (use `answer_question`), a
+request that isn't pending or isn't live, a blocked session, and a detached runner.
+
+### `interrupt_session`
+
+| Argument | |
+| --- | --- |
+| `session_id` | Required. An SDK session's UUID. |
+
+It asks the session's runner to stop the running turn and returns `{session_id,
+outcome, interrupted}`; `outcome` is `interrupt_requested`, or `idle` when no turn
+was running. There is no force stop over MCP: killing the runner's agent stays with the
+operator (`crow interrupt --force`). Like `send_prompt`, it refuses the primary
+Manager and a `completed` or `archived` session; it also refuses a terminal session and
+a blocked one.
+
 ### The guards
 
 | Guard | What it does |
 | --- | --- |
-| Marker | Caller text reaches the agent behind `[via MCP: <label> <id>] `. The label is the token's name or the OAuth client's name with control characters and brackets removed, capped at 32 characters. The id is the first 8 characters of the grant's (or minted token's) id. `crow mcp serve` marks `[via MCP: stdio] `. For `send_prompt` it starts the pasted text, so a prompt never starts with `!` (bash mode) or `/` (a slash command). For `answer_question` it starts each free-text `other`, and, if the picker can't be driven, the whole fallback message. Option indices carry no text. The marker is a label, not authentication: anyone typing locally can forge it. |
+| Marker | Caller text reaches the agent behind `[via MCP: <label> <id>] `. The label is the token's name or the OAuth client's name with control characters and brackets removed, capped at 32 characters. The id is the first 8 characters of the grant's (or minted token's) id. `crow mcp serve` marks `[via MCP: stdio] `. For `send_prompt` it starts the pasted text, so a prompt never starts with `!` (bash mode) or `/` (a slash command). For `answer_question` it starts each free-text `other`, and, if the picker can't be driven, the whole fallback message. For `approve_request` it starts the decline `message`. Option indices carry no text. The marker is a label, not authentication: anyone typing locally can forge it. |
 | Audit | One `crowd.log` line per call that reaches crowd, tagged `[MCP write]`: tool, outcome (`delivered` or `refused: <why>`), session, transport, the grant or token id, the access token's id, the label, the token prefix, and the text's length and SHA-256. Never the text itself, which is in the agent's transcript. |
 | Rate limit | 30 calls an hour per grant, and 6 a minute per grant into one session, counted in memory and reset when `crowd` restarts. The bucket is the credential you approved (the OAuth grant, or the minted token), not the access token, which an OAuth refresh replaces hourly. Every call that reaches crowd counts, refused or not, including one that names a session that doesn't exist. Over the limit the tool error names it: `Rate limit reached for sessions:prompt: 6 per minute per session. Try again in 42s.` stdio is not limited. |
-| Opt-out | `crow set-mcp-writes-blocked --session <uuid> true`, or **Block MCP writes** in the web UI's session menu, makes both tools refuse that session (and `set_session_status` too). Only those two can change it; no MCP scope can. It is separate from `set-locked`. |
+| Opt-out | `crow set-mcp-writes-blocked --session <uuid> true`, or **Block MCP writes** in the web UI's session menu, makes all four tools refuse that session (and `set_session_status` too). Only those two can change it; no MCP scope can. It is separate from `set-locked`. |
 | Agent in pane | As above. |
 
 A minted token carrying `sessions:prompt` must expire: `crow mcp token mint

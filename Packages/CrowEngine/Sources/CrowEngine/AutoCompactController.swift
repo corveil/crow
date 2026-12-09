@@ -10,7 +10,8 @@ import Foundation
 /// the same ``AgentStateReport`` derivation `get-session` and
 /// `crow send --wait-ready` use, so there is one idle detector. Right before
 /// sending, the composer is read from the pane (``ClaudeComposer``) and the
-/// session is skipped unless it is visibly empty.
+/// session is skipped unless it is visibly empty. SDK sessions are left out:
+/// the SDK compacts on its own (crow#1623).
 @MainActor
 public final class AutoCompactController {
     /// The tmux side, injectable for tests.
@@ -90,8 +91,10 @@ public final class AutoCompactController {
     public func tick(now: Date = Date()) async -> [Outcome] {
         let settings = settingsProvider()
         guard settings.autoCompact else { return [] }
+        // An SDK session (crow#1623) compacts on its own, and has no pane to
+        // type `/compact` into.
         let sources = appState.sessions
-            .filter { $0.agentKind == .claudeCode }
+            .filter { $0.agentKind == .claudeCode && $0.agentRuntime != .sdk }
             .compactMap { SessionContextReport.source(for: $0, appState: appState) }
         guard !sources.isEmpty else { return [] }
         let snapshots = await snapshotProvider(sources)

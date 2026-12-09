@@ -98,9 +98,24 @@ extension AutoRespondCoordinator {
     /// session's agent, only when it is running and can take text now. A
     /// shell would run the line as a command, and a usage-limited agent loses
     /// it, so those get nothing: the notice is a courtesy, not a task.
+    ///
+    /// An SDK session (crow#1623) gets it as a queued message, held like any
+    /// Crow prompt until its runner can take it. True only when it went now.
     func notifyAgentOfMerge(sessionID: UUID, prNumber: Int, prURL: String, branch: String) -> Bool {
-        guard let terminal = appState.terminals(for: sessionID).first(where: { $0.isManaged }),
-              delivery.canSend(terminal),
+        let terminal: SessionTerminal
+        switch inputRoute(sessionID) {
+        case .unavailable:
+            return false
+        case .runtime:
+            let notice = ManualMergePolicy.agentNotice(prNumber: prNumber, prURL: prURL, branch: branch)
+            let held = sendOrHoldForRuntime(
+                HeldPrompt(key: "mergeNotice|\(prURL)", text: notice, heldAt: Date()),
+                sessionID: sessionID, origin: .mergeNotice)
+            return held == nil || held == .queuedBehind
+        case .terminal(let managed):
+            terminal = managed
+        }
+        guard delivery.canSend(terminal),
               appState.agentExitedTerminals[terminal.id] == nil,
               !isUsageLimited(sessionID) else { return false }
         if let command = delivery.paneCommand(terminal), AgentReadiness.paneIsShell(command) { return false }

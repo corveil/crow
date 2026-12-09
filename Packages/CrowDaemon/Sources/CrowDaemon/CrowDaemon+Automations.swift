@@ -93,9 +93,13 @@ extension CrowDaemon {
             } else if result == .heldForAgentExited {
                 // CROW-1540: queued until the agent is relaunched.
                 body = "PR #\(number) has conflicts. The agent isn't running; Crow will ask it to resolve them once it is relaunched."
-            } else if result?.isHeld == true {
+            } else if result == .heldForUsageLimit {
                 // CROW-1541: queued behind the agent's usage limit.
                 body = "PR #\(number) has conflicts. Crow will ask the agent to resolve them once its usage limit resets."
+            } else if result?.isHeld == true {
+                // crow#1623: an SDK session's runner isn't attached, or its
+                // agent waits on an approval or question.
+                body = "PR #\(number) has conflicts. Crow will ask the agent to resolve them once it can take a message."
             } else {
                 body = "PR #\(number) has conflicts that need attention."
             }

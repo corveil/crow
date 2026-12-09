@@ -1,3 +1,5 @@
+import CrowCore
+import CrowEngine
 import CrowPersistence
 import Foundation
 
@@ -47,5 +49,15 @@ final class AgentEventStoreHost: Sendable {
         maintenance.cancel()
         await maintenance.value
         await store.close()
+    }
+}
+
+/// SDK sessions' open requests for the input route (crow#1623): the pending
+/// requests of #1619's projection, the one the status row names first.
+struct AgentEventStoreRequestSource: AgentRuntimeRequestSource {
+    let store: AgentEventStore
+
+    func pendingRequests(session: UUID) async throws -> [AgentRuntimeRequest] {
+        try await store.pendingRequests(session: session)
     }
 }

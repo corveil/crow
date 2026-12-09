@@ -109,7 +109,9 @@ struct MCPSessionPromptTests {
                 "other": .string(String(repeating: "x", count: AskUserQuestionPicker.maxOtherChars + 1)),
             ])])]) { $1 },
             base.merging(["answers": .array(Array(repeating: .object([:]), count: 9))]) { $1 },
-            ["session_id": .string(Self.sessionID), "answers": .array([.object([:])])],
+            // crow#1623: tool_id or request_id, never both.
+            base.merging(["answers": .array([.object([:])]), "request_id": .string("request:claude:t")]) { $1 },
+            base.merging(["answers": .array([.object([:])]), "tool_id": .int(1)]) { $1 },
         ]
         for arguments in cases {
             let recorder = PromptInvokeRecorder(reply: [:])
@@ -141,11 +143,83 @@ struct MCPSessionPromptTests {
         #expect(text.contains("This question was already answered."))
     }
 
+    // MARK: - SDK sessions (crow#1623)
+
+    @Test("answer_question without tool_id leaves the pick to crowd; request_id passes through")
+    func answerQuestionWithoutToolID() async throws {
+        let answers: JSONValue = .array([.object(["selected": .array([.int(0)])])])
+        let recorder = PromptInvokeRecorder(reply: ["delivered": .string("runtime"), "request_id": .string("r")])
+        let result = try await MCPToolCatalog.answerQuestion.run(
+            ["session_id": .string(Self.sessionID), "answers": answers], recorder.invoke, caller: Self.caller)
+        #expect(result == .object(["delivered": .string("runtime"), "request_id": .string("r")]))
+        #expect(recorder.calls.first?.1["tool_id"] == nil)
+        #expect(recorder.calls.first?.1["request_id"] == nil)
+
+        _ = try await MCPToolCatalog.answerQuestion.run(
+            ["session_id": .string(Self.sessionID), "answers": answers, "request_id": .string("request:claude:q")],
+            recorder.invoke, caller: Self.caller)
+        #expect(recorder.calls.last?.1["request_id"] == .string("request:claude:q"))
+    }
+
+    @Test("approve_request sends the decision, the request and the caller; never Always allow")
+    func approveRequestParams() async throws {
+        let recorder = PromptInvokeRecorder(reply: [
+            "session_id": .string(Self.sessionID), "request_id": .string("request:claude:a"),
+            "decision": .string("decline"),
+        ])
+        let result = try await MCPToolCatalog.approveRequest.run([
+            "session_id": .string(Self.sessionID), "request_id": .string("request:claude:a"),
+            "decision": .string("decline"), "message": .string("use rg instead"),
+        ], recorder.invoke, caller: Self.caller)
+        #expect(result.objectValue?["decision"] == .string("decline"))
+        let call = try #require(recorder.calls.first)
+        #expect(call.0 == "approve")
+        #expect(call.1["decision"] == .string("decline"))
+        #expect(call.1["message"] == .string("use rg instead"), "crowd marks it, not this layer")
+        #expect(call.1[MCPWriteOrigin.paramKey] != nil)
+
+        for bad: [String: JSONValue] in [
+            ["session_id": .string(Self.sessionID), "decision": .string("accept-for-session")],
+            ["session_id": .string(Self.sessionID), "decision": .string("accept_for_session")],
+            ["session_id": .string(Self.sessionID), "decision": .string("maybe")],
+            ["session_id": .string(Self.sessionID)],
+            ["session_id": .string(Self.sessionID), "decision": .string("accept"), "message": .string("x")],
+            ["session_id": .string("not-a-uuid"), "decision": .string("accept")],
+        ] {
+            let refused = PromptInvokeRecorder(reply: [:])
+            await #expect(throws: MCPToolInputError.self, "\(bad)") {
+                _ = try await MCPToolCatalog.approveRequest.run(bad, refused.invoke, caller: Self.caller)
+            }
+            #expect(refused.calls.isEmpty)
+        }
+    }
+
+    @Test("interrupt_session sends only the session and the caller, never force")
+    func interruptSessionParams() async throws {
+        let recorder = PromptInvokeRecorder(reply: [
+            "session_id": .string(Self.sessionID), "outcome": .string("interrupt_requested"),
+            "interrupted": .bool(true), "force": .bool(false),
+        ])
+        let result = try await MCPToolCatalog.interruptSession.run(
+            ["session_id": .string(Self.sessionID)], recorder.invoke, caller: Self.caller)
+        #expect(result.objectValue?["outcome"] == .string("interrupt_requested"))
+        #expect(result.objectValue?["force"] == nil)
+        let call = try #require(recorder.calls.first)
+        #expect(call.0 == "interrupt")
+        #expect(call.1["force"] == nil)
+        await #expect(throws: MCPToolInputError.self) {
+            _ = try await MCPToolCatalog.interruptSession.run(
+                ["session_id": .string(Self.sessionID), "force": .bool(true)], recorder.invoke, caller: Self.caller)
+        }
+        #expect(recorder.calls.count == 1)
+    }
+
     // MARK: - Scope and caller
 
-    @Test("Only sessions:prompt lists the two tools")
+    @Test("Only sessions:prompt lists the four tools")
     func scopeFiltering() async throws {
-        #expect(MCPToolCatalog.tools(for: [.sessionsPrompt]).map(\.name) == ["send_prompt", "answer_question"])
+        #expect(MCPToolCatalog.tools(for: [.sessionsPrompt]).map(\.name)
+            == ["send_prompt", "answer_question", "approve_request", "interrupt_session"])
         let others = Set(MCPScope.allCases).subtracting([.sessionsPrompt])
         let names = MCPToolCatalog.tools(for: others).map(\.name)
         #expect(!names.contains("send_prompt") && !names.contains("answer_question"))

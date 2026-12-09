@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import ArgumentParser
+import CrowIPC
 @testable import CrowCLILib
 
 // MARK: - crow wait / send --wait-ready / --wait-ack (CROW-1475)
@@ -135,4 +136,188 @@ private func poll(
     #expect(AgentWait.failure(.exited(.init(agentState: "exited")), waitingFor: "idle", timeout: 1)
         .message.contains("exited"))
     #expect(AgentWait.failure(.noAgent, waitingFor: "idle", timeout: 1).message.contains("no agent terminal"))
+}
+
+// MARK: - SDK sessions (crow#1623)
+
+/// An SDK session's `get-session`: no agent terminal, the runtime, and its
+/// runner's turn.
+private func sdkSession(state: String?, turn: String?, lastPrompt: String? = nil) -> [String: JSONValue] {
+    var result: [String: JSONValue] = [
+        "id": .string(sessionUUID),
+        "agent_runtime": .string("sdk"),
+        "agent_terminal_id": .null,
+        "agent_state": state.map { .string($0) } ?? .null,
+        "agent_runner": .object([
+            "state": .string("running"), "connected": .bool(true),
+            "turn_state": turn.map { .string($0) } ?? .null, "pending_requests": .array([]),
+        ]),
+    ]
+    if let lastPrompt { result["last_prompt_at"] = .string(lastPrompt) }
+    return result
+}
+
+@Test func snapshotReadsTheRuntimeAndTheRunnersTurn() {
+    let snap = AgentWait.Snapshot(sdkSession(state: "working", turn: "running"))
+    #expect(snap.isSDK)
+    #expect(snap.agentTerminalID == nil)
+    #expect(snap.turnState == "running")
+    #expect(snap.isWorking)
+    #expect(!AgentWait.Snapshot(sdkSession(state: "idle", turn: "idle")).isWorking)
+    #expect(AgentWait.Snapshot(sdkSession(state: nil, turn: "running")).isWorking, "the runner's turn alone")
+    #expect(AgentWait.Snapshot(sdkSession(state: "working", turn: nil)).isWorking, "the derived state alone")
+    #expect(!AgentWait.Snapshot(["agent_state": .string("idle")]).isSDK)
+}
+
+@Test func anSDKSnapshotWithoutAgentStateReadsTheRunner() {
+    func runner(_ state: String, connected: Bool = true, turn: String? = "idle", pending: Int = 0) -> [String: JSONValue] {
+        [
+            "agent_runtime": .string("sdk"), "agent_state": .null,
+            "agent_runner": .object([
+                "state": .string(state), "connected": .bool(connected),
+                "turn_state": turn.map { .string($0) } ?? .null,
+                "pending_requests": .array(Array(repeating: .string("request:claude:x"), count: pending)),
+            ]),
+        ]
+    }
+    #expect(AgentWait.Snapshot(runner("running", turn: "running")).agentState == "working")
+    #expect(AgentWait.Snapshot(runner("running", turn: "idle")).agentState == "idle")
+    #expect(AgentWait.Snapshot(runner("running", turn: "interrupted")).agentState == "idle")
+    #expect(AgentWait.Snapshot(runner("running", turn: "running", pending: 1)).agentState == "waiting_permission")
+    #expect(AgentWait.Snapshot(runner("running", connected: false)).agentState == "starting")
+    #expect(AgentWait.Snapshot(runner("starting", connected: false)).agentState == "starting")
+    #expect(AgentWait.Snapshot(runner("reconnecting", connected: false)).agentState == "starting")
+    #expect(AgentWait.Snapshot(runner("stopped", connected: false)).agentState == nil)
+    // crowd's own agent_state wins.
+    var reported = runner("running", turn: "idle")
+    reported["agent_state"] = .string("usage_limited")
+    #expect(AgentWait.Snapshot(reported).agentState == "usage_limited")
+    // A terminal session never reads a runner.
+    var term = runner("running", turn: "running")
+    term["agent_runtime"] = .string("terminal")
+    #expect(AgentWait.Snapshot(term).agentState == nil)
+}
+
+@Test func waitTargetForAnSDKSessionIsTheAgentWithNoTerminal() throws {
+    let sdk = AgentWait.Snapshot(sdkSession(state: "idle", turn: "idle"))
+    try Send.checkWaitTarget(sdk, terminal: nil)
+    #expect(throws: ValidationError.self) { try Send.checkWaitTarget(sdk, terminal: terminalUUID) }
+
+    let term = AgentWait.Snapshot(agentState: "idle", agentTerminalID: terminalUUID)
+    try Send.checkWaitTarget(term, terminal: nil)
+    try Send.checkWaitTarget(term, terminal: terminalUUID.uppercased())
+    #expect(throws: ValidationError.self) {
+        try Send.checkWaitTarget(term, terminal: "c1b2c3d4-e5f6-7890-abcd-ef1234567890")
+    }
+    #expect(throws: ValidationError.self) {
+        try Send.checkWaitTarget(AgentWait.Snapshot(agentState: nil), terminal: nil)
+    }
+}
+
+@Test func waitReadyAndAckWorkOnSDKSnapshots() throws {
+    let ready = Script(snaps: [
+        AgentWait.Snapshot(sdkSession(state: "working", turn: "running")),
+        AgentWait.Snapshot(sdkSession(state: "idle", turn: "idle")),
+    ])
+    #expect(try poll(ready, until: "idle") == .reached(AgentWait.Snapshot(sdkSession(state: "idle", turn: "idle"))))
+
+    let before = AgentWait.Snapshot(sdkSession(state: "idle", turn: "idle", lastPrompt: "2026-12-08T10:00:00Z"))
+    let after = AgentWait.Snapshot(sdkSession(state: "working", turn: "running", lastPrompt: "2026-12-08T10:00:05Z"))
+    #expect(AgentWait.isAccepted(after, before: before))
+    #expect(!AgentWait.isAccepted(before, before: before))
+}
+
+@Test func sendWithoutTerminalAndWithQueue() throws {
+    let plain = try Send.parse(["--session", sessionUUID, "hi"])
+    #expect(plain.terminal == nil)
+    #expect(plain.params == ["session_id": .string(sessionUUID), "text": .string("hi")])
+
+    let queued = try Send.parse(["--session", sessionUUID, "--queue", "after this"])
+    #expect(queued.params["mode"] == .string("queue"))
+    #expect(queued.params["terminal_id"] == nil)
+
+    let typed = try Send.parse(["--session", sessionUUID, "--terminal", terminalUUID, "--allow-shell", "ls\n"])
+    #expect(typed.params["terminal_id"] == .string(terminalUUID))
+    #expect(typed.params["allow_shell"] == .bool(true))
+
+    #expect(throws: (any Error).self) {
+        _ = try Send.parse(["--session", sessionUUID, "--terminal", terminalUUID, "--queue", "x"])
+    }
+    #expect(throws: (any Error).self) { _ = try Send.parse(["--session", sessionUUID, "--terminal", "nope", "x"]) }
+}
+
+@Test func interruptWaitsUntilTheTurnStops() throws {
+    let clock = FakeClock()
+    let stops = Script(snaps: [
+        AgentWait.Snapshot(sdkSession(state: "working", turn: "running")),
+        AgentWait.Snapshot(sdkSession(state: "working", turn: "running")),
+        AgentWait.Snapshot(sdkSession(state: "idle", turn: "interrupted")),
+    ])
+    let (stopped, last) = try Interrupt.waitUntilStopped(
+        timeout: 20, interval: 0.25, now: { clock.now }, sleep: clock.sleep, fetch: stops.next)
+    #expect(stopped)
+    #expect(last.turnState == "interrupted")
+
+    let stuckClock = FakeClock()
+    let stuck = Script(snaps: [AgentWait.Snapshot(sdkSession(state: "working", turn: "running"))])
+    let (didStop, _) = try Interrupt.waitUntilStopped(
+        timeout: 20, interval: 0.25, now: { stuckClock.now }, sleep: stuckClock.sleep, fetch: stuck.next)
+    #expect(!didStop)
+    #expect(stuckClock.now.timeIntervalSince1970 >= 20, "it waited the whole 20 s")
+}
+
+@Test func interruptParsesForce() throws {
+    #expect(try Interrupt.parse(["--session", sessionUUID]).params == ["session_id": .string(sessionUUID)])
+    #expect(try Interrupt.parse(["--session", sessionUUID, "--force"]).params["force"] == .bool(true))
+    #expect(throws: (any Error).self) { _ = try Interrupt.parse(["--session", "nope"]) }
+}
+
+@Test func approveValidatesTheDecisionAndTheMessage() throws {
+    let accept = try Approve.parse(["--session", sessionUUID, "--decision", "accept-for-session"])
+    #expect(accept.params == ["session_id": .string(sessionUUID), "decision": .string("accept-for-session")])
+    let decline = try Approve.parse([
+        "--session", sessionUUID, "--request", "request:claude:toolu_1",
+        "--decision", "decline", "--message", "use rg instead",
+    ])
+    #expect(decline.params["request_id"] == .string("request:claude:toolu_1"))
+    #expect(decline.params["message"] == .string("use rg instead"))
+    #expect(throws: (any Error).self) { _ = try Approve.parse(["--session", sessionUUID, "--decision", "yes"]) }
+    #expect(throws: (any Error).self) {
+        _ = try Approve.parse(["--session", sessionUUID, "--decision", "accept", "--message", "x"])
+    }
+    #expect(throws: (any Error).self) { _ = try Approve.parse(["--session", sessionUUID]) }
+}
+
+@Test func answerQuestionParsesTheAnswersArray() throws {
+    let cmd = try AnswerQuestion.parse([
+        "--session", sessionUUID, "--request", "request:claude:toolu_q",
+        "--answers", #"[{"selected":[1]},{"selected":[0,2],"other":"XL"}]"#,
+    ])
+    #expect(cmd.params["request_id"] == .string("request:claude:toolu_q"))
+    #expect(cmd.params["tool_id"] == nil)
+    #expect(cmd.params["answers"] == .array([
+        .object(["selected": .array([.int(1)])]),
+        .object(["selected": .array([.int(0), .int(2)]), "other": .string("XL")]),
+    ]))
+    let open = try AnswerQuestion.parse(["--session", sessionUUID, "--answers", #"[{"other":"yes"}]"#])
+    #expect(open.params["tool_id"] == nil && open.params["request_id"] == nil, "crowd picks the one open question")
+    for bad in [#"{}"#, #"[]"#, #"[1]"#, #"[{"selected":[-1]}]"#, #"[{"pick":[0]}]"#, #"[{"other":3}]"#, "nope"] {
+        #expect(throws: (any Error).self, "\(bad)") {
+            _ = try AnswerQuestion.parse(["--session", sessionUUID, "--answers", bad])
+        }
+    }
+    #expect(throws: (any Error).self) {
+        _ = try AnswerQuestion.parse([
+            "--session", sessionUUID, "--tool-id", "t", "--request", "r", "--answers", #"[{"other":"x"}]"#,
+        ])
+    }
+}
+
+@Test func waitAckTakesTheRuntimesAckForAnSDKSend() {
+    #expect(Send.acceptedByRuntime([
+        "sent": .bool(true), "route": .string("sdk"), "mode": .string("steer"), "command_id": .string("c0ffee"),
+    ]))
+    #expect(!Send.acceptedByRuntime(["sent": .bool(true)]), "a terminal send waits for the agent")
+    #expect(!Send.acceptedByRuntime(["sent": .bool(true), "route": .string("terminal")]))
+    #expect(!Send.acceptedByRuntime(["sent": .bool(true), "route": .string("sdk")]), "no ack id, no acceptance")
 }

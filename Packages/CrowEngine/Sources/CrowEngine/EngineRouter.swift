@@ -24,6 +24,10 @@ public struct EngineContext {
     /// stops the detached runner of each SDK session. Nil where there is none
     /// (the app's router, tests); SDK sessions then report a stopped runner.
     public let agentRuntime: (any AgentRuntimeControl)?
+    /// SDK sessions' open requests, from #1619's projection (crow#1623).
+    /// `answer-question` and `approve` read them. Nil where there is no event
+    /// store; those verbs then refuse SDK sessions.
+    public let agentRequests: (any AgentRuntimeRequestSource)?
 
     public init(
         appState: AppState,
@@ -35,7 +39,8 @@ public struct EngineContext {
         hostBridge: HostBridge,
         loadConfig: @escaping @Sendable () async -> (String, AppConfig)?,
         applyConfig: @escaping @Sendable (AppConfig) async -> AppConfig?,
-        agentRuntime: (any AgentRuntimeControl)? = nil
+        agentRuntime: (any AgentRuntimeControl)? = nil,
+        agentRequests: (any AgentRuntimeRequestSource)? = nil
     ) {
         self.appState = appState
         self.store = store
@@ -47,6 +52,7 @@ public struct EngineContext {
         self.loadConfig = loadConfig
         self.applyConfig = applyConfig
         self.agentRuntime = agentRuntime
+        self.agentRequests = agentRequests
     }
 }
 
@@ -69,6 +75,9 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
     // closure is the same one the daemon's pre-split merges used, so a future
     // overlap keeps the earlier registration rather than silently swapping bodies.
     var handlers: [String: CommandRouter.Handler] = [:]
+    // One input route for every RPC that writes to an agent (crow#1623).
+    let inputRouter = AgentInputRouter(
+        appState: ctx.appState, runtime: ctx.agentRuntime, requests: ctx.agentRequests)
     handlers.merge(
         makeEngineSessionHandlers(
             appState: ctx.appState, store: ctx.store,
@@ -79,7 +88,8 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
         makeEngineTerminalHandlers(
             appState: ctx.appState, store: ctx.store,
             sessionService: ctx.sessionService,
-            telemetryPort: ctx.telemetryPort, devRoot: ctx.devRoot)
+            telemetryPort: ctx.telemetryPort, devRoot: ctx.devRoot,
+            inputRouter: inputRouter)
     ) { existing, _ in existing }
     handlers.merge(
         makeEngineLinkHandlers(appState: ctx.appState, store: ctx.store)
@@ -90,6 +100,7 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
             sessionService: ctx.sessionService, hostBridge: ctx.hostBridge,
             hookDebug: hookDebug)
     ) { existing, _ in existing }
-    handlers.merge(makeEngineChatHandlers(appState: ctx.appState)) { existing, _ in existing }
+    handlers.merge(makeEngineChatHandlers(appState: ctx.appState, inputRouter: inputRouter)) { existing, _ in existing }
+    handlers.merge(makeEngineAgentInputHandlers(inputRouter: inputRouter)) { existing, _ in existing }
     return CommandRouter(handlers: handlers)
 }

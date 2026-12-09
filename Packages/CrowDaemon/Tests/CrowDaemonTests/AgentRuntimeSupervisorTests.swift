@@ -635,12 +635,13 @@ struct AgentRuntimeSupervisorTests {
         func supervisor(
             tools: Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError>? = nil,
             sink: (any AgentRuntimeEventSink)? = nil,
-            timing: AgentRuntimeSupervisor.Timing = Self.timing
+            timing: AgentRuntimeSupervisor.Timing = Self.timing,
+            now: @escaping @Sendable () -> Date = { Date() }
         ) -> AgentRuntimeSupervisor {
             let result = tools ?? .success(self.tools)
             return AgentRuntimeSupervisor(
                 directory: directory, host: FakeHost(world: world), sink: sink ?? self.sink, sessions: sessions.port,
-                tools: { result }, timing: timing, crowdVersion: "test", log: { _ in })
+                tools: { result }, timing: timing, crowdVersion: "test", log: { _ in }, now: now)
         }
 
         func cleanUp() { try? FileManager.default.removeItem(at: root) }
@@ -1300,6 +1301,112 @@ struct AgentRuntimeSupervisorTests {
         runner.emit(f.event("notice", ["level": .string("info"), "code": .string("marker"), "text": .string("m")]))
         #expect(await Self.eventually { await f.storedTypes(session.id).contains("notice") })
         #expect(info().turnState == "idle")
+    }
+
+    @Test("crowd keeps the usage limit the runner reports, and clears it when a turn completes or nothing is rejected (crow#1623)")
+    func usageLimitFromRuntimeEvents() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        func limit() -> AgentUsageLimit? { supervisor.runnerInfo(session: session.id).usageLimit }
+
+        // The runner's notice, with the window's reset.
+        runner.emit(f.event("notice", [
+            "level": .string("warning"), "code": .string("usage_limit"),
+            "text": .string("Usage limit reached. It resets at 05:00 UTC."),
+            "data": .object(["window": .string("five_hour"), "resets_at": .string("2030-01-01T05:00:00.000Z")]),
+        ]))
+        #expect(await Self.eventually { limit() != nil })
+        #expect(limit()?.source == .runtime)
+        #expect(limit()?.resetsAt == AgentRuntimeSupervisor.date(iso: "2030-01-01T05:00:00Z"))
+        #expect(limit()?.message == "Usage limit reached. It resets at 05:00 UTC.")
+        #expect(supervisor.runnerInfo(session: session.id).json.objectValue?["usage_limit"] != .null)
+
+        // A rate-limit update with nothing rejected: lifted.
+        runner.emit(f.event("usage.updated", [
+            "rate_limits": .array([.object(["window": .string("five_hour"), "status": .string("allowed")])]),
+            "rate_limits_available": .bool(true),
+        ]))
+        #expect(await Self.eventually { limit() == nil })
+
+        // A turn that failed at the limit records it, with its reset.
+        runner.emit(f.event("turn.started", ["turn_id": .string("turn:claude:a")]))
+        runner.emit(f.event("turn.completed", [
+            "turn_id": .string("turn:claude:a"), "status": .string("failed"),
+            "failure": .object([
+                "class": .string("usage_limit"), "message": .string("Claude usage limit reached."),
+                "reset_at": .string("2030-01-01T06:00:00Z"),
+            ]),
+        ]))
+        #expect(await Self.eventually { limit()?.turnID == "turn:claude:a" })
+        #expect(limit()?.resetsAt == AgentRuntimeSupervisor.date(iso: "2030-01-01T06:00:00Z"))
+        // Another failure class leaves it; a rejected window keeps it.
+        runner.emit(f.event("usage.updated", [
+            "rate_limits": .array([.object(["window": .string("five_hour"), "status": .string("rejected")])]),
+        ]))
+        runner.emit(f.event("turn.completed", [
+            "turn_id": .string("turn:claude:b"), "status": .string("failed"),
+            "failure": .object(["class": .string("provider_error"), "message": .string("overloaded")]),
+        ]))
+        runner.emit(f.event("turn.completed", ["turn_id": .string("turn:claude:c"), "status": .string("interrupted")]))
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).turnState == "interrupted" })
+        #expect(limit() != nil)
+        // A turn that completes proves there is none.
+        runner.emit(f.event("turn.completed", ["turn_id": .string("turn:claude:d"), "status": .string("completed")]))
+        #expect(await Self.eventually { limit() == nil })
+    }
+
+    @Test("each usage-limit report renews the limit: past its first 15 minutes, and after a stale reset (crow#1623)")
+    func usageLimitRenewedByEachReport() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let clock = Clock()
+        let supervisor = f.supervisor(now: { clock.now })
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        let t0 = clock.now
+        func info() -> AgentRunnerInfo { supervisor.runnerInfo(session: session.id) }
+        func minutes(_ m: Double) -> Date { t0.addingTimeInterval(m * 60) }
+        let iso = ISO8601DateFormatter()
+        func notice() -> JSONValue {
+            f.event("notice", ["level": .string("warning"), "code": .string("usage_limit"), "text": .string("Usage limit reached.")])
+        }
+
+        // No reset time, reported at 0 and again at 14 min.
+        runner.emit(notice())
+        #expect(await Self.eventually { info().usageLimitReportedAt == t0 })
+        clock.advance(14 * 60)
+        runner.emit(notice())
+        #expect(await Self.eventually { info().usageLimitReportedAt == minutes(14) })
+        #expect(info().usageLimit?.detectedAt == t0, "it began at the first report")
+        #expect(info().usageLimitInForce(at: minutes(20)) != nil, "renewed past the first 15 minutes")
+        #expect(info().usageLimitInForce(at: minutes(29)) == nil)
+
+        // A failed turn with a reset at 25 min, then, after it passed, one with none.
+        runner.emit(f.event("turn.completed", [
+            "turn_id": .string("turn:claude:a"), "status": .string("failed"),
+            "failure": .object(["class": .string("usage_limit"), "reset_at": .string(iso.string(from: minutes(25)))]),
+        ]))
+        #expect(await Self.eventually { info().usageLimit?.turnID == "turn:claude:a" })
+        clock.advance(16 * 60) // 30 min
+        #expect(info().usageLimitInForce(at: clock.now) == nil, "the reset passed with no new report")
+        runner.emit(f.event("turn.completed", [
+            "turn_id": .string("turn:claude:b"), "status": .string("failed"),
+            "failure": .object(["class": .string("usage_limit"), "message": .string("Still limited.")]),
+        ]))
+        #expect(await Self.eventually { info().usageLimit?.turnID == "turn:claude:b" })
+        #expect(info().usageLimit?.resetsAt == minutes(25), "the stale reset is kept, not trusted")
+        #expect(info().usageLimitInForce(at: minutes(31)) != nil, "still limited after the old reset")
+        #expect(info().usageLimitInForce(at: minutes(45)) == nil)
+
+        // A completed turn clears both.
+        runner.emit(f.event("turn.completed", ["turn_id": .string("turn:claude:c"), "status": .string("completed")]))
+        #expect(await Self.eventually { info().usageLimit == nil })
+        #expect(info().usageLimitReportedAt == nil)
     }
 
     @Test("commands reach the runner with their ids; a refusal comes back as an error")

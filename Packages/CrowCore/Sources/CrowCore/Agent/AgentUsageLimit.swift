@@ -23,8 +23,10 @@ public struct AgentUsageLimit: Codable, Sendable, Equatable {
         /// The agent's pane, anchored to the harness's banner. Used only when
         /// the transcript can't be found.
         case pane
-        /// An SDK-runtime session's own events (#1621): its latest run failed
-        /// with a usage limit, and the event said when it resets.
+        /// An SDK-runtime session's own events: its latest run failed with a
+        /// usage limit and said when it resets (#1621, the session's agent
+        /// state), or its runner sent a usage-limit notice or failed a turn at
+        /// the limit (crow#1623, the runner board, which holds Crow's prompts).
         case runtime
     }
 

@@ -547,6 +547,21 @@ public enum CrowDaemon {
             await MainActor.run { runtimeStatus.start() }
             await agentRuntimeRecovery?.recoverAll()
         }
+        // One input route per session (crow#1623). SDK sessions' open
+        // requests come from the event store's projection; with no store,
+        // `answer-question` and `approve` refuse SDK sessions. Auto-respond
+        // reaches SDK sessions through the supervisor, and a loop releases the
+        // prompts it held for them once their holds clear. Installed before the
+        // board poll starts, so its first transitions already take this route.
+        let agentRequests: (any AgentRuntimeRequestSource)? = agentEventStore.map {
+            AgentEventStoreRequestSource(store: $0.store)
+        }
+        await MainActor.run {
+            guard let autoRespond else { return }
+            autoRespond.delivery = .init(router: AgentInputRouter(
+                appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests))
+            autoRespond.startRuntimeReleaseLoop()
+        }
 
         // Write-actions that mutate session state run locally on the daemon's
         // own SessionService / store — the sole authority (ADR 0007).
@@ -746,7 +761,8 @@ public enum CrowDaemon {
                     try? ConfigStore.saveConfig(incoming, devRoot: engineDevRoot)
                     return ConfigStore.loadConfig(devRoot: engineDevRoot)
                 },
-                agentRuntime: agentRuntimeSupervisor)
+                agentRuntime: agentRuntimeSupervisor,
+                agentRequests: agentRequests)
             return makeEngineRouter(ctx)
         }
 

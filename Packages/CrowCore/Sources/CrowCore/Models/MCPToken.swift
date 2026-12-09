@@ -50,7 +50,10 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
     /// serves it only when named (``servedByDefaultOverStdio``). Every call
     /// also goes through crowd's MCP write guard: an audit line, a remote
     /// marker on the text, a per-grant rate limit, the session's MCP opt-out,
-    /// and a check that the agent owns its pane.
+    /// and a check that the agent owns its pane. On an SDK session it also
+    /// approves or declines one tool call at a time and stops a turn
+    /// (`approve_request`, `interrupt_session`; crow#1623, ADR 0019's
+    /// amendment for it).
     case sessionsPrompt = "sessions:prompt"
     /// Move a work session between `active`, `paused` and `inReview`:
     /// `set_session_status` (CROW-1564, ADR 0019 "session writes over MCP").

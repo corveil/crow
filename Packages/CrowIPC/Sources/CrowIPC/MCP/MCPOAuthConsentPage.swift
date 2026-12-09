@@ -23,6 +23,8 @@ public enum MCPOAuthConsentPage {
             return "Add items to the Scratch list. It cannot edit or drop items, or start work on them"
         case .sessionsPrompt:
             return "Type prompts into running sessions' agents and answer their questions. "
+                + "On SDK sessions, also approve or decline the tool calls an agent asks to run, "
+                + "one call at a time, and stop its turn. "
                 + "An agent runs with your permissions, so this can run commands, edit and push code "
                 + "in any repo here. Crow marks and logs each prompt and limits how many it takes"
         case .sessionsStatus:

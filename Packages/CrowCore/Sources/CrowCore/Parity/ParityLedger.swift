@@ -291,15 +291,16 @@ public enum ParityLedger {
             Feeds the web Chat view's composer `/` menu (skills, slash commands, \
             built-ins). In a terminal, Claude Code's own `/` menu already lists them.
             """),
-        .write(
-            "answer-question",
-            noCLI: """
-            The web Chat view's question card (CROW-1512): types the operator's \
-            answers to a Claude `AskUserQuestion` into the TUI picker. In a \
-            terminal the operator answers the picker itself.
-            """,
-            // MCP `answer_question` (CROW-1562), with the ADR 0019 CROW-1561 guards.
-            mcp: .write(scope: .sessionsPrompt)),
+        // The web Chat view's question card (CROW-1512) and `crow
+        // answer-question` (crow#1623): a terminal session's answers are typed
+        // into the TUI picker, an SDK session's go to its runtime as data.
+        // MCP `answer_question` (CROW-1562), with the ADR 0019 CROW-1561 guards.
+        .write("answer-question", cli: "answer-question", mcp: .write(scope: .sessionsPrompt)),
+        // crow#1623: answer an SDK session's approval, and stop its turn. MCP
+        // `approve_request` refuses accept-for-session, and
+        // `interrupt_session` has no force stop: both stay with the operator.
+        .write("approve", cli: "approve", mcp: .write(scope: .sessionsPrompt)),
+        .write("interrupt", cli: "interrupt", mcp: .write(scope: .sessionsPrompt)),
         // THROWAWAY SPIKE (CROW-1524, ADR 0033): Web Chat on the Claude Agent
         // SDK, off unless crowd starts with CROW_AGENT_SDK_SPIKE. Delete both
         // rows with the spike.
@@ -322,7 +323,8 @@ public enum ParityLedger {
         .write("relaunch-agent", cli: "relaunch-agent"),
         .write("rename-terminal", cli: "rename-terminal"),
         // MCP `send_prompt` (CROW-1562): the agent terminal only, with the ADR
-        // 0019 CROW-1561 guards and delivery rules (`mcp_origin`).
+        // 0019 CROW-1561 guards and delivery rules (`mcp_origin`). An SDK
+        // session's agent gets a message through its runtime (crow#1623).
         // `allow_shell` (CROW-1540) is `crow send --allow-shell`: the CLI path
         // refuses a managed terminal whose pane is at a shell without it. The
         // MCP path never reads it and always refuses a shell.

@@ -137,6 +137,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var conversationID: String?
         var turnState: String?
         var openRequests: Set<String> = []
+        /// The usage limit the runner reported (crow#1623); see
+        /// ``AgentRunnerInfo/usageLimit``.
+        var usageLimit: AgentUsageLimit?
+        /// When the runner last reported ``usageLimit`` (each report renews it).
+        var usageLimitReportedAt: Date?
 
         init(session: UUID, record: AgentRunnerRecord, state: AgentRunnerState, spawned: Bool) {
             self.session = session
@@ -937,6 +942,15 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         case "turn.started": slot.turnState = "running"
         case "turn.completed":
             slot.turnState = payload["status"]?.stringValue == "interrupted" ? "interrupted" : "idle"
+            noteTurnLimit(slot, payload)
+        case "usage.updated":
+            // Nothing rejected any more: the limit has lifted.
+            let limits = payload["rate_limits"]?.arrayValue ?? []
+            if slot.usageLimit != nil,
+               !limits.contains(where: { $0.objectValue?["status"]?.stringValue == "rejected" }) {
+                slot.usageLimit = nil
+                slot.usageLimitReportedAt = nil
+            }
         case "session.ended":
             slot.sawEnded = true
             if slot.turnState == "running" { slot.turnState = "idle" }
@@ -948,10 +962,53 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             if payload["code"]?.stringValue == "claude_start_failed" {
                 let text = payload["text"]?.stringValue ?? "Claude Code failed to start."
                 noteFailureLater(slot.session, text)
+            } else if payload["code"]?.stringValue == "usage_limit" {
+                noteLimit(slot, resetsAt: payload["data"]?.objectValue?["resets_at"]?.stringValue,
+                          message: payload["text"]?.stringValue, turnID: payload["turn_id"]?.stringValue)
             }
         default: break
         }
         publish(slot)
+    }
+
+    /// A turn that ended at the usage limit records it; a turn that
+    /// completed proves there is none (crow#1623).
+    private func noteTurnLimit(_ slot: Slot, _ payload: [String: JSONValue]) {
+        switch payload["status"]?.stringValue {
+        case "completed":
+            slot.usageLimit = nil
+            slot.usageLimitReportedAt = nil
+        case "failed":
+            guard let failure = payload["failure"]?.objectValue,
+                  failure["class"]?.stringValue == "usage_limit" else { return }
+            noteLimit(slot, resetsAt: failure["reset_at"]?.stringValue,
+                      message: failure["message"]?.stringValue, turnID: payload["turn_id"]?.stringValue)
+        default:
+            break
+        }
+    }
+
+    /// Record the runner's usage limit. A repeated report keeps the first
+    /// `detectedAt` and the later reset, and renews the limit from now
+    /// (``AgentRunnerInfo/usageLimitInForce(at:)`` counts from the latest
+    /// report), so a limit the runner still reports never lapses.
+    private func noteLimit(_ slot: Slot, resetsAt: String?, message: String?, turnID: String?) {
+        let reportedAt = now()
+        let resets = resetsAt.flatMap(Self.date(iso:))
+        var limit = slot.usageLimit
+            ?? AgentUsageLimit(detectedAt: reportedAt, source: .runtime)
+        if let resets, limit.resetsAt.map({ resets > $0 }) ?? true { limit.resetsAt = resets }
+        if let message, !message.isEmpty { limit.message = message }
+        if let turnID { limit.turnID = turnID }
+        slot.usageLimit = limit
+        slot.usageLimitReportedAt = reportedAt
+    }
+
+    /// An ISO 8601 time from the runner, with or without fractional seconds.
+    static func date(iso: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
     }
 
     private func noteConversation(_ slot: Slot, _ id: String) async {
@@ -1363,7 +1420,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         return AgentRunnerInfo(
             state: slot.state, pid: slot.record.pid, runnerID: slot.record.runnerID, connected: slot.greeted,
             protocolVersion: slot.welcome?.protocolVersion ?? slot.record.protocolVersion, versions: versions,
-            turnState: slot.turnState, pendingRequests: slot.openRequests.sorted())
+            turnState: slot.turnState, pendingRequests: slot.openRequests.sorted(), usageLimit: slot.usageLimit,
+            usageLimitReportedAt: slot.usageLimitReportedAt)
     }
 
     // MARK: - Helpers

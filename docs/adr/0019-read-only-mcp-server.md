@@ -1,6 +1,6 @@
 # 0019 — MCP is a third client, not a mirror of the RPC surface
 
-- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562, `sessions:spawn` by CROW-1563, and decision 4(b) (`explore_todo` and `ticket_todo` under `sessions:spawn`, no `todos:dispatch` scope) by #1496.
+- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562, `sessions:spawn` by CROW-1563, and decision 4(b) (`explore_todo` and `ticket_todo` under `sessions:spawn`, no `todos:dispatch` scope) by #1496. Amendment crow#1623 (approvals and interrupts on SDK sessions under `sessions:prompt`) proposed, awaiting approval.
 - **Date:** 2026-08-13
 - **Deciders:** @dhilgaertner
 
@@ -619,6 +619,51 @@ and a consent-page entry under "Allow it to change". Those land in #1562, #1563 
 unexported. So do deleting a session, setting `completed` or `archived` (see
 decision 2), the batch spawn variants, `todo-work` and `todo-talk` (decision 4),
 sending to the primary Manager, and changing a session's MCP opt-out over MCP.
+
+## Amendment: approvals and interrupts on SDK sessions (crow#1623)
+
+**Status of this amendment:** proposed, awaiting approval. crow#1623 implements option
+(a) below, as its ticket specifies; this records what that widens.
+
+**What it adds.** Two tools under `sessions:prompt`, for sessions on the SDK runtime
+(`agent_runtime: sdk`) only:
+
+| Tool | Over | What a holder reaches |
+| --- | --- | --- |
+| `approve_request` | `approve` | Accept, decline or cancel one tool call the agent asked to run |
+| `interrupt_session` | `interrupt` | Stop the agent's running turn |
+
+`send_prompt` and `answer_question` also reach SDK sessions, through the session's
+runner instead of its pane, with the same guards.
+
+**What widens.** Until now `sessions:prompt` reached text into a running agent and
+the answer to a question it asked. A terminal session's permission prompt stays with
+the operator: `send_prompt` still refuses an agent that waits on one (decision 2's
+agent-pane check, `allowWaiting: false`), and `approve_request` refuses terminal
+sessions. On an SDK session the approval is data, so a holder can now accept the
+call itself. With `send_prompt`, a client can both instruct an SDK session's agent
+and approve the tool calls that follow, which removes the operator's per-call gate for
+that session. Every existing `sessions:prompt` grant gets this when the release
+ships; nothing asks for consent again.
+
+**Bounds.** One call at a time: `accept-for-session` ("always allow") is refused over
+MCP, so a grant can't widen the agent's permissions for the rest of the session. There
+is no force stop over MCP. Both tools refuse the primary Manager (3e), completed and
+archived sessions, a session with the 3d opt-out and a terminal session.
+`approve_request` also refuses a detached runner; `interrupt_session` on an agent with
+no running turn does nothing and says `idle`. They share `sessions:prompt`'s rate limits (3c), a decline's message carries
+the 3b marker, and every call writes a 3a audit line, refused or applied.
+
+**Options.** (a) both tools under `sessions:prompt`; (b) a new write scope for
+`approve_request` alone (say `sessions:approve`), with `interrupt_session` staying in
+`sessions:prompt`, since stopping a turn grants nothing; (c) (b), and `answer_question`
+moves to the new scope too.
+
+**As implemented: (a).** Decision 2's reason for separate scopes, "a grant should
+name the risk the operator is accepting", argues for (b): approving a tool call is a
+different risk from typing into an agent. Moving to (b) later touches only a new
+`MCPScope` case, `approve`'s ledger row, the consent page and
+`exportedWritesArePinned`'s scope set; the guards and the RPCs stay as they are.
 
 ## Alternatives considered
 
