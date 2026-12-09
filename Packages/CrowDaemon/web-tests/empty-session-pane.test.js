@@ -262,6 +262,44 @@ console.log('\na terminal session still offers the relaunch:');
   check('the button relaunches', !!btn && !btn.hidden && btn.textContent === 'Relaunch agent');
 }
 
+// #1678: the SDK session detached without a select-window, so the shared socket
+// stayed on the Manager's window. Coming back, the select names the window the
+// socket is already on, and tmux draws nothing for that. The client must ask
+// crowd to repaint, or an idle Claude Code Manager stays blank until Reload.
+console.log('\nterminal Manager → SDK Manager → the same Manager asks crowd to repaint:');
+{
+  const T = load();
+  const termMgr = { id: 'mgr-term', name: 'Manager', kind: 'manager', agent_runtime: 'terminal' };
+  const sdkMgr = { id: 'mgr-sdk', name: 'Manager 2', kind: 'manager', agent_runtime: 'sdk' };
+  const MGR = { id: 'term-mgr', name: 'Manager', window: 1, agent_surface: true, uses_alternate_screen: true };
+  T.sessions = [termMgr, sdkMgr];
+  T.selectedId = termMgr.id;
+  T.activeTerminal = MGR;
+  T.attachedWindow = MGR.window;
+  const sock = { readyState: T.window.WebSocket.OPEN, sent: [], send(d) { this.sent.push(d); } };
+  T.termWs = sock;
+  T.setRpc(async (method, params) => ({
+    terminals: params && params.session_id === termMgr.id ? [MGR] : [],
+  }));
+  const selects = () => sock.sent.map((d) => { try { return JSON.parse(d); } catch (_) { return null; } })
+    .filter((m) => m && m.type === 'select-window');
+
+  T.selectedId = sdkMgr.id;
+  await T.refreshTerminals();
+  check('the SDK Manager detaches the window', T.terminalDetached === true && T.attachedWindow === null);
+  check('without moving the socket off it', selects().length === 0);
+
+  const clearsBefore = T.term.clears;
+  T.selectedId = termMgr.id;
+  await T.refreshTerminals();
+  const frames = selects();
+  check('the Manager is attached again', T.terminalDetached === false && T.attachedWindow === MGR.window);
+  check('its buffer was cleared for the switch', T.term.clears === clearsBefore + 1);
+  check('one select-window, for the window the socket is still on',
+    frames.length === 1 && frames[0].window === MGR.window);
+  check('it asks crowd to repaint', frames[0] && frames[0].repaint === true);
+}
+
   if (failed) { console.log('\n' + failed + ' failed'); process.exit(1); }
   console.log('\nall passed');
 }

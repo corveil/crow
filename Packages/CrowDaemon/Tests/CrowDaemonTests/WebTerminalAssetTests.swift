@@ -256,8 +256,8 @@ import Testing
             "a plain shell must still take the #673 full reload")
         let inPlace = try Self.functionBody("switchAgentWindow", in: source)
         #expect(
-            inPlace.contains("clearTermBuffer()") && inPlace.contains("selectWindow(win)"),
-            "in-place switch clears the local buffer then select-windows on the live socket")
+            inPlace.contains("clearTermBuffer()") && inPlace.contains("selectWindow(win, { repaint: true })"),
+            "in-place switch clears the local buffer then select-windows on the live socket, asking crowd to redraw a window the socket is already on (#1678)")
         #expect(
             !inPlace.contains("replay: false"),
             "CROW-1403: the in-place switch replays, or an inline agent's earlier conversation is gone after every switch")

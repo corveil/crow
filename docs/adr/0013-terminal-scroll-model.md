@@ -211,6 +211,14 @@ Consequences: an affected window that is already running keeps the main buffer u
 
 Not established: whether the selection offset in #1403 has a cause beyond items 1 and 4. Xterm-native selection maps the pointer against xterm's own buffer, so a row offset between xterm and tmux shows up in selection only when an app does its own selection over mouse tracking. Verify on the reporter's surface.
 
+### Amendment — #1678: an in-place switch to the window the socket is already on must still repaint
+
+The in-place switch relied on tmux's redraw to paint the window it selects, but tmux redraws a client only when its window changes. Measured on an isolated tmux 3.6a server, with an idle alt-buffer pane in a grouped view, a `select-window` of the current window sent 0 bytes. `refresh-client` repainted it, opening with an absolute `ESC[H`. An alt-buffer pane gets no replay either (#1035), so nothing repaints it.
+
+The switch reaches that case whenever the socket is already on the target window. An SDK session has no terminal, so `showNoTerminalPane` clears xterm and detaches without a select, and the socket stays on the window you left. Coming back to it, `attachWindow` sees `attachedWindow` null, `switchAgentWindow` clears xterm and selects the same window, and an idle Claude Code Manager stays blank until Reload.
+
+**Decision:** `switchAgentWindow` sends `select-window` with `repaint: true`, since it has just cleared the buffer. With that flag, crowd reads `#{window_index}` in the same tmux call as the select (`display-message … ; select-window …`). When the view was already on the window, it runs `refresh-client` for the view's client, which is the redraw a window change does. `refresh-client` without flags resizes nothing, so no SIGWINCH (#637). A real switch gets only tmux's own redraw. The connect select, the CROW-1027 heal and the CROW-934 hydrate don't send the flag: the attach or the replay already paints those, and a redraw on top would paint twice. That is also why the server can't decide this alone: the first select after a connect names the window the attach just painted, and it looks the same as a return from an SDK session.
+
 ## Consequences
 
 **Easier / better**

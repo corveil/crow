@@ -125,10 +125,66 @@ struct TerminalCockpit: Sendable {
             + "attach-session -t \(Self.shellQuote(group))"
     }
 
+    /// Cockpit over an explicit tmux server, for integration tests that run their
+    /// own server on a temp socket, never the app's (ADR 0012).
+    init(controller: TmuxController) {
+        self.controller = controller
+        previewCapture = nil
+        snapshotCapture = nil
+    }
+
     /// Switch a browser's grouped view to a specific window index, leaving every
     /// other client (incl. the desktop app) on its own current window.
-    func selectWindow(group: String, index: Int) {
-        _ = try? controller.run(["select-window", "-t", "\(group):\(index)"])
+    ///
+    /// `repaint` is for a client that cleared its screen before this select
+    /// (the in-place agent switch, `switchAgentWindow`), so the window has to be
+    /// drawn again (#1678). tmux redraws a client only when its window changes.
+    /// Selecting the window the view is already on draws nothing, and a pane in
+    /// the alt buffer gets no replay either (CROW-1035), so an idle agent stays
+    /// blank until it next draws. The browser does this when it comes back from
+    /// an SDK session to the window it left: the shared socket never moved off
+    /// that window. So with `repaint`, read the view's window in the same tmux
+    /// call as the select, and if it was already `index`, redraw the view's
+    /// client (`redrawView`), the redraw a window change does. A real switch
+    /// gets tmux's own redraw and nothing more, so it never paints twice.
+    ///
+    /// - Returns: whether it asked tmux for that redraw.
+    @discardableResult
+    func selectWindow(group: String, index: Int, repaint: Bool = false) -> Bool {
+        let target = "\(group):\(index)"
+        guard repaint else {
+            _ = try? controller.run(["select-window", "-t", target])
+            return false
+        }
+        // `;` makes one command sequence: the read runs first, so it reports the
+        // window the view was on. A failed select fails the call, and then
+        // nothing is redrawn.
+        guard let before = try? controller.run([
+            "display-message", "-p", "-t", group, "#{window_index}", ";",
+            "select-window", "-t", target,
+        ]), Self.viewWasAlreadyOn(index, windowIndex: before)
+        else { return false }
+        redrawView(group: group)
+        return true
+    }
+
+    /// Whether `#{window_index}`, read just before a select, says the view was
+    /// already on `index`. Pure, so the gate is unit-testable without tmux.
+    static func viewWasAlreadyOn(_ index: Int, windowIndex raw: String) -> Bool {
+        Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)) == index
+    }
+
+    /// Fully redraw the client attached to a grouped view: the same redraw tmux
+    /// does when a client's window changes. `refresh-client` without flags
+    /// resizes nothing, so the pane gets no SIGWINCH (#637, CROW-1162). It takes
+    /// a client, not a session, so look the view's client up first. A view has
+    /// one, the browser's PTY. Best-effort.
+    func redrawView(group: String) {
+        guard let out = try? controller.run(["list-clients", "-t", group, "-F", "#{client_name}"])
+        else { return }
+        for name in out.split(whereSeparator: \.isNewline) where !name.isEmpty {
+            _ = try? controller.run(["refresh-client", "-t", String(name)])
+        }
     }
 
     /// Current window size of a grouped view, for CROW-1162's `if_needed` resize

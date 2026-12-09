@@ -168,7 +168,11 @@ enum TerminalWebSocket {
                             // clients (incl. the desktop app) keep their own view.
                             if let window = control.window {
                                 if let tee = slot.tee { tee.yieldSelectWindow(window) }
-                                cockpit.selectWindow(group: group, index: window)
+                                // `repaint`: the client cleared its screen first, so
+                                // the window is redrawn even when this view is
+                                // already on it (#1678).
+                                cockpit.selectWindow(
+                                    group: group, index: window, repaint: control.repaint == true)
                                 // Re-arm the pane's mouse-tracking mode (CROW-1043).
                                 // In-place agent switches clear the xterm buffer without
                                 // a full `term.reset()` (see `clearTermBuffer` in app.js),
@@ -262,6 +266,13 @@ private struct TerminalControl: Decodable {
     /// one-row offset; the field stays for older clients. Omitted or `true`
     /// replays.
     let replay: Bool?
+    /// `select-window` only. `true` when the client cleared its screen before
+    /// the select (the in-place agent switch), so crowd makes tmux redraw the
+    /// window even if this view is already on it (#1678). Other selects (the
+    /// one on connect, the CROW-1027 heal, the CROW-934 hydrate) leave it out:
+    /// the attach or the replay already paints those, and a redraw on top would
+    /// be a second paint. Omitted or `false` selects as before.
+    let repaint: Bool?
     /// When `true`, skip the PTY ioctl if the tmux window is already this size
     /// so a tab-refocus can reclaim `window-size latest` without a same-size
     /// SIGWINCH (CROW-1162). Omitted/`false` always resizes (ordinary fit).
