@@ -57,13 +57,6 @@ func makeCommandRouter(
     // touch the user's Application Support; production passes `.live`.
     skinSources: WebSkinSources = WebSkinSources(),
     tuiRecorder: TuiRecorder? = nil,
-    // The Agent SDK chat spike (CROW-1524, ADR 0033). Nil = off; its RPCs are
-    // registered either way and answer `enabled: false`.
-    agentSDKSpike: AgentSDKSpike? = nil,
-    // The spike sidecar's environment for one session (crow#1615): the
-    // terminal launch's session variables, OTEL and gateway rule. Nil builds it
-    // without a SessionService or telemetry (tests).
-    agentRuntimeEnvironment: (@MainActor @Sendable (Session) -> [String: String])? = nil,
     // The Agent SDK runtime host check behind `agent-runtime-status`
     // (crow#1615). Nil: the RPC answers with an application error.
     agentRuntimeStatus: AgentRuntimeStatusService? = nil,
@@ -137,9 +130,6 @@ func makeCommandRouter(
     handlers.merge(makeBackfillHandlers(devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeTuiHandlers(appState: appState, tuiRecorder: tuiRecorder)) { existing, _ in existing }
     handlers.merge(makeReviewHandlers(appState: appState, devRoot: devRoot)) { existing, _ in existing }
-    handlers.merge(
-        makeAgentSDKSpikeHandlers(appState: appState, spike: agentSDKSpike, environment: agentRuntimeEnvironment)
-    ) { existing, _ in existing }
     handlers.merge(
         makeAgentRuntimeHandlers(status: agentRuntimeStatus, appState: appState, agentRuntime: agentRuntime)
     ) { existing, _ in existing }

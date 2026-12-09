@@ -222,8 +222,8 @@ public enum CrowDaemon {
         let eventHub = EventHub()
 
         // The Agent SDK runtime host check (crow#1615): is the bundle there, and
-        // do this host's node and claude run it? First run after the spike
-        // wiring below, off the startup path; re-run on `configReloaded`.
+        // do this host's node and claude run it? First run further down, off
+        // the startup path; re-run on `configReloaded`.
         let agentRuntimeStatus = AgentRuntimeStatusService(log: { CrowLog.info("[crowd] \($0)") })
         // Claude sign-in and account status for SDK sessions (crow#1616). Runs
         // only `claude auth` and the runtime's probe; it never reads a
@@ -788,38 +788,9 @@ public enum CrowDaemon {
         let soundLibrary = CustomSoundLibrary.live
         let skinSources = WebSkinSources(
             webDir: options.webDir, store: .live, devRoot: options.devRoot)
-        // THROWAWAY SPIKE (CROW-1524, ADR 0033): Web Chat on the Claude Agent
-        // SDK. Off unless CROW_AGENT_SDK_SPIKE is `bundled` (the shipped Agent
-        // SDK runtime) or names a source checkout of the sidecar.
-        let sdkSpike = AgentSDKSpikeConfig.resolve(
-            env: ProcessInfo.processInfo.environment,
-            findExecutable: { ShellEnvironment.shared.findExecutable($0) },
-            findClaude: { ClaudeCodeAgent().launchBinary() })
-        if let problem = sdkSpike.problem { log("WARNING: Agent SDK spike off: \(problem)") }
-        let agentSDKSpike: AgentSDKSpike? = sdkSpike.config.map { config in
-            log("Agent SDK spike ON: \(config.sidecarScript) (node \(config.nodePath), claude \(config.claudePath), "
-                + "protocol \(config.expectedProtocol))")
-            return AgentSDKSpike(
-                config: config,
-                launcher: AgentSDKProcessSidecar.launcher(config: config),
-                push: { frame in await eventHub.broadcast(frame) })
-        }
         // The runtime host check's first run. Never awaited: `claude --version`
         // can take up to 20 s, and nothing at startup depends on the answer.
         agentRuntimeStatus.refreshInBackground()
-        // The spike's sidecar gets the terminal launch's environment (crow#1615).
-        let agentRuntimeEnvironment: @MainActor @Sendable (Session) -> [String: String] = { session in
-            AgentRuntimeEnvironment.build(
-                session: session, sessionService: sessionService, telemetryPort: telemetryPort)
-        }
-        // A deleted, completed or archived session's sidecar is stopped.
-        await agentSDKSpike?.startReaper(sessions: {
-            await MainActor.run {
-                let all = appState.sessions
-                return (running: Set(all.filter { $0.status != .completed && $0.status != .archived }.map(\.id)),
-                        existing: Set(all.map(\.id)))
-            }
-        })
 
         let commandRouter = makeCommandRouter(
             appState: appState, store: store, git: git, devRoot: options.devRoot,
@@ -831,8 +802,6 @@ public enum CrowDaemon {
             soundLibrary: soundLibrary,
             skinSources: skinSources,
             tuiRecorder: tuiRecorder,
-            agentSDKSpike: agentSDKSpike,
-            agentRuntimeEnvironment: agentRuntimeEnvironment,
             agentRuntimeStatus: agentRuntimeStatus,
             claudeAuth: claudeAuth,
             agentRuntime: agentRuntimeSupervisor,
@@ -995,7 +964,6 @@ public enum CrowDaemon {
 
         log("HTTP/WS listening on http://\(options.host):\(options.httpPort) (terminal at /)")
         try await app.runService()
-        await agentSDKSpike?.stopAll()
         // Runners keep going; the next crowd reattaches (crow#1618). Detach
         // first, so no runner event is being handled while the store closes.
         await agentRuntimeSupervisor.detachAll()

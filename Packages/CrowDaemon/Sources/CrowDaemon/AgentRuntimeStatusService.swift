@@ -34,7 +34,7 @@ actor AgentRuntimeStatusService {
                 return await BinaryIdentityProbe.run(binary, arg, runner: ProcessShellRunner(), timeoutNanos: nanos)
             })
 
-        /// Shared with the chat spike, so the check judges the `node` it runs.
+        /// The same lookup the runner's launch uses, so the check judges the `node` it runs.
         static func liveNode() -> String? {
             guard let path = AgentRuntimeHost.nodeBinary(
                 env: ProcessInfo.processInfo.environment,

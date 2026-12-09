@@ -389,9 +389,6 @@ struct ParityGateTests {
         "claude-auth-login-code",
         "claude-auth-login-start",
         "claude-auth-logout",
-        // CROW-1524: the Agent SDK chat spike (ADR 0033), behind an env flag.
-        // Deleted with the spike, or given a verb by the follow-up epic.
-        "sdk-chat-input",
         "run-job",
         "run-setup",
         "set-config",

@@ -1,0 +1,263 @@
+# The SDK runtime
+
+A Claude Code work session can run its agent on Crow's **SDK runtime** instead of in a tmux terminal. Crow drives your own installed Claude Code through the Claude Agent SDK, in a runner process that outlives `crowd`, and shows the session in its own view: a live timeline, approvals and questions you answer with buttons, Stop that works, and a status you can trust. The terminal runtime stays the default, and nothing about it changes.
+
+The SDK runtime is **experimental and off by default**. You turn it on for this Crow, then each session runs on one runtime or the other, and you can move a session between them without losing its conversation. The design is [ADR 0035](adr/0035-sdk-runtime-for-claude-sessions.md).
+
+- [What it is](#what-it-is)
+- [Requirements](#requirements)
+- [Turn it on](#turn-it-on)
+- [Sign-in](#sign-in)
+- [Start a session](#start-a-session)
+- [The SDK view](#the-sdk-view)
+- [Drive it from the CLI](#drive-it-from-the-cli)
+- [Switch back and forth](#switch-back-and-forth)
+- [crowd restarts and runner crashes](#crowd-restarts-and-runner-crashes)
+- [Where data lives](#where-data-lives)
+- [Troubleshooting](#troubleshooting)
+- [Not in v1](#not-in-v1)
+- [Check it works](#check-it-works)
+
+## What it is
+
+- **Claude Code only, work sessions only.** This release runs Claude Code work sessions. Reviews, scheduled jobs and Managers still run in a terminal, and so does every other agent.
+- **No tmux window for the agent.** `crowd` starts one detached runner per SDK session (`node agent-runner.mjs`). The runner runs your `claude` through the Agent SDK and reports what happens as typed events. The session's Shell tabs are still tmux terminals.
+- **Events, not screen scraping.** `crowd` stores the runner's events in a SQLite event store and folds them into the session's state: its turns, its tool calls, the requests it waits on and its status. The web UI renders those events. Hooks still fire for SDK sessions, but they no longer decide the session's status.
+- **One conversation, one owner.** Claude Code's JSONL transcript stays the conversation's record, as it is for a terminal session. Only one runtime runs a conversation at a time, so two Claude Code processes never write one transcript.
+- **Separate from the Chat view.** The [Chat view](web-chat-view.md) (`crow ui set --chat-view`) shows a terminal session's transcript as messages. The SDK runtime is a different feature with its own flag and its own view. Turning one on does nothing to the other.
+
+## Requirements
+
+- **Node 18.14.0 or newer** on the machine that runs `crowd`. Crow doesn't ship Node. `crowd` uses `CROW_AGENT_SDK_NODE` if it is set in its environment, otherwise the first `node` on your login shell's `PATH`.
+- **Claude Code installed and signed in.** The SDK runtime runs the same `claude` your terminal sessions run, so `defaults.binaries.claude-code` applies. A Claude Code older than the one the bundle was built for works, with a warning.
+- **A `crowd` with the runtime bundle.** Release builds include it. A `crowd` built from source has it when `npm` was available to `make daemon`.
+
+Check the host from the CLI or from **Settings → About → Agent SDK runtime** (its **Recheck** button runs the checks again):
+
+```bash
+crow agents runtime-status --refresh | jq '{ready, node: .node.version, claude: .claude.version, bundle: .bundle.sdk_version}'
+```
+
+`ready: true` means the bundle is there and speaks this `crowd`'s protocol, and both Node and Claude Code passed. `crowd` checks at startup (without delaying it) and whenever `config.json` changes.
+
+## Turn it on
+
+The flag has two layers: a global opt-in, then the runtime new work sessions get while it is on.
+
+```bash
+crow agents set --sdk-runtime true --work-runtime sdk
+crow agents list | jq .agents.sdk_runtime
+```
+
+Or in **Settings → General → Agent**: turn on **Run sessions on the Agent SDK (experimental)**, then set **New coding sessions run in** to **Agent SDK**.
+
+- With the opt-in on and the work runtime left at `terminal`, new sessions still start in a terminal, but you can start one on the SDK by asking for it, or switch an existing one.
+- With the opt-in off, every session runs in a terminal, whatever the work runtime says. See [Turn it all off](#turn-it-all-off).
+- A change applies within about two seconds. No restart.
+
+The keys are `sdkRuntime.enabled`, `sdkRuntime.byKind.work` and `sdkRuntime.continueAfterRestart` in `{devRoot}/.claude/config.json` ([configuration](configuration.md#agent-selection)).
+
+## Sign-in
+
+Crow drives **your own installed Claude Code, with its own login**. An SDK session signs in exactly as a terminal session in the same workspace would.
+
+- Crow runs only Claude Code's own `claude auth` commands (`claude auth status`, `claude auth login`, `claude auth logout`) and a probe that asks the bundled runtime which account Claude Code reports. The probe sends no prompt and makes no model request.
+- Crow never reads, stores or sends credentials. The sign-in link, the one-time code and the environment never reach a log.
+
+See which account each workspace's sessions use, and whether it is signed in:
+
+```bash
+crow agents auth-status
+crow agents auth-status --refresh | jq '.accounts[] | {name, signed_in, label}'
+```
+
+An account is one Claude config folder: the default one, plus one for each distinct `CLAUDE_CONFIG_DIR` a workspace sets in its `sessionEnv`.
+
+While the SDK runtime is on, **Settings → Integrations → Claude Code** lists each account with its state, plan, email and usage, and has **Sign in** (Claude subscription, Anthropic Console or Single sign-on) and **Sign out**. From a phone or another machine, sign-in shows a link to open and a box to paste the code into; on the machine that runs `crowd` it can also complete through the browser.
+
+## Start a session
+
+From a Manager, the usual way:
+
+```
+/crow-workspace https://github.com/owner/repo/issues/123 --runtime sdk
+```
+
+`/crow-batch-workspace` takes `--runtime` too. With **New coding sessions run in** set to **Agent SDK**, you don't need the flag: `/crow-workspace`, the board's **Start Working** and `crow:auto` sessions all start on the SDK runtime.
+
+What `setup.sh` does underneath, if you want to do it by hand:
+
+```bash
+crow new-session --name "repo-123-fix" --runtime sdk --agent claude-code
+crow add-worktree --session <uuid> --repo repo --repo-path "$DEV_ROOT/Workspace/repo" \
+  --path "$DEV_ROOT/Workspace/repo-123-fix" --branch feature/repo-123-fix --primary
+crow start-agent --session <uuid> --prompt-file brief.md
+```
+
+- `crow new-session --runtime sdk` is refused, with no session created, while the SDK runtime is off, for an agent other than Claude Code, and for a Manager.
+- `crow start-agent` starts the runner in the session's primary worktree and sends the prompt as the first message. It returns once the runner has taken the prompt, or fails after 60 seconds naming the step that didn't finish. Running it again after a failure finishes that launch, without delivering the prompt twice.
+- A work session starts in plan mode, or in auto mode when **Settings → Automation → Coder Views: launch new coder views in auto permission mode** is on: the same mode a terminal launch uses. You can change it per session ([pickers](#the-composer)).
+- Remote control and `--agent-binary` / `--claude-binary` overrides don't apply to SDK sessions.
+
+## The SDK view
+
+Opening an SDK session shows the SDK view instead of a terminal or the Chat view, and its header has no Terminal | Chat toggle.
+
+### The timeline
+
+- **Messages.** Your messages and the agent's replies are bubbles, with the reply streaming in as it is written. Thinking shows as a Thinking row while it streams, then as a Thought row.
+- **Tool calls, grouped per run.** While the agent works, the group's header says what it is doing now ("Running swift"). A finished group names its top actions ("Edited 2 files, ran 3 commands"); expand it for each call.
+- **Folded runs.** A finished run folds into "Worked for 3m 20s" (or "Continued for", or "You stopped after"), with the final reply left outside the fold. The run in progress never folds.
+- **Typed rows.** An edit reads "Edited `path` +N −M" and expands to a diff. A command shows the command, "Running" with a timer, then its output. A web search lists its links, and an MCP call reads "server · tool". Read, Grep and Glob are one line each.
+- **Tasks.** The agent's task list sits above the composer as one line ("Tasks 3/7 · Writing the tests", or "All done") that expands to every step.
+- **Subagents.** Each subagent the agent launches is one row with its status, its latest progress and its time. Tap it to open the subagent's own thread, read-only; **Back** returns to the main thread where you left it.
+- **Status line.** What the agent is doing now, and how long it has been working.
+
+### Approvals and questions
+
+- **Approvals.** A tool call that needs your approval is a row in the timeline showing the whole request (a command and its description, a file and the proposed change, a URL), and a bar above the composer repeats the oldest open one ("1 of 3" when there are more). **Approve** or **Decline**; the **…** menu has **Always allow this session** (when the request offers it) and **Cancel**, which also stops the turn. Typing a message while an approval is open declines it, and the agent gets your message as the reason.
+- **Plans.** A plan the agent proposes shows as markdown with **Keep planning** and **Approve**.
+- **Questions.** A question opens a panel above the composer with its options. Pick with a tap or the digits 1–9 (Alt+digit in the composer, Ctrl+digit on macOS), or type your own answer, then **Next** and **Submit answer**.
+- When a request is answered anywhere (another browser, `crow approve`), every browser closes it and shows what happened: Approved, Always allowed, Declined, Cancelled or Answered.
+
+### The composer
+
+- **Send, steer, queue.** When the agent is idle, Send starts a turn. While it works, Send **steers**: the message reaches the agent at its next step. ⌘-click (Ctrl-click) or ⌘/Ctrl+Enter **queues** it instead, to run as the next turn. Queued messages wait in `crowd`, so they survive a reload and show in every browser, each with **Send now**, **Edit** and **Remove from queue**. A queue pauses after Stop or a failed turn ("Queue paused"; **Send next** resumes it).
+- **Stop and Force stop.** **Stop** interrupts the turn and shows "Stopping…" with a timer. If the agent doesn't stop within about 20 seconds, every browser shows "Agent not responding to Stop" with **Force stop**, which kills the agent's processes and leaves the session ready for your next message.
+- **Pickers.** Model, effort and permission mode (**Supervised**, **Auto-accept edits**, **Auto** for a model that supports it). A change applies at once when the agent is idle, else when the turn ends, and is kept for the session.
+- **Images.** Paste, drop or attach images; they upload to the session's artifacts folder and go to the agent with your message.
+- **Context meter.** A ring and "used / max" for the context window, amber from 80 % and red from 90 %.
+
+### The sidebar and the header
+
+- **Status pill.** An SDK session's sidebar row shows one pill: **Pending approval**, **Awaiting input**, **Working** with the time since the run started, **Agent exited**, the usage-limit label or **Failed**, then **Completed** for a run that finished since you last opened the session. A bot badge counts running subagents.
+- **Runtime pill.** A work session's header shows **Terminal** or **SDK**; click it to move the conversation to the other runtime. The session menu has the same as **Switch to SDK runtime** / **Switch to terminal runtime**. The pill shows while the SDK runtime is on, and always on a session already on the SDK, so you can bring it back.
+
+### On a phone
+
+Every part of the SDK view has a phone layout. Buttons and rows are at least 44 px tall, the message box uses a 16 px font so iOS doesn't zoom, and the composer clears the home indicator. The model, effort and mode pickers sit behind one options button in a bottom sheet, the context meter is the ring alone, image thumbnails scroll sideways, and every state is spelled out in text, since a phone has no hover. Settings → Integrations' Claude Code card works at 360 px, so you can sign in from a phone.
+
+## Drive it from the CLI
+
+Everything in the view has a verb, so a Manager or a script can drive an SDK session. The [CLI guide](cli-reference.md) has each verb's flags, output and refusals.
+
+```bash
+crow send --session <uuid> "Also run the linter before you push."          # steers the running turn
+crow send --session <uuid> --queue "Then summarise what changed."           # runs as the next turn
+crow approve --session <uuid> --decision accept                             # or always, decline, cancel
+crow approve --session <uuid> --decision decline --feedback "Use rg instead."
+crow answer-question --session <uuid> --answers '[{"selected":[0]}]'          # option indexes, per question
+crow interrupt --session <uuid>                                             # --force kills the agent's processes
+crow queue list --session <uuid>
+crow set-agent-options --session <uuid> --model default --effort high --permission-mode acceptEdits
+```
+
+`crow list-sessions` and `crow get-session` report `agent_runtime` for every session, and for an SDK session its `agent_runner`, `doing_now`, `pending_request` and `running_subagents`. `crow send` refuses an SDK session while its runner isn't attached or a request is open, and says which.
+
+## Switch back and forth
+
+```bash
+crow set-runtime --session <uuid> sdk
+crow set-runtime --session <uuid> terminal
+crow set-runtime --session <uuid> terminal --force   # interrupts a running turn first
+```
+
+Or click the header's **Terminal** / **SDK** pill, or use **Switch to SDK runtime** / **Switch to terminal runtime** in the session menu. Mid-turn, the web asks first and offers **Switch anyway**.
+
+- **The conversation comes along.** Crow stops the agent on one runtime and resumes the same conversation by its id on the other. To the terminal, a managed terminal runs `claude --resume <id>` in the session's permission mode. To the SDK, Crow closes the agent's terminals (Shell tabs stay), waits for them to exit, then starts the runner.
+- **One agent at a time.** If the runner fails to start, the session stays on a terminal that resumes the conversation.
+- **Refused, with nothing changed,** for `sdk` while the SDK runtime is off, for a session that isn't a Claude Code work session, for a session with no conversation yet, and mid-turn without `--force`.
+- A completed or archived session switches without opening a terminal. `crow` and the web wait up to 90 seconds for a switch.
+- While a session is on the SDK, `crow relaunch-agent` and `crow new-terminal --managed` are refused, so no terminal agent runs next to the runner. `crow handoff-agent` moves the session to the terminal first.
+
+### Turn it all off
+
+```bash
+crow agents set --sdk-runtime false
+```
+
+Or turn off **Run sessions on the Agent SDK** in Settings → General. `crowd` then moves every SDK session back to a terminal at its next idle moment (and at its next start), resuming each conversation. When it can't finish a move, it sends an **SDK Runtime Fell Back** notification naming the session. New sessions start in a terminal. Your `byKind` choice is kept for when you turn it back on.
+
+## crowd restarts and runner crashes
+
+- **A `crowd` restart or upgrade changes nothing.** The runner keeps going while `crowd` is down, and the next `crowd` reconnects to it. The turn in progress, open approvals and questions are all still live. Events the runner produced meanwhile are kept in its journal and stored when `crowd` is back, so the timeline has no gap.
+- **When the runner itself is gone** (it crashed, or the machine rebooted), `crowd` closes what it left open: the turn ends as failed (`runner_exited`), its approvals expire ("The runner stopped before this request was answered."), and an open question stays answerable: you answer it with an ordinary message. Then Crow resumes the conversation by its id in a new runner.
+- **Continuing the cut turn.** If no approval or question was open, Crow then asks the agent to continue, with a message that starts "Continue where you left off." and asks it to check the result of any step that changes something before it repeats it. It does this at most 3 times in 5 minutes, and not for a completed, archived or paused session. Otherwise the session says "Stopped when the runner exited. Send a message to continue." To always wait for you instead: `crow agents set --sdk-continue-after-restart false`.
+- **A crash loop falls back to the terminal.** Three runner or Claude Code start failures in ten minutes move the session back to the terminal runtime, which resumes the same conversation, and send an **SDK Runtime Fell Back** notification. Crow doesn't move it back to the SDK on its own; see [Troubleshooting](#troubleshooting).
+- A runner with no `crowd` connected for 24 hours, and nothing running or waiting, exits on its own.
+
+## Where data lives
+
+| What | Where |
+|---|---|
+| The conversation | Claude Code's JSONL transcript under `~/.claude/projects/` (or the account's `CLAUDE_CONFIG_DIR`), as for a terminal session. Log sync, handoff and resume read it. Crow never writes it. |
+| Runtime state | `agent-runtime.sqlite` beside `store.json` in Crow's data folder (`~/Library/Application Support/crow/` on macOS): events, items, turns, requests and each session's status row. Owner-only (0600), since it holds full tool inputs. It exists only once the SDK runtime has been on. [The event store](agent-event-store.md) describes it. |
+| Per-session settings | `store.json`: the session's runtime, its permission mode, model and effort, and its message queue. |
+| Runner files | `~/.local/share/crow/rt/` (0700): per session, `<session-uuid>.sock`, `.json` (the runner's record), `.journal` (events not yet stored) and `.log`, plus `bundles/<version>/`, the copy of the runtime each runner runs from. A runner that stops cleanly removes its socket, record and journal; the log stays. |
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| Node missing or too old | `crow agents runtime-status` shows `node.ok: false`, and a start is refused ("No node to run the SDK runtime with."). Install Node 18.14.0 or newer where your login shell finds it, or start `crowd` with `CROW_AGENT_SDK_NODE=/path/to/node`, then **Recheck** in Settings → About. |
+| `claude` missing | `claude.found: false`. Install Claude Code, or set `defaults.binaries.claude-code` to its path ([configuration](configuration.md#agent-selection)). |
+| Claude Code older than the bundle's | `claude.warning` is set and `ready` stays true. Sessions run; update Claude Code when you can. |
+| Bundle missing or the wrong protocol | `bundle.present: false`, or a `bundle.problem`: `crowd` and its runtime bundle come from different builds. Rebuild with `make daemon` (it needs `npm`), or reinstall the release. A runner left by an older `crowd` finishes its turn, then a new runner resumes the conversation. |
+| Signed out | `crow agents auth-status` shows `signed_in: false` for the session's account. Sign in from Settings → Integrations → Claude Code, or run `claude auth login` yourself. |
+| A runner that won't start, or keeps exiting | Read its log, `~/.local/share/crow/rt/<session-uuid>.log`: the runner's and Claude Code's own output. `crowd`'s log (`~/Library/Logs/crow/crowd.log` under autostart) has an `agent runner for <session-uuid> …` line for each start, reconnect and exit. |
+| The session fell back to the terminal | That was the crash-loop fallback. Fix what the runner log shows, then `crow set-runtime --session <uuid> sdk` moves it back, same conversation. |
+| "Agent not responding to Stop" | Use **Force stop**, or `crow interrupt --session <uuid> --force`. The session stays on the SDK, ready for your next message. |
+| A message is refused | The runner isn't attached yet (starting or reconnecting), or an approval or question is open: answer it first, or send with `--queue`. |
+| Turn it all off | `crow agents set --sdk-runtime false`. Every SDK session moves back to a terminal at its next idle moment; `crow list-sessions \| jq '.sessions[] \| select(.agent_runtime == "sdk") \| .name'` lists any still waiting to move. |
+
+## Not in v1
+
+- **Plan mode's own plan card, and checkpoints with rewind.** A session can plan, and its plan arrives as an approval (Keep planning or Approve), but there is no plan card that follows it, and no rewind.
+- **Other agents.** The SDK runtime runs Claude Code only. Other agents may join later through the same event contract.
+- **Reviews, jobs and Managers.** Work sessions only. They come next, and this page will cover them.
+- **Auto-compact.** Crow's opt-in compaction before the prompt cache expires ([context-compaction.md](context-compaction.md)) skips SDK sessions.
+
+## Check it works
+
+The checks a release review runs, in the [`/crow-release-review` test-step format](ticket-standard.md#acceptance-and-verification). Agent checks only read; the human checks turn the feature on and use it.
+
+- **The runtime is off by default**
+  - needs: `agent`
+  - how: `crow agents list | jq .agents.sdk_runtime.enabled`, on a Crow where nobody turned it on
+  - expect: `false`
+- **This host can run it**
+  - needs: `agent`
+  - how: `crow agents runtime-status --refresh | jq '{ready, node: .node.ok, claude: .claude.ok, bundle: .bundle.present}'`
+  - expect: all four `true`, on a host with Node 18.14.0 or newer and Claude Code installed
+- **Sign-in status reads without a credential**
+  - needs: `agent`
+  - how: `crow agents auth-status | jq '.accounts[] | {name, signed_in, label}'`
+  - expect: one entry per Claude account, with `signed_in` and a `label` such as "Claude Max Subscription"; no token or key anywhere in the output
+- **The spike's asset is gone**
+  - needs: `agent`
+  - how: `curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8787/chat-sdk.js`
+  - expect: `404`, while the same request for `/chat.js` returns `200`
+- **Turn it on and start a session**
+  - needs: `human`
+  - how: `crow agents set --sdk-runtime true --work-runtime sdk`, then from a Manager `/crow-workspace <issue-url>`
+  - expect: the session opens in the SDK view, its sidebar row shows **Working** with a timer, and the agent's reply streams in
+- **Approve and answer from the view**
+  - needs: `human`
+  - how: in an SDK session in **Supervised** mode, ask for a change that needs a command, then approve it from the bar above the composer; ask the agent to ask you a question with options
+  - expect: the row shows Approved and the command runs; the question panel takes a pick and the agent continues with it
+- **Stop works**
+  - needs: `human`
+  - how: during a long turn, click **Stop**
+  - expect: the turn ends as stopped within about 10 seconds, or **Force stop** appears and ends it
+- **Switch back, same conversation**
+  - needs: `human`
+  - how: click the header's **SDK** pill and confirm, then send `/status` in the terminal that opens
+  - expect: a terminal runs `claude --resume` on the same conversation, with the earlier messages in its history
+- **A crowd restart keeps the turn**
+  - needs: `human`
+  - how: during a long turn in an SDK session, quit and reopen Crow (or restart `crowd` however you run it)
+  - expect: the timeline picks up where it was and the turn finishes, with no duplicate messages
+- **The doc works from scratch**
+  - needs: `human`
+  - how: on a Mac with Crow from the release, follow this page from [Turn it on](#turn-it-on) through [Switch back and forth](#switch-back-and-forth)
+  - expect: every command works as written, an SDK work session starts, and switching it back to the terminal resumes the same conversation

@@ -1355,8 +1355,8 @@ test('the canonical bridge needs no session to emit, and every event carries the
   assert.equal(events[0].runner_seq, 1);
 });
 
-// The real sidecar.mjs: `--protocol canonical` refuses to start without a
-// Crow session id, and otherwise answers bad commands with contract events.
+// The real sidecar.mjs: it refuses to start without a Crow session id, and
+// otherwise answers bad commands with contract events.
 function runSidecar(args, lines, extraEnv = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['sidecar.mjs', '--cwd', process.cwd(), '--claude', '/nonexistent/claude', ...args], {
@@ -1373,14 +1373,23 @@ function runSidecar(args, lines, extraEnv = {}) {
   });
 }
 
-test('sidecar.mjs --protocol canonical needs --session-id, and never takes the id from the environment', async () => {
+test('sidecar.mjs needs --session-id, and never takes the id from the environment', async () => {
   // CROW_SESSION_ID can name the terminal that started crowd, not this session.
-  const { code, out, stderr } = await runSidecar(['--protocol', 'canonical'], [], { CROW_SESSION_ID: SESSION_ID });
-  assert.equal(code, 2);
-  assert.equal(out[0].type, 'hello');
-  assert.match(stderr, /--session-id/);
+  for (const args of [['--protocol', 'canonical'], []]) {
+    const { code, out, stderr } = await runSidecar(args, [], { CROW_SESSION_ID: SESSION_ID });
+    assert.equal(code, 2);
+    assert.equal(out[0].type, 'hello');
+    assert.match(stderr, /--session-id/);
+  }
   const bad = await runSidecar(['--protocol', 'canonical', '--session-id', 'not-a-uuid'], []);
   assert.equal(bad.code, 2);
+});
+
+test('sidecar.mjs speaks only the canonical protocol: the chat spike\'s legacy one exits 2', async () => {
+  const { code, out, stderr } = await runSidecar(['--protocol', 'legacy', '--session-id', SESSION_ID], []);
+  assert.equal(code, 2);
+  assert.equal(out[0].type, 'hello');
+  assert.match(stderr, /--protocol must be canonical/);
 });
 
 test('the session flags are checked at spawn: a bad --permission-mode, --effort or --thinking-display exits 2', async () => {
@@ -1390,11 +1399,9 @@ test('the session flags are checked at spawn: a bad --permission-mode, --effort 
   assert.match(sessionFlagProblem({ effort: 'extreme' }), /^--effort must be one of low, medium, high, xhigh, max$/);
   assert.match(sessionFlagProblem({ thinkingDisplay: 'full' }), /^--thinking-display must be one of summarized, omitted$/);
   for (const [flag, value] of [['--permission-mode', 'yolo'], ['--effort', 'extreme'], ['--thinking-display', 'full']]) {
-    for (const protocol of ['canonical', 'legacy']) {
-      const { code, stderr } = await runSidecar(['--protocol', protocol, '--session-id', SESSION_ID, flag, value], []);
-      assert.equal(code, 2, `${protocol} ${flag} ${value}`);
-      assert.match(stderr, new RegExp(`${flag} must be one of`));
-    }
+    const { code, stderr } = await runSidecar(['--session-id', SESSION_ID, flag, value], []);
+    assert.equal(code, 2, `${flag} ${value}`);
+    assert.match(stderr, new RegExp(`${flag} must be one of`));
   }
   const ok = await runSidecar(['--protocol', 'canonical', '--session-id', SESSION_ID,
     '--permission-mode', 'acceptEdits', '--effort', 'high', '--thinking-display', 'summarized'], []);

@@ -127,9 +127,9 @@ NOT_HELLO="$(bundle not-hello 'console.log(JSON.stringify({kind: "ready"}));')"
 check_rc "a first line that isn't hello fails" 1 agent_runtime_smoke "$NOT_HELLO" 1 0.3.332 18.14.0
 CRASHES="$(bundle crashes "$HELLO process.exit(4);")"
 check_rc "hello, then a non-zero exit, fails" 1 agent_runtime_smoke "$CRASHES" 1 0.3.332 18.14.0
-ARGS="$(bundle args 'const a = process.argv.slice(2); if (a[0] !== "--cwd" || a[2] !== "--claude") process.exit(9);
+ARGS="$(bundle args 'const a = process.argv.slice(2); if (a[0] !== "--cwd" || a[2] !== "--claude" || a[4] !== "--session-id") process.exit(9);
 '"$HELLO")"
-check_rc "it is started with --cwd and --claude, like crowd starts it" 0 agent_runtime_smoke "$ARGS" 1 0.3.332 18.14.0
+check_rc "it is started as a stdio session: --cwd, --claude and --session-id" 0 agent_runtime_smoke "$ARGS" 1 0.3.332 18.14.0
 check_rc "a node older than node_min can't run it: 3" 3 agent_runtime_smoke "$GOOD" 1 0.3.332 999.0.0
 # The runner bundle is run with --check, never with a session.
 mkdir -p "$TMP/smoke/runner"

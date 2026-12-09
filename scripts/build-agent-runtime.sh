@@ -25,9 +25,9 @@
 # file is Mach-O: the bundle must stay plain JavaScript, so release signing
 # (macos-sign-notarize.sh, which signs Mach-O only) never has to know about it.
 #
-# It then runs both bundles it built, as crowd starts them, and fails unless the
+# It then runs both bundles it built, with stdin closed, and fails unless the
 # first line is the hello with this build's protocol and SDK version (the
-# runner is run with --check). A node older than node_min can't prove
+# sidecar as a stdio session, the runner with --check). A node older than node_min can't prove
 # anything: that skips the run with a warning, or fails under --require.
 #
 # Env overrides (tests): AGENT_RUNTIME_SRC, AGENT_RUNTIME_OUT.
@@ -174,9 +174,9 @@ agent_runtime_require_no_macho() {
   fi
 }
 
-# Run <stage>/<entry> (agent-runtime.mjs by default) the way crowd starts it
-# (`--cwd`, `--claude`, stdin closed; agent-runner.mjs with `--check`) and
-# check what it says first. esbuild's ESM output can fail at
+# Run <stage>/<entry> (agent-runtime.mjs by default) as a stdio session
+# (`--cwd`, `--claude`, `--session-id`, stdin closed; agent-runner.mjs with
+# `--check`) and check what it says first. esbuild's ESM output can fail at
 # run time rather than build time (a bundled dependency's `require()` of a
 # non-built-in module), so a bundle that built is not yet one that starts.
 # Returns 0 when the first line is the hello with <protocol> and <sdk_version>
@@ -198,7 +198,9 @@ agent_runtime_smoke() {
       process.exit(3);
     }
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "crow-agent-runtime-smoke-"));
-    const args = name === "agent-runner.mjs" ? ["--check"] : ["--cwd", cwd, "--claude", "/nonexistent/claude"];
+    const args = name === "agent-runner.mjs"
+      ? ["--check"]
+      : ["--cwd", cwd, "--claude", "/nonexistent/claude", "--session-id", "00000000-0000-4000-8000-000000001632"];
     const child = spawn(process.execPath, [script, ...args], { stdio: ["ignore", "pipe", "pipe"] });
     let out = "", err = "";
     child.stdout.on("data", (d) => { out += d; });

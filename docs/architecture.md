@@ -180,7 +180,7 @@ Crow renders each session's terminal with [xterm.js](https://xtermjs.org) **in t
 
 ## Terminal Backends
 
-tmux is the only terminal backend. A headless PTY plus a tmux server, driven by `TmuxBackend`: each session terminal corresponds to a tmux window, and rendering is decoupled from the window so terminals can spin up before any client attaches. `crowd` opens a **private grouped tmux session per browser connection**, so each client has its own current-window without disturbing the others. Requires `tmux ≥ 3.3` on `PATH` (`brew install tmux`).
+tmux is the only terminal backend. A session on the [SDK runtime](agent-runtime.md) runs its agent in a detached runner with no tmux window ([ADR 0035](adr/0035-sdk-runtime-for-claude-sessions.md)); its Shell tabs are still tmux terminals, and the SDK runtime is not a terminal backend. A headless PTY plus a tmux server, driven by `TmuxBackend`: each session terminal corresponds to a tmux window, and rendering is decoupled from the window so terminals can spin up before any client attaches. `crowd` opens a **private grouped tmux session per browser connection**, so each client has its own current-window without disturbing the others. Requires `tmux ≥ 3.3` on `PATH` (`brew install tmux`).
 
 `SessionTerminal` carries a single-case `backend` discriminator (`.tmux`) so the persisted schema is stable and a future backend can be added without another migration. If tmux is missing or too old, `crowd` logs a warning and disables managed terminals (`/terminal` + terminal RPCs) until tmux is installed.
 
