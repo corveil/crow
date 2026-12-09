@@ -591,6 +591,8 @@
       if (d.target === 'newManager' && !d.workspace) { alertModal('Choose a workspace for the new Manager.'); return; }
       if (d.target !== 'repo') d.repo = '';
       if (d.target !== 'manager') delete d.managerSessionId;
+      // A Manager job types into a Manager's terminal (crow#1633).
+      if (d.target !== 'repo') delete d.agentRuntime;
       if (d.target === 'manager') d.workspace = '';
       upsertByID(cfg.jobs, d);
     }

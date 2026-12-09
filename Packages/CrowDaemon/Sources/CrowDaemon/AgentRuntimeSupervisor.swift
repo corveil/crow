@@ -576,8 +576,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             throw AgentRuntimeError.refused(
                 "The SDK runtime runs Claude Code only; session \(session.name) uses \(session.agentKind.rawValue).")
         }
-        guard session.kind == .work else {
-            throw AgentRuntimeError.refused("SDK runtime supports work sessions only in this release.")
+        // Work sessions (#1622) and scheduled job runs (#1633).
+        guard SDKRuntimeSettings.supportedKinds.contains(session.kind) else {
+            throw AgentRuntimeError.refused(
+                "SDK runtime supports \(SDKRuntimeSettings.supportedKindsDescription) only in this release.")
         }
         if session.status == .completed || session.status == .archived {
             throw AgentRuntimeError.refused("Session \(session.name) is \(session.status.rawValue).")

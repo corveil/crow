@@ -209,3 +209,33 @@ private let jobUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
         _ = try JobEdit.parse(["--id", jobUUID, "--manager", "Corveil", "--repo", "o/r"])
     }
 }
+
+// MARK: - `--runtime` (crow#1633)
+
+@Test func jobAddParsesTheRuntime() throws {
+    let base = ["--name", "x", "--workspace", "ws", "--repo", "o/r", "--prompt", "p", "--interval-seconds", "60"]
+    #expect(try JobAdd.parse(base).runtime == nil, "absent: the daemon stores no choice")
+    for value in ["terminal", "sdk", "default"] {
+        let cmd = try JobAdd.parse(base + ["--runtime", value])
+        #expect(cmd.runtime?.rawValue == value, "sent as agent_runtime \(value)")
+    }
+    #expect(throws: (any Error).self) { _ = try JobAdd.parse(base + ["--runtime", "rocket"]) }
+}
+
+/// A Manager job types into a Manager's terminal: `--runtime sdk` is refused
+/// before anything reaches the daemon; terminal and default are fine.
+@Test func jobAddRefusesSDKForAManagerJob() throws {
+    let base = ["--name", "x", "--manager", "ws", "--prompt", "p", "--interval-seconds", "60"]
+    #expect(throws: (any Error).self) { _ = try JobAdd.parse(base + ["--runtime", "sdk"]) }
+    #expect(try JobAdd.parse(base + ["--runtime", "terminal"]).runtime == .terminal)
+    #expect(try JobAdd.parse(base + ["--runtime", "default"]).runtime == .default)
+}
+
+@Test func jobEditTakesTheRuntimeAlone() throws {
+    let cmd = try JobEdit.parse(["--id", jobUUID, "--runtime", "sdk"])
+    #expect(cmd.runtime == .sdk)
+    #expect(try JobEdit.parse(["--id", jobUUID, "--runtime", "default"]).runtime == .default)
+    #expect(throws: (any Error).self) {
+        _ = try JobEdit.parse(["--id", jobUUID, "--manager", "ws", "--runtime", "sdk"])
+    }
+}

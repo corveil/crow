@@ -41,6 +41,8 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     private var _onInterrupt: (@Sendable (UUID) async -> Void)?
     private var _onSend: (@Sendable (UUID) async -> Void)?
     private var _onSetOptions: (@Sendable (UUID, AgentRuntimeOptionsChange) async -> Void)?
+    private var _starts: [UUID] = []
+    private var _attachOnStart = false
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -49,6 +51,14 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     }
 
     var sent: [Sent] { locked { _sent } }
+    /// Every `start`, in order.
+    var starts: [UUID] { locked { _starts } }
+    /// Whether `start` connects a runner, as the supervisor's does (crow#1633
+    /// tests). Off, `start` only reports the state a test set.
+    var attachOnStart: Bool {
+        get { locked { _attachOnStart } }
+        set { locked { _attachOnStart = newValue } }
+    }
     var responded: [Responded] { locked { _responded } }
     /// The command id each respond carried, in order.
     var respondCommandIDs: [String] { locked { _respondCommandIDs } }
@@ -144,7 +154,14 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
         }
     }
 
-    func start(session: UUID) async throws -> AgentRunnerInfo { runnerInfo(session: session) }
+    func start(session: UUID) async throws -> AgentRunnerInfo {
+        let attach = locked { () -> Bool in
+            _starts.append(session)
+            return _attachOnStart
+        }
+        if attach { self.attach(session) }
+        return runnerInfo(session: session)
+    }
 
     func send(
         session: UUID, content: [AgentRuntimeContentBlock], attachments: [AgentRuntimeAttachment], commandID: UUID,

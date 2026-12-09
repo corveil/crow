@@ -921,6 +921,8 @@ public enum ParityLedger {
                 not a setting — there is nothing for a user to write here.
                 """),
         .field("jobs[].timeZone", read: "job get", write: "job edit"),
+        // Terminal or SDK runtime per job (crow#1633); `job add/edit --runtime`.
+        .field("jobs[].agentRuntime", read: "job get", write: "job edit"),
         .field(
             "jobs[].shared",
             read: "job get",
@@ -1028,7 +1030,8 @@ public enum ParityLedger {
         .field("defaultAgentKind", read: "agents list", write: "agents set"),
         .field("agentsByKind", read: "agents list", write: "agents set"),
         // The SDK runtime flag (#1614): `agents list` prints the `sdk_runtime`
-        // block; `agents set --sdk-runtime` / `--work-runtime` write it.
+        // block; `agents set --sdk-runtime` / `--work-runtime` / `--job-runtime`
+        // write it.
         .field("sdkRuntime.enabled", read: "agents list", write: "agents set"),
         .field("sdkRuntime.byKind", read: "agents list", write: "agents set"),
         // Restart recovery (#1625): `agents set --sdk-continue-after-restart`.

@@ -135,6 +135,7 @@
   // The rendered controls, so syncSdkRuntime can update them in place.
   let sdkToggle = null;
   let sdkWorkSelect = null;
+  let sdkJobSelect = null;
 
   // A config block as Swift might send it, or as a hand edit left it, reduced to
   // the two values the controls show. Anything unexpected reads as off/terminal.
@@ -152,19 +153,29 @@
       'Off by default. While off, every session runs its agent in a terminal. Turn it on to pick a runtime per session kind below. Separate from the Chat view. CLI: crow agents set --sdk-runtime true|false.');
     const select = S.selectField('New coding sessions run in', rt.byKind, 'work', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new coding sessions while the toggle above is on. Reviews, scheduled jobs and the Manager run in a terminal for now. CLI: crow agents set --work-runtime terminal|sdk.' });
+    ], { help: 'Applies to new coding sessions while the toggle above is on. Reviews and the Manager run in a terminal for now. CLI: crow agents set --work-runtime terminal|sdk.' });
+    // Scheduled jobs (crow#1633): the default for jobs that don't pick their
+    // own runtime in Settings → Jobs.
+    const jobSelect = S.selectField('Scheduled jobs run in', rt.byKind, 'job', [
+      ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
+    ], { help: 'Applies to scheduled job runs while the toggle above is on, unless the job picks its own runtime in Jobs. On the Agent SDK each prompt is one turn. Claude Code only: jobs with another agent, and Manager jobs, run in a terminal. CLI: crow agents set --job-runtime terminal|sdk.' });
     sdkToggle = toggle.querySelector('input');
     sdkWorkSelect = select.querySelector('select');
+    sdkJobSelect = jobSelect.querySelector('select');
     sdkToggle.classList.add('st-sdk-runtime-toggle');
     sdkWorkSelect.classList.add('st-sdk-runtime-work');
-    // An absent byKind.work means Terminal; show it as such.
+    sdkJobSelect.classList.add('st-sdk-runtime-job');
+    // An absent byKind entry means Terminal; show it as such.
     sdkWorkSelect.value = rt.byKind.work === 'sdk' ? 'sdk' : 'terminal';
+    sdkJobSelect.value = rt.byKind.job === 'sdk' ? 'sdk' : 'terminal';
     sdkWorkSelect.disabled = !rt.enabled;
+    sdkJobSelect.disabled = !rt.enabled;
     const onToggle = sdkToggle.onchange;
-    const sel = sdkWorkSelect;
-    sdkToggle.onchange = () => { onToggle(); sel.disabled = !rt.enabled; };
+    const sels = [sdkWorkSelect, sdkJobSelect];
+    sdkToggle.onchange = () => { onToggle(); for (const s of sels) s.disabled = !rt.enabled; };
     body.appendChild(toggle);
     body.appendChild(select);
+    body.appendChild(jobSelect);
   }
 
   // Called by loadUIConfig (rpc.js) on every config load, including the
@@ -190,6 +201,10 @@
     if (sdkWorkSelect && sdkWorkSelect.isConnected) {
       sdkWorkSelect.value = rt.byKind.work === 'sdk' ? 'sdk' : 'terminal';
       sdkWorkSelect.disabled = !rt.enabled;
+    }
+    if (sdkJobSelect && sdkJobSelect.isConnected) {
+      sdkJobSelect.value = rt.byKind.job === 'sdk' ? 'sdk' : 'terminal';
+      sdkJobSelect.disabled = !rt.enabled;
     }
   };
 

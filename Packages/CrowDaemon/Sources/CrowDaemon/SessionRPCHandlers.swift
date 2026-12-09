@@ -72,7 +72,8 @@ func makeSessionHandlers(
             // the app's `SessionService` (terminal + agent wiring), which is
             // AppKit-locked and out of scope for M0.
             let kindStr = params["kind"]?.stringValue
-            if requestedRuntime == .sdk, let kindStr, let kind = SessionKind(rawValue: kindStr), kind != .work {
+            if requestedRuntime == .sdk, let kindStr, let kind = SessionKind(rawValue: kindStr),
+               !SDKRuntimeSettings.supportedKinds.contains(kind) {
                 throw DaemonRPCError.invalidParams(
                     SDKRuntimeSettings.Refusal.unsupportedKind(kind).localizedDescription)
             }
