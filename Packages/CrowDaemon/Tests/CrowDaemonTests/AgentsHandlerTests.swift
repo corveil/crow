@@ -322,13 +322,12 @@ import CrowPersistence
 
         let cases: [(String, [String: JSONValue])] = [
             ("string enabled", ["sdk_runtime_enabled": .string("maybe")]),
-            ("review", ["sdk_runtime_by_kind": .object(["review": .string("sdk")])]),
             ("job", ["sdk_runtime_by_kind": .object(["job": .string("sdk")])]),
             ("manager", ["sdk_runtime_by_kind": .object(["manager": .string("terminal")])]),
             ("unknown runtime", ["sdk_runtime_by_kind": .object(["work": .string("rocket")])]),
             ("valid flag plus a rejected kind", [
                 "sdk_runtime_enabled": .bool(true),
-                "sdk_runtime_by_kind": .object(["review": .string("sdk")]),
+                "sdk_runtime_by_kind": .object(["job": .string("sdk")]),
             ]),
         ]
         for (label, params) in cases {
@@ -340,9 +339,9 @@ import CrowPersistence
             #expect(mtimeAfter == mtime, "\(label) must not touch mtime")
         }
 
-        let review = await call(
-            "agents-set", ["sdk_runtime_by_kind": .object(["review": .string("sdk")])], devRoot: devRoot)
-        #expect(review.error?.message.contains("SDK runtime supports work sessions only in this release") == true)
+        let job = await call(
+            "agents-set", ["sdk_runtime_by_kind": .object(["job": .string("sdk")])], devRoot: devRoot)
+        #expect(job.error?.message.contains("SDK runtime supports work and review sessions only in this release") == true)
     }
 
     /// Treating an undecodable config as "missing" and falling back to defaults

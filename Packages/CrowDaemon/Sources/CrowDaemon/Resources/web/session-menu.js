@@ -187,6 +187,9 @@ function sessionMenuItems(s) {
       items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
     }
     items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
+    // A review moves between the terminal and the SDK runtime too (crow#1635).
+    const reviewRuntimeItem = typeof runtimeSwitchMenuItem === 'function' ? runtimeSwitchMenuItem(s) : null;
+    if (reviewRuntimeItem) items.push(reviewRuntimeItem);
     items.push(mcpWritesMenuItem(s));
     items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
     return items;

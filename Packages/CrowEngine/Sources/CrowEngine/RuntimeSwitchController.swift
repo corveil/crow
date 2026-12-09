@@ -32,6 +32,8 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
     /// The target is `sdk` and the global SDK runtime flag is off.
     case flagOff
     case notWorkSession(name: String, kind: String)
+    /// A review clone couldn't be made safe for a terminal agent (crow#1635).
+    case reviewCloneUnsafe(name: String, why: String)
     case notClaude(name: String, agent: String)
     /// A completed or archived session can't start on the SDK runtime.
     case sessionClosed(name: String, status: String)
@@ -60,7 +62,9 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
         case .flagOff:
             "The SDK runtime is off. Turn it on in Settings → General, or with crow agents set --sdk-runtime true."
         case .notWorkSession(let name, let kind):
-            "Only work sessions switch runtimes in this release; \(name) is a \(kind) session."
+            "Only work and review sessions switch runtimes in this release; \(name) is a \(kind) session."
+        case .reviewCloneUnsafe(let name, let why):
+            "Crow couldn't make \(name)'s review clone safe for a terminal agent: \(why) Nothing changed."
         case .notClaude(let name, let agent):
             "The SDK runtime runs Claude Code only; \(name) uses \(agent)."
         case .sessionClosed(let name, let status):
@@ -135,6 +139,14 @@ final class RuntimeSwitchController {
         var processes: any AgentProcessTable
         var now: @Sendable () -> Date
         var sleep: @Sendable (Duration) async -> Void
+        /// Make a review's clone safe for a terminal agent before its TUI
+        /// starts (crow#1635): the re-strip, the bundled `settings.json` and
+        /// Crow's hooks (`ReviewSessionController.prepareCloneForTerminal`).
+        var prepareReviewTerminal: @MainActor (Session, SessionWorktree?) throws -> Void = { session, worktree in
+            try ReviewSessionController.prepareCloneForTerminal(
+                session: session, worktree: worktree, devRoot: ConfigStore.loadDevRoot(),
+                crowPath: ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot()))
+        }
 
         static var live: Ports {
             Ports(
@@ -230,7 +242,7 @@ final class RuntimeSwitchController {
     /// The refusals, in order. Returns the conversation to resume.
     private func checkSwitch(_ session: Session, to target: AgentRuntime) throws -> String {
         if target == .sdk, !ports.sdkRuntimeEnabled() { throw RuntimeSwitchError.flagOff }
-        guard session.kind == .work else {
+        guard SDKRuntimeSettings.supportedKinds.contains(session.kind) else {
             throw RuntimeSwitchError.notWorkSession(name: session.name, kind: session.kind.rawValue)
         }
         guard session.agentKind == .claudeCode else {
@@ -287,6 +299,17 @@ final class RuntimeSwitchController {
 
     private func sdkToTerminal(_ session: Session, conversationID: String, interrupt: Bool) async throws -> RuntimeSwitchResult {
         guard let runtime = owner.agentRuntime else { throw RuntimeSwitchError.runtimeUnavailable }
+        // A review's clone is made safe first (crow#1635): a clone that can't
+        // be is refused here, with the runner still running. `finishOnTerminal`
+        // does it again right before the terminal opens, for what the agent
+        // checked out in between.
+        if session.kind == .review {
+            do {
+                try ports.prepareReviewTerminal(session, appState.primaryWorktree(for: session.id))
+            } catch {
+                throw RuntimeSwitchError.reviewCloneUnsafe(name: session.name, why: error.localizedDescription)
+            }
+        }
         try await stopSDK(session.id, runtime: runtime, interrupt: interrupt)
         // Nothing runs a completed or archived session, whichever path moves
         // it (this, the crash fallback, the flag-off reconciler): it moves to
@@ -343,7 +366,8 @@ final class RuntimeSwitchController {
         case .conversation:
             if session.agentPermissionMode == nil {
                 session.agentPermissionMode = AgentRuntimePermissionMode.initial(
-                    for: session.kind, coderViewAutoPermissionMode: appState.coderViewAutoPermissionMode)
+                    for: session.kind, coderViewAutoPermissionMode: appState.coderViewAutoPermissionMode,
+                    reviewAutoPermissionMode: appState.reviewAutoPermissionMode)
             }
         case .restore(let mode):
             session.agentPermissionMode = mode
@@ -361,6 +385,18 @@ final class RuntimeSwitchController {
             if hook.usageLimit?.source == .runtime { hook.usageLimit = nil }
         }
         guard openTerminal else { return nil }
+        // Before a review's TUI starts (crow#1635): the re-strip, the bundled
+        // settings.json and Crow's hooks. A clone that can't be made safe
+        // gets no terminal.
+        if session.kind == .review {
+            do {
+                try ports.prepareReviewTerminal(session, appState.primaryWorktree(for: id))
+            } catch {
+                throw RuntimeSwitchError.terminalUnavailable(
+                    sessionID: id,
+                    why: "Crow couldn't make the review clone safe for a terminal agent: \(error.localizedDescription)")
+            }
+        }
         return try openManagedTerminal(id)
     }
 
@@ -505,7 +541,7 @@ final class RuntimeSwitchController {
     /// moves runtime: nothing runs it on either.
     func fallBackToTerminal(sessionID: UUID) {
         guard let session = session(sessionID) else { return }
-        let open = session.kind == .work && !Self.isClosed(session)
+        let open = SDKRuntimeSettings.supportedKinds.contains(session.kind) && !Self.isClosed(session)
         do {
             let terminal = try finishOnTerminal(sessionID, openTerminal: open)
             CrowLog.info("[CrowTelemetry runtime:switch] session=\(sessionID.uuidString) to=terminal reason=fallback "

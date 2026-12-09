@@ -23,8 +23,10 @@ import CrowProvider
 @MainActor
 final class ReviewSessionController {
     unowned let owner: SessionService
-    private var appState: AppState { owner.appState }
-    private var store: JSONStore { owner.store }
+    // Internal, not `private`: the SDK launch in `ReviewSessionController+SDK`
+    // reads them (Swift `private` is file-scoped).
+    var appState: AppState { owner.appState }
+    var store: JSONStore { owner.store }
     private var providerManager: ProviderManager? { owner.providerManager }
     private var telemetryPort: UInt16? { owner.telemetryPort }
 
@@ -39,8 +41,16 @@ final class ReviewSessionController {
     /// new review sessions appear in the sidebar without yanking the view.
     /// Concurrent writes to `appState.selectedSessionID` from racing kickoffs are
     /// what produced the SwiftUI reentrant-layout crash in #266.
+    ///
+    /// `runtime` is the runtime the caller asked for (`crow start-review
+    /// --runtime`, crow#1635); nil takes `sdkRuntime.byKind.review`. A review
+    /// runs on the SDK only when the flag is on and its agent is Claude Code.
+    /// An explicit `sdk` it can't use creates nothing (the RPCs refuse it
+    /// first, with the reason: `SessionService.reviewRuntime(requested:settings:)`).
     @discardableResult
-    public func createReviewSession(prURL: String, selectAfterCreate: Bool = false) async -> UUID? {
+    public func createReviewSession(
+        prURL: String, selectAfterCreate: Bool = false, runtime requestedRuntime: AgentRuntime? = nil
+    ) async -> UUID? {
         // The duplicate/round guard lives *below*, after `fetchPRMetadata`,
         // because deciding it needs the PR's real head — see the note there.
 
@@ -70,6 +80,17 @@ final class ReviewSessionController {
         // — Claude reads a `/crow-review-pr` slash command; Cursor reads the
         // expanded SKILL.md body (#431).
         let reviewAgentKind = appState.agentKind(for: .review)
+        // The runtime, sampled with the agent for the same reason: the clone's
+        // prompt form and the session's launch must agree (crow#1635).
+        let runtime: AgentRuntime
+        do {
+            runtime = try Self.reviewRuntime(
+                requested: requestedRuntime, agent: reviewAgentKind,
+                settings: ConfigStore.loadConfig(devRoot: devRoot)?.sdkRuntime ?? SDKRuntimeSettings())
+        } catch {
+            Self.logKickoff("error", "\(prURL) \(error.localizedDescription)")
+            return nil
+        }
         // Which severities gate this review's verdict (CROW-963). Resolved by repo
         // slug, NOT by worktree path: a review clone lives at
         // `{devRoot}/crow-reviews/…`, whose first path component matches no
@@ -183,7 +204,8 @@ final class ReviewSessionController {
                 reviewAgentKind: reviewAgentKind,
                 reviewBlocking: reviewBlocking,
                 reviewInstructions: reviewInstructions,
-                prMetadata: prMetadata
+                prMetadata: prMetadata,
+                inlinePrompt: runtime == .sdk
             )
         }
         do {
@@ -216,6 +238,7 @@ final class ReviewSessionController {
             // no engine for. Sampling once makes the strip gate, prompt format,
             // attribution, and launching agent the same value by construction.
             agentKind: reviewAgentKind,
+            agentRuntime: runtime,
             ticketTitle: prep.prTitle,
             provider: .github,
             lastReviewedHeadSha: prep.headRefOid,
@@ -231,13 +254,6 @@ final class ReviewSessionController {
             isPrimary: true
         )
 
-        let terminal = SessionTerminal(
-            sessionID: session.id,
-            name: session.agentKind.displayName,
-            cwd: prep.clonePath,
-            isManaged: true
-        )
-
         let prLink = SessionLink(
             sessionID: session.id,
             label: "PR #\(prNumber)",
@@ -245,23 +261,37 @@ final class ReviewSessionController {
             linkType: .pr
         )
 
-        // Backend dispatch — prepareTerminal returns the row with
-        // backend/tmuxBinding set and starts the surface or tmux window.
-        let preparedTerminal = self.owner.prepareTerminal(terminal, trackReadiness: true)
+        // A terminal review's agent runs in a managed tmux window. An SDK
+        // review's runs in its runner (crow#1635), so it gets no terminal:
+        // `launchSDKReview` below starts it.
+        var preparedTerminal: SessionTerminal?
+        if runtime == .terminal {
+            let terminal = SessionTerminal(
+                sessionID: session.id,
+                name: session.agentKind.displayName,
+                cwd: prep.clonePath,
+                isManaged: true
+            )
+            // Backend dispatch — prepareTerminal returns the row with
+            // backend/tmuxBinding set and starts the surface or tmux window.
+            preparedTerminal = self.owner.prepareTerminal(terminal, trackReadiness: true)
+        }
 
         // Add to state
         appState.sessions.append(session)
         appState.worktrees[session.id] = [worktree]
-        appState.terminals[session.id] = [preparedTerminal]
+        appState.terminals[session.id] = preparedTerminal.map { [$0] } ?? []
         appState.links[session.id] = [prLink]
-        appState.terminalReadiness[preparedTerminal.id] = .uninitialized
-        appState.autoLaunchTerminals.insert(preparedTerminal.id)
+        if let preparedTerminal {
+            appState.terminalReadiness[preparedTerminal.id] = .uninitialized
+            appState.autoLaunchTerminals.insert(preparedTerminal.id)
+        }
 
         // Persist
         store.mutate { data in
             data.sessions.append(session)
             data.worktrees.append(worktree)
-            data.terminals.append(preparedTerminal)
+            if let preparedTerminal { data.terminals.append(preparedTerminal) }
             data.links.append(prLink)
         }
 
@@ -270,7 +300,16 @@ final class ReviewSessionController {
             appState.selectedSessionID = session.id
         }
 
-        Self.logKickoff("create", "\(prURL) session \(session.id)")
+        Self.logKickoff("create", "\(prURL) session \(session.id) runtime \(runtime.rawValue)")
+        if runtime == .sdk {
+            // Not awaited: the runner coming up and taking the first message
+            // can take a while, and the kickoff serializer moves on. The
+            // terminal review's launch is just as asynchronous (it waits for
+            // the shell). A failure falls back to a terminal review.
+            let id = session.id
+            let prompt = prep.initialPrompt
+            Task { @MainActor [weak self] in await self?.launchSDKReview(sessionID: id, prompt: prompt) }
+        }
         // The daemon labels the PR. The review clone runs untrusted code, so
         // it is never handed this write. A missing label permission is logged
         // inside the service and does not fail the session we just created.
@@ -302,5 +341,8 @@ final class ReviewSessionController {
         let headBranch: String
         let headRefOid: String?
         let clonePath: String
+        /// The first message, as written to `.crow-review-prompt.md`. An SDK
+        /// review sends it to its runner (crow#1635).
+        var initialPrompt: String = ""
     }
 }

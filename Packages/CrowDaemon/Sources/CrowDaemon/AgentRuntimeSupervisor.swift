@@ -68,6 +68,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// `AppConfig.sdkRuntime.enabled`.
         var flagEnabled: @Sendable () async -> Bool
         var coderViewAutoPermissionMode: @Sendable () async -> Bool
+        /// `AppState.reviewAutoPermissionMode`: a review's first mode (#1635).
+        var reviewAutoPermissionMode: @Sendable () async -> Bool = { true }
         /// Whether an agent (not a shell) runs in the session's managed tmux panes.
         var terminalAgent: @Sendable (UUID) async -> TerminalAgent
         /// Hooks, gateway env and the launch gate in the worktree, as for a
@@ -75,6 +77,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var prepareLaunch: @Sendable (UUID) async -> String?
         /// The runner's environment (`AgentRuntimeEnvironment`).
         var environment: @Sendable (UUID) async -> [String: String]
+        /// Options the session's kind adds to `start`: a review's settings
+        /// sources and flag settings (`ReviewSDKLaunch`, #1635). Passed to
+        /// the runner as they are.
+        var startOptions: @Sendable (UUID) async -> [String: JSONValue] = { _ in [:] }
         /// Persist the SDK conversation id, as a SessionStart hook does.
         var recordConversationID: @Sendable (UUID, String) async -> Void
         var setPermissionMode: @Sendable (UUID, String) async -> Void
@@ -576,8 +582,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             throw AgentRuntimeError.refused(
                 "The SDK runtime runs Claude Code only; session \(session.name) uses \(session.agentKind.rawValue).")
         }
-        guard session.kind == .work else {
-            throw AgentRuntimeError.refused("SDK runtime supports work sessions only in this release.")
+        guard SDKRuntimeSettings.supportedKinds.contains(session.kind) else {
+            throw AgentRuntimeError.refused("SDK runtime supports work and review sessions only in this release.")
         }
         if session.status == .completed || session.status == .archived {
             throw AgentRuntimeError.refused("Session \(session.name) is \(session.status.rawValue).")
@@ -633,7 +639,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             mode = stored
         } else {
             mode = AgentRuntimePermissionMode.initial(
-                for: session.kind, coderViewAutoPermissionMode: await sessions.coderViewAutoPermissionMode())
+                for: session.kind, coderViewAutoPermissionMode: await sessions.coderViewAutoPermissionMode(),
+                reviewAutoPermissionMode: await sessions.reviewAutoPermissionMode())
             await sessions.setPermissionMode(id, mode)
         }
         let version = Self.bundleVersion(tools.bundle)
@@ -720,8 +727,19 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         if let effort = session.agentEffort, AgentComposerOptions.effortLevels.contains(effort) {
             options["effort"] = .string(effort)
         }
+        // A review's settings sources and flag settings (#1635). They never
+        // replace the fields above.
+        for (key, value) in await sessions.startOptions(id) where options[key] == nil { options[key] = value }
         do {
-            _ = try await command(id, "start", ["options": .object(options)], commandID: "start-\(record.runnerID)")
+            let reply = try await command(id, "start", ["options": .object(options)], commandID: "start-\(record.runnerID)")
+            // A runner that doesn't report the sources it applied is older
+            // than this crowd and would load the clone's config: never run a
+            // review on it.
+            if let sources = options["setting_sources"], reply["setting_sources"] != sources {
+                throw AgentRuntimeError.refused(
+                    "The SDK runtime bundle is older than crowd and can't keep a review's clone config out. "
+                        + "Rebuild it (make daemon) or reinstall Crow.")
+            }
         } catch {
             await stopRunner(slot, reason: "stopped")
             throw error

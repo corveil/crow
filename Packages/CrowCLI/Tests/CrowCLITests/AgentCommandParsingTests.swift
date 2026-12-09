@@ -208,9 +208,29 @@ import CrowCore
     #expect(message.contains("sdk"))
 }
 
-/// There is no `--review-runtime` (or job/manager) in this release.
+/// `--review-runtime` (crow#1635) sets the runtime new reviews get, alone or
+/// with `--work-runtime` in one `sdk_runtime_by_kind` object.
+@Test func agentsSetParsesTheReviewRuntime() throws {
+    for runtime in AgentRuntime.allCases {
+        let cmd = try AgentsSet.parse(["--review-runtime", runtime.rawValue])
+        try cmd.validate()
+        #expect(cmd.reviewRuntime == runtime)
+        #expect(cmd.sentParams() == [
+            "sdk_runtime_by_kind": .object(["review": .string(runtime.rawValue)])
+        ])
+    }
+    let both = try AgentsSet.parse(["--work-runtime", "terminal", "--review-runtime", "sdk"])
+    #expect(both.sentParams() == [
+        "sdk_runtime_by_kind": .object(["work": .string("terminal"), "review": .string("sdk")])
+    ])
+    let message = setParseMessage(["--review-runtime", "rocket"])
+    #expect(message.contains("--review-runtime"))
+    #expect(message.contains("terminal"))
+}
+
+/// There is no `--job-runtime` or `--manager-runtime` in this release.
 @Test func agentsSetHasNoRuntimeFlagForOtherRoles() {
-    for flag in ["--review-runtime", "--job-runtime", "--manager-runtime"] {
+    for flag in ["--job-runtime", "--manager-runtime"] {
         #expect(throws: (any Error).self, "\(flag)") { _ = try AgentsSet.parse([flag, "sdk"]) }
     }
 }

@@ -153,8 +153,10 @@ public struct AgentsSet: ParsableCommand {
 
         --sdk-runtime true|false is the global SDK runtime opt-in (experimental, \
         off by default). --work-runtime terminal|sdk is the runtime new coding \
-        sessions get while it is on. Only coding sessions can run on the SDK in \
-        this release. --sdk-continue-after-restart true|false decides whether, \
+        sessions get while it is on, and --review-runtime terminal|sdk the runtime \
+        new PR reviews get (a review on the SDK loads none of the pull request's \
+        own .claude/ config). Only coding sessions and reviews can run on the SDK \
+        in this release. --sdk-continue-after-restart true|false decides whether, \
         after an SDK session's runner exits mid-turn and Crow resumes the \
         conversation, Crow asks the agent to continue the cut turn (on by \
         default; at most 3 times in 5 minutes). Off, the session waits for your \
@@ -200,6 +202,11 @@ public struct AgentsSet: ParsableCommand {
     var workRuntime: AgentRuntime?
 
     @Option(
+        name: .customLong("review-runtime"),
+        help: "Runtime for new PR reviews while the SDK runtime flag is on")
+    var reviewRuntime: AgentRuntime?
+
+    @Option(
         name: .customLong("sdk-continue-after-restart"),
         help: "Continue an SDK session's turn after its runner exits mid-turn (true|false)")
     var sdkContinueAfterRestart: Bool?
@@ -240,11 +247,12 @@ public struct AgentsSet: ParsableCommand {
                         .joined(separator: ", ") + ".")
         }
         guard defaultAgent != nil || !overrides.isEmpty || !clear.isEmpty
-            || sdkRuntime != nil || workRuntime != nil || sdkContinueAfterRestart != nil
+            || sdkRuntime != nil || workRuntime != nil || reviewRuntime != nil || sdkContinueAfterRestart != nil
         else {
             throw ValidationError(
                 "Nothing to set — provide --default, one of --work/--review/--job/--manager, "
-                    + "--clear <role>, --sdk-runtime, --work-runtime or --sdk-continue-after-restart.")
+                    + "--clear <role>, --sdk-runtime, --work-runtime, --review-runtime or "
+                    + "--sdk-continue-after-restart.")
         }
         // A blank kind would reach the daemon as "" and come back as "'' is not an
         // available agent", which points at the wrong thing. Deliberately NOT
@@ -280,9 +288,10 @@ public struct AgentsSet: ParsableCommand {
                 SessionKind.allCases.filter(unique.contains).map { .string($0.rawValue) })
         }
         if let sdkRuntime { params["sdk_runtime_enabled"] = .bool(sdkRuntime) }
-        if let workRuntime {
-            params["sdk_runtime_by_kind"] = .object([SessionKind.work.rawValue: .string(workRuntime.rawValue)])
-        }
+        var runtimes: [String: JSONValue] = [:]
+        if let workRuntime { runtimes[SessionKind.work.rawValue] = .string(workRuntime.rawValue) }
+        if let reviewRuntime { runtimes[SessionKind.review.rawValue] = .string(reviewRuntime.rawValue) }
+        if !runtimes.isEmpty { params["sdk_runtime_by_kind"] = .object(runtimes) }
         if let sdkContinueAfterRestart { params["sdk_continue_after_restart"] = .bool(sdkContinueAfterRestart) }
         return params
     }

@@ -7,7 +7,8 @@ const { loadClientSource, WEB } = require('./load-client');
 // from the web. Runs the real client scripts under jsdom against a stubbed rpc:
 //   - the header pill reads Terminal or SDK, shows for Claude Code work
 //     sessions while the SDK runtime flag is on or the session already runs on
-//     the SDK, and never for reviews, Managers or other agents;
+//     the SDK, also for reviews (crow#1635), and never for Managers, jobs or
+//     other agents;
 //   - a click confirms, then calls set-runtime; the pill is busy meanwhile and
 //     the sessions, header and terminals refresh afterwards;
 //   - a mid-turn refusal offers "Switch anyway", which retries with force;
@@ -127,7 +128,11 @@ const switches = (calls) => calls.filter((c) => c.method === 'set-runtime');
     check('an SDK session reads SDK even with the flag off', pillLabel() === 'SDK');
     check('and is marked as the SDK runtime', pill().classList.contains('runtime-sdk'));
     setup({ flag: true, row: work({ kind: 'review' }) });
-    check('never on a review session', pill() === null);
+    check('a review session reads Terminal too (crow#1635)', pillLabel() === 'Terminal');
+    setup({ flag: false, row: work({ kind: 'review', agent_runtime: 'sdk' }) });
+    check('an SDK review reads SDK with the flag off', pillLabel() === 'SDK');
+    setup({ flag: true, row: work({ kind: 'review', agent_kind: 'codex' }) });
+    check('never on another agent\'s review', pill() === null);
     setup({ flag: true, row: work({ kind: 'manager', agent_kind: 'claude-code' }) });
     check('never on a Manager', pill() === null);
     setup({ flag: true, row: work({ kind: 'job' }) });
@@ -253,7 +258,8 @@ const switches = (calls) => calls.filter((c) => c.method === 'set-runtime');
       onTerminal.indexOf('Switch to SDK runtime') === onTerminal.indexOf('Switch agent…') + 1);
     check('an SDK session offers Switch to terminal runtime',
       labels(work({ agent_runtime: 'sdk' })).includes('Switch to terminal runtime'));
-    check('not for a review session', !labels(work({ kind: 'review' })).some((l) => /runtime/.test(l)));
+    check('a review session offers it too', labels(work({ kind: 'review' })).includes('Switch to SDK runtime'));
+    check('not for a job', !labels(work({ kind: 'job' })).some((l) => /runtime/.test(l)));
     T.uiConfig.sdkRuntimeEnabled = false;
     check('flag off: no switch to the SDK', !labels(work()).some((l) => /runtime/.test(l)));
     check('flag off: an SDK session can still come back',

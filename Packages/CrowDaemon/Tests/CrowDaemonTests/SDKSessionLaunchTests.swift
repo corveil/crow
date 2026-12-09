@@ -111,12 +111,69 @@ struct SDKSessionLaunchTests {
         #expect(h.stored.isEmpty)
     }
 
+    // MARK: - start-review --runtime (crow#1635)
+
+    /// The `start-review` / `batch-start-review` `runtime` param, checked
+    /// before anything is cloned: absent is the review default (resolved at
+    /// kickoff), a bad value is a param error, and an explicit `sdk` the review
+    /// can't run on is refused with the reason.
+    @Test("start-review's runtime param: absent, terminal, sdk, refused and bad values")
+    func reviewRuntimeParamIsCheckedFirst() async throws {
+        AgentRegistry.shared.register(ClaudeCodeAgent())
+        func param(_ value: JSONValue?, _ sdkRuntime: SDKRuntimeSettings?, reviewAgent: AgentKind = .claudeCode)
+            async throws -> AgentRuntime?
+        {
+            let service = await MainActor.run { () -> SessionService in
+                let appState = AppState()
+                appState.agentsByKind = [SessionKind.review.rawValue: reviewAgent]
+                return SessionService(store: JSONStore.temporary(), appState: appState)
+            }
+            var params: [String: JSONValue] = ["url": .string("https://github.com/acme/widgets/pull/7")]
+            if let value { params["runtime"] = value }
+            return try await reviewRuntimeParam(params, sessionService: service, devRoot: try devRoot(sdkRuntime))
+        }
+        let on = SDKRuntimeSettings(enabled: true)
+        #expect(try await param(nil, on) == nil)
+        #expect(try await param(.null, on) == nil)
+        #expect(try await param(.string("terminal"), nil) == .terminal)
+        #expect(try await param(.string("sdk"), on) == .sdk)
+
+        /// The refusal's code and message, or nil when it was accepted.
+        func refusal(_ value: JSONValue, _ sdkRuntime: SDKRuntimeSettings?, reviewAgent: AgentKind = .claudeCode)
+            async -> (code: Int, message: String)?
+        {
+            do {
+                _ = try await param(value, sdkRuntime, reviewAgent: reviewAgent)
+                return nil
+            } catch let error as DaemonRPCError {
+                return (error.rpcErrorCode, error.localizedDescription)
+            } catch {
+                return (0, "unexpected \(error)")
+            }
+        }
+        let off = await refusal(.string("sdk"), SDKRuntimeSettings(enabled: false))
+        #expect(off?.code == RPCErrorCode.applicationError)
+        #expect(off?.message == "The SDK runtime is off: crow agents set --sdk-runtime true")
+        let codex = await refusal(.string("sdk"), on, reviewAgent: AgentKind(rawValue: "codex"))
+        #expect(codex?.code == RPCErrorCode.applicationError)
+        #expect(codex?.message.hasPrefix("The SDK runtime runs Claude Code only") == true)
+        for bad: JSONValue in [.string("tmux"), .string(""), .bool(true)] {
+            let refused = await refusal(bad, on)
+            #expect(refused?.code == RPCErrorCode.invalidParams, "\(bad)")
+            #expect(refused?.message == "runtime must be terminal or sdk")
+        }
+    }
+
     @Test("an explicit sdk is refused for a kind other than work; a bad runtime is a param error")
     func refusedKindAndBadValue() async throws {
         let h = try await harness(Self.on)
         let manager = await h.create(["runtime": .string("sdk"), "kind": .string("manager")])
         #expect(manager.error?.code == RPCErrorCode.invalidParams)
-        #expect(manager.error?.message.contains("work sessions only") == true)
+        #expect(manager.error?.message.contains("work and review sessions only") == true)
+        // A review comes from its pull request (crow#1635).
+        let review = await h.create(["runtime": .string("sdk"), "kind": .string("review")])
+        #expect(review.error?.code == RPCErrorCode.invalidParams)
+        #expect(review.error?.message.contains("crow start-review --url <pr-url> --runtime sdk") == true)
         for bad: JSONValue in [.string("tmux"), .string(""), .bool(true)] {
             let response = await h.create(["runtime": bad])
             #expect(response.error?.code == RPCErrorCode.invalidParams)

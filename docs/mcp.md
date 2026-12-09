@@ -448,6 +448,7 @@ would run as a command.
 | Argument | |
 | --- | --- |
 | `url` | Required. A GitHub pull request: `https://github.com/<owner>/<repo>/pull/<n>`. |
+| `runtime` | Optional. `terminal` or `sdk`: where the review agent runs. Omitted, the operator's default for reviews applies (`crow agents set --review-runtime`). `sdk` needs the SDK runtime on and Claude Code as the review agent, and loads none of the pull request's own `.claude/` config ([SDK runtime: Reviews](agent-runtime.md#reviews)). |
 
 It clones the pull request and starts a review session, like `crow start-review`, and
 returns `{session_id, url}`. If a review of that pull request is already open, it

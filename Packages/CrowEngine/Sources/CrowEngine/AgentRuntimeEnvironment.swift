@@ -19,10 +19,17 @@ import Foundation
 ///   `CLAUDE_CODE_AUTO_MODE_SERVER=1` are set when the session's gateway
 ///   resolves, and removed otherwise.
 ///
-/// **Header values never enter this environment.** They carry the gateway key;
-/// Claude Code reads them from the worktree's `.claude/settings.local.json`
-/// `env` block (`ClaudeHookConfigWriter.writeGatewayEnv`), exactly as for a
-/// terminal session. Nothing here logs a value; callers must not either.
+/// **Header values don't enter a work session's environment.** They carry the
+/// gateway key; Claude Code reads them from the worktree's
+/// `.claude/settings.local.json` `env` block
+/// (`ClaudeHookConfigWriter.writeGatewayEnv`), exactly as for a terminal
+/// session. Nothing here logs a value; callers must not either.
+///
+/// A review's runner (crow#1635) is the exception: it loads no settings from
+/// its clone, which is the PR head, so that file is never read.
+/// ``applyReviewGateway(_:resolved:toolEnvScriptPath:)`` puts the resolved
+/// headers in its environment instead, with `CLAUDE_ENV_FILE` so the commands
+/// the agent runs don't inherit them, as a terminal session's don't.
 ///
 /// Only the terminal launch writes that file today, while the base URL here
 /// comes from live config. So if the gateway changes after a session's last
@@ -153,6 +160,45 @@ public enum AgentRuntimeEnvironment {
         guard kind != .manager else { return ClaudeAccounts.account(for: nil, in: accounts) }
         let workspace = match?.workspaceID.flatMap { id in workspaces.first { $0.id == id } }
         return ClaudeAccounts.account(for: workspace, in: accounts)
+    }
+
+    // MARK: - A review runner's gateway (crow#1635)
+
+    /// A review runner's gateway variables, from its resolved gateway (the
+    /// headers need `op read`, so `workspaceGatewayResolved` resolves them, on
+    /// the launch path only). With one: `ANTHROPIC_BASE_URL`,
+    /// `ANTHROPIC_CUSTOM_HEADERS`, `CLAUDE_CODE_AUTO_MODE_SERVER=1` and
+    /// `CLAUDE_ENV_FILE` (the tool env script, which unsets the headers ahead
+    /// of each Bash tool command, CROW-1484). Without one, all four are
+    /// removed. This is the `env` block `writeGatewayEnv` gives a terminal
+    /// review in its clone's `settings.local.json`, moved out of the clone:
+    /// the key stays out of the runner's start options, Claude Code's command
+    /// line and every log.
+    ///
+    /// Fails open like `writeGatewayEnv`: when the script can't be written,
+    /// `CLAUDE_ENV_FILE` is left out and Bash tool commands inherit the
+    /// headers, as before CROW-1484.
+    public static func applyReviewGateway(
+        _ env: inout [String: String], resolved: GatewayResolver.Resolved?, toolEnvScriptPath: String,
+        ensureScript: (String) -> Bool = ClaudeToolEnvScript.ensure(at:)
+    ) {
+        let auto = autoModeServer
+        guard let resolved else {
+            for key in gatewayVariables { env[key] = nil }
+            if let file = env[ClaudeToolEnvScript.envKey], ClaudeToolEnvScript.isCrowScript(file) {
+                env[ClaudeToolEnvScript.envKey] = nil
+            }
+            return
+        }
+        env[baseURLKey] = resolved.baseURL
+        env[customHeadersKey] = resolved.customHeaders
+        env[auto.key] = auto.value
+        if ensureScript(toolEnvScriptPath) {
+            env[ClaudeToolEnvScript.envKey] = toolEnvScriptPath
+        } else {
+            CrowLog.info("[AgentRuntimeEnvironment] Could not write the tool env script at \(toolEnvScriptPath); "
+                + "a review's Bash tool commands will inherit ANTHROPIC_CUSTOM_HEADERS")
+        }
     }
 
     // MARK: - The Claude process environment (crow#1616)

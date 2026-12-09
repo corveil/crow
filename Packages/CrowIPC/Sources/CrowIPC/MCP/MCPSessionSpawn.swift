@@ -185,7 +185,10 @@ extension MCPToolCatalog {
             /files suffix is dropped. Rate limited to 3 starts an hour per grant, \
             shared with create_manager, start_work, explore_todo and ticket_todo. \
             Returns the review's session_id; if a review of that pull request is \
-            already open, that session's id.
+            already open, that session's id. runtime picks where the review agent \
+            runs: terminal (a tmux pane) or sdk (Crow's SDK runtime, which loads \
+            none of the pull request's own .claude/ config); omitted, the \
+            operator's default for reviews applies.
             """,
         inputSchema: .object([
             "type": .string("object"),
@@ -194,6 +197,12 @@ extension MCPToolCatalog {
                     "type": .string("string"),
                     "maxLength": .int(MCPSpawnURL.maxInputLength),
                     "description": .string("The pull request URL, such as https://github.com/acme/widgets/pull/7."),
+                ]),
+                "runtime": .object([
+                    "type": .string("string"),
+                    "enum": .array([.string("terminal"), .string("sdk")]),
+                    "description": .string(
+                        "terminal or sdk. sdk needs the SDK runtime turned on and Claude Code as the review agent."),
                 ]),
             ]),
             "required": .array([.string("url")]),
@@ -213,10 +222,18 @@ extension MCPToolCatalog {
         _ arguments: [String: JSONValue], caller: MCPCaller
     ) throws -> [String: JSONValue] {
         let url = try spawnURL(arguments, expecting: .pullRequest)
-        return [
+        var params: [String: JSONValue] = [
             "url": .string(url.canonical),
             MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: caller, tool: "start_review").json,
         ]
+        // crow#1635. Only the two values pass; the daemon checks an `sdk`
+        // against the flag and the review agent.
+        switch arguments["runtime"] {
+        case nil, .null?: break
+        case .string(let raw)? where raw == "terminal" || raw == "sdk": params["runtime"] = .string(raw)
+        default: throw MCPToolInputError("runtime must be terminal or sdk")
+        }
+        return params
     }
 
     static let exploreTodo = MCPTool(

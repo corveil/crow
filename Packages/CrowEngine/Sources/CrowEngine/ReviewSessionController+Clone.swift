@@ -29,7 +29,8 @@ extension ReviewSessionController {
         reviewAgentKind: AgentKind,
         reviewBlocking: [ReviewSeverity] = ReviewSeverity.defaultBlocking,
         reviewInstructions: String? = nil,
-        prMetadata: PRMetadata
+        prMetadata: PRMetadata,
+        inlinePrompt: Bool = false
     ) async throws -> ReviewClonePrep {
         let prTitle = prMetadata.title
         let headBranch = prMetadata.headRefName
@@ -260,7 +261,9 @@ extension ReviewSessionController {
         // substitution will yield an empty string and the agent will idle if
         // the file isn't there.
         let promptPath = (clonePath as NSString).appendingPathComponent(".crow-review-prompt.md")
-        let reviewPrompt = Self.buildReviewPrompt(prURL: prURL, prTitle: prTitle, repoSlug: repoSlug, prNumber: prNumber, agentKind: reviewAgentKind, skillBody: policySkillBody, reviewInstructions: reviewInstructions)
+        // An SDK review (crow#1635) gets the skill inlined even on Claude: its
+        // runner loads no project skills, so `/crow-review-pr` wouldn't resolve.
+        let reviewPrompt = Self.buildReviewPrompt(prURL: prURL, prTitle: prTitle, repoSlug: repoSlug, prNumber: prNumber, agentKind: reviewAgentKind, skillBody: policySkillBody, reviewInstructions: reviewInstructions, inlineSkill: inlinePrompt)
         try reviewPrompt.write(toFile: promptPath, atomically: true, encoding: .utf8)
         guard fm.fileExists(atPath: promptPath) else {
             throw NSError(
@@ -303,22 +306,36 @@ extension ReviewSessionController {
         // paths (`launchAgent`/handoff) do NOT re-run this write: there a restored
         // hostile `settings.json` is removed and left absent, which is safe — Grok
         // just falls back to no compat settings.
-        let cloneSettingsDir = (clonePath as NSString).appendingPathComponent(".claude")
-        let settingsPath = (cloneSettingsDir as NSString).appendingPathComponent("settings.json")
-        removeReviewCloneConfig(settingsPath, label: ".claude/settings.json", clonePath: clonePath)
-        let settingsContent = Scaffolder.bundledSettings()
-        do {
-            try fm.createDirectory(atPath: cloneSettingsDir, withIntermediateDirectories: true)
-            try settingsContent.write(toFile: settingsPath, atomically: true, encoding: .utf8)
-        } catch {
-            CrowLog.error("[SessionService] Failed to write bundled .claude/settings.json to review clone \(clonePath): \(error.localizedDescription) (any committed file was already removed — fail-closed)")
-        }
+        writeBundledReviewSettings(clonePath: clonePath)
 
         return ReviewClonePrep(
             prTitle: prTitle,
             headBranch: headBranch,
             headRefOid: headRefOid,
-            clonePath: clonePath
+            clonePath: clonePath,
+            initialPrompt: reviewPrompt
         )
+    }
+
+    /// Remove the clone's `.claude/settings.json`, then write Crow's bundled
+    /// one. **Fail closed**: the remove comes first, so a failed write leaves
+    /// no file rather than the PR author's. Returns whether the bundled file
+    /// is in place. Used at clone creation and when an SDK review moves to a
+    /// terminal (crow#1635).
+    @discardableResult
+    nonisolated static func writeBundledReviewSettings(
+        clonePath: String, content: String = Scaffolder.bundledSettings()
+    ) -> Bool {
+        let cloneSettingsDir = (clonePath as NSString).appendingPathComponent(".claude")
+        let settingsPath = (cloneSettingsDir as NSString).appendingPathComponent("settings.json")
+        removeReviewCloneConfig(settingsPath, label: ".claude/settings.json", clonePath: clonePath)
+        do {
+            try FileManager.default.createDirectory(atPath: cloneSettingsDir, withIntermediateDirectories: true)
+            try content.write(toFile: settingsPath, atomically: true, encoding: .utf8)
+            return true
+        } catch {
+            CrowLog.error("[SessionService] Failed to write bundled .claude/settings.json to review clone \(clonePath): \(error.localizedDescription) (any committed file was already removed — fail-closed)")
+            return false
+        }
     }
 }

@@ -88,6 +88,7 @@ function load() {
 
 const toggle = (doc) => doc.querySelector('.settings-body input.st-sdk-runtime-toggle');
 const workSelect = (doc) => doc.querySelector('.settings-body select.st-sdk-runtime-work');
+const reviewSelect = (doc) => doc.querySelector('.settings-body select.st-sdk-runtime-review');
 
 (async () => {
   console.log('loadUIConfig sets uiConfig.sdkRuntimeEnabled:');
@@ -158,17 +159,32 @@ const workSelect = (doc) => doc.querySelector('.settings-body select.st-sdk-runt
     check('in the Agent group', !!t && before(t.closest('.st-field')) === 'Agent'
       && before(s.closest('.st-field')) === 'Agent');
 
+    // crow#1635: reviews get their own select, right after the coding one.
+    const r = reviewSelect(doc);
+    check('the reviews select renders', !!r);
+    check('labelled for reviews', !!r && r.closest('.st-field').textContent.includes('New reviews run in'));
+    check('its help names the CLI flag',
+      !!r && r.closest('.st-field').textContent.includes('crow agents set --review-runtime'));
+    check('right after the coding select',
+      !!r && s.closest('.st-field').nextElementSibling === r.closest('.st-field'));
+    check('reviews: Terminal when nothing is stored, disabled while off',
+      !!r && r.value === 'terminal' && r.disabled === true);
+
     t.checked = true;
     t.onchange();
     check('turning the toggle on enables the select', s.disabled === false);
+    check('and the reviews select', r.disabled === false);
     s.value = 'sdk';
     s.onchange();
+    r.value = 'sdk';
+    r.onchange();
     doc.querySelector('.settings-foot .action-primary').click();
     await new Promise((r) => setImmediate(r));
     const saved = state.saved[state.saved.length - 1];
     check('Save sends sdkRuntime through set-config',
       !!saved && saved.sdkRuntime && saved.sdkRuntime.enabled === true
         && saved.sdkRuntime.byKind && saved.sdkRuntime.byKind.work === 'sdk');
+    check('with the review runtime', !!saved && saved.sdkRuntime.byKind.review === 'sdk');
   }
 
   console.log('\nAn open Settings modal follows a CLI write:');
@@ -176,16 +192,21 @@ const workSelect = (doc) => doc.querySelector('.settings-body select.st-sdk-runt
     const { T, doc, state } = load();
     state.config = { sdkRuntime: { enabled: false, byKind: {} } };
     await T.openSettings('general');
-    // `crow agents set --sdk-runtime true --work-runtime sdk`, then the poll's push.
-    state.config = { sdkRuntime: { enabled: true, byKind: { work: 'sdk' } } };
+    // `crow agents set --sdk-runtime true --work-runtime sdk --review-runtime sdk`,
+    // then the poll's push.
+    state.config = { sdkRuntime: { enabled: true, byKind: { work: 'sdk', review: 'sdk' } } };
     await T.notify({ event: 'configReloaded', key: 'config', title: '', body: '' });
     check('the toggle turns on without a reopen', toggle(doc).checked === true);
     check('the select shows Agent SDK and is enabled',
       workSelect(doc).value === 'sdk' && workSelect(doc).disabled === false);
+    check('so does the reviews select',
+      reviewSelect(doc).value === 'sdk' && reviewSelect(doc).disabled === false);
     // `crow agents set --sdk-runtime false`.
     state.config = { sdkRuntime: { enabled: false, byKind: { work: 'sdk' } } };
     await T.notify({ event: 'configReloaded', key: 'config', title: '', body: '' });
-    check('and off again', toggle(doc).checked === false && workSelect(doc).disabled === true);
+    check('and off again', toggle(doc).checked === false && workSelect(doc).disabled === true
+      && reviewSelect(doc).disabled === true);
+    check('a review runtime the CLI dropped reads Terminal', reviewSelect(doc).value === 'terminal');
     check('Save stays disabled: a CLI write is not an unsaved edit',
       doc.querySelector('.settings-foot .action-primary').disabled === true);
 

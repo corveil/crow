@@ -420,23 +420,24 @@ struct AgentsRPCSupportTests {
     }
 
     /// `effective` is `terminal` for every kind while the flag is off, whatever is
-    /// stored; once on, `work` follows `by_kind`. A hand-edited `review: sdk` is
-    /// echoed in `by_kind` but resolves to `terminal`: review isn't supported yet,
-    /// and that difference is the tell.
+    /// stored; once on, `work` and `review` (crow#1635) follow `by_kind`. A
+    /// hand-edited `job: sdk` is echoed in `by_kind` but resolves to `terminal`:
+    /// jobs aren't supported yet, and that difference is the tell.
     @Test func agentsJSONSDKRuntimeEffectiveFollowsTheFlag() {
         var config = AppConfig()
-        config.sdkRuntime = SDKRuntimeSettings(enabled: false, byKind: ["work": .sdk, "review": .sdk])
+        config.sdkRuntime = SDKRuntimeSettings(enabled: false, byKind: ["work": .sdk, "review": .sdk, "job": .sdk])
         var block = AgentsRPC.agentsJSON(config, available: available).objectValue?["sdk_runtime"]?.objectValue
         #expect(block?["enabled"] == .bool(false))
-        #expect(block?["by_kind"] == .object(["work": .string("sdk"), "review": .string("sdk")]))
+        #expect(block?["by_kind"] == .object(["work": .string("sdk"), "review": .string("sdk"), "job": .string("sdk")]))
         #expect(block?["effective"]?.objectValue?["work"] == .string("terminal"))
+        #expect(block?["effective"]?.objectValue?["review"] == .string("terminal"))
 
         config.sdkRuntime.enabled = true
         block = AgentsRPC.agentsJSON(config, available: available).objectValue?["sdk_runtime"]?.objectValue
         #expect(block?["enabled"] == .bool(true))
         #expect(block?["effective"] == .object([
             "work": .string("sdk"),
-            "review": .string("terminal"),
+            "review": .string("sdk"),
             "job": .string("terminal"),
             "manager": .string("terminal"),
         ]))
@@ -516,17 +517,26 @@ struct AgentsRPCSupportTests {
         }
     }
 
-    /// v1 is work-only. Review, job and Manager are real roles, so they get the
+    /// Reviews run on the SDK too (#1635).
+    @Test func decodeSDKRuntimeByKindAcceptsReviewForBothRuntimes() throws {
+        for runtime in AgentRuntime.allCases {
+            let decoded = try AgentsRPC.decodeSDKRuntimeByKind(
+                ["sdk_runtime_by_kind": .object(["review": .string(runtime.rawValue)])])
+            #expect(decoded == [.review: runtime])
+        }
+    }
+
+    /// Work and review only. Job and Manager are real roles, so they get the
     /// "not in this release" message rather than "not a session role".
-    @Test func decodeSDKRuntimeByKindRejectsEveryRoleButWork() {
-        for role in SessionKind.allCases where role != .work {
+    @Test func decodeSDKRuntimeByKindRejectsEveryRoleButWorkAndReview() {
+        for role in SessionKind.allCases where role != .work && role != .review {
             do {
                 _ = try AgentsRPC.decodeSDKRuntimeByKind(
                     ["sdk_runtime_by_kind": .object([role.rawValue: .string("sdk")])])
                 Issue.record("\(role.rawValue) should be rejected")
             } catch {
                 let message = String(describing: error)
-                #expect(message.contains("SDK runtime supports work sessions only in this release"))
+                #expect(message.contains("SDK runtime supports work and review sessions only in this release"))
                 #expect(message.contains(role.rawValue))
             }
         }

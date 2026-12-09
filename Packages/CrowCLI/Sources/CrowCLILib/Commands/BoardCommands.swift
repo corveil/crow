@@ -167,10 +167,21 @@ public struct BatchExploreIssues: ParsableCommand {
 public struct StartReview: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "start-review",
-        abstract: "Start a review session for a pull request"
+        abstract: "Start a review session for a pull request",
+        discussion: """
+        --runtime picks where the review agent runs: terminal (a tmux pane) or sdk \
+        (Crow's SDK runtime, whose agent loads none of the pull request's own \
+        .claude/ config, CLAUDE.md or .mcp.json). Without it, the review gets the \
+        runtime set for reviews (crow agents set --review-runtime). sdk needs the \
+        SDK runtime on (crow agents set --sdk-runtime true) and Claude Code as the \
+        review agent; otherwise it is refused and nothing is cloned.
+        """
     )
 
     @Option(name: .long, help: "Pull request URL") var url: String
+
+    @Option(name: .long, help: "How the review agent runs: terminal or sdk. Defaults to the runtime set for reviews.")
+    var runtime: String?
 
     public init() {}
 
@@ -187,12 +198,22 @@ public struct StartReview: ParsableCommand {
         guard !trimmedURL.isEmpty else {
             throw ValidationError("--url must not be blank.")
         }
+        if let runtime, !["terminal", "sdk"].contains(runtime) {
+            throw ValidationError("runtime must be one of: terminal, sdk")
+        }
+    }
+
+    /// The `start-review` payload. Split out so the wire shape is assertable
+    /// without a socket.
+    func sentParams() -> [String: JSONValue] {
+        var params: [String: JSONValue] = ["url": .string(trimmedURL)]
+        if let runtime { params["runtime"] = .string(runtime) }
+        return params
     }
 
     public func run() throws {
         // Cloning a repo can run well past the default 30s (cf. `crow job run`).
-        let result = try rpc("start-review", params: ["url": .string(trimmedURL)],
-                             timeoutSeconds: 120)
+        let result = try rpc("start-review", params: sentParams(), timeoutSeconds: 120)
         printJSON(result)
     }
 }

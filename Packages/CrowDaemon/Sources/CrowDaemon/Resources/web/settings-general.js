@@ -126,15 +126,16 @@
   // ---- SDK runtime flag (#1614) --------------------------------------------
   //
   // Two layers: the global opt-in (sdkRuntime.enabled), then the runtime new
-  // coding sessions get while it is on (sdkRuntime.byKind.work). Lives in the
-  // Agent group, apart from the Chat view, which only changes how a terminal
-  // session's transcript is shown. Saved with the rest of the config through
-  // set-config; `crow agents set --sdk-runtime / --work-runtime` writes the same
-  // fields.
+  // coding sessions and new reviews get while it is on (sdkRuntime.byKind.work
+  // and .review, crow#1635). Lives in the Agent group, apart from the Chat
+  // view, which only changes how a terminal session's transcript is shown.
+  // Saved with the rest of the config through set-config; `crow agents set
+  // --sdk-runtime / --work-runtime / --review-runtime` writes the same fields.
 
   // The rendered controls, so syncSdkRuntime can update them in place.
   let sdkToggle = null;
   let sdkWorkSelect = null;
+  let sdkReviewSelect = null;
 
   // A config block as Swift might send it, or as a hand edit left it, reduced to
   // the two values the controls show. Anything unexpected reads as off/terminal.
@@ -152,19 +153,27 @@
       'Off by default. While off, every session runs its agent in a terminal. Turn it on to pick a runtime per session kind below. Separate from the Chat view. CLI: crow agents set --sdk-runtime true|false.');
     const select = S.selectField('New coding sessions run in', rt.byKind, 'work', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new coding sessions while the toggle above is on. Reviews, scheduled jobs and the Manager run in a terminal for now. CLI: crow agents set --work-runtime terminal|sdk.' });
+    ], { help: 'Applies to new coding sessions while the toggle above is on. Scheduled jobs and the Manager run in a terminal for now. CLI: crow agents set --work-runtime terminal|sdk.' });
+    const reviewSelect = S.selectField('New reviews run in', rt.byKind, 'review', [
+      ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
+    ], { help: 'Applies to new PR reviews by Claude Code while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own .claude/ settings, CLAUDE.md or .mcp.json. CLI: crow agents set --review-runtime terminal|sdk.' });
     sdkToggle = toggle.querySelector('input');
     sdkWorkSelect = select.querySelector('select');
+    sdkReviewSelect = reviewSelect.querySelector('select');
     sdkToggle.classList.add('st-sdk-runtime-toggle');
     sdkWorkSelect.classList.add('st-sdk-runtime-work');
-    // An absent byKind.work means Terminal; show it as such.
+    sdkReviewSelect.classList.add('st-sdk-runtime-review');
+    // An absent byKind entry means Terminal; show it as such.
     sdkWorkSelect.value = rt.byKind.work === 'sdk' ? 'sdk' : 'terminal';
+    sdkReviewSelect.value = rt.byKind.review === 'sdk' ? 'sdk' : 'terminal';
     sdkWorkSelect.disabled = !rt.enabled;
+    sdkReviewSelect.disabled = !rt.enabled;
     const onToggle = sdkToggle.onchange;
-    const sel = sdkWorkSelect;
-    sdkToggle.onchange = () => { onToggle(); sel.disabled = !rt.enabled; };
+    const selects = [sdkWorkSelect, sdkReviewSelect];
+    sdkToggle.onchange = () => { onToggle(); for (const sel of selects) sel.disabled = !rt.enabled; };
     body.appendChild(toggle);
     body.appendChild(select);
+    body.appendChild(reviewSelect);
   }
 
   // Called by loadUIConfig (rpc.js) on every config load, including the
@@ -190,6 +199,10 @@
     if (sdkWorkSelect && sdkWorkSelect.isConnected) {
       sdkWorkSelect.value = rt.byKind.work === 'sdk' ? 'sdk' : 'terminal';
       sdkWorkSelect.disabled = !rt.enabled;
+    }
+    if (sdkReviewSelect && sdkReviewSelect.isConnected) {
+      sdkReviewSelect.value = rt.byKind.review === 'sdk' ? 'sdk' : 'terminal';
+      sdkReviewSelect.disabled = !rt.enabled;
     }
   };
 

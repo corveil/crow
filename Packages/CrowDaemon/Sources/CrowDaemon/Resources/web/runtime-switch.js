@@ -16,10 +16,11 @@ function runtimeLabel(runtime) {
   return runtime === 'sdk' ? 'SDK' : 'Terminal';
 }
 
-// Claude Code work sessions only. The pill shows while the SDK runtime flag is
-// on, or for a session already on the SDK, so it can always come back.
+// Claude Code work and review sessions only (reviews: crow#1635). The pill
+// shows while the SDK runtime flag is on, or for a session already on the SDK,
+// so it can always come back.
 function runtimeSwitchOffered(s) {
-  if (!s || s.kind !== 'work') return false;
+  if (!s || (s.kind !== 'work' && s.kind !== 'review')) return false;
   if (s.agent_kind && s.agent_kind !== 'claude-code') return false;
   if (sessionRuntime(s) === 'sdk') return true;
   return typeof uiConfig !== 'undefined' && !!uiConfig && uiConfig.sdkRuntimeEnabled === true;

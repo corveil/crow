@@ -24,6 +24,7 @@ extension AgentRuntimeSupervisor.Sessions {
                 return ConfigStore.loadConfig(devRoot: root)?.sdkRuntime.enabled ?? false
             },
             coderViewAutoPermissionMode: { await MainActor.run { appState.coderViewAutoPermissionMode } },
+            reviewAutoPermissionMode: { await MainActor.run { appState.reviewAutoPermissionMode } },
             terminalAgent: { id in
                 let managed = await MainActor.run { (appState.terminals[id] ?? []).filter(\.isManaged).map(\.id) }
                 guard !managed.isEmpty else { return .none }
@@ -47,9 +48,16 @@ extension AgentRuntimeSupervisor.Sessions {
                     guard let session = appState.sessions.first(where: { $0.id == id }) else {
                         return ShellEnvironment.shared.env
                     }
-                    return AgentRuntimeEnvironment.build(
+                    var env = AgentRuntimeEnvironment.build(
                         session: session, sessionService: sessionService, telemetryPort: telemetryPort)
+                    // A review's runner reads no settings from its clone, so
+                    // its gateway headers come in here (#1635).
+                    sessionService?.applyReviewRunnerGateway(&env, sessionID: id)
+                    return env
                 }
+            },
+            startOptions: { id in
+                await MainActor.run { sessionService?.agentRuntimeStartOptions(sessionID: id) ?? [:] }
             },
             recordConversationID: { id, conversation in
                 // The same write a SessionStart hook makes (`hook-event`).

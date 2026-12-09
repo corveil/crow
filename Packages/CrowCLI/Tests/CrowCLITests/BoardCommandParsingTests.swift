@@ -113,6 +113,18 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
     }
 }
 
+/// `--runtime` (crow#1635): `terminal` or `sdk` goes on the wire; omitted,
+/// nothing is sent and the daemon uses the review default.
+@Test func startReviewSendsTheRuntime() throws {
+    let plain = try StartReview.parse(["--url", prURL])
+    #expect(plain.sentParams() == ["url": .string(prURL)])
+    for runtime in ["terminal", "sdk"] {
+        let cmd = try StartReview.parse(["--url", prURL, "--runtime", runtime])
+        #expect(cmd.sentParams() == ["url": .string(prURL), "runtime": .string(runtime)])
+    }
+    #expect(throws: (any Error).self) { _ = try StartReview.parse(["--url", prURL, "--runtime", "tmux"]) }
+}
+
 @Test func startReviewTrimsSurroundingWhitespaceBeforeSending() throws {
     // Validation only checked emptiness on the trimmed value, so an untrimmed
     // `--url` could reach `git clone` with padding. Trim what goes on the wire,

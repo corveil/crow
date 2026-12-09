@@ -73,8 +73,11 @@ func makeSessionHandlers(
             // AppKit-locked and out of scope for M0.
             let kindStr = params["kind"]?.stringValue
             if requestedRuntime == .sdk, let kindStr, let kind = SessionKind(rawValue: kindStr), kind != .work {
-                throw DaemonRPCError.invalidParams(
-                    SDKRuntimeSettings.Refusal.unsupportedKind(kind).localizedDescription)
+                // A review runs on the SDK, but it starts from a pull request
+                // (crow#1635), not from `new-session`.
+                throw DaemonRPCError.invalidParams(kind == .review
+                    ? "A review starts on the SDK runtime from its pull request: crow start-review --url <pr-url> --runtime sdk"
+                    : SDKRuntimeSettings.Refusal.unsupportedKind(kind).localizedDescription)
             }
             guard kindStr == nil || kindStr == "work" else {
                 throw DaemonRPCError.invalidParams(
