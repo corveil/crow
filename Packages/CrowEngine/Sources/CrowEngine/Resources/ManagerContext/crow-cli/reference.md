@@ -6,7 +6,8 @@ The `crow` CLI communicates with the Crow app via Unix socket at `~/.local/share
 
 ## Session Commands
 ```
-crow new-session --name "feature-name"          → {"session_id":"<uuid>","name":"..."}
+crow new-session --name "feature-name" [--runtime terminal|sdk] → {"session_id":"<uuid>","name":"...","agent_kind":"...","agent_runtime":"terminal|sdk"}
+crow start-agent --session <uuid> [--prompt-file <path>|- | --prompt "..."] → {"session_id":"...","agent_runtime":"sdk","conversation_id":"..."|null}  start an SDK session's agent with its first prompt
 crow rename-session --session <uuid> "new-name" → {"session_id":"...","name":"..."}
 crow select-session --session <uuid>            → {"session_id":"..."}
 crow list-sessions                              → {"sessions":[...]}
@@ -20,6 +21,10 @@ crow handoff-agent --session <uuid> --agent cursor [--note "..."] → {"session_
 crow delete-session --session <uuid>            → {"deleted":true}
 crow reorder-manager --session <uuid> (--before <uuid> | --after <uuid>) → {"session_id":"...","order":["..."]}
 ```
+
+`--runtime` picks how the agent runs. Without it, a work session is `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true --work-runtime sdk`) and its agent is `claude-code`, else `terminal`. An explicit `--runtime sdk` is refused (no session created) when the flag is off, the agent isn't Claude Code, or the kind isn't `work`. Creating a session starts nothing; `setup.sh` starts the agent (`--runtime sdk` there runs `start-agent`).
+
+`start-agent` runs an SDK session's agent in its primary worktree, in `plan` mode (`auto` with `coderViewAutoPermissionMode`), and sends the prompt as the first message; a session with a conversation resumes it by id. The CLI reads `--prompt-file`. Refused for a terminal session, a session with no worktree, or one whose agent is already running. Fails after 60 s, naming the step that didn't finish; running it again finishes a launch that failed between its steps (the runner up without its first message), sending the prompt once. `conversation_id` is null for a new conversation until Claude Code reports it.
 
 ## Session Lifecycle
 
