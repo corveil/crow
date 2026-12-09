@@ -91,7 +91,8 @@ function clearPageDataOnExpiry() {
   if (typeof stopChatSpeech === 'function') stopChatSpeech();
   if (typeof cancelChatFollow === 'function') cancelChatFollow(); // #1507
   if (typeof chatState !== 'undefined') chatState = null;
-  ['sidebar', 'board', 'detail-header', 'detail-artifacts', 'detail-recordings', 'tabbar', 'chat-view']
+  if (typeof leaveAgentView === 'function') leaveAgentView(); // crow#1626
+  ['sidebar', 'board', 'detail-header', 'detail-artifacts', 'detail-recordings', 'tabbar', 'chat-view', 'agent-view']
     .forEach((id) => { const n = document.getElementById(id); if (n) n.textContent = ''; });
 }
 function restoreSidebarCache() {
@@ -353,6 +354,9 @@ async function refreshSessions() {
     }
     renderSidebar();
     if (changed && selectedBoard === 'grid') renderBoard();
+    // The open SDK session's status line, and its view when a runtime switch
+    // flipped it (agent-view.js, crow#1626).
+    if (typeof onAgentViewSessions === 'function') onAgentViewSessions();
     if (selectedId) {
       const open = sessions.find((x) => x.id === selectedId);
       const nextScratch = (open && open.linked_scratch) || null;
@@ -866,6 +870,7 @@ function showEmptyDetail(msg, opts) {
   selectedBoard = null;
   if (typeof stopChatSpeech === 'function') stopChatSpeech(); // #1488
   if (typeof cancelChatFollow === 'function') cancelChatFollow(); // #1507
+  if (typeof leaveAgentView === 'function') leaveAgentView(); // crow#1626
   terminals = [];
   activeTerminal = null;
   // CROW-979: the ↻ that was spinning belonged to the session we just dropped, and

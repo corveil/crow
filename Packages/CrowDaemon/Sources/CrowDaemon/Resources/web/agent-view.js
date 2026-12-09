@@ -1,0 +1,588 @@
+'use strict';
+// Crow web UI — SDK session view (crow#1626). An SDK session (`agent_runtime:
+// sdk`) has no agent terminal: its agent runs in crowd's runner, which streams
+// structured events. This view draws them: streamed replies as markdown,
+// thinking, tool rows grouped per run, folded finished runs, a "Working for"
+// timer and a composer that sends through `send`.
+//
+// It is the only view an SDK session gets. It never touches the Chat view's
+// preference (`crow.chat.view`) or its transcript poll; Chat stays the
+// terminal sessions' structured view, unchanged.
+//
+//   - Dispatch: `applySessionView()` (switcher.js selectSession) picks this
+//     view or Chat by `sessionUsesAgentView(s)`. The router rewrites an SDK
+//     session's /chat and /t/<id> URLs to the bare one, and a runtime switch
+//     seen in list-sessions dispatches again (`onAgentViewSessions`).
+//   - Data: one subscription through agent-stream.js's `subscribeAgentEvents`,
+//     which owns the cursor, replays, snapshots, deltas and reconnects. Items
+//     are kept per open session, keyed by id. Catch-up is held until the
+//     stream syncs and renders once; live updates render once per frame.
+//   - Status: `doing_now` and `working_since` come from list-sessions (crowd
+//     derives them); the view never works them out from items.
+//   - Rows: agent-timeline.js derives and draws them.
+
+function sessionUsesAgentView(s) {
+  return !!s && s.agent_runtime === 'sdk';
+}
+
+// The open session's state, or null while the view is closed.
+let agentView = null;
+// Unsent composer text per session.
+const agentDrafts = new Map();
+// The shared one-second tick that moves every "Working for" timer.
+let agentTickTimer = null;
+// Renders so far; tests read it to check that a replay renders once.
+let agentRenderCount = 0;
+
+function newAgentViewState(sessionId) {
+  return {
+    sessionId,
+    stream: null,
+    // item_id → the latest item snapshot, and ids in the order first seen.
+    items: new Map(),
+    order: [],
+    // turn_id → { status, started_at, ended_at, duration_ms, failure }
+    turns: new Map(),
+    // request_id → the open request.
+    requests: new Map(),
+    // False until the first subscribe syncs: the log shows "Loading…".
+    synced: false,
+    error: null,
+    // Row key → { node, sig, type }: what the log drew last.
+    nodes: new Map(),
+    // Keys of the folds, groups and calls the reader opened.
+    open: new Set(),
+    framePending: false,
+    // Pinned to the bottom until the reader scrolls up.
+    stuck: true,
+    sessionSig: null,
+    sending: false,
+    sendError: null,
+  };
+}
+
+function agentViewOpen() {
+  const app = document.getElementById('app');
+  return !!app && app.classList.contains('agent-active');
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch
+// ---------------------------------------------------------------------------
+
+// The open session's view: this one for an SDK session, else Chat (which
+// shows the terminal when Chat is off), exactly as before.
+function applySessionView() {
+  const s = selectedId && !selectedBoard ? sessions.find((x) => x.id === selectedId) : null;
+  if (sessionUsesAgentView(s)) { applyAgentView(); return; }
+  leaveAgentView();
+  if (typeof applyChatView === 'function') applyChatView();
+}
+
+function applyAgentView() {
+  const app = document.getElementById('app');
+  if (!app) return;
+  if (!selectedId || selectedBoard) { leaveAgentView(); return; }
+  // Chat stands down the way it does when it closes, without changing its
+  // preference: the next terminal session opens in Chat again if it was on.
+  app.classList.remove('chat-active');
+  if (typeof stopChatPoll === 'function') stopChatPoll();
+  if (typeof stopChatSpeech === 'function') stopChatSpeech();
+  if (typeof cancelChatFollow === 'function') cancelChatFollow();
+  if (typeof closeChatMenu === 'function') closeChatMenu();
+  app.classList.add('agent-active');
+  ensureAgentDom();
+  if (!agentView || agentView.sessionId !== selectedId) openAgentSession(selectedId);
+  renderAgentStatus();
+  scheduleAgentRender();
+  startAgentTick();
+}
+
+// Leaving for a terminal session, a board or home: close the subscription.
+function leaveAgentView() {
+  const app = document.getElementById('app');
+  const was = !!app && app.classList.contains('agent-active');
+  if (app) app.classList.remove('agent-active');
+  closeAgentSession();
+  stopAgentTick();
+  // The terminal was display:none while this view was up — refit it.
+  if (was && typeof fitTerminal === 'function') setTimeout(fitTerminal, 30);
+}
+
+// list-sessions changed (sidebar.js refreshSessions). A runtime switch flips
+// the open session's view; otherwise the status line and the timeline follow
+// crowd's `doing_now` and `working_since`.
+function onAgentViewSessions() {
+  if (!selectedId || selectedBoard) return;
+  const s = sessions.find((x) => x.id === selectedId);
+  if (!s) return;
+  const wants = sessionUsesAgentView(s);
+  if (wants !== agentViewOpen()) { redispatchSessionView(s); return; }
+  if (!wants || !agentView) return;
+  renderAgentStatus();
+  const sig = [s.doing_now || '', s.working_since || '', JSON.stringify(s.pending_request || null)].join('|');
+  if (agentView.sessionSig !== sig) {
+    agentView.sessionSig = sig;
+    scheduleAgentRender();
+  }
+}
+
+function redispatchSessionView(s) {
+  if (sessionUsesAgentView(s)) {
+    navigate({ view: 'session', sessionId: s.id }, { replace: true });
+    applyAgentView();
+  } else {
+    leaveAgentView();
+    navigate({
+      view: 'session', sessionId: s.id,
+      terminalId: activeTerminal ? activeTerminal.id : null,
+      chat: typeof chatViewShown === 'function' && chatViewShown(),
+    }, { replace: true });
+    if (typeof applyChatView === 'function') applyChatView();
+  }
+  // Either way its terminals changed: the agent's window closed or opened.
+  if (typeof refreshTerminals === 'function') Promise.resolve(refreshTerminals()).catch(() => {});
+  if (typeof renderHeader === 'function') renderHeader(s);
+}
+
+// ---------------------------------------------------------------------------
+// Subscription and the item model
+// ---------------------------------------------------------------------------
+
+function openAgentSession(sessionId) {
+  closeAgentSession();
+  const view = newAgentViewState(sessionId);
+  agentView = view;
+  const log = document.getElementById('agent-log');
+  if (log) log.textContent = '';
+  const jump = document.getElementById('agent-jump');
+  if (jump) jump.hidden = true;
+  const input = document.getElementById('agent-input');
+  if (input) {
+    input.value = agentDrafts.get(sessionId) || '';
+    agentAutosize(input);
+    agentMaybeFocus(input);
+  }
+  renderAgentSendState();
+  if (typeof subscribeAgentEvents !== 'function') return;
+  // Handlers of a stream this view has since dropped do nothing.
+  const mine = (fn) => (...args) => { if (agentView === view) fn(view, ...args); };
+  view.stream = subscribeAgentEvents(sessionId, {
+    onSnapshot: mine(agentOnSnapshot),
+    onEvent: mine(agentOnEvent),
+    onSync: mine(agentOnSync),
+    onError: mine(agentOnError),
+  });
+}
+
+function closeAgentSession() {
+  const view = agentView;
+  if (!view) return;
+  const input = document.getElementById('agent-input');
+  if (input) agentDrafts.set(view.sessionId, input.value);
+  agentView = null;
+  if (view.stream && typeof view.stream.unsubscribe === 'function') view.stream.unsubscribe();
+  const log = document.getElementById('agent-log');
+  if (log) log.textContent = '';
+  const status = document.getElementById('agent-status');
+  if (status) { status.textContent = ''; status.__sig = null; }
+}
+
+function agentUpsertItem(view, item) {
+  if (!item || !item.item_id) return;
+  if (!view.items.has(item.item_id)) view.order.push(item.item_id);
+  view.items.set(item.item_id, item);
+}
+
+function agentSetTurn(view, turnId, patch) {
+  if (!turnId) return;
+  view.turns.set(turnId, Object.assign({ turn_id: turnId }, view.turns.get(turnId) || {}, patch));
+}
+
+// A snapshot replaces everything the view held. It renders at sync.
+function agentOnSnapshot(view, snapshot) {
+  const snap = snapshot || {};
+  view.items = new Map();
+  view.order = [];
+  view.turns = new Map();
+  view.requests = new Map();
+  const rows = (snap.items || []).filter((r) => r && r.item && r.item.item_id)
+    .slice().sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0));
+  for (const row of rows) agentUpsertItem(view, row.item);
+  for (const t of snap.turns || []) {
+    if (!t || !t.turn_id) continue;
+    view.turns.set(t.turn_id, {
+      turn_id: t.turn_id, status: t.status, user_item_id: t.user_item_id || null,
+      started_at: t.started_at || null, ended_at: t.ended_at || null,
+      duration_ms: typeof t.duration_ms === 'number' ? t.duration_ms : null, failure: t.failure || null,
+    });
+  }
+  for (const r of snap.open_requests || []) {
+    const req = r && r.request ? r.request : r;
+    if (req && req.request_id) view.requests.set(req.request_id, req);
+  }
+}
+
+// One event. Catch-up (the stream is still awaiting its subscribe) only
+// updates the model; the stream's sync renders it all at once.
+function agentOnEvent(view, event, stream) {
+  if (!event) return;
+  const p = event.payload || {};
+  switch (event.type) {
+    case 'item.upserted':
+      agentUpsertItem(view, p);
+      break;
+    case 'item.delta': {
+      // The stream appended the text to its own copy of the item.
+      const held = stream && stream.items && stream.items.get(p.item_id);
+      if (held) agentUpsertItem(view, held);
+      break;
+    }
+    case 'turn.started':
+      agentSetTurn(view, p.turn_id, {
+        status: p.status || 'running', user_item_id: p.user_item_id || null,
+        started_at: event.at || null, ended_at: null,
+      });
+      break;
+    case 'turn.completed':
+      agentSetTurn(view, p.turn_id, {
+        status: p.status || 'completed', ended_at: event.at || null,
+        duration_ms: typeof p.duration_ms === 'number' ? p.duration_ms : null, failure: p.failure || null,
+      });
+      break;
+    case 'request.opened':
+      if (p.request_id) view.requests.set(p.request_id, p);
+      break;
+    case 'request.resolved':
+      if (p.request_id) view.requests.delete(p.request_id);
+      break;
+    case 'notice':
+      agentUpsertItem(view, {
+        item_id: 'notice:' + (event.session_seq != null ? event.session_seq : view.order.length),
+        turn_id: p.turn_id || null, kind: 'notice', status: 'completed',
+        level: p.level || null, code: p.code || null, text: p.text || '',
+      });
+      break;
+    default:
+      return;
+  }
+  if (!(stream && stream.awaiting)) scheduleAgentRender();
+}
+
+function agentOnSync(view) {
+  view.synced = true;
+  view.error = null;
+  scheduleAgentRender();
+}
+
+function agentOnError(view, error) {
+  view.error = (error && error.message) || String(error || 'error');
+  scheduleAgentRender();
+}
+
+// markdown-it arrived (agent-timeline.js): draw the replies again.
+function onAgentMarkdownReady() { scheduleAgentRender(); }
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+// One render per animation frame, however many events arrive.
+function scheduleAgentRender() {
+  const view = agentView;
+  if (!view || view.framePending) return;
+  view.framePending = true;
+  const run = () => {
+    view.framePending = false;
+    if (agentView === view) renderAgentView();
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+  else setTimeout(run, 16);
+}
+
+function agentTimelineModel(view) {
+  const s = sessions.find((x) => x.id === view.sessionId) || {};
+  return {
+    entries: view.order.map((id) => view.items.get(id)).filter(Boolean),
+    turns: view.turns,
+    doingNow: s.doing_now || null,
+    workingSince: s.working_since || null,
+    approvalPending: view.requests.size > 0 || !!s.pending_request,
+  };
+}
+
+function renderAgentView() {
+  const view = agentView;
+  const log = document.getElementById('agent-log');
+  if (!view || !log) return;
+  agentRenderCount += 1;
+  let rows;
+  if (!view.synced) {
+    rows = [{ type: 'placeholder', key: 'placeholder',
+      text: view.error ? 'Couldn’t load this session’s events. Retrying…' : 'Loading…' }];
+  } else {
+    rows = agentBuildTimeline(agentTimelineModel(view));
+    if (!rows.length) rows = [{ type: 'placeholder', key: 'empty', text: 'No messages yet. Send one to start.' }];
+  }
+  const seen = new Set();
+  agentReconcile(log, rows, view, '', seen);
+  for (const key of [...view.nodes.keys()]) if (!seen.has(key)) view.nodes.delete(key);
+  agentTickNow();
+  if (view.stuck) log.scrollTop = log.scrollHeight;
+  const jump = document.getElementById('agent-jump');
+  if (jump) jump.hidden = view.stuck;
+}
+
+// Draws `rows` into `container`, keeping the node of every row whose
+// signature didn't change and moving nodes only where the order did.
+function agentReconcile(container, rows, view, prefix, seen) {
+  const nodes = [];
+  for (const row of rows) {
+    const key = prefix + row.key;
+    seen.add(key);
+    const held = view.nodes.get(key);
+    const sig = agentRowSig(row);
+    let node;
+    if (held && held.type === row.type && held.sig === sig) {
+      node = held.node;
+    } else {
+      node = agentRenderRow(row, agentRenderCtx(view, key, held && held.type === row.type ? held.node : null));
+      view.nodes.set(key, { node, sig, type: row.type });
+    }
+    // Nested rows draw under their own prefix, so a node never moves between
+    // containers.
+    if (row.children && node.__agentBody) agentReconcile(node.__agentBody, row.children, view, key + '/', seen);
+    nodes.push(node);
+  }
+  let cursor = container.firstChild;
+  for (const node of nodes) {
+    if (node === cursor) { cursor = cursor.nextSibling; continue; }
+    container.insertBefore(node, cursor);
+  }
+  while (cursor) {
+    const next = cursor.nextSibling;
+    container.removeChild(cursor);
+    cursor = next;
+  }
+}
+
+function agentRenderCtx(view, key, previous) {
+  return {
+    key,
+    previous,
+    isOpen: (k) => view.open.has(k),
+    setOpen: (k, open) => { if (open) view.open.add(k); else view.open.delete(k); },
+  };
+}
+
+agentRowRenderers.placeholder = (row) => el('div', 'agent-placeholder', row.text);
+
+// The status line above the composer: crowd's `doing_now`, and the working
+// timer beside it. Empty when `doing_now` is null.
+function renderAgentStatus() {
+  const line = document.getElementById('agent-status');
+  if (!line || !agentView) return;
+  const s = sessions.find((x) => x.id === agentView.sessionId) || {};
+  const doing = s.doing_now || null;
+  const since = s.working_since || null;
+  const sig = String(doing) + '|' + String(since);
+  if (line.__sig === sig) return;
+  line.__sig = sig;
+  line.textContent = '';
+  line.classList.toggle('active', !!doing);
+  if (!doing) return;
+  line.appendChild(el('span', 'agent-working-dot'));
+  line.appendChild(el('span', 'agent-status-doing', doing));
+  if (since) {
+    line.appendChild(el('span', 'agent-status-sep', '·'));
+    const t = el('span', 'agent-timer', '');
+    t.dataset.since = since;
+    line.appendChild(t);
+    agentTickNow();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The shared tick: one timer writes every [data-since] node's text, once a
+// second, and never redraws the log. It skips while the page is hidden.
+// ---------------------------------------------------------------------------
+
+function startAgentTick() {
+  if (agentTickTimer) return;
+  agentTickTimer = setInterval(agentTick, 1000);
+}
+
+function stopAgentTick() {
+  if (agentTickTimer) clearInterval(agentTickTimer);
+  agentTickTimer = null;
+}
+
+function agentTick() {
+  if (document.hidden) return;
+  agentTickNow();
+}
+
+function agentTickNow() {
+  const root = document.getElementById('agent-view');
+  if (!root) return;
+  const now = Date.now();
+  root.querySelectorAll('[data-since]').forEach((node) => {
+    const t = Date.parse(node.dataset.since);
+    const text = Number.isNaN(t) ? '' : agentFormatDuration(Math.max(0, now - t));
+    if (node.textContent !== text) node.textContent = text;
+  });
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && agentTickTimer) agentTickNow();
+});
+
+// ---------------------------------------------------------------------------
+// DOM, scrolling and the composer
+// ---------------------------------------------------------------------------
+
+function agentNearBottom(log) {
+  return log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+}
+
+function agentCoarsePointer() {
+  try { return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches); } catch (_) { return false; }
+}
+
+function agentAutosize(input) {
+  input.style.height = 'auto';
+  input.style.height = Math.min(input.scrollHeight, 160) + 'px';
+}
+
+// Focus the composer on desktop when a session opens, unless something else
+// holds the keyboard. A phone keeps its keyboard down until a tap.
+function agentMaybeFocus(input) {
+  if (agentCoarsePointer()) return;
+  const ae = document.activeElement;
+  if (ae && ae !== input && ae !== document.body
+    && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
+  if (document.querySelector('.text-prompt-backdrop, .modal-dialog-backdrop')) return;
+  const sw = document.getElementById('session-switcher');
+  if (sw && !sw.hidden) return;
+  if (window.settingsIsOpen && window.settingsIsOpen()) return;
+  try { input.focus({ preventScroll: true }); } catch (_) { input.focus(); }
+}
+
+function ensureAgentDom() {
+  let root = document.getElementById('agent-view');
+  if (root && root.querySelector('#agent-log')) return root;
+  if (!root) {
+    root = el('div', null);
+    root.id = 'agent-view';
+    const anchor = document.getElementById('chat-view') || document.getElementById('terminal-wrap');
+    if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(root, anchor.nextSibling);
+    else (document.getElementById('detail') || document.body).appendChild(root);
+  }
+  const log = el('div', null);
+  log.id = 'agent-log';
+  log.setAttribute('role', 'log');
+  log.setAttribute('aria-live', 'polite');
+  log.addEventListener('scroll', () => {
+    if (!agentView) return;
+    agentView.stuck = agentNearBottom(log);
+    const jump = document.getElementById('agent-jump');
+    if (jump) jump.hidden = agentView.stuck;
+  }, { passive: true });
+  root.appendChild(log);
+
+  const jump = el('button', 'agent-jump', '↓ Latest');
+  jump.id = 'agent-jump';
+  jump.type = 'button';
+  jump.hidden = true;
+  jump.onclick = () => {
+    log.scrollTop = log.scrollHeight;
+    if (agentView) agentView.stuck = true;
+    jump.hidden = true;
+  };
+  root.appendChild(jump);
+
+  const status = el('div', 'agent-status');
+  status.id = 'agent-status';
+  status.setAttribute('role', 'status');
+  root.appendChild(status);
+
+  const error = el('div', 'agent-send-error');
+  error.id = 'agent-send-error';
+  error.setAttribute('role', 'alert');
+  error.hidden = true;
+  root.appendChild(error);
+
+  const form = el('form', 'agent-composer');
+  form.id = 'agent-composer';
+  const input = document.createElement('textarea');
+  input.id = 'agent-input';
+  input.rows = 1;
+  input.placeholder = 'Message the agent…';
+  input.setAttribute('aria-label', 'Message the agent');
+  input.addEventListener('input', () => {
+    agentAutosize(input);
+    if (agentView) agentDrafts.set(agentView.sessionId, input.value);
+  });
+  input.addEventListener('keydown', (e) => {
+    // Desktop: Enter sends, Shift+Enter is a newline. Touch keyboards have no
+    // Shift habit, so there Enter is a newline and the button sends.
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !agentCoarsePointer()) {
+      e.preventDefault();
+      sendAgentMessage();
+    }
+  });
+  const send = el('button', 'agent-send', 'Send');
+  send.type = 'submit';
+  send.id = 'agent-send';
+  form.appendChild(input);
+  form.appendChild(send);
+  form.onsubmit = (e) => { e.preventDefault(); sendAgentMessage(); };
+  root.appendChild(form);
+  return root;
+}
+
+function renderAgentSendState() {
+  const send = document.getElementById('agent-send');
+  if (send) send.disabled = !agentView || agentView.sending;
+  const error = document.getElementById('agent-send-error');
+  if (error) {
+    const msg = agentView && agentView.sendError;
+    error.textContent = msg || '';
+    error.hidden = !msg;
+  }
+}
+
+// Sends the composer's text as one message through `send`, which crowd routes
+// to the session's runtime. A failed send keeps the text.
+async function sendAgentMessage() {
+  const view = agentView;
+  const input = document.getElementById('agent-input');
+  if (!view || !input || view.sending) return false;
+  const text = input.value;
+  if (!text.trim()) return false;
+  view.sending = true;
+  view.sendError = null;
+  renderAgentSendState();
+  let ok = false;
+  try {
+    await rpc('send', { session_id: view.sessionId, text, raw: true });
+    ok = true;
+  } catch (e) {
+    view.sendError = 'Couldn’t send: ' + ((e && e.message) || String(e));
+  } finally {
+    view.sending = false;
+  }
+  if (ok) {
+    if (agentDrafts.get(view.sessionId) === text) agentDrafts.delete(view.sessionId);
+    if (agentView === view && input.value === text) {
+      input.value = '';
+      agentAutosize(input);
+      agentDrafts.delete(view.sessionId);
+    }
+    // Follow the reply.
+    view.stuck = true;
+    scheduleAgentRender();
+  }
+  if (agentView === view) renderAgentSendState();
+  return ok;
+}

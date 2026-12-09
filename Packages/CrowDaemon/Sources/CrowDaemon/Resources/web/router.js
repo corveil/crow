@@ -14,7 +14,8 @@
 //
 //   #/                                   home / empty state
 //   #/sessions/:sessionId
-//   #/sessions/:sessionId/t/:terminalId
+//   #/sessions/:sessionId/t/:terminalId   (terminal sessions; an SDK session
+//   #/sessions/:sessionId/chat             only has the bare form)
 //   #/tickets  #/reviews  #/scorecard  #/grid
 //   #/settings/:tab
 //
@@ -165,8 +166,19 @@ async function applyRoute(route) {
       showSessionNotFound(route.sessionId);
       return;
     }
-    pendingTerminalId = route.terminalId || null;
-    if (typeof setChatViewActive === 'function') setChatViewActive(!!route.chat);
+    const target = sessions.find((s) => s.id === route.sessionId);
+    if (typeof sessionUsesAgentView === 'function' && sessionUsesAgentView(target)) {
+      // An SDK session has one view (agent-view.js, crow#1626) and one URL.
+      // Rewrite /chat and /t/<id> in place, and never let a visit change the
+      // Chat view's preference.
+      pendingTerminalId = null;
+      if (route.chat || route.terminalId) {
+        navigate({ view: 'session', sessionId: route.sessionId }, { replace: true });
+      }
+    } else {
+      pendingTerminalId = route.terminalId || null;
+      if (typeof setChatViewActive === 'function') setChatViewActive(!!route.chat);
+    }
     await selectSession(route.sessionId, { fromRoute: true });
     return;
   }

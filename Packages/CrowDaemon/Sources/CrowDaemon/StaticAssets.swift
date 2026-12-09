@@ -25,7 +25,8 @@ enum StaticAssets {
         "pr-glyphs.js", "recording-glyphs.js", "session-row.js", "session-menu.js", "switcher.js",
         "session.js", "session-header.js", "runtime-switch.js", "session-tabs.js", "grid.js", "boards.js", "scorecard-board.js",
         "tickets-board.js", "reviews-board.js", "scratch-board.js",
-        "terminal.js", "chat.js", "chat-sdk.js", "agent-stream.js", "tui-record.js", "setup.js",
+        "terminal.js", "chat.js", "agent-stream.js", "agent-timeline.js", "agent-view.js",
+        "tui-record.js", "setup.js",
         "router.js", "app.js",
         "settings-general.js", "settings-automation.js", "settings-notifications.js",
         "settings-webaccess.js", "settings-integrations.js", "settings-workspaces.js",
@@ -67,12 +68,15 @@ enum StaticAssets {
             let file = name
             router.get("/\(file)") { req, _ in webResponse(file, webDir: webDir, request: req) }
         }
-        // markdown-it 14.1.1 (MIT), vendored for the Chat view. Not in
-        // `uiJavaScriptFiles` — `chat.js` loads it on first use of the Chat
-        // view, so the terminal view never pays for it.
+        // markdown-it 14.1.1 (MIT), vendored for the Chat view and the SDK
+        // session view. Not in `uiJavaScriptFiles` — `chat.js` and
+        // `agent-timeline.js` load it on first use, so the terminal view never
+        // pays for it.
         router.get("/markdown-it.min.js") { req, _ in webResponse("markdown-it.min.js", webDir: webDir, request: req) }
         // Web Settings modal stylesheet (CROW-581) — split out of app.css.
         router.get("/settings.css") { req, _ in webResponse("settings.css", webDir: webDir, request: req) }
+        // The SDK session view's stylesheet (crow#1626, agent-view.js).
+        router.get("/agent-view.css") { req, _ in webResponse("agent-view.css", webDir: webDir, request: req) }
         // The static particle crow (CROW-1469) in the configured color, so the
         // favicon, the login card (before sign-in, when the page has no config),
         // the manifest and About all follow `sidebar.brandmarkColor` with no

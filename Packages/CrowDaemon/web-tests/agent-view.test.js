@@ -1,0 +1,736 @@
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { JSDOM } = require('jsdom');
+const { loadClientSource, WEB } = require('./load-client');
+
+// crow#1626: the SDK session view (agent-view.js + agent-timeline.js). Runs the
+// real client scripts under jsdom with a fake `subscribeAgentEvents` (the
+// #1620 helper) and a stubbed rpc, and checks:
+//   - dispatch: an SDK session opens #agent-view (#app.agent-active) with the
+//     terminal, tabs and Chat hidden, no "No terminal" pane, and no Chat or
+//     terminal controls in the header; Chat's preference and transcript poll
+//     are left alone, and a terminal session comes back in Chat;
+//   - a runtime switch seen in list-sessions dispatches again; loadUIConfig
+//     leaves an open SDK session to this view;
+//   - data: items arrive only through the helper; a replay or snapshot renders
+//     once; a reset or reconnect duplicates and loses nothing; live updates
+//     coalesce into one render per frame; closing unsubscribes;
+//   - rendering: per-block streaming markdown keeps finished blocks' nodes, a
+//     reference definition renders whole; Thinking/Thought rows and the live
+//     Thinking row; "Working for" ticks once a second without redrawing the
+//     log; the status line shows `doing_now`; tool groups (live header from
+//     `doing_now`, finished header naming its actions, a failed call marking
+//     its group, expanding showing input and output); folds ("Worked for",
+//     "You stopped after", "Continued for"), final reply outside, the active
+//     run never folding; an unknown item type drawing a generic row;
+//   - the composer: sends through `send`, keeps the text on failure, keeps a
+//     draft per session, and follows Chat's Enter rules for desktop and touch;
+//   - the pure helpers: block splitting, durations, tool labels, summaries;
+//   - the spike's UI is gone.
+const epilogue = `
+;globalThis.__t = {
+  selectSession: (id, o) => selectSession(id, o),
+  selectBoard: (k) => selectBoard(k),
+  refreshSessions: () => refreshSessions(),
+  loadUIConfig: () => loadUIConfig(),
+  applyRoute: (r) => applyRoute(r),
+  renderHeader: (s) => renderHeader(s),
+  sendAgentMessage: () => sendAgentMessage(),
+  agentBuildTimeline: (m) => agentBuildTimeline(m),
+  agentMarkdownBlocks: (t) => agentMarkdownBlocks(t),
+  agentFormatDuration: (ms) => agentFormatDuration(ms),
+  agentToolLabel: (i) => agentToolLabel(i),
+  agentGroupSummary: (i) => agentGroupSummary(i),
+  agentProgramName: (c) => agentProgramName(c),
+  agentRowRenderers: () => agentRowRenderers,
+  get agentRenderCount() { return agentRenderCount; },
+  get agentView() { return agentView; },
+  get agentDrafts() { return agentDrafts; },
+  get selectedId() { return selectedId; },
+  get sessions() { return sessions; }, set sessions(v) { sessions = v; },
+  set sessionsLoaded(v) { sessionsLoaded = v; },
+  uiConfig,
+  stub() {
+    ensureTerminal = function () {};
+    fitTerminal = function () {};
+    attachWindow = function () {};
+    renderSidebar = function () {};
+    renderStatusBar = function () {};
+    refreshLive = async function () {};
+    refreshArtifacts = async function () {};
+    refreshBoard = async function () {};
+    renderBoard = function () {};
+    detectSessionSounds = function () {};
+    persistSidebarCache = function () {};
+  },
+  setRpc(fn) { rpc = fn; },
+  setSubscribe(fn) { subscribeAgentEvents = fn; },
+};
+`;
+
+const CSS = fs.readFileSync(path.join(WEB, 'agent-view.css'), 'utf8');
+const MARKUP = `<!doctype html><html><head><style>${CSS}</style></head><body>
+  <div id="app">
+    <button id="back-to-sidebar"></button>
+    <aside id="sidebar"></aside>
+    <main id="detail">
+      <header id="detail-header"></header>
+      <div id="detail-artifacts"></div>
+      <div id="detail-recordings"></div>
+      <div id="tabbar"></div>
+      <div id="terminal-wrap"><div id="terminal"></div></div>
+      <div id="board"></div>
+      <div id="detail-empty"><img class="empty-brand"><div class="empty-msg">Select a session</div></div>
+    </main>
+  </div>
+  <div id="statusbar"></div>
+  <div id="session-switcher" hidden></div>
+</body></html>`;
+
+const SDK = { id: 'sess-sdk', name: 'sdk-one', status: 'active', kind: 'work',
+  agent_kind: 'claude-code', agent_runtime: 'sdk', worktree_path: '/wt/a' };
+const SDK2 = { id: 'sess-sdk2', name: 'sdk-two', status: 'active', kind: 'work',
+  agent_kind: 'claude-code', agent_runtime: 'sdk', worktree_path: '/wt/b' };
+const TERM = { id: 'sess-term', name: 'term-one', status: 'active', kind: 'work',
+  agent_kind: 'claude-code', agent_runtime: 'terminal', worktree_path: '/wt/c' };
+
+let failed = 0;
+function check(name, ok) {
+  if (ok) console.log('  ok  ' + name);
+  else { failed++; console.log('  FAIL ' + name); }
+}
+function eq(name, got, want) {
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  if (!ok) console.log('    got ' + JSON.stringify(got) + ' want ' + JSON.stringify(want));
+  check(name, ok);
+}
+const tick = () => new Promise((r) => setImmediate(r));
+async function settle() { for (let i = 0; i < 15; i++) await tick(); }
+
+// One client in its own jsdom. `opts.chatView` stores the Chat preference
+// before chat.js reads it; `opts.coarse` makes the pointer coarse (touch).
+function load(opts) {
+  const o = opts || {};
+  const dom = new JSDOM(MARKUP, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' });
+  const { window } = dom;
+  if (o.chatView) window.localStorage.setItem('crow.chat.view', '1');
+  window.WebSocket = function () {
+    return { send() {}, close() {}, set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {} };
+  };
+  const intervals = [];
+  window.setInterval = (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; };
+  window.clearInterval = (id) => { if (intervals[id - 1]) intervals[id - 1].fn = null; };
+  window.setTimeout = () => 0;
+  const frames = [];
+  window.requestAnimationFrame = (fn) => { frames.push(fn); return frames.length; };
+  const media = { coarse: !!o.coarse };
+  window.matchMedia = (q) => ({ matches: /coarse/.test(q) ? media.coarse : false, addListener() {}, addEventListener() {} });
+  window.HTMLElement.prototype.scrollIntoView = function () {};
+
+  const ctx = dom.getInternalVMContext();
+  try { vm.runInContext(loadClientSource() + epilogue, ctx, { filename: 'client.js' }); }
+  catch (e) { console.log('[load warn]', e.message); }
+  const T = ctx.__t;
+  if (!T) { console.log('FATAL: epilogue did not run'); process.exit(2); }
+  T.stub();
+  T.window = window;
+  T.doc = window.document;
+  T.ctx = ctx;
+  T.media = media;
+  T.intervals = intervals;
+  T.flushFrames = () => { while (frames.length) frames.shift()(); };
+  T.pendingFrames = () => frames.length;
+  T.setNow = (ms) => vm.runInContext('Date.now = () => ' + ms, ctx);
+
+  // The fake #1620 helper: records each subscription; a test drives it.
+  T.streams = [];
+  T.setSubscribe((sessionId, handlers) => {
+    const stream = {
+      sessionId, handlers, items: new Map(), awaiting: true, closed: false,
+      unsubscribe() { stream.closed = true; },
+    };
+    T.streams.push(stream);
+    return stream;
+  });
+
+  T.calls = [];
+  T.server = { sessions: [SDK, SDK2, TERM], send: () => ({ sent: true }) };
+  T.setRpc(async (method, params) => {
+    T.calls.push({ method, params });
+    if (method === 'list-sessions') return { sessions: T.server.sessions };
+    if (method === 'list-terminals') return { terminals: [] };
+    if (method === 'send') return T.server.send(params);
+    if (method === 'get-config') return { config: JSON.stringify({ chatView: { enabled: !!o.chatView } }) };
+    if (method === 'get-session-transcript') return { supported: true, events: [], cursor: null };
+    return {};
+  });
+  T.sessions = T.server.sessions.slice();
+  T.sessionsLoaded = true;
+  T.uiConfig.chatViewEnabled = !!o.chatView;
+  T.called = (m) => T.calls.filter((c) => c.method === m);
+  T.stream = () => T.streams[T.streams.length - 1];
+  return T;
+}
+
+// Feeds a subscribe's answer the way the helper does: catch-up while
+// `awaiting`, then sync.
+function replay(stream, events) {
+  stream.awaiting = true;
+  for (const e of events) {
+    if (e.type === 'item.upserted') stream.items.set(e.payload.item_id, e.payload);
+    stream.handlers.onEvent(e, stream);
+  }
+  stream.awaiting = false;
+  stream.handlers.onSync(stream);
+}
+function live(stream, e) {
+  stream.awaiting = false;
+  if (e.type === 'item.upserted') stream.items.set(e.payload.item_id, e.payload);
+  stream.handlers.onEvent(e, stream);
+}
+function snapshot(stream, snap) {
+  stream.awaiting = true;
+  stream.handlers.onSnapshot(snap, stream);
+  stream.awaiting = false;
+  stream.handlers.onSync(stream);
+}
+
+let seq = 0;
+const at = (ms) => new Date(Date.UTC(2026, 11, 8, 12, 0, 0) + ms).toISOString();
+const upsert = (item) => ({ type: 'item.upserted', session_seq: ++seq, payload: item });
+const started = (turn, ms) => ({ type: 'turn.started', session_seq: ++seq, at: at(ms), payload: { turn_id: turn, status: 'running' } });
+const completed = (turn, ms, status, duration) => ({ type: 'turn.completed', session_seq: ++seq, at: at(ms),
+  payload: { turn_id: turn, status: status || 'completed', duration_ms: duration, usage: { total_input_tokens: 1, output_tokens: 1 } } });
+const user = (id, turn, text, extra) => Object.assign({ item_id: id, turn_id: turn, kind: 'user_message', status: 'completed', text, delivery: 'start' }, extra || {});
+const reply = (id, turn, text, status) => ({ item_id: id, turn_id: turn, kind: 'assistant_message', status: status || 'completed', text });
+const thought = (id, turn, text, status) => ({ item_id: id, turn_id: turn, kind: 'reasoning', status: status || 'completed', text });
+const bash = (id, turn, command, status, output, extra) => Object.assign({ item_id: id, turn_id: turn, kind: 'tool_call',
+  status: status || 'completed', tool_name: 'Bash', tool_kind: 'command', input: { command }, output_text: output }, extra || {});
+const edit = (id, turn, file, status) => ({ item_id: id, turn_id: turn, kind: 'tool_call',
+  status: status || 'completed', tool_name: 'Edit', tool_kind: 'file_change', input: { file_path: file } });
+
+function log(T) { return T.doc.getElementById('agent-log'); }
+function rows(T) { return [...log(T).children]; }
+function texts(T, sel) { return [...log(T).querySelectorAll(sel)].map((n) => n.textContent); }
+function display(T, id) { const n = T.doc.getElementById(id); return n ? T.window.getComputedStyle(n).display : null; }
+
+async function openSDK(T, id) {
+  await T.selectSession(id || SDK.id);
+  await settle();
+  return T.stream();
+}
+
+(async () => {
+  // -------------------------------------------------------------------------
+  console.log('Opening an SDK session shows the SDK view:');
+  {
+    const T = load({ chatView: true });
+    const stream = await openSDK(T);
+    const app = T.doc.getElementById('app');
+    check('#app.agent-active', app.classList.contains('agent-active'));
+    check('#app is not chat-active', !app.classList.contains('chat-active'));
+    check('#agent-view is shown', display(T, 'agent-view') === 'flex');
+    check('#terminal-wrap is hidden', display(T, 'terminal-wrap') === 'none');
+    check('#tabbar is hidden', display(T, 'tabbar') === 'none');
+    check('#chat-view is hidden (or never built)', !T.doc.getElementById('chat-view') || display(T, 'chat-view') === 'none');
+    check('no "No terminal" pane', !T.doc.getElementById('terminal-wrap').classList.contains('no-terminal')
+      && !T.doc.querySelector('.terminal-empty-relaunch'));
+    check('subscribed through subscribeAgentEvents', !!stream && stream.sessionId === SDK.id);
+    check('the log says Loading… until the stream syncs', (T.flushFrames(), log(T).textContent.includes('Loading')));
+    eq('the URL is the bare session', T.window.location.hash, '#/sessions/' + SDK.id);
+    const header = T.doc.getElementById('detail-header');
+    check('no Terminal | Chat toggle', !header.querySelector('.view-toggle'));
+    check('no Auto-read or Follow', !header.querySelector('.chat-auto-read'));
+    check('no Reload or Attach', !header.querySelector('.action-btn-reload') && !header.querySelector('.action-attach'));
+    check('the runtime pill stays', !!header.querySelector('.runtime-pill'));
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nChat is left alone:');
+  {
+    const T = load({ chatView: true });
+    await openSDK(T);
+    eq('no get-session-transcript for the SDK session', T.called('get-session-transcript').length, 0);
+    eq('crow.chat.view stays 1', T.window.localStorage.getItem('crow.chat.view'), '1');
+    const stream = T.stream();
+    await T.selectSession(TERM.id);
+    await settle();
+    const app = T.doc.getElementById('app');
+    check('a terminal session comes back in Chat', app.classList.contains('chat-active'));
+    check('and leaves the SDK view', !app.classList.contains('agent-active'));
+    check('the SDK subscription is closed', stream.closed === true);
+    check('Chat fetches the terminal session\'s transcript',
+      T.called('get-session-transcript').some((c) => c.params.session_id === TERM.id));
+    eq('the URL keeps /chat for the terminal session', T.window.location.hash, '#/sessions/' + TERM.id + '/chat');
+    check('its header has the Chat toggle again', !!T.doc.querySelector('#detail-header .view-toggle'));
+    // The config reloads while an SDK session is open: Chat isn't re-applied.
+    await openSDK(T);
+    const before = T.called('get-session-transcript').length;
+    await T.loadUIConfig();
+    await settle();
+    check('loadUIConfig leaves the SDK view up', app.classList.contains('agent-active') && !app.classList.contains('chat-active'));
+    eq('and fetches no transcript', T.called('get-session-transcript').length, before);
+    eq('crow.chat.view still 1', T.window.localStorage.getItem('crow.chat.view'), '1');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nA route to an SDK session never writes the Chat preference:');
+  {
+    const T = load({ chatView: false });
+    T.window.localStorage.setItem('crow.chat.view', '0');
+    T.window.location.hash = '#/sessions/' + SDK.id + '/chat';
+    await T.applyRoute({ view: 'session', sessionId: SDK.id, chat: true });
+    await settle();
+    eq('crow.chat.view untouched', T.window.localStorage.getItem('crow.chat.view'), '0');
+    eq('/chat rewritten to the bare session', T.window.location.hash, '#/sessions/' + SDK.id);
+    check('the SDK view is up', T.doc.getElementById('app').classList.contains('agent-active'));
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nA runtime switch seen in list-sessions dispatches again:');
+  {
+    const T = load({ chatView: false });
+    await T.selectSession(TERM.id);
+    await settle();
+    check('a terminal session starts in the terminal', !T.doc.getElementById('app').classList.contains('agent-active'));
+    T.server.sessions = [SDK, SDK2, Object.assign({}, TERM, { agent_runtime: 'sdk' })];
+    await T.refreshSessions();
+    await settle();
+    check('it flips to the SDK view', T.doc.getElementById('app').classList.contains('agent-active'));
+    check('and subscribes to it', T.stream() && T.stream().sessionId === TERM.id);
+    const stream = T.stream();
+    T.server.sessions = [SDK, SDK2, TERM];
+    await T.refreshSessions();
+    await settle();
+    check('and back to the terminal', !T.doc.getElementById('app').classList.contains('agent-active'));
+    check('closing the subscription', stream.closed === true);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nA replay renders once, as one batch:');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    T.flushFrames();
+    const base = T.agentRenderCount;
+    seq = 0;
+    replay(stream, [
+      started('t1', 0), upsert(user('u1', 't1', 'Hello')),
+      upsert(thought('r1', 't1', 'Planning')), upsert(bash('b1', 't1', 'ls -la', 'completed', 'a\nb')),
+      upsert(reply('a1', 't1', 'Done.')), completed('t1', 5000, 'completed', 5000),
+    ]);
+    eq('no render until a frame', T.agentRenderCount, base);
+    T.flushFrames();
+    eq('one render for the whole replay', T.agentRenderCount, base + 1);
+    check('the reply is drawn', texts(T, '.agent-assistant').join('') === 'Done.');
+    // Live updates in one frame coalesce.
+    live(stream, started('t2', 6000));
+    live(stream, upsert(user('u2', 't2', 'Next')));
+    live(stream, upsert(reply('a2', 't2', 'Wor', 'running')));
+    eq('one frame queued for three live events', T.pendingFrames(), 1);
+    T.flushFrames();
+    eq('one render for them', T.agentRenderCount, base + 2);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nA snapshot renders once; a reset or reconnect loses and duplicates nothing:');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    T.flushFrames();
+    const items = [
+      { item: user('u1', 't1', 'First'), ordinal: 1 },
+      { item: reply('a1', 't1', 'One'), ordinal: 2 },
+      { item: user('u2', 't2', 'Second'), ordinal: 3 },
+      { item: reply('a2', 't2', 'Two'), ordinal: 4 },
+    ];
+    const turns = [
+      { turn_id: 't1', status: 'completed', started_at: at(0), ended_at: at(2000), duration_ms: 2000 },
+      { turn_id: 't2', status: 'completed', started_at: at(3000), ended_at: at(4000), duration_ms: 1000 },
+    ];
+    // Out of order on purpose: the view sorts by ordinal.
+    const base = T.agentRenderCount;
+    snapshot(stream, { items: [items[2], items[0], items[3], items[1]], turns, open_requests: [] });
+    T.flushFrames();
+    eq('one render for the snapshot', T.agentRenderCount, base + 1);
+    eq('rows in ordinal order', texts(T, '.agent-msg'), ['First', 'One', 'Second', 'Two']);
+    // agent-events-reset (too_large): the helper resubscribes and crowd sends
+    // a snapshot again.
+    stream.handlers.onReset && stream.handlers.onReset('too_large', stream);
+    snapshot(stream, { items, turns, open_requests: [] });
+    T.flushFrames();
+    eq('after a reset: the same rows, once each', texts(T, '.agent-msg'), ['First', 'One', 'Second', 'Two']);
+    // A reconnect replays from the cursor; an item seen before comes again.
+    replay(stream, [upsert(reply('a2', 't2', 'Two')), started('t3', 5000), upsert(user('u3', 't3', 'Third'))]);
+    T.flushFrames();
+    eq('after a reconnect: nothing duplicated, the new row added',
+      texts(T, '.agent-msg'), ['First', 'One', 'Second', 'Two', 'Third']);
+    const ids = [...log(T).querySelectorAll('[data-item-id]')].map((n) => n.dataset.itemId);
+    eq('every item drawn once', ids.length, new Set(ids).size);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nStreaming markdown keeps finished blocks\' nodes:');
+  {
+    const T = load();
+    vm.runInContext(fs.readFileSync(path.join(WEB, 'markdown-it.min.js'), 'utf8'), T.ctx);
+    const stream = await openSDK(T);
+    replay(stream, [started('t1', 0), upsert(user('u1', 't1', 'Write'))]);
+    T.flushFrames();
+    const parts = ['# Title\n\nFirst paragraph with **bold**.', '\n\n- one\n- two', '\n\nLast par', 'agraph grows'];
+    let text = '';
+    const snaps = [];
+    for (const part of parts) {
+      text += part;
+      live(stream, upsert(reply('a1', 't1', text, 'running')));
+      T.flushFrames();
+      snaps.push([...log(T).querySelectorAll('.agent-assistant .agent-md-block')]);
+    }
+    const bubble = log(T).querySelector('.agent-assistant');
+    check('streamed text is formatted markdown', !!bubble.querySelector('h1') && !!bubble.querySelector('strong') && !!bubble.querySelector('li'));
+    // A block is finished once the next one starts; from then on it keeps its
+    // node. (A list marker after a blank line may continue a list above, so
+    // the paragraph and the list stay one block.)
+    eq('the text is cut into three blocks', snaps[3].length, 3);
+    check('the heading block keeps its node across every delta', snaps[0][0] === snaps[3][0]);
+    check('the paragraph + list block keeps its node once finished', snaps[2][1] === snaps[3][1]);
+    check('only the last block was redrawn', snaps[2][2] !== snaps[3][2] && snaps[2][2].parentNode === null);
+    check('the bubble shows it is streaming', bubble.classList.contains('streaming'));
+    live(stream, upsert(reply('a1', 't1', text, 'completed')));
+    T.flushFrames();
+    check('done: rendered whole, no longer streaming',
+      !bubble.classList.contains('streaming') && !!log(T).querySelector('.agent-assistant h1'));
+    // A reference definition ties blocks together: the whole text renders.
+    const refText = 'See [the docs][d].\n\nMore text.\n\n[d]: https://example.com';
+    live(stream, upsert(reply('a2', 't1', refText, 'running')));
+    T.flushFrames();
+    const refBubble = log(T).querySelectorAll('.agent-assistant')[1];
+    check('a reference definition renders whole (no blocks)', refBubble.querySelectorAll('.agent-md-block').length === 0);
+    const link = refBubble.querySelector('a');
+    check('and its link resolves', !!link && link.getAttribute('href') === 'https://example.com'
+      && link.getAttribute('target') === '_blank');
+    live(stream, upsert(reply('a3', 't1', '<script>alert(1)</script> [x](javascript:alert(1))', 'completed')));
+    T.flushFrames();
+    const unsafe = log(T).querySelectorAll('.agent-assistant')[2];
+    check('raw HTML is escaped', !unsafe.querySelector('script'));
+    check('a javascript: link is not a link', !unsafe.querySelector('a'));
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nThinking rows and the live Thinking row:');
+  {
+    const T = load();
+    T.sessions = [Object.assign({}, SDK, { working_since: new Date().toISOString(), doing_now: 'Thinking' }), SDK2, TERM];
+    const stream = await openSDK(T);
+    replay(stream, [started('t1', 0), upsert(user('u1', 't1', 'Hi'))]);
+    T.flushFrames();
+    check('a run with nothing in progress shows a live Thinking row', !!log(T).querySelector('.agent-thinking-live.shimmer'));
+    live(stream, upsert(thought('r1', 't1', 'Let me look\nat the code', 'running')));
+    T.flushFrames();
+    const r = log(T).querySelector('.agent-reasoning');
+    check('a running reasoning item reads Thinking', !!r && r.querySelector('.agent-row-label').textContent === 'Thinking');
+    check('with its first line as a preview', r.querySelector('.agent-row-preview').textContent === 'Let me look');
+    check('and the live row steps aside', !log(T).querySelector('.agent-thinking-live'));
+    live(stream, upsert(thought('r1', 't1', 'Let me look\nat the code', 'completed')));
+    T.flushFrames();
+    eq('done, it reads Thought', log(T).querySelector('.agent-reasoning .agent-row-label').textContent, 'Thought');
+    live(stream, upsert(thought('r2', 't1', '', 'completed')));
+    live(stream, upsert(reply('a1', 't1', 'ok', 'completed')));
+    T.flushFrames();
+    const empty = [...log(T).querySelectorAll('.agent-reasoning')].pop();
+    check('a reasoning item with no text shows the label only', empty.tagName === 'DIV' && empty.textContent === 'Thought');
+    // An approval is pending: the live row stops shimmering.
+    live(stream, { type: 'request.opened', session_seq: ++seq, payload: { request_id: 'q1', kind: 'command_approval' } });
+    T.flushFrames();
+    const still = log(T).querySelector('.agent-thinking-live');
+    check('while an approval is pending the Thinking row does not shimmer', !!still && !still.classList.contains('shimmer'));
+    // A reply streams: no Thinking row.
+    live(stream, { type: 'request.resolved', session_seq: ++seq, payload: { request_id: 'q1' } });
+    live(stream, upsert(reply('a2', 't1', 'Writ', 'running')));
+    T.flushFrames();
+    check('a streaming reply hides the live Thinking row', !log(T).querySelector('.agent-thinking-live'));
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nWorking timer and the status line:');
+  {
+    const T = load();
+    const now = Date.UTC(2026, 11, 8, 12, 0, 0);
+    T.setNow(now);
+    const since = new Date(now - 65000).toISOString();
+    T.sessions = [Object.assign({}, SDK, { working_since: since, doing_now: 'Running ls' }), SDK2, TERM];
+    const stream = await openSDK(T);
+    replay(stream, [started('t1', 0), upsert(user('u1', 't1', 'Go')), upsert(bash('b1', 't1', 'ls', 'running'))]);
+    T.flushFrames();
+    const working = log(T).querySelector('.agent-working');
+    check('"Working for" sits at the end of the log', !!working && log(T).lastElementChild === working);
+    eq('it shows the elapsed time', working.textContent, 'Working for 1m 05s');
+    const status = T.doc.getElementById('agent-status');
+    check('the status line shows doing_now', status.textContent.includes('Running ls'));
+    check('and the timer', status.textContent.includes('1m 05s'));
+    const before = rows(T);
+    const tickers = T.intervals.filter((i) => i.ms === 1000 && i.fn);
+    eq('one shared one-second tick', tickers.length, 1);
+    T.setNow(now + 1000);
+    tickers[0].fn();
+    eq('a tick moves the timer', working.textContent, 'Working for 1m 06s');
+    check('the status timer moves with it', status.textContent.includes('1m 06s'));
+    check('and the log keeps its nodes', rows(T).every((n, i) => n === before[i]) && rows(T).length === before.length);
+    eq('without a render', T.pendingFrames(), 0);
+    // Hidden page: the tick skips.
+    Object.defineProperty(T.doc, 'hidden', { configurable: true, get: () => true });
+    T.setNow(now + 5000);
+    tickers[0].fn();
+    eq('a hidden page keeps the old text', working.textContent, 'Working for 1m 06s');
+    Object.defineProperty(T.doc, 'hidden', { configurable: true, get: () => false });
+    // doing_now goes null: the line empties.
+    T.server.sessions = [Object.assign({}, SDK, { working_since: null, doing_now: null }), SDK2, TERM];
+    await T.refreshSessions();
+    eq('no doing_now, an empty status line', status.textContent, '');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nTool groups:');
+  {
+    const T = load();
+    T.sessions = [Object.assign({}, SDK, { working_since: new Date().toISOString(), doing_now: 'Running swift' }), SDK2, TERM];
+    const stream = await openSDK(T);
+    replay(stream, [
+      started('t1', 0), upsert(user('u1', 't1', 'Build')),
+      upsert(bash('b1', 't1', 'ls', 'completed', 'README.md')),
+    ]);
+    T.flushFrames();
+    const single = log(T).querySelector('.agent-tool');
+    check('a single call renders in place', !!single && !log(T).querySelector('.agent-group'));
+    eq('labelled by what it did', single.querySelector('.agent-row-label').textContent, 'Ran ls');
+    live(stream, upsert(edit('e1', 't1', '/r/a.swift')));
+    live(stream, upsert(bash('b2', 't1', 'cd x && swift build', 'running')));
+    T.flushFrames();
+    const groups = log(T).querySelectorAll('.agent-group');
+    eq('adjacent calls of one run make one group', groups.length, 1);
+    const g = groups[0];
+    eq('the live group\'s header is the doing-now text', g.querySelector('.agent-row-label').textContent, 'Running swift');
+    check('it is marked live', g.classList.contains('live'));
+    live(stream, upsert(bash('b2', 't1', 'cd x && swift build', 'completed', 'Build complete!')));
+    live(stream, upsert(edit('e2', 't1', '/r/b.swift')));
+    live(stream, upsert(bash('b3', 't1', 'swift test', 'failed', 'error: 1 failed', { is_error: true })));
+    live(stream, upsert(reply('a1', 't1', 'Mostly done.', 'running')));
+    T.flushFrames();
+    const g2 = log(T).querySelector('.agent-group');
+    eq('a finished group names its top actions', g2.querySelector('.agent-row-label').textContent, 'Ran 3 commands, edited 2 files');
+    check('a failed call marks its group', g2.classList.contains('failed'));
+    g2.open = true;
+    const calls = g2.querySelectorAll('.agent-call');
+    eq('expanding lists each call', calls.length, 5);
+    check('with its input', calls[2].querySelector('.agent-call-input').textContent === 'cd x && swift build');
+    check('and its output in a <pre>', calls[2].querySelector('pre.agent-call-output').textContent === 'Build complete!');
+    check('a failed call shows Failed', calls[4].textContent.includes('Failed'));
+    // The open state survives a redraw of the group.
+    live(stream, upsert(reply('a1', 't1', 'Mostly done. More', 'running')));
+    T.flushFrames();
+    check('an opened group stays open', log(T).querySelector('.agent-group').open === true);
+    // A run boundary starts a new group.
+    const M = T.agentBuildTimeline({ entries: [
+      bash('x1', 'tA', 'ls'), bash('x2', 'tA', 'pwd'), bash('y1', 'tB', 'ls'), bash('y2', 'tB', 'pwd'),
+    ], turns: new Map() });
+    eq('a new turn starts a new group', M.filter((r) => r.type === 'tool-group').length, 2);
+    const sub = T.agentBuildTimeline({ entries: [
+      bash('x1', 'tA', 'ls'),
+      { item_id: 'k1', turn_id: 'tA', kind: 'tool_call', tool_kind: 'task', tool_name: 'Task', status: 'completed', input: {} },
+      bash('x2', 'tA', 'pwd'),
+    ], turns: new Map() });
+    eq('a subagent launch never shares a group', sub.map((r) => r.type), ['tool', 'tool', 'tool']);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nFinished runs fold:');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    replay(stream, [
+      started('t1', 0), upsert(user('u1', 't1', 'Do it')),
+      upsert(thought('r1', 't1', 'hmm')), upsert(bash('b1', 't1', 'ls')), upsert(bash('b2', 't1', 'pwd')),
+      upsert(reply('a1', 't1', 'All done.')), completed('t1', 65000, 'completed', 65000),
+      started('t2', 70000), upsert(user('u2', 't2', 'Again')), upsert(bash('b3', 't2', 'make')),
+      completed('t2', 82000, 'interrupted', 12000),
+      started('t3', 90000), upsert(user('u3', 't3', 'Now')), upsert(bash('b4', 't3', 'git status', 'running')),
+    ]);
+    T.flushFrames();
+    const folds = log(T).querySelectorAll(':scope > .agent-fold');
+    eq('two finished runs, two folds', folds.length, 2);
+    eq('a completed run folds into "Worked for"', folds[0].querySelector('.agent-fold-label').textContent, 'Worked for 1m 05s');
+    eq('an interrupted run reads "You stopped after"', folds[1].querySelector('.agent-fold-label').textContent, 'You stopped after 12s');
+    const top = rows(T);
+    const finalReply = log(T).querySelector(':scope > .agent-assistant');
+    check('the final reply stays outside the fold', !!finalReply && finalReply.textContent === 'All done.'
+      && top.indexOf(finalReply) === top.indexOf(folds[0]) + 1);
+    check('folds start closed', !folds[0].open);
+    folds[0].querySelector('summary').click();
+    check('a click expands the fold', folds[0].open === true);
+    check('it holds the run\'s work', !!folds[0].querySelector('.agent-group') && !!folds[0].querySelector('.agent-group-body'));
+    check('the active run never folds', !!log(T).querySelector(':scope > .agent-tool.live'));
+    // Work after a steer folds under "Continued for".
+    const steered = T.agentBuildTimeline({
+      entries: [
+        user('u1', 't1', 'Start'), bash('b1', 't1', 'ls'),
+        user('s1', 't1', 'Also this', { delivery: 'steer', started_at: at(30000) }),
+        bash('b2', 't1', 'pwd'), reply('a1', 't1', 'Both done.'),
+      ],
+      turns: new Map([['t1', { status: 'completed', started_at: at(0), ended_at: at(45000), duration_ms: 45000 }]]),
+    });
+    eq('a steered run: worked, the steer, continued, the reply', steered.map((r) => r.type + (r.label ? ':' + r.label : '')),
+      ['user', 'fold:Worked for 30s', 'user', 'fold:Continued for 15s', 'assistant']);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nUnknown item types:');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    let threw = null;
+    try {
+      replay(stream, [
+        started('t1', 0), upsert(user('u1', 't1', 'Hi')),
+        upsert({ item_id: 'z1', turn_id: 't1', kind: 'hologram', status: 'completed', text: 'from the future' }),
+        upsert({ item_id: 'z2', turn_id: 't1', kind: 'fold', status: 'completed' }),
+        upsert({ item_id: 'z3', turn_id: 't1', kind: 'assistant_message', status: 'completed', text: 'sub', parent_item_id: 'k1' }),
+      ]);
+      T.flushFrames();
+    } catch (e) { threw = e; }
+    check('nothing is thrown', threw === null);
+    const generic = log(T).querySelectorAll('.agent-generic');
+    eq('each draws a one-line generic row', generic.length, 3);
+    check('naming its kind', generic[0].textContent.includes('hologram') && generic[0].textContent.includes('from the future'));
+    check('a subagent item is a generic row until subagent rows land', generic[2].textContent.startsWith('Subagent'));
+    // A renderer that throws falls back to the generic row.
+    T.agentRowRenderers().hologram = () => { throw new Error('boom'); };
+    const origError = T.window.console.error;
+    T.window.console.error = () => {};
+    live(stream, upsert({ item_id: 'z4', turn_id: 't1', kind: 'hologram', status: 'completed', text: 'again' }));
+    let threw2 = null;
+    try { T.flushFrames(); } catch (e) { threw2 = e; }
+    T.window.console.error = origError;
+    check('a renderer that throws falls back to a generic row', threw2 === null && log(T).querySelectorAll('.agent-generic').length >= 4);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nThe composer:');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    replay(stream, []);
+    T.flushFrames();
+    const input = T.doc.getElementById('agent-input');
+    input.value = 'List the files';
+    await T.sendAgentMessage();
+    const sends = T.called('send');
+    eq('it sends through send', sends.length, 1);
+    eq('as one message to the session', sends[0].params, { session_id: SDK.id, text: 'List the files', raw: true });
+    eq('and clears the composer', input.value, '');
+    T.server.send = () => { throw new Error('a request is open'); };
+    input.value = 'Second';
+    await T.sendAgentMessage();
+    eq('a failed send keeps the text', input.value, 'Second');
+    const err = T.doc.getElementById('agent-send-error');
+    check('and says why', !err.hidden && err.textContent.includes('a request is open'));
+    T.server.send = () => ({ sent: true });
+    // A draft per session.
+    input.value = 'Draft for one';
+    input.dispatchEvent(new T.window.Event('input'));
+    await openSDK(T, SDK2.id);
+    eq('another session opens with its own (empty) draft', input.value, '');
+    input.value = 'Draft for two';
+    input.dispatchEvent(new T.window.Event('input'));
+    await openSDK(T, SDK.id);
+    eq('the first session gets its draft back', input.value, 'Draft for one');
+    await openSDK(T, SDK2.id);
+    eq('and the second its own', input.value, 'Draft for two');
+    // Enter rules.
+    const key = (opts) => {
+      const e = new T.window.KeyboardEvent('keydown', Object.assign({ key: 'Enter', bubbles: true, cancelable: true }, opts));
+      input.dispatchEvent(e);
+      return e;
+    };
+    const n0 = T.called('send').length;
+    const shift = key({ shiftKey: true });
+    check('desktop: Shift+Enter is a newline', !shift.defaultPrevented && T.called('send').length === n0);
+    const enter = key({});
+    await settle();
+    check('desktop: Enter sends', enter.defaultPrevented && T.called('send').length === n0 + 1);
+    T.media.coarse = true;
+    input.value = 'On a phone';
+    const touch = key({});
+    await settle();
+    check('touch: Enter is a newline', !touch.defaultPrevented && T.called('send').length === n0 + 1);
+    T.doc.getElementById('agent-composer').dispatchEvent(new T.window.Event('submit', { cancelable: true }));
+    await settle();
+    check('touch: the Send button sends', T.called('send').length === n0 + 2);
+    T.media.coarse = false;
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nClosing the view unsubscribes:');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    T.selectBoard('tickets');
+    check('a board closes the subscription', stream.closed === true);
+    check('and drops .agent-active', !T.doc.getElementById('app').classList.contains('agent-active'));
+    const s2 = await openSDK(T, SDK2.id);
+    const s3 = await openSDK(T, SDK.id);
+    check('opening another session closes the last one', s2.closed === true && s3.closed === false);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nPure helpers:');
+  {
+    const T = load();
+    eq('blocks split at blank lines', T.agentMarkdownBlocks('a\n\nb\n\nc'), ['a\n\n', 'b\n\n', 'c']);
+    eq('a fence with blank lines stays whole', T.agentMarkdownBlocks('x\n\n```\n1\n\n2\n```\n\ny'), ['x\n\n', '```\n1\n\n2\n```\n\n', 'y']);
+    eq('an open fence runs to the end', T.agentMarkdownBlocks('p\n\n```js\ncode\n\nmore'), ['p\n\n', '```js\ncode\n\nmore']);
+    eq('list items stay together', T.agentMarkdownBlocks('- a\n\n- b\n\nafter'), ['- a\n\n- b\n\n', 'after']);
+    eq('indented continuation stays', T.agentMarkdownBlocks('- a\n\n  more\n\nz'), ['- a\n\n  more\n\n', 'z']);
+    eq('a reference definition: whole', T.agentMarkdownBlocks('[a][b]\n\n[b]: http://x'), null);
+    eq('raw HTML: whole', T.agentMarkdownBlocks('x\n\n<div>y</div>'), null);
+    eq('a footnote: whole', T.agentMarkdownBlocks('x[^1]\n\n[^1]: y'), null);
+    eq('a repeated heading: whole', T.agentMarkdownBlocks('# A\n\nx\n\n# A'), null);
+    eq('45s', T.agentFormatDuration(45000), '45s');
+    eq('1m 05s', T.agentFormatDuration(65000), '1m 05s');
+    eq('2h 03m', T.agentFormatDuration((2 * 60 + 3) * 60000), '2h 03m');
+    eq('no duration for nonsense', T.agentFormatDuration(-5), '');
+    eq('program of a compound command', T.agentProgramName('cd Packages && FOO=1 /usr/bin/swift test'), 'swift');
+    eq('Running {program}', T.agentToolLabel(bash('x', 't', 'npm test', 'running')), 'Running npm');
+    eq('Ran {program}', T.agentToolLabel(bash('x', 't', 'npm test')), 'Ran npm');
+    eq('a failed call', T.agentToolLabel(bash('x', 't', 'npm test', 'failed')), 'Run npm');
+    eq('editing a file', T.agentToolLabel(edit('x', 't', '/a/b/c.js', 'running')), 'Editing c.js');
+    eq('an MCP tool', T.agentToolLabel({ kind: 'tool_call', status: 'completed', tool_name: 'mcp__corveil__search', tool_kind: 'mcp', input: {} }),
+      'Called corveil: search');
+    eq('summary: top two actions in first-seen order',
+      T.agentGroupSummary([edit('1', 't', '/a'), bash('2', 't', 'ls'), bash('3', 't', 'ls'), edit('4', 't', '/a'),
+        { kind: 'tool_call', tool_name: 'Read', tool_kind: 'file_read', input: { file_path: '/z' }, status: 'completed' }]),
+      'Edited 1 file, ran 2 commands');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nThe spike\'s UI is gone:');
+  {
+    const index = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
+    check('chat-sdk.js is not loaded', !index.includes('chat-sdk.js'));
+    check('chat-sdk.js is deleted', !fs.existsSync(path.join(WEB, 'chat-sdk.js')));
+    check('rpc.js has no sdk-chat-event branch', !fs.readFileSync(path.join(WEB, 'rpc.js'), 'utf8').includes('sdk-chat-event'));
+    const css = fs.readFileSync(path.join(WEB, 'app.css'), 'utf8');
+    check('app.css has no spike rules', !/sdk-streaming|sdk-deny|sdk-chat-|sdk-approval/.test(css));
+    check('the new scripts load after agent-stream.js',
+      index.indexOf('/agent-stream.js') < index.indexOf('/agent-timeline.js')
+      && index.indexOf('/agent-timeline.js') < index.indexOf('/agent-view.js'));
+    check('the stylesheet loads after app.css',
+      index.indexOf('href="/app.css"') < index.indexOf('href="/agent-view.css"'));
+    // Phone: finger-sized toggles and a 16px composer (checked in the app too).
+    check('fold and group toggles are at least 44px on phones', /\.agent-row > summary, \.agent-fold > summary \{ min-height: 44px; \}/.test(CSS));
+    check('the composer text is 16px', /#agent-input \{[^}]*font-size: 16px/.test(CSS));
+  }
+
+  if (failed) { console.log('\n' + failed + ' failed'); process.exit(1); }
+  console.log('\nall passed');
+})().catch((e) => { console.error(e); process.exit(1); });
