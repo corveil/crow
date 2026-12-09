@@ -144,7 +144,7 @@ extension GitHubCodeBackend {
             closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
             statusCheckRollup {
               state
-              contexts(first: 100) {
+              contexts(first: \(rollupContextsPageSize)) {
                 nodes {
                   __typename
                   ... on CheckRun { name conclusion status startedAt completedAt checkSuite { workflowRun { workflow { name } } } }
@@ -459,6 +459,65 @@ extension GitHubCodeBackend {
         return nodes.indices.filter(keep.contains).map { nodes[$0] }
     }
 
+    /// How many `statusCheckRollup.contexts` the queries fetch. A page this
+    /// full may be truncated, so `effectiveChecksState` won't trust it.
+    static let rollupContextsPageSize = 100
+
+    /// The PR's checks state, counting only the latest run of each check
+    /// (CROW-1675).
+    ///
+    /// `PullRequest.statusCheckRollup.state` counts superseded runs too. On a
+    /// `CI Gate` convention PR the fail-closed gate reds from before `ci:full`
+    /// keep it at `FAILURE` after the full suite passed, while the head
+    /// commit's own rollup, and branch protection, read `SUCCESS`. Left alone,
+    /// `buildPRStatus` reported that PR as "No checks", and the merge gates
+    /// that require `SUCCESS` held it back.
+    ///
+    /// The override is one-way and narrow: a `FAILURE`/`ERROR` rollup becomes
+    /// `SUCCESS` only when the latest run of every check has completed and
+    /// passed. Every other state passes through unchanged, and so does a page
+    /// of contexts that may be truncated, since an unseen check could be red.
+    ///
+    /// - Parameters:
+    ///   - rollupState: GitHub's `statusCheckRollup.state`.
+    ///   - latestContexts: the rollup's contexts after `latestRunPerCheck`.
+    ///   - fetchedCount: how many contexts the page held before that reduction.
+    static func effectiveChecksState(
+        rollupState: String,
+        latestContexts: [[String: Any]],
+        fetchedCount: Int
+    ) -> String {
+        guard rollupState == "FAILURE" || rollupState == "ERROR",
+              !latestContexts.isEmpty,
+              fetchedCount < rollupContextsPageSize else { return rollupState }
+        let allPassed = latestContexts.allSatisfy { ctx in
+            if ctx["name"] is String {                        // CheckRun
+                guard (ctx["status"] as? String) == "COMPLETED",
+                      let conclusion = ctx["conclusion"] as? String else { return false }
+                return passingCheckRunConclusions.contains(conclusion)
+            }
+            if ctx["context"] is String {                     // StatusContext
+                return (ctx["state"] as? String) == "SUCCESS"
+            }
+            return false                                      // unknown shape: don't guess
+        }
+        return allPassed ? "SUCCESS" : rollupState
+    }
+
+    /// `effectiveChecksState` straight from a `statusCheckRollup` object, for
+    /// a reader that needs only the state. `""` when there's no rollup.
+    static func effectiveChecksState(rollup: [String: Any]?) -> String {
+        let all = LenientJSON.nodes(rollup, "contexts")
+        return effectiveChecksState(
+            rollupState: (rollup?["state"] as? String) ?? "",
+            latestContexts: latestRunPerCheck(all),
+            fetchedCount: all.count
+        )
+    }
+
+    /// The `CheckRun` conclusions GitHub counts as passing for a required check.
+    static let passingCheckRunConclusions: Set<String> = ["SUCCESS", "SKIPPED", "NEUTRAL"]
+
     static func parsePRNode(_ node: [String: Any]) -> PRRecord? {
         guard let number = node["number"] as? Int,
               let url = node["url"] as? String,
@@ -498,13 +557,20 @@ extension GitHubCodeBackend {
             return LinkedIssueRef(number: n, repo: r)
         }
         let rollup = node["statusCheckRollup"] as? [String: Any]
-        let checksState = (rollup?["state"] as? String) ?? ""
         // The rollup lists every run on the head, superseded ones included, so
         // classify only the latest run of each check (CROW-1454). Otherwise a
         // stale `CI Gate` red and the cancelled jobs of the run it superseded
         // satisfy the CI Gate convention's "real failure" test on a PR whose
         // latest run of everything passed.
-        let contextNodes = latestRunPerCheck(LenientJSON.nodes(rollup, "contexts"))
+        let allContextNodes = LenientJSON.nodes(rollup, "contexts")
+        let contextNodes = latestRunPerCheck(allContextNodes)
+        // The aggregate counts superseded runs too, so a stale red keeps it at
+        // FAILURE after the latest run of everything passed (CROW-1675).
+        let checksState = effectiveChecksState(
+            rollupState: (rollup?["state"] as? String) ?? "",
+            latestContexts: contextNodes,
+            fetchedCount: allContextNodes.count
+        )
         let failedCheckNames: [String] = contextNodes.compactMap { ctx in
             if let conclusion = ctx["conclusion"] as? String, conclusion == "FAILURE" {
                 return ctx["name"] as? String
@@ -1044,7 +1110,16 @@ extension GitHubCodeBackend {
         pullRequest(number: $number) {
           number url state isDraft mergeable mergeStateStatus reviewDecision
           headRefName headRefOid
-          statusCheckRollup { state }
+          statusCheckRollup {
+            state
+            contexts(first: \(rollupContextsPageSize)) {
+              nodes {
+                __typename
+                ... on CheckRun { name conclusion status startedAt completedAt checkSuite { workflowRun { workflow { name } } } }
+                ... on StatusContext { context state createdAt }
+              }
+            }
+          }
           latestReviews(first: 20) { nodes { state } }
         }
       }
@@ -1074,7 +1149,9 @@ extension GitHubCodeBackend {
             mergeStateStatus: (pr["mergeStateStatus"] as? String) ?? "UNKNOWN",
             reviewDecision: (pr["reviewDecision"] as? String) ?? "",
             latestReviewStates: LenientJSON.nodes(pr, "latestReviews").compactMap { $0["state"] as? String },
-            checksState: ((pr["statusCheckRollup"] as? [String: Any])?["state"] as? String) ?? "",
+            // Latest run per check, like the board's read (CROW-1675): a stale
+            // superseded red must not refuse a merge GitHub would accept.
+            checksState: effectiveChecksState(rollup: pr["statusCheckRollup"] as? [String: Any]),
             headRefOid: (pr["headRefOid"] as? String) ?? "",
             headRefName: (pr["headRefName"] as? String) ?? "",
             allowedMergeMethods: allowed

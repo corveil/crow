@@ -254,7 +254,7 @@ public struct GitHubCodeBackend: CodeBackend {
                   }
                   statusCheckRollup {
                     state
-                    contexts(first: 100) {
+                    contexts(first: \(Self.rollupContextsPageSize)) {
                       nodes {
                         __typename
                         ... on CheckRun { name conclusion status startedAt completedAt checkSuite { workflowRun { workflow { name } } } }

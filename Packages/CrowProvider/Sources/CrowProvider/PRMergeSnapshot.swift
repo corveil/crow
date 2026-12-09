@@ -37,7 +37,9 @@ public struct PRMergeSnapshot: Sendable, Equatable {
     /// no required reviewers leaves `reviewDecision` empty, and an approving
     /// latest review is then what counts, as on the board.
     public var latestReviewStates: [String]
-    /// The head's `statusCheckRollup.state`: SUCCESS / FAILURE / PENDING / ERROR / EXPECTED / "".
+    /// The PR's `statusCheckRollup.state`: SUCCESS / FAILURE / PENDING / ERROR / EXPECTED / "".
+    /// A FAILURE/ERROR that only superseded runs hold up reads SUCCESS, the
+    /// same as `PRRecord.checksState` (CROW-1675).
     public var checksState: String
     public var headRefOid: String
     public var headRefName: String

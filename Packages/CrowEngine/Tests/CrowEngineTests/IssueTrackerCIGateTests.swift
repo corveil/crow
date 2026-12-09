@@ -234,7 +234,9 @@ struct IssueTrackerCIGateTests {
     /// A `ci:full` PR's rollup as GitHub returns it: `CI Gate` reds and
     /// cancelled jobs from superseded runs, and the latest run of every check
     /// green. GitHub's aggregate `state` is still FAILURE.
-    private func parsedRollup(_ runs: [(String, String, String)]) throws -> IssueTracker.ViewerPR {
+    private func parsedRollup(
+        _ runs: [(String, String, String)], labels: [String] = ["ci:full"]
+    ) throws -> IssueTracker.ViewerPR {
         let contexts: [[String: Any]] = runs.map { name, conclusion, startedAt in
             ["__typename": "CheckRun", "name": name, "conclusion": conclusion,
              "status": "COMPLETED", "startedAt": startedAt,
@@ -244,7 +246,7 @@ struct IssueTrackerCIGateTests {
             "number": 1, "url": "https://github.com/corveil/corveil/pull/1", "state": "OPEN",
             "mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED", "reviewDecision": "APPROVED",
             "repository": ["nameWithOwner": "corveil/corveil"],
-            "labels": ["nodes": [["name": "ci:full", "color": "0E8A16"]]],
+            "labels": ["nodes": labels.map { ["name": $0, "color": "0E8A16"] }],
             "statusCheckRollup": ["state": "FAILURE", "contexts": ["nodes": contexts]],
         ]
         return try #require(GitHubCodeBackend.parsePRNode(node))
@@ -265,9 +267,65 @@ struct IssueTrackerCIGateTests {
             ("Test (PostgreSQL)", "SUCCESS", "2026-11-13T05:20:11Z"),
         ])
         let status = IssueTracker.buildPRStatus(from: pr)
-        // `.failing` is what fires respond-to-failed-checks.
-        #expect(status.checksPass != .failing)
+        // `.failing` is what fires respond-to-failed-checks. The latest run of
+        // everything passed, so it's a pass, not "No checks" (CROW-1675).
+        #expect(status.checksPass == .passing)
         #expect(status.failedCheckNames.isEmpty)
+    }
+
+    // MARK: - CROW-1675: PR-level rollup FAILURE, latest gate SUCCESS
+
+    /// corveil/corveil#5909: three fail-closed `CI Gate` reds before `ci:full`,
+    /// then the full suite and the latest `CI Gate` green. GitHub's PR-level
+    /// rollup is still FAILURE.
+    @Test func supersededPreLabelGateRedsWithLatestGateGreenReadPassing() throws {
+        let pr = try parsedRollup([
+            ("CI Gate", "FAILURE", "2026-12-08T17:35:10Z"),
+            ("Test (PostgreSQL)", "SKIPPED", "2026-12-08T17:35:02Z"),
+            ("CI Gate", "FAILURE", "2026-12-08T17:36:12Z"),
+            ("Test (PostgreSQL)", "SKIPPED", "2026-12-08T17:36:03Z"),
+            ("CI Gate", "FAILURE", "2026-12-08T17:37:20Z"),
+            ("Test (PostgreSQL)", "SKIPPED", "2026-12-08T17:37:11Z"),
+            ("Lint", "SUCCESS", "2026-12-08T17:40:05Z"),
+            ("UI Type Check", "SUCCESS", "2026-12-08T17:40:05Z"),
+            ("Test (PostgreSQL)", "SUCCESS", "2026-12-08T17:40:09Z"),
+            ("CI Gate", "SUCCESS", "2026-12-08T17:56:01Z"),
+        ])
+        #expect(pr.checksState == "SUCCESS")
+        let status = IssueTracker.buildPRStatus(from: pr)
+        #expect(status.checksPass == .passing)
+        #expect(status.failedCheckNames.isEmpty)
+    }
+
+    /// Before `ci:full` the workers skip and the fail-closed gate is the latest
+    /// red. That's "not run yet": neither passing nor failing, so
+    /// respond-to-failed-checks stays quiet.
+    @Test func preFullSuiteGateRedIsStillNotFailing() throws {
+        let pr = try parsedRollup([
+            ("Test (PostgreSQL)", "SKIPPED", "2026-12-08T17:35:02Z"),
+            ("Lint", "SKIPPED", "2026-12-08T17:35:02Z"),
+            ("CI Gate", "FAILURE", "2026-12-08T17:35:10Z"),
+        ], labels: [])
+        #expect(pr.checksState == "FAILURE")
+        let status = IssueTracker.buildPRStatus(from: pr)
+        #expect(status.checksPass == .unknown)
+        #expect(status.failedCheckNames.isEmpty)
+    }
+
+    /// A real failure in the latest run still reads failing, with the
+    /// superseded pre-label reds around it.
+    @Test func latestWorkerRedAfterSupersededGateRedsStillReadsFailing() throws {
+        let pr = try parsedRollup([
+            ("CI Gate", "FAILURE", "2026-12-08T17:35:10Z"),
+            ("Test (PostgreSQL)", "SKIPPED", "2026-12-08T17:35:02Z"),
+            ("Lint", "SUCCESS", "2026-12-08T17:40:05Z"),
+            ("Test (PostgreSQL)", "FAILURE", "2026-12-08T17:40:09Z"),
+            ("CI Gate", "FAILURE", "2026-12-08T17:56:01Z"),
+        ])
+        #expect(pr.checksState == "FAILURE")
+        let status = IssueTracker.buildPRStatus(from: pr)
+        #expect(status.checksPass == .failing)
+        #expect(status.failedCheckNames == ["Test (PostgreSQL)", "CI Gate"])
     }
 
     @Test func latestCIGateAndGatedJobRedStillReadAsFailing() throws {

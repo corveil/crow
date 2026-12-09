@@ -55,12 +55,17 @@ public struct PRRecord: Sendable {
     public let repoNameWithOwner: String
     public let labels: [LabelInfo]
     public let linkedIssueReferences: [LinkedIssueRef]
-    public let checksState: String        // SUCCESS / FAILURE / PENDING / EXPECTED / ERROR / ""
+    /// SUCCESS / FAILURE / PENDING / EXPECTED / ERROR / "". GitHub's
+    /// `statusCheckRollup.state`, with one correction (CROW-1675): a
+    /// FAILURE/ERROR that only superseded runs hold up reads SUCCESS once the
+    /// latest run of every check has completed and passed. GitHub's PR-level
+    /// aggregate counts superseded runs; branch protection doesn't. See
+    /// `GitHubCodeBackend.effectiveChecksState`.
+    public let checksState: String
     /// Checks whose **latest** run on the head failed. This, `ciGatePresent`,
     /// `anyCheckPending` and `hasNonGateTerminalNonSuccess` are all computed
     /// over the latest run per check, so a run that a later one superseded
-    /// can't report a failure (CROW-1454). `checksState` is GitHub's own
-    /// aggregate and isn't recomputed.
+    /// can't report a failure (CROW-1454).
     public let failedCheckNames: [String]
     public let latestReviewStates: [String]
     /// Max `submittedAt` across CHANGES_REQUESTED reviews currently visible

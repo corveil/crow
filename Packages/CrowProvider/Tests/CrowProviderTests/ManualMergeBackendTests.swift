@@ -34,6 +34,33 @@ final class ManualMergeBackendTests: XCTestCase {
         XCTAssertEqual(snap.latestReviewStates, ["COMMENTED", "APPROVED"])
     }
 
+    /// CROW-1675: a superseded `CI Gate` red keeps the PR-level rollup at
+    /// FAILURE. The snapshot counts the latest run of each check, as GitHub's
+    /// branch protection does, so it doesn't refuse a merge GitHub would take.
+    func testParseMergeSnapshotIgnoresSupersededReds() throws {
+        let json = """
+        {"data":{"repository":{"squashMergeAllowed":true,
+          "pullRequest":{"number":1,"state":"OPEN","statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[
+            {"__typename":"CheckRun","name":"CI Gate","conclusion":"FAILURE","status":"COMPLETED","startedAt":"2026-12-08T17:35:10Z"},
+            {"__typename":"CheckRun","name":"CI Gate","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-12-08T17:56:01Z"},
+            {"__typename":"CheckRun","name":"Lint","conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-12-08T17:40:05Z"}
+          ]}}}}}}
+        """
+        XCTAssertEqual(try GitHubCodeBackend.parseMergeSnapshot(json).checksState, "SUCCESS")
+
+        let stillRed = json.replacingOccurrences(
+            of: #""conclusion":"SUCCESS","status":"COMPLETED","startedAt":"2026-12-08T17:56:01Z""#,
+            with: #""conclusion":"FAILURE","status":"COMPLETED","startedAt":"2026-12-08T17:56:01Z""#)
+        XCTAssertEqual(try GitHubCodeBackend.parseMergeSnapshot(stillRed).checksState, "FAILURE")
+    }
+
+    func testMergeSnapshotQuerySelectsRollupContexts() {
+        let query = GitHubCodeBackend.mergeSnapshotQuery
+        XCTAssertTrue(query.contains("contexts(first: 100)"))
+        XCTAssertTrue(query.contains("startedAt completedAt"))
+        XCTAssertTrue(query.contains("... on StatusContext { context state createdAt }"))
+    }
+
     func testMergeSnapshotQueryReadsLatestReviews() {
         XCTAssertTrue(GitHubCodeBackend.mergeSnapshotQuery.contains("latestReviews(first: 20) { nodes { state } }"))
     }

@@ -501,7 +501,9 @@ final class PRStatusController {
                 if effective.isEmpty {
                     // Only an expected `CI Gate` red remained: the pre-approval
                     // fail-closed state, or a stale lone gate red. Not-yet-run,
-                    // never failing.
+                    // never failing. A PR whose latest run of every check
+                    // passed never gets here: the parser already turned its
+                    // stale-red rollup into SUCCESS (CROW-1675).
                     checksPass = .unknown
                 } else {
                     checksPass = .failing
