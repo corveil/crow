@@ -369,11 +369,13 @@ function renderAgentView() {
     log.scrollTop = view.restoreScroll.top;
     view.restoreScroll = null;
   }
+  // The request bar and question panel first: they size the log, and a
+  // focus may land in the panel.
+  if (typeof renderAgentRequests === 'function') renderAgentRequests(view);
   if (view.focus && view.focus.thread === view.thread && view.synced) agentApplyFocus(view, log);
   if (view.stuck) log.scrollTop = log.scrollHeight;
   const jump = document.getElementById('agent-jump');
   if (jump) jump.hidden = view.stuck;
-  if (typeof renderAgentRequests === 'function') renderAgentRequests(view);
   if (typeof renderAgentThreadChrome === 'function') renderAgentThreadChrome(view);
   renderAgentStatus();
 }
@@ -469,7 +471,16 @@ function agentGoToThread(threadId, focus) {
 function agentApplyFocus(view, log) {
   const focus = view.focus;
   view.focus = null;
-  let node = focus.requestId ? log.querySelector('[data-request-id="' + agentCssValue(focus.requestId) + '"]') : null;
+  // An approval's card in the log (agent-requests.js marks it), or the
+  // question panel showing that question, whose first option takes focus.
+  let node = focus.requestId ? log.querySelector('[data-request="' + agentCssValue(focus.requestId) + '"]') : null;
+  const panel = !node && focus.requestId ? document.getElementById('agent-question') : null;
+  if (panel && !panel.hidden && panel.dataset.request === focus.requestId) {
+    try { panel.scrollIntoView({ block: 'nearest' }); } catch (_) { panel.scrollIntoView(); }
+    const first = panel.querySelector('.agent-question-option');
+    if (first) first.focus();
+    return;
+  }
   if (!node && focus.itemId) node = log.querySelector('[data-item-id="' + agentCssValue(focus.itemId) + '"]');
   if (!node) return;
   for (let p = node.parentNode; p && p !== log; p = p.parentNode) {

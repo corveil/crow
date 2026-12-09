@@ -396,9 +396,12 @@ from crowd's 200-item snapshot) keeping a stand-in row and a thread that a link
 reaches; the status line ("Running · {title}", "Running N subagents",
 "Waiting on N subagents" with N from `running_subagents` alone, so an item left
 running that crowd doesn't count makes no line, and crowd's line kept for a
-pending request); and requests raised in a subagent (the row waiting, the
-"from {title}" line, and the thread's "Open approval" / "Open question" pointer
-back to the main thread).
+pending request); and requests raised in a subagent through #1630's real cards
+(the row waiting; its approval card drawn in its thread, not the main one; the
+bar and the question panel saying "from {title}"; "Open approval" from a parent
+thread to a nested subagent's card; the question panel hidden in a thread, its
+digit keys off, and "Open question" focusing its first answer in the main
+thread; a launch needing approval drawn as its card only while it waits).
 
 ## `version-banner.test.js` — version-update banner (#942)
 

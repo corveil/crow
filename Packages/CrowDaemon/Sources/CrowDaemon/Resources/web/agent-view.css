@@ -282,6 +282,8 @@
   background: var(--badge-wash); color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
+/* A request a subagent raised names it (crow#1629). */
+.agent-request-from { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; min-width: 0; }
 .agent-request-summary {
   font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 120px;

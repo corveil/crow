@@ -153,7 +153,9 @@ function load(opts) {
     return stream;
   });
   T.server = { sessions: (o.sessions || [SDK, TERM]).slice() };
-  T.setRpc(async (method) => {
+  T.rpcCalls = [];
+  T.setRpc(async (method, params) => {
+    T.rpcCalls.push({ method, params });
     if (method === 'list-sessions') return { sessions: T.server.sessions };
     if (method === 'list-terminals') return { terminals: [] };
     if (method === 'get-config') return { config: '{}' };
@@ -589,6 +591,8 @@ function scrollBox(node, height) {
   {
     const T = load();
     const stream = await openSDK(T);
+    const resolved = (r, ms) => ({ type: 'request.resolved', session_seq: ++seq,
+      payload: Object.assign({}, T.agentView.requests.get(r), { status: 'resolved', decision: 'accept', resolved_at: ts(ms) }) });
     replay(stream, [
       turnStarted('t1', 0),
       upsert(task('k1', 't1', 'Clean up')),
@@ -603,35 +607,101 @@ function scrollBox(node, height) {
     eq('on the operator', row.querySelector('.agent-subagent-detail').textContent, 'Waiting for your approval: Bash');
     eq('a card\'s "from {title}" line', T.agentRequestFromLine(T.agentView.requests.get('req-1')), 'from Clean up');
     eq('none for the main thread\'s own request', T.agentRequestFromLine(T.agentView.requests.get('req-main')), null);
+    const card = (id) => log(T).querySelector('[data-request="' + id + '"]');
+    check('the main thread draws its own approval card', !!card('req-main'));
+    check('not the subagent\'s', !card('req-1'));
+    const bar = T.doc.getElementById('agent-request-bar');
+    eq('the bar above the composer repeats the oldest, the subagent\'s', bar.querySelector('[data-request]').dataset.request, 'req-1');
+    eq('saying where it is from', bar.querySelector('.agent-request-from').textContent, 'from Clean up');
+
     row.click();
     T.H.sync();
+    T.flushFrames();
+    check('its thread draws the subagent\'s approval card', !!card('req-1') && !!card('req-1').querySelector('button'));
+    check('not the main thread\'s', !card('req-main'));
     const note = T.doc.getElementById('agent-thread-note');
-    check('the thread points to the main thread', !note.hidden
-      && note.textContent.includes('Waiting for your approval in the main thread'));
-    const open = note.querySelector('button');
-    eq('with "Open approval"', open.textContent, 'Open approval');
+    check('with its card here, the thread points nowhere else', note.hidden);
+    check('the bar stays, to answer without scrolling', !bar.hidden);
+
+    // A nested subagent asks: its card is in its own thread, and the thread
+    // above points there.
+    live(stream, upsert(task('k2', 't1', 'Check links', 'running', { parent_item_id: 'k1' })));
+    live(stream, upsert(bash('k2-b', 't1', 'curl x', { parent_item_id: 'k2', status: 'waiting' })));
+    live(stream, requestOpened('req-3', 'k2-b', 'command', 'Bash'));
+    live(stream, resolved('req-1', 2000));
+    live(stream, upsert(bash('k1-b', 't1', 'rm -rf build', { parent_item_id: 'k1', status: 'completed' })));
+    T.flushFrames();
+    check('the nested approval is not drawn here', !card('req-3'));
+    check('the thread points to the nested subagent', !note.hidden
+      && note.textContent.includes('Waiting for your approval in Check links'));
+    const openApproval = note.querySelector('button');
+    eq('with "Open approval"', openApproval.textContent, 'Open approval');
     T.scrolled.length = 0;
-    open.click();
-    await T.H.pending;
-    await settle();
-    T.flushFrames();
-    eq('which returns to the main thread', T.H.here(), '#/sessions/sess-sdk');
-    check('and brings the subagent there into view', T.scrolled.includes(rowFor(T, 'k1')));
-    // A question.
-    live(stream, { type: 'request.resolved', session_seq: ++seq, payload: { request_id: 'req-1', status: 'resolved' } });
-    live(stream, upsert(Object.assign(bash('k1-q', 't1', '', { parent_item_id: 'k1', status: 'waiting' }), { tool_name: 'AskUserQuestion', tool_kind: 'question' })));
-    live(stream, requestOpened('req-2', 'k1-q', 'user_input', 'AskUserQuestion'));
-    T.flushFrames();
-    eq('a question: "Waiting for your answer"', rowFor(T, 'k1').querySelector('.agent-subagent-detail').textContent, 'Waiting for your answer');
-    rowFor(T, 'k1').click();
+    openApproval.click();
     T.H.sync();
-    check('the thread says so', note.textContent.includes('Waiting for your answer in the main thread'));
-    eq('with "Open question"', note.querySelector('button').textContent, 'Open question');
-    live(stream, { type: 'request.resolved', session_seq: ++seq, payload: { request_id: 'req-2', status: 'resolved' } });
+    T.flushFrames();
+    eq('which opens the nested subagent\'s thread', T.H.here(), threadHash('k2'));
+    check('and brings its card into view', !!card('req-3') && T.scrolled.includes(card('req-3')));
+    live(stream, resolved('req-3', 3000));
+    live(stream, upsert(bash('k2-b', 't1', 'curl x', { parent_item_id: 'k2', status: 'completed' })));
+    T.flushFrames();
+    check('answered: its card shows the outcome', !log(T).querySelector('.agent-approval') && !!log(T).querySelector('.agent-request-done'));
+
+    // A question: answered in the main thread's panel, which needs the
+    // composer, so a subagent's thread points there. (The panel waits for
+    // live approvals, so the main thread's goes first.)
+    live(stream, resolved('req-main', 3500));
+    const question = { request_id: 'req-2', item_id: 'k1-q', turn_id: 't1', kind: 'user_input', status: 'pending',
+      tool_name: 'AskUserQuestion', created_at: ts(4000), response_capability: { type: 'live' },
+      questions: [{ id: 'q1', header: 'Target', question: 'Which build?', multi_select: false,
+        options: [{ label: 'Debug' }, { label: 'Release' }] }] };
+    live(stream, upsert(Object.assign(bash('k1-q', 't1', '', { parent_item_id: 'k1', status: 'waiting' }),
+      { tool_name: 'AskUserQuestion', tool_kind: 'question', input: { questions: question.questions } })));
+    live(stream, { type: 'request.opened', session_seq: ++seq, payload: question });
+    T.flushFrames();
+    check('a nested thread doesn\'t point at its parent\'s question', note.hidden);
+    T.doc.querySelector('#agent-thread-bar .agent-thread-back').click();
+    T.H.sync();
+    T.flushFrames();
+    eq('Back: the subagent\'s thread', T.H.here(), threadHash('k1'));
+    const panel = T.doc.getElementById('agent-question');
+    check('the question panel is hidden there', !!panel && panel.hidden);
+    T.doc.body.dispatchEvent(new T.window.KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    check('so its digit keys pick nothing', !T.rpcCalls.some((c) => c.method === 'answer-question'));
+    check('the thread says so', !note.hidden && note.textContent.includes('Waiting for your answer in the main thread'));
+    const openQuestion = note.querySelector('button');
+    eq('with "Open question"', openQuestion.textContent, 'Open question');
+    eq('the bar says it waits', T.doc.querySelector('#agent-thread-bar .agent-subagent-label').textContent, 'Waiting');
+    openQuestion.click();
+    T.H.sync();
+    T.flushFrames();
+    eq('which goes to the main thread', T.H.here(), '#/sessions/sess-sdk');
+    check('where the panel asks it', !panel.hidden && panel.dataset.request === 'req-2');
+    check('nothing was picked by the key pressed in the thread', !panel.querySelector('.agent-question-option.selected'));
+    eq('saying where it is from', panel.querySelector('.agent-request-from').textContent, 'from Clean up');
+    check('and its first answer has focus', T.doc.activeElement === panel.querySelector('.agent-question-option'));
+    live(stream, resolved('req-2', 5000));
     live(stream, upsert(bash('k1-q', 't1', '', { parent_item_id: 'k1', status: 'completed' })));
     T.flushFrames();
-    check('answered: the pointer goes', note.hidden);
-    eq('and the subagent runs again', T.doc.querySelector('#agent-thread-bar .agent-subagent-label').textContent, 'Running');
+    check('answered: the panel goes', panel.hidden);
+    eq('and the subagent runs again', rowFor(T, 'k1').querySelector('.agent-subagent-label').textContent, 'Running');
+    rowFor(T, 'k1').click();
+    T.H.sync();
+    T.flushFrames();
+    check('its thread points nowhere', note.hidden);
+
+    // A launch that needs approval is a card while it waits, and the
+    // subagent's row once answered.
+    live(stream, upsert(task('k3', 't1', 'Gated', 'waiting')));
+    live(stream, requestOpened('req-4', 'k3', 'permission', 'Task'));
+    T.doc.querySelector('#agent-thread-bar .agent-thread-back').click();
+    T.H.sync();
+    T.flushFrames();
+    check('a launch awaiting approval is its card', !!card('req-4') && !log(T).querySelector('.agent-subagent[data-item-id="k3"]'));
+    live(stream, resolved('req-4', 6000));
+    live(stream, upsert(task('k3', 't1', 'Gated', 'running')));
+    T.flushFrames();
+    check('approved: it is the subagent\'s row again', !card('req-4') && !!log(T).querySelector('.agent-subagent[data-item-id="k3"]'));
   }
 
   // -------------------------------------------------------------------------

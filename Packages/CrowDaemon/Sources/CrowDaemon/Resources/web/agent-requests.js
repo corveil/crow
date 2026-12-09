@@ -210,7 +210,9 @@ const agentRequestWrappers = new WeakMap();
 
 // The view's entries with each tool call that has a request in this view
 // replaced by a `request` entry: pending, or settled while the view watched.
-// A subagent's calls stay as they are (their thread draws them).
+// A subagent's calls keep their `parent_item_id`, so their cards draw in its
+// thread (crow#1629). A subagent's launch is a card only while its request
+// is pending: once settled, it is the subagent's row again.
 function agentRequestEntries(view, entries) {
   if (!view) return entries;
   const byItem = new Map();
@@ -219,16 +221,20 @@ function agentRequestEntries(view, entries) {
   if (!byItem.size) return entries;
   const gone = agentDismissed.get(view.sessionId);
   return entries.map((item) => {
-    if (!item || item.kind !== 'tool_call' || item.parent_item_id) return item;
+    if (!item || item.kind !== 'tool_call') return item;
     const req = byItem.get(item.item_id);
     if (!req) return item;
+    if (req.status !== 'pending' && typeof agentLaunchesSubagent === 'function' && agentLaunchesSubagent(item)) {
+      return item;
+    }
     const local = gone && gone.get(req.request_id);
     let held = agentRequestWrappers.get(item);
     if (!held || held.request !== req || held.local !== local) {
       held = {
         request: req, local,
         entry: {
-          item_id: item.item_id, turn_id: item.turn_id, kind: 'request', status: item.status,
+          item_id: item.item_id, turn_id: item.turn_id, parent_item_id: item.parent_item_id || null,
+          kind: 'request', status: item.status,
           started_at: item.started_at, completed_at: item.completed_at, request: req, tool: item, local,
         },
       };
@@ -463,6 +469,12 @@ function agentSyncRequestControls(view) {
 // The `request` row
 // ---------------------------------------------------------------------------
 
+// "from {subagent title}" for a request a subagent raised (crow#1629), else
+// null.
+function agentRequestFrom(req) {
+  return typeof agentRequestFromLine === 'function' ? agentRequestFromLine(req) : null;
+}
+
 function agentApprovalCard(req, item, inBar) {
   const card = el('div', 'agent-request agent-approval' + (agentIsPlan(req) ? ' agent-plan' : '')
     + (agentRequestLive(req) ? '' : ' not-live') + (inBar ? ' in-bar' : ''));
@@ -578,8 +590,9 @@ function renderAgentRequests(view) {
 function renderAgentRequestBar(view, bar) {
   const approvals = agentPendingApprovals(view);
   const req = approvals[0] || null;
+  const from = req ? agentRequestFrom(req) : null;
   const sig = req ? [req.request_id, JSON.stringify(req.response_capability), approvals.length,
-    (view.items.get(req.item_id) || {}).item_id ? agentStamp(view.items.get(req.item_id)) : ''].join('|') : '';
+    (view.items.get(req.item_id) || {}).item_id ? agentStamp(view.items.get(req.item_id)) : '', from].join('|') : '';
   if (bar.__sig === sig) return;
   bar.__sig = sig;
   bar.textContent = '';
@@ -591,6 +604,7 @@ function renderAgentRequestBar(view, bar) {
   const head = el('div', 'agent-request-head');
   head.appendChild(el('span', 'agent-request-title', agentRequestTitle(req)));
   if (approvals.length > 1) head.appendChild(el('span', 'agent-request-count', '1 of ' + approvals.length));
+  if (from) head.appendChild(el('span', 'agent-request-from', from));
   const summary = agentRequestSummary(req, item);
   if (summary) head.appendChild(el('span', 'agent-request-summary', summary));
   card.appendChild(head);
@@ -605,7 +619,9 @@ function renderAgentRequestBar(view, bar) {
 
 function renderAgentQuestionPanel(view, panel) {
   const state = agentComposerState(view);
-  const req = state.mode === 'question' ? state.request : null;
+  // A subagent's thread has no composer to answer in (crow#1629): the panel
+  // waits in the main thread, and is hidden, so its keys stay off too.
+  const req = state.mode === 'question' && !view.thread ? state.request : null;
   if (!req) {
     if (!panel.hidden || panel.__sig) { panel.hidden = true; panel.textContent = ''; panel.__sig = ''; }
     return;
@@ -615,7 +631,8 @@ function renderAgentQuestionPanel(view, panel) {
   const picks = draft.picks[q.id] || [];
   const responding = agentResponding.has(req.request_id);
   const error = agentRequestErrors.get(req.request_id) || '';
-  const sig = JSON.stringify([req.request_id, req.response_capability, draft.index, picks, responding, error]);
+  const from = agentRequestFrom(req);
+  const sig = JSON.stringify([req.request_id, req.response_capability, draft.index, picks, responding, error, from]);
   if (panel.__sig === sig) return;
   panel.__sig = sig;
   panel.hidden = false;
@@ -625,6 +642,7 @@ function renderAgentQuestionPanel(view, panel) {
   const head = el('div', 'agent-question-head');
   head.appendChild(el('span', 'agent-question-progress', (draft.index + 1) + '/' + req.questions.length));
   if (q.header) head.appendChild(el('span', 'agent-question-header', q.header));
+  if (from) head.appendChild(el('span', 'agent-request-from', from));
   if (!agentRequestLive(req)) {
     const dismiss = el('button', 'agent-question-dismiss', 'Dismiss');
     dismiss.type = 'button';

@@ -23,9 +23,11 @@
 //     a thread through its stand-in (agent-timeline.js `agentWithStandIns`).
 //   - Requests. Claude's subagents ask on the main query: a request names its
 //     tool call (`item_id`), and that call's `parent_item_id` is the
-//     subagent. A request card's "from {title}" line comes from
-//     `agentRequestFromLine(request)`. A subagent's thread points to the card
-//     in the main thread instead of answering there.
+//     subagent. An approval's card (agent-requests.js) is drawn where its call
+//     is, so in the subagent's thread; the bar above the composer repeats it
+//     with "from {title}" (`agentRequestFromLine`). A question is answered in
+//     the main thread's panel, which needs the composer: a subagent's thread
+//     points there, and to a nested subagent's thread for its approvals.
 
 // status → its label. The dot's color repeats it; the label is the text.
 const AGENT_SUBAGENT_LABEL = {
@@ -66,8 +68,10 @@ function agentSubagentStatus(item, request) {
   }
 }
 
+// As agent-requests.js answers them: a question in the panel, anything else
+// on an approval card.
 function agentRequestIsQuestion(request) {
-  return !!request && (request.kind === 'user_input' || request.kind === 'mcp_elicitation');
+  return !!request && request.kind === 'user_input';
 }
 
 // One line: what it is doing now (its newest item), what it asks, or how it
@@ -79,7 +83,8 @@ function agentSubagentDetail(item, status, kids, request) {
   }
   if (AGENT_SUBAGENT_OPEN.has(status)) {
     for (let k = kids.length - 1; k >= 0; k--) {
-      const kid = kids[k];
+      // A call with a request is drawn as that request; its progress is the call's.
+      const kid = kids[k].kind === 'request' && kids[k].tool ? kids[k].tool : kids[k];
       if (kid.kind === 'tool_call') {
         return agentLaunchesSubagent(kid) ? 'Running · ' + agentSubagentTitle(kid) : agentToolLabel(kid);
       }
@@ -351,6 +356,43 @@ function agentThreadChain(byId, threadId) {
   return chain;
 }
 
+// What a subagent's thread points to while something under it waits on the
+// operator, or null: { request, text, label, to, leadsTo }. A question comes
+// first: it is answered in the main thread's panel. Then an approval raised in
+// a nested subagent, whose card is in that subagent's thread. An approval
+// raised in this thread has its card here, and needs no pointer.
+function agentThreadPointer(view, items, thread) {
+  const byId = agentItemIndex(items);
+  const gone = typeof agentDismissed !== 'undefined' ? agentDismissed.get(view.sessionId) : null;
+  const under = (id) => {
+    for (let depth = 0; id && depth < 16; depth++) {
+      if (id === thread) return true;
+      const up = byId.get(id);
+      id = up ? up.parent_item_id : null;
+    }
+    return false;
+  };
+  const pending = [...view.requests.values()].filter((r) => r && r.status === 'pending');
+  const ordered = typeof agentSortRequests === 'function' ? agentSortRequests(pending) : pending;
+  let approval = null;
+  for (const request of ordered) {
+    const item = byId.get(request.item_id);
+    const owner = item ? item.parent_item_id : null;
+    if (!owner || !under(owner)) continue;
+    if (agentRequestIsQuestion(request)) {
+      if (gone && gone.has(request.request_id)) continue;
+      const top = agentThreadChain(byId, thread)[0];
+      return { request, text: 'Waiting for your answer in the main thread', label: 'Open question',
+        to: null, leadsTo: top ? top.item_id : thread };
+    }
+    if (!approval && owner !== thread) {
+      approval = { request, text: 'Waiting for your approval in ' + agentSubagentTitle(byId.get(owner)),
+        label: 'Open approval', to: owner, leadsTo: request.item_id };
+    }
+  }
+  return approval;
+}
+
 // The bar above a subagent's thread (Back, the breadcrumb, its status and
 // time) and the note where the composer would be. `view` null clears both.
 function renderAgentThreadChrome(view) {
@@ -419,26 +461,19 @@ function renderAgentThreadChrome(view) {
   }
 
   if (note) {
-    // A request card this thread draws itself (if a renderer ever puts one
-    // here) needs no pointer elsewhere.
-    const here = request && document.querySelector('#agent-log [data-request-id="'
-      + agentCssValue(request.request_id) + '"]');
-    const show = request && !here ? request : null;
-    const sig = show ? show.request_id + '|' + show.kind : '';
+    const show = task ? agentThreadPointer(view, items, thread) : null;
+    const sig = show ? [show.request.request_id, show.text, show.label, show.to].join('|') : '';
     if (note.__sig !== sig) {
       note.__sig = sig;
       note.textContent = '';
       note.hidden = !show;
       if (show) {
-        const question = agentRequestIsQuestion(show);
-        note.appendChild(el('span', 'agent-thread-note-text',
-          question ? 'Waiting for your answer in the main thread' : 'Waiting for your approval in the main thread'));
-        const open = el('button', 'agent-thread-note-open', question ? 'Open question' : 'Open approval');
+        note.appendChild(el('span', 'agent-thread-note-text', show.text));
+        const open = el('button', 'agent-thread-note-open', show.label);
         open.type = 'button';
-        // The card in the main thread, else the row of the subagent that
-        // leads there.
-        const focus = { requestId: show.request_id, itemId: chain[0].item_id };
-        open.onclick = () => agentGoToThread(null, focus);
+        // The card or the panel there, else the row that leads to it.
+        const focus = { requestId: show.request.request_id, itemId: show.leadsTo };
+        open.onclick = () => agentGoToThread(show.to, focus);
         note.appendChild(open);
       }
     }
