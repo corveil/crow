@@ -379,13 +379,20 @@ public actor AgentRuntimeRecovery {
     private let store: AgentEventStore
     private let runtime: any AgentRuntimeControl
     private let environment: Environment
+    /// Gets what recovery stored, so the browsers that follow the session see
+    /// it live (crow#1620).
+    private let published: @Sendable (UUID, [AgentStoredEvent]) async -> Void
     private var recovering: Set<UUID> = []
     private var again: Set<UUID> = []
 
-    public init(store: AgentEventStore, runtime: any AgentRuntimeControl, environment: Environment) {
+    public init(
+        store: AgentEventStore, runtime: any AgentRuntimeControl, environment: Environment,
+        published: @escaping @Sendable (UUID, [AgentStoredEvent]) async -> Void = { _, _ in }
+    ) {
         self.store = store
         self.runtime = runtime
         self.environment = environment
+        self.published = published
     }
 
     /// At startup, after the supervisor reattached to every live runner:
@@ -451,8 +458,8 @@ public actor AgentRuntimeRecovery {
         answered.status = .resolved
         answered.resolvedAt = Policy.timestamp(environment.now())
         answered.answers = Policy.answersByID(for: request, answers: answers)
-        _ = try await store.append(
-            session: id, events: [event(id, "answer", requestID, .requestResolved(answered))],
+        try await append(
+            id, [event(id, "answer", requestID, .requestResolved(answered))],
             command: AgentCommand(id: commandID, type: "answer", sessionID: id))
     }
 
@@ -476,7 +483,7 @@ public actor AgentRuntimeRecovery {
         if await runtime.status(session: id).state == .stopped, Policy.needsSettlement(view) {
             let events = Policy.settlement(view, at: environment.now())
             if !events.isEmpty {
-                _ = try await store.append(session: id, events: events)
+                try await append(id, events)
                 environment.log("agent runtime recovery for \(id.uuidString): the runner is gone; settled "
                     + "\(view.status?.activeTurnID == nil ? "no turn" : "the turn") and "
                     + "\(view.pendingRequests.count) request(s)")
@@ -568,17 +575,23 @@ public actor AgentRuntimeRecovery {
         let notice = AgentRuntimeNotice(
             level: .info, code: Policy.NoticeCode.continued, text: Policy.continuedNotice, turnID: cut.turnID,
             data: .object(["continuation_turn_id": .string(Policy.continuationTurnID(cutTurnID: cut.turnID))]))
-        _ = try await store.append(
-            session: id, events: [event(id, "continued", cut.turnID, .notice(notice))],
+        try await append(
+            id, [event(id, "continued", cut.turnID, .notice(notice))],
             command: AgentCommand(id: commandID, type: "restart_continuation", sessionID: id))
         environment.log("agent runtime recovery for \(id.uuidString): asked the agent to continue \(cut.turnID)")
     }
 
     private func postNotice(_ id: UUID, cut: AgentTurnProjection, code: String, text: String) async throws {
         let notice = AgentRuntimeNotice(level: .warning, code: code, text: text, turnID: cut.turnID)
-        _ = try await store.append(
-            session: id, events: [event(id, "notice", cut.turnID, .notice(notice))],
+        try await append(
+            id, [event(id, "notice", cut.turnID, .notice(notice))],
             command: AgentCommand(id: Policy.noticeCommandID(cutTurnID: cut.turnID), type: "restart_notice", sessionID: id))
+    }
+
+    /// Stores `events`, then hands what was stored to `published`.
+    private func append(_ id: UUID, _ events: [AgentEventInput], command: AgentCommand? = nil) async throws {
+        let result = try await store.append(session: id, events: events, command: command)
+        if !result.stored.isEmpty { await published(id, result.stored) }
     }
 
     private func event(_ id: UUID, _ kind: String, _ entity: String, _ body: AgentRuntimeEventBody) -> AgentEventInput {

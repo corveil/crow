@@ -73,6 +73,9 @@ func makeCommandRouter(
     // The SDK runtime supervisor (crow#1618): `agent_runner` on
     // `list-sessions` rows. Nil reports a stopped runner for SDK sessions.
     agentRuntime: (any AgentRuntimeControl)? = nil,
+    // The SDK runtime's event store (crow#1620): `get-agent-events` and
+    // `get-agent-snapshot`. Nil: they answer with an application error.
+    agentEventStore: AgentEventStore? = nil,
     // The auto-review watcher and `start-review` must share this chain.
     // A second instance lets a manual start race an auto kickoff (CROW-406)
     // and hides a wedged auto queue behind a still-working RPC (CROW-1323).
@@ -137,5 +140,6 @@ func makeCommandRouter(
     ) { existing, _ in existing }
     handlers.merge(makeAgentRuntimeHandlers(status: agentRuntimeStatus)) { existing, _ in existing }
     handlers.merge(makeClaudeAuthHandlers(service: claudeAuth)) { existing, _ in existing }
+    handlers.merge(makeAgentEventsHandlers(store: agentEventStore, appState: appState)) { existing, _ in existing }
     return CommandRouter(handlers: handlers, fallback: fallback)
 }

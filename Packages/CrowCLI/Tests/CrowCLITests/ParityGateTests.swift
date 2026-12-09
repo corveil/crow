@@ -343,6 +343,12 @@ struct ParityGateTests {
         // `refresh` reruns the check but mutates nothing — but `-status` isn't
         // `get-`/`list-` shaped, so the heuristic presumes a write (crow#1616).
         "claude-auth-status",
+        // `agent-events-subscribe` / `-unsubscribe` start and stop a browser's
+        // live stream of one session's events — reads; they change nothing in
+        // Crow — but their names aren't `get-`/`list-` shaped, so the heuristic
+        // presumes writes (crow#1620).
+        "agent-events-subscribe",
+        "agent-events-unsubscribe",
     ]
 
     /// `isWrite` is hand-set per row, deliberately, because a `get-`/`list-`

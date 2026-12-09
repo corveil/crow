@@ -498,40 +498,85 @@ struct AgentRuntimeSupervisorTests {
         }
     }
 
-    /// A sink whose writes fail on demand, or wait until released.
+    /// A sink that commits on every hand-over, like a batcher that never
+    /// holds. A commit fails on demand, and then keeps its events and commits
+    /// them again, ahead of anything newer, as `AgentEventBatcher` does; or it
+    /// waits until released.
     actor TestSink: AgentRuntimeEventSink {
         struct WriteFailed: Error {}
         let inner = InMemoryAgentRuntimeEventSink()
+        private nonisolated let handler = AgentRuntimeCommitHandlerBox()
+        /// Handed over, not yet committed.
+        private var held: [AgentRuntimeStoredEvent] = []
+        private var committing: Set<String> = []
         private var failures: [String: Int] = [:]
         private var failEverything = false
-        private var held: Set<String> = []
+        private var lastFailed = false
+        private var holds: Set<String> = []
         private var releases: [String: CheckedContinuation<Void, Never>] = [:]
+        /// Every event of every commit tried, in order.
         private(set) var attempts: [String] = []
 
         func fail(_ eventID: String, times: Int = 1) { failures[eventID] = times }
         func failAll(_ on: Bool) { failEverything = on }
-        func hold(_ eventID: String) { held.insert(eventID) }
+        func hold(_ eventID: String) { holds.insert(eventID) }
         func isHolding(_ eventID: String) -> Bool { releases[eventID] != nil }
         func release(_ eventID: String) {
-            held.remove(eventID)
+            holds.remove(eventID)
             releases.removeValue(forKey: eventID)?.resume()
         }
 
-        func store(_ event: AgentRuntimeStoredEvent) async throws {
-            attempts.append(event.eventID)
-            if failEverything { throw WriteFailed() }
-            if let left = failures[event.eventID], left > 0 {
-                failures[event.eventID] = left - 1
-                throw WriteFailed()
+        func submit(_ event: AgentRuntimeStoredEvent) async {
+            held.append(event)
+            await commit(event.sessionID)
+        }
+
+        func flush(session: UUID) async throws {
+            await commit(session)
+            if lastFailed { throw WriteFailed() }
+        }
+
+        private func commit(_ session: UUID) async {
+            let batch = held.filter { $0.sessionID == session && !committing.contains($0.eventID) }
+            guard !batch.isEmpty else { return }
+            attempts.append(contentsOf: batch.map(\.eventID))
+            var failed = failEverything
+            for event in batch {
+                if let left = failures[event.eventID], left > 0 {
+                    failures[event.eventID] = left - 1
+                    failed = true
+                }
             }
-            if held.contains(event.eventID) {
+            if failed {
+                lastFailed = true
+                await handler.report(AgentRuntimeCommit(sessionID: session, ackThrough: [:], error: "write failed"))
+                return
+            }
+            let ids = Set(batch.map(\.eventID))
+            committing.formUnion(ids)
+            for event in batch where holds.contains(event.eventID) {
                 await withCheckedContinuation { releases[event.eventID] = $0 }
             }
-            await inner.store(event)
+            for event in batch {
+                // Like the store: a runner event at or below its runner's
+                // newest stored one is a resend.
+                let last = await inner.lastStoredSeq(session: session, runnerID: event.runnerID)
+                if event.runnerID != AgentRuntimeStoredEvent.crowdRunnerID, event.runnerSeq <= last { continue }
+                await inner.submit(event)
+            }
+            held.removeAll { ids.contains($0.eventID) }
+            committing.subtract(ids)
+            lastFailed = false
+            await handler.report(AgentRuntimeCommit(
+                sessionID: session, ackThrough: AgentRuntimeCommit.ackThrough(batch.map(\.eventID)), error: nil))
         }
 
         func lastStoredEventID(session: UUID, runnerID: String) async -> String? {
             await inner.lastStoredEventID(session: session, runnerID: runnerID)
+        }
+
+        nonisolated func setCommitHandler(_ handler: @escaping @Sendable (AgentRuntimeCommit) async -> Void) {
+            self.handler.set(handler)
         }
 
         func events(session: UUID) async -> [AgentRuntimeStoredEvent] { await inner.events(session: session) }
@@ -870,7 +915,7 @@ struct AgentRuntimeSupervisorTests {
         #expect(!exists(f.directory.recordPath(session.id)))
     }
 
-    @Test("a failed store is never acked: crowd reconnects and the runner resends it")
+    @Test("a failed commit is never acked: crowd reconnects, and the sink commits what it holds again")
     func failedStoreIsResent() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
@@ -879,7 +924,8 @@ struct AgentRuntimeSupervisorTests {
         let supervisor = f.supervisor(sink: sink)
         _ = try await supervisor.start(session: session.id)
         let runner = try #require(f.world.read { $0.runners.first })
-        // Three times in a row: each failure costs one connection.
+        // Three commits in a row fail. A failure costs the connection it
+        // happened on; two can land on one connection.
         await sink.fail("\(runner.runnerID):2", times: 3)
         runner.emit(f.event("turn.started"))
         runner.emit(f.event("item.upserted", ["item_id": .string("a")]))
@@ -887,7 +933,8 @@ struct AgentRuntimeSupervisorTests {
 
         #expect(await Self.eventually { runner.snapshot { $0.acked } == 3 })
         #expect(await sink.events(session: session.id).map(\.runnerSeq) == [1, 2, 3])
-        #expect(runner.snapshot { $0.connections } == 4, "each reconnect fetched the resend")
+        #expect((3...4).contains(runner.snapshot { $0.connections }), "each failure closed its connection")
+        // The sink kept the failed event: three failed commits, then one that stored it.
         #expect(await sink.attempts.filter { $0 == "\(runner.runnerID):2" }.count == 4)
         #expect(runner.frames("hello").last?["ack_through"]?.intValue == 1)
         // No ack ever covered the failed event before it was stored.

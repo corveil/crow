@@ -61,6 +61,7 @@ struct WebSocketFrameSizeTests {
             on: wsRouter,
             commandRouter: commandRouter,
             eventHub: EventHub(),
+            agentEvents: AgentEventHub(store: nil),
             boundHost: "127.0.0.1",
             sessions: SessionStore(),
             // Never read on this path: the peer is loopback with no

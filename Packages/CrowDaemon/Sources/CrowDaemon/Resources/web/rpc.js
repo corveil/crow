@@ -107,7 +107,13 @@ function setWsConnected(v) {
   // second socket.
   if (v && rpcResyncOnOpen) {
     rpcResyncOnOpen = false;
-    setTimeout(() => { onServerChanged(); refreshBoard('scratch'); }, 0);
+    setTimeout(() => {
+      onServerChanged();
+      refreshBoard('scratch');
+      // crow#1620: crowd dropped this connection's agent-event subscriptions
+      // with the old socket; each stream subscribes again from its cursor.
+      if (typeof onAgentStreamsReopened === 'function') onAgentStreamsReopened();
+    }, 0);
   }
 }
 
@@ -130,6 +136,13 @@ function rpcConnect() {
       // text deltas included.
       if (msg.id == null && msg.method === 'sdk-chat-event') {
         if (typeof onSdkChatEvent === 'function') onSdkChatEvent(msg.params);
+        return;
+      }
+      // An SDK session's live events (agent-stream.js, crow#1620): pushed
+      // only to connections subscribed to that session.
+      if (msg.id == null && (msg.method === 'agent-event' || msg.method === 'agent-text-delta'
+          || msg.method === 'agent-events-reset')) {
+        if (typeof onAgentStreamFrame === 'function') onAgentStreamFrame(msg.method, msg.params);
         return;
       }
       // Claude Code sign-in (crow#1616): a sign-in flow ended or an account
