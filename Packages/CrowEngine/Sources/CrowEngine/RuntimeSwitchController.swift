@@ -352,6 +352,14 @@ final class RuntimeSwitchController {
         appState.sessions[idx] = session
         persistRuntime(session)
         appState.resetHookStateForAgentRelaunch(sessionID: id)
+        // What the status publisher derived from the runner (crow#1621) is the
+        // SDK runtime's. The terminal agent's hooks report from here on, so
+        // drop it now, as the publisher's retire would: a retire that ran
+        // later would set the terminal agent's activity back to idle.
+        if let hook = appState.existingHookState(for: id) {
+            hook.runtimeStatus = nil
+            if hook.usageLimit?.source == .runtime { hook.usageLimit = nil }
+        }
         guard openTerminal else { return nil }
         return try openManagedTerminal(id)
     }

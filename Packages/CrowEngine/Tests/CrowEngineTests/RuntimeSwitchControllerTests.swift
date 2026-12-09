@@ -833,6 +833,25 @@ struct RuntimeSwitchControllerTests {
         #expect(message.contains("--force"))
     }
 
+    /// The runner's derived status (crow#1621) doesn't outlive the move: the
+    /// terminal agent's hooks report from then on, and a late retire by the
+    /// status publisher would reset their activity to idle.
+    @Test func movingToTheTerminalDropsTheRunnersDerivedStatus() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        let hook = f.appState.hookState(for: f.session.id)
+        hook.runtimeStatus = RuntimeSessionStatus(runner: .live, activity: .working, agentState: .working)
+        hook.activityState = .working
+        hook.usageLimit = AgentUsageLimit(detectedAt: f.world.now, source: .runtime)
+
+        _ = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(hook.runtimeStatus == nil)
+        #expect(hook.usageLimit == nil)
+        #expect(hook.activityState == .idle)
+    }
+
     /// One behaviour for a closed session on every path onto the terminal:
     /// it moves, and nothing launches an agent for it.
     @Test func aClosedSDKSessionMovesToTheTerminalWithoutOne() async throws {
