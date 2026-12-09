@@ -432,12 +432,17 @@ final class PRStatusController {
         case notYetKnown
     }
 
-    /// The SDK session's status, nil for a terminal session.
+    /// The SDK session's status, nil for a terminal session. Once crowd
+    /// publishes, a session with nothing published has had no runner (see
+    /// `AgentStateReport.runtimeStatus`).
     private func sdkRuntimeState(sessionID: UUID) -> SDKRuntimeState? {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
               session.agentRuntime == .sdk else { return nil }
-        return AgentStateReport.publishedRuntimeStatus(for: session, appState: appState)
-            .map(SDKRuntimeState.published) ?? .notYetKnown
+        if let published = AgentStateReport.publishedRuntimeStatus(for: session, appState: appState) {
+            return .published(published)
+        }
+        guard appState.runtimeStatusPublishing else { return .notYetKnown }
+        return .published(AgentStateReport.runtimeStatus(for: session, appState: appState))
     }
 
     /// True when no prior dispatch is recorded for this PR or the cooldown

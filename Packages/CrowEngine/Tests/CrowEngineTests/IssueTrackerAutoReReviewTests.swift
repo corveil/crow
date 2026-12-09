@@ -580,6 +580,13 @@ struct IssueTrackerAutoReReviewTests {
         let unknown = makeSDKTracker(runner: nil, activity: .done)
         unknown.applyPRStatuses(viewerPRs: [fixedButUnrequestedPR()])
         #expect(unknown.autoReRequestInFlight.isEmpty)
+
+        // Once crowd publishes, nothing published means the session never had
+        // a runner (created, not started): nothing in flight to wait for.
+        let neverStarted = makeSDKTracker(runner: nil, activity: .idle)
+        neverStarted.appState.runtimeStatusPublishing = true
+        neverStarted.applyPRStatuses(viewerPRs: [fixedButUnrequestedPR()])
+        #expect(neverStarted.autoReRequestInFlight.contains(prURL))
     }
 
     @Test

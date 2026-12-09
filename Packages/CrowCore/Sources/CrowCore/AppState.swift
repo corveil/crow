@@ -437,6 +437,13 @@ public final class AppState {
         _sessionState[sessionID]
     }
 
+    /// True once crowd's SDK session status publisher has started (#1621):
+    /// the runners are reattached and the event store is loaded. Before it,
+    /// an SDK session with nothing published isn't known yet; after it, one
+    /// with nothing published has had no runner and no events (created, not
+    /// started), so it reads as having no runner.
+    public var runtimeStatusPublishing = false
+
     /// Remove hook state for a deleted session.
     public func removeHookState(for sessionID: UUID) {
         _sessionState.removeValue(forKey: sessionID)

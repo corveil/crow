@@ -87,15 +87,19 @@ public enum AgentStateReport {
         appState.existingHookState(for: session.id)?.runtimeStatus
     }
 
-    /// The SDK session's derived status as last published. Before the first
-    /// publish its runner isn't known yet, so it reads as `starting` (not
-    /// ready for input), never as `exited`: a runner that is reattaching may
-    /// be mid-turn.
+    /// The SDK session's derived status as last published. With nothing
+    /// published for it:
+    /// - before the publisher has started, its runner isn't known yet, so it
+    ///   reads as `starting` (not ready for input), never as `exited`: a
+    ///   runner that is reattaching may be mid-turn;
+    /// - after, the session has had no runner and no events (created, never
+    ///   started), so it reads as having no runner (`exited`).
     public static func runtimeStatus(
         for session: Session, appState: AppState, now: Date = Date()
     ) -> RuntimeSessionStatus {
         publishedRuntimeStatus(for: session, appState: appState)
-            ?? RuntimeSessionStatus.derive(.init(runner: .starting), now: now)
+            ?? RuntimeSessionStatus.derive(
+                .init(runner: appState.runtimeStatusPublishing ? .gone : .starting), now: now)
     }
 
     /// `agent_state` from the runtime, `agent_terminal_id` always null (the

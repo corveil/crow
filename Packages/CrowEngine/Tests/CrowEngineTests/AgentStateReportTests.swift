@@ -130,6 +130,12 @@ struct AgentStateReportTests {
         // not known, so not ready for input, and never `exited`.
         var result = try await getSession(router, session.id)
         #expect(result["agent_state"] == .string("starting"))
+        // Once crowd publishes, a session with nothing published has had no
+        // runner and no events (created, never started): no runner.
+        appState.runtimeStatusPublishing = true
+        result = try await getSession(router, session.id)
+        #expect(result["agent_state"] == .string("exited"))
+        appState.runtimeStatusPublishing = false
         #expect(result["agent_terminal_id"] == .null)
         for key in AgentStateReport.runtimeFieldNames {
             #expect(result[key] != nil, "\(key)")

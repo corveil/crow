@@ -281,9 +281,18 @@ struct RuntimeSessionStatusPublisherTests {
         #expect(AgentStateReport.publishedRuntimeStatus(for: session, appState: appState) == nil)
         #expect(AgentStateReport.runtimeStatus(for: session, appState: appState).agentState == .starting)
 
+        #expect(!appState.runtimeStatusPublishing)
+
         publisher.start()
         #expect(appState.hookState(for: session.id).activityState == .done)
         #expect(AgentStateReport.runtimeStatus(for: session, appState: appState).agentState == .idle)
+        #expect(appState.runtimeStatusPublishing)
+
+        // A session created on the SDK after this, never started: no runner,
+        // no events, nothing published. It has no runner, not "not known".
+        let created = Session(name: "sdk later", agentRuntime: .sdk)
+        appState.sessions.append(created)
+        #expect(AgentStateReport.runtimeStatus(for: created, appState: appState).agentState == .exited)
     }
 
     @Test("terminal sessions are never touched")

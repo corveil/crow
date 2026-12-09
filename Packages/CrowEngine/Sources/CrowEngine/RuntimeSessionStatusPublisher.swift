@@ -213,8 +213,14 @@ public final class RuntimeSessionStatusPublisher {
         if ready { refreshAll() }
     }
 
+    /// Everything derived from here on is published.
+    private func markPublishing() {
+        if !appState.runtimeStatusPublishing { appState.runtimeStatusPublishing = true }
+    }
+
     /// Every SDK session, and any session this published for before.
     public func refreshAll() {
+        if ready { markPublishing() }
         var ids = Set(appState.sessions.filter { $0.agentRuntime == .sdk }.map(\.id))
         for session in appState.sessions where appState.existingHookState(for: session.id)?.runtimeStatus != nil {
             ids.insert(session.id)
@@ -227,6 +233,7 @@ public final class RuntimeSessionStatusPublisher {
     /// coalesced `changed` broadcast when anything changed.
     public func refresh(sessionID id: UUID) {
         guard ready else { return }
+        markPublishing()
         guard let session = appState.sessions.first(where: { $0.id == id }) else {
             forget(id)
             return
