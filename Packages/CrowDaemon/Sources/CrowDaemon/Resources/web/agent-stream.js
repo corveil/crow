@@ -30,7 +30,10 @@
 //   onReset(reason, stream) — crowd dropped the subscription; it resubscribes.
 //   onError(error, stream) — a subscribe failed. The stream tries again on
 //     its own, after 1 s, 2 s, 4 s … up to 30 s apart while the socket stays
-//     open, and at once when it reopens; `unsubscribe()` stops it.
+//     open, and at once when it reopens; `unsubscribe()` stops it. An error
+//     crowd marks permanent (`agentStreamErrorIsPermanent`: the session never
+//     ran on the SDK runtime, or crowd has no event store) isn't tried again
+//     on a timer, only when the socket reopens (crow#1677).
 
 // session id → stream
 const agentStreams = new Map();
@@ -103,8 +106,14 @@ function agentStreamSubscribe(stream, fresh) {
     stream.awaiting = false;
     stream.queue = [];
     agentStreamCall(stream, 'onError', err);
-    agentStreamRetryLater(stream, fresh);
+    if (!agentStreamErrorIsPermanent(err)) agentStreamRetryLater(stream, fresh);
   });
+}
+
+// crowd answers `data: { retry: false }` when trying the subscribe again
+// won't help.
+function agentStreamErrorIsPermanent(err) {
+  return !!(err && err.data && err.data.retry === false);
 }
 
 // A failed subscribe is tried again after a growing wait. A reopened socket,

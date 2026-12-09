@@ -163,6 +163,89 @@ import Testing
         }
     }
 
+    // MARK: - Deferred (crow#1677)
+
+    @Test func aDeferredStoreReadsAsEmptyAndMakesNoFileUntilItsFirstWrite() async throws {
+        let dir = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent(AgentEventStore.fileName).path
+        let store = AgentEventStore.deferred(directory: dir)
+        #expect(store.path == file)
+        #expect(await !store.isOpen)
+        // Every read answers as the empty file would, and none makes it.
+        let page = try await store.events(session: Self.session)
+        #expect(page.events.isEmpty && page.highWater == 0)
+        #expect(try await store.coldLoad() == AgentEventStoreColdState(rows: [], pendingRequests: [:]))
+        #expect(try await store.pendingRequests(session: Self.session).isEmpty)
+        #expect(try await store.receipt(commandID: "cmd") == nil)
+        #expect(try await store.lastEventID(runnerID: "r") == nil)
+        #expect(try await store.streamMarks(session: Self.session).highWater == 0)
+        _ = try await store.prune(liveSessionIDs: [])
+        try await store.deleteSession(Self.session)
+        #expect(!FileManager.default.fileExists(atPath: dir.path))
+
+        // A consumer that subscribed before the file opened sees what the
+        // first write commits; that write makes the file.
+        let batches = await store.committedBatches()
+        let inputs = try Self.inputs("text-only-turn")
+        try await store.append(session: Self.session, events: inputs)
+        #expect(await store.isOpen)
+        #expect(FileManager.default.fileExists(atPath: file))
+        var iterator = batches.makeAsyncIterator()
+        #expect(await iterator.next()?.events.count == inputs.count)
+        await store.close()
+
+        let reopened = try AgentEventStore(directory: dir)
+        #expect(try await reopened.events(session: Self.session).events.count == inputs.count)
+        await reopened.close()
+    }
+
+    @Test func aRejectionOpensADeferredStoresFile() async throws {
+        let dir = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AgentEventStore.deferred(directory: dir)
+        let command = AgentCommand(id: "cmd-bad", type: "respond", sessionID: Self.session)
+        try await store.recordRejection(command: command, error: "no such request")
+        #expect(await store.isOpen)
+        #expect(try await store.receipt(commandID: "cmd-bad")?.status == .rejected)
+        await store.close()
+    }
+
+    @Test func aDeferredStoreThatCantOpenStaysDeferredAndTriesAgain() async throws {
+        let parent = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        // A file where the store's directory should be.
+        let dir = parent.appendingPathComponent("data")
+        try Data("not a directory".utf8).write(to: dir)
+        let store = AgentEventStore.deferred(directory: dir)
+        await #expect(throws: (any Error).self) { try await store.open() }
+        await #expect(throws: (any Error).self) {
+            try await store.append(session: Self.session, events: try Self.inputs("text-only-turn"))
+        }
+        #expect(await !store.isOpen)
+        #expect(try await store.events(session: Self.session).events.isEmpty)
+
+        try FileManager.default.removeItem(at: dir)
+        try await store.open()
+        try await store.open()
+        #expect(await store.isOpen)
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent(AgentEventStore.fileName).path))
+        await store.close()
+    }
+
+    @Test func aClosedDeferredStoreNeverOpens() async throws {
+        let dir = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AgentEventStore.deferred(directory: dir)
+        await store.close()
+        await #expect(throws: AgentEventStoreError.closed) { try await store.open() }
+        await #expect(throws: AgentEventStoreError.closed) {
+            try await store.append(session: Self.session, events: [])
+        }
+        #expect(!FileManager.default.fileExists(atPath: dir.path))
+    }
+
     // MARK: - Appending
 
     @Test func storesEveryScenarioAndReadsItBack() async throws {

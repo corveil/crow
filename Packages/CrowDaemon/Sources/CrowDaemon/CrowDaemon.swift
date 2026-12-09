@@ -470,10 +470,12 @@ public enum CrowDaemon {
         rebuildScorecard = nil
         #endif
 
-        // The SDK runtime's event store (CROW-1619), beside store.json. Opened
-        // only when the runtime is on or an earlier run left the file; pruned
-        // now and every 10 minutes, keeping only sessions store.json still has.
-        let agentEventStore = AgentEventStoreHost.start(
+        // The SDK runtime's event store (CROW-1619), beside store.json: one
+        // store every consumer below holds. Its file opens now when the
+        // runtime is on or an earlier run left the file, else before the
+        // first SDK runner starts (crow#1677). Pruned now and every 10
+        // minutes, keeping only sessions store.json still has.
+        let agentEventStore = await AgentEventStoreHost.start(
             directory: storeDirectory,
             sdkRuntimeEnabled: ConfigStore.loadConfig(devRoot: options.devRoot)?.sdkRuntime.enabled ?? false,
             liveSessionIDs: { Set(store.data.sessions.map(\.id)) },
@@ -481,22 +483,17 @@ public enum CrowDaemon {
         // Live SDK session events for the browsers that follow a session
         // (crow#1620): committed events fan out per session over `/rpc`.
         let agentEventHub = AgentEventHub(
-            store: agentEventStore?.store,
+            store: agentEventStore.store,
             authorize: { session in
-                guard let store = agentEventStore?.store else {
-                    throw DaemonRPCError.applicationError(AgentEventsRPC.storeClosed)
-                }
-                try await AgentEventsRPC.authorize(session, store: store, appState: appState)
+                try await AgentEventsRPC.authorize(session, store: agentEventStore.store, appState: appState)
             },
             log: { CrowLog.info("[crowd] \($0)") })
         // The runner's events go to the store in batches; each commit acks the
-        // runner, then reaches the hub. Without the store (the runtime was off
-        // at startup) they are kept in memory, as before #1620.
-        let agentRuntimeSink: any AgentRuntimeEventSink = agentEventStore.map { host in
-            StoreAgentRuntimeEventSink(
-                store: host.store, log: { CrowLog.info("[crowd] \($0)") },
-                publish: { session, events in await agentEventHub.publish(session: session, events: events) })
-        } ?? InMemoryAgentRuntimeEventSink()
+        // runner, then reaches the hub. The sink opens the store's file before
+        // the supervisor starts a runner, which is refused when it can't.
+        let agentRuntimeSink = StoreAgentRuntimeEventSink(
+            store: agentEventStore.store, log: { CrowLog.info("[crowd] \($0)") },
+            publish: { session, events in await agentEventHub.publish(session: session, events: events) })
 
         // The SDK runtime supervisor (crow#1618): each SDK session's agent runs
         // in a detached runner under `~/.local/share/crow/rt/` that outlives
@@ -515,16 +512,12 @@ public enum CrowDaemon {
             log: { CrowLog.info("[crowd] \($0)") })
         // Restart recovery (crow#1625): a session whose runner is gone has what
         // it left open settled, is resumed by id, and its cut turn continued.
-        // It needs the event store, and runs with or without tmux.
-        let agentRuntimeRecovery = agentEventStore.map { host in
-            AgentRuntimeRecovery(
-                store: host.store, runtime: agentRuntimeSupervisor,
-                environment: .live(devRoot: options.devRoot, appState: appState),
-                published: { session, events in await agentEventHub.publish(session: session, events: events) })
-        }
-        if let agentRuntimeRecovery {
-            await agentRuntimeSupervisor.onUnexpectedExit { await agentRuntimeRecovery.runnerExited(session: $0) }
-        }
+        // It reads the event store, and runs with or without tmux.
+        let agentRuntimeRecovery = AgentRuntimeRecovery(
+            store: agentEventStore.store, runtime: agentRuntimeSupervisor,
+            environment: .live(devRoot: options.devRoot, appState: appState),
+            published: { session, events in await agentEventHub.publish(session: session, events: events) })
+        await agentRuntimeSupervisor.onUnexpectedExit { await agentRuntimeRecovery.runnerExited(session: $0) }
         // SDK sessions' status (#1621): derived from the event store's
         // projections and the runners, written where every reader of
         // `activity` and attention already looks. Re-derived on every
@@ -533,21 +526,19 @@ public enum CrowDaemon {
         // published until the supervisor has reattached the runners a
         // previous crowd left and the store's rows are loaded: before either,
         // a session would flash a wrong state and re-fire its notifications.
-        let runtimeEventStore = agentEventStore?.store
+        let runtimeEventStore = agentEventStore.store
         let runtimeStatus = await MainActor.run {
             RuntimeSessionStatusPublisher(
                 appState: appState, store: store,
                 runnerPhase: { RuntimeRunnerPhase(agentRuntimeSupervisor.runnerInfo(session: $0)) },
                 broadcast: CoalescedBroadcast { await eventHub.broadcast() },
-                waitFor: runtimeEventStore == nil ? [.runners] : [.runners, .coldLoad],
+                waitFor: [.runners, .coldLoad],
                 log: { log($0) })
         }
         agentRuntimeSupervisor.board.observe { id in
             Task { @MainActor in runtimeStatus.refresh(sessionID: id) }
         }
-        if let runtimeEventStore {
-            Task.detached { await RuntimeSessionStatusPublisher.follow(runtimeEventStore, publisher: runtimeStatus) }
-        }
+        Task.detached { await RuntimeSessionStatusPublisher.follow(runtimeEventStore, publisher: runtimeStatus) }
         // Reattach to the runners a previous crowd left, then recover the
         // sessions whose runner didn't survive. Off the startup path (a runner
         // that doesn't answer takes up to 5 s), but started before the board
@@ -568,18 +559,18 @@ public enum CrowDaemon {
         // store has the last one's end. It sends nothing until the runners a
         // previous crowd left are reattached and recovery has run.
         let sdkJobRunner: SDKJobRunner? = await MainActor.run { () -> SDKJobRunner? in
-            guard let sessionService, let store = runtimeEventStore else { return nil }
+            guard let sessionService else { return nil }
             return SDKJobRunner(
-                appState: appState, runtime: agentRuntimeSupervisor, store: store,
+                appState: appState, runtime: agentRuntimeSupervisor, store: runtimeEventStore,
                 complete: { sessionService.completeSession(id: $0) })
         }
-        if let sdkJobRunner, let runtimeEventStore {
+        if let sdkJobRunner {
             Task.detached { await SDKJobRunner.follow(runtimeEventStore, runner: sdkJobRunner) }
         }
         Task {
             await agentRuntimeSupervisor.bootstrap()
             await MainActor.run { runtimeStatus.start() }
-            await agentRuntimeRecovery?.recoverAll()
+            await agentRuntimeRecovery.recoverAll()
             await MainActor.run {
                 _ = sdkJobRunner?.markReady()
                 // SDK Managers start only now (crow#1634): a start before the
@@ -601,14 +592,11 @@ public enum CrowDaemon {
             sdkFlagReconciler.arm { Task { await sessionService?.reconcileSDKRuntimeFlag() } }
         }
         // One input route per session (crow#1623). SDK sessions' open
-        // requests come from the event store's projection; with no store,
-        // `answer-question` and `approve` refuse SDK sessions. Auto-respond
+        // requests come from the event store's projection. Auto-respond
         // reaches SDK sessions through the supervisor, and a loop releases the
         // prompts it held for them once their holds clear. Installed before the
         // board poll starts, so its first transitions already take this route.
-        let agentRequests: (any AgentRuntimeRequestSource)? = agentEventStore.map {
-            AgentEventStoreRequestSource(store: $0.store)
-        }
+        let agentRequests: any AgentRuntimeRequestSource = AgentEventStoreRequestSource(store: agentEventStore.store)
         await MainActor.run {
             // The SDK sessions' message queue (crow#1631): the RPCs and the
             // supervisor's turn-ended callback reach it through SessionService.
@@ -850,7 +838,7 @@ public enum CrowDaemon {
             agentRuntimeStatus: agentRuntimeStatus,
             claudeAuth: claudeAuth,
             agentRuntime: agentRuntimeSupervisor,
-            agentEventStore: agentEventStore?.store,
+            agentEventStore: agentEventStore.store,
             reviewSerializer: reviewSerializer,
             fallback: engineFallback)
 
@@ -1014,7 +1002,7 @@ public enum CrowDaemon {
         await agentRuntimeSupervisor.detachAll()
         // Close the event store's SQLite handle before we exit or re-exec, like
         // telemetry.db below: the re-exec'd image opens the same file.
-        await agentEventStore?.stop()
+        await agentEventStore.stop()
         // A sign-in still running stops with crowd (its whole process group).
         await claudeAuth.shutdown()
         #if canImport(Network)

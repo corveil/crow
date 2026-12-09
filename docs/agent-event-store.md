@@ -14,7 +14,7 @@ The store never reads or writes Claude's JSONL transcript. That stays the conver
 | The projection reducer (pure) | `Packages/CrowCore/Sources/CrowCore/AgentRuntime/AgentProjection.swift` |
 | crowd opens, prunes and closes it | `Packages/CrowDaemon/Sources/CrowDaemon/AgentEventStoreHost.swift` |
 
-crowd opens the file at startup when the SDK runtime is on (`crow agents set --sdk-runtime true`) or when an earlier run left the file behind, so a Crow that never turned the runtime on has no file. It closes the file before it exits or re-execs. The file, and its `-wal` and `-shm` files, are owner-only (0600), like `store.json`: they hold full tool inputs.
+crowd opens the file at startup when the SDK runtime is on (`crow agents set --sdk-runtime true`) or when an earlier run left the file behind. Otherwise it opens it before the first SDK runner starts, so turning the runtime on while crowd runs needs no restart, and a Crow that never turned the runtime on has no file (crow#1677). Until the file opens, the store reads as empty. A file that can't be opened refuses every SDK runner start with the reason: a runtime switch leaves the session on its terminal, and an SDK Manager whose runner won't start moves to a terminal after a few tries. It closes the file before it exits or re-execs. The file, and its `-wal` and `-shm` files, are owner-only (0600), like `store.json`: they hold full tool inputs.
 
 On Linux, building `crowd` needs the SQLite headers (`apt install libsqlite3-dev`). macOS ships them in its SDK.
 

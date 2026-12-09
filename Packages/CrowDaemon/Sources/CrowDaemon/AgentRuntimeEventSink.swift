@@ -54,9 +54,17 @@ protocol AgentRuntimeEventSink: Sendable {
     /// Where each commit is reported, in commit order per session. The last
     /// handler set wins.
     func setCommitHandler(_ handler: @escaping @Sendable (AgentRuntimeCommit) async -> Void)
+    /// Gets the sink ready to store a new runner's events, or throws why it
+    /// can't. The supervisor calls it before it starts a runner, and refuses
+    /// the start when it throws (crow#1677): an agent whose events go nowhere
+    /// is one nobody can see.
+    func prepare() async throws
 }
 
 extension AgentRuntimeEventSink {
+    /// Always ready.
+    func prepare() async throws {}
+
     /// Stores one event now, with everything submitted before it. Throws when
     /// the commit failed.
     func store(_ event: AgentRuntimeStoredEvent) async throws {
@@ -112,8 +120,9 @@ final class AgentRuntimeCommitHandlerBox: @unchecked Sendable {
     }
 }
 
-/// Holds events in memory and commits each as it arrives. crowd uses it
-/// only when the event store isn't open; tests use it too.
+/// Holds events in memory and commits each as it arrives. For tests: crowd
+/// always stores events in the event store, which it opens before the first
+/// runner starts (crow#1677).
 actor InMemoryAgentRuntimeEventSink: AgentRuntimeEventSink {
     /// The newest events kept per session.
     let limit: Int

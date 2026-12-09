@@ -169,14 +169,19 @@ actor AgentEventHub {
     private func subscribe(id: Int, connection: UUID, session: UUID, after: Int64?, send: @escaping Send) async {
         opening[connection, default: 0] += 1
         defer { openingEnded(connection) }
+        // A refusal here is permanent: the session doesn't exist or never ran
+        // on the SDK runtime. It says so, and the browser shows it instead of
+        // trying again (crow#1677).
         do {
             try await authorize(session)
         } catch {
-            respond(send, .error(id: id, code: Self.code(error), message: error.localizedDescription))
+            respond(send, .error(
+                id: id, code: Self.code(error), message: error.localizedDescription, data: Self.noRetry))
             return
         }
         guard let store else {
-            respond(send, .error(id: id, code: RPCErrorCode.applicationError, message: AgentEventsRPC.storeClosed))
+            respond(send, .error(
+                id: id, code: RPCErrorCode.applicationError, message: AgentEventsRPC.storeClosed, data: Self.noRetry))
             return
         }
         // The socket closed while this was authorizing: `unsubscribeAll` has
@@ -239,6 +244,9 @@ actor AgentEventHub {
     }
 
     static let connectionClosed = "The connection closed before the subscription opened."
+
+    /// A subscribe error's `data` when trying again won't help.
+    static let noRetry: JSONValue = .object(["retry": .bool(false)])
 
     /// How many connections follow `session`, for tests and diagnostics.
     func subscriberCount(session: UUID) -> Int {

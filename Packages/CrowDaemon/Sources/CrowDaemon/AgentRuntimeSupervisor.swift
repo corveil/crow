@@ -422,6 +422,17 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         board.catalog(session)
     }
 
+    /// Opens the event store before a runner's events have to go there
+    /// (crow#1677). Every start checks it; a runtime switch checks it before
+    /// it changes anything.
+    func openEventStore() async throws {
+        do {
+            try await sink.prepare()
+        } catch {
+            throw AgentRuntimeError.refused(error.localizedDescription)
+        }
+    }
+
     func stop(session: UUID, reason: String) async throws {
         try await inOrder(session) { await self.stopNow(session, reason: reason) }
     }
@@ -613,6 +624,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                 "Crow couldn't read session \(session.name)'s terminal panes, so it can't tell whether an agent "
                     + "is running in one. Try again in a moment.")
         }
+        try await openEventStore()
         switch await tools() {
         case .success(let tools): return (session, tools)
         case .failure(let error): throw error

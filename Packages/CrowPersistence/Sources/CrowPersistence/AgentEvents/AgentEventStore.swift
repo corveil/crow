@@ -19,6 +19,9 @@ import Foundation
 ///   resend after a reconnect is skipped.
 /// - **Committed batches.** After each commit the stored events are published
 ///   on `committedBatches()`. A rolled-back batch publishes nothing.
+/// - **Deferred.** A store made with `deferred(directory:)` creates no file
+///   until `open()` or its first write (crow#1677). Until then it reads as the
+///   empty database that file would be.
 ///
 /// The store never reads or writes Claude's JSONL transcript; that stays the
 /// conversation record that log sync, handoff and resume read.
@@ -30,6 +33,10 @@ public actor AgentEventStore {
     public nonisolated let path: String
 
     private var db: SQLiteConnection?
+    /// A deferred store's directory until its file opens; nil after that, and
+    /// for every other store. While it is set, `db` is an empty in-memory
+    /// database with the same schema, so reads answer as an empty file would.
+    private var deferredDirectory: URL?
     private let retention: AgentEventRetention
     private let now: @Sendable () -> Date
     private var subscribers: [UUID: AsyncStream<AgentCommittedBatch>.Continuation] = [:]
@@ -64,14 +71,65 @@ public actor AgentEventStore {
             Self.trapIfOpeningLivePathUnderTests()
             dir = AppSupportDirectory.url
         }
-        try FileManager.default.createDirectory(
-            at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let path = dir.appendingPathComponent(Self.fileName).path
-        Self.restrictToOwner(path)
-        self.path = path
+        self.path = dir.appendingPathComponent(Self.fileName).path
         self.retention = retention
         self.now = now
-        self.db = try Self.connect(path: path)
+        self.db = try Self.openFile(in: dir)
+    }
+
+    private init(deferredIn directory: URL, retention: AgentEventRetention, now: @escaping @Sendable () -> Date) {
+        self.path = directory.appendingPathComponent(Self.fileName).path
+        self.retention = retention
+        self.now = now
+        self.deferredDirectory = directory
+        // Nil only if SQLite can't open an in-memory database: reads then
+        // throw `.closed` until the file opens.
+        self.db = try? Self.connect(path: ":memory:")
+    }
+
+    /// A store for `agent-runtime.sqlite` in `directory` that creates no file
+    /// until `open()` or its first write: `append` or `recordRejection`
+    /// (crow#1677). Until then every read answers as an empty database: a
+    /// file already in `directory` isn't read before it opens. crowd makes
+    /// one at startup and opens it at once when the SDK runtime is on or the
+    /// file exists, so a Crow that never turns the runtime on gets no file.
+    public static func deferred(
+        directory: URL,
+        retention: AgentEventRetention = .standard,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) -> AgentEventStore {
+        AgentEventStore(deferredIn: directory, retention: retention, now: now)
+    }
+
+    /// Whether the database file is open: false while a deferred store waits
+    /// for its file, and after `close()`.
+    public var isOpen: Bool { db != nil && deferredDirectory == nil }
+
+    /// After `close()`. A deferred store isn't closed.
+    private var isClosed: Bool { db == nil && deferredDirectory == nil }
+
+    /// Opens a deferred store's file, creating and migrating it. Does nothing
+    /// when the file is open already. Throws `.closed` after `close()`, or why
+    /// the file won't open; a deferred store that can't open stays deferred,
+    /// and the next call tries again.
+    public func open() throws {
+        guard let directory = deferredDirectory else {
+            if isClosed { throw AgentEventStoreError.closed }
+            return
+        }
+        let file = try Self.openFile(in: directory)
+        // The stand-in is empty: every write opens the file first.
+        db?.close()
+        db = file
+        deferredDirectory = nil
+    }
+
+    private static func openFile(in directory: URL) throws -> SQLiteConnection {
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let path = directory.appendingPathComponent(fileName).path
+        restrictToOwner(path)
+        return try connect(path: path)
     }
 
     private init(memoryWithRetention retention: AgentEventRetention, now: @escaping @Sendable () -> Date) throws {
@@ -128,6 +186,7 @@ public actor AgentEventStore {
     public func close() {
         db?.close()
         db = nil
+        deferredDirectory = nil
         for continuation in subscribers.values { continuation.finish() }
         subscribers.removeAll()
     }
@@ -150,7 +209,7 @@ public actor AgentEventStore {
     public func committedBatches(bufferingNewest limit: Int = 256) -> AsyncStream<AgentCommittedBatch> {
         let (stream, continuation) = AsyncStream.makeStream(
             of: AgentCommittedBatch.self, bufferingPolicy: .bufferingNewest(max(1, limit)))
-        guard db != nil else {
+        guard !isClosed else {
             continuation.finish()
             return stream
         }
@@ -198,6 +257,7 @@ public actor AgentEventStore {
         if let command, command.sessionID != session {
             throw AgentEventStoreError.commandSessionMismatch(commandID: command.id)
         }
+        try open()
         let storedAt = now()
         let result = try withDB { db in
             try db.transaction(immediate: true) {
@@ -352,6 +412,7 @@ public actor AgentEventStore {
     /// which throws `commandSessionMismatch`.
     @discardableResult
     public func recordRejection(command: AgentCommand, error: String) throws -> AgentCommandReceipt {
+        try open()
         let at = now()
         return try withDB { db in
             try db.transaction(immediate: true) {
@@ -653,7 +714,7 @@ public actor AgentEventStore {
         every interval: Duration = .seconds(600),
         liveSessionIDs: @escaping @Sendable () async -> Set<UUID>?
     ) async {
-        while !Task.isCancelled, db != nil {
+        while !Task.isCancelled, !isClosed {
             let live = await liveSessionIDs()
             do {
                 let report = try prune(liveSessionIDs: live)

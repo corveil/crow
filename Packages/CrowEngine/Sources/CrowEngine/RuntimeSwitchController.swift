@@ -49,6 +49,9 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
     case terminalUnreadable(name: String)
     /// No SDK runtime supervisor on this host.
     case runtimeUnavailable
+    /// The SDK runtime's event store couldn't be opened (crow#1677). Nothing
+    /// changed: the session stays on its terminal.
+    case eventStoreUnavailable(String)
     case stopFailed(String)
     /// The SDK runtime didn't start; the session is back on its terminal,
     /// resuming the same conversation.
@@ -86,6 +89,8 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
                 + "before the SDK runtime takes over. Nothing changed; try again in a moment."
         case .runtimeUnavailable:
             "This host has no SDK runtime: runtime switches run in crowd."
+        case .eventStoreUnavailable(let why):
+            "\(why) Nothing changed: the session stays on the terminal runtime."
         case .stopFailed(let why):
             "The SDK runtime didn't stop: \(why)"
         case .startFailed(let why):
@@ -217,9 +222,18 @@ final class RuntimeSwitchController {
         defer { switching.remove(sessionID) }
 
         _ = try checkSwitch(session, to: target)
+        if target == .sdk, let runtime = owner.agentRuntime {
+            // Before anything changes (crow#1677): a runner whose events can't
+            // be stored runs an agent nobody can see, so the switch stops here.
+            do {
+                try await runtime.openEventStore()
+            } catch {
+                throw RuntimeSwitchError.eventStoreUnavailable(error.localizedDescription)
+            }
+        }
         let busy = await midTurn(session)
         if let busy, !force { throw RuntimeSwitchError.midTurn(name: session.name, why: busy) }
-        // The await above let other work run (the flag may have turned off,
+        // The awaits above let other work run (the flag may have turned off,
         // the session closed or lost its conversation): start from the
         // session as it is now, and refuse it again if it no longer passes.
         guard let current = self.session(sessionID) else { throw RuntimeSwitchError.sessionNotFound }
