@@ -138,7 +138,7 @@ Crow can drive five coding agents. Which one a session launches is resolved from
 
 - **`defaultAgentKind`** — the agent used for newly created sessions when no override applies. One of `claude-code`, `codex`, `cursor`, `opencode`, `antigravity`, `grok`, `muse`. Defaults to `claude-code`.
 - **`agentsByKind`** — per-session-kind overrides, keyed by session kind (`work`, `review`, `job`, `manager`). When a key is present, sessions of that kind use the mapped agent; when absent they fall back to `defaultAgentKind`. Resolution: `agentsByKind[<kind>] ?? defaultAgentKind ?? claude-code`. A session persists the resolved kind and can be overridden per-session at creation time (Create-Session picker or the `crow new-session --agent` / RPC `agent_kind` param). Mid-session switches use `crow handoff-agent` / the web “Switch agent…” control (CROW-627 / [ADR 0009](adr/0009-agent-handoff-preserves-session-not-chat.md)) — session identity and worktree stay; chat history does not transfer.
-- **`sdkRuntime`** — the experimental SDK runtime flag (#1614), in two layers: a global opt-in, then the runtime new sessions of each kind get while it is on. Off by default; while off, every session runs its agent in a terminal, whatever `byKind` says. Read with `crow agents list` (the `sdk_runtime` block) and written with `crow agents set --sdk-runtime true|false` and `--work-runtime terminal|sdk`, or in Settings → General's Agent group. It is separate from `chatView`, which only changes how a terminal session's transcript is shown. Live within about 2 s of a write; no restart.
+- **`sdkRuntime`** — the experimental [SDK runtime](agent-runtime.md) flag (#1614), in two layers: a global opt-in, then the runtime new sessions of each kind get while it is on. Off by default; while off, every session runs its agent in a terminal, whatever `byKind` says. Read with `crow agents list` (the `sdk_runtime` block) and written with `crow agents set --sdk-runtime true|false` and `--work-runtime terminal|sdk`, or in Settings → General's Agent group. It is separate from `chatView`, which only changes how a terminal session's transcript is shown. Live within about 2 s of a write; no restart.
 
   | Key       | Default | Range                                  | Description |
   | --------- | ------- | -------------------------------------- | ----------- |
@@ -509,6 +509,8 @@ Three top-level blocks in `{devRoot}/.claude/config.json`, editable from **Setti
 | --------- | ------- | ------- | --------------------------------------------------------------------------- |
 | `enabled` | `false` | boolean | Shows the Terminal \| Chat toggle in session headers. Off: no toggle, no transcript polling |
 
+**`sdkRuntime`** — not a view setting: it decides whether a Claude Code work session runs its agent in a terminal or on the [SDK runtime](agent-runtime.md), which has its own view. Its keys (`enabled`, `byKind`, `continueAfterRestart`) are under [Agent Selection](#agent-selection). The two flags are independent.
+
 **`debugMode`** — diagnostic features (`crow ui set --debug-mode`, Settings → About → Debug mode).
 
 | Key       | Default | Range   | Description                                                                 |
@@ -592,6 +594,7 @@ Worktrees are created **at the same level as the main repo**, not in a `worktree
 | `TMPDIR`              | Temporary file directory (used by the terminal subsystem)                                          | System default                 |
 | `GITLAB_HOST`         | GitLab instance hostname (set automatically per workspace from `host` in `config.json`)            | —                              |
 | `CROW_HOOK_DEBUG`     | Set to `1` to enable `[hook-event]` debug logging                                                  | unset                          |
+| `CROW_AGENT_SDK_NODE` | The `node` that `crowd` runs the [SDK runtime](agent-runtime.md) with, read from `crowd`'s environment. Use it when the right Node isn't first on your login shell's `PATH` | the login shell's `node` |
 
 ## Session Lifecycle
 

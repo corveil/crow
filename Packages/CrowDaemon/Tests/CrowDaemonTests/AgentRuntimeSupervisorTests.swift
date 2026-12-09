@@ -1945,6 +1945,18 @@ struct AgentRuntimeSupervisorTests {
         #expect(mode == 0o600)
     }
 
+    @Test("a byte stream is split into whole lines across chunks")
+    func lineSplitter() {
+        let s = AgentSDKLineSplitter()
+        #expect(s.feed(Data("{\"a\":1}\n{\"b\"".utf8)) == ["{\"a\":1}"])
+        #expect(s.feed(Data(":2}\n\n".utf8)) == ["{\"b\":2}"])
+        #expect(s.pendingByteCount == 0)
+        #expect(s.feed(Data("tail".utf8)).isEmpty)
+        #expect(s.pendingByteCount == 4)
+        #expect(s.flush() == "tail")
+        #expect(s.flush() == nil)
+    }
+
     @Test("journal parsing: acks, a newer line per seq, a torn last line")
     func journalParsing() {
         let text = """

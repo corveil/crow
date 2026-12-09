@@ -261,6 +261,33 @@ final class LiveAgentRunnerHost: AgentRunnerHost, @unchecked Sendable {
     }
 }
 
+/// Splits a byte stream into lines: a runner's socket, and its journal file.
+/// Fed by one reader at a time.
+final class AgentSDKLineSplitter: @unchecked Sendable {
+    private var buffer = Data()
+
+    /// Bytes held after the last newline: a caller caps line length with it.
+    var pendingByteCount: Int { buffer.count }
+
+    func feed(_ chunk: Data) -> [String] {
+        buffer.append(chunk)
+        var lines: [String] = []
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            let lineData = buffer[buffer.startIndex..<nl]
+            buffer.removeSubrange(buffer.startIndex...nl)
+            if let line = String(data: lineData, encoding: .utf8), !line.isEmpty { lines.append(line) }
+        }
+        return lines
+    }
+
+    /// Whatever followed the last newline, at EOF.
+    func flush() -> String? {
+        defer { buffer.removeAll() }
+        guard !buffer.isEmpty, let rest = String(data: buffer, encoding: .utf8), !rest.isEmpty else { return nil }
+        return rest
+    }
+}
+
 /// Set once.
 final class AtomicFlag: @unchecked Sendable {
     private let lock = NSLock()

@@ -6,8 +6,8 @@ import Testing
 
 @testable import CrowDaemon
 
-/// The Agent SDK runtime bundle crowd ships, and the sidecar handshake
-/// (crow#1615). Fixtures and fakes only: no node, no network (ADR 0012).
+/// The Agent SDK runtime bundle crowd ships (crow#1615). Fixtures and fakes
+/// only: no node, no network (ADR 0012).
 @Suite("AgentRuntimeBundle")
 struct AgentRuntimeBundleTests {
 
@@ -121,130 +121,6 @@ struct AgentRuntimeBundleTests {
         #expect(names == AgentRuntimeEnvironment.parentSessionVariables,
                 "bridge.mjs INHERITED_SESSION_VARS and AgentRuntimeEnvironment.parentSessionVariables must match")
         #expect(!names.contains("CLAUDE_CODE_ENTRYPOINT"))
-    }
-
-    // MARK: - Handshake
-
-    @Test("hello is accepted at the expected protocol, refused otherwise")
-    func handshakeCheck() {
-        let hello = #"{"type":"hello","protocol":1,"sdk_version":"0.3.332","node_version":"v22.11.0"}"#
-        #expect(AgentRuntimeHandshake.check(firstLine: hello, expectedProtocol: 1)
-            == .accepted(.init(protocolVersion: 1, sdkVersion: "0.3.332", nodeVersion: "v22.11.0")))
-
-        guard case .refused(let why) = AgentRuntimeHandshake.check(firstLine: hello, expectedProtocol: 2) else {
-            Issue.record("a protocol mismatch was accepted"); return
-        }
-        #expect(why.contains("protocol 1") && why.contains("expects 2"))
-
-        for line in ["not json", #"{"kind":"ready"}"#, #"{"type":"hello"}"#, #"{"type":"hello","protocol":"1"}"#, "[]"] {
-            guard case .refused(let why) = AgentRuntimeHandshake.check(firstLine: line, expectedProtocol: 1) else {
-                Issue.record("accepted \(line)"); continue
-            }
-            // The refusal never quotes what the process printed.
-            #expect(!why.contains(line))
-        }
-    }
-
-    // MARK: - The spike reads the hello first
-
-    private func spike(firstLine: String?, helloTimeout: Duration = .seconds(5))
-        -> (AgentSDKSpike, AgentSDKSpikeTests.Launches)
-    {
-        let launches = AgentSDKSpikeTests.Launches(firstLine: firstLine)
-        let spike = AgentSDKSpike(
-            config: AgentSDKSpikeTests.config, launcher: launches.launcher, push: { _ in },
-            helloTimeout: helloTimeout)
-        return (spike, launches)
-    }
-
-    private func message(_ spike: AgentSDKSpike, _ session: UUID) async -> AgentSDKSpikeError? {
-        do {
-            try await spike.input(session: session, cwd: "/w", command: ["op": .string("message"), "text": .string("hi")])
-            return nil
-        } catch let error as AgentSDKSpikeError {
-            return error
-        } catch {
-            Issue.record("unexpected \(error)")
-            return nil
-        }
-    }
-
-    @Test("A hello with a protocol mismatch is refused: the sidecar is killed and sent nothing")
-    func spikeRefusesMismatch() async throws {
-        let (spike, launches) = spike(firstLine: #"{"type":"hello","protocol":2,"sdk_version":"9.9.9","node_version":"v22.0.0"}"#)
-        let session = UUID()
-        let error = await message(spike, session)
-        guard case .refused(let why)? = error else { Issue.record("not refused: \(String(describing: error))"); return }
-        #expect(why.contains("protocol 2"))
-
-        let fake = try #require(launches.last)
-        #expect(fake.killed)
-        #expect(fake.sent.isEmpty)
-        let page = await spike.page(session: session, after: nil)
-        #expect(!page.running)
-        let notice = page.events.last?.objectValue
-        #expect(notice?["kind"] == .string("notice") && notice?["is_error"] == .bool(true))
-        #expect(notice?["text"]?.stringValue?.contains("protocol 2") == true)
-
-        // Anything the refused sidecar still prints lands nowhere.
-        fake.say(#"{"kind":"assistant","text":"late"}"#)
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(await spike.page(session: session, after: nil).events.count == page.events.count)
-        // And the next message starts a fresh sidecar.
-        _ = await message(spike, session)
-        #expect(launches.all.count == 2)
-    }
-
-    @Test("A hello at the expected protocol is not a chat event, and the message follows it")
-    func spikeAcceptsHello() async throws {
-        let (spike, launches) = spike(firstLine: AgentSDKSpikeTests.hello)
-        let session = UUID()
-        #expect(await message(spike, session) == nil)
-        let fake = try #require(launches.last)
-        #expect(!fake.killed)
-        #expect(fake.sent == [["op": .string("message"), "text": .string("hi")]])
-        let page = await spike.page(session: session, after: nil)
-        #expect(page.running && page.events.isEmpty)
-    }
-
-    @Test("A sidecar that stays silent, or prints something else first, is refused")
-    func spikeRefusesSilenceAndNonsense() async throws {
-        let (silent, silentLaunches) = spike(firstLine: nil, helloTimeout: .milliseconds(100))
-        guard case .refused(let why)? = await message(silent, UUID()) else { Issue.record("silence accepted"); return }
-        #expect(why.contains("hello"))
-        #expect(silentLaunches.last?.killed == true)
-
-        let (chatty, chattyLaunches) = spike(firstLine: #"{"kind":"ready"}"#)
-        guard case .refused? = await message(chatty, UUID()) else { Issue.record("no hello accepted"); return }
-        #expect(chattyLaunches.last?.killed == true)
-    }
-
-    @Test("A session closed while its sidecar starts stops waiting for the hello")
-    func spikeEndedDuringHandshake() async throws {
-        let (spike, launches) = spike(firstLine: nil, helloTimeout: .seconds(30))
-        let session = UUID()
-        let started = ContinuousClock.now
-        async let error = message(spike, session)
-        for _ in 0..<500 where launches.last == nil { try await Task.sleep(for: .milliseconds(2)) }
-        await spike.prune(running: [], existing: [session])
-        #expect(await error == .notRunning)
-        #expect(ContinuousClock.now - started < .seconds(10))
-        #expect(launches.last?.stopped == true)
-        let page = await spike.page(session: session, after: nil)
-        #expect(!page.running)
-        #expect(page.events.allSatisfy { $0.objectValue?["is_error"] != .bool(true) })
-    }
-
-    @Test("A sidecar that exits before its hello is refused")
-    func spikeRefusesEarlyExit() async throws {
-        let (spike, launches) = spike(firstLine: nil)
-        let session = UUID()
-        async let error = message(spike, session)
-        // Let the start reach its wait, then exit.
-        for _ in 0..<200 where launches.last == nil { try await Task.sleep(for: .milliseconds(2)) }
-        launches.last?.exit(2)
-        guard case .refused(let why)? = await error else { Issue.record("exit accepted"); return }
-        #expect(why.contains("status 2"))
     }
 }
 
@@ -370,7 +246,9 @@ struct AgentRuntimeStatusTests {
             let c = try #require(json[key]?.objectValue)
             #expect(Set(c.keys) == ["found", "version", "ok", "warning", "problem"])
         }
-        let text = AgentSDKSpike.encode(.object(json))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let text = String(decoding: try encoder.encode(JSONValue.object(json)), as: UTF8.self)
         #expect(!text.contains("/usr/local") && !text.contains("/Users/") && !text.contains("/crowd/"))
     }
 

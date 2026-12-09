@@ -3,12 +3,14 @@
 // spike, ADR 0033). Release builds ship it as one bundled file,
 // `agent-runtime.mjs`, inside crowd's resources (scripts/build-agent-runtime.sh).
 //
-// crowd spawns one of these per Crow session that opts into the SDK path:
+// An SDK session's agent runs in the detached runner (`runner.mjs`), not
+// here. crowd runs this file for probe mode; the stdio session below speaks
+// the same bridge and contract, for the tests and by hand:
 //
-//   node sidecar.mjs --cwd <worktree> --claude <path> [--resume <id>] [--model <m>]
-//                    [--protocol canonical --session-id <crow session uuid>
-//                     [--permission-mode <m>] [--effort <e>] [--thinking-display <d>]
-//                     [--settings-hooks]]
+//   node sidecar.mjs --cwd <worktree> --claude <path> --session-id <crow session uuid>
+//                    [--protocol canonical] [--resume <id>] [--model <m>]
+//                    [--permission-mode <m>] [--effort <e>] [--thinking-display <d>]
+//                    [--settings-hooks]
 //   node sidecar.mjs --probe --claude <path>
 //
 // Probe mode (crow#1616) writes `hello`, then one `probe` line with the
@@ -20,18 +22,16 @@
 //         stderr, which crowd logs.
 // stdin:  one JSON command per line.
 //
-// Two protocols (README.md lists both):
-// - `legacy`, the default: the chat spike's flat events (`createBridge`) and
-//   {op:"message",text} | {op:"respond", request_id, behavior:"allow"|"deny",
-//   message?, answers?} | {op:"interrupt"}.
-// - `canonical`: the runtime event contract, ADR 0035 (`createCanonicalBridge`,
-//   runtime-events.mjs), and {op:"message", command_id, content, mode?} |
-//   {op:"respond", request_id, decision, feedback?, answers?} |
-//   {op:"interrupt"} | {op:"get_usage"}.
+// One protocol, `canonical` (README.md): the runtime event contract, ADR 0035
+// (`createCanonicalBridge`, runtime-events.mjs), and
+// {op:"message", command_id, content, mode?} |
+// {op:"respond", request_id, decision, feedback?, answers?} |
+// {op:"interrupt"} | {op:"get_usage"}. The chat spike's `legacy` protocol was
+// removed with the spike (crow#1632); `--protocol legacy` exits 2.
 //
 // Claude Code starts, and calls the API, at the first `message`. The one
-// exception is a canonical `get_usage` sent first: it starts Claude Code
-// early for the plan-usage call, which sends nothing to the model.
+// exception is a `get_usage` sent first: it starts Claude Code early for the
+// plan-usage call, which sends nothing to the model.
 // stdin EOF or SIGTERM ends it.
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -39,7 +39,7 @@ import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import {
-  createBridge, createCanonicalBridge, helloEvent, managedMcpConfigPath, runProbe, sessionFlagProblem, sidecarOptions,
+  createCanonicalBridge, helloEvent, managedMcpConfigPath, runProbe, sessionFlagProblem, sidecarOptions,
 } from './bridge.mjs';
 
 function emit(event) {
@@ -111,15 +111,12 @@ function runSession() {
   for (const flag of ['cwd', 'claude']) {
     if (!args[flag]) fail(`--${flag} is required`);
   }
-  const protocol = args.protocol || 'legacy';
-  if (protocol !== 'legacy' && protocol !== 'canonical') fail('--protocol must be legacy or canonical');
+  if ((args.protocol || 'canonical') !== 'canonical') fail('--protocol must be canonical');
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   // Only the flag: CROW_SESSION_ID in the environment can belong to whatever
   // terminal started crowd, and every event would then name that session.
   const sessionId = args['session-id'];
-  if (protocol === 'canonical' && !UUID_RE.test(sessionId || '')) {
-    fail('--protocol canonical needs --session-id <the Crow session UUID>');
-  }
+  if (!UUID_RE.test(sessionId || '')) fail('--session-id <the Crow session UUID> is required');
   const flagProblem = sessionFlagProblem({
     permissionMode: args['permission-mode'], effort: args.effort, thinkingDisplay: args['thinking-display'],
   });
@@ -134,14 +131,7 @@ function runSession() {
   });
   options.stderr = (data) => process.stderr.write(data);
 
-  const bridge = protocol === 'canonical'
-    ? createCanonicalBridge({ query, emit, options, sessionId, sdkVersion: SDK_VERSION })
-    : createBridge({ query, emit, options });
-
-  function commandError(cmd, text) {
-    if (protocol === 'canonical') bridge.commandError(cmd, text);
-    else emit({ kind: 'command_error', op: cmd && cmd.op, text });
-  }
+  const bridge = createCanonicalBridge({ query, emit, options, sessionId, sdkVersion: SDK_VERSION });
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on('line', (line) => {
@@ -150,26 +140,20 @@ function runSession() {
     try {
       cmd = JSON.parse(line);
     } catch (_) {
-      commandError(null, 'not JSON');
+      bridge.commandError(null, 'not JSON');
       return;
     }
     const problem = bridge.handle(cmd);
-    if (problem) commandError(cmd, problem);
+    if (problem) bridge.commandError(cmd, problem);
   });
 
   let closing = false;
   async function shutdown(code) {
     if (closing) return;
     closing = true;
-    // Wait for the query, so its `claude` has exited before we do (crowd waits
-    // for our exit before resuming the same SDK session).
-    if (protocol === 'canonical') {
-      await bridge.shutdown(5000);
-    } else {
-      bridge.close();
-      const done = bridge.done;
-      if (done) await Promise.race([done, new Promise((r) => setTimeout(r, 5000))]);
-    }
+    // Wait for the query, so its `claude` has exited before we do: nothing
+    // may resume the same conversation while it still writes the transcript.
+    await bridge.shutdown(5000);
     process.exit(code);
   }
   rl.on('close', () => shutdown(0));

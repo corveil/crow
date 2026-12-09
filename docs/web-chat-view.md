@@ -34,18 +34,9 @@ When a Claude session asks you something with `AskUserQuestion`, Chat shows a qu
 
 The key map was recorded against Claude Code 2.1.331 (`AskUserQuestionPicker`).
 
-## Agent SDK spike (developers only)
+## SDK sessions
 
-A throwaway spike ([ADR 0033](adr/0033-agent-sdk-chat-typescript-sidecar.md), crow#1524) runs a Claude conversation on the Claude Agent SDK instead of the terminal. It is off unless `crowd` starts with `CROW_AGENT_SDK_SPIKE` set to the sidecar directory (see [`spikes/agent-sdk-sidecar/README.md`](../spikes/agent-sdk-sidecar/README.md)). With it on, the header toggle reads **Terminal | Chat | SDK** once Chat has been opened (that first open is when the browser asks `crowd` whether the spike is on). SDK mode works like this:
-
-- **A separate conversation.** It is a separate Claude conversation in the session's worktree, run by a Node sidecar that `crowd` supervises. The terminal agent keeps running. Hooks are off in the SDK conversation (user, project and Crow's own), so SDK turns don't change the session's conversation pointer, status or notifications in Crow.
-- **One shared folder.** The SDK writes its transcript into the same `~/.claude/projects/` folder as the terminal agent. A session with no recorded conversation id yet falls back to that folder's newest transcript in Chat, which can be the SDK's.
-- **Streaming.** Replies stream in as they are written.
-- **Approvals and questions.** Tool approvals get an **Allow / Deny** card. `AskUserQuestion` gets the question card, answered through the SDK rather than by typing into a picker.
-- **Interrupt and End.** **Interrupt** stops the current turn. **End** stops the sidecar at once and closes any waiting card; the next message waits for the old sidecar to finish exiting (a few seconds at most), then resumes the same SDK conversation. Closing, completing or archiving the session stops its sidecar within 30 seconds.
-- **Where it runs.** Claude sessions only, and not review sessions. The SDK choice is remembered per browser, but it only applies where the spike runs; elsewhere Chat shows the transcript as usual.
-
-The events live in `crowd`'s memory, so a `crowd` restart starts a fresh log. The SDK still writes its own transcript under `~/.claude/projects/`, which `claude --resume <id>` opens in a terminal (hover the conversation notice for the id).
+A Claude session on the SDK runtime doesn't use the Chat view: it opens in its own view, described in [The SDK runtime](agent-runtime.md).
 
 ## Copy and Listen
 
@@ -71,7 +62,7 @@ Each message shows when it was written, in your browser's local time and format 
 - A message from an earlier day shows its date as well (`Nov 24, 3:42 PM`), and one from an earlier year adds the year. On a desktop the date sits above the time.
 - Hover over the time for the full date and time. On a phone, tap the time to show the full date; tap again to go back.
 - The end-of-turn line shows when the turn ended: `Done · 1m 2s · 3:42 PM`.
-- The time comes from the transcript (the `ts` of each `get-session-transcript` event). A message without one, such as in the Agent SDK spike, shows no time.
+- The time comes from the transcript (the `ts` of each `get-session-transcript` event). A message without one shows no time.
 - Like the Copy and Listen labels, the time is never part of a text selection or of what Copy copies, and Listen and Auto-read never read it out.
 
 ## Auto-read

@@ -163,6 +163,7 @@ Working on the desktop shell or the web UI? See [docs/development.md](docs/devel
 - [**My follow-ups**](docs/my-follow-ups.md) — `/my-follow-ups`: file, triage or check off your Corveil follow-ups from a Manager
 - [**Web UI skins**](docs/web-skins.md) — The built-in color skins and how to make your own
 - [**Web Chat view**](docs/web-chat-view.md) — Read and drive an agent session as chat messages instead of a terminal
+- [**Agent runtime (SDK)**](docs/agent-runtime.md) — Run Claude Code work sessions on the Agent SDK instead of a tmux terminal (experimental, opt-in)
 - [**Context size and compaction**](docs/context-compaction.md) — Each session's context size and cache state, and opt-in compaction before the prompt cache expires
 - [**MCP**](docs/mcp.md) — Crow's read-only MCP server: pointing Cowork or an off-box bot at the board
 - [**Troubleshooting**](docs/troubleshooting.md) — Build and runtime errors
@@ -302,6 +303,12 @@ Crow can drive a ticket from assignment to merged with minimal manual steps. Tog
 - tmux-backed managed terminals — each session is a tmux window on a shared server (the "cockpit"), so per-session shells stay alive across UI navigation and across browser reconnects. Requires `tmux ≥ 3.3` (`brew install tmux`); without it, managed terminals don't render. See [docs/architecture.md#terminal-backends](docs/architecture.md#terminal-backends).
 - Rename tabs from the UI or via `crow rename-terminal`
 - tmux maintenance from the CLI as well as Settings → About: `crow restart-manager`, `crow restart-tmux-server`, `crow reload-tmux-config`, `crow launch-agent`, `crow retry-readiness`, plus `crow open-in-vscode` / `crow open-terminal` for the session's worktree on the host. See [docs/cli-reference.md](docs/cli-reference.md#maintenance-commands).
+
+### SDK runtime (opt-in)
+
+- Run a Claude Code work session on the Agent SDK instead of in a tmux terminal: a detached runner that survives `crowd` restarts and upgrades, and its own view with a live timeline, typed tool rows, subagent threads, approvals and questions answered with buttons, Stop and Force stop, steering and a message queue. It works on a phone
+- Experimental and off by default: `crow agents set --sdk-runtime true --work-runtime sdk`, or Settings → General → Agent. Needs Node 18.14 or newer and your installed Claude Code, with its own login; Crow never reads, stores or sends credentials
+- Per session: `/crow-workspace <url> --runtime sdk` starts one, and `crow set-runtime` or the header's **Terminal / SDK** pill moves a session either way with the same conversation. See [docs/agent-runtime.md](docs/agent-runtime.md)
 
 ### Workspaces
 

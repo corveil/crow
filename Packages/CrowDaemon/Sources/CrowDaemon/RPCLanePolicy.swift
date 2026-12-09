@@ -110,9 +110,6 @@ enum RPCLanePolicy {
         "queue-remove": .on("session_id"),
         "queue-send-now": .on("session_id"),
         "set-agent-options": .on("session_id"),
-        // The Agent SDK chat spike (CROW-1524): a message, an approval and a
-        // stop for one session must reach its sidecar in the order sent.
-        "sdk-chat-input": .on("session_id"),
         // Claude sign-in (crow#1616). One flow per account, so a start and a
         // sign-out for the same account run in the order sent; a start that
         // replaces a running flow can't interleave with it. A code and a
