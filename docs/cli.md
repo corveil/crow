@@ -418,17 +418,17 @@ crow answer-question --session <session> [--tool-id <tool-id>] [--request <reque
 Answer an approval an SDK session's agent is waiting on.
 
 ```
-crow approve --session <session> [--request <request>] --decision <decision> [--message <message>]
+crow approve --session <session> [--request <request>] --decision <decision> [--feedback|--message <feedback>]
 ```
 
-For a session on the SDK runtime. --decision accept lets this one tool call run; accept-for-session also allows calls like it for the rest of the session ("Always allow", only where the request offers it); decline refuses it and the turn goes on, with --message telling the agent what to do instead; cancel refuses it and stops the turn. --request names it (pending_request.id in get-session, or any id in agent_runner.pending_requests); without it, it answers the session's one open approval, and fails when there is none or several (listing their ids). Refused for terminal sessions and for a request that is no longer pending or live. Prints {session_id, request_id, decision}.
+For a session on the SDK runtime. --decision accept lets this one tool call run; always also allows calls like it for the rest of the session ("Always allow this session", only where the request offers it; accept-for-session is the same decision); decline refuses it and the turn goes on, with --feedback telling the agent what to do instead; cancel refuses it and stops the turn. --request names it (pending_request.id in get-session, or any id in agent_runner.pending_requests); without it, it answers the session's one open approval, and fails when there is none or several (listing their ids). Refused for terminal sessions and for a request that is no longer pending or live. Prints {session_id, request_id, decision}.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
 | `--request` | `<request>` | no | The approval's request id (pending_request.id in get-session) |
-| `--decision` | `<decision>` | yes | accept, accept-for-session, decline or cancel |
-| `--message` | `<message>` | no | With --decision decline: what the agent should do instead |
+| `--decision` | `<decision>` | yes | accept, always, decline or cancel |
+| `--feedback`, `--message` | `<feedback>` | no | With --decision decline: what the agent should do instead (--message is the same) |
 
 ---
 

@@ -284,6 +284,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     }
 
     func respond(session: UUID, requestID: String, response: AgentRuntimeResponse, commandID: String) async throws {
+        // The runner takes these four; anything else would come back refused.
+        guard AgentRequestDecision.runtimeDecisions.contains(response.decision) else {
+            throw AgentRuntimeError.refused(AgentInputError.unsupportedDecision(response.decision.rawValue).localizedDescription)
+        }
         var fields: [String: JSONValue] = [
             "request_id": .string(requestID), "decision": .string(response.decision.rawValue),
         ]

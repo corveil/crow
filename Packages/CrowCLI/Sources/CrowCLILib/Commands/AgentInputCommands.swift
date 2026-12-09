@@ -85,51 +85,57 @@ public struct AnswerQuestion: ParsableCommand {
 
 /// Answer an approval an SDK session's agent waits on.
 public struct Approve: ParsableCommand {
-    /// The decisions, as the CLI spells them.
-    static let decisions = ["accept", "accept-for-session", "decline", "cancel"]
+    /// The decisions, as the CLI spells them. `accept-for-session` is the
+    /// older spelling of `always`, kept so scripts that use it still work.
+    static let decisions = ["accept", "always", "decline", "cancel"]
+    static let aliases = ["accept-for-session": "always"]
 
     public static let configuration = CommandConfiguration(
         commandName: "approve",
         abstract: "Answer an approval an SDK session's agent is waiting on",
         discussion: """
             For a session on the SDK runtime. --decision accept lets this one tool call run; \
-            accept-for-session also allows calls like it for the rest of the session \
-            ("Always allow", only where the request offers it); decline refuses it and the \
-            turn goes on, with --message telling the agent what to do instead; cancel \
-            refuses it and stops the turn. --request names it (pending_request.id in \
-            get-session, or any id in agent_runner.pending_requests); without it, it answers \
-            the session's one open approval, and fails when there is none or several \
-            (listing their ids). \
+            always also allows calls like it for the rest of the session ("Always allow \
+            this session", only where the request offers it; accept-for-session is the same \
+            decision); decline refuses it and the turn goes on, with --feedback telling the \
+            agent what to do instead; cancel refuses it and stops the turn. --request names \
+            it (pending_request.id in get-session, or any id in \
+            agent_runner.pending_requests); without it, it answers the session's one open \
+            approval, and fails when there is none or several (listing their ids). \
             Refused for terminal sessions and for a request that is no longer pending or \
             live. Prints {session_id, request_id, decision}.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Option(name: .customLong("request"), help: "The approval's request id (pending_request.id in get-session)")
     var requestID: String?
-    @Option(name: .long, help: "accept, accept-for-session, decline or cancel")
+    @Option(name: .long, help: "accept, always, decline or cancel")
     var decision: String
-    @Option(name: .long, help: "With --decision decline: what the agent should do instead")
-    var message: String?
+    @Option(name: [.customLong("feedback"), .customLong("message")],
+            help: "With --decision decline: what the agent should do instead (--message is the same)")
+    var feedback: String?
 
     public init() {}
 
+    /// The decision as the CLI documents it: `accept-for-session` reads `always`.
+    var canonicalDecision: String { Self.aliases[decision] ?? decision }
+
     public func validate() throws {
         try validateUUID(session, label: "session UUID")
-        guard Self.decisions.contains(decision) else {
+        guard Self.decisions.contains(canonicalDecision) else {
             throw ValidationError("--decision must be one of: \(Self.decisions.joined(separator: ", ")).")
         }
-        if message != nil, decision != "decline" {
-            throw ValidationError("--message goes only with --decision decline.")
+        if feedback != nil, canonicalDecision != "decline" {
+            throw ValidationError("--feedback goes only with --decision decline.")
         }
     }
 
     var params: [String: JSONValue] {
         var params: [String: JSONValue] = [
             "session_id": .string(session),
-            "decision": .string(decision),
+            "decision": .string(canonicalDecision),
         ]
         if let requestID { params["request_id"] = .string(requestID) }
-        if let message { params["message"] = .string(message) }
+        if let feedback { params["message"] = .string(feedback) }
         return params
     }
 

@@ -287,13 +287,13 @@ Answer, approve and stop an agent without typing keys (crow#1623). `approve` and
 ```
 crow answer-question --session <uuid> --answers '[{"selected":[1]},{"other":"text"}]'      → answers the one open question
 crow answer-question --session <uuid> --request <request_id> --answers '[...]'             → or --tool-id <tool_use_id>
-crow approve --session <uuid> --decision accept|accept-for-session|decline|cancel [--request <request_id>] [--message "why"]
+crow approve --session <uuid> --decision accept|always|decline|cancel [--request <request_id>] [--feedback "why"]
                                                 → {session_id, request_id, decision}
 crow interrupt --session <uuid> [--force]       → {session_id, outcome: idle|interrupt_requested|force_stopped, ...}
 ```
 
 - `answer-question` takes one answer per question, in order: `selected` is zero-based option indexes (one for a single-select question), `other` is free text. With no `--tool-id` or `--request` it answers the session's one open question, and errors listing the ids when there are several. On an SDK session the answers go to the runner as data; on a terminal session Crow drives the picker. An SDK question that is no longer live (the runner restarted, or it was answered) is refused: use `crow send`.
-- `approve` answers an open approval (a command, edit or tool the agent asked to run). With no `--request` it answers the one open approval. `accept-for-session` is the "always allow" answer and is refused when the request doesn't offer it. `--message` goes with `decline` only and reaches the agent as the reason. Questions go through `answer-question`, not here.
+- `approve` answers an open approval (a command, edit or tool the agent asked to run). With no `--request` it answers the one open approval. `always` is "Always allow this session" (also spelled `accept-for-session`): it keeps Claude Code's suggested rule for this session only, and is refused when the request doesn't offer it. `--feedback` (or `--message`) goes with `decline` only and reaches the agent as what to do instead. Questions go through `answer-question`, not here.
 - `interrupt` stops the running turn and waits up to 20 s for it to stop, polling `get-session`. A turn that doesn't stop prints a warning naming `--force`, and exits non-zero. An idle session is a no-op and exits 0. `--force` kills the runner's agent outright whenever a runner is attached, turn or no turn (the way out for a stuck agent).
 - Crow's own prompts (auto-respond, quick actions, the merge notice) reach SDK sessions as queued messages. They are held while the runner isn't attached, while a request is open, or while the runner's usage limit (`agent_runner.usage_limit`) is in force, and sent once that clears: the reset passes, a turn completes, or the runner reports nothing rejected.
 - `approve` and `answer-question` read requests from Crow's event store. A request the runner holds that the store hasn't recorded yet can't be answered; the error names it and points at `crow interrupt`.

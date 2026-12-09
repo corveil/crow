@@ -32,16 +32,30 @@ func makeEngineAgentInputHandlers(
 
 // MARK: - approve
 
-/// The decision names `approve` takes: the CLI's (`accept-for-session`) and
-/// the runtime contract's (`accept_for_session`).
+/// The decision names `approve` takes: the CLI's (`always`,
+/// `accept-for-session`) and the runtime contract's (`accept_for_session`,
+/// `acceptForSession`).
 func parseApprovalDecision(_ raw: String) -> AgentRequestDecision? {
     switch raw {
     case "accept": .accept
-    case "accept-for-session", "accept_for_session": .acceptForSession
+    case "always", "accept-for-session", "accept_for_session", "acceptForSession": .acceptForSession
     case "decline": .decline
     case "cancel": .cancel
     default: nil
     }
+}
+
+/// What `approve` says for a decision it doesn't know.
+let approvalDecisionError = "decision must be one of accept, always (accept-for-session), decline, cancel"
+
+/// The caller's id for one answer (`command_id`): a UUID, lowercased.
+/// Nil when absent.
+func parseAnswerCommandID(_ params: [String: JSONValue]) throws -> String? {
+    guard let raw = params["command_id"], raw != .null else { return nil }
+    guard let text = raw.stringValue, let id = UUID(uuidString: text) else {
+        throw RPCError.invalidParams("command_id must be a UUID")
+    }
+    return id.uuidString.lowercased()
 }
 
 private func approveRequest(
@@ -51,19 +65,37 @@ private func approveRequest(
         throw RPCError.invalidParams("session_id required")
     }
     guard let rawDecision = params["decision"]?.stringValue, let decision = parseApprovalDecision(rawDecision) else {
-        throw RPCError.invalidParams("decision must be accept, accept-for-session, decline or cancel")
+        throw RPCError.invalidParams(approvalDecisionError)
     }
     let requestID = (params["request_id"]?.stringValue?.trimmingCharacters(in: .whitespaces))
         .flatMap { $0.isEmpty ? nil : $0 }
-    var message = (params["message"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines))
+    // `feedback` is the web view's name for it, `message` the CLI's.
+    if params["message"] != nil, params["feedback"] != nil {
+        throw RPCError.invalidParams("give message or feedback, not both")
+    }
+    let message = ((params["message"] ?? params["feedback"])?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines))
         .flatMap { $0.isEmpty ? nil : $0 }
     if message != nil, decision != .decline {
         throw RPCError.invalidParams("message goes only with decision decline: it tells the agent what to do instead")
     }
+    let commandID = try parseAnswerCommandID(params)
     let origin: MCPWriteOrigin?
     do { origin = try MCPWriteOrigin.from(params: params) } catch {
         throw RPCError.invalidParams(error.localizedDescription)
     }
+    // A repeat of `command_id` gets the first answer and changes nothing.
+    return try await router.answerOnce(commandID: commandID, sessionID: sessionID) {
+        try await applyApproval(
+            sessionID: sessionID, decision: decision, requestID: requestID, message: message,
+            commandID: commandID, origin: origin, appState: appState, router: router, limiter: limiter)
+    }
+}
+
+private func applyApproval(
+    sessionID: UUID, decision: AgentRequestDecision, requestID: String?, message: String?, commandID: String?,
+    origin: MCPWriteOrigin?, appState: AppState, router: AgentInputRouter, limiter: MCPRateLimiter
+) async throws -> [String: JSONValue] {
+    var message = message
     var extra: [(String, String)] = [("rpc", "approve"), ("decision", decision.rawValue)]
     do {
         try await MainActor.run {
@@ -113,7 +145,7 @@ private func approveRequest(
             try await router.respond(
                 sessionID: sessionID, requestID: request.requestID,
                 response: AgentRuntimeResponse(decision: decision, feedback: message),
-                origin: origin == nil ? .operatorSend : .mcp)
+                origin: origin == nil ? .operatorSend : .mcp, commandID: commandID)
         } catch {
             throw RPCError.applicationError(error.localizedDescription)
         }
@@ -184,6 +216,20 @@ func pickApproval(
 /// as data (`answers` keyed by question id). No keys are pressed.
 func answerRuntimeQuestion(
     sessionID: UUID, toolID: String?, requestID: String?, answers: [AskUserQuestionPicker.Answer],
+    commandID: String? = nil,
+    origin: MCPWriteOrigin?, appState: AppState, router: AgentInputRouter, limiter: MCPRateLimiter
+) async throws -> [String: JSONValue] {
+    // A repeat of `command_id` gets the first answer and changes nothing.
+    try await router.answerOnce(commandID: commandID, sessionID: sessionID) {
+        try await applyRuntimeAnswer(
+            sessionID: sessionID, toolID: toolID, requestID: requestID, answers: answers, commandID: commandID,
+            origin: origin, appState: appState, router: router, limiter: limiter)
+    }
+}
+
+private func applyRuntimeAnswer(
+    sessionID: UUID, toolID: String?, requestID: String?, answers: [AskUserQuestionPicker.Answer],
+    commandID: String?,
     origin: MCPWriteOrigin?, appState: AppState, router: AgentInputRouter, limiter: MCPRateLimiter
 ) async throws -> [String: JSONValue] {
     let audit = EngineMCPGuard.answerAuditFields(answers)
@@ -215,7 +261,7 @@ func answerRuntimeQuestion(
             try await router.respond(
                 sessionID: sessionID, requestID: request.requestID,
                 response: AgentRuntimeResponse(decision: .accept, answers: keyed),
-                origin: origin == nil ? .operatorSend : .mcp)
+                origin: origin == nil ? .operatorSend : .mcp, commandID: commandID)
         } catch {
             throw RPCError.applicationError(error.localizedDescription)
         }

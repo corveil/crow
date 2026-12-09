@@ -1919,24 +1919,28 @@ Answer an approval an SDK session's agent is waiting on: a command, file edit or
 ```bash
 crow approve --session <uuid> --decision accept
 # → {"decision": "accept", "request_id": "request:claude:toolu_01…", "session_id": "<uuid>"}
-crow approve --session <uuid> --request request:claude:toolu_01… --decision decline --message "Use rg instead of grep -r."
+crow approve --session <uuid> --decision always
+# → {"decision": "accept_for_session", "request_id": "request:claude:toolu_01…", "session_id": "<uuid>"}
+crow approve --session <uuid> --request request:claude:toolu_01… --decision decline --feedback "Use rg instead of grep -r."
 ```
 
-| Decision             | Effect |
-| -------------------- | ------ |
-| `accept`             | Allow this once |
-| `accept-for-session` | Allow it for the rest of the session. Refused when the request doesn't offer it |
-| `decline`            | Refuse it; `--message` tells the agent why |
-| `cancel`             | Refuse it and stop the turn |
+| Decision  | Effect |
+| --------- | ------ |
+| `accept`  | Allow this once |
+| `always`  | "Always allow this session": allow it, and calls like it, for the rest of the session. It keeps the rule Claude Code suggested for the call, for this session only, and writes no settings file. Refused when the request doesn't offer it (Claude Code suggested nothing, or asked not to offer it). `accept-for-session` is the same decision |
+| `decline` | Refuse it and the turn goes on; `--feedback` tells the agent what to do instead |
+| `cancel`  | Refuse it and stop the turn |
 
 Without `--request` it answers the session's one open approval and errors, listing the ids, when there are several or none. A question is answered with `crow answer-question`, not here. A request that isn't pending, or that the runner no longer holds, is refused. Terminal sessions are refused: their agent asks for approval in its own terminal.
+
+The SDK session view in the web UI answers through the same `approve` RPC, with a fresh `command_id` (a UUID) for each click. crowd and the runner apply a `command_id` once, so a repeat gets the first answer back and changes nothing. The RPC also takes `feedback` as another name for `message`.
 
 | Arg / Flag    | Required | Description |
 | ------------- | -------- | ----------- |
 | `--session`   | yes      | Session UUID |
-| `--decision`  | yes      | `accept`, `accept-for-session`, `decline` or `cancel` |
+| `--decision`  | yes      | `accept`, `always`, `decline` or `cancel` (`accept-for-session` is `always`) |
 | `--request`   | no       | The approval's request id |
-| `--message`   | no       | With `decline` only: the reason, sent to the agent |
+| `--feedback`  | no       | With `decline` only: what the agent should do instead. `--message` is the same flag |
 
 ### `crow interrupt`
 

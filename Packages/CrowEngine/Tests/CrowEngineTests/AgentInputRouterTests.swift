@@ -325,6 +325,55 @@ struct AgentInputRouterTests {
         }
     }
 
+    @Test("respond takes only the decisions a runner carries out, and passes the caller's command id on")
+    func respondDecisions() async throws {
+        let f = Self.fixture()
+        f.runtime.attach(f.sdk.id)
+        for decision in [AgentRequestDecision.acceptAlways, .unknown("allow")] {
+            await #expect(throws: AgentInputError.unsupportedDecision(decision.rawValue)) {
+                try await f.router.respond(
+                    sessionID: f.sdk.id, requestID: "request:claude:a", response: .init(decision: decision),
+                    origin: .operatorSend)
+            }
+        }
+        #expect(AgentInputError.unsupportedDecision("allow").localizedDescription
+            == "decision must be one of accept, accept_for_session, decline, cancel, not allow.")
+        #expect(f.runtime.responded.isEmpty, "nothing reached the runner")
+        for decision in AgentRequestDecision.runtimeDecisions {
+            try await f.router.respond(
+                sessionID: f.sdk.id, requestID: "request:claude:a", response: .init(decision: decision),
+                origin: .operatorSend, commandID: "cmd-\(decision.rawValue)")
+        }
+        #expect(f.runtime.responded.map(\.response.decision) == AgentRequestDecision.runtimeDecisions)
+        #expect(f.runtime.respondCommandIDs == ["cmd-accept", "cmd-accept_for_session", "cmd-decline", "cmd-cancel"])
+    }
+
+    @Test("answerOnce runs once per command id; a failure is forgotten so a retry runs again")
+    func answerOnce() async throws {
+        let f = Self.fixture()
+        let runs = Counter()
+        let body: @Sendable () async throws -> [String: JSONValue] = {
+            ["run": .int(await runs.next())]
+        }
+        let first = try await f.router.answerOnce(commandID: "c1", sessionID: f.sdk.id, body)
+        let again = try await f.router.answerOnce(commandID: "c1", sessionID: f.sdk.id, body)
+        #expect(first == ["run": .int(1)] && again == first)
+        // Concurrent repeats share the one run.
+        async let x = f.router.answerOnce(commandID: "c2", sessionID: f.sdk.id, body)
+        async let y = f.router.answerOnce(commandID: "c2", sessionID: f.sdk.id, body)
+        let (rx, ry) = try await (x, y)
+        #expect(rx == ry && rx == ["run": .int(2)])
+        // Another session's id is its own; no id always runs.
+        _ = try await f.router.answerOnce(commandID: "c1", sessionID: f.term.id, body)
+        _ = try await f.router.answerOnce(commandID: nil, sessionID: f.sdk.id, body)
+        #expect(await runs.value == 4)
+        struct Boom: Error {}
+        await #expect(throws: Boom.self) {
+            _ = try await f.router.answerOnce(commandID: "c3", sessionID: f.sdk.id) { throw Boom() }
+        }
+        #expect(try await f.router.answerOnce(commandID: "c3", sessionID: f.sdk.id, body) == ["run": .int(5)])
+    }
+
     // MARK: - Interrupt
 
     @Test("interrupt: a running turn is interrupted, an idle one left alone, force kills either")
@@ -711,6 +760,52 @@ struct AgentInputRouterRPCTests {
         #expect(f.runtime.responded.first?.response == AgentRuntimeResponse(decision: .decline, feedback: "use rg"))
     }
 
+    @Test("approve takes always and feedback, the web view's names for Always allow and decline feedback")
+    func approveAliases() async throws {
+        let f = Self.fixture()
+        let approval = RuntimeFixtures.approval()
+        f.requests.set(f.sdk.id, [approval])
+        f.runtime.attach(f.sdk.id, turn: "running", pending: [approval.requestID])
+        for name in ["always", "acceptForSession"] {
+            let result = try await call(f, "approve", ["decision": .string(name)])
+            #expect(result["decision"] == .string("accept_for_session"))
+        }
+        _ = try await call(f, "approve", ["decision": .string("decline"), "feedback": .string("use ls -la")])
+        #expect(f.runtime.responded.last?.response == AgentRuntimeResponse(decision: .decline, feedback: "use ls -la"))
+        await expectError(f, "approve", [
+            "decision": .string("decline"), "feedback": .string("a"), "message": .string("b"),
+        ], containing: "not both")
+        await expectError(f, "approve", ["decision": .string("cancel"), "feedback": .string("a")],
+                          containing: "only with decision decline")
+        for bad in ["allow", "accept_always", "yes"] {
+            await expectError(f, "approve", ["decision": .string(bad)],
+                              containing: "decision must be one of accept, always (accept-for-session), decline, cancel")
+        }
+        #expect(f.runtime.responded.count == 3)
+    }
+
+    @Test("approve: a repeat of a command id is a no-op that returns the first answer")
+    func approveCommandIDOnce() async throws {
+        let f = Self.fixture()
+        let approval = RuntimeFixtures.approval()
+        f.requests.set(f.sdk.id, [approval])
+        f.runtime.attach(f.sdk.id, turn: "running", pending: [approval.requestID])
+        let id = "0A1B2C3D-0000-4000-8000-0000000000AA"
+        let first = try await call(f, "approve", ["decision": .string("accept"), "command_id": .string(id)])
+        // The fake leaves the request pending, so only the id stops a second answer.
+        let again = try await call(f, "approve", ["decision": .string("accept"), "command_id": .string(id)])
+        #expect(again == first)
+        #expect(f.runtime.responded.count == 1)
+        #expect(f.runtime.respondCommandIDs == [id.lowercased()], "the runner gets the browser's id")
+        // A fresh id is a fresh answer.
+        _ = try await call(f, "approve", [
+            "decision": .string("accept"), "command_id": .string("0a1b2c3d-0000-4000-8000-0000000000bb"),
+        ])
+        #expect(f.runtime.responded.count == 2)
+        await expectError(f, "approve", ["decision": .string("accept"), "command_id": .string("click-1")],
+                          containing: "command_id must be a UUID")
+    }
+
     @Test("approve refuses none, several, a question, a terminal session, a dead request and an unoffered Always allow")
     func approveRefusals() async throws {
         let f = Self.fixture()
@@ -857,6 +952,21 @@ struct AgentInputRouterRPCTests {
         #expect(f.base.pane.typed.isEmpty, "no keys pressed")
     }
 
+    @Test("answer-question: a repeat of a command id is a no-op that returns the first answer")
+    func answerCommandIDOnce() async throws {
+        let f = Self.fixture()
+        let q = RuntimeFixtures.question()
+        f.requests.set(f.sdk.id, [q])
+        f.runtime.attach(f.sdk.id, turn: "running", pending: [q.requestID])
+        let params: [String: JSONValue] = [
+            "answers": Self.twoAnswers, "command_id": .string("0a1b2c3d-0000-4000-8000-0000000000cc"),
+        ]
+        let first = try await call(f, "answer-question", params)
+        #expect(try await call(f, "answer-question", params) == first)
+        #expect(f.runtime.responded.count == 1)
+        #expect(f.runtime.respondCommandIDs == ["0a1b2c3d-0000-4000-8000-0000000000cc"])
+    }
+
     @Test("answer-question accepts tool_id (the request's tool call) or request_id")
     func answerByID() async throws {
         let f = Self.fixture()
@@ -927,5 +1037,14 @@ struct AgentInputRouterRPCTests {
         } catch {
             #expect(error.localizedDescription.contains("event store"))
         }
+    }
+}
+
+/// Counts runs across tasks.
+private actor Counter {
+    private(set) var value = 0
+    func next() -> Int {
+        value += 1
+        return value
     }
 }
