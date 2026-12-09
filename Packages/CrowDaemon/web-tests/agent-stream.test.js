@@ -7,7 +7,8 @@ const { loadClientSource } = require('./load-client');
 // the test settles by hand, and push frames delivered through rpc.js's own
 // `onAgentStreamFrame` entry point. Covers dedupe, the text-delta offset check,
 // gaps, resubscribe on reset and on socket reopen, a snapshot then live
-// frames, and frames that arrive before the subscribe's answer.
+// frames, frames that arrive before the subscribe's answer, and the backoff
+// retry of a subscribe that failed.
 const epilogue = `
 ;globalThis.__t = {
   subscribeAgentEvents, onAgentStreamFrame, setWsConnected, agentStreams,
@@ -28,9 +29,10 @@ window.WebSocket = function () {
   return { send() {}, close() {},
     set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {} };
 };
-// Timers run only when the test says so.
+// Timers run only when the test says so; `delays` keeps what each asked for.
 const timers = [];
-window.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+const delays = [];
+window.setTimeout = (fn, ms) => { timers.push(fn); delays.push(ms); return delays.length; };
 window.clearTimeout = () => {};
 window.setInterval = () => 0;
 window.requestAnimationFrame = () => 0;
@@ -178,17 +180,47 @@ const deliver = ([method, params]) => T.onAgentStreamFrame(method, params);
   await tick();
   check('events missed while the socket was down are replayed', stream.cursor === 21);
 
-  console.log('errors and unsubscribe');
+  console.log('errors, retries and unsubscribe');
+  timers.splice(0);
+  const busy = () => new Error('Too many requests in flight on this connection');
   deliver(['agent-events-reset', { session_id: SID, reason: 'backlog' }]);
-  lastSubscribe().reject(new Error('rpc: connection closed'));
+  lastSubscribe().reject(busy());
   await tick();
   check('a failed subscribe reaches onError', seen.errors.length === 1);
+  check('a failed subscribe is tried again after a second', timers.length === 1 && delays.at(-1) === 1000);
   check('frames after a failed subscribe still apply in order',
     (deliver(eventFrame(22, 21, { type: 'turn.started', payload: { turn_id: 't9' } })), stream.cursor === 22));
+  let beforeRetry = subscribes().length;
+  timers.splice(0).forEach((fn) => fn());
+  check('the retry subscribes from the cursor',
+    subscribes().length === beforeRetry + 1 && lastSubscribe().params.after_session_seq === 22);
+  lastSubscribe().reject(busy());
+  await tick();
+  check('a second failure waits twice as long', seen.errors.length === 2 && delays.at(-1) === 2000);
+  timers.splice(0).forEach((fn) => fn());
+  lastSubscribe().resolve({ session_id: SID, mode: 'replay', high_water: 22, pruned_through: 0, events: [] });
+  await tick();
+  check('a subscribe that answers starts the wait over', stream.retries === 0 && stream.retryTimer == null);
+
+  deliver(['agent-events-reset', { session_id: SID, reason: 'backlog' }]);
+  lastSubscribe().reject(busy());
+  await tick();
+  check('after a success the first wait is a second again', delays.at(-1) === 1000 && stream.retryTimer != null);
+  // A gap resubscribes at once, and the waiting retry is dropped.
+  deliver(eventFrame(30, 29, { type: 'turn.started', payload: { turn_id: 't11' } }));
+  beforeRetry = subscribes().length;
+  timers.splice(0).forEach((fn) => fn());
+  check('a resubscribe for another reason cancels the waiting retry', subscribes().length === beforeRetry);
+  lastSubscribe().reject(busy());
+  await tick();
+  check('a retry is waiting', stream.retryTimer != null);
   stream.unsubscribe();
   check('unsubscribe tells crowd', calls.at(-1).method === 'agent-events-unsubscribe'
     && calls.at(-1).params.session_id === SID);
   calls.at(-1).resolve({ ok: true });
+  beforeRetry = subscribes().length;
+  timers.splice(0).forEach((fn) => fn());
+  check('unsubscribe cancels the waiting retry', subscribes().length === beforeRetry);
   const count = seen.events.length;
   deliver(eventFrame(23, 22, { type: 'turn.started', payload: { turn_id: 't10' } }));
   check('an unsubscribed stream ignores frames', seen.events.length === count && !T.agentStreams.has(SID));

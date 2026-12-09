@@ -112,6 +112,11 @@ actor AgentEventHub {
     private let afterRegistering: (@Sendable (UUID) async -> Void)?
     /// session → connection → subscription.
     private var subscriptions: [UUID: [UUID: Subscription]] = [:]
+    /// Subscribes still opening, per connection.
+    private var opening: [UUID: Int] = [:]
+    /// Connections that closed while a subscribe of theirs was opening. Such
+    /// a subscribe registers nothing; the entry goes with the last of them.
+    private var closedWhileOpening: Set<UUID> = []
     private let encoder = JSONEncoder()
 
     init(
@@ -162,6 +167,8 @@ actor AgentEventHub {
     }
 
     private func subscribe(id: Int, connection: UUID, session: UUID, after: Int64?, send: @escaping Send) async {
+        opening[connection, default: 0] += 1
+        defer { openingEnded(connection) }
         do {
             try await authorize(session)
         } catch {
@@ -170,6 +177,12 @@ actor AgentEventHub {
         }
         guard let store else {
             respond(send, .error(id: id, code: RPCErrorCode.applicationError, message: AgentEventsRPC.storeClosed))
+            return
+        }
+        // The socket closed while this was authorizing: `unsubscribeAll` has
+        // already run, so a subscription registered now would never be dropped.
+        guard !closedWhileOpening.contains(connection) else {
+            respond(send, .error(id: id, code: RPCErrorCode.applicationError, message: Self.connectionClosed))
             return
         }
         // 1. Registered, buffering, before the marks are read.
@@ -206,17 +219,35 @@ actor AgentEventHub {
         remove(subscription)
     }
 
-    /// Drops every subscription of `connection`: its socket closed.
+    /// Drops every subscription of `connection`: its socket closed. A
+    /// subscribe of it still opening registers nothing.
     func unsubscribeAll(connection: UUID) {
+        if opening[connection] != nil { closedWhileOpening.insert(connection) }
         for session in Array(subscriptions.keys) {
             if let subscription = subscriptions[session]?[connection] { remove(subscription) }
         }
     }
 
+    private func openingEnded(_ connection: UUID) {
+        let left = (opening[connection] ?? 1) - 1
+        if left > 0 {
+            opening[connection] = left
+        } else {
+            opening[connection] = nil
+            closedWhileOpening.remove(connection)
+        }
+    }
+
+    static let connectionClosed = "The connection closed before the subscription opened."
+
     /// How many connections follow `session`, for tests and diagnostics.
     func subscriberCount(session: UUID) -> Int {
         subscriptions[session]?.count ?? 0
     }
+
+    /// Connections with a subscribe still opening, or closed during one: both
+    /// go back to empty once those subscribes end. For tests.
+    var openingConnectionCount: Int { opening.count + closedWhileOpening.count }
 
     // MARK: - Publish
 

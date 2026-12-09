@@ -24,10 +24,14 @@
 //   onEvent(event, stream) — one event, in order. A text delta arrives here as
 //     the `item.upserted` it stands for (`delta: true`), never as a delta.
 //   onReset(reason, stream) — crowd dropped the subscription; it resubscribes.
-//   onError(error, stream) — a subscribe failed; it tries again on reopen.
+//   onError(error, stream) — a subscribe failed. The stream tries again on
+//     its own, after 1 s, 2 s, 4 s … up to 30 s apart while the socket stays
+//     open, and at once when it reopens; `unsubscribe()` stops it.
 
 // session id → stream
 const agentStreams = new Map();
+// Waits between retries of a failed subscribe; the last one repeats.
+const AGENT_STREAM_RETRY_MS = [1000, 2000, 4000, 8000, 16000, 30000];
 
 function subscribeAgentEvents(sessionId, handlers) {
   const existing = agentStreams.get(sessionId);
@@ -41,6 +45,9 @@ function subscribeAgentEvents(sessionId, handlers) {
     awaiting: false,
     queue: [],
     generation: 0,
+    // Failed subscribes in a row, and the timer of the next try.
+    retries: 0,
+    retryTimer: null,
     closed: false,
     unsubscribe() { agentStreamClose(stream, true); },
   };
@@ -52,6 +59,7 @@ function subscribeAgentEvents(sessionId, handlers) {
 function agentStreamClose(stream, tellServer) {
   if (stream.closed) return;
   stream.closed = true;
+  agentStreamCancelRetry(stream);
   if (agentStreams.get(stream.sessionId) === stream) agentStreams.delete(stream.sessionId);
   if (tellServer) {
     rpc('agent-events-unsubscribe', { session_id: stream.sessionId }).catch(() => {});
@@ -66,6 +74,7 @@ function agentStreamCall(stream, name, ...args) {
 
 function agentStreamSubscribe(stream, fresh) {
   if (stream.closed) return;
+  agentStreamCancelRetry(stream);
   const generation = ++stream.generation;
   stream.awaiting = true;
   stream.queue = [];
@@ -73,6 +82,7 @@ function agentStreamSubscribe(stream, fresh) {
   if (!fresh && stream.cursor != null) params.after_session_seq = stream.cursor;
   rpc('agent-events-subscribe', params).then((result) => {
     if (stream.closed || generation !== stream.generation) return;
+    stream.retries = 0;
     agentStreamOpen(stream, result || {});
     stream.awaiting = false;
     const queued = stream.queue;
@@ -86,7 +96,28 @@ function agentStreamSubscribe(stream, fresh) {
     stream.awaiting = false;
     stream.queue = [];
     agentStreamCall(stream, 'onError', err);
+    agentStreamRetryLater(stream, fresh);
   });
+}
+
+// A failed subscribe is tried again after a growing wait. A reopened socket,
+// a reset or a gap subscribes at once instead, and cancels the wait.
+function agentStreamRetryLater(stream, fresh) {
+  if (stream.closed) return;
+  const delay = AGENT_STREAM_RETRY_MS[Math.min(stream.retries, AGENT_STREAM_RETRY_MS.length - 1)];
+  stream.retries += 1;
+  const timer = setTimeout(() => {
+    if (stream.retryTimer !== timer) return;
+    stream.retryTimer = null;
+    agentStreamSubscribe(stream, fresh);
+  }, delay);
+  stream.retryTimer = timer;
+}
+
+function agentStreamCancelRetry(stream) {
+  if (stream.retryTimer == null) return;
+  clearTimeout(stream.retryTimer);
+  stream.retryTimer = null;
 }
 
 // The subscribe answer: a replay after the cursor up to `high_water`, or a

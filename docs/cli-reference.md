@@ -1246,6 +1246,7 @@ Notes:
 - Only sessions that run, or ran, on the SDK runtime have events; any other session is refused.
 - **Browsers follow the same stream live** over the `/rpc` WebSocket: `agent-events-subscribe {session_id, after_session_seq?}` answers `{mode: "replay"|"snapshot", high_water, events | snapshot}`, then pushes `agent-event` and `agent-text-delta` frames until `agent-events-unsubscribe` or the socket closes, or an `agent-events-reset {session_id, reason}` asks the client to subscribe again. Those two methods have no `crow` verb, because the stream belongs to one WebSocket connection; over the Unix socket or `POST /rpc` they return an error naming `get-agent-events`.
 - **`get-agent-snapshot {session_id, before_ordinal?, limit?}`** returns the session's status row, its open requests and its newest items, kept under 1 MiB, with `has_more_before` and the `before_ordinal` to page older items from.
+- **An item larger than one 1 MiB frame** (a tool call near the 1 MiB input cap) can't go out live: its subscriber gets a `too_large` reset, and the snapshot that follows leaves it out (`has_more_before`). `get-agent-snapshot` with that `before_ordinal` returns it on its own.
 
 ---
 

@@ -115,6 +115,35 @@ struct AgentEventHubTests {
         }
     }
 
+    /// Holds whoever waits until it opens.
+    final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var opened = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        var waiting: Bool { lock.withLock { !waiters.isEmpty } }
+
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                let now = lock.withLock { () -> Bool in
+                    if opened { return true }
+                    waiters.append(continuation)
+                    return false
+                }
+                if now { continuation.resume() }
+            }
+        }
+
+        func open() {
+            let ready = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                opened = true
+                defer { waiters = [] }
+                return waiters
+            }
+            for continuation in ready { continuation.resume() }
+        }
+    }
+
     static func event(_ session: UUID, _ body: AgentRuntimeEventBody, seq: Int64? = nil) -> AgentRuntimeEvent {
         AgentRuntimeEvent(sessionID: session, sessionSeq: seq, at: "2026-12-08T00:00:00.000Z", body: body)
     }
@@ -332,6 +361,35 @@ struct AgentEventHubTests {
         #expect(other.result(id: 7)?["ok"]?.boolValue == true)
         await hub.publish(session: one, events: [Self.stored(one, 2, Self.notice())])
         #expect(other.pushes.isEmpty)
+        await temp.cleanUp()
+    }
+
+    @Test("a subscribe still authorizing when its socket closes registers nothing, and leaves nothing behind")
+    func closeDuringSubscribe() async throws {
+        let temp = try TempStore()
+        let session = UUID()
+        let gate = Gate()
+        let hub = AgentEventHub(store: temp.store, authorize: { _ in await gate.wait() })
+        let wire = Wire()
+        let connection = UUID()
+        let opening = Task { await Self.subscribe(hub, wire, connection: connection, session: session) }
+        #expect(await waitUntil { gate.waiting })
+        // The socket closes: crowd drops the connection's subscriptions.
+        await hub.unsubscribeAll(connection: connection)
+        gate.open()
+        await opening.value
+
+        #expect(await hub.subscriberCount(session: session) == 0)
+        #expect(wire.error(id: 1) == AgentEventHub.connectionClosed)
+        #expect(await hub.openingConnectionCount == 0)
+        await hub.publish(session: session, events: [Self.stored(session, 1, Self.notice())])
+        #expect(wire.pushes.isEmpty)
+
+        // Another connection subscribes as usual.
+        let next = Wire()
+        await Self.subscribe(hub, next, connection: UUID(), session: session)
+        #expect(next.result(id: 1)?["mode"]?.stringValue == "snapshot")
+        #expect(await hub.subscriberCount(session: session) == 1)
         await temp.cleanUp()
     }
 
