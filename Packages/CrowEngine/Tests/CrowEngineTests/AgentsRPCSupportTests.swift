@@ -516,10 +516,19 @@ struct AgentsRPCSupportTests {
         }
     }
 
-    /// Work sessions and Managers run on the SDK in this release (crow#1634).
-    /// Review and job are real roles, so they get the "not in this release"
-    /// message rather than "not a session role".
-    @Test func decodeSDKRuntimeByKindRejectsEveryRoleButWorkAndManager() {
+    /// Scheduled jobs run on the SDK too (#1633): `--job-runtime`.
+    @Test func decodeSDKRuntimeByKindAcceptsJobForBothRuntimes() throws {
+        for runtime in AgentRuntime.allCases {
+            let decoded = try AgentsRPC.decodeSDKRuntimeByKind(
+                ["sdk_runtime_by_kind": .object(["job": .string(runtime.rawValue), "work": .string("sdk")])])
+            #expect(decoded == [.job: runtime, .work: .sdk])
+        }
+    }
+
+    /// Work, job and Manager only in this release (crow#1633, crow#1634).
+    /// Review is a real role, so it gets the "not in this release" message
+    /// rather than "not a session role".
+    @Test func decodeSDKRuntimeByKindRejectsEveryRoleButWorkJobAndManager() {
         for role in SessionKind.allCases where !SDKRuntimeSettings.supportedKinds.contains(role) {
             do {
                 _ = try AgentsRPC.decodeSDKRuntimeByKind(
@@ -527,8 +536,8 @@ struct AgentsRPCSupportTests {
                 Issue.record("\(role.rawValue) should be rejected")
             } catch {
                 let message = String(describing: error)
-                // `describing` escapes the apostrophe, so match around it.
-                #expect(message.contains("run \(role.rawValue) sessions in this release"))
+                #expect(message.contains(
+                    "SDK runtime supports work sessions, scheduled jobs and Managers only in this release"))
                 #expect(message.contains("sdk_runtime_by_kind.\(role.rawValue)"))
             }
         }

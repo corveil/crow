@@ -9,8 +9,8 @@ import Foundation
 /// itself runs. The two are switched independently.
 ///
 /// Read and written by `crow agents list` / `crow agents set --sdk-runtime
-/// --work-runtime --sdk-continue-after-restart`. Settings → General's Agent
-/// group edits the first two.
+/// --work-runtime --job-runtime --sdk-continue-after-restart`. Settings →
+/// General's Agent group edits all but the last.
 public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// The global opt-in. While false, ``runtime(for:)`` is `.terminal` for
     /// every kind.
@@ -26,9 +26,13 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
 
     /// Session kinds that may run on the SDK in this release. `agents-set`
     /// rejects the others, and ``runtime(for:)`` resolves them to `.terminal`
-    /// even when a hand-edited config names them. Managers joined in #1634;
-    /// review and job sessions are added by #1633 and #1635.
-    public static let supportedKinds: Set<SessionKind> = [.work, .manager]
+    /// even when a hand-edited config names them. Scheduled jobs joined in
+    /// #1633 and Managers in #1634; review sessions are added by #1635.
+    public static let supportedKinds: Set<SessionKind> = [.work, .job, .manager]
+
+    /// The supported kinds, in words, for a refusal.
+    public static let supportedKindsDescription = "work sessions, scheduled jobs and Managers"
+
 
     public init(enabled: Bool = false, byKind: [String: AgentRuntime] = [:], continueAfterRestart: Bool = true) {
         self.enabled = enabled
@@ -55,7 +59,7 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
             case .flagOff:
                 "The SDK runtime is off: crow agents set --sdk-runtime true"
             case .unsupportedKind(let kind):
-                "The SDK runtime doesn't run \(kind.rawValue) sessions in this release."
+                "The SDK runtime runs \(SDKRuntimeSettings.supportedKindsDescription) only in this release, not \(kind.rawValue) sessions."
             case .unsupportedAgent(let agent):
                 "The SDK runtime runs Claude Code only; this session's agent is \(agent.rawValue)."
             }

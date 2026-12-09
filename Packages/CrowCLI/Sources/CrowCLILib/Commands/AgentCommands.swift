@@ -10,8 +10,9 @@ import Foundation
 /// own copy of the role list.
 extension SessionKind: @retroactive ExpressibleByArgument {}
 
-/// Same for `--work-runtime` and `--manager-runtime`: `terminal|sdk` come from the model enum, and a
-/// typo is rejected by the parser with the valid values listed (#1614).
+/// Same for `--work-runtime`, `--job-runtime` and `--manager-runtime`:
+/// `terminal|sdk` come from the model enum, and a typo is rejected by the
+/// parser with the valid values listed (#1614).
 extension AgentRuntime: @retroactive ExpressibleByArgument {}
 
 /// Parent command for agent selection: `crow agents <subcommand>`.
@@ -37,8 +38,9 @@ public struct Agents: ParsableCommand {
         The SDK runtime flag (experimental, off by default) decides whether new \
         sessions run their agent in a terminal or on the Agent SDK: \
         --sdk-runtime turns it on or off, --work-runtime picks the runtime for \
-        new coding sessions while it is on, and --manager-runtime the one for \
-        new Managers. `crow agents runtime-status` says \
+        new coding sessions while it is on, --job-runtime the runtime for \
+        scheduled job runs, and --manager-runtime the one for new Managers. \
+        `crow agents runtime-status` says \
         whether this host can run it, and `crow agents auth-status` which \
         Claude account its sessions run as.
         """,
@@ -154,11 +156,13 @@ public struct AgentsSet: ParsableCommand {
 
         --sdk-runtime true|false is the global SDK runtime opt-in (experimental, \
         off by default). --work-runtime terminal|sdk is the runtime new coding \
-        sessions get while it is on, and --manager-runtime terminal|sdk the one \
-        new Managers (the primary Manager, when it is first created, included) \
-        get. Coding sessions and Managers can run on the SDK in this release, \
-        with Claude Code only; a Manager on another agent stays in a terminal. \
-        --sdk-continue-after-restart true|false decides whether, \
+        sessions get while it is on, --job-runtime terminal|sdk the runtime \
+        of scheduled job runs whose job doesn't pick one (`crow job edit \
+        --runtime`), and --manager-runtime terminal|sdk the one new Managers \
+        (the primary Manager, when it is first created, included) get. Coding \
+        sessions, scheduled jobs and Managers can run on the SDK in this \
+        release, with Claude Code only; a Manager on another agent stays in a \
+        terminal. --sdk-continue-after-restart true|false decides whether, \
         after an SDK session's runner exits mid-turn and Crow resumes the \
         conversation, Crow asks the agent to continue the cut turn (on by \
         default; at most 3 times in 5 minutes). Off, the session waits for your \
@@ -202,6 +206,11 @@ public struct AgentsSet: ParsableCommand {
         name: .customLong("work-runtime"),
         help: "Runtime for new coding sessions while the SDK runtime flag is on")
     var workRuntime: AgentRuntime?
+
+    @Option(
+        name: .customLong("job-runtime"),
+        help: "Runtime for scheduled job runs while the SDK runtime flag is on (a job's --runtime overrides it)")
+    var jobRuntime: AgentRuntime?
 
     @Option(
         name: .customLong("manager-runtime"),
@@ -249,11 +258,13 @@ public struct AgentsSet: ParsableCommand {
                         .joined(separator: ", ") + ".")
         }
         guard defaultAgent != nil || !overrides.isEmpty || !clear.isEmpty
-            || sdkRuntime != nil || workRuntime != nil || managerRuntime != nil || sdkContinueAfterRestart != nil
+            || sdkRuntime != nil || workRuntime != nil || jobRuntime != nil || managerRuntime != nil
+            || sdkContinueAfterRestart != nil
         else {
             throw ValidationError(
                 "Nothing to set — provide --default, one of --work/--review/--job/--manager, "
-                    + "--clear <role>, --sdk-runtime, --work-runtime, --manager-runtime or --sdk-continue-after-restart.")
+                    + "--clear <role>, --sdk-runtime, --work-runtime, --job-runtime, --manager-runtime or "
+                    + "--sdk-continue-after-restart.")
         }
         // A blank kind would reach the daemon as "" and come back as "'' is not an
         // available agent", which points at the wrong thing. Deliberately NOT
@@ -289,10 +300,11 @@ public struct AgentsSet: ParsableCommand {
                 SessionKind.allCases.filter(unique.contains).map { .string($0.rawValue) })
         }
         if let sdkRuntime { params["sdk_runtime_enabled"] = .bool(sdkRuntime) }
-        var byKind: [String: JSONValue] = [:]
-        if let workRuntime { byKind[SessionKind.work.rawValue] = .string(workRuntime.rawValue) }
-        if let managerRuntime { byKind[SessionKind.manager.rawValue] = .string(managerRuntime.rawValue) }
-        if !byKind.isEmpty { params["sdk_runtime_by_kind"] = .object(byKind) }
+        var runtimeByKind: [String: JSONValue] = [:]
+        if let workRuntime { runtimeByKind[SessionKind.work.rawValue] = .string(workRuntime.rawValue) }
+        if let jobRuntime { runtimeByKind[SessionKind.job.rawValue] = .string(jobRuntime.rawValue) }
+        if let managerRuntime { runtimeByKind[SessionKind.manager.rawValue] = .string(managerRuntime.rawValue) }
+        if !runtimeByKind.isEmpty { params["sdk_runtime_by_kind"] = .object(runtimeByKind) }
         if let sdkContinueAfterRestart { params["sdk_continue_after_restart"] = .bool(sdkContinueAfterRestart) }
         return params
     }

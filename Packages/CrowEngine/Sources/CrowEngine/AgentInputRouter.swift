@@ -52,6 +52,8 @@ public enum AgentInputOrigin: String, Sendable {
     case heldPrompt = "held_prompt"
     /// The notice after a direct merge.
     case mergeNotice = "merge_notice"
+    /// A scheduled job's prompt, one turn each (crow#1633).
+    case scheduledJob = "job"
     /// `work-on-issue` and `batch-work-on-issues`: a `/crow-workspace` line
     /// for a Manager (crow#1634).
     case workOnIssue = "work_on_issue"

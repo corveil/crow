@@ -809,7 +809,7 @@ struct AgentRuntimeSupervisorTests {
         let supervisor = f.supervisor()
         #expect(await refusal(terminal.id, supervisor)?.contains("terminal runtime") == true)
         #expect(await refusal(codex.id, supervisor)?.contains("Claude Code only") == true)
-        #expect(await refusal(review.id, supervisor)?.contains("doesn't run review sessions") == true)
+        #expect(await refusal(review.id, supervisor)?.contains("work sessions, scheduled jobs and Managers only") == true)
         #expect(await refusal(done.id, supervisor)?.contains("completed") == true)
         #expect(await refusal(busy.id, supervisor)?.contains("one agent") == true)
         // Panes it can't read could hold an agent: no start until they can be read.

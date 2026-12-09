@@ -53,6 +53,14 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     }
 
     var sent: [Sent] { locked { _sent } }
+    /// Every `start`, in order.
+    var starts: [UUID] { locked { _starts } }
+    /// Whether `start` connects a runner, as the supervisor's does (crow#1633
+    /// tests). Off, `start` only reports the state a test set.
+    var attachOnStart: Bool {
+        get { locked { _attachOnStart } }
+        set { locked { _attachOnStart = newValue } }
+    }
     var responded: [Responded] { locked { _responded } }
     /// The command id each respond carried, in order.
     var respondCommandIDs: [String] { locked { _respondCommandIDs } }
@@ -64,22 +72,13 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     var interruptIDs: [String] { locked { _interruptIDs } }
     /// Every options change, in order.
     var options: [AgentRuntimeOptionsChange] { locked { _options } }
-    /// Every `start`, in order (crow#1634).
-    var starts: [UUID] { locked { _starts } }
-    /// Every `stop` and its reason, in order.
+    /// Every `stop` and its reason, in order (crow#1634).
     var stops: [(session: UUID, reason: String)] { locked { _stops } }
 
     /// Every `start` throws this while set.
     var startError: Error? {
         get { locked { _startError } }
         set { locked { _startError = newValue } }
-    }
-
-    /// `start` connects an idle runner, as the supervisor's does once it
-    /// attaches. Off: it only reports what a test set.
-    var attachOnStart: Bool {
-        get { locked { _attachOnStart } }
-        set { locked { _attachOnStart = newValue } }
     }
 
     /// What `setOptions` answers.

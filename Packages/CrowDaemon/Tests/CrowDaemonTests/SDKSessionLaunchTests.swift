@@ -120,7 +120,7 @@ struct SDKSessionLaunchTests {
         #expect(manager.error?.message.contains("crow create-manager --runtime sdk") == true)
         let review = await h.create(["runtime": .string("sdk"), "kind": .string("review")])
         #expect(review.error?.code == RPCErrorCode.invalidParams)
-        #expect(review.error?.message.contains("review sessions in this release") == true)
+        #expect(review.error?.message.contains("not review sessions") == true)
         for bad: JSONValue in [.string("tmux"), .string(""), .bool(true)] {
             let response = await h.create(["runtime": bad])
             #expect(response.error?.code == RPCErrorCode.invalidParams)

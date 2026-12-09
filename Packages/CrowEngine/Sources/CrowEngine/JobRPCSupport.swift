@@ -118,6 +118,37 @@ public enum JobRPC {
         return prompts
     }
 
+    /// The `agent_runtime` param of `job-add` / `job-edit` (crow#1633). Nil
+    /// when absent: leave the job's runtime as it is. `default` (or null)
+    /// is `.some(nil)`: follow `sdkRuntime.byKind.job`. `terminal` or `sdk`
+    /// pins the job to that runtime.
+    ///
+    /// - Throws: `RPCError.invalidParams` for any other value.
+    public static func decodeAgentRuntime(_ value: JSONValue?) throws -> AgentRuntime?? {
+        guard let value else { return nil }
+        if value == .null { return .some(nil) }
+        let choices = "terminal, sdk or default"
+        guard let raw = value.stringValue?.trimmingCharacters(in: .whitespaces).lowercased() else {
+            throw RPCError.invalidParams("agent_runtime must be \(choices)")
+        }
+        if raw == "default" { return .some(nil) }
+        guard let runtime = AgentRuntime(rawValue: raw) else {
+            throw RPCError.invalidParams("agent_runtime must be \(choices), not '\(raw)'")
+        }
+        return .some(runtime)
+    }
+
+    /// Why `job` can't be saved with its runtime, or `nil` when it can. A
+    /// Manager job types its prompts into a Manager's terminal, so it can't
+    /// be pinned to the SDK runtime (Managers on the SDK are later work).
+    public static func runtimeRefusal(_ job: JobConfig) -> String? {
+        job.target.isManager && job.agentRuntime == .sdk ? managerSDKRefusal : nil
+    }
+
+    public static let managerSDKRefusal =
+        "A Manager job types its prompts into a Manager's terminal, so it can't run on the SDK runtime. "
+        + "Use agent_runtime terminal or default (--runtime terminal|default)."
+
     /// Validate an IANA time zone parameter (`"America/New_York"`).
     ///
     /// - Throws: `RPCError.invalidParams` when Foundation doesn't know it.
@@ -168,6 +199,8 @@ public enum JobRPC {
     /// for a job that has never run, and `repo` for a Manager job, which has
     /// none. `target` is `repo`, `manager` (with `manager_session_id`) or
     /// `newManager`; `runs` is the run history, newest first (CROW-1606).
+    /// `agent_runtime` is `terminal`, `sdk`, or null when the job follows
+    /// `sdkRuntime.byKind.job` (crow#1633).
     public static func jobJSON(_ job: JobConfig) -> JSONValue {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -181,6 +214,9 @@ public enum JobRPC {
         } else {
             object["next_run_at"] = .null
         }
+        // Always present, so a reader can tell "follows the default" (null)
+        // from a key it doesn't know.
+        object["agent_runtime"] = job.agentRuntime.map { .string($0.rawValue) } ?? .null
         return .object(object)
     }
 }

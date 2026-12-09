@@ -340,6 +340,11 @@ func makeLifecycleHandlers(
                 let prompts = try JobRPC.decodePrompts(params["prompts"])
                 let enabled = params["enabled"]?.boolValue ?? true
                 let timeZone = try JobRPC.decodeTimeZone(params["time_zone"])
+                // `terminal`, `sdk` or `default` (crow#1633). Absent: the default.
+                let agentRuntime = try JobRPC.decodeAgentRuntime(params["agent_runtime"]) ?? nil
+                if managerRef != nil, agentRuntime == .sdk {
+                    throw RPCError.invalidParams(JobRPC.managerSDKRefusal)
+                }
                 let sharedNames = await sharedJobNames(sharedJobs)
 
                 if params["shared"]?.boolValue == true {
@@ -358,7 +363,8 @@ func makeLifecycleHandlers(
                     let job = JobConfig(
                         name: name, workspace: workspace, repo: repo,
                         prompts: prompts, schedule: schedule, enabled: enabled,
-                        shared: true, timeZone: timeZone ?? TimeZone.current.identifier)
+                        shared: true, timeZone: timeZone ?? TimeZone.current.identifier,
+                        agentRuntime: agentRuntime)
                     try await sharedJobs.update { jobs in
                         if let error = JobConfig.validateName(name, existingNames: jobs.map(\.name) + localNames) {
                             throw RPCError.invalidParams(error)
@@ -389,7 +395,7 @@ func makeLifecycleHandlers(
                     let job = JobConfig(
                         name: name, workspace: workspace, repo: repo,
                         prompts: prompts, schedule: schedule, enabled: enabled, target: target,
-                        timeZone: timeZone)
+                        timeZone: timeZone, agentRuntime: agentRuntime)
                     config.jobs.append(job)
                     return job
                 }
@@ -409,6 +415,7 @@ func makeLifecycleHandlers(
                 let newTimeZone = try JobRPC.decodeTimeZone(params["time_zone"])
                 let edits = JobEdits(
                     params: params, schedule: newSchedule, prompts: newPrompts, timeZone: newTimeZone,
+                    agentRuntime: try JobRPC.decodeAgentRuntime(params["agent_runtime"]),
                     managerSessionIDs: managerRef == nil ? [] : await managerSessionIDs())
 
                 if let sharedJobs, await isSharedJob(sharedJobs, id: id) {
@@ -532,10 +539,13 @@ func makeLifecycleHandlers(
             }
             do {
                 let result = try await jobScheduler.runNowReporting(id)
+                // An SDK run (crow#1633) has no agent terminal: `terminal_id`
+                // is null, and the session opens in the SDK view.
                 return [
                     "job_id": .string(id.uuidString),
                     "session_id": .string(result.sessionID.uuidString),
-                    "terminal_id": .string(result.terminalID.uuidString),
+                    "terminal_id": result.terminalID.map { .string($0.uuidString) } ?? .null,
+                    "agent_runtime": .string(result.runtime.rawValue),
                 ]
             } catch let error as JobScheduler.RunNowError {
                 throw DaemonRPCError.applicationError(error.localizedDescription)
@@ -567,6 +577,9 @@ private struct JobEdits: Sendable {
     let schedule: JobSchedule?
     let prompts: [String]?
     let timeZone: String?
+    /// `agent_runtime` (crow#1633): nil leaves it, `.some(nil)` sets the
+    /// default.
+    let agentRuntime: AgentRuntime??
     /// The Manager sessions `manager` may name (CROW-1606); read only when
     /// the edit passes `manager`.
     let managerSessionIDs: Set<UUID>
@@ -588,6 +601,9 @@ private struct JobEdits: Sendable {
             (job.target, job.workspace) = try JobRPC.resolveManagerTarget(
                 managerRef, managerSessionIDs: managerSessionIDs, config: config)
             job.repo = ""
+            // A Manager job types into a Manager's terminal (crow#1633): a
+            // runtime pinned for its repo runs no longer applies.
+            if job.agentRuntime == .sdk { job.agentRuntime = nil }
         } else if let repo = params["repo"]?.stringValue {
             if let workspace = params["workspace"]?.stringValue {
                 try validateJobWorkspace(workspace, config: config)
@@ -614,6 +630,8 @@ private struct JobEdits: Sendable {
         if let prompts { job.prompts = prompts }
         if let schedule { job.schedule = schedule }
         if let timeZone { job.timeZone = timeZone }
+        if let agentRuntime { job.agentRuntime = agentRuntime }
+        if let refusal = JobRPC.runtimeRefusal(job) { throw RPCError.invalidParams(refusal) }
     }
 }
 

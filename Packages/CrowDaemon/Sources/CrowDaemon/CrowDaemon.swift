@@ -553,12 +553,28 @@ public enum CrowDaemon {
         // and its handoff reads its recent conversation there (crow#1634).
         await MainActor.run {
             sessionService?.agentRuntime = agentRuntimeSupervisor
-            sessionService?.agentRecords = agentEventStore?.store
+            sessionService?.agentRecords = runtimeEventStore
+        }
+        // Scheduled jobs on the SDK runtime (crow#1633): one turn per prompt,
+        // read from the event store's turns and receipts. It needs the store
+        // and the job scheduler's SessionService (tmux). Each committed batch
+        // that ends a turn pokes it, so the next prompt goes out once the
+        // store has the last one's end. It sends nothing until the runners a
+        // previous crowd left are reattached and recovery has run.
+        let sdkJobRunner: SDKJobRunner? = await MainActor.run { () -> SDKJobRunner? in
+            guard let sessionService, let store = runtimeEventStore else { return nil }
+            return SDKJobRunner(
+                appState: appState, runtime: agentRuntimeSupervisor, store: store,
+                complete: { sessionService.completeSession(id: $0) })
+        }
+        if let sdkJobRunner, let runtimeEventStore {
+            Task.detached { await SDKJobRunner.follow(runtimeEventStore, runner: sdkJobRunner) }
         }
         Task {
             await agentRuntimeSupervisor.bootstrap()
             await MainActor.run { runtimeStatus.start() }
             await agentRuntimeRecovery?.recoverAll()
+            await MainActor.run { _ = sdkJobRunner?.markReady() }
             // With the runners reattached (and recovery starting none while
             // the flag is off) their turns are known: while the SDK runtime
             // flag is off, move SDK sessions back to the terminal at their next
@@ -700,6 +716,12 @@ public enum CrowDaemon {
             let scheduler = JobScheduler(appState: appState, sessionService: sessionService)
             scheduler.jobsProvider = { ConfigStore.loadConfig(devRoot: options.devRoot)?.jobs ?? [] }
             scheduler.sharedJobs = sharedJobs
+            // Which runtime a run uses (crow#1633): the flag and
+            // `sdkRuntime.byKind.job`, read at each run.
+            scheduler.sdkRuntimeProvider = {
+                ConfigStore.loadConfig(devRoot: options.devRoot)?.sdkRuntime ?? SDKRuntimeSettings()
+            }
+            scheduler.sdkJobs = sdkJobRunner
             // Claim a shared job's period only where it can run: its workspace
             // must be configured on this machine.
             scheduler.canRunProvider = { job in

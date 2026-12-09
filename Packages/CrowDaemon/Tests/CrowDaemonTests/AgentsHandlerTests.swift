@@ -343,7 +343,7 @@ import CrowPersistence
         let cases: [(String, [String: JSONValue])] = [
             ("string enabled", ["sdk_runtime_enabled": .string("maybe")]),
             ("review", ["sdk_runtime_by_kind": .object(["review": .string("sdk")])]),
-            ("job", ["sdk_runtime_by_kind": .object(["job": .string("sdk")])]),
+            ("unknown job runtime", ["sdk_runtime_by_kind": .object(["job": .string("rocket")])]),
             ("unknown manager runtime", ["sdk_runtime_by_kind": .object(["manager": .string("rocket")])]),
             ("unknown runtime", ["sdk_runtime_by_kind": .object(["work": .string("rocket")])]),
             ("valid flag plus a rejected kind", [
@@ -362,7 +362,31 @@ import CrowPersistence
 
         let review = await call(
             "agents-set", ["sdk_runtime_by_kind": .object(["review": .string("sdk")])], devRoot: devRoot)
-        #expect(review.error?.message.contains("The SDK runtime doesn't run review sessions in this release") == true)
+        #expect(review.error?.message.contains(
+            "SDK runtime supports work sessions, scheduled jobs and Managers only in this release") == true)
+    }
+
+    /// `job` is a role the SDK runtime takes (crow#1633): `--job-runtime`
+    /// writes `byKind.job` beside `work`, and `effective.job` follows the flag.
+    @Test @MainActor func sdkRuntimeAcceptsTheJobRole() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        try ConfigStore.saveConfig(AppConfig(), devRoot: devRoot)
+
+        let resp = await call("agents-set", [
+            "sdk_runtime_enabled": .bool(true),
+            "sdk_runtime_by_kind": .object(["work": .string("terminal"), "job": .string("sdk")]),
+        ], devRoot: devRoot)
+        #expect(resp.error == nil)
+        let onDisk = try #require(ConfigStore.loadConfig(devRoot: devRoot))
+        #expect(onDisk.sdkRuntime == SDKRuntimeSettings(enabled: true, byKind: ["work": .terminal, "job": .sdk]))
+        let echoed = agents(resp)?["sdk_runtime"]?.objectValue
+        #expect(echoed?["effective"]?.objectValue?["job"] == .string("sdk"))
+        #expect(echoed?["effective"]?.objectValue?["work"] == .string("terminal"))
+
+        _ = await call("agents-set", ["sdk_runtime_enabled": .bool(false)], devRoot: devRoot)
+        let off = agents(await call("agents-get", devRoot: devRoot))?["sdk_runtime"]?.objectValue
+        #expect(off?["effective"]?.objectValue?["job"] == .string("terminal"))
     }
 
     /// Treating an undecodable config as "missing" and falling back to defaults

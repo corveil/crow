@@ -79,6 +79,14 @@ public struct JobAdd: ParsableCommand {
         publishes the job to the shared jobs repo (`crow job shared-repo set`) \
         instead of this machine's config: every machine that uses the repo sees \
         it, and one of them fires it per period.
+
+        --runtime terminal|sdk|default picks where a repo job's runs run their \
+        agent. sdk runs each prompt as one turn on the Agent SDK runtime, the \
+        next one sent once the last one finished. A run uses it only while the \
+        SDK runtime flag is on (`crow agents set --sdk-runtime true`) and the \
+        job agent is Claude Code; otherwise it runs in a terminal. default (the \
+        default) follows `crow agents set --job-runtime`. A Manager job always \
+        types into its Manager's terminal, so it takes no sdk.
         """
     )
 
@@ -106,6 +114,8 @@ public struct JobAdd: ParsableCommand {
     @Option(name: .customLong("time-zone"),
             help: "IANA time zone for --daily-at, e.g. America/New_York (shared jobs default to this machine's)")
     var timeZone: String?
+    @Option(name: .long, help: "Where runs run their agent: terminal, sdk, or default (follow --job-runtime)")
+    var runtime: JobRuntimeArg?
 
     public init() {}
 
@@ -113,6 +123,7 @@ public struct JobAdd: ParsableCommand {
         try validateJobName(name)
         if let timeZone { try validateTimeZone(timeZone) }
         try JobTargetArgs.validateAdd(workspace: workspace, repo: repo, manager: manager)
+        try JobRuntimeArg.validate(runtime, manager: manager)
         if shared, manager != nil {
             throw ValidationError("--shared can't be combined with --manager: a shared job runs on whichever machine claims its period, and a Manager belongs to one machine.")
         }
@@ -146,6 +157,7 @@ public struct JobAdd: ParsableCommand {
             params["workspace"] = .string(workspace)
             params["repo"] = .string(repo)
         }
+        if let runtime { params["agent_runtime"] = .string(runtime.rawValue) }
         let result = try rpc("job-add", params: params.merging(sharedParams) { $1 }, timeoutSeconds: 90)
         printJSON(result)
     }
@@ -167,7 +179,10 @@ public struct JobEdit: ParsableCommand {
         --prompt/--prompt-file replaces the job's whole prompt list, and any \
         schedule flag replaces the whole schedule — so changing --weekdays \
         requires restating --daily-at. --manager makes it a Manager job; \
-        --repo makes it a repo job again. Use enable/disable to toggle the \
+        --repo makes it a repo job again. --runtime terminal|sdk|default \
+        changes where its runs run their agent (see `crow job add --help`); a \
+        run already going keeps the prompts it started with. Use \
+        enable/disable to toggle the \
         enabled flag. Editing a shared job publishes the change for every \
         machine; use share/unshare to move a job in or out of the shared repo.
         """
@@ -192,6 +207,8 @@ public struct JobEdit: ParsableCommand {
     var weekdays: String?
     @Option(name: .customLong("time-zone"), help: "IANA time zone the schedule is read in, e.g. America/New_York")
     var timeZone: String?
+    @Option(name: .long, help: "Where runs run their agent: terminal, sdk, or default (follow --job-runtime)")
+    var runtime: JobRuntimeArg?
 
     public init() {}
 
@@ -201,12 +218,13 @@ public struct JobEdit: ParsableCommand {
         if let timeZone { try validateTimeZone(timeZone) }
         if let repo { try validateRepoSlug(repo) }
         try JobTargetArgs.validateEdit(workspace: workspace, repo: repo, manager: manager)
+        try JobRuntimeArg.validate(runtime, manager: manager)
         _ = try JobScheduleArgs.scheduleJSON(
             intervalSeconds: intervalSeconds, dailyAt: dailyAt, weekdays: weekdays
         )
         guard name != nil || workspace != nil || repo != nil || manager != nil
             || !prompt.isEmpty || !promptFile.isEmpty
-            || intervalSeconds != nil || dailyAt != nil || timeZone != nil else {
+            || intervalSeconds != nil || dailyAt != nil || timeZone != nil || runtime != nil else {
             throw ValidationError("Nothing to edit — provide at least one field flag.")
         }
         guard promptFile.filter({ $0 == "-" }).count <= 1 else {
@@ -230,6 +248,7 @@ public struct JobEdit: ParsableCommand {
             params["schedule"] = schedule
         }
         if let timeZone { params["time_zone"] = .string(timeZone) }
+        if let runtime { params["agent_runtime"] = .string(runtime.rawValue) }
         let result = try rpc("job-edit", params: params, timeoutSeconds: 90)
         printJSON(result)
     }
@@ -274,8 +293,11 @@ public struct JobRun: ParsableCommand {
         commandName: "run",
         abstract: "Run a job now, regardless of its schedule or enabled flag",
         discussion: """
-        Returns the launched session and terminal ids; for a Manager job, the \
-        Manager's. A Manager job doesn't wait for a busy Manager: it fails, and \
+        Returns the launched session and terminal ids, and agent_runtime; for a \
+        Manager job, the Manager's. A run on the SDK runtime (agent_runtime \
+        sdk) has no terminal: terminal_id is null, the session opens in the SDK \
+        view, and the command returns once its first prompt went to the agent. \
+        A Manager job doesn't wait for a busy Manager: it fails, and \
         its run history records the skip. The run continues in the app even if \
         the CLI times out waiting (e.g. while a repo is cloned on demand).
         """
@@ -465,6 +487,21 @@ public struct JobSharedRepoClear: ParsableCommand {
 func validateTimeZone(_ identifier: String) throws {
     guard TimeZone(identifier: identifier) != nil else {
         throw ValidationError("Unknown time zone '\(identifier)'. Use an IANA name such as America/New_York.")
+    }
+}
+
+/// `job add/edit --runtime` (crow#1633): a runtime, or `default` to follow
+/// `sdkRuntime.byKind.job`. Sent as `agent_runtime`.
+enum JobRuntimeArg: String, CaseIterable, ExpressibleByArgument {
+    case terminal, sdk
+    case `default`
+
+    /// A Manager job types into a Manager's terminal: no `sdk`.
+    static func validate(_ runtime: JobRuntimeArg?, manager: String?) throws {
+        guard runtime == .sdk, manager != nil else { return }
+        throw ValidationError(
+            "--runtime sdk can't be combined with --manager: a Manager job types its prompts into a Manager's "
+                + "terminal. Use --runtime terminal or default.")
     }
 }
 

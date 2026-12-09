@@ -723,7 +723,7 @@ Every subcommand goes through the running app's RPC socket, so mutations land on
 crow job list
 ```
 
-Returns `{"jobs": [...]}` — every job with its schedule, prompts, `enabled` flag, `target` (`repo`, `manager` with `manager_session_id`, or `newManager`) and `runs` history. A Manager job has no `repo` key.
+Returns `{"jobs": [...]}` — every job with its schedule, prompts, `enabled` flag, `target` (`repo`, `manager` with `manager_session_id`, or `newManager`), `agent_runtime` (`terminal`, `sdk`, or `null` when it follows `crow agents set --job-runtime`) and `runs` history. A Manager job has no `repo` key.
 
 ### `crow job get`
 
@@ -754,6 +754,10 @@ crow job add --name "backlog-brief" --manager <manager-session-uuid> \
 
 # A fresh Manager in the Corveil workspace each Monday.
 crow job add --name "flag-audit" --manager Corveil --prompt "/flag-audit" --daily-at 08:30 --weekdays mon
+
+# Each prompt one turn on the SDK runtime, in the SDK view.
+crow job add --name "sdk-triage" --workspace Corveil --repo corveil/crow \
+  --prompt "Triage the open issues" --prompt "Summarise what you changed" --daily-at 07:00 --runtime sdk
 ```
 
 | Flag                 | Required | Description                                                            |
@@ -770,8 +774,11 @@ crow job add --name "flag-audit" --manager Corveil --prompt "/flag-audit" --dail
 | `--disabled`         | no       | Create the job disabled                                                |
 | `--shared`           | no       | Publish to the shared jobs repo instead of this machine's config (see [Shared jobs](#shared-jobs)) |
 | `--time-zone`        | no       | IANA zone the schedule is read in (`America/New_York`). Shared jobs default to this machine's zone |
+| `--runtime`          | no       | Where runs run their agent: `terminal`, `sdk`, or `default` (the default: follow `crow agents set --job-runtime`). Not `sdk` with `--manager` |
 
 Returns `{"job": {...}}`.
+
+**The runtime** ([crow#1633](https://github.com/corveil/crow/issues/1633)). A run uses the [SDK runtime](agent-runtime.md#scheduled-jobs) only while it is on (`crow agents set --sdk-runtime true`), the job's `--runtime` (or, for `default`, `--job-runtime`) is `sdk`, and the job agent is Claude Code; otherwise it runs in a terminal, and with another agent `crowd`'s log says so. On the SDK, the run's session has no terminal: the first prompt starts the conversation and each next one is sent only after the last one's turn completed. The session is completed when the last prompt's turn completes with no approval or question open; a failed or stopped turn ends the run and leaves the session active. Over RPC the param is `agent_runtime` (`terminal`, `sdk`, or `default` / `null` to follow the default).
 
 ### `crow job edit`
 
@@ -786,6 +793,8 @@ Update fields on an existing job. Only the flags you pass change — with two sh
 crow job edit --id <job-uuid> --name "nightly-audit-v2"
 crow job edit --id <job-uuid> --daily-at 03:30 --weekdays mon,tue,wed,thu,fri
 crow job edit --id <job-uuid> --manager <manager-session-uuid>
+crow job edit --id <job-uuid> --runtime sdk
+crow job edit --id <job-uuid> --runtime default
 ```
 
 | Flag                 | Required | Description                                       |
@@ -801,8 +810,9 @@ crow job edit --id <job-uuid> --manager <manager-session-uuid>
 | `--daily-at`         | no       | Replacement daily schedule                        |
 | `--weekdays`         | no       | Weekday filter for `--daily-at`                   |
 | `--time-zone`        | no       | IANA zone the schedule is read in                 |
+| `--runtime`          | no       | `terminal`, `sdk`, or `default` to follow `--job-runtime`; not `sdk` for a Manager job |
 
-At least one field flag is required. Editing a shared job publishes the change to every machine that uses the shared repo. Use `enable` / `disable` rather than `edit` to toggle the enabled flag.
+At least one field flag is required. A run already going keeps the prompts it started with; an edit applies from the next run. Retargeting a job to a Manager clears an `sdk` runtime. Editing a shared job publishes the change to every machine that uses the shared repo. Use `enable` / `disable` rather than `edit` to toggle the enabled flag.
 
 ### `crow job enable | disable`
 
@@ -823,7 +833,7 @@ Run a job right now, whatever its schedule says and even if it is disabled.
 crow job run --id <job-uuid>
 ```
 
-Returns `{"job_id": "…", "session_id": "…", "terminal_id": "…"}`: the new job session, or for a Manager job the Manager and its agent terminal. Needs tmux on the daemon host. The CLI waits up to 120s because a first run may clone the repo — and the run continues inside the app even if the CLI gives up waiting. A Manager job doesn't wait for a busy Manager: it errors with the Manager's state, and the skip is in the job's `runs`.
+Returns `{"job_id": "…", "session_id": "…", "terminal_id": "…", "agent_runtime": "terminal"}`: the new job session, or for a Manager job the Manager and its agent terminal. A run on the SDK runtime returns `"agent_runtime": "sdk"` and `"terminal_id": null`: its session has no terminal and opens in the SDK view, and the command returns once the first prompt went to the agent. The web's **Run now** (the `run-job` RPC) launches the same way. Either needs tmux on the daemon host (an SDK run still makes its job session through it). The CLI waits up to 120s because a first run may clone the repo — and the run continues inside the app even if the CLI gives up waiting. A Manager job doesn't wait for a busy Manager: it errors with the Manager's state, and the skip is in the job's `runs`.
 
 ### `crow job delete`
 
@@ -1157,7 +1167,7 @@ Takes no flags.
 }
 ```
 
-`sdk_runtime` is the experimental SDK runtime flag (`AppConfig.sdkRuntime`): `enabled` is the global opt-in, `by_kind` the stored per-role runtimes, and `effective` the runtime (`terminal` or `sdk`) a new session of each role would get. Every role is `terminal` while `enabled` is false. Only `work` and `manager` can run on the SDK in this release, so a hand-edited `review` or `job` entry shows in `by_kind` but resolves to `terminal`. `continue_after_restart` says whether Crow asks an SDK session's agent to continue a turn its runner's exit cut short (on by default; see `--sdk-continue-after-restart` below).
+`sdk_runtime` is the experimental SDK runtime flag (`AppConfig.sdkRuntime`): `enabled` is the global opt-in, `by_kind` the stored per-role runtimes, and `effective` the runtime (`terminal` or `sdk`) a new session of each role would get. Every role is `terminal` while `enabled` is false. Only `work`, `job` and `manager` can run on the SDK in this release, so a hand-edited `review` entry shows in `by_kind` but resolves to `terminal`. `continue_after_restart` says whether Crow asks an SDK session's agent to continue a turn its runner's exit cut short (on by default; see `--sdk-continue-after-restart` below).
 
 ```bash
 crow agents list | jq .agents.sdk_runtime
@@ -1172,6 +1182,7 @@ crow agents set --default codex
 crow agents set --work codex --review cursor
 crow agents set --clear review --clear job
 crow agents set --sdk-runtime true --work-runtime sdk
+crow agents set --job-runtime sdk
 crow agents set --manager-runtime sdk
 crow agents set --sdk-runtime false
 crow agents set --sdk-continue-after-restart false
@@ -1187,6 +1198,7 @@ crow agents set --sdk-continue-after-restart false
 | `--clear <role>`  | no       | Remove that role's override; repeatable (`work\|review\|job\|manager`) |
 | `--sdk-runtime`   | no       | Turn the experimental SDK runtime flag on or off (`true\|false`)  |
 | `--work-runtime`  | no       | Runtime for new coding sessions while the flag is on (`terminal\|sdk`) |
+| `--job-runtime`   | no       | Runtime for scheduled job runs while the flag is on (`terminal\|sdk`); a job's own `--runtime` wins |
 | `--manager-runtime` | no     | Runtime for new Managers while the flag is on (`terminal\|sdk`); Claude Code Managers only |
 | `--sdk-continue-after-restart` | no | Continue an SDK session's turn after its runner exits mid-turn (`true\|false`, default `true`) |
 
@@ -1203,7 +1215,7 @@ Notes:
 - `config_readable: false` means `config.json` exists but would not decode. The values shown are then defaults, not your settings.
 - `effective` reports what a new session of each role *would* get. If it names a kind that isn't available — an agent whose binary left `PATH`, say — the CLI warns on stderr: that role's sessions will not launch.
 - `by_kind` echoes the stored map verbatim, including a hand-edited key that isn't a real role. Such a key shows up in `by_kind` and is absent from `effective`; that difference is the tell.
-- **The SDK runtime flag has two layers.** `--sdk-runtime` is the global opt-in; `--work-runtime` is the runtime new coding sessions get while it is on, and `--manager-runtime` the one new Managers get (crow#1634). Turning the flag off keeps the stored choices, but every role resolves to `terminal` until it is back on, and Crow moves SDK sessions and Managers back to a terminal at their next idle moment. Setting a runtime doesn't move a session that already exists: use `crow set-runtime`. The flag is separate from the Chat view (`crow ui set --chat-view`). Over RPC the params are `sdk_runtime_enabled` (a boolean) and `sdk_runtime_by_kind` (`{"work": "terminal"|"sdk", "manager": "terminal"|"sdk"}`); `review` or `job` is rejected with "The SDK runtime doesn't run review sessions in this release (sdk_runtime_by_kind.review)". A value other than `true`/`false` or `terminal`/`sdk` is rejected before anything is written.
+- **The SDK runtime flag has two layers.** `--sdk-runtime` is the global opt-in; `--work-runtime` is the runtime new coding sessions get while it is on, `--job-runtime` the runtime of scheduled job runs whose job says `default` ([Scheduled jobs on the SDK](agent-runtime.md#scheduled-jobs)), and `--manager-runtime` the one new Managers get (crow#1634). Turning the flag off keeps the stored choices, but every role resolves to `terminal` until it is back on, and Crow moves SDK sessions and Managers back to a terminal at their next idle moment. Setting a runtime doesn't move a session that already exists: use `crow set-runtime`. The flag is separate from the Chat view (`crow ui set --chat-view`). Over RPC the params are `sdk_runtime_enabled` (a boolean) and `sdk_runtime_by_kind` (`{"work": "terminal"|"sdk", "job": "terminal"|"sdk", "manager": "terminal"|"sdk"}`); `work`, `job` and `manager` are accepted in this release, and `review` is rejected with "SDK runtime supports work sessions, scheduled jobs and Managers only in this release". A value other than `true`/`false` or `terminal`/`sdk` is rejected before anything is written.
 - **`--sdk-continue-after-restart` decides what happens to a turn a runner's exit cut short** ([#1625](https://github.com/corveil/crow/issues/1625)). A `crowd` restart or upgrade alone cuts nothing: the runner outlives `crowd`, which reattaches to it. When the runner itself is gone (it crashed, or the machine rebooted), Crow ends that turn as failed with `runner_exited`, expires its pending approvals, keeps its pending questions answerable by message, and resumes the conversation by its id. With this setting on (the default), Crow then sends the agent a prompt that starts "Continue where you left off." and asks it to check the outcome of any step that changes state before it repeats it. It does so only when no approval or question was open on the turn, the session isn't completed, archived or paused, and fewer than 3 continuations have chained within 5 minutes. Otherwise, or with the setting off, the session posts "Stopped when the runner exited. Send a message to continue." Over RPC the param is `sdk_continue_after_restart` (a boolean).
 - Not to be confused with the older web-facing `list-agents` RPC, whose per-agent `default` flag means the *registry* default (whichever agent registered first). `default_agent_kind` here is the *configured* default; a `known` row deliberately carries no `default` field.
 

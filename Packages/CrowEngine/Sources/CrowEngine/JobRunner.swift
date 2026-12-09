@@ -6,7 +6,9 @@ import CrowPersistence
 /// Scheduled-job runs (CROW-317), extracted from `SessionService` (CROW-1113).
 /// Creates a fresh git worktree + session + managed agent terminal in the job's
 /// scoped repo and arms auto-launch so the first prompt dispatches once the
-/// shell is ready — clone-on-demand included. Behavior-preserving: same
+/// shell is ready — clone-on-demand included. An SDK run (crow#1633) gets the
+/// same worktree and session but no terminal: `SDKJobRunner` starts its runner
+/// and sends the prompts, one turn each. Behavior-preserving: same
 /// `{devRoot}/{workspace}/{repoFolder}` layout, same branch/worktree naming,
 /// same back-compat resolution for pre-workspace jobs. Reaches `appState`, the
 /// shared **injected** `JSONStore`, and the shared shell / `prepareTerminal`
@@ -29,7 +31,13 @@ final class JobRunner {
     /// returned terminal id lets the caller (`JobScheduler`) deliver any
     /// remaining prompts after launch. Returns `nil` if the repo is missing or
     /// the worktree can't be created.
-    func runJob(_ job: JobConfig, devRoot: String) async -> (sessionID: UUID, terminalID: UUID)? {
+    ///
+    /// With `runtime: .sdk` (crow#1633) the session runs its agent on the SDK
+    /// runtime: no prompt file and no terminal. The session keeps the job's
+    /// prompts as they are now (`Session.jobPrompts`) and its permission mode
+    /// (D12), and the launch's `terminalID` is nil. The caller decides the
+    /// runtime (`JobScheduler.runRuntime`), so this never refuses one.
+    func runJob(_ job: JobConfig, devRoot: String, runtime: AgentRuntime = .terminal) async -> JobLaunch? {
         guard let firstPrompt = job.prompts.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             CrowLog.info("[SessionService] Job '\(job.name)' has no prompts; skipping")
             return nil
@@ -89,6 +97,20 @@ final class JobRunner {
             return nil
         }
 
+        let makeWorktree = { (sessionID: UUID) in
+            SessionWorktree(
+                sessionID: sessionID,
+                repoName: repoFolder,
+                repoPath: repoPath,
+                worktreePath: worktreePath,
+                branch: branch,
+                isPrimary: true
+            )
+        }
+        if runtime == .sdk {
+            return launchSDKSession(job, name: "job-\(slug)-\(stamp)", worktree: makeWorktree, at: worktreePath)
+        }
+
         // Write the first prompt to the file launchClaude reads on first launch.
         // Write failures MUST surface (CROW-439): if the file isn't there, the
         // launcher's prompt-file shell substitution yields an
@@ -110,14 +132,7 @@ final class JobRunner {
             kind: .job,
             agentKind: appState.agentKind(for: .job)
         )
-        let worktree = SessionWorktree(
-            sessionID: session.id,
-            repoName: repoFolder,
-            repoPath: repoPath,
-            worktreePath: worktreePath,
-            branch: branch,
-            isPrimary: true
-        )
+        let worktree = makeWorktree(session.id)
         let terminal = SessionTerminal(
             sessionID: session.id,
             name: session.agentKind.displayName,
@@ -141,7 +156,31 @@ final class JobRunner {
         }
 
         CrowLog.info("[SessionService] Job '\(job.name)': created session '\(session.name)' at \(worktreePath)")
-        return (session.id, preparedTerminal.id)
+        return JobLaunch(sessionID: session.id, terminalID: preparedTerminal.id, runtime: .terminal)
+    }
+
+    /// The SDK half of `runJob` (crow#1633): the session and its worktree, no
+    /// terminal. Claude Code only: the SDK runtime runs nothing else.
+    private func launchSDKSession(
+        _ job: JobConfig, name: String, worktree: (UUID) -> SessionWorktree, at worktreePath: String
+    ) -> JobLaunch {
+        let session = Session(
+            name: name,
+            kind: .job,
+            agentKind: .claudeCode,
+            agentRuntime: .sdk,
+            agentPermissionMode: AgentRuntimePermissionMode.job(autoPermissionMode: appState.jobsAutoPermissionMode),
+            jobPrompts: SDKJobRunner.prompts(of: job)
+        )
+        let worktree = worktree(session.id)
+        appState.sessions.append(session)
+        appState.worktrees[session.id] = [worktree]
+        store.mutate { data in
+            data.sessions.append(session)
+            data.worktrees.append(worktree)
+        }
+        CrowLog.info("[SessionService] Job '\(job.name)': created SDK session '\(session.name)' at \(worktreePath)")
+        return JobLaunch(sessionID: session.id, terminalID: nil, runtime: .sdk)
     }
 
     /// The local folder name for a job's repo: the slug's last component
@@ -228,8 +267,8 @@ final class JobRunner {
 // MARK: - SessionService facades (CROW-1113)
 
 extension SessionService {
-    func runJob(_ job: JobConfig, devRoot: String) async -> (sessionID: UUID, terminalID: UUID)? {
-        await jobs.runJob(job, devRoot: devRoot)
+    func runJob(_ job: JobConfig, devRoot: String, runtime: AgentRuntime = .terminal) async -> JobLaunch? {
+        await jobs.runJob(job, devRoot: devRoot, runtime: runtime)
     }
 
     /// The local folder name for a job's repo (see `JobRunner.jobRepoFolder`).
