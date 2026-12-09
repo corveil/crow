@@ -472,19 +472,136 @@ test('a decline carries its feedback to Claude Code', async () => {
   assert.match(result.message, /use make clean/);
 });
 
-test('set_options changes the live query and the next one', async () => {
+/** A live query whose option calls are recorded in order. */
+function recordOptionCalls(q, { modeAnswer } = {}) {
+  const calls = [];
+  q.setModel = async (m) => { calls.push(['setModel', m]); };
+  q.applyFlagSettings = async (o) => { calls.push(['applyFlagSettings', o]); };
+  q.setPermissionMode = async (m) => { calls.push(['setPermissionMode', m]); return modeAnswer ? { mode: modeAnswer(m) } : undefined; };
+  return calls;
+}
+
+/** A runner with a live query and no turn running. */
+async function idleRunner(env) {
+  const c = await started(env);
+  await env.fake.push(sdk.result());
+  await flush();
+  assert.equal(env.runner.state.turnState, 'idle');
+  return c;
+}
+
+test('set_options on an idle session calls setModel, applyFlagSettings({effortLevel}) and setPermissionMode, in that order', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  const c = await idleRunner(env);
+  const calls = recordOptionCalls(fake.state.queries[0]);
+  const r = await command(runner, c, {
+    type: 'set_options', command_id: 's', options: { permission_mode: 'auto', model: 'opus', effort: 'low' },
+  });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.applied, 'now');
+  assert.equal(r.permission_mode, 'auto');
+  assert.deepEqual(calls, [['setModel', 'opus'], ['applyFlagSettings', { effortLevel: 'low' }], ['setPermissionMode', 'auto']]);
+  assert.deepEqual([runner.queryOptions.permissionMode, runner.queryOptions.model, runner.queryOptions.effort], ['auto', 'opus', 'low']);
+  assert.equal((await command(runner, c, { type: 'set_options', command_id: 's2', options: { permission_mode: 'bypassPermissions' } })).ok, false);
+  assert.match((await command(runner, c, { type: 'set_options', command_id: 's3', options: { effort: 'extreme' } })).error, /unknown effort/);
+});
+
+test('set_options during a turn waits for the turn to end, then applies; a mode Claude Code answers differently is reported', async () => {
   const env = setup();
   const { runner, fake } = env;
   const c = await started(env);
-  const modes = [];
-  const models = [];
-  fake.state.queries[0].setPermissionMode = async (m) => { modes.push(m); };
-  fake.state.queries[0].setModel = async (m) => { models.push(m); };
-  const r = await command(runner, c, { type: 'set_options', command_id: 's', options: { permission_mode: 'auto', model: 'opus' } });
+  const calls = recordOptionCalls(fake.state.queries[0], { modeAnswer: () => 'default' });
+  const r = await command(runner, c, { type: 'set_options', command_id: 's', options: { model: 'haiku', permission_mode: 'auto' } });
   assert.equal(r.ok, true, r.error);
-  assert.deepEqual([modes, models], [['auto'], ['opus']]);
-  assert.equal(runner.queryOptions.permissionMode, 'auto');
-  assert.equal((await command(runner, c, { type: 'set_options', command_id: 's2', options: { permission_mode: 'bypassPermissions' } })).ok, false);
+  assert.equal(r.applied, 'after_turn');
+  assert.deepEqual(calls, [], 'nothing changes mid-turn');
+  // The next query would start with them already.
+  assert.equal(runner.queryOptions.model, 'haiku');
+  await fake.push(sdk.result());
+  await flush();
+  assert.deepEqual(calls, [['setModel', 'haiku'], ['setPermissionMode', 'auto']]);
+  const n = ofType(c, 'notice').filter((e) => e.payload.code === 'permission_mode').at(-1);
+  assert.deepEqual(n.payload.data, { permission_mode: 'default', previous: 'auto' });
+  assert.match(n.payload.text, /Supervised/);
+  assertContract(c);
+});
+
+test('a model change that drops auto mode: the mode Claude Code reports next is sent as a permission_mode notice', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  const c = await connect(runner);
+  await command(runner, c, { ...START, options: { ...START.options, permission_mode: 'auto' } });
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+  await fake.push(sdk.init({ permissionMode: 'auto' }));
+  await fake.push(sdk.result());
+  await flush();
+  assert.deepEqual(codes(c).filter((x) => x === 'permission_mode'), [], 'the mode it started in is not news');
+  recordOptionCalls(fake.state.queries[0]);
+  assert.equal((await command(runner, c, { type: 'set_options', command_id: 's', options: { model: 'haiku' } })).applied, 'now');
+  await command(runner, c, { type: 'message', command_id: uuid(2), text: 'again' });
+  await fake.push(sdk.system('status', { status: null, permissionMode: 'default' }));
+  await flush();
+  const notices = ofType(c, 'notice').filter((e) => e.payload.code === 'permission_mode');
+  assert.equal(notices.length, 1);
+  assert.deepEqual(notices[0].payload.data, { permission_mode: 'default', previous: 'auto' });
+  // The same report again is not news.
+  await fake.push(sdk.init({ permissionMode: 'default' }));
+  await flush();
+  assert.equal(ofType(c, 'notice').filter((e) => e.payload.code === 'permission_mode').length, 1);
+  assertContract(c);
+});
+
+test('options reports the models from initializationResult(), starting Claude Code when nothing runs', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  const c = await connect(runner);
+  await command(runner, c, { ...START, options: { ...START.options, model: 'opus', effort: 'high' } });
+  assert.equal(runner.queryOptions.effort, 'high');
+  fake.state.initResult = {
+    models: [
+      { value: 'opus', displayName: 'Opus', description: 'Most capable', supportsEffort: true,
+        supportedEffortLevels: ['low', 'medium', 'high', 'max'], supportsAutoMode: true, resolvedModel: 'claude-opus-5-5' },
+      { value: 'haiku', displayName: 'Haiku', description: 'Fast', supportsEffort: false },
+      { displayName: 'no id' },
+    ],
+  };
+  const r = await command(runner, c, { type: 'options', command_id: 'o' });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(fake.state.calls, 1, 'Claude Code started for the read');
+  assert.deepEqual(r.models, [
+    { value: 'opus', display_name: 'Opus', description: 'Most capable', supported_effort_levels: ['low', 'medium', 'high', 'max'],
+      supports_auto_mode: true, resolved_model: 'claude-opus-5-5' },
+    { value: 'haiku', display_name: 'Haiku', description: 'Fast', supported_effort_levels: [], supports_auto_mode: false },
+  ]);
+  assert.deepEqual([r.model, r.effort, r.permission_mode], ['opus', 'high', 'plan']);
+  // Read once per query.
+  await command(runner, c, { type: 'options', command_id: 'o2' });
+  assert.equal(fake.state.initReads, 1);
+  assert.equal(fake.state.prompts.length, 0, 'nothing was sent to the model');
+  assert.match((await command(runner, c, { ...START, command_id: 'c2', options: { ...START.options, effort: 'huge' } })).error || 'ok', /ok/);
+});
+
+test('start refuses an unknown effort; a message carries its attachments to the bridge', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  const c = await connect(runner);
+  assert.match((await command(runner, c, { ...START, options: { ...START.options, effort: 'huge' } })).error, /unknown effort/);
+  assert.equal((await command(runner, c, { ...START, command_id: 'c3' })).ok, true);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crow-attach-'));
+  try {
+    const png = path.join(dir, 'shot.png');
+    fs.writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]));
+    const r = await command(runner, c, { type: 'message', command_id: uuid(1), text: 'what is this?', attachments: [{ path: png, name: 'shot.png' }] });
+    assert.equal(r.ok, true, r.error);
+    await flush();
+    const sent = fake.state.prompts.at(-1).message.content;
+    assert.deepEqual(sent.map((b) => b.type), ['text', 'image']);
+    assert.equal(sent[0].text, `what is this?\n\nAttached files:\n- ${png}`);
+    assert.equal(sent[1].source.media_type, 'image/png');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // --- Interrupt and force stop ---------------------------------------------------

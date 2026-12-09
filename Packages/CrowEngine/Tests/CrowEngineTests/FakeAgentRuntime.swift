@@ -11,6 +11,7 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
         var text: String
         var mode: AgentRuntimeSendMode
         var commandID: UUID
+        var attachments: [AgentRuntimeAttachment] = []
     }
 
     struct Responded: Equatable {
@@ -31,6 +32,10 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     private var _lostAcks = 0
     private var _refusedIDs: Set<UUID> = []
     private var _attempts: [UUID] = []
+    private var _interruptIDs: [String] = []
+    private var _options: [AgentRuntimeOptionsChange] = []
+    private var _optionsReceipt = AgentOptionsReceipt(applied: .now)
+    private var _catalog: AgentRuntimeCatalog?
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -46,6 +51,22 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     var forceStops: [UUID] { locked { _forceStops } }
     /// The command id of every `send`, applied, refused or failed.
     var attempts: [UUID] { locked { _attempts } }
+    /// The command id of every interrupt and force stop.
+    var interruptIDs: [String] { locked { _interruptIDs } }
+    /// Every options change, in order.
+    var options: [AgentRuntimeOptionsChange] { locked { _options } }
+
+    /// What `setOptions` answers.
+    var optionsReceipt: AgentOptionsReceipt {
+        get { locked { _optionsReceipt } }
+        set { locked { _optionsReceipt = newValue } }
+    }
+
+    /// What `catalog` and `cachedCatalog` answer; nil: no catalog.
+    var catalogValue: AgentRuntimeCatalog? {
+        get { locked { _catalog } }
+        set { locked { _catalog = newValue } }
+    }
 
     /// Every `send` throws this while set.
     var sendError: Error? {
@@ -89,7 +110,10 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
 
     func start(session: UUID) async throws -> AgentRunnerInfo { runnerInfo(session: session) }
 
-    func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
+    func send(
+        session: UUID, content: [AgentRuntimeContentBlock], attachments: [AgentRuntimeAttachment], commandID: UUID,
+        mode: AgentRuntimeSendMode
+    ) async throws {
         try lockedThrowing {
             _attempts.append(commandID)
             if let error = _sendError { throw error }
@@ -106,7 +130,7 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
             }.joined()
             // Like the runner: a repeated command id is applied once.
             if !_sent.contains(where: { $0.commandID == commandID }) {
-                _sent.append(Sent(session: session, text: text, mode: mode, commandID: commandID))
+                _sent.append(Sent(session: session, text: text, mode: mode, commandID: commandID, attachments: attachments))
             }
             if _lostAcks > 0 {
                 _lostAcks -= 1
@@ -123,14 +147,35 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     }
 
     func interrupt(session: UUID, commandID: String) async throws {
-        locked { _interrupts.append(session) }
+        locked {
+            _interrupts.append(session)
+            _interruptIDs.append(commandID)
+        }
     }
 
     func forceStop(session: UUID, commandID: String) async throws {
-        locked { _forceStops.append(session) }
+        locked {
+            _forceStops.append(session)
+            _interruptIDs.append(commandID)
+        }
     }
 
-    func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws {}
+    @discardableResult
+    func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws
+        -> AgentOptionsReceipt
+    {
+        locked {
+            _options.append(options)
+            return _optionsReceipt
+        }
+    }
+
+    func catalog(session: UUID) async throws -> AgentRuntimeCatalog {
+        guard let catalog = catalogValue else { throw AgentRuntimeError.notRunning }
+        return catalog
+    }
+
+    func cachedCatalog(session: UUID) -> AgentRuntimeCatalog? { catalogValue }
 
     func stop(session: UUID, reason: String) async throws {}
 

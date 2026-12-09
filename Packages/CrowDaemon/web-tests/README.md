@@ -432,6 +432,43 @@ thread to a nested subagent's card; the question panel hidden in a thread, its
 digit keys off, and "Open question" focusing its first answer in the main
 thread; a launch needing approval drawn as its card only while it waits).
 
+## `agent-composer.test.js` — the SDK view's composer controls (crow#1631)
+
+Drives the real `agent-composer.js` with `agent-view.js`, a fake
+`subscribeAgentEvents`, a stubbed rpc and a stubbed `fetch` for uploads.
+Coverage: while a turn runs, Stop stands where Send was; a click interrupts with
+a command id and shows "Stopping…" with a seconds timer; a repeat click within
+500 ms of the stop landing does nothing; at 10 s it still reads Stopping…, and
+at 20 s "Agent not responding to Stop" and "It may be short on memory. Force
+stop kills its processes." appear with Force stop, which sends `interrupt
+--force` once and reads "Force stopping..."; the banner and Stop go only when
+the runtime reports the turn ended; crowd's `agent_runner.stop` alone shows the
+banner. Send: idle it starts a turn (no mode); running it steers ("Steer
+message", "Click to steer, ⌘-click to queue"), ⌘-click, Ctrl-click and ⌘+Enter
+queue, and a pending request makes a plain click queue; every send has its own
+command id; a queued send shows in the queue at once. The queue from
+`agent_queue`: "Queued message N of M, not sent", Send now (by id), Edit in the
+composer (text and files back), Remove from queue, "Queue paused" with Send
+next (no id). Pickers from `get-agent-options`: models by display name, the
+effort list following the model and hiding when it has none, Auto hiding for a
+model without it and coming back, changes through `set-agent-options` with a
+command id, "Applies when this turn ends.", the options button opening the
+sheet, and a reported mode outside the list shown as chosen. Images: a pasted
+image uploads over `/artifacts/<session>` (never `/rpc`), shows as a thumbnail
+with a remove button, rides Send by name even with no text, and the user bubble
+shows it from `/artifacts`. The context meter: hidden until usage arrives,
+"790k / 1M", no tone at 79 %, amber at 80 %, red at 90 %, the numbers on hover
+and tap, the window kept when a report omits it, and `agent_runner.context`
+after a reload. With `agent-requests.js` (crow#1630): a live approval owns
+Send (its label, no steer tooltip, shown with an empty box, Stop beside it), an
+attachment refuses decline feedback through `agentComposerAttachments`,
+⌘-click declines too, and Send steers again once it is answered. In a
+subagent's thread (crow#1629) a dropped file is ignored, and the stylesheet
+hides the queue, the stop banner, the tray and the pickers there. The phone
+rules (44 px Stop and Force stop, the pickers' bottom sheet, the ring-only
+meter, 16 px text) are checked in the stylesheet, and `agent-composer.js` calls
+none of `chat.js`'s functions.
+
 ## `version-banner.test.js` — version-update banner (#942)
 
 Drives `renderVersionUpdateBanner` / `refreshVersionUpdateBanner` against

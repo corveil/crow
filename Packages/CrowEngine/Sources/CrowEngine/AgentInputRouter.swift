@@ -310,14 +310,18 @@ public final class AgentInputRouter {
     ///
     /// `commandID` names an SDK message: a caller that retries passes the
     /// same id each time, so the runner applies it once. Nil mints one.
+    /// `attachments` (SDK sessions only, crow#1631) are uploads the runner
+    /// reads and sends with the message; with them the text may be empty.
     @discardableResult
     public func deliver(
         sessionID: UUID, text: String, mode: AgentInputMode = .steer, origin: AgentInputOrigin,
-        commandID: UUID? = nil
+        commandID: UUID? = nil, attachments: [AgentRuntimeAttachment] = []
     ) async throws -> AgentInputReceipt {
         switch route(for: sessionID) {
         case .unavailable(let why):
             throw AgentInputError.noRoute(why)
+        case .terminal where !attachments.isEmpty:
+            throw AgentInputError.noRoute("Attachments go to SDK sessions only; a terminal session gets file paths typed in.")
         case .terminal(let managed):
             do {
                 try terminal.deliver(managed, text)
@@ -328,14 +332,16 @@ public final class AgentInputRouter {
             return AgentInputReceipt(route: "terminal")
         case .runtime:
             let sent = try await sendToRuntime(
-                sessionID: sessionID, text: text, mode: mode, origin: origin, commandID: commandID ?? newCommandID())
+                sessionID: sessionID, text: text, mode: mode, origin: origin, commandID: commandID ?? newCommandID(),
+                attachments: attachments)
             return AgentInputReceipt(route: "sdk", mode: mode, commandID: sent)
         }
     }
 
     /// The SDK leg of ``deliver``. Returns the message's command id.
     private func sendToRuntime(
-        sessionID: UUID, text: String, mode: AgentInputMode, origin: AgentInputOrigin, commandID: UUID
+        sessionID: UUID, text: String, mode: AgentInputMode, origin: AgentInputOrigin, commandID: UUID,
+        attachments: [AgentRuntimeAttachment]
     ) async throws -> UUID {
         guard let runtime, let session = session(sessionID) else { throw AgentInputError.sessionNotFound }
         let info = runnerInfo(sessionID)
@@ -343,16 +349,19 @@ public final class AgentInputRouter {
         guard info.pendingRequests.isEmpty else {
             throw AgentInputError.requestPending(name: session.name, requestIDs: info.pendingRequests)
         }
-        guard let message = Self.runtimeMessage(text) else { throw AgentInputError.emptyMessage }
+        let message = Self.runtimeMessage(text) ?? ""
+        guard !message.isEmpty || !attachments.isEmpty else { throw AgentInputError.emptyMessage }
         do {
-            try await runtime.send(session: sessionID, content: [.text(message)], commandID: commandID, mode: mode.runtimeMode)
+            try await runtime.send(
+                session: sessionID, content: [.text(message)], attachments: attachments, commandID: commandID,
+                mode: mode.runtimeMode)
         } catch {
             CrowLog.info("[AgentInput] \(origin.rawValue) → SDK session \(sessionID.uuidString) not accepted: \(error.localizedDescription)")
             let why = "The SDK runtime didn't take the message: \(error.localizedDescription)"
             if case AgentRuntimeError.runnerFailed = error { throw AgentInputError.runtimeRefused(why) }
             throw AgentInputError.notDelivered(why)
         }
-        CrowLog.info("[AgentInput] \(origin.rawValue) → SDK session \(sessionID.uuidString) accepted (\(mode.rawValue), \(message.count) chars, command \(commandID.uuidString.lowercased()))")
+        CrowLog.info("[AgentInput] \(origin.rawValue) → SDK session \(sessionID.uuidString) accepted (\(mode.rawValue), \(message.count) chars, \(attachments.count) attachment(s), command \(commandID.uuidString.lowercased()))")
         return commandID
     }
 
@@ -458,7 +467,11 @@ public final class AgentInputRouter {
     /// process group (the runner stays for the next message). Returns at
     /// once: the caller waits for the turn to end. A session with no turn
     /// running is left alone, and so is one with no runner.
-    public func interrupt(sessionID: UUID, force: Bool, origin: AgentInputOrigin) async throws -> AgentInterruptOutcome {
+    /// `commandID` names the stop: a repeat with the same id is applied once
+    /// (the web's Stop and Force stop send one per click). Nil mints one.
+    public func interrupt(
+        sessionID: UUID, force: Bool, origin: AgentInputOrigin, commandID: String? = nil
+    ) async throws -> AgentInterruptOutcome {
         guard let session = session(sessionID) else { throw AgentInputError.sessionNotFound }
         guard session.agentRuntime == .sdk else {
             throw AgentInputError.terminalSession(name: session.name, verb: "interrupt")
@@ -467,7 +480,7 @@ public final class AgentInputRouter {
         let info = runnerInfo(sessionID)
         if info.state == .stopped { return .idle }
         if !force, info.turnState != "running" { return .idle }
-        let commandID = newCommandID().uuidString.lowercased()
+        let commandID = commandID ?? newCommandID().uuidString.lowercased()
         do {
             if force {
                 try await runtime.forceStop(session: sessionID, commandID: commandID)

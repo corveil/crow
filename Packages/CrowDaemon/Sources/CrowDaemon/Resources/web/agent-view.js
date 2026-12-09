@@ -28,6 +28,9 @@
 //     or a subagent's (`#/sessions/<id>/thread/<item id>`). A subagent's
 //     thread is read-only, under a bar agent-subagents.js draws. Switching
 //     keeps the stream; the main thread keeps its nodes and its scroll.
+//   - Composer controls (Stop, steer or queue, the queue, pickers, images,
+//     the context meter): agent-composer.js, through the `agentComposer*`
+//     hooks below (crow#1631).
 
 function sessionUsesAgentView(s) {
   return !!s && s.agent_runtime === 'sdk';
@@ -195,6 +198,7 @@ function openAgentSession(sessionId) {
     agentMaybeFocus(input);
   }
   renderAgentSendState();
+  if (typeof agentComposerOpen === 'function') agentComposerOpen(sessionId);
   if (typeof subscribeAgentEvents !== 'function') return;
   // Handlers of a stream this view has since dropped do nothing.
   const mine = (fn) => (...args) => { if (agentView === view) fn(view, ...args); };
@@ -213,6 +217,7 @@ function closeAgentSession() {
   const input = document.getElementById('agent-input');
   if (input) agentDrafts.set(view.sessionId, input.value);
   agentView = null;
+  if (typeof agentComposerClose === 'function') agentComposerClose();
   if (view.stream && typeof view.stream.unsubscribe === 'function') view.stream.unsubscribe();
   const log = document.getElementById('agent-log');
   if (log) log.textContent = '';
@@ -319,8 +324,11 @@ function agentOnEvent(view, event, stream) {
       });
       break;
     default:
+      // `usage.updated` feeds the context meter only.
+      if (typeof agentComposerOnEvent === 'function') agentComposerOnEvent(view, event);
       return;
   }
+  if (typeof agentComposerOnEvent === 'function') agentComposerOnEvent(view, event);
   if (!(stream && stream.awaiting)) scheduleAgentRender();
 }
 
@@ -582,6 +590,8 @@ agentRowRenderers.placeholder = (row) => el('div', 'agent-placeholder', row.text
 function renderAgentStatus() {
   const line = document.getElementById('agent-status');
   if (!line || !agentView) return;
+  // The composer follows the row too: Stop, the queue, the options.
+  if (typeof agentComposerOnSessions === 'function') agentComposerOnSessions();
   const s = sessions.find((x) => x.id === agentView.sessionId) || {};
   let doing = s.doing_now || null;
   const since = s.working_since || null;
@@ -733,7 +743,8 @@ function ensureAgentDom() {
   input.addEventListener('keydown', (e) => {
     // Desktop: Enter sends, Shift+Enter is a newline. Touch keyboards have no
     // Shift habit, so there Enter is a newline and the button sends.
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !agentCoarsePointer()) {
+    // ⌘/Ctrl+Enter queues (agent-composer.js).
+    if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.isComposing && !agentCoarsePointer()) {
       e.preventDefault();
       sendAgentMessage();
     }
@@ -745,6 +756,7 @@ function ensureAgentDom() {
   form.appendChild(send);
   form.onsubmit = (e) => { e.preventDefault(); sendAgentMessage(); };
   root.appendChild(form);
+  if (typeof agentComposerMount === 'function') agentComposerMount(root, form, input, send);
   return root;
 }
 
@@ -757,12 +769,17 @@ function renderAgentSendState() {
     error.textContent = msg || '';
     error.hidden = !msg;
   }
+  // agent-requests.js puts the composer in its mode, then hands it to
+  // agent-composer.js for its controls.
   if (typeof renderAgentComposerMode === 'function') renderAgentComposerMode();
+  else if (typeof agentComposerRender === 'function') agentComposerRender();
 }
 
 // Sends the composer's text as one message through `send`, which crowd routes
-// to the session's runtime. A failed send keeps the text.
-async function sendAgentMessage() {
+// to the session's runtime. A failed send keeps the text. agent-composer.js
+// adds the command id, steer or queue (`opts.queue`: ⌘/Ctrl) and the
+// uploaded files, and holds the send while a file is still uploading.
+async function sendAgentMessage(opts) {
   const view = agentView;
   const input = document.getElementById('agent-input');
   if (!view || !input || view.sending) return false;
@@ -771,13 +788,17 @@ async function sendAgentMessage() {
   const routed = typeof agentComposerRoute === 'function' ? agentComposerRoute(view, input) : null;
   if (routed) return routed;
   const text = input.value;
-  if (!text.trim()) return false;
+  const extra = typeof agentComposerSendParams === 'function' ? agentComposerSendParams(view, opts || {}) : null;
+  if (extra && extra.blocked) return false;
+  const files = (extra && extra.attachments) || [];
+  if (!text.trim() && !files.length) return false;
   view.sending = true;
   view.sendError = null;
   renderAgentSendState();
   let ok = false;
+  let result = null;
   try {
-    await rpc('send', { session_id: view.sessionId, text, raw: true });
+    result = await rpc('send', Object.assign({ session_id: view.sessionId, text, raw: true }, extra ? extra.params : {}));
     ok = true;
   } catch (e) {
     view.sendError = 'Couldn’t send: ' + ((e && e.message) || String(e));
@@ -794,6 +815,7 @@ async function sendAgentMessage() {
     // Follow the reply.
     view.stuck = true;
     scheduleAgentRender();
+    if (typeof agentComposerSent === 'function') agentComposerSent(view, Object.assign({ text }, extra), result);
   }
   if (agentView === view) renderAgentSendState();
   return ok;

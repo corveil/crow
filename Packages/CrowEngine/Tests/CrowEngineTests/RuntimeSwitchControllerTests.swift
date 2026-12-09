@@ -135,7 +135,10 @@ struct RuntimeSwitchControllerTests {
             set(turnState: "idle")
             return runnerInfo(session: session)
         }
-        func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
+        func send(
+            session: UUID, content: [AgentRuntimeContentBlock], attachments: [AgentRuntimeAttachment], commandID: UUID,
+            mode: AgentRuntimeSendMode
+        ) async throws {
             record("send")
         }
         func respond(session: UUID, requestID: String, response: AgentRuntimeResponse, commandID: String) async throws {
@@ -146,9 +149,14 @@ struct RuntimeSwitchControllerTests {
             set(turnState: "interrupted")
         }
         func forceStop(session: UUID, commandID: String) async throws { record("force_stop") }
-        func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws {
+        func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws
+            -> AgentOptionsReceipt
+        {
             record("set_options")
+            return AgentOptionsReceipt(applied: .now)
         }
+        func catalog(session: UUID) async throws -> AgentRuntimeCatalog { throw AgentRuntimeError.notRunning }
+        func cachedCatalog(session: UUID) -> AgentRuntimeCatalog? { nil }
         func stop(session: UUID, reason: String) async throws {
             record("stop \(reason)")
             if let failure = lock.withLock({ stopFailure }) { throw failure }

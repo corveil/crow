@@ -1,0 +1,298 @@
+import CrowCore
+import CrowIPC
+import CrowPersistence
+import Foundation
+
+/// The SDK session view's composer (crow#1631): the message queue crowd holds
+/// for each SDK session (`queue-list`, `queue-remove`, `queue-send-now`), and
+/// the model, effort and permission mode it runs with (`get-agent-options`,
+/// `set-agent-options`). `send` (mode `queue`) adds to the queue; `interrupt`
+/// holds it. All five are operator verbs: none has an MCP tool.
+@MainActor
+func makeEngineAgentComposerHandlers(
+    appState: AppState,
+    store: JSONStore,
+    queue: AgentMessageQueue,
+    runtime: (any AgentRuntimeControl)?
+) -> [String: CommandRouter.Handler] {
+    let handlers: [String: CommandRouter.Handler] = [
+        "queue-list": { @Sendable params in
+            let sessionID = try parseComposerSession(params)
+            return try await MainActor.run {
+                _ = try sdkSessionForComposer(sessionID, appState: appState, verb: "the message queue")
+                return AgentMessageQueue.json(queue.state(sessionID), sessionID: sessionID)
+            }
+        },
+
+        "queue-remove": { @Sendable params in
+            let sessionID = try parseComposerSession(params)
+            let id = try parseQueueEntryID(params["id"], required: true)!
+            return try await MainActor.run {
+                let removed: AgentQueuedMessage?
+                do { removed = try queue.remove(sessionID: sessionID, id: id) } catch let error as AgentInputError {
+                    throw RPCError.applicationError(error.localizedDescription)
+                }
+                var out = AgentMessageQueue.json(queue.state(sessionID), sessionID: sessionID)
+                out["removed"] = .bool(removed != nil)
+                // "Edit in the composer" puts this back in the composer.
+                if let removed {
+                    out["entry"] = .object([
+                        "id": .string(removed.id.uuidString.lowercased()),
+                        "text": .string(removed.text),
+                        "attachments": .array(removed.attachments.map { .string($0) }),
+                    ])
+                }
+                return out
+            }
+        },
+
+        "queue-send-now": { @Sendable params in
+            let sessionID = try parseComposerSession(params)
+            let id = try parseQueueEntryID(params["id"], required: false)
+            let outcome: AgentQueueSendOutcome
+            do { outcome = try await queue.sendNow(sessionID: sessionID, id: id) } catch let error as AgentInputError {
+                throw RPCError.applicationError(error.localizedDescription)
+            }
+            return await MainActor.run {
+                var out = AgentMessageQueue.json(queue.state(sessionID), sessionID: sessionID)
+                switch outcome {
+                case .sent(let entry, let mode):
+                    out["sent"] = .bool(true)
+                    out["sent_id"] = .string(entry.id.uuidString.lowercased())
+                    out["mode"] = .string(mode.rawValue)
+                case .notQueued:
+                    // Sent or removed already: a repeat is a no-op.
+                    out["sent"] = .bool(false)
+                }
+                return out
+            }
+        },
+
+        "get-agent-options": { @Sendable params in
+            let sessionID = try parseComposerSession(params)
+            let session = try await MainActor.run {
+                try sdkSessionForComposer(sessionID, appState: appState, verb: "agent options")
+            }
+            let info = runtime?.runnerInfo(session: sessionID) ?? .stopped
+            // One `claude` offers every session the same models, so the list
+            // read last serves; only with none yet (or `refresh`) is it read
+            // from the session's runner, which starts Claude Code if it isn't
+            // running (nothing goes to the model).
+            var source = "none"
+            var catalog = runtime?.cachedCatalog(session: sessionID)
+            if catalog != nil { source = "cached" }
+            if let runtime, info.state == .running, info.connected,
+               catalog == nil || params["refresh"]?.boolValue == true,
+               let live = try? await runtime.catalog(session: sessionID) {
+                catalog = live
+                source = "live"
+            }
+            let coderAuto = await MainActor.run { appState.coderViewAutoPermissionMode }
+            return agentOptionsJSON(
+                session: session, info: info, catalog: catalog, source: source, coderAuto: coderAuto)
+        },
+
+        "set-agent-options": { @Sendable params in
+            let sessionID = try parseComposerSession(params)
+            let change = try parseAgentOptionsChange(params)
+            let commandID = (params["command_id"]?.stringValue).flatMap { $0.isEmpty ? nil : $0 }
+                ?? "options-\(UUID().uuidString.lowercased())"
+            let session = try await MainActor.run {
+                try sdkSessionForComposer(sessionID, appState: appState, verb: "agent options")
+            }
+            // Checked against the models Claude Code offers, once known.
+            let catalog = runtime?.cachedCatalog(session: sessionID)
+            let model = change.model ?? session.agentModel ?? catalog?.model
+            if let id = change.model, let catalog, !catalog.models.isEmpty, catalog.model(id) == nil {
+                throw RPCError.invalidParams(
+                    "Unknown model \(id). Use one of: \(catalog.models.map(\.value).joined(separator: ", ")).")
+            }
+            if let why = AgentComposerOptions.refusal(
+                model: model, effort: change.effort, permissionMode: change.permissionMode, catalog: catalog) {
+                throw RPCError.invalidParams(why)
+            }
+            var receipt = AgentOptionsReceipt(applied: .nextStart, permissionMode: change.permissionMode)
+            if let runtime {
+                do {
+                    receipt = try await runtime.setOptions(session: sessionID, options: change, commandID: commandID)
+                } catch {
+                    throw RPCError.applicationError(error.localizedDescription)
+                }
+            } else {
+                // No supervisor (the app): only kept for the next start.
+                await MainActor.run { persistAgentOptions(sessionID, change, appState: appState, store: store) }
+            }
+            let updated = await MainActor.run { appState.sessions.first { $0.id == sessionID } } ?? session
+            return [
+                "session_id": .string(sessionID.uuidString),
+                "model": updated.agentModel.map { .string($0) } ?? .null,
+                "effort": updated.agentEffort.map { .string($0) } ?? .null,
+                "permission_mode": (receipt.permissionMode ?? updated.agentPermissionMode).map { .string($0) } ?? .null,
+                "applied": .string(receipt.applied.rawValue),
+            ]
+        },
+    ]
+    return handlers
+}
+
+// MARK: - Parsing
+
+private func parseComposerSession(_ params: [String: JSONValue]) throws -> UUID {
+    guard let raw = params["session_id"]?.stringValue, let id = UUID(uuidString: raw) else {
+        throw RPCError.invalidParams("session_id required")
+    }
+    return id
+}
+
+private func parseQueueEntryID(_ raw: JSONValue?, required: Bool) throws -> UUID? {
+    guard let raw, raw != .null else {
+        if required { throw RPCError.invalidParams("id required: a queued message's id (crow queue list)") }
+        return nil
+    }
+    guard let s = raw.stringValue, let id = UUID(uuidString: s) else {
+        throw RPCError.invalidParams("id must be a queued message's id (crow queue list)")
+    }
+    return id
+}
+
+@MainActor
+private func sdkSessionForComposer(_ id: UUID, appState: AppState, verb: String) throws -> Session {
+    guard let session = appState.sessions.first(where: { $0.id == id }) else {
+        throw RPCError.applicationError("Session not found")
+    }
+    guard session.agentRuntime == .sdk else {
+        throw RPCError.applicationError(
+            "Session \(session.name) runs its agent in a terminal: \(verb) belong to SDK sessions.")
+    }
+    return session
+}
+
+/// `attachments` on `send`: file names in the session's artifact folder.
+func parseAgentAttachmentNames(_ raw: JSONValue?) throws -> [String] {
+    guard let raw, raw != .null else { return [] }
+    guard let items = raw.arrayValue else {
+        throw RPCError.invalidParams("attachments must be an array of uploaded file names")
+    }
+    return try items.map { item in
+        guard let name = item.stringValue, !name.isEmpty else {
+            throw RPCError.invalidParams("attachments must be an array of uploaded file names")
+        }
+        return name
+    }
+}
+
+/// `command_id` on `send`: the caller's id for the message, a UUID.
+func parseAgentCommandID(_ raw: JSONValue?) throws -> UUID? {
+    guard let raw, raw != .null else { return nil }
+    guard let s = raw.stringValue, let id = UUID(uuidString: s) else {
+        throw RPCError.invalidParams("command_id must be a UUID")
+    }
+    return id
+}
+
+/// `model`, `effort` and `permission_mode` on `set-agent-options`.
+func parseAgentOptionsChange(_ params: [String: JSONValue]) throws -> AgentRuntimeOptionsChange {
+    func field(_ key: String) throws -> String? {
+        guard let raw = params[key], raw != .null else { return nil }
+        guard let s = raw.stringValue?.trimmingCharacters(in: .whitespaces), !s.isEmpty else {
+            throw RPCError.invalidParams("\(key) must be a non-empty string")
+        }
+        return s
+    }
+    let change = AgentRuntimeOptionsChange(
+        permissionMode: try field("permission_mode"), model: try field("model"), effort: try field("effort"))
+    if change.isEmpty {
+        throw RPCError.invalidParams("Give at least one of model, effort or permission_mode.")
+    }
+    if let mode = change.permissionMode, !AgentComposerOptions.pickerModes.contains(mode) {
+        throw RPCError.invalidParams(
+            "permission_mode must be one of: \(AgentComposerOptions.pickerModes.joined(separator: ", ")).")
+    }
+    if let effort = change.effort, !AgentComposerOptions.effortLevels.contains(effort) {
+        throw RPCError.invalidParams(
+            "effort must be one of: \(AgentComposerOptions.effortLevels.joined(separator: ", ")).")
+    }
+    return change
+}
+
+// MARK: - Queue and options
+
+/// `send` with mode `queue` on an SDK session: into crowd's queue.
+func enqueueAgentMessage(
+    queue: AgentMessageQueue, sessionID: UUID, text: String, attachments: [String], id: UUID
+) async throws -> [String: JSONValue] {
+    let entry: AgentQueuedMessage
+    do {
+        entry = try await queue.enqueue(sessionID: sessionID, text: text, attachments: attachments, id: id)
+    } catch let error as AgentInputError {
+        throw RPCError.applicationError(error.localizedDescription)
+    }
+    return await MainActor.run {
+        let entries = queue.state(sessionID).entries
+        let position = entries.firstIndex { $0.id == entry.id }
+        return [
+            "sent": .bool(true),
+            "route": .string("sdk"),
+            "mode": .string("queue"),
+            // Still waiting; false when it went at once (nothing was running).
+            "queued": .bool(position != nil),
+            "queue_id": .string(entry.id.uuidString.lowercased()),
+            "position": position.map { .int($0 + 1) } ?? .null,
+            "queue_length": .int(entries.count),
+            "command_id": .string(entry.commandID.uuidString.lowercased()),
+        ]
+    }
+}
+
+@MainActor
+private func persistAgentOptions(
+    _ id: UUID, _ change: AgentRuntimeOptionsChange, appState: AppState, store: JSONStore
+) {
+    guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
+    if let model = change.model { appState.sessions[idx].agentModel = model }
+    if let effort = change.effort { appState.sessions[idx].agentEffort = effort }
+    if let mode = change.permissionMode { appState.sessions[idx].agentPermissionMode = mode }
+    let updated = appState.sessions[idx]
+    store.mutate { data in
+        guard let i = data.sessions.firstIndex(where: { $0.id == id }) else { return }
+        data.sessions[i].agentModel = updated.agentModel
+        data.sessions[i].agentEffort = updated.agentEffort
+        data.sessions[i].agentPermissionMode = updated.agentPermissionMode
+    }
+}
+
+/// What `get-agent-options` answers: the session's model, effort and mode,
+/// what the pickers offer, and the context window for the meter.
+func agentOptionsJSON(
+    session: Session, info: AgentRunnerInfo, catalog: AgentRuntimeCatalog?, source: String, coderAuto: Bool
+) -> [String: JSONValue] {
+    let model = session.agentModel ?? catalog?.model
+    let chosen = catalog?.model(model)
+    let mode = session.agentPermissionMode
+        ?? AgentRuntimePermissionMode.initial(for: session.kind, coderViewAutoPermissionMode: coderAuto)
+    let effortLevels = chosen?.supportedEffortLevels ?? []
+    // Auto shows only for a model that has it (unknown: not offered).
+    let modes = AgentComposerOptions.pickerModes.filter {
+        $0 != "auto" || chosen?.supportsAutoMode == true || mode == "auto"
+    }
+    let window = ChatContextWindow.maxTokens(model: info.model ?? chosen?.resolvedModel ?? model)
+    return [
+        "session_id": .string(session.id.uuidString),
+        "model": model.map { .string($0) } ?? .null,
+        "model_display_name": chosen.map { .string($0.displayName) } ?? .null,
+        "effort": session.agentEffort.map { .string($0) } ?? catalog?.effort.map { .string($0) } ?? .null,
+        "effort_levels": .array(effortLevels.map { .string($0) }),
+        "permission_mode": .string(mode),
+        "permission_mode_label": .string(AgentComposerOptions.label(forMode: mode)),
+        "permission_modes": .array(modes.map { value in
+            .object([
+                "value": .string(value),
+                "label": .string(AgentComposerOptions.label(forMode: value)),
+                "description": .string(AgentComposerOptions.description(forMode: value)),
+            ])
+        }),
+        "models": .array((catalog?.models ?? []).map(\.json)),
+        "catalog": .string(source),
+        "context_window": window.map { .int($0) } ?? .null,
+    ]
+}

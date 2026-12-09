@@ -1,0 +1,177 @@
+import ArgumentParser
+import CrowIPC
+import Foundation
+
+// MARK: - The SDK message queue (crow#1631)
+
+/// `crow queue <subcommand>`: the messages queued for an SDK session's next
+/// turns, which crowd holds and sends in order.
+public struct Queue: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "queue",
+        abstract: "List, remove or send an SDK session's queued messages",
+        discussion: """
+            A message sent to an SDK session with crow send --queue (or queued in the web \
+            view) waits in crowd's queue for the session. When a turn ends normally crowd \
+            sends the first queued message as the next turn. After a Stop, a Force stop or \
+            a failed turn the queue is paused ("paused": true) and nothing starts on its \
+            own: send a message, or crow queue send-now, to go on.
+            """,
+        subcommands: [QueueList.self, QueueRemove.self, QueueSendNow.self])
+
+    public init() {}
+}
+
+public struct QueueList: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "list",
+        abstract: "List an SDK session's queued messages, in the order they go")
+    @Option(name: .long, help: "Session UUID") var session: String
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(session, label: "session UUID")
+    }
+
+    public func run() throws {
+        printJSON(try rpc("queue-list", params: ["session_id": .string(session)]))
+    }
+}
+
+public struct QueueRemove: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "remove",
+        abstract: "Take a message out of an SDK session's queue",
+        discussion: """
+            Prints the queue after it, with "removed" and the message taken out ("entry"). \
+            Removing a message that is no longer queued (sent or removed already) prints \
+            "removed": false and exits 0.
+            """)
+    @Option(name: .long, help: "Session UUID") var session: String
+    @Option(name: .long, help: "The queued message's id (crow queue list)") var id: String
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(session, label: "session UUID")
+        try validateUUID(id, label: "queued message id")
+    }
+
+    public func run() throws {
+        printJSON(try rpc("queue-remove", params: ["session_id": .string(session), "id": .string(id)]))
+    }
+}
+
+public struct QueueSendNow: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "send-now",
+        abstract: "Send a queued message now",
+        discussion: """
+            Sends the message (the first queued one without --id) into the running turn, \
+            as a steer, or as a new turn when none is running, and lifts a pause. Prints \
+            the queue after it, with "sent" and "mode" (steer or queue). A message that is \
+            no longer queued prints "sent": false and exits 0. Refused while the agent \
+            waits on an approval or a question.
+            """)
+    @Option(name: .long, help: "Session UUID") var session: String
+    @Option(name: .long, help: "The queued message's id (default: the first)") var id: String?
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(session, label: "session UUID")
+        if let id { try validateUUID(id, label: "queued message id") }
+    }
+
+    public func run() throws {
+        var params: [String: JSONValue] = ["session_id": .string(session)]
+        if let id { params["id"] = .string(id) }
+        printJSON(try rpc("queue-send-now", params: params))
+    }
+}
+
+// MARK: - Model, effort and permission mode (crow#1631)
+
+public struct GetAgentOptions: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "get-agent-options",
+        abstract: "Show the model, effort and permission mode an SDK session runs with",
+        discussion: """
+            Also lists what it can change to: "models" (each with its effort levels and \
+            whether it has Auto mode), "effort_levels" for the current model, and \
+            "permission_modes". Every session's Claude Code offers the same models, so the \
+            list read last serves ("catalog": "cached"). With none read yet, or with \
+            --refresh, it is read from the session's running Claude Code ("live"), which \
+            starts it if it isn't running but sends nothing to the model. With neither the \
+            list is empty ("none"). "context_window" is the current model's window in tokens.
+            """)
+    @Option(name: .long, help: "Session UUID") var session: String
+    @Flag(name: .long, help: "Read the models from the session's Claude Code again")
+    var refresh: Bool = false
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(session, label: "session UUID")
+    }
+
+    public func run() throws {
+        var params: [String: JSONValue] = ["session_id": .string(session)]
+        if refresh { params["refresh"] = .bool(true) }
+        printJSON(try rpc("get-agent-options", params: params))
+    }
+}
+
+public struct SetAgentOptions: ParsableCommand {
+    static let modes = ["default", "acceptEdits", "auto"]
+    static let effortLevels = ["low", "medium", "high", "xhigh", "max"]
+
+    public static let configuration = CommandConfiguration(
+        commandName: "set-agent-options",
+        abstract: "Change an SDK session's model, effort or permission mode",
+        discussion: """
+            The session keeps the change, so every later start, restart or recovery of its \
+            runner uses it. The running agent gets it now when no turn runs ("applied": \
+            "now"), or when the running turn ends ("after_turn"); with no runner it applies \
+            at the next start ("next_start"). --permission-mode is default (Supervised), \
+            acceptEdits (Auto-accept edits) or auto (Auto, on models that have it). An \
+            effort level the model doesn't support, or Auto on a model without it, is \
+            refused. "permission_mode" in the output is the mode Claude Code reports.
+            """)
+    @Option(name: .long, help: "Session UUID") var session: String
+    @Option(name: .long, help: "Model id (get-agent-options lists them)") var model: String?
+    @Option(name: .long, help: "Effort: low, medium, high, xhigh or max") var effort: String?
+    @Option(name: .customLong("permission-mode"), help: "default, acceptEdits or auto")
+    var permissionMode: String?
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(session, label: "session UUID")
+        if model == nil, effort == nil, permissionMode == nil {
+            throw ValidationError("Give at least one of --model, --effort or --permission-mode.")
+        }
+        if let model, model.trimmingCharacters(in: .whitespaces).isEmpty {
+            throw ValidationError("--model must not be empty.")
+        }
+        if let effort, !Self.effortLevels.contains(effort) {
+            throw ValidationError("--effort must be one of: \(Self.effortLevels.joined(separator: ", ")).")
+        }
+        if let permissionMode, !Self.modes.contains(permissionMode) {
+            throw ValidationError("--permission-mode must be one of: \(Self.modes.joined(separator: ", ")).")
+        }
+    }
+
+    var params: [String: JSONValue] {
+        var params: [String: JSONValue] = ["session_id": .string(session)]
+        if let model { params["model"] = .string(model) }
+        if let effort { params["effort"] = .string(effort) }
+        if let permissionMode { params["permission_mode"] = .string(permissionMode) }
+        return params
+    }
+
+    public func run() throws {
+        printJSON(try rpc("set-agent-options", params: params))
+    }
+}

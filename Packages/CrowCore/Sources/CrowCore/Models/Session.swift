@@ -17,6 +17,18 @@ public struct Session: Identifiable, Codable, Sendable {
     // (crow#1618, #1631). Later starts resume in it. Nil until then, and for
     // every terminal session and every row written before this field existed.
     public var agentPermissionMode: String?
+    // The model and effort an SDK-runtime agent runs with (crow#1631), chosen
+    // in the SDK view's pickers or with `crow set-agent-options`. Nil means
+    // the session kind's default, as its terminal launch would use (D12).
+    // Reapplied whenever the runner starts, restarts or recovers. Decoded
+    // tolerantly: a wrong-typed value reads as unset.
+    public var agentModel: String?
+    public var agentEffort: String?
+    // The messages the operator queued for an SDK session's next turns
+    // (crow#1631). crowd holds them, so every browser shows the same queue
+    // and a reload keeps it. Nil until something is queued; decoded
+    // tolerantly, so a malformed queue reads as empty.
+    public var agentQueue: AgentMessageQueueState?
     // When the operator last opened this session (#1621), set by
     // `mark-session-visited`. A run that completed after it is an unseen
     // completion (`unseen_completion` on SDK sessions). Nil until the first
@@ -338,6 +350,9 @@ public struct Session: Identifiable, Codable, Sendable {
         agentKind: AgentKind = .claudeCode,
         agentRuntime: AgentRuntime = .terminal,
         agentPermissionMode: String? = nil,
+        agentModel: String? = nil,
+        agentEffort: String? = nil,
+        agentQueue: AgentMessageQueueState? = nil,
         lastVisitedAt: Date? = nil,
         resumeByID: Bool = false,
         ticketURL: String? = nil,
@@ -371,6 +386,9 @@ public struct Session: Identifiable, Codable, Sendable {
         self.agentKind = agentKind
         self.agentRuntime = agentRuntime
         self.agentPermissionMode = agentPermissionMode
+        self.agentModel = agentModel
+        self.agentEffort = agentEffort
+        self.agentQueue = agentQueue
         self.lastVisitedAt = lastVisitedAt
         self.resumeByID = resumeByID
         self.ticketURL = ticketURL
@@ -426,6 +444,9 @@ public struct Session: Identifiable, Codable, Sendable {
         agentRuntime = try container.decodeIfPresent(AgentRuntime.self, forKey: .agentRuntime) ?? .terminal
         // Tolerant like `agentRuntime`: a wrong-typed value reads as unset.
         agentPermissionMode = (try? container.decodeIfPresent(String.self, forKey: .agentPermissionMode)) ?? nil
+        agentModel = (try? container.decodeIfPresent(String.self, forKey: .agentModel)) ?? nil
+        agentEffort = (try? container.decodeIfPresent(String.self, forKey: .agentEffort)) ?? nil
+        agentQueue = (try? container.decodeIfPresent(AgentMessageQueueState.self, forKey: .agentQueue)) ?? nil
         // Tolerant too: a wrong-typed value reads as never visited.
         lastVisitedAt = (try? container.decodeIfPresent(Date.self, forKey: .lastVisitedAt)) ?? nil
 

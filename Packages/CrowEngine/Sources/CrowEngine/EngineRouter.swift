@@ -101,6 +101,17 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
             hookDebug: hookDebug)
     ) { existing, _ in existing }
     handlers.merge(makeEngineChatHandlers(appState: ctx.appState, inputRouter: inputRouter)) { existing, _ in existing }
-    handlers.merge(makeEngineAgentInputHandlers(inputRouter: inputRouter)) { existing, _ in existing }
+    // crowd sets the SDK message queue (crow#1631) on SessionService; a router
+    // built without one (tests, the app) gets its own over this route.
+    let agentQueue = ctx.sessionService.agentQueue ?? {
+        let queue = AgentMessageQueue(appState: ctx.appState, store: ctx.store, router: inputRouter)
+        ctx.sessionService.agentQueue = queue
+        return queue
+    }()
+    handlers.merge(makeEngineAgentInputHandlers(inputRouter: inputRouter, queue: agentQueue)) { existing, _ in existing }
+    handlers.merge(
+        makeEngineAgentComposerHandlers(
+            appState: ctx.appState, store: ctx.store, queue: agentQueue, runtime: ctx.agentRuntime)
+    ) { existing, _ in existing }
     return CommandRouter(handlers: handlers)
 }

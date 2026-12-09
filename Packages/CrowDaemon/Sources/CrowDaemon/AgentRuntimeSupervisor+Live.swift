@@ -76,6 +76,24 @@ extension AgentRuntimeSupervisor.Sessions {
                     }
                 }
             },
+            setModelAndEffort: { id, model, effort in
+                await MainActor.run {
+                    guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
+                    if let model { appState.sessions[idx].agentModel = model.isEmpty ? nil : model }
+                    if let effort { appState.sessions[idx].agentEffort = effort.isEmpty ? nil : effort }
+                    let updated = appState.sessions[idx]
+                    store.mutate { data in
+                        if let i = data.sessions.firstIndex(where: { $0.id == id }) {
+                            data.sessions[i].agentModel = updated.agentModel
+                            data.sessions[i].agentEffort = updated.agentEffort
+                        }
+                    }
+                }
+            },
+            turnCompleted: { id, status in
+                // The message queue sends its head, or holds (crow#1631).
+                await sessionService?.agentTurnEnded(sessionID: id, status: status)
+            },
             fallBackToTerminal: { id in
                 await MainActor.run {
                     if let sessionService {
@@ -103,9 +121,11 @@ extension AgentRuntimeSupervisor.Sessions {
                     title: "SDK runtime fell back — \(name)", body: body)
             },
             statusChanged: { id in
-                // A session the flag-off reconciler waits on may be idle now.
+                // A session the flag-off reconciler waits on may be idle now,
+                // and a queued message may be able to go (crow#1631).
                 guard let sessionService else { return }
                 await sessionService.agentRunnerStatusChanged(sessionID: id)
+                await sessionService.agentQueue?.pump(id)
             })
     }
 }

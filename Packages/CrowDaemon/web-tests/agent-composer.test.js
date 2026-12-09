@@ -1,0 +1,621 @@
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { JSDOM } = require('jsdom');
+const { loadClientSource, WEB } = require('./load-client');
+
+// crow#1631: the SDK session view's composer controls (agent-composer.js),
+// run with the real client scripts under jsdom, a fake `subscribeAgentEvents`
+// and a stubbed rpc and fetch. Checks:
+//   - Stop → Stopping… (a timer; a repeat click within 500 ms does nothing) →
+//     unresponsive at 20 s ("Agent not responding to Stop") → Force stop →
+//     "Force stopping..."; the turn ends only when the runtime reports it;
+//     crowd's `agent_runner.stop` alone shows the banner too;
+//   - Send steers while a turn runs ("Steer message", "Click to steer,
+//     ⌘-click to queue"); ⌘-click and ⌘+Enter queue; a pending request
+//     makes Send queue; idle, Send starts a turn; every send has a command id;
+//   - the queue from `agent_queue`: "Queued message N of M, not sent", Send
+//     now, Edit in the composer (text and files back), Remove from queue,
+//     "Queue paused" with Send next;
+//   - pickers: the effort list follows the model, Auto hides for a model
+//     without it, a change goes through set-agent-options, the options button
+//     opens the sheet;
+//   - images: a pasted image uploads over /artifacts and shows a thumbnail
+//     with a remove button; Send carries its name; the user bubble shows it;
+//   - the context meter: "used / max", tones at 79 %, 80 % and 90 %, the
+//     numbers on hover and tap;
+//   - a live approval (agent-requests.js) owns Send: its label, decline
+//     feedback even on ⌘-click, attachments refused through
+//     `agentComposerAttachments`, and Steer back once it is answered;
+//   - isolation: agent-composer.js calls none of chat.js's functions.
+const epilogue = `
+;globalThis.__t = {
+  selectSession: (id, o) => selectSession(id, o),
+  sendAgentMessage: (o) => sendAgentMessage(o),
+  agentComposerRender: () => agentComposerRender(),
+  agentComposerTokens: (n) => agentComposerTokens(n),
+  agentComposerMeterTone: (u, m) => agentComposerMeterTone(u, m),
+  agentComposerStopPhase: (s, n) => agentComposerStopPhase(s, n),
+  get agentView() { return agentView; },
+  get sessions() { return sessions; }, set sessions(v) { sessions = v; },
+  set sessionsLoaded(v) { sessionsLoaded = v; },
+  uiConfig,
+  stub() {
+    ensureTerminal = function () {};
+    fitTerminal = function () {};
+    attachWindow = function () {};
+    renderSidebar = function () {};
+    renderStatusBar = function () {};
+    refreshLive = async function () {};
+    refreshArtifacts = async function () {};
+    refreshBoard = async function () {};
+    renderBoard = function () {};
+    detectSessionSounds = function () {};
+    persistSidebarCache = function () {};
+    alertModal = function () {};
+  },
+  setRpc(fn) { rpc = fn; },
+  setSubscribe(fn) { subscribeAgentEvents = fn; },
+};
+`;
+
+const CSS = fs.readFileSync(path.join(WEB, 'agent-view.css'), 'utf8');
+const MARKUP = `<!doctype html><html><head><style>${CSS}</style></head><body>
+  <div id="app">
+    <button id="back-to-sidebar"></button>
+    <aside id="sidebar"></aside>
+    <main id="detail">
+      <header id="detail-header"></header>
+      <div id="detail-artifacts"></div>
+      <div id="detail-recordings"></div>
+      <div id="tabbar"></div>
+      <div id="terminal-wrap"><div id="terminal"></div></div>
+      <div id="board"></div>
+      <div id="detail-empty"><img class="empty-brand"><div class="empty-msg">Select a session</div></div>
+    </main>
+  </div>
+  <div id="statusbar"></div>
+  <div id="session-switcher" hidden></div>
+</body></html>`;
+
+const SDK_ID = 'sess-sdk';
+const sdkRow = () => ({ id: SDK_ID, name: 'sdk-one', status: 'active', kind: 'work',
+  agent_kind: 'claude-code', agent_runtime: 'sdk', worktree_path: '/wt/a',
+  agent_runner: { state: 'running', connected: true, runner_id: 'r1', turn_state: 'idle', pending_requests: [], stop: null, context: null, model: null },
+  agent_queue: { paused: false, pause_reason: null, entries: [] },
+  agent_options: { model: null, effort: null, permission_mode: 'default' } });
+
+let failed = 0;
+function check(name, ok) {
+  if (ok) console.log('  ok  ' + name);
+  else { failed++; console.log('  FAIL ' + name); }
+}
+function eq(name, got, want) {
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  if (!ok) console.log('    got ' + JSON.stringify(got) + ' want ' + JSON.stringify(want));
+  check(name, ok);
+}
+const tick = () => new Promise((r) => setImmediate(r));
+async function settle() { for (let i = 0; i < 15; i++) await tick(); }
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const BASE = Date.UTC(2026, 11, 8, 12, 0, 0);
+
+function load(opts) {
+  const o = opts || {};
+  const dom = new JSDOM(MARKUP, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' });
+  const { window } = dom;
+  window.WebSocket = function () {
+    return { send() {}, close() {}, set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {} };
+  };
+  window.setInterval = () => 0;
+  window.clearInterval = () => {};
+  window.setTimeout = () => 0;
+  window.clearTimeout = () => {};
+  const frames = [];
+  window.requestAnimationFrame = (fn) => { frames.push(fn); return frames.length; };
+  const media = { coarse: !!o.coarse };
+  window.matchMedia = (q) => ({ matches: /coarse/.test(q) ? media.coarse : false, addListener() {}, addEventListener() {} });
+  window.HTMLElement.prototype.scrollIntoView = function () {};
+  Object.defineProperty(window.navigator, 'platform', { value: 'MacIntel', configurable: true });
+
+  const ctx = dom.getInternalVMContext();
+  try { vm.runInContext(loadClientSource() + epilogue, ctx, { filename: 'client.js' }); }
+  catch (e) { console.log('[load warn]', e.message); }
+  const T = ctx.__t;
+  if (!T) { console.log('FATAL: epilogue did not run'); process.exit(2); }
+  T.stub();
+  T.window = window;
+  T.doc = window.document;
+  T.flushFrames = () => { while (frames.length) frames.shift()(); };
+  T.setNow = (ms) => vm.runInContext('Date.now = () => ' + ms, ctx);
+  T.setNow(BASE);
+
+  T.streams = [];
+  T.setSubscribe((sessionId, handlers) => {
+    const stream = { sessionId, handlers, items: new Map(), awaiting: true, closed: false, unsubscribe() { stream.closed = true; } };
+    T.streams.push(stream);
+    return stream;
+  });
+  T.calls = [];
+  T.server = {
+    sessions: [Object.assign(sdkRow(), o.row || {})],
+    send: () => ({ sent: true, route: 'sdk' }),
+  };
+  T.setRpc(async (method, params) => {
+    T.calls.push({ method, params });
+    if (method === 'list-sessions') return { sessions: T.server.sessions };
+    if (method === 'list-terminals') return { terminals: [] };
+    if (method === 'get-config') return { config: JSON.stringify({}) };
+    if (typeof T.server[method] === 'function') return T.server[method](params);
+    return {};
+  });
+  T.uploads = [];
+  window.fetch = async (url, init) => {
+    // The page's own reads (skins) aren't uploads.
+    if (!init || init.method !== 'POST') return { ok: false, status: 404, json: async () => ({}) };
+    T.uploads.push({ url, init });
+    const name = decodeURIComponent((init && init.headers && init.headers['X-Filename']) || 'file');
+    return { ok: true, status: 200, json: async () => ({ name, path: '/tmp/crow/artifacts/' + SDK_ID + '/' + name, url: '/artifacts/' + SDK_ID + '/' + name }) };
+  };
+  T.sessions = T.server.sessions;
+  T.sessionsLoaded = true;
+  T.called = (m) => T.calls.filter((c) => c.method === m);
+  T.row = () => T.sessions.find((s) => s.id === SDK_ID);
+  T.$ = (id) => T.doc.getElementById(id);
+  return T;
+}
+
+function replay(stream, events) {
+  stream.awaiting = true;
+  for (const e of events) {
+    if (e.type === 'item.upserted') stream.items.set(e.payload.item_id, e.payload);
+    stream.handlers.onEvent(e, stream);
+  }
+  stream.awaiting = false;
+  stream.handlers.onSync(stream);
+}
+function live(stream, e) {
+  stream.awaiting = false;
+  if (e.type === 'item.upserted') stream.items.set(e.payload.item_id, e.payload);
+  stream.handlers.onEvent(e, stream);
+}
+let seq = 0;
+const at = (ms) => new Date(BASE + ms).toISOString();
+const started = (turn, ms) => ({ type: 'turn.started', session_seq: ++seq, at: at(ms || 0), payload: { turn_id: turn, status: 'running' } });
+const completed = (turn, ms, status) => ({ type: 'turn.completed', session_seq: ++seq, at: at(ms || 0), payload: { turn_id: turn, status: status || 'completed' } });
+const usage = (used, window) => ({ type: 'usage.updated', session_seq: ++seq, payload: { context: { used_tokens: used, window_tokens: window } } });
+
+async function open(T, events) {
+  await T.selectSession(SDK_ID);
+  await settle();
+  const stream = T.streams[T.streams.length - 1];
+  replay(stream, events || []);
+  T.flushFrames();
+  await settle();
+  return stream;
+}
+function type(T, text) {
+  const input = T.$('agent-input');
+  input.value = text;
+  input.dispatchEvent(new T.window.Event('input'));
+  return input;
+}
+function click(T, node, init) {
+  node.dispatchEvent(new T.window.MouseEvent('click', Object.assign({ bubbles: true, cancelable: true }, init || {})));
+}
+const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.length - 1].params : null; };
+
+(async () => {
+  // -------------------------------------------------------------------------
+  console.log('Stop, Stopping, unresponsive and Force stop:');
+  {
+    const T = load();
+    const stream = await open(T, [started('turn:a', 0)]);
+    const stop = T.$('agent-stop');
+    const send = T.$('agent-send');
+    check('a running turn shows Stop', !stop.hidden && stop.textContent === 'Stop');
+    check('and Stop stands where Send was while the box is empty', send.hidden);
+    click(T, stop);
+    await settle();
+    eq('Stop interrupts', T.called('interrupt').length, 1);
+    const first = T.called('interrupt')[0].params;
+    check('with a command id, not forced', UUID.test(first.command_id) && !first.force && first.session_id === SDK_ID);
+    check('Stop shows Stopping… with a seconds timer',
+      T.$('agent-stop').textContent.startsWith('Stopping…') && !!T.$('agent-stop').querySelector('[data-since]'));
+    click(T, T.$('agent-stop'));
+    await settle();
+    eq('a repeat click within 500 ms of the stop landing does nothing', T.called('interrupt').length, 1);
+    T.setNow(BASE + 600);
+    click(T, T.$('agent-stop'));
+    await settle();
+    eq('a click after that asks again', T.called('interrupt').length, 2);
+    T.setNow(BASE + 10500);
+    T.agentComposerRender();
+    check('at 10 s (the runner closes the query) it is still Stopping…', T.$('agent-stop-banner').hidden
+      && T.$('agent-stop').textContent.startsWith('Stopping…'));
+    T.setNow(BASE + 20500);
+    T.agentComposerRender();
+    const banner = T.$('agent-stop-banner');
+    check('at 20 s the Stop is unresponsive', !banner.hidden);
+    check('"Agent not responding to Stop"', banner.textContent.includes('Agent not responding to Stop'));
+    check('"It may be short on memory. Force stop kills its processes."',
+      banner.textContent.includes('It may be short on memory. Force stop kills its processes.'));
+    eq('with a Force stop button', T.$('agent-force-stop').textContent, 'Force stop');
+    click(T, T.$('agent-force-stop'));
+    await settle();
+    const forced = T.called('interrupt').filter((c) => c.params.force);
+    eq('Force stop goes as interrupt --force', forced.length, 1);
+    check('with its own command id', UUID.test(forced[0].params.command_id) && forced[0].params.command_id !== first.command_id);
+    eq('it reads Force stopping...', T.$('agent-force-stop').textContent, 'Force stopping...');
+    check('and can\'t be pressed twice', T.$('agent-force-stop').disabled);
+    click(T, T.$('agent-force-stop'));
+    await settle();
+    eq('a second press does nothing', T.called('interrupt').filter((c) => c.params.force).length, 1);
+    check('the turn hasn\'t ended in the log: Stop is still up', !T.$('agent-stop').hidden);
+    live(stream, completed('turn:a', 30000, 'interrupted'));
+    T.flushFrames();
+    check('the runtime ends the turn: the banner goes', T.$('agent-stop-banner').hidden);
+    check('Stop goes', T.$('agent-stop').hidden);
+    check('Send is back', !T.$('agent-send').hidden);
+  }
+  {
+    const T = load({ row: { agent_runner: { state: 'running', connected: true, runner_id: 'r1', turn_state: 'running',
+      pending_requests: [], stop: { phase: 'unresponsive', requested_at: at(-25000) } } } });
+    await open(T, []);
+    check('crowd\'s agent_runner.stop alone shows the banner (another browser stopped it)', !T.$('agent-stop-banner').hidden);
+    check('and Stopping…', T.$('agent-stop').textContent.startsWith('Stopping…'));
+    eq('the phase helper agrees with crowd: stopping', T.agentComposerStopPhase({ requested_at: at(0) }, BASE + 9999), 'stopping');
+    eq('closing from 10 s', T.agentComposerStopPhase({ requested_at: at(0) }, BASE + 10000), 'closing');
+    eq('unresponsive from 20 s', T.agentComposerStopPhase({ requested_at: at(0) }, BASE + 20000), 'unresponsive');
+    eq('force_stopping once forced', T.agentComposerStopPhase({ requested_at: at(0), force_requested_at: at(1) }, BASE), 'force_stopping');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nSteer, or ⌘-click to queue:');
+  {
+    const T = load();
+    const stream = await open(T, []);
+    const send = T.$('agent-send');
+    type(T, 'hello');
+    eq('idle: Send message', send.getAttribute('aria-label'), 'Send message');
+    click(T, send);
+    await settle();
+    check('idle: Send starts a turn (no mode)', lastSend(T).mode === undefined && lastSend(T).text === 'hello');
+    check('with a command id', UUID.test(lastSend(T).command_id));
+
+    live(stream, started('turn:b', 0));
+    T.flushFrames();
+    type(T, 'look at the tests too');
+    eq('running: Steer message', send.getAttribute('aria-label'), 'Steer message');
+    eq('labelled Steer', send.textContent, 'Steer');
+    eq('tooltip', send.title, 'Click to steer, ⌘-click to queue');
+    check('Stop is still there beside it', !T.$('agent-stop').hidden && !send.hidden);
+    click(T, send);
+    await settle();
+    eq('a click steers', lastSend(T).mode, 'steer');
+    const steerID = lastSend(T).command_id;
+    type(T, 'then the docs');
+    click(T, send, { metaKey: true });
+    await settle();
+    eq('⌘-click queues', lastSend(T).mode, 'queue');
+    check('each send has its own command id', lastSend(T).command_id !== steerID);
+    type(T, 'and Ctrl-click');
+    click(T, send, { ctrlKey: true });
+    await settle();
+    eq('Ctrl-click queues', lastSend(T).mode, 'queue');
+    const input = type(T, 'and the changelog');
+    const e = new T.window.KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true });
+    input.dispatchEvent(e);
+    await settle();
+    eq('⌘+Enter queues', lastSend(T).mode, 'queue');
+    eq('and sends once', T.called('send').filter((c) => c.params.text === 'and the changelog').length, 1);
+
+    live(stream, { type: 'request.opened', session_seq: ++seq, payload: { request_id: 'request:claude:a', kind: 'command', status: 'pending' } });
+    T.flushFrames();
+    type(T, 'can\'t steer now');
+    eq('a pending request: Queue message', send.getAttribute('aria-label'), 'Queue message');
+    click(T, send);
+    await settle();
+    eq('and a plain click queues', lastSend(T).mode, 'queue');
+    T.server.send = () => ({ sent: true, route: 'sdk', mode: 'queue', queued: true, queue_id: 'q-new', position: 1 });
+    type(T, 'shows at once');
+    click(T, send);
+    await settle();
+    check('a queued send shows in the queue at once', [...T.doc.querySelectorAll('.agent-queue-text')]
+      .some((n) => n.textContent === 'shows at once'));
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nThe queue:');
+  {
+    const T = load();
+    T.row().agent_queue = { paused: false, pause_reason: null, entries: [
+      { id: 'q1', position: 1, text: 'first queued', attachments: [], queued_at: at(0) },
+      { id: 'q2', position: 2, text: 'second queued', attachments: ['a.png'], queued_at: at(1) },
+    ] };
+    T.server['queue-send-now'] = (p) => ({ session_id: SDK_ID, sent: true, sent_id: p.id || 'q1', mode: 'steer', paused: false,
+      pause_reason: null, entries: [{ id: 'q1', position: 1, text: 'first queued', attachments: [], queued_at: at(0) }] });
+    T.server['queue-remove'] = (p) => ({ session_id: SDK_ID, removed: true, paused: false, pause_reason: null, entries: [],
+      entry: { id: p.id, text: p.id === 'q1' ? 'first queued' : 'x', attachments: p.id === 'q1' ? ['a.png'] : [] } });
+    await open(T, [started('turn:c', 0)]);
+    eq('each entry says where it is and that it isn\'t sent', [...T.doc.querySelectorAll('.agent-queue-label')].map((n) => n.textContent),
+      ['Queued message 1 of 2, not sent', 'Queued message 2 of 2, not sent']);
+    const entry = (id) => T.doc.querySelector('.agent-queue-entry[data-queue-id="' + id + '"]');
+    eq('with Send now, Edit in the composer and Remove from queue',
+      [...entry('q2').querySelectorAll('button')].map((b) => b.textContent),
+      ['Send now', 'Edit in the composer', 'Remove from queue']);
+    click(T, entry('q2').querySelector('.agent-queue-send-now'));
+    await settle();
+    const sendNow = T.called('queue-send-now')[0].params;
+    check('Send now sends that entry', sendNow.id === 'q2' && sendNow.session_id === SDK_ID && UUID.test(sendNow.command_id));
+    eq('the queue follows crowd\'s answer', [...T.doc.querySelectorAll('.agent-queue-label')].map((n) => n.textContent),
+      ['Queued message 1 of 1, not sent']);
+    type(T, '');
+    click(T, entry('q1').querySelector('.agent-queue-edit'));
+    await settle();
+    eq('Edit takes it out of the queue', T.called('queue-remove')[0].params.id, 'q1');
+    eq('and puts its text in the composer', T.$('agent-input').value, 'first queued');
+    check('and its files in the tray', [...T.doc.querySelectorAll('.agent-attachment img')]
+      .some((i) => i.getAttribute('src') === '/artifacts/sess-sdk/a.png'));
+    check('the queue is empty and hidden', T.$('agent-queue').hidden);
+
+    T.row().agent_queue = { paused: false, pause_reason: null, entries: [{ id: 'q3', position: 1, text: 'drop me', attachments: [], queued_at: at(2) }] };
+    T.agentComposerRender();
+    click(T, entry('q3').querySelector('.agent-queue-remove'));
+    await settle();
+    eq('Remove from queue removes it', T.called('queue-remove')[1].params.id, 'q3');
+    eq('without touching the composer', T.$('agent-input').value, 'first queued');
+
+    T.row().agent_queue = { paused: true, pause_reason: 'stopped', entries: [{ id: 'q4', position: 1, text: 'after the stop', attachments: [], queued_at: at(3) }] };
+    T.agentComposerRender();
+    const paused = T.doc.querySelector('.agent-queue-paused');
+    check('after a Stop: Queue paused', !!paused && paused.textContent.includes('Queue paused'));
+    const next = paused.querySelector('.agent-queue-send-next');
+    eq('with Send next', next && next.textContent, 'Send next');
+    click(T, next);
+    await settle();
+    const sendNext = T.called('queue-send-now')[1].params;
+    check('Send next sends the head (no id)', sendNext.id === undefined && UUID.test(sendNext.command_id));
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nPickers:');
+  {
+    const T = load();
+    const modes = [
+      { value: 'default', label: 'Supervised', description: 'Ask before commands and file changes.' },
+      { value: 'acceptEdits', label: 'Auto-accept edits', description: 'Auto-approve edits, ask before other actions.' },
+      { value: 'auto', label: 'Auto', description: 'Approves routine actions automatically and asks before riskier ones.' },
+    ];
+    T.server['get-agent-options'] = () => ({
+      session_id: SDK_ID, model: 'opus', model_display_name: 'Opus', effort: 'high',
+      effort_levels: ['low', 'medium', 'high', 'max'], permission_mode: 'default', permission_mode_label: 'Supervised',
+      permission_modes: modes, catalog: 'live', context_window: 1000000,
+      models: [
+        { value: 'opus', display_name: 'Opus', description: 'Most capable', supported_effort_levels: ['low', 'medium', 'high', 'max'], supports_auto_mode: true },
+        { value: 'haiku', display_name: 'Haiku', description: 'Fastest', supported_effort_levels: [], supports_auto_mode: false },
+      ],
+    });
+    T.server['set-agent-options'] = (p) => ({ session_id: SDK_ID, model: p.model || 'haiku', effort: null,
+      permission_mode: p.permission_mode || 'default', applied: p.permission_mode ? 'after_turn' : 'now' });
+    await open(T, []);
+    check('options come from get-agent-options', T.called('get-agent-options').length === 1);
+    const values = (id) => [...(T.$(id) ? T.$(id).options : [])].map((o) => o.value);
+    const labels = (id) => [...(T.$(id) ? T.$(id).options : [])].map((o) => o.textContent);
+    eq('models by display name', labels('agent-model'), ['Opus', 'Haiku']);
+    eq('the session\'s model chosen', T.$('agent-model').value, 'opus');
+    eq('effort: the model\'s levels only', values('agent-effort'), ['low', 'medium', 'high', 'max']);
+    eq('effort chosen', T.$('agent-effort').value, 'high');
+    eq('modes: Supervised, Auto-accept edits, Auto', labels('agent-mode'), ['Supervised', 'Auto-accept edits', 'Auto']);
+    eq('the mode\'s description', T.$('agent-mode').title, 'Ask before commands and file changes.');
+
+    T.$('agent-model').value = 'haiku';
+    T.$('agent-model').dispatchEvent(new T.window.Event('change'));
+    await settle();
+    const set = T.called('set-agent-options')[0].params;
+    check('a model change goes through set-agent-options', set.model === 'haiku' && UUID.test(set.command_id) && set.session_id === SDK_ID);
+    check('a model without effort levels hides the effort picker', !T.$('agent-effort'));
+    eq('and one without Auto hides Auto', values('agent-mode'), ['default', 'acceptEdits']);
+
+    T.$('agent-mode').value = 'acceptEdits';
+    T.$('agent-mode').dispatchEvent(new T.window.Event('change'));
+    await settle();
+    eq('a mode change', T.called('set-agent-options')[1].params.permission_mode, 'acceptEdits');
+    check('applied after the turn: says so', (T.$('agent-pickers').textContent || '').includes('Applies when this turn ends.'));
+
+    T.$('agent-model').value = 'opus';
+    T.$('agent-model').dispatchEvent(new T.window.Event('change'));
+    await settle();
+    eq('back on a model with Auto, Auto is offered again', values('agent-mode'), ['default', 'acceptEdits', 'auto']);
+    check('and its effort levels', values('agent-effort').includes('max'));
+
+    const optionsBtn = T.$('agent-options');
+    click(T, optionsBtn);
+    await settle();
+    check('the options button opens the sheet', T.$('agent-view').classList.contains('agent-sheet-open')
+      && optionsBtn.getAttribute('aria-expanded') === 'true');
+    click(T, T.doc.querySelector('.agent-sheet-done'));
+    check('Done closes it', !T.$('agent-view').classList.contains('agent-sheet-open'));
+
+    // The mode Claude Code reports shows, even one the picker doesn't offer.
+    T.server['get-agent-options'] = () => ({ session_id: SDK_ID, model: null, effort: null, effort_levels: [],
+      permission_mode: 'plan', permission_mode_label: 'Plan', permission_modes: modes.slice(0, 2), models: [], catalog: 'none' });
+    const T2 = load();
+    T2.server['get-agent-options'] = T.server['get-agent-options'];
+    await open(T2, []);
+    eq('a reported mode outside the list shows as chosen', T2.$('agent-mode').value, 'plan');
+    check('without catalog the model picker is disabled', T2.$('agent-model').disabled);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nImages:');
+  {
+    const T = load();
+    const stream = await open(T, []);
+    const input = T.$('agent-input');
+    const file = new T.window.File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', { type: 'image/png' });
+    const paste = new T.window.Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, 'clipboardData', { value: { files: [file], items: [] } });
+    input.dispatchEvent(paste);
+    await settle();
+    check('a pasted file is taken from the paste', paste.defaultPrevented);
+    eq('it uploads over /artifacts/<session>, never /rpc', T.uploads.map((u) => u.url), ['/artifacts/sess-sdk']);
+    eq('named in X-Filename', T.uploads[0].init.headers['X-Filename'], 'shot.png');
+    check('nothing went over rpc for it', T.calls.every((c) => c.method !== 'upload'));
+    const thumb = T.doc.querySelector('#agent-attachments .agent-attachment img');
+    check('it shows as a thumbnail', !!thumb && thumb.getAttribute('src') === '/artifacts/sess-sdk/shot.png');
+    check('with a remove button', !!T.doc.querySelector('#agent-attachments [aria-label="Remove shot.png"]'));
+    check('the tray is shown', !T.$('agent-attachments').hidden);
+    click(T, T.$('agent-send'));
+    await settle();
+    const sent = lastSend(T);
+    check('Send carries the uploaded name, even with no text', !!sent && JSON.stringify(sent.attachments) === '["shot.png"]' && sent.text === '');
+    check('the tray empties once sent', T.$('agent-attachments').hidden);
+
+    const paste2 = new T.window.Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(paste2, 'clipboardData', { value: { files: [file], items: [] } });
+    input.dispatchEvent(paste2);
+    await settle();
+    click(T, T.doc.querySelector('#agent-attachments .agent-attachment-remove'));
+    check('remove takes it out of the tray', T.$('agent-attachments').hidden);
+    type(T, '');
+    click(T, T.$('agent-send'));
+    await settle();
+    eq('and an empty composer sends nothing', T.called('send').length, 1);
+
+    // A drop on the view uploads; in a subagent's thread (crow#1629, no
+    // composer) it is ignored.
+    const drop = (thread) => {
+      T.agentView.thread = thread;
+      const e = new T.window.Event('drop', { bubbles: true, cancelable: true });
+      Object.defineProperty(e, 'dataTransfer', { value: { files: [file], types: ['Files'] } });
+      T.$('agent-view').dispatchEvent(e);
+      T.agentView.thread = null;
+      return e;
+    };
+    const uploadsBefore = T.uploads.length;
+    check('a drop in a subagent\'s thread is ignored', !drop('item:task').defaultPrevented);
+    await settle();
+    eq('and uploads nothing', T.uploads.length, uploadsBefore);
+    check('a drop in the main thread is taken', drop(null).defaultPrevented);
+    await settle();
+    eq('and uploads', T.uploads.length, uploadsBefore + 1);
+    click(T, T.doc.querySelector('#agent-attachments .agent-attachment-remove'));
+
+    live(stream, { type: 'item.upserted', session_seq: ++seq, payload: {
+      item_id: 'u1', turn_id: 'turn:x', kind: 'user_message', status: 'completed', text: 'look', delivery: 'start',
+      images: [{ media_type: 'image/png', name: 'shot.png' }, { media_type: 'image/jpeg' }],
+    } });
+    T.flushFrames();
+    const bubble = T.doc.querySelector('.agent-user');
+    const shown = bubble && bubble.querySelector('img.agent-msg-thumb');
+    check('the user bubble shows the image', !!shown && shown.getAttribute('src') === '/artifacts/sess-sdk/shot.png');
+    check('and counts one it can\'t show', !!bubble && bubble.textContent.includes('1 image'));
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nA live approval owns Send (agent-requests.js, crow#1630):');
+  {
+    const T = load();
+    T.server.approve = () => ({ ok: true });
+    const stream = await open(T, [started('turn:r', 0)]);
+    const send = T.$('agent-send');
+    live(stream, { type: 'request.opened', session_seq: ++seq, payload: {
+      request_id: 'request:claude:live', kind: 'command', status: 'pending', tool_name: 'Bash',
+      created_at: at(1), response_capability: { type: 'live' }, offered_decisions: ['accept', 'decline'],
+    } });
+    T.flushFrames();
+    type(T, '');
+    eq('Send keeps the approval\'s label, not Steer or Queue', send.textContent, 'Send');
+    check('without the steer tooltip', !send.hasAttribute('title'));
+    check('and stays shown with an empty box', !send.hidden);
+    check('Stop stays beside it', !T.$('agent-stop').hidden);
+
+    const file = new T.window.File([new Uint8Array([0xff, 0xd8, 0xff])], 'cat.jpg', { type: 'image/jpeg' });
+    const paste = new T.window.Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, 'clipboardData', { value: { files: [file], items: [] } });
+    T.$('agent-input').dispatchEvent(paste);
+    await settle();
+    type(T, 'not that file');
+    click(T, send);
+    await settle();
+    eq('an attachment refuses decline feedback (the agentComposerAttachments seam)',
+      T.$('agent-send-error').textContent, 'Send approval feedback without attachments.');
+    eq('nothing was answered', T.called('approve').length, 0);
+    click(T, T.doc.querySelector('#agent-attachments .agent-attachment-remove'));
+    click(T, send, { metaKey: true });
+    await settle();
+    const approve = T.called('approve');
+    check('⌘-click declines with the feedback too: the request owns the composer',
+      approve.length === 1 && approve[0].params.decision === 'decline' && approve[0].params.feedback === 'not that file');
+    eq('nothing went through send', T.called('send').length, 0);
+    T.flushFrames();
+    type(T, 'carry on');
+    eq('once answered, Send steers again', send.textContent, 'Steer');
+    eq('with its tooltip', send.title, 'Click to steer, ⌘-click to queue');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nThe context meter:');
+  {
+    const T = load();
+    const stream = await open(T, []);
+    const meter = T.$('agent-meter');
+    check('hidden until the runtime reports usage', meter.hidden);
+    live(stream, usage(790000, 1000000));
+    const label = () => (meter.querySelector('.agent-meter-label') || {}).textContent;
+    check('shows once it does', !meter.hidden);
+    eq('used / max', label(), '790k / 1M');
+    check('79%: no tone', !meter.classList.contains('tone-warn') && !meter.classList.contains('tone-danger'));
+    live(stream, usage(800000, 1000000));
+    check('80%: amber', meter.classList.contains('tone-warn') && !meter.classList.contains('tone-danger'));
+    live(stream, usage(900000, 1000000));
+    check('90%: red', meter.classList.contains('tone-danger') && !meter.classList.contains('tone-warn'));
+    check('the numbers on hover', meter.title.includes('900,000 of 1,000,000 tokens (90%)'));
+    check('a ring', !!meter.querySelector('svg.agent-meter-ring circle.agent-meter-fill'));
+    click(T, meter);
+    const pop = meter.querySelector('.agent-meter-pop');
+    check('and on a tap', !!pop && pop.textContent.includes('900,000 of 1,000,000 tokens'));
+    live(stream, { type: 'usage.updated', session_seq: ++seq, payload: { context: { used_tokens: 84000 } } });
+    eq('a report without the window keeps the one known', label(), '84k / 1M');
+    eq('tokens: 84k', T.agentComposerTokens(84000), '84k');
+    eq('tokens: 1M', T.agentComposerTokens(1000000), '1M');
+    eq('tokens: 1.5k', T.agentComposerTokens(1500), '1.5k');
+    eq('tokens: 200k', T.agentComposerTokens(200000), '200k');
+    eq('tokens: 999', T.agentComposerTokens(999), '999');
+    eq('tone at 79%', T.agentComposerMeterTone(79, 100), '');
+    eq('tone at 80%', T.agentComposerMeterTone(80, 100), 'warn');
+    eq('tone at 90%', T.agentComposerMeterTone(90, 100), 'danger');
+    const T2 = load({ row: { agent_runner: { state: 'running', connected: true, runner_id: 'r1', turn_state: 'idle',
+      pending_requests: [], context: { used_tokens: 150000, window_tokens: 200000 }, model: 'claude-sonnet-4' } } });
+    await open(T2, []);
+    eq('after a reload it reads agent_runner.context', (T2.$('agent-meter').querySelector('.agent-meter-label') || {}).textContent, '150k / 200k');
+    check('and names the model', T2.$('agent-meter').title.includes('claude-sonnet-4'));
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nPhone layout and isolation:');
+  {
+    const css = CSS;
+    const phone = css.slice(css.indexOf('@media (max-width: 720px), (pointer: coarse)'));
+    check('phone: Stop and Force stop are at least 44 px', /\.agent-stop, \.agent-force-stop \{ min-height: 44px; min-width: 44px/.test(phone));
+    check('phone: the pickers sit in a bottom sheet behind the options button',
+      /\.agent-pickers \{ display: none; \}/.test(phone) && phone.includes('#agent-view.agent-sheet-open .agent-pickers'));
+    check('phone: the meter is the ring alone', /\.agent-meter-label \{ display: none; \}/.test(phone));
+    check('composer text is 16 px', /#agent-input \{[^}]*font-size: 16px/.test(css));
+    check('a subagent\'s thread hides the queue, the stop banner, the tray and the pickers (crow#1629)',
+      ['.agent-queue', '.agent-stop-banner', '.agent-attachments', '.agent-pickers']
+        .every((c) => css.includes('#agent-view.thread-open ' + c + ',') || css.includes('#agent-view.thread-open ' + c + ' {'))
+      && css.includes('#agent-view.thread-open.agent-sheet-open .agent-pickers:not([hidden])'));
+    const composer = fs.readFileSync(path.join(WEB, 'agent-composer.js'), 'utf8');
+    const chat = fs.readFileSync(path.join(WEB, 'chat.js'), 'utf8');
+    const chatFns = [...chat.matchAll(/^(?:async\s+)?function\s+([A-Za-z0-9_$]+)\s*\(/gm)].map((m) => m[1]);
+    const used = chatFns.filter((name) => new RegExp('\\b' + name.replace(/\$/g, '\\$') + '\\s*\\(').test(composer));
+    eq('agent-composer.js calls none of chat.js\'s functions', used, []);
+    const index = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
+    check('index.html loads it after agent-view.js', index.indexOf('/agent-composer.js') > index.indexOf('/agent-view.js'));
+  }
+
+  console.log(failed ? '\n' + failed + ' failed' : '\nall passed');
+  process.exit(failed ? 1 : 0);
+})();

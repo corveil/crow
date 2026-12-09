@@ -305,6 +305,16 @@ public enum ParityLedger {
         // `interrupt_session` has no force stop: both stay with the operator.
         .write("approve", cli: "approve", mcp: .write(scope: .sessionsPrompt)),
         .write("interrupt", cli: "interrupt", mcp: .write(scope: .sessionsPrompt)),
+        // crow#1631: the SDK session view's composer. The message queue crowd
+        // holds for each SDK session (`crow send --queue` adds to it), and the
+        // model, effort and permission mode the session runs with. Operator
+        // verbs: changing what an agent runs with, or what it gets next, has
+        // no MCP tool.
+        .read("queue-list", cli: "queue list"),
+        .write("queue-remove", cli: "queue remove"),
+        .write("queue-send-now", cli: "queue send-now"),
+        .read("get-agent-options", cli: "get-agent-options"),
+        .write("set-agent-options", cli: "set-agent-options"),
         // THROWAWAY SPIKE (CROW-1524, ADR 0033): Web Chat on the Claude Agent
         // SDK, off unless crowd starts with CROW_AGENT_SDK_SPIKE. Delete both
         // rows with the spike.

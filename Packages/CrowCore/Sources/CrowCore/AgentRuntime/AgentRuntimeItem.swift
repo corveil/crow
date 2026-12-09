@@ -180,17 +180,23 @@ public struct AgentRuntimeImageRef: Sendable, Equatable, Codable {
     public var byteLength: Int
     /// Lowercase hex SHA-256 of the image bytes.
     public var sha256: String
+    /// The file's name in the session's artifact folder, for an image the
+    /// operator uploaded there (crow#1631). A reader shows it from
+    /// `/artifacts/<session>/<name>`. Nil for an image sent as bytes.
+    public var name: String?
 
-    public init(mediaType: String, byteLength: Int, sha256: String) {
+    public init(mediaType: String, byteLength: Int, sha256: String, name: String? = nil) {
         self.mediaType = mediaType
         self.byteLength = byteLength
         self.sha256 = sha256
+        self.name = name
     }
 
     private enum CodingKeys: String, CodingKey {
         case mediaType = "media_type"
         case byteLength = "byte_length"
         case sha256
+        case name
     }
 }
 

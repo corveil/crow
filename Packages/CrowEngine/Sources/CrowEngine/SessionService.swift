@@ -170,6 +170,10 @@ public final class SessionService {
     /// A runtime switch stops and starts SDK runners through it (crow#1624).
     /// Nil in the app and in tests that don't switch runtimes.
     public var agentRuntime: (any AgentRuntimeControl)?
+    /// crowd's SDK message queue (crow#1631), set with ``agentRuntime``: the
+    /// RPCs and the supervisor's turn-ended callback share it. Nil in the app
+    /// and in tests that don't queue.
+    public var agentQueue: AgentMessageQueue?
     /// Called when the SDK runtime flag is off and Crow couldn't finish moving
     /// a session to the terminal (its runner won't stop, or no terminal could
     /// be opened). The daemon wires it to the `agentRuntimeFallback`

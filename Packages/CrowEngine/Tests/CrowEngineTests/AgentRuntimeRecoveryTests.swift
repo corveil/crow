@@ -78,7 +78,10 @@ import Testing
             return AgentRunnerInfo(state: .running)
         }
 
-        func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
+        func send(
+            session: UUID, content: [AgentRuntimeContentBlock], attachments: [AgentRuntimeAttachment], commandID: UUID,
+            mode: AgentRuntimeSendMode
+        ) async throws {
             if let sendError { throw sendError }
             let text = content.compactMap { block -> String? in
                 if case .text(let t) = block { return t }
@@ -90,7 +93,10 @@ import Testing
         func respond(session: UUID, requestID: String, response: AgentRuntimeResponse, commandID: String) async throws {}
         func interrupt(session: UUID, commandID: String) async throws {}
         func forceStop(session: UUID, commandID: String) async throws {}
-        func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws {}
+        func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws
+            -> AgentOptionsReceipt { AgentOptionsReceipt(applied: .now) }
+        func catalog(session: UUID) async throws -> AgentRuntimeCatalog { throw AgentRuntimeError.notRunning }
+        func cachedCatalog(session: UUID) -> AgentRuntimeCatalog? { nil }
         func stop(session: UUID, reason: String) async throws { set(session, .stopped) }
         func status(session: UUID) async -> AgentRunnerInfo { runnerInfo(session: session) }
         func runnerInfo(session: UUID) -> AgentRunnerInfo {

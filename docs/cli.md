@@ -69,6 +69,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow gateway get`](#crow-gateway-get) | Show a gateway's base URL and header names |
 | [`crow gateway set`](#crow-gateway-set) | Set a gateway's base URL and headers |
 | [`crow generate-docs`](#crow-generate-docs) | Regenerate the generated CLI reference from ArgumentParser metadata |
+| [`crow get-agent-options`](#crow-get-agent-options) | Show the model, effort and permission mode an SDK session runs with |
 | [`crow get-scorecard`](#crow-get-scorecard) | Print the efficiency scorecard as JSON |
 | [`crow get-session`](#crow-get-session) | Get session details |
 | [`crow get-state`](#crow-get-state) | Print the daemon's full render-state snapshot as JSON |
@@ -120,6 +121,10 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow notifications set`](#crow-notifications-set) | Change notification settings |
 | [`crow open-in-vscode`](#crow-open-in-vscode) | Open the session's worktree in VS Code on the host |
 | [`crow open-terminal`](#crow-open-terminal) | Open a macOS Terminal.app window at the session's worktree (host GUI) |
+| [`crow queue`](#crow-queue) | List, remove or send an SDK session's queued messages |
+| [`crow queue list`](#crow-queue-list) | List an SDK session's queued messages, in the order they go |
+| [`crow queue remove`](#crow-queue-remove) | Take a message out of an SDK session's queue |
+| [`crow queue send-now`](#crow-queue-send-now) | Send a queued message now |
 | [`crow quick-action`](#crow-quick-action) | Dispatch a PR quick action into a session's agent terminal |
 | [`crow rebuild-scorecard`](#crow-rebuild-scorecard) | Backfill analytics snapshots and recompute the scorecard |
 | [`crow recreate-terminal`](#crow-recreate-terminal) | Recreate a terminal to restore full scrollback (CROW-804) |
@@ -140,6 +145,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow review restrip`](#crow-review-restrip) | Remove PR-supplied harness config from a review session's clone |
 | [`crow select-session`](#crow-select-session) | Switch to a session |
 | [`crow send`](#crow-send) | Send text to a session's agent, or to a terminal |
+| [`crow set-agent-options`](#crow-set-agent-options) | Change an SDK session's model, effort or permission mode |
 | [`crow set-goal`](#crow-set-goal) | Set or clear the org-goal tag on a session |
 | [`crow set-locked`](#crow-set-locked) | Lock/unlock a session to protect it from auto-cleanup |
 | [`crow set-mcp-writes-blocked`](#crow-set-mcp-writes-blocked) | Block/allow MCP writes (send_prompt, answer_question, set_session_status, start_work, explore_todo, ticket_todo) for a session |
@@ -1232,6 +1238,23 @@ Writes every subcommand and flag the binary accepts to docs/cli.md. Run it after
 
 ---
 
+## `crow get-agent-options`
+
+Show the model, effort and permission mode an SDK session runs with.
+
+```
+crow get-agent-options --session <session> [--refresh]
+```
+
+Also lists what it can change to: "models" (each with its effort levels and whether it has Auto mode), "effort_levels" for the current model, and "permission_modes". Every session's Claude Code offers the same models, so the list read last serves ("catalog": "cached"). With none read yet, or with --refresh, it is read from the session's running Claude Code ("live"), which starts it if it isn't running but sends nothing to the model. With neither the list is empty ("none"). "context_window" is the current model's window in tokens.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--refresh` | — | no | Read the models from the session's Claude Code again |
+
+---
+
 ## `crow get-scorecard`
 
 Print the efficiency scorecard as JSON.
@@ -2044,6 +2067,68 @@ macOS only. Host-app launches are restricted to local callers; the CLI qualifies
 
 ---
 
+## `crow queue`
+
+List, remove or send an SDK session's queued messages.
+
+```
+crow queue <list|remove|send-now>
+```
+
+A message sent to an SDK session with crow send --queue (or queued in the web view) waits in crowd's queue for the session. When a turn ends normally crowd sends the first queued message as the next turn. After a Stop, a Force stop or a failed turn the queue is paused ("paused": true) and nothing starts on its own: send a message, or crow queue send-now, to go on.
+
+Subcommands: [`list`](#crow-queue-list), [`remove`](#crow-queue-remove), [`send-now`](#crow-queue-send-now).
+
+---
+
+## `crow queue list`
+
+List an SDK session's queued messages, in the order they go.
+
+```
+crow queue list --session <session>
+```
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+
+---
+
+## `crow queue remove`
+
+Take a message out of an SDK session's queue.
+
+```
+crow queue remove --session <session> --id <id>
+```
+
+Prints the queue after it, with "removed" and the message taken out ("entry"). Removing a message that is no longer queued (sent or removed already) prints "removed": false and exits 0.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--id` | `<id>` | yes | The queued message's id (crow queue list) |
+
+---
+
+## `crow queue send-now`
+
+Send a queued message now.
+
+```
+crow queue send-now --session <session> [--id <id>]
+```
+
+Sends the message (the first queued one without --id) into the running turn, as a steer, or as a new turn when none is running, and lifts a pause. Prints the queue after it, with "sent" and "mode" (steer or queue). A message that is no longer queued prints "sent": false and exits 0. Refused while the agent waits on an approval or a question.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--id` | `<id>` | no | The queued message's id (default: the first) |
+
+---
+
 ## `crow quick-action`
 
 Dispatch a PR quick action into a session's agent terminal.
@@ -2340,18 +2425,37 @@ Send text to a session's agent, or to a terminal.
 crow send --session <session> [--terminal <terminal>] [--queue] [--wait-ready] [--wait-ack] [--timeout <timeout>] [--allow-shell] <text>
 ```
 
-Without --terminal the text goes to the session's agent: typed into its agent terminal, or, for a session on the SDK runtime, sent as one message (a trailing newline is dropped; inner newlines stay in it). A message sent to an SDK session while its agent works steers the running turn; --queue holds it until the turn ends and runs it as the next turn. When the agent is idle, either starts a turn. Sending to an SDK session is refused while it waits on an approval or a question: answer it with crow approve or crow answer-question. --terminal types into that tmux terminal instead (a Shell tab, say). --wait-ready waits until the session's agent is idle before sending, and fails on timeout. --wait-ack waits after the send until the agent picks the text up (agent_state moves to working, or last_prompt_at changes) and reports "accepted"; it exits non-zero with "accepted": false on timeout. Both wait on the session's agent, so with --terminal it must be the agent terminal (agent_terminal_id in get-session). Sending to the agent of a session whose context is large and whose prompt cache has expired (context.large and context.cache_expired in get-session) prints a warning on stderr; the text is still sent and stdout is unchanged. Text for a session's agent terminal is refused when the agent has exited and its pane is back at a shell, since the shell would run it as a command; relaunch the agent, or pass --allow-shell to type into the shell anyway. A bare agent launch (e.g. "claude --continue": the binary and its flags, nothing else) is allowed into a shell.
+Without --terminal the text goes to the session's agent: typed into its agent terminal, or, for a session on the SDK runtime, sent as one message (a trailing newline is dropped; inner newlines stay in it). A message sent to an SDK session while its agent works steers the running turn; --queue puts it in crowd's queue for the session (crow queue list), which sends it as a next turn once the running turn ends; after a Stop the queue waits until you send. When the agent is idle and nothing is queued, either starts a turn. Sending to an SDK session is refused while it waits on an approval or a question: answer it with crow approve or crow answer-question. --terminal types into that tmux terminal instead (a Shell tab, say). --wait-ready waits until the session's agent is idle before sending, and fails on timeout. --wait-ack waits after the send until the agent picks the text up (agent_state moves to working, or last_prompt_at changes) and reports "accepted"; it exits non-zero with "accepted": false on timeout. Both wait on the session's agent, so with --terminal it must be the agent terminal (agent_terminal_id in get-session). Sending to the agent of a session whose context is large and whose prompt cache has expired (context.large and context.cache_expired in get-session) prints a warning on stderr; the text is still sent and stdout is unchanged. Text for a session's agent terminal is refused when the agent has exited and its pane is back at a shell, since the shell would run it as a command; relaunch the agent, or pass --allow-shell to type into the shell anyway. A bare agent launch (e.g. "claude --continue": the binary and its flags, nothing else) is allowed into a shell.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
 | `--terminal` | `<terminal>` | no | Terminal UUID to type into (default: the session's agent) |
-| `--queue` | — | no | SDK sessions: hold the message until the running turn ends, instead of steering it |
+| `--queue` | — | no | SDK sessions: queue the message for after the running turn, instead of steering it |
 | `--wait-ready` | — | no | Wait until the agent is idle and ready for input before sending |
 | `--wait-ack` | — | no | After sending, wait until the agent picks the text up and report "accepted" |
 | `--timeout` | `<timeout>` | no | Seconds each wait may take (default 60, max 3600). Default: `60.0`. |
 | `--allow-shell` | — | no | Type into an agent terminal even when its pane is at a shell (the agent exited) |
 | _(positional)_ | `<text>` | yes | Text to send |
+
+---
+
+## `crow set-agent-options`
+
+Change an SDK session's model, effort or permission mode.
+
+```
+crow set-agent-options --session <session> [--model <model>] [--effort <effort>] [--permission-mode <permission-mode>]
+```
+
+The session keeps the change, so every later start, restart or recovery of its runner uses it. The running agent gets it now when no turn runs ("applied": "now"), or when the running turn ends ("after_turn"); with no runner it applies at the next start ("next_start"). --permission-mode is default (Supervised), acceptEdits (Auto-accept edits) or auto (Auto, on models that have it). An effort level the model doesn't support, or Auto on a model without it, is refused. "permission_mode" in the output is the mode Claude Code reports.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--model` | `<model>` | no | Model id (get-agent-options lists them) |
+| `--effort` | `<effort>` | no | Effort: low, medium, high, xhigh or max |
+| `--permission-mode` | `<permission-mode>` | no | default, acceptEdits or auto |
 
 ---
 

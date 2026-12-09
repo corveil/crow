@@ -740,8 +740,32 @@ agentRowRenderers.user = (row) => {
   const body = el('div', 'agent-msg-body');
   body.appendChild(el('p', null, item.text || ''));
   node.appendChild(body);
-  const images = Array.isArray(item.images) ? item.images.length : 0;
-  if (images) node.appendChild(el('div', 'agent-msg-meta', agentPlural(images, 'image', 'images')));
+  // An image uploaded to the session's artifact folder (crow#1631) names
+  // its file there: shown from GET /artifacts/<session>/<name>. Others are
+  // counted.
+  const images = Array.isArray(item.images) ? item.images : [];
+  const sessionId = typeof agentView !== 'undefined' && agentView ? agentView.sessionId : null;
+  const named = sessionId ? images.filter((i) => i && typeof i.name === 'string' && i.name) : [];
+  if (named.length) {
+    const thumbs = el('div', 'agent-msg-thumbs');
+    for (const image of named) {
+      const src = '/artifacts/' + encodeURIComponent(sessionId) + '/' + encodeURIComponent(image.name);
+      const link = el('a', 'agent-msg-thumb-link');
+      link.href = src;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      const img = document.createElement('img');
+      img.className = 'agent-msg-thumb';
+      img.src = src;
+      img.alt = image.name;
+      img.loading = 'lazy';
+      link.appendChild(img);
+      thumbs.appendChild(link);
+    }
+    node.appendChild(thumbs);
+  }
+  const unnamed = images.length - named.length;
+  if (unnamed) node.appendChild(el('div', 'agent-msg-meta', agentPlural(unnamed, 'image', 'images')));
   if (item.status === 'pending') node.appendChild(el('div', 'agent-msg-meta', 'Queued'));
   else if (item.status === 'cancelled') node.appendChild(el('div', 'agent-msg-meta', 'Not sent'));
   else if (item.delivery === 'steer') node.appendChild(el('div', 'agent-msg-meta', 'Sent while working'));

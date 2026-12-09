@@ -18,6 +18,8 @@
 // the bridges with a fake.
 
 import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
+import { basename, isAbsolute } from 'node:path';
 import { contentText, createRuntimeTranslator, ids } from './runtime-events.mjs';
 
 export { contentText };
@@ -630,6 +632,112 @@ export function parseMessageContent(content) {
   return { blocks, text: texts.join('\n'), images };
 }
 
+// --- Attachments (crow#1631) ---
+
+/**
+ * The images one message may carry, counted as base64: below the API's
+ * 32 MB request limit, with room left for the text and the conversation.
+ */
+export const MESSAGE_IMAGE_BUDGET_BYTES = 20 * 1024 * 1024;
+
+/** The image type of `bytes` from their first bytes, or null: never from a file name. */
+export function sniffImageType(bytes) {
+  if (!bytes || bytes.length < 4) return null;
+  const at = (i, list) => list.every((b, j) => bytes[i + j] === b);
+  if (bytes.length >= 8 && at(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
+  if (at(0, [0xff, 0xd8, 0xff])) return 'image/jpeg';
+  if (bytes.length >= 6 && (at(0, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) || at(0, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]))) return 'image/gif';
+  if (bytes.length >= 12 && at(0, [0x52, 0x49, 0x46, 0x46]) && at(8, [0x57, 0x45, 0x42, 0x50])) return 'image/webp';
+  return null;
+}
+
+/** Base64 length of `n` bytes. */
+const base64Length = (n) => 4 * Math.ceil(n / 3);
+
+/**
+ * Files sent with a message (absolute paths crowd resolved inside the
+ * session's artifact folder) → what Claude gets. Every path is listed in the
+ * text, so Claude can open any of them. Each PNG, JPEG, GIF or WebP, sniffed
+ * from its bytes, also goes as a base64 image block, while the message's
+ * images stay within `budget` and each within the API's 5 MB. The rest go as
+ * their path only, each with a note saying why.
+ *
+ * Returns `{text, images: [{block, name}], notes: [{path, name, reason, text}]}`,
+ * or `{error}` for a malformed list.
+ */
+export function attachmentContent(text, attachments, {
+  readFile = readFileSync, fileSize = (p) => statSync(p).size, budget = MESSAGE_IMAGE_BUDGET_BYTES,
+} = {}) {
+  if (!Array.isArray(attachments)) return { error: 'attachments must be an array of file paths' };
+  const files = [];
+  for (const a of attachments) {
+    const path = typeof a === 'string' ? a : a && typeof a === 'object' ? a.path : null;
+    if (typeof path !== 'string' || !isAbsolute(path)) return { error: 'every attachment needs an absolute path' };
+    const name = a && typeof a === 'object' && typeof a.name === 'string' && a.name ? a.name : basename(path);
+    files.push({ path, name });
+  }
+  const images = [];
+  const notes = [];
+  let used = 0;
+  const pathOnly = (f, reason, why) => notes.push({ path: f.path, name: f.name, reason, text: `${f.name} ${why}, so Claude gets its path only.` });
+  for (const f of files) {
+    let bytes;
+    try {
+      // Too big to be an image block: its path is enough, without reading it.
+      if (base64Length(fileSize(f.path)) > MAX_IMAGE_BASE64_BYTES) {
+        const head = readFile(f.path).subarray(0, 16);
+        if (sniffImageType(head)) pathOnly(f, 'over_image_limit', 'is over the 5 MB image limit');
+        else pathOnly(f, 'not_image', 'isn\'t a PNG, JPEG, GIF or WebP image');
+        continue;
+      }
+      bytes = readFile(f.path);
+    } catch (e) {
+      pathOnly(f, 'unreadable', `couldn't be read (${(e && e.code) || (e && e.message) || e})`);
+      continue;
+    }
+    const mediaType = sniffImageType(bytes);
+    if (!mediaType) { pathOnly(f, 'not_image', 'isn\'t a PNG, JPEG, GIF or WebP image'); continue; }
+    const data = Buffer.from(bytes).toString('base64');
+    if (data.length > MAX_IMAGE_BASE64_BYTES) { pathOnly(f, 'over_image_limit', 'is over the 5 MB image limit'); continue; }
+    if (used + data.length > budget) {
+      pathOnly(f, 'over_budget', `would take this message's images over ${Math.round(budget / (1024 * 1024))} MB`);
+      continue;
+    }
+    used += data.length;
+    images.push({ block: { type: 'image', source: { type: 'base64', media_type: mediaType, data } }, name: f.name });
+  }
+  const list = files.length ? ['Attached files:', ...files.map((f) => `- ${f.path}`)].join('\n') : '';
+  const body = typeof text === 'string' ? text.replace(/\s+$/, '') : '';
+  return { text: body && list ? `${body}\n\n${list}` : body || list, images, notes };
+}
+
+// --- Models (crow#1631) ---
+
+/**
+ * `initializationResult().models` → the catalog crowd and the composer's
+ * pickers read: each model's id, name, effort levels and whether it has auto
+ * mode. Entries without an id are dropped.
+ */
+export function modelCatalog(init) {
+  const models = init && Array.isArray(init.models) ? init.models : [];
+  const out = [];
+  for (const m of models) {
+    if (!m || typeof m.value !== 'string' || !m.value) continue;
+    const levels = Array.isArray(m.supportedEffortLevels)
+      ? m.supportedEffortLevels.filter((l) => EFFORT_LEVELS.includes(l)) : [];
+    const entry = {
+      value: m.value,
+      display_name: typeof m.displayName === 'string' && m.displayName ? m.displayName : m.value,
+      description: typeof m.description === 'string' ? m.description : '',
+      supported_effort_levels: m.supportsEffort === false ? [] : levels,
+      supports_auto_mode: m.supportsAutoMode === true,
+    };
+    if (typeof m.resolvedModel === 'string' && m.resolvedModel) entry.resolved_model = m.resolvedModel;
+    out.push(entry);
+  }
+  return out;
+}
+
 /**
  * Claude's suggestions re-targeted to this session: what "Always allow"
  * grants. Without suggestions it grants nothing, so it isn't offered; a
@@ -727,10 +835,12 @@ export function answersForQuestions(questions, originalInput, answers) {
  * @param {object}  [deps.limits]    Tool input/output caps (tests pass small ones).
  * @param {number}  [deps.stallMs]
  * @param {number}  [deps.interruptTimeoutMs]
+ * @param {object}  [deps.files]     `{readFile, fileSize, budget}` for attachments; tests pass fakes.
+ * @param {Function} [deps.onPermissionMode]  Called with the mode whenever Claude Code reports a new one.
  */
 export function createCanonicalBridge({
   query, emit, sessionId, options = {}, sdkVersion = null, clock, limits, stallMs,
-  interruptTimeoutMs = INTERRUPT_TIMEOUT_MS,
+  interruptTimeoutMs = INTERRUPT_TIMEOUT_MS, files, onPermissionMode = () => {},
 }) {
   const timers = clock || { now: () => Date.now(), setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (h) => clearTimeout(h) };
   let input = null;
@@ -748,6 +858,10 @@ export function createCanonicalBridge({
   // to the next query, which resumes the conversation by id. Sent into the
   // ending query, they would be cancelled with it.
   let holding = null; // { query, messages: [] }
+  // The live query's `initializationResult()`, read once per query.
+  let initInfo = null; // { query, promise }
+  // The permission mode Claude Code last reported, for `onPermissionMode`.
+  let lastMode = null;
 
   const translator = createRuntimeTranslator({
     sessionId, emit, sdkVersion, clock: timers, limits, stallMs,
@@ -909,7 +1023,14 @@ export function createCanonicalBridge({
     q.done = done;
     let error = null;
     try {
-      for await (const msg of liveQuery) translator.frame(msg);
+      for await (const msg of liveQuery) {
+        translator.frame(msg);
+        const mode = translator.permissionMode;
+        if (mode && mode !== lastMode) {
+          lastMode = mode;
+          try { onPermissionMode(mode); } catch (_) { /* a report never breaks the stream */ }
+        }
+      }
     } catch (e) {
       error = e;
     } finally {
@@ -967,11 +1088,35 @@ export function createCanonicalBridge({
         if (seenCommands.has(id)) return null;
         const mode = cmd.mode === undefined ? 'start' : cmd.mode;
         if (!['start', 'steer', 'queue'].includes(mode)) return 'mode must be start, steer or queue';
-        const parsed = parseMessageContent(cmd.content !== undefined ? cmd.content : cmd.text);
+        let content = cmd.content !== undefined ? cmd.content : cmd.text;
+        let attached = null;
+        if (cmd.attachments !== undefined && cmd.attachments !== null) {
+          // Files by path (crow#1631): their paths go in the text, images
+          // also as blocks. Read now, so a resend reads nothing twice.
+          const asText = typeof content === 'string' ? content
+            : Array.isArray(content) ? null : content === undefined ? '' : content;
+          attached = attachmentContent(asText === null ? '' : asText, cmd.attachments, files);
+          if (attached.error) return attached.error;
+          // Blocks already given stay first; the text with the paths, then the images.
+          const blocks = asText === null ? content.slice() : [];
+          if (attached.text) blocks.push({ type: 'text', text: attached.text });
+          for (const image of attached.images) blocks.push(image.block);
+          content = blocks;
+        }
+        const parsed = parseMessageContent(content);
         if (parsed.error) return parsed.error;
+        if (attached && attached.images.length) {
+          // The user item names each uploaded image, so the timeline can show it.
+          const first = parsed.images.length - attached.images.length;
+          attached.images.forEach((image, i) => { parsed.images[first + i].name = image.name; });
+        }
         remember(id);
         if (holding) holding.messages.push({ id, parsed, mode });
         else deliver({ id, parsed, mode });
+        for (const note of attached ? attached.notes : []) {
+          translator.notice(note.reason === 'not_image' ? 'info' : 'warning', 'attachment_as_path', note.text,
+            { data: { path: note.path, reason: note.reason } });
+        }
         return null;
       }
       case 'respond': {
@@ -1027,6 +1172,29 @@ export function createCanonicalBridge({
     }
   }
 
+  /**
+   * Claude Code's `initializationResult()` for the live query: its models,
+   * among the rest. Starts the query when none runs (Claude Code starts, and
+   * nothing goes to the model), as `get_usage` does. Rejects while a killed
+   * or closed query is still ending.
+   */
+  function initializationResult() {
+    if (stopping) return Promise.reject(new Error('the sidecar is stopping'));
+    if (holding) return Promise.reject(new Error('Claude Code is restarting'));
+    ensureRunning();
+    const liveQuery = q;
+    if (!liveQuery || typeof liveQuery.initializationResult !== 'function') {
+      return Promise.reject(new Error('this Claude Code does not report its models'));
+    }
+    if (!initInfo || initInfo.query !== liveQuery) {
+      const promise = Promise.resolve().then(() => liveQuery.initializationResult());
+      initInfo = { query: liveQuery, promise };
+      // A failed read is tried again next time.
+      promise.catch(() => { if (initInfo && initInfo.promise === promise) initInfo = null; });
+    }
+    return initInfo.promise;
+  }
+
   /** A command crowd sent that the bridge refused: a notice, so crowd can tell the operator. */
   function commandError(cmd, text) {
     const data = {};
@@ -1063,6 +1231,7 @@ export function createCanonicalBridge({
     shutdown,
     /** The live query is being killed (Force stop): messages wait for its end. */
     holdUntilQueryEnds() { holdUntilEnded(q); },
+    initializationResult,
     get done() { return running; },
     /** The live query, for `setPermissionMode` and `setModel`; null between queries. */
     get query() { return q; },

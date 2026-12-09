@@ -11,13 +11,15 @@
 //
 //   crowd → runner
 //     hello      {protocol, crowd_version, ack_through}   first, on every connection
-//     start      {command_id, options:{cwd, claude, resume?, permission_mode?, model?}}
-//     message    {command_id (a UUID), content:[blocks] | text, mode: start|steer|queue}
+//     start      {command_id, options:{cwd, claude, resume?, permission_mode?, model?, effort?}}
+//     message    {command_id (a UUID), content:[blocks] | text, mode: start|steer|queue,
+//                 attachments?: [{path, name}]}
 //     respond    {command_id, request_id, decision: accept|accept_for_session|decline|cancel,
 //                 feedback?, answers?}
 //     interrupt  {command_id}
 //     force_stop {command_id}
-//     set_options {command_id, options:{permission_mode?, model?}}
+//     set_options {command_id, options:{permission_mode?, model?, effort?}}
+//     options    {command_id}   → result {models, model, effort, permission_mode}
 //     ack        {through}
 //     shutdown   {reason, when: now|idle, command_id?}
 //
@@ -36,7 +38,7 @@
 // retrying after a reconnect) gets the first answer again. A message's id is
 // also its SDK message uuid, so its turn and item ids derive from it.
 
-import { stripInheritedSession } from './bridge.mjs';
+import { EFFORT_LEVELS, modelCatalog, stripInheritedSession } from './bridge.mjs';
 import { CONTRACT_VERSION } from './runtime-events.mjs';
 
 /** The socket protocol's version. crowd refuses a runner outside the range it
@@ -68,6 +70,13 @@ export const DEFAULT_TIMEOUTS = {
   orphanCheck: 10 * 60 * 1000,
   /** How often a working `claude`'s descendants are recorded. */
   descendantPoll: 2_000,
+  /** How long `options` waits for Claude Code to report its models. */
+  initInfo: 20_000,
+};
+
+/** What the composer's pickers call each permission mode, for the notices. */
+const MODE_LABELS = {
+  default: 'Supervised', acceptEdits: 'Auto-accept edits', auto: 'Auto', plan: 'Plan', dontAsk: "Don't ask",
 };
 
 const REMEMBERED_RESULTS = 500;
@@ -80,7 +89,7 @@ const REMEMBERED_RESULTS = 500;
  * There is never a `continue`: it would pick whichever conversation ran last
  * in the worktree, not this session's.
  */
-export function runnerQueryOptions({ cwd, claude, resume, permissionMode, model, env, spawnClaudeCodeProcess }) {
+export function runnerQueryOptions({ cwd, claude, resume, permissionMode, model, effort, env, spawnClaudeCodeProcess }) {
   const childEnv = stripInheritedSession(env);
   const options = {
     cwd,
@@ -92,6 +101,7 @@ export function runnerQueryOptions({ cwd, claude, resume, permissionMode, model,
   if (claude) options.pathToClaudeCodeExecutable = claude;
   if (resume) options.resume = resume;
   if (model) options.model = model;
+  if (effort) options.effort = effort;
   if (spawnClaudeCodeProcess) options.spawnClaudeCodeProcess = spawnClaudeCodeProcess;
   return options;
 }
@@ -137,6 +147,12 @@ export function createRunner(deps) {
   let claude = null;
   let waiters = [];
   let orphanTimer = null;
+  /** Option changes that wait for the running turn to end (crow#1631). */
+  let pendingOptions = null;
+  /** The permission mode crowd was last told of: the start's, then what Claude Code reports. */
+  let reportedMode = null;
+  /** The mode Claude Code reported last (init and status frames). */
+  let seenMode = null;
 
   // The canonical bridge's translator owns the turn: it opens one when Claude
   // Code runs a message (a steer it runs as the next turn included) and
@@ -194,9 +210,9 @@ export function createRunner(deps) {
   }
 
   /** A notice the runner makes, through the translator so it carries the open turn. */
-  function notice(level, code, text) {
-    if (bridge) bridge.translator.notice(level, code, text);
-    else publish(runnerEvent('notice', { level, code, text }));
+  function notice(level, code, text, data) {
+    if (bridge) bridge.translator.notice(level, code, text, data === undefined ? {} : { data });
+    else publish(runnerEvent('notice', data === undefined ? { level, code, text } : { level, code, text, data }));
   }
 
   /** Number, journal, then send one event. */
@@ -234,6 +250,7 @@ export function createRunner(deps) {
         lastTurnEnd = p.status === 'interrupted' ? 'interrupted' : 'idle';
         capInterrupted = false;
         stopPolling();
+        applyPendingOptions();
         break;
       default:
         break;
@@ -245,6 +262,28 @@ export function createRunner(deps) {
     publish(event);
     observe(event);
     wake();
+  }
+
+  /**
+   * Tell crowd when Claude Code reports a permission mode other than the one
+   * crowd last heard of: a model without auto mode moves a session in auto to
+   * default, and accepting a plan leaves plan mode. crowd keeps it as the
+   * session's mode, so the composer's picker shows what is in effect.
+   */
+  function reportMode() {
+    const mode = bridge && bridge.translator.permissionMode;
+    // Only a new report counts: the translator keeps the last one it saw.
+    if (!mode || mode === seenMode) return;
+    seenMode = mode;
+    if (mode === reportedMode) return;
+    modeChanged(mode);
+  }
+
+  function modeChanged(mode) {
+    const was = reportedMode;
+    reportedMode = mode;
+    notice('info', 'permission_mode', `Permission mode is now ${MODE_LABELS[mode] || mode}.`,
+      was ? { permission_mode: mode, previous: was } : { permission_mode: mode });
   }
 
   function maybeExitWhenIdle() {
@@ -329,14 +368,17 @@ export function createRunner(deps) {
     if (o.permission_mode != null && !PERMISSION_MODES.includes(o.permission_mode)) {
       return fail('unknown permission_mode ' + o.permission_mode);
     }
+    if (o.effort != null && !EFFORT_LEVELS.includes(o.effort)) return fail('unknown effort ' + o.effort);
     queryOptions = runnerQueryOptions({
       cwd: o.cwd, claude: o.claude, resume: typeof o.resume === 'string' ? o.resume : null,
-      permissionMode: o.permission_mode, model: typeof o.model === 'string' ? o.model : null,
-      env, spawnClaudeCodeProcess,
+      permissionMode: o.permission_mode, model: typeof o.model === 'string' && o.model ? o.model : null,
+      effort: o.effort || null, env, spawnClaudeCodeProcess,
     });
+    reportedMode = queryOptions.permissionMode;
     bridge = createBridge({
       query, emit: onBridgeEvent, sessionId, options: queryOptions, sdkVersion: versions.sdk || null,
       clock: { now, setTimeout: setTimer, clearTimeout: clearTimer },
+      onPermissionMode: () => reportMode(),
     });
     if (o.resume) sdkSessionId = o.resume;
     log(`started in ${o.cwd} (${queryOptions.permissionMode}${o.resume ? ', resuming ' + o.resume : ''})`);
@@ -356,6 +398,7 @@ export function createRunner(deps) {
       op: 'message', command_id: frame.command_id,
       content: frame.content !== undefined ? frame.content : frame.text,
       mode: frame.mode === undefined ? 'start' : frame.mode,
+      attachments: frame.attachments,
     });
     return problem ? fail(problem) : ok();
   }
@@ -401,24 +444,96 @@ export function createRunner(deps) {
     return ok({ killed: !!rec });
   }
 
+  /**
+   * Change the model, effort or permission mode (crow#1631). The next query
+   * starts with them. The live one gets them now when no turn runs, else
+   * when the running turn ends (`applied: "after_turn"`), so a turn never
+   * changes model or mode halfway.
+   */
   async function setOptions(frame) {
     if (!bridge) return fail('the runner has not been started');
     const o = frame.options && typeof frame.options === 'object' ? frame.options : {};
     if (o.permission_mode != null && !PERMISSION_MODES.includes(o.permission_mode)) {
       return fail('unknown permission_mode ' + o.permission_mode);
     }
+    if (o.effort != null && !EFFORT_LEVELS.includes(o.effort)) return fail('unknown effort ' + o.effort);
+    const change = {};
+    if (o.permission_mode) change.permission_mode = o.permission_mode;
+    if (typeof o.model === 'string' && o.model) change.model = o.model;
+    if (o.effort) change.effort = o.effort;
     // For the next query (after a close or a crash) …
-    if (o.permission_mode) queryOptions.permissionMode = o.permission_mode;
-    if (typeof o.model === 'string' && o.model) queryOptions.model = o.model;
-    // … and for the live one.
-    const q = bridge.query;
+    if (change.permission_mode) queryOptions.permissionMode = change.permission_mode;
+    if (change.model) queryOptions.model = change.model;
+    if (change.effort) queryOptions.effort = change.effort;
+    // … and for the live one, now or once the turn ends. crowd keeps the
+    // mode asked for from here on; it hears again only of another one.
+    if (busy()) {
+      pendingOptions = Object.assign(pendingOptions || {}, change);
+      if (change.permission_mode) reportedMode = change.permission_mode;
+      return ok({ applied: 'after_turn' });
+    }
+    return applyLive(change);
+  }
+
+  /** Apply a change to the live query: model first (it decides the effort levels and auto mode), then effort, then mode. */
+  async function applyLive(change, { report = false } = {}) {
+    const q = bridge && bridge.query;
+    if (!q) return ok({ applied: 'next_query' });
+    let mode = null;
     try {
-      if (q && o.permission_mode && typeof q.setPermissionMode === 'function') await q.setPermissionMode(o.permission_mode);
-      if (q && typeof o.model === 'string' && o.model && typeof q.setModel === 'function') await q.setModel(o.model);
+      if (change.model && typeof q.setModel === 'function') await q.setModel(change.model);
+      if (change.effort && typeof q.applyFlagSettings === 'function') await q.applyFlagSettings({ effortLevel: change.effort });
+      if (change.permission_mode && typeof q.setPermissionMode === 'function') {
+        const answer = await q.setPermissionMode(change.permission_mode);
+        mode = answer && typeof answer.mode === 'string' ? answer.mode : change.permission_mode;
+      }
     } catch (e) {
       return fail('Claude Code refused the change: ' + ((e && e.message) || e));
     }
-    return ok();
+    const result = { applied: 'now' };
+    if (mode) {
+      // What Claude Code says is in effect, which may not be what was asked.
+      result.permission_mode = mode;
+      if (mode !== change.permission_mode) queryOptions.permissionMode = mode;
+      if (report && mode !== change.permission_mode) modeChanged(mode);
+      else reportedMode = mode;
+    }
+    return ok(result);
+  }
+
+  /**
+   * The turn ended: apply what `set_options` held back. crowd already keeps
+   * the mode it asked for, so it hears only of a mode other than that one.
+   */
+  function applyPendingOptions() {
+    if (!pendingOptions) return;
+    const change = pendingOptions;
+    pendingOptions = null;
+    applyLive(change, { report: true }).then((r) => {
+      if (!r.ok) notice('warning', 'options_failed', `The model, effort or permission mode change didn't apply: ${r.error}`);
+    });
+  }
+
+  /** The models Claude Code offers, and the options the next query starts with. */
+  async function options() {
+    if (!bridge) return fail('the runner has not been started');
+    let init;
+    try {
+      init = await new Promise((resolve, reject) => {
+        const timer = setTimer(() => reject(new Error(`no answer in ${Math.round(timeouts.initInfo / 1000)} s`)), timeouts.initInfo);
+        bridge.initializationResult().then(
+          (r) => { clearTimer(timer); resolve(r); },
+          (e) => { clearTimer(timer); reject(e); });
+      });
+    } catch (e) {
+      return fail('Claude Code did not report its models: ' + ((e && e.message) || e));
+    }
+    return ok({
+      models: modelCatalog(init),
+      model: queryOptions.model || (bridge.translator.model || null),
+      effort: queryOptions.effort || null,
+      permission_mode: reportedMode || queryOptions.permissionMode,
+    });
   }
 
   function apply(frame) {
@@ -429,6 +544,7 @@ export function createRunner(deps) {
       case 'interrupt': return interrupt();
       case 'force_stop': return forceStop();
       case 'set_options': return setOptions(frame);
+      case 'options': return options();
       case 'shutdown':
         // `command` starts it once the answer is out: it takes seconds.
         return ok();

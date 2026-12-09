@@ -668,4 +668,10 @@ extension SessionService {
     public func agentRunnerStatusChanged(sessionID: UUID) async {
         await runtimeSwitch.runnerStatusChanged(sessionID: sessionID)
     }
+
+    /// An SDK session's turn ended (crow#1631): its message queue sends the
+    /// next message, or holds after a turn that didn't complete.
+    public func agentTurnEnded(sessionID: UUID, status: String) async {
+        await agentQueue?.turnEnded(sessionID: sessionID, status: status)
+    }
 }

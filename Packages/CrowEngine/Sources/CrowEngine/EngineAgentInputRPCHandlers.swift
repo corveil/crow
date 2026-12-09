@@ -14,6 +14,8 @@ import Foundation
 @MainActor
 func makeEngineAgentInputHandlers(
     inputRouter: AgentInputRouter,
+    // The SDK message queue a Stop holds (crow#1631).
+    queue: AgentMessageQueue? = nil,
     mcpRateLimiter: MCPRateLimiter = .shared
 ) -> [String: CommandRouter.Handler] {
     let router = inputRouter
@@ -24,7 +26,8 @@ func makeEngineAgentInputHandlers(
         },
 
         "interrupt": { @Sendable params in
-            try await interruptTurn(params: params, appState: appState, router: router, limiter: mcpRateLimiter)
+            try await interruptTurn(
+                params: params, appState: appState, router: router, queue: queue, limiter: mcpRateLimiter)
         },
     ]
     return handlers
@@ -51,11 +54,7 @@ let approvalDecisionError = "decision must be one of accept, always (accept-for-
 /// The caller's id for one answer (`command_id`): a UUID, lowercased.
 /// Nil when absent.
 func parseAnswerCommandID(_ params: [String: JSONValue]) throws -> String? {
-    guard let raw = params["command_id"], raw != .null else { return nil }
-    guard let text = raw.stringValue, let id = UUID(uuidString: text) else {
-        throw RPCError.invalidParams("command_id must be a UUID")
-    }
-    return id.uuidString.lowercased()
+    try parseAgentCommandID(params["command_id"])?.uuidString.lowercased()
 }
 
 private func approveRequest(
@@ -348,12 +347,15 @@ func runtimeAnswers(
 // MARK: - interrupt
 
 private func interruptTurn(
-    params: [String: JSONValue], appState: AppState, router: AgentInputRouter, limiter: MCPRateLimiter
+    params: [String: JSONValue], appState: AppState, router: AgentInputRouter, queue: AgentMessageQueue?,
+    limiter: MCPRateLimiter
 ) async throws -> [String: JSONValue] {
     guard let idStr = params["session_id"]?.stringValue, let sessionID = UUID(uuidString: idStr) else {
         throw RPCError.invalidParams("session_id required")
     }
     let force = params["force"]?.boolValue == true
+    // The caller's id for this stop (crow#1631): a repeat is applied once.
+    let commandID = try parseAnswerCommandID(params)
     let origin: MCPWriteOrigin?
     do { origin = try MCPWriteOrigin.from(params: params) } catch {
         throw RPCError.invalidParams(error.localizedDescription)
@@ -374,10 +376,12 @@ private func interruptTurn(
         let outcome: AgentInterruptOutcome
         do {
             outcome = try await router.interrupt(
-                sessionID: sessionID, force: force, origin: origin == nil ? .operatorSend : .mcp)
+                sessionID: sessionID, force: force, origin: origin == nil ? .operatorSend : .mcp, commandID: commandID)
         } catch {
             throw RPCError.applicationError(error.localizedDescription)
         }
+        // Nothing queued starts on its own after a Stop or Force stop.
+        if outcome != .idle { await MainActor.run { queue?.hold(sessionID: sessionID, reason: "stopped") } }
         if let origin {
             EngineMCPGuard.audit(origin, sessionID: sessionID, text: nil, outcome: outcome.rawValue, extra: extra)
         }

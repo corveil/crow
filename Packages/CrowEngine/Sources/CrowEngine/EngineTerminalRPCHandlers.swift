@@ -438,19 +438,39 @@ func makeEngineTerminalHandlers(
                 try sendTarget(
                     sessionID: sessionID, terminalID: requestedTerminal, appState: capturedAppState, router: router)
             }
+            // crow#1631: uploads in the session's artifact folder, by name,
+            // and the caller's id for this send (a repeat is applied once).
+            let attachmentNames = try parseAgentAttachmentNames(params["attachments"])
+            let commandID = try parseAgentCommandID(params["command_id"])
             let terminalID: UUID
             switch target {
             case .runtime:
+                // Queued: crowd's queue for the session holds it, and sends it
+                // as the next turn (crow#1631).
+                if mode == .queue, let queue = await MainActor.run(body: { capturedService.agentQueue }) {
+                    return try await enqueueAgentMessage(
+                        queue: queue, sessionID: sessionID, text: text, attachments: attachmentNames,
+                        id: commandID ?? UUID())
+                }
                 // One user message, in `mode`. Refused while a request is open.
                 let receipt: AgentInputReceipt
                 do {
+                    let files = try AgentAttachments.resolve(sessionID: sessionID, names: attachmentNames)
                     receipt = try await router.deliver(
-                        sessionID: sessionID, text: text, mode: mode, origin: .operatorSend)
+                        sessionID: sessionID, text: text, mode: mode, origin: .operatorSend, commandID: commandID,
+                        attachments: files)
+                } catch let error as AgentAttachments.Problem {
+                    throw RPCError.invalidParams(error.localizedDescription)
                 } catch let error as AgentInputError {
                     throw RPCError.applicationError(error.localizedDescription)
                 }
+                // The operator sent: a queue held by a Stop goes on after it.
+                await MainActor.run { capturedService.agentQueue?.resume(sessionID: sessionID) }
                 return ["sent": .bool(true)].merging(receipt.json) { first, _ in first }
             case .terminal(let id):
+                guard attachmentNames.isEmpty else {
+                    throw RPCError.invalidParams("attachments go to SDK sessions only")
+                }
                 terminalID = id
             }
             // Resolved OFF the MainActor: `resolveCrowBinary` stats and may
