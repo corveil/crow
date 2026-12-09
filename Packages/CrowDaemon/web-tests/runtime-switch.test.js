@@ -6,8 +6,9 @@ const { loadClientSource, WEB } = require('./load-client');
 // crow#1624: switching a work session between the terminal and the SDK runtime
 // from the web. Runs the real client scripts under jsdom against a stubbed rpc:
 //   - the header pill reads Terminal or SDK, shows for Claude Code work
-//     sessions while the SDK runtime flag is on or the session already runs on
-//     the SDK, and never for reviews, Managers or other agents;
+//     sessions and Managers (crow#1634) while the SDK runtime flag is on or the
+//     session already runs on the SDK, and never for reviews, jobs or other
+//     agents;
 //   - a click confirms, then calls set-runtime; the pill is busy meanwhile and
 //     the sessions, header and terminals refresh afterwards;
 //   - a mid-turn refusal offers "Switch anyway", which retries with force;
@@ -128,8 +129,12 @@ const switches = (calls) => calls.filter((c) => c.method === 'set-runtime');
     check('and is marked as the SDK runtime', pill().classList.contains('runtime-sdk'));
     setup({ flag: true, row: work({ kind: 'review' }) });
     check('never on a review session', pill() === null);
-    setup({ flag: true, row: work({ kind: 'manager', agent_kind: 'claude-code' }) });
-    check('never on a Manager', pill() === null);
+    setup({ flag: true, row: work({ kind: 'manager', agent_kind: 'claude-code', worktree_path: null }) });
+    check('a Claude Code Manager reads Terminal while the flag is on (crow#1634)', pillLabel() === 'Terminal');
+    setup({ flag: false, row: work({ kind: 'manager', agent_kind: 'claude-code', agent_runtime: 'sdk', worktree_path: null }) });
+    check('an SDK Manager reads SDK even with the flag off, so it can come back', pillLabel() === 'SDK');
+    setup({ flag: true, row: work({ kind: 'manager', agent_kind: 'codex', worktree_path: null }) });
+    check('never on a Manager running another agent', pill() === null);
     setup({ flag: true, row: work({ kind: 'job' }) });
     check('never on a job', pill() === null);
     setup({ flag: true, row: work({ agent_kind: 'codex' }) });
@@ -254,6 +259,10 @@ const switches = (calls) => calls.filter((c) => c.method === 'set-runtime');
     check('an SDK session offers Switch to terminal runtime',
       labels(work({ agent_runtime: 'sdk' })).includes('Switch to terminal runtime'));
     check('not for a review session', !labels(work({ kind: 'review' })).some((l) => /runtime/.test(l)));
+    check('a Manager offers Switch to SDK runtime (crow#1634)',
+      labels(work({ kind: 'manager', worktree_path: null })).includes('Switch to SDK runtime'));
+    check('the primary Manager too',
+      labels(work({ kind: 'manager', is_primary_manager: true, worktree_path: null, agent_runtime: 'sdk' })).includes('Switch to terminal runtime'));
     T.uiConfig.sdkRuntimeEnabled = false;
     check('flag off: no switch to the SDK', !labels(work()).some((l) => /runtime/.test(l)));
     check('flag off: an SDK session can still come back',

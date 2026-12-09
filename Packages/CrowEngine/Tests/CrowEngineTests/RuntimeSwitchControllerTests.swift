@@ -772,6 +772,85 @@ struct RuntimeSwitchControllerTests {
         #expect(cursor.current.agentRuntime == .terminal)
     }
 
+    // MARK: - Managers (crow#1634)
+
+    /// A Manager's agent pane (not managed: its command is the agent) and a
+    /// Shell tab, under a temp development root.
+    @discardableResult
+    private func addManagerTerminals(_ f: Fixture, panePID: Int32) -> (agent: SessionTerminal, shell: SessionTerminal) {
+        let devRoot = f.root.appendingPathComponent("devroot").path
+        f.service.managerDevRoot = { devRoot }
+        let folder = f.root.appendingPathComponent("manager").path
+        let agent = SessionTerminal(sessionID: f.session.id, name: "Manager 2", cwd: folder, command: "claude")
+        let shell = SessionTerminal(sessionID: f.session.id, name: "Shell", cwd: folder)
+        f.appState.terminals[f.session.id] = [agent, shell]
+        f.appState.terminalReadiness[agent.id] = .agentLaunched
+        f.appState.activeTerminalID[f.session.id] = agent.id
+        f.store.mutate { data in data.terminals = [agent, shell] }
+        f.host.panePIDs[agent.id] = panePID
+        f.host.paneCommands?[agent.id] = "claude"
+        return (agent, shell)
+    }
+
+    @Test func aManagerMovesToTheSDKClosingItsAgentPaneAndKeepingShells() async throws {
+        let f = fixture(runtime: .terminal, kind: .manager)
+        defer { cleanUp(f) }
+        let (agent, shell) = addManagerTerminals(f, panePID: 300)
+        f.world.add(300, exitsAt: 0.3)
+        f.appState.hookState(for: f.session.id).activityState = .done
+
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+
+        #expect(result.changed)
+        #expect(result.conversationID == "conv-1")
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.current.resumeByID)
+        #expect(f.host.destroyed == [agent.id])
+        #expect(f.terminals.map(\.id) == [shell.id])
+        #expect(f.store.data.terminals.map(\.id) == [shell.id])
+        #expect(f.runtime.recorded == ["start"])
+        #expect(f.world.killed.isEmpty)
+    }
+
+    @Test func aBusyManagerIsRefusedWithoutForce() async throws {
+        let f = fixture(runtime: .terminal, kind: .manager)
+        defer { cleanUp(f) }
+        let (agent, _) = addManagerTerminals(f, panePID: 310)
+        f.world.add(310, exitsAt: nil)
+        f.appState.hookState(for: f.session.id).activityState = .working
+        await #expect(throws: RuntimeSwitchError.self) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.host.destroyed.isEmpty)
+        #expect(f.terminals.contains { $0.id == agent.id })
+        #expect(f.runtime.recorded.isEmpty)
+    }
+
+    @Test func aManagerOnAnotherAgentIsRefused() async throws {
+        let f = fixture(runtime: .terminal, kind: .manager, agent: .codex)
+        defer { cleanUp(f) }
+        await #expect(throws: RuntimeSwitchError.notClaude(name: "switchy", agent: "codex")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        #expect(f.current.agentRuntime == .terminal)
+    }
+
+    @Test func theFlagOffReconcilerCoversAClosedSDKManager() async throws {
+        // A completed Manager opens nothing: it just moves (no terminal, no
+        // trust write), as a completed work session does.
+        let f = fixture(runtime: .sdk, kind: .manager)
+        defer { cleanUp(f) }
+        f.service.managerDevRoot = { f.root.appendingPathComponent("devroot").path }
+        if let i = f.appState.sessions.firstIndex(where: { $0.id == f.session.id }) {
+            f.appState.sessions[i].status = .completed
+        }
+        f.host.flag = false
+        await f.service.reconcileSDKRuntimeFlag()
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.terminals.isEmpty)
+    }
+
     @Test func aSessionWithNoConversationOrTranscriptIsRefused() async throws {
         let none = fixture(runtime: .sdk, conversation: nil)
         defer { cleanUp(none) }

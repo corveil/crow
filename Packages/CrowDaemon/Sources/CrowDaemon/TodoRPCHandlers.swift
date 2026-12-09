@@ -145,7 +145,7 @@ func makeTodoHandlers(
         },
         "todo-talk": { params in
             try await mapRPCError {
-                try await talkTodo(params: params, repo: repo, appState: appState)
+                try await talkTodo(params: params, repo: repo, appState: appState, sessionService: sessionService)
             }
         },
     ]
@@ -200,14 +200,21 @@ private func openScratchManager(
                     initialPrompt: brief, workspaceID: workspaceID)
             },
             managerTerminal: { id in await managerTerminal(sessionID: id, appState: appState) },
-            sendLine: { id, line in await sendToManager(sessionID: id, text: line, appState: appState) })
+            sendLine: { id, line in
+                (try? await sendToManager(sessionID: id, text: line, appState: appState, sessionService: service)) ?? false
+            },
+            runtimeSeeded: { id in await service.sdkManagerSeeded(sessionID: id) })
     }
     let config: @Sendable () -> AppConfig = { ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig() }
     if let origin = try daemonMCPOrigin(params) {
+        // A live Manager on the SDK runtime is written to through its input
+        // route (crow#1634).
+        let runtime = await sessionService?.agentRuntime
+        let router = await MainActor.run { runtime.map { AgentInputRouter(appState: appState, runtime: $0) } }
         return try await EngineMCPGuard.dispatchTodo(
             origin: origin, mode: mode, params: params, repo: repo, appState: appState,
             devRoot: devRoot, config: config, limiter: .shared, effects: effects,
-            mcp: ScratchManagerOpen.MCP(caller: origin.caller))
+            mcp: ScratchManagerOpen.MCP(caller: origin.caller, router: router))
     }
     return try await ScratchManagerOpen.open(
         mode: mode, params: params, repo: repo, appState: appState, devRoot: devRoot,
@@ -232,11 +239,24 @@ private func managerTerminal(sessionID: UUID, appState: AppState) async -> Sessi
 /// landed offset and truncated (CROW-1327). Scratch briefs themselves are
 /// never routed through here — fresh Managers take them as argv, live ones
 /// get ``TodoRPC/briefPointer(path:)``.
+///
+/// A Manager on the SDK runtime gets the line as one queued turn with a
+/// command id through its input route instead (crow#1634): no pane to wait
+/// for, no Enter to retry. Throws when the route refuses it.
 private func sendToManager(
     sessionID: UUID,
     text: String,
-    appState: AppState
-) async -> Bool {
+    appState: AppState,
+    sessionService: SessionService?
+) async throws -> Bool {
+    if let sessionService, await sessionService.isSDKManager(sessionID) {
+        do {
+            try await sessionService.deliverToSDKManager(sessionID: sessionID, text: text, origin: .scratch)
+            return true
+        } catch {
+            throw RPCError.applicationError(error.localizedDescription)
+        }
+    }
     guard let terminal = await managerTerminal(sessionID: sessionID, appState: appState) else {
         return false
     }
@@ -307,12 +327,9 @@ private func workTodo(
     guard isSafeIssueURL(url) else {
         throw RPCError.invalidParams("linked ticket url is not a well-formed http(s) URL")
     }
-    try await MainActor.run {
-        guard let managerTerminal = appState.terminals[AppState.managerSessionID]?.first else {
-            throw DaemonRPCError.applicationError("The Manager is still starting — try again in a moment")
-        }
-        TerminalRouter.send(managerTerminal, text: workspaceLaunchCommand(urls: [url], explore: false))
-    }
+    _ = try await sendToPrimaryManager(
+        workspaceLaunchCommand(urls: [url], explore: false), appState: appState,
+        sessionService: sessionService, origin: .scratch)
     item.state = .working
     item.updatedAt = Date()
     repo.save(item)
@@ -322,7 +339,8 @@ private func workTodo(
 private func talkTodo(
     params: [String: JSONValue],
     repo: TodoRepository,
-    appState: AppState
+    appState: AppState,
+    sessionService: SessionService?
 ) async throws -> [String: JSONValue] {
     let item = try requireTodo(id: try TodoRPC.decodeID(params), repo: repo)
     guard let sessionID = item.linkedSessionID else {
@@ -331,8 +349,8 @@ private func talkTodo(
     guard let text = params["text"]?.stringValue, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
         throw RPCError.invalidParams("text is required")
     }
-    let sent = await sendToManager(
-        sessionID: sessionID, text: text, appState: appState)
+    let sent = try await sendToManager(
+        sessionID: sessionID, text: text, appState: appState, sessionService: sessionService)
     guard sent else {
         throw RPCError.applicationError("The linked Manager has no terminal")
     }

@@ -1623,20 +1623,22 @@ import Testing
 }
 
 /// Layer one gates layer two: while the flag is off every kind is a terminal,
-/// whatever `byKind` says, and only `work` can resolve to the SDK in this release.
+/// whatever `byKind` says, and only `work` and `manager` (crow#1634) can
+/// resolve to the SDK in this release.
 @Test func sdkRuntimeResolvesPerKind() {
-    var settings = SDKRuntimeSettings(enabled: false, byKind: ["work": .sdk, "review": .sdk])
+    var settings = SDKRuntimeSettings(enabled: false, byKind: ["work": .sdk, "review": .sdk, "manager": .sdk])
     for kind in SessionKind.allCases { #expect(settings.runtime(for: kind) == .terminal) }
 
     settings.enabled = true
     #expect(settings.runtime(for: .work) == .sdk)
     #expect(settings.runtime(for: .review) == .terminal, "review is not supported yet")
     #expect(settings.runtime(for: .job) == .terminal)
-    #expect(settings.runtime(for: .manager) == .terminal)
+    #expect(settings.runtime(for: .manager) == .sdk)
 
     settings.byKind = [:]
     #expect(settings.runtime(for: .work) == .terminal, "an absent kind is a terminal")
-    #expect(SDKRuntimeSettings.supportedKinds == [.work])
+    #expect(settings.runtime(for: .manager) == .terminal)
+    #expect(SDKRuntimeSettings.supportedKinds == [.work, .manager])
 }
 
 /// A new session's runtime (#1622): an explicit choice wins, an explicit `sdk`
@@ -1653,7 +1655,11 @@ import Testing
     #expect(try off.newSessionRuntime(requested: nil, kind: .work, agent: .claudeCode) == .terminal)
     #expect(try SDKRuntimeSettings(enabled: true).newSessionRuntime(
         requested: nil, kind: .work, agent: .claudeCode) == .terminal)
+    // Managers take `byKind.manager` (crow#1634); this config names only work.
     #expect(try on.newSessionRuntime(requested: nil, kind: .manager, agent: .claudeCode) == .terminal)
+    let managersOn = SDKRuntimeSettings(enabled: true, byKind: ["manager": .sdk])
+    #expect(try managersOn.newSessionRuntime(requested: nil, kind: .manager, agent: .claudeCode) == .sdk)
+    #expect(try managersOn.newSessionRuntime(requested: nil, kind: .manager, agent: codex) == .terminal)
 
     // An explicit terminal always wins, even over an SDK default.
     #expect(try on.newSessionRuntime(requested: .terminal, kind: .work, agent: .claudeCode) == .terminal)
@@ -1667,8 +1673,9 @@ import Testing
     #expect(throws: SDKRuntimeSettings.Refusal.unsupportedAgent(codex)) {
         try on.newSessionRuntime(requested: .sdk, kind: .work, agent: codex)
     }
-    #expect(throws: SDKRuntimeSettings.Refusal.unsupportedKind(.manager)) {
-        try on.newSessionRuntime(requested: .sdk, kind: .manager, agent: .claudeCode)
+    #expect(try on.newSessionRuntime(requested: .sdk, kind: .manager, agent: .claudeCode) == .sdk)
+    #expect(throws: SDKRuntimeSettings.Refusal.unsupportedKind(.review)) {
+        try on.newSessionRuntime(requested: .sdk, kind: .review, agent: .claudeCode)
     }
     // Explicit sdk doesn't need the per-kind default to be sdk.
     #expect(try SDKRuntimeSettings(enabled: true).newSessionRuntime(

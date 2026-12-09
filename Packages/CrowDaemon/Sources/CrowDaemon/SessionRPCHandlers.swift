@@ -73,8 +73,11 @@ func makeSessionHandlers(
             // AppKit-locked and out of scope for M0.
             let kindStr = params["kind"]?.stringValue
             if requestedRuntime == .sdk, let kindStr, let kind = SessionKind(rawValue: kindStr), kind != .work {
-                throw DaemonRPCError.invalidParams(
-                    SDKRuntimeSettings.Refusal.unsupportedKind(kind).localizedDescription)
+                // Managers do run on the SDK (crow#1634), but not from here.
+                throw DaemonRPCError.invalidParams(kind == .manager
+                    ? "new-session creates work sessions only; start a Manager on the SDK runtime with "
+                        + "crow create-manager --runtime sdk."
+                    : SDKRuntimeSettings.Refusal.unsupportedKind(kind).localizedDescription)
             }
             guard kindStr == nil || kindStr == "work" else {
                 throw DaemonRPCError.invalidParams(

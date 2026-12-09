@@ -508,26 +508,28 @@ struct AgentsRPCSupportTests {
         #expect(try AgentsRPC.decodeSDKRuntimeByKind(["sdk_runtime_by_kind": .null]).isEmpty)
     }
 
-    @Test func decodeSDKRuntimeByKindAcceptsWorkForBothRuntimes() throws {
+    @Test func decodeSDKRuntimeByKindAcceptsWorkAndManagerForBothRuntimes() throws {
         for runtime in AgentRuntime.allCases {
             let decoded = try AgentsRPC.decodeSDKRuntimeByKind(
-                ["sdk_runtime_by_kind": .object(["work": .string(runtime.rawValue)])])
-            #expect(decoded == [.work: runtime])
+                ["sdk_runtime_by_kind": .object(["work": .string(runtime.rawValue), "manager": .string(runtime.rawValue)])])
+            #expect(decoded == [.work: runtime, .manager: runtime])
         }
     }
 
-    /// v1 is work-only. Review, job and Manager are real roles, so they get the
-    /// "not in this release" message rather than "not a session role".
-    @Test func decodeSDKRuntimeByKindRejectsEveryRoleButWork() {
-        for role in SessionKind.allCases where role != .work {
+    /// Work sessions and Managers run on the SDK in this release (crow#1634).
+    /// Review and job are real roles, so they get the "not in this release"
+    /// message rather than "not a session role".
+    @Test func decodeSDKRuntimeByKindRejectsEveryRoleButWorkAndManager() {
+        for role in SessionKind.allCases where !SDKRuntimeSettings.supportedKinds.contains(role) {
             do {
                 _ = try AgentsRPC.decodeSDKRuntimeByKind(
                     ["sdk_runtime_by_kind": .object([role.rawValue: .string("sdk")])])
                 Issue.record("\(role.rawValue) should be rejected")
             } catch {
                 let message = String(describing: error)
-                #expect(message.contains("SDK runtime supports work sessions only in this release"))
-                #expect(message.contains(role.rawValue))
+                // `describing` escapes the apostrophe, so match around it.
+                #expect(message.contains("run \(role.rawValue) sessions in this release"))
+                #expect(message.contains("sdk_runtime_by_kind.\(role.rawValue)"))
             }
         }
     }

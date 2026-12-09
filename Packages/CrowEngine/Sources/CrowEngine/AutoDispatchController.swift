@@ -91,15 +91,28 @@ public final class AutoDispatchController {
         public var paneCommands: @MainActor () -> [UUID: String]?
         /// Create an extra Manager seeded with `prompt` as its first message.
         public var createManager: @MainActor (_ name: String, _ prompt: String, _ workspaceID: UUID) -> UUID
+        /// Send a line to a Manager on the SDK runtime as one queued turn,
+        /// under `commandID` (crow#1634). Throws when it can't take it now.
+        /// Nil where crowd runs no SDK runtime.
+        public var deliverToRuntime: (@MainActor (_ sessionID: UUID, _ text: String, _ commandID: UUID) async throws -> Void)?
+        /// How long a held line waits before it is tried again.
+        public var holdRetry: Duration
+        public var sleep: @Sendable (Duration) async -> Void
 
         public init(
             send: @escaping @MainActor (SessionTerminal, String) -> Void,
             paneCommands: @escaping @MainActor () -> [UUID: String]?,
-            createManager: @escaping @MainActor (String, String, UUID) -> UUID
+            createManager: @escaping @MainActor (String, String, UUID) -> UUID,
+            deliverToRuntime: (@MainActor (UUID, String, UUID) async throws -> Void)? = nil,
+            holdRetry: Duration = .seconds(5),
+            sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
         ) {
             self.send = send
             self.paneCommands = paneCommands
             self.createManager = createManager
+            self.deliverToRuntime = deliverToRuntime
+            self.holdRetry = holdRetry
+            self.sleep = sleep
         }
     }
 
@@ -120,6 +133,8 @@ public final class AutoDispatchController {
     private var draining = false
     /// Resumed when a drain finishes; see ``waitUntilDrained()``.
     private var drainWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Lines held for SDK Managers that couldn't take them yet.
+    private var held: [Task<Void, Never>] = []
 
     public init(
         appState: AppState,
@@ -153,6 +168,15 @@ public final class AutoDispatchController {
     func waitUntilDrained() async {
         guard draining else { return }
         await withCheckedContinuation { drainWaiters.append($0) }
+    }
+
+    /// Wait until every held line is delivered or dropped. Tests only.
+    func waitUntilDelivered() async {
+        while !held.isEmpty {
+            let tasks = held
+            held = []
+            for task in tasks { await task.value }
+        }
     }
 
     private func drain() async {
@@ -224,10 +248,7 @@ public final class AutoDispatchController {
             let spareSession = spares[workspaceID]
             let spare = spareSession.map { session in
                 AutoDispatchRouting.Spare(
-                    id: session.id, warmth: warmth(session.id),
-                    agentState: AgentReadiness.state(
-                        AgentStateReport.inputs(for: session, appState: appState, paneCommands: paneCommands),
-                        now: at))
+                    id: session.id, warmth: warmth(session.id), agentState: agentState(session, paneCommands, at))
             }
             switch AutoDispatchRouting.target(primary: primaryWarmth, spare: spare) {
             case .primary:
@@ -250,16 +271,36 @@ public final class AutoDispatchController {
         return out
     }
 
-    /// Type one launch line per request into `sessionID`'s agent pane, as the
-    /// primary always received them.
-    private func sendLines(_ batch: [Request], to sessionID: UUID, target: AutoDispatchRouting.Target) -> Dispatch {
-        let urls = batch.map(\.url)
-        let terminal: SessionTerminal? = sessionID == AppState.managerSessionID
+    /// Whether a Manager is free: from its pane and hooks, or for an SDK
+    /// Manager from the status crowd derives from its runner and events
+    /// (#1621).
+    private func agentState(_ session: Session, _ paneCommands: [UUID: String]?, _ at: Date) -> AgentReadinessState? {
+        if session.agentRuntime == .sdk {
+            return AgentStateReport.runtimeStatus(for: session, appState: appState, now: at).agentState
+        }
+        return AgentReadiness.state(
+            AgentStateReport.inputs(for: session, appState: appState, paneCommands: paneCommands), now: at)
+    }
+
+    private func terminal(for sessionID: UUID) -> SessionTerminal? {
+        sessionID == AppState.managerSessionID
             ? appState.terminals[sessionID]?.first
             : appState.sessions.first { $0.id == sessionID }.flatMap {
                 AgentStateReport.agentTerminal(for: $0, appState: appState)
             }
-        guard let terminal else {
+    }
+
+    /// Type one launch line per request into `sessionID`'s agent pane, as the
+    /// primary always received them. A Manager on the SDK runtime gets each
+    /// line as a queued turn instead, held until it can take it (crow#1634).
+    private func sendLines(_ batch: [Request], to sessionID: UUID, target: AutoDispatchRouting.Target) -> Dispatch {
+        let urls = batch.map(\.url)
+        if io.deliverToRuntime != nil, appState.sessions.first(where: { $0.id == sessionID })?.agentRuntime == .sdk {
+            let lines = batch.map { ($0.url, launchCommand([$0.url], $0.explore)) }
+            held.append(Task { @MainActor [weak self] in await self?.deliverHeld(lines, to: sessionID) })
+            return Dispatch(requests: batch, target: target, sessionID: sessionID)
+        }
+        guard let terminal = terminal(for: sessionID) else {
             for url in urls { CrowLog.automation("crow:auto: Manager terminal not ready; dropped \(url)") }
             return Dispatch(requests: batch, target: target, sessionID: nil)
         }
@@ -267,6 +308,46 @@ public final class AutoDispatchController {
             io.send(terminal, launchCommand([request.url], request.explore))
         }
         return Dispatch(requests: batch, target: target, sessionID: sessionID)
+    }
+
+    /// Send each line to an SDK Manager, one queued turn apiece. A line it
+    /// can't take yet (its runner is starting, an approval is open) is held
+    /// and tried again, under the same command id so it lands once, until it
+    /// is delivered or the Manager is gone. Never dropped for a runner that
+    /// is still starting, as a missing pane's line once was.
+    private func deliverHeld(_ lines: [(url: String, text: String)], to sessionID: UUID) async {
+        for line in lines {
+            var commandID = UUID()
+            var told = false
+            while true {
+                guard let session = appState.sessions.first(where: { $0.id == sessionID }),
+                      session.status != .completed, session.status != .archived else {
+                    CrowLog.automation("crow:auto: Manager \(sessionID.uuidString) is gone; dropped \(line.url)")
+                    return
+                }
+                if session.agentRuntime != .sdk {
+                    // Back on a terminal (a switch, a fallback): typed there.
+                    if let terminal = terminal(for: sessionID) {
+                        io.send(terminal, line.text)
+                        break
+                    }
+                } else if let deliver = io.deliverToRuntime {
+                    do {
+                        try await deliver(sessionID, line.text, commandID)
+                        if told { CrowLog.automation("crow:auto: \(session.name) took the held \(line.url)") }
+                        break
+                    } catch {
+                        if !told {
+                            CrowLog.automation("crow:auto: \(session.name) can't take \(line.url) yet (\(error.localizedDescription)); holding it")
+                            told = true
+                        }
+                        // The runner keeps its answer to a refused id: a retry needs a new one.
+                        if case AgentInputError.runtimeRefused = error { commandID = UUID() }
+                    }
+                }
+                await io.sleep(io.holdRetry)
+            }
+        }
     }
 
     /// The newest live extra Manager named like ``spareName`` and tagged with

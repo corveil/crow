@@ -40,6 +40,16 @@ func makeLifecycleHandlers(
         }
         let requestedAgentKind = params["agent_kind"]?.stringValue
             .flatMap { $0.isEmpty ? nil : AgentKind(rawValue: $0) }
+        // `terminal` or `sdk` (crow#1634). Absent: `sdkRuntime.byKind.manager`.
+        let requestedRuntime: AgentRuntime?
+        switch params["runtime"] {
+        case nil, .null?: requestedRuntime = nil
+        case let value?:
+            guard let raw = value.stringValue, let runtime = AgentRuntime(rawValue: raw) else {
+                throw DaemonRPCError.invalidParams("runtime must be terminal or sdk")
+            }
+            requestedRuntime = runtime
+        }
         // Workspace tag (CROW-1382). Every new extra Manager has one
         // (CROW-1386): explicit `workspace`, else the tagged Manager the
         // request came from (`from_session`), else
@@ -53,12 +63,23 @@ func makeLifecycleHandlers(
                 appState.sessions.first { $0.id == id }?.managerWorkspaceTag?.uuidString
             }
         }
+        let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
         let tag = try await mapRPCError {
-            try ManagerWorkspaceTag.resolve(
-                requested: requestedWorkspace, context: context,
-                config: ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig())
+            try ManagerWorkspaceTag.resolve(requested: requestedWorkspace, context: context, config: config)
         }
-        return await MainActor.run {
+        let created = try await MainActor.run { () throws -> (id: UUID, name: String, sdk: Bool) in
+            // An explicit `sdk` the Manager can't run on is refused before
+            // anything is created, as `new-session` refuses it (crow#1634).
+            if let requestedRuntime {
+                let agentKind = AgentRegistry.shared.registeredKind(requestedAgentKind)
+                    ?? appState.agentKind(for: .manager)
+                do {
+                    _ = try config.sdkRuntime.newSessionRuntime(
+                        requested: requestedRuntime, kind: .manager, agent: agentKind)
+                } catch {
+                    throw DaemonRPCError.applicationError(error.localizedDescription)
+                }
+            }
             // Named at creation, never renamed afterwards: a follow-up
             // `renameSession` would paste `/rename` into the pane before
             // the agent owns stdin and offset the seeded brief (CROW-1237).
@@ -69,24 +90,40 @@ func makeLifecycleHandlers(
             // never pasted (CROW-1327).
             let id = sessionService.createManagerSession(
                 name: name, cwd: devRoot, agentKind: requestedAgentKind,
-                initialPrompt: prompt, workspaceID: tag.workspaceID)
+                initialPrompt: prompt, workspaceID: tag.workspaceID, runtime: requestedRuntime)
+            return (id, name, sessionService.isSDKManager(id))
+        }
+        let id = created.id
+        // An SDK Manager's brief is its first message: `seeded` is whether
+        // the runner acknowledged it (receipt `seed:<session>`), not whether
+        // a pane came up.
+        let launch = created.sdk ? await sessionService.awaitManagerLaunch(sessionID: id) : nil
+        return await MainActor.run {
             let path = TodoRPC.explorePromptPath(sessionID: id)
-            let seeded = ManagerCreation.seeded(
-                promptGiven: prompt != nil,
-                briefWritten: FileManager.default.fileExists(atPath: path),
-                paneUp: appState.terminals[id]?.first != nil)
+            let onSDK = sessionService.isSDKManager(id)
+            let seeded: Bool
+            if onSDK {
+                if case .running(seeded: true)? = launch { seeded = prompt != nil } else { seeded = false }
+            } else {
+                seeded = ManagerCreation.seeded(
+                    promptGiven: prompt != nil,
+                    briefWritten: FileManager.default.fileExists(atPath: path),
+                    paneUp: appState.terminals[id]?.first != nil)
+            }
             var result: [String: JSONValue] = [
                 "session_id": .string(id.uuidString),
-                "name": .string(name),
+                "name": .string(created.name),
                 "workspace_id": .string(tag.workspaceID.uuidString),
                 "workspace_name": .string(tag.workspaceName),
+                "agent_runtime": .string(onSDK ? AgentRuntime.sdk.rawValue : AgentRuntime.terminal.rawValue),
                 "seeded": .bool(seeded),
             ]
             if prompt != nil, !seeded {
-                result["warning"] = .string(
-                    "The Manager launched without its prompt (\(path) was not written or the pane never appeared). "
-                    + "Once it is ready, `crow send` it a line such as \"Read and follow the instructions in <file>\" "
-                    + "(`crow list-terminals --session \(id.uuidString)` gives the terminal).")
+                result["warning"] = .string(onSDK
+                    ? ManagerSDKLaunchOutcome.unseededWarning(launch, sessionID: id)
+                    : "The Manager launched without its prompt (\(path) was not written or the pane never appeared). "
+                        + "Once it is ready, `crow send` it a line such as \"Read and follow the instructions in <file>\" "
+                        + "(`crow list-terminals --session \(id.uuidString)` gives the terminal).")
             }
             return result
         }

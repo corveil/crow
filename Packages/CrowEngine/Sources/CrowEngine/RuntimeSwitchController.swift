@@ -60,7 +60,7 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
         case .flagOff:
             "The SDK runtime is off. Turn it on in Settings → General, or with crow agents set --sdk-runtime true."
         case .notWorkSession(let name, let kind):
-            "Only work sessions switch runtimes in this release; \(name) is a \(kind) session."
+            "Only work sessions and Managers switch runtimes in this release; \(name) is a \(kind) session."
         case .notClaude(let name, let agent):
             "The SDK runtime runs Claude Code only; \(name) uses \(agent)."
         case .sessionClosed(let name, let status):
@@ -227,10 +227,15 @@ final class RuntimeSwitchController {
         return result
     }
 
+    /// Whether a switch runs for the session now.
+    func isSwitching(_ id: UUID) -> Bool { switching.contains(id) }
+
     /// The refusals, in order. Returns the conversation to resume.
     private func checkSwitch(_ session: Session, to target: AgentRuntime) throws -> String {
         if target == .sdk, !ports.sdkRuntimeEnabled() { throw RuntimeSwitchError.flagOff }
-        guard session.kind == .work else {
+        // Managers switch too (crow#1634): they run in their own folder, not
+        // a worktree.
+        guard session.kind == .work || session.isManager else {
             throw RuntimeSwitchError.notWorkSession(name: session.name, kind: session.kind.rawValue)
         }
         guard session.agentKind == .claudeCode else {
@@ -239,13 +244,16 @@ final class RuntimeSwitchController {
         if target == .sdk, session.status == .completed || session.status == .archived {
             throw RuntimeSwitchError.sessionClosed(name: session.name, status: session.status.rawValue)
         }
-        guard let worktree = appState.primaryWorktree(for: session.id) else {
+        let folder = session.isManager
+            ? owner.managerRuntimeCwd(session)
+            : appState.primaryWorktree(for: session.id)?.worktreePath
+        guard let folder else {
             throw RuntimeSwitchError.noWorktree(name: session.name)
         }
         guard let conversation = HarnessConversationID.sanitize(session.harnessConversationID, rejecting: session.id) else {
             throw RuntimeSwitchError.noConversation(name: session.name)
         }
-        guard ports.transcriptExists(conversation, worktree.worktreePath) else {
+        guard ports.transcriptExists(conversation, folder) else {
             throw RuntimeSwitchError.noTranscript(name: session.name, conversationID: conversation)
         }
         return conversation
@@ -343,7 +351,8 @@ final class RuntimeSwitchController {
         case .conversation:
             if session.agentPermissionMode == nil {
                 session.agentPermissionMode = AgentRuntimePermissionMode.initial(
-                    for: session.kind, coderViewAutoPermissionMode: appState.coderViewAutoPermissionMode)
+                    for: session.kind, coderViewAutoPermissionMode: appState.coderViewAutoPermissionMode,
+                    managerAutoPermissionMode: appState.managerAutoPermissionMode)
             }
         case .restore(let mode):
             session.agentPermissionMode = mode
@@ -367,8 +376,11 @@ final class RuntimeSwitchController {
     /// A managed agent terminal for the session, launched by `launchAgent`
     /// once its shell is ready (the restored-terminal path, so the command
     /// carries the env prefix, gateway env and remote-control args). One per
-    /// session: a managed terminal that is already there is kept.
+    /// session: a managed terminal that is already there is kept. A Manager
+    /// gets its own agent terminal, whose command resumes the conversation
+    /// by id (crow#1634).
     private func openManagedTerminal(_ id: UUID) throws -> UUID {
+        if session(id)?.isManager == true { return try owner.manager.openManagerAgentTerminal(sessionID: id) }
         if let existing = appState.terminals(for: id).first(where: \.isManaged) { return existing.id }
         guard let session = session(id), appState.isReadyToLaunchAgent(session),
               let worktree = appState.primaryWorktree(for: id), !worktree.worktreePath.isEmpty else {
@@ -401,9 +413,14 @@ final class RuntimeSwitchController {
         // A failed start puts the session back as it ran: nil means the
         // terminal's own mode logic (the global auto toggle) still applies.
         let modeBefore = session.agentPermissionMode
-        // What runs in the agent panes, read before the windows close.
+        // What runs in the agent panes, read before the windows close. A
+        // Manager's agent pane is the terminal whose command is the agent.
         let watched = try await agentProcesses(session)
-        owner.tearDownManagedAgentTerminals(id, destroy: ports.destroyTerminal)
+        if session.isManager {
+            owner.manager.closeManagerAgentTerminal(id, destroy: ports.destroyTerminal)
+        } else {
+            owner.tearDownManagedAgentTerminals(id, destroy: ports.destroyTerminal)
+        }
         await waitForExit(watched, session: id)
 
         guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else {
@@ -429,6 +446,7 @@ final class RuntimeSwitchController {
             }
             throw RuntimeSwitchError.startFailed(why)
         }
+        if id == AppState.managerSessionID { appState.managerProcessExited = false }
         return RuntimeSwitchResult(sessionID: id, runtime: .sdk, conversationID: conversationID, changed: true)
     }
 
@@ -439,7 +457,7 @@ final class RuntimeSwitchController {
     /// refused before anything is torn down. A managed terminal with no
     /// window has nothing running in it.
     private func agentProcesses(_ session: Session) async throws -> [(pid: Int32, started: UInt64)] {
-        let managed = appState.terminals(for: session.id).filter(\.isManaged)
+        let managed = appState.terminals(for: session.id).filter { $0.isAgentSurface(session: session) }
         guard !managed.isEmpty else { return [] }
         var commands = ports.paneCommands()
         if commands == nil {
@@ -502,10 +520,12 @@ final class RuntimeSwitchController {
     /// The SDK runner's crash-loop fallback (crow#1618). The supervisor has
     /// stopped the runner; this brings the session back in tmux on its own,
     /// resuming the same conversation. A completed or archived session only
-    /// moves runtime: nothing runs it on either.
+    /// moves runtime: nothing runs it on either. A Manager gets its agent
+    /// terminal back, so the primary Manager is never left unusable
+    /// (crow#1634).
     func fallBackToTerminal(sessionID: UUID) {
         guard let session = session(sessionID) else { return }
-        let open = session.kind == .work && !Self.isClosed(session)
+        let open = (session.kind == .work || session.isManager) && !Self.isClosed(session)
         do {
             let terminal = try finishOnTerminal(sessionID, openTerminal: open)
             CrowLog.info("[CrowTelemetry runtime:switch] session=\(sessionID.uuidString) to=terminal reason=fallback "
@@ -603,8 +623,10 @@ final class RuntimeSwitchController {
                 return
             }
         }
-        guard session(id)?.agentRuntime == .sdk else { return }
-        _ = try? finishOnTerminal(id, openTerminal: false)
+        guard let session = session(id), session.agentRuntime == .sdk else { return }
+        // A Manager is always on: it gets its agent terminal, a fresh one
+        // when there is no conversation to resume (crow#1634).
+        _ = try? finishOnTerminal(id, openTerminal: session.isManager && !Self.isClosed(session))
         reportedProblems.remove(id)
     }
 
@@ -664,8 +686,10 @@ extension SessionService {
         await runtimeSwitch.reconcileSDKRuntimeFlag()
     }
 
-    /// A runner's status changed (the flag-off reconciler's retry).
+    /// A runner's status changed: the flag-off reconciler's retry, and the
+    /// SDK primary Manager's exited flag (crow#1634).
     public func agentRunnerStatusChanged(sessionID: UUID) async {
+        manager.sdkRunnerStatusChanged(sessionID)
         await runtimeSwitch.runnerStatusChanged(sessionID: sessionID)
     }
 

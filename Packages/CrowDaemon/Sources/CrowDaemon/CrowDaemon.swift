@@ -549,7 +549,12 @@ public enum CrowDaemon {
         // is in too): a session whose runner died reads `exited` until
         // recovery settles and resumes it.
         // Runtime switches stop and start runners through it (crow#1624).
-        await MainActor.run { sessionService?.agentRuntime = agentRuntimeSupervisor }
+        // An SDK Manager's brief is recorded in the event store's receipts,
+        // and its handoff reads its recent conversation there (crow#1634).
+        await MainActor.run {
+            sessionService?.agentRuntime = agentRuntimeSupervisor
+            sessionService?.agentRecords = agentEventStore?.store
+        }
         Task {
             await agentRuntimeSupervisor.bootstrap()
             await MainActor.run { runtimeStatus.start() }

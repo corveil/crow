@@ -88,7 +88,9 @@ struct AutoDispatchControllerTests {
     /// 1h cache. `snapshots` overrides per session.
     func fixture(
         tokens: Int = 500_000, idleMinutes: Double = 90, defaultWorkspace: Bool = true,
-        extraSnapshots: [UUID: ContextSnapshot] = [:], configure: (AppState) -> Void = { _ in }
+        extraSnapshots: [UUID: ContextSnapshot] = [:],
+        inbox: RuntimeInbox? = nil,
+        configure: (AppState) -> Void = { _ in }
     ) -> Fixture {
         let appState = AppState()
         var primary = Session(id: AppState.managerSessionID, name: "Manager", kind: .manager, agentKind: .claudeCode)
@@ -123,7 +125,10 @@ struct AutoDispatchControllerTests {
                     session.workspaceID = workspaceID
                     appState.sessions.append(session)
                     return session.id
-                }),
+                },
+                deliverToRuntime: inbox.map { box in { @MainActor @Sendable in try box.deliver($0, $1, $2) } },
+                holdRetry: .zero,
+                sleep: { _ in await Task.yield() }),
             snapshotProvider: { sources in
                 var out: [UUID: (ContextSnapshot, SessionContextReport.Located)] = [:]
                 for source in sources { if let snap = frozen[source.sessionID] { out[source.sessionID] = (snap, located) } }
@@ -259,5 +264,143 @@ struct AutoDispatchControllerTests {
         await f.controller.waitUntilDrained()
         #expect(f.recorder.sent.isEmpty)
         #expect(f.recorder.routed.map(\.sessionID) == [nil])
+    }
+
+    // MARK: Managers on the SDK runtime (crow#1634)
+
+    /// What an SDK Manager's input route saw: every attempt, and whether it
+    /// took it.
+    @MainActor
+    final class RuntimeInbox {
+        var attempts: [(session: UUID, text: String, commandID: UUID)] = []
+        /// The errors the next attempts throw, in order; then it takes them.
+        var failures: [Error] = []
+        var taken: [(session: UUID, text: String, commandID: UUID)] = []
+        var onAttempt: (@MainActor () -> Void)?
+
+        func deliver(_ session: UUID, _ text: String, _ commandID: UUID) throws {
+            attempts.append((session, text, commandID))
+            onAttempt?()
+            if !failures.isEmpty { throw failures.removeFirst() }
+            taken.append((session, text, commandID))
+        }
+    }
+
+    private func onSDK(_ appState: AppState) {
+        let i = appState.sessions.firstIndex { $0.id == AppState.managerSessionID }!
+        appState.sessions[i].agentRuntime = .sdk
+        appState.terminals[AppState.managerSessionID] = []
+    }
+
+    @Test func aStartingSDKManagerHoldsTheDispatchUntilItsRunnerTakesIt() async {
+        let inbox = RuntimeInbox()
+        inbox.failures = [
+            AgentInputError.runnerDetached(name: "Manager"),
+            AgentInputError.runnerDetached(name: "Manager"),
+        ]
+        let f = fixture(idleMinutes: 10, inbox: inbox, configure: onSDK)
+        f.controller.enqueue(request(1))
+        await f.controller.waitUntilDrained()
+        await f.controller.waitUntilDelivered()
+
+        // Not dropped: routed to the primary, then held until it took it.
+        #expect(f.recorder.routed.map(\.sessionID) == [AppState.managerSessionID])
+        #expect(inbox.attempts.count == 3)
+        #expect(inbox.taken.map(\.text) == ["/crow-workspace https://github.com/o/r/issues/1\n"])
+        #expect(inbox.taken.map(\.session) == [AppState.managerSessionID])
+        // One message: every retry carries the same command id, so it lands once.
+        #expect(Set(inbox.attempts.map(\.commandID)).count == 1)
+        // Never typed into a terminal.
+        #expect(f.recorder.sent.isEmpty)
+    }
+
+    @Test func eachLineIsItsOwnQueuedTurn() async {
+        let inbox = RuntimeInbox()
+        let f = fixture(idleMinutes: 10, inbox: inbox, configure: onSDK)
+        f.controller.enqueue(request(1))
+        f.controller.enqueue(request(2, explore: true))
+        await f.controller.waitUntilDrained()
+        await f.controller.waitUntilDelivered()
+        #expect(inbox.taken.map(\.text) == [
+            "/crow-workspace https://github.com/o/r/issues/1\n",
+            "/crow-workspace --explore https://github.com/o/r/issues/2\n",
+        ])
+        #expect(Set(inbox.taken.map(\.commandID)).count == 2)
+    }
+
+    @Test func aRefusedLineIsRetriedUnderANewCommandID() async {
+        let inbox = RuntimeInbox()
+        inbox.failures = [AgentInputError.runtimeRefused("the sidecar is stopping")]
+        let f = fixture(idleMinutes: 10, inbox: inbox, configure: onSDK)
+        f.controller.enqueue(request(1))
+        await f.controller.waitUntilDrained()
+        await f.controller.waitUntilDelivered()
+        // The runner keeps its answer to a refused id, so the retry needs another.
+        #expect(inbox.attempts.count == 2)
+        #expect(inbox.attempts[0].commandID != inbox.attempts[1].commandID)
+        #expect(inbox.taken.count == 1)
+    }
+
+    @Test func aHeldLineFollowsAManagerBackToItsTerminal() async {
+        let inbox = RuntimeInbox()
+        inbox.failures = [AgentInputError.runnerDetached(name: "Manager")]
+        var appStateRef: AppState?
+        let f = fixture(idleMinutes: 10, inbox: inbox) { appState in
+            onSDK(appState)
+            appStateRef = appState
+        }
+        let terminal = f.primaryTerminal
+        // While it is held, the Manager goes back to a terminal (a switch or
+        // the crash fallback): the line is typed there instead.
+        inbox.onAttempt = {
+            guard let appState = appStateRef else { return }
+            let i = appState.sessions.firstIndex { $0.id == AppState.managerSessionID }!
+            appState.sessions[i].agentRuntime = .terminal
+            appState.terminals[AppState.managerSessionID] = [terminal]
+        }
+        f.controller.enqueue(request(1))
+        await f.controller.waitUntilDrained()
+        await f.controller.waitUntilDelivered()
+        #expect(inbox.taken.isEmpty)
+        #expect(f.recorder.sent.map(\.0) == [terminal.id])
+        #expect(f.recorder.sent.map(\.1) == ["/crow-workspace https://github.com/o/r/issues/1\n"])
+    }
+
+    @Test func aHeldLineIsDroppedOnlyOnceTheManagerIsGone() async {
+        let inbox = RuntimeInbox()
+        inbox.failures = [AgentInputError.runnerDetached(name: "Manager")]
+        var appStateRef: AppState?
+        let f = fixture(idleMinutes: 10, inbox: inbox) { appState in
+            onSDK(appState)
+            appStateRef = appState
+        }
+        inbox.onAttempt = { appStateRef?.sessions.removeAll { $0.id == AppState.managerSessionID } }
+        f.controller.enqueue(request(1))
+        await f.controller.waitUntilDrained()
+        await f.controller.waitUntilDelivered()
+        #expect(inbox.attempts.count == 1)
+        #expect(inbox.taken.isEmpty)
+        #expect(f.recorder.sent.isEmpty)
+    }
+
+    @Test func anIdleSDKSpareIsFreeByItsRuntimeState() async {
+        // The "Manager free" check reads an SDK spare's runtime state
+        // (crow#1621), not a pane it doesn't have.
+        let inbox = RuntimeInbox()
+        var spareID: UUID?
+        let f = fixture(inbox: inbox) { appState in
+            var spare = Session(name: "auto-dispatch", kind: .manager, agentKind: .claudeCode, agentRuntime: .sdk)
+            spare.workspaceID = corveil.id
+            appState.sessions.append(spare)
+            appState.hookState(for: spare.id).runtimeStatus = RuntimeSessionStatus(
+                runner: .live, activity: .idle, agentState: .idle)
+            spareID = spare.id
+        }
+        f.controller.enqueue(request(1))
+        await f.controller.waitUntilDrained()
+        await f.controller.waitUntilDelivered()
+        #expect(f.recorder.created.isEmpty)
+        #expect(f.recorder.routed.first?.target == .spare(spareID!))
+        #expect(inbox.taken.map(\.session) == [spareID!])
     }
 }

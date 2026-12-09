@@ -26,9 +26,9 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
 
     /// Session kinds that may run on the SDK in this release. `agents-set`
     /// rejects the others, and ``runtime(for:)`` resolves them to `.terminal`
-    /// even when a hand-edited config names them. Review, job and Manager
-    /// sessions are added by #1633, #1634 and #1635.
-    public static let supportedKinds: Set<SessionKind> = [.work]
+    /// even when a hand-edited config names them. Managers joined in #1634;
+    /// review and job sessions are added by #1633 and #1635.
+    public static let supportedKinds: Set<SessionKind> = [.work, .manager]
 
     public init(enabled: Bool = false, byKind: [String: AgentRuntime] = [:], continueAfterRestart: Bool = true) {
         self.enabled = enabled
@@ -55,7 +55,7 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
             case .flagOff:
                 "The SDK runtime is off: crow agents set --sdk-runtime true"
             case .unsupportedKind(let kind):
-                "The SDK runtime runs work sessions only in this release, not \(kind.rawValue) sessions."
+                "The SDK runtime doesn't run \(kind.rawValue) sessions in this release."
             case .unsupportedAgent(let agent):
                 "The SDK runtime runs Claude Code only; this session's agent is \(agent.rawValue)."
             }

@@ -13,14 +13,17 @@ extension SessionService {
     /// the gateway's headers from that file (they never enter the runner's
     /// environment, `AgentRuntimeEnvironment`).
     ///
-    /// Returns the worktree path, or nil when the session has none.
+    /// Returns the worktree path, or nil when the session has none. A
+    /// Manager has no worktree: it gets the folder and the writes its
+    /// terminal launch would (crow#1634).
     ///
     /// ⚠️ Resolves the gateway with `workspaceGatewayResolved`, which runs
     /// `op read` per header, as the terminal launch does. Launch path only.
     @discardableResult
     public func prepareAgentRuntimeLaunch(sessionID: UUID) -> String? {
-        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
-              let worktree = appState.primaryWorktree(for: sessionID) else { return nil }
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }) else { return nil }
+        if session.isManager { return prepareManagerRuntimeLaunch(session) }
+        guard let worktree = appState.primaryWorktree(for: sessionID) else { return nil }
         let path = worktree.worktreePath
         let crowPath = ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
         AgentLaunchController.prepareWorktreeForAgentLaunch(
@@ -38,5 +41,49 @@ extension SessionService {
             dirPath: path, resolved: workspaceGatewayResolved(for: sessionID),
             toolEnvScriptPath: toolEnvScriptPath)
         return path
+    }
+
+    /// The folder an SDK Manager runs in: the one its terminal would. The
+    /// primary Manager runs at the development root; an extra Manager in its
+    /// identity folder under `.crow/managers/` (ADR 0028), so its conversation
+    /// and hook config are its own. A Manager whose agent pane is still open
+    /// (one switching over) keeps that pane's folder, moved out of a shared
+    /// development root the way `handoffExtraManager` moves it.
+    func managerRuntimeCwd(_ session: Session) -> String? {
+        let devRoot = managerDevRoot()
+        let pane = appState.terminals(for: session.id).first { $0.isAgentSurface(session: session) }
+        guard let requested = pane?.cwd ?? devRoot else { return nil }
+        if session.id == AppState.managerSessionID { return requested }
+        return ManagerIdentity.resolvedCwd(
+            requested: requested, sessionID: session.id, isPrimary: false, devRoot: devRoot)
+    }
+
+    /// An SDK Manager's launch: the hook config, folder trust and gateway env
+    /// its terminal launch writes (`SessionSurfaceController.prepareManagerLaunch`),
+    /// in its own folder. Returns that folder.
+    private func prepareManagerRuntimeLaunch(_ session: Session) -> String? {
+        guard let cwd = managerRuntimeCwd(session) else { return nil }
+        if session.id != AppState.managerSessionID, let root = managerDevRoot(),
+           cwd == ManagerIdentity.directory(devRoot: root, sessionID: session.id) {
+            ManagerIdentity.prepareDirectory(at: cwd, orchestrationRoot: root)
+        }
+        if let preparer = managerLaunchPreparer {
+            preparer(session, cwd)
+        } else {
+            surfaces.prepareManagerLaunch(session, cwd: cwd)
+        }
+        return cwd
+    }
+
+    /// The folders an SDK session's agent may use besides its own: an extra
+    /// Manager's development root, which its terminal passes as `--add-dir`
+    /// (`ManagerIdentity.additionalDirectory`). Nothing else, ever: no
+    /// blanket list (ADR 0004).
+    public func agentRuntimeAdditionalDirectories(sessionID: UUID) -> [String] {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }), session.isManager,
+              let cwd = managerRuntimeCwd(session),
+              let extra = ManagerIdentity.additionalDirectory(for: session, cwd: cwd, devRoot: managerDevRoot())
+        else { return [] }
+        return [extra]
     }
 }
