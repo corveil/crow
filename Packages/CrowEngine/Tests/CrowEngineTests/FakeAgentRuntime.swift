@@ -48,13 +48,19 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     /// The next `count` sends throw.
     func refuseNextSends(_ count: Int) { locked { _sendRefusals = count } }
 
-    /// A connected runner, its turn and its open requests.
+    /// A connected runner, its turn and its open requests. A usage limit it
+    /// reported stays, as the supervisor's slot keeps it.
     func attach(_ session: UUID, turn: String = "idle", pending: [String] = []) {
         locked {
             infos[session] = AgentRunnerInfo(
                 state: .running, pid: 4242, runnerID: "runner-1", connected: true, protocolVersion: 1,
-                turnState: turn, pendingRequests: pending)
+                turnState: turn, pendingRequests: pending, usageLimit: infos[session]?.usageLimit)
         }
+    }
+
+    /// The usage limit the runner reports, or none.
+    func limit(_ session: UUID, _ limit: AgentUsageLimit?) {
+        locked { infos[session]?.usageLimit = limit }
     }
 
     /// No runner connected: reconnecting, or none at all.
@@ -125,6 +131,13 @@ final class FakeRequestSource: AgentRuntimeRequestSource, @unchecked Sendable {
 }
 
 enum RuntimeFixtures {
+    /// A limit the runner reported, resetting in an hour unless told otherwise.
+    static func limit(
+        since: Date = Date(), resetsAt: Date? = Date().addingTimeInterval(3600)
+    ) -> AgentUsageLimit {
+        AgentUsageLimit(detectedAt: since, resetsAt: resetsAt, message: "Usage limit reached.", source: .runtime)
+    }
+
     static func approval(
         _ id: String = "request:claude:toolu_bash", kind: AgentRequestKind = .command,
         offered: [AgentRequestDecision]? = [.accept, .acceptForSession, .decline, .cancel],

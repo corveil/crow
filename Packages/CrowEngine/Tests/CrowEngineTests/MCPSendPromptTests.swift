@@ -337,13 +337,17 @@ extension MCPSendPromptTests {
         #expect(f.pane.received.isEmpty)
     }
 
-    @Test("An SDK session is refused while its runner is detached or a request is pending")
+    @Test("An SDK session is refused while its runner is detached, a request is pending, or it is at its usage limit")
     func sdkRefusals() async throws {
         let f = try runtimeFixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
         await expectSDKRefused(f, containing: "runner isn't attached")
         f.runtime.attach(f.session.id, turn: "running", pending: ["request:claude:toolu_1"])
         await expectSDKRefused(f, containing: "approve_request")
+        // The runner's usage limit: the turn the text starts would fail.
+        f.runtime.attach(f.session.id, turn: "idle")
+        f.runtime.limit(f.session.id, RuntimeFixtures.limit())
+        await expectSDKRefused(f, containing: "usage limit")
     }
 
     @Test("An SDK session keeps the other guards: blocked and closed sessions are refused")

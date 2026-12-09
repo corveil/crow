@@ -124,11 +124,20 @@ public struct AgentRunnerInfo: Sendable, Equatable {
     /// `not_started`, `idle`, `running` or `interrupted`, from its last welcome.
     public var turnState: String?
     public var pendingRequests: [String]
+    /// The usage limit the runner last reported (crow#1623): set by its
+    /// usage-limit notice or a turn that failed at the limit, cleared by a
+    /// turn that completes or a rate-limit update with nothing rejected. Read
+    /// it through ``usageLimitInForce(at:)``, which also ends it at its reset.
+    public var usageLimit: AgentUsageLimit?
+
+    /// How long a limit the runtime gave no reset time for holds Crow's
+    /// prompts: a bare rate limit may lift on its own.
+    public static let limitWithoutReset: TimeInterval = 15 * 60
 
     public init(
         state: AgentRunnerState, pid: Int32? = nil, runnerID: String? = nil, connected: Bool = false,
         protocolVersion: Int? = nil, versions: [String: String] = [:], turnState: String? = nil,
-        pendingRequests: [String] = []
+        pendingRequests: [String] = [], usageLimit: AgentUsageLimit? = nil
     ) {
         self.state = state
         self.pid = pid
@@ -138,6 +147,15 @@ public struct AgentRunnerInfo: Sendable, Equatable {
         self.versions = versions
         self.turnState = turnState
         self.pendingRequests = pendingRequests
+        self.usageLimit = usageLimit
+    }
+
+    /// The runner's usage limit while it lasts: until its reset time, or for
+    /// ``limitWithoutReset`` when the runtime gave none.
+    public func usageLimitInForce(at now: Date) -> AgentUsageLimit? {
+        guard let usageLimit else { return nil }
+        if let resetsAt = usageLimit.resetsAt { return now < resetsAt ? usageLimit : nil }
+        return now.timeIntervalSince(usageLimit.detectedAt) < Self.limitWithoutReset ? usageLimit : nil
     }
 
     public static let stopped = AgentRunnerInfo(state: .stopped)
@@ -152,6 +170,7 @@ public struct AgentRunnerInfo: Sendable, Equatable {
             "versions": versions.isEmpty ? .null : .object(versions.mapValues { .string($0) }),
             "turn_state": turnState.map { .string($0) } ?? .null,
             "pending_requests": .array(pendingRequests.map { .string($0) }),
+            "usage_limit": AgentStateReport.usageLimitJSON(usageLimitInForce(at: Date())),
         ])
     }
 

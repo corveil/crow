@@ -114,6 +114,9 @@ public final class AutoRespondCoordinator {
         /// SDK sessions: the agent waits on an approval or question. Released
         /// once it is answered.
         case requestPending
+        /// SDK sessions: nothing holds the session, but Crow's earlier
+        /// prompts to it go first. Sent as soon as the one ahead is taken.
+        case queuedBehind
 
         init(_ hold: AgentInputHold) {
             switch hold {
@@ -124,7 +127,7 @@ public final class AutoRespondCoordinator {
         }
 
         /// Held for an SDK session's runtime rather than a terminal's pane.
-        var isRuntimeOnly: Bool { self == .runnerDetached || self == .requestPending }
+        var isRuntimeOnly: Bool { self == .runnerDetached || self == .requestPending || self == .queuedBehind }
 
         var why: String {
             switch self {
@@ -132,6 +135,7 @@ public final class AutoRespondCoordinator {
             case .agentExited: "its agent isn't running (pane at a shell)"
             case .runnerDetached: "its SDK runner isn't attached"
             case .requestPending: "its agent waits on an approval or question"
+            case .queuedBehind: "Crow's earlier messages to its agent go first"
             }
         }
     }
@@ -342,7 +346,9 @@ public final class AutoRespondCoordinator {
                     reReviewHeadSha: headSha?.isEmpty == false ? headSha : nil),
                 sessionID: sessionID, origin: .quickAction)
             switch held {
-            case nil: return .sent
+            // Behind Crow's earlier prompts with nothing holding the session:
+            // it goes as soon as the one ahead is taken, like a direct send.
+            case nil, .queuedBehind?: return .sent
             case .usageLimit?: return .heldForUsageLimit
             case .agentExited?: return .heldForAgentExited
             case .runnerDetached?: return .heldForRunner
@@ -595,7 +601,8 @@ public final class AutoRespondCoordinator {
         }
         if inFlight[sessionID] != nil || held[sessionID]?.isEmpty == false {
             // Older prompts go first: queue behind them, and let the next go.
-            prompt.reason = held[sessionID]?.first?.reason ?? inFlight[sessionID]?.prompt.reason ?? .runnerDetached
+            // Nothing holds the session, so this one only waits its turn.
+            prompt.reason = .queuedBehind
             self.hold(prompt, sessionID: sessionID)
             releaseNextHeld(sessionID: sessionID, now: now)
             return inFlight[sessionID]?.prompt.key == prompt.key ? nil : prompt.reason

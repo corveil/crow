@@ -149,7 +149,8 @@ public struct Interrupt: ParsableCommand {
             "stopped". If it still runs, it says so and exits non-zero: use --force, which \
             kills the agent's process group at once (the runner stays, and the next message \
             starts it again). Interrupting a session with no turn running does nothing and \
-            exits 0.
+            exits 0. --force kills the agent whenever a runner is attached, turn or no \
+            turn: it is the way out when the agent is stuck whatever state it reports.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Flag(name: .long, help: "Kill the agent's process group now instead of asking it to stop")

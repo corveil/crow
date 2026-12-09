@@ -178,7 +178,7 @@ public enum AgentStateReport {
 
     /// `usage_limit` (CROW-1541): null unless the agent stopped at its usage
     /// limit. `resets_at` is null when Crow couldn't read a reset time.
-    public static func usageLimitJSON(_ limit: AgentUsageLimit?) -> JSONValue {
+    public nonisolated static func usageLimitJSON(_ limit: AgentUsageLimit?) -> JSONValue {
         guard let limit else { return .null }
         let fmt = ISO8601DateFormatter()
         return .object([

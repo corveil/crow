@@ -72,6 +72,7 @@ private func approveRequest(
                 // Counts against the rate limit first, refused or not.
                 session = try EngineMCPGuard.admit(
                     origin: origin, scope: .sessionsPrompt, sessionID: sessionID, appState: appState, limiter: limiter)
+                try EngineMCPGuard.refuseClosedOrPrimary(session, tool: "approve_request")
                 if decision == .acceptForSession {
                     throw EngineMCPGuard.Refusal(message:
                         "approve_request can't allow a tool for the rest of the session: widening the agent's "
@@ -90,14 +91,15 @@ private func approveRequest(
             }
             if origin != nil {
                 try EngineMCPGuard.runtimeRefusal(
-                    session: session, router: router, tool: "approve_request", allowPending: true)
+                    session: session, router: router, tool: "approve_request", answering: true)
             }
         }
         let pending: [AgentRuntimeRequest]
         do { pending = try await router.pendingRequests(sessionID: sessionID) } catch {
             throw RPCError.applicationError(error.localizedDescription)
         }
-        let request = try pickApproval(pending, requestID: requestID)
+        let held = await MainActor.run { router.runnerInfo(sessionID).pendingRequests }
+        let request = try pickApproval(pending, requestID: requestID, runnerHeld: held)
         extra.append(("request", request.requestID))
         if let refusal = await MainActor.run(body: { router.answerRefusal(request, sessionID: sessionID) }) {
             throw RPCError.applicationError(refusal)
@@ -134,11 +136,27 @@ private func approveRequest(
 
 /// The approval `approve` answers: the one named, or the session's only open
 /// approval.
-func pickApproval(_ pending: [AgentRuntimeRequest], requestID: String?) throws -> AgentRuntimeRequest {
+/// What to say when the runner holds requests the event store hasn't
+/// recorded: Crow can't answer a request it has no details for, but the
+/// operator can still stop the turn. Empty when every request the runner
+/// holds is recorded.
+func unrecordedRequestsNote(_ pending: [AgentRuntimeRequest], runnerHeld: [String]) -> String {
+    let recorded = Set(pending.map(\.requestID))
+    let unrecorded = runnerHeld.filter { !recorded.contains($0) }
+    guard !unrecorded.isEmpty else { return "" }
+    return " The runner is waiting on \(unrecorded.joined(separator: ", ")), whose details haven't reached "
+        + "Crow's event store, so Crow can't answer it. Stop the turn with crow interrupt instead."
+}
+
+func pickApproval(
+    _ pending: [AgentRuntimeRequest], requestID: String?, runnerHeld: [String] = []
+) throws -> AgentRuntimeRequest {
+    let note = unrecordedRequestsNote(pending, runnerHeld: runnerHeld)
     if let requestID {
         guard let request = pending.first(where: { $0.requestID == requestID }) else {
             throw RPCError.applicationError(
-                "Request \(requestID) isn't pending in this session: it was answered, or it ended with its turn.")
+                "Request \(requestID) isn't pending in this session: it was answered, or it ended with its turn."
+                    + note)
         }
         guard request.kind.isApproval else {
             throw RPCError.applicationError(
@@ -149,7 +167,7 @@ func pickApproval(_ pending: [AgentRuntimeRequest], requestID: String?) throws -
     let approvals = pending.filter { $0.kind.isApproval }
     switch approvals.count {
     case 0:
-        throw RPCError.applicationError("The session has no open approval.")
+        throw RPCError.applicationError("The session has no open approval." + note)
     case 1:
         return approvals[0]
     default:
@@ -175,15 +193,16 @@ func answerRuntimeQuestion(
                 let session = try EngineMCPGuard.admit(
                     origin: origin, scope: .sessionsPrompt, sessionID: sessionID, appState: appState, limiter: limiter)
                 try EngineMCPGuard.runtimeRefusal(
-                    session: session, router: router, tool: "answer_question", allowPending: true)
+                    session: session, router: router, tool: "answer_question", answering: true)
             }
         }
         let pending: [AgentRuntimeRequest]
         do { pending = try await router.pendingRequests(sessionID: sessionID) } catch {
             throw RPCError.applicationError(error.localizedDescription)
         }
+        let held = await MainActor.run { router.runnerInfo(sessionID).pendingRequests }
         let request = try pickQuestion(
-            pending, requestID: requestID ?? toolID.map { AgentRuntimeID.request(toolUseID: $0) })
+            pending, requestID: requestID ?? toolID.map { AgentRuntimeID.request(toolUseID: $0) }, runnerHeld: held)
         if let refusal = await MainActor.run(body: { router.answerRefusal(request, sessionID: sessionID) }) {
             throw RPCError.applicationError(refusal)
         }
@@ -221,9 +240,15 @@ func answerRuntimeQuestion(
 
 /// The question `answer-question` answers: the one named, or the session's
 /// only open question.
-func pickQuestion(_ pending: [AgentRuntimeRequest], requestID: String?) throws -> AgentRuntimeRequest {
+func pickQuestion(
+    _ pending: [AgentRuntimeRequest], requestID: String?, runnerHeld: [String] = []
+) throws -> AgentRuntimeRequest {
+    let note = unrecordedRequestsNote(pending, runnerHeld: runnerHeld)
     if let requestID {
         guard let request = pending.first(where: { $0.requestID == requestID }) else {
+            if !note.isEmpty {
+                throw RPCError.applicationError("Request \(requestID) isn't recorded in this session." + note)
+            }
             throw RPCError.applicationError(
                 "Request \(requestID) isn't pending in this session: it was answered, or it ended with its turn. "
                     + "Answer with crow send instead.")
@@ -237,7 +262,7 @@ func pickQuestion(_ pending: [AgentRuntimeRequest], requestID: String?) throws -
     let questions = pending.filter { !$0.kind.isApproval }
     switch questions.count {
     case 0:
-        throw RPCError.applicationError("The session has no open question.")
+        throw RPCError.applicationError("The session has no open question." + note)
     case 1:
         return questions[0]
     default:
@@ -291,8 +316,9 @@ private func interruptTurn(
     do {
         try await MainActor.run {
             if let origin {
-                _ = try EngineMCPGuard.admit(
+                let session = try EngineMCPGuard.admit(
                     origin: origin, scope: .sessionsPrompt, sessionID: sessionID, appState: appState, limiter: limiter)
+                try EngineMCPGuard.refuseClosedOrPrimary(session, tool: "interrupt_session")
                 if force {
                     throw EngineMCPGuard.Refusal(message:
                         "interrupt_session has no force stop: killing the agent's process stays with the operator.")

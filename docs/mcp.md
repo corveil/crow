@@ -293,9 +293,11 @@ it never treats the text as an agent launch, so no hook config is written and no
 On an SDK session (`agent_runtime: sdk`, crow#1623) there is no pane: the marked text
 goes to the session's runner as one message that steers the running turn, and no Enter
 is pressed. The agent-in-pane check becomes a runner check: it refuses while the
-runner isn't attached, and while the agent waits on an approval or a question (answer
-it with `approve_request` or `answer_question`). `agent_state` comes from the runner's
-turn when Crow has no derived state yet. Every other refusal is the same.
+runner isn't attached, while the agent waits on an approval or a question (answer
+it with `approve_request` or `answer_question`), and while the runner reports a usage
+limit (`agent_runner.usage_limit` on `get_session`, until its reset). `agent_state`
+comes from the runner's turn when Crow has no derived state yet. Every other refusal is
+the same.
 
 ### `answer_question`
 
@@ -336,9 +338,10 @@ the operator's `crow send` as the way out.
 It answers a command, edit or tool approval an SDK session's agent is waiting on, and
 returns `{session_id, request_id, decision}`. "Always allow" (`accept-for-session`)
 is not offered over MCP: it widens what the agent may do for the rest of the session,
-so it stays with the operator (`crow approve`). It refuses a terminal session (its
-agent asks in its own terminal), a question (use `answer_question`), a request that
-isn't pending or isn't live, a blocked session, and a detached runner.
+so it stays with the operator (`crow approve`). Like `send_prompt`, it refuses the
+primary Manager and a `completed` or `archived` session. It also refuses a terminal
+session (its agent asks in its own terminal), a question (use `answer_question`), a
+request that isn't pending or isn't live, a blocked session, and a detached runner.
 
 ### `interrupt_session`
 
@@ -349,7 +352,9 @@ isn't pending or isn't live, a blocked session, and a detached runner.
 It asks the session's runner to stop the running turn and returns `{session_id,
 outcome, interrupted}`; `outcome` is `interrupt_requested`, or `idle` when no turn
 was running. There is no force stop over MCP: killing the runner's agent stays with the
-operator (`crow interrupt --force`). It refuses a terminal session and a blocked one.
+operator (`crow interrupt --force`). Like `send_prompt`, it refuses the primary
+Manager and a `completed` or `archived` session; it also refuses a terminal session and
+a blocked one.
 
 ### The guards
 

@@ -108,9 +108,10 @@ extension AutoRespondCoordinator {
             return false
         case .runtime:
             let notice = ManualMergePolicy.agentNotice(prNumber: prNumber, prURL: prURL, branch: branch)
-            return sendOrHoldForRuntime(
+            let held = sendOrHoldForRuntime(
                 HeldPrompt(key: "mergeNotice|\(prURL)", text: notice, heldAt: Date()),
-                sessionID: sessionID, origin: .mergeNotice) == nil
+                sessionID: sessionID, origin: .mergeNotice)
+            return held == nil || held == .queuedBehind
         case .terminal(let managed):
             terminal = managed
         }

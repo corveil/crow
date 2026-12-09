@@ -186,21 +186,41 @@ public enum EngineMCPGuard {
         }
     }
 
+    /// `approve_request` and `interrupt_session` keep `send_prompt`'s session
+    /// rules (crow#1623): never the primary Manager, which the operator,
+    /// work-on-issue and auto-respond all drive (ADR 0019, 3e), and never a
+    /// completed or archived session.
+    static func refuseClosedOrPrimary(_ session: Session, tool: String) throws {
+        if session.id == AppState.managerSessionID {
+            throw Refusal(message: "\(tool) can't target the primary Manager.")
+        }
+        if session.status == .completed || session.status == .archived {
+            throw Refusal(message: "The session is \(session.status.rawValue); \(tool) reaches only open sessions.")
+        }
+    }
+
     /// Why an MCP write can't reach this SDK session's agent now: no runner is
-    /// attached, or (unless `allowPending`) it waits on an approval or a
-    /// question, which the operator or `answer_question` / `approve_request`
-    /// answer first.
+    /// attached, or, for a new message (`answering` false), it waits on an
+    /// approval or a question, which the operator or `answer_question` /
+    /// `approve_request` answer first, or it is at its usage limit.
     static func runtimeRefusal(
-        session: Session, router: AgentInputRouter, tool: String, allowPending: Bool = false
+        session: Session, router: AgentInputRouter, tool: String, answering: Bool = false
     ) throws {
         guard router.runnerAttached(session.id) else {
             throw Refusal(message:
                 "\(tool) can't reach session \(session.name): its SDK runner isn't attached. Try again once it is running.")
         }
-        if !allowPending, !router.runnerInfo(session.id).pendingRequests.isEmpty {
+        if !answering, !router.runnerInfo(session.id).pendingRequests.isEmpty {
             throw Refusal(message:
                 "The agent is waiting on an approval or a question. Answer the question with answer_question, "
                     + "the approval with approve_request, or let the operator answer it in Crow.")
+        }
+        // The same refusal a terminal session's usage limit gets: the turn the
+        // text starts would fail at the limit (crow#1623).
+        if !answering, router.runtimeUsageLimit(sessionID: session.id) != nil {
+            throw Refusal(message:
+                "The agent is at its usage limit; text sent now would be lost. "
+                    + "Try again after it resets (see agent_runner.usage_limit on get_session).")
         }
     }
 

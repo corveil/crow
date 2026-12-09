@@ -112,7 +112,8 @@ public enum AgentInputError: Error, LocalizedError, Equatable {
         case .requestPending(let name, let ids):
             "Session \(name)'s agent is waiting on "
                 + (ids.count == 1 ? "request \(ids[0])" : "requests \(ids.joined(separator: ", "))")
-                + ". Answer it first: crow approve for an approval, crow answer-question for a question."
+                + ". Answer it first: crow approve for an approval, crow answer-question for a question, "
+                + "or stop the turn with crow interrupt."
         case .emptyMessage:
             "There is nothing to send: the message is empty."
         case .requestsUnavailable:
@@ -186,19 +187,22 @@ public final class AgentInputRouter {
     public let requests: (any AgentRuntimeRequestSource)?
     public let terminal: TerminalIO
     private let newCommandID: @Sendable () -> UUID
+    private let now: @Sendable () -> Date
 
     public init(
         appState: AppState,
         runtime: (any AgentRuntimeControl)?,
         requests: (any AgentRuntimeRequestSource)? = nil,
         terminal: TerminalIO = .live,
-        newCommandID: @escaping @Sendable () -> UUID = { UUID() }
+        newCommandID: @escaping @Sendable () -> UUID = { UUID() },
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.appState = appState
         self.runtime = runtime
         self.requests = requests
         self.terminal = terminal
         self.newCommandID = newCommandID
+        self.now = now
     }
 
     // MARK: - Route
@@ -253,11 +257,18 @@ public final class AgentInputRouter {
     /// Why a prompt Crow generates must wait before it goes to this SDK
     /// session, nil when it can go now. Terminal sessions have their own
     /// holds (the usage limit and an exited agent), checked against the pane.
+    /// All three read the runner's own board: the usage limit is the one its
+    /// runner reported, until its reset (``AgentRunnerInfo/usageLimitInForce(at:)``).
+    /// The usage limit an SDK session's runner reported, while it lasts.
+    public func runtimeUsageLimit(sessionID: UUID) -> AgentUsageLimit? {
+        runnerInfo(sessionID).usageLimitInForce(at: now())
+    }
+
     public func runtimeHold(sessionID: UUID) -> AgentInputHold? {
         let info = runnerInfo(sessionID)
         guard info.state == .running, info.connected else { return .runnerDetached }
         if !info.pendingRequests.isEmpty { return .requestPending }
-        if appState.existingHookState(for: sessionID)?.usageLimit != nil { return .usageLimit }
+        if info.usageLimitInForce(at: now()) != nil { return .usageLimit }
         return nil
     }
 

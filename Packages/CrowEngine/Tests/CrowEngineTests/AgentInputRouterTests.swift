@@ -168,17 +168,52 @@ struct AgentInputRouterTests {
 
     // MARK: - Holds
 
-    @Test("Crow's prompts wait for a detached runner, an open request and a usage limit, in that order")
+    @Test("Crow's prompts wait for a detached runner, an open request and the runner's usage limit, in that order")
     func runtimeHolds() {
         let f = Self.fixture()
         #expect(f.router.runtimeHold(sessionID: f.sdk.id) == .runnerDetached)
         f.runtime.attach(f.sdk.id, pending: ["request:claude:a"])
-        f.appState.hookState(for: f.sdk.id).usageLimit = AgentUsageLimit(detectedAt: Date(), source: .transcript)
+        f.runtime.limit(f.sdk.id, RuntimeFixtures.limit())
         #expect(f.router.runtimeHold(sessionID: f.sdk.id) == .requestPending)
         f.runtime.attach(f.sdk.id)
         #expect(f.router.runtimeHold(sessionID: f.sdk.id) == .usageLimit)
-        f.appState.hookState(for: f.sdk.id).usageLimit = nil
+        #expect(f.router.runtimeUsageLimit(sessionID: f.sdk.id)?.source == .runtime)
+        f.runtime.limit(f.sdk.id, nil)
         #expect(f.router.runtimeHold(sessionID: f.sdk.id) == nil)
+    }
+
+    @Test("The runner's limit lasts until its reset, or 15 minutes when it gave none; hook state is not read")
+    func usageLimitExpires() {
+        let f = Self.fixture()
+        final class Clock: @unchecked Sendable { var now = Date(timeIntervalSince1970: 1_800_000_000) }
+        let clock = Clock()
+        let router = AgentInputRouter(appState: f.appState, runtime: f.runtime, now: { clock.now })
+        f.runtime.attach(f.sdk.id)
+        // A Codex-style hook-state limit means nothing for an SDK session.
+        f.appState.hookState(for: f.sdk.id).usageLimit = AgentUsageLimit(detectedAt: clock.now, source: .transcript)
+        #expect(router.runtimeHold(sessionID: f.sdk.id) == nil)
+
+        f.runtime.limit(f.sdk.id, RuntimeFixtures.limit(since: clock.now, resetsAt: clock.now.addingTimeInterval(600)))
+        #expect(router.runtimeHold(sessionID: f.sdk.id) == .usageLimit)
+        clock.now = clock.now.addingTimeInterval(600)
+        #expect(router.runtimeHold(sessionID: f.sdk.id) == nil, "reset")
+
+        f.runtime.limit(f.sdk.id, RuntimeFixtures.limit(since: clock.now, resetsAt: nil))
+        clock.now = clock.now.addingTimeInterval(AgentRunnerInfo.limitWithoutReset - 1)
+        #expect(router.runtimeHold(sessionID: f.sdk.id) == .usageLimit)
+        clock.now = clock.now.addingTimeInterval(1)
+        #expect(router.runtimeHold(sessionID: f.sdk.id) == nil, "a limit with no reset time lapses")
+    }
+
+    @Test("agent_runner carries the limit while it lasts")
+    func runnerJSONCarriesTheLimit() {
+        let limited = AgentRunnerInfo(state: .running, connected: true, usageLimit: RuntimeFixtures.limit())
+        #expect(limited.json.objectValue?["usage_limit"]?.objectValue?["source"] == .string("runtime"))
+        let lapsed = AgentRunnerInfo(
+            state: .running, connected: true,
+            usageLimit: RuntimeFixtures.limit(since: Date().addingTimeInterval(-7200), resetsAt: Date().addingTimeInterval(-60)))
+        #expect(lapsed.json.objectValue?["usage_limit"] == .null)
+        #expect(AgentRunnerInfo.stopped.json.objectValue?["usage_limit"] == .null)
     }
 
     // MARK: - Requests
@@ -339,11 +374,11 @@ struct AgentInputRouterAutoRespondTests {
         #expect(f.coordinator.held[f.sdk.id] == nil)
     }
 
-    @Test("Held while a usage limit is in force; released once it clears, and never dropped by the Codex monitor")
+    @Test("Held while the runner's usage limit is in force; released once it clears, and never dropped by the Codex monitor")
     func holdWhileUsageLimited() async {
         let f = Self.fixture()
         f.runtime.attach(f.sdk.id)
-        f.appState.hookState(for: f.sdk.id).usageLimit = AgentUsageLimit(detectedAt: Date(), source: .transcript)
+        f.runtime.limit(f.sdk.id, RuntimeFixtures.limit())
         f.coordinator.handle([f.transition(.checksFailing, pr: 4)])
         await settled(f)
         #expect(f.coordinator.held[f.sdk.id]?.first?.reason == .usageLimit)
@@ -353,7 +388,7 @@ struct AgentInputRouterAutoRespondTests {
         #expect(f.coordinator.held[f.sdk.id]?.count == 1)
         f.coordinator.releaseRuntimeHolds()
         #expect(f.runtime.sent.isEmpty)
-        f.appState.hookState(for: f.sdk.id).usageLimit = nil
+        f.runtime.limit(f.sdk.id, nil)
         f.coordinator.releaseRuntimeHolds()
         await settle(f) { f.runtime.sent.count == 1 }
         #expect(f.runtime.sent.count == 1)
@@ -392,7 +427,7 @@ struct AgentInputRouterAutoRespondTests {
         f.runtime.attach(f.sdk.id, pending: ["request:claude:q"])
         #expect(f.coordinator.dispatchManual(action: .addressChanges, sessionID: f.sdk.id) == .heldForRequest)
         f.runtime.attach(f.sdk.id)
-        f.appState.hookState(for: f.sdk.id).usageLimit = AgentUsageLimit(detectedAt: Date(), source: .transcript)
+        f.runtime.limit(f.sdk.id, RuntimeFixtures.limit())
         #expect(f.coordinator.dispatchManual(action: .fixConflicts, sessionID: f.sdk.id) == .heldForUsageLimit)
         #expect(QuickActionDispatchResult.heldForRunner.isHeld)
         #expect(QuickActionDispatchResult.heldForRequest.skipReason?.contains("approval or question") == true)
@@ -404,6 +439,20 @@ struct AgentInputRouterAutoRespondTests {
         #expect(g.coordinator.dispatchManual(action: .fixChecks, sessionID: g.sdk.id) == .sent)
         await settled(g)
         #expect(g.runtime.sent.first?.mode == .queue)
+    }
+
+    @Test("A prompt behind one still in flight waits its turn, reports sent, and isn't blamed on the runner")
+    func queuedBehindInFlight() async {
+        let f = Self.fixture()
+        f.linkPR()
+        f.runtime.attach(f.sdk.id, turn: "running")
+        #expect(f.coordinator.dispatchManual(action: .fixChecks, sessionID: f.sdk.id) == .sent)
+        // The first is still in flight: the runtime hasn't answered yet.
+        #expect(f.coordinator.dispatchManual(action: .addressChanges, sessionID: f.sdk.id) == .sent)
+        #expect(f.coordinator.held[f.sdk.id]?.map(\.reason) == [.queuedBehind])
+        await settle(f) { f.runtime.sent.count == 2 && f.coordinator.inFlight[f.sdk.id] == nil }
+        #expect(f.runtime.sent.count == 2)
+        #expect(f.coordinator.held[f.sdk.id] == nil)
     }
 
     @Test("A re-review's anchor is recorded once the runtime accepts it")
@@ -595,6 +644,45 @@ struct AgentInputRouterRPCTests {
         }
         await expectError(f, "approve", ["decision": .string("accept")], mcp: "approve_request",
                           containing: "blocked MCP writes")
+    }
+
+    @Test("A request the runner holds but the store hasn't recorded is named, with crow interrupt as the way out")
+    func unrecordedRequest() async {
+        let f = Self.fixture()
+        f.runtime.attach(f.sdk.id, turn: "running", pending: ["request:claude:toolu_unseen"])
+        await expectError(f, "approve", ["decision": .string("accept")], containing: "request:claude:toolu_unseen")
+        await expectError(f, "approve", ["decision": .string("accept")], containing: "crow interrupt")
+        await expectError(f, "answer-question", ["answers": Self.twoAnswers], containing: "crow interrupt")
+        await expectError(f, "answer-question", [
+            "request_id": .string("request:claude:toolu_unseen"), "answers": Self.twoAnswers,
+        ], containing: "isn't recorded")
+        #expect(f.runtime.responded.isEmpty)
+    }
+
+    @Test("approve_request and interrupt_session refuse the primary Manager and closed sessions, as send_prompt does")
+    func mcpSessionRules() async throws {
+        let f = Self.fixture()
+        let approval = RuntimeFixtures.approval()
+        var primary = Session(id: AppState.managerSessionID, name: "Manager", kind: .manager, agentKind: .claudeCode)
+        primary.agentRuntime = .sdk
+        f.base.appState.sessions.append(primary)
+        f.requests.set(primary.id, [approval])
+        f.runtime.attach(primary.id, turn: "running", pending: [approval.requestID])
+        let onPrimary: [String: JSONValue] = ["session_id": .string(primary.id.uuidString), "decision": .string("accept")]
+        await expectError(f, "approve", onPrimary, mcp: "approve_request", containing: "primary Manager")
+        await expectError(f, "interrupt", ["session_id": .string(primary.id.uuidString)], mcp: "interrupt_session",
+                          containing: "primary Manager")
+        // The operator still can.
+        _ = try await call(f, "approve", onPrimary)
+
+        f.requests.set(f.sdk.id, [approval])
+        f.runtime.attach(f.sdk.id, turn: "running", pending: [approval.requestID])
+        if let i = f.base.appState.sessions.firstIndex(where: { $0.id == f.sdk.id }) {
+            f.base.appState.sessions[i].status = .completed
+        }
+        await expectError(f, "approve", ["decision": .string("accept")], mcp: "approve_request", containing: "completed")
+        await expectError(f, "interrupt", [:], mcp: "interrupt_session", containing: "completed")
+        #expect(f.runtime.interrupts.isEmpty)
     }
 
     // MARK: interrupt

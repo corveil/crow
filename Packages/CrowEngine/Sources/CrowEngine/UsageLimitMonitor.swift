@@ -182,8 +182,9 @@ public final class UsageLimitMonitor {
         // that isn't Codex has no usage limit to wait out, so only its
         // usage-limit holds go; a prompt held because its agent exited
         // (CROW-1540) waits for ``AgentExitMonitor`` whatever the harness. An
-        // SDK session's runtime reports its own limit, and auto-respond
-        // releases what it held for it (crow#1623).
+        // SDK session's limit is the one its runner reports on the runner
+        // board (``AgentRunnerInfo/usageLimit``, not this hook state), and
+        // auto-respond releases what it held for it (crow#1623).
         if let autoRespond {
             let open = appState.sessions.filter { $0.status != .completed && $0.status != .archived }
             let present = Set(open.map(\.id))
