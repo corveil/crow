@@ -28,6 +28,7 @@ export const HARNESS = 'claude';
 /** `AgentRuntimeLimits` in CrowCore. */
 export const MAX_TOOL_INPUT_BYTES = 1_048_576;
 export const MAX_TOOL_OUTPUT_TEXT_BYTES = 262_144;
+export const MAX_TOOL_RESULT_BYTES = 262_144;
 
 /** Text and thinking are flushed at most once per item per this many ms. */
 export const COALESCE_MS = 50;
@@ -157,6 +158,74 @@ export function contentText(content) {
     if (b && b.type === 'image') return '[image]';
     return '';
   }).filter(Boolean).join('\n');
+}
+
+// --- Structured tool results ---
+
+function isRecord(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+function isCount(n) { return Number.isInteger(n) && n >= 0; }
+
+/** One `structuredPatch` hunk in the contract's shape, or null. */
+function diffHunk(h) {
+  if (!isRecord(h) || !isCount(h.oldStart) || !isCount(h.oldLines) || !isCount(h.newStart) || !isCount(h.newLines)
+    || !Array.isArray(h.lines)) return null;
+  return {
+    old_start: h.oldStart, old_lines: h.oldLines, new_start: h.newStart, new_lines: h.newLines,
+    lines: h.lines.filter((l) => typeof l === 'string'),
+  };
+}
+
+/**
+ * A tool's structured result (the SDK's `tool_use_result`) in the contract's
+ * own shape (`AgentRuntimeItem.result`), for the tools whose rows draw from
+ * it. Only the fields a row uses are kept: an edit's whole original file, its
+ * git patch and a write's text (already the input's `content`) stay out.
+ * Undefined for any other tool, and for a result that isn't the object the
+ * tool reports on success (a failed call's result is its error text).
+ */
+export function structuredToolResult(name, raw) {
+  if (!isRecord(raw)) return undefined;
+  switch (name) {
+    case 'Bash':
+      if (typeof raw.stdout !== 'string' && typeof raw.stderr !== 'string') return undefined;
+      return {
+        type: 'command',
+        stdout: typeof raw.stdout === 'string' ? raw.stdout : '',
+        stderr: typeof raw.stderr === 'string' ? raw.stderr : '',
+        interrupted: raw.interrupted === true,
+      };
+    case 'Edit': case 'MultiEdit': case 'Write': {
+      if (typeof raw.filePath !== 'string' || !Array.isArray(raw.structuredPatch)) return undefined;
+      return {
+        type: 'file_change',
+        change: raw.type === 'create' ? 'create' : 'update',
+        file_path: raw.filePath,
+        hunks: raw.structuredPatch.map(diffHunk).filter(Boolean),
+      };
+    }
+    case 'NotebookEdit': {
+      if (typeof raw.notebook_path !== 'string' || typeof raw.new_source !== 'string') return undefined;
+      const out = { type: 'notebook_edit', file_path: raw.notebook_path, new_source: raw.new_source };
+      if (typeof raw.old_source === 'string') out.old_source = raw.old_source;
+      if (typeof raw.edit_mode === 'string' && raw.edit_mode) out.edit_mode = raw.edit_mode;
+      return out;
+    }
+    case 'WebSearch': {
+      if (!Array.isArray(raw.results)) return undefined;
+      const links = [];
+      for (const r of raw.results) {
+        if (!isRecord(r) || !Array.isArray(r.content)) continue; // a string is the model's commentary
+        for (const hit of r.content) {
+          if (isRecord(hit) && typeof hit.url === 'string') {
+            links.push({ title: typeof hit.title === 'string' ? hit.title : '', url: hit.url });
+          }
+        }
+      }
+      return { type: 'web_search', query: typeof raw.query === 'string' ? raw.query : '', links };
+    }
+    default:
+      return undefined;
+  }
 }
 
 const TASK_TOOLS = new Set(['Task', 'Agent']);
@@ -417,6 +486,7 @@ export function createRuntimeTranslator(deps) {
   } = deps;
   const maxInput = limits.maxToolInputBytes || MAX_TOOL_INPUT_BYTES;
   const maxOutput = limits.maxToolOutputTextBytes || MAX_TOOL_OUTPUT_TEXT_BYTES;
+  const maxResult = limits.maxToolResultBytes || MAX_TOOL_RESULT_BYTES;
 
   let runnerSeq = 0;
   // Turn and item events wait for the first `session.started`, so a reader
@@ -1016,6 +1086,12 @@ export function createRuntimeTranslator(deps) {
     const out = capOutputText(contentText(b.content), maxOutput);
     const isError = !!b.is_error;
     const changes = { output_text: out.text, is_error: isError, output_truncated: out.truncated || undefined };
+    const structured = structuredToolResult(rec.snap.tool_name, msg && msg.tool_use_result);
+    if (structured) {
+      const capped = capToolInput(structured, maxResult);
+      changes.result = capped.input;
+      changes.result_truncated = capped.truncated || undefined;
+    }
     const req = requests.get(ids.request(rec.snap.item_id.slice(`item:${HARNESS}:`.length)));
     let status = 'completed';
     if (isError) {

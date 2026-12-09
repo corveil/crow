@@ -205,8 +205,9 @@ public struct AgentRuntimeImageRef: Sendable, Equatable, Codable {
 /// - `user_message`: `text`, `delivery`, `images`;
 /// - `assistant_message`, `reasoning`: `text`;
 /// - `tool_call`: `tool_name`, `tool_kind`, `input`, then `output_text` and
-///   `is_error` once it has a result, and the `*_truncated` flags when a
-///   value was cut (see `AgentRuntimeLimits`);
+///   `is_error` once it has a result, `result` when the tool reports one a
+///   row draws from, and the `*_truncated` flags when a value was cut (see
+///   `AgentRuntimeLimits`);
 /// - `todo_list`: `todos`.
 public struct AgentRuntimeItem: Sendable, Equatable, Codable {
     /// Stable and derived from the harness's own ids; see `AgentRuntimeID`.
@@ -248,6 +249,27 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
     public var inputTruncated: Bool?
     /// `tool_call`: `output_text` was over its cap and only its start is kept.
     public var outputTruncated: Bool?
+    /// `tool_call`: the tool's structured result, in the contract's own shape
+    /// for the tools whose rows draw from it, and left out for every other
+    /// tool and for a result that has none (an error, say). One of:
+    /// - `{"type": "command", "stdout", "stderr", "interrupted"}` (Bash):
+    ///   the command's two streams, kept apart;
+    /// - `{"type": "file_change", "change": "create" | "update",
+    ///   "file_path", "hunks": [{"old_start", "old_lines", "new_start",
+    ///   "new_lines", "lines"}]}` (Edit, MultiEdit, Write): the change as
+    ///   unified-diff hunks, each line starting with `+`, `-` or a space. A
+    ///   created file can have no hunks; its text is the input's `content`;
+    /// - `{"type": "notebook_edit", "file_path", "new_source",
+    ///   "old_source"?, "edit_mode"?}` (NotebookEdit): the cell before and
+    ///   after;
+    /// - `{"type": "web_search", "query", "links": [{"title", "url"}]}`
+    ///   (WebSearch): the result links, as the search returned them (a reader
+    ///   checks each URL before it links it).
+    /// At most `AgentRuntimeLimits.maxToolResultBytes`, cut like `input`.
+    public var result: AgentRuntimeJSON?
+    /// `tool_call`: `result` was over its cap: some of its strings were cut,
+    /// or, when `result` is left out, even its structure didn't fit.
+    public var resultTruncated: Bool?
 
     /// `todo_list`: the whole list as of this snapshot.
     public var todos: [AgentRuntimeTodo]?
@@ -261,6 +283,7 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
         toolName: String? = nil, toolKind: AgentToolKind? = nil,
         input: AgentRuntimeJSON? = nil, outputText: String? = nil, isError: Bool? = nil,
         inputTruncated: Bool? = nil, outputTruncated: Bool? = nil,
+        result: AgentRuntimeJSON? = nil, resultTruncated: Bool? = nil,
         todos: [AgentRuntimeTodo]? = nil
     ) {
         self.itemID = itemID
@@ -280,6 +303,8 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
         self.isError = isError
         self.inputTruncated = inputTruncated
         self.outputTruncated = outputTruncated
+        self.result = result
+        self.resultTruncated = resultTruncated
         self.todos = todos
     }
 
@@ -301,6 +326,8 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
         case isError = "is_error"
         case inputTruncated = "input_truncated"
         case outputTruncated = "output_truncated"
+        case result
+        case resultTruncated = "result_truncated"
         case todos
     }
 }

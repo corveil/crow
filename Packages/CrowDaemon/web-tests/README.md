@@ -330,6 +330,36 @@ follows Chat's Enter rules on desktop and touch. Closing the view or opening
 another session unsubscribes. Plus the pure helpers (block splitting,
 durations, tool labels, group summaries) and the removal of the spike's UI.
 
+## `agent-tools.test.js` — typed tool rows and the Tasks panel (crow#1628)
+
+Drives the real `agent-tools.js` inside the SDK session view, with the same
+fake `subscribeAgentEvents` as `agent-view.test.js`, by replaying #1613's
+golden scenarios from `Packages/CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/`
+(read in place). Coverage, by scenario: `file-changes` — an Edit with a
+structured patch reads "Edited `path` +2 −1" with the path relative to the
+worktree, and expands to its hunk header, old and new line numbers, and the
+added, removed and context lines; a Write that created a file is a patch from
+/dev/null with every line added; a MultiEdit with no structured result is
+diffed from its input, one hunk per edit; a NotebookEdit diffs the cell; their
+group reads "Edited 4 files +8 −5". `command-output` — the command's first
+line in monospace and its description, the whole command expanded, stdout then
+stderr with ANSI escapes stripped, and a failed `false`; plus "Running" with a
+ticking timer, "Stopped" for an interrupted command, and a 1,000-line output
+behind "Show all" that stays shown across a redraw, in a 20rem box.
+`task-progress` — the Tasks panel above the composer at "Tasks 2/5 · Writing
+the tests", its list with done, in-progress and pending marks, "All done", the
+latest list winning (by update, including from a snapshot after a reload), a
+subagent's list ignored, the TodoWrite call as a one-line "Updated tasks 2/5"
+row, and no task list in the timeline. `web-tools` — only http(s) results
+become links (`target=_blank`, `rel` with `noopener`), a `javascript:` URL is
+text, links read from the result text without a structured result, and
+WebFetch's URL and prompt. `file-reads` — one-line Read (with its line range),
+Grep, Glob and LS rows that expand to the result. `mcp-tool` — "server ·
+tool", collapsed arguments as indented JSON, and `[image]`. Also: a diff over
+400 lines behind "Show all N lines", a declined Edit's proposed diff, a cut
+input left undiffed, tool data that never becomes markup, tools that keep the
+generic row, and the pure helpers.
+
 ## `version-banner.test.js` — version-update banner (#942)
 
 Drives `renderVersionUpdateBanner` / `refreshVersionUpdateBanner` against

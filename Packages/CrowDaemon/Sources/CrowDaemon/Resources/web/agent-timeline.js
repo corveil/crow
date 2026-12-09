@@ -20,6 +20,9 @@
 // Drawing goes through a registry, `agentRowRenderers[type] = (row, ctx) =>
 // Node`, so typed rows (diffs, subagents, approvals) can register their own
 // renderer from their own file. An unknown type draws the generic row.
+// Typed tool rows (agent-tools.js, crow#1628) draw through `tool` and `call`.
+//
+// A task list (`todo_list`) is never a row: the Tasks panel shows it.
 
 const AGENT_TERMINAL_TURN = new Set(['completed', 'interrupted', 'failed', 'cancelled']);
 // An item the agent is still working on. `waiting` (blocked on the operator)
@@ -288,13 +291,15 @@ function agentToolAction(item) {
   }
 }
 
-// in_progress | done | failed | declined | stopped
+// in_progress | done | failed | declined | stopped. A declined or stopped
+// call also has `is_error` (its result is the refusal or the interrupt), so
+// the status decides first.
 function agentToolState(item) {
   const status = item && item.status;
   if (AGENT_OPEN_ITEM.has(status)) return 'in_progress';
-  if (status === 'failed' || (item && item.is_error === true)) return 'failed';
   if (status === 'cancelled') return 'declined';
   if (status === 'interrupted') return 'stopped';
+  if (status === 'failed' || (item && item.is_error === true)) return 'failed';
   return 'done';
 }
 
@@ -408,7 +413,6 @@ function agentItemRow(item, ctx) {
       return { type: 'reasoning', key, item, live: AGENT_OPEN_ITEM.has(item.status) && ctx.live };
     case 'tool_call':
       return { type: 'tool', key, item, live: AGENT_OPEN_ITEM.has(item.status) && ctx.live };
-    case 'todo_list': return { type: 'todo', key, item };
     case 'notice': return { type: 'notice', key, item };
     default:
       // A kind with a renderer of its own draws with it; any other is generic.
@@ -418,7 +422,7 @@ function agentItemRow(item, ctx) {
 
 // Row types the layout makes, never an item's kind.
 const AGENT_LAYOUT_ROWS = new Set([
-  'user', 'assistant', 'tool', 'todo', 'tool-group', 'call', 'fold', 'turn-error',
+  'user', 'assistant', 'tool', 'tool-group', 'call', 'fold', 'turn-error',
   'thinking-live', 'working', 'generic',
 ]);
 
@@ -534,7 +538,8 @@ function agentFoldTurn(turnId, entries, turn) {
 //   workingSince the session's `working_since`
 //   approvalPending  a request is open
 function agentBuildTimeline(model) {
-  const entries = (model && model.entries) || [];
+  // Task lists stay out of the timeline (the Tasks panel shows the latest).
+  const entries = ((model && model.entries) || []).filter((e) => e && e.kind !== 'todo_list');
   const turns = (model && model.turns) || new Map();
   // The active turn: the newest one that hasn't ended. A turn queued behind
   // it is open too, but isn't the one at work.
@@ -771,15 +776,6 @@ agentRowRenderers.fold = (row, ctx) => {
 agentRowRenderers['turn-error'] = (row) => {
   const f = (row.turn && row.turn.failure) || {};
   return el('div', 'agent-row agent-turn-error', 'Failed: ' + (f.message || 'the turn ended in an error'));
-};
-
-agentRowRenderers.todo = (row) => {
-  const todos = Array.isArray(row.item.todos) ? row.item.todos : [];
-  const done = todos.filter((t) => t && t.status === 'completed').length;
-  const node = el('div', 'agent-row agent-todo');
-  node.appendChild(el('span', 'agent-row-label', 'Task list'));
-  node.appendChild(el('span', 'agent-row-preview', done + ' of ' + todos.length + ' done'));
-  return node;
 };
 
 agentRowRenderers.notice = (row) => {

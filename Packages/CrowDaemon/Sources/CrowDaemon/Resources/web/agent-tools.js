@@ -1,0 +1,829 @@
+'use strict';
+// Crow web UI — typed tool rows for SDK sessions (crow#1628). agent-timeline.js
+// draws a tool call as one generic row; this file gives each kind of tool a row
+// of its own, and adds the Tasks panel above the composer.
+//
+//   command      Bash: the command, its description, Running with a timer,
+//                Failed or Stopped, and stdout then stderr in an output box
+//   file_change  Edit, MultiEdit, Write, NotebookEdit: "Edited path +N −M",
+//                expanding to a unified diff
+//   web          WebSearch (the query and its links), WebFetch (URL, prompt)
+//   file_read    Read, Grep, Glob, LS: one line, expanding to the result
+//   mcp          mcp__<server>__<tool>: "server · tool", its arguments as
+//                JSON and its result
+//   todo         TodoWrite and the task tools: one line, no body; the list
+//                itself is the Tasks panel, never a timeline row
+//
+// Any other tool keeps the generic row. Subagent launches (#1629) and
+// questions (#1630) aren't typed here.
+//
+// Renderers register by kind: `agentToolRenderers[kind] = { summary(item,
+// ctx) → parts, body(item, ctx) → Node | null }`. The timeline's `tool` (a
+// call in place) and `call` (a call inside an open group) rows draw through
+// them. `agentDiffNode(diff, ctx)` draws a diff for anyone who has one (the
+// approval card, #1630).
+//
+// Tool data never goes through innerHTML: every string is set as text.
+
+// ---------------------------------------------------------------------------
+// Kinds
+// ---------------------------------------------------------------------------
+
+const AGENT_TYPED_TOOLS = {
+  Bash: 'command',
+  Edit: 'file_change', MultiEdit: 'file_change', Write: 'file_change', NotebookEdit: 'file_change',
+  WebSearch: 'web', WebFetch: 'web',
+  Read: 'file_read', Grep: 'file_read', Glob: 'file_read', LS: 'file_read',
+  TodoWrite: 'todo', TaskCreate: 'todo', TaskUpdate: 'todo', TaskList: 'todo', TaskGet: 'todo',
+};
+
+// `{server, tool}` for `mcp__<server>__<tool>`, else null.
+function agentMcpName(name) {
+  if (typeof name !== 'string' || !name.startsWith('mcp__')) return null;
+  const parts = name.slice(5).split('__');
+  if (parts.length < 2 || !parts[0] || !parts.slice(1).join('__')) return null;
+  return { server: parts[0], tool: parts.slice(1).join('__') };
+}
+
+// The kind of row a tool call draws as, or null for the generic row.
+function agentTypedToolKind(item) {
+  if (!item || item.kind !== 'tool_call') return null;
+  const name = item.tool_name || '';
+  if (Object.prototype.hasOwnProperty.call(AGENT_TYPED_TOOLS, name)) return AGENT_TYPED_TOOLS[name];
+  return agentMcpName(name) ? 'mcp' : null;
+}
+
+// agent-timeline.js's state, plus `stopped` for a command its result says was
+// interrupted.
+function agentTypedState(item) {
+  const state = agentToolState(item);
+  if (state === 'done' && item.result && item.result.type === 'command' && item.result.interrupted === true) return 'stopped';
+  return state;
+}
+
+function agentStr(v) { return typeof v === 'string' ? v : ''; }
+
+// `path` relative to the session's worktree, when it is inside it.
+function agentRelPath(path, root) {
+  const p = agentStr(path);
+  const r = agentStr(root).replace(/\/+$/, '');
+  if (!p || !r) return p;
+  if (p === r) return '.';
+  return p.startsWith(r + '/') ? p.slice(r.length + 1) : p;
+}
+
+function agentCount(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+
+// ---------------------------------------------------------------------------
+// Output text: ANSI escapes stripped, carriage-return redraws collapsed
+// ---------------------------------------------------------------------------
+
+const AGENT_ESC = String.fromCharCode(27);
+const AGENT_CSI8 = String.fromCharCode(155);
+const AGENT_BEL = String.fromCharCode(7);
+// CSI sequences (colors, cursor moves), OSC sequences (titles, links) and the
+// other two-byte escapes.
+const AGENT_ANSI = new RegExp([
+  '(?:' + AGENT_ESC + '\\[|' + AGENT_CSI8 + ')[0-?]*[ -/]*[@-~]',
+  AGENT_ESC + '\\][^' + AGENT_BEL + AGENT_ESC + ']*(?:' + AGENT_BEL + '|' + AGENT_ESC + '\\\\)?',
+  AGENT_ESC + '[ -/]*[0-~]',
+].join('|'), 'g');
+
+function agentStripAnsi(text) {
+  return agentStr(text).replace(AGENT_ANSI, '');
+}
+
+// Text for an output box: no escapes, CRLF as LF, and a line a progress bar
+// redrew with `\r` as what it showed last.
+function agentCleanOutput(text) {
+  return agentStripAnsi(text).replace(/\r\n/g, '\n').split('\n')
+    .map((line) => (line.includes('\r') ? line.slice(line.lastIndexOf('\r') + 1) : line))
+    .join('\n');
+}
+
+// A command's output: stdout then stderr from its structured result, with a
+// newline between them when stdout doesn't end in one; else its result text.
+function agentCommandOutput(item) {
+  const r = item && item.result;
+  if (r && r.type === 'command' && (typeof r.stdout === 'string' || typeof r.stderr === 'string')) {
+    const out = agentStr(r.stdout);
+    const err = agentStr(r.stderr);
+    if (out || err) return out && err && !out.endsWith('\n') ? out + '\n' + err : out + err;
+  }
+  return agentStr(item && item.output_text);
+}
+
+// ---------------------------------------------------------------------------
+// Diffs
+// ---------------------------------------------------------------------------
+
+// Lines of a text; a final newline ends the last line, it doesn't start one.
+function agentLines(text) {
+  const s = agentStr(text);
+  if (!s) return [];
+  const lines = s.split('\n');
+  if (s.endsWith('\n')) lines.pop();
+  return lines;
+}
+
+// Line diff of `a` → `b` as [sign, text] ops (' ', '-' or '+'), removals
+// before additions in each change. A longest-common-subsequence table, which
+// is plenty for an edit's strings; past a million cells it gives up and
+// replaces the middle whole.
+const AGENT_DIFF_CELLS = 1000000;
+function agentDiffLines(a, b) {
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA -= 1; endB -= 1; }
+  const ops = a.slice(0, start).map((t) => [' ', t]);
+  const x = a.slice(start, endA);
+  const y = b.slice(start, endB);
+  const n = x.length;
+  const m = y.length;
+  if ((n + 1) * (m + 1) > AGENT_DIFF_CELLS) {
+    x.forEach((t) => ops.push(['-', t]));
+    y.forEach((t) => ops.push(['+', t]));
+  } else {
+    // lcs[i * (m + 1) + j]: the LCS of x[i..] and y[j..].
+    const w = m + 1;
+    const lcs = new Uint32Array((n + 1) * w);
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        lcs[i * w + j] = x[i] === y[j] ? lcs[(i + 1) * w + j + 1] + 1
+          : Math.max(lcs[(i + 1) * w + j], lcs[i * w + j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && x[i] === y[j]) { ops.push([' ', x[i]]); i += 1; j += 1; }
+      else if (j >= m || (i < n && lcs[(i + 1) * w + j] >= lcs[i * w + j + 1])) { ops.push(['-', x[i]]); i += 1; }
+      else { ops.push(['+', y[j]]); j += 1; }
+    }
+  }
+  for (let k = endA; k < a.length; k++) ops.push([' ', a[k]]);
+  return ops;
+}
+
+// A hunk from text the browser diffed itself. Where it sits in the file isn't
+// known, so it has no line numbers.
+function agentComputedHunk(before, after, label) {
+  return { label, numbered: false, lines: agentDiffLines(agentLines(before), agentLines(after)).map(([s, t]) => s + t) };
+}
+
+function agentResultHunk(h) {
+  return {
+    numbered: true, oldStart: h.old_start, oldLines: h.old_lines, newStart: h.new_start, newLines: h.new_lines,
+    lines: Array.isArray(h.lines) ? h.lines.filter((l) => typeof l === 'string') : [],
+  };
+}
+
+const agentDiffCache = new WeakMap();
+
+// A file change's diff: { path, change: create | update | write, hunks,
+// added, removed, from: result | input, cut }. From the structured result
+// when the call has one; else worked out here from the input (a declined or
+// failed call, or a harness that reports none). null when there's nothing to
+// show.
+function agentFileDiff(item) {
+  if (!item || typeof item !== 'object') return null;
+  if (agentDiffCache.has(item)) return agentDiffCache.get(item);
+  const diff = agentBuildFileDiff(item);
+  agentDiffCache.set(item, diff);
+  return diff;
+}
+
+function agentBuildFileDiff(item) {
+  const input = agentInput(item);
+  const name = item.tool_name;
+  const r = item.result && typeof item.result === 'object' ? item.result : null;
+  let path = agentStr(input.file_path) || agentStr(input.notebook_path);
+  let change = name === 'Write' ? 'write' : 'update';
+  let hunks = null;
+  let from = 'input';
+  if (r && r.type === 'file_change' && Array.isArray(r.hunks)) {
+    from = 'result';
+    path = agentStr(r.file_path) || path;
+    change = r.change === 'create' ? 'create' : 'update';
+    hunks = r.hunks.filter((h) => h && typeof h === 'object').map(agentResultHunk);
+    // A created file's text is the input's content: a patch from /dev/null.
+    if (!hunks.length && change === 'create' && typeof input.content === 'string') {
+      const lines = agentLines(input.content);
+      hunks = [{ numbered: true, oldStart: 0, oldLines: 0, newStart: lines.length ? 1 : 0, newLines: lines.length,
+        lines: lines.map((l) => '+' + l) }];
+    }
+  } else if (r && r.type === 'notebook_edit') {
+    from = 'result';
+    path = agentStr(r.file_path) || path;
+    const after = input.edit_mode === 'delete' || r.edit_mode === 'delete' ? '' : agentStr(r.new_source);
+    hunks = [agentComputedHunk(agentStr(r.old_source), after, 'cell')];
+  } else if (item.input_truncated) {
+    // Cut strings aren't the whole edit: diffing them would invent a change.
+    return { path, change, hunks: [], added: 0, removed: 0, from, cut: true };
+  } else if (name === 'Edit') {
+    if (typeof input.old_string !== 'string' && typeof input.new_string !== 'string') return null;
+    hunks = [agentComputedHunk(input.old_string, input.new_string, 'edit')];
+  } else if (name === 'MultiEdit') {
+    const edits = Array.isArray(input.edits) ? input.edits.filter((e) => e && typeof e === 'object') : [];
+    if (!edits.length) return null;
+    hunks = edits.map((e, i) => agentComputedHunk(e.old_string, e.new_string,
+      edits.length > 1 ? 'edit ' + (i + 1) + ' of ' + edits.length : 'edit'));
+  } else if (name === 'Write') {
+    if (typeof input.content !== 'string') return null;
+    hunks = [agentComputedHunk('', input.content, 'content')];
+  } else if (name === 'NotebookEdit') {
+    if (typeof input.new_source !== 'string') return null;
+    hunks = [agentComputedHunk('', input.edit_mode === 'delete' ? '' : input.new_source, 'cell')];
+  } else {
+    return null;
+  }
+  let added = 0;
+  let removed = 0;
+  for (const h of hunks) {
+    for (const l of h.lines) {
+      if (l[0] === '+') added += 1;
+      else if (l[0] === '-') removed += 1;
+    }
+  }
+  return { path, change, hunks, added, removed, from, cut: from === 'result' && item.result_truncated === true };
+}
+
+// "+3 −1" (only the sides that aren't zero, or "+0" when both are).
+function agentDiffStatNode(added, removed) {
+  const node = el('span', 'agent-diffstat');
+  if (added || !removed) node.appendChild(el('span', 'agent-diffstat-add', '+' + agentCount(added)));
+  if (added && removed) node.appendChild(document.createTextNode(' '));
+  if (removed) node.appendChild(el('span', 'agent-diffstat-del', '−' + agentCount(removed)));
+  return node;
+}
+
+const AGENT_DIFF_LINES = 400;
+
+// A unified diff in a box that scrolls both ways: hunk headers, old and new
+// line numbers, and added, removed and context lines. Past 400 lines it
+// shows the first 400 and a "Show all N lines" button.
+function agentDiffNode(diff, ctx) {
+  const box = el('div', 'agent-diff');
+  const body = el('div', 'agent-diff-body');
+  box.appendChild(body);
+  const hunks = (diff && diff.hunks) || [];
+  const total = hunks.reduce((n, h) => n + h.lines.length, 0);
+  let widest = 1;
+  for (const h of hunks) {
+    if (h.numbered) widest = Math.max(widest, String((h.oldStart || 0) + (h.oldLines || 0)).length, String((h.newStart || 0) + (h.newLines || 0)).length);
+  }
+  box.style.setProperty('--agent-ln', (widest + 1) + 'ch');
+  const allKey = ctx && ctx.key ? ctx.key + '#all' : null;
+  const draw = (limit) => {
+    body.textContent = '';
+    let shown = 0;
+    for (const h of hunks) {
+      if (shown >= limit) break;
+      const header = h.numbered
+        ? '@@ -' + h.oldStart + ',' + h.oldLines + ' +' + h.newStart + ',' + h.newLines + ' @@'
+        : '@@ ' + (h.label || 'edit') + ' @@';
+      body.appendChild(el('div', 'agent-diff-hunk', header));
+      let oldNo = h.oldStart;
+      let newNo = h.newStart;
+      for (const line of h.lines) {
+        if (shown >= limit) break;
+        shown += 1;
+        const sign = line[0];
+        const kind = sign === '+' ? 'add' : sign === '-' ? 'del' : sign === '\\' ? 'meta' : 'ctx';
+        const row = el('div', 'agent-diff-line ' + kind);
+        let o = '';
+        let n = '';
+        if (h.numbered && kind !== 'meta') {
+          if (kind !== 'add') o = String(oldNo++);
+          if (kind !== 'del') n = String(newNo++);
+        }
+        row.appendChild(el('span', 'agent-diff-ln', o));
+        row.appendChild(el('span', 'agent-diff-ln', n));
+        row.appendChild(el('span', 'agent-diff-sign', kind === 'meta' ? '' : kind === 'ctx' ? ' ' : sign));
+        row.appendChild(el('span', 'agent-diff-text', kind === 'ctx' && sign !== ' ' ? line : line.slice(1)));
+        body.appendChild(row);
+      }
+    }
+  };
+  const showAll = !!(allKey && ctx.isOpen && ctx.isOpen(allKey));
+  if (total <= AGENT_DIFF_LINES || showAll) {
+    draw(Infinity);
+    return box;
+  }
+  draw(AGENT_DIFF_LINES);
+  const wrap = el('div', 'agent-diff-wrap');
+  wrap.appendChild(box);
+  const more = el('button', 'agent-show-all', 'Show all ' + agentCount(total) + ' lines');
+  more.type = 'button';
+  more.addEventListener('click', () => {
+    draw(Infinity);
+    more.remove();
+    if (allKey && ctx.setOpen) ctx.setOpen(allKey, true);
+  });
+  wrap.appendChild(more);
+  return wrap;
+}
+
+// ---------------------------------------------------------------------------
+// Output boxes
+// ---------------------------------------------------------------------------
+
+const AGENT_OUTPUT_LINES = 200;
+const AGENT_OUTPUT_CHARS = 20000;
+
+// Text in a box capped at 20rem that scrolls both ways. Past 200 lines (or
+// 20,000 characters) it shows the start and a "Show all" button.
+function agentOutputNode(text, ctx, opts) {
+  const o = opts || {};
+  const clean = agentCleanOutput(text);
+  const wrap = el('div', 'agent-output-wrap');
+  const pre = el('pre', 'agent-output' + (o.error ? ' error' : ''));
+  wrap.appendChild(pre);
+  const lines = clean.split('\n');
+  const allKey = ctx && ctx.key ? ctx.key + (o.part ? '#' + o.part : '') + '#all' : null;
+  const long = lines.length > AGENT_OUTPUT_LINES || clean.length > AGENT_OUTPUT_CHARS;
+  if (!long || (allKey && ctx.isOpen && ctx.isOpen(allKey))) {
+    pre.textContent = clean;
+  } else {
+    pre.textContent = lines.slice(0, AGENT_OUTPUT_LINES).join('\n').slice(0, AGENT_OUTPUT_CHARS);
+    const label = lines.length > AGENT_OUTPUT_LINES ? 'Show all ' + agentCount(lines.length) + ' lines' : 'Show all';
+    const more = el('button', 'agent-show-all', label);
+    more.type = 'button';
+    more.addEventListener('click', () => {
+      pre.textContent = clean;
+      more.remove();
+      if (allKey && ctx.setOpen) ctx.setOpen(allKey, true);
+    });
+    wrap.appendChild(more);
+  }
+  if (o.truncated) wrap.appendChild(el('div', 'agent-call-note', 'Output cut short'));
+  return wrap;
+}
+
+// ---------------------------------------------------------------------------
+// Links
+// ---------------------------------------------------------------------------
+
+// Only http(s) URLs become links, the check session-header.js uses.
+function agentSafeHref(url) {
+  const s = agentStr(url).trim();
+  return /^https?:\/\//i.test(s) ? s : null;
+}
+
+function agentLinkNode(text, url) {
+  const href = agentSafeHref(url);
+  if (!href) return el('span', 'agent-link-text', text || agentStr(url));
+  const a = el('a', 'agent-link', text || href);
+  a.href = href;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  return a;
+}
+
+// WebSearch's links: from its structured result, else from the "Links: [...]"
+// line of its result text.
+function agentSearchLinks(item) {
+  const r = item && item.result;
+  let links = r && r.type === 'web_search' && Array.isArray(r.links) ? r.links : null;
+  if (!links) {
+    const m = /^Links: (\[.*\])$/m.exec(agentStr(item && item.output_text));
+    if (m) {
+      try { links = JSON.parse(m[1]); } catch (_) { links = null; }
+    }
+  }
+  return (Array.isArray(links) ? links : [])
+    .filter((l) => l && typeof l === 'object' && typeof l.url === 'string')
+    .map((l) => ({ title: agentStr(l.title), url: l.url }));
+}
+
+// ---------------------------------------------------------------------------
+// Renderers by kind
+// ---------------------------------------------------------------------------
+//
+// summary(item, ctx) returns the header's parts, in order: a string (the
+// first is the row's label), { code } for a path, command or pattern,
+// { muted } for a note, or a Node.
+
+const agentToolRenderers = {};
+
+// The verb for a state: present while it runs, past once done, base when it
+// failed, was declined or stopped (its chip says which).
+function agentVerb(item, present, past, base) {
+  const state = agentTypedState(item);
+  return state === 'in_progress' ? present : state === 'done' ? past : base;
+}
+
+agentToolRenderers.command = {
+  summary(item) {
+    const command = agentStr(agentInput(item).command);
+    const first = command.split('\n').map((l) => l.trim()).find(Boolean) || 'a command';
+    const parts = [{ code: first }];
+    const description = agentStr(agentInput(item).description).trim();
+    if (description) parts.push({ muted: description });
+    return parts;
+  },
+  body(item, ctx) {
+    const frag = document.createDocumentFragment();
+    const command = agentStr(agentInput(item).command);
+    if (command) frag.appendChild(el('pre', 'agent-cmd', command));
+    const state = agentTypedState(item);
+    if (state === 'in_progress') return frag;
+    const output = agentCommandOutput(item);
+    if (output) {
+      const fromResult = item.result && item.result.type === 'command';
+      frag.appendChild(agentOutputNode(output, ctx, {
+        error: state === 'failed',
+        truncated: fromResult ? item.result_truncated === true : item.output_truncated === true,
+      }));
+    } else {
+      frag.appendChild(el('div', 'agent-call-note', 'No output'));
+    }
+    return frag;
+  },
+};
+
+agentToolRenderers.file_change = {
+  summary(item, ctx) {
+    const diff = agentFileDiff(item);
+    const input = agentInput(item);
+    const path = (diff && diff.path) || agentStr(input.file_path) || agentStr(input.notebook_path);
+    const verbs = diff && diff.change === 'create' ? ['Creating', 'Created', 'Create']
+      : diff && diff.change === 'write' ? ['Writing', 'Wrote', 'Write']
+        : ['Editing', 'Edited', 'Edit'];
+    const parts = [agentVerb(item, verbs[0], verbs[1], verbs[2]), { code: agentRelPath(path, ctx && ctx.root) || 'a file' }];
+    if (diff && !diff.cut && agentTypedState(item) === 'done') parts.push(agentDiffStatNode(diff.added, diff.removed));
+    return parts;
+  },
+  body(item, ctx) {
+    const frag = document.createDocumentFragment();
+    const diff = agentFileDiff(item);
+    const state = agentTypedState(item);
+    if (state !== 'done' && state !== 'in_progress' && item.output_text) {
+      frag.appendChild(agentOutputNode(item.output_text, ctx, { error: state === 'failed', part: 'error' }));
+    }
+    if (diff && diff.cut && !diff.hunks.length) {
+      frag.appendChild(el('div', 'agent-call-note', 'The change was too large to keep whole, so there is no diff.'));
+    } else if (diff && diff.hunks.length) {
+      if (diff.from === 'input' && state !== 'done') frag.appendChild(el('div', 'agent-call-note', 'Proposed change'));
+      frag.appendChild(agentDiffNode(diff, ctx));
+      if (diff.cut) frag.appendChild(el('div', 'agent-call-note', 'Diff cut short'));
+    } else if (state === 'done') {
+      frag.appendChild(el('div', 'agent-call-note', 'No changes'));
+    }
+    return frag;
+  },
+};
+
+agentToolRenderers.web = {
+  summary(item) {
+    const input = agentInput(item);
+    if (item.tool_name === 'WebFetch') {
+      let host = '';
+      try { host = new URL(agentStr(input.url)).host; } catch (_) { host = ''; }
+      return [agentVerb(item, 'Fetching', 'Fetched', 'Fetch'), { code: host || agentStr(input.url) || 'a page' }];
+    }
+    const parts = [agentVerb(item, 'Searching the web', 'Searched the web', 'Search the web')];
+    const query = agentStr(input.query).trim();
+    if (query) parts.push({ code: query });
+    return parts;
+  },
+  body(item, ctx) {
+    const frag = document.createDocumentFragment();
+    const input = agentInput(item);
+    const state = agentTypedState(item);
+    if (item.tool_name === 'WebFetch') {
+      const meta = el('div', 'agent-tool-fields');
+      const url = el('div', 'agent-tool-field');
+      url.appendChild(el('span', 'agent-tool-field-name', 'URL'));
+      url.appendChild(agentLinkNode(agentStr(input.url), input.url));
+      meta.appendChild(url);
+      if (input.prompt) {
+        const prompt = el('div', 'agent-tool-field');
+        prompt.appendChild(el('span', 'agent-tool-field-name', 'Prompt'));
+        prompt.appendChild(el('span', 'agent-tool-field-value', agentStr(input.prompt)));
+        meta.appendChild(prompt);
+      }
+      frag.appendChild(meta);
+      if (state !== 'in_progress' && item.output_text) {
+        frag.appendChild(agentOutputNode(item.output_text, ctx, { error: state === 'failed', truncated: item.output_truncated === true }));
+      }
+      return frag;
+    }
+    const links = agentSearchLinks(item);
+    if (links.length) {
+      const list = el('ul', 'agent-links');
+      for (const l of links) {
+        const li = el('li', 'agent-links-item');
+        li.appendChild(agentLinkNode(l.title, l.url));
+        li.appendChild(el('span', 'agent-link-url', l.url));
+        list.appendChild(li);
+      }
+      frag.appendChild(list);
+    } else if (state !== 'in_progress' && item.output_text) {
+      frag.appendChild(agentOutputNode(item.output_text, ctx, { error: state === 'failed', truncated: item.output_truncated === true }));
+    }
+    return frag;
+  },
+};
+
+agentToolRenderers.file_read = {
+  summary(item, ctx) {
+    const input = agentInput(item);
+    const root = ctx && ctx.root;
+    const path = agentRelPath(input.file_path || input.path, root);
+    switch (item.tool_name) {
+      case 'Read': {
+        const parts = [agentVerb(item, 'Reading', 'Read', 'Read'), { code: path || 'a file' }];
+        const from = Number(input.offset);
+        const count = Number(input.limit);
+        if (from > 0 && count > 0) parts.push({ muted: '· lines ' + from + '–' + (from + count - 1) });
+        else if (from > 0) parts.push({ muted: '· from line ' + from });
+        else if (count > 0) parts.push({ muted: '· first ' + count + ' lines' });
+        return parts;
+      }
+      case 'Grep': case 'Glob': {
+        const parts = [item.tool_name === 'Glob'
+          ? agentVerb(item, 'Finding files matching', 'Found files matching', 'Find files matching')
+          : agentVerb(item, 'Searching for', 'Searched for', 'Search for'),
+        { code: agentStr(input.pattern) || '…' }];
+        if (path) parts.push('in', { code: path });
+        return parts;
+      }
+      default:
+        return [agentVerb(item, 'Listing', 'Listed', 'List'), { code: path || '.' }];
+    }
+  },
+  body(item, ctx) {
+    const state = agentTypedState(item);
+    if (state === 'in_progress' || !item.output_text) return null;
+    return agentOutputNode(item.output_text, ctx, { error: state === 'failed', truncated: item.output_truncated === true });
+  },
+};
+
+agentToolRenderers.mcp = {
+  summary(item) {
+    const name = agentMcpName(item.tool_name) || { server: 'mcp', tool: agentStr(item.tool_name) };
+    return [{ code: name.server }, { muted: '·' }, { code: name.tool }];
+  },
+  body(item, ctx) {
+    const frag = document.createDocumentFragment();
+    const input = item.input;
+    let args = '';
+    if (input !== undefined && !(input && typeof input === 'object' && !Array.isArray(input) && !Object.keys(input).length)) {
+      try { args = JSON.stringify(input, null, 2); } catch (_) { args = ''; }
+    }
+    if (args) {
+      const key = ctx && ctx.key ? ctx.key + '#args' : null;
+      const d = document.createElement('details');
+      d.className = 'agent-tool-args';
+      d.open = !!(key && ctx.isOpen && ctx.isOpen(key));
+      d.addEventListener('toggle', () => { if (key && ctx.setOpen) ctx.setOpen(key, d.open); });
+      d.appendChild(el('summary', null, 'Arguments'));
+      d.appendChild(el('pre', 'agent-output agent-tool-json', args));
+      frag.appendChild(d);
+    }
+    const state = agentTypedState(item);
+    if (state !== 'in_progress' && item.output_text) {
+      frag.appendChild(agentOutputNode(item.output_text, ctx, { error: state === 'failed', truncated: item.output_truncated === true, part: 'result' }));
+    }
+    return frag;
+  },
+};
+
+// Todo tools: one line, no body. The list itself is the Tasks panel.
+agentToolRenderers.todo = {
+  summary(item) {
+    const input = agentInput(item);
+    switch (item.tool_name) {
+      case 'TodoWrite': {
+        const todos = Array.isArray(input.todos) ? input.todos.filter((t) => t && typeof t === 'object') : [];
+        const done = todos.filter((t) => t.status === 'completed').length;
+        return [agentVerb(item, 'Updating tasks', 'Updated tasks', 'Update tasks'), { muted: done + '/' + todos.length }];
+      }
+      case 'TaskCreate': {
+        const parts = [agentVerb(item, 'Adding a task', 'Added a task', 'Add a task')];
+        if (input.subject) parts.push({ muted: agentStr(input.subject) });
+        return parts;
+      }
+      case 'TaskUpdate': {
+        const parts = [agentVerb(item, 'Updating a task', 'Updated a task', 'Update a task')];
+        const what = [input.taskId != null ? '#' + input.taskId : '', agentStr(input.status).replace(/_/g, ' ')].filter(Boolean).join(' → ');
+        if (what) parts.push({ muted: what });
+        return parts;
+      }
+      default:
+        return [agentVerb(item, 'Checking tasks', 'Checked tasks', 'Check tasks')];
+    }
+  },
+  body() { return null; },
+};
+
+// ---------------------------------------------------------------------------
+// The typed row
+// ---------------------------------------------------------------------------
+
+function agentSummaryParts(parent, parts) {
+  let labelled = false;
+  let first = true;
+  for (const part of parts) {
+    if (part == null || part === '') continue;
+    if (!first) parent.appendChild(document.createTextNode(' '));
+    first = false;
+    if (typeof part === 'string') {
+      parent.appendChild(el('span', labelled ? 'agent-tool-text' : 'agent-row-label', part));
+      labelled = true;
+    } else if (part.code !== undefined) {
+      const code = el('code', 'agent-tool-target', String(part.code));
+      code.title = String(part.code);
+      parent.appendChild(code);
+    } else if (part.muted !== undefined) {
+      parent.appendChild(el('span', 'agent-tool-meta', String(part.muted)));
+    } else if (part.nodeType) {
+      parent.appendChild(part);
+    }
+  }
+}
+
+// "Running 12s" while a command runs; Failed, Declined, Stopped, Waiting or
+// Queued; nothing once a call is done.
+function agentTypedChip(item, kind) {
+  const state = agentTypedState(item);
+  if (state === 'in_progress' && item.status === 'running' && kind === 'command') {
+    const chip = el('span', 'agent-chip agent-chip-running', 'Running');
+    if (item.started_at) {
+      chip.appendChild(document.createTextNode(' '));
+      const t = el('span', 'agent-timer', agentFormatDuration(Date.now() - (agentTime(item.started_at) || Date.now())));
+      t.dataset.since = item.started_at;
+      chip.appendChild(t);
+    }
+    return chip;
+  }
+  if (state === 'stopped') return el('span', 'agent-chip agent-chip-stopped', 'Stopped');
+  return agentStateChip(item);
+}
+
+// A typed call: one line that expands to its body, or just the line when it
+// has none. The same row in place and inside an open group.
+function agentTypedToolRow(renderer, kind, row, ctx) {
+  const item = row.item;
+  const state = agentTypedState(item);
+  const cls = 'agent-row agent-tool agent-typed agent-tool-' + kind.replace(/_/g, '-') + ' state-' + state + (row.live ? ' live' : '');
+  const body = renderer.body ? renderer.body(item, ctx) : null;
+  const hasBody = !!body && (body.nodeType !== 11 || body.childNodes.length > 0);
+  const head = hasBody ? el('summary', 'agent-row-summary') : el('div', 'agent-row-summary');
+  agentSummaryParts(head, renderer.summary(item, ctx) || []);
+  const chip = agentTypedChip(item, kind);
+  if (chip) { head.appendChild(document.createTextNode(' ')); head.appendChild(chip); }
+  let node;
+  if (hasBody) {
+    node = agentDetails(cls, ctx);
+    node.appendChild(head);
+    const wrap = el('div', 'agent-row-body');
+    wrap.appendChild(body);
+    node.appendChild(wrap);
+  } else {
+    node = el('div', cls + ' agent-row-flat');
+    node.appendChild(head);
+  }
+  node.dataset.itemId = item.item_id;
+  node.dataset.tool = kind;
+  return node;
+}
+
+// The timeline's two tool rows draw a typed row when the tool has a renderer.
+const agentGenericToolRow = agentRowRenderers.tool;
+const agentGenericCallRow = agentRowRenderers.call;
+
+function agentTypedRenderer(item) {
+  const kind = agentTypedToolKind(item);
+  const renderer = kind ? agentToolRenderers[kind] : null;
+  return renderer ? { kind, renderer } : null;
+}
+
+agentRowRenderers.tool = (row, ctx) => {
+  const typed = agentTypedRenderer(row.item);
+  return typed ? agentTypedToolRow(typed.renderer, typed.kind, row, ctx) : agentGenericToolRow(row, ctx);
+};
+
+agentRowRenderers.call = (row, ctx) => {
+  const typed = agentTypedRenderer(row.item);
+  return typed ? agentTypedToolRow(typed.renderer, typed.kind, row, ctx) : agentGenericCallRow(row, ctx);
+};
+
+// A group's line adds what its finished file changes added and removed:
+// "Edited 3 files +40 −12".
+function agentGroupDiffStat(items) {
+  let added = 0;
+  let removed = 0;
+  let any = false;
+  for (const item of items || []) {
+    if (agentTypedToolKind(item) !== 'file_change' || agentTypedState(item) !== 'done') continue;
+    const diff = agentFileDiff(item);
+    if (!diff || diff.cut) continue;
+    any = true;
+    added += diff.added;
+    removed += diff.removed;
+  }
+  return any ? { added, removed } : null;
+}
+
+const agentGenericGroupRow = agentRowRenderers['tool-group'];
+agentRowRenderers['tool-group'] = (row, ctx) => {
+  const node = agentGenericGroupRow(row, ctx);
+  const stat = agentGroupDiffStat(row.items);
+  const label = stat && node.querySelector('summary > .agent-row-label');
+  if (label) {
+    label.after(agentDiffStatNode(stat.added, stat.removed));
+    label.after(document.createTextNode(' '));
+  }
+  return node;
+};
+
+// ---------------------------------------------------------------------------
+// The Tasks panel: the main conversation's latest task list, above the
+// composer. One line ("Tasks 3/7 · Writing the tests") until it is opened.
+// ---------------------------------------------------------------------------
+
+// { total, done, current, allDone, todos } for a todo_list item, or null.
+function agentTasksSummary(list) {
+  const todos = list && Array.isArray(list.todos) ? list.todos.filter((t) => t && typeof t === 'object') : null;
+  if (!todos || !todos.length) return null;
+  const done = todos.filter((t) => t.status === 'completed').length;
+  const doing = todos.find((t) => t.status === 'in_progress');
+  return {
+    total: todos.length, done, todos,
+    allDone: done === todos.length,
+    current: doing ? (agentStr(doing.active_form) || agentStr(doing.content)) : '',
+  };
+}
+
+const AGENT_TASK_MARK = { completed: '✓', in_progress: '▸', pending: '○' };
+const AGENT_TASK_STATE = { completed: 'Done', in_progress: 'In progress', pending: 'Pending' };
+
+function agentTasksPanel() {
+  let panel = document.getElementById('agent-tasks');
+  if (panel) return panel;
+  const root = document.getElementById('agent-view');
+  if (!root) return null;
+  panel = el('div', 'agent-tasks');
+  panel.id = 'agent-tasks';
+  panel.hidden = true;
+  const status = document.getElementById('agent-status');
+  if (status && status.parentNode === root) root.insertBefore(panel, status);
+  else root.appendChild(panel);
+  return panel;
+}
+
+// Draws the panel for `view` (agent-view.js), or hides it.
+function renderAgentTasks(view) {
+  const panel = agentTasksPanel();
+  if (!panel) return;
+  const list = view && view.todoList ? view.items.get(view.todoList.id) : null;
+  const summary = agentTasksSummary(list);
+  if (!summary) {
+    panel.hidden = true;
+    panel.textContent = '';
+    panel.__sig = null;
+    return;
+  }
+  const open = !!view.tasksOpen;
+  const sig = JSON.stringify([summary.todos, open]);
+  if (panel.__sig === sig && !panel.hidden) return;
+  panel.__sig = sig;
+  panel.hidden = false;
+  panel.textContent = '';
+  panel.classList.toggle('open', open);
+  const toggle = el('button', 'agent-tasks-toggle');
+  toggle.type = 'button';
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.appendChild(el('span', 'agent-tasks-title', 'Tasks'));
+  toggle.appendChild(document.createTextNode(' '));
+  toggle.appendChild(el('span', 'agent-tasks-count', summary.done + '/' + summary.total));
+  const current = summary.allDone ? 'All done' : summary.current;
+  if (current) {
+    toggle.appendChild(document.createTextNode(' '));
+    toggle.appendChild(el('span', 'agent-tasks-sep', '·'));
+    toggle.appendChild(document.createTextNode(' '));
+    toggle.appendChild(el('span', 'agent-tasks-current', current));
+  }
+  toggle.addEventListener('click', () => {
+    view.tasksOpen = !view.tasksOpen;
+    renderAgentTasks(view);
+  });
+  panel.appendChild(toggle);
+  if (!open) return;
+  const ol = el('ol', 'agent-tasks-list');
+  for (const t of summary.todos) {
+    const status = AGENT_TASK_MARK[t.status] ? t.status : 'pending';
+    const li = el('li', 'agent-task status-' + status.replace(/_/g, '-'));
+    const mark = el('span', 'agent-task-mark', AGENT_TASK_MARK[status]);
+    mark.title = AGENT_TASK_STATE[status];
+    mark.setAttribute('aria-label', AGENT_TASK_STATE[status]);
+    li.appendChild(mark);
+    li.appendChild(el('span', 'agent-task-text', status === 'in_progress' && t.active_form ? t.active_form : agentStr(t.content)));
+    ol.appendChild(li);
+  }
+  panel.appendChild(ol);
+}

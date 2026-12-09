@@ -297,7 +297,88 @@
         "is_error": { "type": "boolean" },
         "input_truncated": { "type": "boolean" },
         "output_truncated": { "type": "boolean" },
+        "result": {
+          "description": "The tool's structured result, in the contract's own shape, for the tools whose rows draw from it (Bash, Edit, MultiEdit, Write, NotebookEdit, WebSearch); left out otherwise. At most 256 KiB as compact UTF-8 JSON, cut like input, with result_truncated set.",
+          "$ref": "#/$defs/tool_result"
+        },
+        "result_truncated": { "type": "boolean" },
         "todos": { "type": "array", "items": { "$ref": "#/$defs/todo" } }
+      }
+    },
+    "tool_result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "Bash: the command's stdout and stderr, kept apart.",
+          "required": ["type", "stdout", "stderr", "interrupted"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "command" },
+            "stdout": { "type": "string" },
+            "stderr": { "type": "string" },
+            "interrupted": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "Edit, MultiEdit, Write: the change as unified-diff hunks. A created file can have no hunks; its text is the input's content.",
+          "required": ["type", "change", "file_path", "hunks"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "file_change" },
+            "change": { "enum": ["create", "update"] },
+            "file_path": { "type": "string" },
+            "hunks": { "type": "array", "items": { "$ref": "#/$defs/diff_hunk" } }
+          }
+        },
+        {
+          "type": "object",
+          "description": "NotebookEdit: the cell's source before (replace and delete only) and after.",
+          "required": ["type", "file_path", "new_source"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "notebook_edit" },
+            "file_path": { "type": "string" },
+            "new_source": { "type": "string" },
+            "old_source": { "type": "string" },
+            "edit_mode": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "WebSearch: the query and its result links, unchecked.",
+          "required": ["type", "query", "links"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "web_search" },
+            "query": { "type": "string" },
+            "links": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["title", "url"],
+                "additionalProperties": false,
+                "properties": {
+                  "title": { "type": "string" },
+                  "url": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "diff_hunk": {
+      "type": "object",
+      "description": "One unified-diff hunk. Each line starts with '+' (added), '-' (removed) or ' ' (context).",
+      "required": ["old_start", "old_lines", "new_start", "new_lines", "lines"],
+      "additionalProperties": false,
+      "properties": {
+        "old_start": { "type": "integer", "minimum": 0 },
+        "old_lines": { "type": "integer", "minimum": 0 },
+        "new_start": { "type": "integer", "minimum": 0 },
+        "new_lines": { "type": "integer", "minimum": 0 },
+        "lines": { "type": "array", "items": { "type": "string" } }
       }
     },
     "image_ref": {

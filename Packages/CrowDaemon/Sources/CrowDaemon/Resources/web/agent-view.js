@@ -19,7 +19,8 @@
 //     stream syncs and renders once; live updates render once per frame.
 //   - Status: `doing_now` and `working_since` come from list-sessions (crowd
 //     derives them); the view never works them out from items.
-//   - Rows: agent-timeline.js derives and draws them.
+//   - Rows: agent-timeline.js derives and draws them; agent-tools.js gives
+//     tool calls typed rows and draws the Tasks panel (crow#1628).
 
 function sessionUsesAgentView(s) {
   return !!s && s.agent_runtime === 'sdk';
@@ -56,6 +57,13 @@ function newAgentViewState(sessionId) {
     sessionSig: null,
     sending: false,
     sendError: null,
+    // The main conversation's most recently updated task list, { id, seq },
+    // and whether the Tasks panel is open.
+    todoList: null,
+    tasksOpen: false,
+    // The conversation's working directory (session.started), when the
+    // session row has no worktree path.
+    cwd: null,
   };
 }
 
@@ -182,12 +190,20 @@ function closeAgentSession() {
   if (log) log.textContent = '';
   const status = document.getElementById('agent-status');
   if (status) { status.textContent = ''; status.__sig = null; }
+  if (typeof renderAgentTasks === 'function') renderAgentTasks(null);
 }
 
-function agentUpsertItem(view, item) {
+// `seq` orders updates (the event's session_seq, or a snapshot row's
+// updated_session_seq); without one the update counts as the newest.
+function agentUpsertItem(view, item, seq) {
   if (!item || !item.item_id) return;
   if (!view.items.has(item.item_id)) view.order.push(item.item_id);
   view.items.set(item.item_id, item);
+  if (item.kind === 'todo_list' && !item.parent_item_id) {
+    const held = view.todoList;
+    const at = typeof seq === 'number' ? seq : (held ? held.seq + 1 : 0);
+    if (!held || at >= held.seq) view.todoList = { id: item.item_id, seq: at };
+  }
 }
 
 function agentSetTurn(view, turnId, patch) {
@@ -202,9 +218,12 @@ function agentOnSnapshot(view, snapshot) {
   view.order = [];
   view.turns = new Map();
   view.requests = new Map();
+  view.todoList = null;
   const rows = (snap.items || []).filter((r) => r && r.item && r.item.item_id)
     .slice().sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0));
-  for (const row of rows) agentUpsertItem(view, row.item);
+  for (const row of rows) {
+    agentUpsertItem(view, row.item, typeof row.updated_session_seq === 'number' ? row.updated_session_seq : row.ordinal);
+  }
   for (const t of snap.turns || []) {
     if (!t || !t.turn_id) continue;
     view.turns.set(t.turn_id, {
@@ -226,14 +245,18 @@ function agentOnEvent(view, event, stream) {
   const p = event.payload || {};
   switch (event.type) {
     case 'item.upserted':
-      agentUpsertItem(view, p);
+      agentUpsertItem(view, p, event.session_seq);
       break;
     case 'item.delta': {
       // The stream appended the text to its own copy of the item.
       const held = stream && stream.items && stream.items.get(p.item_id);
-      if (held) agentUpsertItem(view, held);
+      if (held) agentUpsertItem(view, held, event.session_seq);
       break;
     }
+    case 'session.started':
+      // Paths in tool rows read relative to it (agent-tools.js).
+      if (typeof p.cwd === 'string' && p.cwd) view.cwd = p.cwd;
+      return;
     case 'turn.started':
       agentSetTurn(view, p.turn_id, {
         status: p.status || 'running', user_item_id: p.user_item_id || null,
@@ -323,6 +346,7 @@ function renderAgentView() {
   const seen = new Set();
   agentReconcile(log, rows, view, '', seen);
   for (const key of [...view.nodes.keys()]) if (!seen.has(key)) view.nodes.delete(key);
+  if (typeof renderAgentTasks === 'function') renderAgentTasks(view.synced ? view : null);
   agentTickNow();
   if (view.stuck) log.scrollTop = log.scrollHeight;
   const jump = document.getElementById('agent-jump');
@@ -362,10 +386,18 @@ function agentReconcile(container, rows, view, prefix, seen) {
   }
 }
 
+// The folder that tool rows show paths relative to: the session's worktree,
+// else the conversation's working directory.
+function agentSessionRoot(view) {
+  const s = sessions.find((x) => x.id === view.sessionId);
+  return (s && s.worktree_path) || view.cwd || null;
+}
+
 function agentRenderCtx(view, key, previous) {
   return {
     key,
     previous,
+    root: agentSessionRoot(view),
     isOpen: (k) => view.open.has(k),
     setOpen: (k, open) => { if (open) view.open.add(k); else view.open.delete(k); },
   };

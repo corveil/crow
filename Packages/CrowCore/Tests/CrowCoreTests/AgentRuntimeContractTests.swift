@@ -21,6 +21,13 @@ import Testing
         "image-message",
         "truncated-tool",
         "unknown-event",
+        // One per tool kind a typed row draws (CROW-1628).
+        "file-changes",
+        "command-output",
+        "web-tools",
+        "file-reads",
+        "mcp-tool",
+        "task-progress",
     ]
 
     static var fixtureDirectory: URL {

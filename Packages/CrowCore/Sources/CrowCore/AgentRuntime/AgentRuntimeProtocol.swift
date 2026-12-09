@@ -50,6 +50,7 @@ public enum AgentRuntimeProtocol {
 ///   bytes (on a scalar boundary) makes the input fit, and applies that cut.
 ///   Short strings stay whole and every long string keeps the same budget.
 ///   If the input does not fit even with every string empty, it is left out.
+/// - `result` is cut exactly like `input`, to its own cap.
 ///
 /// Sizes are UTF-8 bytes. An input's size is its compact JSON as
 /// `JSON.stringify` writes it: no whitespace, and strings escape only `"`,
@@ -60,6 +61,9 @@ public enum AgentRuntimeLimits {
     public static let maxToolInputBytes = 1_048_576
     /// Most bytes of a tool call's `output_text`, measured as UTF-8.
     public static let maxToolOutputTextBytes = 262_144
+    /// Most bytes of a tool call's `result`, measured as compact UTF-8 JSON.
+    /// It is cut like `input` (`cappedToolResult`).
+    public static let maxToolResultBytes = 262_144
 
     /// `input` cut to fit `maxBytes`, by the rule above. `input` is nil when
     /// even its structure does not fit.
@@ -80,6 +84,16 @@ public enum AgentRuntimeLimits {
             }
         }
         return (cuttingStrings(of: input, to: low), true)
+    }
+
+    /// A tool call's `result` cut to fit `maxBytes`, by the same rule as
+    /// `input`: its shape stays and only its long strings are cut. nil when
+    /// even its structure does not fit.
+    public static func cappedToolResult(
+        _ result: AgentRuntimeJSON, maxBytes: Int = maxToolResultBytes
+    ) -> (result: AgentRuntimeJSON?, truncated: Bool) {
+        let capped = cappedToolInput(result, maxBytes: maxBytes)
+        return (capped.input, capped.truncated)
     }
 
     /// `text` cut to fit `maxBytes`, by the rule above.
