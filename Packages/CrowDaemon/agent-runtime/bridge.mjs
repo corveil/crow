@@ -85,6 +85,27 @@ export function stripInheritedSession(env) {
  * permission mode, the effort, the thinking display, and whether the settings'
  * hooks run (`disableSettingsHooks: false` turns Crow's own hooks back on).
  */
+/** The SDK's `PermissionMode`, `EffortLevel` and adaptive-thinking `display` values. */
+export const PERMISSION_MODES = ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk', 'auto'];
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const THINKING_DISPLAYS = ['summarized', 'omitted'];
+
+/**
+ * What is wrong with the session flags, or null. Checked at spawn, so a bad
+ * value fails there instead of at the first message.
+ */
+export function sessionFlagProblem({ permissionMode, effort, thinkingDisplay }) {
+  const checks = [
+    ['--permission-mode', permissionMode, PERMISSION_MODES],
+    ['--effort', effort, EFFORT_LEVELS],
+    ['--thinking-display', thinkingDisplay, THINKING_DISPLAYS],
+  ];
+  for (const [flag, value, allowed] of checks) {
+    if (value !== undefined && !allowed.includes(value)) return `${flag} must be one of ${allowed.join(', ')}`;
+  }
+  return null;
+}
+
 export function sidecarOptions({
   cwd, claude, resume, model, env, permissionMode = 'default', effort, thinkingDisplay,
   disableSettingsHooks = true,

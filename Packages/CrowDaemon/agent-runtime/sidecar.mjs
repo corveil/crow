@@ -39,7 +39,7 @@ import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import {
-  createBridge, createCanonicalBridge, helloEvent, managedMcpConfigPath, runProbe, sidecarOptions,
+  createBridge, createCanonicalBridge, helloEvent, managedMcpConfigPath, runProbe, sessionFlagProblem, sidecarOptions,
 } from './bridge.mjs';
 
 function emit(event) {
@@ -120,6 +120,10 @@ function runSession() {
   if (protocol === 'canonical' && !UUID_RE.test(sessionId || '')) {
     fail('--protocol canonical needs --session-id <the Crow session UUID>');
   }
+  const flagProblem = sessionFlagProblem({
+    permissionMode: args['permission-mode'], effort: args.effort, thinkingDisplay: args['thinking-display'],
+  });
+  if (flagProblem) fail(flagProblem);
 
   const options = sidecarOptions({
     cwd: args.cwd, claude: args.claude, resume: args.resume, model: args.model, env: process.env,

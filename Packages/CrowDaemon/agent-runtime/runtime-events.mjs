@@ -1209,6 +1209,13 @@ export function createRuntimeTranslator(deps) {
         if (typeof parent !== 'string') return undefined;
         const rec = taskRecord(parent);
         if (rec && rec.snap.status !== 'running' && !FINAL_ITEM.has(rec.snap.status)) put(rec, { status: 'running' });
+        // A subagent's task_id is its agent_id: an approval it asks before
+        // any of its frames is read still lands in its thread.
+        const agentTask = msg.task_type === undefined || msg.task_type === 'local_agent';
+        if (agentTask && typeof msg.task_id === 'string' && msg.task_id) {
+          agentParents.set(msg.task_id, parent);
+          if (agentParents.size > 1024) agentParents.delete(agentParents.keys().next().value);
+        }
         return register(parent);
       }
       case 'task_progress': {
@@ -1357,7 +1364,10 @@ export function createRuntimeTranslator(deps) {
    * while one is running waits as a queued message.
    */
   function userMessage({ uuid, text, images = [], mode = 'start' }) {
-    const delivery = !turn ? 'start' : mode === 'steer' ? 'steer' : 'queue';
+    // With no turn open, a message still waits while Claude Code holds
+    // queued ones (a steer an interrupt kept, a queued message whose turn
+    // hasn't begun): they run first, and its turn opens when it is named.
+    const delivery = turn ? (mode === 'steer' ? 'steer' : 'queue') : queued.length ? 'queue' : 'start';
     const itemId = ids.item(uuid);
     const at = nowIso();
     const turnId = delivery === 'steer' ? turn.id : ids.turn(uuid);

@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import {
   HOOK_EVENTS, INTERRUPT_TIMEOUT_MS, MAX_IMAGE_BASE64_BYTES, createCanonicalBridge, parseMessageContent,
-  permissionResultFromDecision, sessionPermissionUpdates, sidecarOptions,
+  permissionResultFromDecision, sessionFlagProblem, sessionPermissionUpdates, sidecarOptions,
 } from './bridge.mjs';
 import { STALL_MS } from './runtime-events.mjs';
 import {
@@ -226,6 +226,31 @@ async function backgroundAsk(runner) {
   await runner.fake.push(sdk.result());
   return { answer }; // not the promise itself: an async function would wait for it
 }
+
+test('a subagent\'s approval lands in its thread even when it comes before any of the subagent\'s frames is read', async () => {
+  const runner = createRunner();
+  const first = await startTurn(runner);
+  await runner.fake.push(sdk.assistant('m1', [sdk.toolUse('toolu_ag', 'Agent', { description: 'audit', prompt: 'p', subagent_type: 'general-purpose' })]));
+  // A shell task's id is no agent's: it maps nothing.
+  await runner.fake.push(sdk.system('task_started', { task_id: 'shell-1', tool_use_id: 'toolu_ag', description: 'x', task_type: 'local_bash' }));
+  // The subagent's task_id is its agent_id.
+  await runner.fake.push(sdk.system('task_started', { task_id: 'agent-early', tool_use_id: 'toolu_ag', description: 'audit', task_type: 'local_agent' }));
+  // canUseTool runs ahead of the frames still in the SDK's queue.
+  ask(runner, 'Bash', { command: 'git status' }, { toolUseID: 'toolu_early', agentID: 'agent-early' });
+  ask(runner, 'Bash', { command: 'ls' }, { toolUseID: 'toolu_shell', agentID: 'shell-1' });
+  const rows = new Map(payloads(runner.events, 'item.upserted').map((p) => [p.item_id, p]));
+  const early = rows.get('item:claude:toolu_early');
+  assert.deepEqual([early.parent_item_id, early.turn_id], ['item:claude:toolu_ag', `turn:claude:${first}`]);
+  assert.equal(rows.get('item:claude:toolu_shell').parent_item_id, undefined);
+  const req = payloads(runner.events, 'request.opened').find((r) => r.item_id === 'item:claude:toolu_early');
+  assert.equal(req.turn_id, `turn:claude:${first}`);
+  assert.equal(payloads(runner.events, 'turn.started').length, 1, 'no turn opened for it');
+  // Its frames then arrive and land on the same row.
+  await runner.fake.push(sdk.assistant('c1', [sdk.toolUse('toolu_early', 'Bash', { command: 'git status' })], 'toolu_ag', { agent_id: 'agent-early' }));
+  const after = payloads(runner.events, 'item.upserted').filter((p) => p.item_id === 'item:claude:toolu_early').at(-1);
+  assert.equal(after.parent_item_id, 'item:claude:toolu_ag');
+  assertValid(runner.events);
+});
 
 test('a background subagent\'s request stays answerable after the turn that launched it completes', async () => {
   const runner = createRunner();
@@ -753,6 +778,86 @@ test('a turn id is never reused: a stale echo of a message already run opens a t
   assertValid(runner.events);
 });
 
+const replyTurn = (runner, text) => payloads(runner.events, 'item.upserted')
+  .find((p) => p.kind === 'assistant_message' && p.text === text)?.turn_id;
+
+test('a start sent while Claude Code still holds a steer an interrupt kept waits behind it; each reply lands in its own turn', async () => {
+  const runner = createRunner();
+  const first = await startTurn(runner);
+  runner.bridge.handle({ op: 'message', command_id: uuid(3), content: 'steer', mode: 'steer' });
+  await settle();
+  runner.fake.state.interruptReceipt = { still_queued: [uuid(3)] };
+  runner.bridge.handle({ op: 'interrupt' });
+  await settle();
+  await runner.fake.push(sdk.result({ subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming' }));
+  assert.equal(runner.bridge.translator.openTurnId, null);
+  // No turn is open, but Claude Code still holds the steer: the new message waits behind it.
+  runner.bridge.handle({ op: 'message', command_id: uuid(4), content: 'new' });
+  await settle();
+  assert.equal(runner.fake.state.prompts.at(-1).priority, 'later');
+  const waiting = itemOf(runner, uuid(4));
+  assert.deepEqual([waiting.status, waiting.delivery, waiting.turn_id], ['pending', 'queue', `turn:claude:${uuid(4)}`]);
+  assert.equal(runner.bridge.translator.openTurnId, null);
+  assert.equal(payloads(runner.events, 'turn.started').length, 1);
+  // Claude Code runs the steer first, then the new message.
+  await runner.fake.push(sdk.start('m3', null, null, { user_message_uuid: uuid(3), user_message_uuids: [uuid(3)] }));
+  await runner.fake.push(sdk.assistant('m3', [{ type: 'text', text: 'reply to steer' }]));
+  await runner.fake.push(sdk.result({ user_message_uuid: uuid(3), user_message_uuids: [uuid(3)] }));
+  assert.equal(itemOf(runner, uuid(4)).status, 'pending');
+  await runner.fake.push(sdk.start('m4', null, null, { user_message_uuid: uuid(4), user_message_uuids: [uuid(4)] }));
+  await runner.fake.push(sdk.assistant('m4', [{ type: 'text', text: 'reply to new' }]));
+  await runner.fake.push(sdk.result({ user_message_uuid: uuid(4), user_message_uuids: [uuid(4)] }));
+  assert.deepEqual(payloads(runner.events, 'turn.started').map((p) => [p.turn_id, p.user_item_id]), [
+    [`turn:claude:${first}`, `item:claude:${first}`],
+    [`turn:claude:${uuid(3)}`, `item:claude:${uuid(3)}`],
+    [`turn:claude:${uuid(4)}`, `item:claude:${uuid(4)}`],
+  ]);
+  assert.equal(replyTurn(runner, 'reply to steer'), `turn:claude:${uuid(3)}`);
+  assert.equal(replyTurn(runner, 'reply to new'), `turn:claude:${uuid(4)}`);
+  assert.deepEqual([itemOf(runner, uuid(3)).status, itemOf(runner, uuid(4)).status], ['completed', 'completed']);
+  assertValid(runner.events);
+});
+
+test('a start sent after a turn completes with a message still queued waits behind it, on a CLI that never echoes too', async () => {
+  const runner = createRunner();
+  const first = await startTurn(runner);
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'queued', mode: 'queue' });
+  await settle();
+  await runner.fake.push(sdk.result()); // no echo fields, ever
+  assert.equal(runner.bridge.translator.openTurnId, null);
+  runner.bridge.handle({ op: 'message', command_id: uuid(3), content: 'new' });
+  await settle();
+  assert.equal(runner.fake.state.prompts.at(-1).priority, 'later');
+  assert.equal(itemOf(runner, uuid(3)).delivery, 'queue');
+  // Claude Code's own queue order: the queued message, then the new one.
+  await runner.fake.push(sdk.start('m2'));
+  await runner.fake.push(sdk.assistant('m2', [{ type: 'text', text: 'reply to queued' }]));
+  await runner.fake.push(sdk.result());
+  await runner.fake.push(sdk.start('m3'));
+  await runner.fake.push(sdk.assistant('m3', [{ type: 'text', text: 'reply to new' }]));
+  await runner.fake.push(sdk.result());
+  assert.deepEqual(payloads(runner.events, 'turn.started').map((p) => [p.turn_id, p.user_item_id]), [
+    [`turn:claude:${first}`, `item:claude:${first}`],
+    [`turn:claude:${uuid(2)}`, `item:claude:${uuid(2)}`],
+    [`turn:claude:${uuid(3)}`, `item:claude:${uuid(3)}`],
+  ]);
+  assert.equal(replyTurn(runner, 'reply to queued'), `turn:claude:${uuid(2)}`);
+  assert.equal(replyTurn(runner, 'reply to new'), `turn:claude:${uuid(3)}`);
+  assertValid(runner.events);
+});
+
+test('with nothing queued, a start opens its turn at once', async () => {
+  const runner = createRunner();
+  const first = await startTurn(runner);
+  await runner.fake.push(sdk.result({ user_message_uuid: first, user_message_uuids: [first] }));
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'again' });
+  await settle();
+  assert.equal(runner.fake.state.prompts.at(-1).priority, undefined);
+  assert.equal(runner.bridge.translator.openTurnId, `turn:claude:${uuid(2)}`);
+  assert.deepEqual([itemOf(runner, uuid(2)).status, itemOf(runner, uuid(2)).delivery], ['completed', 'start']);
+  assertValid(runner.events);
+});
+
 test('interrupt escalates: interrupt, then close after 10 s, then a notice after 10 s more', async () => {
   const clock = fakeClock();
   const runner = createRunner({ clock });
@@ -991,6 +1096,24 @@ test('sidecar.mjs --protocol canonical needs --session-id, and never takes the i
   assert.match(stderr, /--session-id/);
   const bad = await runSidecar(['--protocol', 'canonical', '--session-id', 'not-a-uuid'], []);
   assert.equal(bad.code, 2);
+});
+
+test('the session flags are checked at spawn: a bad --permission-mode, --effort or --thinking-display exits 2', async () => {
+  assert.equal(sessionFlagProblem({}), null);
+  assert.equal(sessionFlagProblem({ permissionMode: 'plan', effort: 'xhigh', thinkingDisplay: 'omitted' }), null);
+  assert.match(sessionFlagProblem({ permissionMode: 'yolo' }), /^--permission-mode must be one of default, acceptEdits,/);
+  assert.match(sessionFlagProblem({ effort: 'extreme' }), /^--effort must be one of low, medium, high, xhigh, max$/);
+  assert.match(sessionFlagProblem({ thinkingDisplay: 'full' }), /^--thinking-display must be one of summarized, omitted$/);
+  for (const [flag, value] of [['--permission-mode', 'yolo'], ['--effort', 'extreme'], ['--thinking-display', 'full']]) {
+    for (const protocol of ['canonical', 'legacy']) {
+      const { code, stderr } = await runSidecar(['--protocol', protocol, '--session-id', SESSION_ID, flag, value], []);
+      assert.equal(code, 2, `${protocol} ${flag} ${value}`);
+      assert.match(stderr, new RegExp(`${flag} must be one of`));
+    }
+  }
+  const ok = await runSidecar(['--protocol', 'canonical', '--session-id', SESSION_ID,
+    '--permission-mode', 'acceptEdits', '--effort', 'high', '--thinking-display', 'summarized'], []);
+  assert.equal(ok.code, 0);
 });
 
 test('sidecar.mjs --protocol canonical speaks the contract', async () => {
