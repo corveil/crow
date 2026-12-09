@@ -330,6 +330,42 @@ follows Chat's Enter rules on desktop and touch. Closing the view or opening
 another session unsubscribes. Plus the pure helpers (block splitting,
 durations, tool labels, group summaries) and the removal of the spike's UI.
 
+## `agent-requests.test.js` — approvals and questions in the SDK view (crow#1630)
+
+Drives the real `agent-requests.js` inside the SDK view with the same fake
+`subscribeAgentEvents`, a stubbed rpc, and hand-run animation frames and
+timeouts. It replays the runtime contract's own fixtures (crow#1613,
+`approval-always-allow.json` and `question-after-restart.json` from
+`CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/`). Coverage:
+
+- **The approval row.** It is titled by kind and shows the full request (the
+  command and its description, a file's path and proposed text, the reason),
+  with "Waiting for approval". A bar directly above the composer repeats the
+  oldest approval and reads "1 of N".
+- **The buttons.** Decline and Approve, with Approve filled. The "…" menu holds
+  "Always allow this session" and Cancel, or only Cancel when the request
+  doesn't offer Always allow. It opens on a tap and closes on a tap outside or
+  Escape.
+- **Answering.** Each decision goes through `approve` with a fresh UUID
+  `command_id`. The buttons are disabled while it is in flight, a second click
+  is ignored, and a refusal is shown and re-enables them.
+- **Decline feedback.** Text sent from the composer declines with feedback. An
+  attachment is refused with "Send approval feedback without attachments." and
+  the draft is kept.
+- **Questions.** A two-question flow: a bare digit, Alt+digit, and Ctrl+digit on
+  macOS (where Option+digit still types), the 200 ms auto-advance, a multi-select toggle, a typed answer,
+  Previous, Next, then Submit answers. Answers go as data and the message draft
+  comes back. An unanswered Next is refused, and Enter submits.
+- **Outcomes.** A resolved event closes the row with its outcome. An
+  interrupted turn closes an open question as Cancelled.
+- **Requests that aren't live.** Such an approval is disabled and says the
+  agent process is gone. The fixture's `message` question is sent as
+  "<header>: <answer>" through `send`, or dismissed.
+- **The plan.** ExitPlanMode's plan is rendered as markdown, with Keep planning
+  and Approve.
+- **Independence and phones.** The file calls nothing from `chat.js`. On a
+  phone, controls are 44 px tall.
+
 ## `version-banner.test.js` — version-update banner (#942)
 
 Drives `renderVersionUpdateBanner` / `refreshVersionUpdateBanner` against

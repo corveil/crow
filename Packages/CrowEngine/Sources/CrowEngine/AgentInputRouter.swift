@@ -103,6 +103,9 @@ public enum AgentInputError: Error, LocalizedError, Equatable {
     /// The runner keeps that answer for the command id, so a retry needs a
     /// new one.
     case runtimeRefused(String)
+    /// A decision the runtime can't carry out (`accept_always`, or one this
+    /// build doesn't know).
+    case unsupportedDecision(String)
 
     public var errorDescription: String? {
         switch self {
@@ -125,6 +128,9 @@ public enum AgentInputError: Error, LocalizedError, Equatable {
             "Crow can't read this session's requests: its SDK event store isn't open."
         case .notDelivered(let why), .runtimeRefused(let why):
             why
+        case .unsupportedDecision(let raw):
+            "decision must be one of \(AgentRequestDecision.runtimeDecisions.map(\.rawValue).joined(separator: ", ")), "
+                + "not \(raw)."
         }
     }
 }
@@ -159,8 +165,10 @@ public enum AgentInterruptOutcome: String, Sendable, Equatable {
 
 /// The session-keyed route every input path goes through.
 ///
-/// It holds no state of its own, so the engine's RPCs and auto-respond can
-/// each build one over the same `AppState` and runtime.
+/// It holds no routing state of its own, so the engine's RPCs and
+/// auto-respond can each build one over the same `AppState` and runtime. The
+/// one thing it remembers is the answers it gave by command id
+/// (``answerOnce(commandID:sessionID:_:)``), for the RPCs that share it.
 @MainActor
 public final class AgentInputRouter {
 
@@ -378,23 +386,70 @@ public final class AgentInputRouter {
         return nil
     }
 
-    /// Answer an approval or question of an SDK session.
+    /// Answer an approval or question of an SDK session. `commandID` is the
+    /// caller's id for this answer (a browser mints one per click), which the
+    /// runner applies once; nil mints one. The decision must be one the
+    /// runtime carries out (``AgentRequestDecision/runtimeDecisions``).
     public func respond(
-        sessionID: UUID, requestID: String, response: AgentRuntimeResponse, origin: AgentInputOrigin
+        sessionID: UUID, requestID: String, response: AgentRuntimeResponse, origin: AgentInputOrigin,
+        commandID: String? = nil
     ) async throws {
         guard let session = session(sessionID) else { throw AgentInputError.sessionNotFound }
         guard session.agentRuntime == .sdk else {
             throw AgentInputError.terminalSession(name: session.name, verb: "answering a request")
         }
+        guard AgentRequestDecision.runtimeDecisions.contains(response.decision) else {
+            throw AgentInputError.unsupportedDecision(response.decision.rawValue)
+        }
         guard let runtime else { throw AgentInputError.noRoute("This Crow process doesn't run the SDK runtime.") }
         do {
             try await runtime.respond(
                 session: sessionID, requestID: requestID, response: response,
-                commandID: newCommandID().uuidString.lowercased())
+                commandID: commandID ?? newCommandID().uuidString.lowercased())
         } catch {
             throw AgentInputError.notDelivered("The SDK runtime didn't take the answer: \(error.localizedDescription)")
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) answered \(requestID) of SDK session \(sessionID.uuidString): \(response.decision.rawValue)")
+    }
+
+    // MARK: - Answers by command id
+
+    /// Answers given (or being given) by `session|command id`, oldest first.
+    private var answered: [String: Task<[String: JSONValue], Error>] = [:]
+    private var answeredOrder: [String] = []
+    /// How many answers are remembered. A browser's repeat comes within
+    /// seconds, so a short memory is enough.
+    static let rememberedAnswers = 256
+
+    /// Runs `body`, an answer to one of the session's requests, once per
+    /// `commandID`. A repeat of the id (a retry after a dropped connection, a
+    /// second tap) gets the first run's result and changes nothing, even
+    /// while the first is still in flight. A run that failed is forgotten,
+    /// so its retry runs again; the runner applies a command id once, so a
+    /// failure after it arrived there can't apply it twice. With no
+    /// `commandID`, `body` just runs.
+    public func answerOnce(
+        commandID: String?, sessionID: UUID,
+        _ body: @escaping @Sendable () async throws -> [String: JSONValue]
+    ) async throws -> [String: JSONValue] {
+        guard let commandID else { return try await body() }
+        let key = sessionID.uuidString + "|" + commandID
+        if let earlier = answered[key] { return try await earlier.value }
+        let task = Task { try await body() }
+        answered[key] = task
+        answeredOrder.append(key)
+        if answeredOrder.count > Self.rememberedAnswers {
+            answered.removeValue(forKey: answeredOrder.removeFirst())
+        }
+        do {
+            return try await task.value
+        } catch {
+            if answered[key] == task {
+                answered.removeValue(forKey: key)
+                answeredOrder.removeAll { $0 == key }
+            }
+            throw error
+        }
     }
 
     // MARK: - Interrupt
@@ -426,4 +481,12 @@ public final class AgentInputRouter {
         CrowLog.info("[AgentInput] \(origin.rawValue) \(force ? "force-stopped" : "interrupted") SDK session \(sessionID.uuidString)")
         return force ? .forceStopped : .interruptRequested
     }
+}
+
+extension AgentRequestDecision {
+    /// The decisions a runner carries out: allow once, allow for the session
+    /// ("Always allow"), decline (the turn goes on) and cancel (the turn
+    /// stops). `accept_always` would write a settings file, which Crow never
+    /// does from an approval.
+    public static let runtimeDecisions: [AgentRequestDecision] = [.accept, .acceptForSession, .decline, .cancel]
 }

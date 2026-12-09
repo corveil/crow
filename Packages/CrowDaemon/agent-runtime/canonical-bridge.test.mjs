@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import {
-  HOOK_EVENTS, INTERRUPT_TIMEOUT_MS, MAX_IMAGE_BASE64_BYTES, createCanonicalBridge, parseMessageContent,
-  permissionResultFromDecision, sessionFlagProblem, sessionPermissionUpdates, sidecarOptions,
+  CANCEL_MESSAGE, DECLINE_MESSAGE, HOOK_EVENTS, INTERRUPT_TIMEOUT_MS, MAX_IMAGE_BASE64_BYTES, createCanonicalBridge,
+  parseMessageContent, permissionResultFromDecision, sessionFlagProblem, sessionPermissionUpdates, sidecarOptions,
 } from './bridge.mjs';
 import { STALL_MS } from './runtime-events.mjs';
 import {
@@ -74,10 +74,18 @@ test('decisions map onto the SDK\'s permission results', () => {
   assert.deepEqual(permissionResultFromDecision({ ...base, decision: 'decline', feedback: '  use git status  ' }), {
     behavior: 'deny', message: 'The user declined this tool call and said:\nuse git status', toolUseID: 't', decisionClassification: 'user_reject',
   });
-  assert.equal(permissionResultFromDecision({ ...base, decision: 'decline' }).message, 'The user declined this tool call.');
-  assert.deepEqual(permissionResultFromDecision({ ...base, decision: 'cancel' }), {
-    behavior: 'deny', message: 'The user cancelled this tool call.', toolUseID: 't', decisionClassification: 'user_reject', interrupt: true,
+  assert.equal(DECLINE_MESSAGE, 'User declined tool execution.');
+  assert.equal(CANCEL_MESSAGE, 'User cancelled tool execution.');
+  assert.deepEqual(permissionResultFromDecision({ ...base, decision: 'decline' }), {
+    behavior: 'deny', message: 'User declined tool execution.', toolUseID: 't', decisionClassification: 'user_reject',
   });
+  // Blank feedback is no feedback.
+  assert.equal(permissionResultFromDecision({ ...base, decision: 'decline', feedback: '  \n ' }).message, 'User declined tool execution.');
+  assert.deepEqual(permissionResultFromDecision({ ...base, decision: 'cancel' }), {
+    behavior: 'deny', message: 'User cancelled tool execution.', toolUseID: 't', decisionClassification: 'user_reject', interrupt: true,
+  });
+  // A cancel ends the turn: feedback never rides with it.
+  assert.equal(permissionResultFromDecision({ ...base, decision: 'cancel', feedback: 'why' }).message, 'User cancelled tool execution.');
   // ExitPlanMode is an ordinary approval; accepting it applies Claude's own suggestions (its setMode).
   const plan = [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }];
   assert.deepEqual(permissionResultFromDecision({ ...base, toolName: 'ExitPlanMode', input: { plan: '1. do it' }, decision: 'accept', suggestions: plan }).updatedPermissions, plan);
@@ -88,7 +96,11 @@ test('decline with feedback, cancel and the camelCase alias go through respond',
   const runner = createRunner();
   await startTurn(runner);
   const first = ask(runner, 'Bash', { command: 'rm -rf /' }, { toolUseID: 'a' });
-  assert.match(runner.bridge.handle({ op: 'respond', request_id: 'request:claude:a', decision: 'maybe' }), /decision must be/);
+  // An unknown decision is refused, naming the ones it takes, and the request stays open.
+  assert.equal(runner.bridge.handle({ op: 'respond', request_id: 'request:claude:a', decision: 'maybe' }),
+    'decision must be one of accept, accept_for_session, decline, cancel (got "maybe")');
+  assert.match(runner.bridge.handle({ op: 'respond', request_id: 'request:claude:a', decision: 'allow' }), /decision must be one of/);
+  assert.equal(runner.bridge.pendingCount, 1);
   runner.bridge.handle({ op: 'respond', request_id: 'request:claude:a', decision: 'decline', feedback: 'not that' });
   assert.equal((await first).message, 'The user declined this tool call and said:\nnot that');
   const make = { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'make:*' }], behavior: 'allow', destination: 'localSettings' };
@@ -97,7 +109,9 @@ test('decline with feedback, cancel and the camelCase alias go through respond',
   assert.deepEqual((await second).updatedPermissions, [{ ...make, destination: 'session' }]);
   const third = ask(runner, 'Bash', { command: 'sleep 9' }, { toolUseID: 'c' });
   runner.bridge.handle({ op: 'respond', request_id: 'request:claude:c', decision: 'cancel' });
-  assert.equal((await third).interrupt, true);
+  assert.deepEqual(await third, {
+    behavior: 'deny', message: 'User cancelled tool execution.', toolUseID: 'c', decisionClassification: 'user_reject', interrupt: true,
+  });
   const resolved = payloads(runner.events, 'request.resolved');
   assert.deepEqual(resolved.map((r) => [r.decision, r.feedback]), [['decline', 'not that'], ['accept_for_session', undefined], ['cancel', undefined]]);
   // A declined call's error result is a cancelled row, not a failure.
@@ -175,13 +189,17 @@ test('every request settles once: by abort, and by the query ending', async () =
   const aborted = ask(runner, 'Bash', { command: 'a' }, { toolUseID: 'a', signal: controller.signal });
   const open = ask(runner, 'Bash', { command: 'b' }, { toolUseID: 'b' });
   controller.abort();
-  assert.equal((await aborted).behavior, 'deny');
+  // An abort is a cancel: the same answer as the operator's Cancel.
+  assert.deepEqual(await aborted, {
+    behavior: 'deny', message: 'User cancelled tool execution.', toolUseID: 'a', decisionClassification: 'user_reject', interrupt: true,
+  });
   assert.match(runner.bridge.handle({ op: 'respond', request_id: 'request:claude:a', decision: 'accept' }), /no pending request/);
   await runner.fake.end();
   await settle();
   assert.equal((await open).behavior, 'deny');
   const resolved = payloads(runner.events, 'request.resolved');
-  assert.deepEqual(resolved.map((r) => [r.request_id, r.status]), [['request:claude:a', 'cancelled'], ['request:claude:b', 'cancelled']]);
+  assert.deepEqual(resolved.map((r) => [r.request_id, r.status, r.decision]),
+    [['request:claude:a', 'cancelled', 'cancel'], ['request:claude:b', 'cancelled', undefined]]);
   assert.equal(runner.bridge.pendingCount, 0);
   // The stream ended mid-turn: a transport failure, with the open row cut off.
   const [done] = payloads(runner.events, 'turn.completed');

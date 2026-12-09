@@ -272,18 +272,33 @@ private func sdkSession(state: String?, turn: String?, lastPrompt: String? = nil
     #expect(throws: (any Error).self) { _ = try Interrupt.parse(["--session", "nope"]) }
 }
 
-@Test func approveValidatesTheDecisionAndTheMessage() throws {
-    let accept = try Approve.parse(["--session", sessionUUID, "--decision", "accept-for-session"])
-    #expect(accept.params == ["session_id": .string(sessionUUID), "decision": .string("accept-for-session")])
+@Test func approveValidatesTheDecisionAndTheFeedback() throws {
+    // Every decision the view offers: accept, always, decline (with feedback) and cancel.
+    for decision in ["accept", "always", "decline", "cancel"] {
+        let cmd = try Approve.parse(["--session", sessionUUID, "--decision", decision])
+        #expect(cmd.params == ["session_id": .string(sessionUUID), "decision": .string(decision)])
+    }
+    // The older spelling of always still works, and is sent as always.
+    let older = try Approve.parse(["--session", sessionUUID, "--decision", "accept-for-session"])
+    #expect(older.params["decision"] == .string("always"))
     let decline = try Approve.parse([
         "--session", sessionUUID, "--request", "request:claude:toolu_1",
-        "--decision", "decline", "--message", "use rg instead",
+        "--decision", "decline", "--feedback", "use rg instead",
     ])
     #expect(decline.params["request_id"] == .string("request:claude:toolu_1"))
     #expect(decline.params["message"] == .string("use rg instead"))
-    #expect(throws: (any Error).self) { _ = try Approve.parse(["--session", sessionUUID, "--decision", "yes"]) }
+    let message = try Approve.parse(["--session", sessionUUID, "--decision", "decline", "--message", "no"])
+    #expect(message.params["message"] == .string("no"), "--message is --feedback's other name")
+    for bad in ["yes", "allow", "accept_always", "acceptForSession"] {
+        #expect(throws: (any Error).self, "\(bad)") {
+            _ = try Approve.parse(["--session", sessionUUID, "--decision", bad])
+        }
+    }
     #expect(throws: (any Error).self) {
-        _ = try Approve.parse(["--session", sessionUUID, "--decision", "accept", "--message", "x"])
+        _ = try Approve.parse(["--session", sessionUUID, "--decision", "accept", "--feedback", "x"])
+    }
+    #expect(throws: (any Error).self) {
+        _ = try Approve.parse(["--session", sessionUUID, "--decision", "cancel", "--message", "x"])
     }
     #expect(throws: (any Error).self) { _ = try Approve.parse(["--session", sessionUUID]) }
 }

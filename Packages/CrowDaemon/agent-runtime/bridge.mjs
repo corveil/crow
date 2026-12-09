@@ -661,11 +661,13 @@ export function permissionResultFromDecision({ toolName, decision, input, toolUs
     }
     return result;
   }
-  const text = typeof feedback === 'string' ? feedback.trim() : '';
+  // Feedback goes only with a decline; a cancel ends the turn, so there is
+  // nothing for the agent to act on.
+  const text = decision === 'decline' && typeof feedback === 'string' ? feedback.trim() : '';
   const result = {
     behavior: 'deny',
     message: text ? `The user declined this tool call and said:\n${text}`
-      : decision === 'cancel' ? 'The user cancelled this tool call.' : 'The user declined this tool call.',
+      : decision === 'cancel' ? CANCEL_MESSAGE : DECLINE_MESSAGE,
     toolUseID,
     decisionClassification: 'user_reject',
   };
@@ -673,9 +675,16 @@ export function permissionResultFromDecision({ toolName, decision, input, toolUs
   return result;
 }
 
+/** What Claude reads for a decline without feedback, and for a cancel. */
+export const DECLINE_MESSAGE = 'User declined tool execution.';
+export const CANCEL_MESSAGE = 'User cancelled tool execution.';
+
+/** The decisions `respond` takes for an approval, as the error names them. */
+export const DECISIONS = ['accept', 'accept_for_session', 'decline', 'cancel'];
+
 function normalizeDecision(d) {
   if (d === 'acceptForSession') return 'accept_for_session';
-  return ['accept', 'accept_for_session', 'decline', 'cancel'].includes(d) ? d : null;
+  return DECISIONS.includes(d) ? d : null;
 }
 
 /**
@@ -786,10 +795,11 @@ export function createCanonicalBridge({
         resolve, toolName, input: toolInput, toolUseID, suggestions: opts.suggestions,
         kind: req.kind, questions: req.questions || [], turnId: req.turn_id,
       });
-      // The SDK aborts a pending call when the turn is interrupted.
+      // The SDK aborts a pending call when the turn is interrupted. That is
+      // a cancel: Claude reads the same answer as for the operator's Cancel.
       if (opts.signal) {
-        const abort = () => settle(requestId, { status: 'cancelled' },
-          { behavior: 'deny', message: 'The request was cancelled.', toolUseID });
+        const abort = () => settle(requestId, { status: 'cancelled', decision: 'cancel' },
+          permissionResultFromDecision({ toolName, decision: 'cancel', input: toolInput, toolUseID }));
         if (opts.signal.aborted) abort();
         else opts.signal.addEventListener('abort', abort, { once: true });
       }
@@ -968,7 +978,7 @@ export function createCanonicalBridge({
         const p = pending.get(cmd.request_id);
         if (!p) return 'no pending request ' + cmd.request_id;
         const decision = normalizeDecision(cmd.decision);
-        if (!decision) return 'decision must be accept, accept_for_session, decline or cancel';
+        if (!decision) return `decision must be one of ${DECISIONS.join(', ')} (got ${JSON.stringify(cmd.decision)})`;
         const feedback = typeof cmd.feedback === 'string' && cmd.feedback.trim() ? cmd.feedback.trim() : undefined;
         if (p.kind === 'user_input' && (decision === 'accept' || decision === 'accept_for_session')) {
           const parsed = answersForQuestions(p.questions, p.input, cmd.answers);

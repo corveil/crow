@@ -1,0 +1,1058 @@
+'use strict';
+// Crow web UI — approvals and questions in the SDK session view (crow#1630).
+// agent-view.js holds the open session's requests (`view.requests`, the
+// pending ones, and `view.resolved`, the ones it saw settle); this file draws
+// them and answers them.
+//
+//   - An approval is a row in the timeline, in place of its tool call
+//     ("Command approval", "File change approval", …), showing the full
+//     request. A bar above the composer repeats the oldest pending one with
+//     its buttons, so it can be answered without scrolling.
+//   - Buttons: Decline and Approve, and a "…" menu with "Always allow this
+//     session" (only where the request offers it) and Cancel. A plan
+//     (ExitPlanMode) gets Keep planning and Approve. Each click sends a fresh
+//     command id through `approve`; crowd and the runner apply an id once.
+//   - While a live approval is pending, sending from the composer declines it
+//     with the text as feedback.
+//   - A question is a panel above the composer, one question at a time; the
+//     composer's text is that question's own answer, and its send button
+//     steps through them. A question whose runner is gone (`message`) is
+//     answered with an ordinary message, or dismissed.
+//   - Once a request settles, anywhere, its row shows the outcome.
+//
+// It shares nothing with chat.js: the terminal sessions' question card stays
+// as it is.
+
+// ---------------------------------------------------------------------------
+// State that outlives a render
+// ---------------------------------------------------------------------------
+
+// request_id → { commandId, decision } while an answer is in flight.
+const agentResponding = new Map();
+// request_id → the last error answering it.
+const agentRequestErrors = new Map();
+// request_id → { index, picks: {qid: [label]}, typed: {qid: text} }.
+const agentQuestionDrafts = new Map();
+// session id → Map(request_id → 'sent' | 'dismissed'): questions answered by
+// message or put away here. crowd still holds them as pending.
+const agentDismissed = new Map();
+// The pending auto-advance after a single-select pick.
+let agentAdvanceTimer = null;
+// How long a single-select pick shows before the next question.
+const AGENT_ADVANCE_MS = 200;
+
+// ---------------------------------------------------------------------------
+// Pure helpers
+// ---------------------------------------------------------------------------
+
+const AGENT_REQUEST_TITLES = {
+  command: 'Command approval',
+  file_change: 'File change approval',
+  file_read: 'File read approval',
+};
+const AGENT_TOOL_REQUEST_KIND = {
+  Bash: 'command',
+  Edit: 'file_change', MultiEdit: 'file_change', Write: 'file_change', NotebookEdit: 'file_change',
+  Read: 'file_read', Grep: 'file_read', Glob: 'file_read',
+};
+
+function agentIsQuestion(req) { return !!req && req.kind === 'user_input'; }
+function agentIsPlan(req) { return !!req && req.tool_name === 'ExitPlanMode'; }
+
+// "Command approval", "File change approval", "File read approval", "Plan
+// approval", else "Tool approval".
+function agentRequestTitle(req) {
+  if (!req) return 'Tool approval';
+  if (agentIsQuestion(req)) return 'Question';
+  if (agentIsPlan(req)) return 'Plan approval';
+  return AGENT_REQUEST_TITLES[req.kind] || AGENT_REQUEST_TITLES[AGENT_TOOL_REQUEST_KIND[req.tool_name]]
+    || 'Tool approval';
+}
+
+// Whether the runner that asked still waits for the answer.
+function agentRequestLive(req) {
+  const cap = req && req.response_capability;
+  return !!cap && cap.type === 'live';
+}
+
+// The decisions to offer. Left out, a request offers accept and decline.
+function agentOfferedDecisions(req) {
+  const offered = req && Array.isArray(req.offered_decisions) ? req.offered_decisions : ['accept', 'decline'];
+  return offered.filter((d) => ['accept', 'accept_for_session', 'decline', 'cancel'].includes(d));
+}
+
+// How a settled request reads: "Approved", "Always allowed", "Declined",
+// "Cancelled", "Answered", "Expired".
+function agentRequestOutcome(req) {
+  if (!req) return '';
+  if (req.status === 'expired') return 'Expired';
+  if (req.status === 'cancelled') return 'Cancelled';
+  if (req.status !== 'resolved') return '';
+  if (agentIsQuestion(req) || req.answers) return 'Answered';
+  switch (req.decision) {
+    case 'accept': return 'Approved';
+    case 'accept_for_session': return 'Always allowed';
+    case 'decline': return 'Declined';
+    case 'cancel': return 'Cancelled';
+    default: return 'Answered';
+  }
+}
+
+// Oldest first.
+function agentSortRequests(list) {
+  return list.slice().sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))
+    || String(a.request_id).localeCompare(String(b.request_id)));
+}
+
+function agentPendingApprovals(view) {
+  if (!view) return [];
+  return agentSortRequests([...view.requests.values()]
+    .filter((r) => r && r.status === 'pending' && !agentIsQuestion(r)));
+}
+
+function agentDismissedFor(sessionId) {
+  let m = agentDismissed.get(sessionId);
+  if (!m) { m = new Map(); agentDismissed.set(sessionId, m); }
+  return m;
+}
+
+// The oldest open question this view can show: live, or answerable by
+// message, and not put away here.
+function agentActiveQuestion(view) {
+  if (!view) return null;
+  const gone = agentDismissed.get(view.sessionId);
+  const open = agentSortRequests([...view.requests.values()].filter((r) => r && r.status === 'pending'
+    && agentIsQuestion(r) && Array.isArray(r.questions) && r.questions.length
+    && (agentRequestLive(r) || (r.response_capability && r.response_capability.type === 'message'))
+    && !(gone && gone.has(r.request_id))));
+  return open[0] || null;
+}
+
+// What the composer does now: decline the oldest live approval with
+// feedback, answer the open question, or send a message.
+function agentComposerState(view) {
+  if (!view) return { mode: 'message' };
+  const live = agentPendingApprovals(view).filter(agentRequestLive);
+  if (live.length) return { mode: 'approval', request: live[0] };
+  const q = agentActiveQuestion(view);
+  if (q) return { mode: 'question', request: q };
+  return { mode: 'message' };
+}
+
+function agentNewCommandId() {
+  const c = typeof crypto !== 'undefined' ? crypto : (typeof window !== 'undefined' ? window.crypto : null);
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (c && typeof c.getRandomValues === 'function') c.getRandomValues(bytes);
+  else for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
+}
+
+// ---------------------------------------------------------------------------
+// Questions: the draft, its answers, the message fallback
+// ---------------------------------------------------------------------------
+
+function agentQuestionDraft(req) {
+  let d = agentQuestionDrafts.get(req.request_id);
+  if (!d) { d = { index: 0, picks: {}, typed: {} }; agentQuestionDrafts.set(req.request_id, d); }
+  const n = req.questions.length;
+  if (d.index >= n) d.index = n - 1;
+  if (d.index < 0) d.index = 0;
+  return d;
+}
+
+// The answer to one question as labels: the typed text replaces a
+// single-select pick, and joins a multi-select's picks.
+function agentQuestionLabels(q, draft) {
+  const typed = String((draft.typed && draft.typed[q.id]) || '').trim();
+  const picks = (draft.picks && draft.picks[q.id]) || [];
+  if (!q.multi_select) return typed ? [typed] : picks.slice(0, 1);
+  return typed ? picks.concat([typed]) : picks.slice();
+}
+
+function agentQuestionAnswered(q, draft) {
+  return agentQuestionLabels(q, draft).length > 0;
+}
+
+// `answer-question`'s answers: one {selected, other} per question, in order.
+function agentQuestionAnswers(req, draft) {
+  return req.questions.map((q) => {
+    const typed = String((draft.typed && draft.typed[q.id]) || '').trim();
+    const options = Array.isArray(q.options) ? q.options : [];
+    const picks = (draft.picks && draft.picks[q.id]) || [];
+    const selected = picks.map((label) => options.findIndex((o) => o.label === label)).filter((i) => i >= 0);
+    if (!q.multi_select) return typed ? { selected: [], other: typed } : { selected: selected.slice(0, 1) };
+    const a = { selected };
+    if (typed) a.other = typed;
+    return a;
+  });
+}
+
+// The message a `message` question is answered with: "<header>: <answer>",
+// one line per question, a multi-select's labels joined by ", ".
+function agentQuestionMessage(req, draft) {
+  return req.questions.map((q) => {
+    const label = String(q.header || '').trim() || q.question;
+    return label + ': ' + agentQuestionLabels(q, draft).join(', ');
+  }).join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Timeline: a request's tool call draws as a `request` row
+// ---------------------------------------------------------------------------
+
+// Wrappers by tool item, so an unchanged pair keeps its identity (the row's
+// signature) across renders.
+const agentRequestWrappers = new WeakMap();
+
+// The view's entries with each tool call that has a request in this view
+// replaced by a `request` entry: pending, or settled while the view watched.
+// A subagent's calls stay as they are (their thread draws them).
+function agentRequestEntries(view, entries) {
+  if (!view) return entries;
+  const byItem = new Map();
+  for (const r of view.resolved ? view.resolved.values() : []) if (r && r.item_id) byItem.set(r.item_id, r);
+  for (const r of view.requests.values()) if (r && r.item_id) byItem.set(r.item_id, r);
+  if (!byItem.size) return entries;
+  const gone = agentDismissed.get(view.sessionId);
+  return entries.map((item) => {
+    if (!item || item.kind !== 'tool_call' || item.parent_item_id) return item;
+    const req = byItem.get(item.item_id);
+    if (!req) return item;
+    const local = gone && gone.get(req.request_id);
+    let held = agentRequestWrappers.get(item);
+    if (!held || held.request !== req || held.local !== local) {
+      held = {
+        request: req, local,
+        entry: {
+          item_id: item.item_id, turn_id: item.turn_id, kind: 'request', status: item.status,
+          started_at: item.started_at, completed_at: item.completed_at, request: req, tool: item, local,
+        },
+      };
+      agentRequestWrappers.set(item, held);
+    }
+    return held.entry;
+  });
+}
+
+// One line of what a request asks to do.
+function agentRequestSummary(req, item) {
+  const input = item && item.input && typeof item.input === 'object' ? item.input : {};
+  const name = (req && req.tool_name) || (item && item.tool_name) || '';
+  let text = '';
+  switch (name) {
+    case 'Bash': text = input.command; break;
+    case 'Edit': case 'MultiEdit': case 'Write': case 'Read': text = input.file_path; break;
+    case 'NotebookEdit': text = input.notebook_path; break;
+    case 'Grep': case 'Glob': text = input.pattern; break;
+    case 'WebFetch': text = input.url; break;
+    case 'WebSearch': text = input.query; break;
+    case 'ExitPlanMode': text = 'The plan is ready'; break;
+    default: text = name;
+  }
+  text = String(text || name || '').replace(/\s+/g, ' ').trim();
+  return text.length > 160 ? text.slice(0, 159) + '…' : text;
+}
+
+function agentRequestField(label, value, mono) {
+  const row = el('div', 'agent-request-field');
+  row.appendChild(el('span', 'agent-request-label', label));
+  row.appendChild(el('span', 'agent-request-value' + (mono ? ' mono' : ''), String(value)));
+  return row;
+}
+
+function agentRequestCode(label, text) {
+  const frag = document.createDocumentFragment();
+  if (label) frag.appendChild(el('div', 'agent-request-label', label));
+  frag.appendChild(el('pre', 'agent-request-code', String(text == null ? '' : text)));
+  return frag;
+}
+
+// The full request: the command and its description, the file and its
+// proposed text, the URL, the plan, or the input as indented JSON.
+function agentRequestDetails(req, item) {
+  const body = el('div', 'agent-request-body');
+  const input = item && item.input && typeof item.input === 'object' ? item.input : {};
+  const name = (req && req.tool_name) || (item && item.tool_name) || '';
+  const has = (k) => input[k] != null && input[k] !== '';
+  switch (name) {
+    case 'Bash':
+      body.appendChild(agentRequestCode(null, input.command || ''));
+      if (has('description')) body.appendChild(el('div', 'agent-request-desc', input.description));
+      break;
+    case 'Edit':
+      if (has('file_path')) body.appendChild(agentRequestField('File', input.file_path, true));
+      body.appendChild(agentRequestCode(input.replace_all ? 'Replace every' : 'Replace', input.old_string || ''));
+      body.appendChild(agentRequestCode('With', input.new_string || ''));
+      break;
+    case 'MultiEdit':
+      if (has('file_path')) body.appendChild(agentRequestField('File', input.file_path, true));
+      (Array.isArray(input.edits) ? input.edits : []).forEach((e, i) => {
+        body.appendChild(agentRequestCode('Edit ' + (i + 1) + ': replace', (e && e.old_string) || ''));
+        body.appendChild(agentRequestCode('With', (e && e.new_string) || ''));
+      });
+      break;
+    case 'Write':
+      if (has('file_path')) body.appendChild(agentRequestField('File', input.file_path, true));
+      body.appendChild(agentRequestCode('Content', input.content || ''));
+      break;
+    case 'NotebookEdit':
+      if (has('notebook_path')) body.appendChild(agentRequestField('Notebook', input.notebook_path, true));
+      if (has('cell_id')) body.appendChild(agentRequestField('Cell', input.cell_id, true));
+      body.appendChild(agentRequestCode(input.edit_mode === 'delete' ? 'Delete the cell' : 'New source', input.new_source || ''));
+      break;
+    case 'Read':
+      if (has('file_path')) body.appendChild(agentRequestField('File', input.file_path, true));
+      if (has('offset') || has('limit')) {
+        body.appendChild(agentRequestField('Lines', (input.offset || 1) + (has('limit') ? ' (' + input.limit + ' lines)' : '')));
+      }
+      break;
+    case 'Grep': case 'Glob':
+      if (has('pattern')) body.appendChild(agentRequestField('Pattern', input.pattern, true));
+      if (has('path')) body.appendChild(agentRequestField('In', input.path, true));
+      if (has('glob')) body.appendChild(agentRequestField('Files', input.glob, true));
+      break;
+    case 'WebFetch':
+      if (has('url')) body.appendChild(agentRequestField('URL', input.url, true));
+      if (has('prompt')) body.appendChild(el('div', 'agent-request-desc', input.prompt));
+      break;
+    case 'WebSearch':
+      if (has('query')) body.appendChild(agentRequestField('Search', input.query));
+      break;
+    case 'ExitPlanMode': {
+      // Scrolls on its own, so a long plan leaves the buttons in reach.
+      const plan = el('div', 'agent-request-plan agent-md');
+      plan.__planText = String(input.plan || '');
+      agentRenderMarkdown(plan, plan.__planText, false);
+      body.appendChild(plan);
+      break;
+    }
+    default: {
+      let json = '';
+      try { json = JSON.stringify(input, null, 2); } catch (_) { json = ''; }
+      if (json && json !== '{}') body.appendChild(agentRequestCode(null, json));
+    }
+  }
+  if (item && item.input_truncated) body.appendChild(el('div', 'agent-call-note', 'The input was cut short.'));
+  if (req && req.blocked_path) body.appendChild(agentRequestField('Outside the allowed folders', req.blocked_path, true));
+  // Claude's reason, when it says more than the description already does.
+  const reason = req && typeof req.reason === 'string' ? req.reason.trim() : '';
+  if (reason && reason !== String(input.description || '').trim() && reason !== agentRequestTitle(req)) {
+    body.appendChild(el('div', 'agent-request-reason', reason));
+  }
+  return body;
+}
+
+// ---------------------------------------------------------------------------
+// Buttons
+// ---------------------------------------------------------------------------
+
+function agentDecisionButton(req, decision, label, className) {
+  const b = el('button', 'agent-request-btn ' + className, label);
+  b.type = 'button';
+  b.dataset.requestId = req.request_id;
+  b.dataset.decision = decision;
+  b.onclick = (e) => {
+    e.preventDefault();
+    agentCloseRequestMenus();
+    respondToAgentRequest(req.request_id, decision);
+  };
+  return b;
+}
+
+// Decline and Approve, Approve filled, and a "…" menu with the rest. A plan
+// gets Keep planning and Approve.
+function agentApprovalActions(req) {
+  const actions = el('div', 'agent-request-actions');
+  const offered = agentOfferedDecisions(req);
+  if (agentIsPlan(req)) {
+    actions.appendChild(agentDecisionButton(req, 'decline', 'Keep planning', 'secondary'));
+    actions.appendChild(agentDecisionButton(req, 'accept', 'Approve', 'primary'));
+    return actions;
+  }
+  const more = [];
+  if (offered.includes('accept_for_session')) more.push(['accept_for_session', 'Always allow this session']);
+  if (offered.includes('cancel')) more.push(['cancel', 'Cancel']);
+  if (more.length) {
+    const wrap = el('div', 'agent-request-more');
+    const toggle = el('button', 'agent-request-btn agent-request-more-btn', '…');
+    toggle.type = 'button';
+    toggle.dataset.requestId = req.request_id;
+    toggle.dataset.decision = 'menu';
+    toggle.setAttribute('aria-label', 'More approval options');
+    toggle.setAttribute('aria-haspopup', 'menu');
+    toggle.setAttribute('aria-expanded', 'false');
+    const menu = el('div', 'agent-request-menu');
+    menu.setAttribute('role', 'menu');
+    menu.hidden = true;
+    for (const [decision, label] of more) {
+      const item = agentDecisionButton(req, decision, label, 'menu-item');
+      item.setAttribute('role', 'menuitem');
+      menu.appendChild(item);
+    }
+    toggle.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const open = menu.hidden;
+      agentCloseRequestMenus();
+      menu.hidden = !open;
+      toggle.setAttribute('aria-expanded', String(open));
+    };
+    wrap.appendChild(toggle);
+    wrap.appendChild(menu);
+    actions.appendChild(wrap);
+  }
+  if (offered.includes('decline')) actions.appendChild(agentDecisionButton(req, 'decline', 'Decline', 'secondary'));
+  if (offered.includes('accept')) actions.appendChild(agentDecisionButton(req, 'accept', 'Approve', 'primary'));
+  return actions;
+}
+
+function agentCloseRequestMenus(except) {
+  document.querySelectorAll('#agent-view .agent-request-menu').forEach((m) => {
+    if (m === except || m.hidden) return;
+    m.hidden = true;
+    const toggle = m.parentNode && m.parentNode.querySelector('.agent-request-more-btn');
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
+  });
+}
+
+// What the row says under its title: waiting, sending, or why it can't be
+// answered.
+function agentRequestStateText(req) {
+  if (!agentRequestLive(req)) return 'The agent process is gone. Stop or restart the run to respond.';
+  if (agentResponding.has(req.request_id)) return 'Sending…';
+  return 'Waiting for approval';
+}
+
+// Buttons follow the request's state without redrawing their row: disabled
+// while an answer is in flight or when the request isn't live.
+function agentSyncRequestControls(view) {
+  const root = document.getElementById('agent-view');
+  if (!root) return;
+  root.querySelectorAll('[data-request-id]').forEach((node) => {
+    const id = node.dataset.requestId;
+    const req = view && view.requests.get(id);
+    const answerable = !!req && req.status === 'pending' && agentRequestLive(req) && !agentResponding.has(id);
+    if (node.tagName === 'BUTTON') node.disabled = !answerable;
+  });
+  root.querySelectorAll('.agent-request[data-request]').forEach((card) => {
+    const id = card.dataset.request;
+    const req = view && view.requests.get(id);
+    if (!req) return;
+    const state = card.querySelector('.agent-request-state');
+    if (state) state.textContent = agentRequestStateText(req);
+    card.classList.toggle('responding', agentResponding.has(id));
+    const err = card.querySelector('.agent-request-error');
+    if (err) {
+      const msg = agentRequestErrors.get(id) || '';
+      err.textContent = msg;
+      err.hidden = !msg;
+    }
+  });
+  // A plan drawn as plain text before markdown-it loaded draws again (a
+  // no-op once it has).
+  root.querySelectorAll('.agent-request-plan').forEach((plan) => {
+    if (typeof plan.__planText === 'string') agentRenderMarkdown(plan, plan.__planText, false);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The `request` row
+// ---------------------------------------------------------------------------
+
+function agentApprovalCard(req, item, inBar) {
+  const card = el('div', 'agent-request agent-approval' + (agentIsPlan(req) ? ' agent-plan' : '')
+    + (agentRequestLive(req) ? '' : ' not-live') + (inBar ? ' in-bar' : ''));
+  card.dataset.request = req.request_id;
+  card.setAttribute('role', 'group');
+  card.setAttribute('aria-label', agentRequestTitle(req));
+  const head = el('div', 'agent-request-head');
+  head.appendChild(el('span', 'agent-request-title', agentRequestTitle(req)));
+  const state = el('span', 'agent-request-state', agentRequestStateText(req));
+  head.appendChild(state);
+  card.appendChild(head);
+  card.appendChild(agentRequestDetails(req, item));
+  const err = el('div', 'agent-request-error');
+  err.setAttribute('role', 'alert');
+  err.hidden = true;
+  card.appendChild(err);
+  card.appendChild(agentApprovalActions(req));
+  return card;
+}
+
+// A settled request, or a question (answered in the panel): its title, its
+// outcome, and the call it was about when opened.
+function agentRequestDoneRow(row, ctx, outcome) {
+  const req = row.item.request;
+  const tool = row.item.tool;
+  const d = agentDetails('agent-row agent-request-done', ctx);
+  d.dataset.itemId = row.item.item_id;
+  const sum = el('summary', 'agent-row-summary');
+  sum.appendChild(el('span', 'agent-row-label', agentRequestTitle(req)));
+  const summary = agentIsQuestion(req) ? '' : agentRequestSummary(req, tool);
+  if (summary) sum.appendChild(el('span', 'agent-row-preview', summary));
+  if (outcome) {
+    const kind = outcome === 'Approved' || outcome === 'Always allowed' || outcome === 'Answered' ? 'ok'
+      : outcome === 'Waiting' ? 'waiting' : 'declined';
+    sum.appendChild(el('span', 'agent-chip agent-chip-outcome agent-chip-' + kind, outcome));
+  }
+  d.appendChild(sum);
+  const body = el('div', 'agent-row-body');
+  if (agentIsQuestion(req)) {
+    const answers = req.answers || {};
+    for (const q of req.questions || []) {
+      const a = answers[q.id];
+      body.appendChild(agentRequestField(String(q.header || '').trim() || q.question,
+        Array.isArray(a) && a.length ? a.join(', ') : '—'));
+    }
+  } else {
+    body.appendChild(agentRequestDetails(req, tool));
+    if (req.feedback) body.appendChild(agentRequestField('Feedback', req.feedback));
+  }
+  d.appendChild(body);
+  return d;
+}
+
+agentRowRenderers.request = (row, ctx) => {
+  const req = row.item.request;
+  if (req.status === 'pending' && !agentIsQuestion(req)) return agentApprovalCard(req, row.item.tool, false);
+  if (req.status === 'pending') {
+    const local = row.item.local;
+    const outcome = local === 'sent' ? 'Answered by message' : local === 'dismissed' ? 'Dismissed' : 'Waiting';
+    return agentRequestDoneRow(row, ctx, outcome);
+  }
+  return agentRequestDoneRow(row, ctx, agentRequestOutcome(req));
+};
+
+// ---------------------------------------------------------------------------
+// The bar and the question panel above the composer
+// ---------------------------------------------------------------------------
+
+// Creates them between the status lines and the composer, once.
+function ensureAgentRequestDom() {
+  const root = document.getElementById('agent-view');
+  const form = document.getElementById('agent-composer');
+  if (!root || !form) return null;
+  let bar = document.getElementById('agent-request-bar');
+  if (!bar) {
+    bar = el('div', 'agent-request-bar');
+    bar.id = 'agent-request-bar';
+    bar.hidden = true;
+    root.insertBefore(bar, form);
+  }
+  let panel = document.getElementById('agent-question');
+  if (!panel) {
+    panel = el('div', 'agent-question');
+    panel.id = 'agent-question';
+    panel.setAttribute('role', 'group');
+    panel.hidden = true;
+    root.insertBefore(panel, form);
+  }
+  let prev = document.getElementById('agent-prev');
+  if (!prev) {
+    prev = el('button', 'agent-prev', 'Previous');
+    prev.id = 'agent-prev';
+    prev.type = 'button';
+    prev.hidden = true;
+    prev.onclick = (e) => { e.preventDefault(); agentQuestionStep(-1); };
+    const send = document.getElementById('agent-send');
+    form.insertBefore(prev, send || null);
+  }
+  return { bar, panel, prev };
+}
+
+// After each render: the bar, the panel, the composer's mode and the
+// buttons' state.
+function renderAgentRequests(view) {
+  const dom = ensureAgentRequestDom();
+  if (!dom || !view || agentView !== view) return;
+  renderAgentRequestBar(view, dom.bar);
+  renderAgentQuestionPanel(view, dom.panel);
+  renderAgentComposerMode();
+  agentSyncRequestControls(view);
+}
+
+function renderAgentRequestBar(view, bar) {
+  const approvals = agentPendingApprovals(view);
+  const req = approvals[0] || null;
+  const sig = req ? [req.request_id, JSON.stringify(req.response_capability), approvals.length,
+    (view.items.get(req.item_id) || {}).item_id ? agentStamp(view.items.get(req.item_id)) : ''].join('|') : '';
+  if (bar.__sig === sig) return;
+  bar.__sig = sig;
+  bar.textContent = '';
+  bar.hidden = !req;
+  if (!req) return;
+  const item = view.items.get(req.item_id) || null;
+  const card = el('div', 'agent-request agent-request-compact' + (agentRequestLive(req) ? '' : ' not-live'));
+  card.dataset.request = req.request_id;
+  const head = el('div', 'agent-request-head');
+  head.appendChild(el('span', 'agent-request-title', agentRequestTitle(req)));
+  if (approvals.length > 1) head.appendChild(el('span', 'agent-request-count', '1 of ' + approvals.length));
+  const summary = agentRequestSummary(req, item);
+  if (summary) head.appendChild(el('span', 'agent-request-summary', summary));
+  card.appendChild(head);
+  if (!agentRequestLive(req)) card.appendChild(el('div', 'agent-request-state', agentRequestStateText(req)));
+  const err = el('div', 'agent-request-error');
+  err.setAttribute('role', 'alert');
+  err.hidden = true;
+  card.appendChild(err);
+  card.appendChild(agentApprovalActions(req));
+  bar.appendChild(card);
+}
+
+function renderAgentQuestionPanel(view, panel) {
+  const state = agentComposerState(view);
+  const req = state.mode === 'question' ? state.request : null;
+  if (!req) {
+    if (!panel.hidden || panel.__sig) { panel.hidden = true; panel.textContent = ''; panel.__sig = ''; }
+    return;
+  }
+  const draft = agentQuestionDraft(req);
+  const q = req.questions[draft.index];
+  const picks = draft.picks[q.id] || [];
+  const responding = agentResponding.has(req.request_id);
+  const error = agentRequestErrors.get(req.request_id) || '';
+  const sig = JSON.stringify([req.request_id, req.response_capability, draft.index, picks, responding, error]);
+  if (panel.__sig === sig) return;
+  panel.__sig = sig;
+  panel.hidden = false;
+  panel.textContent = '';
+  panel.dataset.request = req.request_id;
+  panel.setAttribute('aria-label', q.question);
+  const head = el('div', 'agent-question-head');
+  head.appendChild(el('span', 'agent-question-progress', (draft.index + 1) + '/' + req.questions.length));
+  if (q.header) head.appendChild(el('span', 'agent-question-header', q.header));
+  if (!agentRequestLive(req)) {
+    const dismiss = el('button', 'agent-question-dismiss', 'Dismiss');
+    dismiss.type = 'button';
+    dismiss.onclick = (e) => { e.preventDefault(); dismissAgentQuestion(req.request_id, 'dismissed'); };
+    head.appendChild(dismiss);
+  }
+  panel.appendChild(head);
+  panel.appendChild(el('div', 'agent-question-text', q.question));
+  if (!agentRequestLive(req)) {
+    panel.appendChild(el('div', 'agent-question-note',
+      'The agent restarted while it waited: your answer goes to it as a message.'));
+  }
+  const list = el('div', 'agent-question-options');
+  list.setAttribute('role', q.multi_select ? 'group' : 'radiogroup');
+  (q.options || []).forEach((o, i) => {
+    const on = picks.includes(o.label);
+    const b = el('button', 'agent-question-option' + (on ? ' selected' : ''));
+    b.type = 'button';
+    b.setAttribute('role', q.multi_select ? 'checkbox' : 'radio');
+    b.setAttribute('aria-checked', String(on));
+    b.disabled = responding;
+    if (i < 9) b.appendChild(el('span', 'agent-question-key', String(i + 1)));
+    const text = el('span', 'agent-question-option-text');
+    text.appendChild(el('span', 'agent-question-option-label', o.label));
+    if (o.description) text.appendChild(el('span', 'agent-question-option-desc', o.description));
+    b.appendChild(text);
+    b.onclick = (e) => { e.preventDefault(); agentPickOption(req.request_id, q.id, o.label); };
+    list.appendChild(b);
+  });
+  panel.appendChild(list);
+  if (q.multi_select) panel.appendChild(el('div', 'agent-question-note', 'Pick any that apply.'));
+  const err = el('div', 'agent-request-error', error);
+  err.setAttribute('role', 'alert');
+  err.hidden = !error;
+  panel.appendChild(err);
+}
+
+// ---------------------------------------------------------------------------
+// The composer: its mode, its placeholder and its send button
+// ---------------------------------------------------------------------------
+
+const AGENT_PLACEHOLDER = 'Message the agent…';
+
+// Puts the composer in the state's mode. The textarea is shared: in a
+// question it holds that question's typed answer, and the message draft
+// comes back when the question closes.
+function renderAgentComposerMode() {
+  const view = agentView;
+  const input = document.getElementById('agent-input');
+  const send = document.getElementById('agent-send');
+  const prev = document.getElementById('agent-prev');
+  if (!input || !send) return;
+  const state = agentComposerState(view);
+  const was = view ? view.composerMode || 'message' : 'message';
+  const wasQuestion = view ? view.composerQuestion || null : null;
+  const req = state.request || null;
+  const nowQuestion = state.mode === 'question' ? req.request_id : null;
+  if (view && (was !== state.mode || wasQuestion !== nowQuestion)) {
+    // Leaving a question: keep what was typed with it, bring the draft back.
+    if (was === 'question' && wasQuestion) agentStashTyped(view, wasQuestion, input.value);
+    if (state.mode === 'question') {
+      if (was !== 'question') agentDrafts.set(view.sessionId, input.value);
+      agentLoadTyped(req, input);
+    } else if (was === 'question') {
+      input.value = agentDrafts.get(view.sessionId) || '';
+      if (typeof agentAutosize === 'function') agentAutosize(input);
+    }
+    view.composerMode = state.mode;
+    view.composerQuestion = nowQuestion;
+  }
+  let placeholder = AGENT_PLACEHOLDER;
+  let label = 'Send';
+  let showPrev = false;
+  let blocked = false;
+  if (state.mode === 'approval') {
+    placeholder = 'Send feedback to decline this request';
+    blocked = agentResponding.has(req.request_id);
+  } else if (state.mode === 'question') {
+    const draft = agentQuestionDraft(req);
+    const q = req.questions[draft.index];
+    placeholder = (q.options || []).length
+      ? 'Type your own answer, or leave this blank to use the selected option'
+      : 'Type your answer';
+    const last = draft.index === req.questions.length - 1;
+    label = !last ? 'Next' : req.questions.length === 1 ? 'Submit answer' : 'Submit answers';
+    showPrev = draft.index > 0;
+    blocked = agentResponding.has(req.request_id);
+  }
+  input.placeholder = placeholder;
+  input.setAttribute('aria-label', state.mode === 'message' ? 'Message the agent' : placeholder);
+  if (send.textContent !== label) send.textContent = label;
+  send.disabled = !view || !!view.sending || blocked;
+  if (prev) { prev.hidden = !showPrev; prev.disabled = blocked; }
+}
+
+function agentStashTyped(view, requestId, text) {
+  const req = view.requests.get(requestId);
+  const draft = agentQuestionDrafts.get(requestId);
+  if (!req || !draft || !Array.isArray(req.questions)) return;
+  const q = req.questions[draft.index];
+  if (q) draft.typed[q.id] = text;
+}
+
+function agentLoadTyped(req, input) {
+  const draft = agentQuestionDraft(req);
+  const q = req.questions[draft.index];
+  input.value = (q && draft.typed[q.id]) || '';
+  if (typeof agentAutosize === 'function') agentAutosize(input);
+}
+
+// The composer's input event. In a question it is that question's answer,
+// not the message draft: returns true so agent-view.js leaves the draft be.
+function agentRequestsTakeInput(view, input) {
+  if (!view || view.composerMode !== 'question' || !view.composerQuestion) return false;
+  const req = view.requests.get(view.composerQuestion);
+  if (!req) return false;
+  const draft = agentQuestionDraft(req);
+  const q = req.questions[draft.index];
+  if (q) draft.typed[q.id] = input.value;
+  renderAgentComposerMode();
+  return true;
+}
+
+// The session's view is closing: keep a question's typed answer with it and
+// put the message draft back, so agent-view.js saves the draft.
+function agentRequestsClosed(view) {
+  clearTimeout(agentAdvanceTimer);
+  agentAdvanceTimer = null;
+  const input = document.getElementById('agent-input');
+  if (view && input && view.composerMode === 'question' && view.composerQuestion) {
+    agentStashTyped(view, view.composerQuestion, input.value);
+    input.value = agentDrafts.get(view.sessionId) || '';
+  }
+  if (view) { view.composerMode = 'message'; view.composerQuestion = null; }
+  for (const id of ['agent-request-bar', 'agent-question']) {
+    const node = document.getElementById(id);
+    if (node) { node.hidden = true; node.textContent = ''; node.__sig = ''; }
+  }
+  const send = document.getElementById('agent-send');
+  if (send) send.textContent = 'Send';
+  const prev = document.getElementById('agent-prev');
+  if (prev) prev.hidden = true;
+  if (input) { input.placeholder = AGENT_PLACEHOLDER; input.setAttribute('aria-label', 'Message the agent'); }
+}
+
+// Attachments the composer would send. The composer has none yet; when it
+// gains them it defines `agentComposerAttachments()`.
+function agentPendingAttachments(view) {
+  if (typeof agentComposerAttachments !== 'function') return [];
+  const list = agentComposerAttachments(view);
+  return Array.isArray(list) ? list : [];
+}
+
+// The composer's send, when a request takes it: a promise of whether it
+// went, or null to send an ordinary message.
+function agentComposerRoute(view, input) {
+  const state = agentComposerState(view);
+  if (state.mode === 'approval') return agentSendApprovalFeedback(view, state.request, input);
+  if (state.mode === 'question') return agentQuestionStep(1);
+  return null;
+}
+
+async function agentSendApprovalFeedback(view, req, input) {
+  const text = input.value;
+  if (!text.trim()) return false;
+  if (agentPendingAttachments(view).length) {
+    view.sendError = 'Send approval feedback without attachments.';
+    renderAgentSendState();
+    return false;
+  }
+  view.sendError = null;
+  const ok = await respondToAgentRequest(req.request_id, 'decline', text.trim());
+  if (ok) {
+    if (agentDrafts.get(view.sessionId) === text) agentDrafts.delete(view.sessionId);
+    if (agentView === view && input.value === text) {
+      input.value = '';
+      if (typeof agentAutosize === 'function') agentAutosize(input);
+      agentDrafts.delete(view.sessionId);
+    }
+  }
+  if (agentView === view) renderAgentSendState();
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Answering
+// ---------------------------------------------------------------------------
+
+function agentRequestRender(view) {
+  if (agentView !== view) return;
+  if (typeof scheduleAgentRender === 'function') scheduleAgentRender();
+  agentSyncRequestControls(view);
+  renderAgentComposerMode();
+}
+
+// The request settled here before its event came back: show the outcome
+// now. The event, when it arrives, replaces it.
+function agentSettleLocally(view, req, patch) {
+  if (!view.requests.has(req.request_id)) return;
+  view.requests.delete(req.request_id);
+  view.resolved.set(req.request_id, Object.assign({}, req, {
+    status: 'resolved', resolved_at: new Date().toISOString(),
+  }, patch));
+}
+
+// One click: a fresh command id through `approve`. Ignored while an answer
+// to this request is in flight or when it isn't live.
+async function respondToAgentRequest(requestId, decision, feedback) {
+  const view = agentView;
+  if (!view) return false;
+  const req = view.requests.get(requestId);
+  if (!req || req.status !== 'pending' || !agentRequestLive(req) || agentResponding.has(requestId)) return false;
+  if (decision !== 'decline' && decision !== 'accept'
+    && !agentOfferedDecisions(req).includes(decision)) return false;
+  const commandId = agentNewCommandId();
+  agentResponding.set(requestId, { commandId, decision });
+  agentRequestErrors.delete(requestId);
+  agentRequestRender(view);
+  const params = { session_id: view.sessionId, request_id: requestId, decision, command_id: commandId };
+  if (feedback) params.feedback = feedback;
+  let ok = false;
+  try {
+    await rpc('approve', params);
+    ok = true;
+  } catch (e) {
+    agentRequestErrors.set(requestId, 'Couldn’t send: ' + ((e && e.message) || String(e)));
+  } finally {
+    agentResponding.delete(requestId);
+  }
+  if (ok) agentSettleLocally(view, req, { decision, feedback: feedback || undefined });
+  agentRequestRender(view);
+  return ok;
+}
+
+// A pick in the open question. A single-select pick shows, then moves on.
+function agentPickOption(requestId, questionId, label) {
+  const view = agentView;
+  if (!view) return;
+  const req = view.requests.get(requestId);
+  if (!req || agentResponding.has(requestId) || !Array.isArray(req.questions)) return;
+  const draft = agentQuestionDraft(req);
+  const q = req.questions[draft.index];
+  if (!q || q.id !== questionId) return;
+  const picks = draft.picks[q.id] || [];
+  if (q.multi_select) {
+    draft.picks[q.id] = picks.includes(label) ? picks.filter((l) => l !== label) : picks.concat([label]);
+  } else {
+    draft.picks[q.id] = [label];
+    // The pick is the answer: drop what was typed for it.
+    draft.typed[q.id] = '';
+    const input = document.getElementById('agent-input');
+    if (input && view.composerQuestion === requestId) { input.value = ''; agentAutosize(input); }
+  }
+  agentRequestErrors.delete(requestId);
+  renderAgentRequests(view);
+  if (!q.multi_select && draft.index < req.questions.length - 1) {
+    clearTimeout(agentAdvanceTimer);
+    const index = draft.index;
+    agentAdvanceTimer = setTimeout(() => {
+      agentAdvanceTimer = null;
+      if (agentView !== view || draft.index !== index || !view.requests.has(requestId)) return;
+      agentQuestionStep(1);
+    }, AGENT_ADVANCE_MS);
+  }
+}
+
+// The send button (or Enter) in a question: the next question, or submit on
+// the last; `-1` goes back. Returns a promise of whether it submitted.
+async function agentQuestionStep(delta) {
+  const view = agentView;
+  const input = document.getElementById('agent-input');
+  const state = agentComposerState(view);
+  if (state.mode !== 'question' || !input) return false;
+  const req = state.request;
+  if (agentResponding.has(req.request_id)) return false;
+  clearTimeout(agentAdvanceTimer);
+  agentAdvanceTimer = null;
+  const draft = agentQuestionDraft(req);
+  const q = req.questions[draft.index];
+  draft.typed[q.id] = input.value;
+  if (delta < 0) {
+    if (draft.index === 0) return false;
+    draft.index -= 1;
+  } else if (!agentQuestionAnswered(q, draft)) {
+    agentRequestErrors.set(req.request_id, 'Pick an option or type an answer.');
+    renderAgentRequests(view);
+    return false;
+  } else if (draft.index < req.questions.length - 1) {
+    draft.index += 1;
+  } else {
+    return submitAgentQuestion(view, req);
+  }
+  agentRequestErrors.delete(req.request_id);
+  agentLoadTyped(req, input);
+  renderAgentRequests(view);
+  return false;
+}
+
+async function submitAgentQuestion(view, req) {
+  const draft = agentQuestionDraft(req);
+  const missing = req.questions.findIndex((q) => !agentQuestionAnswered(q, draft));
+  if (missing >= 0) {
+    draft.index = missing;
+    agentRequestErrors.set(req.request_id, 'Answer question ' + (missing + 1) + ' first.');
+    const input = document.getElementById('agent-input');
+    if (input) agentLoadTyped(req, input);
+    renderAgentRequests(view);
+    return false;
+  }
+  const live = agentRequestLive(req);
+  const commandId = agentNewCommandId();
+  agentResponding.set(req.request_id, { commandId, decision: 'accept' });
+  agentRequestErrors.delete(req.request_id);
+  renderAgentRequests(view);
+  let ok = false;
+  try {
+    if (live) {
+      await rpc('answer-question', {
+        session_id: view.sessionId, request_id: req.request_id,
+        answers: agentQuestionAnswers(req, draft), command_id: commandId,
+      });
+    } else {
+      // Its runner is gone: the answers go as an ordinary message.
+      await rpc('send', { session_id: view.sessionId, text: agentQuestionMessage(req, draft), raw: true });
+    }
+    ok = true;
+  } catch (e) {
+    agentRequestErrors.set(req.request_id, 'Couldn’t send: ' + ((e && e.message) || String(e)));
+  } finally {
+    agentResponding.delete(req.request_id);
+  }
+  if (ok) {
+    if (live) {
+      const answers = {};
+      for (const q of req.questions) answers[q.id] = agentQuestionLabels(q, draft);
+      agentSettleLocally(view, req, { decision: 'accept', answers });
+    } else {
+      agentDismissedFor(view.sessionId).set(req.request_id, 'sent');
+    }
+    agentQuestionDrafts.delete(req.request_id);
+    if (agentView === view) {
+      // The typed answer went with it; the message draft comes back.
+      view.composerMode = 'message';
+      view.composerQuestion = null;
+      const input = document.getElementById('agent-input');
+      if (input) { input.value = agentDrafts.get(view.sessionId) || ''; agentAutosize(input); }
+      view.stuck = true;
+    }
+  }
+  agentRequestRender(view);
+  return ok;
+}
+
+// Put away a question answered elsewhere, or one the operator won't answer.
+function dismissAgentQuestion(requestId, how) {
+  const view = agentView;
+  if (!view) return;
+  agentDismissedFor(view.sessionId).set(requestId, how || 'dismissed');
+  agentRequestRender(view);
+}
+
+// ---------------------------------------------------------------------------
+// Keys and taps
+// ---------------------------------------------------------------------------
+
+function agentIsMac() {
+  const nav = typeof navigator !== 'undefined' ? navigator : {};
+  const p = (nav.userAgentData && nav.userAgentData.platform) || nav.platform || '';
+  return /mac|iphone|ipad|ipod/i.test(p);
+}
+
+// Digits 1–9 pick an option of the open question. Outside a text field a
+// bare digit does; in the composer, where a digit types, Alt/Option+digit
+// does (Ctrl+digit on macOS too, since Option+digit types a symbol there).
+function agentQuestionKey(e) {
+  if (e.defaultPrevented || !agentView || !agentViewOpen()) return;
+  const view = agentView;
+  const state = agentComposerState(view);
+  if (state.mode !== 'question') return;
+  const panel = document.getElementById('agent-question');
+  if (!panel || panel.hidden) return;
+  const target = e.target;
+  const input = document.getElementById('agent-input');
+  let digit = NaN;
+  if (target === input) {
+    if (e.metaKey || e.shiftKey) return;
+    // Alt+digit, or Ctrl+digit on macOS, where Option+digit types a
+    // character (¡, ™, £…) that the answer may want.
+    const mac = agentIsMac();
+    const chord = mac ? e.ctrlKey && !e.altKey : e.altKey && !e.ctrlKey;
+    if (!chord) return;
+    const m = /^Digit([1-9])$/.exec(e.code || '');
+    if (!m) return;
+    digit = Number(m[1]);
+  } else {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT'
+      || target.isContentEditable)) return;
+    if (target && target.closest && target.closest('[role="dialog"], [aria-modal="true"], [role="menu"]')) return;
+    if (document.querySelector('.text-prompt-backdrop, .modal-dialog-backdrop')) return;
+    digit = Number(e.key);
+  }
+  if (!(digit >= 1 && digit <= 9)) return;
+  const req = state.request;
+  const draft = agentQuestionDraft(req);
+  const q = req.questions[draft.index];
+  const option = q && (q.options || [])[digit - 1];
+  if (!option) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  agentPickOption(req.request_id, q.id, option.label);
+}
+
+// A tap outside an open "…" menu closes it; so does Escape.
+function agentRequestPointer(e) {
+  const t = e.target;
+  if (t && t.closest && t.closest('.agent-request-more')) return;
+  agentCloseRequestMenus();
+}
+
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const open = document.querySelector('#agent-view .agent-request-menu:not([hidden])');
+      if (open) { agentCloseRequestMenus(); e.preventDefault(); return; }
+    }
+    agentQuestionKey(e);
+  });
+  document.addEventListener('pointerdown', agentRequestPointer, true);
+  document.addEventListener('click', agentRequestPointer, true);
+}

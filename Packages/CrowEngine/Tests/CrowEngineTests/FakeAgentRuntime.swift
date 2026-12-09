@@ -23,6 +23,7 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     private var infos: [UUID: AgentRunnerInfo] = [:]
     private var _sent: [Sent] = []
     private var _responded: [Responded] = []
+    private var _respondCommandIDs: [String] = []
     private var _interrupts: [UUID] = []
     private var _forceStops: [UUID] = []
     private var _sendError: Error?
@@ -39,6 +40,8 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
 
     var sent: [Sent] { locked { _sent } }
     var responded: [Responded] { locked { _responded } }
+    /// The command id each respond carried, in order.
+    var respondCommandIDs: [String] { locked { _respondCommandIDs } }
     var interrupts: [UUID] { locked { _interrupts } }
     var forceStops: [UUID] { locked { _forceStops } }
     /// The command id of every `send`, applied, refused or failed.
@@ -113,7 +116,10 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     }
 
     func respond(session: UUID, requestID: String, response: AgentRuntimeResponse, commandID: String) async throws {
-        locked { _responded.append(Responded(session: session, requestID: requestID, response: response)) }
+        locked {
+            _responded.append(Responded(session: session, requestID: requestID, response: response))
+            _respondCommandIDs.append(commandID)
+        }
     }
 
     func interrupt(session: UUID, commandID: String) async throws {
