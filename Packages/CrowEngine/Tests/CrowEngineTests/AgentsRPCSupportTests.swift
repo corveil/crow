@@ -415,6 +415,7 @@ struct AgentsRPCSupportTests {
                 "job": .string("terminal"),
                 "manager": .string("terminal"),
             ]),
+            "continue_after_restart": .bool(true),
         ]))
     }
 
@@ -448,6 +449,38 @@ struct AgentsRPCSupportTests {
         config.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
         let json = AgentsRPC.agentsJSON(config, available: available).objectValue
         #expect(json?["effective"]?.objectValue?["work"] == .string("claude-code"))
+    }
+
+    // MARK: - Continue after restart (#1625)
+
+    @Test func agentsJSONReportsContinueAfterRestart() {
+        var config = AppConfig()
+        config.sdkRuntime.continueAfterRestart = false
+        let block = AgentsRPC.agentsJSON(config, available: available).objectValue?["sdk_runtime"]?.objectValue
+        #expect(block?["continue_after_restart"] == .bool(false))
+    }
+
+    @Test func decodeSDKContinueAfterRestart() throws {
+        #expect(try AgentsRPC.decodeSDKContinueAfterRestart([:]) == nil)
+        #expect(try AgentsRPC.decodeSDKContinueAfterRestart(["sdk_continue_after_restart": .null]) == nil)
+        #expect(try AgentsRPC.decodeSDKContinueAfterRestart(["sdk_continue_after_restart": .bool(false)]) == false)
+        #expect(try AgentsRPC.decodeSDKContinueAfterRestart(["sdk_continue_after_restart": .bool(true)]) == true)
+        for value: JSONValue in [.string("true"), .int(0), .object([:])] {
+            #expect(throws: RPCError.self, "\(value)") {
+                _ = try AgentsRPC.decodeSDKContinueAfterRestart(["sdk_continue_after_restart": value])
+            }
+        }
+    }
+
+    /// Only what was passed changes: the setting alone leaves the flag and
+    /// `byKind` as they were, and nil leaves the setting.
+    @Test func applySDKRuntimePatchesContinueAfterRestart() {
+        var stored = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
+        AgentsRPC.applySDKRuntime(&stored, enabled: nil, byKind: [:], continueAfterRestart: false)
+        #expect(stored == SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk], continueAfterRestart: false))
+        AgentsRPC.applySDKRuntime(&stored, enabled: false, byKind: [:])
+        #expect(stored.continueAfterRestart == false)
+        #expect(stored.enabled == false)
     }
 
     @Test func decodeSDKRuntimeEnabledReturnsNilForAbsentAndNull() throws {

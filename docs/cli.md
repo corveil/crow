@@ -313,7 +313,7 @@ crow agents list
 
 `config_readable` is false when config.json exists but could not be decoded — the values shown are then defaults, not your settings.
 
-`sdk_runtime` is the SDK runtime flag: `enabled`, the stored `by_kind`, and `effective`, the runtime (`terminal` or `sdk`) a new session of each role would get. Every role is `terminal` while the flag is off.
+`sdk_runtime` is the SDK runtime flag: `enabled`, the stored `by_kind`, and `effective`, the runtime (`terminal` or `sdk`) a new session of each role would get. Every role is `terminal` while the flag is off. `continue_after_restart` says whether Crow asks an SDK session's agent to continue a turn its runner's exit cut short, once it resumes the conversation (on unless you turned it off).
 
 ---
 
@@ -340,12 +340,12 @@ crowd checks at startup and when config.json changes, and answers from that cach
 Change the default agent, a per-role override, or the SDK runtime flag.
 
 ```
-crow agents set [--default <default>] [--work <work>] [--review <review>] [--job <job>] [--manager <manager>] [--clear <clear> ...] [--sdk-runtime <sdk-runtime>] [--work-runtime <work-runtime>]
+crow agents set [--default <default>] [--work <work>] [--review <review>] [--job <job>] [--manager <manager>] [--clear <clear> ...] [--sdk-runtime <sdk-runtime>] [--work-runtime <work-runtime>] [--sdk-continue-after-restart <sdk-continue-after-restart>]
 ```
 
 Only the flags you pass change; at least one is required.
 
---sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on. Only coding sessions can run on the SDK in this release.
+--sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on. Only coding sessions can run on the SDK in this release. --sdk-continue-after-restart true|false decides whether, after an SDK session's runner exits mid-turn and Crow resumes the conversation, Crow asks the agent to continue the cut turn (on by default; at most 3 times in 5 minutes). Off, the session waits for your next message.
 
 --clear <role> removes that role's override so the role falls back to the default; repeat the flag per role. Setting and clearing the same role in one call is rejected.
 
@@ -361,6 +361,7 @@ An agent kind that is not currently available is rejected and nothing is written
 | `--clear` | `<clear>` _(repeatable)_ | no | Role whose override to remove, falling back to the default (repeatable). Values: `work`, `review`, `job`, `manager`. |
 | `--sdk-runtime` | `<sdk-runtime>` | no | Turn the experimental SDK runtime flag on or off (true\|false) |
 | `--work-runtime` | `<work-runtime>` | no | Runtime for new coding sessions while the SDK runtime flag is on. Values: `terminal`, `sdk`. |
+| `--sdk-continue-after-restart` | `<sdk-continue-after-restart>` | no | Continue an SDK session's turn after its runner exits mid-turn (true\|false) |
 
 ---
 

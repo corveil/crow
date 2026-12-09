@@ -124,3 +124,19 @@ extension AgentRuntimeSupervisor {
             nodeVersion: status.node.version, claudeVersion: status.claude.version))
     }
 }
+
+extension AgentRuntimeRecovery.Environment {
+    /// crowd's view for restart recovery (crow#1625): the session from
+    /// `AppState`, and the SDK runtime settings read afresh from config.json on
+    /// each decision, like the supervisor's flag.
+    static func live(devRoot: String, appState: AppState) -> Self {
+        @Sendable func settings() -> SDKRuntimeSettings? {
+            ConfigStore.loadConfig(devRoot: ConfigStore.loadDevRoot() ?? devRoot)?.sdkRuntime
+        }
+        return Self(
+            session: { id in await MainActor.run { appState.sessions.first { $0.id == id } } },
+            flagEnabled: { settings()?.enabled ?? false },
+            continueAfterRestart: { settings()?.continueAfterRestart ?? true },
+            log: { CrowLog.info("[crowd] \($0)") })
+    }
+}

@@ -59,6 +59,7 @@ Each read runs in one read transaction:
 - `snapshot(session:itemLimit:beforeOrdinal:maxBytes:)` returns the status row, the pending requests and the newest items, with `hasMoreBefore` and the `snapshotSessionSeq` they reflect.
 - `statusRows()` and `coldLoad()` rebuild crowd's view after a restart from the projections alone, with no transcript and no runner.
 - `pendingRequests(session:)`, `receipt(commandID:)` and `lastEventID(runnerID:)` read one thing each.
+- `recoveryView(session:turnLimit:)` is restart recovery's read (#1625), in one transaction: the status row, the newest turns first, the latest turn's requests whatever their status, the pending requests, and the active turn's open items. Recovery settles a dead runner's turn with explicit events of its own, ids `crowd:recovery:<session>:…`, so a batch written twice is stored once.
 
 ## Retention
 

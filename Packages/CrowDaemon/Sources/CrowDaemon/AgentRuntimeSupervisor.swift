@@ -210,6 +210,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private var failures: [UUID: [Date]] = [:]
     private var reaper: Task<Void, Never>?
     private var detached = false
+    /// Told when a runner exits without being asked to, after the crash-loop
+    /// accounting: restart recovery (crow#1625).
+    private var unexpectedExitHandler: (@Sendable (UUID) async -> Void)?
 
     init(
         directory: AgentRunnerDirectory,
@@ -289,6 +292,13 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     }
 
     // MARK: - Startup and shutdown
+
+    /// Call `handler` with the session whenever its runner exits without
+    /// being asked to while crowd runs, once that exit has counted toward the
+    /// crash-loop fallback. crowd hands it to restart recovery (crow#1625).
+    func onUnexpectedExit(_ handler: @escaping @Sendable (UUID) async -> Void) {
+        unexpectedExitHandler = handler
+    }
 
     /// Reattach to the runners a previous crowd left (`rt/*.json`): connect,
     /// check each is the process its record names, and resume from the last
@@ -1184,7 +1194,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         let described = status.map(Self.describe) ?? "exited"
         if !slot.expectedExit, !detached {
             log("agent runner for \(id.uuidString) \(described) unexpectedly")
-            noteFailureLater(id, "The SDK runtime \(described) unexpectedly.")
+            let why = "The SDK runtime \(described) unexpectedly."
+            // Restart recovery (crow#1625) runs once the crash-loop accounting
+            // is done, so a session it just sent back to the terminal is never
+            // started again, and that exit is never continued.
+            Task {
+                await self.noteFailure(id, why)
+                await self.unexpectedExitHandler?(id)
+            }
         } else {
             log("agent runner for \(id.uuidString) stopped")
         }

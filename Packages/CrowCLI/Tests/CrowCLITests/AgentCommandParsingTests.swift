@@ -173,6 +173,17 @@ import CrowCore
     ])
 }
 
+/// `--sdk-continue-after-restart` (#1625) is something to set on its own.
+@Test func agentsSetParsesContinueAfterRestart() throws {
+    let off = try AgentsSet.parse(["--sdk-continue-after-restart", "false"])
+    try off.validate()
+    #expect(off.sentParams() == ["sdk_continue_after_restart": .bool(false)])
+    let on = try AgentsSet.parse(["--sdk-continue-after-restart", "true"])
+    #expect(on.sentParams() == ["sdk_continue_after_restart": .bool(true)])
+    #expect(try AgentsSet.parse(["--work", "codex"]).sentParams()["sdk_continue_after_restart"] == nil)
+    #expect(setParseMessage(["--sdk-continue-after-restart", "maybe"]).contains("maybe"))
+}
+
 /// An omitted runtime flag sends nothing, so the stored value is left alone.
 @Test func agentsSetLeavesTheRuntimeOutWhenNotGiven() throws {
     let cmd = try AgentsSet.parse(["--work", "codex"])

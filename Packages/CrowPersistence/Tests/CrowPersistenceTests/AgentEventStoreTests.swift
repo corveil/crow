@@ -482,6 +482,33 @@ import Testing
         #expect(status == [["waiting", "turn:claude:0a1b2c3d-5555-4a6b-8c7d-000000000006"]])
     }
 
+    /// Restart recovery's read (#1625): status, newest turns first, the latest
+    /// turn's requests whatever their status, and the active turn's open items.
+    @Test func theRecoveryViewShowsWhatADeadRunnerLeftOpen() async throws {
+        let store = try AgentEventStore.inMemory()
+        #expect(try await store.recoveryView(session: Self.session) == AgentRecoveryView(sessionID: Self.session))
+
+        let inputs = try Self.inputs("approval-always-allow")
+        try await store.append(session: Self.session, events: Array(inputs.prefix(5)))
+        let turn = "turn:claude:0a1b2c3d-5555-4a6b-8c7d-000000000006"
+        let view = try await store.recoveryView(session: Self.session)
+        #expect(view.status?.activeTurnID == turn)
+        #expect(view.latestTurn?.turnID == turn)
+        #expect(view.pendingRequests.map(\.requestID) == ["request:claude:toolu_01ApproveGit1"])
+        #expect(view.latestTurnRequests.map(\.requestID) == ["request:claude:toolu_01ApproveGit1"])
+        // The completed user message isn't open; the tool call waiting on approval is.
+        #expect(view.openItems.map(\.item.itemID) == ["item:claude:toolu_01ApproveGit1"])
+
+        // Once the turn ends nothing is open, and its resolved request is still listed.
+        try await store.append(session: Self.session, events: Array(inputs.dropFirst(5)))
+        let done = try await store.recoveryView(session: Self.session)
+        #expect(done.status?.activeTurnID == nil)
+        #expect(done.openItems.isEmpty)
+        #expect(done.pendingRequests.isEmpty)
+        #expect(done.latestTurnRequests.map(\.status) == [.resolved])
+        #expect(try await store.recoveryView(session: Self.session, turnLimit: 1).recentTurns.count == 1)
+    }
+
     /// Reads the store's own connection for a raw query, values as text.
     static func rawRows(_ store: AgentEventStore, _ sql: String) async throws -> [[String]] {
         try await store.rawRowsForTests(sql)

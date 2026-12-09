@@ -186,6 +186,40 @@ public struct AgentSessionSnapshot: Sendable, Equatable {
     public var prunedThrough: Int64
 }
 
+/// What restart recovery (crow#1625) reads about one session, in one read
+/// transaction: enough to settle a turn and requests a dead runner left
+/// open, and to decide whether to continue the turn.
+public struct AgentRecoveryView: Sendable, Equatable {
+    public var sessionID: UUID
+    /// Nil when the session has no events.
+    public var status: AgentSessionStatus?
+    /// The newest turns, newest first.
+    public var recentTurns: [AgentTurnProjection]
+    /// Every pending request, the one the status row names first.
+    public var pendingRequests: [AgentRuntimeRequest]
+    /// Every request of the newest turn, whatever its status, oldest first.
+    public var latestTurnRequests: [AgentRuntimeRequest]
+    /// The active turn's items that are still pending, running or waiting,
+    /// by ordinal. Empty when no turn is active.
+    public var openItems: [AgentItemProjection]
+
+    public init(
+        sessionID: UUID, status: AgentSessionStatus? = nil, recentTurns: [AgentTurnProjection] = [],
+        pendingRequests: [AgentRuntimeRequest] = [], latestTurnRequests: [AgentRuntimeRequest] = [],
+        openItems: [AgentItemProjection] = []
+    ) {
+        self.sessionID = sessionID
+        self.status = status
+        self.recentTurns = recentTurns
+        self.pendingRequests = pendingRequests
+        self.latestTurnRequests = latestTurnRequests
+        self.openItems = openItems
+    }
+
+    /// The newest turn, if any.
+    public var latestTurn: AgentTurnProjection? { recentTurns.first }
+}
+
 /// A session's status row as stored, with its stream marks.
 public struct AgentStoredStatusRow: Sendable, Equatable {
     public var status: AgentSessionStatus

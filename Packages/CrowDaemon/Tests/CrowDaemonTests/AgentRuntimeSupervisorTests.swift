@@ -1337,6 +1337,40 @@ struct AgentRuntimeSupervisorTests {
         #expect(f.world.read { $0.launches.count } == 3)
     }
 
+    /// Restart recovery (crow#1625) hears of each exit crowd didn't ask for,
+    /// after it counted toward the fallback: on the third, the session is
+    /// already back on the terminal, so recovery never starts it again. A
+    /// stop crowd asked for is not reported.
+    @Test("an unexpected exit is reported after the crash-loop accounting; a requested stop is not")
+    func unexpectedExitIsReportedAfterAccounting() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        final class Heard: @unchecked Sendable {
+            private let lock = NSLock()
+            private var calls: [(session: UUID, fellBack: Bool)] = []
+            func add(_ id: UUID, _ fellBack: Bool) { lock.withLock { calls.append((id, fellBack)) } }
+            var all: [(session: UUID, fellBack: Bool)] { lock.withLock { calls } }
+        }
+        let heard = Heard()
+        let stopped = f.sessions.add()
+        let supervisor = f.supervisor()
+        let sessions = f.sessions
+        await supervisor.onUnexpectedExit { id in heard.add(id, sessions.read { $0.fallbacks.contains(id) }) }
+
+        _ = try await supervisor.start(session: stopped.id)
+        try await supervisor.stop(session: stopped.id, reason: "test")
+        #expect(await Self.eventually { supervisor.runnerInfo(session: stopped.id).state == .stopped })
+
+        let crashing = f.sessions.add()
+        f.world.configure = { $0.crashAfterStart = 1 << 8 }
+        for round in 1...3 {
+            _ = try? await supervisor.start(session: crashing.id)
+            #expect(await Self.eventually { heard.all.count == round }, "round \(round)")
+        }
+        #expect(heard.all.map(\.session) == [crashing.id, crashing.id, crashing.id])
+        #expect(heard.all.map(\.fellBack) == [false, false, true])
+    }
+
     @Test("three Claude Code start failures fall back too, and the runner is stopped")
     func claudeStartFailuresFallBack() async throws {
         let f = try Fixture()
