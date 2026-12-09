@@ -19,8 +19,11 @@ const { loadClientSource, WEB } = require('./load-client');
 //     "Queue paused" with Send next, nothing for an empty paused queue, and
 //     none of it in a subagent's thread;
 //   - pickers: the effort list follows the model, Auto hides for a model
-//     without it, a change goes through set-agent-options, the options button
-//     opens the sheet;
+//     without it, a change goes through set-agent-options, Default model and
+//     Default effort send `default` (Claude Code's own `default` row is the
+//     only Default when it has one), crowd's note on a dropped effort shows,
+//     the options reload once Claude Code reports its model, the options
+//     button opens the sheet;
 //   - images: a pasted image uploads over /artifacts and shows a thumbnail
 //     with a remove button; Send carries its name; the user bubble shows it;
 //   - the context meter: "used / max", tones at 79 %, 80 % and 90 %, the
@@ -34,6 +37,7 @@ const epilogue = `
   selectSession: (id, o) => selectSession(id, o),
   sendAgentMessage: (o) => sendAgentMessage(o),
   agentComposerRender: () => agentComposerRender(),
+  agentComposerOnSessions: () => agentComposerOnSessions(),
   agentComposerTokens: (n) => agentComposerTokens(n),
   agentComposerMeterTone: (u, m) => agentComposerMeterTone(u, m),
   agentComposerStopPhase: (s, n) => agentComposerStopPhase(s, n),
@@ -404,6 +408,7 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
 
   // -------------------------------------------------------------------------
   console.log('\nPickers:');
+  const labels3 = (T) => [...(T.$('agent-model') ? T.$('agent-model').options : [])].map((o) => o.textContent);
   {
     const T = load();
     const modes = [
@@ -420,15 +425,40 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
         { value: 'haiku', display_name: 'Haiku', description: 'Fastest', supported_effort_levels: [], supports_auto_mode: false },
       ],
     });
-    T.server['set-agent-options'] = (p) => ({ session_id: SDK_ID, model: p.model || 'haiku', effort: null,
-      permission_mode: p.permission_mode || 'default', applied: p.permission_mode ? 'after_turn' : 'now' });
+    // What crowd keeps: `default` is none, and a new model without the
+    // effort drops it, with a note.
+    const kept = { model: 'opus', effort: 'high' };
+    const dropped = 'Effort is back to the default: Haiku takes no effort level.';
+    T.server['set-agent-options'] = (p) => {
+      let note;
+      if (p.model) {
+        kept.model = p.model === 'default' ? null : p.model;
+        if (kept.model === 'haiku' && kept.effort) { kept.effort = null; note = dropped; }
+      }
+      if (p.effort) kept.effort = p.effort === 'default' ? null : p.effort;
+      return Object.assign({ session_id: SDK_ID, model: kept.model, effort: kept.effort,
+        permission_mode: p.permission_mode || 'default', applied: p.permission_mode ? 'after_turn' : 'now' },
+      note ? { note } : {});
+    };
     await open(T, []);
     check('options come from get-agent-options', T.called('get-agent-options').length === 1);
+    T.agentComposerOnSessions();
+    await settle();
+    check('an unchanged row reads nothing again', T.called('get-agent-options').length === 1);
+    // Claude Code reports its model once it runs: crowd can read its list now.
+    const runner = T.row().agent_runner;
+    T.row().agent_runner = Object.assign({}, runner, { model: 'claude-opus-5-5' });
+    T.agentComposerOnSessions();
+    await settle();
+    check('Claude Code starting reads the options again', T.called('get-agent-options').length === 2);
+    T.row().agent_runner = runner;
+    T.agentComposerOnSessions();
+    await settle();
     const values = (id) => [...(T.$(id) ? T.$(id).options : [])].map((o) => o.value);
     const labels = (id) => [...(T.$(id) ? T.$(id).options : [])].map((o) => o.textContent);
-    eq('models by display name', labels('agent-model'), ['Opus', 'Haiku']);
+    eq('models by display name, after Default', labels('agent-model'), ['Default model', 'Opus', 'Haiku']);
     eq('the session\'s model chosen', T.$('agent-model').value, 'opus');
-    eq('effort: the model\'s levels only', values('agent-effort'), ['low', 'medium', 'high', 'max']);
+    eq('effort: Default, then the model\'s levels only', values('agent-effort'), ['', 'low', 'medium', 'high', 'max']);
     eq('effort chosen', T.$('agent-effort').value, 'high');
     eq('modes: Supervised, Auto-accept edits, Auto', labels('agent-mode'), ['Supervised', 'Auto-accept edits', 'Auto']);
     eq('the mode\'s description', T.$('agent-mode').title, 'Ask before commands and file changes.');
@@ -440,6 +470,7 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     check('a model change goes through set-agent-options', set.model === 'haiku' && UUID.test(set.command_id) && set.session_id === SDK_ID);
     check('a model without effort levels hides the effort picker', !T.$('agent-effort'));
     eq('and one without Auto hides Auto', values('agent-mode'), ['default', 'acceptEdits']);
+    check('crowd\'s note on the effort it dropped shows', (T.$('agent-pickers').textContent || '').includes(dropped));
 
     T.$('agent-mode').value = 'acceptEdits';
     T.$('agent-mode').dispatchEvent(new T.window.Event('change'));
@@ -461,6 +492,18 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     T.server['set-agent-options'] = plain;
     check('and its effort levels', values('agent-effort').includes('max'));
 
+    // Default puts each back: `default` goes to crowd.
+    T.$('agent-effort').value = '';
+    T.$('agent-effort').dispatchEvent(new T.window.Event('change'));
+    await settle();
+    eq('Default effort sends effort default', T.called('set-agent-options').at(-1).params.effort, 'default');
+    eq('and shows Default effort', T.$('agent-effort').value, '');
+    T.$('agent-model').value = '';
+    T.$('agent-model').dispatchEvent(new T.window.Event('change'));
+    await settle();
+    eq('Default model sends model default', T.called('set-agent-options').at(-1).params.model, 'default');
+    eq('and shows Default model', T.$('agent-model').value, '');
+
     const optionsBtn = T.$('agent-options');
     click(T, optionsBtn);
     await settle();
@@ -477,6 +520,23 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     await open(T2, []);
     eq('a reported mode outside the list shows as chosen', T2.$('agent-mode').value, 'plan');
     check('without catalog the model picker is disabled', T2.$('agent-model').disabled);
+
+    // None chosen, and Claude Code's list names its default: that row is
+    // Default, with no second one.
+    const T3 = load();
+    T3.server['get-agent-options'] = () => ({
+      session_id: SDK_ID, model: 'default', model_display_name: 'Default (recommended)', model_default: true,
+      effort: null, effort_default: true, effort_levels: ['low', 'high'], permission_mode: 'default',
+      permission_modes: modes, catalog: 'live',
+      models: [
+        { value: 'default', display_name: 'Default (recommended)', supported_effort_levels: ['low', 'high'], supports_auto_mode: true },
+        { value: 'opus', display_name: 'Opus', supported_effort_levels: ['low', 'high'], supports_auto_mode: true },
+      ],
+    });
+    await open(T3, []);
+    eq('Claude Code\'s default row is the only Default', labels3(T3), ['Default (recommended)', 'Opus']);
+    eq('and is chosen', T3.$('agent-model').value, 'default');
+    eq('the default effort is chosen', T3.$('agent-effort').value, '');
   }
 
   // -------------------------------------------------------------------------

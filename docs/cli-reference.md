@@ -2014,10 +2014,10 @@ Show the model, effort and permission mode an SDK session runs with, and what ea
 
 ```bash
 crow get-agent-options --session <uuid>
-# → {"catalog": "live", "context_window": 1000000, "effort": "high", "effort_levels": ["low", "medium", "high", "max"], "model": "opus", "model_display_name": "Opus", "models": [...], "permission_mode": "default", "permission_mode_label": "Supervised", "permission_modes": [{"description": "Ask before commands and file changes.", "label": "Supervised", "value": "default"}, ...], "session_id": "<uuid>"}
+# → {"catalog": "live", "context_window": 1000000, "effort": "high", "effort_default": false, "effort_levels": ["low", "medium", "high", "max"], "model": "opus", "model_default": false, "model_display_name": "Opus", "models": [...], "permission_mode": "default", "permission_mode_label": "Supervised", "permission_modes": [{"description": "Ask before commands and file changes.", "label": "Supervised", "value": "default"}, ...], "session_id": "<uuid>"}
 ```
 
-`models` lists what this session's Claude Code offers, each with its `supported_effort_levels` and `supports_auto_mode` (`catalog: "live"`). It is read once from the session's runner, which starts Claude Code if it isn't running but sends nothing to the model. Until this session's list is known (its runner isn't up), the list another session's Claude Code reported last is shown (`cached`): a workspace on another account or gateway may offer other models, so it is never used to refuse a change. With neither it is empty (`none`). `effort_levels` are the current model's; empty when it takes none. `permission_modes` offers `default` (Supervised), `acceptEdits` (Auto-accept edits) and, on a model that has it, `auto` (Auto). `context_window` is the current model's window in tokens. A null `model` or `effort` means Claude Code's default.
+`models` lists what this session's Claude Code offers, each with its `supported_effort_levels` and `supports_auto_mode` (`catalog: "live"`). crowd reads it from the session's runner once Claude Code runs (a read never starts Claude Code, so opening a session runs none of its hooks or MCP servers) and keeps it. Until this session's list is known, the list another session's Claude Code reported last is shown (`cached`): a workspace on another account or gateway may offer other models, so it is never used to refuse a change. With neither it is empty (`none`). `effort_levels` are the current model's; empty when it takes none. `permission_modes` offers `default` (Supervised), `acceptEdits` (Auto-accept edits) and, on a model that has it, `auto` (Auto). `context_window` is the current model's window in tokens. `model_default` and `effort_default` are true when the session chose none: it runs Claude Code's default model, or the model's default effort (a null `effort` means the same).
 
 | Arg / Flag   | Required | Description |
 | ------------ | -------- | ----------- |
@@ -2031,15 +2031,18 @@ Change an SDK session's model, effort or permission mode. The session keeps the 
 crow set-agent-options --session <uuid> --model opus --effort high
 crow set-agent-options --session <uuid> --permission-mode acceptEdits
 # → {"applied": "now", "checked": true, "effort": "high", "model": "opus", "permission_mode": "acceptEdits", "session_id": "<uuid>"}
+crow set-agent-options --session <uuid> --model haiku
+# → {"applied": "now", "checked": true, "effort": null, "model": "haiku", "note": "Effort is back to the default: Haiku takes no effort level.", ...}
+crow set-agent-options --session <uuid> --model default --effort default
 ```
 
-The running agent gets the change now when no turn runs (`applied: now`), or when the running turn ends (`after_turn`); with no runner it applies at the next start (`next_start`). `permission_mode` in the output is the mode Claude Code reports, which can differ from the one asked (a model without Auto mode, say). A model this session's Claude Code doesn't offer, an effort level the model doesn't support, Auto on a model without it, and any other mode (`plan`, `bypassPermissions`) are refused. The model, the effort and Auto are checked against this session's own list, read from its runner when it runs. When that list isn't known (the runner isn't up and hasn't reported it, say just after crowd restarts), the change is saved unchecked: `checked` is false and `warning` says so. Terminal sessions are refused.
+The running agent gets the change now when no turn runs (`applied: now`), or when the running turn ends (`after_turn`); with no runner it applies at the next start (`next_start`). `permission_mode` in the output is the mode Claude Code reports, which can differ from the one asked (a model without Auto mode, say). A model this session's Claude Code doesn't offer, an effort level the model doesn't support, Auto on a model without it, and any other mode (`plan`, `bypassPermissions`) are refused. The model, the effort and Auto are checked against this session's own list, read from its runner when it runs. When that list isn't known (Claude Code hasn't run since crowd started), the change is saved unchecked: `checked` is false and `warning` says so. A new model keeps the session's effort only when that list shows the model offers it; otherwise the effort goes back to the model's default (`effort` null) and `note` says why, so no later start runs a model with an effort it lacks. `default` goes back to Claude Code's default model (`--model default`) or the model's default effort (`--effort default`), and the session keeps none. Terminal sessions are refused.
 
 | Arg / Flag          | Required | Description |
 | ------------------- | -------- | ----------- |
 | `--session`         | yes      | Session UUID |
-| `--model`           | no       | Model id, from `get-agent-options` |
-| `--effort`          | no       | `low`, `medium`, `high`, `xhigh` or `max` |
+| `--model`           | no       | Model id, from `get-agent-options`, or `default` |
+| `--effort`          | no       | `low`, `medium`, `high`, `xhigh`, `max`, or `default` |
 | `--permission-mode` | no       | `default`, `acceptEdits` or `auto` |
 
 At least one of `--model`, `--effort` and `--permission-mode` is needed.

@@ -1246,7 +1246,7 @@ Show the model, effort and permission mode an SDK session runs with.
 crow get-agent-options --session <session>
 ```
 
-Also lists what it can change to: "models" (each with its effort levels and whether it has Auto mode), "effort_levels" for the current model, and "permission_modes". The models are the ones this session's Claude Code offers ("catalog": "live"), read from its runner, which starts Claude Code if it isn't running but sends nothing to the model. Until this session's list is known, another session's is shown ("cached"); with neither the list is empty ("none"). "context_window" is the current model's window in tokens.
+Also lists what it can change to: "models" (each with its effort levels and whether it has Auto mode), "effort_levels" for the current model, and "permission_modes". The models are the ones this session's Claude Code offers ("catalog": "live"), read from its runner while Claude Code runs: reading never starts it. Until this session's list is known, another session's is shown ("cached"); with neither the list is empty ("none"). "model_default" and "effort_default" are true when none was chosen (Claude Code's default model, the model's default effort). "context_window" is the current model's window in tokens.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -2447,13 +2447,13 @@ Change an SDK session's model, effort or permission mode.
 crow set-agent-options --session <session> [--model <model>] [--effort <effort>] [--permission-mode <permission-mode>]
 ```
 
-The session keeps the change, so every later start, restart or recovery of its runner uses it. The running agent gets it now when no turn runs ("applied": "now"), or when the running turn ends ("after_turn"); with no runner it applies at the next start ("next_start"). --permission-mode is default (Supervised), acceptEdits (Auto-accept edits) or auto (Auto, on models that have it). A model this session's Claude Code doesn't offer, an effort level the model doesn't support, or Auto on a model without it, is refused. When that list isn't known (the session's Claude Code isn't running and hasn't reported it), the change is saved unchecked: "checked" is false and "warning" says so. "permission_mode" in the output is the mode Claude Code reports.
+The session keeps the change, so every later start, restart or recovery of its runner uses it. The running agent gets it now when no turn runs ("applied": "now"), or when the running turn ends ("after_turn"); with no runner it applies at the next start ("next_start"). --permission-mode is default (Supervised), acceptEdits (Auto-accept edits) or auto (Auto, on models that have it). A model this session's Claude Code doesn't offer, an effort level the model doesn't support, or Auto on a model without it, is refused. When that list isn't known (the session's Claude Code isn't running and hasn't reported it), the change is saved unchecked: "checked" is false and "warning" says so. --model default and --effort default go back to Claude Code's default model and the model's default effort. A new model keeps the session's effort only when its list shows the model offers it; otherwise the effort goes back to the default and "note" says so. "permission_mode" in the output is the mode Claude Code reports.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
-| `--model` | `<model>` | no | Model id (get-agent-options lists them) |
-| `--effort` | `<effort>` | no | Effort: low, medium, high, xhigh or max |
+| `--model` | `<model>` | no | Model id (get-agent-options lists them), or default |
+| `--effort` | `<effort>` | no | Effort: low, medium, high, xhigh, max, or default |
 | `--permission-mode` | `<permission-mode>` | no | default, acceptEdits or auto |
 
 ---

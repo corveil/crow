@@ -1189,12 +1189,14 @@ export function createCanonicalBridge({
   /**
    * Claude Code's `initializationResult()` for the live query: its models,
    * among the rest. Starts the query when none runs (Claude Code starts, and
-   * nothing goes to the model), as `get_usage` does. Rejects while a killed
-   * or closed query is still ending.
+   * nothing goes to the model), as `get_usage` does, unless `start` is false:
+   * then it rejects when no query runs. Rejects while a killed or closed
+   * query is still ending.
    */
-  function initializationResult() {
+  function initializationResult({ start = true } = {}) {
     if (stopping) return Promise.reject(new Error('the sidecar is stopping'));
     if (holding) return Promise.reject(new Error('Claude Code is restarting'));
+    if (!start && (!running || !q)) return Promise.reject(new Error("Claude Code isn't running"));
     ensureRunning();
     const liveQuery = q;
     if (!liveQuery || typeof liveQuery.initializationResult !== 'function') {

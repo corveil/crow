@@ -572,6 +572,88 @@ struct AgentComposerRPCTests {
         await expectError(f, "set-agent-options", ["model": .string("typo")], containing: "Unknown model typo")
     }
 
+    @Test("A new model keeps the session's effort only if it offers it; default puts the model or effort back")
+    func effortFollowsModel() async throws {
+        let f = try Self.fixture()
+        f.runtime.catalogValue = AgentComposerTests.catalog
+        f.runtime.attach(f.sdk.id, turn: "idle")
+        // What the supervisor keeps on the session.
+        let appState = f.base.appState
+        f.runtime.onSetOptions = { id, change in
+            await MainActor.run {
+                guard let i = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
+                if let model = change.model { appState.sessions[i].agentModel = model.isEmpty ? nil : model }
+                if let effort = change.effort { appState.sessions[i].agentEffort = effort.isEmpty ? nil : effort }
+            }
+        }
+        _ = try await call(f, "set-agent-options", ["model": .string("opus"), "effort": .string("max")])
+        // The same model again changes nothing.
+        let same = try await call(f, "set-agent-options", ["model": .string("opus")])
+        #expect(f.runtime.options.last == AgentRuntimeOptionsChange(model: "opus"))
+        #expect(same["effort"] == .string("max"))
+        #expect(same["note"] == nil)
+
+        // Haiku takes no effort level: max goes back to the default, and the
+        // answer says why. Nothing is left for the next start to reapply.
+        let haiku = try await call(f, "set-agent-options", ["model": .string("haiku")])
+        #expect(f.runtime.options.last == AgentRuntimeOptionsChange(model: "haiku", effort: ""))
+        #expect(haiku["effort"] == .null)
+        #expect(haiku["note"] == .string("Effort is back to the default: Haiku takes no effort level."))
+        let shown = try await call(f, "get-agent-options")
+        #expect(shown["effort"] == .null)
+        #expect(shown["effort_default"] == .bool(true))
+        #expect(shown["effort_levels"] == .array([]))
+        #expect(shown["model_default"] == .bool(false))
+
+        // `default` puts both back: the session keeps none.
+        _ = try await call(f, "set-agent-options", ["model": .string("opus"), "effort": .string("high")])
+        let reset = try await call(f, "set-agent-options", ["model": .string("default"), "effort": .string("default")])
+        #expect(f.runtime.options.last == AgentRuntimeOptionsChange(model: "", effort: ""))
+        #expect(reset["model"] == .null)
+        #expect(reset["effort"] == .null)
+        #expect(reset["note"] == nil)
+        let after = try await call(f, "get-agent-options")
+        #expect(after["model_default"] == .bool(true))
+        #expect(after["effort_default"] == .bool(true))
+        #expect(try await call(f, "set-agent-options", ["effort": .string("DEFAULT")])["effort"] == .null)
+        await expectError(f, "set-agent-options", ["model": .string("")], containing: "non-empty")
+        await expectError(f, "set-agent-options", ["effort": .string("none")], containing: "or default")
+
+        // With no list, a new model can't be known to offer the effort: it
+        // goes back to the default too.
+        _ = try await call(f, "set-agent-options", ["model": .string("opus"), "effort": .string("high")])
+        f.runtime.forgetCatalogs()
+        f.runtime.catalogValue = nil
+        let blind = try await call(f, "set-agent-options", ["model": .string("sonnet")])
+        #expect(blind["checked"] == .bool(false))
+        #expect(blind["effort"] == .null)
+        #expect(blind["note"] == .string(
+            "Effort is back to the default: the effort levels this model offers aren't known yet."))
+    }
+
+    @Test("Claude Code's default model is its `default` row when the list has one")
+    func defaultRowChecks() async throws {
+        let f = try Self.fixture()
+        var catalog = AgentComposerTests.catalog
+        catalog.models.insert(
+            AgentModelInfo(value: "default", displayName: "Default (recommended)", supportedEffortLevels: ["low", "high"],
+                           supportsAutoMode: false), at: 0)
+        f.runtime.catalogValue = catalog
+        f.runtime.attach(f.sdk.id, turn: "idle")
+        if let i = f.base.appState.sessions.firstIndex(where: { $0.id == f.sdk.id }) {
+            f.base.appState.sessions[i].agentModel = "opus"
+            f.base.appState.sessions[i].agentEffort = "high"
+        }
+        // Back to the default, which offers high: high stays.
+        let kept = try await call(f, "set-agent-options", ["model": .string("default")])
+        #expect(f.runtime.options.last == AgentRuntimeOptionsChange(model: ""))
+        #expect(kept["note"] == nil)
+        await expectError(f, "set-agent-options", ["model": .string("default"), "effort": .string("max")],
+                          containing: "doesn't support effort max")
+        await expectError(f, "set-agent-options", ["model": .string("default"), "permission_mode": .string("auto")],
+                          containing: "doesn't support Auto")
+    }
+
     @Test("get-agent-options: the effort list follows the model, and Auto shows only for a model that has it")
     func getOptions() async throws {
         let f = try Self.fixture()

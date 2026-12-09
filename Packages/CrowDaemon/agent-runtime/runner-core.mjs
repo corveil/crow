@@ -19,7 +19,9 @@
 //     interrupt  {command_id}
 //     force_stop {command_id}
 //     set_options {command_id, options:{permission_mode?, model?, effort?}}
+//                (model or effort null: back to Claude Code's default)
 //     options    {command_id}   → result {models, model, effort, permission_mode}
+//                (only while Claude Code runs: a read never starts it)
 //     ack        {through}
 //     shutdown   {reason, when: now|idle, command_id?}
 //
@@ -459,12 +461,16 @@ export function createRunner(deps) {
     if (o.effort != null && !EFFORT_LEVELS.includes(o.effort)) return fail('unknown effort ' + o.effort);
     const change = {};
     if (o.permission_mode) change.permission_mode = o.permission_mode;
-    if (typeof o.model === 'string' && o.model) change.model = o.model;
-    if (o.effort) change.effort = o.effort;
+    // A model or effort; null puts it back to Claude Code's default.
+    if (o.model === null || (typeof o.model === 'string' && o.model)) change.model = o.model;
+    if (o.effort === null || o.effort) change.effort = o.effort;
     // For the next query (after a close or a crash) …
     if (change.permission_mode) queryOptions.permissionMode = change.permission_mode;
-    if (change.model) queryOptions.model = change.model;
-    if (change.effort) queryOptions.effort = change.effort;
+    for (const [key, value] of [['model', change.model], ['effort', change.effort]]) {
+      if (!(key in change)) continue;
+      if (value) queryOptions[key] = value;
+      else delete queryOptions[key];
+    }
     // … and for the live one, now or once the turn ends. crowd keeps the
     // mode asked for from here on; it hears again only of another one.
     if (busy()) {
@@ -481,8 +487,12 @@ export function createRunner(deps) {
     if (!q) return ok({ applied: 'next_query' });
     let mode = null;
     try {
-      if (change.model && typeof q.setModel === 'function') await q.setModel(change.model);
-      if (change.effort && typeof q.applyFlagSettings === 'function') await q.applyFlagSettings({ effortLevel: change.effort });
+      // No model is Claude Code's default model; a null effort level, the
+      // model's default effort.
+      if ('model' in change && typeof q.setModel === 'function') await q.setModel(change.model || undefined);
+      if ('effort' in change && typeof q.applyFlagSettings === 'function') {
+        await q.applyFlagSettings({ effortLevel: change.effort || null });
+      }
       if (change.permission_mode && typeof q.setPermissionMode === 'function') {
         const answer = await q.setPermissionMode(change.permission_mode);
         mode = answer && typeof answer.mode === 'string' ? answer.mode : change.permission_mode;
@@ -514,14 +524,18 @@ export function createRunner(deps) {
     });
   }
 
-  /** The models Claude Code offers, and the options the next query starts with. */
+  /**
+   * The models Claude Code offers, and the options the next query starts
+   * with. Read from the live query only: opening a session's view must not
+   * start Claude Code (its hooks and MCP servers) before anything is sent.
+   */
   async function options() {
     if (!bridge) return fail('the runner has not been started');
     let init;
     try {
       init = await new Promise((resolve, reject) => {
         const timer = setTimer(() => reject(new Error(`no answer in ${Math.round(timeouts.initInfo / 1000)} s`)), timeouts.initInfo);
-        bridge.initializationResult().then(
+        bridge.initializationResult({ start: false }).then(
           (r) => { clearTimer(timer); resolve(r); },
           (e) => { clearTimer(timer); reject(e); });
       });

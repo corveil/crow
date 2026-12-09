@@ -429,19 +429,24 @@ function agentComposerRenderPickers(state) {
   model.id = 'agent-model';
   model.className = 'agent-picker';
   model.setAttribute('aria-label', 'Model');
+  // None chosen: Claude Code's default model (older crowd: no model).
+  const modelDefault = o.model_default != null ? !!o.model_default : !o.model;
   if (!models.length) {
     model.appendChild(agentComposerOption(o.model || '', o.model_display_name || o.model || 'Default model'));
     model.disabled = true;
   } else {
-    if (o.model && !agentComposerModelInfo(o, o.model)) {
+    // "Default" goes back to Claude Code's default model: its own `default`
+    // row when the list has one, else this.
+    const ownDefault = models.some((m) => m.value === 'default');
+    if (!ownDefault) model.appendChild(agentComposerOption('', 'Default model'));
+    if (o.model && !modelDefault && !agentComposerModelInfo(o, o.model)) {
       model.appendChild(agentComposerOption(o.model, o.model_display_name || o.model));
     }
-    if (!o.model) model.appendChild(agentComposerOption('', 'Default model'));
     for (const m of models) model.appendChild(agentComposerOption(m.value, m.display_name || m.value, m.description));
     const current = agentComposerModelInfo(o, o.model);
-    model.value = current ? current.value : (o.model || '');
+    model.value = modelDefault ? (ownDefault ? 'default' : '') : (current ? current.value : (o.model || ''));
   }
-  model.onchange = () => agentComposerSetOption({ model: model.value });
+  model.onchange = () => agentComposerSetOption({ model: model.value || 'default' });
   box.appendChild(agentComposerLabelled('Model', model));
 
   // Effort: the model's levels only; none, no picker.
@@ -451,10 +456,11 @@ function agentComposerRenderPickers(state) {
     effort.id = 'agent-effort';
     effort.className = 'agent-picker';
     effort.setAttribute('aria-label', 'Effort');
-    if (!o.effort || !levels.includes(o.effort)) effort.appendChild(agentComposerOption('', 'Default effort'));
+    // "Default effort" goes back to the model's default.
+    effort.appendChild(agentComposerOption('', 'Default effort'));
     for (const level of levels) effort.appendChild(agentComposerOption(level, AGENT_EFFORT_LABELS[level] || level));
     effort.value = levels.includes(o.effort) ? o.effort : '';
-    effort.onchange = () => { if (effort.value) agentComposerSetOption({ effort: effort.value }); };
+    effort.onchange = () => agentComposerSetOption({ effort: effort.value || 'default' });
     box.appendChild(agentComposerLabelled('Effort', effort));
   }
 
@@ -854,7 +860,8 @@ async function agentComposerLoadOptions(sessionId, force) {
   const held = agentComposerFor(sessionId);
   const s = agentComposerRow(sessionId);
   const r = s.agent_runner || {};
-  const sig = JSON.stringify([s.agent_options || null, r.runner_id || null, !!r.connected]);
+  // The model Claude Code reports means it runs: crowd can read its list.
+  const sig = JSON.stringify([s.agent_options || null, r.runner_id || null, !!r.connected, r.model || null]);
   if (held.optionsLoading || (!force && held.options && held.optionsSig === sig)) return;
   held.optionsLoading = true;
   try {
@@ -887,14 +894,20 @@ async function agentComposerSetOption(change) {
   const o = held.options || {};
   // Shown at once: the model's effort levels and whether it offers Auto.
   if (change.model) {
+    // `default`: Claude Code's default model, its `default` row if listed.
+    const reset = change.model === 'default';
     const info = agentComposerModelInfo(o, change.model);
     const levels = info && Array.isArray(info.supported_effort_levels) ? info.supported_effort_levels : [];
     const auto = !!(info && info.supports_auto_mode);
+    // The effort stays only if the new model offers it, as crowd decides.
+    const keep = levels.includes(o.effort);
     held.options = Object.assign({}, o, {
-      model: change.model,
-      model_display_name: info ? info.display_name : change.model,
+      model: reset && !info ? null : change.model,
+      model_display_name: info ? info.display_name : (reset ? null : change.model),
+      model_default: reset,
       effort_levels: levels,
-      effort: levels.includes(o.effort) ? o.effort : null,
+      effort: keep ? o.effort : null,
+      effort_default: keep ? !!o.effort_default : true,
       permission_modes: (o.permission_modes || []).filter((m) => m.value !== 'auto' || auto),
     });
     if (info && Array.isArray(o.permission_modes) && auto && !o.permission_modes.some((m) => m.value === 'auto')) {
@@ -904,7 +917,10 @@ async function agentComposerSetOption(change) {
       }]);
     }
   }
-  if (change.effort) held.options = Object.assign({}, held.options || o, { effort: change.effort });
+  if (change.effort) {
+    const reset = change.effort === 'default';
+    held.options = Object.assign({}, held.options || o, { effort: reset ? null : change.effort, effort_default: reset });
+  }
   if (change.permission_mode) held.options = Object.assign({}, held.options || o, { permission_mode: change.permission_mode });
   held.optionsNote = null;
   agentComposerRender();
@@ -912,17 +928,22 @@ async function agentComposerSetOption(change) {
     const result = await rpc('set-agent-options',
       Object.assign({ session_id: sessionId, command_id: agentComposerNewId() }, change));
     if (result) {
+      // What the session keeps: none chosen is the default.
       held.options = Object.assign({}, held.options, {
         model: result.model != null ? result.model : held.options.model,
-        effort: result.effort != null ? result.effort : held.options.effort,
+        model_default: result.model == null,
+        effort: result.effort != null ? result.effort : null,
+        effort_default: result.effort == null,
         permission_mode: result.permission_mode || held.options.permission_mode,
       });
       const mode = (held.options.permission_modes || []).find((m) => m.value === held.options.permission_mode);
       if (mode) held.options.permission_mode_label = mode.label;
-      // Saved without checking (the session's Claude Code isn't running):
-      // say so, else when it applies.
-      held.optionsNote = result.warning ? String(result.warning)
-        : result.applied === 'after_turn' ? 'Applies when this turn ends.' : null;
+      // An effort a new model lacks went back to the default, a change saved
+      // without checking (the session's Claude Code isn't running), and when
+      // it applies.
+      const notes = [result.note, result.warning, result.applied === 'after_turn' ? 'Applies when this turn ends.' : null]
+        .filter(Boolean).map(String);
+      held.optionsNote = notes.length ? notes.join(' ') : null;
     }
   } catch (e) {
     agentComposerError('Couldn’t change the options: ' + ((e && e.message) || String(e)));

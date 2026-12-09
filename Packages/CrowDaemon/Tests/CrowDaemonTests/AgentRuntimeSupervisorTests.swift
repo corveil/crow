@@ -503,8 +503,9 @@ struct AgentRuntimeSupervisorTests {
                 },
                 setModelAndEffort: { id, model, effort in
                     self.update {
-                        if let model { $0.sessions[id]?.agentModel = model }
-                        if let effort { $0.sessions[id]?.agentEffort = effort }
+                        // As crowd's: empty is back to the default.
+                        if let model { $0.sessions[id]?.agentModel = model.isEmpty ? nil : model }
+                        if let effort { $0.sessions[id]?.agentEffort = effort.isEmpty ? nil : effort }
                     }
                 },
                 turnCompleted: { id, status in
@@ -1649,6 +1650,60 @@ struct AgentRuntimeSupervisorTests {
         #expect(supervisor.cachedCatalog(session: session.id) == catalog)
         #expect(supervisor.cachedCatalog(session: other.id) == nil, "another workspace's Claude Code may offer other models")
         #expect(supervisor.latestCatalog() == catalog, "what other sessions show until theirs is read")
+    }
+
+    @Test("A reset goes to the runner as null and leaves the session none; the kept list follows (crow#1631)")
+    func setOptionsReset() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add(model: "opus", effort: "high")
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        runner.answers["options"] = [
+            "models": .array([
+                .object(["value": .string("default"), "display_name": .string("Default (recommended)")]),
+                .object(["value": .string("opus"), "display_name": .string("Opus")]),
+            ]),
+            "model": .string("opus"), "effort": .string("high"), "permission_mode": .string("default"),
+        ]
+        _ = try await supervisor.catalog(session: session.id)
+        runner.answers["set_options"] = ["applied": .string("now")]
+        _ = try await supervisor.setOptions(
+            session: session.id, options: AgentRuntimeOptionsChange(model: "", effort: ""), commandID: "r1")
+        let sent = try #require(runner.frames("set_options").last?["options"]?.objectValue)
+        #expect(sent == ["model": .null, "effort": .null], "null: back to Claude Code's default")
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentModel } == nil)
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentEffort } == nil)
+        #expect(supervisor.cachedCatalog(session: session.id)?.model == "default", "the list's own default row")
+        #expect(supervisor.cachedCatalog(session: session.id)?.effort == nil)
+        _ = try await supervisor.setOptions(
+            session: session.id, options: AgentRuntimeOptionsChange(model: "opus"), commandID: "r2")
+        #expect(try await supervisor.catalog(session: session.id).model == "opus", "the runner's copy follows too")
+        #expect(runner.frames("options").count == 1, "still read once")
+    }
+
+    @Test("Claude Code starting has its models read, once; nothing else reads them unasked (crow#1631)")
+    func catalogReadWhenClaudeStarts() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        runner.answers["options"] = [
+            "models": .array([.object(["value": .string("opus"), "display_name": .string("Opus")])]),
+            "model": .string("claude-opus-5-5"), "effort": .null, "permission_mode": .string("default"),
+        ]
+        #expect(runner.frames("options").isEmpty, "a start alone reads nothing")
+        runner.emit(f.event("session.started", ["conversation_id": .string("conv-1"), "model": .string("claude-opus-5-5")]))
+        #expect(await Self.eventually { supervisor.cachedCatalog(session: session.id) != nil })
+        #expect(supervisor.cachedCatalog(session: session.id)?.models.map(\.value) == ["opus"])
+        // Claude Code starts again (after a Force stop): the list is known.
+        runner.emit(f.event("session.started", ["conversation_id": .string("conv-1"), "model": .string("claude-opus-5-5")]))
+        runner.emit(f.event("usage.updated", ["context": .object(["used_tokens": .int(1)])]))
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).context?.usedTokens == 1 })
+        #expect(runner.frames("options").count == 1)
     }
 
     @Test("context use and the model come from the runner's events; a message's attachments ride its frame (crow#1631)")

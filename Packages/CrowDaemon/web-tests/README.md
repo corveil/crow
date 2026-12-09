@@ -453,8 +453,11 @@ next (no id), and nothing shown for an empty paused queue. Pickers from `get-age
 effort list following the model and hiding when it has none, Auto hiding for a
 model without it and coming back, changes through `set-agent-options` with a
 command id, "Applies when this turn ends.", a change saved unchecked saying
-so, the options button opening the
-sheet, and a reported mode outside the list shown as chosen. Images: a pasted
+so, Default model and Default effort sending `default` (Claude Code's own
+`default` row being the only Default when its list has one), crowd's note on
+an effort a new model lacks, a reload once Claude Code reports its model, the
+options button opening the sheet, and a reported mode outside the list shown
+as chosen. Images: a pasted
 image uploads over `/artifacts/<session>` (never `/rpc`), shows as a thumbnail
 with a remove button, rides Send by name even with no text, and the user bubble
 shows it from `/artifacts`. The context meter: hidden until usage arrives,

@@ -239,6 +239,16 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             lock.unlock()
         }
 
+        /// Change the session's own list in place (its model and effort).
+        func updateCatalog(_ id: UUID, _ body: (inout AgentRuntimeCatalog) -> Void) {
+            lock.lock()
+            if var catalog = catalogs[id] {
+                body(&catalog)
+                catalogs[id] = catalog
+            }
+            lock.unlock()
+        }
+
         func get(_ id: UUID) -> AgentRunnerInfo? {
             lock.lock()
             defer { lock.unlock() }
@@ -377,7 +387,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             throw AgentRuntimeError.refused(
                 "Unknown permission mode \(mode). Use one of: \(AgentRuntimePermissionMode.all.joined(separator: ", ")).")
         }
-        if let effort = options.effort, !AgentComposerOptions.effortLevels.contains(effort) {
+        // Empty is back to the model's default effort.
+        if let effort = options.effort, !effort.isEmpty, !AgentComposerOptions.effortLevels.contains(effort) {
             throw AgentRuntimeError.refused(
                 "Unknown effort \(effort). Use one of: \(AgentComposerOptions.effortLevels.joined(separator: ", ")).")
         }
@@ -1034,6 +1045,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         case "session.started":
             if let id = payload["conversation_id"]?.stringValue { await noteConversation(slot, id) }
             if let model = payload["model"]?.stringValue, !model.isEmpty { slot.model = model }
+            // Claude Code runs: read its models now (crow#1631), so this
+            // session's own list is known after it stops. Reading never
+            // starts it. A read waits on a runner answer this event loop
+            // reads, so it goes on its own task.
+            if slot.catalog == nil {
+                let id = slot.session
+                Task { _ = try? await self.catalog(session: id) }
+            }
         case "turn.started": slot.turnState = "running"
         case "turn.completed":
             let status = payload["status"]?.stringValue ?? "completed"
@@ -1280,8 +1299,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         if let slot = slots[id], [.running, .reconnecting].contains(slot.state) {
             var change: [String: JSONValue] = [:]
             if let mode = options.permissionMode { change["permission_mode"] = .string(mode) }
-            if let model = options.model { change["model"] = .string(model) }
-            if let effort = options.effort { change["effort"] = .string(effort) }
+            // Null puts the model or effort back to Claude Code's default.
+            if let model = options.model { change["model"] = model.isEmpty ? .null : .string(model) }
+            if let effort = options.effort { change["effort"] = effort.isEmpty ? .null : .string(effort) }
             let answer = try await command(id, "set_options", ["options": .object(change)], commandID: commandID)
             switch answer["applied"]?.stringValue {
             case "now": receipt.applied = .now
@@ -1292,12 +1312,32 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
         if options.model != nil || options.effort != nil {
             await sessions.setModelAndEffort(id, options.model, options.effort)
+            noteOptions(id, options)
         }
         if let mode = receipt.permissionMode ?? options.permissionMode, AgentRuntimePermissionMode.all.contains(mode) {
             await sessions.setPermissionMode(id, mode)
             receipt.permissionMode = mode
         }
         return receipt
+    }
+
+    /// A model or effort change, on the lists kept for this session: their
+    /// model and effort are what it runs with, which `get-agent-options`
+    /// shows for a session that chose none. Back to the default, the model
+    /// is the list's `default` row, or unknown.
+    private func noteOptions(_ id: UUID, _ options: AgentRuntimeOptionsChange) {
+        func apply(_ catalog: inout AgentRuntimeCatalog) {
+            if let model = options.model {
+                let fallback = catalog.model(AgentComposerOptions.defaultChoice)?.value
+                catalog.model = model.isEmpty ? fallback : model
+            }
+            if let effort = options.effort { catalog.effort = effort.isEmpty ? nil : effort }
+        }
+        if let slot = slots[id], var catalog = slot.catalog {
+            apply(&catalog)
+            slot.catalog = catalog
+        }
+        board.updateCatalog(id, apply)
     }
 
     /// The models this runner's Claude Code offers, read once per runner.

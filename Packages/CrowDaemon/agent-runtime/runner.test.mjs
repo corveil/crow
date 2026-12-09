@@ -507,6 +507,27 @@ test('set_options on an idle session calls setModel, applyFlagSettings({effortLe
   assert.match((await command(runner, c, { type: 'set_options', command_id: 's3', options: { effort: 'extreme' } })).error, /unknown effort/);
 });
 
+test('set_options with a null model or effort goes back to Claude Code\'s default, live and for the next query', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  const c = await idleRunner(env);
+  const calls = recordOptionCalls(fake.state.queries[0]);
+  await command(runner, c, { type: 'set_options', command_id: 's', options: { model: 'opus', effort: 'max' } });
+  calls.length = 0;
+  const r = await command(runner, c, { type: 'set_options', command_id: 's2', options: { model: null, effort: null } });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.applied, 'now');
+  assert.deepEqual(calls, [['setModel', undefined], ['applyFlagSettings', { effortLevel: null }]]);
+  assert.equal('model' in runner.queryOptions, false, 'the next query starts on the default model');
+  assert.equal('effort' in runner.queryOptions, false, 'and the model\'s default effort');
+  // Absent is no change: only the one given resets.
+  await command(runner, c, { type: 'set_options', command_id: 's3', options: { model: 'haiku' } });
+  calls.length = 0;
+  await command(runner, c, { type: 'set_options', command_id: 's4', options: { effort: null } });
+  assert.deepEqual(calls, [['applyFlagSettings', { effortLevel: null }]]);
+  assert.equal(runner.queryOptions.model, 'haiku');
+});
+
 test('set_options during a turn waits for the turn to end, then applies; a mode Claude Code answers differently is reported', async () => {
   const env = setup();
   const { runner, fake } = env;
@@ -552,12 +573,17 @@ test('a model change that drops auto mode: the mode Claude Code reports next is 
   assertContract(c);
 });
 
-test('options reports the models from initializationResult(), starting Claude Code when nothing runs', async () => {
+test('options reports the models from initializationResult() while Claude Code runs, and never starts it', async () => {
   const env = setup();
   const { runner, fake } = env;
   const c = await connect(runner);
   await command(runner, c, { ...START, options: { ...START.options, model: 'opus', effort: 'high' } });
   assert.equal(runner.queryOptions.effort, 'high');
+  // Nothing runs: the read fails, and Claude Code isn't started for it.
+  const idle = await command(runner, c, { type: 'options', command_id: 'o0' });
+  assert.equal(idle.ok, false);
+  assert.match(idle.error, /isn't running/);
+  assert.equal(fake.state.calls, 0, 'a read never starts Claude Code');
   fake.state.initResult = {
     models: [
       { value: 'opus', displayName: 'Opus', description: 'Most capable', supportsEffort: true,
@@ -566,9 +592,11 @@ test('options reports the models from initializationResult(), starting Claude Co
       { displayName: 'no id' },
     ],
   };
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+  await flush();
   const r = await command(runner, c, { type: 'options', command_id: 'o' });
   assert.equal(r.ok, true, r.error);
-  assert.equal(fake.state.calls, 1, 'Claude Code started for the read');
+  assert.equal(fake.state.calls, 1, 'the query the message started');
   assert.deepEqual(r.models, [
     { value: 'opus', display_name: 'Opus', description: 'Most capable', supported_effort_levels: ['low', 'medium', 'high', 'max'],
       supports_auto_mode: true, resolved_model: 'claude-opus-5-5' },
@@ -578,7 +606,7 @@ test('options reports the models from initializationResult(), starting Claude Co
   // Read once per query.
   await command(runner, c, { type: 'options', command_id: 'o2' });
   assert.equal(fake.state.initReads, 1);
-  assert.equal(fake.state.prompts.length, 0, 'nothing was sent to the model');
+  assert.equal(fake.state.prompts.length, 1, 'only the message went to the model');
   assert.match((await command(runner, c, { ...START, command_id: 'c2', options: { ...START.options, effort: 'huge' } })).error || 'ok', /ok/);
 });
 

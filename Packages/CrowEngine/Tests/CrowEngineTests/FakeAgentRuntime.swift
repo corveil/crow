@@ -40,6 +40,7 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     private var _latestCatalog: AgentRuntimeCatalog?
     private var _onInterrupt: (@Sendable (UUID) async -> Void)?
     private var _onSend: (@Sendable (UUID) async -> Void)?
+    private var _onSetOptions: (@Sendable (UUID, AgentRuntimeOptionsChange) async -> Void)?
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -94,6 +95,13 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     var onInterrupt: (@Sendable (UUID) async -> Void)? {
         get { locked { _onInterrupt } }
         set { locked { _onInterrupt = newValue } }
+    }
+
+    /// Runs in `setOptions` after it is recorded: what the supervisor keeps
+    /// on the session.
+    var onSetOptions: (@Sendable (UUID, AgentRuntimeOptionsChange) async -> Void)? {
+        get { locked { _onSetOptions } }
+        set { locked { _onSetOptions = newValue } }
     }
 
     /// Every `send` throws this while set.
@@ -195,10 +203,12 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws
         -> AgentOptionsReceipt
     {
-        locked {
+        let (receipt, hook) = locked {
             _options.append(options)
-            return _optionsReceipt
+            return (_optionsReceipt, _onSetOptions)
         }
+        await hook?(session, options)
+        return receipt
     }
 
     func catalog(session: UUID) async throws -> AgentRuntimeCatalog {

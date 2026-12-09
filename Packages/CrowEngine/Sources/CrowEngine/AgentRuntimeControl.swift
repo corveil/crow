@@ -84,6 +84,10 @@ public struct AgentRuntimeResponse: Sendable, Equatable {
 }
 
 /// A change to a running session's options. Nil fields stay as they are.
+///
+/// An empty `model` or `effort` puts it back to Claude Code's default (the
+/// RPC and the CLI say `default`): the session keeps none, and the runner
+/// clears it on the live query.
 public struct AgentRuntimeOptionsChange: Sendable, Equatable {
     public var permissionMode: String?
     public var model: String?
@@ -203,6 +207,10 @@ public enum AgentComposerOptions {
     /// as no Crow launch uses it.
     public static let pickerModes = ["default", "acceptEdits", "auto"]
     public static let effortLevels = ["low", "medium", "high", "xhigh", "max"]
+    /// What `--model` and `--effort` take to go back to Claude Code's
+    /// default. Claude Code's model list may also name its default model
+    /// with a `default` row.
+    public static let defaultChoice = "default"
 
     public static func label(forMode mode: String) -> String {
         switch mode {
