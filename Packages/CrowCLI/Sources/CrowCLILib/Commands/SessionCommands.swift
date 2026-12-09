@@ -74,7 +74,9 @@ public struct StartAgent: ParsableCommand {
         conversation resumes it by id. Refused for a terminal session, a session \
         with no worktree, and a session whose agent is already running. Returns \
         once the runner is up and, with a prompt, has accepted it; fails after \
-        60 s, naming the step that didn't finish.
+        60 s, naming the step that didn't finish. Running it again after a \
+        failure finishes that launch: the runner left without its first message \
+        gets the prompt, once.
         """
     )
     @Option(name: .long, help: "Session UUID") var session: String

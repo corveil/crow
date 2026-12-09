@@ -2541,7 +2541,7 @@ Start an SDK session's agent with its first prompt.
 crow start-agent --session <session> [--prompt-file <prompt-file>] [--prompt <prompt>]
 ```
 
-For a session created with `crow new-session --runtime sdk` (or with the SDK runtime as the configured default). The agent runs in the session's primary worktree, in plan mode, or auto mode when Settings → Automation launches new coder views in auto. A session that already has a conversation resumes it by id. Refused for a terminal session, a session with no worktree, and a session whose agent is already running. Returns once the runner is up and, with a prompt, has accepted it; fails after 60 s, naming the step that didn't finish.
+For a session created with `crow new-session --runtime sdk` (or with the SDK runtime as the configured default). The agent runs in the session's primary worktree, in plan mode, or auto mode when Settings → Automation launches new coder views in auto. A session that already has a conversation resumes it by id. Refused for a terminal session, a session with no worktree, and a session whose agent is already running. Returns once the runner is up and, with a prompt, has accepted it; fails after 60 s, naming the step that didn't finish. Running it again after a failure finishes that launch: the runner left without its first message gets the prompt, once.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

@@ -1748,6 +1748,16 @@ launch_muse() {
 # the worktree's settings.local.json, which the runner's Claude Code reads.
 launch_claude_sdk() {
   local prompt_path="$1"
+  # Only an explicit --runtime sdk refuses these at parse_args; a session that
+  # is sdk by the configured default gets here with them, so say they're unused.
+  if [[ -n "$AGENT_BINARY" || -n "$CLAUDE_BINARY" ]]; then
+    log "WARNING: --agent-binary / --claude-binary ignored: this session runs on the SDK runtime, whose claude comes from Crow's config (defaults.binaries)"
+  fi
+  # Remote control is a flag on the terminal's `claude` command line
+  # (launch_claude_code); an SDK session has no terminal to carry it.
+  if is_remote_control_enabled; then
+    log "Remote control (--rc) is not applied: it is a terminal launch flag, and this SDK session has no terminal"
+  fi
   local args=("$CROW_BIN" start-agent --session "$SESSION_ID")
   if [[ -n "$PROMPT_CONTENT" && -f "$prompt_path" ]]; then
     args+=(--prompt-file "$prompt_path")

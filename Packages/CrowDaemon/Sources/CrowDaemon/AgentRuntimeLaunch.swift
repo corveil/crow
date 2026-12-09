@@ -12,6 +12,15 @@ import Foundation
 /// supervisor's (`AgentRuntimeControl.start`, crow#1618); this checks the
 /// session first and bounds the whole call. The prompt is only ever sent to
 /// the runner: never logged, never put in an error.
+///
+/// A launch can fail between its two steps: the runner is up (or comes up
+/// after the deadline) without its first message. A retry then finishes that
+/// launch instead of being refused as already running (`AgentLaunchLedger`).
+/// While the first message's outcome is unknown (crowd's deadline, or the
+/// runner didn't answer in time) the retry resends it under the same command
+/// id, which the runner applies once. Once the runner has refused it, the
+/// retry uses a new id: the runner answers a repeated id with its first
+/// answer, which would be that refusal again.
 enum AgentRuntimeLaunch {
     /// The whole call's limit: the runner coming up, then the first message.
     static let limit: Duration = .seconds(60)
@@ -24,7 +33,7 @@ enum AgentRuntimeLaunch {
 
     static func start(
         sessionID: UUID, prompt: String?, appState: AppState, runtime: any AgentRuntimeControl,
-        limit: Duration = Self.limit
+        limit: Duration = Self.limit, ledger: AgentLaunchLedger = .shared
     ) async throws -> [String: JSONValue] {
         let (session, hasWorktree) = await MainActor.run {
             (appState.sessions.first { $0.id == sessionID }, appState.primaryWorktree(for: sessionID) != nil)
@@ -41,26 +50,43 @@ enum AgentRuntimeLaunch {
             throw DaemonRPCError.applicationError(
                 "Session \(session.name) has no worktree to run in. Register one with crow add-worktree first.")
         }
+        let messageID: UUID
         switch await runtime.status(session: sessionID).state {
         case .starting, .running, .reconnecting, .replacing:
-            throw DaemonRPCError.applicationError("Session \(session.name)'s agent is already running.")
+            // A runner a failed launch left without its first message: this
+            // call finishes that launch. Any other running agent is refused.
+            guard let unfinished = await ledger.unfinished(sessionID) else {
+                throw DaemonRPCError.applicationError("Session \(session.name)'s agent is already running.")
+            }
+            messageID = unfinished
         case .stopped, .stopping:
             // A runner still stopping is the supervisor's to wait out.
-            break
+            messageID = await ledger.begin(sessionID)
         }
 
         let deadline = ContinuousClock.now + limit
         let name = session.name
+        let prompt = prompt.flatMap { $0.isEmpty ? nil : $0 }
         do {
             // A conversation id on the session makes this a resume by id: the
             // runner continues that conversation rather than starting another.
+            // A retry's start returns the runner already serving the session.
+            // The ledger is updated inside each step, so a step that finishes
+            // after the deadline still counts.
             try await withDeadline(deadline, step: .runnerReady, session: name, limit: limit) {
                 _ = try await runtime.start(session: sessionID)
+                if prompt == nil { await ledger.finish(sessionID) }
             }
-            if let prompt, !prompt.isEmpty {
+            if let prompt {
                 try await withDeadline(deadline, step: .firstMessage, session: name, limit: limit) {
-                    try await runtime.send(
-                        session: sessionID, content: [.text(prompt)], commandID: UUID(), mode: .start)
+                    do {
+                        try await runtime.send(
+                            session: sessionID, content: [.text(prompt)], commandID: messageID, mode: .start)
+                    } catch {
+                        if !mayHaveLanded(error) { await ledger.refused(sessionID, messageID: messageID) }
+                        throw error
+                    }
+                    await ledger.finish(sessionID)
                 }
             }
         } catch let error as DaemonRPCError {
@@ -80,6 +106,17 @@ enum AgentRuntimeLaunch {
             "agent_runtime": .string(AgentRuntime.sdk.rawValue),
             "conversation_id": conversation.flatMap { $0.isEmpty ? nil : .string($0) } ?? .null,
         ]
+    }
+
+    /// Whether a failed send may still reach the runner. `unavailable` is a
+    /// timeout or a dropped connection: the runner may yet apply it, and
+    /// resending under the same id is safe. The others are a refusal (the
+    /// runner's, or the supervisor's before sending): it wasn't applied.
+    static func mayHaveLanded(_ error: any Error) -> Bool {
+        switch error as? AgentRuntimeError {
+        case .runnerFailed, .refused, .notRunning: false
+        case .unavailable, nil: true
+        }
     }
 
     /// Run `op`, or fail at `deadline` naming `step`. Nothing waits for `op`
@@ -120,6 +157,34 @@ extension AgentRuntimeLaunch {
         let (seconds, attoseconds) = limit.components
         return seconds >= 1 ? "\(seconds) s" : "\(attoseconds / 1_000_000_000_000_000) ms"
     }
+}
+
+/// The launches `start-agent` began and hasn't finished, by session: the
+/// runner is up, or coming up, without its first message. Each holds the
+/// command id that message goes out under. In memory: after a crowd restart
+/// a running runner counts as launched, so a retry is refused.
+actor AgentLaunchLedger {
+    static let shared = AgentLaunchLedger()
+
+    private var launches: [UUID: UUID] = [:]
+
+    /// A new launch, with a new first-message id.
+    func begin(_ session: UUID) -> UUID {
+        let id = UUID()
+        launches[session] = id
+        return id
+    }
+
+    /// The unfinished launch's first-message id; nil once it has finished.
+    func unfinished(_ session: UUID) -> UUID? { launches[session] }
+
+    /// The runner refused the message sent under `messageID`: the retry
+    /// sends it under a new id.
+    func refused(_ session: UUID, messageID: UUID) {
+        if launches[session] == messageID { launches[session] = UUID() }
+    }
+
+    func finish(_ session: UUID) { launches[session] = nil }
 }
 
 /// `claim()` is true once: for the first of the work and the timer to finish.

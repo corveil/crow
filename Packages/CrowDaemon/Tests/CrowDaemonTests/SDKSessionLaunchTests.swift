@@ -300,12 +300,18 @@ struct SDKSessionLaunchTests {
         private var stallSend = false
         private var waiting: [CheckedContinuation<Void, Never>] = []
         private var released = false
+        private var state: AgentRunnerState = .stopped
         private(set) var sent: [[AgentRuntimeContentBlock]] = []
+        private(set) var sentIDs: [UUID] = []
         private(set) var finished = 0
+        private var sendErrors: [AgentRuntimeError] = []
 
         func stall(start: Bool, send: Bool) { lock.withLock { stallStart = start; stallSend = send } }
+        /// The next sends fail with these, in order.
+        func failSends(_ errors: AgentRuntimeError...) { lock.withLock { sendErrors = errors } }
         var finishedCount: Int { lock.withLock { finished } }
         var sentContent: [[AgentRuntimeContentBlock]] { lock.withLock { sent } }
+        var commandIDs: [UUID] { lock.withLock { sentIDs } }
 
         /// Let every stalled call finish.
         func release() {
@@ -330,12 +336,19 @@ struct SDKSessionLaunchTests {
         }
 
         func start(session: UUID) async throws -> AgentRunnerInfo {
+            // Up from the moment it was asked for, as the supervisor's slot is.
+            lock.withLock { state = .running }
             if lock.withLock({ stallStart }) { await wait() }
             return AgentRunnerInfo(state: .running, connected: true)
         }
 
         func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
-            lock.withLock { sent.append(content) }
+            let failure = lock.withLock { () -> AgentRuntimeError? in
+                sent.append(content)
+                sentIDs.append(commandID)
+                return sendErrors.isEmpty ? nil : sendErrors.removeFirst()
+            }
+            if let failure { throw failure }
             if lock.withLock({ stallSend }) { await wait() }
         }
 
@@ -344,8 +357,8 @@ struct SDKSessionLaunchTests {
         func forceStop(session: UUID, commandID: String) async throws {}
         func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws {}
         func stop(session: UUID, reason: String) async throws {}
-        func status(session: UUID) async -> AgentRunnerInfo { .stopped }
-        func runnerInfo(session: UUID) -> AgentRunnerInfo { .stopped }
+        func status(session: UUID) async -> AgentRunnerInfo { AgentRunnerInfo(state: lock.withLock { state }) }
+        func runnerInfo(session: UUID) -> AgentRunnerInfo { AgentRunnerInfo(state: lock.withLock { state }) }
     }
 
     @MainActor
@@ -391,6 +404,118 @@ struct SDKSessionLaunchTests {
         }
         #expect(second.finishedCount == 0)
         #expect(second.sentContent == [[.text("secret prompt")]])
+    }
+
+    // MARK: - A launch that fails between its steps
+
+    @Test("the runner refused the first message: a retry reaches the same runner under a new id, then the session is launched")
+    func retryAfterRefusedFirstMessage() async throws {
+        let f = try Supervised.Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.failing["message"] = "the runner is busy" }
+        let (appState, session) = await sdkSession(f)
+        let supervisor = f.supervisor()
+        let params: [String: JSONValue] = [
+            "session_id": .string(session.id.uuidString), "prompt": .string("Fix the login bug."),
+        ]
+
+        let failed = await call(appState, supervisor, params)
+        #expect(failed.error?.message.contains("the runner is busy") == true)
+        let runner = try #require(f.world.read { $0.runners.first })
+        #expect(await supervisor.status(session: session.id).state == .running, "the runner stays up")
+
+        // The documented retry finishes the launch instead of being refused.
+        runner.snapshot { $0.failing = [:] }
+        let retried = await call(appState, supervisor, params)
+        #expect(retried.error == nil)
+        #expect(retried.result?["agent_runtime"] == .string("sdk"))
+        #expect(f.world.read { $0.runners.count } == 1, "no second runner")
+        let messages = runner.frames("message")
+        #expect(messages.map(textBlocks) == [["Fix the login bug."], ["Fix the login bug."]])
+        // The runner answers a repeated id with its first answer: here, the refusal.
+        #expect(Set(messages.compactMap { $0["command_id"]?.stringValue }).count == 2)
+
+        // Launched now: another start-agent is refused and sends nothing.
+        let again = await call(appState, supervisor, params)
+        #expect(again.error?.message.contains("already running") == true)
+        #expect(runner.frames("message").count == 2)
+    }
+
+    @Test("an unknown outcome (crowd's deadline, or no answer in time) is resent under the same id; a refusal under a new one")
+    func retryKeepsTheIdOnlyWhenTheMessageMayHaveLanded() async throws {
+        let cases: [(name: String, prepare: (StallingRuntime) -> Void, sameID: Bool)] = [
+            ("crowd's deadline", { $0.stall(start: false, send: true) }, true),
+            ("no answer in time", { $0.failSends(.unavailable("The SDK runtime didn't answer in 30 s.")) }, true),
+            ("the runner refused it", { $0.failSends(.runnerFailed("busy")) }, false),
+            ("not running", { $0.failSends(.notRunning) }, false),
+        ]
+        for c in cases {
+            let (appState, id) = await plainSDKSession()
+            let runtime = StallingRuntime()
+            defer { runtime.release() }
+            let ledger = AgentLaunchLedger()
+
+            c.prepare(runtime)
+            await #expect(throws: DaemonRPCError.self, "\(c.name)") {
+                _ = try await AgentRuntimeLaunch.start(
+                    sessionID: id, prompt: "Go.", appState: appState, runtime: runtime, limit: .milliseconds(200),
+                    ledger: ledger)
+            }
+            #expect(await ledger.unfinished(id) != nil, "\(c.name): the launch is unfinished")
+
+            // The runner is up without its first message: the retry finishes it.
+            runtime.stall(start: false, send: false)
+            _ = try await AgentRuntimeLaunch.start(
+                sessionID: id, prompt: "Go.", appState: appState, runtime: runtime, ledger: ledger)
+            let ids = runtime.commandIDs
+            #expect(ids.count == 2, "\(c.name)")
+            #expect((ids.first == ids.last) == c.sameID, "\(c.name)")
+            #expect(await ledger.unfinished(id) == nil, "\(c.name): launched")
+            await #expect(throws: DaemonRPCError.self, "\(c.name): a third call is refused") {
+                _ = try await AgentRuntimeLaunch.start(
+                    sessionID: id, prompt: "Go.", appState: appState, runtime: runtime, ledger: ledger)
+            }
+            #expect(runtime.commandIDs.count == 2, "\(c.name)")
+        }
+    }
+
+    @Test("a first message the deadline cut short that lands later finishes the launch: a retry is then refused")
+    func lateFirstMessageFinishesTheLaunch() async throws {
+        let (appState, id) = await plainSDKSession()
+        let runtime = StallingRuntime()
+        defer { runtime.release() }
+        let ledger = AgentLaunchLedger()
+
+        runtime.stall(start: false, send: true)
+        await #expect(throws: DaemonRPCError.self) {
+            _ = try await AgentRuntimeLaunch.start(
+                sessionID: id, prompt: "Go.", appState: appState, runtime: runtime, limit: .milliseconds(200),
+                ledger: ledger)
+        }
+        runtime.release()
+        #expect(await Self.eventually { await ledger.unfinished(id) == nil })
+        await #expect(throws: DaemonRPCError.self) {
+            _ = try await AgentRuntimeLaunch.start(
+                sessionID: id, prompt: "Go.", appState: appState, runtime: runtime, ledger: ledger)
+        }
+        #expect(runtime.commandIDs.count == 1)
+    }
+
+    @Test("only a timeout or a dropped connection may have reached the runner")
+    func mayHaveLanded() {
+        #expect(AgentRuntimeLaunch.mayHaveLanded(AgentRuntimeError.unavailable("timed out")))
+        #expect(!AgentRuntimeLaunch.mayHaveLanded(AgentRuntimeError.runnerFailed("busy")))
+        #expect(!AgentRuntimeLaunch.mayHaveLanded(AgentRuntimeError.refused("no")))
+        #expect(!AgentRuntimeLaunch.mayHaveLanded(AgentRuntimeError.notRunning))
+    }
+
+    static func eventually(_ timeout: Duration = .seconds(10), _ check: () async -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if await check() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return await check()
     }
 
     @Test("the deadline covers the whole call, and is 60 s")

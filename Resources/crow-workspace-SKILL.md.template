@@ -137,7 +137,10 @@ terminal launch does. `setup.sh` refuses it at `parse_args`, before anything
 is created, when the agent kind (`--agent-kind`, else the config) isn't
 `claude-code`, or with `--agent-binary` / `--claude-binary`. `crow new-session`
 refuses it while the SDK runtime is off. Don't retry those as a terminal
-session; report the message to the user.
+session; report the message to the user. An SDK session has no terminal, so
+remote control (`--rc`, Settings → Remote control) doesn't apply to it, and a
+binary override passed to a session that is `sdk` by the configured default is
+ignored; `setup.sh` logs both.
 
 ## Configuration
 
@@ -795,7 +798,7 @@ If `setup.sh` returns a JSON error (`"status": "error"`):
 | `launch_agent` — no registered worktree | `crow list-worktrees` was empty. Call `crow add-worktree` (the first worktree is primary even without `--primary`) and re-run setup with `--session-id`. Do not launch. |
 | `parse_args` — `--runtime sdk runs Claude Code only` / `takes no --agent-binary` | The SDK runtime runs Claude Code only, with Crow's configured `claude`. Report it; don't retry as a terminal session unless the user asks. |
 | `new_session` — `The SDK runtime is off` | Report it: the user turns it on with `crow agents set --sdk-runtime true`. |
-| `launch_agent` — crow start-agent failed | The SDK session exists but its agent didn't start. `message` names the step (the runner, or the first message). Report it. Once the cause is fixed, retry with `crow start-agent --session <id> --prompt-file <prompt>` (refused if the runner came up after all: `crow get-session` shows `agent_runner`). Never fall back to `crow new-terminal` for an SDK session. |
+| `launch_agent` — crow start-agent failed | The SDK session exists but its agent didn't start, or started without its prompt. `message` names the step (the runner, or the first message). Retry with `crow start-agent --session <id> --prompt-file <prompt>`: it finishes the launch, waiting for the runner and sending the prompt once, even when the runner came up after the error. Report it if the retry fails too. Never fall back to `crow new-terminal` for an SDK session. |
 | `new_terminal` — crow new-terminal failed / could not create window | Session may not exist (check session_id), or tmux couldn't spawn a window under load |
 | `write_prompt` — prompt file not found | Verify prompt was written before calling setup.sh |
 

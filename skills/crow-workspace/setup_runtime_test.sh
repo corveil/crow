@@ -211,6 +211,18 @@ contains "start-agent called" "$(cat "$CROW_LOG")" "start-agent --session $SID -
 not_contains "no new-terminal" "$(cat "$CROW_LOG")" "new-terminal"
 contains "result says sdk" "$(emit_result 2>/dev/null)" '"runtime":"sdk"'
 
+echo "== sdk by the config default: an ignored binary override and remote control are logged =="
+reset_run --claude-binary /opt/claude
+CROW_FAKE_RUNTIME=sdk
+printf '{"remoteControlEnabled": true}\n' > "$DEV/.claude/config.json"
+create_session >/dev/null 2>&1
+ignored_out=$( (launch_agent) 2>&1 >/dev/null )
+contains "the binary override is reported as ignored" "$ignored_out" "WARNING: --agent-binary / --claude-binary ignored"
+contains "remote control is reported as not applied" "$ignored_out" "Remote control (--rc) is not applied"
+contains "start-agent still called" "$(cat "$CROW_LOG")" "start-agent --session $SID"
+not_contains "no --rc anywhere" "$(cat "$CROW_LOG")" "--rc"
+rm -f "$DEV/.claude/config.json"
+
 echo "== --agent-kind without --runtime: crowd sees the real harness =="
 reset_run --agent-kind codex
 create_session >/dev/null 2>&1

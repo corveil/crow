@@ -308,6 +308,10 @@ Refused for a session on the `terminal` runtime, a session with no worktree, and
 
 `conversation_id` is the conversation being resumed, or `null` for a new one until Claude Code reports its id, shortly after the first message (`crow get-session` shows `agent_conversations` then). After 60 s it fails with an error that names the step that didn't finish (the runner becoming ready, or the first message). The prompt is never logged.
 
+**Retrying a failed launch.** A launch can fail between its steps: the runner is up, or comes up after the deadline, without its first message. Running `crow start-agent` again finishes that launch rather than being refused as already running: it waits for the runner and sends the prompt. While the first message's outcome is unknown (the deadline, or the runner not answering in time), the retry resends it under the same command id, which the runner applies once, so a message that lands late isn't delivered twice. If the runner refused it, the retry sends it under a new id. Once a launch has finished, `start-agent` is refused for that runner. `crowd` keeps unfinished launches in memory, so after a `crowd` restart a running runner counts as launched.
+
+Remote control (`--rc`) is a flag on the terminal launch's `claude` command line, so it doesn't apply to an SDK session.
+
 ### `crow delete-session`
 
 ```bash
