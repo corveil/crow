@@ -264,7 +264,7 @@ struct RuntimeSessionStatusPublisherTests {
             store: JSONStore(directory: URL(fileURLWithPath: NSTemporaryDirectory())
                 .appendingPathComponent("crow-runtime-status-\(UUID().uuidString)")),
             runnerPhase: { _ in .live },
-            broadcast: CoalescedBroadcast(send: {}), wake: { _, _ in }, ready: false)
+            broadcast: CoalescedBroadcast(send: {}), wake: { _, _ in }, waitFor: [.runners])
         var state = AgentProjectionState(sessionID: session.id)
         Self.project(session.id, [
             .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:1", status: .running)),
@@ -334,6 +334,101 @@ struct RuntimeSessionStatusPublisherTests {
         for _ in 0..<400 where !condition() {
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
+    }
+
+    final class Lines: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _all: [String] = []
+        func append(_ line: String) { lock.lock(); _all.append(line); lock.unlock() }
+        var all: [String] { lock.lock(); defer { lock.unlock() }; return _all }
+    }
+
+    /// A session left waiting on an approval when crowd stopped, as
+    /// `store.json` restores it, with a publisher that waits for the runners
+    /// and the cold load.
+    static func restarted(logs: Lines = Lines()) -> (AppState, Session, RuntimeSessionStatusPublisher, Counter) {
+        let appState = AppState()
+        let session = Session(name: "sdk", agentRuntime: .sdk)
+        appState.sessions = [session]
+        let hook = appState.hookState(for: session.id)
+        hook.activityState = .waiting
+        hook.pendingNotification = HookNotification(
+            message: "Waiting for approval: Bash", notificationType: "permission_prompt",
+            timestamp: try! #require(RuntimeSessionStatus.parseTimestamp("2026-12-08T20:00:03.000Z")))
+        let broadcasts = Counter()
+        let publisher = RuntimeSessionStatusPublisher(
+            appState: appState,
+            store: JSONStore(directory: URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("crow-runtime-status-\(UUID().uuidString)")),
+            runnerPhase: { _ in .live },
+            broadcast: CoalescedBroadcast(interval: 0, send: { broadcasts.bump() }), wake: { _, _ in },
+            waitFor: [.runners, .coldLoad], log: { logs.append($0) })
+        return (appState, session, publisher, broadcasts)
+    }
+
+    @Test("runners reattached before the cold load: nothing is published until the rows are in")
+    func waitsForTheColdLoad() async throws {
+        let (appState, session, publisher, broadcasts) = Self.restarted()
+        let eventStore = try AgentEventStore.inMemory()
+        try await Self.append(eventStore, session.id, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:1", status: .running)),
+            .requestOpened(Self.approval("req:1")),
+        ], from: 1)
+        let hook = appState.hookState(for: session.id)
+        let before = hook.pendingNotification
+
+        // The supervisor's bootstrap wins the race. With no row yet, the
+        // session would read as having no run (`idle`), and the browser would
+        // fire "agent waiting" again when the cold load put it back.
+        publisher.start()
+        #expect(hook.runtimeStatus == nil)
+        #expect(hook.activityState == .waiting)
+        #expect(hook.pendingNotification == before)
+        #expect(broadcasts.value == 0)
+
+        let follow = Task.detached { await RuntimeSessionStatusPublisher.follow(eventStore, publisher: publisher) }
+        await waitFor { hook.runtimeStatus != nil }
+        #expect(hook.activityState == .waiting)
+        #expect(hook.pendingNotification == before, "the same wait, never cleared and raised again")
+        #expect(hook.runtimeStatus?.pendingRequest?.requestID == "req:1")
+        await eventStore.close()
+        await follow.value
+    }
+
+    @Test("the cold load before the runners: nothing is published until start()")
+    func coldLoadThenStart() async throws {
+        let (appState, session, publisher, _) = Self.restarted()
+        let eventStore = try AgentEventStore.inMemory()
+        try await Self.append(eventStore, session.id, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:1", status: .running)),
+            .requestOpened(Self.approval("req:1")),
+        ], from: 1)
+        let hook = appState.hookState(for: session.id)
+        let follow = Task.detached { await RuntimeSessionStatusPublisher.follow(eventStore, publisher: publisher) }
+        // Let the cold load land; nothing may show for it yet.
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(hook.runtimeStatus == nil)
+
+        publisher.start()
+        #expect(hook.runtimeStatus?.pendingRequest?.requestID == "req:1")
+        #expect(hook.activityState == .waiting)
+        await eventStore.close()
+        await follow.value
+    }
+
+    @Test("a failed cold load is logged, and publishing still starts")
+    func coldLoadFailure() {
+        struct Broken: Error, LocalizedError { var errorDescription: String? { "database disk image is malformed" } }
+        let logs = Lines()
+        let (appState, session, publisher, _) = Self.restarted(logs: logs)
+        publisher.start()
+        #expect(appState.hookState(for: session.id).runtimeStatus == nil)
+
+        publisher.coldLoadFailed(Broken())
+        #expect(logs.all.count == 1)
+        #expect(logs.all.first?.contains("cold load failed") == true)
+        #expect(logs.all.first?.contains("database disk image is malformed") == true)
+        #expect(appState.hookState(for: session.id).runtimeStatus != nil)
     }
 
     @Test("following the store: the cold load, then every committed batch")

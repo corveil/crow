@@ -234,35 +234,28 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
     // MARK: - Readers
 
     /// True when the latest run completed (not interrupted or cancelled)
-    /// after `lastVisitedAt`. False when the session was never visited, and
-    /// while `working` is still held.
-    public func unseenCompletion(lastVisitedAt: Date?) -> Bool {
+    /// after `seenAt`: the operator's last visit, or the session's creation
+    /// when it was never opened, so a session started in the background
+    /// still flags its first finished run. False while `working` is held.
+    public func unseenCompletion(since seenAt: Date) -> Bool {
         guard holdingWorkingUntil == nil, latestRunStatus == .completed,
-              let lastVisitedAt,
               let completed = latestRunCompletedAt.flatMap(Self.parseTimestamp) else { return false }
-        return completed > lastVisitedAt
+        return completed > seenAt
     }
 
     /// A runner is up to take input: what the PR automation gates call a
     /// launched agent.
     public var runnerIsLive: Bool { runner == .live }
 
-    /// `requests` still pending, the one the status names first: approvals
-    /// ahead of questions, then newer ahead of older.
+    /// `requests` still pending, the one the status names first, in the
+    /// projection's order (``AgentProjection/namesFirst(_:_:)``). Ties keep
+    /// their order: the event store hands requests over in the projection's
+    /// order already, so this names the same first request as the status row.
     public static func orderedPending(_ requests: [AgentRuntimeRequest]) -> [AgentRuntimeRequest] {
         requests
             .filter { $0.status == .pending }
             .enumerated()
-            .sorted { a, b in
-                if a.element.kind.isApproval != b.element.kind.isApproval { return a.element.kind.isApproval }
-                let at = parseTimestamp(a.element.createdAt), bt = parseTimestamp(b.element.createdAt)
-                if let at, let bt, at != bt { return at > bt }
-                if at == nil || bt == nil, a.element.createdAt != b.element.createdAt {
-                    return a.element.createdAt > b.element.createdAt
-                }
-                // Same time: the later one in the list is the newer.
-                return a.offset > b.offset
-            }
+            .sorted { a, b in AgentProjection.namesFirst(a.element, b.element) ?? (a.offset < b.offset) }
             .map(\.element)
     }
 

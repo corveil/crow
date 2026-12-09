@@ -245,15 +245,19 @@ struct AgentStateReportTests {
     @Test("mark-session-visited records the visit, which clears unseen_completion")
     func markSessionVisited() async throws {
         let appState = AppState()
-        let session = Session(name: "sdk", agentRuntime: .sdk)
+        // Created before its run, and never opened: a session started in the
+        // background (auto, a cascade).
+        let createdAt = try #require(ISO8601DateFormatter().date(from: "2026-12-08T19:00:00Z"))
+        let session = Session(name: "sdk", agentRuntime: .sdk, createdAt: createdAt)
         appState.sessions.append(session)
         let store = Self.tempStore()
         store.mutate { $0.sessions = [session] }
         let router = makeRouter(appState, store: store)
         let publisher = publisher(appState, store)
-        // Visited, then a run completed: unseen. (Published in one go, so no
+        // Never opened, then a run completed: unseen, since the session's
+        // creation stands in for a visit. (Published in one go, so no
         // working is held first.)
-        appState.sessions[0].lastVisitedAt = Date(timeIntervalSince1970: 0)
+        #expect(appState.sessions[0].lastVisitedAt == nil)
         var state = AgentProjectionState(sessionID: session.id)
         AgentProjection.apply([
             AgentRuntimeEvent(
@@ -277,6 +281,17 @@ struct AgentStateReportTests {
             id: 3, method: "mark-session-visited", params: ["session_id": .string(session.id.uuidString)]))
         #expect(response.result?["visited_at"]?.stringValue != nil)
         #expect(store.data.sessions.first?.lastVisitedAt != nil)
+        result = try await getSession(router, session.id)
+        #expect(result["unseen_completion"] == .bool(false))
+
+        // A visit before the run counts like the creation time did.
+        appState.sessions[0].lastVisitedAt = createdAt.addingTimeInterval(60)
+        result = try await getSession(router, session.id)
+        #expect(result["unseen_completion"] == .bool(true))
+        // A session created after its latest completed run (none can be,
+        // but the clock is only compared) reads as seen.
+        appState.sessions[0].lastVisitedAt = nil
+        appState.sessions[0].createdAt = createdAt.addingTimeInterval(7_200)
         result = try await getSession(router, session.id)
         #expect(result["unseen_completion"] == .bool(false))
 

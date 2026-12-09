@@ -98,7 +98,7 @@ crow select-session --session <uuid>
 
 ### `crow mark-session-visited`
 
-Record that the operator opened a session, now. An SDK session's `unseen_completion` (see [`crow get-session`](#crow-get-session)) is true when its latest run completed after the last visit. The web UI calls it when it opens an SDK session, and when a refresh finds the open session with an unseen completion. Prints `{"session_id": "...", "visited_at": "<ISO 8601>"}`.
+Record that the operator opened a session, now. An SDK session's `unseen_completion` (see [`crow get-session`](#crow-get-session)) is true when its latest run completed after the last visit (or, never visited, after the session was created). The web UI calls it when it opens an SDK session, and when a refresh finds the open session with an unseen completion. Prints `{"session_id": "...", "visited_at": "<ISO 8601>"}`.
 
 ```bash
 crow mark-session-visited --session <uuid>
@@ -143,7 +143,7 @@ SDK sessions also carry these fields. Terminal sessions never have them.
 | `last_error_class`        | The latest run's failure class (`usage_limit`, `provider_error`, `transport_error`, `permission_error`, `validation_error`, `unknown`), or `null` once a run completes |
 | `working_since`           | ISO 8601: when the current working stretch began; `null` when no run is active |
 | `latest_run_completed_at` | ISO 8601: when the latest run ended, or `null` |
-| `unseen_completion`       | `true` when the latest run completed (not interrupted or cancelled) after the operator last opened the session ([`crow mark-session-visited`](#crow-mark-session-visited)); `false` when it was never opened |
+| `unseen_completion`       | `true` when the latest run completed (not interrupted or cancelled) after the operator last opened the session ([`crow mark-session-visited`](#crow-mark-session-visited)), or after the session was created when it was never opened, so a session started in the background flags its first finished run |
 
 It also reports which gateway the session launches with, so a rejected credential can be traced without starting a session:
 

@@ -184,6 +184,22 @@ import Testing
             .pendingRequest?.requestID == "q-new")
     }
 
+    @Test func theFirstRequestIsTheOneTheStatusRowNames() {
+        // Same kind, same time: only the order they were stored in tells them
+        // apart. The store hands them over in the projection's order, and
+        // both readers must name the same first one.
+        let at = "2026-12-08T20:00:04.000Z"
+        let stored = [
+            AgentRequestProjection(request: Self.request("a-1", .command, at: at), createdSessionSeq: 1, updatedSessionSeq: 1),
+            AgentRequestProjection(request: Self.request("a-2", .command, at: at), createdSessionSeq: 2, updatedSessionSeq: 2),
+            AgentRequestProjection(request: Self.request("q-1", .userInput, at: "2026-12-08T20:00:09.000Z"),
+                                   createdSessionSeq: 3, updatedSessionSeq: 3),
+        ]
+        let projected = AgentProjection.orderedPending(stored).map(\.request)
+        #expect(projected.map(\.requestID) == ["a-2", "a-1", "q-1"])
+        #expect(RuntimeSessionStatus.orderedPending(projected).map(\.requestID) == ["a-2", "a-1", "q-1"])
+    }
+
     @Test func resolvedRequestsAreIgnored() {
         var resolved = Self.request("r1", .command)
         resolved.status = .resolved
@@ -207,7 +223,7 @@ import Testing
         #expect(held.holdingWorkingUntil == t0.addingTimeInterval(2))
         #expect(held.doingNow == "Running swift")
         #expect(held.workingSince == working.workingSince)
-        #expect(!held.unseenCompletion(lastVisitedAt: t0.addingTimeInterval(-60)))
+        #expect(!held.unseenCompletion(since: t0.addingTimeInterval(-60)))
 
         // A later batch inside the hold keeps the same deadline.
         let t1 = t0.addingTimeInterval(1.5)
@@ -220,7 +236,7 @@ import Testing
         let published = RuntimeSessionStatus.publish(Self.derive(done, now: t2), previous: stillHeld, now: t2)
         Self.expectRow(published, .done, nil, .idle)
         #expect(published.holdingWorkingUntil == nil)
-        #expect(published.unseenCompletion(lastVisitedAt: t0.addingTimeInterval(-60)))
+        #expect(published.unseenCompletion(since: t0.addingTimeInterval(-60)))
     }
 
     @Test func aRunStartingInsideTheHoldNeverDropsWorking() {
@@ -285,16 +301,15 @@ import Testing
         let completed = Self.derive(Self.row(run: .completed, completedAt: "2026-12-08T20:00:08.000Z"))
         let before = RuntimeSessionStatus.parseTimestamp("2026-12-08T20:00:01.000Z")!
         let after = RuntimeSessionStatus.parseTimestamp("2026-12-08T20:00:09.000Z")!
-        #expect(completed.unseenCompletion(lastVisitedAt: before))
-        #expect(!completed.unseenCompletion(lastVisitedAt: after))
-        #expect(!completed.unseenCompletion(lastVisitedAt: nil))
+        #expect(completed.unseenCompletion(since: before))
+        #expect(!completed.unseenCompletion(since: after))
         for run in [AgentRunStatus.interrupted, .cancelled, .failed] {
             let ended = Self.derive(Self.row(run: run, completedAt: "2026-12-08T20:00:08.000Z"))
-            #expect(!ended.unseenCompletion(lastVisitedAt: before), "\(run.rawValue)")
+            #expect(!ended.unseenCompletion(since: before), "\(run.rawValue)")
         }
         // A completion is still unseen after the runner exits.
         let exited = Self.derive(.gone, Self.row(run: .completed, completedAt: "2026-12-08T20:00:08.000Z"))
-        #expect(exited.unseenCompletion(lastVisitedAt: before))
+        #expect(exited.unseenCompletion(since: before))
     }
 
     // MARK: - Doing now, from the projections

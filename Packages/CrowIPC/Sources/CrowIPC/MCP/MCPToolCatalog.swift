@@ -223,7 +223,7 @@ public enum MCPToolCatalog {
                 .filter { kind == nil || $0["kind"]?.stringValue == kind }
 
             let trimmed = rows.prefix(limit).map { row in
-                JSONValue.object(pick(row, sessionSummaryFields))
+                JSONValue.object(scrubRuntimeFields(pick(row, sessionSummaryFields)))
             }
             return .object([
                 "sessions": .array(Array(trimmed)),
@@ -268,7 +268,8 @@ public enum MCPToolCatalog {
             // reports `gateway_set` plus a base URL and never the gateway header
             // values, which stay behind the local-only `gateway-get`. It is the one
             // call that can fail the tool (an unknown session).
-            let result = try await invoke("get-session", ["session_id": .string(sessionID)])
+            let result = scrubRuntimeFields(
+                try await invoke("get-session", ["session_id": .string(sessionID)]))
 
             // The side calls are best-effort: each one that throws just leaves its
             // field out. `list-sessions-live` is keyed by the canonical (upper-case)
@@ -437,7 +438,7 @@ public enum MCPToolCatalog {
                 let reasons = stuckReasons(row: row, live: entry, idleMinutes: idleMinutes, now: now)
                 guard !reasons.isEmpty else { continue }
 
-                var out = pick(row, sessionSummaryFields)
+                var out = scrubRuntimeFields(pick(row, sessionSummaryFields))
                 out["reasons"] = .array(reasons.map { .object($0) })
                 stuck.append(.object(out))
             }
@@ -802,6 +803,20 @@ public enum MCPToolCatalog {
     /// is in it, so a caller picks out the row it needs and nothing else.
     private static func liveSessions(_ invoke: @escaping MCPInvoke) async throws -> [String: JSONValue] {
         (try await invoke("list-sessions-live", [:]))["sessions"]?.objectValue ?? [:]
+    }
+
+    /// An SDK session's runtime fields that carry agent-written text
+    /// (`doing_now` can be a TodoWrite `activeForm` or a file name, and
+    /// `pending_request` names a tool) go through the scrubber
+    /// `get_session_activity` applies to the same fields (#1621), whichever
+    /// tool hands them out. Terminal sessions' rows don't have them.
+    static func scrubRuntimeFields(_ row: [String: JSONValue]) -> [String: JSONValue] {
+        let scrub = ActivityScrubber(localPath: nil)
+        var out = row
+        for key in ["doing_now", "pending_request"] {
+            if let value = out[key] { out[key] = scrub.clean(value) }
+        }
+        return out
     }
 
     /// Keep only `fields`, and only those actually present — so an absent optional

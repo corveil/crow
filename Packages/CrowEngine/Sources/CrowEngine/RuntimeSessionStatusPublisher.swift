@@ -84,11 +84,25 @@ public final class RuntimeSessionStatusPublisher {
     /// Asks for `refresh(sessionID:)` at the given time; nil sleeps a task.
     private let wake: (@MainActor (UUID, Date) -> Void)?
 
-    /// False until ``start()``: crowd holds the first publish until the
-    /// supervisor has reattached the runners a previous crowd left, so a
-    /// restart doesn't flash every SDK session to `exited`. Until then the
-    /// state persisted in `store.json` shows.
-    private var ready: Bool
+    /// What the first publish waits for. Until both are in, a restart would
+    /// publish a wrong state and then the right one, and the browser's
+    /// snapshot diff would fire its notifications again: before the runners
+    /// are reattached every runner reads as gone (`exited`), and before the
+    /// cold load every session reads as having no run (`idle`). Until then
+    /// the state persisted in `store.json` shows. They come in either order.
+    public struct StartGates: OptionSet, Sendable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+        /// ``start()``: the supervisor has reattached the runners a previous
+        /// crowd left.
+        public static let runners = StartGates(rawValue: 1 << 0)
+        /// ``load(_:)`` or ``coldLoadFailed(_:)``: the store's rows are in.
+        public static let coldLoad = StartGates(rawValue: 1 << 1)
+    }
+
+    private var waitingFor: StartGates
+    private var ready: Bool { waitingFor.isEmpty }
+    private let log: (String) -> Void
     private var rows: [UUID: AgentSessionStatus] = [:]
     private var pending: [UUID: [AgentRuntimeRequest]] = [:]
     private var highWater: [UUID: Int64] = [:]
@@ -98,7 +112,8 @@ public final class RuntimeSessionStatusPublisher {
     ///   - runnerPhase: the session's runner, as the supervisor last saw it.
     ///   - broadcast: crowd's `changed` push; called at most once a second.
     ///   - wake: schedules a `refresh` at a time; nil uses a sleeping task.
-    ///   - ready: false to publish nothing until ``start()``.
+    ///   - waitFor: what to wait for before publishing anything.
+    ///   - log: where a failed cold load is reported.
     public init(
         appState: AppState,
         store: JSONStore,
@@ -106,9 +121,11 @@ public final class RuntimeSessionStatusPublisher {
         now: @escaping () -> Date = { Date() },
         broadcast: CoalescedBroadcast,
         wake: (@MainActor (UUID, Date) -> Void)? = nil,
-        ready: Bool = true
+        waitFor: StartGates = [],
+        log: @escaping (String) -> Void = { _ in }
     ) {
-        self.ready = ready
+        self.waitingFor = waitFor
+        self.log = log
         self.appState = appState
         self.store = store
         self.runnerPhase = runnerPhase
@@ -120,13 +137,22 @@ public final class RuntimeSessionStatusPublisher {
     // MARK: - Inputs
 
     /// Seeds every session's row and pending requests from the store, then
-    /// publishes every SDK session.
+    /// publishes every SDK session (once the runners are in too).
     public func load(_ cold: AgentEventStoreColdState) {
         for row in cold.rows {
             let id = row.status.sessionID
             hold(id, status: row.status, highWater: row.highWater, pendingRequests: cold.pendingRequests[id] ?? [])
         }
-        refreshAll()
+        lift(.coldLoad)
+    }
+
+    /// The cold load failed. Publishing goes ahead, so the runners' states
+    /// still show, but a session with a live runner reads as having no run
+    /// until its next event, so the log says why.
+    public func coldLoadFailed(_ error: Error) {
+        log("SDK session status: the event store's cold load failed (\(error.localizedDescription)); "
+            + "an SDK session reads as having no run until its next event")
+        lift(.coldLoad)
     }
 
     /// Whether `batch` needs the session's pending requests read again before
@@ -167,11 +193,15 @@ public final class RuntimeSessionStatusPublisher {
 
     // MARK: - Publishing
 
-    /// Starts publishing, once the runners' states are known.
+    /// The runners' states are known: the supervisor has reattached the
+    /// runners a previous crowd left. Publishes once the cold load is in too.
     public func start() {
-        guard !ready else { return }
-        ready = true
-        refreshAll()
+        lift(.runners)
+    }
+
+    private func lift(_ gate: StartGates) {
+        waitingFor.remove(gate)
+        if ready { refreshAll() }
     }
 
     /// Every SDK session, and any session this published for before.
@@ -323,10 +353,11 @@ public final class RuntimeSessionStatusPublisher {
         // Subscribe first, so nothing committed during the cold load is
         // missed; `apply` skips what the cold load already covered.
         let batches = await store.committedBatches()
-        if let cold = try? await store.coldLoad() {
+        do {
+            let cold = try await store.coldLoad()
             await publisher.load(cold)
-        } else {
-            await publisher.refreshAll()
+        } catch {
+            await publisher.coldLoadFailed(error)
         }
         for await batch in batches {
             let pending: [AgentRuntimeRequest]?

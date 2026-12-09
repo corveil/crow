@@ -107,7 +107,7 @@ public enum AgentStateReport {
             "last_error_class": status.lastErrorClass.map { .string($0.rawValue) } ?? .null,
             "working_since": status.workingSince.map { .string($0) } ?? .null,
             "latest_run_completed_at": status.latestRunCompletedAt.map { .string($0) } ?? .null,
-            "unseen_completion": .bool(status.unseenCompletion(lastVisitedAt: session.lastVisitedAt)),
+            "unseen_completion": .bool(status.unseenCompletion(since: session.lastVisitedAt ?? session.createdAt)),
         ]
     }
 

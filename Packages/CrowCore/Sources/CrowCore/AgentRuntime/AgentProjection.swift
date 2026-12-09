@@ -425,13 +425,20 @@ public enum AgentProjection {
     }
 
     /// `requests` with the one a status row names first: approvals ahead of
-    /// questions, then newer ahead of older.
+    /// questions, then newer ahead of older, then the later one stored.
     public static func orderedPending(_ requests: [AgentRequestProjection]) -> [AgentRequestProjection] {
         requests.sorted { a, b in
-            if a.request.kind.isApproval != b.request.kind.isApproval { return a.request.kind.isApproval }
-            if a.request.createdAt != b.request.createdAt { return a.request.createdAt > b.request.createdAt }
-            return a.createdSessionSeq > b.createdSessionSeq
+            namesFirst(a.request, b.request) ?? (a.createdSessionSeq > b.createdSessionSeq)
         }
+    }
+
+    /// The one order every reader of pending requests uses: whether `a` comes
+    /// before `b` (approvals ahead of questions, then newer ahead of older),
+    /// or nil when neither does and the caller breaks the tie.
+    public static func namesFirst(_ a: AgentRuntimeRequest, _ b: AgentRuntimeRequest) -> Bool? {
+        if a.kind.isApproval != b.kind.isApproval { return a.kind.isApproval }
+        if a.createdAt != b.createdAt { return a.createdAt > b.createdAt }
+        return nil
     }
 
     // MARK: - Status row
