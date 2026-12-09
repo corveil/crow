@@ -12,6 +12,13 @@ const epilogue = `
   sessionRow(s){ return sessionRow(s); },
   activityIndicator(s){ return activityIndicator(s); },
   usageLimitLabel(l, now){ return usageLimitLabel(l, now); },
+  sdkStatusPill(s, now){ return sdkStatusPill(s, now); },
+  formatElapsed(ms){ return formatElapsed(ms); },
+  tickSdkElapsed(now){ return tickSdkElapsed(now); },
+  get sdkTimer(){ return sdkElapsedTimer; },
+  renderSidebar(){ return renderSidebar(); },
+  sidebarSignature(){ return sidebarSignature(); },
+  set sessions(v){ sessions = v; sessionsLoaded = true; },
   prStatusInline(pr, am, enabled, ar){ return prStatusInline(pr, am, enabled, ar); },
   reviewCard(r){ return reviewCard(r); },
   ICONS,
@@ -33,8 +40,13 @@ window.WebSocket = function () {
   return { send() {}, close() {},
     set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {} };
 };
-window.setInterval = () => 0;
-window.setTimeout = () => 0;
+// Timers are recorded, never fired: the SDK pill's ticker (#1627) is checked
+// by the intervals it arms and clears, and by calling its tick by hand.
+const intervals = [];
+window.setInterval = (fn, ms) => { intervals.push({ fn, ms, id: intervals.length + 1, cleared: false }); return intervals.length; };
+window.clearInterval = (id) => { const t = intervals.find((x) => x.id === id); if (t) t.cleared = true; };
+let timeouts = 0;
+window.setTimeout = () => { timeouts++; return 0; };
 window.requestAnimationFrame = () => 0;
 const realGet = window.document.getElementById.bind(window.document);
 window.document.getElementById = (id) => realGet(id) || window.document.createElement('div');
@@ -411,6 +423,214 @@ T.debugMode = false;
   check('a completed session shows no badge', !completed.querySelector('.agent-exited-badge'));
   const idle = T.sessionRow({ ...SESSION, activity: 'done', agent_state: 'idle' });
   check('an idle agent shows no badge', !idle.querySelector('.agent-exited-badge'));
+}
+
+// #1627: an active SDK session's row draws one status pill from #1621's
+// `list-sessions` fields. Terminal rows keep `activityIndicator`.
+{
+  console.log('\nSDK status pill (#1627)');
+  const NOW = new Date('2026-12-08T20:00:00Z');
+  const START = new Date(NOW.getTime() - 65000).toISOString(); // 1m 05s before NOW
+  const LIMIT = { since: NOW.toISOString(), resets_at: null, source: 'runtime', message: null };
+  const SDK = { ...SESSION, id: 'sdk-1', links: [], agent_runtime: 'sdk', activity: 'idle',
+    agent_state: 'idle', pending_request: null, doing_now: null, running_subagents: 0,
+    last_error_class: null, working_since: null, latest_run_completed_at: null, unseen_completion: false };
+  // Each state as the fields #1621 publishes for it, highest precedence first.
+  const STATES = [
+    ['Pending approval', 'var(--orange)', true, { activity: 'waiting', attention: 'permission_prompt',
+      agent_state: 'waiting_permission', pending_request: { id: 'r1', kind: 'command', tool_name: 'Bash' } }],
+    ['Awaiting input', 'var(--blue)', true, { activity: 'waiting', attention: 'question',
+      agent_state: 'waiting_permission', pending_request: { id: 'r2', kind: 'user_input', tool_name: 'AskUserQuestion' } }],
+    ['Working 1m 05s', 'var(--green)', true, { activity: 'working', agent_state: 'working', working_since: START }],
+    ['Usage limit', 'var(--red)', false, { usage_limit: LIMIT, last_error_class: 'usage_limit', activity: 'waiting', agent_state: 'usage_limited' }],
+    ['Failed', 'var(--red)', false, { last_error_class: 'provider_error', activity: 'waiting' }],
+    ['Completed', 'var(--accent)', false, { activity: 'done', unseen_completion: true }],
+  ];
+  // The row as the sidebar shows it at NOW (the elapsed text is drawn from the
+  // real clock at render, so tick it to NOW first).
+  const sdkRow = (over) => {
+    const row = T.sessionRow({ ...SDK, ...over });
+    row.querySelectorAll('[data-since]').forEach((n) => {
+      n.textContent = T.formatElapsed(NOW.getTime() - Date.parse(n.dataset.since));
+    });
+    return row;
+  };
+  const pills = (row) => [...row.querySelectorAll('.sdk-pill')];
+  const dotOf = (row) => row.querySelector('.row-trail .dot');
+
+  for (const [label, color, pulse, fields] of STATES) {
+    const p = T.sdkStatusPill({ ...SDK, ...fields }, NOW);
+    const row = sdkRow(fields);
+    const only = pills(row);
+    check(`${label}: one pill, labelled in text`, only.length === 1 && only[0].textContent === label);
+    check(`${label}: pill and dot share the color`, p.color === color && only[0].style.color === color
+      && dotOf(row).style.background === color);
+    check(`${label}: ${pulse ? 'pulses' : 'steady'}`, !!p.pulse === pulse
+      && dotOf(row).classList.contains('pulse') === pulse && only[0].classList.contains('pulse') === pulse);
+    check(`${label}: no activity badge on an SDK row`, !row.querySelector('.activity-badge'));
+  }
+
+  console.log('\nprecedence: for each pair set at once, the higher wins');
+  for (let i = 0; i < STATES.length; i++) {
+    for (let j = i + 1; j < STATES.length; j++) {
+      // The lower state's fields first; where both set `activity`, the higher
+      // one's value is the one crowd would publish.
+      const both = { ...STATES[j][3], ...STATES[i][3] };
+      const row = sdkRow(both);
+      check(`${STATES[i][0]} over ${STATES[j][0]}`,
+        pills(row).length === 1 && pills(row)[0].textContent === STATES[i][0]);
+    }
+  }
+  check('a usage-limited row says it once, in the pill',
+    (sdkRow(STATES[3][3]).textContent.match(/Usage limit/g) || []).length === 1
+    && !sdkRow(STATES[3][3]).querySelector('.usage-limit-badge'));
+  check('the usage-limit label is the existing one, reset time included',
+    T.sdkStatusPill({ ...SDK, usage_limit: { ...LIMIT, resets_at: '2026-12-08T23:00:00Z' } }, NOW).label
+      === T.usageLimitLabel({ ...LIMIT, resets_at: '2026-12-08T23:00:00Z' }, NOW));
+  check('an approval on a usage-limited row keeps the usage-limit badge beside its pill', (() => {
+    const row = sdkRow({ ...STATES[3][3], ...STATES[0][3] });
+    return pills(row)[0].textContent === 'Pending approval' && !!row.querySelector('.usage-limit-badge');
+  })());
+
+  console.log('\nagent exited');
+  const EXITED = { agent_state: 'exited', activity: 'idle' };
+  let row = sdkRow(EXITED);
+  check('an exited agent reads Agent exited, red, said once',
+    pills(row).length === 1 && pills(row)[0].textContent === 'Agent exited'
+    && dotOf(row).style.background === 'var(--red)' && !row.querySelector('.agent-exited-badge')
+    && (row.textContent.match(/Agent exited/g) || []).length === 1);
+  check('a request the exited agent left open is stale: Agent exited wins',
+    pills(sdkRow({ ...STATES[0][3], ...EXITED, attention: undefined }))[0].textContent === 'Agent exited'
+    && pills(sdkRow({ ...STATES[1][3], ...EXITED, attention: undefined }))[0].textContent === 'Agent exited');
+  check('Agent exited over an unseen completion',
+    pills(sdkRow({ ...STATES[5][3], ...EXITED }))[0].textContent === 'Agent exited');
+
+  console.log('\nidle, interrupted and seen');
+  row = sdkRow({});
+  check('an idle SDK row has no pill and a plain green dot',
+    pills(row).length === 0 && dotOf(row).style.background === 'var(--green)' && !dotOf(row).classList.contains('pulse'));
+  check('sdkStatusPill returns null for an idle row', T.sdkStatusPill(SDK, NOW) === null);
+  check('an interrupted run after a failure is idle: last_error_class alone is not Failed',
+    T.sdkStatusPill({ ...SDK, last_error_class: 'provider_error', activity: 'idle' }, NOW) === null);
+  row = sdkRow({ activity: 'done', unseen_completion: false });
+  check('a completion already seen shows no pill and no done tint',
+    pills(row).length === 0 && row.style.background !== 'var(--bg-done)');
+  row = sdkRow(STATES[5][3]);
+  check('an unseen completion tints the row as done', row.style.background === 'var(--bg-done)'
+    && row.style.borderLeftColor === 'var(--green)');
+  row = sdkRow(STATES[0][3]);
+  check('a pending request takes the attention wash', row.style.background === 'var(--attention-wash)'
+    && row.style.borderLeftColor === 'var(--orange)');
+  check('a failed run takes the red accent', sdkRow(STATES[4][3]).style.borderLeftColor === 'var(--red)');
+
+  console.log('\nelapsed time');
+  check('formatElapsed: 45s, 1m 05s, 2h 03m, never negative',
+    T.formatElapsed(45000) === '45s' && T.formatElapsed(65000) === '1m 05s'
+    && T.formatElapsed((2 * 3600 + 3 * 60 + 9) * 1000) === '2h 03m' && T.formatElapsed(-5000) === '0s');
+  row = sdkRow(STATES[2][3]);
+  const since = row.querySelector('.sdk-pill [data-since]');
+  check('the elapsed node carries the run start, not the row data', !!since && since.dataset.since === START);
+  check('a working row with no start time reads plain Working',
+    pills(sdkRow({ activity: 'working' }))[0].textContent === 'Working'
+    && !sdkRow({ activity: 'working' }).querySelector('[data-since]'));
+
+  console.log('\none ticker, no rebuild');
+  const root = window.document.getElementById('sidebar');
+  const armed = () => intervals.filter((t) => t.ms === 1000 && !t.cleared);
+  T.sessions = [{ ...SDK, ...STATES[2][3] }];
+  T.renderSidebar();
+  const node = root.querySelector('.sdk-pill [data-since]');
+  const rowNode = node && node.closest('.session-row');
+  check('a working row arms one 1 s ticker', !!node && armed().length === 1);
+  const sigBefore = T.sidebarSignature();
+  T.tickSdkElapsed(NOW.getTime() + 5000);
+  check('a tick rewrites the time in place', node.textContent === '1m 10s' && rowNode.isConnected);
+  T.tickSdkElapsed(NOW.getTime() + 6000);
+  check('the time is not row data: the signature does not change', T.sidebarSignature() === sigBefore);
+  T.renderSidebar();
+  check('so the next render keeps the same row node', root.querySelector('.session-row') === rowNode
+    && node.textContent === '1m 11s');
+  T.sessions = [{ ...SDK, ...STATES[2][3] }, { ...SDK, id: 'sdk-2', name: 'second', ...STATES[2][3] }];
+  T.renderSidebar();
+  check('two working rows still share the one ticker',
+    root.querySelectorAll('[data-since]').length === 2 && armed().length === 1);
+  T.tickSdkElapsed(NOW.getTime() + 5000);
+  check('one tick updates both', [...root.querySelectorAll('[data-since]')].every((n) => n.textContent === '1m 10s'));
+
+  let hidden = false;
+  Object.defineProperty(window.document, 'hidden', { configurable: true, get: () => hidden });
+  hidden = true;
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  check('a hidden page stops the ticker', armed().length === 0);
+  hidden = false;
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  check('showing the page again restarts it', armed().length === 1);
+
+  T.sessions = [{ ...SDK, ...STATES[5][3] }];
+  T.renderSidebar();
+  T.tickSdkElapsed(NOW.getTime());
+  check('with no working row left, the next tick stops the ticker', armed().length === 0);
+  T.renderSidebar();
+  check('a row that is not working arms nothing', armed().length === 0);
+  T.sessions = [];
+  T.renderSidebar();
+
+  console.log('\nsubagents');
+  row = sdkRow({ ...STATES[2][3], running_subagents: 2 });
+  const sub = row.querySelector('.subagent-badge');
+  check('running subagents show the bot icon and the count',
+    !!sub && iconKind(sub.querySelector('.ico')) === 'bot' && sub.textContent === '2');
+  check('labelled "2 subagents running" for hover and screen readers',
+    sub.title === '2 subagents running' && sub.getAttribute('aria-label') === '2 subagents running');
+  check('"1 subagent running" for one',
+    sdkRow({ ...STATES[2][3], running_subagents: 1 }).querySelector('.subagent-badge').getAttribute('aria-label')
+      === '1 subagent running');
+  check('no badge with none running', !sdkRow(STATES[2][3]).querySelector('.subagent-badge'));
+  check('the badge sits on the badge line beside the pill',
+    sub.parentNode === row.querySelector('.sdk-pill').parentNode && sub.parentNode.classList.contains('row-badges'));
+  check('no badge once the agent exited', !sdkRow({ ...EXITED, running_subagents: 3 }).querySelector('.subagent-badge'));
+
+  console.log('\nthe hold is crowd’s, not the browser’s');
+  // crowd holds `working` for 2 s after a run ends, then publishes the next
+  // state. The pill draws each payload as it comes: the payload after the
+  // held one shows the next state at once, and drawing schedules nothing.
+  const before = timeouts;
+  const held = T.sdkStatusPill({ ...SDK, ...STATES[2][3], last_error_class: 'provider_error' }, NOW);
+  check('while crowd holds working, the row says Working', held.kind === 'working');
+  check('the next payload shows Completed at once',
+    pills(sdkRow(STATES[5][3]))[0].textContent === 'Completed');
+  check('and Failed at once', pills(sdkRow(STATES[4][3]))[0].textContent === 'Failed');
+  check('a request published during a run shows at once',
+    pills(sdkRow({ ...STATES[2][3], ...STATES[0][3] }))[0].textContent === 'Pending approval');
+  check('drawing a row schedules no timeout (no second hold)', timeouts === before);
+
+  console.log('\nterminal rows are unchanged');
+  const term = { ...SESSION, activity: 'working' };
+  row = T.sessionRow(term);
+  check('a terminal working row still draws through activityIndicator',
+    row.querySelector('.activity-badge')?.textContent === T.activityIndicator(term).label
+    && dotOf(row).style.background === T.activityIndicator(term).color && !row.querySelector('.sdk-pill'));
+  check('a terminal row ignores SDK-shaped fields',
+    !T.sessionRow({ ...term, pending_request: { kind: 'command' }, running_subagents: 2, unseen_completion: true })
+      .querySelector('.sdk-pill, .subagent-badge'));
+  check('an SDK session in review keeps the status dot, no pill',
+    !T.sessionRow({ ...SDK, ...STATES[5][3], status: 'inReview' }).querySelector('.sdk-pill'));
+
+  console.log('\nCSS');
+  const sheet = new JSDOM(`<style>${fs.readFileSync(require.resolve('../Sources/CrowDaemon/Resources/web/app.css'), 'utf8')}</style>`)
+    .window.document.styleSheets[0];
+  const rules = Array.from(sheet.cssRules);
+  const pulseRule = rules.find((r) => r.selectorText === '.sdk-pill.pulse .sdk-pill-dot');
+  check('the pill dot uses the existing pulse', !!pulseRule && /crow-pulse/.test(pulseRule.style.animation));
+  const reduced = rules.filter((r) => r.media && /prefers-reduced-motion:\s*reduce/.test(r.media.mediaText))
+    .flatMap((r) => Array.from(r.cssRules));
+  check('no animation under prefers-reduced-motion: reduce',
+    reduced.some((r) => /\.sdk-pill\.pulse \.sdk-pill-dot/.test(r.selectorText) && /\.dot\.sdk-dot\.pulse/.test(r.selectorText)
+      && r.style.animation === 'none'));
+  const badgeLine = rules.find((r) => r.selectorText === '.row-badges');
+  check('the badge line wraps rather than truncating the pill', !!badgeLine && badgeLine.style.getPropertyValue('flex-wrap') === 'wrap'
+    && !rules.some((r) => /sdk-pill|subagent-badge/.test(r.selectorText || '')
+      && (r.style.getPropertyValue('text-overflow') === 'ellipsis' || r.style.getPropertyValue('white-space') === 'nowrap')));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
