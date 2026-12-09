@@ -117,14 +117,20 @@ public enum EngineMCPGuard {
     /// `\n`/`\t` escapes and never treats the text as an agent launch (no hook
     /// writes, no `export … &&` prefix); it refuses unless the agent owns the
     /// pane; and it presses the one Enter itself after the marked text.
+    ///
+    /// An SDK session (crow#1623) has no pane: the marked text goes to its
+    /// runtime as one message that steers a running turn, with the same
+    /// guards, refused while its runner isn't attached and while its agent
+    /// waits on an approval or question.
     static func sendPrompt(
         origin: MCPWriteOrigin,
         params: [String: JSONValue],
         appState: AppState,
         limiter: MCPRateLimiter,
-        paneCommands: [UUID: String]?,
-        deliverText: (SessionTerminal, String) throws -> Void
-    ) throws -> [String: JSONValue] {
+        paneCommands: @MainActor () -> [UUID: String]?,
+        deliverText: @MainActor (SessionTerminal, String) throws -> Void,
+        router: AgentInputRouter
+    ) async throws -> [String: JSONValue] {
         let sessionID = (params["session_id"]?.stringValue).flatMap(UUID.init(uuidString:))
         let text = params["text"]?.stringValue
         do {
@@ -146,26 +152,67 @@ public enum EngineMCPGuard {
             if session.status == .completed || session.status == .archived {
                 throw Refusal(message: "The session is \(session.status.rawValue); send_prompt reaches only open sessions.")
             }
-            let (terminal, state) = try agentPane(
-                session: session, appState: appState, paneCommands: paneCommands, allowWaiting: false)
             let marker = MCPRemoteMarker.prefix(for: origin.caller)
-            do {
-                // The trailing newline is the one Enter (`send`'s convention).
-                try deliverText(terminal, marker + text + "\n")
-            } catch {
-                throw Refusal(message: "The text did not reach the terminal: \(error)")
+            let agentState: String
+            if session.agentRuntime == .sdk {
+                try runtimeRefusal(session: session, router: router, tool: "send_prompt")
+                do {
+                    try await router.deliver(sessionID: sessionID, text: marker + text, mode: .steer, origin: .mcp)
+                } catch {
+                    throw Refusal(message: error.localizedDescription)
+                }
+                agentState = runtimeAgentState(session: session, appState: appState, router: router)
+            } else {
+                let (terminal, state) = try agentPane(
+                    session: session, appState: appState, paneCommands: paneCommands(), allowWaiting: false)
+                do {
+                    // The trailing newline is the one Enter (`send`'s convention).
+                    try deliverText(terminal, marker + text + "\n")
+                } catch {
+                    throw Refusal(message: "The text did not reach the terminal: \(error)")
+                }
+                agentState = state.rawValue
             }
             audit(origin, sessionID: sessionID, text: text, outcome: "delivered")
             return [
                 "sent": .bool(true),
                 "session_id": .string(sessionID.uuidString),
-                "agent_state": .string(state.rawValue),
+                "agent_state": .string(agentState),
                 "marked_as": .string(marker.trimmingCharacters(in: .whitespaces)),
             ]
         } catch {
             audit(origin, sessionID: sessionID, text: text, outcome: refusedOutcome(error))
             throw error
         }
+    }
+
+    /// Why an MCP write can't reach this SDK session's agent now: no runner is
+    /// attached, or (unless `allowPending`) it waits on an approval or a
+    /// question, which the operator or `answer_question` / `approve_request`
+    /// answer first.
+    static func runtimeRefusal(
+        session: Session, router: AgentInputRouter, tool: String, allowPending: Bool = false
+    ) throws {
+        guard router.runnerAttached(session.id) else {
+            throw Refusal(message:
+                "\(tool) can't reach session \(session.name): its SDK runner isn't attached. Try again once it is running.")
+        }
+        if !allowPending, !router.runnerInfo(session.id).pendingRequests.isEmpty {
+            throw Refusal(message:
+                "The agent is waiting on an approval or a question. Answer the question with answer_question, "
+                    + "the approval with approve_request, or let the operator answer it in Crow.")
+        }
+    }
+
+    /// `agent_state` for an SDK session: the session's derived state when
+    /// crowd has one, else the runner's turn.
+    static func runtimeAgentState(session: Session, appState: AppState, router: AgentInputRouter) -> String {
+        if let state = AgentStateReport.fields(for: session, appState: appState, paneCommands: nil)["agent_state"]?
+            .stringValue {
+            return state
+        }
+        return router.runnerInfo(session.id).turnState == "running"
+            ? AgentReadinessState.working.rawValue : AgentReadinessState.idle.rawValue
     }
 
     // MARK: - answer_question

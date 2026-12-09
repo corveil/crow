@@ -262,3 +262,99 @@ struct MCPSendPromptTests {
         #expect(noFlag.error != nil)
     }
 }
+
+// MARK: - SDK sessions (crow#1623)
+
+/// `send_prompt` reaches an SDK session through its runtime with the same
+/// guards: admit, rate limit, opt-out, marker and audit, no primary Manager,
+/// no closed session, and refused while a request is pending or the runner
+/// isn't attached. It steers.
+extension MCPSendPromptTests {
+    struct RuntimeFixture {
+        let appState: AppState
+        let service: SessionService
+        let handler: CommandRouter.Handler
+        let session: Session
+        let runtime: FakeAgentRuntime
+        let pane: Pane
+        let root: URL
+    }
+
+    private func runtimeFixture(limiter: MCPRateLimiter = MCPRateLimiter()) throws -> RuntimeFixture {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("crow-1623-send-prompt-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let appState = AppState()
+        let store = JSONStore(directory: root.appendingPathComponent("store"))
+        let service = SessionService(store: store, appState: appState)
+        var session = Session(name: "sdk", kind: .work, agentKind: .claudeCode)
+        session.agentRuntime = .sdk
+        appState.sessions = [session]
+        let pane = Pane()
+        let runtime = FakeAgentRuntime()
+        let handlers = makeEngineTerminalHandlers(
+            appState: appState, store: store, sessionService: service, telemetryPort: nil, devRoot: root.path,
+            deliverText: { terminal, text in pane.received.append((terminal.id, text)) },
+            paneCommands: { [:] },
+            mcpRateLimiter: limiter,
+            inputRouter: AgentInputRouter(appState: appState, runtime: runtime))
+        return RuntimeFixture(appState: appState, service: service, handler: handlers["send"]!, session: session,
+                              runtime: runtime, pane: pane, root: root)
+    }
+
+    private func sendSDK(_ f: RuntimeFixture, _ text: String) async throws -> [String: JSONValue] {
+        try await f.handler([
+            "session_id": .string(f.session.id.uuidString),
+            "text": .string(text),
+            MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: Self.oauth, tool: "send_prompt").json,
+        ])
+    }
+
+    private func expectSDKRefused(
+        _ f: RuntimeFixture, containing needle: String, sourceLocation: SourceLocation = #_sourceLocation
+    ) async {
+        do {
+            _ = try await sendSDK(f, "hi")
+            Issue.record("expected a refusal containing \"\(needle)\"", sourceLocation: sourceLocation)
+        } catch {
+            #expect(error.localizedDescription.contains(needle),
+                    "\(error.localizedDescription)", sourceLocation: sourceLocation)
+        }
+        #expect(f.runtime.sent.isEmpty, "nothing reaches the runtime", sourceLocation: sourceLocation)
+    }
+
+    @Test("An SDK session gets the marked text as one message that steers, and no Enter")
+    func sdkDeliversMarkedMessage() async throws {
+        let f = try runtimeFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        f.runtime.attach(f.session.id, turn: "running")
+        let result = try await sendSDK(f, "check the logs")
+        #expect(result["sent"] == .bool(true))
+        #expect(result["marked_as"] == .string("[via MCP: Claude 1a2b3c4d]"))
+        #expect(result["agent_state"] == .string("working"))
+        #expect(f.runtime.sent.map(\.text) == ["[via MCP: Claude 1a2b3c4d] check the logs"])
+        #expect(f.runtime.sent.map(\.mode) == [.steer])
+        #expect(f.pane.received.isEmpty)
+    }
+
+    @Test("An SDK session is refused while its runner is detached or a request is pending")
+    func sdkRefusals() async throws {
+        let f = try runtimeFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        await expectSDKRefused(f, containing: "runner isn't attached")
+        f.runtime.attach(f.session.id, turn: "running", pending: ["request:claude:toolu_1"])
+        await expectSDKRefused(f, containing: "approve_request")
+    }
+
+    @Test("An SDK session keeps the other guards: blocked and closed sessions are refused")
+    func sdkKeepsGuards() async throws {
+        let f = try runtimeFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        f.runtime.attach(f.session.id)
+        f.service.setMCPWritesBlocked(id: f.session.id, blocked: true)
+        await expectSDKRefused(f, containing: "blocked MCP writes")
+        f.service.setMCPWritesBlocked(id: f.session.id, blocked: false)
+        f.appState.sessions[0].status = .completed
+        await expectSDKRefused(f, containing: "completed")
+    }
+}

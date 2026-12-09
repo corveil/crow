@@ -26,8 +26,12 @@ func makeEngineTerminalHandlers(
     // `send_prompt`'s agent-pane check (CROW-1562) reads each pane's
     // foreground command; tests stub it, as they stub delivery.
     paneCommands: @escaping @MainActor @Sendable () -> [UUID: String]? = { TerminalRouter.paneCurrentCommands() },
-    mcpRateLimiter: MCPRateLimiter = .shared
+    mcpRateLimiter: MCPRateLimiter = .shared,
+    // crow#1623: how `send` reaches an SDK session's agent, which has no
+    // terminal. Nil builds one with no runtime (the app, tests of tmux sends).
+    inputRouter: AgentInputRouter? = nil
 ) -> [String: CommandRouter.Handler] {
+    let router = inputRouter ?? AgentInputRouter(appState: appState, runtime: nil)
     let capturedAppState = appState
     let capturedStore = store
     let capturedService = sessionService
@@ -383,19 +387,32 @@ func makeEngineTerminalHandlers(
                 throw RPCError.invalidParams(error.localizedDescription)
             }
             if let origin {
-                return try await MainActor.run {
-                    try EngineMCPGuard.sendPrompt(
-                        origin: origin, params: params, appState: capturedAppState,
-                        limiter: mcpRateLimiter, paneCommands: paneCommands(),
-                        deliverText: deliverText)
-                }
+                return try await EngineMCPGuard.sendPrompt(
+                    origin: origin, params: params, appState: capturedAppState,
+                    limiter: mcpRateLimiter, paneCommands: paneCommands,
+                    deliverText: deliverText, router: router)
             }
             guard let sessionIDStr = params["session_id"]?.stringValue,
                   let sessionID = UUID(uuidString: sessionIDStr),
-                  let terminalIDStr = params["terminal_id"]?.stringValue,
-                  let terminalID = UUID(uuidString: terminalIDStr),
                   var text = params["text"]?.stringValue else {
-                throw RPCError.invalidParams("session_id, terminal_id, and text required")
+                throw RPCError.invalidParams("session_id and text required")
+            }
+            // crow#1623: `terminal_id` is optional. Without it the text goes to
+            // the session's agent, wherever that runs.
+            var requestedTerminal: UUID?
+            if let raw = params["terminal_id"], raw != .null {
+                guard let idStr = raw.stringValue, let id = UUID(uuidString: idStr) else {
+                    throw RPCError.invalidParams("terminal_id must be a terminal UUID")
+                }
+                requestedTerminal = id
+            }
+            // How an SDK session takes a message that arrives mid-turn.
+            var mode = AgentInputMode.steer
+            if let raw = params["mode"], raw != .null {
+                guard let name = raw.stringValue, let parsed = AgentInputMode(rawValue: name) else {
+                    throw RPCError.invalidParams("mode must be steer or queue")
+                }
+                mode = parsed
             }
             // `crow send` turns a literal `\n` / `\t` into a real newline / tab,
             // so `crow send … "yes\n"` submits from any shell. `raw: true` skips
@@ -409,6 +426,25 @@ func makeEngineTerminalHandlers(
             // shell is refused unless the caller says it means it.
             let allowShell = params["allow_shell"]?.boolValue == true
             CrowLog.info("crow send: text length=\(text.count), ends_with_newline=\(text.hasSuffix("\n")), ends_with_cr=\(text.hasSuffix("\r"))")
+            let target = try await MainActor.run {
+                try sendTarget(
+                    sessionID: sessionID, terminalID: requestedTerminal, appState: capturedAppState, router: router)
+            }
+            let terminalID: UUID
+            switch target {
+            case .runtime:
+                // One user message, in `mode`. Refused while a request is open.
+                let receipt: AgentInputReceipt
+                do {
+                    receipt = try await router.deliver(
+                        sessionID: sessionID, text: text, mode: mode, origin: .operatorSend)
+                } catch let error as AgentInputError {
+                    throw RPCError.applicationError(error.localizedDescription)
+                }
+                return ["sent": .bool(true)].merging(receipt.json) { first, _ in first }
+            case .terminal(let id):
+                terminalID = id
+            }
             // Resolved OFF the MainActor: `resolveCrowBinary` stats and may
             // create the `.claude/bin/crow` symlink, and blocking I/O on the
             // MainActor is what wedged the daemon's RPC surface in #892.
@@ -511,4 +547,45 @@ func makeEngineTerminalHandlers(
         },
     ]
     return handlers
+}
+
+/// Where a `send` goes (crow#1623).
+enum SendTarget: Equatable {
+    /// The SDK session's agent, through its runtime.
+    case runtime
+    /// A tmux terminal: the one named, or the session's agent terminal.
+    case terminal(UUID)
+}
+
+/// Resolve a `send`: a named terminal is typed into, as it always was,
+/// except an SDK session's managed terminal, which would start a second agent
+/// on the conversation. Without a terminal, an SDK session's agent gets a
+/// message and a terminal session's agent terminal gets the text.
+@MainActor
+func sendTarget(
+    sessionID: UUID, terminalID: UUID?, appState: AppState, router: AgentInputRouter
+) throws -> SendTarget {
+    guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
+        // An unknown session with a terminal id keeps its old error below.
+        if let terminalID { return .terminal(terminalID) }
+        throw RPCError.applicationError("Session not found")
+    }
+    if let terminalID {
+        if session.agentRuntime == .sdk,
+           appState.terminals(for: sessionID).first(where: { $0.id == terminalID })?.isManaged == true {
+            throw RPCError.applicationError(
+                "Session \(session.name)'s agent runs on the SDK runtime, not in terminal \(terminalID.uuidString). "
+                    + "Send without a terminal (crow send --session \(sessionID.uuidString) \"…\") to message the agent.")
+        }
+        return .terminal(terminalID)
+    }
+    if session.agentRuntime == .sdk {
+        if case .unavailable(let why) = router.route(for: sessionID) { throw RPCError.applicationError(why) }
+        return .runtime
+    }
+    guard let agentTerminal = AgentStateReport.agentTerminal(for: session, appState: appState) else {
+        throw RPCError.applicationError(
+            "Session \(session.name) has no agent terminal. Name the terminal to type into with terminal_id (crow send --terminal).")
+    }
+    return .terminal(agentTerminal.id)
 }

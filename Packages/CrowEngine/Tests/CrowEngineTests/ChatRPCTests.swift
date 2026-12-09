@@ -173,6 +173,79 @@ struct ChatRPCTests {
         #expect(picker.keys.isEmpty)
     }
 
+    // MARK: answer-question: one route for both runtimes (crow#1623)
+
+    @Test("Without tool_id, answer-question answers the one open question; request_id is SDK-only")
+    func answerTheOneOpenQuestion() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        let picker = AskUserQuestionDriverTests.FakePicker([AskUserQuestionDriverTests.pet])
+        let (session, handlers) = try questionFixture(f, transcript: Self.petCall, picker: picker)
+        let one: JSONValue = .array([.object(["selected": .array([.int(1)])])])
+        await #expect(throws: RPCError.self) {
+            _ = try await handlers["answer-question"]!([
+                "session_id": .string(session.id.uuidString), "request_id": .string("request:claude:toolu_pet"),
+                "answers": one,
+            ])
+        }
+        #expect(picker.keys.isEmpty)
+        let r = try await handlers["answer-question"]!(["session_id": .string(session.id.uuidString), "answers": one])
+        #expect(r["delivered"] == .string("picker"))
+        #expect(picker.answers == ["Which pet?": "Dog"])
+    }
+
+    @Test("Without tool_id, no open question or several is an error naming them")
+    func answerNeedsOneOpenQuestion() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        let picker = AskUserQuestionDriverTests.FakePicker([AskUserQuestionDriverTests.pet])
+        let one: JSONValue = .array([.object(["selected": .array([.int(0)])])])
+        let (s1, h1) = try questionFixture(f, transcript: "", picker: picker)
+        do {
+            _ = try await h1["answer-question"]!(["session_id": .string(s1.id.uuidString), "answers": one])
+            Issue.record("expected an error")
+        } catch {
+            #expect(error.localizedDescription.contains("no open question"))
+        }
+        let two = Self.petCall + Self.petCall.replacingOccurrences(of: "toolu_pet", with: "toolu_pet2")
+        let (s2, h2) = try questionFixture(f, transcript: two, picker: picker)
+        do {
+            _ = try await h2["answer-question"]!(["session_id": .string(s2.id.uuidString), "answers": one])
+            Issue.record("expected an error")
+        } catch {
+            #expect(error.localizedDescription.contains("toolu_pet, toolu_pet2"))
+        }
+        #expect(picker.keys.isEmpty)
+    }
+
+    @Test("An SDK session's question is answered as data through the runtime, with no keys")
+    func answerAnSDKQuestion() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        var session = Session(name: "sdk-ask", kind: .work, agentKind: .claudeCode)
+        session.agentRuntime = .sdk
+        f.appState.sessions.append(session)
+        let runtime = FakeAgentRuntime()
+        let requests = FakeRequestSource()
+        let question = RuntimeFixtures.question()
+        requests.set(session.id, [question])
+        runtime.attach(session.id, turn: "running", pending: [question.requestID])
+        let picker = AskUserQuestionDriverTests.FakePicker([AskUserQuestionDriverTests.pet])
+        let handlers = makeEngineChatHandlers(
+            appState: f.appState, questionIO: picker.io,
+            inputRouter: AgentInputRouter(appState: f.appState, runtime: runtime, requests: requests))
+        let r = try await handlers["answer-question"]!([
+            "session_id": .string(session.id.uuidString), "tool_id": .string("toolu_pet"),
+            "answers": .array([
+                .object(["selected": .array([.int(0)])]),
+                .object(["selected": .array([.int(1)])]),
+            ]),
+        ])
+        #expect(r == ["delivered": .string("runtime"), "request_id": .string(question.requestID)])
+        #expect(runtime.responded.first?.response.answers == ["q1": ["Cat"], "q2": ["M"]])
+        #expect(picker.keys.isEmpty)
+    }
+
     // MARK: answer-question over MCP (CROW-1562)
 
     private static let grant = UUID(uuidString: "1A2B3C4D-0000-0000-0000-000000000001")!

@@ -98,6 +98,10 @@ enum RPCLanePolicy {
         // Presses keys in the session's agent pane, then may `send` a message:
         // the same lane as `send`, so the two never interleave (CROW-1512).
         "answer-question": .on("session_id"),
+        // crow#1623: an approval and an interrupt for an SDK session reach its
+        // runner in order with the session's messages and answers.
+        "approve": .on("session_id"),
+        "interrupt": .on("session_id"),
         // The Agent SDK chat spike (CROW-1524): a message, an approval and a
         // stop for one session must reach its sidecar in the order sent.
         "sdk-chat-input": .on("session_id"),

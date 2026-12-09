@@ -24,6 +24,8 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow agents list`](#crow-agents-list) | Show known agents, the configured default, and the agent each role resolves to |
 | [`crow agents runtime-status`](#crow-agents-runtime-status) | Show whether this host can run the Agent SDK runtime: the bundle, Node and Claude Code |
 | [`crow agents set`](#crow-agents-set) | Change the default agent, a per-role override, or the SDK runtime flag |
+| [`crow answer-question`](#crow-answer-question) | Answer the question a session's agent is waiting on |
+| [`crow approve`](#crow-approve) | Answer an approval an SDK session's agent is waiting on |
 | [`crow attribution`](#crow-attribution) | Print the Crow footer line for a review or an authored artifact |
 | [`crow automation`](#crow-automation) | View or change the automation settings |
 | [`crow automation get`](#crow-automation-get) | Show the current automation settings |
@@ -72,6 +74,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow get-state`](#crow-get-state) | Print the daemon's full render-state snapshot as JSON |
 | [`crow handoff-agent`](#crow-handoff-agent) | Switch a session to a different coding agent (e.g. when credits run out) |
 | [`crow hook-event`](#crow-hook-event) | Forward an agent hook event to the app (reads JSON from stdin) |
+| [`crow interrupt`](#crow-interrupt) | Stop an SDK session's running turn |
 | [`crow job`](#crow-job) | Manage scheduled jobs |
 | [`crow job add`](#crow-job-add) | Create a job |
 | [`crow job delete`](#crow-job-delete) | Delete a job |
@@ -136,7 +139,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow review post`](#crow-review-post) | Check a review body against its PR and verdict, then post it with gh pr review |
 | [`crow review restrip`](#crow-review-restrip) | Remove PR-supplied harness config from a review session's clone |
 | [`crow select-session`](#crow-select-session) | Switch to a session |
-| [`crow send`](#crow-send) | Send text to a terminal |
+| [`crow send`](#crow-send) | Send text to a session's agent, or to a terminal |
 | [`crow set-goal`](#crow-set-goal) | Set or clear the org-goal tag on a session |
 | [`crow set-locked`](#crow-set-locked) | Lock/unlock a session to protect it from auto-cleanup |
 | [`crow set-mcp-writes-blocked`](#crow-set-mcp-writes-blocked) | Block/allow MCP writes (send_prompt, answer_question, set_session_status, start_work, explore_todo, ticket_todo) for a session |
@@ -387,6 +390,44 @@ An agent kind that is not currently available is rejected and nothing is written
 | `--sdk-runtime` | `<sdk-runtime>` | no | Turn the experimental SDK runtime flag on or off (true\|false) |
 | `--work-runtime` | `<work-runtime>` | no | Runtime for new coding sessions while the SDK runtime flag is on. Values: `terminal`, `sdk`. |
 | `--sdk-continue-after-restart` | `<sdk-continue-after-restart>` | no | Continue an SDK session's turn after its runner exits mid-turn (true\|false) |
+
+---
+
+## `crow answer-question`
+
+Answer the question a session's agent is waiting on.
+
+```
+crow answer-question --session <session> [--tool-id <tool-id>] [--request <request>] --answers <answers>
+```
+
+--answers is a JSON array with one object per question, in the order asked: {"selected": [0], "other": "…"}, where selected holds 0-based option indices and other holds free text instead of (or, for a multi-select question, as well as) an option. For a session on the SDK runtime the answers go to the agent as data ("delivered": "runtime"); for a terminal session Crow picks them in the agent's picker ("delivered": "picker", or "fallback" when it had to send them as a message). Name the question with --tool-id (the AskUserQuestion tool call) or, on an SDK session, --request (pending_request.id in get-session); without either it answers the session's one open question, and fails when there is none or more than one. A question that is no longer pending or live is refused: answer it with crow send instead.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--tool-id` | `<tool-id>` | no | The AskUserQuestion tool call's id |
+| `--request` | `<request>` | no | SDK sessions: the question's request id |
+| `--answers` | `<answers>` | yes | JSON array, one {"selected":[…],"other":"…"} per question |
+
+---
+
+## `crow approve`
+
+Answer an approval an SDK session's agent is waiting on.
+
+```
+crow approve --session <session> [--request <request>] --decision <decision> [--message <message>]
+```
+
+For a session on the SDK runtime. --decision accept lets this one tool call run; accept-for-session also allows calls like it for the rest of the session ("Always allow", only where the request offers it); decline refuses it and the turn goes on, with --message telling the agent what to do instead; cancel refuses it and stops the turn. Without --request it answers the session's one open approval, and fails when there is none or several (listing their ids). Refused for terminal sessions and for a request that is no longer pending or live. Prints {session_id, request_id, decision}.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--request` | `<request>` | no | The approval's request id (pending_request.id in get-session) |
+| `--decision` | `<decision>` | yes | accept, accept-for-session, decline or cancel |
+| `--message` | `<message>` | no | With --decision decline: what the agent should do instead |
 
 ---
 
@@ -1260,6 +1301,23 @@ crow hook-event [--session <session>] --event <event> [--agent <agent>]
 
 ---
 
+## `crow interrupt`
+
+Stop an SDK session's running turn.
+
+```
+crow interrupt --session <session> [--force]
+```
+
+For a session on the SDK runtime. Asks the agent to stop its turn, then waits (polling get-session) up to 20 seconds for it to stop working, and prints "stopped". If it still runs, it says so and exits non-zero: use --force, which kills the agent's process group at once (the runner stays, and the next message starts it again). Interrupting a session with no turn running does nothing and exits 0.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--force` | — | no | Kill the agent's process group now instead of asking it to stop |
+
+---
+
 ## `crow job`
 
 Manage scheduled jobs.
@@ -1737,7 +1795,7 @@ Speaks MCP on stdin/stdout and forwards each tool call to the running `crowd` ov
 
 No token is needed. The socket is 0600 and reachable only from this machine, so a caller that can run this command could already run every other `crow` verb — a token would gate nothing. Remote clients use `POST /mcp` with a token from `crow mcp token mint` instead.
 
-The surface is identical either way: nine read tools over ten read RPCs, plus nine writes. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. send_prompt and answer_question (sessions:prompt) type into a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check. create_manager, start_work, start_review, explore_todo and ticket_todo (sessions:spawn) start a new agent, behind the same guards. start_work and start_review also have a URL rule: only issues and pull requests in repositories a workspace tracks. explore_todo and ticket_todo take a Scratch item's id and open a Manager on it. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
+The surface is identical either way: nine read tools over ten read RPCs, plus eleven writes. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. send_prompt, answer_question, approve_request and interrupt_session (sessions:prompt) reach a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check (an attached runner for an SDK session). create_manager, start_work, start_review, explore_todo and ticket_todo (sessions:spawn) start a new agent, behind the same guards. start_work and start_review also have a URL rule: only issues and pull requests in repositories a workspace tracks. explore_todo and ticket_todo take a Scratch item's id and open a Manager on it. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
 
 sessions:prompt and sessions:spawn are not served by default: a stdio client is an LLM application that may be reading untrusted mail or web pages when it decides to call a tool. Name them with --scope to serve them.
 
@@ -2275,18 +2333,19 @@ crow select-session --session <session>
 
 ## `crow send`
 
-Send text to a terminal.
+Send text to a session's agent, or to a terminal.
 
 ```
-crow send --session <session> --terminal <terminal> [--wait-ready] [--wait-ack] [--timeout <timeout>] [--allow-shell] <text>
+crow send --session <session> [--terminal <terminal>] [--queue] [--wait-ready] [--wait-ack] [--timeout <timeout>] [--allow-shell] <text>
 ```
 
---wait-ready waits until the session's agent is idle before pasting, and fails on timeout. --wait-ack waits after the paste until the agent picks the text up (agent_state moves to working, or last_prompt_at changes) and reports "accepted"; it exits non-zero with "accepted": false on timeout. Both need --terminal to be the session's agent terminal (agent_terminal_id in get-session). Sending to the agent terminal of a session whose context is large and whose prompt cache has expired (context.large and context.cache_expired in get-session) prints a warning on stderr; the text is still sent and stdout is unchanged. Text for a session's agent terminal is refused when the agent has exited and its pane is back at a shell, since the shell would run it as a command; relaunch the agent, or pass --allow-shell to type into the shell anyway. A bare agent launch (e.g. "claude --continue": the binary and its flags, nothing else) is allowed into a shell.
+Without --terminal the text goes to the session's agent: typed into its agent terminal, or, for a session on the SDK runtime, sent as one message (a trailing newline is dropped; inner newlines stay in it). A message sent to an SDK session while its agent works steers the running turn; --queue holds it until the turn ends and runs it as the next turn. When the agent is idle, either starts a turn. Sending to an SDK session is refused while it waits on an approval or a question: answer it with crow approve or crow answer-question. --terminal types into that tmux terminal instead (a Shell tab, say). --wait-ready waits until the session's agent is idle before sending, and fails on timeout. --wait-ack waits after the send until the agent picks the text up (agent_state moves to working, or last_prompt_at changes) and reports "accepted"; it exits non-zero with "accepted": false on timeout. Both wait on the session's agent, so with --terminal it must be the agent terminal (agent_terminal_id in get-session). Sending to the agent of a session whose context is large and whose prompt cache has expired (context.large and context.cache_expired in get-session) prints a warning on stderr; the text is still sent and stdout is unchanged. Text for a session's agent terminal is refused when the agent has exited and its pane is back at a shell, since the shell would run it as a command; relaunch the agent, or pass --allow-shell to type into the shell anyway. A bare agent launch (e.g. "claude --continue": the binary and its flags, nothing else) is allowed into a shell.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
-| `--terminal` | `<terminal>` | yes | Terminal UUID |
+| `--terminal` | `<terminal>` | no | Terminal UUID to type into (default: the session's agent) |
+| `--queue` | — | no | SDK sessions: hold the message until the running turn ends, instead of steering it |
 | `--wait-ready` | — | no | Wait until the agent is idle and ready for input before sending |
 | `--wait-ack` | — | no | After sending, wait until the agent picks the text up and report "accepted" |
 | `--timeout` | `<timeout>` | no | Seconds each wait may take (default 60, max 3600). Default: `60.0`. |

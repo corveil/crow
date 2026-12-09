@@ -2,7 +2,10 @@ import CrowCore
 import Foundation
 
 /// `send_prompt` and `answer_question` (CROW-1562): type into a session's
-/// running agent, under `sessions:prompt`.
+/// running agent, under `sessions:prompt`. `approve_request` and
+/// `interrupt_session` (crow#1623) answer an SDK session's approval and stop
+/// its turn, under the same scope and guards; widening permissions
+/// (accept-for-session) and force stop stay with the operator.
 ///
 /// ADR 0019's "session writes over MCP" amendment (CROW-1561) is the spec.
 /// These tools only shape arguments: each builds its RPC params from a fixed set
@@ -40,6 +43,10 @@ extension MCPToolCatalog {
             sessions, for sessions the operator blocked from MCP writes, when the \
             agent isn't running in its pane, and while the agent waits on a \
             permission prompt or question (use answer_question for a question). \
+            For a session on the SDK runtime the text goes in as one message that \
+            steers the running turn (or starts one); it is refused while the \
+            session's runner isn't attached and while an approval or question is \
+            open (approve_request, answer_question). \
             Rate limited per grant. Takes the session UUID from list_sessions.
             """,
         inputSchema: .object([
@@ -101,7 +108,10 @@ extension MCPToolCatalog {
             free text instead of (or, for a multi-select question, as well as) an \
             option. Crow picks the options in the agent's picker; if the picker \
             can't be driven it dismisses it and sends the answers as a message \
-            (delivered is then fallback). Crow prefixes free text with [via MCP: \
+            (delivered is then fallback). For a session on the SDK runtime the \
+            answers go to the agent as data (delivered is runtime): name the \
+            question with tool_id or request_id, or give neither to answer its one \
+            open question. Crow prefixes free text with [via MCP: \
             <client> <id>] and logs the call. Refused for sessions the operator \
             blocked from MCP writes, when the agent isn't running, or when the \
             question was already answered. Rate limited per grant.
@@ -116,6 +126,11 @@ extension MCPToolCatalog {
                 "tool_id": .object([
                     "type": .string("string"),
                     "description": .string("pending_question.tool_id from get_session_activity."),
+                ]),
+                "request_id": .object([
+                    "type": .string("string"),
+                    "description": .string(
+                        "SDK sessions only: the question's request id (pending_request.id from get_session), instead of tool_id."),
                 ]),
                 "answers": .object([
                     "type": .string("array"),
@@ -140,7 +155,7 @@ extension MCPToolCatalog {
                     ]),
                 ]),
             ]),
-            "required": .array([.string("session_id"), .string("tool_id"), .string("answers")]),
+            "required": .array([.string("session_id"), .string("answers")]),
             "additionalProperties": .bool(false),
         ]),
         scope: .sessionsPrompt,
@@ -148,7 +163,7 @@ extension MCPToolCatalog {
         runAs: { arguments, invoke, caller in
             let params = try answerQuestionParams(arguments, caller: caller)
             let result = try await invoke("answer-question", params)
-            return .object(pick(result, ["delivered", "reason"]))
+            return .object(pick(result, ["delivered", "reason", "request_id"]))
         })
 
     /// Validate `answer_question` arguments and build the `answer-question`
@@ -158,9 +173,10 @@ extension MCPToolCatalog {
         _ arguments: [String: JSONValue], caller: MCPCaller
     ) throws -> [String: JSONValue] {
         let sessionID = try promptSessionID(arguments)
-        guard let toolID = arguments["tool_id"]?.stringValue?.trimmingCharacters(in: .whitespaces),
-              !toolID.isEmpty else {
-            throw MCPToolInputError("tool_id is required: pending_question.tool_id from get_session_activity")
+        let toolID = try optionalID(arguments, "tool_id")
+        let requestID = try optionalID(arguments, "request_id")
+        if toolID != nil, requestID != nil {
+            throw MCPToolInputError("give tool_id or request_id, not both")
         }
         guard let rawAnswers = arguments["answers"]?.arrayValue, !rawAnswers.isEmpty else {
             throw MCPToolInputError("answers is required: one {selected, other} object per question")
@@ -194,11 +210,155 @@ extension MCPToolCatalog {
             }
             return .object(answer)
         }
-        return [
+        var params: [String: JSONValue] = [
             "session_id": .string(sessionID),
-            "tool_id": .string(toolID),
             "answers": .array(answers),
             MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: caller, tool: "answer_question").json,
+        ]
+        // Neither: crowd answers the session's one open question, or says
+        // there is none (a terminal session needs tool_id).
+        if let toolID { params["tool_id"] = .string(toolID) }
+        if let requestID { params["request_id"] = .string(requestID) }
+        return params
+    }
+
+    /// An optional id argument: absent, null or blank is nil; anything else
+    /// must be a string.
+    static func optionalID(_ arguments: [String: JSONValue], _ key: String) throws -> String? {
+        guard let raw = arguments[key], raw != .null else { return nil }
+        guard let text = raw.stringValue else { throw MCPToolInputError("\(key) must be a string") }
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    // MARK: - approve_request, interrupt_session (crow#1623)
+
+    /// The decisions `approve_request` takes. `accept-for-session` (Always
+    /// allow) is left out: widening the agent's permissions stays with the
+    /// operator.
+    static let mcpApprovalDecisions = ["accept", "decline", "cancel"]
+
+    static let approveRequest = MCPTool(
+        name: "approve_request",
+        title: "Answer a Crow SDK session's approval",
+        description: """
+            Answer an approval a session on the SDK runtime waits on: accept lets \
+            this one tool call run, decline refuses it and the turn goes on (with \
+            message, what the agent should do instead), cancel refuses it and stops \
+            the turn. Name the request with request_id (pending_request.id from \
+            get_session), or leave it out to answer the session's one open \
+            approval. Allowing a tool for the rest of the session is not offered \
+            here: that stays with the operator. Crow prefixes message with [via \
+            MCP: <client> <id>] and logs the call. Refused for terminal sessions, \
+            sessions the operator blocked from MCP writes, a request that is no \
+            longer pending, and while the session's runner isn't attached. Rate \
+            limited per grant.
+            """,
+        inputSchema: .object([
+            "type": .string("object"),
+            "properties": .object([
+                "session_id": .object([
+                    "type": .string("string"),
+                    "description": .string("Session UUID, as returned by list_sessions."),
+                ]),
+                "request_id": .object([
+                    "type": .string("string"),
+                    "description": .string("pending_request.id from get_session. Leave out to answer the one open approval."),
+                ]),
+                "decision": .object([
+                    "type": .string("string"),
+                    "enum": .array(mcpApprovalDecisions.map { .string($0) }),
+                    "description": .string("accept, decline or cancel."),
+                ]),
+                "message": .object([
+                    "type": .string("string"),
+                    "maxLength": .int(MCPPromptText.maxLength),
+                    "description": .string("With decline only: what the agent should do instead."),
+                ]),
+            ]),
+            "required": .array([.string("session_id"), .string("decision")]),
+            "additionalProperties": .bool(false),
+        ]),
+        scope: .sessionsPrompt,
+        backingMethods: ["approve"],
+        runAs: { arguments, invoke, caller in
+            let params = try approveRequestParams(arguments, caller: caller)
+            let result = try await invoke("approve", params)
+            return .object(pick(result, ["session_id", "request_id", "decision"]))
+        })
+
+    /// Validate `approve_request` arguments and build the `approve` params.
+    static func approveRequestParams(
+        _ arguments: [String: JSONValue], caller: MCPCaller
+    ) throws -> [String: JSONValue] {
+        let sessionID = try promptSessionID(arguments)
+        guard let decision = arguments["decision"]?.stringValue else {
+            throw MCPToolInputError("decision is required: accept, decline or cancel")
+        }
+        guard mcpApprovalDecisions.contains(decision) else {
+            if ["accept-for-session", "accept_for_session"].contains(decision) {
+                throw MCPToolInputError(
+                    "approve_request can't allow a tool for the rest of the session: that stays with the operator. Use accept.")
+            }
+            throw MCPToolInputError("decision must be accept, decline or cancel")
+        }
+        var params: [String: JSONValue] = [
+            "session_id": .string(sessionID),
+            "decision": .string(decision),
+            MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: caller, tool: "approve_request").json,
+        ]
+        if let requestID = try optionalID(arguments, "request_id") { params["request_id"] = .string(requestID) }
+        if let raw = arguments["message"], raw != .null {
+            guard let message = raw.stringValue else { throw MCPToolInputError("message must be a string") }
+            guard decision == "decline" else { throw MCPToolInputError("message goes only with decline") }
+            if let problem = MCPPromptText.problem(message) { throw MCPToolInputError(problem) }
+            params["message"] = .string(message)
+        }
+        return params
+    }
+
+    static let interruptSession = MCPTool(
+        name: "interrupt_session",
+        title: "Interrupt a Crow SDK session's turn",
+        description: """
+            Ask a session on the SDK runtime to stop its running turn, as the \
+            operator's Stop does. Returns at once with outcome \
+            interrupt_requested (the turn usually ends within about 10 seconds; \
+            check get_session) or idle (no turn was running, nothing done). There \
+            is no force stop here: killing the agent's process stays with the \
+            operator. Crow logs the call. Refused for terminal sessions and \
+            sessions the operator blocked from MCP writes. Rate limited per grant.
+            """,
+        inputSchema: .object([
+            "type": .string("object"),
+            "properties": .object([
+                "session_id": .object([
+                    "type": .string("string"),
+                    "description": .string("Session UUID, as returned by list_sessions."),
+                ]),
+            ]),
+            "required": .array([.string("session_id")]),
+            "additionalProperties": .bool(false),
+        ]),
+        scope: .sessionsPrompt,
+        backingMethods: ["interrupt"],
+        runAs: { arguments, invoke, caller in
+            let params = try interruptSessionParams(arguments, caller: caller)
+            let result = try await invoke("interrupt", params)
+            return .object(pick(result, ["session_id", "outcome", "interrupted"]))
+        })
+
+    /// Validate `interrupt_session` arguments and build the `interrupt`
+    /// params. Never `force`.
+    static func interruptSessionParams(
+        _ arguments: [String: JSONValue], caller: MCPCaller
+    ) throws -> [String: JSONValue] {
+        if arguments["force"].map({ $0 != .null }) == true {
+            throw MCPToolInputError("interrupt_session has no force stop: that stays with the operator")
+        }
+        return [
+            "session_id": .string(try promptSessionID(arguments)),
+            MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: caller, tool: "interrupt_session").json,
         ]
     }
 

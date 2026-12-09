@@ -11,9 +11,11 @@ import Foundation
 /// - `answer-question` — the Chat question card's answers to a Claude
 ///   `AskUserQuestion`, typed into the TUI picker (`AskUserQuestionDriver`).
 ///
-/// The first two are read-only. Input still goes through the terminal: `send`
-/// for messages, and `answer-question` only presses keys in the picker that is
-/// already waiting (or, as a fallback, dismisses it and sends a message).
+/// The first two are read-only. For a terminal session input still goes
+/// through the terminal: `send` for messages, and `answer-question` only
+/// presses keys in the picker that is already waiting (or, as a fallback,
+/// dismisses it and sends a message). An SDK session's question is a pending
+/// request, answered as data through its runtime (crow#1623).
 ///
 /// `paneCommands` feeds `agent_state` when a `get-session-transcript` caller
 /// asks for it (MCP's `get_session_activity`, CROW-1559); tests pass a stub so
@@ -23,9 +25,13 @@ func makeEngineChatHandlers(
     appState: AppState, questionIO: AskUserQuestionDriver.IO = .live,
     transcriptRoots: HarnessTranscriptLocator.Roots = .live,
     paneCommands: @escaping @MainActor @Sendable () -> [UUID: String]? = { TerminalRouter.paneCurrentCommands() },
-    mcpRateLimiter: MCPRateLimiter = .shared
+    mcpRateLimiter: MCPRateLimiter = .shared,
+    // crow#1623: an SDK session's question is answered as data through its
+    // runtime. Nil builds one with no runtime (the app, tests of the picker).
+    inputRouter: AgentInputRouter? = nil
 ) -> [String: CommandRouter.Handler] {
     let capturedAppState = appState
+    let router = inputRouter ?? AgentInputRouter(appState: appState, runtime: nil)
 
     /// The Chat card's answer path, shared by the local and MCP callers.
     /// `fallbackPrefix` goes in front of the whole fallback message, and
@@ -70,6 +76,32 @@ func makeEngineChatHandlers(
             }
         } catch let failure as AskUserQuestionDriver.Failure {
             throw RPCError.applicationError(failure.message)
+        }
+    }
+
+    /// The tool id of the one question the terminal session's agent waits on,
+    /// read from its transcript (`crow answer-question` without `--tool-id`).
+    @Sendable func openQuestionToolID(id: UUID) async throws -> String {
+        let ctx = try await MainActor.run { try chatContext(capturedAppState, id) }
+        guard ctx.kind == .claudeCode else {
+            throw RPCError.applicationError("Only Claude sessions ask questions this way.")
+        }
+        guard let source = HarnessTranscriptLocator.chatSource(
+            kind: ctx.kind, conversationID: ctx.conversationID, cwd: ctx.cwd, roots: transcriptRoots) else {
+            throw RPCError.applicationError("No transcript found for this session.")
+        }
+        let page = try ChatTranscript.read(path: source.path, format: source.format, cursor: nil)
+        let answered = Set(page.events.filter { $0.kind == .toolResult }.compactMap(\.toolID))
+        let open = page.events
+            .filter { $0.kind == .toolCall && $0.questions != nil }
+            .compactMap(\.toolID)
+            .filter { !answered.contains($0) }
+        switch open.count {
+        case 0: throw RPCError.applicationError("The session has no open question.")
+        case 1: return open[0]
+        default:
+            throw RPCError.applicationError(
+                "The session has \(open.count) open questions (\(open.joined(separator: ", "))). Name one with tool_id.")
         }
     }
 
@@ -163,9 +195,18 @@ func makeEngineChatHandlers(
 
         "answer-question": { @Sendable params in
             guard let idStr = params["session_id"]?.stringValue, let id = UUID(uuidString: idStr),
-                  let toolID = params["tool_id"]?.stringValue, !toolID.isEmpty,
                   case .array(let rawAnswers)? = params["answers"] else {
-                throw RPCError.invalidParams("session_id, tool_id and answers required")
+                throw RPCError.invalidParams("session_id and answers required")
+            }
+            func nonEmpty(_ key: String) -> String? {
+                guard let value = params[key]?.stringValue?.trimmingCharacters(in: .whitespaces),
+                      !value.isEmpty else { return nil }
+                return value
+            }
+            let givenToolID = nonEmpty("tool_id")
+            let requestID = nonEmpty("request_id")
+            if givenToolID != nil, requestID != nil {
+                throw RPCError.invalidParams("give tool_id or request_id, not both")
             }
             var answers = try rawAnswers.map(parseQuestionAnswer)
             // MCP `answer_question` (CROW-1562): the ADR 0019 CROW-1561 guards
@@ -175,8 +216,23 @@ func makeEngineChatHandlers(
             do { origin = try MCPWriteOrigin.from(params: params) } catch {
                 throw RPCError.invalidParams(error.localizedDescription)
             }
+            // crow#1623: an SDK session's question is a pending request, and
+            // its answers go back as data. No keys are pressed.
+            if await MainActor.run(body: { router.isRuntimeSession(id) }) {
+                return try await answerRuntimeQuestion(
+                    sessionID: id, toolID: givenToolID, requestID: requestID, answers: answers,
+                    origin: origin, appState: capturedAppState, router: router, limiter: mcpRateLimiter)
+            }
+            if requestID != nil {
+                throw RPCError.invalidParams("request_id is for SDK sessions; a terminal session's question is named by tool_id")
+            }
             guard let origin else {
+                let toolID: String
+                if let givenToolID { toolID = givenToolID } else { toolID = try await openQuestionToolID(id: id) }
                 return try await answerQuestion(id: id, toolID: toolID, answers: answers, fallbackPrefix: "")
+            }
+            guard let toolID = givenToolID else {
+                throw RPCError.invalidParams("tool_id required: pending_question.tool_id from get_session_activity")
             }
             let audit = EngineMCPGuard.answerAuditFields(answers)
             do {
@@ -215,7 +271,7 @@ func makeEngineChatHandlers(
 }
 
 /// One entry of `answer-question`'s `answers`: `{selected: [Int], other: String?}`.
-private func parseQuestionAnswer(_ v: JSONValue) throws -> AskUserQuestionPicker.Answer {
+func parseQuestionAnswer(_ v: JSONValue) throws -> AskUserQuestionPicker.Answer {
     guard case .object(let o) = v else { throw RPCError.invalidParams("each answer must be an object") }
     var selected: [Int] = []
     if case .array(let items)? = o["selected"] {

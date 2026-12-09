@@ -144,18 +144,27 @@ public struct RenameTerminal: ParsableCommand {
     }
 }
 
-/// Send text to a terminal tab.
+/// Send text to a session's agent, or to a terminal tab.
 public struct Send: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "send",
-        abstract: "Send text to a terminal",
+        abstract: "Send text to a session's agent, or to a terminal",
         discussion: """
-            --wait-ready waits until the session's agent is idle before pasting, and fails \
-            on timeout. --wait-ack waits after the paste until the agent picks the text up \
+            Without --terminal the text goes to the session's agent: typed into its agent \
+            terminal, or, for a session on the SDK runtime, sent as one message (a trailing \
+            newline is dropped; inner newlines stay in it). A message sent to an SDK session \
+            while its agent works steers the running turn; --queue holds it until the turn \
+            ends and runs it as the next turn. When the agent is idle, either starts a turn. \
+            Sending to an SDK session is refused while it waits on an approval or a question: \
+            answer it with crow approve or crow answer-question. --terminal types into that \
+            tmux terminal instead (a Shell tab, say). \
+            --wait-ready waits until the session's agent is idle before sending, and fails \
+            on timeout. --wait-ack waits after the send until the agent picks the text up \
             (agent_state moves to working, or last_prompt_at changes) and reports \
-            "accepted"; it exits non-zero with "accepted": false on timeout. Both need \
-            --terminal to be the session's agent terminal (agent_terminal_id in get-session). \
-            Sending to the agent terminal of a session whose context is large and whose prompt \
+            "accepted"; it exits non-zero with "accepted": false on timeout. Both wait on \
+            the session's agent, so with --terminal it must be the agent terminal \
+            (agent_terminal_id in get-session). \
+            Sending to the agent of a session whose context is large and whose prompt \
             cache has expired (context.large and context.cache_expired in get-session) prints a \
             warning on stderr; the text is still sent and stdout is unchanged. \
             Text for a session's agent terminal is refused when the agent has exited and its \
@@ -164,7 +173,10 @@ public struct Send: ParsableCommand {
             (e.g. "claude --continue": the binary and its flags, nothing else) is allowed into a shell.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
-    @Option(name: .long, help: "Terminal UUID") var terminal: String
+    @Option(name: .long, help: "Terminal UUID to type into (default: the session's agent)")
+    var terminal: String?
+    @Flag(name: .long, help: "SDK sessions: hold the message until the running turn ends, instead of steering it")
+    var queue: Bool = false
     @Flag(name: .long, help: "Wait until the agent is idle and ready for input before sending")
     var waitReady: Bool = false
     @Flag(name: .long, help: "After sending, wait until the agent picks the text up and report \"accepted\"")
@@ -179,15 +191,30 @@ public struct Send: ParsableCommand {
 
     public func validate() throws {
         try validateUUID(session, label: "session UUID")
-        try validateUUID(terminal, label: "terminal UUID")
+        if let terminal { try validateUUID(terminal, label: "terminal UUID") }
+        if queue, terminal != nil {
+            throw ValidationError("--queue applies to a message for an SDK session's agent; drop --terminal.")
+        }
         try AgentWait.validateTimeout(timeout)
+    }
+
+    /// The `send` params.
+    var params: [String: JSONValue] {
+        var params: [String: JSONValue] = [
+            "session_id": .string(session),
+            "text": .string(text),
+        ]
+        if let terminal { params["terminal_id"] = .string(terminal) }
+        if queue { params["mode"] = .string("queue") }
+        if allowShell { params["allow_shell"] = .bool(true) }
+        return params
     }
 
     public func run() throws {
         var before: AgentWait.Snapshot?
         if waitReady || waitAck {
             let snap = try AgentWait.fetch(session: session)
-            try checkAgentTerminal(snap)
+            try Self.checkWaitTarget(snap, terminal: terminal)
             before = snap
         }
         if waitReady {
@@ -206,12 +233,6 @@ public struct Send: ParsableCommand {
         let contextSnap = before ?? (try? rpc(
             "get-session", params: ["session_id": .string(session)], timeoutSeconds: 5
         )).map(AgentWait.Snapshot.init)
-        var params: [String: JSONValue] = [
-            "session_id": .string(session),
-            "terminal_id": .string(terminal),
-            "text": .string(text),
-        ]
-        if allowShell { params["allow_shell"] = .bool(true) }
         var result = try rpc("send", params: params)
         if let contextSnap, let message = ColdCacheWarning.message(for: contextSnap, terminal: terminal) {
             warn(message)
@@ -243,11 +264,22 @@ public struct Send: ParsableCommand {
     }
 
     /// `--wait-ready` / `--wait-ack` read the session's agent, so they only
-    /// mean something when the text goes to that agent's terminal.
-    private func checkAgentTerminal(_ snap: AgentWait.Snapshot) throws {
+    /// mean something when the text goes to that agent. An SDK session's
+    /// agent has no terminal (crow#1623): the text goes to it when no
+    /// terminal is named.
+    static func checkWaitTarget(_ snap: AgentWait.Snapshot, terminal: String?) throws {
+        if snap.isSDK {
+            guard terminal == nil else {
+                throw ValidationError(
+                    "The session's agent runs on the SDK runtime, not in a terminal. "
+                    + "--wait-ready / --wait-ack wait on the agent, so send without --terminal.")
+            }
+            return
+        }
         guard let agentTerminal = snap.agentTerminalID else {
             throw ValidationError("The session has no agent terminal, so --wait-ready / --wait-ack have no agent to wait on.")
         }
+        guard let terminal else { return }
         guard agentTerminal.caseInsensitiveCompare(terminal) == .orderedSame else {
             throw ValidationError(
                 "--terminal \(terminal) is not the session's agent terminal (\(agentTerminal)). "

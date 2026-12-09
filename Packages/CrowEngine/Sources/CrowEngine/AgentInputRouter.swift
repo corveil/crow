@@ -1,0 +1,406 @@
+import CrowCore
+import CrowIPC
+import Foundation
+
+// One input route per session (crow#1623).
+//
+// Every write to a session's agent used to end in a `SessionTerminal` and
+// tmux keystrokes. An SDK session (`agent_runtime: sdk`) has no agent
+// terminal: its agent runs in a detached runner that crowd drives through
+// `AgentRuntimeControl` (#1618). `AgentInputRouter` sits above
+// `TerminalRouter`, which stays the tmux facade, and picks the way in by the
+// session's runtime: a terminal session gets its managed terminal exactly as
+// before, and an SDK session gets the runtime's send, respond and interrupt.
+
+/// Where crowd reads an SDK session's open requests: #1619's projection of
+/// the session's runtime events.
+public protocol AgentRuntimeRequestSource: Sendable {
+    /// The session's pending requests, the one its status row names first.
+    func pendingRequests(session: UUID) async throws -> [AgentRuntimeRequest]
+}
+
+/// How a message sent while the agent is working is treated. With no turn
+/// running, both start one.
+public enum AgentInputMode: String, Sendable, CaseIterable {
+    /// Put the message into the running turn now. The default for what the
+    /// operator (or an MCP client) sends.
+    case steer
+    /// Hold it until the running turn ends, then run it as the next turn.
+    /// Crow's own prompts (CI, reviews, conflicts, quick actions, held
+    /// prompts, the merge notice) always go this way.
+    case queue
+
+    var runtimeMode: AgentRuntimeSendMode {
+        switch self {
+        case .steer: .steer
+        case .queue: .queue
+        }
+    }
+}
+
+/// Who is writing to the agent, for the log line.
+public enum AgentInputOrigin: String, Sendable {
+    /// `crow send`, the web composer.
+    case operatorSend = "operator"
+    /// An MCP client (`send_prompt`, `answer_question`, …).
+    case mcp
+    /// An auto-respond prompt (CI, a review).
+    case autoRespond = "auto_respond"
+    /// A session-card quick action.
+    case quickAction = "quick_action"
+    /// A prompt auto-respond held and released.
+    case heldPrompt = "held_prompt"
+    /// The notice after a direct merge.
+    case mergeNotice = "merge_notice"
+}
+
+/// The way into a session's agent right now.
+public enum AgentInputRoute: Sendable {
+    /// The session's managed terminal, typed into through `TerminalRouter`.
+    case terminal(SessionTerminal)
+    /// The session's SDK runtime (`agent_runtime: sdk`).
+    case runtime
+    /// Neither: why, for the operator.
+    case unavailable(String)
+
+    public var isRuntime: Bool {
+        if case .runtime = self { return true }
+        return false
+    }
+}
+
+/// Why a prompt Crow generates can't go to an SDK session yet. Each clears
+/// on its own: the runner attaches, the request is answered, the limit resets.
+public enum AgentInputHold: String, Sendable, Equatable {
+    /// No runner is connected to serve the session.
+    case runnerDetached
+    /// The agent waits on an approval or a question.
+    case requestPending
+    /// The agent is at its usage limit.
+    case usageLimit
+}
+
+/// A write the route refused, or that didn't arrive. The message is the
+/// operator's: the RPCs pass it through as is.
+public enum AgentInputError: Error, LocalizedError, Equatable {
+    case sessionNotFound
+    /// There is no way into the session's agent.
+    case noRoute(String)
+    /// The verb is for SDK sessions; this one runs in a terminal.
+    case terminalSession(name: String, verb: String)
+    /// The runner isn't connected.
+    case runnerDetached(name: String)
+    /// An approval or question is open: answer it first.
+    case requestPending(name: String, requestIDs: [String])
+    /// Nothing left to send once the trailing newline is dropped.
+    case emptyMessage
+    /// No request store in this process.
+    case requestsUnavailable
+    /// The tmux paste, or the runtime, failed.
+    case notDelivered(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .sessionNotFound:
+            "Session not found"
+        case .noRoute(let why):
+            why
+        case .terminalSession(let name, let verb):
+            "Session \(name) runs its agent in a terminal, not on the SDK runtime; \(verb) works on SDK sessions only."
+        case .runnerDetached(let name):
+            "Session \(name)'s SDK runner isn't attached, so its agent can't take input now. Try again once it is running."
+        case .requestPending(let name, let ids):
+            "Session \(name)'s agent is waiting on "
+                + (ids.count == 1 ? "request \(ids[0])" : "requests \(ids.joined(separator: ", "))")
+                + ". Answer it first: crow approve for an approval, crow answer-question for a question."
+        case .emptyMessage:
+            "There is nothing to send: the message is empty."
+        case .requestsUnavailable:
+            "Crow can't read this session's requests: its SDK event store isn't open."
+        case .notDelivered(let why):
+            why
+        }
+    }
+}
+
+/// What `deliver` did.
+public struct AgentInputReceipt: Sendable, Equatable {
+    /// `terminal` or `sdk`.
+    public var route: String
+    /// For an SDK session, the mode the message went in.
+    public var mode: AgentInputMode?
+    /// For an SDK session, the message's command id (also its id in the
+    /// conversation).
+    public var commandID: UUID?
+
+    public var json: [String: JSONValue] {
+        var o: [String: JSONValue] = ["route": .string(route)]
+        if let mode { o["mode"] = .string(mode.rawValue) }
+        if let commandID { o["command_id"] = .string(commandID.uuidString.lowercased()) }
+        return o
+    }
+}
+
+/// What `interrupt` did.
+public enum AgentInterruptOutcome: String, Sendable, Equatable {
+    /// No turn was running (or no runner): nothing to do.
+    case idle
+    /// The runtime was asked to stop the turn; it escalates on its own.
+    case interruptRequested = "interrupt_requested"
+    /// The agent's process group was killed. The runner stays.
+    case forceStopped = "force_stopped"
+}
+
+/// The session-keyed route every input path goes through.
+///
+/// It holds no state of its own, so the engine's RPCs and auto-respond can
+/// each build one over the same `AppState` and runtime.
+@MainActor
+public final class AgentInputRouter {
+
+    /// The tmux leg. A seam for tests, which have no tmux server.
+    public struct TerminalIO: Sendable {
+        public var canSend: @MainActor (SessionTerminal) -> Bool
+        public var deliver: @MainActor (SessionTerminal, String) throws -> Void
+        /// The pane's live foreground command, nil when tmux can't say.
+        public var paneCommand: @MainActor (SessionTerminal) -> String?
+
+        public init(
+            canSend: @escaping @MainActor (SessionTerminal) -> Bool,
+            deliver: @escaping @MainActor (SessionTerminal, String) throws -> Void,
+            paneCommand: @escaping @MainActor (SessionTerminal) -> String? = { _ in nil }
+        ) {
+            self.canSend = canSend
+            self.deliver = deliver
+            self.paneCommand = paneCommand
+        }
+
+        public static let live = TerminalIO(
+            canSend: { TerminalRouter.canSend($0) },
+            deliver: { try TerminalRouter.deliver($0, text: $1) },
+            paneCommand: { TerminalRouter.paneCurrentCommand($0) })
+    }
+
+    public let appState: AppState
+    public let runtime: (any AgentRuntimeControl)?
+    public let requests: (any AgentRuntimeRequestSource)?
+    public let terminal: TerminalIO
+    private let newCommandID: @Sendable () -> UUID
+
+    public init(
+        appState: AppState,
+        runtime: (any AgentRuntimeControl)?,
+        requests: (any AgentRuntimeRequestSource)? = nil,
+        terminal: TerminalIO = .live,
+        newCommandID: @escaping @Sendable () -> UUID = { UUID() }
+    ) {
+        self.appState = appState
+        self.runtime = runtime
+        self.requests = requests
+        self.terminal = terminal
+        self.newCommandID = newCommandID
+    }
+
+    // MARK: - Route
+
+    func session(_ id: UUID) -> Session? {
+        appState.sessions.first(where: { $0.id == id })
+    }
+
+    /// Whether the session runs its agent on the SDK runtime.
+    public func isRuntimeSession(_ id: UUID) -> Bool {
+        session(id)?.agentRuntime == .sdk
+    }
+
+    /// The way into the session's agent now.
+    public func route(for sessionID: UUID) -> AgentInputRoute {
+        guard let session = session(sessionID) else { return .unavailable("Session not found") }
+        if session.agentRuntime == .sdk {
+            // No supervisor: the app's own router and tests. There is no
+            // terminal to fall back to either: the agent isn't in one.
+            guard runtime != nil else {
+                return .unavailable("Session \(session.name) runs on the SDK runtime, which this Crow process doesn't run.")
+            }
+            return .runtime
+        }
+        guard let managed = appState.terminals(for: sessionID).first(where: { $0.isManaged }) else {
+            return .unavailable("Session \(session.name) has no managed agent terminal.")
+        }
+        return .terminal(managed)
+    }
+
+    /// The runner's latest state, stopped when there is none.
+    public func runnerInfo(_ sessionID: UUID) -> AgentRunnerInfo {
+        runtime?.runnerInfo(session: sessionID) ?? .stopped
+    }
+
+    /// Whether a runner is connected and serving the session.
+    public func runnerAttached(_ sessionID: UUID) -> Bool {
+        let info = runnerInfo(sessionID)
+        return info.state == .running && info.connected
+    }
+
+    /// Whether the route can take text now: the terminal's window is bound,
+    /// or the runner is attached.
+    public func canDeliver(sessionID: UUID) -> Bool {
+        switch route(for: sessionID) {
+        case .terminal(let managed): terminal.canSend(managed)
+        case .runtime: runnerAttached(sessionID)
+        case .unavailable: false
+        }
+    }
+
+    /// Why a prompt Crow generates must wait before it goes to this SDK
+    /// session, nil when it can go now. Terminal sessions have their own
+    /// holds (the usage limit and an exited agent), checked against the pane.
+    public func runtimeHold(sessionID: UUID) -> AgentInputHold? {
+        let info = runnerInfo(sessionID)
+        guard info.state == .running, info.connected else { return .runnerDetached }
+        if !info.pendingRequests.isEmpty { return .requestPending }
+        if appState.existingHookState(for: sessionID)?.usageLimit != nil { return .usageLimit }
+        return nil
+    }
+
+    // MARK: - Deliver
+
+    /// Text written for a terminal as one SDK user message: a single trailing
+    /// newline (the Enter a terminal send ends with) is dropped, and inner
+    /// newlines stay in the message. Nil when nothing is left.
+    public nonisolated static func runtimeMessage(_ text: String) -> String? {
+        var message = text
+        // `\r\n` is one Character, so this drops it whole.
+        if message.last.map({ $0 == "\n" || $0 == "\r" || $0 == "\r\n" }) == true {
+            message.removeLast()
+        }
+        return message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : message
+    }
+
+    /// Send text to the session's agent.
+    ///
+    /// A terminal session gets it typed into its managed terminal, as it
+    /// always did (`mode` means nothing there). An SDK session gets it as one
+    /// user message in `mode`, and it counts as delivered once the runtime
+    /// accepted it. An SDK session refuses it while its runner isn't
+    /// attached and while an approval or question is open.
+    @discardableResult
+    public func deliver(
+        sessionID: UUID, text: String, mode: AgentInputMode = .steer, origin: AgentInputOrigin
+    ) async throws -> AgentInputReceipt {
+        switch route(for: sessionID) {
+        case .unavailable(let why):
+            throw AgentInputError.noRoute(why)
+        case .terminal(let managed):
+            do {
+                try terminal.deliver(managed, text)
+            } catch {
+                throw AgentInputError.notDelivered("The text did not reach the terminal: \(error)")
+            }
+            CrowLog.info("[AgentInput] \(origin.rawValue) → terminal \(managed.id.uuidString) of session \(sessionID.uuidString) (\(text.count) chars)")
+            return AgentInputReceipt(route: "terminal")
+        case .runtime:
+            let commandID = try await sendToRuntime(sessionID: sessionID, text: text, mode: mode, origin: origin)
+            return AgentInputReceipt(route: "sdk", mode: mode, commandID: commandID)
+        }
+    }
+
+    /// The SDK leg of ``deliver``. Returns the message's command id.
+    private func sendToRuntime(
+        sessionID: UUID, text: String, mode: AgentInputMode, origin: AgentInputOrigin
+    ) async throws -> UUID {
+        guard let runtime, let session = session(sessionID) else { throw AgentInputError.sessionNotFound }
+        let info = runnerInfo(sessionID)
+        guard info.state == .running, info.connected else { throw AgentInputError.runnerDetached(name: session.name) }
+        guard info.pendingRequests.isEmpty else {
+            throw AgentInputError.requestPending(name: session.name, requestIDs: info.pendingRequests)
+        }
+        guard let message = Self.runtimeMessage(text) else { throw AgentInputError.emptyMessage }
+        let commandID = newCommandID()
+        do {
+            try await runtime.send(session: sessionID, content: [.text(message)], commandID: commandID, mode: mode.runtimeMode)
+        } catch {
+            CrowLog.info("[AgentInput] \(origin.rawValue) → SDK session \(sessionID.uuidString) not accepted: \(error.localizedDescription)")
+            throw AgentInputError.notDelivered("The SDK runtime didn't take the message: \(error.localizedDescription)")
+        }
+        CrowLog.info("[AgentInput] \(origin.rawValue) → SDK session \(sessionID.uuidString) accepted (\(mode.rawValue), \(message.count) chars, command \(commandID.uuidString.lowercased()))")
+        return commandID
+    }
+
+    // MARK: - Requests
+
+    /// The session's pending requests from the projection, the one its status
+    /// row names first.
+    public func pendingRequests(sessionID: UUID) async throws -> [AgentRuntimeRequest] {
+        guard let requests else { throw AgentInputError.requestsUnavailable }
+        return try await requests.pendingRequests(session: sessionID).filter { $0.status == .pending }
+    }
+
+    /// Why `request` can't be answered now, nil when it can: it must be
+    /// pending, and live, meaning the runner that asked is attached and still
+    /// waiting on it. A request the runner no longer holds is answered by
+    /// sending a message.
+    public func answerRefusal(_ request: AgentRuntimeRequest, sessionID: UUID) -> String? {
+        let id = request.requestID
+        guard request.status == .pending else {
+            return "Request \(id) is \(request.status.rawValue), not pending: there is nothing to answer."
+        }
+        guard case .live = request.responseCapability else {
+            return "Request \(id) can't be answered directly: the runner that asked for it is gone. "
+                + "Answer with crow send instead."
+        }
+        let info = runnerInfo(sessionID)
+        guard info.state == .running, info.connected, info.pendingRequests.contains(id) else {
+            return "Request \(id) isn't live: the session's runner isn't attached or no longer waits on it. "
+                + "Answer with crow send instead."
+        }
+        return nil
+    }
+
+    /// Answer an approval or question of an SDK session.
+    public func respond(
+        sessionID: UUID, requestID: String, response: AgentRuntimeResponse, origin: AgentInputOrigin
+    ) async throws {
+        guard let session = session(sessionID) else { throw AgentInputError.sessionNotFound }
+        guard session.agentRuntime == .sdk else {
+            throw AgentInputError.terminalSession(name: session.name, verb: "answering a request")
+        }
+        guard let runtime else { throw AgentInputError.noRoute("This Crow process doesn't run the SDK runtime.") }
+        do {
+            try await runtime.respond(
+                session: sessionID, requestID: requestID, response: response,
+                commandID: newCommandID().uuidString.lowercased())
+        } catch {
+            throw AgentInputError.notDelivered("The SDK runtime didn't take the answer: \(error.localizedDescription)")
+        }
+        CrowLog.info("[AgentInput] \(origin.rawValue) answered \(requestID) of SDK session \(sessionID.uuidString): \(response.decision.rawValue)")
+    }
+
+    // MARK: - Interrupt
+
+    /// Stop the SDK session's running turn, or with `force` kill its agent's
+    /// process group (the runner stays for the next message). Returns at
+    /// once: the caller waits for the turn to end. A session with no turn
+    /// running is left alone, and so is one with no runner.
+    public func interrupt(sessionID: UUID, force: Bool, origin: AgentInputOrigin) async throws -> AgentInterruptOutcome {
+        guard let session = session(sessionID) else { throw AgentInputError.sessionNotFound }
+        guard session.agentRuntime == .sdk else {
+            throw AgentInputError.terminalSession(name: session.name, verb: "interrupt")
+        }
+        guard let runtime else { throw AgentInputError.noRoute("This Crow process doesn't run the SDK runtime.") }
+        let info = runnerInfo(sessionID)
+        if info.state == .stopped { return .idle }
+        if !force, info.turnState != "running" { return .idle }
+        let commandID = newCommandID().uuidString.lowercased()
+        do {
+            if force {
+                try await runtime.forceStop(session: sessionID, commandID: commandID)
+            } else {
+                try await runtime.interrupt(session: sessionID, commandID: commandID)
+            }
+        } catch {
+            throw AgentInputError.notDelivered(
+                "The SDK runtime didn't take the \(force ? "force stop" : "interrupt"): \(error.localizedDescription)")
+        }
+        CrowLog.info("[AgentInput] \(origin.rawValue) \(force ? "force-stopped" : "interrupted") SDK session \(sessionID.uuidString)")
+        return force ? .forceStopped : .interruptRequested
+    }
+}

@@ -1,0 +1,156 @@
+import Foundation
+import CrowCore
+@testable import CrowEngine
+
+/// A stand-in for crowd's SDK runtime supervisor (crow#1623 tests): records
+/// every command, and reports whatever runner state a test sets. Nothing
+/// runs.
+final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
+    struct Sent: Equatable {
+        var session: UUID
+        var text: String
+        var mode: AgentRuntimeSendMode
+        var commandID: UUID
+    }
+
+    struct Responded: Equatable {
+        var session: UUID
+        var requestID: String
+        var response: AgentRuntimeResponse
+    }
+
+    private let lock = NSLock()
+    private var infos: [UUID: AgentRunnerInfo] = [:]
+    private var _sent: [Sent] = []
+    private var _responded: [Responded] = []
+    private var _interrupts: [UUID] = []
+    private var _forceStops: [UUID] = []
+    private var _sendError: Error?
+    private var _sendRefusals = 0
+
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    var sent: [Sent] { locked { _sent } }
+    var responded: [Responded] { locked { _responded } }
+    var interrupts: [UUID] { locked { _interrupts } }
+    var forceStops: [UUID] { locked { _forceStops } }
+
+    /// Every `send` throws this while set.
+    var sendError: Error? {
+        get { locked { _sendError } }
+        set { locked { _sendError = newValue } }
+    }
+
+    /// The next `count` sends throw.
+    func refuseNextSends(_ count: Int) { locked { _sendRefusals = count } }
+
+    /// A connected runner, its turn and its open requests.
+    func attach(_ session: UUID, turn: String = "idle", pending: [String] = []) {
+        locked {
+            infos[session] = AgentRunnerInfo(
+                state: .running, pid: 4242, runnerID: "runner-1", connected: true, protocolVersion: 1,
+                turnState: turn, pendingRequests: pending)
+        }
+    }
+
+    /// No runner connected: reconnecting, or none at all.
+    func detach(_ session: UUID, state: AgentRunnerState = .reconnecting) {
+        locked {
+            infos[session] = state == .stopped ? nil : AgentRunnerInfo(state: state, connected: false)
+        }
+    }
+
+    func start(session: UUID) async throws -> AgentRunnerInfo { runnerInfo(session: session) }
+
+    func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
+        try lockedThrowing {
+            if let error = _sendError { throw error }
+            if _sendRefusals > 0 {
+                _sendRefusals -= 1
+                throw AgentRuntimeError.runnerFailed("the sidecar is stopping")
+            }
+            let text = content.compactMap { block -> String? in
+                if case .text(let t) = block { return t }
+                return nil
+            }.joined()
+            _sent.append(Sent(session: session, text: text, mode: mode, commandID: commandID))
+        }
+    }
+
+    func respond(session: UUID, requestID: String, response: AgentRuntimeResponse, commandID: String) async throws {
+        locked { _responded.append(Responded(session: session, requestID: requestID, response: response)) }
+    }
+
+    func interrupt(session: UUID, commandID: String) async throws {
+        locked { _interrupts.append(session) }
+    }
+
+    func forceStop(session: UUID, commandID: String) async throws {
+        locked { _forceStops.append(session) }
+    }
+
+    func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws {}
+
+    func stop(session: UUID, reason: String) async throws {}
+
+    func status(session: UUID) async -> AgentRunnerInfo { runnerInfo(session: session) }
+
+    func runnerInfo(session: UUID) -> AgentRunnerInfo { locked { infos[session] ?? .stopped } }
+}
+
+extension FakeAgentRuntime {
+    private func lockedThrowing(_ body: () throws -> Void) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try body()
+    }
+}
+
+/// #1619's projection, as the router reads it.
+final class FakeRequestSource: AgentRuntimeRequestSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests: [UUID: [AgentRuntimeRequest]] = [:]
+
+    func set(_ session: UUID, _ list: [AgentRuntimeRequest]) {
+        lock.withLock { requests[session] = list }
+    }
+
+    func pendingRequests(session: UUID) async throws -> [AgentRuntimeRequest] {
+        lock.withLock { requests[session] ?? [] }
+    }
+}
+
+enum RuntimeFixtures {
+    static func approval(
+        _ id: String = "request:claude:toolu_bash", kind: AgentRequestKind = .command,
+        offered: [AgentRequestDecision]? = [.accept, .acceptForSession, .decline, .cancel],
+        capability: AgentRequestResponseCapability = .live(supportsFeedback: true),
+        status: AgentRequestStatus = .pending
+    ) -> AgentRuntimeRequest {
+        AgentRuntimeRequest(
+            requestID: id, turnID: "turn:claude:u1", kind: kind, status: status,
+            responseCapability: capability, createdAt: "2026-12-08T10:00:00.000Z", toolName: "Bash",
+            offeredDecisions: offered)
+    }
+
+    static func question(
+        _ id: String = "request:claude:toolu_pet",
+        capability: AgentRequestResponseCapability = .live(supportsFeedback: false)
+    ) -> AgentRuntimeRequest {
+        AgentRuntimeRequest(
+            requestID: id, turnID: "turn:claude:u1", kind: .userInput, status: .pending,
+            responseCapability: capability, createdAt: "2026-12-08T10:00:00.000Z", toolName: "AskUserQuestion",
+            questions: [
+                AgentRuntimeQuestion(
+                    id: "q1", header: "Pet", question: "Which pet?", multiSelect: false,
+                    options: [.init(label: "Cat"), .init(label: "Dog")]),
+                AgentRuntimeQuestion(
+                    id: "q2", header: "Sizes", question: "Which sizes?", multiSelect: true,
+                    options: [.init(label: "S"), .init(label: "M"), .init(label: "L")]),
+            ])
+    }
+}

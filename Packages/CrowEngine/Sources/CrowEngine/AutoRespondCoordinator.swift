@@ -36,32 +36,69 @@ public final class AutoRespondCoordinator {
     /// byte-identical for every caller that doesn't wire it.
     private let prUpdateStrategyProvider: (UUID) -> PRUpdateStrategy
 
-    /// How a prompt reaches a terminal. Injected so tests can drive the
-    /// usage-limit hold without tmux.
+    /// How a prompt reaches a session's agent: session-keyed, through the
+    /// session's input route (crow#1623). A terminal session's prompt is typed
+    /// into its managed terminal (`canSend`, `deliver`, `paneCommand`); an SDK
+    /// session's goes to its runtime as a queued message (`runtimeHold`,
+    /// `sendToRuntime`). Injected so tests can drive the holds without tmux or
+    /// a runner.
     public struct Delivery: Sendable {
+        /// The session's input route. Nil: the session's managed terminal,
+        /// as before SDK sessions existed (tests that only drive tmux).
+        public var route: (@MainActor (UUID) -> AgentInputRoute)?
         public var canSend: @MainActor (SessionTerminal) -> Bool
         public var deliver: @MainActor (SessionTerminal, String) throws -> Void
         /// The pane's live `#{pane_current_command}`, or nil when tmux can't
         /// say (CROW-1540). A shell there means the agent exited: typed text
         /// would run as a command.
         public var paneCommand: @MainActor (SessionTerminal) -> String?
+        /// SDK sessions: why a prompt must wait now, nil when it can go
+        /// (``AgentInputRouter/runtimeHold(sessionID:)``).
+        public var runtimeHold: @MainActor (UUID) -> AgentInputHold?
+        /// SDK sessions: send a prompt as a `queue` message. Returns once the
+        /// runtime accepted it; throws when it didn't.
+        public var sendToRuntime: @MainActor (UUID, String, AgentInputOrigin) async throws -> Void
 
         public init(
             canSend: @escaping @MainActor (SessionTerminal) -> Bool,
             deliver: @escaping @MainActor (SessionTerminal, String) throws -> Void,
-            paneCommand: @escaping @MainActor (SessionTerminal) -> String? = { _ in nil }
+            paneCommand: @escaping @MainActor (SessionTerminal) -> String? = { _ in nil },
+            route: (@MainActor (UUID) -> AgentInputRoute)? = nil,
+            runtimeHold: @escaping @MainActor (UUID) -> AgentInputHold? = { _ in .runnerDetached },
+            sendToRuntime: @escaping @MainActor (UUID, String, AgentInputOrigin) async throws -> Void = { _, _, _ in
+                throw AgentInputError.noRoute("No SDK runtime is wired to auto-respond.")
+            }
         ) {
             self.canSend = canSend
             self.deliver = deliver
             self.paneCommand = paneCommand
+            self.route = route
+            self.runtimeHold = runtimeHold
+            self.sendToRuntime = sendToRuntime
         }
 
+        /// Everything through `router`: crowd's wiring.
+        public init(router: AgentInputRouter) {
+            self.init(
+                canSend: router.terminal.canSend,
+                deliver: router.terminal.deliver,
+                paneCommand: router.terminal.paneCommand,
+                route: { router.route(for: $0) },
+                runtimeHold: { router.runtimeHold(sessionID: $0) },
+                sendToRuntime: { id, text, origin in
+                    try await router.deliver(sessionID: id, text: text, mode: .queue, origin: origin)
+                })
+        }
+
+        /// tmux only, with no SDK runtime.
         public static let live = Delivery(
             canSend: { TerminalRouter.canSend($0) },
             deliver: { try TerminalRouter.deliver($0, text: $1) },
             paneCommand: { TerminalRouter.paneCurrentCommand($0) })
     }
-    let delivery: Delivery
+    /// crowd sets it once its SDK runtime exists (it starts after the
+    /// coordinator), so SDK sessions get their route.
+    public var delivery: Delivery
 
     /// Why a prompt is held.
     public enum HoldReason: String, Equatable, Sendable {
@@ -71,6 +108,32 @@ public final class AutoRespondCoordinator {
         /// The agent isn't running: its pane is at a shell (CROW-1540).
         /// ``AgentExitMonitor`` releases it once a relaunched agent is idle.
         case agentExited
+        /// SDK sessions (crow#1623): no runner is attached to take it.
+        /// ``releaseRuntimeHolds(now:)`` releases it once one is.
+        case runnerDetached
+        /// SDK sessions: the agent waits on an approval or question. Released
+        /// once it is answered.
+        case requestPending
+
+        init(_ hold: AgentInputHold) {
+            switch hold {
+            case .runnerDetached: self = .runnerDetached
+            case .requestPending: self = .requestPending
+            case .usageLimit: self = .usageLimit
+            }
+        }
+
+        /// Held for an SDK session's runtime rather than a terminal's pane.
+        var isRuntimeOnly: Bool { self == .runnerDetached || self == .requestPending }
+
+        var why: String {
+            switch self {
+            case .usageLimit: "agent is at its usage limit"
+            case .agentExited: "its agent isn't running (pane at a shell)"
+            case .runnerDetached: "its SDK runner isn't attached"
+            case .requestPending: "its agent waits on an approval or question"
+            }
+        }
     }
 
     /// A prompt held back while the session's agent can't take it: at its
@@ -88,7 +151,14 @@ public final class AutoRespondCoordinator {
         /// `lastReRequestedHeadSha` once it is actually delivered.
         public var reReviewHeadSha: String?
         public var reason: HoldReason = .usageLimit
+        /// SDK sessions: how many times the runtime refused it. It is dropped
+        /// after ``maxRuntimeAttempts``, so a message the runner keeps
+        /// refusing isn't retried forever.
+        public var runtimeAttempts = 0
     }
+
+    /// Refusals from an attached runner before a prompt is dropped.
+    static let maxRuntimeAttempts = 5
 
     /// Held prompts per session, oldest first.
     public private(set) var held: [UUID: [HeldPrompt]] = [:]
@@ -150,10 +220,20 @@ public final class AutoRespondCoordinator {
     }
 
     private func dispatch(_ transition: PRStatusTransition) {
-        let terminals = appState.terminals(for: transition.sessionID)
-        guard let terminal = terminals.first(where: { $0.isManaged }) else {
-            CrowLog.info("[AutoRespond] Skipping \(transition.kind.rawValue) for session \(transition.sessionID.uuidString): no managed terminal")
+        let terminal: SessionTerminal
+        switch inputRoute(transition.sessionID) {
+        case .unavailable(let why):
+            CrowLog.info("[AutoRespond] Skipping \(transition.kind.rawValue) for session \(transition.sessionID.uuidString): \(why)")
             return
+        case .runtime:
+            // crow#1623: an SDK session gets it as a queued message, or holds it.
+            let prompt = AutoRespondPrompts.build(for: transition, codeBackend: resolveCodeBackend(forSessionID: transition.sessionID))
+            sendOrHoldForRuntime(
+                HeldPrompt(key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date()),
+                sessionID: transition.sessionID, origin: .autoRespond)
+            return
+        case .terminal(let managed):
+            terminal = managed
         }
         guard delivery.canSend(terminal) else {
             CrowLog.info("[AutoRespond] Skipping \(transition.kind.rawValue) for session \(transition.sessionID.uuidString): terminal surface not initialized")
@@ -209,14 +289,21 @@ public final class AutoRespondCoordinator {
             return .forbiddenOnReviewSession
         }
 
-        let terminals = appState.terminals(for: sessionID)
-        guard let terminal = terminals.first(where: { $0.isManaged }) else {
-            CrowLog.info("[QuickAction] Skipping \(action.rawValue) for session \(sessionID.uuidString): no managed terminal")
+        // crow#1623: an SDK session has no terminal to check.
+        let route = inputRoute(sessionID)
+        var terminal: SessionTerminal?
+        switch route {
+        case .unavailable(let why):
+            CrowLog.info("[QuickAction] Skipping \(action.rawValue) for session \(sessionID.uuidString): \(why)")
             return .noManagedTerminal
-        }
-        guard delivery.canSend(terminal) else {
-            CrowLog.info("[QuickAction] Skipping \(action.rawValue) for session \(sessionID.uuidString): terminal surface not initialized")
-            return .surfaceNotReady
+        case .runtime:
+            break
+        case .terminal(let managed):
+            guard delivery.canSend(managed) else {
+                CrowLog.info("[QuickAction] Skipping \(action.rawValue) for session \(sessionID.uuidString): terminal surface not initialized")
+                return .surfaceNotReady
+            }
+            terminal = managed
         }
         guard let prLink = appState.links(for: sessionID).first(where: { $0.linkType == .pr }) else {
             CrowLog.info("[QuickAction] Skipping \(action.rawValue) for session \(sessionID.uuidString): no PR link")
@@ -245,6 +332,23 @@ public final class AutoRespondCoordinator {
             reviewInstructions: reviewInstructions,
             prUpdateStrategy: action == .fixConflicts ? prUpdateStrategyProvider(sessionID) : .rebase
         )
+        guard let terminal else {
+            // The SDK runtime. A re-review's anchor is recorded once the
+            // runtime accepts it (``confirmInFlight(sessionID:)``).
+            let headSha = action == .reReview ? appState.prStatus[sessionID]?.headSha : nil
+            let held = sendOrHoldForRuntime(
+                HeldPrompt(
+                    key: "\(action.rawValue)|\(prLink.url)", text: prompt, heldAt: Date(),
+                    reReviewHeadSha: headSha?.isEmpty == false ? headSha : nil),
+                sessionID: sessionID, origin: .quickAction)
+            switch held {
+            case nil: return .sent
+            case .usageLimit?: return .heldForUsageLimit
+            case .agentExited?: return .heldForAgentExited
+            case .runnerDetached?: return .heldForRunner
+            case .requestPending?: return .heldForRequest
+            }
+        }
         if agentNotRunning(sessionID: sessionID, terminal: terminal) {
             let headSha = action == .reReview ? appState.prStatus[sessionID]?.headSha : nil
             hold(HeldPrompt(
@@ -310,8 +414,7 @@ public final class AutoRespondCoordinator {
             queue.append(prompt)
         }
         held[sessionID] = queue
-        let why = prompt.reason == .agentExited ? "its agent isn't running (pane at a shell)" : "agent is at its usage limit"
-        CrowLog.info("[AutoRespond] Holding \(prompt.key) for session \(sessionID.uuidString): \(why) (\(queue.count) held)")
+        CrowLog.info("[AutoRespond] Holding \(prompt.key) for session \(sessionID.uuidString): \(prompt.reason.why) (\(queue.count) held)")
     }
 
     /// Held prompts for the session, or only those held for `reason`.
@@ -357,8 +460,25 @@ public final class AutoRespondCoordinator {
         guard inFlight[sessionID] == nil, var queue = held[sessionID],
               let index = queue.firstIndex(where: { reason == nil || $0.reason == reason }) else { return false }
         let next = queue[index]
-        guard let terminal = appState.terminals(for: sessionID).first(where: { $0.isManaged }),
-              delivery.canSend(terminal) else {
+        let terminal: SessionTerminal
+        switch inputRoute(sessionID) {
+        case .runtime:
+            // crow#1623: one at a time, as a queued message, once nothing holds it.
+            if let hold = delivery.runtimeHold(sessionID) {
+                CrowLog.info("[AutoRespond] Not releasing held \(next.key) for session \(sessionID.uuidString): \(HoldReason(hold).why)")
+                return false
+            }
+            queue.remove(at: index)
+            held[sessionID] = queue.isEmpty ? nil : queue
+            startRuntimeSend(next, sessionID: sessionID, origin: .heldPrompt, now: now)
+            return true
+        case .unavailable:
+            CrowLog.info("[AutoRespond] Session \(sessionID.uuidString) has no way in for held \(next.key) yet")
+            return false
+        case .terminal(let managed):
+            terminal = managed
+        }
+        guard delivery.canSend(terminal) else {
             CrowLog.info("[AutoRespond] Session \(sessionID.uuidString)'s terminal can't take held \(next.key) yet")
             return false
         }
@@ -397,18 +517,24 @@ public final class AutoRespondCoordinator {
     /// it: put it back at the front of the queue. A newer held prompt with the
     /// same key wins.
     public func requeueInFlight(sessionID: UUID) {
+        requeueInFlight(sessionID: sessionID, reason: .usageLimit)
+    }
+
+    /// Put the in-flight prompt back at the front of the queue, held for
+    /// `reason`. A newer held prompt with the same key wins.
+    func requeueInFlight(sessionID: UUID, reason: HoldReason) {
         guard let flight = inFlight.removeValue(forKey: sessionID) else { return }
         var queue = held[sessionID] ?? []
         if !queue.contains(where: { $0.key == flight.prompt.key }) {
-            // Held for the limit now, whatever held it first: a prompt
+            // Held for the new reason now, whatever held it first: a prompt
             // released after an agent exit that hits the limit waits for the
             // reset like any other (CROW-1540).
             var prompt = flight.prompt
-            prompt.reason = .usageLimit
+            prompt.reason = reason
             queue.insert(prompt, at: 0)
         }
         held[sessionID] = queue
-        CrowLog.info("[AutoRespond] Held \(flight.prompt.key) for session \(sessionID.uuidString) hit the usage limit again; holding it")
+        CrowLog.info("[AutoRespond] Held \(flight.prompt.key) for session \(sessionID.uuidString) didn't go through (\(reason.why)); holding it")
     }
 
     /// Give up on the in-flight prompt without re-sending it: the agent never
@@ -439,6 +565,121 @@ public final class AutoRespondCoordinator {
     /// Sessions with anything held or in flight.
     public var sessionsWithHeldPrompts: Set<UUID> {
         Set(held.keys).union(inFlight.keys)
+    }
+
+    // MARK: - SDK sessions (crow#1623)
+
+    /// The session's input route: ``Delivery/route``, or its managed terminal
+    /// when none is wired.
+    func inputRoute(_ sessionID: UUID) -> AgentInputRoute {
+        if let route = delivery.route { return route(sessionID) }
+        guard let managed = appState.terminals(for: sessionID).first(where: { $0.isManaged }) else {
+            return .unavailable("no managed terminal")
+        }
+        return .terminal(managed)
+    }
+
+    /// Send `prompt` to an SDK session as a queued message, or hold it.
+    /// Returns nil when it went out now, or why it is held: the runner isn't
+    /// attached, the agent waits on a request, it is at its usage limit, or
+    /// older prompts for the session go first.
+    @discardableResult
+    func sendOrHoldForRuntime(
+        _ prompt: HeldPrompt, sessionID: UUID, origin: AgentInputOrigin, now: Date = Date()
+    ) -> HoldReason? {
+        var prompt = prompt
+        if let hold = delivery.runtimeHold(sessionID) {
+            prompt.reason = HoldReason(hold)
+            self.hold(prompt, sessionID: sessionID)
+            return prompt.reason
+        }
+        if inFlight[sessionID] != nil || held[sessionID]?.isEmpty == false {
+            // Older prompts go first: queue behind them, and let the next go.
+            prompt.reason = held[sessionID]?.first?.reason ?? inFlight[sessionID]?.prompt.reason ?? .runnerDetached
+            self.hold(prompt, sessionID: sessionID)
+            releaseNextHeld(sessionID: sessionID, now: now)
+            return inFlight[sessionID]?.prompt.key == prompt.key ? nil : prompt.reason
+        }
+        startRuntimeSend(prompt, sessionID: sessionID, origin: origin, now: now)
+        return nil
+    }
+
+    /// Hand `prompt` to the runtime. It stays in flight until the runtime
+    /// answers: accepted, it is done (and the next held prompt may go);
+    /// refused, it is held again for whatever holds the session now.
+    private func startRuntimeSend(_ prompt: HeldPrompt, sessionID: UUID, origin: AgentInputOrigin, now: Date) {
+        inFlight[sessionID] = (prompt, now)
+        CrowLog.info("[AutoRespond] Sending \(prompt.key) to SDK session \(sessionID.uuidString) as a queued message (\(prompt.text.count) chars)")
+        let send = delivery.sendToRuntime
+        let key = prompt.key
+        Task { @MainActor [weak self] in
+            do {
+                try await send(sessionID, prompt.text, origin)
+                self?.runtimeAccepted(sessionID: sessionID, key: key)
+            } catch {
+                self?.runtimeRefused(sessionID: sessionID, key: key, error: error)
+            }
+        }
+    }
+
+    private func runtimeAccepted(sessionID: UUID, key: String) {
+        guard inFlight[sessionID]?.prompt.key == key else { return }
+        confirmInFlight(sessionID: sessionID)
+        releaseNextHeld(sessionID: sessionID)
+    }
+
+    private func runtimeRefused(sessionID: UUID, key: String, error: Error) {
+        guard let flight = inFlight[sessionID], flight.prompt.key == key else { return }
+        let attempts = flight.prompt.runtimeAttempts + 1
+        if attempts >= Self.maxRuntimeAttempts {
+            abandonInFlight(
+                sessionID: sessionID,
+                reason: "the SDK runtime refused it \(attempts) times (last: \(error.localizedDescription))")
+            return
+        }
+        inFlight[sessionID]?.prompt.runtimeAttempts = attempts
+        let reason = delivery.runtimeHold(sessionID).map(HoldReason.init) ?? .runnerDetached
+        CrowLog.info("[AutoRespond] SDK session \(sessionID.uuidString) didn't take \(key): \(error.localizedDescription)")
+        requeueInFlight(sessionID: sessionID, reason: reason)
+    }
+
+    /// Release what is held for SDK sessions whose holds cleared: the runner
+    /// attached, the request was answered, or the limit reset. One prompt per
+    /// session per pass, and the next as soon as the runtime takes it. A
+    /// session moved back to its terminal (crow#1624) waits for the agent in
+    /// its pane instead, as after an exit.
+    public func releaseRuntimeHolds(now: Date = Date()) {
+        for id in sessionsWithHeldPrompts {
+            guard let session = appState.sessions.first(where: { $0.id == id }) else { continue }
+            if session.agentRuntime == .sdk {
+                releaseNextHeld(sessionID: id, now: now)
+                continue
+            }
+            guard var queue = held[id], queue.contains(where: { $0.reason.isRuntimeOnly }) else { continue }
+            for i in queue.indices where queue[i].reason.isRuntimeOnly { queue[i].reason = .agentExited }
+            held[id] = queue
+            CrowLog.info("[AutoRespond] Session \(id.uuidString) is back on its terminal; its held prompts wait for the agent there")
+        }
+    }
+
+    private var runtimeReleaseLoop: Task<Void, Never>?
+
+    /// Run ``releaseRuntimeHolds(now:)`` every `interval` seconds until
+    /// ``stopRuntimeReleaseLoop()``. crowd starts it.
+    public func startRuntimeReleaseLoop(every interval: TimeInterval = 2) {
+        runtimeReleaseLoop?.cancel()
+        runtimeReleaseLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                self.releaseRuntimeHolds()
+            }
+        }
+    }
+
+    public func stopRuntimeReleaseLoop() {
+        runtimeReleaseLoop?.cancel()
+        runtimeReleaseLoop = nil
     }
 
     /// Resolve the `CodeBackend` to use for a session's prompt rendering.

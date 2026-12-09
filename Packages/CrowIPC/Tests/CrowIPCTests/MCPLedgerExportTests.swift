@@ -170,7 +170,7 @@ struct MCPLedgerExportTests {
                 "list-tickets", "list-reviews",
                 "todo-list", "todo-get",
                 "todo-add",
-                "send", "answer-question",
+                "send", "answer-question", "approve", "interrupt",
                 "set-status", "mark-in-review",
                 "create-manager", "work-on-issue", "start-review",
                 "todo-explore", "todo-ticket",
@@ -194,10 +194,13 @@ struct MCPLedgerExportTests {
         // 4(b) folds Scratch dispatch into `sessions:spawn` rather than defining
         // a `todos:dispatch` scope. The batch spawn variants stay out, and so
         // do `todo-work` and `todo-talk`, whose MCP equivalents are
-        // `start_work` and `send_prompt`.
+        // `start_work` and `send_prompt`. `approve` and `interrupt` are
+        // `sessions:prompt` too (crow#1623): they answer an SDK session's
+        // approval and stop its turn, under the same guards, and their MCP
+        // tools refuse accept-for-session and force stop.
         let writes = Set(ParityLedger.rpcMethods.filter { $0.mcp.isExported && $0.isWrite }.map(\.method))
         #expect(writes == [
-            "todo-add", "answer-question", "send", "set-status", "mark-in-review",
+            "todo-add", "answer-question", "approve", "interrupt", "send", "set-status", "mark-in-review",
             "create-manager", "work-on-issue", "start-review",
             "todo-explore", "todo-ticket",
         ])

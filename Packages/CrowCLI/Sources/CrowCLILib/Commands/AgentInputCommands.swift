@@ -1,0 +1,206 @@
+import ArgumentParser
+import CrowCore
+import CrowIPC
+import Foundation
+
+// MARK: - Answer, approve and interrupt (crow#1623)
+
+/// Answer the question a session's agent waits on.
+public struct AnswerQuestion: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "answer-question",
+        abstract: "Answer the question a session's agent is waiting on",
+        discussion: """
+            --answers is a JSON array with one object per question, in the order asked: \
+            {"selected": [0], "other": "…"}, where selected holds 0-based option indices \
+            and other holds free text instead of (or, for a multi-select question, as well \
+            as) an option. For a session on the SDK runtime the answers go to the agent as \
+            data ("delivered": "runtime"); for a terminal session Crow picks them in the \
+            agent's picker ("delivered": "picker", or "fallback" when it had to send them \
+            as a message). Name the question with --tool-id (the AskUserQuestion tool call) \
+            or, on an SDK session, --request (pending_request.id in get-session); without \
+            either it answers the session's one open question, and fails when there is \
+            none or more than one. A question that is no longer pending or live is \
+            refused: answer it with crow send instead.
+            """)
+    @Option(name: .long, help: "Session UUID") var session: String
+    @Option(name: .customLong("tool-id"), help: "The AskUserQuestion tool call's id")
+    var toolID: String?
+    @Option(name: .customLong("request"), help: "SDK sessions: the question's request id")
+    var requestID: String?
+    @Option(name: .long, help: "JSON array, one {\"selected\":[…],\"other\":\"…\"} per question")
+    var answers: String
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(session, label: "session UUID")
+        if toolID != nil, requestID != nil {
+            throw ValidationError("Give --tool-id or --request, not both.")
+        }
+        _ = try Self.parseAnswers(answers)
+    }
+
+    /// `--answers` as the RPC takes it.
+    static func parseAnswers(_ raw: String) throws -> [JSONValue] {
+        guard let data = raw.data(using: .utf8),
+              let value = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let items = value.arrayValue, !items.isEmpty else {
+            throw ValidationError(#"--answers must be a JSON array of answers, e.g. '[{"selected":[0]}]'."#)
+        }
+        for (index, item) in items.enumerated() {
+            guard let o = item.objectValue else {
+                throw ValidationError("--answers[\(index)] must be an object with selected and/or other.")
+            }
+            if let unknown = o.keys.first(where: { $0 != "selected" && $0 != "other" }) {
+                throw ValidationError("--answers[\(index)] has an unknown key \(unknown): use selected and other.")
+            }
+            if let selected = o["selected"], selected != .null {
+                guard let indices = selected.arrayValue, indices.allSatisfy({ ($0.intValue ?? -1) >= 0 }) else {
+                    throw ValidationError("--answers[\(index)].selected must be an array of 0-based option indices.")
+                }
+            }
+            if let other = o["other"], other != .null, other.stringValue == nil {
+                throw ValidationError("--answers[\(index)].other must be a string.")
+            }
+        }
+        return items
+    }
+
+    var params: [String: JSONValue] {
+        var params: [String: JSONValue] = [
+            "session_id": .string(session),
+            "answers": .array((try? Self.parseAnswers(answers)) ?? []),
+        ]
+        if let toolID { params["tool_id"] = .string(toolID) }
+        if let requestID { params["request_id"] = .string(requestID) }
+        return params
+    }
+
+    public func run() throws {
+        printJSON(try rpc("answer-question", params: params))
+    }
+}
+
+/// Answer an approval an SDK session's agent waits on.
+public struct Approve: ParsableCommand {
+    /// The decisions, as the CLI spells them.
+    static let decisions = ["accept", "accept-for-session", "decline", "cancel"]
+
+    public static let configuration = CommandConfiguration(
+        commandName: "approve",
+        abstract: "Answer an approval an SDK session's agent is waiting on",
+        discussion: """
+            For a session on the SDK runtime. --decision accept lets this one tool call run; \
+            accept-for-session also allows calls like it for the rest of the session \
+            ("Always allow", only where the request offers it); decline refuses it and the \
+            turn goes on, with --message telling the agent what to do instead; cancel \
+            refuses it and stops the turn. Without --request it answers the session's one \
+            open approval, and fails when there is none or several (listing their ids). \
+            Refused for terminal sessions and for a request that is no longer pending or \
+            live. Prints {session_id, request_id, decision}.
+            """)
+    @Option(name: .long, help: "Session UUID") var session: String
+    @Option(name: .customLong("request"), help: "The approval's request id (pending_request.id in get-session)")
+    var requestID: String?
+    @Option(name: .long, help: "accept, accept-for-session, decline or cancel")
+    var decision: String
+    @Option(name: .long, help: "With --decision decline: what the agent should do instead")
+    var message: String?
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(session, label: "session UUID")
+        guard Self.decisions.contains(decision) else {
+            throw ValidationError("--decision must be one of: \(Self.decisions.joined(separator: ", ")).")
+        }
+        if message != nil, decision != "decline" {
+            throw ValidationError("--message goes only with --decision decline.")
+        }
+    }
+
+    var params: [String: JSONValue] {
+        var params: [String: JSONValue] = [
+            "session_id": .string(session),
+            "decision": .string(decision),
+        ]
+        if let requestID { params["request_id"] = .string(requestID) }
+        if let message { params["message"] = .string(message) }
+        return params
+    }
+
+    public func run() throws {
+        printJSON(try rpc("approve", params: params))
+    }
+}
+
+/// Stop an SDK session's running turn.
+public struct Interrupt: ParsableCommand {
+    /// How long the CLI waits for the turn to end.
+    static let stopTimeout: TimeInterval = 20
+
+    public static let configuration = CommandConfiguration(
+        commandName: "interrupt",
+        abstract: "Stop an SDK session's running turn",
+        discussion: """
+            For a session on the SDK runtime. Asks the agent to stop its turn, then waits \
+            (polling get-session) up to 20 seconds for it to stop working, and prints \
+            "stopped". If it still runs, it says so and exits non-zero: use --force, which \
+            kills the agent's process group at once (the runner stays, and the next message \
+            starts it again). Interrupting a session with no turn running does nothing and \
+            exits 0.
+            """)
+    @Option(name: .long, help: "Session UUID") var session: String
+    @Flag(name: .long, help: "Kill the agent's process group now instead of asking it to stop")
+    var force: Bool = false
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(session, label: "session UUID")
+    }
+
+    var params: [String: JSONValue] {
+        var params: [String: JSONValue] = ["session_id": .string(session)]
+        if force { params["force"] = .bool(true) }
+        return params
+    }
+
+    public func run() throws {
+        var result = try rpc("interrupt", params: params)
+        guard result["outcome"]?.stringValue == "interrupt_requested" else {
+            printJSON(result)
+            return
+        }
+        let (stopped, last) = try Self.waitUntilStopped(
+            timeout: Self.stopTimeout, fetch: { try AgentWait.fetch(session: session) })
+        result["stopped"] = .bool(stopped)
+        result["agent_state"] = last.agentState.map { .string($0) } ?? .null
+        result["turn_state"] = last.turnState.map { .string($0) } ?? .null
+        printJSON(result)
+        if !stopped {
+            warn("the agent did not stop within \(AgentWait.formatSeconds(Self.stopTimeout))s. "
+                 + "Use crow interrupt --session \(session) --force to kill it.")
+            throw ExitCode.failure
+        }
+    }
+
+    /// Poll until the session's agent is no longer working, or `timeout`
+    /// passes. Returns whether it stopped, and the last snapshot read.
+    static func waitUntilStopped(
+        timeout: TimeInterval,
+        interval: TimeInterval = AgentWait.pollInterval,
+        now: () -> Date = Date.init,
+        sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+        fetch: () throws -> AgentWait.Snapshot
+    ) throws -> (stopped: Bool, last: AgentWait.Snapshot) {
+        let deadline = now().addingTimeInterval(timeout)
+        while true {
+            let snap = try fetch()
+            if !snap.isWorking { return (true, snap) }
+            if now() >= deadline { return (false, snap) }
+            sleep(max(0, min(interval, deadline.timeIntervalSince(now()))))
+        }
+    }
+}

@@ -46,7 +46,9 @@ public enum QuickAction: String, Sendable, Equatable {
 /// no managed terminal, the terminal surface isn't ready, or the session has no
 /// PR link, which previously surfaced as a false "dispatched" echo (#730).
 public enum QuickActionDispatchResult: Sendable, Equatable {
-    /// The prompt was pasted into the session's managed agent terminal.
+    /// The prompt was pasted into the session's managed agent terminal, or,
+    /// for an SDK session (crow#1623), handed to its runtime as a queued
+    /// message. A message the runtime then refuses is held and sent again.
     case sent
     /// The session has no managed terminal to send the prompt to.
     case noManagedTerminal
@@ -66,9 +68,20 @@ public enum QuickActionDispatchResult: Sendable, Equatable {
     /// prompt was queued instead of typed, since a shell would run it as a
     /// command. Crow delivers it once the agent is relaunched.
     case heldForAgentExited
+    /// An SDK session whose runner isn't attached (crow#1623): queued until
+    /// one is.
+    case heldForRunner
+    /// An SDK session whose agent waits on an approval or a question: queued
+    /// until it is answered.
+    case heldForRequest
 
     public var isSent: Bool { self == .sent }
-    public var isHeld: Bool { self == .heldForUsageLimit || self == .heldForAgentExited }
+    public var isHeld: Bool {
+        switch self {
+        case .heldForUsageLimit, .heldForAgentExited, .heldForRunner, .heldForRequest: true
+        default: false
+        }
+    }
 
     /// User-facing reason a manual dispatch was skipped; `nil` when actually sent.
     public var skipReason: String? {
@@ -80,6 +93,8 @@ public enum QuickActionDispatchResult: Sendable, Equatable {
         case .forbiddenOnReviewSession: return "a reviewer can't modify the branch under review — use Re-review instead"
         case .heldForUsageLimit:        return "the agent is at its usage limit; Crow will send this once the limit resets"
         case .heldForAgentExited:       return "the agent isn't running (its pane is at a shell); Crow will send this once the agent is relaunched"
+        case .heldForRunner:            return "the session's SDK runner isn't attached; Crow will send this once it is"
+        case .heldForRequest:           return "the agent is waiting on an approval or question; Crow will send this once it is answered"
         }
     }
 }

@@ -731,6 +731,20 @@ public enum CrowDaemon {
         // SessionService — its EngineContext is non-optional; with no tmux there's
         // nothing to fall back to (spawn/terminal RPCs were already disabled).
         let engineDevRoot = options.devRoot
+        // One input route per session (crow#1623). SDK sessions' open
+        // requests come from the event store's projection; with no store,
+        // `answer-question` and `approve` refuse SDK sessions. Auto-respond
+        // reaches SDK sessions through the supervisor, and a loop releases the
+        // prompts it held for them once their holds clear.
+        let agentRequests: (any AgentRuntimeRequestSource)? = agentEventStore.map {
+            AgentEventStoreRequestSource(store: $0.store)
+        }
+        await MainActor.run {
+            guard let autoRespond else { return }
+            autoRespond.delivery = .init(router: AgentInputRouter(
+                appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests))
+            autoRespond.startRuntimeReleaseLoop()
+        }
         let engineFallback: CommandRouter? = await MainActor.run { () -> CommandRouter? in
             guard let sessionService else { return nil }
             let ctx = EngineContext(
@@ -746,7 +760,8 @@ public enum CrowDaemon {
                     try? ConfigStore.saveConfig(incoming, devRoot: engineDevRoot)
                     return ConfigStore.loadConfig(devRoot: engineDevRoot)
                 },
-                agentRuntime: agentRuntimeSupervisor)
+                agentRuntime: agentRuntimeSupervisor,
+                agentRequests: agentRequests)
             return makeEngineRouter(ctx)
         }
 
