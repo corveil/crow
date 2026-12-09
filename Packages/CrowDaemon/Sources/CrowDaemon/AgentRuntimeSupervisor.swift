@@ -214,15 +214,22 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         private let lock = NSLock()
         private var infos: [UUID: AgentRunnerInfo] = [:]
         private var observer: (@Sendable (UUID) -> Void)?
-        /// The model catalogs read from runners (crow#1631), and the latest of
-        /// any session's: one `claude` offers every session the same models.
+        /// The model catalogs read from runners (crow#1631), per session, and
+        /// the latest of any session's, which the pickers show until a
+        /// session's own is read.
         private var catalogs: [UUID: AgentRuntimeCatalog] = [:]
         private var latestCatalog: AgentRuntimeCatalog?
 
         func catalog(_ id: UUID) -> AgentRuntimeCatalog? {
             lock.lock()
             defer { lock.unlock() }
-            return catalogs[id] ?? latestCatalog
+            return catalogs[id]
+        }
+
+        func latest() -> AgentRuntimeCatalog? {
+            lock.lock()
+            defer { lock.unlock() }
+            return latestCatalog
         }
 
         func setCatalog(_ id: UUID, _ catalog: AgentRuntimeCatalog) {
@@ -380,6 +387,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     func catalog(session: UUID) async throws -> AgentRuntimeCatalog {
         try await inOrder(session) { try await self.catalogNow(session) }
     }
+
+    nonisolated func latestCatalog() -> AgentRuntimeCatalog? { board.latest() }
 
     nonisolated func cachedCatalog(session: UUID) -> AgentRuntimeCatalog? {
         board.catalog(session)
@@ -1072,8 +1081,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                           message: payload["text"]?.stringValue, turnID: payload["turn_id"]?.stringValue)
             } else if payload["code"]?.stringValue == "interrupt_unresponsive" {
                 // The runner gave up on the interrupt and the close: Force
-                // stop is the way out.
-                if slot.stop != nil { slot.stop?.unresponsiveAt = now() }
+                // stop is the way out. It counts even for a Stop crowd has
+                // no record of: crowd restarted since, and the runner, which
+                // escalates on its own, resends what crowd hadn't stored.
+                if slot.stop != nil {
+                    slot.stop?.unresponsiveAt = now()
+                } else if slot.turnState == "running" {
+                    slot.stop = AgentStopState(requestedAt: now(), unresponsiveAt: now())
+                }
             } else if payload["code"]?.stringValue == "permission_mode",
                       let mode = payload["data"]?.objectValue?["permission_mode"]?.stringValue,
                       AgentRuntimePermissionMode.all.contains(mode) {

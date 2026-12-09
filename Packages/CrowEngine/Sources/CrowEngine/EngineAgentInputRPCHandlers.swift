@@ -373,15 +373,27 @@ private func interruptTurn(
                 }
             }
         }
+        // Nothing queued starts on its own after a Stop or Force stop. The
+        // hold goes on first, so a turn that ends by itself while the stop
+        // is on its way doesn't send the next message either.
+        let held = await MainActor.run { () -> Bool in
+            guard let queue, !queue.state(sessionID).paused else { return false }
+            queue.hold(sessionID: sessionID, reason: "stopped")
+            return queue.state(sessionID).paused
+        }
         let outcome: AgentInterruptOutcome
         do {
             outcome = try await router.interrupt(
                 sessionID: sessionID, force: force, origin: origin == nil ? .operatorSend : .mcp, commandID: commandID)
         } catch {
+            if held { await MainActor.run { queue?.resume(sessionID: sessionID) } }
             throw RPCError.applicationError(error.localizedDescription)
         }
-        // Nothing queued starts on its own after a Stop or Force stop.
-        if outcome != .idle { await MainActor.run { queue?.hold(sessionID: sessionID, reason: "stopped") } }
+        if outcome == .idle, held, let queue {
+            // Nothing was running: the queue is as it was.
+            await MainActor.run { queue.resume(sessionID: sessionID) }
+            await queue.pump(sessionID)
+        }
         if let origin {
             EngineMCPGuard.audit(origin, sessionID: sessionID, text: nil, outcome: outcome.rawValue, extra: extra)
         }

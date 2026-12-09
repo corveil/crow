@@ -18,7 +18,7 @@
 // the bridges with a fake.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename, isAbsolute } from 'node:path';
 import { contentText, createRuntimeTranslator, ids } from './runtime-events.mjs';
 
@@ -666,7 +666,8 @@ const base64Length = (n) => 4 * Math.ceil(n / 3);
  * or `{error}` for a malformed list.
  */
 export function attachmentContent(text, attachments, {
-  readFile = readFileSync, fileSize = (p) => statSync(p).size, budget = MESSAGE_IMAGE_BUDGET_BYTES,
+  readFile = readFileSync, fileSize = (p) => statSync(p).size, readHead = readFileHead,
+  budget = MESSAGE_IMAGE_BUDGET_BYTES,
 } = {}) {
   if (!Array.isArray(attachments)) return { error: 'attachments must be an array of file paths' };
   const files = [];
@@ -683,9 +684,11 @@ export function attachmentContent(text, attachments, {
   for (const f of files) {
     let bytes;
     try {
-      // Too big to be an image block: its path is enough, without reading it.
+      // Too big to be an image block: its path is enough, and only its
+      // first bytes are read, to say why. Anything read whole is at most
+      // the 5 MB image limit.
       if (base64Length(fileSize(f.path)) > MAX_IMAGE_BASE64_BYTES) {
-        const head = readFile(f.path).subarray(0, 16);
+        const head = readHead(f.path, 16);
         if (sniffImageType(head)) pathOnly(f, 'over_image_limit', 'is over the 5 MB image limit');
         else pathOnly(f, 'not_image', 'isn\'t a PNG, JPEG, GIF or WebP image');
         continue;
@@ -709,6 +712,17 @@ export function attachmentContent(text, attachments, {
   const list = files.length ? ['Attached files:', ...files.map((f) => `- ${f.path}`)].join('\n') : '';
   const body = typeof text === 'string' ? text.replace(/\s+$/, '') : '';
   return { text: body && list ? `${body}\n\n${list}` : body || list, images, notes };
+}
+
+// The first `n` bytes of a file, without reading the rest.
+function readFileHead(path, n) {
+  const fd = openSync(path, 'r');
+  try {
+    const buf = Buffer.alloc(n);
+    return buf.subarray(0, readSync(fd, buf, 0, n, 0));
+  } finally {
+    closeSync(fd);
+  }
 }
 
 // --- Models (crow#1631) ---

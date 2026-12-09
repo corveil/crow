@@ -322,22 +322,21 @@ function agentComposerRenderQueue(state, s) {
   if (!box) return;
   const q = s.agent_queue || null;
   const entries = (q && Array.isArray(q.entries)) ? q.entries : [];
-  const paused = !!(q && q.paused);
+  // An empty queue shows nothing, paused or not: there's nothing to send.
+  const paused = !!(q && q.paused) && entries.length > 0;
   const sig = JSON.stringify([paused, entries.map((e) => [e.id, e.text, e.attachments])]);
   if (state.sigs.queue === sig) return;
   state.sigs.queue = sig;
   box.textContent = '';
-  box.hidden = !entries.length && !paused;
+  box.hidden = !entries.length;
   if (box.hidden) return;
   if (paused) {
     const head = el('div', 'agent-queue-paused');
     head.appendChild(el('span', 'agent-queue-paused-label', 'Queue paused'));
-    if (entries.length) {
-      const next = el('button', 'agent-queue-btn agent-queue-send-next', 'Send next');
-      next.type = 'button';
-      next.onclick = () => agentComposerQueueAction('queue-send-now', null);
-      head.appendChild(next);
-    }
+    const next = el('button', 'agent-queue-btn agent-queue-send-next', 'Send next');
+    next.type = 'button';
+    next.onclick = () => agentComposerQueueAction('queue-send-now', null);
+    head.appendChild(next);
     box.appendChild(head);
   }
   entries.forEach((entry, i) => {
@@ -920,7 +919,10 @@ async function agentComposerSetOption(change) {
       });
       const mode = (held.options.permission_modes || []).find((m) => m.value === held.options.permission_mode);
       if (mode) held.options.permission_mode_label = mode.label;
-      held.optionsNote = result.applied === 'after_turn' ? 'Applies when this turn ends.' : null;
+      // Saved without checking (the session's Claude Code isn't running):
+      // say so, else when it applies.
+      held.optionsNote = result.warning ? String(result.warning)
+        : result.applied === 'after_turn' ? 'Applies when this turn ends.' : null;
     }
   } catch (e) {
     agentComposerError('Couldn’t change the options: ' + ((e && e.message) || String(e)));

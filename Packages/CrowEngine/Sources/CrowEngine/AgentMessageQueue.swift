@@ -144,6 +144,12 @@ public final class AgentMessageQueue {
         var queue = appState.sessions[idx].agentQueue ?? .empty
         let before = queue
         body(&queue)
+        // An empty queue has nothing to hold: a Stop with nothing queued, or
+        // a held queue whose last entry went, leaves no "Queue paused".
+        if queue.entries.isEmpty {
+            queue.paused = false
+            queue.pauseReason = nil
+        }
         guard queue != before else { return }
         let stored: AgentMessageQueueState? = queue.isEmpty ? nil : queue
         appState.sessions[idx].agentQueue = stored
@@ -187,11 +193,14 @@ public final class AgentMessageQueue {
     }
 
     /// Take an entry out: "Remove from queue", and "Edit in the composer",
-    /// which puts its text back. Nil when it isn't queued (a repeat).
+    /// which puts its text back. Nil when it isn't queued (a repeat). An
+    /// entry being sent can't be taken back: it is refused, so its text
+    /// doesn't land both in the composer and with the agent.
     @discardableResult
     public func remove(sessionID: UUID, id: UUID) throws -> AgentQueuedMessage? {
         _ = try sdkSession(sessionID)
         guard let entry = state(sessionID).entries.first(where: { $0.id == id }) else { return nil }
+        guard !inFlight.contains(id) else { throw AgentInputError.noRoute(Self.beingSent) }
         mutate(sessionID) { $0.entries.removeAll { $0.id == id } }
         return entry
     }
@@ -213,8 +222,11 @@ public final class AgentMessageQueue {
         return .sent(entry, mode: mode)
     }
 
+    /// Why `remove` refuses an entry that is on its way.
+    public nonisolated static let beingSent = "This message is being sent now, so it can't be taken out of the queue."
+
     /// Stop or Force stop: nothing in the queue starts on its own until the
-    /// operator sends.
+    /// operator sends. An empty queue isn't held.
     public func hold(sessionID: UUID, reason: String) {
         guard router.isRuntimeSession(sessionID) else { return }
         mutate(sessionID) {
@@ -240,9 +252,9 @@ public final class AgentMessageQueue {
         case "completed":
             await pump(sessionID)
         case "interrupted":
-            hold(sessionID: sessionID, reason: "stopped")
+            hold(sessionID: sessionID, reason: "stopped")  // a no-op when empty
         default:
-            if !state(sessionID).entries.isEmpty { hold(sessionID: sessionID, reason: "failed") }
+            hold(sessionID: sessionID, reason: "failed")
         }
     }
 

@@ -100,15 +100,13 @@ public struct GetAgentOptions: ParsableCommand {
         discussion: """
             Also lists what it can change to: "models" (each with its effort levels and \
             whether it has Auto mode), "effort_levels" for the current model, and \
-            "permission_modes". Every session's Claude Code offers the same models, so the \
-            list read last serves ("catalog": "cached"). With none read yet, or with \
-            --refresh, it is read from the session's running Claude Code ("live"), which \
-            starts it if it isn't running but sends nothing to the model. With neither the \
-            list is empty ("none"). "context_window" is the current model's window in tokens.
+            "permission_modes". The models are the ones this session's Claude Code offers \
+            ("catalog": "live"), read from its runner, which starts Claude Code if it isn't \
+            running but sends nothing to the model. Until this session's list is known, \
+            another session's is shown ("cached"); with neither the list is empty ("none"). \
+            "context_window" is the current model's window in tokens.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
-    @Flag(name: .long, help: "Read the models from the session's Claude Code again")
-    var refresh: Bool = false
 
     public init() {}
 
@@ -117,9 +115,7 @@ public struct GetAgentOptions: ParsableCommand {
     }
 
     public func run() throws {
-        var params: [String: JSONValue] = ["session_id": .string(session)]
-        if refresh { params["refresh"] = .bool(true) }
-        printJSON(try rpc("get-agent-options", params: params))
+        printJSON(try rpc("get-agent-options", params: ["session_id": .string(session)]))
     }
 }
 
@@ -135,9 +131,12 @@ public struct SetAgentOptions: ParsableCommand {
             runner uses it. The running agent gets it now when no turn runs ("applied": \
             "now"), or when the running turn ends ("after_turn"); with no runner it applies \
             at the next start ("next_start"). --permission-mode is default (Supervised), \
-            acceptEdits (Auto-accept edits) or auto (Auto, on models that have it). An \
-            effort level the model doesn't support, or Auto on a model without it, is \
-            refused. "permission_mode" in the output is the mode Claude Code reports.
+            acceptEdits (Auto-accept edits) or auto (Auto, on models that have it). A model \
+            this session's Claude Code doesn't offer, an effort level the model doesn't \
+            support, or Auto on a model without it, is refused. When that list isn't known \
+            (the session's Claude Code isn't running and hasn't reported it), the change is \
+            saved unchecked: "checked" is false and "warning" says so. "permission_mode" in \
+            the output is the mode Claude Code reports.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Option(name: .long, help: "Model id (get-agent-options lists them)") var model: String?

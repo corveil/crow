@@ -16,7 +16,8 @@ const { loadClientSource, WEB } = require('./load-client');
 //     makes Send queue; idle, Send starts a turn; every send has a command id;
 //   - the queue from `agent_queue`: "Queued message N of M, not sent", Send
 //     now, Edit in the composer (text and files back), Remove from queue,
-//     "Queue paused" with Send next;
+//     "Queue paused" with Send next, nothing for an empty paused queue, and
+//     none of it in a subagent's thread;
 //   - pickers: the effort list follows the model, Auto hides for a model
 //     without it, a change goes through set-agent-options, the options button
 //     opens the sheet;
@@ -376,6 +377,29 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     await settle();
     const sendNext = T.called('queue-send-now')[1].params;
     check('Send next sends the head (no id)', sendNext.id === undefined && UUID.test(sendNext.command_id));
+    T.row().agent_queue = { paused: true, pause_reason: 'stopped', entries: [] };
+    T.agentComposerRender();
+    check('a paused queue with nothing in it shows nothing', T.$('agent-queue').hidden
+      && !T.doc.querySelector('.agent-queue-paused'));
+
+    // A subagent's thread (crow#1629) has no composer: the queue is hidden
+    // there, so Edit in the composer can't put text into a hidden box.
+    T.row().agent_queue = { paused: false, pause_reason: null, entries: [{ id: 'q9', position: 1, text: 'later', attachments: [], queued_at: at(4) }] };
+    T.agentComposerRender();
+    const view = T.$('agent-view');
+    const shown = (id) => T.window.getComputedStyle(T.$(id)).display !== 'none';
+    check('in the main thread the queue shows', shown('agent-queue'));
+    view.classList.add('thread-open');
+    check('in a subagent\'s thread the queue is hidden', !shown('agent-queue'));
+    // The others, shown as they would be (not [hidden]): hidden in a thread
+    // only.
+    const others = ['agent-stop-banner', 'agent-attachments', 'agent-pickers'];
+    const was = others.map((id) => T.$(id).hidden);
+    others.forEach((id) => { T.$(id).hidden = false; });
+    check('and so are the stop banner, the tray and the pickers', others.every((id) => !shown(id)));
+    view.classList.remove('thread-open');
+    check('which show in the main thread', others.every((id) => shown(id)));
+    others.forEach((id, i) => { T.$(id).hidden = was[i]; });
   }
 
   // -------------------------------------------------------------------------
@@ -427,6 +451,14 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     T.$('agent-model').dispatchEvent(new T.window.Event('change'));
     await settle();
     eq('back on a model with Auto, Auto is offered again', values('agent-mode'), ['default', 'acceptEdits', 'auto']);
+    const unchecked = 'Saved without checking: this session\'s Claude Code isn\'t running, so the models, effort levels and modes it offers aren\'t known yet.';
+    const plain = T.server['set-agent-options'];
+    T.server['set-agent-options'] = (p) => Object.assign(plain(p), { checked: false, warning: unchecked });
+    T.$('agent-effort').value = 'low';
+    T.$('agent-effort').dispatchEvent(new T.window.Event('change'));
+    await settle();
+    check('a change saved unchecked says so', (T.$('agent-pickers').textContent || '').includes(unchecked));
+    T.server['set-agent-options'] = plain;
     check('and its effort levels', values('agent-effort').includes('max'));
 
     const optionsBtn = T.$('agent-options');

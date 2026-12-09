@@ -5,6 +5,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   CANCEL_MESSAGE, DECLINE_MESSAGE, HOOK_EVENTS, INTERRUPT_TIMEOUT_MS, MAX_IMAGE_BASE64_BYTES, attachmentContent,
   createCanonicalBridge, modelCatalog, parseMessageContent, permissionResultFromDecision, sessionFlagProblem,
@@ -536,8 +539,33 @@ function memFiles(map, extra = {}) {
     if (!(p in map)) { const e = new Error('no such file'); e.code = 'ENOENT'; throw e; }
     return Buffer.from(map[p]);
   };
-  return { readFile: bytes, fileSize: (p) => bytes(p).length, ...extra };
+  // The files read whole, to check a big one is only sniffed.
+  const whole = [];
+  return {
+    readFile: (p) => { whole.push(p); return bytes(p); },
+    fileSize: (p) => bytes(p).length,
+    readHead: (p, n) => bytes(p).subarray(0, n),
+    whole,
+    ...extra,
+  };
 }
+
+test('an over-limit file on disk is sniffed from its first bytes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'crow-1631-'));
+  try {
+    const big = join(dir, 'big.png');
+    const tooBig = Buffer.alloc(Math.floor(MAX_IMAGE_BASE64_BYTES * 3 / 4) + 3);
+    Buffer.from(PNG).copy(tooBig);
+    writeFileSync(big, tooBig);
+    const small = join(dir, 'small.png');
+    writeFileSync(small, Buffer.from([...PNG, 0, 0]));
+    const out = attachmentContent('', [big, small]);
+    assert.deepEqual(out.notes.map((n) => n.reason), ['over_image_limit']);
+    assert.deepEqual(out.images.map((i) => i.name), ['small.png']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('image types are sniffed from the bytes, never the name', () => {
   assert.equal(sniffImageType(Buffer.from([...PNG, 0])), 'image/png');
@@ -594,6 +622,7 @@ test('images over the message budget, or the 5 MB image limit, and unreadable fi
     ['2.png', 'over_budget'], ['big.png', 'over_image_limit'], ['gone.gif', 'unreadable'],
   ]);
   assert.match(out.notes[0].text, /would take this message's images over/);
+  assert.equal(files.whole.includes('/a/big.png'), false, 'an over-limit file is sniffed, not read whole');
   assert.equal(out.text, 'look\n\nAttached files:\n- /a/1.png\n- /a/2.png\n- /a/big.png\n- /a/gone.gif');
   // Text alone, or files alone.
   assert.equal(attachmentContent('', ['/a/1.png'], files).text, 'Attached files:\n- /a/1.png');

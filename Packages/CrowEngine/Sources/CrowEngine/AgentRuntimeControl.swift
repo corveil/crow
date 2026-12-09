@@ -506,9 +506,14 @@ public protocol AgentRuntimeControl: AnyObject, Sendable {
     /// runner once and kept. It starts Claude Code when none runs; nothing
     /// goes to the model.
     func catalog(session: UUID) async throws -> AgentRuntimeCatalog
-    /// The catalog last read for any session, without asking a runner: one
-    /// `claude` offers every session the same models.
+    /// The catalog this session's runner reported, without asking it again.
+    /// Nil until one has. Only this list may refuse an option.
     func cachedCatalog(session: UUID) -> AgentRuntimeCatalog?
+    /// The catalog any session's runner reported last: what the pickers
+    /// show until this session's own is known. Never used to refuse an
+    /// option, since another workspace's Claude Code (another account or
+    /// gateway) may offer other models.
+    func latestCatalog() -> AgentRuntimeCatalog?
     /// Stop the runner. When it returns, no process holds the conversation's
     /// transcript, so the session can resume it elsewhere.
     func stop(session: UUID, reason: String) async throws
@@ -522,4 +527,7 @@ extension AgentRuntimeControl {
     public func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
         try await send(session: session, content: content, attachments: [], commandID: commandID, mode: mode)
     }
+
+    /// No other session's catalog to show.
+    public func latestCatalog() -> AgentRuntimeCatalog? { nil }
 }

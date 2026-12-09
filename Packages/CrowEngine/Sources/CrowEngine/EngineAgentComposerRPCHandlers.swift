@@ -74,18 +74,16 @@ func makeEngineAgentComposerHandlers(
                 try sdkSessionForComposer(sessionID, appState: appState, verb: "agent options")
             }
             let info = runtime?.runnerInfo(session: sessionID) ?? .stopped
-            // One `claude` offers every session the same models, so the list
-            // read last serves; only with none yet (or `refresh`) is it read
-            // from the session's runner, which starts Claude Code if it isn't
-            // running (nothing goes to the model).
+            // This session's own list ("live"), read from its runner when it
+            // runs; else the list another session's runner reported last
+            // ("cached"), to show until this one's is known.
             var source = "none"
-            var catalog = runtime?.cachedCatalog(session: sessionID)
-            if catalog != nil { source = "cached" }
-            if let runtime, info.state == .running, info.connected,
-               catalog == nil || params["refresh"]?.boolValue == true,
-               let live = try? await runtime.catalog(session: sessionID) {
-                catalog = live
+            var catalog = await sessionAgentCatalog(sessionID, runtime: runtime)
+            if catalog != nil {
                 source = "live"
+            } else if let shared = runtime?.latestCatalog() {
+                catalog = shared
+                source = "cached"
             }
             let coderAuto = await MainActor.run { appState.coderViewAutoPermissionMode }
             return agentOptionsJSON(
@@ -100,8 +98,12 @@ func makeEngineAgentComposerHandlers(
             let session = try await MainActor.run {
                 try sdkSessionForComposer(sessionID, appState: appState, verb: "agent options")
             }
-            // Checked against the models Claude Code offers, once known.
-            let catalog = runtime?.cachedCatalog(session: sessionID)
+            // Checked against the models this session's Claude Code offers,
+            // read from its runner when it runs. Another session's list never
+            // refuses: its Claude Code may offer other models.
+            let catalog = await sessionAgentCatalog(sessionID, runtime: runtime)
+            let unchecked = catalog == nil
+                && (change.model != nil || change.effort != nil || change.permissionMode == "auto")
             let model = change.model ?? session.agentModel ?? catalog?.model
             if let id = change.model, let catalog, !catalog.models.isEmpty, catalog.model(id) == nil {
                 throw RPCError.invalidParams(
@@ -123,16 +125,34 @@ func makeEngineAgentComposerHandlers(
                 await MainActor.run { persistAgentOptions(sessionID, change, appState: appState, store: store) }
             }
             let updated = await MainActor.run { appState.sessions.first { $0.id == sessionID } } ?? session
-            return [
+            var out: [String: JSONValue] = [
                 "session_id": .string(sessionID.uuidString),
                 "model": updated.agentModel.map { .string($0) } ?? .null,
                 "effort": updated.agentEffort.map { .string($0) } ?? .null,
                 "permission_mode": (receipt.permissionMode ?? updated.agentPermissionMode).map { .string($0) } ?? .null,
                 "applied": .string(receipt.applied.rawValue),
+                "checked": .bool(!unchecked),
             ]
+            if unchecked { out["warning"] = .string(agentOptionsUncheckedWarning) }
+            return out
         },
     ]
     return handlers
+}
+
+/// What `set-agent-options` says when it couldn't check a change.
+let agentOptionsUncheckedWarning =
+    "Saved without checking: this session's Claude Code isn't running, so the models, effort levels and modes it offers aren't known yet."
+
+/// The models this session's own Claude Code offers: the list its runner
+/// reported, else read from the runner when it runs (which starts Claude
+/// Code if it isn't running; nothing goes to the model). Nil when neither.
+private func sessionAgentCatalog(_ sessionID: UUID, runtime: (any AgentRuntimeControl)?) async -> AgentRuntimeCatalog? {
+    guard let runtime else { return nil }
+    if let own = runtime.cachedCatalog(session: sessionID) { return own }
+    let info = runtime.runnerInfo(session: sessionID)
+    guard info.state == .running, info.connected else { return nil }
+    return try? await runtime.catalog(session: sessionID)
 }
 
 // MARK: - Parsing

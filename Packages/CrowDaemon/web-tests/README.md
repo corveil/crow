@@ -449,10 +449,11 @@ queue, and a pending request makes a plain click queue; every send has its own
 command id; a queued send shows in the queue at once. The queue from
 `agent_queue`: "Queued message N of M, not sent", Send now (by id), Edit in the
 composer (text and files back), Remove from queue, "Queue paused" with Send
-next (no id). Pickers from `get-agent-options`: models by display name, the
+next (no id), and nothing shown for an empty paused queue. Pickers from `get-agent-options`: models by display name, the
 effort list following the model and hiding when it has none, Auto hiding for a
 model without it and coming back, changes through `set-agent-options` with a
-command id, "Applies when this turn ends.", the options button opening the
+command id, "Applies when this turn ends.", a change saved unchecked saying
+so, the options button opening the
 sheet, and a reported mode outside the list shown as chosen. Images: a pasted
 image uploads over `/artifacts/<session>` (never `/rpc`), shows as a thumbnail
 with a remove button, rides Send by name even with no text, and the user bubble
@@ -463,8 +464,9 @@ after a reload. With `agent-requests.js` (crow#1630): a live approval owns
 Send (its label, no steer tooltip, shown with an empty box, Stop beside it), an
 attachment refuses decline feedback through `agentComposerAttachments`,
 ⌘-click declines too, and Send steers again once it is answered. In a
-subagent's thread (crow#1629) a dropped file is ignored, and the stylesheet
-hides the queue, the stop banner, the tray and the pickers there. The phone
+subagent's thread (crow#1629) a dropped file is ignored, and the queue, the
+stop banner, the tray and the pickers are hidden there (computed styles, shown
+again in the main thread). The phone
 rules (44 px Stop and Force stop, the pickers' bottom sheet, the ring-only
 meter, 16 px text) are checked in the stylesheet, and `agent-composer.js` calls
 none of `chat.js`'s functions.

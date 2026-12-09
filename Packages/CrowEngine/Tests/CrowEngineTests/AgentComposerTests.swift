@@ -133,6 +133,58 @@ struct AgentComposerTests {
         #expect(f.queue.state(f.sdk.id).pauseReason == "failed")
     }
 
+    @Test("A Stop with nothing queued holds nothing: no \"Queue paused\", and a later queued message goes at once")
+    func stopWithEmptyQueue() async throws {
+        let f = try Self.fixture()
+        f.runtime.attach(f.sdk.id, turn: "running")
+        f.queue.hold(sessionID: f.sdk.id, reason: "stopped")
+        await f.queue.turnEnded(sessionID: f.sdk.id, status: "interrupted")
+        #expect(!f.queue.state(f.sdk.id).paused)
+        #expect(f.appState.sessions.first { $0.id == f.sdk.id }?.agentQueue == nil, "nothing stored")
+        f.runtime.attach(f.sdk.id, turn: "interrupted")
+        try await f.queue.enqueue(sessionID: f.sdk.id, text: "after the stop", id: Self.id(1))
+        #expect(f.runtime.sent.map(\.text) == ["after the stop"])
+    }
+
+    @Test("A held queue whose last entry is removed is no longer paused")
+    func heldQueueEmptied() async throws {
+        let f = try Self.fixture()
+        f.runtime.attach(f.sdk.id, turn: "running")
+        try await f.queue.enqueue(sessionID: f.sdk.id, text: "a", id: Self.id(1))
+        await f.queue.turnEnded(sessionID: f.sdk.id, status: "interrupted")
+        #expect(f.queue.state(f.sdk.id).paused)
+        try f.queue.remove(sessionID: f.sdk.id, id: Self.id(1))
+        #expect(!f.queue.state(f.sdk.id).paused)
+        #expect(f.queue.state(f.sdk.id).pauseReason == nil)
+        #expect(f.base.appState.sessions.first { $0.id == f.sdk.id }?.agentQueue == nil)
+    }
+
+    @Test("An entry being sent can't be removed (Edit in the composer would send it and put it back)")
+    func removeWhileSending() async throws {
+        let f = try Self.fixture()
+        f.runtime.attach(f.sdk.id, turn: "running")
+        try await f.queue.enqueue(sessionID: f.sdk.id, text: "on its way", id: Self.id(1))
+        let queue = f.queue
+        let session = f.sdk.id
+        let refusal = Refusal()
+        f.runtime.onSend = { _ in
+            await MainActor.run {
+                do { _ = try queue.remove(sessionID: session, id: Self.id(1)) } catch { refusal.set(error.localizedDescription) }
+            }
+        }
+        _ = try await f.queue.sendNow(sessionID: f.sdk.id, id: Self.id(1))
+        #expect(refusal.value == AgentMessageQueue.beingSent)
+        #expect(f.runtime.sent.map(\.text) == ["on its way"], "sent once")
+        #expect(f.queue.state(f.sdk.id).entries.isEmpty, "and out of the queue")
+    }
+
+    final class Refusal: @unchecked Sendable {
+        private let lock = NSLock()
+        private var text: String?
+        func set(_ value: String) { lock.withLock { text = value } }
+        var value: String? { lock.withLock { text } }
+    }
+
     @Test("Nothing goes while a request is open, the runner is detached, or a usage limit is in force")
     func pumpHolds() async throws {
         let f = try Self.fixture()
@@ -385,6 +437,43 @@ struct AgentComposerRPCTests {
         await expectError(f, "send", ["text": .string("x"), "command_id": .string("nope")], containing: "command_id")
     }
 
+    @Test("A turn that ends by itself while the Stop is on its way doesn't send the next message")
+    func stopRacesCompletedTurn() async throws {
+        let f = try Self.fixture()
+        f.runtime.attach(f.sdk.id, turn: "running")
+        _ = try await call(f, "send", ["text": .string("a"), "mode": .string("queue"), "command_id": .string(Self.id1)])
+        _ = try await call(f, "send", ["text": .string("b"), "mode": .string("queue"), "command_id": .string(Self.id2)])
+        let queue = f.base.queue
+        let runtime = f.runtime
+        f.runtime.onInterrupt = { session in
+            // The turn completes before the runner gets the interrupt.
+            runtime.attach(session, turn: "completed")
+            await queue.turnEnded(sessionID: session, status: "completed")
+        }
+        let stop = try await call(f, "interrupt", ["command_id": .string("6F1D3C2A-9B8E-4C7D-A6F5-E4D3C2B1A098")])
+        #expect(stop["outcome"] == .string("interrupt_requested"))
+        #expect(f.runtime.sent.isEmpty, "nothing started after the Stop")
+        let list = try await call(f, "queue-list")
+        #expect(list["paused"] == .bool(true))
+        #expect(list["entries"]?.arrayValue?.count == 2)
+    }
+
+    @Test("A Stop with nothing running or nothing queued leaves the queue as it was")
+    func stopLeavesNoEmptyPause() async throws {
+        let f = try Self.fixture()
+        f.runtime.attach(f.sdk.id, turn: "running")
+        _ = try await call(f, "interrupt", [:])
+        #expect(try await call(f, "queue-list")["paused"] == .bool(false), "nothing queued: nothing paused")
+        #expect(f.base.appState.sessions.first { $0.id == f.sdk.id }?.agentQueue == nil)
+
+        // Idle: the Stop finds nothing to stop, and the queue is untouched.
+        f.runtime.attach(f.sdk.id, turn: "idle")
+        let idle = try await call(f, "interrupt", [:])
+        #expect(idle["outcome"] == .string("idle"))
+        _ = try await call(f, "send", ["text": .string("now"), "mode": .string("queue"), "command_id": .string(Self.id1)])
+        #expect(f.runtime.sent.map(\.text) == ["now"], "goes at once")
+    }
+
     @Test("interrupt holds the queue and passes its command id; queue-send-now lifts the hold")
     func interruptHolds() async throws {
         let f = try Self.fixture()
@@ -449,7 +538,38 @@ struct AgentComposerRPCTests {
         #expect(f.runtime.options == [AgentRuntimeOptionsChange(permissionMode: "acceptEdits", model: "opus", effort: "max")])
         #expect(result["applied"] == .string("after_turn"))
         #expect(result["permission_mode"] == .string("acceptEdits"))
-        #expect(Set(result.keys) == ["session_id", "model", "effort", "permission_mode", "applied"])
+        #expect(result["checked"] == .bool(true))
+        #expect(Set(result.keys) == ["session_id", "model", "effort", "permission_mode", "applied", "checked"])
+    }
+
+    @Test("set-agent-options checks only against this session's own list; with none it saves and says so")
+    func setOptionsUnchecked() async throws {
+        let f = try Self.fixture()
+        // After a crowd restart: no list read for this session, and its runner
+        // isn't up. Another session's list is shown, never used to refuse.
+        f.runtime.latestCatalogValue = AgentComposerTests.catalog
+        let saved = try await call(f, "set-agent-options", ["model": .string("sonnet-x"), "effort": .string("max")])
+        #expect(saved["checked"] == .bool(false))
+        #expect(saved["warning"] == .string(agentOptionsUncheckedWarning))
+        #expect(saved["applied"] == .string("now"))
+        // A mode other than Auto needs no list.
+        let mode = try await call(f, "set-agent-options", ["permission_mode": .string("acceptEdits")])
+        #expect(mode["checked"] == .bool(true))
+        #expect(mode["warning"] == nil)
+        // Auto depends on the model: unchecked too.
+        #expect(try await call(f, "set-agent-options", ["permission_mode": .string("auto")])["checked"] == .bool(false))
+
+        // The runner is up: its list is read, and checks the change.
+        f.runtime.catalogValue = AgentComposerTests.catalog
+        f.runtime.attach(f.sdk.id, turn: "idle")
+        await expectError(f, "set-agent-options", ["model": .string("typo")], containing: "Unknown model typo")
+        await expectError(f, "set-agent-options", ["model": .string("haiku"), "effort": .string("max")],
+                          containing: "takes no effort level")
+        #expect(try await call(f, "set-agent-options", ["model": .string("opus")])["checked"] == .bool(true))
+        // Read once: kept as this session's own after the runner goes.
+        f.runtime.catalogValue = nil
+        f.runtime.attach(f.sdk.id, turn: "idle")
+        await expectError(f, "set-agent-options", ["model": .string("typo")], containing: "Unknown model typo")
     }
 
     @Test("get-agent-options: the effort list follows the model, and Auto shows only for a model that has it")
@@ -458,11 +578,15 @@ struct AgentComposerRPCTests {
         f.runtime.catalogValue = AgentComposerTests.catalog
         f.runtime.attach(f.sdk.id, turn: "idle")
         var opus = try await call(f, "get-agent-options")
-        #expect(opus["catalog"] == .string("cached"), "the list read last serves")
-        #expect(try await call(f, "get-agent-options", ["refresh": .bool(true)])["catalog"] == .string("live"))
+        #expect(opus["catalog"] == .string("live"), "this session's own list, read from its runner")
+        // No list of its own, and none to read: another session's is shown.
+        f.runtime.forgetCatalogs()
         f.runtime.catalogValue = nil
         #expect(try await call(f, "get-agent-options")["catalog"] == .string("none"))
         #expect(try await call(f, "get-agent-options")["models"] == .array([]))
+        f.runtime.latestCatalogValue = AgentComposerTests.catalog
+        #expect(try await call(f, "get-agent-options")["catalog"] == .string("cached"))
+        f.runtime.latestCatalogValue = nil
         f.runtime.catalogValue = AgentComposerTests.catalog
         #expect(opus["model"] == .string("opus"))
         #expect(opus["model_display_name"] == .string("Opus"))

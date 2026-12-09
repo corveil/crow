@@ -1522,6 +1522,21 @@ struct AgentRuntimeSupervisorTests {
         #expect(stop()?.phase(at: clock.now) == .unresponsive)
         #expect(supervisor.runnerInfo(session: session.id).json.objectValue?["stop"]?.objectValue?["phase"]
             == .string("unresponsive"))
+
+        // A Stop crowd has no record of (it restarted since): the runner's
+        // report still brings up Force stop while the turn runs.
+        runner.emit(f.event("turn.completed", ["turn_id": .string("turn:claude:b"), "status": .string("interrupted")]))
+        #expect(await Self.eventually { stop() == nil })
+        runner.emit(f.event("notice", [
+            "level": .string("warning"), "code": .string("interrupt_unresponsive"), "text": .string("late"),
+        ]))
+        runner.emit(f.event("turn.started", ["turn_id": .string("turn:claude:c")]))
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).turnState == "running" })
+        #expect(stop() == nil, "with no turn running, a stale report is ignored")
+        runner.emit(f.event("notice", [
+            "level": .string("warning"), "code": .string("interrupt_unresponsive"), "text": .string("after a restart"),
+        ]))
+        #expect(await Self.eventually { stop()?.phase(at: clock.now) == .unresponsive })
     }
 
     final class TurnStateBox: @unchecked Sendable {
@@ -1599,7 +1614,7 @@ struct AgentRuntimeSupervisorTests {
         #expect(await Self.eventually { f.sessions.read { $0.modes[session.id] } == "auto" })
     }
 
-    @Test("the model catalog is read from the runner once and offered to every session (crow#1631)")
+    @Test("the model catalog is read from the runner once; other sessions may show it, not check against it (crow#1631)")
     func catalogFromRunner() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
@@ -1631,7 +1646,9 @@ struct AgentRuntimeSupervisorTests {
         #expect(catalog.permissionMode == "plan")
         _ = try await supervisor.catalog(session: session.id)
         #expect(runner.frames("options").count == 1, "read once per runner")
-        #expect(supervisor.cachedCatalog(session: other.id) == catalog, "one claude offers every session the same models")
+        #expect(supervisor.cachedCatalog(session: session.id) == catalog)
+        #expect(supervisor.cachedCatalog(session: other.id) == nil, "another workspace's Claude Code may offer other models")
+        #expect(supervisor.latestCatalog() == catalog, "what other sessions show until theirs is read")
     }
 
     @Test("context use and the model come from the runner's events; a message's attachments ride its frame (crow#1631)")

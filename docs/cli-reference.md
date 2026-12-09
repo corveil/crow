@@ -1958,11 +1958,11 @@ crow interrupt --session <uuid>
 | `--session`  | yes      | Session UUID |
 | `--force`    | no       | Kill the agent instead of asking it to stop |
 
-A Stop or a Force stop also pauses the session's message queue: nothing queued starts on its own until you send a message or run [`crow queue send-now`](#crow-queue-send-now). While a stop is in progress, `agent_runner.stop` in `get-session` shows its `phase`: `stopping`, `closing` (the interrupt got no answer in 10 s and the runner is closing the query), `unresponsive` (nothing ended the turn 20 s after the Stop: use `--force`) or `force_stopping`. It is null again once the turn ends.
+A Stop or a Force stop also pauses the session's message queue when it has messages: nothing queued starts on its own until you send a message or run [`crow queue send-now`](#crow-queue-send-now). The pause goes on before the stop is sent, so a turn that ends by itself meanwhile doesn't start the next message either; with nothing running (`idle`) the queue is left as it was. An empty queue is never paused. While a stop is in progress, `agent_runner.stop` in `get-session` shows its `phase`: `stopping`, `closing` (the interrupt got no answer in 10 s and the runner is closing the query), `unresponsive` (nothing ended the turn 20 s after the Stop: use `--force`) or `force_stopping`. It is null again once the turn ends.
 
 ### `crow queue list`
 
-List the messages queued for an SDK session's next turns (crow#1631), in the order they go. crowd holds the queue, so every browser and the CLI see the same one, and a reload keeps it. When a turn ends normally crowd sends the first message as the next turn. After a Stop, a Force stop or a failed turn the queue is paused and nothing starts on its own.
+List the messages queued for an SDK session's next turns (crow#1631), in the order they go. crowd holds the queue, so every browser and the CLI see the same one, and a reload keeps it. When a turn ends normally crowd sends the first message as the next turn. After a Stop, a Force stop or a failed turn a queue with messages is paused and nothing starts on its own; removing its last message lifts the pause.
 
 ```bash
 crow queue list --session <uuid>
@@ -1984,7 +1984,7 @@ crow queue remove --session <uuid> --id <id>
 # → {"entries": [], "entry": {"attachments": [], "id": "<id>", "text": "Then run the tests."}, "pause_reason": null, "paused": false, "removed": true, "session_id": "<uuid>"}
 ```
 
-Removing a message that is no longer queued (sent or removed already) prints `"removed": false` and exits 0.
+Removing a message that is no longer queued (sent or removed already) prints `"removed": false` and exits 0. A message that is being sent at that moment can't be taken back, and is refused.
 
 | Arg / Flag   | Required | Description |
 | ------------ | -------- | ----------- |
@@ -2017,12 +2017,11 @@ crow get-agent-options --session <uuid>
 # → {"catalog": "live", "context_window": 1000000, "effort": "high", "effort_levels": ["low", "medium", "high", "max"], "model": "opus", "model_display_name": "Opus", "models": [...], "permission_mode": "default", "permission_mode_label": "Supervised", "permission_modes": [{"description": "Ask before commands and file changes.", "label": "Supervised", "value": "default"}, ...], "session_id": "<uuid>"}
 ```
 
-`models` lists what Claude Code offers, each with its `supported_effort_levels` and `supports_auto_mode`. Every session's Claude Code offers the same models, so the list read last serves (`catalog: "cached"`). With none read yet, or with `--refresh`, it is read from the session's runner (`live`), which starts Claude Code if it isn't running but sends nothing to the model. With neither it is empty (`none`). `effort_levels` are the current model's; empty when it takes none. `permission_modes` offers `default` (Supervised), `acceptEdits` (Auto-accept edits) and, on a model that has it, `auto` (Auto). `context_window` is the current model's window in tokens. A null `model` or `effort` means Claude Code's default.
+`models` lists what this session's Claude Code offers, each with its `supported_effort_levels` and `supports_auto_mode` (`catalog: "live"`). It is read once from the session's runner, which starts Claude Code if it isn't running but sends nothing to the model. Until this session's list is known (its runner isn't up), the list another session's Claude Code reported last is shown (`cached`): a workspace on another account or gateway may offer other models, so it is never used to refuse a change. With neither it is empty (`none`). `effort_levels` are the current model's; empty when it takes none. `permission_modes` offers `default` (Supervised), `acceptEdits` (Auto-accept edits) and, on a model that has it, `auto` (Auto). `context_window` is the current model's window in tokens. A null `model` or `effort` means Claude Code's default.
 
 | Arg / Flag   | Required | Description |
 | ------------ | -------- | ----------- |
 | `--session`  | yes      | Session UUID |
-| `--refresh`  | no       | Read the models from the session's Claude Code again |
 
 ### `crow set-agent-options`
 
@@ -2031,10 +2030,10 @@ Change an SDK session's model, effort or permission mode. The session keeps the 
 ```bash
 crow set-agent-options --session <uuid> --model opus --effort high
 crow set-agent-options --session <uuid> --permission-mode acceptEdits
-# → {"applied": "now", "effort": "high", "model": "opus", "permission_mode": "acceptEdits", "session_id": "<uuid>"}
+# → {"applied": "now", "checked": true, "effort": "high", "model": "opus", "permission_mode": "acceptEdits", "session_id": "<uuid>"}
 ```
 
-The running agent gets the change now when no turn runs (`applied: now`), or when the running turn ends (`after_turn`); with no runner it applies at the next start (`next_start`). `permission_mode` in the output is the mode Claude Code reports, which can differ from the one asked (a model without Auto mode, say). An effort level the model doesn't support, Auto on a model without it, an unknown model, and any other mode (`plan`, `bypassPermissions`) are refused. Terminal sessions are refused.
+The running agent gets the change now when no turn runs (`applied: now`), or when the running turn ends (`after_turn`); with no runner it applies at the next start (`next_start`). `permission_mode` in the output is the mode Claude Code reports, which can differ from the one asked (a model without Auto mode, say). A model this session's Claude Code doesn't offer, an effort level the model doesn't support, Auto on a model without it, and any other mode (`plan`, `bypassPermissions`) are refused. The model, the effort and Auto are checked against this session's own list, read from its runner when it runs. When that list isn't known (the runner isn't up and hasn't reported it, say just after crowd restarts), the change is saved unchecked: `checked` is false and `warning` says so. Terminal sessions are refused.
 
 | Arg / Flag          | Required | Description |
 | ------------------- | -------- | ----------- |
