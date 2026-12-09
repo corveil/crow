@@ -55,6 +55,12 @@ public enum TerminalRouter {
         TmuxBackend.shared.paneCurrentCommand(id: terminal.id)
     }
 
+    /// The pid of the shell in `terminal`'s pane, or nil if the window is not
+    /// bound / tmux failed (crow#1624).
+    public static func panePID(_ terminal: SessionTerminal) -> Int32? {
+        TmuxBackend.shared.panePID(id: terminal.id)
+    }
+
     /// Live foreground command of every bound terminal, keyed by terminal id,
     /// from one tmux call. Nil when tmux isn't running or the read failed
     /// (CROW-1475).

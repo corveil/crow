@@ -303,6 +303,8 @@ crow handoff-agent --session <uuid> --agent claude-code --note "Hit credit limit
 
 Returns `{"session_id":"…","agent_kind":"…","terminal_id":"…"}`. Manager sessions are not supported — change the Manager agent in Settings and restart instead.
 
+On a session running on the SDK runtime, `handoff-agent` first moves it to the terminal runtime the way `crow set-runtime … terminal` does (the runner stops, interrupting a running turn), then hands off. If the runner won't stop, the handoff is refused and nothing changes.
+
 ### `crow start-agent`
 
 Start an SDK session's agent and give it its first prompt. This is the SDK runtime's launch, as a managed terminal running `claude` is the terminal runtime's; `setup.sh --runtime sdk` calls it.
@@ -333,6 +335,44 @@ Refused for a session on the `terminal` runtime, a session with no worktree, and
 **Retrying a failed launch.** A launch can fail between its steps: the runner is up, or comes up after the deadline, without its first message. Running `crow start-agent` again finishes that launch rather than being refused as already running: it waits for the runner and sends the prompt. While the first message's outcome is unknown (the deadline, or the runner not answering in time), the retry resends it under the same command id, which the runner applies once, so a message that lands late isn't delivered twice. That holds only for the runner it went to: each runner remembers command ids for itself. If that runner has stopped since and the new one resumes the session's conversation, the message may already be in it, so the retry starts the runner, sends nothing, and fails saying so: check the conversation (`crow get-session` lists it under `agent_conversations`) before sending the prompt another way. With no conversation to resume, the new runner holds a new conversation and gets the prompt. If the runner refused the message, the retry sends it under a new id. Once a launch has finished, `start-agent` is refused for that runner. `crowd` keeps unfinished launches in memory, so after a `crowd` restart a running runner counts as launched.
 
 Remote control (`--rc`) is a flag on the terminal launch's `claude` command line, so it doesn't apply to an SDK session.
+
+### `crow set-runtime`
+
+Move a Claude Code work session between the terminal and the SDK runtime without losing its conversation. The agent stops on one runtime and the other resumes the **same conversation by id**, so `conversation_id` never changes and only one agent runs at a time.
+
+```bash
+crow set-runtime --session <uuid> sdk
+crow set-runtime --session <uuid> terminal
+crow set-runtime --session <uuid> terminal --force   # interrupt a running turn first
+```
+
+| Flag / Arg  | Required | Description                                                   |
+| ----------- | -------- | ------------------------------------------------------------- |
+| `--session` | yes      | Session UUID                                                  |
+| `<runtime>` | yes      | `terminal` or `sdk`                                           |
+| `--force`   | no       | Switch even mid-turn: an SDK turn is interrupted; a terminal agent is closed |
+
+```json
+{"session_id":"…","agent_runtime":"terminal","conversation_id":"…","changed":true,"terminal_id":"…"}
+```
+
+`terminal_id` is present when the switch opened a terminal. Switching to the runtime the session already uses returns `"changed": false` and does nothing.
+
+- **SDK → terminal:** the runner stops (interrupted first with `--force`), and Crow returns once no process holds the transcript. A new managed terminal launches `claude --resume <id>` in the session's permission mode (the work-session default when none is stored). Shell tabs stay. A completed or archived session moves to the terminal runtime with no terminal opened, as the crash fallback and the flag-off move do; `crow relaunch-agent` starts one.
+- **Terminal → SDK:** Crow closes the managed agent terminals (Shell tabs stay), waits up to 8 seconds for the agent's processes to exit, kills any that are left, then starts the SDK runner resuming the same id. The processes are the pane's process tree when its window closes: a job the agent had already detached (`nohup … &` from a shell that has exited) isn't in it and keeps running. If tmux can't say what runs in an agent terminal, the switch is refused before anything closes, since Crow couldn't wait for that agent.
+- **If the SDK runner fails to start,** the session ends on the terminal runtime with a new terminal resuming the conversation, in the permission mode it had before, and the error says why. If that terminal can't be opened either, the error says to run `crow relaunch-agent --session <uuid>`.
+- **A switch can take up to about 45 seconds** when an agent won't exit or a runner won't answer; `crow` and the web wait 90 seconds for it.
+- **Refused, with nothing changed:**
+  - `sdk` while the SDK runtime flag is off (`crow agents set --sdk-runtime`);
+  - a session that isn't a work session, or whose agent isn't Claude Code;
+  - a completed or archived session, for `sdk`;
+  - a session with no conversation id yet, or whose transcript is missing;
+  - mid-turn, without `--force`. On the SDK that means a turn is running or a request is waiting; in a terminal it means the agent is working, waiting on a question, or still starting.
+- **One agent at a time, on every path:** while a session is on the SDK runtime, `crow relaunch-agent` and `crow new-terminal --managed` are refused (Shell tabs are fine), and the web's empty terminal pane offers **Switch to terminal runtime** instead of **Relaunch agent**.
+- **The switch persists** `resumeByID` on the session: from then on a relaunch resumes the conversation by id rather than `--continue`.
+- **Flag off:** turning the SDK runtime flag off moves every SDK session back to the terminal at its next idle moment. Crow checks at start-up and on every config reload, and rechecks a busy session each time its runner's status changes. If a runner won't stop (Crow retries) or no terminal can be opened, Crow sends an `agentRuntimeFallback` notification.
+
+The web UI shows the same switch as a **Terminal / SDK** pill in a work session's header (while the flag is on, or for a session already on the SDK), and as **Switch to SDK runtime** / **Switch to terminal runtime** in the session menu.
 
 ### `crow delete-session`
 
@@ -1726,6 +1766,8 @@ crow new-terminal --session <uuid> --cwd "/path/to/worktree" --name "Claude Code
 | `--command` | no       | Command to run once the shell is ready                                   |
 | `--managed` | no       | Flag — mark as a managed Claude Code terminal (readiness tracking, auto-launch) |
 
+`--managed` is refused for a session on the SDK runtime: its agent runs in the SDK runner (`crow start-agent`), and a terminal agent would run a second one on the same conversation. A Shell tab (no `--managed`) is fine. `crow set-runtime --session <uuid> terminal` moves the session to a terminal.
+
 ### `crow list-terminals`
 
 ```bash
@@ -1750,7 +1792,7 @@ crow recreate-terminal --session <uuid> --terminal <uuid>
 
 ### `crow relaunch-agent`
 
-Open a managed terminal for a session that no longer has one — its tmux window was pruned, so selecting it left the previous session's pane on screen (CROW-1295). Resumes the agent the way a recovered terminal does (`--continue` / `resume`), rather than re-pasting the original first-launch command. Refuses a Manager session and a session that already has a managed terminal.
+Open a managed terminal for a session that no longer has one — its tmux window was pruned, so selecting it left the previous session's pane on screen (CROW-1295). Resumes the agent the way a recovered terminal does (`--continue` / `resume`), rather than re-pasting the original first-launch command. Refuses a Manager session, a session that already has a managed terminal, and a session on the SDK runtime, whose agent runs in the SDK runner: start it with `crow start-agent`, or move it to a terminal with `crow set-runtime --session <uuid> terminal` (crow#1624).
 
 ```bash
 crow relaunch-agent --session <uuid>

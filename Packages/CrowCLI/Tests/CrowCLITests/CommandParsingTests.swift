@@ -149,6 +149,44 @@ private let validUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
     }
 }
 
+@Test func setRuntimeParsesArgs() throws {
+    let cmd = try SetRuntime.parse(["--session", validUUID, "sdk"])
+    #expect(cmd.session == validUUID)
+    #expect(cmd.runtime == "sdk")
+    #expect(cmd.force == false)
+    try cmd.validate()
+
+    let forced = try SetRuntime.parse(["--session", validUUID, "terminal", "--force"])
+    #expect(forced.runtime == "terminal")
+    #expect(forced.force)
+    try forced.validate()
+}
+
+/// The switch's worst case (an agent that won't exit, a runner that won't
+/// start, the rollback) is about 45 s; the default 30 s would report a timeout
+/// on a switch still running (crow#1624). The web uses the same 90 s.
+@Test func setRuntimeWaitsLongerThanTheDefaultDeadline() {
+    #expect(SetRuntime.clientTimeoutSeconds == 90)
+}
+
+@Test func setRuntimeRejectsUnknownRuntimesAndBadUUIDs() {
+    #expect(throws: (any Error).self) {
+        let cmd = try SetRuntime.parse(["--session", validUUID, "tmux"])
+        try cmd.validate()
+    }
+    #expect(throws: (any Error).self) {
+        let cmd = try SetRuntime.parse(["--session", validUUID, "SDK"])
+        try cmd.validate()
+    }
+    #expect(throws: (any Error).self) {
+        let cmd = try SetRuntime.parse(["--session", "not-a-uuid", "sdk"])
+        try cmd.validate()
+    }
+    #expect(throws: (any Error).self) {
+        _ = try SetRuntime.parse(["--session", validUUID])
+    }
+}
+
 @Test func addLinkParsesAllArgs() throws {
     let cmd = try AddLink.parse(["--session", validUUID, "--label", "PR", "--url", "https://example.com", "--type", "pr"])
     #expect(cmd.session == validUUID)

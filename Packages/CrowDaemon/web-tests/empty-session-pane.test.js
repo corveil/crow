@@ -4,6 +4,8 @@ const { loadClientSource } = require('./load-client');
 
 // CROW-1295: selecting a session whose list-terminals is empty must drop the
 // previous window. A session that still has a terminal attaches as before.
+// crow#1624: a session on the SDK runtime has no agent terminal by design; its
+// pane offers the switch back to a terminal and never sends relaunch-agent.
 const epilogue = `
 ;globalThis.__t = {
   refreshTerminals: () => refreshTerminals(),
@@ -222,6 +224,68 @@ console.log('\na manager with no terminal has no relaunch button:');
   check('overlay is up', T.window.document.getElementById('terminal-wrap').classList.contains('no-terminal'));
   check('relaunch is hidden', !!btn && btn.hidden === true);
   check('previous window was cleared', T.attachedWindow === null);
+}
+
+console.log('\nan SDK session offers the switch to a terminal, never a relaunch:');
+{
+  const T = load();
+  const doc = T.window.document;
+  const SDK = { id: 'sess-sdk', name: 'on-sdk', kind: 'work', agent_kind: 'claude-code', agent_runtime: 'sdk' };
+  T.sessions = [SDK];
+  T.selectedId = SDK.id;
+  const calls = [];
+  let switched = false;
+  T.setRpc(async (method, params) => {
+    calls.push({ method, params });
+    if (method === 'set-runtime') {
+      switched = true;
+      return { session_id: SDK.id, agent_runtime: 'terminal', changed: true, terminal_id: 'term-new' };
+    }
+    if (method === 'list-sessions') {
+      return { sessions: [Object.assign({}, SDK, { agent_runtime: switched ? 'terminal' : 'sdk' })] };
+    }
+    if (method === 'list-terminals') {
+      return switched
+        ? { terminals: [{ id: 'term-new', name: 'Claude Code', window: 12, agent_surface: true, uses_alternate_screen: false }] }
+        : { terminals: [] };
+    }
+    return {};
+  });
+  const sent = (m) => calls.filter((c) => c.method === m);
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+
+  await T.refreshTerminals();
+  const btn = doc.querySelector('.terminal-empty-relaunch');
+  const sub = doc.querySelector('.terminal-empty-sub');
+  check('the pane covers the terminal', T.terminalDetached === true);
+  check('it says the agent runs on the SDK runtime', !!sub && /runs on the SDK runtime/.test(sub.textContent));
+  check('the button offers the switch', !!btn && !btn.hidden && btn.textContent === 'Switch to terminal runtime');
+
+  await T.relaunchSessionAgent();
+  check('relaunchSessionAgent sends nothing for it', sent('relaunch-agent').length === 0);
+
+  btn.click();
+  await settle();
+  const ok = [...doc.querySelectorAll('.modal-dialog-backdrop .text-prompt-btn')].find((b) => b.textContent === 'Switch');
+  check('the switch confirms first', !!ok && sent('set-runtime').length === 0);
+  if (ok) ok.click();
+  await settle();
+  const rs = sent('set-runtime');
+  check('set-runtime terminal was called', rs.length === 1 && rs[0].params.runtime === 'terminal' && rs[0].params.session_id === SDK.id);
+  check('still no relaunch-agent', sent('relaunch-agent').length === 0);
+  check('the new terminal is attached', T.activeTerminal && T.activeTerminal.id === 'term-new' && T.attachedWindow === 12);
+  check('the pane is gone', !doc.getElementById('terminal-wrap').classList.contains('no-terminal'));
+}
+
+console.log('\na terminal session still offers the relaunch:');
+{
+  const T = load();
+  T.sessions = [Object.assign({}, WORK, { agent_runtime: 'terminal' })];
+  T.selectedId = WORK.id;
+  T.setRpc(async () => ({ terminals: [] }));
+  await T.refreshTerminals();
+  const btn = T.window.document.querySelector('.terminal-empty-relaunch');
+  check('the button relaunches', !!btn && !btn.hidden && btn.textContent === 'Relaunch agent');
 }
 
   if (failed) { console.log('\n' + failed + ' failed'); process.exit(1); }

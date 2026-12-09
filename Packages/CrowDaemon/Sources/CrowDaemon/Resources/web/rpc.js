@@ -51,6 +51,9 @@ const RPC_TIMEOUTS_MS = {
   // Types a question card's answers into the picker key by key, checking the
   // screen after each one (CROW-1512). No CLI twin.
   'answer-question': 60000,
+  // A runtime switch waits out the old agent and, on a failed start, rolls
+  // back to a terminal: about 45 s at worst (crow#1624). CLI: 90s.
+  'set-runtime': 90000,
   // 16 capture-pane snapshots for the session grid (CROW-1153).
   'list-session-terminal-snapshots': 45000,
 };

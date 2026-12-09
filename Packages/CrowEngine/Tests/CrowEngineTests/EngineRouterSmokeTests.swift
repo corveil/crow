@@ -98,6 +98,51 @@ struct EngineRouterSmokeTests {
         #expect(response.error?.message == "Terminal cwd must be within the configured devRoot")
     }
 
+    /// crow#1624: a managed terminal is where the terminal runtime runs the
+    /// agent. A session on the SDK runtime runs it in its runner, so
+    /// `new-terminal --managed` (a second `claude` on the same conversation)
+    /// is refused before any window, readiness or pending launch is created.
+    /// The cwd is outside devRoot on purpose: without the refusal the
+    /// traversal guard answers instead, so a regression fails here rather
+    /// than reaching tmux.
+    @Test("new-terminal --managed is refused for a session on the SDK runtime")
+    func managedTerminalRefusedOnSDKSession() async throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("crow-engine-smoke-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let appState = AppState()
+        let store = JSONStore(directory: tmp.appendingPathComponent("store"))
+        let service = SessionService(store: store, appState: appState, hostBridge: NoopHostBridge())
+        let session = Session(name: "on-sdk", kind: .work, agentKind: .claudeCode, agentRuntime: .sdk)
+        appState.sessions.append(session)
+
+        let router = makeEngineRouter(EngineContext(
+            appState: appState,
+            store: store,
+            sessionService: service,
+            issueTracker: nil,
+            telemetryPort: nil,
+            devRoot: tmp.path,
+            hostBridge: NoopHostBridge(),
+            loadConfig: { nil },
+            applyConfig: { _ in nil }
+        ))
+        let response = await router.handle(request: JSONRPCRequest(
+            id: 3, method: "new-terminal",
+            params: [
+                "session_id": .string(session.id.uuidString),
+                "cwd": .string(FileManager.default.homeDirectoryForCurrentUser.path),
+                "managed": .bool(true), "command": .string("claude"),
+            ]))
+
+        #expect(response.error?.message.contains("runs on the SDK runtime") == true)
+        #expect(appState.terminals[session.id] == nil)
+        #expect(appState.terminalReadiness.isEmpty)
+        #expect(appState.pendingLaunchCommands.isEmpty)
+        #expect(appState.autoLaunchTerminals.isEmpty)
+    }
+
     /// #723 (ADR 0008 follow-up 8): the `set-goal` data model, `SessionService`
     /// mutator, and `crow set-goal` CLI all shipped with #696, but no RPC ever
     /// routed the method — so the whole path silently no-op'd with nothing to

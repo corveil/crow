@@ -135,6 +135,7 @@ const deliver = (msg) => cur().deliver(msg);
   check('todo-explore 90s', T.rpcTimeoutFor('todo-explore') === 90000);
   check('todo-talk 90s', T.rpcTimeoutFor('todo-talk') === 90000);
   check('todo-ticket 90s', T.rpcTimeoutFor('todo-ticket') === 90000);
+  check('set-runtime 90s', T.rpcTimeoutFor('set-runtime') === 90000);
 
   console.log('\nTimeout rejects tagged and RETAINS the pending entry:');
   await reset();

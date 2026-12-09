@@ -23,7 +23,7 @@ enum StaticAssets {
         "theme.js", "rpc.js", "notifications.js", "session-modals.js",
         "brand-points.js", "brand-particles.js", "sidebar.js", "sidebar-chrome.js",
         "pr-glyphs.js", "recording-glyphs.js", "session-row.js", "session-menu.js", "switcher.js",
-        "session.js", "session-header.js", "session-tabs.js", "grid.js", "boards.js", "scorecard-board.js",
+        "session.js", "session-header.js", "runtime-switch.js", "session-tabs.js", "grid.js", "boards.js", "scorecard-board.js",
         "tickets-board.js", "reviews-board.js", "scratch-board.js",
         "terminal.js", "chat.js", "chat-sdk.js", "agent-stream.js", "tui-record.js", "setup.js",
         "router.js", "app.js",

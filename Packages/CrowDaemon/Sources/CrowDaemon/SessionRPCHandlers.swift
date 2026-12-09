@@ -352,6 +352,28 @@ func makeSessionHandlers(
                 throw DaemonRPCError.applicationError(error.localizedDescription)
             }
         },
+        // Move a work session's conversation between the terminal and the SDK
+        // runtime (crow#1624): stop one runtime, resume the same conversation
+        // by id on the other. `force` switches a session that is mid-turn.
+        "set-runtime": { params in
+            guard let idStr = params["session_id"]?.stringValue, let id = UUID(uuidString: idStr) else {
+                throw DaemonRPCError.invalidParams("session_id required")
+            }
+            guard let raw = params["runtime"]?.stringValue, let runtime = AgentRuntime(rawValue: raw) else {
+                throw DaemonRPCError.invalidParams("runtime must be terminal or sdk")
+            }
+            let force = params["force"]?.boolValue ?? false
+            guard let sessionService else {
+                throw DaemonRPCError.applicationError("Switching runtimes requires tmux on the daemon host")
+            }
+            do {
+                return try await sessionService.setRuntime(sessionID: id, to: runtime, force: force).json
+            } catch let error as RuntimeSwitchError {
+                throw error == .sessionNotFound
+                    ? DaemonRPCError.invalidParams(error.localizedDescription)
+                    : DaemonRPCError.applicationError(error.localizedDescription)
+            }
+        },
         "restart-tmux-server": { params in
             guard let sessionService else {
                 throw DaemonRPCError.applicationError("Restarting the tmux server requires tmux on the daemon host")

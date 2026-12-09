@@ -78,10 +78,15 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// Persist the SDK conversation id, as a SessionStart hook does.
         var recordConversationID: @Sendable (UUID, String) async -> Void
         var setPermissionMode: @Sendable (UUID, String) async -> Void
-        /// Set the session's runtime back to `terminal` and persist it.
+        /// Put the session back on the terminal runtime. Called once its
+        /// runner has stopped: crowd opens a terminal that resumes the same
+        /// conversation (crow#1624).
         var fallBackToTerminal: @Sendable (UUID) async -> Void
         /// Push an `agentRuntimeFallback` notification.
         var notifyFallback: @Sendable (_ session: UUID, _ body: String) async -> Void
+        /// A runner's visible state changed (its turn, open requests or
+        /// lifecycle). The flag-off reconciler waits on it (crow#1624).
+        var statusChanged: @Sendable (UUID) async -> Void = { _ in }
     }
 
     private final class Pending {
@@ -1384,13 +1389,15 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private func fallBack(_ id: UUID, why: String) async {
         let name = await sessions.session(id)?.name ?? id.uuidString
         let text = "The SDK runtime failed \(timing.crashLimit) times in \(Int(timing.crashWindow / 60)) minutes, "
-            + "so Crow moved this session back to the terminal runtime and left it stopped. Last failure: \(why) "
-            + "Relaunching it in its terminal resumes the same conversation."
+            + "so Crow moved this session back to the terminal runtime, where it resumes the same conversation. "
+            + "Last failure: \(why)"
         log("agent runner for \(id.uuidString) (\(name)): falling back to the terminal runtime. \(why)")
+        // The runner stops first, so the terminal that resumes the
+        // conversation never runs beside it (crow#1624).
+        if slots[id] != nil { try? await stop(session: id, reason: "stopped") }
         await sessions.fallBackToTerminal(id)
         await storeCrowdEvent(id, .notice(AgentRuntimeNotice(level: .error, code: "runtime_fallback", text: text)))
         await sessions.notifyFallback(id, text)
-        if slots[id] != nil { try? await stop(session: id, reason: "stopped") }
     }
 
     // MARK: - State
@@ -1402,11 +1409,16 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     private func publish(_ slot: Slot) {
         guard slots[slot.session] === slot else { return }
-        board.set(slot.session, info(slot))
+        publish(slot.session, info(slot))
     }
 
     private func publish(_ id: UUID, _ info: AgentRunnerInfo?) {
+        let before = board.get(id)
         board.set(id, info)
+        // Most events (streamed text, tool output) change nothing visible.
+        guard before != info else { return }
+        let changed = sessions.statusChanged
+        Task { await changed(id) }
     }
 
     private func info(_ slot: Slot) -> AgentRunnerInfo {

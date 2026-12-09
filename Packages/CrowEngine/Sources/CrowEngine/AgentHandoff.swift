@@ -11,6 +11,8 @@ public enum AgentHandoffError: Error, LocalizedError, Equatable {
     case noWorktree
     case launchFailed(String)
     case reviewNotSupported(String)
+    /// An SDK session couldn't leave the SDK runtime first (crow#1624).
+    case runtimeSwitchFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -30,6 +32,8 @@ public enum AgentHandoffError: Error, LocalizedError, Equatable {
             return "Failed to build handoff launch command: \(message)"
         case .reviewNotSupported(let kind):
             return "Agent \"\(kind)\" does not support review sessions; hand the review to a review-capable agent instead"
+        case .runtimeSwitchFailed(let message):
+            return "Couldn't move the session off the SDK runtime before the handoff: \(message)"
         }
     }
 }

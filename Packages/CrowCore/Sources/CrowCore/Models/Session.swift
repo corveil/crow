@@ -22,6 +22,14 @@ public struct Session: Identifiable, Codable, Sendable {
     // completion (`unseen_completion` on SDK sessions). Nil until the first
     // visit, and for every row written before this field existed.
     public var lastVisitedAt: Date?
+    // Set by every runtime switch (crow#1624): the conversation moved between
+    // the terminal and the SDK runtime, so a later terminal launch must resume
+    // it by `harnessConversationID`, never with `--continue` (which skips
+    // SDK-written conversations and could open a different one). Read by
+    // `ClaudeCodeAgent.autoLaunchCommand`, so `relaunch-agent`, a crowd restart
+    // and the crash-loop fallback all resume the same conversation. Defaults
+    // to false; older rows and a wrong-typed value decode as false.
+    public var resumeByID: Bool
     public var ticketURL: String?
     public var ticketTitle: String?
     public var ticketNumber: Int?
@@ -331,6 +339,7 @@ public struct Session: Identifiable, Codable, Sendable {
         agentRuntime: AgentRuntime = .terminal,
         agentPermissionMode: String? = nil,
         lastVisitedAt: Date? = nil,
+        resumeByID: Bool = false,
         ticketURL: String? = nil,
         ticketTitle: String? = nil,
         ticketNumber: Int? = nil,
@@ -363,6 +372,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.agentRuntime = agentRuntime
         self.agentPermissionMode = agentPermissionMode
         self.lastVisitedAt = lastVisitedAt
+        self.resumeByID = resumeByID
         self.ticketURL = ticketURL
         self.ticketTitle = ticketTitle
         self.ticketNumber = ticketNumber
@@ -418,6 +428,8 @@ public struct Session: Identifiable, Codable, Sendable {
         agentPermissionMode = (try? container.decodeIfPresent(String.self, forKey: .agentPermissionMode)) ?? nil
         // Tolerant too: a wrong-typed value reads as never visited.
         lastVisitedAt = (try? container.decodeIfPresent(Date.self, forKey: .lastVisitedAt)) ?? nil
+
+        resumeByID = (try? container.decodeIfPresent(Bool.self, forKey: .resumeByID)) ?? nil ?? false
         ticketURL = try container.decodeIfPresent(String.self, forKey: .ticketURL)
         ticketTitle = try container.decodeIfPresent(String.self, forKey: .ticketTitle)
         ticketNumber = try container.decodeIfPresent(Int.self, forKey: .ticketNumber)

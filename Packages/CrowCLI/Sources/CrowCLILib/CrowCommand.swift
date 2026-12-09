@@ -30,6 +30,7 @@ public struct CrowCommand: ParsableCommand {
             AddMergeLabel.self,
             HandoffAgent.self,
             StartAgent.self,
+            SetRuntime.self,
             DeleteSession.self,
             ReorderManager.self,
             SetTicket.self,

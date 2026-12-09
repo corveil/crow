@@ -206,6 +206,9 @@ function sessionMenuItems(s) {
   items.push(mcpWritesMenuItem(s));
   // Mid-session agent switch when credits run out (CROW-627).
   items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
+  // Move the conversation between the terminal and the SDK runtime (crow#1624).
+  const runtimeItem = typeof runtimeSwitchMenuItem === 'function' ? runtimeSwitchMenuItem(s) : null;
+  if (runtimeItem) items.push(runtimeItem);
   items.push({ sep: true });
   items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
   return items;

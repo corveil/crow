@@ -39,13 +39,21 @@ public enum ClaudeLaunchArgs {
     ///     When the operator's settings turn on
     ///     `blockReadsOutsideWorkingDirectories`, Crow warns at launch
     ///     (``ClaudeOutsideReadsBlock``, CROW-1527) and still changes nothing.
+    ///   - permissionMode: A session's stored permission mode (crow#1624): the
+    ///     mode its conversation ran in on the SDK runtime. One of
+    ///     ``resumablePermissionModes`` replaces `autoPermissionMode`; anything
+    ///     else (nil, unknown, `bypassPermissions`) is ignored.
     public static func argsSuffix(
         remoteControl: Bool,
         sessionName: String?,
-        autoPermissionMode: Bool = false
+        autoPermissionMode: Bool = false,
+        permissionMode: String? = nil
     ) -> String {
         var s = ""
-        if autoPermissionMode {
+        if let mode = permissionMode, resumablePermissionModes.contains(mode) {
+            // A fixed allowlist, so the value is a bare word: no quoting needed.
+            s += " --permission-mode \(mode)"
+        } else if autoPermissionMode {
             // CROW-1176 / CROW-1215: `--permission-mode auto` only. Do not append
             // `--dangerously-skip-permissions`, `bypassPermissions`, a blanket
             // `--add-dir`, or `--permission-prompts none` (print-mode only; would
@@ -61,6 +69,12 @@ public enum ClaudeLaunchArgs {
         }
         return s
     }
+
+    /// The permission modes a session may be relaunched in from its stored
+    /// `agentPermissionMode` (crow#1624). The same list as the SDK runtime's
+    /// `AgentRuntimePermissionMode.all` (CrowEngine, which a test keeps equal):
+    /// Crow never launches an agent with permissions bypassed.
+    public static let resumablePermissionModes: [String] = ["default", "acceptEdits", "plan", "auto", "dontAsk"]
 
     /// Resume-by-id suffix (CROW-1281). Leading space, or `""` when no id.
     /// Quoted so a hostile/malformed captured id cannot word-split the launch.

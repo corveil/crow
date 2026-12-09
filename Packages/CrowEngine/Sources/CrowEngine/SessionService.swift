@@ -154,12 +154,27 @@ public final class SessionService {
     var managerCrowBinary: () -> String? = {
         ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
     }
+    /// The same `crow` path for an agent handoff's hook ownership snapshot.
+    /// Tests return a fixed path, so a handoff never touches the live links
+    /// either (ADR 0012, crow#1624).
+    var handoffCrowBinary: () -> String? = {
+        ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
+    }
     /// Called when a Claude auto-mode launch finds
     /// `permissions.blockReadsOutsideWorkingDirectories` on (CROW-1527). The
     /// daemon wires it to the `claudeOutsideReadsBlocked` notification. Nil in
     /// tests and on hosts with no notification channel; the log line is written
     /// either way.
     public var onClaudeOutsideReadsBlocked: (@MainActor (Session, ClaudeOutsideReadsBlock.Finding) -> Void)?
+    /// crowd's SDK runtime supervisor (crow#1618), set once crowd builds it.
+    /// A runtime switch stops and starts SDK runners through it (crow#1624).
+    /// Nil in the app and in tests that don't switch runtimes.
+    public var agentRuntime: (any AgentRuntimeControl)?
+    /// Called when the SDK runtime flag is off and Crow couldn't finish moving
+    /// a session to the terminal (its runner won't stop, or no terminal could
+    /// be opened). The daemon wires it to the `agentRuntimeFallback`
+    /// notification (crow#1624). Nil in tests that don't check it.
+    public var onRuntimeSwitchProblem: (@MainActor (Session, String) -> Void)?
 
     public init(
         store: JSONStore,
@@ -214,6 +229,9 @@ public final class SessionService {
 
     /// Mid-flight agent handoff orchestration (CROW-627; CROW-1113).
     lazy var handoff = AgentHandoffController(owner: self)
+
+    /// Terminal ⇄ SDK runtime switches, keeping the conversation (crow#1624).
+    lazy var runtimeSwitch = RuntimeSwitchController(owner: self)
 
     /// tmux surface lifecycle + crash recovery (CROW-1113).
     lazy var surfaces = SessionSurfaceController(owner: self)
@@ -455,15 +473,31 @@ public final class SessionService {
 
     // MARK: - Terminal Tab Management
 
+    /// A session on the SDK runtime runs its agent in the SDK runner, so no
+    /// terminal may start a second one on the same conversation (crow#1624).
+    /// It mirrors the supervisor, which won't start a runner beside a live
+    /// terminal agent. Only `set-runtime` (and the paths that use it: the
+    /// crash fallback, the flag-off move, a handoff) brings a session back to
+    /// a terminal, and each stops the runner and sets the runtime first.
+    func refuseTerminalAgentOnSDKRuntime(_ session: Session) throws {
+        guard session.agentRuntime == .sdk else { return }
+        let id = session.id.uuidString
+        throw RPCError.invalidParams(
+            "Session \(session.name) runs on the SDK runtime, so its agent runs in the SDK runner, not a terminal. "
+                + "A session runs one agent: start it with crow start-agent --session \(id), "
+                + "or move it to a terminal with crow set-runtime --session \(id) terminal.")
+    }
+
     /// Open a managed agent terminal for a session whose tmux window was pruned
     /// away (CROW-1295) and arm the recovered-terminal launch path, so
     /// `.shellReady` runs `launchAgent` → `autoLaunchCommand` (resume /
     /// `--continue`) instead of re-pasting the original first-launch command.
     ///
-    /// Refuses a Manager (`restart-manager` owns that window), a session that
-    /// already has a managed terminal, and a session that is not ready to
-    /// launch. A failed tmux register leaves no window-less row behind — that
-    /// row is what made the pane stay on the previous session.
+    /// Refuses a Manager (`restart-manager` owns that window), a session on
+    /// the SDK runtime, a session that already has a managed terminal, and a
+    /// session that is not ready to launch. A failed tmux register leaves no
+    /// window-less row behind — that row is what made the pane stay on the
+    /// previous session.
     @discardableResult
     public func relaunchSessionAgent(sessionID: UUID, devRoot: String) throws -> UUID {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
@@ -472,6 +506,7 @@ public final class SessionService {
         guard !session.isManager else {
             throw RPCError.invalidParams("manager sessions relaunch via restart-manager")
         }
+        try refuseTerminalAgentOnSDKRuntime(session)
         if appState.terminals(for: sessionID).contains(where: \.isManaged) {
             throw RPCError.invalidParams("session already has a managed terminal")
         }

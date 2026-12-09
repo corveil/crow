@@ -443,6 +443,9 @@ struct AgentRuntimeSupervisorTests {
         private(set) var conversations: [UUID: [String]] = [:]
         private(set) var modes: [UUID: String] = [:]
         private(set) var fallbacks: [UUID] = []
+        private(set) var statusChanges: [UUID] = []
+        /// Runs as the fallback reaches crowd's terminal half (crow#1624).
+        var onFallback: (@Sendable (UUID) -> Void)?
         private(set) var notifications: [(UUID, String)] = []
         private(set) var prepared: [UUID] = []
 
@@ -489,12 +492,14 @@ struct AgentRuntimeSupervisorTests {
                     }
                 },
                 fallBackToTerminal: { id in
+                    self.read { $0.onFallback }?(id)
                     self.update {
                         $0.fallbacks.append(id)
                         $0.sessions[id]?.agentRuntime = .terminal
                     }
                 },
-                notifyFallback: { id, body in self.update { $0.notifications.append((id, body)) } })
+                notifyFallback: { id, body in self.update { $0.notifications.append((id, body)) } },
+                statusChanged: { id in self.update { $0.statusChanges.append(id) } })
         }
     }
 
@@ -1542,6 +1547,57 @@ struct AgentRuntimeSupervisorTests {
         #expect(await Self.eventually { runner.snapshot { $0.exited } })
         #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).state == .stopped })
         #expect(!exists(f.directory.recordPath(session.id)))
+    }
+
+    /// crow#1624: the terminal that takes the conversation over must never
+    /// run beside the runner, so the runner is gone before the fallback
+    /// reaches crowd's terminal half.
+    @Test("the fallback stops the runner before the terminal takes the conversation")
+    func fallbackStopsTheRunnerFirst() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        final class Seen: @unchecked Sendable {
+            let lock = NSLock()
+            var value: (exited: Bool, state: AgentRunnerState)?
+        }
+        let seen = Seen()
+        f.sessions.update { sessions in
+            sessions.onFallback = { id in
+                let exited = runner.snapshot { $0.exited }
+                let state = supervisor.runnerInfo(session: id).state
+                seen.lock.withLock { seen.value = (exited, state) }
+            }
+        }
+        for _ in 1...3 {
+            runner.emit(f.event("notice", [
+                "level": .string("error"), "code": .string("claude_start_failed"), "text": .string("exited 1"),
+            ]))
+        }
+        #expect(await Self.eventually { f.sessions.read { $0.fallbacks } == [session.id] })
+        let atFallback = try #require(seen.lock.withLock { seen.value })
+        #expect(atFallback.exited)
+        #expect(atFallback.state == .stopped)
+        let notice = await f.stored(session.id).last { $0.event.objectValue?["type"]?.stringValue == "notice" }
+        let text = notice?.event.objectValue?["payload"]?.objectValue?["text"]?.stringValue ?? ""
+        #expect(text.contains("resumes the same conversation"))
+    }
+
+    @Test("a runner's visible changes are announced; the flag-off reconciler waits on them")
+    func statusChangesAreAnnounced() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        #expect(await Self.eventually { f.sessions.read { $0.statusChanges }.contains(session.id) })
+        let afterStart = f.sessions.read { $0.statusChanges.count }
+        try await supervisor.stop(session: session.id, reason: "stopped")
+        #expect(await Self.eventually { f.sessions.read { $0.statusChanges.count } > afterStart })
+        #expect(f.sessions.read { $0.statusChanges }.allSatisfy { $0 == session.id })
     }
 
     @Test("two failures, then quiet past the window, don't fall back")
