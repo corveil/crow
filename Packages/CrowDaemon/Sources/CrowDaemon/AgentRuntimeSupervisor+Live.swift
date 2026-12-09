@@ -24,14 +24,20 @@ extension AgentRuntimeSupervisor.Sessions {
                 return ConfigStore.loadConfig(devRoot: root)?.sdkRuntime.enabled ?? false
             },
             coderViewAutoPermissionMode: { await MainActor.run { appState.coderViewAutoPermissionMode } },
-            terminalAgentLive: { id in
-                await MainActor.run {
-                    let managed = (appState.terminals[id] ?? []).filter(\.isManaged)
-                    guard !managed.isEmpty, let commands = TerminalRouter.paneCurrentCommands() else { return false }
-                    return managed.contains { terminal in
-                        commands[terminal.id].map { !AgentReadiness.paneIsShell($0) } ?? false
-                    }
+            terminalAgent: { id in
+                let managed = await MainActor.run { (appState.terminals[id] ?? []).filter(\.isManaged).map(\.id) }
+                guard !managed.isEmpty else { return .none }
+                // A read can fail for a moment (a tmux call that timed out): try once more.
+                var commands = await MainActor.run { TerminalRouter.paneCurrentCommands() }
+                if commands == nil {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    commands = await MainActor.run { TerminalRouter.paneCurrentCommands() }
                 }
+                guard let commands else { return .unknown }
+                let live = managed.contains { terminal in
+                    commands[terminal].map { !AgentReadiness.paneIsShell($0) } ?? false
+                }
+                return live ? .live : .none
             },
             prepareLaunch: { id in
                 await MainActor.run { sessionService?.prepareAgentRuntimeLaunch(sessionID: id) }

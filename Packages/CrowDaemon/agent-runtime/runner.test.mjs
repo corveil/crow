@@ -1,6 +1,8 @@
 // node --test — the detached runner (crow#1618): its query options, journal,
 // protocol core, the `claude` process group, and the real runner.mjs over a
-// socket. No network, no Claude Code.
+// socket. The core runs the real canonical bridge (bridge.mjs, crow#1617) over
+// a scripted query, so what it relays is the runtime event contract. No
+// network, no Claude Code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -8,12 +10,14 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { createBridge, PROTOCOL_VERSION } from './bridge.mjs';
+import { createCanonicalBridge, INTERRUPT_TIMEOUT_MS, PROTOCOL_VERSION } from './bridge.mjs';
 import {
   createDescendantTracker, descendantsOf, GROUP_WATCH_SCRIPT, parseProcessTable, spawnClaudeGroup,
 } from './claude-process.mjs';
+import { CONV, SESSION_ID, schemaErrors, scriptedQuery, sdk, uuid } from './fixtures/harness.mjs';
+import { CONTRACT_VERSION } from './runtime-events.mjs';
 import {
-  createRunner, normalizeContent, PERMISSION_MODES, RUNNER_PROTOCOL_VERSION, runnerQueryOptions,
+  createRunner, PERMISSION_MODES, RUNNER_PROTOCOL_VERSION, runnerQueryOptions,
 } from './runner-core.mjs';
 import { createJournal, JOURNAL_CAP_BYTES, readJournal, streamKey } from './runner-journal.mjs';
 
@@ -53,46 +57,6 @@ async function flush() {
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
 }
 
-/** A bridge the test speaks for: `emit` is the runner's event callback. */
-function fakeBridgeFactory() {
-  const made = [];
-  const factory = ({ emit, options }) => {
-    let endQuery;
-    const b = {
-      emit, options, commands: [], closed: 0,
-      done: null,
-      query: {
-        modes: [], models: [],
-        async setPermissionMode(m) { this.modes.push(m); },
-        async setModel(m) { this.models.push(m); },
-      },
-      handle(cmd) {
-        b.commands.push(cmd);
-        if (cmd.op === 'message') {
-          if (!b.done) b.done = new Promise((r) => { endQuery = r; });
-          emit({ kind: 'user', text: cmd.text });
-        }
-        if (cmd.op === 'respond' && cmd.request_id === 'nope') return 'no pending request nope';
-        return null;
-      },
-      // Closing ends the query, unless the test makes it hang.
-      hang: false,
-      close() { b.closed++; if (!b.hang) b.end(); },
-      /** The query ends (as after close, or when its claude dies). */
-      end() {
-        if (!b.done) return;
-        emit({ kind: 'exit', reason: 'done' });
-        endQuery();
-        b.done = null;
-      },
-    };
-    made.push(b);
-    return b;
-  };
-  factory.made = made;
-  return factory;
-}
-
 function fakeConn() {
   const frames = [];
   return {
@@ -105,16 +69,34 @@ function fakeConn() {
   };
 }
 
+/** The events crowd got, in order, and those of one type. */
+const sent = (c) => c.events().map((f) => f.event);
+const ofType = (c, type) => sent(c).filter((e) => e.type === type);
+const codes = (c) => ofType(c, 'notice').map((e) => e.payload.code);
+
+/** Every event crowd got is the contract's envelope, valid against schema.json. */
+function assertContract(c) {
+  for (const e of sent(c)) {
+    const errors = schemaErrors(e);
+    assert.equal(errors, null, `${e.type} fails schema.json: ${JSON.stringify(errors)}\n${JSON.stringify(e)}`);
+  }
+}
+
+const signal = () => new AbortController().signal;
+
 function setup(overrides = {}) {
   const clock = manualClock();
-  const bridges = fakeBridgeFactory();
+  const fake = scriptedQuery();
+  const bridges = [];
   const journal = createJournal({ path: null, capBytes: overrides.capBytes });
   const kills = [];
   const exits = [];
   const cleaned = [];
   const runner = createRunner({
-    sessionId: 'S1', runnerId: 'R1', versions: { bundle: 'b1', node: 'v22', sdk: '0.3', claude: '2.1' },
-    journal, createBridge: bridges, query: () => {},
+    sessionId: SESSION_ID, runnerId: 'R1', versions: { bundle: 'b1', node: 'v22', sdk: '0.3.332', claude: '2.1' },
+    journal,
+    createBridge: (deps) => { const b = createCanonicalBridge(deps); bridges.push(b); return b; },
+    query: fake,
     spawnClaude: overrides.spawnClaude || (() => { throw new Error('no claude in this test'); }),
     killGroup: (pid, sig) => { kills.push([pid, sig]); return true; },
     now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
@@ -122,7 +104,7 @@ function setup(overrides = {}) {
     env: { PATH: '/bin', CLAUDECODE: '1' }, pid: 4242,
     ...overrides.deps,
   });
-  return { runner, clock, bridges, journal, kills, exits, cleaned };
+  return { runner, clock, fake, bridges, journal, kills, exits, cleaned };
 }
 
 async function connect(runner, ackThrough = 0) {
@@ -139,6 +121,30 @@ async function command(runner, conn, frame) {
 }
 
 const START = { type: 'start', command_id: 'c-start', options: { cwd: '/w', claude: '/bin/claude', permission_mode: 'plan' } };
+
+/** Start the runner, send a first message (`uuid(1)`) and let Claude Code start: a turn is open. */
+async function started(env, { text = 'go' } = {}) {
+  const c = await connect(env.runner);
+  assert.equal((await command(env.runner, c, START)).ok, true);
+  const r = await command(env.runner, c, { type: 'message', command_id: uuid(1), text });
+  assert.equal(r.ok, true, r.error);
+  await env.fake.push(sdk.init());
+  await flush();
+  return c;
+}
+
+/** A `claude` the SDK starts through the runner's `spawnClaudeCodeProcess`. */
+function fakeClaude(pid = 777) {
+  const exits = [];
+  const spawnClaude = (opts, hooks) => {
+    exits.push(hooks.onExit);
+    return { child: { pid }, marker: 'm' };
+  };
+  return { spawnClaude, exits };
+}
+function spawnFromSdk(fake) {
+  fake.state.options.spawnClaudeCodeProcess({ command: '/bin/claude', args: [], cwd: '/w', env: {} });
+}
 
 // --- Query options -----------------------------------------------------------
 
@@ -160,49 +166,47 @@ test('query options keep Crow hooks on, use the session permission mode and neve
   assert.equal(PERMISSION_MODES.includes('bypassPermissions'), false);
 });
 
-test('start never passes continue, whatever crowd sends', async () => {
-  const { runner, bridges } = setup();
+test('start never passes continue, whatever crowd sends, and the query resumes by id', async () => {
+  const { runner, fake } = setup();
   const c = await connect(runner);
   const r = await command(runner, c, {
     type: 'start', command_id: 'c1', options: { cwd: '/w', claude: '/c', continue: true, resume: 'conv-9' },
   });
   assert.equal(r.ok, true);
-  assert.equal('continue' in bridges.made[0].options, false);
-  assert.equal(bridges.made[0].options.resume, 'conv-9');
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+  assert.equal('continue' in fake.state.options, false);
+  assert.equal(fake.state.options.resume, 'conv-9');
+  assert.deepEqual(fake.state.options.settingSources, ['user', 'project', 'local']);
+  assert.equal(c.of('welcome')[0].sdk_session_id, null);
 });
 
-test('content blocks: text and images pass; empty or malformed content is refused', () => {
-  assert.deepEqual(normalizeContent({ text: 'hi' }), [{ type: 'text', text: 'hi' }]);
-  const img = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } };
-  assert.deepEqual(normalizeContent({ content: [img] }), [img]);
-  assert.equal(normalizeContent({ content: [] }), null);
-  assert.equal(normalizeContent({ content: [{ type: 'text', text: '  ' }] }), null);
-  assert.equal(normalizeContent({ content: [{ type: 'video' }] }), null);
-  assert.equal(normalizeContent({}), null);
-});
-
-test('the bridge takes content blocks and sends them as the user message', async () => {
-  const pushed = [];
-  const q = ({ prompt }) => {
-    const gen = (async function* () { for await (const m of prompt) { pushed.push(m.message.content); return; } })();
-    gen.interrupt = async () => {}; gen.close = () => {};
-    return gen;
-  };
-  const events = [];
-  const b = createBridge({ query: q, emit: (e) => events.push(e), options: {} });
-  const img = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } };
-  assert.equal(b.handle({ op: 'message', content: [{ type: 'text', text: 'look' }, img] }), null);
-  await flush();
-  assert.deepEqual(pushed[0], [{ type: 'text', text: 'look' }, img]);
-  assert.equal(events[0].kind, 'user');
-  assert.equal(events[0].text, 'look\n[image]');
+test('a message\'s content blocks reach Claude Code as its user message; bad content and ids are refused', async () => {
+  const { runner, fake } = setup();
+  const c = await connect(runner);
+  await command(runner, c, START);
+  const img = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } };
+  const r = await command(runner, c, { type: 'message', command_id: uuid(1), content: [{ type: 'text', text: 'look' }, img] });
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual(fake.state.prompts[0].message.content, [{ type: 'text', text: 'look' }, img]);
+  assert.equal(fake.state.prompts[0].uuid, uuid(1), 'the command id is the SDK message uuid');
+  for (const [id, frame, error] of [
+    [uuid(2), { content: [] }, /content required/],
+    [uuid(3), { content: [{ type: 'video' }] }, /unsupported content block/],
+    [uuid(4), { text: 'x', mode: 'fly' }, /mode must be/],
+    ['m-5', { text: 'x' }, /command_id must be a UUID/],
+  ]) {
+    const bad = await command(runner, c, { type: 'message', command_id: id, ...frame });
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, error);
+  }
+  assert.equal(fake.state.prompts.length, 1);
 });
 
 // --- Journal -------------------------------------------------------------------
 
 test('the journal keeps events until acked and resends what is after the ack', () => {
   const j = createJournal({ path: null });
-  for (let i = 1; i <= 4; i++) j.append({ runner_seq: i, event_id: `R:${i}`, event: { kind: 'notice', text: String(i) } });
+  for (let i = 1; i <= 4; i++) j.append({ runner_seq: i, event_id: `R:${i}`, event: { type: 'notice', payload: { text: String(i) } } });
   assert.equal(j.pending, 4);
   j.ack(2);
   assert.deepEqual(j.after(0).map((e) => e.runner_seq), [3, 4]);
@@ -225,13 +229,7 @@ test('only the newest snapshot of a streaming item is kept', () => {
   delta(4, 'item:claude:a#0');
   up(5, 'item:claude:a#0', 'Hello');
   assert.deepEqual(j.after(0).map((e) => e.runner_seq), [3, 5]);
-  // The chat vocabulary: an assistant event makes the deltas before it redundant, not other assistants.
-  const c = createJournal({ path: null });
-  c.append({ runner_seq: 1, event_id: 'R:1', event: { kind: 'assistant', text: 'first' } });
-  c.append({ runner_seq: 2, event_id: 'R:2', event: { kind: 'delta', text: 'se' } });
-  c.append({ runner_seq: 3, event_id: 'R:3', event: { kind: 'assistant', text: 'second' } });
-  assert.deepEqual(c.after(0).map((e) => e.runner_seq), [1, 3]);
-  assert.deepEqual(streamKey({ kind: 'notice' }), { tag: null, drops: null });
+  assert.deepEqual(streamKey({ type: 'notice', payload: {} }), { tag: null, drops: null });
 });
 
 test('the journal reports when unacked events reach the cap', () => {
@@ -275,10 +273,10 @@ test('hello gets a welcome with the runner\'s identity and state', async () => {
   const c = await connect(runner);
   const [w] = c.of('welcome');
   assert.equal(w.runner_id, 'R1');
-  assert.equal(w.session_id, 'S1');
+  assert.equal(w.session_id, SESSION_ID);
   assert.equal(w.protocol, RUNNER_PROTOCOL_VERSION);
   assert.equal(w.pid, 4242);
-  assert.deepEqual(w.versions, { events: PROTOCOL_VERSION, bundle: 'b1', node: 'v22', sdk: '0.3', claude: '2.1' });
+  assert.deepEqual(w.versions, { events: CONTRACT_VERSION, bundle: 'b1', node: 'v22', sdk: '0.3.332', claude: '2.1' });
   assert.equal(w.turn_state, 'not_started');
   assert.equal(w.started, false);
   assert.deepEqual(w.pending_requests, []);
@@ -301,108 +299,190 @@ test('commands before hello are refused, and a newer connection replaces the old
 });
 
 test('events are numbered, journaled before they are sent, and resent after a reconnect', async () => {
-  const { runner, bridges, journal } = setup();
-  const a = await connect(runner);
-  await command(runner, a, START);
-  const bridge = bridges.made[0];
-  bridge.emit({ kind: 'ready', sdk_session_id: 'conv-1' });
-  bridge.emit({ kind: 'assistant', text: 'hi' });
-  bridge.emit({ kind: 'turn_end' });
-  const sent = a.events();
-  assert.deepEqual(sent.map((e) => e.runner_seq), [1, 2, 3]);
-  assert.deepEqual(sent.map((e) => e.event_id), ['R1:1', 'R1:2', 'R1:3']);
-  assert.equal(journal.pending, 3);
+  const env = setup();
+  const { runner, fake, journal } = env;
+  const a = await started(env);
+  const first = a.events();
+  const n = first.length;
+  assert.ok(n >= 3, 'the session, the turn and the message');
+  assert.deepEqual(first.map((e) => e.runner_seq), Array.from({ length: n }, (_, i) => i + 1));
+  assert.deepEqual(first.map((e) => e.event_id), first.map((e) => `R1:${e.runner_seq}`));
+  assert.ok(first.every((e) => e.event.runner_seq === e.runner_seq), 'the envelope carries the runner\'s seq');
+  assert.equal(journal.pending, n);
   runner.handleFrame(a, { type: 'ack', through: 1 });
-  assert.equal(journal.pending, 2);
+  assert.equal(journal.pending, n - 1);
 
-  // crowd goes away; the turn goes on.
+  // crowd goes away; the turn goes on and ends.
   runner.detach(a);
-  bridge.emit({ kind: 'notice', text: 'while away' });
-  assert.equal(journal.pending, 3);
+  await fake.push(sdk.result());
+  await flush();
+  assert.ok(journal.pending > n - 1);
+  const last = journal.after(0).at(-1).runner_seq;
 
   // crowd comes back having stored through 2.
   const b = await connect(runner, 2);
   const [w] = b.of('welcome');
-  assert.equal(w.sdk_session_id, 'conv-1');
-  assert.equal(w.last_seq, 4);
-  assert.deepEqual(b.events().map((e) => e.runner_seq), [3, 4]);
+  assert.equal(w.sdk_session_id, CONV);
+  assert.equal(w.last_seq, last);
+  assert.equal(w.turn_state, 'idle');
+  assert.deepEqual(b.events().map((e) => e.runner_seq), Array.from({ length: last - 2 }, (_, i) => i + 3));
   assert.equal(b.frames[0].type, 'welcome');
+  assert.ok(sent(b).some((e) => e.type === 'turn.completed'));
 });
 
-test('runner-made events use the runtime contract envelope', async () => {
-  const { runner } = setup();
-  const c = await connect(runner);
-  await command(runner, c, START);
-  await command(runner, c, { type: 'force_stop', command_id: 'f' });
-  const [e] = c.events();
-  assert.equal(e.event.v, PROTOCOL_VERSION);
-  assert.equal(e.event.session_id, 'S1');
-  assert.equal(e.event.type, 'notice');
-  assert.equal(e.event.runner_seq, e.runner_seq);
-  assert.equal(e.event.payload.code, 'force_stopped');
-  assert.match(e.event.at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+test('every event the runner sends is the runtime contract\'s envelope, its own notices and session end included', async () => {
+  const { spawnClaude, exits: claudeExits } = fakeClaude();
+  const env = setup({ spawnClaude, capBytes: 64 * 1024 });
+  const { runner, fake, bridges, clock } = env;
+  const c = await started(env);
+  spawnFromSdk(fake);
+  const answer = fake.state.options.canUseTool('Bash', { command: 'ls' }, { signal: signal(), toolUseID: 'toolu_1' });
+  await flush();
+  await command(runner, c, { type: 'respond', command_id: 'r', request_id: 'request:claude:toolu_1', decision: 'accept' });
+  await answer;
+  // The journal cap's notice, while crowd is away.
+  runner.detach(c);
+  // A notice's text is cut at 1000 characters: 80 of them pass the 64 KiB cap.
+  for (let i = 0; i < 80; i++) bridges[0].translator.notice('info', 'filler', 'x'.repeat(1_000));
+  const b = await connect(runner, 0);
+  await command(runner, b, { type: 'force_stop', command_id: 'f' });
+  await clock.advance(3_000);
+  claudeExits[0](null, 'SIGKILL');
+  await fake.fail(new Error('Claude Code process terminated by signal SIGKILL'));
+  await flush();
+  runner.handleFrame(b, { type: 'shutdown', command_id: 's', reason: 'stopped', when: 'now' });
+  await clock.advance(10);
+  const types = new Set(sent(b).map((e) => e.type));
+  for (const t of ['session.started', 'turn.started', 'item.upserted', 'request.opened', 'request.resolved', 'turn.completed', 'notice', 'session.ended']) {
+    assert.ok(types.has(t), t);
+  }
+  assert.ok(codes(b).includes('journal_full') && codes(b).includes('force_stopped'), JSON.stringify(codes(b).filter((x) => x !== 'filler')));
+  assert.ok(sent(b).every((e) => e.v === CONTRACT_VERSION && e.session_id === SESSION_ID));
+  assertContract(b);
+
+  // A runner stopped before it was started says so in the same envelope.
+  const other = setup();
+  const o = await connect(other.runner);
+  other.runner.handleFrame(o, { type: 'shutdown', command_id: 's', reason: 'flipped', when: 'now' });
+  await other.clock.advance(10);
+  assert.deepEqual(sent(o).map((e) => [e.type, e.payload.reason]), [['session.ended', 'flipped']]);
+  assertContract(o);
 });
 
 test('a repeated command id is applied once and answered the same', async () => {
-  const { runner, bridges } = setup();
+  const { runner, fake } = setup();
   const c = await connect(runner);
   await command(runner, c, START);
-  const msg = { type: 'message', command_id: 'm1', content: [{ type: 'text', text: 'go' }], mode: 'start' };
+  const msg = { type: 'message', command_id: uuid(1), content: [{ type: 'text', text: 'go' }], mode: 'start' };
   assert.equal((await command(runner, c, msg)).ok, true);
   runner.handleFrame(c, msg);
   await flush();
-  assert.equal(bridges.made[0].commands.filter((x) => x.op === 'message').length, 1);
-  assert.equal(c.frames.filter((f) => f.type === 'result' && f.command_id === 'm1').length, 2);
+  assert.equal(fake.state.prompts.length, 1);
+  assert.equal(c.frames.filter((f) => f.type === 'result' && f.command_id === uuid(1)).length, 2);
 });
 
-test('message modes: start is refused mid-turn, steer goes in now, queue waits for the turn to end', async () => {
-  const { runner, bridges } = setup();
+test('message modes: mid-turn, start and queue wait in Claude Code\'s queue and steer joins the turn', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  const c = await started(env);
+  assert.equal(runner.state.turnState, 'running');
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(2), text: 'next', mode: 'start' })).ok, true);
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(3), text: 'steer', mode: 'steer' })).ok, true);
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(4), text: 'later', mode: 'queue' })).ok, true);
+  assert.deepEqual(fake.state.prompts.map((m) => [m.uuid, m.priority]),
+    [[uuid(1), undefined], [uuid(2), 'later'], [uuid(3), 'next'], [uuid(4), 'later']]);
+  const deliveries = Object.fromEntries(ofType(c, 'item.upserted')
+    .filter((e) => e.payload.kind === 'user_message').map((e) => [e.payload.item_id, e.payload.delivery]));
+  assert.deepEqual(deliveries, {
+    [`item:claude:${uuid(1)}`]: 'start', [`item:claude:${uuid(2)}`]: 'queue',
+    [`item:claude:${uuid(3)}`]: 'steer', [`item:claude:${uuid(4)}`]: 'queue',
+  });
+  assert.equal(runner.state.waiting, 3);
+});
+
+test('a steer Claude runs after the turn\'s result keeps the turn running: an interrupt reaches the query, and shutdown when idle waits', async () => {
+  const env = setup();
+  const { runner, fake, exits } = env;
+  const c = await started(env);
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(2), text: 'one more thing', mode: 'steer' })).ok, true);
+  // Turn 1's result comes before Claude has taken the steer in.
+  await fake.push(sdk.result({ user_message_uuid: uuid(1), user_message_uuids: [uuid(1)] }));
+  await flush();
+  assert.equal(runner.state.turnState, 'running', 'Claude still has the steer to run');
+  assert.equal(c.of('welcome').length, 1);
+  assert.equal((await command(runner, c, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' })).ok, true);
+  // Claude runs the steer.
+  await fake.push(sdk.start('m2', null, null, { user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+  await flush();
+  assert.equal(runner.state.turnState, 'running');
+  const i = await command(runner, c, { type: 'interrupt', command_id: 'i' });
+  assert.deepEqual([i.ok, i.idle], [true, undefined]);
+  assert.equal(fake.state.interrupts, 1, 'the interrupt reached the query');
+  assert.equal(runner.state.closing, false, 'shutdown {when: "idle"} waits for the steer\'s turn');
+  assert.equal(exits.length, 0);
+  await fake.push(sdk.result({ user_message_uuid: uuid(2), user_message_uuids: [uuid(2)] }));
+  await flush();
+  assert.equal(runner.state.closing, true, 'and stops once it ends');
+  assert.equal(ofType(c, 'turn.completed').length, 1);
+});
+
+test('an interrupt with no turn running is answered idle and reaches nothing', async () => {
+  const { runner, fake } = setup();
   const c = await connect(runner);
   await command(runner, c, START);
-  const bridge = bridges.made[0];
-  await command(runner, c, { type: 'message', command_id: 'm1', text: 'first', mode: 'start' });
-  assert.equal(runner.state.turnState, 'running');
-  assert.equal((await command(runner, c, { type: 'message', command_id: 'm2', text: 'x', mode: 'start' })).ok, false);
-  assert.equal((await command(runner, c, { type: 'message', command_id: 'm3', text: 'steer', mode: 'steer' })).ok, true);
-  const queued = await command(runner, c, { type: 'message', command_id: 'm4', text: 'later', mode: 'queue' });
-  assert.equal(queued.queued, 1);
-  assert.deepEqual(bridge.commands.filter((x) => x.op === 'message').map((x) => x.text), ['first', 'steer']);
-  bridge.emit({ kind: 'turn_end' });
-  assert.deepEqual(bridge.commands.filter((x) => x.op === 'message').map((x) => x.text), ['first', 'steer', 'later']);
-  // The queued message's own events come after the turn end.
-  const kinds = c.events().map((e) => e.event.kind);
-  assert.ok(kinds.lastIndexOf('turn_end') < kinds.lastIndexOf('user'));
-  assert.equal((await command(runner, c, { type: 'message', command_id: 'm5', text: 'x', mode: 'fly' })).ok, false);
+  const r = await command(runner, c, { type: 'interrupt', command_id: 'i' });
+  assert.deepEqual([r.ok, r.idle], [true, true]);
+  assert.equal(fake.state.interrupts, 0);
 });
 
 test('approvals keep waiting while crowd is away and are reported on reconnect', async () => {
-  const { runner, bridges } = setup();
-  const a = await connect(runner);
-  await command(runner, a, START);
-  const bridge = bridges.made[0];
-  await command(runner, a, { type: 'message', command_id: 'm', text: 'go' });
+  const env = setup();
+  const { runner, fake } = env;
+  const a = await started(env);
   runner.detach(a);
-  bridge.emit({ kind: 'permission', request_id: 'p-1', tool_name: 'Bash' });
+  const answer = fake.state.options.canUseTool('Bash', { command: 'ls' }, { signal: signal(), toolUseID: 'toolu_1' });
+  await flush();
   const b = await connect(runner, 0);
   const [w] = b.of('welcome');
-  assert.deepEqual(w.pending_requests, ['p-1']);
+  assert.deepEqual(w.pending_requests, ['request:claude:toolu_1']);
   assert.equal(w.turn_state, 'running');
-  const r = await command(runner, b, { type: 'respond', command_id: 'r', request_id: 'p-1', behavior: 'allow' });
-  assert.equal(r.ok, true);
-  assert.equal(bridge.commands.at(-1).op, 'respond');
-  bridge.emit({ kind: 'resolved', request_id: 'p-1', behavior: 'allow' });
+  const legacy = await command(runner, b, { type: 'respond', command_id: 'r0', request_id: 'request:claude:toolu_1', behavior: 'allow' });
+  assert.equal(legacy.ok, false, 'a decision is required');
+  const r = await command(runner, b, { type: 'respond', command_id: 'r', request_id: 'request:claude:toolu_1', decision: 'accept' });
+  assert.equal(r.ok, true, r.error);
+  assert.equal((await answer).behavior, 'allow');
   assert.deepEqual(runner.state.pending, []);
-  assert.equal((await command(runner, b, { type: 'respond', command_id: 'r2', request_id: 'nope', behavior: 'allow' })).ok, false);
+  const [resolved] = ofType(b, 'request.resolved');
+  assert.deepEqual([resolved.payload.status, resolved.payload.decision], ['resolved', 'accept']);
+  assert.equal((await command(runner, b, { type: 'respond', command_id: 'r2', request_id: 'nope', decision: 'accept' })).ok, false);
+});
+
+test('a decline carries its feedback to Claude Code', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  const c = await started(env);
+  const answer = fake.state.options.canUseTool('Bash', { command: 'rm -rf build' }, { signal: signal(), toolUseID: 'toolu_2' });
+  await flush();
+  const r = await command(runner, c, {
+    type: 'respond', command_id: 'r', request_id: 'request:claude:toolu_2', decision: 'decline', feedback: 'use make clean',
+  });
+  assert.equal(r.ok, true, r.error);
+  const result = await answer;
+  assert.equal(result.behavior, 'deny');
+  assert.match(result.message, /use make clean/);
 });
 
 test('set_options changes the live query and the next one', async () => {
-  const { runner, bridges } = setup();
-  const c = await connect(runner);
-  await command(runner, c, START);
+  const env = setup();
+  const { runner, fake } = env;
+  const c = await started(env);
+  const modes = [];
+  const models = [];
+  fake.state.queries[0].setPermissionMode = async (m) => { modes.push(m); };
+  fake.state.queries[0].setModel = async (m) => { models.push(m); };
   const r = await command(runner, c, { type: 'set_options', command_id: 's', options: { permission_mode: 'auto', model: 'opus' } });
-  assert.equal(r.ok, true);
-  assert.deepEqual(bridges.made[0].query.modes, ['auto']);
-  assert.deepEqual(bridges.made[0].query.models, ['opus']);
+  assert.equal(r.ok, true, r.error);
+  assert.deepEqual([modes, models], [['auto'], ['opus']]);
   assert.equal(runner.queryOptions.permissionMode, 'auto');
   assert.equal((await command(runner, c, { type: 'set_options', command_id: 's2', options: { permission_mode: 'bypassPermissions' } })).ok, false);
 });
@@ -410,128 +490,105 @@ test('set_options changes the live query and the next one', async () => {
 // --- Interrupt and force stop ---------------------------------------------------
 
 test('an interrupt the turn ignores escalates to closing the query, then reports Claude unresponsive', async () => {
-  const { runner, bridges, clock } = setup();
-  const c = await connect(runner);
-  await command(runner, c, START);
-  const bridge = bridges.made[0];
-  bridge.hang = true;
-  await command(runner, c, { type: 'message', command_id: 'm', text: 'go' });
+  const env = setup();
+  const { runner, fake, clock } = env;
+  const c = await started(env);
+  fake.state.hangOnClose = true;
   assert.equal((await command(runner, c, { type: 'interrupt', command_id: 'i' })).ok, true);
-  assert.equal(bridge.commands.at(-1).op, 'interrupt');
-  await clock.advance(9_000);
-  assert.equal(bridge.closed, 0);
-  await clock.advance(1_500);
-  assert.equal(bridge.closed, 1, 'closed after 10 s');
-  await clock.advance(5_500);
-  const codes = c.events().map((e) => e.event.payload && e.event.payload.code);
-  assert.ok(codes.includes('interrupt_unresponsive'));
+  assert.equal(fake.state.interrupts, 1);
+  await clock.advance(INTERRUPT_TIMEOUT_MS - 1);
+  assert.equal(fake.state.closed, false);
+  await clock.advance(1);
+  assert.equal(fake.state.closed, true, 'closed after 10 s');
+  await clock.advance(INTERRUPT_TIMEOUT_MS);
+  assert.ok(codes(c).includes('interrupt_unresponsive'));
 });
 
 test('an interrupt that ends the turn does not escalate', async () => {
-  const { runner, bridges, clock } = setup();
-  const c = await connect(runner);
-  await command(runner, c, START);
-  const bridge = bridges.made[0];
-  await command(runner, c, { type: 'message', command_id: 'm', text: 'go' });
+  const env = setup();
+  const { runner, fake, clock } = env;
+  const c = await started(env);
   await command(runner, c, { type: 'interrupt', command_id: 'i' });
-  bridge.emit({ kind: 'turn_end', is_error: true });
-  await clock.advance(20_000);
-  assert.equal(bridge.closed, 0);
-  assert.equal(runner.state.turnState, 'idle');
+  await fake.push(sdk.result({ subtype: 'error_during_execution', is_error: true }));
+  await clock.advance(30_000);
+  assert.equal(fake.state.closed, false);
+  assert.equal(runner.state.turnState, 'interrupted');
+  assert.deepEqual(ofType(c, 'turn.completed').map((e) => e.payload.status), ['interrupted']);
 });
 
-test('force stop kills claude\'s group (TERM, then KILL after 3 s) and marks the turn interrupted', async () => {
-  const exits = [];
-  const children = [];
-  const spawnClaude = (opts, hooks) => {
-    const child = { pid: 777 };
-    children.push({ child, hooks });
-    exits.push(hooks.onExit);
-    return { child, marker: 'm' };
-  };
-  const { runner, bridges, clock, kills } = setup({ spawnClaude });
-  const c = await connect(runner);
-  await command(runner, c, START);
-  const bridge = bridges.made[0];
-  // The SDK spawns claude through the runner's spawnClaudeCodeProcess.
-  bridge.options.spawnClaudeCodeProcess({ command: '/bin/claude', args: [], cwd: '/w', env: {} });
-  await command(runner, c, { type: 'message', command_id: 'm', text: 'go' });
-  bridge.emit({ kind: 'ready', sdk_session_id: 'conv-1' });
-  bridge.emit({ kind: 'permission', request_id: 'p-1' });
-  await command(runner, c, { type: 'message', command_id: 'q', text: 'later', mode: 'queue' });
+test('force stop kills claude\'s group (TERM, then KILL after 3 s), interrupts the turn and cancels its requests', async () => {
+  const { spawnClaude, exits } = fakeClaude();
+  const env = setup({ spawnClaude });
+  const { runner, fake, clock, kills } = env;
+  const c = await started(env);
+  spawnFromSdk(fake);
+  const answer = fake.state.options.canUseTool('Bash', { command: 'ls' }, { signal: signal(), toolUseID: 'toolu_1' });
+  await flush();
+  await command(runner, c, { type: 'message', command_id: uuid(2), text: 'later', mode: 'queue' });
 
   const r = await command(runner, c, { type: 'force_stop', command_id: 'f' });
-  assert.equal(r.ok, true);
+  assert.deepEqual([r.ok, r.killed], [true, true]);
   assert.deepEqual(kills, [[777, 'SIGTERM']]);
-  assert.equal(runner.state.turnState, 'interrupted');
-  assert.equal(runner.state.queued, 0, 'queued messages are dropped');
   await clock.advance(3_000);
   assert.deepEqual(kills, [[777, 'SIGTERM'], [777, 'SIGKILL']]);
-  // The query dies with claude; the bridge cancels what was pending.
-  bridge.emit({ kind: 'resolved', request_id: 'p-1', behavior: 'cancelled' });
+  // The query ends with its claude.
   exits[0](null, 'SIGKILL');
-  bridge.end();
+  await fake.fail(new Error('Claude Code process terminated by signal SIGKILL'));
+  await flush();
   assert.equal(runner.state.turnState, 'interrupted');
+  assert.deepEqual(ofType(c, 'turn.completed').map((e) => e.payload.status), ['interrupted']);
+  assert.equal((await answer).behavior, 'deny');
+  assert.deepEqual(ofType(c, 'request.resolved').map((e) => e.payload.status), ['cancelled']);
   assert.deepEqual(runner.state.pending, []);
-  const codes = c.events().map((e) => e.event.payload && e.event.payload.code).filter(Boolean);
-  assert.deepEqual(codes, ['force_stopped'], 'a killed claude is not a start failure');
-  // The runner stays for the next message, which starts a new turn.
-  assert.equal((await command(runner, c, { type: 'message', command_id: 'm2', text: 'again' })).ok, true);
+  assert.equal(runner.state.waiting, 0, 'the queued message went with the query');
+  assert.ok(codes(c).includes('force_stopped'));
+  assert.ok(!codes(c).includes('claude_start_failed'), 'a killed claude is not a start failure');
+  // The runner stays for the next message, which resumes the conversation in a new query.
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(3), text: 'again' })).ok, true);
+  assert.equal(fake.state.calls, 2);
+  assert.equal(fake.state.options.resume, CONV);
   assert.equal(runner.state.turnState, 'running');
 });
 
 test('a message sent after force stop, before the old query ends, waits for it and goes to a new query', async () => {
-  const exits = [];
-  const spawnClaude = (opts, hooks) => {
-    exits.push(hooks.onExit);
-    return { child: { pid: 778 }, marker: 'm' };
-  };
-  const { runner, bridges, clock } = setup({ spawnClaude });
-  const c = await connect(runner);
-  await command(runner, c, START);
-  const bridge = bridges.made[0];
-  bridge.options.spawnClaudeCodeProcess({ command: '/bin/claude', args: [], cwd: '/w', env: {} });
-  await command(runner, c, { type: 'message', command_id: 'm1', text: 'go' });
-  bridge.emit({ kind: 'ready', sdk_session_id: 'conv-1' });
-  const dying = bridge.done;
-
+  const { spawnClaude, exits } = fakeClaude(778);
+  const env = setup({ spawnClaude });
+  const { runner, fake, clock } = env;
+  const c = await started(env);
+  spawnFromSdk(fake);
   await command(runner, c, { type: 'force_stop', command_id: 'f' });
   // claude hasn't died yet, so the old query is still running.
-  const r = await command(runner, c, { type: 'message', command_id: 'm2', text: 'next' });
-  assert.equal(r.ok, true);
-  assert.equal(r.queued, 1);
-  assert.equal(bridge.commands.filter((x) => x.op === 'message').length, 1, 'not sent into the dying query');
-  assert.equal(bridge.done, dying);
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(2), text: 'next' })).ok, true);
+  assert.equal(fake.state.prompts.length, 1, 'not sent into the dying query');
+  assert.equal(fake.state.calls, 1);
+  assert.equal(runner.state.waiting, 1);
 
   await clock.advance(3_000);
   exits[0](null, 'SIGKILL');
-  bridge.end();
+  await fake.fail(new Error('Claude Code process terminated by signal SIGKILL'));
   await flush();
-  const sent = bridge.commands.filter((x) => x.op === 'message');
-  assert.equal(sent.length, 2, 'delivered once the old query ended');
-  assert.equal(sent[1].text, 'next');
-  assert.notEqual(bridge.done, dying, 'a new query took it');
+  assert.equal(fake.state.calls, 2, 'a new query took it');
+  assert.equal(fake.state.options.resume, CONV);
+  assert.equal(fake.state.prompts.at(-1).uuid, uuid(2));
   assert.equal(runner.state.turnState, 'running');
-  assert.equal(runner.state.queued, 0);
+  const message = ofType(c, 'item.upserted').filter((e) => e.payload.item_id === `item:claude:${uuid(2)}`).at(-1);
+  assert.equal(message.payload.status, 'completed', 'not cancelled with the old query');
 });
 
 test('a message sent while an escalated interrupt is closing the query waits for it to end', async () => {
-  const { runner, bridges, clock } = setup();
-  const c = await connect(runner);
-  await command(runner, c, START);
-  const bridge = bridges.made[0];
-  bridge.hang = true;
-  await command(runner, c, { type: 'message', command_id: 'm1', text: 'go' });
+  const env = setup();
+  const { runner, fake, clock } = env;
+  const c = await started(env);
+  fake.state.hangOnClose = true;
   await command(runner, c, { type: 'interrupt', command_id: 'i' });
-  await clock.advance(10_000);
-  assert.equal(bridge.closed, 1, 'the interrupt escalated to closing the query');
-  const r = await command(runner, c, { type: 'message', command_id: 'm2', text: 'next', mode: 'start' });
-  assert.equal(r.ok, true);
-  assert.equal(r.queued, 1);
-  assert.equal(bridge.commands.filter((x) => x.op === 'message').length, 1);
-  bridge.end();
+  await clock.advance(INTERRUPT_TIMEOUT_MS);
+  assert.equal(fake.state.closed, true, 'the interrupt escalated to closing the query');
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(2), text: 'next', mode: 'start' })).ok, true);
+  assert.equal(fake.state.prompts.length, 1);
+  await fake.end();
   await flush();
-  assert.equal(bridge.commands.filter((x) => x.op === 'message').length, 2);
+  assert.equal(fake.state.calls, 2);
+  assert.equal(fake.state.prompts.at(-1).uuid, uuid(2));
   assert.equal(runner.state.turnState, 'running');
 });
 
@@ -542,52 +599,53 @@ test('claude exiting before the conversation starts is reported as a start failu
     hooks.onStderr('Error: not logged in\n');
     return { child: { pid: 778 }, marker: 'm' };
   };
-  const { runner, bridges } = setup({ spawnClaude });
+  const { runner, fake } = setup({ spawnClaude });
   const c = await connect(runner);
   await command(runner, c, START);
-  bridges.made[0].options.spawnClaudeCodeProcess({ command: '/bin/claude', args: [], cwd: '/w', env: {} });
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+  spawnFromSdk(fake);
   onExit(1, null);
-  const [e] = c.events();
-  assert.equal(e.event.payload.code, 'claude_start_failed');
-  assert.match(e.event.payload.text, /status 1/);
-  assert.match(e.event.payload.text, /not logged in/);
+  await flush();
+  const [e] = ofType(c, 'notice');
+  assert.equal(e.payload.code, 'claude_start_failed');
+  assert.match(e.payload.text, /status 1/);
+  assert.match(e.payload.text, /not logged in/);
 });
 
 test('the journal cap interrupts the turn and says why', async () => {
-  const { runner, bridges } = setup({ capBytes: 2_000 });
-  const c = await connect(runner);
-  await command(runner, c, START);
-  const bridge = bridges.made[0];
-  await command(runner, c, { type: 'message', command_id: 'm', text: 'go' });
+  const env = setup({ capBytes: 2_000 });
+  const { runner, fake, bridges } = env;
+  const c = await started(env);
   runner.detach(c);
-  for (let i = 0; i < 20; i++) bridge.emit({ kind: 'tool_result', text: 'x'.repeat(200) });
-  assert.equal(bridge.commands.filter((x) => x.op === 'interrupt').length, 1);
+  for (let i = 0; i < 20; i++) bridges[0].translator.notice('info', 'filler', 'x'.repeat(200));
+  await flush();
+  assert.equal(fake.state.interrupts, 1);
   const b = await connect(runner);
-  assert.equal(b.events().filter((e) => e.event.payload && e.event.payload.code === 'journal_full').length, 1);
+  assert.equal(codes(b).filter((code) => code === 'journal_full').length, 1);
 });
 
 // --- Shutdown and orphans -----------------------------------------------------
 
 test('shutdown {when: "idle"} waits for the turn and open requests, then exits once acked', async () => {
-  const { runner, bridges, exits, cleaned, journal } = setup();
-  const c = await connect(runner);
-  await command(runner, c, START);
-  const bridge = bridges.made[0];
-  await command(runner, c, { type: 'message', command_id: 'm', text: 'go' });
-  bridge.emit({ kind: 'permission', request_id: 'p-1' });
+  const env = setup();
+  const { runner, fake, exits, cleaned, journal } = env;
+  const c = await started(env);
+  const answer = fake.state.options.canUseTool('Bash', { command: 'ls' }, { signal: signal(), toolUseID: 'toolu_1' });
+  await flush();
   assert.equal((await command(runner, c, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' })).ok, true);
   await flush();
   assert.equal(runner.state.exitWhenIdle, 'upgrade');
   assert.equal(c.of('welcome').length, 1);
-  assert.equal((await command(runner, c, { type: 'message', command_id: 'm2', text: 'x', mode: 'steer' })).ok, false);
-  bridge.emit({ kind: 'turn_end' });
-  await flush();
-  assert.equal(exits.length, 0, 'still waiting on the request');
-  bridge.emit({ kind: 'resolved', request_id: 'p-1' });
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(2), text: 'x', mode: 'steer' })).ok, false);
+  await command(runner, c, { type: 'respond', command_id: 'r', request_id: 'request:claude:toolu_1', decision: 'accept' });
+  await answer;
+  assert.equal(exits.length, 0, 'still waiting on the turn');
+  assert.equal(runner.state.closing, false);
+  await fake.push(sdk.result());
   await flush();
   assert.equal(runner.state.closing, true);
   // It closed the query and sent session.ended; it waits for crowd's ack.
-  assert.equal(bridge.closed, 1);
+  assert.equal(fake.state.closed, true);
   const last = c.events().at(-1);
   assert.equal(last.event.type, 'session.ended');
   assert.equal(last.event.payload.reason, 'stopped');
@@ -600,10 +658,10 @@ test('shutdown {when: "idle"} waits for the turn and open requests, then exits o
 });
 
 test('a shutdown crowd never acks keeps the journal and record for crowd to read', async () => {
-  const { runner, bridges, exits, cleaned, clock } = setup();
+  const { runner, exits, cleaned, clock } = setup();
   const c = await connect(runner);
   await command(runner, c, START);
-  bridges.made[0].emit({ kind: 'notice', text: 'unacked' });
+  await command(runner, c, { type: 'force_stop', command_id: 'f' });
   runner.handleFrame(c, { type: 'shutdown', reason: 'stopped', when: 'now' });
   await clock.advance(10);
   await clock.advance(6_000);
@@ -614,19 +672,12 @@ test('a shutdown crowd never acks keeps the journal and record for crowd to read
 /** A started runner with a working `claude` whose query won't end on close,
  *  which ignores SIGTERM, and whose events crowd never acks. */
 async function stuckShutdownSetup() {
-  const exitsOfClaude = [];
-  const spawnClaude = (opts, hooks) => {
-    exitsOfClaude.push(hooks.onExit);
-    return { child: { pid: 900 }, marker: 'm' };
-  };
+  const { spawnClaude } = fakeClaude(900);
   const env = setup({ spawnClaude });
-  const c = await connect(env.runner);
-  await command(env.runner, c, START);
-  const bridge = env.bridges.made[0];
-  bridge.hang = true;
-  bridge.options.spawnClaudeCodeProcess({ command: '/bin/claude', args: [], cwd: '/w', env: {} });
-  await command(env.runner, c, { type: 'message', command_id: 'm', text: 'go' });
-  return { ...env, c, bridge };
+  const c = await started(env);
+  env.fake.state.hangOnClose = true;
+  spawnFromSdk(env.fake);
+  return { ...env, c };
 }
 
 test('a shutdown that waits out every step still ends inside crowd\'s 8 s stop window', async () => {
@@ -669,15 +720,14 @@ test('SIGTERM with no shutdown running starts one', async () => {
 });
 
 test('with no crowd for 24 hours and nothing running, the runner exits', async () => {
-  const { runner, bridges, exits, clock } = setup();
-  const c = await connect(runner);
-  await command(runner, c, START);
-  await command(runner, c, { type: 'message', command_id: 'm', text: 'go' });
+  const env = setup();
+  const { runner, fake, exits, clock } = env;
+  const c = await started(env);
   runner.detach(c);
   await clock.advance(25 * 3600 * 1000);
   assert.equal(exits.length, 0, 'a running turn keeps it');
   // Idle now, and away for over 24 h: it goes at the next check.
-  bridges.made[0].emit({ kind: 'turn_end' });
+  await fake.push(sdk.result());
   await clock.advance(11 * 60 * 1000);
   assert.deepEqual(exits, [0]);
 });

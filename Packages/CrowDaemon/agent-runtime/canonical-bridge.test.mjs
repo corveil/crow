@@ -11,7 +11,7 @@ import {
 } from './bridge.mjs';
 import { STALL_MS } from './runtime-events.mjs';
 import {
-  SESSION_ID, createRunner, fakeClock, fixtureImage, ofType, payloads, schemaErrors, sdk, settle, startTurn, uuid,
+  CONV, SESSION_ID, createRunner, fakeClock, fixtureImage, ofType, payloads, schemaErrors, sdk, settle, startTurn, uuid,
 } from './fixtures/harness.mjs';
 
 function assertValid(events) {
@@ -886,6 +886,30 @@ test('interrupt escalates: interrupt, then close after 10 s, then a notice after
   const [n] = payloads(runner.events, 'notice').filter((p) => p.code === 'interrupt_unresponsive');
   assert.equal(n.level, 'warning');
   assert.equal(n.turn_id, `turn:claude:${uuid(1)}`);
+  assertValid(runner.events);
+});
+
+test('a message sent while an escalated interrupt is closing the query waits, then goes to a new query that resumes by id', async () => {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  await startTurn(runner);
+  runner.fake.state.hangOnClose = true;
+  runner.bridge.handle({ op: 'interrupt' });
+  await settle();
+  clock.advance(INTERRUPT_TIMEOUT_MS);
+  assert.equal(runner.fake.state.closed, true);
+  assert.equal(runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'next' }), null);
+  await settle();
+  assert.equal(runner.fake.state.prompts.length, 1, 'not sent into the closing query');
+  assert.equal(runner.bridge.waitingMessages, 1);
+  await runner.fake.end();
+  await settle();
+  assert.equal(runner.fake.state.calls, 2);
+  assert.equal(runner.fake.state.options.resume, CONV);
+  assert.equal(runner.fake.state.prompts.at(-1).uuid, uuid(2));
+  const item = payloads(runner.events, 'item.upserted').filter((p) => p.item_id === `item:claude:${uuid(2)}`).at(-1);
+  assert.equal(item.status, 'completed', 'not cancelled with the closed query');
+  assert.equal(runner.bridge.waitingMessages, 0);
   assertValid(runner.events);
 });
 

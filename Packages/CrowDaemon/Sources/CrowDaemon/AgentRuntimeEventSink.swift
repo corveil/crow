@@ -11,8 +11,9 @@ struct AgentRuntimeStoredEvent: Sendable, Equatable {
     var runnerID: String
     /// Its place in that runner's stream; 0 for crowd's own.
     var runnerSeq: Int
-    /// The event as the runner sent it (ADR 0035's envelope, or the legacy
-    /// chat vocabulary until #1617 replaces it).
+    /// The event as the runner sent it: the runtime event contract's envelope
+    /// (ADR 0035), which decodes as `AgentRuntimeEvent`. crowd's own events
+    /// are encoded from one.
     var event: JSONValue
 
     static let crowdRunnerID = "crowd"

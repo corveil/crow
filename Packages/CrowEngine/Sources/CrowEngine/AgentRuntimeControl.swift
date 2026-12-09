@@ -11,13 +11,15 @@ import Foundation
 // depends on the daemon. Every call names the Crow session; calls for one
 // session run in order.
 
-/// How `send` treats a message that arrives while a turn is running.
+/// How `send` treats a message that arrives while a turn is running. With no
+/// turn running, every mode starts one.
 public enum AgentRuntimeSendMode: String, Sendable, CaseIterable {
-    /// Start a turn. Refused while one is running.
+    /// Start a turn. While one is running, it waits in Claude Code's queue
+    /// and runs as the next turn, as `queue` does.
     case start
-    /// Put the message into the running turn now (or start one when idle).
+    /// Put the message into the running turn now.
     case steer
-    /// Hold it until the running turn ends, then send it as the next turn.
+    /// Hold it until the running turn ends, then run it as the next turn.
     case queue
 }
 
@@ -43,18 +45,22 @@ public enum AgentRuntimeContentBlock: Sendable, Equatable {
     }
 }
 
-/// The answer to an approval or question the agent waits on.
+/// The answer to an approval or question the agent waits on: the runtime
+/// event contract's `respond` (ADR 0035).
 public struct AgentRuntimeResponse: Sendable, Equatable {
-    public enum Behavior: String, Sendable { case allow, deny }
-    public var behavior: Behavior
-    /// Why it was denied, passed to the agent.
-    public var message: String?
-    /// A question's answers, keyed by question text.
-    public var answers: [String: String]?
+    /// `accept`, `accept_for_session` (only where the request's
+    /// `offered_decisions` has it), `decline` or `cancel`. A question is
+    /// answered with `accept` and its `answers`.
+    public var decision: AgentRequestDecision
+    /// With `decline`: what the agent should do instead.
+    public var feedback: String?
+    /// A question's answers: question id (its text works too) → the chosen
+    /// labels.
+    public var answers: [String: [String]]?
 
-    public init(behavior: Behavior, message: String? = nil, answers: [String: String]? = nil) {
-        self.behavior = behavior
-        self.message = message
+    public init(decision: AgentRequestDecision, feedback: String? = nil, answers: [String: [String]]? = nil) {
+        self.decision = decision
+        self.feedback = feedback
         self.answers = answers
     }
 }
@@ -182,8 +188,10 @@ public enum AgentRuntimeError: Error, LocalizedError, Equatable {
 public protocol AgentRuntimeControl: AnyObject, Sendable {
     /// Start the session's runner, or return the one already serving it.
     func start(session: UUID) async throws -> AgentRunnerInfo
-    /// Send an operator message.
-    func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: String, mode: AgentRuntimeSendMode) async throws
+    /// Send an operator message. `commandID` is also the message's id in the
+    /// conversation: its item and turn ids derive from it, and a resend with
+    /// the same id is applied once.
+    func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws
     /// Answer an approval or question.
     func respond(session: UUID, requestID: String, response: AgentRuntimeResponse, commandID: String) async throws
     /// Interrupt the turn. It escalates on its own; "unresponsive" arrives as an event.

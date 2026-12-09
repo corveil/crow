@@ -735,6 +735,10 @@ export function createCanonicalBridge({
   const seenCommands = new Set();
   let escalation = null; // { turnId, handles }
   let stallStop = null; // { query, handles, answered }: stopping a stalled query
+  // While a query being closed or killed ends, new messages wait here and go
+  // to the next query, which resumes the conversation by id. Sent into the
+  // ending query, they would be cancelled with it.
+  let holding = null; // { query, messages: [] }
 
   const translator = createRuntimeTranslator({
     sessionId, emit, sdkVersion, clock: timers, limits, stallMs,
@@ -818,6 +822,7 @@ export function createCanonicalBridge({
     const mine = escalation;
     mine.handles.push(timers.setTimeout(() => {
       if (escalation !== mine || translator.openTurnId !== turnId) return;
+      holdUntilEnded(liveQuery);
       try { if (typeof liveQuery.close === 'function') liveQuery.close(); } catch (_) { /* reported below if it hangs */ }
       mine.handles.push(timers.setTimeout(() => {
         if (escalation !== mine) return;
@@ -849,6 +854,7 @@ export function createCanonicalBridge({
       .then(() => { mine.answered = true; if (stallStop === mine) clearStallStop(); }, () => {});
     mine.handles.push(timers.setTimeout(() => {
       if (stallStop !== mine || mine.answered || done.finished) return;
+      holdUntilEnded(liveQuery);
       try { if (typeof liveQuery.close === 'function') liveQuery.close(); } catch (_) { /* reported below if it hangs */ }
       mine.handles.push(timers.setTimeout(() => {
         if (stallStop !== mine) return;
@@ -864,6 +870,21 @@ export function createCanonicalBridge({
     if (!stallStop) return;
     for (const h of stallStop.handles) timers.clearTimeout(h);
     stallStop = null;
+  }
+
+  /** Messages wait from now until `liveQuery` (closed or killed) has ended. */
+  function holdUntilEnded(liveQuery) {
+    if (!liveQuery || (liveQuery.done && liveQuery.done.finished)) return;
+    if (!holding || holding.query !== liveQuery) holding = { query: liveQuery, messages: holding ? holding.messages : [] };
+  }
+
+  /** The held messages go to a new query, in the order they came. */
+  function releaseHeld() {
+    if (!holding) return;
+    const { messages } = holding;
+    holding = null;
+    if (stopping) return;
+    for (const m of messages) deliver(m);
   }
 
   async function run(prompt) {
@@ -897,7 +918,27 @@ export function createCanonicalBridge({
   function ensureRunning() {
     if (running) return;
     input = createInputQueue();
-    running = run(input).finally(() => { running = null; input = null; });
+    running = run(input).finally(() => {
+      running = null;
+      input = null;
+      releaseHeld();
+    });
+  }
+
+  /** A checked message into the query: a new turn, a steer or a queued one. */
+  function deliver({ id, parsed, mode }) {
+    ensureRunning();
+    const { delivery } = translator.userMessage({ uuid: id, text: parsed.text, images: parsed.images, mode });
+    const msg = {
+      type: 'user',
+      message: { role: 'user', content: parsed.blocks },
+      parent_tool_use_id: null,
+      session_id: resumeId || '',
+      uuid: id,
+    };
+    if (delivery === 'steer') msg.priority = 'next';
+    else if (delivery === 'queue') msg.priority = 'later';
+    input.push(msg);
   }
 
   function remember(commandId) {
@@ -919,18 +960,8 @@ export function createCanonicalBridge({
         const parsed = parseMessageContent(cmd.content !== undefined ? cmd.content : cmd.text);
         if (parsed.error) return parsed.error;
         remember(id);
-        ensureRunning();
-        const { delivery } = translator.userMessage({ uuid: id, text: parsed.text, images: parsed.images, mode });
-        const msg = {
-          type: 'user',
-          message: { role: 'user', content: parsed.blocks },
-          parent_tool_use_id: null,
-          session_id: resumeId || '',
-          uuid: id,
-        };
-        if (delivery === 'steer') msg.priority = 'next';
-        else if (delivery === 'queue') msg.priority = 'later';
-        input.push(msg);
+        if (holding) holding.messages.push({ id, parsed, mode });
+        else deliver({ id, parsed, mode });
         return null;
       }
       case 'respond': {
@@ -1020,8 +1051,15 @@ export function createCanonicalBridge({
     commandError,
     close,
     shutdown,
+    /** The live query is being killed (Force stop): messages wait for its end. */
+    holdUntilQueryEnds() { holdUntilEnded(q); },
     get done() { return running; },
+    /** The live query, for `setPermissionMode` and `setModel`; null between queries. */
+    get query() { return q; },
     get pendingCount() { return pending.size; },
+    get pendingRequestIds() { return Array.from(pending.keys()); },
+    /** Messages held for the next query, plus those Claude Code holds but hasn't run. */
+    get waitingMessages() { return (holding ? holding.messages.length : 0) + translator.waitingMessages; },
     get translator() { return translator; },
   };
 }

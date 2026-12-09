@@ -67,8 +67,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// `AppConfig.sdkRuntime.enabled`.
         var flagEnabled: @Sendable () async -> Bool
         var coderViewAutoPermissionMode: @Sendable () async -> Bool
-        /// A live agent (not a shell) in the session's managed tmux pane.
-        var terminalAgentLive: @Sendable (UUID) async -> Bool
+        /// Whether an agent (not a shell) runs in the session's managed tmux panes.
+        var terminalAgent: @Sendable (UUID) async -> TerminalAgent
         /// Hooks, gateway env and the launch gate in the worktree, as for a
         /// terminal launch. Returns the worktree, nil when there is none.
         var prepareLaunch: @Sendable (UUID) async -> String?
@@ -239,21 +239,23 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         try await inOrder(session) { try await self.startNow(session) }
     }
 
-    func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: String, mode: AgentRuntimeSendMode) async throws {
+    func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
         guard !content.isEmpty else { throw AgentRuntimeError.refused("A message needs content.") }
         _ = try await inOrder(session) {
             try await self.command(session, "message", [
                 "content": .array(content.map(\.json)), "mode": .string(mode.rawValue),
-            ], commandID: commandID)
+            ], commandID: commandID.uuidString.lowercased())
         }
     }
 
     func respond(session: UUID, requestID: String, response: AgentRuntimeResponse, commandID: String) async throws {
         var fields: [String: JSONValue] = [
-            "request_id": .string(requestID), "behavior": .string(response.behavior.rawValue),
+            "request_id": .string(requestID), "decision": .string(response.decision.rawValue),
         ]
-        if let message = response.message { fields["message"] = .string(message) }
-        if let answers = response.answers { fields["answers"] = .object(answers.mapValues { .string($0) }) }
+        if let feedback = response.feedback { fields["feedback"] = .string(feedback) }
+        if let answers = response.answers {
+            fields["answers"] = .object(answers.mapValues { .array($0.map { .string($0) }) })
+        }
         let frame = fields
         _ = try await inOrder(session) { try await self.command(session, "respond", frame, commandID: commandID) }
     }
@@ -444,9 +446,16 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         if session.status == .completed || session.status == .archived {
             throw AgentRuntimeError.refused("Session \(session.name) is \(session.status.rawValue).")
         }
-        if await sessions.terminalAgentLive(id) {
+        switch await sessions.terminalAgent(id) {
+        case .none: break
+        case .live:
             throw AgentRuntimeError.refused(
                 "An agent is running in session \(session.name)'s terminal. A session runs one agent: exit it first.")
+        case .unknown:
+            // Starting anyway could put two agents on one transcript.
+            throw AgentRuntimeError.refused(
+                "Crow couldn't read session \(session.name)'s terminal panes, so it can't tell whether an agent "
+                    + "is running in one. Try again in a moment.")
         }
         switch await tools() {
         case .success(let tools): return (session, tools)
@@ -860,43 +869,32 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         for waiter in waiters { waiter.resume() }
     }
 
-    /// What crowd tracks from the events: the conversation id, the turn,
-    /// open requests, and Claude Code start failures.
+    /// What crowd tracks from the runtime events: the conversation id, the
+    /// turn, open requests, and Claude Code start failures. The runner's
+    /// translator opens a turn only once the last one closed, so these two
+    /// events are the turn's whole state.
     private func observe(_ slot: Slot, _ event: JSONValue) async {
         guard let e = event.objectValue else { return }
-        let type = e["type"]?.stringValue
-        let kind = e["kind"]?.stringValue
         let payload = e["payload"]?.objectValue ?? [:]
-        if type == "session.started", let id = payload["conversation_id"]?.stringValue {
-            await noteConversation(slot, id)
-        } else if kind == "ready", let id = e["sdk_session_id"]?.stringValue {
-            await noteConversation(slot, id)
-        }
-        switch type ?? "" {
+        switch e["type"]?.stringValue ?? "" {
+        case "session.started":
+            if let id = payload["conversation_id"]?.stringValue { await noteConversation(slot, id) }
         case "turn.started": slot.turnState = "running"
-        case "turn.completed": slot.turnState = "idle"
+        case "turn.completed":
+            slot.turnState = payload["status"]?.stringValue == "interrupted" ? "interrupted" : "idle"
         case "session.ended":
             slot.sawEnded = true
             if slot.turnState == "running" { slot.turnState = "idle" }
         case "request.opened":
-            if let id = payload["request_id"]?.stringValue ?? payload["id"]?.stringValue { slot.openRequests.insert(id) }
+            if let id = payload["request_id"]?.stringValue { slot.openRequests.insert(id) }
         case "request.resolved":
-            if let id = payload["request_id"]?.stringValue ?? payload["id"]?.stringValue { slot.openRequests.remove(id) }
+            if let id = payload["request_id"]?.stringValue { slot.openRequests.remove(id) }
         case "notice":
             if payload["code"]?.stringValue == "claude_start_failed" {
                 let text = payload["text"]?.stringValue ?? "Claude Code failed to start."
                 noteFailureLater(slot.session, text)
             }
-        default:
-            switch kind ?? "" {
-            case "user": slot.turnState = "running"
-            case "turn_end", "exit": if slot.turnState == "running" { slot.turnState = "idle" }
-            case "permission", "question":
-                if let id = e["request_id"]?.stringValue { slot.openRequests.insert(id) }
-            case "resolved":
-                if let id = e["request_id"]?.stringValue { slot.openRequests.remove(id) }
-            default: break
-            }
+        default: break
         }
         publish(slot)
     }
@@ -1320,4 +1318,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         formatter.timeZone = TimeZone(identifier: "UTC")
         return formatter.string(from: date)
     }
+}
+
+/// What the one-agent gate found in a session's managed tmux panes.
+enum TerminalAgent: Sendable, Equatable {
+    /// No managed terminal, or only shells in them.
+    case none
+    /// An agent runs in one.
+    case live
+    /// The session has managed terminals, but tmux couldn't be read.
+    case unknown
 }

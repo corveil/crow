@@ -23,11 +23,9 @@ export const JOURNAL_CAP_BYTES = 64 * 1024 * 1024;
  * kept while crowd is away. `tag` marks this entry; `drops` names the tag of
  * earlier unacked entries this one makes redundant.
  *
- * - The runtime event contract (ADR 0035): `item.upserted` is a full snapshot
- *   and replaces earlier snapshots and deltas of its item; `item.delta` appends
- *   to the snapshot before it and replaces nothing.
- * - The sidecar's chat vocabulary (until crow#1617 replaces it): a `delta` is
- *   streamed text that the `assistant` event after it carries whole.
+ * In the runtime event contract (ADR 0035), `item.upserted` is a full
+ * snapshot and replaces earlier snapshots and deltas of its item;
+ * `item.delta` appends to the snapshot before it and replaces nothing.
  *
  * @returns {{tag: string|null, drops: string|null}}
  */
@@ -37,8 +35,6 @@ export function streamKey(event) {
   const item = event.payload && event.payload.item_id;
   if (event.type === 'item.upserted' && item) return { tag: 'item:' + item, drops: 'item:' + item };
   if (event.type === 'item.delta' && item) return { tag: 'item:' + item, drops: null };
-  if (event.kind === 'delta') return { tag: 'chat:delta', drops: null };
-  if (event.kind === 'assistant') return { tag: null, drops: 'chat:delta' };
   return none;
 }
 

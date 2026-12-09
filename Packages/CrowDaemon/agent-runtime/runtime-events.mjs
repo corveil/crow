@@ -1551,6 +1551,8 @@ export function createRuntimeTranslator(deps) {
       stamp('session.ended', payload);
     },
     get openTurnId() { return turn ? turn.id : null; },
+    /** User messages Claude Code holds but hasn't run yet (steered or queued). */
+    get waitingMessages() { return waiting.size; },
     get conversationId() { return conversation ? conversation.conversation_id : null; },
     get sessionStarted() { return sessionStarted; },
     request(id) { return requests.get(id) || null; },

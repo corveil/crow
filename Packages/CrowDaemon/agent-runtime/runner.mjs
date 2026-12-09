@@ -21,7 +21,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { createBridge, PROTOCOL_VERSION } from './bridge.mjs';
+import { createCanonicalBridge, PROTOCOL_VERSION } from './bridge.mjs';
 import { createDescendantTracker, killGroup, spawnClaudeGroup } from './claude-process.mjs';
 import { createRunner, RUNNER_PROTOCOL_VERSION } from './runner-core.mjs';
 import { createJournal } from './runner-journal.mjs';
@@ -114,7 +114,7 @@ const runner = createRunner({
   },
   journal,
   log,
-  createBridge,
+  createBridge: createCanonicalBridge,
   query,
   spawnClaude: spawnClaudeGroup,
   createTracker: (pid, marker) => createDescendantTracker(pid, marker),

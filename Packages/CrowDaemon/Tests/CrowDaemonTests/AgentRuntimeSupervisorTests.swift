@@ -435,6 +435,8 @@ struct AgentRuntimeSupervisorTests {
         var flag = true
         var coderAuto = false
         var terminalLive: Set<UUID> = []
+        /// Sessions whose panes tmux couldn't read.
+        var terminalUnreadable: Set<UUID> = []
         var worktree: String
         /// The runner's environment; a stub unless a live test sets it.
         var env: [String: String] = ["PATH": "/usr/bin:/bin", "CROW_FAKE": "1"]
@@ -466,7 +468,9 @@ struct AgentRuntimeSupervisorTests {
                 all: { self.read { Array($0.sessions.values) } },
                 flagEnabled: { self.read { $0.flag } },
                 coderViewAutoPermissionMode: { self.read { $0.coderAuto } },
-                terminalAgentLive: { id in self.read { $0.terminalLive.contains(id) } },
+                terminalAgent: { id in
+                    self.read { $0.terminalLive.contains(id) ? .live : $0.terminalUnreadable.contains(id) ? .unknown : .none }
+                },
                 prepareLaunch: { id in
                     self.update { $0.prepared.append(id) }
                     return self.read { $0.worktree }
@@ -714,7 +718,11 @@ struct AgentRuntimeSupervisorTests {
         let review = f.sessions.add(kind: .review)
         let done = f.sessions.add(status: .completed)
         let busy = f.sessions.add()
-        f.sessions.update { $0.terminalLive = [busy.id] }
+        let unreadable = f.sessions.add()
+        f.sessions.update {
+            $0.terminalLive = [busy.id]
+            $0.terminalUnreadable = [unreadable.id]
+        }
 
         func refusal(_ id: UUID, _ supervisor: AgentRuntimeSupervisor) async -> String? {
             do {
@@ -732,6 +740,8 @@ struct AgentRuntimeSupervisorTests {
         #expect(await refusal(review.id, supervisor)?.contains("work sessions only") == true)
         #expect(await refusal(done.id, supervisor)?.contains("completed") == true)
         #expect(await refusal(busy.id, supervisor)?.contains("one agent") == true)
+        // Panes it can't read could hold an agent: no start until they can be read.
+        #expect(await refusal(unreadable.id, supervisor)?.contains("couldn't read") == true)
         #expect(await refusal(UUID(), supervisor)?.contains("No session") == true)
 
         let notReady = f.supervisor(tools: .failure(.refused("The SDK runtime can't run on this host: no node.")))
@@ -1219,6 +1229,32 @@ struct AgentRuntimeSupervisorTests {
 
     // MARK: - Commands
 
+    @Test("crowd follows the turn and open requests from the runtime events, and ignores the chat vocabulary")
+    func turnAndRequestsFromRuntimeEvents() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        func info() -> AgentRunnerInfo { supervisor.runnerInfo(session: session.id) }
+        runner.emit(f.event("turn.started", ["turn_id": .string("turn:claude:a")]))
+        #expect(await Self.eventually { info().turnState == "running" })
+        runner.emit(f.event("request.opened", ["request_id": .string("request:claude:t1")]))
+        #expect(await Self.eventually { info().pendingRequests == ["request:claude:t1"] })
+        runner.emit(f.event("request.resolved", ["request_id": .string("request:claude:t1"), "status": .string("cancelled")]))
+        runner.emit(f.event("turn.completed", ["turn_id": .string("turn:claude:a"), "status": .string("interrupted")]))
+        #expect(await Self.eventually { info().turnState == "interrupted" && info().pendingRequests.isEmpty })
+        runner.emit(f.event("turn.started", ["turn_id": .string("turn:claude:b")]))
+        runner.emit(f.event("turn.completed", ["turn_id": .string("turn:claude:b"), "status": .string("completed")]))
+        #expect(await Self.eventually { info().turnState == "idle" })
+        // The chat spike's flat events start nothing.
+        runner.emit(.object(["kind": .string("user"), "text": .string("hi")]))
+        runner.emit(f.event("notice", ["level": .string("info"), "code": .string("marker"), "text": .string("m")]))
+        #expect(await Self.eventually { await f.storedTypes(session.id).contains("notice") })
+        #expect(info().turnState == "idle")
+    }
+
     @Test("commands reach the runner with their ids; a refusal comes back as an error")
     func commandsRoute() async throws {
         let f = try Fixture()
@@ -1227,10 +1263,13 @@ struct AgentRuntimeSupervisorTests {
         f.world.configure = { $0.failing["interrupt"] = "nothing to interrupt" }
         let supervisor = f.supervisor()
         _ = try await supervisor.start(session: session.id)
+        let messageID = UUID()
         try await supervisor.send(session: session.id, content: [.text("hi"), .image(mediaType: "image/png", base64: "AAAA")],
-                                  commandID: "m1", mode: .queue)
-        try await supervisor.respond(session: session.id, requestID: "r1",
-                                     response: AgentRuntimeResponse(behavior: .deny, message: "no"), commandID: "p1")
+                                  commandID: messageID, mode: .queue)
+        try await supervisor.respond(
+            session: session.id, requestID: "r1",
+            response: AgentRuntimeResponse(decision: .decline, feedback: "no", answers: ["q1": ["Red", "Blue"]]),
+            commandID: "p1")
         try await supervisor.forceStop(session: session.id, commandID: "f1")
         try await supervisor.setOptions(session: session.id, options: AgentRuntimeOptionsChange(permissionMode: "acceptEdits"), commandID: "o1")
         await #expect(throws: AgentRuntimeError.runnerFailed("nothing to interrupt")) {
@@ -1242,14 +1281,17 @@ struct AgentRuntimeSupervisorTests {
 
         let runner = try #require(f.world.read { $0.runners.first })
         let message = try #require(runner.frames("message").first)
-        #expect(message["command_id"]?.stringValue == "m1")
+        // The message's id is its id in the conversation, as the contract writes uuids.
+        #expect(message["command_id"]?.stringValue == messageID.uuidString.lowercased())
         #expect(message["mode"]?.stringValue == "queue")
         #expect(message["content"]?.arrayValue?.count == 2)
         #expect(message["content"]?.arrayValue?.last?.objectValue?["source"]?.objectValue?["media_type"]?.stringValue == "image/png")
         let respond = try #require(runner.frames("respond").first)
         #expect(respond["request_id"]?.stringValue == "r1")
-        #expect(respond["behavior"]?.stringValue == "deny")
-        #expect(respond["message"]?.stringValue == "no")
+        #expect(respond["decision"]?.stringValue == "decline")
+        #expect(respond["feedback"]?.stringValue == "no")
+        #expect(respond["answers"] == .object(["q1": .array([.string("Red"), .string("Blue")])]))
+        #expect(respond["behavior"] == nil)
         #expect(runner.frames("force_stop").first?["command_id"]?.stringValue == "f1")
         #expect(runner.frames("set_options").first?["options"]?.objectValue?["permission_mode"]?.stringValue == "acceptEdits")
         #expect(f.sessions.read { $0.modes[session.id] } == "acceptEdits")
@@ -1263,7 +1305,7 @@ struct AgentRuntimeSupervisorTests {
         let session = f.sessions.add()
         let supervisor = f.supervisor()
         await #expect(throws: AgentRuntimeError.notRunning) {
-            try await supervisor.send(session: session.id, content: [.text("hi")], commandID: "m1", mode: .start)
+            try await supervisor.send(session: session.id, content: [.text("hi")], commandID: UUID(), mode: .start)
         }
         try await supervisor.setOptions(session: session.id, options: AgentRuntimeOptionsChange(permissionMode: "auto"), commandID: "o1")
         #expect(f.sessions.read { $0.modes[session.id] } == "auto")
@@ -1582,6 +1624,10 @@ struct AgentRuntimeSupervisorTests {
     ///
     ///     bash scripts/build-agent-runtime.sh
     ///     CROW_LIVE_AGENT_SDK=1 swift test --package-path Packages/CrowDaemon --filter AgentRuntimeSupervisor
+    ///
+    /// `CROW_LIVE_CWD` is the folder the session runs in (default: a temp
+    /// folder). `claude` signs in as it would there, so where a folder's own
+    /// settings carry the sign-in, point it at one that does.
     @Test("Live: a detached runner keeps a turn going through a crowd restart, and stops clean",
           .enabled(if: ProcessInfo.processInfo.environment["CROW_LIVE_AGENT_SDK"] == "1"))
     func liveRunner() async throws {
@@ -1596,7 +1642,10 @@ struct AgentRuntimeSupervisorTests {
         let claude = try #require(ShellEnvironment.shared.findExecutable("claude"))
         let tools = AgentRuntimeSupervisor.Tools(
             nodePath: node, claudePath: claude, bundle: bundle, nodeVersion: nil, claudeVersion: nil)
-        f.sessions.update { $0.env = ShellEnvironment.shared.env }
+        f.sessions.update {
+            $0.env = ShellEnvironment.shared.env
+            if let cwd = ProcessInfo.processInfo.environment["CROW_LIVE_CWD"], !cwd.isEmpty { $0.worktree = cwd }
+        }
         let session = f.sessions.add()
         let host = LiveAgentRunnerHost(findExecutable: { ShellEnvironment.shared.findExecutable($0) }, log: { print($0) })
         func supervisor() -> AgentRuntimeSupervisor {
@@ -1609,27 +1658,41 @@ struct AgentRuntimeSupervisorTests {
         let started = try await first.start(session: session.id)
         #expect(started.state == .running)
         let pid = try #require(started.pid)
-        try await first.send(session: session.id, content: [.text("Reply with just the word OK.")], commandID: "m1", mode: .start)
+        try await first.send(session: session.id, content: [.text("Reply with just the word OK.")], commandID: UUID(), mode: .start)
         func isTurnEnd(_ e: AgentRuntimeStoredEvent) -> Bool {
-            let o = e.event.objectValue
-            return o?["type"]?.stringValue == "turn.completed" || o?["kind"]?.stringValue == "turn_end"
+            e.event.objectValue?["type"]?.stringValue == "turn.completed"
         }
         func turnsEnded() async -> Int { await f.stored(session.id).filter(isTurnEnd).count }
         #expect(await Self.eventually(.seconds(180)) { await turnsEnded() == 1 })
+        // A turn that couldn't reach the model ends too, as failed: this one must have answered.
+        let firstEnd = await f.stored(session.id).first(where: isTurnEnd)?.event.objectValue?["payload"]?.objectValue
+        guard firstEnd?["status"]?.stringValue == "completed" else {
+            Issue.record("the first turn didn't complete: \(firstEnd?["failure"].map { "\($0)" } ?? "no failure given"). Signed in? See CROW_LIVE_CWD.")
+            // A detached runner outlives a test that stops early: stop it.
+            try? await first.stop(session: session.id, reason: "stopped")
+            return
+        }
         #expect(f.sessions.read { $0.conversations[session.id]?.isEmpty == false })
 
-        // A long turn, and crowd restarts in the middle of it: once the runner
-        // has taken the message (its `user` event is stored), the first crowd
-        // goes away while `claude` is still writing the answer.
+        // A long turn, and crowd restarts in the middle of it: once `claude`
+        // has started writing the answer (its text item is stored), the first
+        // crowd goes away.
         func runnerSeqs() async -> [Int] {
             await f.stored(session.id).filter { $0.runnerID == started.runnerID }.map(\.runnerSeq)
         }
         let beforeTurn = await runnerSeqs().max() ?? 0
+        let longTurn = UUID()
         try await first.send(
             session: session.id, content: [.text("Write the numbers from 1 to 200, one per line, and nothing else.")],
-            commandID: "m2", mode: .start)
-        #expect(await Self.eventually(.seconds(30)) {
-            await f.stored(session.id).contains { $0.runnerSeq > beforeTurn && $0.event.objectValue?["kind"]?.stringValue == "user" }
+            commandID: longTurn, mode: .start)
+        func isAnswerText(_ e: AgentRuntimeStoredEvent) -> Bool {
+            let o = e.event.objectValue
+            let type = o?["type"]?.stringValue
+            return type == "item.delta"
+                || (type == "item.upserted" && o?["payload"]?.objectValue?["kind"]?.stringValue == "assistant_message")
+        }
+        #expect(await Self.eventually(.seconds(60)) {
+            await f.stored(session.id).contains { $0.runnerSeq > beforeTurn && isAnswerText($0) }
         })
         await first.detachAll()
         let detachedAt = await runnerSeqs().max() ?? 0
@@ -1649,15 +1712,29 @@ struct AgentRuntimeSupervisorTests {
         let seqs = await runnerSeqs()
         #expect(seqs == seqs.sorted() && Set(seqs).count == seqs.count, "stored once each, in order")
         #expect(seqs.contains { $0 > detachedAt }, "events from while crowd was away were stored")
-        // A gap is a streamed delta the journal dropped once the assistant
-        // message that carries the whole text came: only after the detach,
-        // and only before such a message.
+        // A gap is a snapshot or delta the journal dropped once a newer
+        // snapshot of its item came: only after the detach, and only before
+        // such a snapshot.
         let stored = await f.stored(session.id).filter { $0.runnerID == started.runnerID }
-        let wholeMessages = stored.filter { $0.event.objectValue?["kind"]?.stringValue == "assistant"
-            || $0.event.objectValue?["type"]?.stringValue == "item.upserted" }.map(\.runnerSeq)
+        let snapshots = stored.filter { $0.event.objectValue?["type"]?.stringValue == "item.upserted" }.map(\.runnerSeq)
         let missing = Set(1...(seqs.max() ?? 1)).subtracting(seqs).sorted()
         for gap in missing {
-            #expect(gap > detachedAt && wholeMessages.contains { $0 > gap }, "runner_seq \(gap) is missing")
+            #expect(gap > detachedAt && snapshots.contains { $0 > gap }, "runner_seq \(gap) is missing")
+        }
+        // The long turn is its own turn, completed, with its answer in it.
+        let longTurnID = "turn:claude:\(longTurn.uuidString.lowercased())"
+        let ends = stored.compactMap { e -> String? in
+            guard isTurnEnd(e), let p = e.event.objectValue?["payload"]?.objectValue,
+                  p["turn_id"]?.stringValue == longTurnID else { return nil }
+            return p["status"]?.stringValue
+        }
+        #expect(ends == ["completed"])
+        // Everything crowd stored is the runtime event contract: it decodes
+        // as `AgentRuntimeEvent`, as the session event store (#1619) reads it.
+        for e in await f.stored(session.id) {
+            let data = try JSONEncoder().encode(e.event)
+            #expect((try? JSONDecoder().decode(AgentRuntimeEvent.self, from: data)) != nil,
+                    "event \(e.eventID) isn't a runtime event: \(String(decoding: data, as: UTF8.self).prefix(300))")
         }
 
         try await second.stop(session: session.id, reason: "stopped")
