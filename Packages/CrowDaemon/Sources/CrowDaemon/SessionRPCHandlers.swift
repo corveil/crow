@@ -162,6 +162,10 @@ func makeSessionHandlers(
                         // An SDK session's detached runner (crow#1618); null
                         // for terminal sessions.
                         "agent_runner": AgentRunnerInfo.field(for: session, runtime: agentRuntime),
+                        // The SDK message queue and the chosen model, effort and mode
+                        // (crow#1631); null for terminal sessions.
+                        "agent_queue": AgentMessageQueue.field(for: session),
+                        "agent_options": AgentMessageQueue.optionsField(for: session),
                         "agent_display_name": .string(CrowAttribution.agentDisplayName(for: session.agentKind)),
                         "locked": .bool(session.locked),
                         // The MCP write opt-out (CROW-1562); the web session

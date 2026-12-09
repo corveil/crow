@@ -24,8 +24,9 @@ const { loadClientSource, WEB } = require('./load-client');
 //     its group, expanding showing input and output); folds ("Worked for",
 //     "You stopped after", "Continued for"), final reply outside, the active
 //     run never folding; an unknown item type drawing a generic row;
-//   - the composer: sends through `send`, keeps the text on failure, keeps a
-//     draft per session, and follows Chat's Enter rules for desktop and touch;
+//   - the composer: sends through `send` with a command id, keeps the text on
+//     failure, keeps a draft per session, and follows Chat's Enter rules for
+//     desktop and touch (its controls: agent-composer.test.js);
 //   - the pure helpers: block splitting, durations, tool labels, summaries;
 //   - the spike's UI is gone.
 const epilogue = `
@@ -636,7 +637,9 @@ async function openSDK(T, id) {
     await T.sendAgentMessage();
     const sends = T.called('send');
     eq('it sends through send', sends.length, 1);
-    eq('as one message to the session', sends[0].params, { session_id: SDK.id, text: 'List the files', raw: true });
+    const { command_id: commandId, ...sent } = sends[0].params;
+    eq('as one message to the session', sent, { session_id: SDK.id, text: 'List the files', raw: true });
+    check('with a command id (crow#1631)', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(commandId));
     eq('and clears the composer', input.value, '');
     T.server.send = () => { throw new Error('a request is open'); };
     input.value = 'Second';

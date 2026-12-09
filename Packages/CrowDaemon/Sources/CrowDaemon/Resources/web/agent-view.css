@@ -635,6 +635,133 @@ div.agent-row.agent-row-flat { padding: 0; }
   .agent-subagent-dot.status-running { animation: none; }
 }
 
+/* ---- Composer controls (crow#1631, agent-composer.js) ---- */
+.agent-tool {
+  font: inherit; font-size: 16px; line-height: 1;
+  background: transparent; color: var(--text-secondary);
+  border: 1px solid var(--border-subtle); border-radius: 10px;
+  min-width: 36px; min-height: 36px; padding: 0 8px; cursor: pointer;
+}
+.agent-tool:hover { color: var(--text-primary); border-color: var(--border-strong); }
+.agent-tool[aria-expanded="true"] { color: var(--accent); border-color: var(--accent-line); }
+/* Desktop shows the pickers inline; the options button is the phone's way in. */
+.agent-options { display: none; }
+.agent-send[hidden], .agent-stop[hidden] { display: none; }
+.agent-stop {
+  font: inherit; font-size: 14px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--bg-elev); color: var(--text-primary);
+  border: 1px solid var(--border-strong); border-radius: 10px; padding: 8px 14px; cursor: pointer;
+}
+.agent-stop.stopping { color: var(--orange); border-color: var(--orange); }
+.agent-stop-timer { font-variant-numeric: tabular-nums; color: var(--text-muted); font-weight: 400; }
+
+.agent-stop-banner {
+  display: flex; align-items: center; gap: 12px;
+  padding: 8px 16px; border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface); color: var(--text-primary);
+}
+.agent-stop-banner[hidden] { display: none; }
+.agent-stop-text { flex: 1; min-width: 0; }
+.agent-stop-title { font-weight: 600; color: var(--orange); font-size: 13px; }
+.agent-stop-body { font-size: 12.5px; color: var(--text-secondary); }
+.agent-force-stop {
+  font: inherit; font-size: 13px; font-weight: 600; flex-shrink: 0;
+  background: var(--red-fill); color: var(--on-red); border: 0; border-radius: 10px; padding: 8px 14px; cursor: pointer;
+}
+.agent-force-stop:disabled { opacity: 0.6; cursor: default; }
+
+.agent-queue {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 16px; border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface); max-height: 40vh; overflow-y: auto;
+}
+.agent-queue[hidden] { display: none; }
+.agent-queue-paused { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--orange); font-weight: 600; }
+.agent-queue-entry {
+  border: 1px dashed var(--border-strong); border-radius: 10px; padding: 6px 10px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.agent-queue-label { font-size: 11px; color: var(--text-muted); }
+.agent-queue-text { font-size: 13px; color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 5.5em; overflow: hidden; }
+.agent-queue-files { font-size: 11px; color: var(--text-muted); }
+.agent-queue-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-queue-btn {
+  font: inherit; font-size: 12px; background: transparent; color: var(--text-secondary);
+  border: 1px solid var(--border-subtle); border-radius: 8px; padding: 3px 10px; cursor: pointer;
+}
+.agent-queue-btn:hover { color: var(--text-primary); border-color: var(--border-strong); }
+.agent-queue-send-now, .agent-queue-send-next { color: var(--accent); border-color: var(--accent-line); }
+
+.agent-attachments {
+  display: flex; flex-wrap: nowrap; gap: 8px;
+  overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch;
+  padding: 8px 12px 0; background: var(--bg-surface); border-top: 1px solid var(--border-subtle);
+}
+.agent-attachments[hidden] { display: none; }
+.agent-attachment {
+  position: relative; flex: 0 0 auto;
+  height: 56px; min-width: 56px; max-width: 160px;
+  border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-deep);
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.agent-attachment.uploading { opacity: 0.55; }
+.agent-attachment-thumb { height: 100%; width: auto; max-width: 160px; object-fit: cover; display: block; }
+.agent-attachment-name { font-size: 11px; color: var(--text-secondary); padding: 0 22px 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-attachment-remove {
+  position: absolute; top: 2px; right: 2px;
+  width: 20px; height: 20px; border-radius: 50%; padding: 0;
+  font: inherit; font-size: 13px; line-height: 20px; cursor: pointer;
+  background: var(--bg-elev); color: var(--text-primary); border: 1px solid var(--border-strong);
+}
+
+.agent-pickers {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  padding: 6px 12px 0; background: var(--bg-surface); border-top: 1px solid var(--border-subtle);
+  font-size: 12px; color: var(--text-muted);
+}
+.agent-pickers[hidden] { display: none; }
+.agent-sheet-head { display: none; }
+.agent-picker-field { display: inline-flex; align-items: center; gap: 6px; }
+.agent-picker-label { color: var(--text-muted); }
+.agent-picker {
+  font: inherit; font-size: 12px; color: var(--text-primary); background: var(--bg-deep);
+  border: 1px solid var(--border-subtle); border-radius: 6px; padding: 2px 6px; max-width: 220px;
+}
+.agent-picker-desc, .agent-picker-note { font-size: 11.5px; color: var(--text-muted); }
+.agent-picker-desc { display: none; }
+.agent-picker-note { color: var(--orange); }
+
+.agent-meter {
+  position: relative; display: inline-flex; align-items: center; gap: 4px;
+  font: inherit; font-size: 11.5px; font-variant-numeric: tabular-nums;
+  background: transparent; color: var(--text-muted); border: 0; padding: 0 4px; min-height: 36px; cursor: pointer;
+}
+.agent-meter[hidden] { display: none; }
+.agent-meter-ring { width: 20px; height: 20px; flex-shrink: 0; }
+.agent-meter-track { fill: none; stroke: var(--border-subtle); stroke-width: 3; }
+.agent-meter-fill { fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
+.agent-meter.tone-warn { color: var(--orange); }
+.agent-meter.tone-warn .agent-meter-fill { stroke: var(--orange); }
+.agent-meter.tone-danger { color: var(--red); }
+.agent-meter.tone-danger .agent-meter-fill { stroke: var(--red); }
+.agent-meter-pop {
+  position: absolute; bottom: calc(100% + 6px); right: 0; z-index: 3; white-space: nowrap;
+  background: var(--bg-elev); color: var(--text-primary); border: 1px solid var(--border-strong);
+  border-radius: 8px; padding: 6px 10px; font-size: 12px; box-shadow: var(--shadow-raised);
+}
+
+/* A subagent's thread is read-only (crow#1629): no composer, so none of its
+   controls either. */
+#agent-view.thread-open .agent-queue,
+#agent-view.thread-open .agent-stop-banner,
+#agent-view.thread-open .agent-attachments,
+#agent-view.thread-open .agent-pickers,
+#agent-view.thread-open.agent-sheet-open .agent-pickers:not([hidden]) { display: none; }
+
+.agent-msg-thumbs { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-top: 6px; }
+.agent-msg-thumb { display: block; max-height: 120px; max-width: 200px; border-radius: 8px; border: 1px solid var(--border-subtle); object-fit: cover; }
+
 /* ---- Phone: one pane, touch targets, the hamburger ---- */
 @media (max-width: 720px) {
   #agent-log { padding: 12px 12px 8px; }
@@ -660,6 +787,33 @@ div.agent-row.agent-row-flat { padding: 0; }
   .agent-request-actions .agent-request-btn.secondary { flex: 1 1 0; }
   .agent-request-menu { min-width: min(260px, 80vw); }
   .agent-question-option { padding: 10px 12px; }
+  /* Stop and Force stop stay in reach and finger-sized (crow#1631). */
+  .agent-stop, .agent-force-stop { min-height: 44px; min-width: 44px; padding: 10px 16px; }
+  .agent-tool { min-width: 44px; min-height: 44px; }
+  .agent-queue-btn { min-height: 36px; padding: 6px 12px; }
+  .agent-attachment-remove { width: 26px; height: 26px; line-height: 26px; }
+  /* The meter is the ring alone; a tap shows the numbers. */
+  .agent-meter { min-width: 44px; min-height: 44px; justify-content: center; }
+  .agent-meter-label { display: none; }
+  /* The pickers sit behind the options button, in a bottom sheet. */
+  .agent-options { display: inline-block; }
+  .agent-pickers { display: none; }
+  #agent-view.agent-sheet-open .agent-pickers:not([hidden]) {
+    display: flex; flex-direction: column; align-items: stretch; gap: 12px;
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 5;
+    padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border-strong); border-radius: 14px 14px 0 0;
+    box-shadow: var(--shadow-raised); font-size: 14px;
+  }
+  .agent-sheet-head { display: flex; align-items: center; justify-content: space-between; }
+  .agent-sheet-title { font-weight: 600; color: var(--text-primary); }
+  .agent-sheet-done {
+    font: inherit; font-size: 15px; font-weight: 600; color: var(--accent);
+    background: transparent; border: 0; min-height: 44px; padding: 0 8px; cursor: pointer;
+  }
+  .agent-picker-field { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+  .agent-picker { font-size: 16px; min-height: 44px; max-width: none; }
+  .agent-picker-desc { display: block; }
   /* A subagent's thread: Back and its links are finger-sized too. */
   .agent-thread-bar { padding: 4px 8px; }
   .agent-thread-back, .agent-thread-crumb, .agent-thread-note-open { min-height: 44px; }

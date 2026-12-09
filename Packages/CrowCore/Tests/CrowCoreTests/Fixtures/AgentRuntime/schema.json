@@ -390,7 +390,13 @@
       "properties": {
         "media_type": { "type": "string", "pattern": "^image/[a-z0-9.+-]+$" },
         "byte_length": { "type": "integer", "minimum": 0 },
-        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "name": {
+          "description": "The file's name in the session's artifact folder, when the image was uploaded there (crow#1631): a reader can show it from GET /artifacts/<session>/<name>.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^/\\\\]+$"
+        }
       }
     },
     "todo": {

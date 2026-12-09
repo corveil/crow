@@ -105,6 +105,11 @@ enum RPCLanePolicy {
         // runner in order with the session's messages and answers.
         "approve": .on("session_id"),
         "interrupt": .on("session_id"),
+        // The SDK message queue and agent options (crow#1631): each changes
+        // one session's queue or options, in the order they were asked.
+        "queue-remove": .on("session_id"),
+        "queue-send-now": .on("session_id"),
+        "set-agent-options": .on("session_id"),
         // The Agent SDK chat spike (CROW-1524): a message, an approval and a
         // stop for one session must reach its sidecar in the order sent.
         "sdk-chat-input": .on("session_id"),

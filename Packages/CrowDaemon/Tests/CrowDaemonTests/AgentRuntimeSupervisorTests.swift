@@ -90,6 +90,8 @@ struct AgentRuntimeSupervisorTests {
         /// Exit with this status right after answering `start`.
         var crashAfterStart: Int32?
         var failing: [String: String] = [:]
+        /// Extra fields a command's result carries, by command (crow#1631).
+        var answers: [String: [String: JSONValue]] = [:]
         /// Commands a wedged runner takes in and never answers or acts on.
         var silent: Set<String> = []
         /// Seconds the process outlives its socket when it exits.
@@ -173,10 +175,11 @@ struct AgentRuntimeSupervisorTests {
             let id = frame["command_id"]?.stringValue
             if type == "start" { started = true }
             let failure = failing[type]
+            let answer = answers[type] ?? [:]
             lock.unlock()
             if let id {
                 var result: [String: JSONValue] = ["type": .string("result"), "command_id": .string(id), "ok": .bool(failure == nil)]
-                if let failure { result["error"] = .string(failure) }
+                if let failure { result["error"] = .string(failure) } else { result.merge(answer) { _, new in new } }
                 conn.deliver(result)
             }
             if type == "start", let status = crashAfterStart {
@@ -444,6 +447,10 @@ struct AgentRuntimeSupervisorTests {
         private(set) var modes: [UUID: String] = [:]
         private(set) var fallbacks: [UUID] = []
         private(set) var statusChanges: [UUID] = []
+        /// `turnCompleted` calls, with each turn's status (crow#1631).
+        private(set) var turnsCompleted: [(UUID, String)] = []
+        /// Runs as each `turnCompleted` arrives.
+        var onTurnCompleted: (@Sendable (UUID, String) -> Void)?
         /// Runs as the fallback reaches crowd's terminal half (crow#1624).
         var onFallback: (@Sendable (UUID) -> Void)?
         private(set) var notifications: [(UUID, String)] = []
@@ -456,11 +463,14 @@ struct AgentRuntimeSupervisorTests {
 
         @discardableResult
         func add(kind: SessionKind = .work, agent: AgentKind = .claudeCode, runtime: AgentRuntime = .sdk,
-                 status: SessionStatus = .active, conversation: String? = nil, mode: String? = nil) -> Session {
+                 status: SessionStatus = .active, conversation: String? = nil, mode: String? = nil,
+                 model: String? = nil, effort: String? = nil) -> Session {
             var session = Session(name: "s-\(sessions.count)", kind: kind, agentKind: agent, agentRuntime: runtime)
             session.status = status
             session.harnessConversationID = conversation
             session.agentPermissionMode = mode
+            session.agentModel = model
+            session.agentEffort = effort
             update { $0.sessions[session.id] = session }
             return session
         }
@@ -490,6 +500,17 @@ struct AgentRuntimeSupervisorTests {
                         $0.modes[id] = mode
                         $0.sessions[id]?.agentPermissionMode = mode
                     }
+                },
+                setModelAndEffort: { id, model, effort in
+                    self.update {
+                        // As crowd's: empty is back to the default.
+                        if let model { $0.sessions[id]?.agentModel = model.isEmpty ? nil : model }
+                        if let effort { $0.sessions[id]?.agentEffort = effort.isEmpty ? nil : effort }
+                    }
+                },
+                turnCompleted: { id, status in
+                    self.read { $0.onTurnCompleted }?(id, status)
+                    self.update { $0.turnsCompleted.append((id, status)) }
                 },
                 fallBackToTerminal: { id in
                     self.read { $0.onFallback }?(id)
@@ -1455,6 +1476,263 @@ struct AgentRuntimeSupervisorTests {
         #expect(runner.frames("set_options").first?["options"]?.objectValue?["permission_mode"]?.stringValue == "acceptEdits")
         #expect(f.sessions.read { $0.modes[session.id] } == "acceptEdits")
         #expect(runner.frames("set_options").count == 1)
+    }
+
+    // MARK: - Composer (crow#1631)
+
+    @Test("a Stop's phase follows the clock: stopping, closing at 10 s, unresponsive at 20 s (crow#1631)")
+    func stopEscalationTimings() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let clock = Clock()
+        let supervisor = f.supervisor(now: { clock.now })
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        func stop() -> AgentStopState? { supervisor.runnerInfo(session: session.id).stop }
+
+        runner.emit(f.event("turn.started", ["turn_id": .string("turn:claude:a")]))
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).turnState == "running" })
+        try await supervisor.interrupt(session: session.id, commandID: "stop-1")
+        let t0 = clock.now
+        #expect(stop()?.requestedAt == t0)
+        #expect(stop()?.phase(at: clock.now) == .stopping)
+        clock.advance(9.9)
+        #expect(stop()?.phase(at: clock.now) == .stopping)
+        clock.advance(0.1)
+        #expect(stop()?.phase(at: clock.now) == .closing)
+        clock.advance(10)
+        #expect(stop()?.phase(at: clock.now) == .unresponsive)
+        // A second Stop keeps the first one's time.
+        try await supervisor.interrupt(session: session.id, commandID: "stop-2")
+        #expect(stop()?.requestedAt == t0)
+
+        // The turn ends: the stop is over. Then the runner reports a new
+        // one unresponsive before 20 s: unresponsive at once.
+        runner.emit(f.event("turn.completed", ["turn_id": .string("turn:claude:a"), "status": .string("interrupted")]))
+        #expect(await Self.eventually { stop() == nil })
+        runner.emit(f.event("turn.started", ["turn_id": .string("turn:claude:b")]))
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).turnState == "running" })
+        try await supervisor.interrupt(session: session.id, commandID: "stop-3")
+        clock.advance(11)
+        runner.emit(f.event("notice", [
+            "level": .string("warning"), "code": .string("interrupt_unresponsive"),
+            "text": .string("Claude Code isn't answering."),
+        ]))
+        #expect(await Self.eventually { stop()?.unresponsiveAt == clock.now })
+        #expect(stop()?.phase(at: clock.now) == .unresponsive)
+        #expect(supervisor.runnerInfo(session: session.id).json.objectValue?["stop"]?.objectValue?["phase"]
+            == .string("unresponsive"))
+
+        // A Stop crowd has no record of (it restarted since): the runner's
+        // report still brings up Force stop while the turn runs.
+        runner.emit(f.event("turn.completed", ["turn_id": .string("turn:claude:b"), "status": .string("interrupted")]))
+        #expect(await Self.eventually { stop() == nil })
+        runner.emit(f.event("notice", [
+            "level": .string("warning"), "code": .string("interrupt_unresponsive"), "text": .string("late"),
+        ]))
+        runner.emit(f.event("turn.started", ["turn_id": .string("turn:claude:c")]))
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).turnState == "running" })
+        #expect(stop() == nil, "with no turn running, a stale report is ignored")
+        runner.emit(f.event("notice", [
+            "level": .string("warning"), "code": .string("interrupt_unresponsive"), "text": .string("after a restart"),
+        ]))
+        #expect(await Self.eventually { stop()?.phase(at: clock.now) == .unresponsive })
+    }
+
+    final class TurnStateBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: String?
+        var get: String? { lock.withLock { value } }
+        func set(_ v: String?) { lock.withLock { value = v } }
+    }
+
+    @Test("Force stop shows force_stopping until the runner reports the turn interrupted (crow#1631)")
+    func forceStopMarksTheTurnInterrupted() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let supervisor = f.supervisor()
+        // The queue's hold must land before the board says the turn ended.
+        let atHold = TurnStateBox()
+        f.sessions.update { $0.onTurnCompleted = { id, _ in atHold.set(supervisor.runnerInfo(session: id).turnState) } }
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        func info() -> AgentRunnerInfo { supervisor.runnerInfo(session: session.id) }
+        runner.emit(f.event("turn.started", ["turn_id": .string("turn:claude:a")]))
+        #expect(await Self.eventually { info().turnState == "running" })
+        try await supervisor.interrupt(session: session.id, commandID: "stop-1")
+        try await supervisor.forceStop(session: session.id, commandID: "force-1")
+        #expect(info().stop?.phase(at: Date()) == .forceStopping)
+        #expect(info().stop?.forceRequestedAt != nil)
+        #expect(runner.frames("force_stop").first?["command_id"]?.stringValue == "force-1")
+
+        // The runner killed Claude Code and ended the turn as interrupted.
+        runner.emit(f.event("turn.completed", ["turn_id": .string("turn:claude:a"), "status": .string("interrupted")]))
+        #expect(await Self.eventually { info().turnState == "interrupted" && info().stop == nil })
+        #expect(f.sessions.read { $0.turnsCompleted.map(\.1) } == ["interrupted"])
+        #expect(atHold.get == "running", "held before the board moved")
+
+        // An interrupt the runner answers idle tracks no stop.
+        runner.answers["interrupt"] = ["idle": .bool(true)]
+        try await supervisor.interrupt(session: session.id, commandID: "stop-2")
+        #expect(info().stop == nil)
+    }
+
+    @Test("set_options answers when it applies and the mode in effect; model and effort are kept (crow#1631)")
+    func setOptionsReceipt() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add(model: "opus", effort: "high")
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        let options = try #require(runner.frames("start").first?["options"]?.objectValue)
+        #expect(options["model"] == .string("opus"), "the session's model rides the start")
+        #expect(options["effort"] == .string("high"))
+
+        runner.answers["set_options"] = ["applied": .string("after_turn"), "permission_mode": .string("default")]
+        let receipt = try await supervisor.setOptions(
+            session: session.id,
+            options: AgentRuntimeOptionsChange(permissionMode: "auto", model: "sonnet", effort: "max"),
+            commandID: "o1")
+        #expect(receipt == AgentOptionsReceipt(applied: .afterTurn, permissionMode: "default"))
+        let sent = try #require(runner.frames("set_options").first?["options"]?.objectValue)
+        #expect(sent == ["permission_mode": .string("auto"), "model": .string("sonnet"), "effort": .string("max")])
+        #expect(f.sessions.read { $0.modes[session.id] } == "default", "the mode Claude Code reports is kept")
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentModel } == "sonnet")
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentEffort } == "max")
+        await #expect(throws: AgentRuntimeError.self) {
+            try await supervisor.setOptions(
+                session: session.id, options: AgentRuntimeOptionsChange(effort: "huge"), commandID: "o2")
+        }
+
+        // A permission_mode notice from the runner is kept too.
+        runner.emit(f.event("notice", [
+            "level": .string("info"), "code": .string("permission_mode"), "text": .string("Permission mode is now Auto."),
+            "data": .object(["permission_mode": .string("auto"), "previous": .string("default")]),
+        ]))
+        #expect(await Self.eventually { f.sessions.read { $0.modes[session.id] } == "auto" })
+    }
+
+    @Test("the model catalog is read from the runner once; other sessions may show it, not check against it (crow#1631)")
+    func catalogFromRunner() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let other = f.sessions.add()
+        let supervisor = f.supervisor()
+        await #expect(throws: AgentRuntimeError.notRunning) { try await supervisor.catalog(session: session.id) }
+        #expect(supervisor.cachedCatalog(session: other.id) == nil)
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        runner.answers["options"] = [
+            "models": .array([
+                .object([
+                    "value": .string("opus"), "display_name": .string("Opus"), "description": .string("Most capable"),
+                    "supported_effort_levels": .array([.string("low"), .string("high")]),
+                    "supports_auto_mode": .bool(true), "resolved_model": .string("claude-opus-5-5"),
+                ]),
+                .object(["value": .string("haiku"), "display_name": .string("Haiku")]),
+                .object(["display_name": .string("no id")]),
+            ]),
+            "model": .string("opus"), "effort": .null, "permission_mode": .string("plan"),
+        ]
+        let catalog = try await supervisor.catalog(session: session.id)
+        #expect(catalog.models.map(\.value) == ["opus", "haiku"])
+        #expect(catalog.models.first?.supportedEffortLevels == ["low", "high"])
+        #expect(catalog.models.first?.supportsAutoMode == true)
+        #expect(catalog.model("claude-opus-5-5")?.displayName == "Opus")
+        #expect(catalog.models.last?.supportedEffortLevels == [])
+        #expect(catalog.permissionMode == "plan")
+        _ = try await supervisor.catalog(session: session.id)
+        #expect(runner.frames("options").count == 1, "read once per runner")
+        #expect(supervisor.cachedCatalog(session: session.id) == catalog)
+        #expect(supervisor.cachedCatalog(session: other.id) == nil, "another workspace's Claude Code may offer other models")
+        #expect(supervisor.latestCatalog() == catalog, "what other sessions show until theirs is read")
+    }
+
+    @Test("A reset goes to the runner as null and leaves the session none; the kept list follows (crow#1631)")
+    func setOptionsReset() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add(model: "opus", effort: "high")
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        runner.answers["options"] = [
+            "models": .array([
+                .object(["value": .string("default"), "display_name": .string("Default (recommended)")]),
+                .object(["value": .string("opus"), "display_name": .string("Opus")]),
+            ]),
+            "model": .string("opus"), "effort": .string("high"), "permission_mode": .string("default"),
+        ]
+        _ = try await supervisor.catalog(session: session.id)
+        runner.answers["set_options"] = ["applied": .string("now")]
+        _ = try await supervisor.setOptions(
+            session: session.id, options: AgentRuntimeOptionsChange(model: "", effort: ""), commandID: "r1")
+        let sent = try #require(runner.frames("set_options").last?["options"]?.objectValue)
+        #expect(sent == ["model": .null, "effort": .null], "null: back to Claude Code's default")
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentModel } == nil)
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentEffort } == nil)
+        #expect(supervisor.cachedCatalog(session: session.id)?.model == "default", "the list's own default row")
+        #expect(supervisor.cachedCatalog(session: session.id)?.effort == nil)
+        _ = try await supervisor.setOptions(
+            session: session.id, options: AgentRuntimeOptionsChange(model: "opus"), commandID: "r2")
+        #expect(try await supervisor.catalog(session: session.id).model == "opus", "the runner's copy follows too")
+        #expect(runner.frames("options").count == 1, "still read once")
+    }
+
+    @Test("Claude Code starting has its models read, once; nothing else reads them unasked (crow#1631)")
+    func catalogReadWhenClaudeStarts() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        runner.answers["options"] = [
+            "models": .array([.object(["value": .string("opus"), "display_name": .string("Opus")])]),
+            "model": .string("claude-opus-5-5"), "effort": .null, "permission_mode": .string("default"),
+        ]
+        #expect(runner.frames("options").isEmpty, "a start alone reads nothing")
+        runner.emit(f.event("session.started", ["conversation_id": .string("conv-1"), "model": .string("claude-opus-5-5")]))
+        #expect(await Self.eventually { supervisor.cachedCatalog(session: session.id) != nil })
+        #expect(supervisor.cachedCatalog(session: session.id)?.models.map(\.value) == ["opus"])
+        // Claude Code starts again (after a Force stop): the list is known.
+        runner.emit(f.event("session.started", ["conversation_id": .string("conv-1"), "model": .string("claude-opus-5-5")]))
+        runner.emit(f.event("usage.updated", ["context": .object(["used_tokens": .int(1)])]))
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).context?.usedTokens == 1 })
+        #expect(runner.frames("options").count == 1)
+    }
+
+    @Test("context use and the model come from the runner's events; a message's attachments ride its frame (crow#1631)")
+    func contextModelAndAttachments() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        func info() -> AgentRunnerInfo { supervisor.runnerInfo(session: session.id) }
+        runner.emit(f.event("session.started", ["conversation_id": .string("conv-1"), "model": .string("claude-opus-5-5")]))
+        runner.emit(f.event("usage.updated", [
+            "context": .object(["used_tokens": .int(84_000), "window_tokens": .int(1_000_000)]),
+        ]))
+        #expect(await Self.eventually { info().context == AgentContextUsage(usedTokens: 84_000, windowTokens: 1_000_000) })
+        #expect(info().model == "claude-opus-5-5")
+        // A later report without the window keeps the one known.
+        runner.emit(f.event("usage.updated", ["context": .object(["used_tokens": .int(90_000)])]))
+        #expect(await Self.eventually { info().context?.usedTokens == 90_000 })
+        #expect(info().context?.windowTokens == 1_000_000)
+
+        try await supervisor.send(
+            session: session.id, content: [.text("look")],
+            attachments: [AgentRuntimeAttachment(path: "/tmp/a/shot.png", name: "shot.png")],
+            commandID: UUID(), mode: .start)
+        let message = try #require(runner.frames("message").first)
+        #expect(message["content"] == .string("look"), "one text block goes as text: the runner adds the file list to it")
+        #expect(message["attachments"] == .array([.object(["path": .string("/tmp/a/shot.png"), "name": .string("shot.png")])]))
     }
 
     @Test("commands to a session with no runner fail as not running; setOptions still keeps the mode")

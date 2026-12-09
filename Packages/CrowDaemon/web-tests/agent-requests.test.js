@@ -498,7 +498,9 @@ function questionEvents(id, capability) {
     T.flushFrames();
     check('the panel closes', panel.hidden);
     eq('the message draft comes back', input.value, 'an unsent message');
-    eq('the send button is Send again', send.textContent, 'Send');
+    // Back to the message composer: the turn still runs, so Send steers
+    // (agent-composer.js, crow#1631).
+    eq('the send button is the message composer\'s again', send.textContent, 'Steer');
     // crowd's event carries the answers keyed by question id.
     live(stream, resolvedEv(q.req, { decision: 'accept', answers: { q1: ['Purple'], q2: ['L', 'XL'] } }));
     T.flushFrames();

@@ -153,8 +153,10 @@ public struct Send: ParsableCommand {
             Without --terminal the text goes to the session's agent: typed into its agent \
             terminal, or, for a session on the SDK runtime, sent as one message (a trailing \
             newline is dropped; inner newlines stay in it). A message sent to an SDK session \
-            while its agent works steers the running turn; --queue holds it until the turn \
-            ends and runs it as the next turn. When the agent is idle, either starts a turn. \
+            while its agent works steers the running turn; --queue puts it in crowd's queue \
+            for the session (crow queue list), which sends it as a next turn once the \
+            running turn ends; after a Stop the queue waits until you send. When the agent is \
+            idle and nothing is queued, either starts a turn. \
             Sending to an SDK session is refused while it waits on an approval or a question: \
             answer it with crow approve or crow answer-question. --terminal types into that \
             tmux terminal instead (a Shell tab, say). \
@@ -175,7 +177,7 @@ public struct Send: ParsableCommand {
     @Option(name: .long, help: "Session UUID") var session: String
     @Option(name: .long, help: "Terminal UUID to type into (default: the session's agent)")
     var terminal: String?
-    @Flag(name: .long, help: "SDK sessions: hold the message until the running turn ends, instead of steering it")
+    @Flag(name: .long, help: "SDK sessions: queue the message for after the running turn, instead of steering it")
     var queue: Bool = false
     @Flag(name: .long, help: "Wait until the agent is idle and ready for input before sending")
     var waitReady: Bool = false

@@ -45,6 +45,24 @@ public enum AgentRuntimeContentBlock: Sendable, Equatable {
     }
 }
 
+/// A file sent with an operator message (crow#1631): an upload crowd
+/// resolved inside the session's artifact folder. The runner reads it: an
+/// image also goes to Claude as an image block, and every file's path is
+/// listed in the message's text.
+public struct AgentRuntimeAttachment: Sendable, Equatable {
+    /// Absolute, inside the session's artifact folder.
+    public var path: String
+    /// Its name there, which the timeline shows it by.
+    public var name: String
+
+    public init(path: String, name: String) {
+        self.path = path
+        self.name = name
+    }
+
+    public var json: JSONValue { .object(["path": .string(path), "name": .string(name)]) }
+}
+
 /// The answer to an approval or question the agent waits on: the runtime
 /// event contract's `respond` (ADR 0035).
 public struct AgentRuntimeResponse: Sendable, Equatable {
@@ -66,13 +84,256 @@ public struct AgentRuntimeResponse: Sendable, Equatable {
 }
 
 /// A change to a running session's options. Nil fields stay as they are.
+///
+/// An empty `model` or `effort` puts it back to Claude Code's default (the
+/// RPC and the CLI say `default`): the session keeps none, and the runner
+/// clears it on the live query.
 public struct AgentRuntimeOptionsChange: Sendable, Equatable {
     public var permissionMode: String?
     public var model: String?
+    /// `low` … `max` (crow#1631), applied with `applyFlagSettings({effortLevel})`.
+    public var effort: String?
 
-    public init(permissionMode: String? = nil, model: String? = nil) {
+    public init(permissionMode: String? = nil, model: String? = nil, effort: String? = nil) {
         self.permissionMode = permissionMode
         self.model = model
+        self.effort = effort
+    }
+
+    public var isEmpty: Bool { permissionMode == nil && model == nil && effort == nil }
+}
+
+/// What the runner did with an options change.
+public enum AgentOptionsApplied: String, Sendable, Equatable {
+    /// The live query has it.
+    case now
+    /// A turn is running: the live query gets it when the turn ends.
+    case afterTurn = "after_turn"
+    /// No live query (or no runner): the next one starts with it.
+    case nextStart = "next_start"
+}
+
+/// What `setOptions` answered: when the change applies, and the permission
+/// mode Claude Code says is in effect (which a model without auto mode, say,
+/// may set to something other than what was asked).
+public struct AgentOptionsReceipt: Sendable, Equatable {
+    public var applied: AgentOptionsApplied
+    public var permissionMode: String?
+
+    public init(applied: AgentOptionsApplied, permissionMode: String? = nil) {
+        self.applied = applied
+        self.permissionMode = permissionMode
+    }
+}
+
+/// One model the agent can run on, from Claude Code's
+/// `initializationResult()` (crow#1631).
+public struct AgentModelInfo: Sendable, Equatable {
+    /// The id the SDK takes (`opus`, `claude-sonnet-5-5[1m]`, …).
+    public var value: String
+    public var displayName: String
+    public var description: String
+    /// Only these effort levels; empty when the model takes none.
+    public var supportedEffortLevels: [String]
+    public var supportsAutoMode: Bool
+    /// The wire model an alias resolves to, when Claude Code says.
+    public var resolvedModel: String?
+
+    public init(
+        value: String, displayName: String, description: String = "", supportedEffortLevels: [String] = [],
+        supportsAutoMode: Bool = false, resolvedModel: String? = nil
+    ) {
+        self.value = value
+        self.displayName = displayName
+        self.description = description
+        self.supportedEffortLevels = supportedEffortLevels
+        self.supportsAutoMode = supportsAutoMode
+        self.resolvedModel = resolvedModel
+    }
+
+    /// One entry of the runner's `options` answer.
+    public init?(json: JSONValue) {
+        guard let o = json.objectValue, let value = o["value"]?.stringValue, !value.isEmpty else { return nil }
+        self.value = value
+        displayName = o["display_name"]?.stringValue ?? value
+        description = o["description"]?.stringValue ?? ""
+        supportedEffortLevels = (o["supported_effort_levels"]?.arrayValue ?? []).compactMap(\.stringValue)
+        supportsAutoMode = o["supports_auto_mode"]?.boolValue ?? false
+        resolvedModel = o["resolved_model"]?.stringValue
+    }
+
+    public var json: JSONValue {
+        var o: [String: JSONValue] = [
+            "value": .string(value), "display_name": .string(displayName), "description": .string(description),
+            "supported_effort_levels": .array(supportedEffortLevels.map { .string($0) }),
+            "supports_auto_mode": .bool(supportsAutoMode),
+        ]
+        if let resolvedModel { o["resolved_model"] = .string(resolvedModel) }
+        return .object(o)
+    }
+
+    /// Whether `id` names this model: its id, or the wire model it resolves to.
+    public func matches(_ id: String) -> Bool {
+        id == value || id == resolvedModel
+    }
+}
+
+/// The models an SDK session's agent can run on, and the options its runner
+/// runs with now.
+public struct AgentRuntimeCatalog: Sendable, Equatable {
+    public var models: [AgentModelInfo]
+    public var model: String?
+    public var effort: String?
+    public var permissionMode: String?
+
+    public init(models: [AgentModelInfo], model: String? = nil, effort: String? = nil, permissionMode: String? = nil) {
+        self.models = models
+        self.model = model
+        self.effort = effort
+        self.permissionMode = permissionMode
+    }
+
+    public func model(_ id: String?) -> AgentModelInfo? {
+        guard let id else { return nil }
+        return models.first { $0.matches(id) }
+    }
+}
+
+/// The SDK view's composer options (crow#1631): the permission modes it
+/// offers, their names and one-line descriptions, and the effort levels.
+public enum AgentComposerOptions {
+    /// The modes the picker and `crow set-agent-options` offer. Plan mode is
+    /// its own feature; full access (`bypassPermissions`) is never offered,
+    /// as no Crow launch uses it.
+    public static let pickerModes = ["default", "acceptEdits", "auto"]
+    public static let effortLevels = ["low", "medium", "high", "xhigh", "max"]
+    /// What `--model` and `--effort` take to go back to Claude Code's
+    /// default. Claude Code's model list may also name its default model
+    /// with a `default` row.
+    public static let defaultChoice = "default"
+
+    public static func label(forMode mode: String) -> String {
+        switch mode {
+        case "default": "Supervised"
+        case "acceptEdits": "Auto-accept edits"
+        case "auto": "Auto"
+        case "plan": "Plan"
+        case "dontAsk": "Don't ask"
+        default: mode
+        }
+    }
+
+    /// The one line the picker shows under each mode.
+    public static func description(forMode mode: String) -> String {
+        switch mode {
+        case "default": "Ask before commands and file changes."
+        case "acceptEdits": "Auto-approve edits, ask before other actions."
+        case "auto": "Approves routine actions automatically and asks before riskier ones."
+        case "plan": "Plans first, and changes nothing until the plan is approved."
+        default: ""
+        }
+    }
+
+    /// Why `change` doesn't fit the model it ends on, nil when it does: an
+    /// effort level the model lacks, or auto mode on a model without it.
+    /// Unknown models (or an empty catalog) aren't checked.
+    public static func refusal(
+        model: String?, effort: String?, permissionMode: String?, catalog: AgentRuntimeCatalog?
+    ) -> String? {
+        guard let catalog, let info = catalog.model(model) else { return nil }
+        if let effort {
+            if info.supportedEffortLevels.isEmpty {
+                return "\(info.displayName) takes no effort level."
+            }
+            if !info.supportedEffortLevels.contains(effort) {
+                return "\(info.displayName) doesn't support effort \(effort). Use one of: "
+                    + info.supportedEffortLevels.joined(separator: ", ") + "."
+            }
+        }
+        if permissionMode == "auto", !info.supportsAutoMode {
+            return "\(info.displayName) doesn't support Auto mode. Use default or acceptEdits."
+        }
+        return nil
+    }
+}
+
+/// A Stop the operator asked for (crow#1631), until its turn ends.
+///
+/// The runner interrupts the turn, closes the query when the turn hasn't
+/// ended 10 s later, and reports Claude Code unresponsive 10 s after that
+/// (`interrupt_unresponsive`). The phase follows those steps from the time
+/// of the request, so a browser and the CLI agree on it without polling the
+/// runner; the runner's report makes it unresponsive at once.
+public struct AgentStopState: Sendable, Equatable {
+    /// When the runner closes the query.
+    public static let closeAfter: TimeInterval = 10
+    /// When the stop counts as unresponsive, if the runner hasn't said so.
+    public static let unresponsiveAfter: TimeInterval = 20
+
+    public enum Phase: String, Sendable {
+        /// Interrupted; waiting for the turn to end.
+        case stopping
+        /// The interrupt got no answer in time: the query is being closed.
+        case closing
+        /// Neither ended the turn. Force stop is the way out.
+        case unresponsive
+        /// Force stop is killing the agent's processes.
+        case forceStopping = "force_stopping"
+    }
+
+    public var requestedAt: Date
+    /// When the runner reported the stop unresponsive.
+    public var unresponsiveAt: Date?
+    public var forceRequestedAt: Date?
+
+    public init(requestedAt: Date, unresponsiveAt: Date? = nil, forceRequestedAt: Date? = nil) {
+        self.requestedAt = requestedAt
+        self.unresponsiveAt = unresponsiveAt
+        self.forceRequestedAt = forceRequestedAt
+    }
+
+    public func phase(at now: Date) -> Phase {
+        if forceRequestedAt != nil { return .forceStopping }
+        let elapsed = now.timeIntervalSince(requestedAt)
+        if unresponsiveAt != nil || elapsed >= Self.unresponsiveAfter { return .unresponsive }
+        return elapsed >= Self.closeAfter ? .closing : .stopping
+    }
+
+    public func json(at now: Date) -> JSONValue {
+        var o: [String: JSONValue] = [
+            "phase": .string(phase(at: now).rawValue),
+            "requested_at": .string(AgentStopState.iso(requestedAt)),
+        ]
+        if let unresponsiveAt { o["unresponsive_at"] = .string(AgentStopState.iso(unresponsiveAt)) }
+        if let forceRequestedAt { o["force_requested_at"] = .string(AgentStopState.iso(forceRequestedAt)) }
+        return .object(o)
+    }
+
+    static func iso(_ date: Date) -> String {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.string(from: date)
+    }
+}
+
+/// How full the context window is, from the runner's latest `usage.updated`
+/// (crow#1631): the main conversation's last model call. Subagents' calls
+/// don't count.
+public struct AgentContextUsage: Sendable, Equatable {
+    public var usedTokens: Int
+    /// From the latest result's `modelUsage`; nil until one names it.
+    public var windowTokens: Int?
+
+    public init(usedTokens: Int, windowTokens: Int? = nil) {
+        self.usedTokens = usedTokens
+        self.windowTokens = windowTokens
+    }
+
+    public var json: JSONValue {
+        .object([
+            "used_tokens": .int(usedTokens),
+            "window_tokens": windowTokens.map { .int($0) } ?? .null,
+        ])
     }
 }
 
@@ -133,6 +394,12 @@ public struct AgentRunnerInfo: Sendable, Equatable {
     /// When the runner last reported ``usageLimit``. Each report keeps the
     /// limit in force from that moment, however long ago it began.
     public var usageLimitReportedAt: Date?
+    /// A Stop in progress (crow#1631), until its turn ends.
+    public var stop: AgentStopState?
+    /// The context window's use, from the runner's latest report.
+    public var context: AgentContextUsage?
+    /// The model Claude Code said it runs (`session.started`).
+    public var model: String?
 
     /// How long a limit the runtime gave no reset time for holds Crow's
     /// prompts: a bare rate limit may lift on its own.
@@ -141,7 +408,8 @@ public struct AgentRunnerInfo: Sendable, Equatable {
     public init(
         state: AgentRunnerState, pid: Int32? = nil, runnerID: String? = nil, connected: Bool = false,
         protocolVersion: Int? = nil, versions: [String: String] = [:], turnState: String? = nil,
-        pendingRequests: [String] = [], usageLimit: AgentUsageLimit? = nil, usageLimitReportedAt: Date? = nil
+        pendingRequests: [String] = [], usageLimit: AgentUsageLimit? = nil, usageLimitReportedAt: Date? = nil,
+        stop: AgentStopState? = nil, context: AgentContextUsage? = nil, model: String? = nil
     ) {
         self.state = state
         self.pid = pid
@@ -153,6 +421,9 @@ public struct AgentRunnerInfo: Sendable, Equatable {
         self.pendingRequests = pendingRequests
         self.usageLimit = usageLimit
         self.usageLimitReportedAt = usageLimitReportedAt
+        self.stop = stop
+        self.context = context
+        self.model = model
     }
 
     /// The runner's usage limit while it lasts, counted from its latest
@@ -181,6 +452,9 @@ public struct AgentRunnerInfo: Sendable, Equatable {
             "turn_state": turnState.map { .string($0) } ?? .null,
             "pending_requests": .array(pendingRequests.map { .string($0) }),
             "usage_limit": AgentStateReport.usageLimitJSON(usageLimitInForce(at: Date())),
+            "stop": stop?.json(at: Date()) ?? .null,
+            "context": context?.json ?? .null,
+            "model": model.map { .string($0) } ?? .null,
         ])
     }
 
@@ -219,20 +493,49 @@ public protocol AgentRuntimeControl: AnyObject, Sendable {
     func start(session: UUID) async throws -> AgentRunnerInfo
     /// Send an operator message. `commandID` is also the message's id in the
     /// conversation: its item and turn ids derive from it, and a resend with
-    /// the same id is applied once.
-    func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws
+    /// the same id is applied once. `attachments` are files the runner reads
+    /// (crow#1631): their paths go in the text, images also as image blocks.
+    func send(
+        session: UUID, content: [AgentRuntimeContentBlock], attachments: [AgentRuntimeAttachment], commandID: UUID,
+        mode: AgentRuntimeSendMode
+    ) async throws
     /// Answer an approval or question.
     func respond(session: UUID, requestID: String, response: AgentRuntimeResponse, commandID: String) async throws
     /// Interrupt the turn. It escalates on its own; "unresponsive" arrives as an event.
     func interrupt(session: UUID, commandID: String) async throws
     /// Kill the agent's process group now. The runner stays for the next message.
     func forceStop(session: UUID, commandID: String) async throws
-    /// Change the permission mode or model, live and for later starts.
+    /// Change the permission mode, model or effort, live and for later starts.
+    /// The live query gets it now when no turn runs, else when the turn ends.
+    @discardableResult
     func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws
+        -> AgentOptionsReceipt
+    /// The models the session's agent can run on (crow#1631), read from the
+    /// runner once and kept. It starts Claude Code when none runs; nothing
+    /// goes to the model.
+    func catalog(session: UUID) async throws -> AgentRuntimeCatalog
+    /// The catalog this session's runner reported, without asking it again.
+    /// Nil until one has. Only this list may refuse an option.
+    func cachedCatalog(session: UUID) -> AgentRuntimeCatalog?
+    /// The catalog any session's runner reported last: what the pickers
+    /// show until this session's own is known. Never used to refuse an
+    /// option, since another workspace's Claude Code (another account or
+    /// gateway) may offer other models.
+    func latestCatalog() -> AgentRuntimeCatalog?
     /// Stop the runner. When it returns, no process holds the conversation's
     /// transcript, so the session can resume it elsewhere.
     func stop(session: UUID, reason: String) async throws
     func status(session: UUID) async -> AgentRunnerInfo
     /// The latest known state, without waiting: for the session RPCs.
     func runnerInfo(session: UUID) -> AgentRunnerInfo
+}
+
+extension AgentRuntimeControl {
+    /// A message with no attachments.
+    public func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
+        try await send(session: session, content: content, attachments: [], commandID: commandID, mode: mode)
+    }
+
+    /// No other session's catalog to show.
+    public func latestCatalog() -> AgentRuntimeCatalog? { nil }
 }

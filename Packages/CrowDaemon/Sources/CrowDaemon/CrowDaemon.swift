@@ -571,6 +571,11 @@ public enum CrowDaemon {
             AgentEventStoreRequestSource(store: $0.store)
         }
         await MainActor.run {
+            // The SDK sessions' message queue (crow#1631): the RPCs and the
+            // supervisor's turn-ended callback reach it through SessionService.
+            sessionService?.agentQueue = AgentMessageQueue(
+                appState: appState, store: store,
+                router: AgentInputRouter(appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests))
             guard let autoRespond else { return }
             autoRespond.delivery = .init(router: AgentInputRouter(
                 appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests))

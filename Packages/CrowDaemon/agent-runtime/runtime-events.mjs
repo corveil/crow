@@ -551,6 +551,9 @@ export function createRuntimeTranslator(deps) {
   let sessionStarted = false;
   const held = [];
   let conversation = null; // the last session.started payload
+  // The permission mode and model Claude Code reported last (init, status).
+  let reportedMode = null;
+  let reportedModel = null;
 
   let turn = null; // the open turn
   // The turn the stall watchdog failed before Claude Code reported its
@@ -1315,6 +1318,8 @@ export function createRuntimeTranslator(deps) {
 
   function sessionInit(msg) {
     if (typeof msg.session_id === 'string' && msg.session_id) onConversation(msg.session_id);
+    if (typeof msg.permissionMode === 'string' && msg.permissionMode) reportedMode = msg.permissionMode;
+    if (typeof msg.model === 'string' && msg.model) reportedModel = msg.model;
     const payload = { conversation_id: msg.session_id || (conversation && conversation.conversation_id) || 'unknown', harness: HARNESS };
     for (const [key, value] of [['model', msg.model], ['permission_mode', msg.permissionMode], ['cwd', msg.cwd],
       ['harness_version', msg.claude_code_version], ['sdk_version', sdkVersion], ['api_key_source', msg.apiKeySource]]) {
@@ -1331,6 +1336,9 @@ export function createRuntimeTranslator(deps) {
     switch (msg.subtype) {
       case 'init': return sessionInit(msg);
       case 'status':
+        // The mode in effect, which a model change can move (auto falls back
+        // to default on a model without it). Only kept: the runner reports it.
+        if (typeof msg.permissionMode === 'string' && msg.permissionMode) reportedMode = msg.permissionMode;
         if (msg.status === 'requesting') armStall();
         else if (msg.status === 'compacting') notice('info', 'compacting', 'Compacting the conversation.');
         if (msg.compact_result === 'failed') {
@@ -1699,6 +1707,9 @@ export function createRuntimeTranslator(deps) {
     /** User messages Claude Code holds but hasn't run yet (steered or queued). */
     get waitingMessages() { return waiting.size; },
     get conversationId() { return conversation ? conversation.conversation_id : null; },
+    /** The permission mode and model Claude Code last reported (init and status frames), or null. */
+    get permissionMode() { return reportedMode; },
+    get model() { return reportedModel; },
     get sessionStarted() { return sessionStarted; },
     request(id) { return requests.get(id) || null; },
     get bufferedParents() { return buffers.size; },

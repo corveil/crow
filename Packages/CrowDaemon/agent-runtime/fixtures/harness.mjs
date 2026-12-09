@@ -115,6 +115,14 @@ export function scriptedQuery() {
       state.closed = true;
       if (!state.hangOnClose && wake) { const w = wake; wake = null; w(); }
     };
+    // `initResult` set: the query answers `initializationResult()` with it (an Error rejects).
+    if (state.initResult !== undefined) {
+      gen.initializationResult = async () => {
+        state.initReads = (state.initReads || 0) + 1;
+        if (state.initResult instanceof Error) throw state.initResult;
+        return state.initResult;
+      };
+    }
     if (state.usageResponse !== undefined) {
       gen.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async (opts) => {
         state.usageOptions = opts;

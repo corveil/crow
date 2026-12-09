@@ -103,7 +103,8 @@ extension AgentRuntimeContractTests {
             totalInputTokens: 10, cacheReadInputTokens: 6, cacheCreationInputTokens: 2,
             outputTokens: 4, reasoningOutputTokens: 1
         )
-        let image = AgentRuntimeImageRef(mediaType: "image/png", byteLength: 10, sha256: String(repeating: "a", count: 64))
+        let image = AgentRuntimeImageRef(
+            mediaType: "image/png", byteLength: 10, sha256: String(repeating: "a", count: 64), name: "shot.png")
         let todo = AgentRuntimeTodo(content: "Do it", status: .inProgress, activeForm: "Doing it")
         let fullItem = AgentRuntimeItem(
             itemID: item, turnID: turn, parentItemID: "item:claude:toolu_01Parent",

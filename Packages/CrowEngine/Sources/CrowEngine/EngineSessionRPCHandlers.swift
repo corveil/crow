@@ -135,6 +135,10 @@ func makeEngineSessionHandlers(
                     // pid, runner id, whether crowd is connected, protocol and
                     // versions. Null for terminal sessions.
                     "agent_runner": AgentRunnerInfo.field(for: s, runtime: agentRuntime),
+                    // The SDK message queue and the chosen model, effort and mode
+                    // (crow#1631); null for terminal sessions.
+                    "agent_queue": AgentMessageQueue.field(for: s),
+                    "agent_options": AgentMessageQueue.optionsField(for: s),
                     "agent_display_name": .string(CrowAttribution.agentDisplayName(for: s.agentKind)),
                     "ticket_url": s.ticketURL.map { .string($0) } ?? .null,
                     "ticket_title": s.ticketTitle.map { .string($0) } ?? .null,

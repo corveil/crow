@@ -5,9 +5,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
-  CANCEL_MESSAGE, DECLINE_MESSAGE, HOOK_EVENTS, INTERRUPT_TIMEOUT_MS, MAX_IMAGE_BASE64_BYTES, createCanonicalBridge,
-  parseMessageContent, permissionResultFromDecision, sessionFlagProblem, sessionPermissionUpdates, sidecarOptions,
+  CANCEL_MESSAGE, DECLINE_MESSAGE, HOOK_EVENTS, INTERRUPT_TIMEOUT_MS, MAX_IMAGE_BASE64_BYTES, attachmentContent,
+  createCanonicalBridge, modelCatalog, parseMessageContent, permissionResultFromDecision, sessionFlagProblem,
+  sessionPermissionUpdates, sidecarOptions, sniffImageType,
 } from './bridge.mjs';
 import { STALL_MS } from './runtime-events.mjs';
 import {
@@ -520,6 +524,157 @@ test('message content: text and images become blocks; bad input starts no turn',
   assert.equal(runner.fake.state.calls, 0);
   assert.equal(runner.events.length, 0);
   assert.match(runner.bridge.handle({ op: 'nope' }), /unknown op/);
+});
+
+// --- Attachments (crow#1631) ---
+
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const JPEG = [0xff, 0xd8, 0xff, 0xe0];
+const GIF = [...Buffer.from('GIF89a')];
+const WEBP = [...Buffer.from('RIFF'), 0, 0, 0, 0, ...Buffer.from('WEBP')];
+
+/** Files in memory: path → bytes, read through the bridge's `files` seam. */
+function memFiles(map, extra = {}) {
+  const bytes = (p) => {
+    if (!(p in map)) { const e = new Error('no such file'); e.code = 'ENOENT'; throw e; }
+    return Buffer.from(map[p]);
+  };
+  // The files read whole, to check a big one is only sniffed.
+  const whole = [];
+  return {
+    readFile: (p) => { whole.push(p); return bytes(p); },
+    fileSize: (p) => bytes(p).length,
+    readHead: (p, n) => bytes(p).subarray(0, n),
+    whole,
+    ...extra,
+  };
+}
+
+test('an over-limit file on disk is sniffed from its first bytes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'crow-1631-'));
+  try {
+    const big = join(dir, 'big.png');
+    const tooBig = Buffer.alloc(Math.floor(MAX_IMAGE_BASE64_BYTES * 3 / 4) + 3);
+    Buffer.from(PNG).copy(tooBig);
+    writeFileSync(big, tooBig);
+    const small = join(dir, 'small.png');
+    writeFileSync(small, Buffer.from([...PNG, 0, 0]));
+    const out = attachmentContent('', [big, small]);
+    assert.deepEqual(out.notes.map((n) => n.reason), ['over_image_limit']);
+    assert.deepEqual(out.images.map((i) => i.name), ['small.png']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('image types are sniffed from the bytes, never the name', () => {
+  assert.equal(sniffImageType(Buffer.from([...PNG, 0])), 'image/png');
+  assert.equal(sniffImageType(Buffer.from(JPEG)), 'image/jpeg');
+  assert.equal(sniffImageType(Buffer.from(GIF)), 'image/gif');
+  assert.equal(sniffImageType(Buffer.from(WEBP)), 'image/webp');
+  assert.equal(sniffImageType(Buffer.from('%PDF-1.7')), null);
+  assert.equal(sniffImageType(Buffer.from([...Buffer.from('RIFF'), 0, 0, 0, 0, ...Buffer.from('WAVE')])), null);
+  assert.equal(sniffImageType(Buffer.alloc(0)), null);
+});
+
+test('an attached image becomes a base64 block with its sniffed type, and its path is listed in the text', async () => {
+  // A JPEG saved as .png: the bytes decide.
+  const files = memFiles({ '/a/shot.png': [...JPEG, 1, 2, 3], '/a/notes.png': [...Buffer.from('not an image')] });
+  const runner = createRunner({ files });
+  assert.equal(runner.bridge.handle({
+    op: 'message', command_id: uuid(1), content: 'what is in these?',
+    attachments: [{ path: '/a/shot.png', name: 'shot.png' }, { path: '/a/notes.png', name: 'notes.png' }],
+  }), null);
+  await settle();
+  // Turn and item events wait for the session to start.
+  await runner.fake.push(sdk.init());
+  const content = runner.fake.state.prompts[0].message.content;
+  assert.deepEqual(content.map((b) => b.type), ['text', 'image']);
+  assert.equal(content[0].text, 'what is in these?\n\nAttached files:\n- /a/shot.png\n- /a/notes.png');
+  assert.deepEqual(content[1].source, {
+    type: 'base64', media_type: 'image/jpeg', data: Buffer.from([...JPEG, 1, 2, 3]).toString('base64'),
+  });
+  // The renamed non-image stays a path, with a notice.
+  const [n] = payloads(runner.events, 'notice').filter((p) => p.code === 'attachment_as_path');
+  assert.equal(n.level, 'info');
+  assert.deepEqual(n.data, { path: '/a/notes.png', reason: 'not_image' });
+  assert.match(n.text, /notes\.png isn't a PNG, JPEG, GIF or WebP image, so Claude gets its path only/);
+  // The user item names the image, so the timeline can show it; no bytes.
+  const user = payloads(runner.events, 'item.upserted').find((p) => p.kind === 'user_message');
+  assert.equal(user.images.length, 1);
+  assert.equal(user.images[0].name, 'shot.png');
+  assert.equal(user.images[0].media_type, 'image/jpeg');
+  assert.equal(JSON.stringify(runner.events).includes(content[1].source.data), false);
+  assertValid(runner.events);
+});
+
+test('images over the message budget, or the 5 MB image limit, and unreadable files go as their path only', () => {
+  const big = Buffer.alloc(Math.floor(MAX_IMAGE_BASE64_BYTES * 3 / 4) + 3);
+  Buffer.from(PNG).copy(big);
+  const files = memFiles({
+    '/a/1.png': [...PNG, ...Array(60).fill(1)],
+    '/a/2.png': [...PNG, ...Array(60).fill(2)],
+    '/a/big.png': big,
+  }, { budget: 100 });
+  const out = attachmentContent('look', ['/a/1.png', '/a/2.png', '/a/big.png', '/a/gone.gif'], files);
+  assert.deepEqual(out.images.map((i) => i.name), ['1.png']);
+  assert.deepEqual(out.notes.map((n) => [n.name, n.reason]), [
+    ['2.png', 'over_budget'], ['big.png', 'over_image_limit'], ['gone.gif', 'unreadable'],
+  ]);
+  assert.match(out.notes[0].text, /would take this message's images over/);
+  assert.equal(files.whole.includes('/a/big.png'), false, 'an over-limit file is sniffed, not read whole');
+  assert.equal(out.text, 'look\n\nAttached files:\n- /a/1.png\n- /a/2.png\n- /a/big.png\n- /a/gone.gif');
+  // Text alone, or files alone.
+  assert.equal(attachmentContent('', ['/a/1.png'], files).text, 'Attached files:\n- /a/1.png');
+  assert.equal(attachmentContent('just text', [], files).text, 'just text');
+  assert.match(attachmentContent('x', ['relative.png'], files).error, /absolute path/);
+  assert.match(attachmentContent('x', 'nope', files).error, /array/);
+});
+
+test('an over-budget image stays text in the message, with a warning notice', async () => {
+  const files = memFiles({ '/a/1.png': [...PNG, ...Array(60).fill(1)], '/a/2.png': [...PNG, ...Array(60).fill(2)] }, { budget: 100 });
+  const runner = createRunner({ files });
+  runner.bridge.handle({ op: 'message', command_id: uuid(1), content: '', attachments: ['/a/1.png', '/a/2.png'] });
+  await settle();
+  const content = runner.fake.state.prompts[0].message.content;
+  assert.deepEqual(content.map((b) => b.type), ['text', 'image']);
+  const [n] = payloads(runner.events, 'notice').filter((p) => p.code === 'attachment_as_path');
+  assert.deepEqual([n.level, n.data.reason], ['warning', 'over_budget']);
+  assert.match(runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'x', attachments: [7] }), /absolute path/);
+  assertValid(runner.events);
+});
+
+test('the model catalog keeps each model\'s effort levels and auto mode', () => {
+  assert.deepEqual(modelCatalog({ models: [
+    { value: 'sonnet', displayName: 'Sonnet', description: 'd', supportsEffort: true, supportedEffortLevels: ['low', 'bogus', 'high'] },
+    { value: 'x', displayName: '', description: 'd', supportsEffort: false, supportedEffortLevels: ['low'], supportsAutoMode: true },
+  ] }), [
+    { value: 'sonnet', display_name: 'Sonnet', description: 'd', supported_effort_levels: ['low', 'high'], supports_auto_mode: false },
+    { value: 'x', display_name: 'x', description: 'd', supported_effort_levels: [], supports_auto_mode: true },
+  ]);
+  assert.deepEqual(modelCatalog(null), []);
+});
+
+test('initializationResult is read once per query, and again after a failed read', async () => {
+  const runner = createRunner();
+  runner.fake.state.initResult = new Error('not yet');
+  await assert.rejects(runner.bridge.initializationResult(), /not yet/);
+  runner.fake.state.initResult = { models: [{ value: 'opus', displayName: 'Opus', description: '' }] };
+  assert.equal((await runner.bridge.initializationResult()).models.length, 1);
+  await runner.bridge.initializationResult();
+  assert.equal(runner.fake.state.initReads, 2);
+  assert.equal(runner.fake.state.calls, 1, 'one query');
+});
+
+test('a steer goes with priority next, never now', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'and this', mode: 'steer' });
+  runner.bridge.handle({ op: 'message', command_id: uuid(3), content: 'later', mode: 'queue' });
+  await settle();
+  const sent = runner.fake.state.prompts.slice(1).map((m) => m.priority);
+  assert.deepEqual(sent, ['next', 'later']);
+  assert.equal(runner.fake.state.prompts.some((m) => m.priority === 'now'), false);
 });
 
 test('a resent message is applied once', async () => {

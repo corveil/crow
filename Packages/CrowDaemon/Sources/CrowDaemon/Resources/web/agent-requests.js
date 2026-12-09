@@ -736,6 +736,9 @@ function renderAgentComposerMode() {
   if (send.textContent !== label) send.textContent = label;
   send.disabled = !view || !!view.sending || blocked;
   if (prev) { prev.hidden = !showPrev; prev.disabled = blocked; }
+  // Stop, steer or queue and the rest (agent-composer.js, crow#1631). In a
+  // request's mode it leaves the send button as set here.
+  if (typeof agentComposerRender === 'function') agentComposerRender();
 }
 
 function agentStashTyped(view, requestId, text) {
@@ -788,8 +791,8 @@ function agentRequestsClosed(view) {
   if (input) { input.placeholder = AGENT_PLACEHOLDER; input.setAttribute('aria-label', 'Message the agent'); }
 }
 
-// Attachments the composer would send. The composer has none yet; when it
-// gains them it defines `agentComposerAttachments()`.
+// Attachments the composer would send: `agentComposerAttachments()`, from
+// agent-composer.js (crow#1631).
 function agentPendingAttachments(view) {
   if (typeof agentComposerAttachments !== 'function') return [];
   const list = agentComposerAttachments(view);

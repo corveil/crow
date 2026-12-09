@@ -78,6 +78,13 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// Persist the SDK conversation id, as a SessionStart hook does.
         var recordConversationID: @Sendable (UUID, String) async -> Void
         var setPermissionMode: @Sendable (UUID, String) async -> Void
+        /// Persist the model and effort the session runs with (crow#1631).
+        /// Nil leaves a field as it is.
+        var setModelAndEffort: @Sendable (UUID, _ model: String?, _ effort: String?) async -> Void = { _, _, _ in }
+        /// A turn ended (`turn.completed`), with its status, after the
+        /// runner's state was published: the message queue sends its head or
+        /// holds (crow#1631).
+        var turnCompleted: @Sendable (UUID, _ status: String) async -> Void = { _, _ in }
         /// Put the session back on the terminal runtime. Called once its
         /// runner has stopped: crowd opens a terminal that resumes the same
         /// conversation (crow#1624).
@@ -147,6 +154,13 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var usageLimit: AgentUsageLimit?
         /// When the runner last reported ``usageLimit`` (each report renews it).
         var usageLimitReportedAt: Date?
+        /// A Stop in progress (crow#1631), cleared when its turn ends.
+        var stop: AgentStopState?
+        /// The context window's use and the model, from the runner's events.
+        var context: AgentContextUsage?
+        var model: String?
+        /// The models Claude Code offers, once read from this runner.
+        var catalog: AgentRuntimeCatalog?
 
         init(session: UUID, record: AgentRunnerRecord, state: AgentRunnerState, spawned: Bool) {
             self.session = session
@@ -200,6 +214,40 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         private let lock = NSLock()
         private var infos: [UUID: AgentRunnerInfo] = [:]
         private var observer: (@Sendable (UUID) -> Void)?
+        /// The model catalogs read from runners (crow#1631), per session, and
+        /// the latest of any session's, which the pickers show until a
+        /// session's own is read.
+        private var catalogs: [UUID: AgentRuntimeCatalog] = [:]
+        private var latestCatalog: AgentRuntimeCatalog?
+
+        func catalog(_ id: UUID) -> AgentRuntimeCatalog? {
+            lock.lock()
+            defer { lock.unlock() }
+            return catalogs[id]
+        }
+
+        func latest() -> AgentRuntimeCatalog? {
+            lock.lock()
+            defer { lock.unlock() }
+            return latestCatalog
+        }
+
+        func setCatalog(_ id: UUID, _ catalog: AgentRuntimeCatalog) {
+            lock.lock()
+            catalogs[id] = catalog
+            latestCatalog = catalog
+            lock.unlock()
+        }
+
+        /// Change the session's own list in place (its model and effort).
+        func updateCatalog(_ id: UUID, _ body: (inout AgentRuntimeCatalog) -> Void) {
+            lock.lock()
+            if var catalog = catalogs[id] {
+                body(&catalog)
+                catalogs[id] = catalog
+            }
+            lock.unlock()
+        }
 
         func get(_ id: UUID) -> AgentRunnerInfo? {
             lock.lock()
@@ -274,12 +322,27 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         try await inOrder(session) { try await self.startNow(session) }
     }
 
-    func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
-        guard !content.isEmpty else { throw AgentRuntimeError.refused("A message needs content.") }
+    func send(
+        session: UUID, content: [AgentRuntimeContentBlock], attachments: [AgentRuntimeAttachment], commandID: UUID,
+        mode: AgentRuntimeSendMode
+    ) async throws {
+        guard !content.isEmpty || !attachments.isEmpty else { throw AgentRuntimeError.refused("A message needs content.") }
+        var fields: [String: JSONValue] = ["mode": .string(mode.rawValue)]
+        if !attachments.isEmpty {
+            fields["attachments"] = .array(attachments.map(\.json))
+            // One text block goes as a string, so the runner adds the file
+            // list to that text rather than as a block of its own.
+            if content.count == 1, case .text(let text) = content[0] {
+                fields["content"] = .string(text)
+            } else {
+                fields["content"] = .array(content.map(\.json))
+            }
+        } else {
+            fields["content"] = .array(content.map(\.json))
+        }
+        let frame = fields
         _ = try await inOrder(session) {
-            try await self.command(session, "message", [
-                "content": .array(content.map(\.json)), "mode": .string(mode.rawValue),
-            ], commandID: commandID.uuidString.lowercased())
+            try await self.command(session, "message", frame, commandID: commandID.uuidString.lowercased())
         }
     }
 
@@ -300,19 +363,46 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     }
 
     func interrupt(session: UUID, commandID: String) async throws {
-        _ = try await inOrder(session) { try await self.command(session, "interrupt", [:], commandID: commandID) }
+        _ = try await inOrder(session) {
+            let answer = try await self.command(session, "interrupt", [:], commandID: commandID)
+            // The runner answers `idle` when no turn ran: nothing to stop.
+            if answer["idle"]?.boolValue != true { await self.noteStop(session, force: false) }
+            return answer
+        }
     }
 
     func forceStop(session: UUID, commandID: String) async throws {
-        _ = try await inOrder(session) { try await self.command(session, "force_stop", [:], commandID: commandID) }
+        _ = try await inOrder(session) {
+            let answer = try await self.command(session, "force_stop", [:], commandID: commandID)
+            await self.noteStop(session, force: true)
+            return answer
+        }
     }
 
-    func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws {
+    @discardableResult
+    func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws
+        -> AgentOptionsReceipt
+    {
         if let mode = options.permissionMode, !AgentRuntimePermissionMode.all.contains(mode) {
             throw AgentRuntimeError.refused(
                 "Unknown permission mode \(mode). Use one of: \(AgentRuntimePermissionMode.all.joined(separator: ", ")).")
         }
-        try await inOrder(session) { try await self.setOptionsNow(session, options, commandID: commandID) }
+        // Empty is back to the model's default effort.
+        if let effort = options.effort, !effort.isEmpty, !AgentComposerOptions.effortLevels.contains(effort) {
+            throw AgentRuntimeError.refused(
+                "Unknown effort \(effort). Use one of: \(AgentComposerOptions.effortLevels.joined(separator: ", ")).")
+        }
+        return try await inOrder(session) { try await self.setOptionsNow(session, options, commandID: commandID) }
+    }
+
+    func catalog(session: UUID) async throws -> AgentRuntimeCatalog {
+        try await inOrder(session) { try await self.catalogNow(session) }
+    }
+
+    nonisolated func latestCatalog() -> AgentRuntimeCatalog? { board.latest() }
+
+    nonisolated func cachedCatalog(session: UUID) -> AgentRuntimeCatalog? {
+        board.catalog(session)
     }
 
     func stop(session: UUID, reason: String) async throws {
@@ -624,6 +714,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             "cwd": .string(cwd), "claude": .string(tools.claudePath), "permission_mode": .string(mode),
         ]
         if let resume = session.harnessConversationID, !resume.isEmpty { options["resume"] = .string(resume) }
+        // The model and effort chosen for this session (crow#1631); unset,
+        // the runner runs Claude Code's defaults, as the terminal launch does.
+        if let model = session.agentModel, !model.isEmpty { options["model"] = .string(model) }
+        if let effort = session.agentEffort, AgentComposerOptions.effortLevels.contains(effort) {
+            options["effort"] = .string(effort)
+        }
         do {
             _ = try await command(id, "start", ["options": .object(options)], commandID: "start-\(record.runnerID)")
         } catch {
@@ -948,11 +1044,38 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         switch e["type"]?.stringValue ?? "" {
         case "session.started":
             if let id = payload["conversation_id"]?.stringValue { await noteConversation(slot, id) }
+            if let model = payload["model"]?.stringValue, !model.isEmpty { slot.model = model }
+            // Claude Code runs: read its models now (crow#1631), so this
+            // session's own list is known after it stops. Reading never
+            // starts it. A read waits on a runner answer this event loop
+            // reads, so it goes on its own task.
+            if slot.catalog == nil {
+                let id = slot.session
+                Task { _ = try? await self.catalog(session: id) }
+            }
         case "turn.started": slot.turnState = "running"
         case "turn.completed":
-            slot.turnState = payload["status"]?.stringValue == "interrupted" ? "interrupted" : "idle"
+            let status = payload["status"]?.stringValue ?? "completed"
+            slot.turnState = status == "interrupted" ? "interrupted" : "idle"
+            // The turn ended, so the Stop did what it could (crow#1631).
+            slot.stop = nil
             noteTurnLimit(slot, payload)
+            // The message queue (crow#1631) holds after a turn that didn't
+            // complete, before the board says the turn is over: a status
+            // change could otherwise send the queue's head first. A completed
+            // turn sends the head, which waits on a runner answer this event
+            // loop reads, so it goes on its own task.
+            let turnCompleted = sessions.turnCompleted
+            let id = slot.session
+            if status != "completed" { await turnCompleted(id, status) }
+            publish(slot)
+            if status == "completed" { Task { await turnCompleted(id, status) } }
+            return
         case "usage.updated":
+            if let context = payload["context"]?.objectValue, let used = context["used_tokens"]?.intValue {
+                slot.context = AgentContextUsage(
+                    usedTokens: used, windowTokens: context["window_tokens"]?.intValue ?? slot.context?.windowTokens)
+            }
             // Nothing rejected any more: the limit has lifted.
             let limits = payload["rate_limits"]?.arrayValue ?? []
             if slot.usageLimit != nil,
@@ -962,6 +1085,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             }
         case "session.ended":
             slot.sawEnded = true
+            slot.stop = nil
             if slot.turnState == "running" { slot.turnState = "idle" }
         case "request.opened":
             if let id = payload["request_id"]?.stringValue { slot.openRequests.insert(id) }
@@ -974,6 +1098,21 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             } else if payload["code"]?.stringValue == "usage_limit" {
                 noteLimit(slot, resetsAt: payload["data"]?.objectValue?["resets_at"]?.stringValue,
                           message: payload["text"]?.stringValue, turnID: payload["turn_id"]?.stringValue)
+            } else if payload["code"]?.stringValue == "interrupt_unresponsive" {
+                // The runner gave up on the interrupt and the close: Force
+                // stop is the way out. It counts even for a Stop crowd has
+                // no record of: crowd restarted since, and the runner, which
+                // escalates on its own, resends what crowd hadn't stored.
+                if slot.stop != nil {
+                    slot.stop?.unresponsiveAt = now()
+                } else if slot.turnState == "running" {
+                    slot.stop = AgentStopState(requestedAt: now(), unresponsiveAt: now())
+                }
+            } else if payload["code"]?.stringValue == "permission_mode",
+                      let mode = payload["data"]?.objectValue?["permission_mode"]?.stringValue,
+                      AgentRuntimePermissionMode.all.contains(mode) {
+                // The mode Claude Code reports is the session's: the picker shows it.
+                await sessions.setPermissionMode(slot.session, mode)
             }
         default: break
         }
@@ -1149,16 +1288,85 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
     }
 
-    private func setOptionsNow(_ id: UUID, _ options: AgentRuntimeOptionsChange, commandID: String) async throws {
+    /// Apply a change to the live runner (now, or when its turn ends) and
+    /// keep it on the session, so every later start uses it. With no runner
+    /// it is only kept. The permission mode kept is the one Claude Code says
+    /// is in effect.
+    private func setOptionsNow(
+        _ id: UUID, _ options: AgentRuntimeOptionsChange, commandID: String
+    ) async throws -> AgentOptionsReceipt {
+        var receipt = AgentOptionsReceipt(applied: .nextStart)
         if let slot = slots[id], [.running, .reconnecting].contains(slot.state) {
             var change: [String: JSONValue] = [:]
             if let mode = options.permissionMode { change["permission_mode"] = .string(mode) }
-            if let model = options.model { change["model"] = .string(model) }
-            _ = try await command(id, "set_options", ["options": .object(change)], commandID: commandID)
-        } else if options.model != nil {
+            // Null puts the model or effort back to Claude Code's default.
+            if let model = options.model { change["model"] = model.isEmpty ? .null : .string(model) }
+            if let effort = options.effort { change["effort"] = effort.isEmpty ? .null : .string(effort) }
+            let answer = try await command(id, "set_options", ["options": .object(change)], commandID: commandID)
+            switch answer["applied"]?.stringValue {
+            case "now": receipt.applied = .now
+            case "after_turn": receipt.applied = .afterTurn
+            default: receipt.applied = .nextStart
+            }
+            receipt.permissionMode = answer["permission_mode"]?.stringValue
+        }
+        if options.model != nil || options.effort != nil {
+            await sessions.setModelAndEffort(id, options.model, options.effort)
+            noteOptions(id, options)
+        }
+        if let mode = receipt.permissionMode ?? options.permissionMode, AgentRuntimePermissionMode.all.contains(mode) {
+            await sessions.setPermissionMode(id, mode)
+            receipt.permissionMode = mode
+        }
+        return receipt
+    }
+
+    /// A model or effort change, on the lists kept for this session: their
+    /// model and effort are what it runs with, which `get-agent-options`
+    /// shows for a session that chose none. Back to the default, the model
+    /// is the list's `default` row, or unknown.
+    private func noteOptions(_ id: UUID, _ options: AgentRuntimeOptionsChange) {
+        func apply(_ catalog: inout AgentRuntimeCatalog) {
+            if let model = options.model {
+                let fallback = catalog.model(AgentComposerOptions.defaultChoice)?.value
+                catalog.model = model.isEmpty ? fallback : model
+            }
+            if let effort = options.effort { catalog.effort = effort.isEmpty ? nil : effort }
+        }
+        if let slot = slots[id], var catalog = slot.catalog {
+            apply(&catalog)
+            slot.catalog = catalog
+        }
+        board.updateCatalog(id, apply)
+    }
+
+    /// The models this runner's Claude Code offers, read once per runner.
+    private func catalogNow(_ id: UUID) async throws -> AgentRuntimeCatalog {
+        guard let slot = slots[id], [.running, .reconnecting].contains(slot.state) else {
             throw AgentRuntimeError.notRunning
         }
-        if let mode = options.permissionMode { await sessions.setPermissionMode(id, mode) }
+        if let catalog = slot.catalog { return catalog }
+        let answer = try await command(id, "options", [:], commandID: "options-\(UUID().uuidString.lowercased())")
+        let catalog = AgentRuntimeCatalog(
+            models: (answer["models"]?.arrayValue ?? []).compactMap(AgentModelInfo.init(json:)),
+            model: answer["model"]?.stringValue, effort: answer["effort"]?.stringValue,
+            permissionMode: answer["permission_mode"]?.stringValue)
+        if slots[id] === slot { slot.catalog = catalog }
+        board.setCatalog(id, catalog)
+        return catalog
+    }
+
+    /// A Stop (or Force stop) went to the runner: track it until its turn ends.
+    private func noteStop(_ id: UUID, force: Bool) {
+        guard let slot = slots[id] else { return }
+        if force {
+            var stop = slot.stop ?? AgentStopState(requestedAt: now())
+            stop.forceRequestedAt = now()
+            slot.stop = stop
+        } else if slot.stop == nil, slot.turnState == "running" {
+            slot.stop = AgentStopState(requestedAt: now())
+        }
+        publish(slot)
     }
 
     // MARK: - Stop
@@ -1437,7 +1645,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             state: slot.state, pid: slot.record.pid, runnerID: slot.record.runnerID, connected: slot.greeted,
             protocolVersion: slot.welcome?.protocolVersion ?? slot.record.protocolVersion, versions: versions,
             turnState: slot.turnState, pendingRequests: slot.openRequests.sorted(), usageLimit: slot.usageLimit,
-            usageLimitReportedAt: slot.usageLimitReportedAt)
+            usageLimitReportedAt: slot.usageLimitReportedAt, stop: slot.stop, context: slot.context, model: slot.model)
     }
 
     // MARK: - Helpers

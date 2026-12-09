@@ -1833,7 +1833,7 @@ The web Chat view uses the same `send` RPC with `raw: true`, which skips the `\n
 crow send --session <uuid> --terminal <uuid> "claude --continue"$'\n'
 ```
 
-Without `--terminal` the text goes to the session's agent (crow#1623). A terminal session's is typed into its agent terminal (`agent_terminal_id`). An SDK session's (`agent_runtime: sdk`) goes to its runner as one message: one trailing newline is dropped, inner newlines are kept, and nothing is typed anywhere. By default the message steers the running turn, reaching the agent at its next step; `--queue` holds it until the turn ends instead. The output adds `route` (`sdk`), `mode` and `command_id`.
+Without `--terminal` the text goes to the session's agent (crow#1623). A terminal session's is typed into its agent terminal (`agent_terminal_id`). An SDK session's (`agent_runtime: sdk`) goes to its runner as one message: one trailing newline is dropped, inner newlines are kept, and nothing is typed anywhere. By default the message steers the running turn, reaching the agent at its next step; `--queue` puts it in crowd's queue for the session instead ([`crow queue list`](#crow-queue-list)), and crowd sends it as a next turn once the running turn ends. With nothing running and nothing queued, a queued message starts a turn at once. The output adds `route` (`sdk`), `mode` and `command_id`; a queued message also has `queued` (false when it went at once), `queue_id`, `position` and `queue_length`.
 
 ```bash
 crow send --session <sdk-session-uuid> "Also run the linter before you push."
@@ -1868,7 +1868,7 @@ crow send --session <uuid> --terminal <agent-terminal-uuid> "Pick this back up."
 | ----------------------- | -------- | ----------------- |
 | `--session`             | yes      | Session UUID      |
 | `--terminal`            | no       | Terminal UUID. Omit to send to the session's agent |
-| `--queue`               | no       | SDK session: hold the message for the next turn instead of steering this one |
+| `--queue`               | no       | SDK session: queue the message for a next turn instead of steering this one |
 | `--wait-ready`          | no       | Wait until the agent is idle before sending |
 | `--wait-ack`            | no       | After sending, wait until the agent picks the text up; report `accepted` |
 | `--timeout`             | no       | Seconds each wait may take (default 60, max 3600) |
@@ -1957,6 +1957,95 @@ crow interrupt --session <uuid>
 | ------------ | -------- | ----------- |
 | `--session`  | yes      | Session UUID |
 | `--force`    | no       | Kill the agent instead of asking it to stop |
+
+A Stop or a Force stop also pauses the session's message queue when it has messages: nothing queued starts on its own until you send a message or run [`crow queue send-now`](#crow-queue-send-now). The pause goes on before the stop is sent, so a turn that ends by itself meanwhile doesn't start the next message either; with nothing running (`idle`) the queue is left as it was. An empty queue is never paused. While a stop is in progress, `agent_runner.stop` in `get-session` shows its `phase`: `stopping`, `closing` (the interrupt got no answer in 10 s and the runner is closing the query), `unresponsive` (nothing ended the turn 20 s after the Stop: use `--force`) or `force_stopping`. It is null again once the turn ends.
+
+### `crow queue list`
+
+List the messages queued for an SDK session's next turns (crow#1631), in the order they go. crowd holds the queue, so every browser and the CLI see the same one, and a reload keeps it. When a turn ends normally crowd sends the first message as the next turn. After a Stop, a Force stop or a failed turn a queue with messages is paused and nothing starts on its own; removing its last message lifts the pause.
+
+```bash
+crow queue list --session <uuid>
+# → {"entries": [{"attachments": [], "id": "<id>", "position": 1, "queued_at": "2026-12-08T10:00:00Z", "text": "Then run the tests."}], "pause_reason": null, "paused": false, "session_id": "<uuid>"}
+```
+
+`pause_reason` is `stopped`, `failed`, or why the runtime refused the head. The same queue is `agent_queue` on `get-session` and `list-sessions` rows of SDK sessions. Terminal sessions are refused.
+
+| Arg / Flag   | Required | Description |
+| ------------ | -------- | ----------- |
+| `--session`  | yes      | Session UUID |
+
+### `crow queue remove`
+
+Take a message out of an SDK session's queue. The web view's "Edit in the composer" does the same and puts the text back in the composer.
+
+```bash
+crow queue remove --session <uuid> --id <id>
+# → {"entries": [], "entry": {"attachments": [], "id": "<id>", "text": "Then run the tests."}, "pause_reason": null, "paused": false, "removed": true, "session_id": "<uuid>"}
+```
+
+Removing a message that is no longer queued (sent or removed already) prints `"removed": false` and exits 0. A message that is being sent at that moment can't be taken back, and is refused.
+
+| Arg / Flag   | Required | Description |
+| ------------ | -------- | ----------- |
+| `--session`  | yes      | Session UUID |
+| `--id`       | yes      | The queued message's id |
+
+### `crow queue send-now`
+
+Send a queued message now: into the running turn as a steer, or as a new turn when none is running. It lifts a pause.
+
+```bash
+crow queue send-now --session <uuid>             # the first queued message
+crow queue send-now --session <uuid> --id <id>
+# → {"entries": [], "mode": "steer", "pause_reason": null, "paused": false, "sent": true, "sent_id": "<id>", "session_id": "<uuid>"}
+```
+
+A message that is no longer queued prints `"sent": false` and exits 0. Like `crow send`, it is refused while the agent waits on an approval or a question.
+
+| Arg / Flag   | Required | Description |
+| ------------ | -------- | ----------- |
+| `--session`  | yes      | Session UUID |
+| `--id`       | no       | The queued message's id (default: the first) |
+
+### `crow get-agent-options`
+
+Show the model, effort and permission mode an SDK session runs with, and what each can change to (crow#1631).
+
+```bash
+crow get-agent-options --session <uuid>
+# → {"catalog": "live", "context_window": 1000000, "effort": "high", "effort_default": false, "effort_levels": ["low", "medium", "high", "max"], "model": "opus", "model_default": false, "model_display_name": "Opus", "models": [...], "permission_mode": "default", "permission_mode_label": "Supervised", "permission_modes": [{"description": "Ask before commands and file changes.", "label": "Supervised", "value": "default"}, ...], "session_id": "<uuid>"}
+```
+
+`models` lists what this session's Claude Code offers, each with its `supported_effort_levels` and `supports_auto_mode` (`catalog: "live"`). crowd reads it from the session's runner once Claude Code runs (a read never starts Claude Code, so opening a session runs none of its hooks or MCP servers) and keeps it. Until this session's list is known, the list another session's Claude Code reported last is shown (`cached`): a workspace on another account or gateway may offer other models, so it is never used to refuse a change. With neither it is empty (`none`). `effort_levels` are the current model's; empty when it takes none. `permission_modes` offers `default` (Supervised), `acceptEdits` (Auto-accept edits) and, on a model that has it, `auto` (Auto). `context_window` is the current model's window in tokens. `model_default` and `effort_default` are true when the session chose none: it runs Claude Code's default model, or the model's default effort (a null `effort` means the same).
+
+| Arg / Flag   | Required | Description |
+| ------------ | -------- | ----------- |
+| `--session`  | yes      | Session UUID |
+
+### `crow set-agent-options`
+
+Change an SDK session's model, effort or permission mode. The session keeps the change, so every later start, restart or recovery of its runner uses it.
+
+```bash
+crow set-agent-options --session <uuid> --model opus --effort high
+crow set-agent-options --session <uuid> --permission-mode acceptEdits
+# → {"applied": "now", "checked": true, "effort": "high", "model": "opus", "permission_mode": "acceptEdits", "session_id": "<uuid>"}
+crow set-agent-options --session <uuid> --model haiku
+# → {"applied": "now", "checked": true, "effort": null, "model": "haiku", "note": "Effort is back to the default: Haiku takes no effort level.", ...}
+crow set-agent-options --session <uuid> --model default --effort default
+```
+
+The running agent gets the change now when no turn runs (`applied: now`), or when the running turn ends (`after_turn`); with no runner it applies at the next start (`next_start`). `permission_mode` in the output is the mode Claude Code reports, which can differ from the one asked (a model without Auto mode, say). A model this session's Claude Code doesn't offer, an effort level the model doesn't support, Auto on a model without it, and any other mode (`plan`, `bypassPermissions`) are refused. The model, the effort and Auto are checked against this session's own list, read from its runner when it runs. When that list isn't known (Claude Code hasn't run since crowd started), the change is saved unchecked: `checked` is false and `warning` says so. A new model keeps the session's effort only when that list shows the model offers it; otherwise the effort goes back to the model's default (`effort` null) and `note` says why, so no later start runs a model with an effort it lacks. `default` goes back to Claude Code's default model (`--model default`) or the model's default effort (`--effort default`), and the session keeps none. Terminal sessions are refused.
+
+| Arg / Flag          | Required | Description |
+| ------------------- | -------- | ----------- |
+| `--session`         | yes      | Session UUID |
+| `--model`           | no       | Model id, from `get-agent-options`, or `default` |
+| `--effort`          | no       | `low`, `medium`, `high`, `xhigh`, `max`, or `default` |
+| `--permission-mode` | no       | `default`, `acceptEdits` or `auto` |
+
+At least one of `--model`, `--effort` and `--permission-mode` is needed.
 
 ---
 
