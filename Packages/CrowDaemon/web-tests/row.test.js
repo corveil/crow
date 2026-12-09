@@ -595,8 +595,10 @@ T.debugMode = false;
   // state. The pill draws each payload as it comes: the payload after the
   // held one shows the next state at once, and drawing schedules nothing.
   const before = timeouts;
+  // `last_error_class` outlives a failed run into the next one, so a run
+  // after a failure (or crowd's hold after an interrupted one) still reads Working.
   const held = T.sdkStatusPill({ ...SDK, ...STATES[2][3], last_error_class: 'provider_error' }, NOW);
-  check('while crowd holds working, the row says Working', held.kind === 'working');
+  check('a working payload reads Working, even with an earlier failure on record', held.kind === 'working');
   check('the next payload shows Completed at once',
     pills(sdkRow(STATES[5][3]))[0].textContent === 'Completed');
   check('and Failed at once', pills(sdkRow(STATES[4][3]))[0].textContent === 'Failed');
