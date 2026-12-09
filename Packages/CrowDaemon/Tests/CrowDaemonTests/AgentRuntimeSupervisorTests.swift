@@ -890,7 +890,6 @@ struct AgentRuntimeSupervisorTests {
         let ok = f.sessions.add()
         let terminal = f.sessions.add(runtime: .terminal)
         let codex = f.sessions.add(agent: .codex)
-        let manager = f.sessions.add(kind: .manager)
         let done = f.sessions.add(status: .completed)
         let busy = f.sessions.add()
         let unreadable = f.sessions.add()
@@ -912,7 +911,6 @@ struct AgentRuntimeSupervisorTests {
         let supervisor = f.supervisor()
         #expect(await refusal(terminal.id, supervisor)?.contains("terminal runtime") == true)
         #expect(await refusal(codex.id, supervisor)?.contains("Claude Code only") == true)
-        #expect(await refusal(manager.id, supervisor)?.contains("work sessions, reviews and scheduled jobs only") == true)
         #expect(await refusal(done.id, supervisor)?.contains("completed") == true)
         #expect(await refusal(busy.id, supervisor)?.contains("one agent") == true)
         // Panes it can't read could hold an agent: no start until they can be read.

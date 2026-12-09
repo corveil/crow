@@ -170,6 +170,25 @@ public struct ClaudeCodeAgent: CodingAgent {
         telemetryPort: UInt16?,
         conversationID: String? = nil
     ) -> String {
+        managerLaunchCommand(
+            sessionName: sessionName, remoteControlEnabled: remoteControlEnabled,
+            autoPermissionMode: autoPermissionMode, telemetryPort: telemetryPort,
+            conversationID: conversationID, permissionMode: nil)
+    }
+
+    /// The same, with a stored permission mode (crow#1634): a Manager whose
+    /// conversation moved off the SDK runtime comes back in the mode it ran in
+    /// there, as a work session does (crow#1624). Only
+    /// ``ClaudeLaunchArgs/resumablePermissionModes`` count, so never
+    /// bypassed permissions; anything else falls back to `autoPermissionMode`.
+    public func managerLaunchCommand(
+        sessionName: String,
+        remoteControlEnabled: Bool,
+        autoPermissionMode: Bool,
+        telemetryPort: UInt16?,
+        conversationID: String?,
+        permissionMode: String?
+    ) -> String {
         let claudePath = launchBinary() ?? "claude"
         // Resume-by-id when Crow has captured this Manager's Claude session
         // UUID (CROW-1281). Never `--continue`: extra Managers sharing a cwd
@@ -180,7 +199,8 @@ public struct ClaudeCodeAgent: CodingAgent {
             + ClaudeLaunchArgs.argsSuffix(
                 remoteControl: remoteControlEnabled,
                 sessionName: sessionName,
-                autoPermissionMode: autoPermissionMode
+                autoPermissionMode: autoPermissionMode,
+                permissionMode: permissionMode
             )
     }
 

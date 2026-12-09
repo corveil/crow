@@ -346,19 +346,21 @@ public enum AgentRuntimePermissionMode {
     /// would use (D12). A work session starts in `plan`, or `auto` when
     /// `coderViewAutoPermissionMode` is on, as `setup.sh` launches it. A
     /// review (#1635) starts in `auto` when `reviewAutoPermissionMode` is on
-    /// (its default), else `default`, as `launchAgent` launches one. Never
-    /// `bypassPermissions`.
+    /// (its default), else `default`, as `launchAgent` launches one. A
+    /// Manager starts in `auto` when `managerAutoPermissionMode` is on (ADR
+    /// 0004, the default), else `default`. Never with permissions bypassed.
     ///
     /// A scheduled job's session (#1633) gets its mode when the run creates
     /// it, from ``job(autoPermissionMode:)``, so the supervisor never falls
     /// back to this for one.
     public static func initial(
-        for kind: SessionKind, coderViewAutoPermissionMode: Bool, reviewAutoPermissionMode: Bool = true
+        for kind: SessionKind, coderViewAutoPermissionMode: Bool, reviewAutoPermissionMode: Bool = true,
+        managerAutoPermissionMode: Bool = false
     ) -> String {
         switch kind {
         case .work: coderViewAutoPermissionMode ? "auto" : "plan"
         case .review: reviewAutoPermissionMode ? "auto" : "default"
-        // #1634 sets the Manager rule. `default` asks before anything runs.
+        case .manager: managerAutoPermissionMode ? "auto" : "default"
         default: "default"
         }
     }

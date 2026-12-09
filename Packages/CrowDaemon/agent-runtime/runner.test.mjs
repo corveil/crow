@@ -221,6 +221,32 @@ test('a start with a bad setting_sources or settings is refused before anything 
   assert.equal(r.ok, true, r.error);
 });
 
+test('an extra Manager\'s development root reaches the query as its only additional directory', async () => {
+  // crow#1634: what `--add-dir=<devRoot>` is for a terminal Manager.
+  assert.equal('additionalDirectories' in runnerQueryOptions({ cwd: '/w', env: {} }), false);
+  assert.equal('additionalDirectories' in runnerQueryOptions({ cwd: '/w', env: {}, additionalDirectories: [] }), false);
+  const { runner, fake } = setup();
+  const c = await connect(runner);
+  const r = await command(runner, c, {
+    type: 'start', command_id: 'c1',
+    options: { cwd: '/dev/.crow/managers/m', claude: '/c', permission_mode: 'auto', additional_directories: ['/dev'] },
+  });
+  assert.equal(r.ok, true, r.error);
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+  assert.deepEqual(fake.state.options.additionalDirectories, ['/dev']);
+  assert.equal(fake.state.options.permissionMode, 'auto');
+
+  const { runner: other } = setup();
+  const c2 = await connect(other);
+  for (const bad of ['/dev', [''], [7]]) {
+    const refused = await command(other, c2, {
+      type: 'start', command_id: 'c-' + JSON.stringify(bad), options: { cwd: '/w', claude: '/c', additional_directories: bad },
+    });
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /additional_directories must be a list of folders/);
+  }
+});
+
 test('a message\'s content blocks reach Claude Code as its user message; bad content and ids are refused', async () => {
   const { runner, fake } = setup();
   const c = await connect(runner);

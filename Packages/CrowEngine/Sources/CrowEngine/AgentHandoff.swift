@@ -85,6 +85,9 @@ public struct ManagerHandoffContext: Sendable, Equatable {
     public var scratch: ManagerHandoffScratch?
     public var transcriptPath: String?
     public var scrollback: String?
+    /// An SDK Manager's last messages, from the event store: what its
+    /// terminal's scrollback would have shown (crow#1634).
+    public var recentConversation: String?
 
     public init(
         sessionName: String = "",
@@ -93,7 +96,8 @@ public struct ManagerHandoffContext: Sendable, Equatable {
         links: [ManagerHandoffLink] = [],
         scratch: ManagerHandoffScratch? = nil,
         transcriptPath: String? = nil,
-        scrollback: String? = nil
+        scrollback: String? = nil,
+        recentConversation: String? = nil
     ) {
         self.sessionName = sessionName
         self.ticketURL = ticketURL
@@ -102,6 +106,7 @@ public struct ManagerHandoffContext: Sendable, Equatable {
         self.scratch = scratch
         self.transcriptPath = transcriptPath
         self.scrollback = scrollback
+        self.recentConversation = recentConversation
     }
 
     public static let none = ManagerHandoffContext()
@@ -116,6 +121,8 @@ public enum AgentHandoff {
     static let scrollbackMaxLines = 200
     /// Hard cap on that tail so a wide TUI cannot blow the launch prompt.
     static let scrollbackMaxCharacters = 24_000
+    /// Items an SDK Manager's handoff reads from its event store (crow#1634).
+    static let conversationMaxItems = 60
     static let scratchTextMaxCharacters = 4_000
     static let scratchNoteMaxCharacters = 4_000
     static let linkMaxCount = 12
@@ -217,6 +224,7 @@ public enum AgentHandoff {
         appendScratchSection(context.scratch, to: &lines)
         appendTranscriptSection(context.transcriptPath, to: &lines)
         appendScrollbackSection(context.scrollback, to: &lines)
+        appendConversationSection(context.recentConversation, to: &lines)
 
         return lines.joined(separator: "\n") + "\n"
     }
@@ -336,6 +344,17 @@ public enum AgentHandoff {
         lines.append("## Recent terminal scrollback")
         lines.append("")
         lines.append("Last lines from the previous agent's pane:")
+        lines.append(fenced(body))
+    }
+
+    private static func appendConversationSection(_ raw: String?, to lines: inout [String]) {
+        guard let raw else { return }
+        let body = cappedScrollback(raw)
+        guard !body.isEmpty else { return }
+        lines.append("")
+        lines.append("## Recent conversation")
+        lines.append("")
+        lines.append("Last messages of the previous agent's SDK session:")
         lines.append(fenced(body))
     }
 

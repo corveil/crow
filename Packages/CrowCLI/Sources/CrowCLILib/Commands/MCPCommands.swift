@@ -119,7 +119,7 @@ public struct MCPServe: ParsableCommand {
                     // one at a time here by design: an MCP stdio client sends the
                     // next request after the previous reply, and serializing keeps
                     // the socket usage trivially correct.
-                    try rpc(method, params: params)
+                    try rpc(method, params: params, timeoutSeconds: MCPServe.timeoutSeconds(for: method))
                 }
             }
             // A notification produces no bytes; anything else is one line out.
@@ -160,6 +160,18 @@ public struct MCPServe: ParsableCommand {
 
     private final class OutcomeBox: @unchecked Sendable {
         var value: MCPOutcome?
+    }
+
+    /// The deadline for one daemon call. The spawn verbs can wait on a new
+    /// SDK Manager's runner (crow#1634), so they get their CLI verbs' own
+    /// deadlines; everything else keeps the default.
+    static func timeoutSeconds(for method: String) -> Int {
+        switch method {
+        case "create-manager": createManagerTimeout
+        case "todo-explore", "todo-ticket": 90
+        case "todo-work", "todo-talk": 60
+        default: 30
+        }
     }
 }
 

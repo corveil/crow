@@ -12,7 +12,7 @@
 //   crowd → runner
 //     hello      {protocol, crowd_version, ack_through}   first, on every connection
 //     start      {command_id, options:{cwd, claude, resume?, permission_mode?, model?, effort?,
-//                 setting_sources?, settings?}}
+//                 setting_sources?, settings?, additional_directories?}}
 //     message    {command_id (a UUID), content:[blocks] | text, mode: start|steer|queue,
 //                 attachments?: [{path, name}]}
 //     respond    {command_id, request_id, decision: accept|accept_for_session|decline|cancel,
@@ -95,7 +95,9 @@ export const SETTING_SOURCES = ['user', 'project', 'local'];
  * agent, so `crow hook-event` must fire as it does for the terminal agent),
  * the permission mode is the session's, and the conversation resumes by id.
  * There is never a `continue`: it would pick whichever conversation ran last
- * in the worktree, not this session's.
+ * in the worktree, not this session's. `additionalDirectories` is what a
+ * terminal launch passes as `--add-dir` (an extra Manager's development root):
+ * only the folders crowd names, never a blanket list.
  *
  * `settingSources` and `settings` are crowd's, passed to the SDK unchanged.
  * A review (crow#1635) sends `['user']` and a flag-settings object with
@@ -103,7 +105,8 @@ export const SETTING_SOURCES = ['user', 'project', 'local'];
  * loaded. A work session sends neither and loads all three sources.
  */
 export function runnerQueryOptions({
-  cwd, claude, resume, permissionMode, model, effort, env, spawnClaudeCodeProcess, settingSources, settings,
+  cwd, claude, resume, permissionMode, model, effort, additionalDirectories, env, spawnClaudeCodeProcess,
+  settingSources, settings,
 }) {
   const childEnv = stripInheritedSession(env);
   const options = {
@@ -118,6 +121,7 @@ export function runnerQueryOptions({
   if (resume) options.resume = resume;
   if (model) options.model = model;
   if (effort) options.effort = effort;
+  if (additionalDirectories && additionalDirectories.length) options.additionalDirectories = [...additionalDirectories];
   if (spawnClaudeCodeProcess) options.spawnClaudeCodeProcess = spawnClaudeCodeProcess;
   return options;
 }
@@ -399,10 +403,14 @@ export function createRunner(deps) {
     if (o.settings != null && (typeof o.settings !== 'object' || Array.isArray(o.settings))) {
       return fail('options.settings must be an object');
     }
+    const extra = o.additional_directories;
+    if (extra != null && (!Array.isArray(extra) || !extra.every((d) => typeof d === 'string' && d))) {
+      return fail('options.additional_directories must be a list of folders');
+    }
     queryOptions = runnerQueryOptions({
       cwd: o.cwd, claude: o.claude, resume: typeof o.resume === 'string' ? o.resume : null,
       permissionMode: o.permission_mode, model: typeof o.model === 'string' && o.model ? o.model : null,
-      effort: o.effort || null, env, spawnClaudeCodeProcess,
+      effort: o.effort || null, additionalDirectories: extra || null, env, spawnClaudeCodeProcess,
       settingSources: o.setting_sources == null ? null : o.setting_sources,
       settings: o.settings == null ? null : o.settings,
     });

@@ -91,9 +91,10 @@ let noTerminalErrorSession = null;
 // crow#1624: an SDK session's agent runs in its runner, not a terminal.
 // Relaunching would start a second agent on the same conversation (crowd
 // refuses it). The SDK view (agent-view.js, crow#1626) replaces the terminal
-// pane for it, so it never sees this pane or its Relaunch button.
+// pane for it, so it never sees this pane or its Relaunch button. Managers
+// too (crow#1634): an SDK Manager has no terminal, and that's not a fault.
 function noTerminalSessionOnSDK(s) {
-  return !!(s && s.kind !== 'manager' && s.agent_runtime === 'sdk');
+  return !!(s && s.agent_runtime === 'sdk');
 }
 
 function showNoTerminalPane() {

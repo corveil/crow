@@ -179,6 +179,11 @@ public final class SessionService {
     /// be opened). The daemon wires it to the `agentRuntimeFallback`
     /// notification (crow#1624). Nil in tests that don't check it.
     public var onRuntimeSwitchProblem: (@MainActor (Session, String) -> Void)?
+    /// crowd's SDK event store (#1619), set with ``agentRuntime``: the
+    /// receipts an SDK Manager's brief is recorded under, and the recent
+    /// conversation an SDK Manager's handoff carries (crow#1634). Nil in the
+    /// app and in tests that don't check either.
+    public var agentRecords: (any AgentRuntimeRecords)?
 
     public init(
         store: JSONStore,
@@ -666,7 +671,10 @@ public final class SessionService {
     /// terminal, or a terminal's surface isn't ready to receive. The name is
     /// already validated (no control characters) by the caller.
     private func syncAgentSessionName(sessionID: UUID, newName: String) {
+        // `/rename` is a TUI command. An SDK session's agent has no terminal
+        // to type it into, and as a message it would be a prompt (crow#1634).
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
+              session.agentRuntime != .sdk,
               let slash = AgentRegistry.shared.agent(for: session.agentKind)?
                 .sessionRenameSlashCommand(newName: newName) else { return }
         let targets = Self.agentRenameTargets(

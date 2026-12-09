@@ -117,8 +117,11 @@ public final class JobScheduler {
             appState: appState,
             io: managerIO ?? .live,
             createManager: { [unowned sessionService] name, cwd, prompt, workspaceID in
+                // A Manager job types into its Manager's terminal (#1633), so
+                // its fresh Manager gets one, whatever new Managers default to
+                // (crow#1634).
                 sessionService.createManagerSession(
-                    name: name, cwd: cwd, initialPrompt: prompt, workspaceID: workspaceID)
+                    name: name, cwd: cwd, initialPrompt: prompt, workspaceID: workspaceID, runtime: .terminal)
             })
         // A later prompt of a sent Manager run that never went in: recorded,
         // without moving the schedule.

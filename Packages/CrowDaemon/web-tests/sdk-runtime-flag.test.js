@@ -89,6 +89,7 @@ function load() {
 const toggle = (doc) => doc.querySelector('.settings-body input.st-sdk-runtime-toggle');
 const workSelect = (doc) => doc.querySelector('.settings-body select.st-sdk-runtime-work');
 const reviewSelect = (doc) => doc.querySelector('.settings-body select.st-sdk-runtime-review');
+const managerSelect = (doc) => doc.querySelector('.settings-body select.st-sdk-runtime-manager');
 
 (async () => {
   console.log('loadUIConfig sets uiConfig.sdkRuntimeEnabled:');
@@ -185,6 +186,42 @@ const reviewSelect = (doc) => doc.querySelector('.settings-body select.st-sdk-ru
       !!saved && saved.sdkRuntime && saved.sdkRuntime.enabled === true
         && saved.sdkRuntime.byKind && saved.sdkRuntime.byKind.work === 'sdk');
     check('with the review runtime', !!saved && saved.sdkRuntime.byKind.review === 'sdk');
+  }
+
+  console.log('\nNew Managers run in (crow#1634):');
+  {
+    const { T, doc, state } = load();
+    state.config = { sdkRuntime: { enabled: false, byKind: { work: 'sdk' } } };
+    await T.openSettings('general');
+    const m = managerSelect(doc);
+    check('the Manager select renders', !!m);
+    check('labelled for Managers, naming the CLI flag',
+      !!m && m.closest('.st-field').textContent.includes('New Managers run in')
+        && m.closest('.st-field').textContent.includes('crow agents set --manager-runtime'));
+    check('shows Terminal when nothing is stored', !!m && m.value === 'terminal');
+    check('disabled while the toggle is off', !!m && m.disabled === true);
+    const t = toggle(doc);
+    t.checked = true;
+    t.onchange();
+    check('the toggle enables it', m.disabled === false);
+    m.value = 'sdk';
+    m.onchange();
+    doc.querySelector('.settings-foot .action-primary').click();
+    await new Promise((r) => setImmediate(r));
+    const saved = state.saved[state.saved.length - 1];
+    check('Save writes byKind.manager beside byKind.work',
+      !!saved && saved.sdkRuntime.byKind.manager === 'sdk' && saved.sdkRuntime.byKind.work === 'sdk');
+  }
+  {
+    const { T, doc, state } = load();
+    state.config = { sdkRuntime: { enabled: false, byKind: {} } };
+    await T.openSettings('general');
+    // `crow agents set --sdk-runtime true --manager-runtime sdk`, then the push.
+    state.config = { sdkRuntime: { enabled: true, byKind: { manager: 'sdk' } } };
+    await T.notify({ event: 'configReloaded', key: 'config', title: '', body: '' });
+    check('a CLI write shows on the open modal',
+      managerSelect(doc).value === 'sdk' && managerSelect(doc).disabled === false
+        && workSelect(doc).value === 'terminal');
   }
 
   console.log('\nAn open Settings modal follows a CLI write:');

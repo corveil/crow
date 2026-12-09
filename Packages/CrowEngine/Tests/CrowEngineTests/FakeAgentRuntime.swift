@@ -42,6 +42,10 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     private var _onSend: (@Sendable (UUID) async -> Void)?
     private var _onSetOptions: (@Sendable (UUID, AgentRuntimeOptionsChange) async -> Void)?
     private var _starts: [UUID] = []
+    private var _stops: [(session: UUID, reason: String)] = []
+    private var _startError: Error?
+    private var _startErrorCount: Int?
+    private var _stopError: Error?
     private var _attachOnStart = false
 
     private func locked<T>(_ body: () -> T) -> T {
@@ -70,6 +74,26 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     var interruptIDs: [String] { locked { _interruptIDs } }
     /// Every options change, in order.
     var options: [AgentRuntimeOptionsChange] { locked { _options } }
+    /// Every `stop` and its reason, in order (crow#1634).
+    var stops: [(session: UUID, reason: String)] { locked { _stops } }
+
+    /// Every `start` throws this while set.
+    var startError: Error? {
+        get { locked { _startError } }
+        set { locked { _startError = newValue } }
+    }
+
+    /// How many more starts throw `startError`; nil: every one.
+    var startErrorCount: Int? {
+        get { locked { _startErrorCount } }
+        set { locked { _startErrorCount = newValue } }
+    }
+
+    /// Every `stop` throws this while set, after it is recorded.
+    var stopError: Error? {
+        get { locked { _stopError } }
+        set { locked { _stopError = newValue } }
+    }
 
     /// What `setOptions` answers.
     var optionsReceipt: AgentOptionsReceipt {
@@ -155,10 +179,16 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     }
 
     func start(session: UUID) async throws -> AgentRunnerInfo {
-        let attach = locked { () -> Bool in
+        let (error, attach) = locked { () -> (Error?, Bool) in
             _starts.append(session)
-            return _attachOnStart
+            guard let error = _startError else { return (nil, _attachOnStart) }
+            if let left = _startErrorCount {
+                guard left > 0 else { return (nil, _attachOnStart) }
+                _startErrorCount = left - 1
+            }
+            return (error, _attachOnStart)
         }
+        if let error { throw error }
         if attach { self.attach(session) }
         return runnerInfo(session: session)
     }
@@ -241,7 +271,15 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
 
     func latestCatalog() -> AgentRuntimeCatalog? { latestCatalogValue }
 
-    func stop(session: UUID, reason: String) async throws {}
+    func stop(session: UUID, reason: String) async throws {
+        let error = locked { () -> Error? in
+            _stops.append((session, reason))
+            if let error = _stopError { return error }
+            infos[session] = nil
+            return nil
+        }
+        if let error { throw error }
+    }
 
     func status(session: UUID) async -> AgentRunnerInfo { runnerInfo(session: session) }
 

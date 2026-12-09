@@ -268,8 +268,8 @@ public enum AgentsRPC {
     /// - Returns: empty when the key is absent or null ("leave unchanged").
     /// - Throws: `RPCError.invalidParams` for a non-object, an unknown role, a
     ///   value that isn't `terminal` or `sdk`, or a role outside
-    ///   `SDKRuntimeSettings.supportedKinds` (`work`, `review` and `job` in
-    ///   this release).
+    ///   `SDKRuntimeSettings.supportedKinds` (`work`, `review`, `job` and
+    ///   `manager` in this release).
     ///   Strict where the config decoder is tolerant: a hand edit is dropped
     ///   quietly on load, but a caller asking for something must be told no.
     public static func decodeSDKRuntimeByKind(

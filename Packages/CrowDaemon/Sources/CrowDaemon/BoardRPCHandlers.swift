@@ -103,6 +103,14 @@ func makeBoardHandlers(
             // `EngineMCPGuard.startWork`.
             if let origin = try daemonMCPOrigin(params) {
                 let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
+                // A primary on the SDK runtime gets the line as a queued turn
+                // through its input route (crow#1634), with the same guards.
+                if let sessionService, let runtime = await sessionService.agentRuntime,
+                   await sessionService.isSDKManager(AppState.managerSessionID) {
+                    return try await EngineMCPGuard.startWorkOnRuntime(
+                        origin: origin, params: params, config: config, appState: appState,
+                        limiter: .shared, router: AgentInputRouter(appState: appState, runtime: runtime))
+                }
                 return try await MainActor.run {
                     // Read next to the paste, as `send_prompt` does (CROW-1562).
                     // Delivery defaults to `TerminalRouter.deliver`, which
@@ -120,15 +128,9 @@ func makeBoardHandlers(
                 throw DaemonRPCError.invalidParams("url must be a well-formed http(s) URL with no control characters")
             }
             let explore = params["explore"]?.boolValue == true
-            return try await MainActor.run {
-                guard let managerTerminal = appState.terminals[AppState.managerSessionID]?.first else {
-                    throw DaemonRPCError.applicationError("The Manager is still starting — try again in a moment")
-                }
-                TerminalRouter.send(
-                    managerTerminal,
-                    text: workspaceLaunchCommand(urls: [url], explore: explore))
-                return ["ok": .bool(true)]
-            }
+            return try await sendToPrimaryManager(
+                workspaceLaunchCommand(urls: [url], explore: explore), appState: appState,
+                sessionService: sessionService)
         },
         // Batch counterpart of work-on-issue (#752): types ONE
         // `/crow-batch-workspace <url1> <url2> …` line, so the Manager runs the
@@ -160,19 +162,12 @@ func makeBoardHandlers(
                 throw DaemonRPCError.invalidParams("urls must be well-formed http(s) URLs with no control characters")
             }
             let explore = params["explore"]?.boolValue == true
-            return try await MainActor.run {
-                guard let managerTerminal = appState.terminals[AppState.managerSessionID]?.first else {
-                    throw DaemonRPCError.applicationError("The Manager is still starting — try again in a moment")
-                }
-                TerminalRouter.send(
-                    managerTerminal,
-                    text: workspaceLaunchCommand(urls: valid, explore: explore))
-                return [
-                    "ok": .bool(true),
-                    "sent": .int(valid.count),
-                    "rejected": .array(rejected.map { .string($0) }),
-                ]
-            }
+            var result = try await sendToPrimaryManager(
+                workspaceLaunchCommand(urls: valid, explore: explore), appState: appState,
+                sessionService: sessionService)
+            result["sent"] = .int(valid.count)
+            result["rejected"] = .array(rejected.map { .string($0) })
+            return result
         },
         // Starting a review forwards to the app when it's running; with the app
         // down it runs on the daemon's own SessionService — cloning the PR,
@@ -317,4 +312,31 @@ func ticketEpicFields(_ issue: AssignedIssue) -> [String: JSONValue] {
         "sub_issues": progress(issue.subIssueProgress),
         "is_epic": .bool(issue.isEpic),
     ]
+}
+
+/// Hand a `/crow-workspace` line to the primary Manager: typed into its
+/// terminal, or, when it runs on the SDK, sent as one queued turn with a
+/// command id through its input route (crow#1634). `route` and, for the SDK,
+/// `command_id` say which.
+func sendToPrimaryManager(
+    _ text: String, appState: AppState, sessionService: SessionService?,
+    origin: AgentInputOrigin = .workOnIssue
+) async throws -> [String: JSONValue] {
+    let managerID = AppState.managerSessionID
+    if let sessionService, await sessionService.isSDKManager(managerID) {
+        do {
+            let receipt = try await sessionService.deliverToSDKManager(
+                sessionID: managerID, text: text, origin: origin)
+            return receipt.json.merging(["ok": .bool(true)]) { $1 }
+        } catch {
+            throw DaemonRPCError.applicationError(error.localizedDescription)
+        }
+    }
+    return try await MainActor.run {
+        guard let managerTerminal = appState.terminals[managerID]?.first else {
+            throw DaemonRPCError.applicationError("The Manager is still starting — try again in a moment")
+        }
+        TerminalRouter.send(managerTerminal, text: text)
+        return ["ok": .bool(true), "route": .string("terminal")]
+    }
 }

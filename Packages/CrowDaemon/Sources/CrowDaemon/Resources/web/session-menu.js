@@ -173,6 +173,10 @@ function sessionMenuItems(s) {
     // Every Manager gets the MCP opt-out (CROW-1562). send_prompt never
     // reaches the primary, but answer_question can, so it needs the switch too.
     items.push(mcpWritesMenuItem(s));
+    // Move the Manager's conversation between the terminal and the SDK
+    // runtime (crow#1634), the primary included.
+    const managerRuntime = typeof runtimeSwitchMenuItem === 'function' ? runtimeSwitchMenuItem(s) : null;
+    if (managerRuntime) items.push(managerRuntime);
     items.push({ sep: true });
     items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
     return items;

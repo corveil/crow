@@ -1,5 +1,6 @@
 'use strict';
-// Crow web UI — runtime switch (crow#1624): move a work session's conversation
+// Crow web UI — runtime switch (crow#1624): move a work session's or a
+// Manager's (crow#1634) conversation
 // between the terminal and the SDK runtime. The header pill says where the
 // session's agent runs now; clicking it confirms, then calls `set-runtime`.
 // The conversation id never changes: the other runtime resumes it by id.
@@ -16,11 +17,11 @@ function runtimeLabel(runtime) {
   return runtime === 'sdk' ? 'SDK' : 'Terminal';
 }
 
-// Claude Code work and review sessions only (reviews: crow#1635). The pill
-// shows while the SDK runtime flag is on, or for a session already on the SDK,
-// so it can always come back.
+// Claude Code work sessions, reviews (crow#1635) and Managers (crow#1634). The
+// pill shows while the SDK runtime flag is on, or for a session already on the
+// SDK, so it can always come back.
 function runtimeSwitchOffered(s) {
-  if (!s || (s.kind !== 'work' && s.kind !== 'review')) return false;
+  if (!s || (s.kind !== 'work' && s.kind !== 'review' && s.kind !== 'manager')) return false;
   if (s.agent_kind && s.agent_kind !== 'claude-code') return false;
   if (sessionRuntime(s) === 'sdk') return true;
   return typeof uiConfig !== 'undefined' && !!uiConfig && uiConfig.sdkRuntimeEnabled === true;

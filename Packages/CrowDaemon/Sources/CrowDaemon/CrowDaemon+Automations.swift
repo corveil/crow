@@ -225,6 +225,12 @@ extension CrowDaemon {
                 createManager: { name, prompt, workspaceID in
                     sessionService.createManagerSession(
                         name: name, cwd: devRoot, initialPrompt: prompt, workspaceID: workspaceID)
+                },
+                // An SDK Manager takes each line as a queued turn, held until
+                // its runner can take it (crow#1634).
+                deliverToRuntime: { sessionID, text, commandID in
+                    try await sessionService.deliverToSDKManager(
+                        sessionID: sessionID, text: text, origin: .autoDispatch, commandID: commandID)
                 }),
             onRouted: { dispatch in
                 // A dropped dispatch (no Manager terminal) announces nothing, as before.

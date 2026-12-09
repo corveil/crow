@@ -29,11 +29,32 @@ import CrowTerminal
 @MainActor
 final class ManagerSessionController {
     unowned let owner: SessionService
-    private var appState: AppState { owner.appState }
-    private var store: JSONStore { owner.store }
+    var appState: AppState { owner.appState }
+    var store: JSONStore { owner.store }
     private var telemetryPort: UInt16? { owner.telemetryPort }
 
     init(owner: SessionService) { self.owner = owner }
+
+    // SDK Managers (crow#1634, `ManagerSDKRuntime.swift`).
+    /// The SDK runtime settings a new Manager's runtime is read from. Tests
+    /// replace it, so they never read the live config (ADR 0012).
+    var sdkSettings: @MainActor () -> SDKRuntimeSettings = {
+        ConfigStore.loadDevRoot().flatMap { ConfigStore.loadConfig(devRoot: $0) }?.sdkRuntime ?? SDKRuntimeSettings()
+    }
+    var sdkTiming = ManagerSDKTiming()
+    /// Each SDK Manager's launch in flight (start, then its brief), so the
+    /// `create-manager` RPC can wait for what the runner acknowledged.
+    var sdkLaunches: [UUID: Task<ManagerSDKLaunchOutcome, Never>] = [:]
+    /// SDK Managers being started or restarted: their runner's `stopped`
+    /// on the way is not an exit.
+    var sdkLaunching: Set<UUID> = []
+    /// Whether crowd's supervisor has reattached the runners a previous crowd
+    /// left, and restart recovery has run (`markSDKRuntimeReady`). No SDK
+    /// Manager's runner starts before that: a start could miss the runner
+    /// this Manager already has.
+    var sdkRuntimeReady = false
+    /// Launches waiting for ``sdkRuntimeReady``.
+    var sdkReadyWaiters: [CheckedContinuation<Void, Never>] = []
 
     // MARK: - Ensure / restart Manager
     public func ensureManagerSession(devRoot: String) {
@@ -66,12 +87,14 @@ final class ManagerSessionController {
                 }
             }
         } else {
+            // A new primary takes `sdkRuntime.byKind.manager` (crow#1634).
             let manager = Session(
                 id: managerID,
                 name: "Manager",
                 status: .active,
                 kind: .manager,
-                agentKind: configuredKind
+                agentKind: configuredKind,
+                agentRuntime: newManagerRuntime(agentKind: configuredKind)
             )
             appState.sessions.insert(manager, at: 0)
 
@@ -82,8 +105,17 @@ final class ManagerSessionController {
             }
         }
 
-        // Ensure manager has a terminal
-        if appState.terminals(for: managerID).isEmpty,
+        // An SDK primary with no SDK runtime in this process (the app,
+        // tests) can't run: it goes back to its terminal, resuming the same
+        // conversation (crow#1634).
+        if owner.agentRuntime == nil, usesSDK(managerID) {
+            _ = try? owner.runtimeSwitch.finishOnTerminal(managerID, openTerminal: false)
+        }
+        let onSDK = usesSDK(managerID)
+
+        // Ensure manager has a terminal. An SDK Manager has none: its runner
+        // starts below.
+        if !onSDK, appState.terminals(for: managerID).isEmpty,
            let session = appState.sessions.first(where: { $0.id == managerID }) {
             createManagerTerminal(session: session, cwd: devRoot)
         }
@@ -96,8 +128,18 @@ final class ManagerSessionController {
         // (Re)arm the exit monitor so the "Manager process exited" banner
         // reappears under the shared xterm.js cockpit (#558). Covers fresh
         // launch, hydrate/adopt relaunch, and `restartManager` (which routes
-        // back through here).
-        armManagerExitMonitor()
+        // back through here). An SDK Manager's flag follows its runner
+        // (`sdkRunnerStatusChanged`).
+        if onSDK {
+            TmuxBackend.shared.stopManagerExitMonitor()
+        } else {
+            armManagerExitMonitor()
+        }
+        // Every SDK Manager's runner, the primary's and the extras': started
+        // once crowd has reattached the runners a previous crowd left (until
+        // then `markSDKRuntimeReady` starts them), so a runner still running
+        // is kept rather than doubled.
+        startSDKManagers()
     }
 
     /// Start the `TmuxBackend` poll that flips `appState.managerProcessExited`
@@ -124,6 +166,11 @@ final class ManagerSessionController {
     /// terminal UUID) using the current remote-control / auto-permission args.
     public func restartManager(devRoot: String) {
         let managerID = AppState.managerSessionID
+        // An SDK Manager restarts its runner, resuming the same conversation.
+        if usesSDK(managerID), owner.agentRuntime != nil {
+            restartSDKManager()
+            return
+        }
         let terminals = appState.terminals(for: managerID)
         // Fall back to a dead terminal's cwd if the caller's devRoot is empty.
         let resolvedDevRoot = devRoot.isEmpty ? (terminals.first?.cwd ?? devRoot) : devRoot
@@ -187,6 +234,16 @@ final class ManagerSessionController {
                 telemetryPort: telemetryPort,
                 conversationID: session.harnessConversationID,
                 gatewayRoute: owner.codexGatewayRoute(for: session))
+        } else if let claude = resolved as? ClaudeCodeAgent {
+            // A Manager that ran on the SDK runtime comes back in the mode it
+            // ran in there (crow#1634), as a work session does.
+            cmd = claude.managerLaunchCommand(
+                sessionName: session.name,
+                remoteControlEnabled: appState.remoteControlEnabled,
+                autoPermissionMode: appState.managerAutoPermissionMode,
+                telemetryPort: telemetryPort,
+                conversationID: session.harnessConversationID,
+                permissionMode: Self.resumedPermissionMode(session))
         } else if let agent = resolved {
             cmd = agent.managerLaunchCommand(
                 sessionName: session.name,
@@ -204,7 +261,8 @@ final class ManagerSessionController {
                 + ClaudeLaunchArgs.argsSuffix(
                     remoteControl: appState.remoteControlEnabled,
                     sessionName: session.name,
-                    autoPermissionMode: appState.managerAutoPermissionMode
+                    autoPermissionMode: appState.managerAutoPermissionMode,
+                    permissionMode: Self.resumedPermissionMode(session)
                 )
             // CROW-402: prefix the command with the Manager's own gateway (a
             // tagged Manager's workspace's, or none; an untagged one's
@@ -679,6 +737,13 @@ final class ManagerSessionController {
     /// hand. Builds a Claude-style command keyed only on `sessionName` and
     /// the live remote-control / auto-permission state. New call sites
     /// should use `managerCommand(for:)` instead so the agent is honored.
+    /// The permission mode a Manager's terminal launch resumes in: the one
+    /// its conversation ran in on the SDK runtime, once it moved between
+    /// runtimes (`resumeByID`). Nil otherwise: the Manager auto setting.
+    static func resumedPermissionMode(_ session: Session) -> String? {
+        session.resumeByID ? session.agentPermissionMode : nil
+    }
+
     func managerCommand(sessionName: String) -> String {
         let stub = Session(name: sessionName, kind: .manager, agentKind: .claudeCode)
         return managerCommand(for: stub)
@@ -693,7 +758,7 @@ final class ManagerSessionController {
     /// exception: an `initialPrompt` is deferred like a job (`#408`) so the
     /// brief is argv once the shell is live, not a composer paste race.
     @discardableResult
-    private func createManagerTerminal(
+    func createManagerTerminal(
         session: Session, cwd: String, initialPrompt: String? = nil,
         preserving existing: [SessionTerminal] = [],
         promptPath: String? = nil
@@ -843,20 +908,31 @@ final class ManagerSessionController {
     /// launch is seeded with ``ManagerWorkspaceBrief``, ahead of any
     /// `initialPrompt`. An id that names no workspace is dropped rather than
     /// persisted, so a stale tag can't be created.
+    ///
+    /// `runtime` is an explicit `--runtime` the caller already validated
+    /// (`SDKRuntimeSettings.newSessionRuntime`); nil takes
+    /// `sdkRuntime.byKind.manager`. An SDK Manager gets no terminal: its
+    /// runner starts and takes `initialPrompt` as its first message
+    /// (crow#1634); ``SessionService/awaitManagerLaunch(sessionID:)`` waits
+    /// for that.
     @discardableResult
     public func createManagerSession(
         name: String, cwd: String, agentKind override: AgentKind? = nil,
-        initialPrompt: String? = nil, workspaceID: UUID? = nil
+        initialPrompt: String? = nil, workspaceID: UUID? = nil, runtime requested: AgentRuntime? = nil
     ) -> UUID {
         let agentKind = resolvedManagerAgentKind(override)
-        let devRoot = ConfigStore.loadDevRoot()
+        let runtime = newManagerRuntime(agentKind: agentKind, requested: requested)
+        // The live pointer in production; a temp tree in tests (ADR 0012).
+        let devRoot = owner.managerDevRoot()
         let workspace = workspaceID.flatMap { id in
             devRoot.flatMap { ConfigStore.loadConfig(devRoot: $0) }?
                 .workspaces.first(where: { $0.id == id })
         }
-        let session = Session(
+        var session = Session(
             name: name, status: .active, kind: .manager, agentKind: agentKind,
-            workspaceID: workspace?.id)
+            agentRuntime: runtime, workspaceID: workspace?.id)
+        // Every later terminal launch of an SDK Manager resumes by id.
+        if runtime == .sdk { session.resumeByID = true }
         let prompt = workspace.map {
             ManagerWorkspaceBrief.prompt(workspace: $0, devRoot: devRoot, followUp: initialPrompt)
         } ?? initialPrompt
@@ -871,7 +947,11 @@ final class ManagerSessionController {
         // position does not choose the nav pill.
         appState.sessions.append(session)
         store.mutate { $0.sessions.append(session) }
-        createManagerTerminal(session: session, cwd: isolated, initialPrompt: prompt)
+        if runtime == .sdk {
+            launchSDKManager(session.id, brief: prompt)
+        } else {
+            createManagerTerminal(session: session, cwd: isolated, initialPrompt: prompt)
+        }
         return session.id
     }
 
@@ -924,6 +1004,16 @@ final class ManagerSessionController {
     func handoffExtraManager(
         sessionID: UUID, to targetKind: AgentKind, priorKind: AgentKind, note: String?
     ) async throws -> UUID {
+        // An SDK Manager (crow#1634) has no pane to read: its recent
+        // conversation comes from the event store (#1619), read before its
+        // runner stops. Then it leaves the SDK, and the handoff opens the new
+        // agent's terminal as for any Manager.
+        var conversation: String?
+        if usesSDK(sessionID) {
+            conversation = await owner.agentRecords?.recentConversation(
+                session: sessionID, itemLimit: AgentHandoff.conversationMaxItems)
+            try await owner.runtimeSwitch.leaveSDKForHandoff(sessionID: sessionID)
+        }
         guard let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }) else {
             throw AgentHandoffError.sessionNotFound
         }
@@ -971,7 +1061,8 @@ final class ManagerSessionController {
                 kind: priorKind,
                 conversationID: session.harnessConversationID,
                 cwd: agentPane?.cwd ?? cwd),
-            scrollback: scrollback
+            scrollback: scrollback,
+            recentConversation: conversation
         )
         let brief = AgentHandoff.buildManagerPrompt(
             from: priorKind, to: targetKind, note: note, devRoot: devRoot, context: context)
@@ -1163,11 +1254,11 @@ extension SessionService {
     @discardableResult
     public func createManagerSession(
         name: String, cwd: String, agentKind override: AgentKind? = nil,
-        initialPrompt: String? = nil, workspaceID: UUID? = nil
+        initialPrompt: String? = nil, workspaceID: UUID? = nil, runtime: AgentRuntime? = nil
     ) -> UUID {
         manager.createManagerSession(
             name: name, cwd: cwd, agentKind: override, initialPrompt: initialPrompt,
-            workspaceID: workspaceID)
+            workspaceID: workspaceID, runtime: runtime)
     }
     func resolvedManagerAgentKind(_ explicit: AgentKind?) -> AgentKind {
         manager.resolvedManagerAgentKind(explicit)

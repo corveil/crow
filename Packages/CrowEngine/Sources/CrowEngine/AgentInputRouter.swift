@@ -54,6 +54,13 @@ public enum AgentInputOrigin: String, Sendable {
     case mergeNotice = "merge_notice"
     /// A scheduled job's prompt, one turn each (crow#1633).
     case scheduledJob = "job"
+    /// `work-on-issue` and `batch-work-on-issues`: a `/crow-workspace` line
+    /// for a Manager (crow#1634).
+    case workOnIssue = "work_on_issue"
+    /// A `crow:auto` / `crow:explore` dispatch to a Manager.
+    case autoDispatch = "auto_dispatch"
+    /// A Scratch item sent to a Manager (`todo work`, `talk`, `explore`).
+    case scratch
 }
 
 /// The way into a session's agent right now.

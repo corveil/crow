@@ -72,16 +72,22 @@ func makeSessionHandlers(
             // the app's `SessionService` (terminal + agent wiring), which is
             // AppKit-locked and out of scope for M0.
             let kindStr = params["kind"]?.stringValue
-            // A review runs on the SDK, but it starts from a pull request
-            // (crow#1635), not from `new-session`.
-            if requestedRuntime == .sdk, kindStr == SessionKind.review.rawValue {
-                throw DaemonRPCError.invalidParams(
-                    "A review starts on the SDK runtime from its pull request: crow start-review --url <pr-url> --runtime sdk")
-            }
-            if requestedRuntime == .sdk, let kindStr, let kind = SessionKind(rawValue: kindStr),
-               !SDKRuntimeSettings.supportedKinds.contains(kind) {
-                throw DaemonRPCError.invalidParams(
-                    SDKRuntimeSettings.Refusal.unsupportedKind(kind).localizedDescription)
+            if requestedRuntime == .sdk, let kindStr, let kind = SessionKind(rawValue: kindStr), kind != .work {
+                // Managers (crow#1634) and reviews (crow#1635) do run on the
+                // SDK, but neither starts from here.
+                if kind == .manager {
+                    throw DaemonRPCError.invalidParams(
+                        "new-session creates work sessions only; start a Manager on the SDK runtime with "
+                            + "crow create-manager --runtime sdk.")
+                }
+                if kind == .review {
+                    throw DaemonRPCError.invalidParams(
+                        "A review starts on the SDK runtime from its pull request: crow start-review --url <pr-url> --runtime sdk")
+                }
+                if !SDKRuntimeSettings.supportedKinds.contains(kind) {
+                    throw DaemonRPCError.invalidParams(
+                        SDKRuntimeSettings.Refusal.unsupportedKind(kind).localizedDescription)
+                }
             }
             guard kindStr == nil || kindStr == "work" else {
                 throw DaemonRPCError.invalidParams(

@@ -420,10 +420,9 @@ struct AgentsRPCSupportTests {
     }
 
     /// `effective` is `terminal` for every kind while the flag is off, whatever is
-    /// stored; once on, `work`, `review` (crow#1635) and `job` (crow#1633)
-    /// follow `by_kind`. A hand-edited `manager: sdk` is echoed in `by_kind` but
-    /// resolves to `terminal`: Managers aren't supported yet, and that
-    /// difference is the tell.
+    /// stored; once on, `work`, `review` (crow#1635), `job` (crow#1633) and
+    /// `manager` (crow#1634) follow `by_kind`, and a kind it doesn't name is
+    /// `terminal`.
     @Test func agentsJSONSDKRuntimeEffectiveFollowsTheFlag() {
         var config = AppConfig()
         config.sdkRuntime = SDKRuntimeSettings(
@@ -443,8 +442,13 @@ struct AgentsRPCSupportTests {
             "work": .string("sdk"),
             "review": .string("sdk"),
             "job": .string("sdk"),
-            "manager": .string("terminal"),
+            "manager": .string("sdk"),
         ]))
+
+        config.sdkRuntime.byKind = ["work": .sdk]
+        block = AgentsRPC.agentsJSON(config, available: available).objectValue?["sdk_runtime"]?.objectValue
+        #expect(block?["effective"]?.objectValue?["manager"] == .string("terminal"))
+        #expect(block?["effective"]?.objectValue?["review"] == .string("terminal"))
     }
 
     /// The agent block's own `effective` is untouched by the new block, so
@@ -513,11 +517,11 @@ struct AgentsRPCSupportTests {
         #expect(try AgentsRPC.decodeSDKRuntimeByKind(["sdk_runtime_by_kind": .null]).isEmpty)
     }
 
-    @Test func decodeSDKRuntimeByKindAcceptsWorkForBothRuntimes() throws {
+    @Test func decodeSDKRuntimeByKindAcceptsWorkAndManagerForBothRuntimes() throws {
         for runtime in AgentRuntime.allCases {
             let decoded = try AgentsRPC.decodeSDKRuntimeByKind(
-                ["sdk_runtime_by_kind": .object(["work": .string(runtime.rawValue)])])
-            #expect(decoded == [.work: runtime])
+                ["sdk_runtime_by_kind": .object(["work": .string(runtime.rawValue), "manager": .string(runtime.rawValue)])])
+            #expect(decoded == [.work: runtime, .manager: runtime])
         }
     }
 
@@ -539,22 +543,19 @@ struct AgentsRPCSupportTests {
         }
     }
 
-    /// Work, review and job only in this release. Manager is a real role, so
-    /// it gets the "not in this release" message rather than "not a session
-    /// role".
-    @Test func decodeSDKRuntimeByKindRejectsEveryUnsupportedRole() {
-        #expect(SessionKind.allCases.filter { !SDKRuntimeSettings.supportedKinds.contains($0) } == [.manager])
-        for role in SessionKind.allCases where !SDKRuntimeSettings.supportedKinds.contains(role) {
-            do {
-                _ = try AgentsRPC.decodeSDKRuntimeByKind(
-                    ["sdk_runtime_by_kind": .object([role.rawValue: .string("sdk")])])
-                Issue.record("\(role.rawValue) should be rejected")
-            } catch {
-                let message = String(describing: error)
-                #expect(message.contains(
-                    "SDK runtime supports work sessions, reviews and scheduled jobs only in this release"))
-                #expect(message.contains(role.rawValue))
-            }
+    /// Every session role runs on the SDK in this release: work (#1622),
+    /// jobs (#1633), Managers (crow#1634) and reviews (#1635). Only a name
+    /// that isn't a role is refused, and it says so.
+    @Test func decodeSDKRuntimeByKindAcceptsEveryRole() throws {
+        #expect(SDKRuntimeSettings.supportedKinds == Set(SessionKind.allCases))
+        let all = Dictionary(uniqueKeysWithValues: SessionKind.allCases.map { ($0.rawValue, JSONValue.string("sdk")) })
+        let decoded = try AgentsRPC.decodeSDKRuntimeByKind(["sdk_runtime_by_kind": .object(all)])
+        #expect(decoded == Dictionary(uniqueKeysWithValues: SessionKind.allCases.map { ($0, AgentRuntime.sdk) }))
+        do {
+            _ = try AgentsRPC.decodeSDKRuntimeByKind(["sdk_runtime_by_kind": .object(["deploy": .string("sdk")])])
+            Issue.record("deploy should be rejected")
+        } catch {
+            #expect(String(describing: error).contains("is not a session role (sdk_runtime_by_kind)"))
         }
     }
 

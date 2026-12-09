@@ -112,16 +112,11 @@ extension EngineMCPGuard {
         let explore = params["explore"]?.boolValue == true
         var canonical: String?
         do {
-            try admitSpawn(origin, limiter: limiter)
-            let url = try spawnURL(params, expecting: .issue, config: config).canonical
+            let (url, _) = try startWorkPreflight(
+                origin: origin, params: params, config: config, appState: appState, limiter: limiter)
             canonical = url
             guard let primary = appState.sessions.first(where: { $0.id == AppState.managerSessionID }) else {
                 throw Refusal(message: "The primary Manager isn't running. Start Crow's Manager first.")
-            }
-            if primary.mcpWritesBlocked {
-                throw Refusal(message:
-                    "The operator has blocked MCP writes to the primary Manager, so start_work can't type into it. "
-                    + "They can unblock it in Crow.")
             }
             let (terminal, _) = try agentPane(
                 session: primary, appState: appState, paneCommands: paneCommands, allowWaiting: false)
@@ -133,6 +128,66 @@ extension EngineMCPGuard {
             audit(origin, sessionID: AppState.managerSessionID, text: nil, outcome: "typed",
                   extra: [("url", url), ("explore", explore ? "true" : "false")])
             return ["ok": .bool(true), "url": .string(url), "explore": .bool(explore)]
+        } catch {
+            audit(origin, sessionID: AppState.managerSessionID, text: nil, outcome: refusedOutcome(error),
+                  extra: canonical.map { [("url", $0)] } ?? [])
+            throw error
+        }
+    }
+
+    /// The guards both `start_work` routes share: the spawn budget (counted
+    /// first), the issue URL, and the primary's opt-out. Returns the
+    /// canonical URL and the primary Manager.
+    private static func startWorkPreflight(
+        origin: MCPWriteOrigin, params: [String: JSONValue], config: AppConfig, appState: AppState,
+        limiter: MCPRateLimiter
+    ) throws -> (url: String, primary: Session) {
+        try admitSpawn(origin, limiter: limiter)
+        let url = try spawnURL(params, expecting: .issue, config: config).canonical
+        guard let primary = appState.sessions.first(where: { $0.id == AppState.managerSessionID }) else {
+            throw Refusal(message: "The primary Manager isn't running. Start Crow's Manager first.")
+        }
+        if primary.mcpWritesBlocked {
+            throw Refusal(message:
+                "The operator has blocked MCP writes to the primary Manager, so start_work can't type into it. "
+                + "They can unblock it in Crow.")
+        }
+        return (url, primary)
+    }
+
+    /// `start_work` for a primary Manager on the SDK runtime (crow#1634).
+    /// The same budget, URL rules, opt-out and audit as ``startWork``; in
+    /// place of the agent-pane check, the SDK one `send_prompt` uses (its
+    /// runner attached, no approval or question open, no usage limit), and
+    /// the line goes as one queued turn with a command id.
+    public static func startWorkOnRuntime(
+        origin: MCPWriteOrigin,
+        params: [String: JSONValue],
+        config: AppConfig,
+        appState: AppState,
+        limiter: MCPRateLimiter,
+        router: AgentInputRouter
+    ) async throws -> [String: JSONValue] {
+        let explore = params["explore"]?.boolValue == true
+        var canonical: String?
+        do {
+            let (url, primary) = try startWorkPreflight(
+                origin: origin, params: params, config: config, appState: appState, limiter: limiter)
+            canonical = url
+            try runtimeRefusal(session: primary, router: router, tool: "start_work")
+            let receipt: AgentInputReceipt
+            do {
+                receipt = try await router.deliver(
+                    sessionID: primary.id, text: workspaceLaunchCommand(urls: [url], explore: explore),
+                    mode: .queue, origin: .mcp)
+            } catch {
+                throw Refusal(message: "The command did not reach the primary Manager: \(error.localizedDescription)")
+            }
+            audit(origin, sessionID: AppState.managerSessionID, text: nil, outcome: "sent",
+                  extra: [("url", url), ("explore", explore ? "true" : "false")])
+            var result: [String: JSONValue] = ["ok": .bool(true), "url": .string(url), "explore": .bool(explore)]
+            result.merge(receipt.json) { $1 }
+            return result
         } catch {
             audit(origin, sessionID: AppState.managerSessionID, text: nil, outcome: refusedOutcome(error),
                   extra: canonical.map { [("url", $0)] } ?? [])

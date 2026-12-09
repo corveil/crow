@@ -126,18 +126,20 @@
   // ---- SDK runtime flag (#1614) --------------------------------------------
   //
   // Two layers: the global opt-in (sdkRuntime.enabled), then the runtime new
-  // coding sessions, new reviews and scheduled job runs get while it is on
-  // (sdkRuntime.byKind.work, .review (crow#1635) and .job (crow#1633)). Lives
-  // in the Agent group, apart from the Chat view, which only changes how a
-  // terminal session's transcript is shown. Saved with the rest of the config
-  // through set-config; `crow agents set --sdk-runtime / --work-runtime /
-  // --review-runtime / --job-runtime` writes the same fields.
+  // coding sessions, new reviews, scheduled job runs and new Managers get while
+  // it is on (sdkRuntime.byKind.work, .review (crow#1635), .job (crow#1633) and
+  // .manager (crow#1634)). Lives in the Agent group, apart from the Chat view,
+  // which only changes how a terminal session's transcript is shown. Saved with
+  // the rest of the config through set-config; `crow agents set --sdk-runtime /
+  // --work-runtime / --review-runtime / --job-runtime / --manager-runtime`
+  // writes the same fields.
 
   // The rendered controls, so syncSdkRuntime can update them in place.
   let sdkToggle = null;
   let sdkWorkSelect = null;
   let sdkReviewSelect = null;
   let sdkJobSelect = null;
+  let sdkManagerSelect = null;
 
   // A config block as Swift might send it, or as a hand edit left it, reduced to
   // the two values the controls show. Anything unexpected reads as off/terminal.
@@ -155,7 +157,7 @@
       'Off by default. While off, every session runs its agent in a terminal. Turn it on to pick a runtime per session kind below. Separate from the Chat view. CLI: crow agents set --sdk-runtime true|false.');
     const select = S.selectField('New coding sessions run in', rt.byKind, 'work', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new coding sessions while the toggle above is on. The Manager runs in a terminal for now. CLI: crow agents set --work-runtime terminal|sdk.' });
+    ], { help: 'Applies to new coding sessions while the toggle above is on. CLI: crow agents set --work-runtime terminal|sdk.' });
     const reviewSelect = S.selectField('New reviews run in', rt.byKind, 'review', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
     ], { help: 'Applies to new PR reviews by Claude Code while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own .claude/ settings, CLAUDE.md or .mcp.json. CLI: crow agents set --review-runtime terminal|sdk.' });
@@ -164,19 +166,26 @@
     const jobSelect = S.selectField('Scheduled jobs run in', rt.byKind, 'job', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
     ], { help: 'Applies to scheduled job runs while the toggle above is on, unless the job picks its own runtime in Jobs. On the Agent SDK each prompt is one turn. Claude Code only: jobs with another agent, and Manager jobs, run in a terminal. CLI: crow agents set --job-runtime terminal|sdk.' });
+    // Managers (crow#1634).
+    const managerSelect = S.selectField('New Managers run in', rt.byKind, 'manager', [
+      ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
+    ], { help: 'Applies to new Managers (New Manager, Scratch, crow:auto) while the toggle above is on, with Claude Code only. Move an existing Manager with its header pill. CLI: crow agents set --manager-runtime terminal|sdk.' });
     sdkToggle = toggle.querySelector('input');
     sdkWorkSelect = select.querySelector('select');
     sdkReviewSelect = reviewSelect.querySelector('select');
     sdkJobSelect = jobSelect.querySelector('select');
+    sdkManagerSelect = managerSelect.querySelector('select');
     sdkToggle.classList.add('st-sdk-runtime-toggle');
     sdkWorkSelect.classList.add('st-sdk-runtime-work');
     sdkReviewSelect.classList.add('st-sdk-runtime-review');
     sdkJobSelect.classList.add('st-sdk-runtime-job');
+    sdkManagerSelect.classList.add('st-sdk-runtime-manager');
     // An absent byKind entry means Terminal; show it as such.
     sdkWorkSelect.value = rt.byKind.work === 'sdk' ? 'sdk' : 'terminal';
     sdkReviewSelect.value = rt.byKind.review === 'sdk' ? 'sdk' : 'terminal';
     sdkJobSelect.value = rt.byKind.job === 'sdk' ? 'sdk' : 'terminal';
-    const sels = [sdkWorkSelect, sdkReviewSelect, sdkJobSelect];
+    sdkManagerSelect.value = rt.byKind.manager === 'sdk' ? 'sdk' : 'terminal';
+    const sels = [sdkWorkSelect, sdkReviewSelect, sdkJobSelect, sdkManagerSelect];
     for (const sel of sels) sel.disabled = !rt.enabled;
     const onToggle = sdkToggle.onchange;
     sdkToggle.onchange = () => { onToggle(); for (const sel of sels) sel.disabled = !rt.enabled; };
@@ -184,6 +193,7 @@
     body.appendChild(select);
     body.appendChild(reviewSelect);
     body.appendChild(jobSelect);
+    body.appendChild(managerSelect);
   }
 
   // Called by loadUIConfig (rpc.js) on every config load, including the
@@ -217,6 +227,10 @@
     if (sdkJobSelect && sdkJobSelect.isConnected) {
       sdkJobSelect.value = rt.byKind.job === 'sdk' ? 'sdk' : 'terminal';
       sdkJobSelect.disabled = !rt.enabled;
+    }
+    if (sdkManagerSelect && sdkManagerSelect.isConnected) {
+      sdkManagerSelect.value = rt.byKind.manager === 'sdk' ? 'sdk' : 'terminal';
+      sdkManagerSelect.disabled = !rt.enabled;
     }
   };
 
