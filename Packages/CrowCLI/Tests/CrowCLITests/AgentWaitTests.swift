@@ -312,3 +312,12 @@ private func sdkSession(state: String?, turn: String?, lastPrompt: String? = nil
         ])
     }
 }
+
+@Test func waitAckTakesTheRuntimesAckForAnSDKSend() {
+    #expect(Send.acceptedByRuntime([
+        "sent": .bool(true), "route": .string("sdk"), "mode": .string("steer"), "command_id": .string("c0ffee"),
+    ]))
+    #expect(!Send.acceptedByRuntime(["sent": .bool(true)]), "a terminal send waits for the agent")
+    #expect(!Send.acceptedByRuntime(["sent": .bool(true), "route": .string("terminal")]))
+    #expect(!Send.acceptedByRuntime(["sent": .bool(true), "route": .string("sdk")]), "no ack id, no acceptance")
+}

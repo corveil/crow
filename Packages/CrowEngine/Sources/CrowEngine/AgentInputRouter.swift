@@ -293,9 +293,13 @@ public final class AgentInputRouter {
     /// user message in `mode`, and it counts as delivered once the runtime
     /// accepted it. An SDK session refuses it while its runner isn't
     /// attached and while an approval or question is open.
+    ///
+    /// `commandID` names an SDK message: a caller that retries passes the
+    /// same id each time, so the runner applies it once. Nil mints one.
     @discardableResult
     public func deliver(
-        sessionID: UUID, text: String, mode: AgentInputMode = .steer, origin: AgentInputOrigin
+        sessionID: UUID, text: String, mode: AgentInputMode = .steer, origin: AgentInputOrigin,
+        commandID: UUID? = nil
     ) async throws -> AgentInputReceipt {
         switch route(for: sessionID) {
         case .unavailable(let why):
@@ -309,14 +313,15 @@ public final class AgentInputRouter {
             CrowLog.info("[AgentInput] \(origin.rawValue) → terminal \(managed.id.uuidString) of session \(sessionID.uuidString) (\(text.count) chars)")
             return AgentInputReceipt(route: "terminal")
         case .runtime:
-            let commandID = try await sendToRuntime(sessionID: sessionID, text: text, mode: mode, origin: origin)
-            return AgentInputReceipt(route: "sdk", mode: mode, commandID: commandID)
+            let sent = try await sendToRuntime(
+                sessionID: sessionID, text: text, mode: mode, origin: origin, commandID: commandID ?? newCommandID())
+            return AgentInputReceipt(route: "sdk", mode: mode, commandID: sent)
         }
     }
 
     /// The SDK leg of ``deliver``. Returns the message's command id.
     private func sendToRuntime(
-        sessionID: UUID, text: String, mode: AgentInputMode, origin: AgentInputOrigin
+        sessionID: UUID, text: String, mode: AgentInputMode, origin: AgentInputOrigin, commandID: UUID
     ) async throws -> UUID {
         guard let runtime, let session = session(sessionID) else { throw AgentInputError.sessionNotFound }
         let info = runnerInfo(sessionID)
@@ -325,7 +330,6 @@ public final class AgentInputRouter {
             throw AgentInputError.requestPending(name: session.name, requestIDs: info.pendingRequests)
         }
         guard let message = Self.runtimeMessage(text) else { throw AgentInputError.emptyMessage }
-        let commandID = newCommandID()
         do {
             try await runtime.send(session: sessionID, content: [.text(message)], commandID: commandID, mode: mode.runtimeMode)
         } catch {

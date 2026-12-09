@@ -55,9 +55,10 @@ public final class AutoRespondCoordinator {
         /// SDK sessions: why a prompt must wait now, nil when it can go
         /// (``AgentInputRouter/runtimeHold(sessionID:)``).
         public var runtimeHold: @MainActor (UUID) -> AgentInputHold?
-        /// SDK sessions: send a prompt as a `queue` message. Returns once the
-        /// runtime accepted it; throws when it didn't.
-        public var sendToRuntime: @MainActor (UUID, String, AgentInputOrigin) async throws -> Void
+        /// SDK sessions: send a prompt as a `queue` message under the given
+        /// command id. Returns once the runtime accepted it; throws when it
+        /// didn't.
+        public var sendToRuntime: @MainActor (UUID, String, UUID, AgentInputOrigin) async throws -> Void
 
         public init(
             canSend: @escaping @MainActor (SessionTerminal) -> Bool,
@@ -65,7 +66,7 @@ public final class AutoRespondCoordinator {
             paneCommand: @escaping @MainActor (SessionTerminal) -> String? = { _ in nil },
             route: (@MainActor (UUID) -> AgentInputRoute)? = nil,
             runtimeHold: @escaping @MainActor (UUID) -> AgentInputHold? = { _ in .runnerDetached },
-            sendToRuntime: @escaping @MainActor (UUID, String, AgentInputOrigin) async throws -> Void = { _, _, _ in
+            sendToRuntime: @escaping @MainActor (UUID, String, UUID, AgentInputOrigin) async throws -> Void = { _, _, _, _ in
                 throw AgentInputError.noRoute("No SDK runtime is wired to auto-respond.")
             }
         ) {
@@ -85,8 +86,9 @@ public final class AutoRespondCoordinator {
                 paneCommand: router.terminal.paneCommand,
                 route: { router.route(for: $0) },
                 runtimeHold: { router.runtimeHold(sessionID: $0) },
-                sendToRuntime: { id, text, origin in
-                    try await router.deliver(sessionID: id, text: text, mode: .queue, origin: origin)
+                sendToRuntime: { id, text, commandID, origin in
+                    try await router.deliver(
+                        sessionID: id, text: text, mode: .queue, origin: origin, commandID: commandID)
                 })
         }
 
@@ -159,6 +161,11 @@ public final class AutoRespondCoordinator {
         /// after ``maxRuntimeAttempts``, so a message the runner keeps
         /// refusing isn't retried forever.
         public var runtimeAttempts = 0
+        /// SDK sessions: the message's command id, the same on every attempt.
+        /// A send that failed after the runner applied it (a late ack, a
+        /// dropped connection) is resent under this id, and the runner
+        /// applies a repeated id once, so the agent never gets it twice.
+        public var commandID = UUID()
     }
 
     /// Refusals from an attached runner before a prompt is dropped.
@@ -471,25 +478,33 @@ public final class AutoRespondCoordinator {
         case .runtime:
             // crow#1623: one at a time, as a queued message, once nothing holds it.
             if let hold = delivery.runtimeHold(sessionID) {
-                CrowLog.info("[AutoRespond] Not releasing held \(next.key) for session \(sessionID.uuidString): \(HoldReason(hold).why)")
+                // Keep the held reason current: what holds it now, not
+                // what held it when it was queued.
+                let reason = HoldReason(hold)
+                if queue[index].reason != reason {
+                    queue[index].reason = reason
+                    held[sessionID] = queue
+                }
+                noteStillHeld(sessionID, "Not releasing held \(next.key) for session \(sessionID.uuidString): \(reason.why)")
                 return false
             }
             queue.remove(at: index)
             held[sessionID] = queue.isEmpty ? nil : queue
+            stillHeldLogged[sessionID] = nil
             startRuntimeSend(next, sessionID: sessionID, origin: .heldPrompt, now: now)
             return true
         case .unavailable:
-            CrowLog.info("[AutoRespond] Session \(sessionID.uuidString) has no way in for held \(next.key) yet")
+            noteStillHeld(sessionID, "Session \(sessionID.uuidString) has no way in for held \(next.key) yet")
             return false
         case .terminal(let managed):
             terminal = managed
         }
         guard delivery.canSend(terminal) else {
-            CrowLog.info("[AutoRespond] Session \(sessionID.uuidString)'s terminal can't take held \(next.key) yet")
+            noteStillHeld(sessionID, "Session \(sessionID.uuidString)'s terminal can't take held \(next.key) yet")
             return false
         }
         if agentNotRunning(sessionID: sessionID, terminal: terminal, now: now) {
-            CrowLog.info("[AutoRespond] Not releasing held \(next.key) for session \(sessionID.uuidString): its pane is at a shell")
+            noteStillHeld(sessionID, "Not releasing held \(next.key) for session \(sessionID.uuidString): its pane is at a shell")
             return false
         }
         do {
@@ -500,9 +515,23 @@ public final class AutoRespondCoordinator {
         }
         queue.remove(at: index)
         held[sessionID] = queue.isEmpty ? nil : queue
+        stillHeldLogged[sessionID] = nil
         inFlight[sessionID] = (next, now)
         CrowLog.info("[AutoRespond] Delivered held \(next.key) (\(next.reason.rawValue)) to session \(sessionID.uuidString) (\(queue.count) still held)")
         return true
+    }
+
+    /// The last "still held" line logged per session. crowd's release loop
+    /// asks every 2 s (``startRuntimeReleaseLoop(every:)``), so why a prompt
+    /// still waits is logged once, and again only when it changes.
+    private var stillHeldLogged: [UUID: String] = [:]
+    /// Where those lines go: crowd.log. Tests count them.
+    var logStillHeld: @MainActor (String) -> Void = { CrowLog.info("[AutoRespond] \($0)") }
+
+    private func noteStillHeld(_ sessionID: UUID, _ line: String) {
+        guard stillHeldLogged[sessionID] != line else { return }
+        stillHeldLogged[sessionID] = line
+        logStillHeld(line)
     }
 
     /// When the in-flight prompt was delivered, if one is.
@@ -556,10 +585,12 @@ public final class AutoRespondCoordinator {
         guard let reason else {
             held[sessionID] = nil
             inFlight[sessionID] = nil
+            stillHeldLogged[sessionID] = nil
             return
         }
         let kept = (held[sessionID] ?? []).filter { $0.reason != reason }
         held[sessionID] = kept.isEmpty ? nil : kept
+        if kept.isEmpty { stillHeldLogged[sessionID] = nil }
         if inFlight[sessionID]?.prompt.reason == reason { inFlight[sessionID] = nil }
     }
 
@@ -621,7 +652,8 @@ public final class AutoRespondCoordinator {
         let key = prompt.key
         Task { @MainActor [weak self] in
             do {
-                try await send(sessionID, prompt.text, origin)
+                // The prompt's own id on every attempt (``HeldPrompt/commandID``).
+                try await send(sessionID, prompt.text, prompt.commandID, origin)
                 self?.runtimeAccepted(sessionID: sessionID, key: key)
             } catch {
                 self?.runtimeRefused(sessionID: sessionID, key: key, error: error)

@@ -120,6 +120,19 @@ struct AgentInputRouterTests {
         #expect(f.pane.typed.isEmpty, "no keystrokes")
     }
 
+    @Test("A caller's command id names the SDK message; none mints one")
+    func deliverWithCommandID() async throws {
+        let f = Self.fixture()
+        f.runtime.attach(f.sdk.id)
+        let id = UUID()
+        let receipt = try await f.router.deliver(
+            sessionID: f.sdk.id, text: "x", mode: .queue, origin: .autoRespond, commandID: id)
+        #expect(receipt.commandID == id)
+        #expect(f.runtime.sent.last?.commandID == id)
+        let minted = try await f.router.deliver(sessionID: f.sdk.id, text: "y", origin: .operatorSend)
+        #expect(minted.commandID != nil && minted.commandID != id)
+    }
+
     @Test("runtimeMessage keeps everything but one trailing newline, and refuses a blank message")
     func runtimeMessage() {
         #expect(AgentInputRouter.runtimeMessage("a\n") == "a")
@@ -417,6 +430,51 @@ struct AgentInputRouterAutoRespondTests {
         await settled(f)
         #expect(f.coordinator.held[f.sdk.id] == nil, "given up after \(AutoRespondCoordinator.maxRuntimeAttempts)")
         #expect(f.runtime.sent.count == 1)
+    }
+
+    @Test("A send whose ack is lost after the runner applied it is resent under the same id, and applied once")
+    func resendKeepsTheCommandID() async {
+        let f = Self.fixture()
+        f.runtime.attach(f.sdk.id)
+        f.runtime.loseNextAcks(1)
+        f.coordinator.handle([f.transition(.checksFailing, pr: 10)])
+        await settled(f)
+        #expect(f.runtime.sent.count == 1, "the runner has it")
+        #expect(f.coordinator.held[f.sdk.id]?.first?.runtimeAttempts == 1, "but Crow heard an error and requeued it")
+        f.coordinator.releaseRuntimeHolds()
+        await settle(f) { f.coordinator.held[f.sdk.id] == nil && f.coordinator.inFlight[f.sdk.id] == nil }
+        #expect(f.runtime.attempts.count == 2)
+        #expect(Set(f.runtime.attempts).count == 1, "one command id across both attempts")
+        #expect(f.runtime.sent.count == 1, "applied once, so the agent never sees it twice")
+        #expect(f.coordinator.held[f.sdk.id] == nil)
+
+        // Two different prompts are two messages.
+        f.coordinator.handle([f.transition(.changesRequested, pr: 10)])
+        await settle(f) { f.runtime.sent.count == 2 && f.coordinator.inFlight[f.sdk.id] == nil }
+        #expect(Set(f.runtime.sent.map(\.commandID)).count == 2)
+    }
+
+    @Test("The release loop logs why a prompt still waits once, and again only when the reason changes")
+    func stillHeldLoggedOnChange() async {
+        let f = Self.fixture()
+        var lines: [String] = []
+        f.coordinator.logStillHeld = { lines.append($0) }
+        f.coordinator.handle([f.transition(.checksFailing, pr: 11)])
+        await settled(f)
+        for _ in 0..<50 { f.coordinator.releaseRuntimeHolds() }
+        #expect(lines.count == 1)
+        #expect(lines.first?.contains("runner isn't attached") == true)
+
+        f.runtime.attach(f.sdk.id, pending: ["request:claude:q"])
+        for _ in 0..<50 { f.coordinator.releaseRuntimeHolds() }
+        #expect(lines.count == 2, "the reason changed")
+        #expect(lines.last?.contains("approval or question") == true)
+        #expect(f.coordinator.held[f.sdk.id]?.first?.reason == .requestPending, "the held reason follows the hold")
+
+        f.runtime.attach(f.sdk.id)
+        f.coordinator.releaseRuntimeHolds()
+        await settle(f) { f.runtime.sent.count == 1 }
+        #expect(lines.count == 2, "released, nothing more to say")
     }
 
     @Test("Quick actions: sent to an attached runner, held with the reason otherwise")

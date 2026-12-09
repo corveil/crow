@@ -241,6 +241,19 @@ public struct Send: ParsableCommand {
             printJSON(result)
             return
         }
+        if Self.acceptedByRuntime(result) {
+            // An SDK session's runner acked the message (crow#1623): it is in
+            // the conversation, steering the turn or queued for the next.
+            // There is no composer for it to sit in, so that ack is the
+            // pick-up, and a busy agent needs no new last_prompt_at.
+            let last = try? AgentWait.fetch(session: session)
+            result["accepted"] = .bool(true)
+            result["accepted_by"] = .string("runtime")
+            result["agent_state"] = last?.agentState.map { .string($0) } ?? .null
+            result["last_prompt_at"] = last?.lastPromptAt.map { .string($0) } ?? .null
+            printJSON(result)
+            return
+        }
         let outcome = try AgentWait.poll(
             timeout: timeout,
             fetch: { try AgentWait.fetch(session: session) },
@@ -261,6 +274,12 @@ public struct Send: ParsableCommand {
                  + " (agent_state=\(last?.agentState ?? "null")).")
             throw ExitCode.failure
         }
+    }
+
+    /// The `send` result of a message the SDK runtime took: route `sdk` and
+    /// the runtime's command id.
+    static func acceptedByRuntime(_ result: [String: JSONValue]) -> Bool {
+        result["route"]?.stringValue == "sdk" && result["command_id"]?.stringValue != nil
     }
 
     /// `--wait-ready` / `--wait-ack` read the session's agent, so they only

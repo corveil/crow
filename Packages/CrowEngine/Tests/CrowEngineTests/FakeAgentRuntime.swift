@@ -27,6 +27,8 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     private var _forceStops: [UUID] = []
     private var _sendError: Error?
     private var _sendRefusals = 0
+    private var _lostAcks = 0
+    private var _attempts: [UUID] = []
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -38,6 +40,8 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     var responded: [Responded] { locked { _responded } }
     var interrupts: [UUID] { locked { _interrupts } }
     var forceStops: [UUID] { locked { _forceStops } }
+    /// The command id of every `send`, applied, refused or failed.
+    var attempts: [UUID] { locked { _attempts } }
 
     /// Every `send` throws this while set.
     var sendError: Error? {
@@ -47,6 +51,10 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
 
     /// The next `count` sends throw.
     func refuseNextSends(_ count: Int) { locked { _sendRefusals = count } }
+
+    /// The next `count` sends are applied, then fail as a late ack or a
+    /// dropped connection does: the message is in, the caller hears an error.
+    func loseNextAcks(_ count: Int) { locked { _lostAcks = count } }
 
     /// A connected runner, its turn and its open requests. A usage limit it
     /// reported stays, as the supervisor's slot keeps it.
@@ -74,6 +82,7 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
 
     func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
         try lockedThrowing {
+            _attempts.append(commandID)
             if let error = _sendError { throw error }
             if _sendRefusals > 0 {
                 _sendRefusals -= 1
@@ -83,7 +92,14 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
                 if case .text(let t) = block { return t }
                 return nil
             }.joined()
-            _sent.append(Sent(session: session, text: text, mode: mode, commandID: commandID))
+            // Like the runner: a repeated command id is applied once.
+            if !_sent.contains(where: { $0.commandID == commandID }) {
+                _sent.append(Sent(session: session, text: text, mode: mode, commandID: commandID))
+            }
+            if _lostAcks > 0 {
+                _lostAcks -= 1
+                throw AgentRuntimeError.unavailable("The runner didn't answer in time.")
+            }
         }
     }
 
