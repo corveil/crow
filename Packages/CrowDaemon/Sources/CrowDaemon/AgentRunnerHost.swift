@@ -37,6 +37,9 @@ protocol AgentRunnerHost: Sendable {
     func isAlive(_ pid: Int32) -> Bool
     func startTime(_ pid: Int32) -> UInt64?
     func signalGroup(_ pid: Int32, _ signal: Int32)
+    /// The children of `pid` that lead their own process group: a runner's
+    /// `claude` (its watcher's group).
+    func childGroupLeaders(of pid: Int32) -> [Int32]
 }
 
 enum AgentRunnerHostError: Error, LocalizedError {
@@ -59,6 +62,8 @@ final class LiveAgentRunnerHost: AgentRunnerHost, @unchecked Sendable {
     private let log: @Sendable (String) -> Void
     /// Linux under systemd: nil until the first launch decides.
     private var systemdRun: String??
+    /// Runners this image launched and reaps (`reap`), until they exit.
+    private var launched: Set<Int32> = []
 
     init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -70,9 +75,23 @@ final class LiveAgentRunnerHost: AgentRunnerHost, @unchecked Sendable {
         self.log = log
     }
 
-    func isAlive(_ pid: Int32) -> Bool { AgentRunnerProcesses.isAlive(pid) }
+    /// A runner crowd started before re-exec'ing itself (`run-setup`) is
+    /// still crowd's child, but the new image doesn't reap it. Once it exits
+    /// it would linger as a zombie that `kill(pid, 0)` reports alive, so its
+    /// exit is collected here. For a pid that isn't crowd's child, this
+    /// `waitpid` just fails with ECHILD.
+    func isAlive(_ pid: Int32) -> Bool {
+        guard pid > 0 else { return false }
+        if !lock.withLock({ launched.contains(pid) }) {
+            var status: Int32 = 0
+            if waitpid(pid, &status, WNOHANG) == pid { return false }
+        }
+        return AgentRunnerProcesses.isAlive(pid)
+    }
+
     func startTime(_ pid: Int32) -> UInt64? { AgentRunnerProcesses.startTime(pid) }
     func signalGroup(_ pid: Int32, _ signal: Int32) { AgentRunnerProcesses.signalGroup(pid, signal) }
+    func childGroupLeaders(of pid: Int32) -> [Int32] { AgentRunnerProcesses.childGroupLeaders(of: pid) }
 
     func connect(_ socketPath: String) throws -> any AgentRunnerConnection {
         try UnixAgentRunnerConnection.connect(socketPath)
@@ -93,7 +112,11 @@ final class LiveAgentRunnerHost: AgentRunnerHost, @unchecked Sendable {
         let pid = try Self.spawn(
             executable: executable, argv: argv, environment: launch.environment,
             logPath: launch.logPath, workingDirectory: launch.workingDirectory)
-        Self.reap(pid, onExit: onExit)
+        lock.withLock { _ = launched.insert(pid) }
+        Self.reap(pid) { [weak self] status in
+            self?.lock.withLock { _ = self?.launched.remove(pid) }
+            onExit(status)
+        }
         return pid
     }
 
@@ -243,6 +266,8 @@ final class AtomicFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
 
+    var isSet: Bool { lock.withLock { value } }
+
     /// True for the first caller only.
     func set() -> Bool {
         lock.lock()
@@ -280,13 +305,14 @@ final class UnixAgentRunnerConnection: AgentRunnerConnection, @unchecked Sendabl
     let frames: AsyncStream<[String: JSONValue]>
     private let continuation: AsyncStream<[String: JSONValue]>.Continuation
     private let fd: Int32
-    private let writeLock = NSLock()
     private let queue = DispatchQueue(label: "crowd.agent-runner.socket")
+    private let writer: SocketWriter
     private var source: DispatchSourceRead?
     private let closed = AtomicFlag()
 
     private init(fd: Int32) {
         self.fd = fd
+        writer = SocketWriter(fd: fd)
         (frames, continuation) = AsyncStream.makeStream(of: [String: JSONValue].self)
     }
 
@@ -345,20 +371,63 @@ final class UnixAgentRunnerConnection: AgentRunnerConnection, @unchecked Sendabl
             }
             if splitter.pendingByteCount > Self.maxLineBytes { self?.close() }
         }
+        let writer = self.writer
         source.setCancelHandler {
-            _ = sysClose(fd)
             continuation.finish()
+            // After any write queued before it.
+            writer.closeDescriptor()
         }
         self.source = source
         source.resume()
     }
 
+    /// Queues the frame and returns: the write happens on the connection's
+    /// writer queue, so a runner that stops reading never blocks the caller
+    /// (the supervisor actor). A failed write closes the connection.
     func send(_ frame: [String: JSONValue]) throws {
+        guard !closed.isSet else { throw AgentRunnerHostError.send("The runner connection is closed.") }
         var data = try JSONEncoder().encode(frame)
         data.append(0x0A)
-        writeLock.lock()
-        defer { writeLock.unlock() }
-        try data.withUnsafeBytes { raw in
+        writer.write(data) { [weak self] in self?.close() }
+    }
+
+    func close() {
+        guard closed.set() else { return }
+        // Wakes the read source and any blocked write; the source's cancel
+        // handler has the writer close the descriptor.
+        shutdown(fd, Int32(SHUT_RDWR))
+        // Through `self`: Linux's Dispatch doesn't mark its sources Sendable.
+        queue.async { self.source?.cancel() }
+    }
+}
+
+/// One connection's writes, in order, off the caller's thread. The
+/// descriptor is closed on the same queue, so no write ever lands on a
+/// closed (or reused) descriptor number.
+private final class SocketWriter: @unchecked Sendable {
+    private let fd: Int32
+    private let queue = DispatchQueue(label: "crowd.agent-runner.socket.write")
+    /// Touched only on `queue`.
+    private var descriptorClosed = false
+
+    init(fd: Int32) { self.fd = fd }
+
+    func write(_ data: Data, onFailure: @escaping @Sendable () -> Void) {
+        queue.async { [self] in
+            guard !descriptorClosed else { return }
+            if !writeAll(data) { onFailure() }
+        }
+    }
+
+    func closeDescriptor() {
+        queue.async { [self] in
+            descriptorClosed = true
+            _ = sysClose(fd)
+        }
+    }
+
+    private func writeAll(_ data: Data) -> Bool {
+        data.withUnsafeBytes { raw in
             var offset = 0
             while offset < raw.count {
                 #if canImport(Glibc)
@@ -368,18 +437,11 @@ final class UnixAgentRunnerConnection: AgentRunnerConnection, @unchecked Sendabl
                 #endif
                 if n < 0 {
                     if errno == EINTR { continue }
-                    throw AgentRunnerHostError.send("The runner connection closed: \(String(cString: strerror(errno)))")
+                    return false
                 }
                 offset += n
             }
+            return true
         }
-    }
-
-    func close() {
-        guard closed.set() else { return }
-        // Wakes the read source, whose cancel handler closes the descriptor.
-        shutdown(fd, Int32(SHUT_RDWR))
-        // Through `self`: Linux's Dispatch doesn't mark its sources Sendable.
-        queue.async { self.source?.cancel() }
     }
 }

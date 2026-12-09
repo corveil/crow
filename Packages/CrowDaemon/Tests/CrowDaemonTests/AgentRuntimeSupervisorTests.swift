@@ -92,6 +92,8 @@ struct AgentRuntimeSupervisorTests {
         var failing: [String: String] = [:]
         /// Commands a wedged runner takes in and never answers or acts on.
         var silent: Set<String> = []
+        /// Seconds the process outlives its socket when it exits.
+        var lingerAfterClose: Double?
         var onExit: (@Sendable (Int32) -> Void)?
 
         // What happened.
@@ -258,9 +260,24 @@ struct AgentRuntimeSupervisorTests {
             }
             if already { return }
             if clean { unlink(recordPath) }
+            if let linger = lingerAfterClose {
+                conn?.hangUp()
+                queue.asyncAfter(deadline: .now() + linger) {
+                    self.world?.exited(self)
+                    self.onExit?(status)
+                }
+                return
+            }
             world?.exited(self)
             conn?.hangUp()
             onExit?(status)
+        }
+
+        /// Start shutting down with no crowd connected: the last event waits
+        /// in the journal, and the runner exits once crowd acks it.
+        func beginClosing() {
+            lock.withLock { closing = true }
+            emit(.object(["v": .int(1), "type": .string("session.ended"), "payload": .object(["reason": .string("stopped")])]))
         }
 
         func crash(status: Int32 = 1 << 8) {
@@ -277,6 +294,10 @@ struct AgentRuntimeSupervisorTests {
         private(set) var launches: [AgentRunnerLaunch] = []
         private(set) var signals: [(pid: Int32, signal: Int32)] = []
         private(set) var connectAttempts: [String: Int] = [:]
+        /// Each runner's `claude` (runner pid → its pid), and the ones that
+        /// ignore SIGTERM.
+        private var claudes: [Int32: Int32] = [:]
+        private var stubbornClaudes: Set<Int32> = []
         /// Applied to each runner as it is launched.
         var configure: (@Sendable (FakeRunner) -> Void)?
 
@@ -327,6 +348,32 @@ struct AgentRuntimeSupervisorTests {
 
         func setAlive(_ pid: Int32, startTime: UInt64) { lock.withLock { alive[pid] = startTime } }
 
+        /// Give a runner a `claude` in its own group.
+        @discardableResult
+        func addClaude(to runner: FakeRunner, ignoresSigterm: Bool = false) -> Int32 {
+            lock.withLock {
+                nextPid += 1
+                alive[nextPid] = UInt64(nextPid) * 1_000
+                claudes[runner.pid] = nextPid
+                if ignoresSigterm { stubbornClaudes.insert(nextPid) }
+                return nextPid
+            }
+        }
+
+        func childGroupLeaders(of pid: Int32) -> [Int32] {
+            lock.withLock { claudes[pid].flatMap { alive[$0] != nil ? [$0] : nil } ?? [] }
+        }
+
+        /// A signal to a `claude`'s group: SIGKILL ends it; SIGTERM does
+        /// unless it ignores SIGTERM. True when `pid` is a `claude`.
+        private func signalClaude(_ pid: Int32, _ sig: Int32) -> Bool {
+            lock.withLock {
+                guard claudes.values.contains(pid) else { return false }
+                if sig == SIGKILL || (sig == SIGTERM && !stubbornClaudes.contains(pid)) { alive[pid] = nil }
+                return true
+            }
+        }
+
         func connect(_ path: String) throws -> any AgentRunnerConnection {
             let runner = lock.withLock { () -> FakeRunner? in
                 connectAttempts[path, default: 0] += 1
@@ -344,13 +391,21 @@ struct AgentRuntimeSupervisorTests {
                 signals.append((pid, sig))
                 return runners.last { $0.pid == pid }
             }
+            if signalClaude(pid, sig) { return }
             runner?.signal(sig)
         }
 
         func exited(_ runner: FakeRunner) {
-            lock.withLock {
+            let claude = lock.withLock { () -> Int32? in
                 alive[runner.pid] = nil
                 if listening[runner.socketPath] === runner { listening[runner.socketPath] = nil }
+                return claudes[runner.pid]
+            }
+            // The watcher: SIGTERM to `claude`'s group at once, SIGKILL later
+            // (5 s for real; 1 s here, still past the tests' kill grace).
+            if let claude {
+                _ = signalClaude(claude, SIGTERM)
+                DispatchQueue.global().asyncAfter(deadline: .now() + 1) { _ = self.signalClaude(claude, SIGKILL) }
             }
         }
     }
@@ -364,6 +419,7 @@ struct AgentRuntimeSupervisorTests {
         func isAlive(_ pid: Int32) -> Bool { world.isAlive(pid) }
         func startTime(_ pid: Int32) -> UInt64? { world.startTime(pid) }
         func signalGroup(_ pid: Int32, _ signal: Int32) { world.signal(pid, signal) }
+        func childGroupLeaders(of pid: Int32) -> [Int32] { world.childGroupLeaders(of: pid) }
     }
 
     /// crowd's sessions, as the supervisor sees them.
@@ -925,6 +981,30 @@ struct AgentRuntimeSupervisorTests {
         #expect(f.world.read { $0.signals.isEmpty })
     }
 
+    @Test("a dead runner's journal is stored from the sink's last event: one stored but not acked isn't stored twice")
+    func deadRunnerJournalSkipsStoredEvents() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let record = try f.record(session.id, pid: 99_998, startTime: 5)
+        // crowd stored 1 and 2, but only the ack for 1 reached the journal.
+        for seq in 1...2 {
+            try await f.sink.store(AgentRuntimeStoredEvent(
+                sessionID: session.id, eventID: "\(record.runnerID):\(seq)", runnerID: record.runnerID,
+                runnerSeq: seq, event: f.event("item.upserted")))
+        }
+        let lines = [
+            #"{"runner_seq":1,"event_id":"\#(record.runnerID):1","event":{"type":"turn.started"}}"#,
+            #"{"ack":1}"#,
+            #"{"runner_seq":2,"event_id":"\#(record.runnerID):2","event":{"type":"item.upserted"}}"#,
+            #"{"runner_seq":3,"event_id":"\#(record.runnerID):3","event":{"type":"turn.completed"}}"#,
+        ]
+        try Data(lines.joined(separator: "\n").utf8).write(to: URL(fileURLWithPath: f.directory.journalPath(session.id)))
+        await f.supervisor().bootstrap()
+        #expect(await f.stored(session.id).map(\.runnerSeq) == [1, 2, 3])
+        #expect(!exists(f.directory.journalPath(session.id)))
+    }
+
     @Test("a live pid with another start time is a reused pid: never signalled, never connected")
     func pidReuseRejected() async throws {
         let f = try Fixture()
@@ -980,6 +1060,23 @@ struct AgentRuntimeSupervisorTests {
         }
         #expect(runners[live.id]?.frames("shutdown").isEmpty == true)
         #expect(supervisor.runnerInfo(session: live.id).state == .running)
+        #expect(f.world.read { $0.signals.isEmpty })
+    }
+
+    @Test("a runner found mid-shutdown is seen out, even when its socket closes before it exits")
+    func closingRunnerIsSeenOut() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let record = try f.record(session.id, pid: 6_100, startTime: 3)
+        let runner = f.world.adopt(record, socket: f.directory.socketPath(session.id), recordPath: f.directory.recordPath(session.id))
+        runner.lingerAfterClose = 0.3
+        runner.beginClosing()
+        let supervisor = f.supervisor()
+        await supervisor.bootstrap()
+        #expect(await Self.eventually { runner.snapshot { $0.exited } })
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).state == .stopped })
+        #expect(await f.storedTypes(session.id).last == "session.ended")
         #expect(f.world.read { $0.signals.isEmpty })
     }
 
@@ -1085,6 +1182,29 @@ struct AgentRuntimeSupervisorTests {
         #expect(f.world.read { $0.signals.map(\.signal) } == [SIGTERM, SIGKILL])
         #expect(!exists(f.directory.recordPath(session.id)))
         #expect(supervisor.runnerInfo(session: session.id).state == .stopped)
+    }
+
+    @Test("a hung runner's claude is gone by the time stop returns: it gets the watcher's SIGTERM, then SIGKILL")
+    func killedRunnersClaudeIsEnded() async throws {
+        for stubborn in [true, false] {
+            let f = try Fixture()
+            defer { f.cleanUp() }
+            let session = f.sessions.add()
+            f.world.configure = { runner in
+                runner.ignoresSigterm = true
+                runner.silent = ["shutdown"]
+            }
+            let supervisor = f.supervisor(timing: Fixture.fast)
+            _ = try await supervisor.start(session: session.id)
+            let runner = try #require(f.world.read { $0.runners.first })
+            let claude = f.world.addClaude(to: runner, ignoresSigterm: stubborn)
+            try await supervisor.stop(session: session.id, reason: "stopped")
+            #expect(!f.world.isAlive(claude), "claude outlived stop (ignores SIGTERM: \(stubborn))")
+            let claudeSignals = f.world.read { $0.signals.filter { $0.pid == claude }.map(\.signal) }
+            // Only one that ignores the watcher's SIGTERM needs crowd's SIGKILL.
+            #expect(claudeSignals == (stubborn ? [SIGKILL] : []))
+            #expect(f.world.read { $0.signals.filter { $0.pid == runner.pid }.map(\.signal) } == [SIGTERM, SIGKILL])
+        }
     }
 
     // MARK: - Commands
@@ -1319,6 +1439,90 @@ struct AgentRuntimeSupervisorTests {
         #expect(throws: (any Error).self) { try connection.send(["type": .string("ack")]) }
     }
 
+    /// A child of this test process, by `posix_spawn`; in its own session
+    /// when `setsid`. Nothing reaps it unless the test does.
+    private static func spawnChild(_ argv: [String], setsid: Bool) throws -> pid_t {
+        var attrs: posix_spawnattr_t?
+        posix_spawnattr_init(&attrs)
+        defer { posix_spawnattr_destroy(&attrs) }
+        if setsid { posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETSID)) }
+        var pid: pid_t = 0
+        var cArgs = argv.map { strdup($0) } + [nil]
+        defer { for p in cArgs { free(p) } }
+        let rc = posix_spawn(&pid, argv[0], nil, &attrs, &cArgs, environ)
+        guard rc == 0 else { throw AgentRunnerHostError.spawn("posix_spawn: \(rc)") }
+        return pid
+    }
+
+    @Test("a runner left from before a re-exec is still crowd's child: once it exits, isAlive reaps it and says so")
+    func formerChildZombieIsReaped() async throws {
+        let host = LiveAgentRunnerHost(findExecutable: { _ in nil }, log: { _ in })
+        let pid = try Self.spawnChild(["/usr/bin/true"], setsid: true)
+        // Exited, not reaped: a zombie that kill(pid, 0) still finds.
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(kill(pid, 0) == 0)
+        #expect(!host.isAlive(pid))
+        #expect(kill(pid, 0) == -1 && errno == ESRCH, "reaped")
+
+        // A live child is still alive.
+        let sleeper = try Self.spawnChild(["/bin/sleep", "5"], setsid: true)
+        #expect(host.isAlive(sleeper))
+        kill(sleeper, SIGKILL)
+        var status: Int32 = 0
+        waitpid(sleeper, &status, 0)
+    }
+
+    @Test("childGroupLeaders lists the children that lead their own group, and only those")
+    func childGroupLeadersFindsOwnGroupChildren() async throws {
+        let leader = try Self.spawnChild(["/bin/sleep", "5"], setsid: true)
+        let follower = try Self.spawnChild(["/bin/sleep", "5"], setsid: false)
+        defer {
+            for pid in [leader, follower] {
+                kill(pid, SIGKILL)
+                var status: Int32 = 0
+                waitpid(pid, &status, 0)
+            }
+        }
+        let found = AgentRunnerProcesses.childGroupLeaders(of: getpid())
+        #expect(found.contains(leader))
+        #expect(!found.contains(follower))
+    }
+
+    @Test("send returns at once when the runner stops reading; close ends the connection")
+    func sendNeverBlocksOnAStalledPeer() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        try f.directory.ensure()
+        let path = f.directory.root.appendingPathComponent("w.sock").path
+        let server = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(server) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            raw.copyBytes(from: bytes)
+            raw[bytes.count] = 0
+        }
+        _ = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(server, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        #expect(listen(server, 1) == 0)
+        let connection = try UnixAgentRunnerConnection.connect(path)
+        let client = accept(server, nil, nil)
+        defer { close(client) }
+        // 32 MiB to a peer that never reads: far past any socket buffer.
+        let image = String(repeating: "A", count: 4 * 1024 * 1024)
+        let began = ContinuousClock.now
+        for i in 0..<8 {
+            try connection.send(["type": .string("message"), "command_id": .string("m\(i)"), "data": .string(image)])
+        }
+        #expect(ContinuousClock.now - began < .seconds(2))
+        connection.close()
+        var frames = connection.frames.makeAsyncIterator()
+        #expect(await frames.next() == nil)
+        #expect(throws: (any Error).self) { try connection.send(["type": .string("ack")]) }
+    }
+
     // MARK: - Parity
 
     private static var agentRuntimeDir: URL {
@@ -1346,14 +1550,15 @@ struct AgentRuntimeSupervisorTests {
 
     // MARK: - Live
 
-    /// A real runner: node, the built bundle and the operator's `claude`, one
-    /// short turn, a crowd "restart" (detach, then a second supervisor
-    /// reattaches), and a clean stop. Calls the model (a few cents), so it
-    /// only runs when asked:
+    /// A real runner: node, the built bundle and the operator's `claude`. One
+    /// short turn, then a long one with a crowd "restart" in the middle of it
+    /// (detach while `claude` is writing, then a second supervisor reattaches
+    /// and stores the rest from the journal), and a clean stop. Calls the
+    /// model (a few cents), so it only runs when asked:
     ///
     ///     bash scripts/build-agent-runtime.sh
     ///     CROW_LIVE_AGENT_SDK=1 swift test --package-path Packages/CrowDaemon --filter AgentRuntimeSupervisor
-    @Test("Live: a detached runner answers, survives a crowd restart, and stops clean",
+    @Test("Live: a detached runner keeps a turn going through a crowd restart, and stops clean",
           .enabled(if: ProcessInfo.processInfo.environment["CROW_LIVE_AGENT_SDK"] == "1"))
     func liveRunner() async throws {
         let f = try Fixture()
@@ -1381,22 +1586,55 @@ struct AgentRuntimeSupervisorTests {
         #expect(started.state == .running)
         let pid = try #require(started.pid)
         try await first.send(session: session.id, content: [.text("Reply with just the word OK.")], commandID: "m1", mode: .start)
-        func turnEnded() async -> Bool {
-            await f.stored(session.id).contains {
-                let o = $0.event.objectValue
-                return o?["type"]?.stringValue == "turn.completed" || o?["kind"]?.stringValue == "turn_end"
-            }
+        func isTurnEnd(_ e: AgentRuntimeStoredEvent) -> Bool {
+            let o = e.event.objectValue
+            return o?["type"]?.stringValue == "turn.completed" || o?["kind"]?.stringValue == "turn_end"
         }
-        #expect(await Self.eventually(.seconds(180)) { await turnEnded() })
+        func turnsEnded() async -> Int { await f.stored(session.id).filter(isTurnEnd).count }
+        #expect(await Self.eventually(.seconds(180)) { await turnsEnded() == 1 })
         #expect(f.sessions.read { $0.conversations[session.id]?.isEmpty == false })
 
-        // crowd restarts: the runner stays, and the next crowd reattaches.
+        // A long turn, and crowd restarts in the middle of it: once the runner
+        // has taken the message (its `user` event is stored), the first crowd
+        // goes away while `claude` is still writing the answer.
+        func runnerSeqs() async -> [Int] {
+            await f.stored(session.id).filter { $0.runnerID == started.runnerID }.map(\.runnerSeq)
+        }
+        let beforeTurn = await runnerSeqs().max() ?? 0
+        try await first.send(
+            session: session.id, content: [.text("Write the numbers from 1 to 200, one per line, and nothing else.")],
+            commandID: "m2", mode: .start)
+        #expect(await Self.eventually(.seconds(30)) {
+            await f.stored(session.id).contains { $0.runnerSeq > beforeTurn && $0.event.objectValue?["kind"]?.stringValue == "user" }
+        })
         await first.detachAll()
+        let detachedAt = await runnerSeqs().max() ?? 0
+        #expect(await turnsEnded() == 1, "the turn was still running when crowd went away")
+        // The turn goes on with no crowd connected; its events wait in the journal.
+        try await Task.sleep(for: .seconds(3))
         #expect(AgentRunnerProcesses.isAlive(pid))
+
         let second = supervisor()
         await second.bootstrap()
-        #expect(second.runnerInfo(session: session.id).state == .running)
         #expect(second.runnerInfo(session: session.id).runnerID == started.runnerID)
+        #expect(second.runnerInfo(session: session.id).pid == pid)
+        // The same runner finishes the turn, and the next crowd stores the rest.
+        #expect(await Self.eventually(.seconds(180)) { await turnsEnded() == 2 })
+        #expect(await Self.eventually { second.runnerInfo(session: session.id).state == .running })
+        #expect(AgentRunnerProcesses.isAlive(pid))
+        let seqs = await runnerSeqs()
+        #expect(seqs == seqs.sorted() && Set(seqs).count == seqs.count, "stored once each, in order")
+        #expect(seqs.contains { $0 > detachedAt }, "events from while crowd was away were stored")
+        // A gap is a streamed delta the journal dropped once the assistant
+        // message that carries the whole text came: only after the detach,
+        // and only before such a message.
+        let stored = await f.stored(session.id).filter { $0.runnerID == started.runnerID }
+        let wholeMessages = stored.filter { $0.event.objectValue?["kind"]?.stringValue == "assistant"
+            || $0.event.objectValue?["type"]?.stringValue == "item.upserted" }.map(\.runnerSeq)
+        let missing = Set(1...(seqs.max() ?? 1)).subtracting(seqs).sorted()
+        for gap in missing {
+            #expect(gap > detachedAt && wholeMessages.contains { $0 > gap }, "runner_seq \(gap) is missing")
+        }
 
         try await second.stop(session: session.id, reason: "stopped")
         #expect(!AgentRunnerProcesses.isAlive(pid))

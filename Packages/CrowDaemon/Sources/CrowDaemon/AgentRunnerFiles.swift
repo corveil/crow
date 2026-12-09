@@ -343,6 +343,29 @@ enum AgentRunnerProcesses {
         _ = kill(-pid, signal)
     }
 
+    /// The children of `pid` that lead their own process group.
+    static func childGroupLeaders(of pid: Int32) -> [Int32] {
+        guard pid > 0 else { return [] }
+        #if os(Linux)
+        var found: [Int32] = []
+        for entry in (try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? [] {
+            guard let child = Int32(entry),
+                  let stat = try? String(contentsOfFile: "/proc/\(child)/stat", encoding: .utf8),
+                  let close = stat.lastIndex(of: ")") else { continue }
+            // Fields after `comm`: state, ppid, pgrp.
+            let fields = stat[stat.index(after: close)...].split(separator: " ")
+            guard fields.count > 2, Int32(fields[1]) == pid, Int32(fields[2]) == child else { continue }
+            found.append(child)
+        }
+        return found
+        #else
+        var children = [pid_t](repeating: 0, count: 256)
+        let bytes = proc_listchildpids(pid, &children, Int32(children.count * MemoryLayout<pid_t>.size))
+        guard bytes > 0 else { return [] }
+        return children.prefix(Int(bytes)).filter { $0 > 0 && getpgid($0) == $0 }
+        #endif
+    }
+
     /// When the process started, in units that only need to compare equal
     /// for the same process: microseconds since the epoch on macOS, clock
     /// ticks since boot on Linux. Nil when the process is gone.

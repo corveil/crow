@@ -625,7 +625,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             guard host.isAlive(pid), let started = host.startTime(pid),
                   record.processStartTime == nil || record.processStartTime == started else {
                 log("agent runner for \(id.uuidString): pid \(pid) is gone or reused; clearing its files")
-                let drained = await drainJournal(id, runnerID: record.runnerID, after: 0)
+                // From the last event the sink has, as `handleExit` does: one
+                // stored whose ack never reached the journal isn't stored twice.
+                let after = await sink.lastStoredSeq(session: id, runnerID: record.runnerID)
+                let drained = await drainJournal(id, runnerID: record.runnerID, after: after)
                 directory.removeRunnerFiles(id, keepJournal: !drained)
                 return nil
             }
@@ -696,9 +699,30 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             return nil
         }
         setState(slot, welcome.closing ? .stopping : .running)
-        if welcome.closing { slot.expectedExit = true }
+        if welcome.closing {
+            // Found mid-shutdown: see it out as `stop` would, after whatever
+            // runs in this session's queue now.
+            slot.expectedExit = true
+            let token = slot.token
+            Task { [weak self] in
+                guard let self else { return }
+                _ = try? await self.inOrder(id) { [weak self] in await self?.finishClosing(id, token: token) }
+            }
+        }
         log("agent runner for \(id.uuidString) reattached (pid \(welcome.pid), runner \(welcome.runnerID))")
         return slot
+    }
+
+    /// A runner adopted while it was already shutting down: wait for its
+    /// exit (it goes once crowd has acked its last events), kill it after the
+    /// stop window, then clear it.
+    private func finishClosing(_ id: UUID, token: UUID) async {
+        guard let slot = slots[id], slot.token == token, slot.state == .stopping, !slot.exitHandled else { return }
+        if !(await waitExit(slot, timing.stopWait)) {
+            log("agent runner for \(id.uuidString) didn't finish shutting down in \(timing.stopWait); killing it")
+            await terminate(slot)
+        }
+        await handleExit(slot, status: nil)
     }
 
     // MARK: - Connections
@@ -1060,14 +1084,42 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         await handleExit(slot, status: nil)
     }
 
-    /// SIGTERM to the group, SIGKILL after the grace period.
+    /// SIGTERM to the group, SIGKILL after the grace period. Then the
+    /// runner's `claude`, which runs in a group of its own.
     private func terminate(_ slot: Slot) async {
         guard let pid = slot.record.pid, !slot.exited else { return }
+        // Noted while they are still the runner's children, with their start
+        // times so a reused pid is never signalled.
+        let claudes = host.childGroupLeaders(of: pid).compactMap { child in host.startTime(child).map { (child, $0) } }
         host.signalGroup(pid, SIGTERM)
-        if await waitExit(slot, timing.killGrace) { return }
-        host.signalGroup(pid, SIGKILL)
-        _ = await waitExit(slot, timing.killGrace)
-        if !slot.spawned { slot.exited = true }
+        if !(await waitExit(slot, timing.killGrace)) {
+            host.signalGroup(pid, SIGKILL)
+            _ = await waitExit(slot, timing.killGrace)
+            if !slot.spawned { slot.exited = true }
+        }
+        await endClaudes(claudes)
+    }
+
+    /// A killed runner's watcher sends its `claude` SIGTERM, then SIGKILL
+    /// 5 s later. Wait for that here, and SIGKILL the group after the grace
+    /// period, so when `stop` returns no process holds the transcript.
+    private func endClaudes(_ claudes: [(pid: Int32, started: UInt64)]) async {
+        func alive(_ c: (pid: Int32, started: UInt64)) -> Bool {
+            host.isAlive(c.pid) && host.startTime(c.pid) == c.started
+        }
+        let deadline = ContinuousClock.now + timing.killGrace
+        while claudes.contains(where: alive), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: timing.poll)
+        }
+        let left = claudes.filter(alive)
+        for claude in left {
+            log("agent runner's claude (pid \(claude.pid)) outlived it; killing its group")
+            host.signalGroup(claude.pid, SIGKILL)
+        }
+        let killed = ContinuousClock.now + timing.killGrace
+        while left.contains(where: alive), ContinuousClock.now < killed {
+            try? await Task.sleep(for: timing.poll)
+        }
     }
 
     private func processAlive(_ slot: Slot) -> Bool {

@@ -33,7 +33,7 @@
 // Commands carry ids and are applied once: a repeated `command_id` (crowd
 // retrying after a reconnect) gets the first answer again.
 
-import { INHERITED_SESSION_VARS, PROTOCOL_VERSION } from './bridge.mjs';
+import { PROTOCOL_VERSION, stripInheritedSession } from './bridge.mjs';
 
 /** The socket protocol's version. crowd refuses a runner outside the range it
  *  speaks (`AgentRuntimeSupervisor.runnerProtocols`); a Swift test keeps the
@@ -73,8 +73,7 @@ const REMEMBERED_RESULTS = 500;
  * in the worktree, not this session's.
  */
 export function runnerQueryOptions({ cwd, claude, resume, permissionMode, model, env, spawnClaudeCodeProcess }) {
-  const childEnv = Object.assign({}, env);
-  for (const k of INHERITED_SESSION_VARS) delete childEnv[k];
+  const childEnv = stripInheritedSession(env);
   const options = {
     cwd,
     env: childEnv,
