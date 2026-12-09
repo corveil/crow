@@ -472,10 +472,16 @@ async function openSDK(T, id) {
     const before = rows(T);
     const tickers = T.intervals.filter((i) => i.ms === 1000 && i.fn);
     eq('one shared one-second tick', tickers.length, 1);
+    // A sidebar row's Working pill (session-row.js) asks for the same ticker:
+    // still one interval, and it moves the row's timer too.
+    const pill = vm.runInContext(`sdkPillNode({ kind: 'working', label: 'Working', color: 'x', since: ${JSON.stringify(since)} })`, T.ctx);
+    T.doc.getElementById('sidebar').appendChild(pill);
+    eq('a sidebar pill shares it', T.intervals.filter((i) => i.ms === 1000 && i.fn).length, 1);
     T.setNow(now + 1000);
     tickers[0].fn();
     eq('a tick moves the timer', working.textContent, 'Working for 1m 06s');
     check('the status timer moves with it', status.textContent.includes('1m 06s'));
+    eq('and the sidebar pill\'s', pill.querySelector('.sdk-elapsed').textContent, '1m 06s');
     check('and the log keeps its nodes', rows(T).every((n, i) => n === before[i]) && rows(T).length === before.length);
     eq('without a render', T.pendingFrames(), 0);
     // Hidden page: the tick skips.

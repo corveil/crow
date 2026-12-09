@@ -29,8 +29,6 @@ function sessionUsesAgentView(s) {
 let agentView = null;
 // Unsent composer text per session.
 const agentDrafts = new Map();
-// The shared one-second tick that moves every "Working for" timer.
-let agentTickTimer = null;
 // Renders so far; tests read it to check that a replay renders once.
 let agentRenderCount = 0;
 
@@ -95,7 +93,6 @@ function applyAgentView() {
   if (!agentView || agentView.sessionId !== selectedId) openAgentSession(selectedId);
   renderAgentStatus();
   scheduleAgentRender();
-  startAgentTick();
 }
 
 // Leaving for a terminal session, a board or home: close the subscription.
@@ -104,7 +101,6 @@ function leaveAgentView() {
   const was = !!app && app.classList.contains('agent-active');
   if (app) app.classList.remove('agent-active');
   closeAgentSession();
-  stopAgentTick();
   // The terminal was display:none while this view was up — refit it.
   if (was && typeof fitTerminal === 'function') setTimeout(fitTerminal, 30);
 }
@@ -403,39 +399,27 @@ function renderAgentStatus() {
 }
 
 // ---------------------------------------------------------------------------
-// The shared tick: one timer writes every [data-since] node's text, once a
-// second, and never redraws the log. It skips while the page is hidden.
+// Timers. The view's "Working for" and status-line timers are `[data-since]`
+// nodes, like the sidebar rows' Working pills, so the sidebar's one-second
+// ticker (session-row.js) moves them all: it writes only their text, never
+// redraws the log, stops while the page is hidden and once no such node is
+// left. The view writes its own nodes once when it draws them, then makes
+// sure that ticker is running.
 // ---------------------------------------------------------------------------
-
-function startAgentTick() {
-  if (agentTickTimer) return;
-  agentTickTimer = setInterval(agentTick, 1000);
-}
-
-function stopAgentTick() {
-  if (agentTickTimer) clearInterval(agentTickTimer);
-  agentTickTimer = null;
-}
-
-function agentTick() {
-  if (document.hidden) return;
-  agentTickNow();
-}
 
 function agentTickNow() {
   const root = document.getElementById('agent-view');
   if (!root) return;
   const now = Date.now();
+  let any = false;
   root.querySelectorAll('[data-since]').forEach((node) => {
+    any = true;
     const t = Date.parse(node.dataset.since);
     const text = Number.isNaN(t) ? '' : agentFormatDuration(Math.max(0, now - t));
     if (node.textContent !== text) node.textContent = text;
   });
+  if (any && typeof startSdkElapsedTimer === 'function') startSdkElapsedTimer();
 }
-
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && agentTickTimer) agentTickNow();
-});
 
 // ---------------------------------------------------------------------------
 // DOM, scrolling and the composer

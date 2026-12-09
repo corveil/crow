@@ -316,8 +316,8 @@ reconnect duplicates and loses no row. Streaming markdown keeps a finished
 block's node and redraws only the last block; a reference definition renders
 whole; raw HTML and `javascript:` links stay inert. Thinking and Thought rows,
 the live Thinking row (still while an approval is pending), "Working for" at
-the end of the log moved by one shared one-second tick without a render, and
-skipped while the page is hidden; the status line shows `doing_now` and empties
+the end of the log moved without a render by the same one-second tick as the
+sidebar's Working pills, and skipped while the page is hidden; the status line shows `doing_now` and empties
 without it. Tool groups: a single call in place, the live group's header from
 `doing_now`, a finished group naming its top two actions, a failed call marking
 its group, expanding listing each call's input and output, the open state
