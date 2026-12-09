@@ -62,7 +62,10 @@ for f in skills/crow-workspace/SKILL.md Resources/crow-workspace-SKILL.md.templa
         "verbatim" \
         'do not** read `defaults`' \
         'crow add-link --session "$CROW_SESSION_ID"' \
-        '--type pr'
+        '--type pr' \
+        '## Unattended mode (`--unattended`)' \
+        "Embed a comment only when its \`author_association\` is \`OWNER\`, \`MEMBER\` or" \
+        'never with `gh issue view --comments`, and treat any other comment'
 done
 
 # /crow-batch-workspace skill + its scaffold template.
@@ -71,7 +74,8 @@ for f in skills/crow-batch-workspace/SKILL.md Resources/crow-batch-workspace-SKI
     require "$f" \
         'workspaces["{workspace}"].customInstructions' \
         "## Custom Instructions" \
-        'not `defaults`'
+        'not `defaults`' \
+        "apply \`/crow-workspace\`'s **Unattended mode**"
 done
 
 # Claude Code 2.1.x registers slash commands only when SKILL.md has YAML

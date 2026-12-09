@@ -22,6 +22,7 @@ All `crow`, `gh`, `glab`, and `git worktree` commands require `dangerouslyDisabl
 This skill activates when:
 - User invokes `/crow-batch-workspace` command
 - User invokes `/crow-batch-workspace --explore <url> <url> …` (CROW-1149)
+- Crow's `crow:auto` / `crow:explore` watcher invokes `/crow-batch-workspace [--explore] --unattended <url> <url> …` (see **Unattended mode**)
 - User asks to "set up multiple workspaces", "batch workspace setup", or provides multiple ticket URLs at once
 
 ## Explore mode (`--explore`)
@@ -32,6 +33,15 @@ When the invocation includes `--explore`, every workspace in the batch is an
 `-explore-` so a later Start Working on the same ticket is free to take the
 normal feature branch. Do not attach to existing PRs. See `/crow-workspace`
 **Explore mode** for the full contract.
+
+## Unattended mode (`--unattended`)
+
+When the invocation includes `--unattended` (Crow's `crow:auto` /
+`crow:explore` watcher, #1608), apply `/crow-workspace`'s **Unattended mode**
+to every workspace in the batch: embed only comments from the repo's owners,
+members and collaborators, write the withheld line for each other one, and
+give each session only the filtered re-fetch. Don't pass `--unattended` to
+`setup.sh`.
 
 ## Concurrency Safety
 

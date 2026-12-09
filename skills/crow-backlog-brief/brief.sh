@@ -1408,7 +1408,7 @@ def litmus:
   | [ (if "triaged" | member($lc) then empty else "not labelled `triaged`" end),
       (if $b | heading("Diagnosis") then empty else "no `## Diagnosis` section" end),
       (if $b | heading("Shape") then empty else "no `## Shape` section" end),
-      (if $b | test("(^|\\n)[ \\t]*(\\*\\*Verify after release\\*\\*|#{2,4}[ \\t]+Verify after release)") then empty else "no **Verify after release** checks" end),
+      (if $b | test("(^|\\n)[ \\t]*(\\*\\*Verify after release:?\\*\\*|#{2,4}[ \\t]+Verify after release)") then empty else "no **Verify after release** checks" end),
       (if $conf == null then "no **Confidence** in its diagnosis" elif $conf == "high" then empty else "confidence is `\($conf)`, not `high`" end),
       (if $epic then "an epic: `/crow-cascade-epic` starts its waves" else empty end),
       (if $b | test(DEPENDS_RE) then "depends on other tickets (wave 2 or later): `/crow-cascade-epic` starts it" else empty end),
@@ -1620,12 +1620,22 @@ end
 '
 
 # One autokick at a time per log, so two briefs can't spend the same budget.
+lock_age() { echo $(( $(date +%s) - $(mtime "$1" || date +%s) )); }
+
 lock_log() {
-  local lock="$LOG.lock" tries=0 held
+  local lock="$LOG.lock" tries=0
   mkdir -p "$(dirname "$LOG")" || die "autokick" "cannot create $(dirname "$LOG")"
   until mkdir "$lock" 2>/dev/null; do
-    held=$(( $(date +%s) - $(mtime "$lock" || echo 0) ))
-    if (( held > 600 )); then rmdir "$lock" 2>/dev/null; continue; fi
+    # A lock 10+ minutes old was left by a crash. Take it over only while
+    # holding $lock.takeover, and check its age again there: two waiters can
+    # both see it stale, and the second must not remove the lock the first
+    # has just taken. A takeover lock that old was left by a crash too.
+    if [[ -d "$lock.takeover" ]] && (( $(lock_age "$lock.takeover") > 600 )); then rmdir "$lock.takeover" 2>/dev/null; fi
+    if (( $(lock_age "$lock") > 600 )) && mkdir "$lock.takeover" 2>/dev/null; then
+      (( $(lock_age "$lock") > 600 )) && rmdir "$lock" 2>/dev/null
+      rmdir "$lock.takeover"
+      continue
+    fi
     tries=$((tries + 1))
     (( tries <= 30 )) || die "autokick" "another autokick holds $lock; run it again in a minute"
     sleep 1
@@ -1769,6 +1779,11 @@ cmd_autokick() {
         err=$("$GH_BIN" issue edit "$url" --add-label "$AUTO_LABEL" 2>&1 </dev/null) && err=""
       fi
       if [[ -n "$err" ]]; then
+        # Undo the assignment this run made, so a refused label leaves the
+        # ticket as it found it.
+        if [[ "$assigned" == "true" ]] && "$GH_BIN" issue edit "$url" --remove-assignee "$operator" >/dev/null 2>&1 </dev/null; then
+          assigned=false
+        fi
         record "$row" "failed: could not label $AUTO_LABEL: $(head -c 200 <<<"$err")" "$(jq -r .checks <<<"$verdict")" "$assigned"
         note failed "$row" "could not label $AUTO_LABEL: $(head -c 200 <<<"$err")"; continue
       fi

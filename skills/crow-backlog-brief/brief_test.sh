@@ -53,7 +53,8 @@ export FIX
 # autokick's one-issue re-read (`api graphql` naming closedByPullRequestsReferences)
 # → $FIX/view-o__n-N.json; `issue edit URL` succeeds unless
 # $FIX/edit-fail-o__n-N exists, and --add-label fails "not found" while
-# $FIX/label-missing-o__n exists (`label create … -R o/n` removes it).
+# $FIX/label-missing-o__n exists (`label create … -R o/n` removes it), and
+# fails 422 while $FIX/label-fail-o__n-N exists.
 # `api user` prints the signed-in login: $FIX/viewer, else jdoe (fails while
 # $FIX/viewer-fail exists).
 # Every call is appended to $FIX/gh.log.
@@ -101,6 +102,7 @@ case "$sub" in
     r=$(sed -E 's#^https?://github\.com/([^/]+)/([^/]+)/issues/([0-9]+)$#\1__\2-\3#' <<<"$3")
     [[ -f "$FIX/edit-fail-$r" ]] && { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; }
     if [[ "$4" == "--add-label" && -f "$FIX/label-missing-${r%-*}" ]]; then echo "failed to update: '$5' not found" >&2; exit 1; fi
+    if [[ "$4" == "--add-label" && -f "$FIX/label-fail-$r" ]]; then echo "HTTP 422: Validation Failed" >&2; exit 1; fi
     exit 0 ;;
   "api user")
     [[ -f "$FIX/viewer-fail" ]] && { echo "HTTP 401: Bad credentials" >&2; exit 1; }
@@ -665,7 +667,8 @@ GOOD=$(ak_body)
   ak_issue 122 22 "triaged" "" "$(ak_body medium '**Confidence:** `high` per the reporter.')"; echo ','
   # shellcheck disable=SC2016
   ak_issue 123 23 "triaged" "" "$(ak_body high '**Confidence:** `high`, quoted.' | grep -v '^- \*\*Confidence')"; echo ','
-  ak_issue 124 24 "triaged" "" "${GOOD%%\*\*Verify after release*}"$'There are no **Verify after release** checks yet.\n'
+  ak_issue 124 24 "triaged" "" "${GOOD%%\*\*Verify after release*}"$'There are no **Verify after release** checks yet.\n'; echo ','
+  ak_issue 125 25 "triaged" "" "${GOOD/\*\*Verify after release\*\*/**Verify after release:**}"
   echo ']'
 } > "$AK/backlog/acme__api/open.json"
 ak_issue 201 01 "triaged" "" "$GOOD" | jq '[. + {url: "https://github.com/acme/web/issues/201", createdAt: "2026-10-01T00:00:00Z"}]' \
@@ -697,7 +700,7 @@ NOW_AK=2026-12-08T08:00:00Z
 
 out=$(brief litmus --config "$CONFIG" --backlog "$AK/backlog" --scope "$AK/scope.json" --prs "$AK/prs.json" --log "$LOGF" --now "$NOW_AK")
 check "litmus is ok and the round may start up to 3" "ok on 3" "$(jq -r '"\(.status) \(.auto_kickoff.state) \(.auto_kickoff.budget)"' <<<"$out")"
-check "passing tickets, oldest first" "acme/web#201 acme/api#101 acme/api#106 acme/api#111 acme/api#114" "$(jq -r '[.pass[].key] | join(" ")' <<<"$out")"
+check "passing tickets, oldest first" "acme/web#201 acme/api#101 acme/api#106 acme/api#111 acme/api#114 acme/api#125" "$(jq -r '[.pass[].key] | join(" ")' <<<"$out")"
 fails() { jq -r --arg k "$1" '.fail[] | select(.key == $k) | .failed | join("; ")' <<<"$out"; }
 check "confidence below high fails" "confidence is \`medium\`, not \`high\`" "$(fails acme/api#102)"
 check "low confidence fails too" "confidence is \`low\`, not \`high\`" "$(fails acme/api#117)"
@@ -724,7 +727,8 @@ check "a Confidence outside the diagnosis doesn't count" "confidence is \`medium
 check "a Confidence only outside the diagnosis is none" "no **Confidence** in its diagnosis" "$(fails acme/api#123)"
 check "Verify after release named in prose isn't the checks" "no **Verify after release** checks" "$(fails acme/api#124)"
 contains "what passed names the trust line" "$(jq -r '.pass[0].checks' <<<"$out")" "written and commented on only by the repo's own people"
-check "counts" '{"checked":24,"pass":5,"fail":19}' "$(jq -c .counts <<<"$out")"
+check "the standard's own **Verify after release:** form passes" "true" "$(jq '[.pass[].key] | index("acme/api#125") != null' <<<"$out")"
+check "counts" '{"checked":25,"pass":6,"fail":19}' "$(jq -c .counts <<<"$out")"
 # A paused Crow session still holds its ticket, for litmus as for autokick.
 echo '{"sessions":[{"id":"S-7","name":"api-114","status":"paused","ticket_url":"https://github.com/acme/api/issues/114"}]}' > "$FIX/sessions.json"
 out=$(brief litmus --config "$CONFIG" --backlog "$AK/backlog" --scope "$AK/scope.json" --prs "$AK/prs.json" --log "$LOGF" --now "$NOW_AK")
@@ -846,6 +850,16 @@ check "a failure is logged but doesn't count toward the limit" "2 1" \
 rm -f "$FIX/edit-fail-acme__api-106"
 echo '{"sessions":[]}' > "$FIX/sessions.json"
 
+# A label refused after the assignment went on: the assignment is undone.
+rm -f "$LOGF"; touch "$FIX/label-fail-acme__web-201"
+echo '[{"key":"acme/web#201","why":"a"}]' > "$AK/picks-201.json"
+: > "$FIX/gh.log"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks-201.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+contains "a refused label fails, with why" "$(jq -r '.failed[0].why' <<<"$out")" "HTTP 422"
+check "the operator assigned for it is removed again" "1" "$(grep -c '^issue edit https://github.com/acme/web/issues/201 --remove-assignee jdoe' "$FIX/gh.log" | tr -d ' ')"
+check "and the log says the ticket isn't left assigned" "false" "$(jq -r .assigned "$LOGF")"
+rm -f "$FIX/label-fail-acme__web-201" "$LOGF"
+
 # Read on GitHub right before labelling: open PRs opened since prs ran, and
 # who has commented since the fetch.
 rm -f "$LOGF"
@@ -907,6 +921,10 @@ echo '{"sessions":[]}' > "$FIX/sessions.json"
 mkdir -p "$LOGF.lock"; touch -t 202001010000 "$LOGF.lock"
 out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
 check "a stale lock (10+ minutes) is taken over" "ok" "$(jq -r .status <<<"$out")"
+mkdir -p "$LOGF.lock" "$LOGF.lock.takeover"; touch -t 202001010000 "$LOGF.lock" "$LOGF.lock.takeover"
+out=$(brief autokick --config "$CONFIG" --scope "$AK/scope.json" --prs "$AK/prs.json" --picks "$AK/picks.json" --log "$LOGF" --round-id r20261208 --now "$NOW_AK")
+check "so is a stale lock whose takeover crashed, and neither is left behind" "ok no no" \
+  "$(jq -r .status <<<"$out") $([[ -e "$LOGF.lock" ]] && echo yes || echo no) $([[ -e "$LOGF.lock.takeover" ]] && echo yes || echo no)"
 expect_picks_error() { # expect_picks_error <description> <picks json> <needle>
   printf '%s\n' "$2" > "$AK/bad-picks.json"
   local o rc
