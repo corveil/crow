@@ -204,11 +204,16 @@ const SESSION = { id: 'sess-1', name: 'crow-936', status: 'active', kind: 'work'
       { view: 'session', sessionId: 'abc' });
     eq('percent-encoded id is decoded', T.parseRoute('#/sessions/a%2Fb'),
       { view: 'session', sessionId: 'a/b' });
+    // crow#1629: a subagent's thread in an SDK session, by its item id.
+    eq('session + subagent thread', T.parseRoute('#/sessions/abc/thread/item%3Aclaude%3Atoolu_01'),
+      { view: 'session', sessionId: 'abc', threadId: 'item:claude:toolu_01' });
 
     check('unknown top-level is null', T.parseRoute('#/nope') === null);
     check('retired allowlist route is null', T.parseRoute('#/allowlist') === null);
     check('sessions with no id is null', T.parseRoute('#/sessions') === null);
     check('malformed terminal segment is null', T.parseRoute('#/sessions/a/x/y') === null);
+    check('a thread with no id is null', T.parseRoute('#/sessions/a/thread') === null);
+    check('a thread with an extra segment is null', T.parseRoute('#/sessions/a/thread/b/c') === null);
     check('board with extra segment is null', T.parseRoute('#/tickets/extra') === null);
     check('malformed %-escape is null, not a throw', T.parseRoute('#/sessions/%E0%A4%A') === null);
   }
@@ -225,6 +230,10 @@ const SESSION = { id: 'sess-1', name: 'crow-936', status: 'active', kind: 'work'
     eq('settings', round('#/settings/jobs'), '#/settings/jobs');
     eq('tui recording', round('#/tui-recordings/rec-1'), '#/tui-recordings/rec-1');
     eq('id needing escapes survives', round('#/sessions/a%2Fb'), '#/sessions/a%2Fb');
+    eq('session + thread', round('#/sessions/abc/thread/item%3Aclaude%3Atoolu_01'),
+      '#/sessions/abc/thread/item%3Aclaude%3Atoolu_01');
+    eq('a thread id is encoded', T.routeToHash({ view: 'session', sessionId: 's', threadId: 'item:c/x' }),
+      '#/sessions/s/thread/item%3Ac%2Fx');
     eq('null route is home', T.routeToHash(null), '#/');
   }
 
@@ -855,6 +864,66 @@ const SESSION = { id: 'sess-1', name: 'crow-936', status: 'active', kind: 'work'
     await T.selectSessionReal('sess-sdk'); H.sync();
     eq('the SDK session is bare', H.here(), '#/sessions/sess-sdk');
     eq('and the Chat preference stays on', T.window.localStorage.getItem('crow.chat.view'), '1');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nA subagent thread is an SDK session URL of its own (crow#1629):');
+  {
+    const SDK = { id: 'sess-sdk', name: 'sdk', status: 'active', kind: 'work', agent_runtime: 'sdk' };
+    const TASK = { item_id: 'item:claude:toolu_T1', turn_id: 't1', kind: 'tool_call', tool_kind: 'task',
+      tool_name: 'Task', status: 'running', input: { description: 'Count files' } };
+    const T = load();
+    T.sessions = [SESSION, SDK];
+    T.sessionsLoaded = true;
+    let selects = 0;
+    T.setRpc(async (m) => {
+      if (m === 'list-terminals') { selects += 1; return { terminals: [] }; }
+      if (m === 'agent-events-subscribe') {
+        return { mode: 'snapshot', high_water: 1, snapshot: { items: [{ ordinal: 1, item: TASK }], turns: [] } };
+      }
+      return {};
+    });
+    const H = historyModel(T);
+    await T.selectSessionReal('sess-1'); H.sync();
+
+    const thread = '#/sessions/sess-sdk/thread/' + encodeURIComponent(TASK.item_id);
+    T.window.location.hash = thread; H.sync();
+    await T.onHashChange(); H.sync();
+    for (let i = 0; i < 10; i++) await tick();
+    eq('a thread link selects its SDK session', T.selectedId, 'sess-sdk');
+    eq('and keeps the thread in the URL', H.here(), thread);
+    eq('with no extra history entry', H.entries, ['#/', '#/sessions/sess-1', thread]);
+    check('the view shows the thread', vm.runInContext('agentView && agentView.thread', T.ctx) === TASK.item_id);
+
+    // Back to the session's main thread: in place, without selecting again.
+    const before = selects;
+    T.window.location.hash = '#/sessions/sess-sdk'; H.sync();
+    await T.onHashChange(); H.sync();
+    eq('the main thread is the bare URL', H.here(), '#/sessions/sess-sdk');
+    check('the view left the thread', vm.runInContext('agentView && agentView.thread', T.ctx) === null);
+    eq('switching threads does not select the session again', selects, before);
+    await H.back();
+    eq('Back returns to the thread', H.here(), thread);
+    check('and the view shows it again', vm.runInContext('agentView && agentView.thread', T.ctx) === TASK.item_id);
+
+    // Clicking the session's row opens its main thread.
+    await T.selectSessionReal('sess-sdk'); H.sync();
+    eq('a click opens the main thread', H.here(), '#/sessions/sess-sdk');
+
+    // An unknown thread id falls back to the session, in place.
+    const n = H.entries.length;
+    T.window.location.hash = '#/sessions/sess-sdk/thread/nope'; H.sync();
+    await T.onHashChange(); H.sync();
+    for (let i = 0; i < 10; i++) await tick();
+    vm.runInContext('renderAgentView()', T.ctx); H.sync();
+    eq('an unknown thread lands on the session', H.here(), '#/sessions/sess-sdk');
+    eq('replacing the bad entry', H.entries.length, n + 1);
+
+    // A thread URL for a terminal session is the bare session URL.
+    T.window.location.hash = '#/sessions/sess-1/thread/x'; H.sync();
+    await T.onHashChange(); H.sync();
+    eq('a terminal session has no threads', H.here(), '#/sessions/sess-1');
+    eq('which it selects', T.selectedId, 'sess-1');
   }
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');

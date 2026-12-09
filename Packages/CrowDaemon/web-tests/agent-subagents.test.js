@@ -1,0 +1,637 @@
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { JSDOM } = require('jsdom');
+const { loadClientSource, WEB } = require('./load-client');
+
+// crow#1629: subagents in the SDK session view (agent-subagents.js, with the
+// thread mode in agent-view.js and agent-timeline.js). Runs the real client
+// scripts under jsdom with a fake `subscribeAgentEvents` (the #1620 helper),
+// fed #1613's golden `subagent.json` scenario, and checks:
+//   - a launch is one row: status label, title, detail line (progress while
+//     running, the result once settled) and elapsed time, as a 44px button
+//     named "Open {title}"; elapsed ticks on the shared timer without
+//     redrawing the log, and stops once the subagent settles;
+//   - the main thread never shows a subagent's own items;
+//   - two or more adjacent launches are one collapsible group (dots, "+N",
+//     "{n} subagents", a status summary); launches never join a tool group;
+//   - a row opens #/sessions/<id>/thread/<item id>: the subagent's own items
+//     through the timeline's renderers, its prompt, a breadcrumb bar with
+//     Back, no composer; Back returns to the main thread with its nodes and
+//     scroll position; a running subagent streams into its thread live;
+//   - nested subagents: a thread shows its own launches, the breadcrumb the
+//     whole chain;
+//   - a cold thread URL opens once the stream syncs; an unknown one falls
+//     back to the session's URL in place, without throwing;
+//   - the status line: "Running · {title}", "Running N subagents", "Waiting
+//     on N subagents", N from crowd's `running_subagents`, and background
+//     subagents after the turn ended;
+//   - requests from a subagent: the row waits, a card's "from {title}" line,
+//     and the thread's pointer ("Open approval" / "Open question") back to
+//     the main thread.
+const epilogue = `
+;globalThis.__t = {
+  selectSession: (id, o) => selectSession(id, o),
+  applyRoute: (r) => applyRoute(r),
+  parseRoute: (h) => parseRoute(h),
+  onHashChange: () => onHashChange(),
+  agentBuildTimeline: (m) => agentBuildTimeline(m),
+  agentSubagentStatusLine: (v, s) => agentSubagentStatusLine(v, s),
+  agentRequestFromLine: (r) => agentRequestFromLine(r),
+  renderAgentView: () => renderAgentView(),
+  get agentRenderCount() { return agentRenderCount; },
+  get agentView() { return agentView; },
+  get sessions() { return sessions; }, set sessions(v) { sessions = v; },
+  set sessionsLoaded(v) { sessionsLoaded = v; },
+  uiConfig,
+  stub() {
+    ensureTerminal = function () {};
+    fitTerminal = function () {};
+    attachWindow = function () {};
+    renderSidebar = function () {};
+    renderStatusBar = function () {};
+    refreshLive = async function () {};
+    refreshArtifacts = async function () {};
+    refreshBoard = async function () {};
+    renderBoard = function () {};
+    detectSessionSounds = function () {};
+    persistSidebarCache = function () {};
+  },
+  setRpc(fn) { rpc = fn; },
+  setSubscribe(fn) { subscribeAgentEvents = fn; },
+};
+`;
+
+const FIXTURES = path.join(__dirname, '../../CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime');
+const SCENARIO = JSON.parse(fs.readFileSync(path.join(FIXTURES, 'subagent.json'), 'utf8'));
+const TASK_ID = 'item:claude:toolu_01TaskLaunch1';
+const GREP_ID = 'item:claude:toolu_01ChildGrep1';
+const CHILD_TEXT_ID = 'item:claude:msg_01ChildText1#0';
+const TURN = 'turn:claude:0a1b2c3d-4444-4a6b-8c7d-000000000005';
+const TITLE = 'Find SessionHookState readers';
+// The scenario's events up to and including runner_seq `n`, as the store
+// hands them on (session_seq = runner_seq here).
+const upTo = (n) => SCENARIO.filter((e) => e.runner_seq <= n).map((e) => Object.assign({}, e, { session_seq: e.runner_seq }));
+const at = (seq) => SCENARIO.find((e) => e.runner_seq === seq);
+
+const CSS = fs.readFileSync(path.join(WEB, 'agent-view.css'), 'utf8');
+const MARKUP = `<!doctype html><html><head><style>${CSS}</style></head><body>
+  <div id="app">
+    <button id="back-to-sidebar"></button>
+    <aside id="sidebar"></aside>
+    <main id="detail">
+      <header id="detail-header"></header>
+      <div id="detail-artifacts"></div>
+      <div id="detail-recordings"></div>
+      <div id="tabbar"></div>
+      <div id="terminal-wrap"><div id="terminal"></div></div>
+      <div id="board"></div>
+      <div id="detail-empty"><img class="empty-brand"><div class="empty-msg">Select a session</div></div>
+    </main>
+  </div>
+  <div id="statusbar"></div>
+  <div id="session-switcher" hidden></div>
+</body></html>`;
+
+const SDK = { id: 'sess-sdk', name: 'sdk-one', status: 'active', kind: 'work',
+  agent_kind: 'claude-code', agent_runtime: 'sdk', worktree_path: '/wt/a' };
+const TERM = { id: 'sess-term', name: 'term-one', status: 'active', kind: 'work',
+  agent_kind: 'claude-code', agent_runtime: 'terminal', worktree_path: '/wt/c' };
+
+let failed = 0;
+function check(name, ok) {
+  if (ok) console.log('  ok  ' + name);
+  else { failed++; console.log('  FAIL ' + name); }
+}
+function eq(name, got, want) {
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  if (!ok) console.log('    got ' + JSON.stringify(got) + ' want ' + JSON.stringify(want));
+  check(name, ok);
+}
+const tick = () => new Promise((r) => setImmediate(r));
+async function settle() { for (let i = 0; i < 15; i++) await tick(); }
+
+function load(opts) {
+  const o = opts || {};
+  const dom = new JSDOM(MARKUP, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' });
+  const { window } = dom;
+  window.WebSocket = function () {
+    return { send() {}, close() {}, set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {} };
+  };
+  const intervals = [];
+  window.setInterval = (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; };
+  window.clearInterval = (id) => { if (intervals[id - 1]) intervals[id - 1].fn = null; };
+  window.setTimeout = () => 0;
+  const frames = [];
+  window.requestAnimationFrame = (fn) => { frames.push(fn); return frames.length; };
+  window.matchMedia = (q) => ({ matches: /coarse/.test(q) ? !!o.coarse : false, addListener() {}, addEventListener() {} });
+  const scrolled = [];
+  window.HTMLElement.prototype.scrollIntoView = function () { scrolled.push(this); };
+
+  const ctx = dom.getInternalVMContext();
+  try { vm.runInContext(loadClientSource() + epilogue, ctx, { filename: 'client.js' }); }
+  catch (e) { console.log('[load warn]', e.message); }
+  const T = ctx.__t;
+  if (!T) { console.log('FATAL: epilogue did not run'); process.exit(2); }
+  T.stub();
+  T.window = window;
+  T.doc = window.document;
+  T.ctx = ctx;
+  T.scrolled = scrolled;
+  T.intervals = intervals;
+  T.flushFrames = () => { while (frames.length) frames.shift()(); };
+  T.setNow = (ms) => vm.runInContext('Date.now = () => ' + ms, ctx);
+  T.tickTimers = () => T.intervals.filter((i) => i.ms === 1000 && i.fn).forEach((i) => i.fn());
+
+  T.streams = [];
+  T.setSubscribe((sessionId, handlers) => {
+    const stream = {
+      sessionId, handlers, items: new Map(), awaiting: true, closed: false,
+      unsubscribe() { stream.closed = true; },
+    };
+    T.streams.push(stream);
+    return stream;
+  });
+  T.server = { sessions: (o.sessions || [SDK, TERM]).slice() };
+  T.setRpc(async (method) => {
+    if (method === 'list-sessions') return { sessions: T.server.sessions };
+    if (method === 'list-terminals') return { terminals: [] };
+    if (method === 'get-config') return { config: '{}' };
+    return {};
+  });
+  T.sessions = T.server.sessions.slice();
+  T.sessionsLoaded = true;
+  T.stream = () => T.streams[T.streams.length - 1];
+
+  // History as the browser keeps it: a push truncates forward entries; a
+  // replaceState overwrites; Back moves left and fires hashchange. jsdom's own
+  // history doesn't model Back against a vm context.
+  const H = { entries: ['#/'], idx: 0, replaced: false, backs: 0 };
+  const replace = window.history.replaceState.bind(window.history);
+  window.history.replaceState = (a, b, url) => { H.replaced = true; replace(a, b, url); };
+  H.sync = () => {
+    const h = window.location.hash || '#/';
+    if (h === H.entries[H.idx]) { H.replaced = false; return; }
+    if (H.replaced) H.entries[H.idx] = h;
+    else { H.entries.splice(H.idx + 1); H.entries.push(h); H.idx = H.entries.length - 1; }
+    H.replaced = false;
+  };
+  H.back = async () => {
+    H.sync();
+    if (H.idx === 0) return;
+    H.idx -= 1;
+    window.location.hash = H.entries[H.idx];
+    await T.onHashChange();
+    H.sync();
+  };
+  window.history.back = () => { H.backs += 1; H.pending = H.back(); };
+  H.here = () => window.location.hash || '#/';
+  T.H = H;
+  return T;
+}
+
+// Feeds events the way the helper does: each one lands in the stream's items
+// (a delta appends to its item's text), then reaches the view.
+function feed(stream, e) {
+  const p = e.payload || {};
+  if (e.type === 'item.upserted') stream.items.set(p.item_id, p);
+  if (e.type === 'item.delta') {
+    const held = stream.items.get(p.item_id);
+    stream.items.set(p.item_id, held
+      ? Object.assign({}, held, { text: (held.text || '') + p.text })
+      : { item_id: p.item_id, turn_id: p.turn_id, parent_item_id: p.parent_item_id,
+        kind: p.stream === 'thinking' ? 'reasoning' : 'assistant_message', status: 'running', text: p.text });
+  }
+  stream.handlers.onEvent(e, stream);
+}
+function replay(stream, events) {
+  stream.awaiting = true;
+  for (const e of events) feed(stream, e);
+  stream.awaiting = false;
+  stream.handlers.onSync(stream);
+}
+function live(stream, e) {
+  stream.awaiting = false;
+  feed(stream, e);
+}
+
+let seq = 1000;
+const ts = (ms) => new Date(Date.UTC(2026, 11, 8, 12, 0, 0) + ms).toISOString();
+const upsert = (item) => ({ type: 'item.upserted', session_seq: ++seq, payload: item });
+const turnStarted = (turn, ms) => ({ type: 'turn.started', session_seq: ++seq, at: ts(ms), payload: { turn_id: turn, status: 'running' } });
+const turnCompleted = (turn, ms, duration) => ({ type: 'turn.completed', session_seq: ++seq, at: ts(ms),
+  payload: { turn_id: turn, status: 'completed', duration_ms: duration } });
+const task = (id, turn, description, status, extra) => Object.assign({
+  item_id: id, turn_id: turn, kind: 'tool_call', tool_name: 'Task', tool_kind: 'task', status: status || 'running',
+  started_at: ts(0), input: { description, prompt: 'Do ' + description, subagent_type: 'general-purpose' },
+}, extra || {});
+const bash = (id, turn, command, extra) => Object.assign({ item_id: id, turn_id: turn, kind: 'tool_call',
+  status: 'completed', tool_name: 'Bash', tool_kind: 'command', input: { command } }, extra || {});
+const requestOpened = (id, itemId, kind, tool) => ({ type: 'request.opened', session_seq: ++seq, payload: {
+  request_id: id, item_id: itemId, turn_id: 't1', kind, status: 'pending', tool_name: tool,
+  created_at: ts(1000), response_capability: { type: 'live' } } });
+
+function log(T) { return T.doc.getElementById('agent-log'); }
+function rowFor(T, id) { return log(T).querySelector('[data-item-id="' + id + '"]'); }
+function display(T, sel) { const n = T.doc.querySelector(sel); return n ? T.window.getComputedStyle(n).display : null; }
+function threadHash(id) { return '#/sessions/' + SDK.id + '/thread/' + encodeURIComponent(id); }
+
+async function openSDK(T) {
+  await T.selectSession(SDK.id);
+  await settle();
+  T.H.sync();
+  return T.stream();
+}
+
+// A fake scroll box: jsdom lays nothing out.
+function scrollBox(node, height) {
+  let top = 0;
+  Object.defineProperty(node, 'scrollTop', { configurable: true, get: () => top, set: (v) => { top = Math.max(0, Math.min(v, height - 200)); } });
+  Object.defineProperty(node, 'scrollHeight', { configurable: true, get: () => height });
+  Object.defineProperty(node, 'clientHeight', { configurable: true, get: () => 200 });
+}
+
+(async () => {
+  // -------------------------------------------------------------------------
+  console.log('A subagent launch is one row:');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    replay(stream, upTo(9));
+    T.flushFrames();
+    const rows = log(T).querySelectorAll('.agent-subagent');
+    eq('one subagent row', rows.length, 1);
+    const row = rows[0];
+    check('it is a button', row.tagName === 'BUTTON' && row.type === 'button');
+    eq('named "Open {title}"', row.getAttribute('aria-label'), 'Open ' + TITLE);
+    eq('its status label', row.querySelector('.agent-subagent-label').textContent, 'Running');
+    eq('its title (the description)', row.querySelector('.agent-subagent-title').textContent, TITLE);
+    eq('its detail: the latest progress',
+      row.querySelector('.agent-subagent-detail').textContent,
+      'Two files read it: AppState.swift defines it, EngineHookRPCHandlers.swift applies transitions.');
+    eq('elapsed ticks from its start', row.querySelector('.agent-subagent-time').dataset.since, at(4).payload.started_at);
+    check('a chevron', row.querySelector('.agent-subagent-chevron').textContent === '›');
+    eq('at least 44px tall', T.window.getComputedStyle(row).minHeight, '44px');
+    check('the user message is drawn', log(T).textContent.includes('Find every reader of SessionHookState.'));
+    check('the subagent\'s own tool call is not in the main thread', !rowFor(T, GREP_ID));
+    check('nor its own reply', !rowFor(T, CHILD_TEXT_ID) && !log(T).querySelector('.agent-assistant'));
+    // Progress redraws the row in place: keyboard focus stays on it.
+    row.focus();
+    live(stream, upsert({ item_id: 'item:claude:think-1', turn_id: TURN, parent_item_id: TASK_ID,
+      kind: 'reasoning', status: 'running', text: 'Hm' }));
+    T.flushFrames();
+    check('progress moves the detail line', row.querySelector('.agent-subagent-detail').textContent === 'Thinking');
+    check('on the same node', log(T).querySelector('.agent-subagent') === row);
+    check('which keeps keyboard focus', T.doc.activeElement === row);
+    // Its type when it has no description.
+    const typed = T.agentBuildTimeline({ entries: [
+      { item_id: 'k1', turn_id: 'x', kind: 'tool_call', tool_kind: 'task', status: 'pending', input: { subagent_type: 'Explore' } },
+    ], turns: new Map() });
+    eq('a launch with no description is titled by its type', typed[0].title, 'Explore');
+    eq('a launch not started yet is Queued', [typed[0].status, typed[0].detail], ['queued', 'Queued']);
+
+    // Elapsed ticks on the shared timer, without a redraw.
+    const before = T.agentRenderCount;
+    const start = Date.parse(at(4).payload.started_at);
+    T.setNow(start + 5000);
+    T.tickTimers();
+    eq('a tick moves the elapsed time', row.querySelector('.agent-subagent-time').textContent, '5s');
+    T.setNow(start + 65000);
+    T.tickTimers();
+    eq('and again', row.querySelector('.agent-subagent-time').textContent, '1m 05s');
+    eq('ticks never redraw the log', T.agentRenderCount, before);
+    check('the row keeps its node', log(T).querySelector('.agent-subagent') === row);
+
+    // It settles live: Completed, its result, a fixed time.
+    live(stream, Object.assign({}, at(10), { session_seq: 10 }));
+    T.flushFrames();
+    const done = log(T).querySelector('.agent-subagent');
+    eq('it moves to Completed without a reload', done.querySelector('.agent-subagent-label').textContent, 'Completed');
+    eq('its detail is the first line of its result', done.querySelector('.agent-subagent-detail').textContent,
+      'Two files read SessionHookState: AppState.swift (definition) and EngineHookRPCHandlers.swift (transitions).');
+    const time = done.querySelector('.agent-subagent-time');
+    check('elapsed stops: no ticking node', !time.dataset.since);
+    eq('and reads how long it ran', time.textContent, '3s');
+    T.setNow(start + 125000);
+    T.tickTimers();
+    eq('a tick leaves it alone', time.textContent, '3s');
+
+    // The turn ends: the row folds with the run's work, the reply outside.
+    for (const n of [11, 12, 13]) live(stream, Object.assign({}, at(n), { session_seq: n }));
+    T.flushFrames();
+    const fold = log(T).querySelector('.agent-fold');
+    check('a finished run folds', !!fold && fold.querySelector('.agent-fold-label').textContent === 'Worked for 21s');
+    check('the subagent row sits in the fold', !!fold.querySelector('.agent-subagent'));
+    eq('the final reply stays outside', log(T).querySelector(':scope > .agent-assistant').textContent,
+      '`SessionHookState` is read in two places.');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nAdjacent launches group; launches never join a tool group:');
+  {
+    const T = load();
+    const m = T.agentBuildTimeline({ entries: [
+      bash('b1', 't1', 'ls'), bash('b2', 't1', 'pwd'),
+      task('k1', 't1', 'One'), task('k2', 't1', 'Two', 'completed', { completed_at: ts(4000) }),
+      bash('b3', 't1', 'ls'),
+    ], turns: new Map() });
+    eq('tools, then subagents, then a tool', m.map((r) => r.type), ['tool-group', 'subagent-group', 'tool']);
+    eq('the group holds both launches', m[1].children.map((r) => r.key), ['k1', 'k2']);
+    eq('the tool group holds only tools', m[0].items.map((i) => i.item_id), ['b1', 'b2']);
+    eq('its summary', m[1].summary, '1 running, 1 completed');
+
+    const stream = await openSDK(T);
+    replay(stream, [
+      turnStarted('t1', 0), upsert({ item_id: 'u1', turn_id: 't1', kind: 'user_message', status: 'completed', text: 'Go', delivery: 'start' }),
+      upsert(task('k1', 't1', 'List folders')), upsert(task('k2', 't1', 'Count Swift files')),
+    ]);
+    T.flushFrames();
+    const group = log(T).querySelector('.agent-subagent-group');
+    check('two launches draw as one group', !!group && log(T).querySelectorAll(':scope > .agent-subagent').length === 0);
+    check('collapsed at first', group.open === false);
+    const head = group.querySelector('summary');
+    eq('a dot per subagent', head.querySelectorAll('.agent-subagent-dot').length, 2);
+    eq('"{n} subagents"', head.querySelector('.agent-subagent-group-count').textContent, '2 subagents');
+    eq('a status summary', head.querySelector('.agent-subagent-group-summary').textContent, '2 running');
+    check('elapsed ticks while they run', !!head.querySelector('.agent-subagent-time[data-since]'));
+    eq('its toggle is at least 44px tall', T.window.getComputedStyle(head).minHeight, '44px');
+    group.open = true;
+    group.dispatchEvent(new T.window.Event('toggle'));
+    eq('expanding lists the rows', [...group.querySelectorAll('.agent-subagent-title')].map((n) => n.textContent),
+      ['List folders', 'Count Swift files']);
+    live(stream, upsert(task('k2', 't1', 'Count Swift files', 'completed', { completed_at: ts(3000), output_text: '42 Swift files' })));
+    T.flushFrames();
+    const g2 = log(T).querySelector('.agent-subagent-group');
+    eq('the summary follows', g2.querySelector('.agent-subagent-group-summary').textContent, '1 running, 1 completed');
+    check('an opened group stays open', g2.open === true);
+    eq('its row moved to Completed', g2.querySelectorAll('.agent-subagent-label')[1].textContent, 'Completed');
+    // Five: three dots and "+2".
+    for (const k of ['k3', 'k4', 'k5']) live(stream, upsert(task(k, 't1', 'Task ' + k)));
+    T.flushFrames();
+    const g3 = log(T).querySelector('.agent-subagent-group summary');
+    eq('up to three dots', g3.querySelectorAll('.agent-subagent-dot').length, 3);
+    eq('then "+N"', g3.querySelector('.agent-subagent-more').textContent, '+2');
+    eq('"5 subagents"', g3.querySelector('.agent-subagent-group-count').textContent, '5 subagents');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nA row opens the subagent\'s thread; Back returns:');
+  {
+    const T = load();
+    vm.runInContext(fs.readFileSync(path.join(WEB, 'markdown-it.min.js'), 'utf8'), T.ctx);
+    const stream = await openSDK(T);
+    replay(stream, upTo(9));
+    T.flushFrames();
+    const lg = log(T);
+    scrollBox(lg, 1000);
+    lg.scrollTop = 120;
+    lg.dispatchEvent(new T.window.Event('scroll'));
+    check('the reader scrolled up', T.agentView.stuck === false);
+    const row = lg.querySelector('.agent-subagent');
+    const userRow = lg.querySelector('.agent-user');
+    row.click();
+    T.H.sync();
+    eq('the URL names the thread', T.H.here(), threadHash(TASK_ID));
+    eq('as a new history entry', T.H.entries, ['#/', '#/sessions/sess-sdk', threadHash(TASK_ID)]);
+    check('the view is in thread mode', T.doc.getElementById('agent-view').classList.contains('thread-open'));
+    eq('no composer', display(T, '#agent-composer'), 'none');
+    check('the child\'s tool call renders with the timeline\'s renderers', !!rowFor(T, GREP_ID)
+      && rowFor(T, GREP_ID).classList.contains('agent-tool'));
+    eq('and its reply', lg.querySelector('.agent-assistant').textContent.trim(),
+      'Two files read it: AppState.swift defines it, EngineHookRPCHandlers.swift applies transitions.');
+    check('its prompt is at the top', lg.firstElementChild.classList.contains('agent-subagent-prompt')
+      && lg.firstElementChild.textContent.includes('List every file that reads SessionHookState')
+      && lg.firstElementChild.textContent.includes('Explore'));
+    check('the main thread\'s rows are gone', !lg.querySelector('.agent-user') && !lg.querySelector('.agent-subagent'));
+    check('a running subagent\'s thread shows its timer', !!lg.querySelector('.agent-working [data-since]'));
+    const bar = T.doc.getElementById('agent-thread-bar');
+    check('the bar is shown', !bar.hidden);
+    eq('the breadcrumb names the session, then the subagent',
+      [...bar.querySelectorAll('.agent-thread-crumb, .agent-thread-title')].map((n) => n.textContent), ['sdk-one', TITLE]);
+    eq('and its status', bar.querySelector('.agent-thread-state .agent-subagent-label').textContent, 'Running');
+    const back = bar.querySelector('.agent-thread-back');
+    eq('Back names where it goes', back.getAttribute('aria-label'), 'Back to sdk-one');
+
+    // It streams live, and settles, in its thread.
+    live(stream, Object.assign({}, at(10), { session_seq: 10 }));
+    T.flushFrames();
+    eq('the bar follows: Completed', bar.querySelector('.agent-thread-state .agent-subagent-label').textContent, 'Completed');
+    check('the finished thread folds its work', !!lg.querySelector('.agent-fold'));
+
+    back.click();
+    await T.H.pending;
+    await settle();
+    eq('Back steps back through history', T.H.backs, 1);
+    eq('to the session URL', T.H.here(), '#/sessions/sess-sdk');
+    check('the composer is back', display(T, '#agent-composer') !== 'none'
+      && !T.doc.getElementById('agent-view').classList.contains('thread-open'));
+    check('the bar is hidden', bar.hidden);
+    check('the main thread kept its nodes', lg.querySelector('.agent-user') === userRow);
+    eq('the row there moved to Completed', lg.querySelector('.agent-subagent .agent-subagent-label').textContent, 'Completed');
+    eq('at the same scroll position', lg.scrollTop, 120);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nA running subagent streams into its open thread:');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    replay(stream, upTo(5));
+    T.flushFrames();
+    log(T).querySelector('.agent-subagent').click();
+    T.H.sync();
+    eq('the child call shows running', rowFor(T, GREP_ID).classList.contains('live'), true);
+    for (const n of [6, 7]) live(stream, Object.assign({}, at(n), { session_seq: n }));
+    T.flushFrames();
+    eq('a streamed reply appears', log(T).querySelector('.agent-assistant').textContent.trim(), 'Two files read it: AppState.swift defines it,');
+    live(stream, Object.assign({}, at(8), { session_seq: 8 }));
+    T.flushFrames();
+    check('and grows', log(T).querySelector('.agent-assistant').textContent.includes('applies transitions.'));
+    // Main-thread items arriving meanwhile stay out of the thread.
+    live(stream, upsert({ item_id: 'main-x', turn_id: TURN, kind: 'assistant_message', status: 'running', text: 'Main thread text' }));
+    T.flushFrames();
+    check('main-thread items stay out of it', !log(T).textContent.includes('Main thread text'));
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nNested subagents:');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    replay(stream, [
+      turnStarted('t1', 0),
+      upsert(task('A', 't1', 'Outer')),
+      upsert(task('B', 't1', 'Inner', 'running', { parent_item_id: 'A' })),
+      upsert(bash('B-1', 't1', 'ls', { parent_item_id: 'B' })),
+    ]);
+    T.flushFrames();
+    eq('the main thread shows the outer launch only', [...log(T).querySelectorAll('.agent-subagent-title')].map((n) => n.textContent), ['Outer']);
+    eq('its progress names the inner one', log(T).querySelector('.agent-subagent-detail').textContent, 'Running · Inner');
+    log(T).querySelector('.agent-subagent').click();
+    T.H.sync();
+    eq('the outer thread shows the inner launch as a row', [...log(T).querySelectorAll('.agent-subagent-title')].map((n) => n.textContent), ['Inner']);
+    check('not the inner one\'s own items', !rowFor(T, 'B-1'));
+    log(T).querySelector('.agent-subagent').click();
+    T.H.sync();
+    eq('the inner thread', T.H.here(), threadHash('B'));
+    const bar = T.doc.getElementById('agent-thread-bar');
+    eq('the breadcrumb names the chain',
+      [...bar.querySelectorAll('.agent-thread-crumb, .agent-thread-title')].map((n) => n.textContent), ['sdk-one', 'Outer', 'Inner']);
+    eq('Back goes to the outer one', bar.querySelector('.agent-thread-back').getAttribute('aria-label'), 'Back to Outer');
+    check('with the inner one\'s items', !!rowFor(T, 'B-1'));
+    bar.querySelector('.agent-thread-back').click();
+    await T.H.pending;
+    await settle();
+    eq('Back lands on the outer thread', T.H.here(), threadHash('A'));
+    // The session crumb goes straight to the main thread.
+    bar.querySelector('.agent-thread-crumb').click();
+    await T.H.pending;
+    await settle();
+    eq('the session crumb lands on the main thread', T.H.here(), '#/sessions/sess-sdk');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nA thread URL, cold; an unknown one falls back:');
+  {
+    const T = load();
+    T.window.location.hash = threadHash(TASK_ID);
+    T.H.sync();
+    await T.applyRoute(T.parseRoute(T.window.location.hash));
+    await settle();
+    T.H.sync();
+    eq('the thread URL stays while the stream loads', T.H.here(), threadHash(TASK_ID));
+    T.flushFrames();
+    const bar = T.doc.getElementById('agent-thread-bar');
+    check('the bar can already go back to the session', !bar.hidden && !!bar.querySelector('.agent-thread-back'));
+    replay(T.stream(), upTo(9));
+    T.flushFrames();
+    check('once synced, the thread shows', !!rowFor(T, GREP_ID));
+    eq('the breadcrumb names the subagent', bar.querySelector('.agent-thread-title').textContent, TITLE);
+
+    const T2 = load();
+    T2.window.location.hash = threadHash('item:claude:nope');
+    T2.H.sync();
+    await T2.applyRoute(T2.parseRoute(T2.window.location.hash));
+    await settle();
+    T2.H.sync();
+    let threw = null;
+    try {
+      replay(T2.stream(), upTo(9));
+      T2.flushFrames();
+      T2.H.sync();
+    } catch (e) { threw = e; }
+    check('nothing is thrown', threw === null);
+    eq('it lands on the session URL', T2.H.here(), '#/sessions/sess-sdk');
+    eq('in place of the bad entry', T2.H.entries, ['#/', '#/sessions/sess-sdk']);
+    check('showing the main thread', !!T2.doc.querySelector('#agent-log .agent-subagent')
+      && !T2.doc.getElementById('agent-view').classList.contains('thread-open'));
+    // A tool call's id is not a thread either.
+    T2.window.location.hash = threadHash(GREP_ID);
+    await T2.onHashChange();
+    T2.flushFrames();
+    T2.H.sync();
+    eq('a non-subagent item id falls back too', T2.H.here(), '#/sessions/sess-sdk');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nThe status line while subagents run:');
+  {
+    const status = (T) => T.doc.getElementById('agent-status').textContent;
+    const T = load();
+    const stream = await openSDK(T);
+    replay(stream, upTo(9));
+    const s = T.sessions.find((x) => x.id === SDK.id);
+    Object.assign(s, { running_subagents: 1, doing_now: 'Running 1 subagent', working_since: at(3).at });
+    T.flushFrames();
+    check('one: "Running · {title}"', status(T).startsWith('Running · ' + TITLE));
+    check('with the working timer', !!T.doc.querySelector('#agent-status .agent-timer[data-since]'));
+
+    const view = { order: ['k1', 'k2', 'k3'], items: new Map([
+      ['k1', task('k1', 't1', 'One')], ['k2', task('k2', 't1', 'Two')], ['k3', task('k3', 't1', 'Three')]]) };
+    eq('several: "Running N subagents", N from running_subagents',
+      T.agentSubagentStatusLine(view, { running_subagents: 3, doing_now: 'Running 3 subagents' }).text, 'Running 3 subagents');
+    const waiting = { order: view.order, items: new Map([...view.items].map(([k, v]) => [k, Object.assign({}, v, { status: 'waiting' })])) };
+    eq('all waiting: "Waiting on N subagents"',
+      T.agentSubagentStatusLine(waiting, { running_subagents: 3, doing_now: 'Running 3 subagents' }).text, 'Waiting on 3 subagents');
+    eq('crowd\'s count wins over the items the view holds',
+      T.agentSubagentStatusLine(view, { running_subagents: 2, doing_now: 'Running 2 subagents' }).text, 'Running 2 subagents');
+    eq('after the main reply ended the turn: the ones still running',
+      T.agentSubagentStatusLine({ order: ['k1'], items: new Map([['k1', task('k1', 't1', 'Background')]]) },
+        { running_subagents: 0, doing_now: null }).text, 'Running · Background');
+    eq('a pending request keeps crowd\'s line',
+      T.agentSubagentStatusLine(view, { running_subagents: 3, doing_now: 'Waiting for approval: Bash', pending_request: { kind: 'command' } }), null);
+    eq('the main agent at work keeps crowd\'s line',
+      T.agentSubagentStatusLine(view, { running_subagents: 0, doing_now: 'Thinking' }), null);
+    eq('none running: nothing',
+      T.agentSubagentStatusLine({ order: [], items: new Map() }, { running_subagents: 0, doing_now: null }), null);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nRequests raised inside a subagent:');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    replay(stream, [
+      turnStarted('t1', 0),
+      upsert(task('k1', 't1', 'Clean up')),
+      upsert(bash('k1-b', 't1', 'rm -rf build', { parent_item_id: 'k1', status: 'waiting' })),
+      requestOpened('req-1', 'k1-b', 'command', 'Bash'),
+      upsert(bash('main-b', 't1', 'git status', { status: 'waiting' })),
+      requestOpened('req-main', 'main-b', 'command', 'Bash'),
+    ]);
+    T.flushFrames();
+    const row = rowFor(T, 'k1');
+    eq('the row waits', row.querySelector('.agent-subagent-label').textContent, 'Waiting');
+    eq('on the operator', row.querySelector('.agent-subagent-detail').textContent, 'Waiting for your approval: Bash');
+    eq('a card\'s "from {title}" line', T.agentRequestFromLine(T.agentView.requests.get('req-1')), 'from Clean up');
+    eq('none for the main thread\'s own request', T.agentRequestFromLine(T.agentView.requests.get('req-main')), null);
+    row.click();
+    T.H.sync();
+    const note = T.doc.getElementById('agent-thread-note');
+    check('the thread points to the main thread', !note.hidden
+      && note.textContent.includes('Waiting for your approval in the main thread'));
+    const open = note.querySelector('button');
+    eq('with "Open approval"', open.textContent, 'Open approval');
+    T.scrolled.length = 0;
+    open.click();
+    await T.H.pending;
+    await settle();
+    T.flushFrames();
+    eq('which returns to the main thread', T.H.here(), '#/sessions/sess-sdk');
+    check('and brings the subagent there into view', T.scrolled.includes(rowFor(T, 'k1')));
+    // A question.
+    live(stream, { type: 'request.resolved', session_seq: ++seq, payload: { request_id: 'req-1', status: 'resolved' } });
+    live(stream, upsert(Object.assign(bash('k1-q', 't1', '', { parent_item_id: 'k1', status: 'waiting' }), { tool_name: 'AskUserQuestion', tool_kind: 'question' })));
+    live(stream, requestOpened('req-2', 'k1-q', 'user_input', 'AskUserQuestion'));
+    T.flushFrames();
+    eq('a question: "Waiting for your answer"', rowFor(T, 'k1').querySelector('.agent-subagent-detail').textContent, 'Waiting for your answer');
+    rowFor(T, 'k1').click();
+    T.H.sync();
+    check('the thread says so', note.textContent.includes('Waiting for your answer in the main thread'));
+    eq('with "Open question"', note.querySelector('button').textContent, 'Open question');
+    live(stream, { type: 'request.resolved', session_seq: ++seq, payload: { request_id: 'req-2', status: 'resolved' } });
+    live(stream, upsert(bash('k1-q', 't1', '', { parent_item_id: 'k1', status: 'completed' })));
+    T.flushFrames();
+    check('answered: the pointer goes', note.hidden);
+    eq('and the subagent runs again', T.doc.querySelector('#agent-thread-bar .agent-subagent-label').textContent, 'Running');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nLeaving the session clears the thread:');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    replay(stream, upTo(9));
+    T.flushFrames();
+    log(T).querySelector('.agent-subagent').click();
+    T.H.sync();
+    await T.selectSession(TERM.id);
+    await settle();
+    check('the bar is cleared', T.doc.getElementById('agent-thread-bar').hidden);
+    check('thread mode is off', !T.doc.getElementById('agent-view').classList.contains('thread-open'));
+    check('the subscription closed', stream.closed === true);
+  }
+
+  console.log(failed ? '\n' + failed + ' failed' : '\nall passed');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

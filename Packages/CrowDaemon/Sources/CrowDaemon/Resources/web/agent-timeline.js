@@ -19,7 +19,14 @@
 //
 // Drawing goes through a registry, `agentRowRenderers[type] = (row, ctx) =>
 // Node`, so typed rows (diffs, subagents, approvals) can register their own
-// renderer from their own file. An unknown type draws the generic row.
+// renderer from their own file. An unknown type draws the generic row. A
+// type's signature can be registered too (`agentRowSigs`).
+//
+// Threads (crow#1629): a subagent's own items name its task tool call as
+// their `parent_item_id`. The model's `thread` picks which thread the rows
+// show: the main one (null) or a subagent's. A thread never shows another's
+// items; a subagent's launch shows in its parent's thread as the row
+// agent-subagents.js builds (`agentSubagentRow`, `agentSubagentGroupRow`).
 
 const AGENT_TERMINAL_TURN = new Set(['completed', 'interrupted', 'failed', 'cancelled']);
 // An item the agent is still working on. `waiting` (blocked on the operator)
@@ -386,7 +393,7 @@ function agentFirstLine(text) {
 // ---------------------------------------------------------------------------
 
 function agentIsGroupable(item) {
-  if (!item || item.parent_item_id) return false;
+  if (!item) return false;
   if (item.kind === 'reasoning') return true;
   return item.kind === 'tool_call' && item.tool_kind !== 'question';
 }
@@ -398,8 +405,7 @@ function agentGroupLane(item) {
 
 function agentItemRow(item, ctx) {
   const key = item.item_id;
-  // Until subagent rows land, a subagent's own items draw as generic rows.
-  if (item.parent_item_id) return { type: 'generic', key, item };
+  if (agentLaunchesSubagent(item) && typeof agentSubagentRow === 'function') return agentSubagentRow(item, ctx);
   switch (item.kind) {
     case 'user_message': return { type: 'user', key, item };
     case 'assistant_message':
@@ -416,7 +422,12 @@ function agentItemRow(item, ctx) {
   }
 }
 
-// Row types the layout makes, never an item's kind.
+function agentLaunchesSubagent(item) {
+  return !!item && item.kind === 'tool_call' && item.tool_kind === 'task';
+}
+
+// Row types the layout makes, never an item's kind. A file that makes rows
+// of its own adds their types.
 const AGENT_LAYOUT_ROWS = new Set([
   'user', 'assistant', 'tool', 'todo', 'tool-group', 'call', 'fold', 'turn-error',
   'thinking-live', 'working', 'generic',
@@ -431,6 +442,8 @@ function agentGroupRows(entries, ctx) {
     if (!group.length) return;
     if (group.length === 1) {
       rows.push(agentItemRow(group[0], ctx));
+    } else if (agentGroupLane(group[0]) === 'task' && typeof agentSubagentGroupRow === 'function') {
+      rows.push(agentSubagentGroupRow(group.slice(), ctx));
     } else {
       const live = ctx.live && group.some((i) => AGENT_OPEN_ITEM.has(i.status));
       const failed = group.some((i) => i.kind === 'tool_call' && agentToolState(i) === 'failed');
@@ -470,20 +483,20 @@ function agentIsSteer(item) {
 
 // A finished turn: its opening message, then each stretch of work folded,
 // with the steers that split it shown between, then the final reply.
-function agentFoldTurn(turnId, entries, turn) {
+function agentFoldTurn(turnId, entries, turn, ctx) {
   const rows = [];
   let i = 0;
   // The message that opened the turn stays visible.
   while (i < entries.length && entries[i].kind === 'user_message' && !agentIsSteer(entries[i])) {
-    rows.push(agentItemRow(entries[i], { live: false }));
+    rows.push(agentItemRow(entries[i], ctx));
     i += 1;
   }
   const rest = entries.slice(i);
-  // The final reply: the turn's last main-thread entry, when it is a reply.
+  // The final reply: the thread's last entry in the turn, when it is a reply.
   let finalReply = null;
   for (let k = rest.length - 1; k >= 0; k--) {
     const e = rest[k];
-    if (e.parent_item_id || e.kind === 'notice') continue;
+    if (e.kind === 'notice') continue;
     if (e.kind === 'assistant_message') finalReply = e;
     break;
   }
@@ -497,7 +510,7 @@ function agentFoldTurn(turnId, entries, turn) {
   const turnEnd = agentTime(turn && turn.ended_at);
   const interrupted = !!turn && turn.status === 'interrupted';
   segments.forEach((seg, index) => {
-    if (seg.steer) rows.push(agentItemRow(seg.steer, { live: false }));
+    if (seg.steer) rows.push(agentItemRow(seg.steer, ctx));
     if (!seg.entries.length) return;
     const last = index === segments.length - 1;
     let ms = null;
@@ -517,10 +530,10 @@ function agentFoldTurn(turnId, entries, turn) {
     rows.push({
       type: 'fold', key: 'fold:' + turnId + ':' + index, label,
       interrupted: last && interrupted,
-      children: agentGroupRows(seg.entries, { live: false }),
+      children: agentGroupRows(seg.entries, ctx),
     });
   });
-  if (finalReply) rows.push(agentItemRow(finalReply, { live: false }));
+  if (finalReply) rows.push(agentItemRow(finalReply, ctx));
   if (turn && turn.status === 'failed') {
     rows.push({ type: 'turn-error', key: 'turn-error:' + turnId, turn });
   }
@@ -528,14 +541,28 @@ function agentFoldTurn(turnId, entries, turn) {
 }
 
 // The model the view holds:
-//   entries      items (and notices) in the order the session first saw them
+//   entries      items (and notices) in the order the session first saw them,
+//                every thread's
+//   thread       null for the main thread, or the item id of the subagent
+//                whose thread the rows show
 //   turns        Map turn_id → { status, started_at, ended_at, duration_ms, failure }
 //   doingNow     the session's `doing_now` (crowd's, from list-sessions)
 //   workingSince the session's `working_since`
 //   approvalPending  a request is open
+//   requests     the open requests, for the subagent rows that wait on one
 function agentBuildTimeline(model) {
-  const entries = (model && model.entries) || [];
+  const all = (model && model.entries) || [];
+  const thread = (model && model.thread) || null;
   const turns = (model && model.turns) || new Map();
+  // Each subagent's own items, for its row's progress line.
+  const children = new Map();
+  for (const e of all) {
+    if (!e || !e.parent_item_id) continue;
+    if (!children.has(e.parent_item_id)) children.set(e.parent_item_id, []);
+    children.get(e.parent_item_id).push(e);
+  }
+  const entries = all.filter((e) => e && (e.parent_item_id || null) === thread);
+  const base = { children, requests: (model && model.requests) || [], items: all, thread };
   // The active turn: the newest one that hasn't ended. A turn queued behind
   // it is open too, but isn't the one at work.
   let activeTurnId = null;
@@ -567,16 +594,17 @@ function agentBuildTimeline(model) {
   }
 
   const rows = [];
-  const live = { live: true, doingNow: (model && model.doingNow) || null };
+  const live = Object.assign({}, base, { live: true, doingNow: (model && model.doingNow) || null });
+  const still = Object.assign({}, base, { live: false });
   for (const block of blocks) {
     const turn = block.turnId ? turns.get(block.turnId) : null;
     if (turn && AGENT_TERMINAL_TURN.has(turn.status) && block.turnId !== activeTurnId) {
-      rows.push(...agentFoldTurn(block.turnId, block.entries, turn));
+      rows.push(...agentFoldTurn(block.turnId, block.entries, turn, still));
     } else {
       // The active run never folds, and neither does a turn whose end we
       // haven't seen.
       const isActive = block.turnId != null && block.turnId === activeTurnId;
-      rows.push(...agentGroupRows(block.entries, isActive ? live : { live: false }));
+      rows.push(...agentGroupRows(block.entries, isActive ? live : still));
     }
   }
 
@@ -604,7 +632,11 @@ function agentStamp(item) {
   return String(s);
 }
 
+// Signatures of row types registered from other files: type → (row) => string.
+const agentRowSigs = {};
+
 function agentRowSig(row) {
+  if (typeof agentRowSigs[row.type] === 'function') return agentRowSigs[row.type](row);
   switch (row.type) {
     case 'tool-group':
       return [row.header, row.live, row.failed, row.items.map(agentStamp).join(',')].join('|');

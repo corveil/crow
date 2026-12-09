@@ -1,0 +1,478 @@
+'use strict';
+// Crow web UI — subagents in the SDK session view (crow#1629). A subagent is
+// the `task` tool call that launched it. Its own items (messages, thinking,
+// tool calls) name that call as their `parent_item_id` and arrive on the
+// session's one stream, with the main thread's.
+//
+//   - Rows. A launch draws as one button: a status dot and label, the title,
+//     a detail line (its latest progress while it runs, its result once it
+//     has settled), elapsed time and a chevron. It opens the subagent's
+//     thread. Two or more adjacent launches draw as one collapsible group.
+//     agent-timeline.js calls `agentSubagentRow` / `agentSubagentGroupRow`
+//     to build them; the renderers and signatures are registered here.
+//   - Threads. `#/sessions/<id>/thread/<item id>` (router.js) shows one
+//     subagent's own items with the timeline's renderers, read-only, under a
+//     bar naming the session and the subagent, with a Back control.
+//     agent-view.js switches threads; `agentThreadRows` builds the rows and
+//     `renderAgentThreadChrome` draws the bar.
+//   - Status line. While subagents run, "Running · {title}" for one, and
+//     "Running N subagents" or "Waiting on N subagents" for several, N being
+//     crowd's `running_subagents` (the sidebar badge's count).
+//   - Requests. Claude's subagents ask on the main query: a request names its
+//     tool call (`item_id`), and that call's `parent_item_id` is the
+//     subagent. A request card's "from {title}" line comes from
+//     `agentRequestFromLine(request)`. A subagent's thread points to the card
+//     in the main thread instead of answering there.
+
+// status → its label. The dot's color repeats it; the label is the text.
+const AGENT_SUBAGENT_LABEL = {
+  queued: 'Queued', running: 'Running', waiting: 'Waiting', idle: 'Idle',
+  completed: 'Completed', failed: 'Failed', stopped: 'Stopped',
+};
+// The order a group's summary lists them in.
+const AGENT_SUBAGENT_ORDER = ['waiting', 'running', 'queued', 'idle', 'failed', 'stopped', 'completed'];
+const AGENT_SUBAGENT_OPEN = new Set(['queued', 'running', 'waiting', 'idle']);
+
+for (const type of ['subagent', 'subagent-group', 'subagent-prompt', 'subagent-result']) AGENT_LAYOUT_ROWS.add(type);
+
+// ---------------------------------------------------------------------------
+// One subagent
+// ---------------------------------------------------------------------------
+
+// Its description, else its type.
+function agentSubagentTitle(item) {
+  const input = agentInput(item);
+  const pick = [input.description, input.subagent_type].find((v) => typeof v === 'string' && v.trim());
+  return pick ? pick.trim() : 'Subagent';
+}
+
+// queued | running | waiting | idle | completed | failed | stopped. A
+// subagent with an open request in its thread is waiting on the operator.
+function agentSubagentStatus(item, request) {
+  const status = item && item.status;
+  if (request && AGENT_OPEN_ITEM.has(status)) return 'waiting';
+  switch (status) {
+    case 'pending': return 'queued';
+    case 'running': return 'running';
+    case 'waiting': return 'waiting';
+    case 'failed': return 'failed';
+    case 'cancelled': case 'interrupted': return 'stopped';
+    case 'completed': return item.is_error === true ? 'failed' : 'completed';
+    default: return 'idle';
+  }
+}
+
+function agentRequestIsQuestion(request) {
+  return !!request && (request.kind === 'user_input' || request.kind === 'mcp_elicitation');
+}
+
+// One line: what it is doing now (its newest item), what it asks, or how it
+// ended (the first line of its result).
+function agentSubagentDetail(item, status, kids, request) {
+  if (status === 'waiting' && request) {
+    if (agentRequestIsQuestion(request)) return 'Waiting for your answer';
+    return 'Waiting for your approval' + (request.tool_name ? ': ' + request.tool_name : '');
+  }
+  if (AGENT_SUBAGENT_OPEN.has(status)) {
+    for (let k = kids.length - 1; k >= 0; k--) {
+      const kid = kids[k];
+      if (kid.kind === 'tool_call') {
+        return agentLaunchesSubagent(kid) ? 'Running · ' + agentSubagentTitle(kid) : agentToolLabel(kid);
+      }
+      if (kid.kind === 'reasoning') return AGENT_OPEN_ITEM.has(kid.status) ? 'Thinking' : 'Thought';
+      if (kid.kind === 'assistant_message') return agentFirstLine(kid.text) || 'Writing';
+    }
+    if (status === 'queued') return 'Queued';
+    return agentFirstLine(agentInput(item).prompt) || 'Starting';
+  }
+  const result = agentFirstLine(item.output_text);
+  if (result) return result;
+  if (status === 'failed') return 'Failed';
+  if (status === 'stopped') return 'Stopped';
+  return 'Done';
+}
+
+// Running: `since` (its start), ticked by the view's shared timer. Settled:
+// `text`, how long it ran. Queued: neither.
+function agentSubagentElapsed(item, status) {
+  if (status === 'running' || status === 'waiting') return { since: item.started_at || null, text: '' };
+  if (AGENT_SUBAGENT_OPEN.has(status)) return { since: null, text: '' };
+  const start = agentTime(item.started_at);
+  const end = agentTime(item.completed_at);
+  return { since: null, text: start != null && end != null && end >= start ? agentFormatDuration(end - start) : '' };
+}
+
+// item id → item, for the items a build saw (cached per build).
+const agentSubagentIndexes = new WeakMap();
+function agentItemIndex(items) {
+  if (!items) return new Map();
+  let index = agentSubagentIndexes.get(items);
+  if (!index) {
+    index = new Map();
+    for (const i of items) if (i && i.item_id) index.set(i.item_id, i);
+    agentSubagentIndexes.set(items, index);
+  }
+  return index;
+}
+
+// subagent item id → the open request raised in its thread (or a thread
+// under it). A request names its tool call; the call's parent chain names
+// the subagents. Approvals ahead of questions, as crowd orders them.
+const agentSubagentRequestMaps = new WeakMap();
+function agentRequestsBySubagent(requests, items) {
+  if (!requests || !requests.length) return new Map();
+  let map = agentSubagentRequestMaps.get(requests);
+  if (map) return map;
+  map = new Map();
+  const byId = agentItemIndex(items);
+  const ordered = requests.slice().sort((a, b) => agentRequestIsQuestion(a) - agentRequestIsQuestion(b));
+  for (const request of ordered) {
+    const item = request && byId.get(request.item_id);
+    let parent = item ? item.parent_item_id : null;
+    for (let depth = 0; parent && depth < 16; depth++) {
+      if (!map.has(parent)) map.set(parent, request);
+      const up = byId.get(parent);
+      parent = up ? up.parent_item_id : null;
+    }
+  }
+  agentSubagentRequestMaps.set(requests, map);
+  return map;
+}
+
+// The row for one launch. `ctx` is the timeline's: `children` (parent id →
+// its items), `requests` and `items`.
+function agentSubagentRow(item, ctx) {
+  const c = ctx || {};
+  const kids = (c.children && c.children.get(item.item_id)) || [];
+  const request = agentRequestsBySubagent(c.requests, c.items).get(item.item_id) || null;
+  const status = agentSubagentStatus(item, request);
+  const elapsed = agentSubagentElapsed(item, status);
+  return {
+    type: 'subagent', key: item.item_id, item, status,
+    title: agentSubagentTitle(item),
+    detail: agentSubagentDetail(item, status, kids, request),
+    since: elapsed.since, elapsed: elapsed.text,
+  };
+}
+
+// "2 running, 1 completed"
+function agentSubagentSummary(statuses) {
+  const counts = new Map();
+  for (const s of statuses) counts.set(s, (counts.get(s) || 0) + 1);
+  return AGENT_SUBAGENT_ORDER.filter((s) => counts.has(s))
+    .map((s) => counts.get(s) + ' ' + AGENT_SUBAGENT_LABEL[s].toLowerCase()).join(', ');
+}
+
+// Two or more adjacent launches. Its elapsed time runs from the first start
+// while any of them runs, else spans first start to last end.
+function agentSubagentGroupRow(items, ctx) {
+  const rows = items.map((i) => agentSubagentRow(i, ctx));
+  const statuses = rows.map((r) => r.status);
+  const starts = items.map((i) => agentTime(i.started_at)).filter((t) => t != null);
+  const ends = items.map((i) => agentTime(i.completed_at)).filter((t) => t != null);
+  const first = starts.length ? Math.min(...starts) : null;
+  const running = statuses.some((s) => s === 'running' || s === 'waiting');
+  let since = null;
+  let elapsed = '';
+  if (running) since = first != null ? new Date(first).toISOString() : null;
+  else if (first != null && ends.length && !statuses.some((s) => AGENT_SUBAGENT_OPEN.has(s))) {
+    elapsed = agentFormatDuration(Math.max(...ends) - first);
+  }
+  return {
+    type: 'subagent-group', key: 'subagents:' + items[0].item_id, items, statuses,
+    summary: agentSubagentSummary(statuses), since, elapsed, children: rows,
+  };
+}
+
+agentRowSigs.subagent = (row) => [agentStamp(row.item), row.status, row.detail, row.since, row.elapsed].join('|');
+agentRowSigs['subagent-group'] = (row) => [row.statuses.join(','), row.summary, row.since, row.elapsed].join('|');
+agentRowSigs['subagent-result'] = (row) => agentStamp(row.item) + '|' + agentMdGeneration;
+
+// ---------------------------------------------------------------------------
+// Renderers
+// ---------------------------------------------------------------------------
+
+function agentSubagentDot(status) {
+  const dot = el('span', 'agent-subagent-dot status-' + status);
+  dot.setAttribute('aria-hidden', 'true');
+  return dot;
+}
+
+// Elapsed time: a ticking `[data-since]` node while it runs (the view's
+// shared timer writes its text), else fixed text.
+function agentSubagentTime(since, text) {
+  const t = el('span', 'agent-subagent-time agent-timer', text || '');
+  if (since) {
+    t.dataset.since = since;
+    t.textContent = agentFormatDuration(Math.max(0, Date.now() - (agentTime(since) || Date.now())));
+  }
+  return t;
+}
+
+// The whole row is one button, "Open {title}", that opens the thread. A
+// redraw (its progress moved on) fills the same button, so keyboard focus
+// stays on it.
+agentRowRenderers.subagent = (row, ctx) => {
+  const held = ctx && ctx.previous;
+  let b = held && held.tagName === 'BUTTON' && held.classList.contains('agent-subagent') ? held : null;
+  if (!b) {
+    b = el('button');
+    b.type = 'button';
+    b.addEventListener('click', () => agentOpenThread(b.dataset.itemId));
+  }
+  b.className = 'agent-subagent status-' + row.status;
+  b.dataset.itemId = row.item.item_id;
+  b.setAttribute('aria-label', 'Open ' + row.title);
+  b.textContent = '';
+  const state = el('span', 'agent-subagent-state');
+  state.appendChild(agentSubagentDot(row.status));
+  state.appendChild(el('span', 'agent-subagent-label', AGENT_SUBAGENT_LABEL[row.status] || row.status));
+  b.appendChild(state);
+  const main = el('span', 'agent-subagent-main');
+  main.appendChild(el('span', 'agent-subagent-title', row.title));
+  if (row.detail) main.appendChild(el('span', 'agent-subagent-detail', row.detail));
+  b.appendChild(main);
+  if (row.since || row.elapsed) b.appendChild(agentSubagentTime(row.since, row.elapsed));
+  const chevron = el('span', 'agent-subagent-chevron', '›');
+  chevron.setAttribute('aria-hidden', 'true');
+  b.appendChild(chevron);
+  return b;
+};
+
+// The group's toggle is redrawn in place too; its rows draw into its body.
+agentRowRenderers['subagent-group'] = (row, ctx) => {
+  const held = ctx && ctx.previous;
+  let d = held && held.tagName === 'DETAILS' && held.__agentBody ? held : null;
+  let sum;
+  if (d) {
+    sum = d.firstChild;
+    sum.textContent = '';
+  } else {
+    d = agentDetails('agent-subagent-group', ctx);
+    sum = el('summary', 'agent-subagent-group-head');
+    d.appendChild(sum);
+    const body = el('div', 'agent-subagent-group-body');
+    d.appendChild(body);
+    d.__agentBody = body;
+  }
+  const dots = el('span', 'agent-subagent-dots');
+  dots.setAttribute('aria-hidden', 'true');
+  row.statuses.slice(0, 3).forEach((s) => dots.appendChild(agentSubagentDot(s)));
+  if (row.statuses.length > 3) dots.appendChild(el('span', 'agent-subagent-more', '+' + (row.statuses.length - 3)));
+  sum.appendChild(dots);
+  sum.appendChild(el('span', 'agent-subagent-group-count', row.statuses.length + ' subagents'));
+  sum.appendChild(el('span', 'agent-subagent-group-summary', row.summary));
+  if (row.since || row.elapsed) sum.appendChild(agentSubagentTime(row.since, row.elapsed));
+  return d;
+};
+
+// The top of a subagent's thread: what the main agent asked it.
+agentRowRenderers['subagent-prompt'] = (row) => {
+  const input = agentInput(row.item);
+  const node = el('div', 'agent-subagent-prompt');
+  const head = el('div', 'agent-subagent-prompt-head', 'Prompt');
+  if (typeof input.subagent_type === 'string' && input.subagent_type) {
+    head.appendChild(el('span', 'agent-chip', input.subagent_type));
+  }
+  node.appendChild(head);
+  const text = typeof input.prompt === 'string' ? input.prompt : '';
+  node.appendChild(el('div', 'agent-subagent-prompt-text', text || agentSubagentTitle(row.item)));
+  return node;
+};
+
+// A settled subagent whose thread holds no reply of its own: its result.
+agentRowRenderers['subagent-result'] = (row) => {
+  const node = el('div', 'agent-msg agent-assistant agent-subagent-result');
+  const body = el('div', 'agent-msg-body agent-md');
+  agentRenderMarkdown(body, row.item.output_text || '', false);
+  node.appendChild(body);
+  return node;
+};
+
+// ---------------------------------------------------------------------------
+// A subagent's thread
+// ---------------------------------------------------------------------------
+
+// The thread's rows: its prompt, then its own items laid out as the main
+// thread's are, with the subagent standing in for the turn (its start, end
+// and status), then its result when no reply of its own carries it.
+function agentThreadRows(model) {
+  const all = model.entries || [];
+  const task = agentItemIndex(all).get(model.thread);
+  if (!task) return [];
+  const request = agentRequestsBySubagent(model.requests, all).get(task.item_id) || null;
+  const status = agentSubagentStatus(task, request);
+  const open = AGENT_SUBAGENT_OPEN.has(status);
+  const start = agentTime(task.started_at);
+  const end = agentTime(task.completed_at);
+  const turn = {
+    status: open ? 'running' : status === 'failed' ? 'failed' : status === 'stopped' ? 'interrupted' : 'completed',
+    started_at: task.started_at || null,
+    ended_at: open ? null : task.completed_at || null,
+    duration_ms: !open && start != null && end != null && end >= start ? end - start : null,
+    failure: status === 'failed'
+      ? { message: agentFirstLine(task.output_text) || 'the subagent ended in an error' } : null,
+  };
+  const own = all.filter((e) => e.parent_item_id === task.item_id);
+  const turns = new Map();
+  for (const e of own) if (e.turn_id && !turns.has(e.turn_id)) turns.set(e.turn_id, turn);
+  const rows = agentBuildTimeline(Object.assign({}, model, {
+    turns, doingNow: null,
+    workingSince: open && status !== 'queued' ? task.started_at || null : null,
+    approvalPending: !!request,
+  }));
+  rows.unshift({ type: 'subagent-prompt', key: 'subagent-prompt', item: task });
+  if (!open && task.output_text && !own.some((e) => e.kind === 'assistant_message')) {
+    rows.push({ type: 'subagent-result', key: 'subagent-result', item: task });
+  }
+  return rows;
+}
+
+// The subagents a thread sits under, outermost first.
+function agentThreadChain(view, threadId) {
+  const chain = [];
+  let id = threadId;
+  for (let depth = 0; id && depth < 16; depth++) {
+    const item = view.items.get(id);
+    if (!item) break;
+    chain.unshift(item);
+    id = item.parent_item_id || null;
+  }
+  return chain;
+}
+
+// The bar above a subagent's thread (Back, the breadcrumb, its status and
+// time) and the note where the composer would be. `view` null clears both.
+function renderAgentThreadChrome(view) {
+  const root = document.getElementById('agent-view');
+  const bar = document.getElementById('agent-thread-bar');
+  const note = document.getElementById('agent-thread-note');
+  const thread = view && view.thread;
+  if (root) root.classList.toggle('thread-open', !!thread);
+  if (!thread) {
+    if (bar) { bar.hidden = true; bar.textContent = ''; bar.__sig = null; }
+    if (note) { note.hidden = true; note.textContent = ''; note.__sig = null; }
+    return;
+  }
+  const s = sessions.find((x) => x.id === view.sessionId) || {};
+  // Until the stream syncs, the thread's subagent may not be known yet: the
+  // bar still names the session and goes back to it.
+  const chain = agentThreadChain(view, thread);
+  const task = chain[chain.length - 1] || null;
+  const requests = [...view.requests.values()];
+  const items = [...view.items.values()];
+  const request = task ? agentRequestsBySubagent(requests, items).get(task.item_id) || null : null;
+  const status = task ? agentSubagentStatus(task, request) : null;
+  const elapsed = task ? agentSubagentElapsed(task, status) : { since: null, text: '' };
+  const sessionName = s.name || 'Session';
+  const title = task ? agentSubagentTitle(task) : 'Subagent';
+
+  if (bar) {
+    const sig = JSON.stringify([sessionName, chain.map((i) => [i.item_id, agentSubagentTitle(i)]), status, elapsed]);
+    if (bar.__sig !== sig) {
+      bar.__sig = sig;
+      bar.textContent = '';
+      bar.hidden = false;
+      const up = chain.length > 1 ? chain[chain.length - 2] : null;
+      const back = el('button', 'agent-thread-back', '‹ Back');
+      back.type = 'button';
+      back.setAttribute('aria-label', 'Back to ' + (up ? agentSubagentTitle(up) : sessionName));
+      back.onclick = () => agentGoToThread(up ? up.item_id : null);
+      bar.appendChild(back);
+      const crumbs = el('nav', 'agent-thread-crumbs');
+      crumbs.setAttribute('aria-label', 'Thread');
+      const link = (text, id) => {
+        const a = el('button', 'agent-thread-crumb', text);
+        a.type = 'button';
+        a.onclick = () => agentGoToThread(id);
+        return a;
+      };
+      crumbs.appendChild(link(sessionName, null));
+      chain.slice(0, -1).forEach((i) => {
+        crumbs.appendChild(el('span', 'agent-thread-sep', '›'));
+        crumbs.appendChild(link(agentSubagentTitle(i), i.item_id));
+      });
+      crumbs.appendChild(el('span', 'agent-thread-sep', '›'));
+      const here = el('span', 'agent-thread-title', title);
+      here.setAttribute('aria-current', 'page');
+      crumbs.appendChild(here);
+      bar.appendChild(crumbs);
+      if (status) {
+        const state = el('span', 'agent-thread-state status-' + status);
+        state.appendChild(agentSubagentDot(status));
+        state.appendChild(el('span', 'agent-subagent-label', AGENT_SUBAGENT_LABEL[status] || status));
+        if (elapsed.since || elapsed.text) state.appendChild(agentSubagentTime(elapsed.since, elapsed.text));
+        bar.appendChild(state);
+      }
+      agentTickNow();
+    }
+  }
+
+  if (note) {
+    // A request card this thread draws itself (if a renderer ever puts one
+    // here) needs no pointer elsewhere.
+    const here = request && document.querySelector('#agent-log [data-request-id="'
+      + (window.CSS && CSS.escape ? CSS.escape(request.request_id) : request.request_id) + '"]');
+    const show = request && !here ? request : null;
+    const sig = show ? show.request_id + '|' + show.kind : '';
+    if (note.__sig !== sig) {
+      note.__sig = sig;
+      note.textContent = '';
+      note.hidden = !show;
+      if (show) {
+        const question = agentRequestIsQuestion(show);
+        note.appendChild(el('span', 'agent-thread-note-text',
+          question ? 'Waiting for your answer in the main thread' : 'Waiting for your approval in the main thread'));
+        const open = el('button', 'agent-thread-note-open', question ? 'Open question' : 'Open approval');
+        open.type = 'button';
+        // The card in the main thread, else the row of the subagent that
+        // leads there.
+        const focus = { requestId: show.request_id, itemId: chain[0].item_id };
+        open.onclick = () => agentGoToThread(null, focus);
+        note.appendChild(open);
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The status line and requests
+// ---------------------------------------------------------------------------
+
+// The status line while subagents run, or null to show crowd's `doing_now`:
+// { text, since }. A pending request keeps crowd's line, which names it.
+function agentSubagentStatusLine(view, s) {
+  if (!view || !s || s.pending_request) return null;
+  const open = view.order.map((id) => view.items.get(id))
+    .filter((i) => agentLaunchesSubagent(i) && (i.status === 'running' || i.status === 'waiting'));
+  let n = Number(s.running_subagents) || 0;
+  // crowd counts the active turn's subagents. Once the main reply has ended
+  // the turn, the ones still running in the background are counted here.
+  if (!n && !s.doing_now) n = open.length;
+  if (!n) return null;
+  const waiting = open.length > 0 && open.every((i) => i.status === 'waiting');
+  const starts = open.map((i) => agentTime(i.started_at)).filter((t) => t != null);
+  const since = starts.length ? new Date(Math.min(...starts)).toISOString() : null;
+  if (n === 1) {
+    const one = open.find((i) => !i.parent_item_id) || open[0];
+    if (!one) return { text: waiting ? 'Waiting on a subagent' : 'Running a subagent', since };
+    return { text: (one.status === 'waiting' ? 'Waiting' : 'Running') + ' · ' + agentSubagentTitle(one), since };
+  }
+  return { text: (waiting ? 'Waiting on ' : 'Running ') + n + ' subagents', since };
+}
+
+// The subagent a request was raised in, or null for the main thread's own:
+// { item_id, title }.
+function agentRequestSubagent(request) {
+  const view = agentView;
+  if (!view || !request) return null;
+  const item = view.items.get(request.item_id);
+  const parent = item && item.parent_item_id ? view.items.get(item.parent_item_id) : null;
+  return agentLaunchesSubagent(parent) ? { item_id: parent.item_id, title: agentSubagentTitle(parent) } : null;
+}
+
+// A request card's "from {title}" line, or null for the main thread's own.
+function agentRequestFromLine(request) {
+  const sub = agentRequestSubagent(request);
+  return sub ? 'from ' + sub.title : null;
+}
