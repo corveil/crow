@@ -156,13 +156,15 @@ public struct AgentsSet: ParsableCommand {
 
         --sdk-runtime true|false is the global SDK runtime opt-in (experimental, \
         off by default). --work-runtime terminal|sdk is the runtime new coding \
-        sessions get while it is on, --job-runtime terminal|sdk the runtime \
-        of scheduled job runs whose job doesn't pick one (`crow job edit \
+        sessions get while it is on, --review-runtime terminal|sdk the runtime \
+        new PR reviews get (a review on the SDK loads none of the pull request's \
+        own .claude/ config), --job-runtime terminal|sdk the runtime of \
+        scheduled job runs whose job doesn't pick one (`crow job edit \
         --runtime`), and --manager-runtime terminal|sdk the one new Managers \
         (the primary Manager, when it is first created, included) get. Coding \
-        sessions, scheduled jobs and Managers can run on the SDK in this \
-        release, with Claude Code only; a Manager on another agent stays in a \
-        terminal. --sdk-continue-after-restart true|false decides whether, \
+        sessions, reviews, scheduled jobs and Managers can run on the SDK in \
+        this release, with Claude Code only; a Manager on another agent stays \
+        in a terminal. --sdk-continue-after-restart true|false decides whether, \
         after an SDK session's runner exits mid-turn and Crow resumes the \
         conversation, Crow asks the agent to continue the cut turn (on by \
         default; at most 3 times in 5 minutes). Off, the session waits for your \
@@ -206,6 +208,11 @@ public struct AgentsSet: ParsableCommand {
         name: .customLong("work-runtime"),
         help: "Runtime for new coding sessions while the SDK runtime flag is on")
     var workRuntime: AgentRuntime?
+
+    @Option(
+        name: .customLong("review-runtime"),
+        help: "Runtime for new PR reviews while the SDK runtime flag is on")
+    var reviewRuntime: AgentRuntime?
 
     @Option(
         name: .customLong("job-runtime"),
@@ -258,12 +265,14 @@ public struct AgentsSet: ParsableCommand {
                         .joined(separator: ", ") + ".")
         }
         guard defaultAgent != nil || !overrides.isEmpty || !clear.isEmpty
-            || sdkRuntime != nil || workRuntime != nil || jobRuntime != nil || managerRuntime != nil
+            || sdkRuntime != nil || workRuntime != nil || reviewRuntime != nil || jobRuntime != nil
+            || managerRuntime != nil
             || sdkContinueAfterRestart != nil
         else {
             throw ValidationError(
                 "Nothing to set — provide --default, one of --work/--review/--job/--manager, "
-                    + "--clear <role>, --sdk-runtime, --work-runtime, --job-runtime, --manager-runtime or "
+                    + "--clear <role>, --sdk-runtime, --work-runtime, --review-runtime, --job-runtime, "
+                    + "--manager-runtime or "
                     + "--sdk-continue-after-restart.")
         }
         // A blank kind would reach the daemon as "" and come back as "'' is not an
@@ -302,6 +311,7 @@ public struct AgentsSet: ParsableCommand {
         if let sdkRuntime { params["sdk_runtime_enabled"] = .bool(sdkRuntime) }
         var runtimeByKind: [String: JSONValue] = [:]
         if let workRuntime { runtimeByKind[SessionKind.work.rawValue] = .string(workRuntime.rawValue) }
+        if let reviewRuntime { runtimeByKind[SessionKind.review.rawValue] = .string(reviewRuntime.rawValue) }
         if let jobRuntime { runtimeByKind[SessionKind.job.rawValue] = .string(jobRuntime.rawValue) }
         if let managerRuntime { runtimeByKind[SessionKind.manager.rawValue] = .string(managerRuntime.rawValue) }
         if !runtimeByKind.isEmpty { params["sdk_runtime_by_kind"] = .object(runtimeByKind) }

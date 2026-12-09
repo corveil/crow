@@ -342,7 +342,8 @@ public enum ParityLedger {
         .write("refresh-tickets", cli: "refresh-tickets"),
         // MCP `start_work`, `start_review` and `create_manager` (CROW-1563):
         // `sessions:spawn`, with the ADR 0019 CROW-1561 guards (`mcp_origin`).
-        // The batch variants stay unexported.
+        // The batch variants stay unexported. `start-review` takes a `runtime`
+        // (crow#1635): `crow start-review --runtime`, MCP `runtime`.
         .write("work-on-issue", cli: "work-on-issue", mcp: .write(scope: .sessionsSpawn)),
         .write("batch-work-on-issues", cli: "batch-work-on-issues"),
         .write("start-review", cli: "start-review", mcp: .write(scope: .sessionsSpawn)),
@@ -1032,8 +1033,9 @@ public enum ParityLedger {
         .field("defaultAgentKind", read: "agents list", write: "agents set"),
         .field("agentsByKind", read: "agents list", write: "agents set"),
         // The SDK runtime flag (#1614): `agents list` prints the `sdk_runtime`
-        // block; `agents set --sdk-runtime` / `--work-runtime` / `--job-runtime`
-        // / `--manager-runtime` (crow#1634) write it.
+        // block; `agents set --sdk-runtime` / `--work-runtime` /
+        // `--review-runtime` (crow#1635) / `--job-runtime` /
+        // `--manager-runtime` (crow#1634) write it.
         .field("sdkRuntime.enabled", read: "agents list", write: "agents set"),
         .field("sdkRuntime.byKind", read: "agents list", write: "agents set"),
         // Restart recovery (#1625): `agents set --sdk-continue-after-restart`.

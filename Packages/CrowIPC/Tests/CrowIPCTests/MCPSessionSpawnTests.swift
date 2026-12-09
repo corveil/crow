@@ -244,6 +244,18 @@ struct MCPSessionSpawnTests {
         #expect(params["url"] == .string("https://github.com/corveil/crow/pull/1570"))
         #expect(try MCPWriteOrigin.from(params: params)?.tool == "start_review")
         #expect(result.objectValue?["session_id"] != nil)
+
+        // crow#1635: `runtime` passes through as given; omitted, nothing is
+        // sent and crowd uses the review default.
+        for runtime in ["terminal", "sdk"] {
+            let withRuntime = SpawnInvokeRecorder(reply: [:])
+            _ = try await MCPToolCatalog.startReview.run([
+                "url": .string("https://github.com/corveil/crow/pull/1570"), "runtime": .string(runtime),
+            ], withRuntime.invoke, caller: Self.caller)
+            #expect(withRuntime.calls.first?.1["runtime"] == .string(runtime))
+        }
+        let schema = MCPToolCatalog.startReview.inputSchema.objectValue?["properties"]?.objectValue
+        #expect(schema?["runtime"]?.objectValue?["enum"] == .array([.string("terminal"), .string("sdk")]))
     }
 
     @Test("start_work and start_review refuse bad input before reaching crowd")
@@ -262,6 +274,8 @@ struct MCPSessionSpawnTests {
         let review: [[String: JSONValue]] = [
             [:], ["url": .string("https://github.com/corveil/crow/issues/1")],
             ["url": .string("https://evil@github.com/corveil/crow/pull/1")],
+            ["url": .string("https://github.com/corveil/crow/pull/1"), "runtime": .string("tmux")],
+            ["url": .string("https://github.com/corveil/crow/pull/1"), "runtime": .bool(true)],
         ]
         for arguments in review {
             let recorder = SpawnInvokeRecorder(reply: [:])

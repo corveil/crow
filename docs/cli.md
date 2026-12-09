@@ -375,12 +375,12 @@ crowd checks at startup and when config.json changes, and answers from that cach
 Change the default agent, a per-role override, or the SDK runtime flag.
 
 ```
-crow agents set [--default <default>] [--work <work>] [--review <review>] [--job <job>] [--manager <manager>] [--clear <clear> ...] [--sdk-runtime <sdk-runtime>] [--work-runtime <work-runtime>] [--job-runtime <job-runtime>] [--manager-runtime <manager-runtime>] [--sdk-continue-after-restart <sdk-continue-after-restart>]
+crow agents set [--default <default>] [--work <work>] [--review <review>] [--job <job>] [--manager <manager>] [--clear <clear> ...] [--sdk-runtime <sdk-runtime>] [--work-runtime <work-runtime>] [--review-runtime <review-runtime>] [--job-runtime <job-runtime>] [--manager-runtime <manager-runtime>] [--sdk-continue-after-restart <sdk-continue-after-restart>]
 ```
 
 Only the flags you pass change; at least one is required.
 
---sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on, --job-runtime terminal|sdk the runtime of scheduled job runs whose job doesn't pick one (`crow job edit --runtime`), and --manager-runtime terminal|sdk the one new Managers (the primary Manager, when it is first created, included) get. Coding sessions, scheduled jobs and Managers can run on the SDK in this release, with Claude Code only; a Manager on another agent stays in a terminal. --sdk-continue-after-restart true|false decides whether, after an SDK session's runner exits mid-turn and Crow resumes the conversation, Crow asks the agent to continue the cut turn (on by default; at most 3 times in 5 minutes). Off, the session waits for your next message.
+--sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on, --review-runtime terminal|sdk the runtime new PR reviews get (a review on the SDK loads none of the pull request's own .claude/ config), --job-runtime terminal|sdk the runtime of scheduled job runs whose job doesn't pick one (`crow job edit --runtime`), and --manager-runtime terminal|sdk the one new Managers (the primary Manager, when it is first created, included) get. Coding sessions, reviews, scheduled jobs and Managers can run on the SDK in this release, with Claude Code only; a Manager on another agent stays in a terminal. --sdk-continue-after-restart true|false decides whether, after an SDK session's runner exits mid-turn and Crow resumes the conversation, Crow asks the agent to continue the cut turn (on by default; at most 3 times in 5 minutes). Off, the session waits for your next message.
 
 --clear <role> removes that role's override so the role falls back to the default; repeat the flag per role. Setting and clearing the same role in one call is rejected.
 
@@ -396,6 +396,7 @@ An agent kind that is not currently available is rejected and nothing is written
 | `--clear` | `<clear>` _(repeatable)_ | no | Role whose override to remove, falling back to the default (repeatable). Values: `work`, `review`, `job`, `manager`. |
 | `--sdk-runtime` | `<sdk-runtime>` | no | Turn the experimental SDK runtime flag on or off (true\|false) |
 | `--work-runtime` | `<work-runtime>` | no | Runtime for new coding sessions while the SDK runtime flag is on. Values: `terminal`, `sdk`. |
+| `--review-runtime` | `<review-runtime>` | no | Runtime for new PR reviews while the SDK runtime flag is on. Values: `terminal`, `sdk`. |
 | `--job-runtime` | `<job-runtime>` | no | Runtime for scheduled job runs while the SDK runtime flag is on (a job's --runtime overrides it). Values: `terminal`, `sdk`. |
 | `--manager-runtime` | `<manager-runtime>` | no | Runtime for new Managers while the SDK runtime flag is on. Values: `terminal`, `sdk`. |
 | `--sdk-continue-after-restart` | `<sdk-continue-after-restart>` | no | Continue an SDK session's turn after its runner exits mid-turn (true\|false) |
@@ -2784,12 +2785,15 @@ For a session created with `crow new-session --runtime sdk` (or with the SDK run
 Start a review session for a pull request.
 
 ```
-crow start-review --url <url>
+crow start-review --url <url> [--runtime <runtime>]
 ```
+
+--runtime picks where the review agent runs: terminal (a tmux pane) or sdk (Crow's SDK runtime, whose agent loads none of the pull request's own .claude/ config, CLAUDE.md or .mcp.json). Without it, the review gets the runtime set for reviews (crow agents set --review-runtime). sdk needs the SDK runtime on (crow agents set --sdk-runtime true) and Claude Code as the review agent; otherwise it is refused and nothing is cloned.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--url` | `<url>` | yes | Pull request URL |
+| `--runtime` | `<runtime>` | no | How the review agent runs: terminal or sdk. Defaults to the runtime set for reviews. |
 
 ---
 

@@ -342,13 +342,14 @@ import CrowPersistence
 
         let cases: [(String, [String: JSONValue])] = [
             ("string enabled", ["sdk_runtime_enabled": .string("maybe")]),
-            ("review", ["sdk_runtime_by_kind": .object(["review": .string("sdk")])]),
             ("unknown job runtime", ["sdk_runtime_by_kind": .object(["job": .string("rocket")])]),
+            ("unknown review runtime", ["sdk_runtime_by_kind": .object(["review": .string("rocket")])]),
             ("unknown manager runtime", ["sdk_runtime_by_kind": .object(["manager": .string("rocket")])]),
+            ("unknown role", ["sdk_runtime_by_kind": .object(["deploy": .string("terminal")])]),
             ("unknown runtime", ["sdk_runtime_by_kind": .object(["work": .string("rocket")])]),
             ("valid flag plus a rejected kind", [
                 "sdk_runtime_enabled": .bool(true),
-                "sdk_runtime_by_kind": .object(["review": .string("sdk")]),
+                "sdk_runtime_by_kind": .object(["deploy": .string("sdk")]),
             ]),
         ]
         for (label, params) in cases {
@@ -360,10 +361,9 @@ import CrowPersistence
             #expect(mtimeAfter == mtime, "\(label) must not touch mtime")
         }
 
-        let review = await call(
-            "agents-set", ["sdk_runtime_by_kind": .object(["review": .string("sdk")])], devRoot: devRoot)
-        #expect(review.error?.message.contains(
-            "SDK runtime supports work sessions, scheduled jobs and Managers only in this release") == true)
+        let unknown = await call(
+            "agents-set", ["sdk_runtime_by_kind": .object(["deploy": .string("sdk")])], devRoot: devRoot)
+        #expect(unknown.error?.message.contains("'deploy' is not a session role") == true)
     }
 
     /// `job` is a role the SDK runtime takes (crow#1633): `--job-runtime`

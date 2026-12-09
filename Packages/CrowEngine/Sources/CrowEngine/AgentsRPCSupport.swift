@@ -268,7 +268,8 @@ public enum AgentsRPC {
     /// - Returns: empty when the key is absent or null ("leave unchanged").
     /// - Throws: `RPCError.invalidParams` for a non-object, an unknown role, a
     ///   value that isn't `terminal` or `sdk`, or a role outside
-    ///   `SDKRuntimeSettings.supportedKinds` (`work`, `job` and `manager` in this release).
+    ///   `SDKRuntimeSettings.supportedKinds` (`work`, `review`, `job` and
+    ///   `manager` in this release).
     ///   Strict where the config decoder is tolerant: a hand edit is dropped
     ///   quietly on load, but a caller asking for something must be told no.
     public static func decodeSDKRuntimeByKind(
@@ -380,8 +381,8 @@ public enum AgentsRPC {
 
         // Same shape as the agent block: what is stored, then what a new session
         // of each kind would get. `effective` goes through
-        // `SDKRuntimeSettings.runtime(for:)`, so a hand-edited `review: sdk`
-        // shows in `by_kind` but resolves to `terminal` until review is supported.
+        // `SDKRuntimeSettings.runtime(for:)`: `terminal` for every kind while the
+        // flag is off, and for a kind `by_kind` doesn't name.
         var runtimeByKind: [String: JSONValue] = [:]
         for (role, runtime) in config.sdkRuntime.byKind { runtimeByKind[role] = .string(runtime.rawValue) }
         var runtimeEffective: [String: JSONValue] = [:]

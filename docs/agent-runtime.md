@@ -1,6 +1,6 @@
 # The SDK runtime
 
-A Claude Code work session, a scheduled job's run, or a Manager can run its agent on Crow's **SDK runtime** instead of in a tmux terminal. Crow drives your own installed Claude Code through the Claude Agent SDK, in a runner process that outlives `crowd`, and shows the session in its own view: a live timeline, approvals and questions you answer with buttons, Stop that works, and a status you can trust. The terminal runtime stays the default, and nothing about it changes.
+A Claude Code work session, PR review, a scheduled job's run, or a Manager can run its agent on Crow's **SDK runtime** instead of in a tmux terminal. Crow drives your own installed Claude Code through the Claude Agent SDK, in a runner process that outlives `crowd`, and shows the session in its own view: a live timeline, approvals and questions you answer with buttons, Stop that works, and a status you can trust. The terminal runtime stays the default, and nothing about it changes.
 
 The SDK runtime is **experimental and off by default**. You turn it on for this Crow, then each session runs on one runtime or the other, and you can move a session between them without losing its conversation. The design is [ADR 0035](adr/0035-sdk-runtime-for-claude-sessions.md).
 
@@ -9,6 +9,7 @@ The SDK runtime is **experimental and off by default**. You turn it on for this 
 - [Turn it on](#turn-it-on)
 - [Sign-in](#sign-in)
 - [Start a session](#start-a-session)
+- [Reviews](#reviews)
 - [The SDK view](#the-sdk-view)
 - [Drive it from the CLI](#drive-it-from-the-cli)
 - [Scheduled jobs](#scheduled-jobs)
@@ -22,7 +23,7 @@ The SDK runtime is **experimental and off by default**. You turn it on for this 
 
 ## What it is
 
-- **Claude Code only; work sessions, scheduled jobs and Managers.** This release runs Claude Code work sessions, [scheduled job runs](#scheduled-jobs) and [Managers](#managers). Reviews still run in a terminal, and so does every other agent.
+- **Claude Code only.** This release runs Claude Code work sessions, PR reviews ([Reviews](#reviews)), [scheduled job runs](#scheduled-jobs) and [Managers](#managers). Every other agent still runs in a terminal.
 - **No tmux window for the agent.** `crowd` starts one detached runner per SDK session (`node agent-runner.mjs`). The runner runs your `claude` through the Agent SDK and reports what happens as typed events. The session's Shell tabs are still tmux terminals.
 - **Events, not screen scraping.** `crowd` stores the runner's events in a SQLite event store and folds them into the session's state: its turns, its tool calls, the requests it waits on and its status. The web UI renders those events. Hooks still fire for SDK sessions, but they no longer decide the session's status.
 - **One conversation, one owner.** Claude Code's JSONL transcript stays the conversation's record, as it is for a terminal session. Only one runtime runs a conversation at a time, so two Claude Code processes never write one transcript.
@@ -44,20 +45,21 @@ crow agents runtime-status --refresh | jq '{ready, node: .node.version, claude: 
 
 ## Turn it on
 
-The flag has two layers: a global opt-in, then the runtime new work sessions (and [scheduled jobs](#scheduled-jobs) and [Managers](#managers)) get while it is on.
+The flag has two layers: a global opt-in, then the runtime new work sessions, new reviews (and [scheduled jobs](#scheduled-jobs) and [Managers](#managers)) get while it is on.
 
 ```bash
 crow agents set --sdk-runtime true --work-runtime sdk
+crow agents set --review-runtime sdk
 crow agents list | jq .agents.sdk_runtime
 ```
 
-Or in **Settings → General → Agent**: turn on **Run sessions on the Agent SDK (experimental)**, then set **New coding sessions run in** to **Agent SDK**.
+Or in **Settings → General → Agent**: turn on **Run sessions on the Agent SDK (experimental)**, then set **New coding sessions run in** and **New reviews run in** to **Agent SDK**.
 
-- With the opt-in on and the work runtime left at `terminal`, new sessions still start in a terminal, but you can start one on the SDK by asking for it, or switch an existing one.
-- With the opt-in off, every session runs in a terminal, whatever the work runtime says. See [Turn it all off](#turn-it-all-off).
+- With the opt-in on and a kind's runtime left at `terminal`, new sessions of that kind still start in a terminal, but you can start one on the SDK by asking for it, or switch an existing one.
+- With the opt-in off, every session runs in a terminal, whatever the per-kind runtimes say. See [Turn it all off](#turn-it-all-off).
 - A change applies within about two seconds. No restart.
 
-The keys are `sdkRuntime.enabled`, `sdkRuntime.byKind.work`, `sdkRuntime.byKind.job`, `sdkRuntime.byKind.manager` and `sdkRuntime.continueAfterRestart` in `{devRoot}/.claude/config.json` ([configuration](configuration.md#agent-selection)).
+The keys are `sdkRuntime.enabled`, `sdkRuntime.byKind.work`, `sdkRuntime.byKind.review`, `sdkRuntime.byKind.job`, `sdkRuntime.byKind.manager` and `sdkRuntime.continueAfterRestart` in `{devRoot}/.claude/config.json` ([configuration](configuration.md#agent-selection)).
 
 ## Sign-in
 
@@ -101,6 +103,58 @@ crow start-agent --session <uuid> --prompt-file brief.md
 - A work session starts in plan mode, or in auto mode when **Settings → Automation → Coder Views: launch new coder views in auto permission mode** is on: the same mode a terminal launch uses. You can change it per session ([pickers](#the-composer)).
 - Remote control and `--agent-binary` / `--claude-binary` overrides don't apply to SDK sessions.
 
+## Reviews
+
+A PR review by Claude Code can run on the SDK runtime. On the SDK, the review's agent **loads none of the pull request's own config**: hooks, an MCP server, a `CLAUDE.md`, subagents or slash commands committed to the PR can't reach the agent that reviews it.
+
+### Start one
+
+```bash
+crow start-review --url https://github.com/owner/repo/pull/7 --runtime sdk
+crow agents set --review-runtime sdk          # every new review, while the SDK runtime is on
+```
+
+- Without `--runtime`, a review gets **New reviews run in** (`sdkRuntime.byKind.review`). That covers the Reviews board's **Start Review**, `crow batch-start-review`, the MCP `start_review` tool and reviews Crow starts on its own (`crow:auto`, review requests). `start_review` takes a `runtime` argument too.
+- `--runtime sdk` is refused, with nothing cloned, while the SDK runtime is off or when the review agent (`crow agents set --review`) isn't Claude Code. With no `--runtime`, a review agent other than Claude Code runs in a terminal.
+- Crow clones and prepares the PR as for any review, then starts the runner in the clone and sends the review brief as the first message. If the runner doesn't start, the review starts in a terminal instead, and an **SDK Runtime Fell Back** notification says why.
+- The review shows in the sidebar, on the Reviews board (**Go to Session**) and on a phone like any SDK session, with the same status pill.
+
+### What loads, and what doesn't
+
+| | SDK review | Terminal review |
+|---|---|---|
+| Your own settings, `CLAUDE.md`, skills and plugins (`~/.claude/`) | Loaded | Loaded |
+| The clone's `.claude/settings.json` and `.claude/settings.local.json` | Not loaded | Removed from the clone, replaced by Crow's |
+| The clone's `.mcp.json` | Not loaded | Removed from the clone |
+| The clone's `CLAUDE.md`, `.claude/agents/`, `.claude/commands/` and `.claude/skills/` | Not loaded | Loaded |
+| Crow's hooks (status, activity) | Given to the runner by `crowd` | Written to the clone's `settings.local.json` |
+| Crow's allowlist and sandbox settings | Given to the runner by `crowd` | Written to the clone's `settings.json` |
+| The review skill | Sent inline, in the first message and again with every re-review; never read from the clone | `/crow-review-pr`, from the clone's skill copy |
+
+- The runner loads **user settings only** (Claude Code's `settingSources: ["user"]`). Crow's hooks and its bundled allowlist reach it as flag settings from `crowd`, never from a file in the clone, so a PR can't replace them. `crowd` won't start a review's runner without those sources.
+- **Behind an AI gateway**, the review gets the gateway through its runner's environment, since the clone's `settings.local.json` isn't loaded. Bash commands the agent runs don't inherit the headers. The key never goes into the runner's start options or its log.
+- The clone is still prepared for a terminal: the copy of the review skill and Crow's `settings.json` are written as for any review, so the review can move to a terminal later.
+- **A `crowd` restart during kickoff.** If `crowd` stops after the review is created but before its first message reaches the runner, the next `crowd` sends it once its runners are reattached. It renders the review's first message again from Crow's bundled skill and the workspace's review settings (never from a file in the clone) and sends it under the same message id, so the runner applies it once. If that send fails, the review starts in a terminal from its prompt file, as a failed kickoff does.
+
+### Permission mode
+
+A review starts in **Auto** when **Settings → Automation → Code Reviews: launch in auto permission mode** is on (the default), else in **Supervised** (`default`): the mode a terminal review gets. Crow never starts a review in `bypassPermissions`. You can change it per session ([pickers](#the-composer)).
+
+### Re-review and re-strip
+
+- A new round from the Reviews board's **Re-review** starts a new review session, on the review runtime, as for any review. A re-review prompt sent to an open SDK review arrives as a message, and it carries the review skill again, rendered as for the first message, since `/crow-review-pr` isn't loaded and a long conversation may have compacted the first message away. It never points the agent at the skill copy in the clone: the sync it asks for (`gh pr checkout`) can replace that file with the PR author's.
+- The brief still tells the agent to run `crow review restrip --session "$CROW_SESSION_ID"` right after `gh pr checkout`. On the SDK nothing in the clone is loaded either way; the re-strip keeps the clone ready for a terminal.
+
+### Move a review to a terminal
+
+```bash
+crow set-runtime --session <review-uuid> terminal
+```
+
+Before the terminal agent starts, Crow makes the clone safe for it: it runs the re-strip (`crow review restrip`'s, which never follows a symlinked `.claude`), writes Crow's `.claude/settings.json` again and writes Crow's hooks again. Then a terminal resumes the same conversation by its id. If the clone can't be made safe, the switch is refused with nothing changed and the review stays on the SDK. From then on it is a terminal review, with a terminal review's posture (the table above). `crow set-runtime --session <review-uuid> sdk` moves it back.
+
+Every other path that moves a review to the terminal runtime runs the same step first, even when it opens no terminal: turning the SDK runtime off, the crash-loop fallback, `crow handoff-agent`, and a completed or archived review. A later `crow relaunch-agent` starts Claude Code straight in the clone, so a review is never put on the terminal runtime without it. When the clone can't be made safe (the PR commits `.claude` as a symlink, say), the review stays on the SDK and you get an **SDK Runtime Fell Back** notification that says why. With the runtime turned off, Crow tries again whenever the runner's state changes or the config reloads. Fix the clone, or end the review.
+
 ## The SDK view
 
 Opening an SDK session shows the SDK view instead of a terminal or the Chat view, and its header has no Terminal | Chat toggle.
@@ -133,7 +187,7 @@ Opening an SDK session shows the SDK view instead of a terminal or the Chat view
 ### The sidebar and the header
 
 - **Status pill.** An SDK session's sidebar row shows one pill: **Pending approval**, **Awaiting input**, **Working** with the time since the run started, **Agent exited**, the usage-limit label or **Failed**, then **Completed** for a run that finished since you last opened the session. A bot badge counts running subagents.
-- **Runtime pill.** A work session's or Manager's header shows **Terminal** or **SDK**; click it to move the conversation to the other runtime. The session menu has the same as **Switch to SDK runtime** / **Switch to terminal runtime**. The pill shows while the SDK runtime is on, and always on a session already on the SDK, so you can bring it back.
+- **Runtime pill.** A work session's, review's or Manager's header shows **Terminal** or **SDK**; click it to move the conversation to the other runtime. The session menu has the same as **Switch to SDK runtime** / **Switch to terminal runtime**. The pill shows while the SDK runtime is on, and always on a session already on the SDK, so you can bring it back.
 
 ### On a phone
 
@@ -190,7 +244,8 @@ Or click the header's **Terminal** / **SDK** pill, or use **Switch to SDK runtim
 
 - **The conversation comes along.** Crow stops the agent on one runtime and resumes the same conversation by its id on the other. To the terminal, a managed terminal runs `claude --resume <id>` in the session's permission mode. To the SDK, Crow closes the agent's terminals (Shell tabs stay), waits for them to exit, then starts the runner.
 - **One agent at a time.** If the runner fails to start, the session stays on a terminal that resumes the conversation.
-- **Refused, with nothing changed,** for `sdk` while the SDK runtime is off, for a review or job session or an agent other than Claude Code, for a session with no conversation yet, and mid-turn without `--force`. Managers switch too: see [Managers](#managers).
+- **Refused, with nothing changed,** for `sdk` while the SDK runtime is off, for a job session or an agent other than Claude Code, for a session with no conversation yet, and mid-turn without `--force`. Managers switch too: see [Managers](#managers).
+- **A review** is made safe for the terminal before its agent starts there ([Move a review to a terminal](#move-a-review-to-a-terminal)).
 - A completed or archived session switches without opening a terminal. `crow` and the web wait up to 90 seconds for a switch.
 - While a session is on the SDK, `crow relaunch-agent` and `crow new-terminal --managed` are refused, so no terminal agent runs next to the runner. `crow handoff-agent` moves the session to the terminal first.
 
@@ -200,7 +255,7 @@ Or click the header's **Terminal** / **SDK** pill, or use **Switch to SDK runtim
 crow agents set --sdk-runtime false
 ```
 
-Or turn off **Run sessions on the Agent SDK** in Settings → General. `crowd` then moves every SDK session back to a terminal at its next idle moment (and at its next start), resuming each conversation. When it can't finish a move, it sends an **SDK Runtime Fell Back** notification naming the session. New sessions start in a terminal. Your `byKind` choice is kept for when you turn it back on.
+Or turn off **Run sessions on the Agent SDK** in Settings → General. `crowd` then moves every SDK session back to a terminal at its next idle moment (and at its next start), resuming each conversation. When it can't finish a move, it sends an **SDK Runtime Fell Back** notification naming the session. A review whose clone can't be made safe for a terminal agent stays on the SDK ([Move a review to a terminal](#move-a-review-to-a-terminal)). New sessions start in a terminal. Your `byKind` choice is kept for when you turn it back on.
 
 ## Managers
 
@@ -251,6 +306,9 @@ Or in **Settings → General → Agent**, set **New Managers run in** to **Agent
 | Bundle missing or the wrong protocol | `bundle.present: false`, or a `bundle.problem`: `crowd` and its runtime bundle come from different builds. Rebuild with `make daemon` (it needs `npm`), or reinstall the release. A runner left by an older `crowd` finishes its turn, then a new runner resumes the conversation. |
 | Signed out | `crow agents auth-status` shows `signed_in: false` for the session's account. Sign in from Settings → Integrations → Claude Code, or run `claude auth login` yourself. |
 | A runner that won't start, or keeps exiting | Read its log, `~/.local/share/crow/rt/<session-uuid>.log`: the runner's and Claude Code's own output. `crowd`'s log (`~/Library/Logs/crow/crowd.log` under autostart) has an `agent runner for <session-uuid> …` line for each start, reconnect and exit. |
+| A review stays on the SDK after you turn the runtime off, or after a crash loop: "Crow couldn't make this review's clone safe for a terminal agent…" | Something in the clone stops the re-strip, such as a `.claude` committed as a symlink. Crow won't start a terminal agent there. Remove the symlink with `rm` (it isn't followed), or end the review. |
+| A review won't start on the SDK: "Crow couldn't build this review's runner options…" | `crowd` had no user-only settings sources for the review's runner, so it refused to start one that could load the clone's config. Restart Crow; if it persists, run `crow set-runtime --session <review-uuid> terminal` and report it. |
+| A review won't start on the SDK: "The SDK runtime bundle is older than crowd…" | The runner didn't report applying the review's settings sources, so it could have loaded the clone's config; Crow stopped it. Rebuild with `make daemon`, or reinstall the release. |
 | The session fell back to the terminal | That was the crash-loop fallback. Fix what the runner log shows, then `crow set-runtime --session <uuid> sdk` moves it back, same conversation. |
 | "Agent not responding to Stop" | Use **Force stop**, or `crow interrupt --session <uuid> --force`. The session stays on the SDK, ready for your next message. |
 | A message is refused | The runner isn't attached yet (starting or reconnecting), or an approval or question is open: answer it first, or send with `--queue`. |
@@ -260,7 +318,7 @@ Or in **Settings → General → Agent**, set **New Managers run in** to **Agent
 
 - **Plan mode's own plan card, and checkpoints with rewind.** A session can plan, and its plan arrives as an approval (Keep planning or Approve), but there is no plan card that follows it, and no rewind.
 - **Other agents.** The SDK runtime runs Claude Code only. Other agents may join later through the same event contract.
-- **Reviews.** Work sessions, scheduled jobs and Managers only. Reviews come next, and this page will cover them.
+- **Reviews by other agents.** Only a Claude Code review runs on the SDK.
 - **Auto-compact.** Crow's opt-in compaction before the prompt cache expires ([context-compaction.md](context-compaction.md)) skips SDK sessions.
 
 ## Check it works
@@ -295,6 +353,10 @@ The checks a release review runs, in the [`/crow-release-review` test-step forma
   - needs: `human`
   - how: during a long turn, click **Stop**
   - expect: the turn ends as stopped within about 10 seconds, or **Force stop** appears and ends it
+- **An SDK review loads nothing from the PR**
+  - needs: `human`
+  - how: `crow agents set --sdk-runtime true`, then `crow start-review --url <pr-url> --runtime sdk` for a PR whose head has a `CLAUDE.md` and a `.claude/settings.json` hook
+  - expect: the review opens in the SDK view, posts its review, and the hook never runs; `crow set-runtime --session <review-uuid> terminal` then resumes it in a terminal
 - **Switch back, same conversation**
   - needs: `human`
   - how: click the header's **SDK** pill and confirm, then send `/status` in the terminal that opens

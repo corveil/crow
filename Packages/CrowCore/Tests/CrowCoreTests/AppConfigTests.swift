@@ -1623,8 +1623,8 @@ import Testing
 }
 
 /// Layer one gates layer two: while the flag is off every kind is a terminal,
-/// whatever `byKind` says, and only `work`, `job` (#1633) and `manager`
-/// (crow#1634) can resolve to the SDK in this release.
+/// whatever `byKind` says, and `work`, `review` (#1635), `job` (#1633) and
+/// `manager` (crow#1634) can resolve to the SDK in this release.
 @Test func sdkRuntimeResolvesPerKind() {
     var settings = SDKRuntimeSettings(
         enabled: false, byKind: ["work": .sdk, "review": .sdk, "job": .sdk, "manager": .sdk])
@@ -1632,15 +1632,16 @@ import Testing
 
     settings.enabled = true
     #expect(settings.runtime(for: .work) == .sdk)
+    #expect(settings.runtime(for: .review) == .sdk)
     #expect(settings.runtime(for: .job) == .sdk)
-    #expect(settings.runtime(for: .review) == .terminal, "review is not supported yet")
     #expect(settings.runtime(for: .manager) == .sdk)
 
     settings.byKind = [:]
     #expect(settings.runtime(for: .work) == .terminal, "an absent kind is a terminal")
+    #expect(settings.runtime(for: .review) == .terminal, "an absent kind is a terminal")
     #expect(settings.runtime(for: .job) == .terminal)
     #expect(settings.runtime(for: .manager) == .terminal)
-    #expect(SDKRuntimeSettings.supportedKinds == [.work, .job, .manager])
+    #expect(SDKRuntimeSettings.supportedKinds == [.work, .review, .job, .manager])
 }
 
 /// A new session's runtime (#1622): an explicit choice wins, an explicit `sdk`
@@ -1676,9 +1677,8 @@ import Testing
         try on.newSessionRuntime(requested: .sdk, kind: .work, agent: codex)
     }
     #expect(try on.newSessionRuntime(requested: .sdk, kind: .manager, agent: .claudeCode) == .sdk)
-    #expect(throws: SDKRuntimeSettings.Refusal.unsupportedKind(.review)) {
-        try on.newSessionRuntime(requested: .sdk, kind: .review, agent: .claudeCode)
-    }
+    // Reviews run on the SDK too (#1635).
+    #expect(try on.newSessionRuntime(requested: .sdk, kind: .review, agent: .claudeCode) == .sdk)
     // Explicit sdk doesn't need the per-kind default to be sdk.
     #expect(try SDKRuntimeSettings(enabled: true).newSessionRuntime(
         requested: .sdk, kind: .work, agent: .claudeCode) == .sdk)
@@ -1687,6 +1687,30 @@ import Testing
         == "The SDK runtime is off: crow agents set --sdk-runtime true")
     #expect(SDKRuntimeSettings.Refusal.unsupportedAgent(codex).localizedDescription
         .hasPrefix("The SDK runtime runs Claude Code only"))
+}
+
+/// A review's runtime (#1635) resolves like a work session's, from
+/// `byKind.review`: an explicit choice wins, an explicit `sdk` the review
+/// can't use is refused, and the default never fails a kickoff.
+@Test func sdkRuntimeResolvesAReviewsRuntime() throws {
+    let on = SDKRuntimeSettings(enabled: true, byKind: ["review": .sdk])
+    let workOnly = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
+    let off = SDKRuntimeSettings(enabled: false, byKind: ["review": .sdk])
+    let cursor = AgentKind(rawValue: "cursor")
+
+    #expect(try on.newSessionRuntime(requested: nil, kind: .review, agent: .claudeCode) == .sdk)
+    #expect(try workOnly.newSessionRuntime(requested: nil, kind: .review, agent: .claudeCode) == .terminal,
+            "the work default isn't the review default")
+    #expect(try off.newSessionRuntime(requested: nil, kind: .review, agent: .claudeCode) == .terminal)
+    #expect(try on.newSessionRuntime(requested: nil, kind: .review, agent: cursor) == .terminal)
+    #expect(try on.newSessionRuntime(requested: .terminal, kind: .review, agent: .claudeCode) == .terminal)
+    #expect(try workOnly.newSessionRuntime(requested: .sdk, kind: .review, agent: .claudeCode) == .sdk)
+    #expect(throws: SDKRuntimeSettings.Refusal.flagOff) {
+        try off.newSessionRuntime(requested: .sdk, kind: .review, agent: .claudeCode)
+    }
+    #expect(throws: SDKRuntimeSettings.Refusal.unsupportedAgent(cursor)) {
+        try on.newSessionRuntime(requested: .sdk, kind: .review, agent: cursor)
+    }
 }
 
 /// The SDK runtime flag is its own setting: turning it on leaves the Chat view

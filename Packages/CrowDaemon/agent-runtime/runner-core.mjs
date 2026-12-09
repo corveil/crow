@@ -12,7 +12,7 @@
 //   crowd → runner
 //     hello      {protocol, crowd_version, ack_through}   first, on every connection
 //     start      {command_id, options:{cwd, claude, resume?, permission_mode?, model?, effort?,
-//                 additional_directories?}}
+//                 setting_sources?, settings?, additional_directories?}}
 //     message    {command_id (a UUID), content:[blocks] | text, mode: start|steer|queue,
 //                 attachments?: [{path, name}]}
 //     respond    {command_id, request_id, decision: accept|accept_for_session|decline|cancel,
@@ -84,6 +84,11 @@ const MODE_LABELS = {
 
 const REMEMBERED_RESULTS = 500;
 
+/** The settings sources a work session's runner loads: Claude Code's defaults. */
+export const DEFAULT_SETTING_SOURCES = ['user', 'project', 'local'];
+/** The sources crowd may name. */
+export const SETTING_SOURCES = ['user', 'project', 'local'];
+
 /**
  * The SDK `query()` options for a runner's session. Unlike the chat spike's
  * `sidecarOptions`, Crow's hooks stay on (the runner is the session's only
@@ -93,18 +98,25 @@ const REMEMBERED_RESULTS = 500;
  * in the worktree, not this session's. `additionalDirectories` is what a
  * terminal launch passes as `--add-dir` (an extra Manager's development root):
  * only the folders crowd names, never a blanket list.
+ *
+ * `settingSources` and `settings` are crowd's, passed to the SDK unchanged.
+ * A review (crow#1635) sends `['user']` and a flag-settings object with
+ * Crow's hooks and allowlist, so nothing in its clone (the PR head) is
+ * loaded. A work session sends neither and loads all three sources.
  */
 export function runnerQueryOptions({
   cwd, claude, resume, permissionMode, model, effort, additionalDirectories, env, spawnClaudeCodeProcess,
+  settingSources, settings,
 }) {
   const childEnv = stripInheritedSession(env);
   const options = {
     cwd,
     env: childEnv,
     systemPrompt: { type: 'preset', preset: 'claude_code' },
-    settingSources: ['user', 'project', 'local'],
+    settingSources: settingSources || DEFAULT_SETTING_SOURCES,
     permissionMode: permissionMode || 'default',
   };
+  if (settings) options.settings = settings;
   if (claude) options.pathToClaudeCodeExecutable = claude;
   if (resume) options.resume = resume;
   if (model) options.model = model;
@@ -112,6 +124,15 @@ export function runnerQueryOptions({
   if (additionalDirectories && additionalDirectories.length) options.additionalDirectories = [...additionalDirectories];
   if (spawnClaudeCodeProcess) options.spawnClaudeCodeProcess = spawnClaudeCodeProcess;
   return options;
+}
+
+/** What is wrong with a `setting_sources` value, or null (absent is fine). */
+export function settingSourcesProblem(value) {
+  if (value == null) return null;
+  if (!Array.isArray(value) || !value.every((v) => SETTING_SOURCES.includes(v))) {
+    return 'options.setting_sources must be a list of ' + SETTING_SOURCES.join(', ');
+  }
+  return null;
 }
 
 /**
@@ -377,6 +398,11 @@ export function createRunner(deps) {
       return fail('unknown permission_mode ' + o.permission_mode);
     }
     if (o.effort != null && !EFFORT_LEVELS.includes(o.effort)) return fail('unknown effort ' + o.effort);
+    const sourcesProblem = settingSourcesProblem(o.setting_sources);
+    if (sourcesProblem) return fail(sourcesProblem);
+    if (o.settings != null && (typeof o.settings !== 'object' || Array.isArray(o.settings))) {
+      return fail('options.settings must be an object');
+    }
     const extra = o.additional_directories;
     if (extra != null && (!Array.isArray(extra) || !extra.every((d) => typeof d === 'string' && d))) {
       return fail('options.additional_directories must be a list of folders');
@@ -385,6 +411,8 @@ export function createRunner(deps) {
       cwd: o.cwd, claude: o.claude, resume: typeof o.resume === 'string' ? o.resume : null,
       permissionMode: o.permission_mode, model: typeof o.model === 'string' && o.model ? o.model : null,
       effort: o.effort || null, additionalDirectories: extra || null, env, spawnClaudeCodeProcess,
+      settingSources: o.setting_sources == null ? null : o.setting_sources,
+      settings: o.settings == null ? null : o.settings,
     });
     reportedMode = queryOptions.permissionMode;
     bridge = createBridge({
@@ -393,8 +421,12 @@ export function createRunner(deps) {
       onPermissionMode: () => reportMode(),
     });
     if (o.resume) sdkSessionId = o.resume;
-    log(`started in ${o.cwd} (${queryOptions.permissionMode}${o.resume ? ', resuming ' + o.resume : ''})`);
-    return ok();
+    // The sources only, never `settings`: it names the session's hooks.
+    const sources = o.setting_sources == null ? '' : ', settings from ' + (o.setting_sources.join(' ') || 'nowhere');
+    log(`started in ${o.cwd} (${queryOptions.permissionMode}${o.resume ? ', resuming ' + o.resume : ''}${sources})`);
+    // The sources the query loads, so crowd can tell a runner that applies a
+    // review's from an older one that would ignore them (crow#1635).
+    return ok({ setting_sources: queryOptions.settingSources });
   }
 
   /**

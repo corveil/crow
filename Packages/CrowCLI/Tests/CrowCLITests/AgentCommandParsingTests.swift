@@ -243,21 +243,37 @@ import CrowCore
     #expect(message.contains("terminal"))
 }
 
-/// All three per-kind runtimes ride one `sdk_runtime_by_kind` object.
-@Test func agentsSetSendsWorkJobAndManagerRuntimesTogether() throws {
-    let all = try AgentsSet.parse(["--work-runtime", "sdk", "--job-runtime", "terminal", "--manager-runtime", "sdk"])
-    #expect(all.sentParams() == [
-        "sdk_runtime_by_kind": .object([
-            "work": .string("sdk"), "job": .string("terminal"), "manager": .string("sdk"),
+/// `--review-runtime` (crow#1635) sets the runtime new reviews get, alone or
+/// with `--work-runtime` in one `sdk_runtime_by_kind` object.
+@Test func agentsSetParsesTheReviewRuntime() throws {
+    for runtime in AgentRuntime.allCases {
+        let cmd = try AgentsSet.parse(["--review-runtime", runtime.rawValue])
+        try cmd.validate()
+        #expect(cmd.reviewRuntime == runtime)
+        #expect(cmd.sentParams() == [
+            "sdk_runtime_by_kind": .object(["review": .string(runtime.rawValue)])
         ])
+    }
+    let both = try AgentsSet.parse(["--work-runtime", "terminal", "--review-runtime", "sdk"])
+    #expect(both.sentParams() == [
+        "sdk_runtime_by_kind": .object(["work": .string("terminal"), "review": .string("sdk")])
     ])
+    let message = setParseMessage(["--review-runtime", "rocket"])
+    #expect(message.contains("--review-runtime"))
+    #expect(message.contains("terminal"))
 }
 
-/// There is no `--review-runtime` in this release.
-@Test func agentsSetHasNoRuntimeFlagForOtherRoles() {
-    for flag in ["--review-runtime"] {
-        #expect(throws: (any Error).self, "\(flag)") { _ = try AgentsSet.parse([flag, "sdk"]) }
-    }
+/// Every per-kind runtime rides one `sdk_runtime_by_kind` object.
+@Test func agentsSetCombinesEveryRuntimeFlag() throws {
+    let all = try AgentsSet.parse([
+        "--work-runtime", "sdk", "--review-runtime", "sdk", "--job-runtime", "terminal", "--manager-runtime", "sdk",
+    ])
+    try all.validate()
+    #expect(all.sentParams() == [
+        "sdk_runtime_by_kind": .object([
+            "work": .string("sdk"), "review": .string("sdk"), "job": .string("terminal"), "manager": .string("sdk"),
+        ])
+    ])
 }
 
 /// What ArgumentParser prints for a parse or validation error.

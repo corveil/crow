@@ -179,6 +179,10 @@ func makeBoardHandlers(
                 throw DaemonRPCError.applicationError(
                     "Starting a review requires tmux on the daemon host")
             }
+            // `terminal` or `sdk` (crow#1635); absent takes
+            // `sdkRuntime.byKind.review`. An explicit `sdk` the review can't
+            // run on is refused before anything is cloned.
+            let runtime = try await reviewRuntimeParam(params, sessionService: sessionService, devRoot: devRoot)
             // MCP `start_review` (CROW-1563): only a tracked GitHub pull
             // request, by its canonical URL. See `EngineMCPGuard.startReview`.
             if let origin = try daemonMCPOrigin(params) {
@@ -187,7 +191,7 @@ func makeBoardHandlers(
                     origin: origin, params: params, config: config, limiter: .shared
                 ) { url in
                     let task = await reviewSerializer.enqueue(url: url) {
-                        await sessionService.createReviewSession(prURL: url, selectAfterCreate: false)
+                        await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, runtime: runtime)
                     }
                     return await task.value
                 }
@@ -196,7 +200,7 @@ func makeBoardHandlers(
                 throw DaemonRPCError.invalidParams("url required")
             }
             let task = await reviewSerializer.enqueue(url: url) {
-                await sessionService.createReviewSession(prURL: url, selectAfterCreate: false)
+                await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, runtime: runtime)
             }
             guard let id = await task.value else {
                 throw DaemonRPCError.applicationError("Could not start a review for \(url)")
@@ -238,9 +242,11 @@ func makeBoardHandlers(
             guard !valid.isEmpty else {
                 throw DaemonRPCError.invalidParams("urls must be well-formed http(s) URLs with no control characters")
             }
+            // One runtime for the batch (crow#1635), checked before any kickoff.
+            let runtime = try await reviewRuntimeParam(params, sessionService: sessionService, devRoot: devRoot)
             for url in valid {
                 _ = await reviewSerializer.enqueue(url: url) {
-                    await sessionService.createReviewSession(prURL: url, selectAfterCreate: false)
+                    await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, runtime: runtime)
                 }
             }
             return [
@@ -258,6 +264,32 @@ func makeBoardHandlers(
         },
     ]
     return handlers
+}
+
+/// The `runtime` param of `start-review` and `batch-start-review` (crow#1635):
+/// `terminal`, `sdk`, or absent (the review default, `sdkRuntime.byKind.review`,
+/// resolved at kickoff). An explicit `sdk` is checked now, against the flag and
+/// the review agent, so a refusal reaches the caller before anything is cloned.
+func reviewRuntimeParam(
+    _ params: [String: JSONValue], sessionService: SessionService, devRoot: String
+) async throws -> AgentRuntime? {
+    let requested: AgentRuntime
+    switch params["runtime"] {
+    case nil, .null?: return nil
+    case let value?:
+        guard let raw = value.stringValue, let runtime = AgentRuntime(rawValue: raw) else {
+            throw DaemonRPCError.invalidParams("runtime must be terminal or sdk")
+        }
+        requested = runtime
+    }
+    let settings = ConfigStore.loadConfig(devRoot: devRoot)?.sdkRuntime ?? SDKRuntimeSettings()
+    return try await MainActor.run {
+        do {
+            return try sessionService.reviewRuntime(requested: requested, settings: settings)
+        } catch {
+            throw DaemonRPCError.applicationError(error.localizedDescription)
+        }
+    }
 }
 
 /// A ticket's epic fields on the `list-tickets` payload (CROW-1609): its epic

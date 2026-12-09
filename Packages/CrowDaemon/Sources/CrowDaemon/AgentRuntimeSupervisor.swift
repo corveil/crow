@@ -68,6 +68,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// `AppConfig.sdkRuntime.enabled`.
         var flagEnabled: @Sendable () async -> Bool
         var coderViewAutoPermissionMode: @Sendable () async -> Bool
+        /// `AppState.reviewAutoPermissionMode`: a review's first mode (#1635).
+        var reviewAutoPermissionMode: @Sendable () async -> Bool = { true }
         /// `AppConfig.managerAutoPermissionMode` (ADR 0004): a Manager's first
         /// start runs in `auto` while it is on, else `default` (crow#1634).
         var managerAutoPermissionMode: @Sendable () async -> Bool = { true }
@@ -84,6 +86,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var additionalDirectories: @Sendable (UUID) async -> [String] = { _ in [] }
         /// The runner's environment (`AgentRuntimeEnvironment`).
         var environment: @Sendable (UUID) async -> [String: String]
+        /// Options the session's kind adds to `start`: a review's settings
+        /// sources and flag settings (`ReviewSDKLaunch`, #1635). Passed to
+        /// the runner as they are.
+        var startOptions: @Sendable (UUID) async -> [String: JSONValue] = { _ in [:] }
         /// Persist the SDK conversation id, as a SessionStart hook does.
         var recordConversationID: @Sendable (UUID, String) async -> Void
         var setPermissionMode: @Sendable (UUID, String) async -> Void
@@ -96,8 +102,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var turnCompleted: @Sendable (UUID, _ status: String) async -> Void = { _, _ in }
         /// Put the session back on the terminal runtime. Called once its
         /// runner has stopped: crowd opens a terminal that resumes the same
-        /// conversation (crow#1624).
-        var fallBackToTerminal: @Sendable (UUID) async -> Void
+        /// conversation (crow#1624). Returns why the session stayed on the
+        /// SDK runtime instead (a review whose clone can't be made safe for a
+        /// terminal agent, crow#1635), nil when it moved.
+        var fallBackToTerminal: @Sendable (UUID) async -> String?
         /// Push an `agentRuntimeFallback` notification.
         var notifyFallback: @Sendable (_ session: UUID, _ body: String) async -> Void
         /// A runner's visible state changed (its turn, open requests or
@@ -585,7 +593,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             throw AgentRuntimeError.refused(
                 "The SDK runtime runs Claude Code only; session \(session.name) uses \(session.agentKind.rawValue).")
         }
-        // Work sessions (#1622), scheduled job runs (#1633) and Managers (crow#1634).
+        // Work sessions (#1622), reviews (#1635), scheduled job runs (#1633)
+        // and Managers (crow#1634).
         guard SDKRuntimeSettings.supportedKinds.contains(session.kind) else {
             throw AgentRuntimeError.refused(
                 "SDK runtime supports \(SDKRuntimeSettings.supportedKindsDescription) only in this release.")
@@ -645,6 +654,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         } else {
             mode = AgentRuntimePermissionMode.initial(
                 for: session.kind, coderViewAutoPermissionMode: await sessions.coderViewAutoPermissionMode(),
+                reviewAutoPermissionMode: await sessions.reviewAutoPermissionMode(),
                 managerAutoPermissionMode: await sessions.managerAutoPermissionMode())
             await sessions.setPermissionMode(id, mode)
         }
@@ -734,8 +744,27 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
         let extra = await sessions.additionalDirectories(id)
         if !extra.isEmpty { options["additional_directories"] = .array(extra.map { .string($0) }) }
+        // A review's settings sources and flag settings (#1635). They never
+        // replace the fields above.
+        for (key, value) in await sessions.startOptions(id) where options[key] == nil { options[key] = value }
         do {
-            _ = try await command(id, "start", ["options": .object(options)], commandID: "start-\(record.runnerID)")
+            // A review's runner loads user settings only, always: without
+            // those sources from crowd nothing keeps the clone's config out,
+            // so the start goes no further.
+            if session.kind == .review, options["setting_sources"] != Self.reviewSettingSources {
+                throw AgentRuntimeError.refused(
+                    "Crow couldn't build this review's runner options, so it won't start a runner that could load "
+                        + "the pull request's own config.")
+            }
+            let reply = try await command(id, "start", ["options": .object(options)], commandID: "start-\(record.runnerID)")
+            // A runner that doesn't report the sources it applied is older
+            // than this crowd and would load the clone's config: never run a
+            // review on it.
+            if let sources = options["setting_sources"], reply["setting_sources"] != sources {
+                throw AgentRuntimeError.refused(
+                    "The SDK runtime bundle is older than crowd and can't keep a review's clone config out. "
+                        + "Rebuild it (make daemon) or reinstall Crow.")
+            }
         } catch {
             await stopRunner(slot, reason: "stopped")
             throw error
@@ -743,6 +772,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         if slot.state == .starting { setState(slot, .running) }
         return info(slot)
     }
+
+    /// The settings sources every review runner starts with (#1635).
+    static let reviewSettingSources = JSONValue.array(ReviewSDKLaunch.settingSources.map { .string($0) })
 
     /// Connect to a runner that was just spawned: it listens once Node is up.
     private func connectNew(_ slot: Slot, socket: String) async -> RunnerWelcome? {
@@ -1614,14 +1646,19 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     private func fallBack(_ id: UUID, why: String) async {
         let name = await sessions.session(id)?.name ?? id.uuidString
-        let text = "The SDK runtime failed \(timing.crashLimit) times in \(Int(timing.crashWindow / 60)) minutes, "
-            + "so Crow moved this session back to the terminal runtime, where it resumes the same conversation. "
-            + "Last failure: \(why)"
+        let failed = "The SDK runtime failed \(timing.crashLimit) times in \(Int(timing.crashWindow / 60)) minutes"
         log("agent runner for \(id.uuidString) (\(name)): falling back to the terminal runtime. \(why)")
         // The runner stops first, so the terminal that resumes the
         // conversation never runs beside it (crow#1624).
         if slots[id] != nil { try? await stop(session: id, reason: "stopped") }
-        await sessions.fallBackToTerminal(id)
+        let text: String
+        if let stayed = await sessions.fallBackToTerminal(id) {
+            log("agent runner for \(id.uuidString) (\(name)): stays on the SDK runtime, stopped. \(stayed)")
+            text = "\(failed). \(stayed) Last failure: \(why)"
+        } else {
+            text = "\(failed), so Crow moved this session back to the terminal runtime, where it resumes the same "
+                + "conversation. Last failure: \(why)"
+        }
         await storeCrowdEvent(id, .notice(AgentRuntimeNotice(level: .error, code: "runtime_fallback", text: text)))
         await sessions.notifyFallback(id, text)
     }

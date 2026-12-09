@@ -54,6 +54,10 @@ extension ReviewSessionController {
     /// loads the copied SKILL.md, which `prepareReviewClone` renders with the
     /// same instructions. One rendering, two delivery paths — the same split the
     /// verdict policy uses, so the two families cannot disagree.
+    ///
+    /// `inlineSkill` inlines the skill for Claude too: an SDK review's runner
+    /// (crow#1635) loads no project skills, so it can't resolve
+    /// `/crow-review-pr` from the clone.
     nonisolated static func buildReviewPrompt(
         prURL: String,
         prTitle: String,
@@ -61,8 +65,17 @@ extension ReviewSessionController {
         prNumber: Int,
         agentKind: AgentKind,
         skillBody: String? = nil,
-        reviewInstructions: String? = nil
+        reviewInstructions: String? = nil,
+        inlineSkill: Bool = false
     ) -> String {
+        if inlineSkill {
+            return cursorReviewPrompt(
+                skillBody: skillBody ?? Scaffolder.bundledReviewSkill(),
+                prURL: prURL,
+                agentKind: agentKind,
+                reviewInstructions: reviewInstructions
+            )
+        }
         switch agentKind {
         case .cursor, .openCode, .codex, .grok, .antigravity, .muse:
             // Cursor, OpenCode, Codex, Grok, Antigravity, and Muse all lack a Crow

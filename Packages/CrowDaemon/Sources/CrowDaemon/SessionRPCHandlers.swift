@@ -73,11 +73,16 @@ func makeSessionHandlers(
             // AppKit-locked and out of scope for M0.
             let kindStr = params["kind"]?.stringValue
             if requestedRuntime == .sdk, let kindStr, let kind = SessionKind(rawValue: kindStr), kind != .work {
-                // Managers do run on the SDK (crow#1634), but not from here.
+                // Managers (crow#1634) and reviews (crow#1635) do run on the
+                // SDK, but neither starts from here.
                 if kind == .manager {
                     throw DaemonRPCError.invalidParams(
                         "new-session creates work sessions only; start a Manager on the SDK runtime with "
                             + "crow create-manager --runtime sdk.")
+                }
+                if kind == .review {
+                    throw DaemonRPCError.invalidParams(
+                        "A review starts on the SDK runtime from its pull request: crow start-review --url <pr-url> --runtime sdk")
                 }
                 if !SDKRuntimeSettings.supportedKinds.contains(kind) {
                     throw DaemonRPCError.invalidParams(

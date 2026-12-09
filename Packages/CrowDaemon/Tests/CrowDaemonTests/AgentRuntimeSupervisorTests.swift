@@ -175,7 +175,13 @@ struct AgentRuntimeSupervisorTests {
             let id = frame["command_id"]?.stringValue
             if type == "start" { started = true }
             let failure = failing[type]
-            let answer = answers[type] ?? [:]
+            var answer = answers[type] ?? [:]
+            // As the real runner: `start` reports the settings sources it
+            // applied (crow#1635), unless a test scripted its answer.
+            if type == "start", answers["start"] == nil {
+                answer["setting_sources"] = frame["options"]?.objectValue?["setting_sources"]
+                    ?? .array([.string("user"), .string("project"), .string("local")])
+            }
             lock.unlock()
             if let id {
                 var result: [String: JSONValue] = ["type": .string("result"), "command_id": .string(id), "ok": .bool(failure == nil)]
@@ -437,6 +443,10 @@ struct AgentRuntimeSupervisorTests {
         var sessions: [UUID: Session] = [:]
         var flag = true
         var coderAuto = false
+        var reviewAuto = true
+        /// What crowd adds to a session's `start` options (a review's
+        /// settings sources and settings, crow#1635).
+        var startOptions: [UUID: [String: JSONValue]] = [:]
         var terminalLive: Set<UUID> = []
         /// Sessions whose panes tmux couldn't read.
         var terminalUnreadable: Set<UUID> = []
@@ -453,6 +463,9 @@ struct AgentRuntimeSupervisorTests {
         var onTurnCompleted: (@Sendable (UUID, String) -> Void)?
         /// Runs as the fallback reaches crowd's terminal half (crow#1624).
         var onFallback: (@Sendable (UUID) -> Void)?
+        /// Set, the fallback leaves the session on the SDK and says why: a
+        /// review whose clone can't be made safe (crow#1635).
+        var fallbackStays: String?
         private(set) var notifications: [(UUID, String)] = []
         private(set) var prepared: [UUID] = []
 
@@ -481,6 +494,7 @@ struct AgentRuntimeSupervisorTests {
                 all: { self.read { Array($0.sessions.values) } },
                 flagEnabled: { self.read { $0.flag } },
                 coderViewAutoPermissionMode: { self.read { $0.coderAuto } },
+                reviewAutoPermissionMode: { self.read { $0.reviewAuto } },
                 terminalAgent: { id in
                     self.read { $0.terminalLive.contains(id) ? .live : $0.terminalUnreadable.contains(id) ? .unknown : .none }
                 },
@@ -489,6 +503,7 @@ struct AgentRuntimeSupervisorTests {
                     return self.read { $0.worktree }
                 },
                 environment: { _ in self.read { $0.env } },
+                startOptions: { id in self.read { $0.startOptions[id] ?? [:] } },
                 recordConversationID: { id, conversation in
                     self.update {
                         $0.conversations[id, default: []].append(conversation)
@@ -514,10 +529,15 @@ struct AgentRuntimeSupervisorTests {
                 },
                 fallBackToTerminal: { id in
                     self.read { $0.onFallback }?(id)
+                    if let stayed = self.read({ $0.fallbackStays }) {
+                        self.update { $0.fallbacks.append(id) }
+                        return stayed
+                    }
                     self.update {
                         $0.fallbacks.append(id)
                         $0.sessions[id]?.agentRuntime = .terminal
                     }
+                    return nil
                 },
                 notifyFallback: { id, body in self.update { $0.notifications.append((id, body)) } },
                 statusChanged: { id in self.update { $0.statusChanges.append(id) } })
@@ -752,6 +772,89 @@ struct AgentRuntimeSupervisorTests {
         #expect(supervisor.runnerInfo(session: session.id).state == .running)
     }
 
+    /// crow#1635: a review's runner gets crowd's settings sources and settings
+    /// in its `start` options, and the review permission posture (D12): `auto`
+    /// with `reviewAutoPermissionMode`, else `default`.
+    @Test("a review starts with crowd's start options and the review permission posture")
+    func reviewStartOptions() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let review = f.sessions.add(kind: .review)
+        let manual = f.sessions.add(kind: .review)
+        let reviewOptions: [String: JSONValue] = [
+            "setting_sources": .array([.string("user")]),
+            "settings": .object(["permissions": .object(["allow": .array([.string("Bash(crow *)")])])]),
+            // crowd's own keys win over anything a port would add.
+            "cwd": .string("/elsewhere"),
+        ]
+        f.sessions.update {
+            $0.startOptions[review.id] = reviewOptions
+            $0.startOptions[manual.id] = reviewOptions
+        }
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: review.id)
+        f.sessions.update { $0.reviewAuto = false }
+        _ = try await supervisor.start(session: manual.id)
+
+        let starts = f.world.read { $0.runners }.compactMap { $0.frames("start").first?["options"]?.objectValue }
+        #expect(starts.count == 2)
+        for options in starts {
+            #expect(options["setting_sources"] == .array([.string("user")]))
+            #expect(options["settings"] == reviewOptions["settings"])
+            #expect(options["cwd"]?.stringValue == f.sessions.worktree)
+        }
+        #expect(starts.map { $0["permission_mode"]?.stringValue } == ["auto", "default"])
+        #expect(f.sessions.read { $0.modes[review.id] } == "auto")
+    }
+
+    /// A runner that doesn't report the review's settings sources back is an
+    /// older bundle that would ignore them: the start is refused and the
+    /// runner stopped, so the review never runs with the clone's config.
+    @Test("a review is refused on a runner that doesn't apply its settings sources")
+    func reviewRefusedOnAnOlderRunner() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let review = f.sessions.add(kind: .review)
+        f.sessions.update { $0.startOptions[review.id] = ["setting_sources": .array([.string("user")])] }
+        // An older runner: its `start` answer carries no sources.
+        f.world.configure = { $0.answers["start"] = [:] }
+        let supervisor = f.supervisor()
+        do {
+            _ = try await supervisor.start(session: review.id)
+            Issue.record("the review started on an older runner")
+        } catch AgentRuntimeError.refused(let why) {
+            #expect(why.contains("older than crowd"))
+        }
+        #expect(supervisor.runnerInfo(session: review.id).state == .stopped)
+
+        // A work session sends no sources, so any runner will do.
+        let work = f.sessions.add()
+        _ = try await supervisor.start(session: work.id)
+        #expect(supervisor.runnerInfo(session: work.id).state == .running)
+    }
+
+    /// Defense in depth (#1635): a review whose start options carry no
+    /// `["user"]` settings sources, whatever the reason, never gets a `start`.
+    @Test("a review start without crowd's settings sources is refused before the start frame")
+    func reviewRefusedWithoutSettingSources() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let none = f.sessions.add(kind: .review)
+        let project = f.sessions.add(kind: .review)
+        f.sessions.update { $0.startOptions[project.id] = ["setting_sources": .array([.string("user"), .string("project")])] }
+        let supervisor = f.supervisor()
+        for review in [none, project] {
+            do {
+                _ = try await supervisor.start(session: review.id)
+                Issue.record("a review started without user-only settings sources")
+            } catch AgentRuntimeError.refused(let why) {
+                #expect(why.contains("won't start a runner that could load the pull request's own config"))
+            }
+            #expect(supervisor.runnerInfo(session: review.id).state == .stopped)
+        }
+        #expect(f.world.read { $0.runners }.allSatisfy { $0.frames("start").isEmpty })
+    }
+
     @Test("auto permission mode when coderViewAutoPermissionMode is on; a stored mode wins")
     func permissionModePerKind() async throws {
         let f = try Fixture()
@@ -787,7 +890,6 @@ struct AgentRuntimeSupervisorTests {
         let ok = f.sessions.add()
         let terminal = f.sessions.add(runtime: .terminal)
         let codex = f.sessions.add(agent: .codex)
-        let review = f.sessions.add(kind: .review)
         let done = f.sessions.add(status: .completed)
         let busy = f.sessions.add()
         let unreadable = f.sessions.add()
@@ -809,7 +911,6 @@ struct AgentRuntimeSupervisorTests {
         let supervisor = f.supervisor()
         #expect(await refusal(terminal.id, supervisor)?.contains("terminal runtime") == true)
         #expect(await refusal(codex.id, supervisor)?.contains("Claude Code only") == true)
-        #expect(await refusal(review.id, supervisor)?.contains("work sessions, scheduled jobs and Managers only") == true)
         #expect(await refusal(done.id, supervisor)?.contains("completed") == true)
         #expect(await refusal(busy.id, supervisor)?.contains("one agent") == true)
         // Panes it can't read could hold an agent: no start until they can be read.
@@ -1774,6 +1875,32 @@ struct AgentRuntimeSupervisorTests {
         #expect(f.world.read { $0.launches.count } == 3)
     }
 
+    /// A review whose clone can't be made safe stays on the SDK when its
+    /// runner crash-loops (crow#1635): the notice and the notification say
+    /// so, instead of claiming the move.
+    @Test("a crash loop that can't move the session says it stayed on the SDK")
+    func crashLoopThatCantMoveSaysSo() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add(kind: .review)
+        f.sessions.update {
+            $0.startOptions[session.id] = ["setting_sources": .array([.string("user")])]
+            $0.fallbackStays = "Crow couldn't make this review's clone safe for a terminal agent."
+        }
+        f.world.configure = { $0.crashAfterStart = 1 << 8 }
+        let supervisor = f.supervisor()
+        for round in 1...3 {
+            _ = try? await supervisor.start(session: session.id)
+            #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).state == .stopped }, "round \(round)")
+            #expect(await Self.eventually { await f.storedTypes(session.id).filter { $0 == "session.ended" }.count == round })
+        }
+        #expect(await Self.eventually { f.sessions.read { $0.notifications.count } == 1 })
+        let body = try #require(f.sessions.read { $0.notifications.first?.1 })
+        #expect(body.contains("couldn't make this review's clone safe"))
+        #expect(!body.contains("moved this session back"))
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentRuntime } == .sdk)
+    }
+
     /// Restart recovery (crow#1625) hears of each exit crowd didn't ask for,
     /// after it counted toward the fallback: on the third, the session is
     /// already back on the terminal, so recovery never starts it again. A
@@ -2145,7 +2272,10 @@ struct AgentRuntimeSupervisorTests {
         let body = source[start.lowerBound...].prefix(1_500)
         #expect(!body.contains("continue:"))
         #expect(!body.contains("disableAllHooks"))
-        #expect(body.contains("settingSources: ['user', 'project', 'local']"))
+        // A work session loads Claude Code's three sources; a review's come
+        // from crowd (crow#1635).
+        #expect(body.contains("settingSources: settingSources || DEFAULT_SETTING_SOURCES"))
+        #expect(source.contains("export const DEFAULT_SETTING_SOURCES = ['user', 'project', 'local'];"))
     }
 
     // MARK: - Live

@@ -638,6 +638,28 @@ struct AgentInputRouterAutoRespondTests {
         #expect(f.appState.sessions.first(where: { $0.id == f.sdk.id })?.lastReRequestedHeadSha == "abc1234def")
     }
 
+    @Test("An SDK review's re-review carries the skill, never a path in its clone (crow#1635)")
+    func sdkReReviewCarriesTheSkill() async {
+        let f = Self.fixture()
+        f.linkPR()
+        if let i = f.appState.sessions.firstIndex(where: { $0.id == f.sdk.id }) {
+            f.appState.sessions[i].kind = .review
+        }
+        f.appState.worktrees[f.sdk.id] = [SessionWorktree(
+            sessionID: f.sdk.id, repoName: "crow", repoPath: "/dev/crow-reviews/crow-pr-7",
+            worktreePath: "/dev/crow-reviews/crow-pr-7", branch: "fix", isPrimary: true)]
+        f.runtime.attach(f.sdk.id)
+        #expect(f.coordinator.dispatchManual(action: .reReview, sessionID: f.sdk.id) == .sent)
+        await settled(f)
+        let text = f.runtime.sent.first?.text ?? ""
+        let brief = ReviewSessionController.sdkReviewBrief(
+            prURL: "https://github.com/corveil/crow/pull/7", agentKind: .claudeCode,
+            reviewBlocking: ReviewSeverity.defaultBlocking, reviewInstructions: nil)
+        #expect(text.contains("its full text follows this paragraph"))
+        #expect(text.contains(brief))
+        #expect(!text.contains("/dev/crow-reviews/crow-pr-7"))
+    }
+
     @Test("A session moved back to its terminal: what was held for the runtime waits for the agent in the pane")
     func backOnTerminal() async {
         let f = Self.fixture()

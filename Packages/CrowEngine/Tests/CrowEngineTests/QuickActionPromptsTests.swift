@@ -99,6 +99,48 @@ struct ReReviewPromptTests {
         #expect(prompt.contains("Review the whole PR diff (`gh pr diff https://github.com/corveil/crow/pull/753`)"))
     }
 
+    /// crow#1635: an SDK review's runner has no `/crow-review-pr`, and the
+    /// skill copy in its clone is the PR's to overwrite, so its re-review
+    /// carries the skill after the one-line instructions and names no file in
+    /// the checkout. A terminal review's prompt doesn't change.
+    @Test func anSDKReviewGetsTheSkillInline() {
+        let skill = "# Crow Review PR\n\nStep 5: never approve with an open Yellow.\n"
+        let sdk = QuickActionPrompts.build(
+            action: .reReview,
+            codeBackend: FakeCodeBackend(provider: .github, cliName: "gh"),
+            prURL: "https://github.com/corveil/crow/pull/753",
+            prNumber: 753,
+            reviewSkill: skill
+        )
+        let lines = sdk.split(separator: "\n", omittingEmptySubsequences: false)
+        let first = String(lines[0])
+        #expect(first.contains("its full text follows this paragraph: follow its steps, format and verdict rules"))
+        #expect(first.contains("Don't read or follow a crow-review-pr SKILL.md in the checkout instead"))
+        #expect(first.contains("do NOT modify code, commit, or push"))
+        #expect(sdk.hasSuffix("\n" + skill))
+        #expect(!sdk.contains(".claude/skills"))
+
+        let terminal = QuickActionPrompts.build(
+            action: .reReview,
+            codeBackend: FakeCodeBackend(provider: .github, cliName: "gh"),
+            prURL: "https://github.com/corveil/crow/pull/753",
+            prNumber: 753
+        )
+        #expect(!terminal.contains("isn't loaded as a command"))
+        #expect(terminal.hasSuffix("\n"))
+        #expect(!terminal.dropLast().contains("\n"))
+
+        // A blank skill is no skill: the prompt stays one line.
+        let blank = QuickActionPrompts.build(
+            action: .reReview,
+            codeBackend: FakeCodeBackend(provider: .github, cliName: "gh"),
+            prURL: "https://github.com/corveil/crow/pull/753",
+            prNumber: 753,
+            reviewSkill: " \n"
+        )
+        #expect(blank == terminal)
+    }
+
     @Test func noLastReviewedHeadDropsThePointerButKeepsTheFreshPass() {
         let prompt = QuickActionPrompts.build(
             action: .reReview,

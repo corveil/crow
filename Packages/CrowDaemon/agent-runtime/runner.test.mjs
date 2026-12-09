@@ -180,6 +180,47 @@ test('start never passes continue, whatever crowd sends, and the query resumes b
   assert.equal(c.of('welcome')[0].sdk_session_id, null);
 });
 
+// A review (crow#1635): crowd names the settings sources and the flag
+// settings, and the query gets exactly those. Nothing from the clone loads.
+test('a review start reaches the query with its settings sources and settings unchanged', async () => {
+  const { runner, fake } = setup();
+  const c = await connect(runner);
+  const settings = {
+    permissions: { allow: ['Bash(crow *)'] },
+    hooks: { Stop: [{ hooks: [{ type: 'command', command: "'/bin/crow' hook-event --session S --event Stop", timeout: 5 }] }] },
+  };
+  const r = await command(runner, c, {
+    type: 'start', command_id: 'c1',
+    options: { cwd: '/r', claude: '/c', permission_mode: 'auto', setting_sources: ['user'], settings },
+  });
+  assert.equal(r.ok, true, r.error);
+  // Reported back, so crowd can tell this runner applies them.
+  assert.deepEqual(r.setting_sources, ['user']);
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'review it' });
+  assert.deepEqual(fake.state.options.settingSources, ['user']);
+  assert.deepEqual(fake.state.options.settings, settings);
+  assert.equal(fake.state.options.permissionMode, 'auto');
+});
+
+test('a start with a bad setting_sources or settings is refused before anything starts', async () => {
+  const { runner, bridges } = setup();
+  const c = await connect(runner);
+  for (const [i, extra] of [
+    { setting_sources: 'user' }, { setting_sources: ['user', 'policy'] }, { settings: ['x'] }, { settings: 'path' },
+  ].entries()) {
+    const r = await command(runner, c, {
+      type: 'start', command_id: 'bad' + i, options: { cwd: '/r', claude: '/c', ...extra },
+    });
+    assert.equal(r.ok, false, JSON.stringify(extra));
+  }
+  assert.equal(bridges.length, 0);
+  // An empty list is crowd's to send: no filesystem settings at all.
+  const r = await command(runner, c, {
+    type: 'start', command_id: 'ok', options: { cwd: '/r', claude: '/c', setting_sources: [] },
+  });
+  assert.equal(r.ok, true, r.error);
+});
+
 test('an extra Manager\'s development root reaches the query as its only additional directory', async () => {
   // crow#1634: what `--add-dir=<devRoot>` is for a terminal Manager.
   assert.equal('additionalDirectories' in runnerQueryOptions({ cwd: '/w', env: {} }), false);

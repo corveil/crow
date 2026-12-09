@@ -27,11 +27,12 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// Session kinds that may run on the SDK in this release. `agents-set`
     /// rejects the others, and ``runtime(for:)`` resolves them to `.terminal`
     /// even when a hand-edited config names them. Scheduled jobs joined in
-    /// #1633 and Managers in #1634; review sessions are added by #1635.
-    public static let supportedKinds: Set<SessionKind> = [.work, .job, .manager]
+    /// #1633, Managers in #1634, and reviews in #1635 (their runner loads
+    /// none of the PR author's `.claude/` config).
+    public static let supportedKinds: Set<SessionKind> = [.work, .review, .job, .manager]
 
     /// The supported kinds, in words, for a refusal.
-    public static let supportedKindsDescription = "work sessions, scheduled jobs and Managers"
+    public static let supportedKindsDescription = "work sessions, reviews, scheduled jobs and Managers"
 
 
     public init(enabled: Bool = false, byKind: [String: AgentRuntime] = [:], continueAfterRestart: Bool = true) {

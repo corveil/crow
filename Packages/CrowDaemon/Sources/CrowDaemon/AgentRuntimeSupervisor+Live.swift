@@ -24,6 +24,7 @@ extension AgentRuntimeSupervisor.Sessions {
                 return ConfigStore.loadConfig(devRoot: root)?.sdkRuntime.enabled ?? false
             },
             coderViewAutoPermissionMode: { await MainActor.run { appState.coderViewAutoPermissionMode } },
+            reviewAutoPermissionMode: { await MainActor.run { appState.reviewAutoPermissionMode } },
             managerAutoPermissionMode: { await MainActor.run { appState.managerAutoPermissionMode } },
             terminalAgent: { id in
                 // A work session's agent runs in its managed terminal; a
@@ -57,9 +58,16 @@ extension AgentRuntimeSupervisor.Sessions {
                     guard let session = appState.sessions.first(where: { $0.id == id }) else {
                         return ShellEnvironment.shared.env
                     }
-                    return AgentRuntimeEnvironment.build(
+                    var env = AgentRuntimeEnvironment.build(
                         session: session, sessionService: sessionService, telemetryPort: telemetryPort)
+                    // A review's runner reads no settings from its clone, so
+                    // its gateway headers come in here (#1635).
+                    sessionService?.applyReviewRunnerGateway(&env, sessionID: id)
+                    return env
                 }
+            },
+            startOptions: { id in
+                await MainActor.run { sessionService?.agentRuntimeStartOptions(sessionID: id) ?? [:] }
             },
             recordConversationID: { id, conversation in
                 // The same write a SessionStart hook makes (`hook-event`).
@@ -105,14 +113,19 @@ extension AgentRuntimeSupervisor.Sessions {
                 await sessionService?.agentTurnEnded(sessionID: id, status: status)
             },
             fallBackToTerminal: { id in
-                await MainActor.run {
+                let stayed: String? = await MainActor.run {
                     if let sessionService {
                         // The terminal half of a runtime switch (crow#1624): a
                         // managed terminal that resumes the conversation by id.
-                        sessionService.fallBackToTerminalRuntime(sessionID: id)
-                        return
+                        return sessionService.fallBackToTerminalRuntime(sessionID: id)
                     }
-                    guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return }
+                    guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return nil }
+                    // With no session service there is no review clone prep
+                    // (crow#1635), so a review stays on the SDK.
+                    if appState.sessions[idx].kind == .review {
+                        return "Crow couldn't make this review's clone safe for a terminal agent here, so the "
+                            + "review stays on the SDK runtime, stopped."
+                    }
                     appState.sessions[idx].agentRuntime = .terminal
                     appState.sessions[idx].resumeByID = true
                     store.mutate { data in
@@ -121,8 +134,10 @@ extension AgentRuntimeSupervisor.Sessions {
                             data.sessions[i].resumeByID = true
                         }
                     }
+                    return nil
                 }
                 await eventHub.broadcast()
+                return stayed
             },
             notifyFallback: { id, body in
                 let name = await MainActor.run { appState.sessions.first { $0.id == id }?.name ?? "session" }

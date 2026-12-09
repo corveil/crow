@@ -77,6 +77,14 @@ public struct ClaudeHookConfigWriter: HookConfigWriter {
         "\(ClaudeLaunchArgs.shellQuote(crowPath)) hook-event --session \(sessionID.uuidString) --event \(event)"
     }
 
+    /// Crow's `hooks` block for a session, exactly as ``writeHookConfig(worktreePath:sessionID:crowPath:)``
+    /// writes it into `.claude/settings.local.json`. An SDK review's runner
+    /// (crow#1635) gets it as flag settings instead, since it loads nothing
+    /// from the review clone.
+    public static func hookBlock(sessionID: UUID, crowPath: String) -> [String: Any] {
+        generateHooks(sessionID: sessionID, crowPath: crowPath)
+    }
+
     /// Generate the hooks dictionary for a session.
     static func generateHooks(sessionID: UUID, crowPath: String) -> [String: Any] {
         var hooks: [String: Any] = [:]

@@ -236,3 +236,29 @@ test('a start with resume reaches the query as resume, with no continue key', as
   assert.equal('continue' in seen[0], false);
   await bridge.shutdown?.();
 });
+
+// A review runner (crow#1635) loads only the operator's own settings and
+// gets Crow's hooks and allowlist as flag settings: the option builder passes
+// both through as crowd sent them, and adds nothing from the clone.
+test('the review option builder passes settingSources and settings through unchanged', () => {
+  const settings = {
+    permissions: { allow: ['Bash(crow *)', 'Bash(gh api repos:*)'] },
+    sandbox: { enabled: true },
+    hooks: { SessionStart: [{ hooks: [{ type: 'command', command: "'/bin/crow' hook-event --session S --event SessionStart", timeout: 5 }] }] },
+  };
+  const before = JSON.stringify(settings);
+  const o = runnerQueryOptions({
+    cwd: '/dev/crow-reviews/widgets-pr-7', claude: '/c', permissionMode: 'auto', env: {},
+    settingSources: ['user'], settings,
+  });
+  assert.deepEqual(o.settingSources, ['user']);
+  assert.equal(o.settings, settings);
+  assert.equal(JSON.stringify(o.settings), before, 'not copied, merged or rewritten');
+  assert.equal(o.permissionMode, 'auto');
+  assert.equal('continue' in o, false);
+
+  // A work session's runner sends neither: Claude Code's sources, no flag settings.
+  const work = runnerQueryOptions({ cwd: '/w', claude: '/c', env: {} });
+  assert.deepEqual(work.settingSources, ['user', 'project', 'local']);
+  assert.equal(work.settings, undefined);
+});

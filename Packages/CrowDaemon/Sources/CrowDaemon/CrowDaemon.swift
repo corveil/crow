@@ -411,6 +411,12 @@ public enum CrowDaemon {
                     ConfigStore.loadConfig(devRoot: options.devRoot)?
                         .workspace(forRepoSlug: slug)?.reviewInstructions
                 },
+                // An SDK review's re-review carries the policy-rendered skill (crow#1635).
+                reviewBlockingProvider: { slug in
+                    ConfigStore.loadConfig(devRoot: options.devRoot)?
+                        .workspace(forRepoSlug: slug)?.effectiveReviewBlockingSeverities
+                        ?? ReviewSeverity.defaultBlocking
+                },
                 // CROW-1544: the conflict prompt follows the session's PR update
                 // strategy, resolved the same way auto-rebase resolves it.
                 prUpdateStrategyProvider: { [appState] sessionID in
@@ -581,6 +587,12 @@ public enum CrowDaemon {
                 // with the flag off the reconciler below moves them instead.
                 sessionService?.markSDKRuntimeReady()
             }
+            // An SDK review whose kickoff the last crowd cut short (its runner
+            // never got the first message) gets it now, under the same
+            // command id, or falls back to a terminal review (crow#1635).
+            // Awaited, so the flag-off reconciler below never sees one
+            // mid-kickoff.
+            await sessionService?.resumeCutSDKReviewKickoffs()
             // With the runners reattached (and recovery starting none while
             // the flag is off) their turns are known: while the SDK runtime
             // flag is off, move SDK sessions back to the terminal at their next

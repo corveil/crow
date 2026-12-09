@@ -338,7 +338,7 @@ Remote control (`--rc`) is a flag on the terminal launch's `claude` command line
 
 ### `crow set-runtime`
 
-Move a Claude Code work session or Manager between the terminal and the SDK runtime without losing its conversation. The agent stops on one runtime and the other resumes the **same conversation by id**, so `conversation_id` never changes and only one agent runs at a time.
+Move a Claude Code work session, review or Manager between the terminal and the SDK runtime without losing its conversation. The agent stops on one runtime and the other resumes the **same conversation by id**, so `conversation_id` never changes and only one agent runs at a time.
 
 ```bash
 crow set-runtime --session <uuid> sdk
@@ -358,13 +358,14 @@ crow set-runtime --session <uuid> terminal --force   # interrupt a running turn 
 
 `terminal_id` is present when the switch opened a terminal. Switching to the runtime the session already uses returns `"changed": false` and does nothing.
 
-- **SDK → terminal:** the runner stops (interrupted first with `--force`), and Crow returns once no process holds the transcript. A new managed terminal launches `claude --resume <id>` in the session's permission mode (the work-session default when none is stored). Shell tabs stay. A completed or archived session moves to the terminal runtime with no terminal opened, as the crash fallback and the flag-off move do; `crow relaunch-agent` starts one.
+- **SDK → terminal:** the runner stops (interrupted first with `--force`), and Crow returns once no process holds the transcript. A new managed terminal launches `claude --resume <id>` in the session's permission mode (the session kind's default when none is stored). Shell tabs stay. A completed or archived session moves to the terminal runtime with no terminal opened, as the crash fallback and the flag-off move do; `crow relaunch-agent` starts one.
 - **Terminal → SDK:** Crow closes the managed agent terminals (Shell tabs stay), waits up to 8 seconds for the agent's processes to exit, kills any that are left, then starts the SDK runner resuming the same id. The processes are the pane's process tree when its window closes: a job the agent had already detached (`nohup … &` from a shell that has exited) isn't in it and keeps running. If tmux can't say what runs in an agent terminal, the switch is refused before anything closes, since Crow couldn't wait for that agent.
 - **If the SDK runner fails to start,** the session ends on the terminal runtime with a new terminal resuming the conversation, in the permission mode it had before, and the error says why. If that terminal can't be opened either, the error says to run `crow relaunch-agent --session <uuid>`.
+- **A review is made safe for the terminal first** ([crow#1635](https://github.com/corveil/crow/issues/1635)). On the SDK a review loads nothing from its clone; a terminal Claude loads the clone's `.claude/`. So before the runner stops, and again before the terminal opens, Crow runs the daemon-side re-strip (the one [`crow review restrip`](#crow-review-restrip) runs), writes Crow's `.claude/settings.json` into the clone again and writes Crow's hooks again. A clone it can't make safe (a symlinked `.claude`, a clone outside `{devRoot}/crow-reviews/`) refuses the switch with nothing changed: "Crow couldn't make <name>'s review clone safe for a terminal agent: … Nothing changed."
 - **A switch can take up to about 45 seconds** when an agent won't exit or a runner won't answer; `crow` and the web wait 90 seconds for it.
 - **Refused, with nothing changed:**
   - `sdk` while the SDK runtime flag is off (`crow agents set --sdk-runtime`);
-  - a review or job session, or one whose agent isn't Claude Code;
+  - a job session, or one whose agent isn't Claude Code;
   - a completed or archived session, for `sdk`;
   - a session with no conversation id yet, or whose transcript is missing;
   - mid-turn, without `--force`. On the SDK that means a turn is running or a request is waiting; in a terminal it means the agent is working, waiting on a question, or still starting.
@@ -1182,6 +1183,7 @@ crow agents set --default codex
 crow agents set --work codex --review cursor
 crow agents set --clear review --clear job
 crow agents set --sdk-runtime true --work-runtime sdk
+crow agents set --review-runtime sdk
 crow agents set --job-runtime sdk
 crow agents set --manager-runtime sdk
 crow agents set --sdk-runtime false
@@ -1198,6 +1200,7 @@ crow agents set --sdk-continue-after-restart false
 | `--clear <role>`  | no       | Remove that role's override; repeatable (`work\|review\|job\|manager`) |
 | `--sdk-runtime`   | no       | Turn the experimental SDK runtime flag on or off (`true\|false`)  |
 | `--work-runtime`  | no       | Runtime for new coding sessions while the flag is on (`terminal\|sdk`) |
+| `--review-runtime` | no      | Runtime for new PR reviews while the flag is on (`terminal\|sdk`) |
 | `--job-runtime`   | no       | Runtime for scheduled job runs while the flag is on (`terminal\|sdk`); a job's own `--runtime` wins |
 | `--manager-runtime` | no     | Runtime for new Managers while the flag is on (`terminal\|sdk`); Claude Code Managers only |
 | `--sdk-continue-after-restart` | no | Continue an SDK session's turn after its runner exits mid-turn (`true\|false`, default `true`) |
@@ -1215,7 +1218,7 @@ Notes:
 - `config_readable: false` means `config.json` exists but would not decode. The values shown are then defaults, not your settings.
 - `effective` reports what a new session of each role *would* get. If it names a kind that isn't available — an agent whose binary left `PATH`, say — the CLI warns on stderr: that role's sessions will not launch.
 - `by_kind` echoes the stored map verbatim, including a hand-edited key that isn't a real role. Such a key shows up in `by_kind` and is absent from `effective`; that difference is the tell.
-- **The SDK runtime flag has two layers.** `--sdk-runtime` is the global opt-in; `--work-runtime` is the runtime new coding sessions get while it is on, `--job-runtime` the runtime of scheduled job runs whose job says `default` ([Scheduled jobs on the SDK](agent-runtime.md#scheduled-jobs)), and `--manager-runtime` the one new Managers get (crow#1634). Turning the flag off keeps the stored choices, but every role resolves to `terminal` until it is back on, and Crow moves SDK sessions and Managers back to a terminal at their next idle moment. Setting a runtime doesn't move a session that already exists: use `crow set-runtime`. The flag is separate from the Chat view (`crow ui set --chat-view`). Over RPC the params are `sdk_runtime_enabled` (a boolean) and `sdk_runtime_by_kind` (`{"work": "terminal"|"sdk", "job": "terminal"|"sdk", "manager": "terminal"|"sdk"}`); `work`, `job` and `manager` are accepted in this release, and `review` is rejected with "SDK runtime supports work sessions, scheduled jobs and Managers only in this release". A value other than `true`/`false` or `terminal`/`sdk` is rejected before anything is written.
+- **The SDK runtime flag has two layers.** `--sdk-runtime` is the global opt-in; `--work-runtime` and `--review-runtime` are the runtimes new coding sessions and new PR reviews get while it is on, `--job-runtime` the runtime of scheduled job runs whose job says `default` ([Scheduled jobs on the SDK](agent-runtime.md#scheduled-jobs)), and `--manager-runtime` the one new Managers get (crow#1634). Turning the flag off keeps the stored choices, but every role resolves to `terminal` until it is back on, and Crow moves SDK sessions and Managers back to a terminal at their next idle moment. Setting a runtime doesn't move a session that already exists: use `crow set-runtime`. A review resolves to `sdk` only when its review agent (`--review`) is Claude Code. The flag is separate from the Chat view (`crow ui set --chat-view`). Over RPC the params are `sdk_runtime_enabled` (a boolean) and `sdk_runtime_by_kind` (`{"work": "terminal"|"sdk", "review": "terminal"|"sdk", "job": "terminal"|"sdk", "manager": "terminal"|"sdk"}`); all four roles are accepted in this release. A role that isn't a session kind, or a value other than `true`/`false` or `terminal`/`sdk`, is rejected before anything is written.
 - **`--sdk-continue-after-restart` decides what happens to a turn a runner's exit cut short** ([#1625](https://github.com/corveil/crow/issues/1625)). A `crowd` restart or upgrade alone cuts nothing: the runner outlives `crowd`, which reattaches to it. When the runner itself is gone (it crashed, or the machine rebooted), Crow ends that turn as failed with `runner_exited`, expires its pending approvals, keeps its pending questions answerable by message, and resumes the conversation by its id. With this setting on (the default), Crow then sends the agent a prompt that starts "Continue where you left off." and asks it to check the outcome of any step that changes state before it repeats it. It does so only when no approval or question was open on the turn, the session isn't completed, archived or paused, and fewer than 3 continuations have chained within 5 minutes. Otherwise, or with the setting off, the session posts "Stopped when the runner exited. Send a message to continue." Over RPC the param is `sdk_continue_after_restart` (a boolean).
 - Not to be confused with the older web-facing `list-agents` RPC, whose per-agent `default` flag means the *registry* default (whichever agent registered first). `default_agent_kind` here is the *configured* default; a `known` row deliberately carries no `default` field.
 
@@ -2766,13 +2769,17 @@ Clone a pull request, scaffold the review skill, and spawn a review session — 
 
 ```bash
 crow start-review --url "https://github.com/corveil/crow/pull/842"
+crow start-review --url "https://github.com/corveil/crow/pull/842" --runtime sdk
 ```
 
-| Flag    | Required | Description        |
-| ------- | -------- | ------------------ |
-| `--url` | yes      | Pull request URL   |
+| Flag        | Required | Description        |
+| ----------- | -------- | ------------------ |
+| `--url`     | yes      | Pull request URL   |
+| `--runtime` | no       | Where the review agent runs: `terminal` or `sdk`. Defaults to the runtime set for reviews (`crow agents set --review-runtime`) |
 
 Unlike `work-on-issue`, the URL is only checked for non-emptiness: it goes to `git clone` rather than terminal keystrokes. Returns `{"session_id": "..."}`.
+
+**`--runtime sdk`** ([crow#1635](https://github.com/corveil/crow/issues/1635)) runs the review on the [SDK runtime](agent-runtime.md#reviews): its agent loads only your user settings, never the clone's `.claude/` settings, `CLAUDE.md`, `.mcp.json`, subagents or commands, and gets Crow's hooks and allowlist from `crowd`. It is refused before anything is cloned while the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true") or when the review agent isn't Claude Code. Without `--runtime`, a review gets `sdk` only when the SDK runtime is on, `--review-runtime` is `sdk` and the review agent is Claude Code; otherwise `terminal`. The `start-review` and `batch-start-review` RPCs take the same `runtime` param (one for the whole batch), and so does the MCP `start_review` tool.
 
 ### `crow review restrip`
 

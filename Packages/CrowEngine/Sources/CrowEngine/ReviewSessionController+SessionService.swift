@@ -8,8 +8,10 @@ import CrowCore
 
 extension SessionService {
     @discardableResult
-    public func createReviewSession(prURL: String, selectAfterCreate: Bool = false) async -> UUID? {
-        await review.createReviewSession(prURL: prURL, selectAfterCreate: selectAfterCreate)
+    public func createReviewSession(
+        prURL: String, selectAfterCreate: Bool = false, runtime: AgentRuntime? = nil
+    ) async -> UUID? {
+        await review.createReviewSession(prURL: prURL, selectAfterCreate: selectAfterCreate, runtime: runtime)
     }
 
     /// Filename of the launcher's initial prompt file for a session kind
@@ -22,11 +24,13 @@ extension SessionService {
     /// (see `ReviewSessionController.buildReviewPrompt`).
     nonisolated static func buildReviewPrompt(
         prURL: String, prTitle: String, repoSlug: String, prNumber: Int,
-        agentKind: AgentKind, skillBody: String? = nil, reviewInstructions: String? = nil
+        agentKind: AgentKind, skillBody: String? = nil, reviewInstructions: String? = nil,
+        inlineSkill: Bool = false
     ) -> String {
         ReviewSessionController.buildReviewPrompt(
             prURL: prURL, prTitle: prTitle, repoSlug: repoSlug, prNumber: prNumber,
-            agentKind: agentKind, skillBody: skillBody, reviewInstructions: reviewInstructions)
+            agentKind: agentKind, skillBody: skillBody, reviewInstructions: reviewInstructions,
+            inlineSkill: inlineSkill)
     }
 
     /// Inlined-SKILL substitutions for slash-command-less review agents
