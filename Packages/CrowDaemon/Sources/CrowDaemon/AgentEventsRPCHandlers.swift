@@ -19,8 +19,9 @@ import Foundation
 ///   `get-agent-events`.
 ///
 /// Both reads refuse a session that never ran on the SDK runtime. Always
-/// registered so the parity ledger doesn't depend on wiring; a crowd without
-/// the event store answers with an application error.
+/// registered so the parity ledger doesn't depend on wiring. crowd always
+/// passes its store (crow#1677); without one they answer with an application
+/// error.
 func makeAgentEventsHandlers(
     store: AgentEventStore?,
     appState: AppState
@@ -64,8 +65,7 @@ func makeAgentEventsHandlers(
 }
 
 enum AgentEventsRPC {
-    static let storeClosed =
-        "The agent event store isn't open in this crowd. It opens at startup when the SDK runtime is on."
+    static let storeClosed = "This crowd has no agent event store, so it can't show SDK sessions."
 
     /// The WebSocket frame ceiling a snapshot is fitted to.
     static let frameBytes = CrowDaemon.maxWebSocketFrameSize

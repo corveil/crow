@@ -44,8 +44,8 @@ public struct JSONRPCResponse: Codable, Sendable {
         JSONRPCResponse(jsonrpc: "2.0", id: id, result: result, error: nil)
     }
 
-    public static func error(id: Int, code: Int, message: String) -> JSONRPCResponse {
-        JSONRPCResponse(jsonrpc: "2.0", id: id, result: nil, error: JSONRPCError(code: code, message: message))
+    public static func error(id: Int, code: Int, message: String, data: JSONValue? = nil) -> JSONRPCResponse {
+        JSONRPCResponse(jsonrpc: "2.0", id: id, result: nil, error: JSONRPCError(code: code, message: message, data: data))
     }
 }
 
@@ -53,6 +53,15 @@ public struct JSONRPCResponse: Codable, Sendable {
 public struct JSONRPCError: Codable, Sendable {
     public let code: Int
     public let message: String
+    /// JSON-RPC 2.0's optional `data`: more about the error, for the client.
+    /// Left out of the encoded error when nil.
+    public let data: JSONValue?
+
+    public init(code: Int, message: String, data: JSONValue? = nil) {
+        self.code = code
+        self.message = message
+        self.data = data
+    }
 }
 
 // MARK: - JSON Value (type-erased for flexible params/results)

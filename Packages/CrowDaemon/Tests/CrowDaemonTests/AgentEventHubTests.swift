@@ -71,6 +71,11 @@ struct AgentEventHubTests {
             all.first { $0["id"]?.intValue == id }?["error"]?.objectValue?["message"]?.stringValue
         }
 
+        /// The error's JSON-RPC `data`, nil when it has none.
+        func errorData(id: Int) -> JSONValue? {
+            all.first { $0["id"]?.intValue == id }?["error"]?.objectValue?["data"]
+        }
+
         /// Push frames (no `id`), as (method, params).
         var pushes: [(method: String, params: [String: JSONValue])] {
             all.filter { $0["id"] == nil }.compactMap { frame in
@@ -430,6 +435,8 @@ struct AgentEventHubTests {
         let wire = Wire()
         await Self.subscribe(hub, wire, connection: UUID(), session: session)
         #expect(wire.error(id: 1)?.contains("never run on the SDK runtime") == true)
+        // Permanent: the browser shows it instead of trying again (crow#1677).
+        #expect(wire.errorData(id: 1) == .object(["retry": .bool(false)]))
         await hub.handle(
             JSONRPCRequest(id: 2, method: AgentEventHub.subscribeMethod, params: ["session_id": .string("nope")]),
             connection: UUID(), send: wire.send)
@@ -444,6 +451,7 @@ struct AgentEventHubTests {
         let closed = AgentEventHub(store: nil)
         await Self.subscribe(closed, wire, connection: UUID(), session: session, id: 4)
         #expect(wire.error(id: 4) == AgentEventsRPC.storeClosed)
+        #expect(wire.errorData(id: 4) == .object(["retry": .bool(false)]))
         await temp.cleanUp()
     }
 

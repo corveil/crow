@@ -546,9 +546,18 @@ public protocol AgentRuntimeControl: AnyObject, Sendable {
     func status(session: UUID) async -> AgentRunnerInfo
     /// The latest known state, without waiting: for the session RPCs.
     func runnerInfo(session: UUID) -> AgentRunnerInfo
+    /// Open the event store an SDK runner's events go to, if it isn't open
+    /// yet (crow#1677). Throws `AgentRuntimeError.refused`, naming the cause,
+    /// when it can't be: then no runner starts. `start` checks it too; a
+    /// caller that changes a session before starting its runner checks it
+    /// first, so a refusal leaves the session as it was.
+    func openEventStore() async throws
 }
 
 extension AgentRuntimeControl {
+    /// Nothing to open.
+    public func openEventStore() async throws {}
+
     /// A message with no attachments.
     public func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
         try await send(session: session, content: content, attachments: [], commandID: commandID, mode: mode)

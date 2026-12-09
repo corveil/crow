@@ -68,6 +68,19 @@ actor StoreAgentRuntimeEventSink: AgentRuntimeEventSink {
         try? await store.lastEventID(runnerID: runnerID)
     }
 
+    /// Opens the store's file when it isn't open yet (crow#1677): crowd that
+    /// started with the SDK runtime off opens it here, before the first
+    /// runner starts.
+    func prepare() async throws {
+        guard await !store.isOpen else { return }
+        do {
+            try await store.open()
+        } catch {
+            throw AgentRuntimeEventSinkError.storeUnavailable(path: store.path, why: "\(error)")
+        }
+        log("agent event store: \(store.path)")
+    }
+
     nonisolated func setCommitHandler(_ handler: @escaping @Sendable (AgentRuntimeCommit) async -> Void) {
         self.handler.set(handler)
     }
@@ -141,10 +154,15 @@ actor StoreAgentRuntimeEventSink: AgentRuntimeEventSink {
 
 enum AgentRuntimeEventSinkError: Error, LocalizedError, Equatable {
     case commitFailed(String)
+    /// The event store's file wouldn't open, so no runner may start.
+    case storeUnavailable(path: String, why: String)
 
     var errorDescription: String? {
         switch self {
         case .commitFailed(let why): "The agent event store didn't store the events: \(why)"
+        case .storeUnavailable(let path, let why):
+            "Crow couldn't open the SDK runtime's event store at \(path) (\(why)), so it starts no SDK agent: "
+                + "nobody could see what it does."
         }
     }
 }

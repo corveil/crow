@@ -15,7 +15,8 @@ const { loadClientSource, WEB } = require('./load-client');
 //     leaves an open SDK session to this view;
 //   - data: items arrive only through the helper; a replay or snapshot renders
 //     once; a reset or reconnect duplicates and loses nothing; live updates
-//     coalesce into one render per frame; closing unsubscribes;
+//     coalesce into one render per frame; closing unsubscribes; a permanent
+//     subscribe error shows crowd's words instead of "Retrying…" (crow#1677);
 //   - rendering: per-block streaming markdown keeps finished blocks' nodes, a
 //     reference definition renders whole; Thinking/Thought rows and the live
 //     Thinking row; "Working for" ticks once a second without redrawing the
@@ -693,6 +694,26 @@ async function openSDK(T, id) {
     const s2 = await openSDK(T, SDK2.id);
     const s3 = await openSDK(T, SDK.id);
     check('opening another session closes the last one', s2.closed === true && s3.closed === false);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nA subscribe error (crow#1677):');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    const placeholder = () => texts(T, '.agent-placeholder').join('');
+    stream.handlers.onError(new Error('Too many requests in flight on this connection'), stream);
+    T.flushFrames();
+    check('a passing error says it is retrying', placeholder() === 'Couldn’t load this session’s events. Retrying…');
+    const never = new Error('Session sdk-one has never run on the SDK runtime, so it has no agent events.');
+    never.data = { retry: false };
+    stream.handlers.onError(never, stream);
+    T.flushFrames();
+    check('a permanent error says what is wrong, and no "Retrying"',
+      placeholder() === 'Couldn’t load this session’s events: ' + never.message);
+    replay(stream, []);
+    T.flushFrames();
+    check('a later sync clears it', !placeholder().includes('Couldn’t load'));
   }
 
   // -------------------------------------------------------------------------

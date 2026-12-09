@@ -105,6 +105,7 @@ struct RuntimeSwitchControllerTests {
         private var info: AgentRunnerInfo = .stopped
         private var startFailure: AgentRuntimeError?
         private var stopFailure: AgentRuntimeError?
+        private var storeFailure: AgentRuntimeError?
         private var calls: [String] = []
         let log: Log
         /// Runs inside `start`, before it returns: what the world looked like.
@@ -119,6 +120,7 @@ struct RuntimeSwitchControllerTests {
             lock.withLock { info = AgentRunnerInfo(state: state, turnState: turnState, pendingRequests: pending) }
         }
         func failStart(_ why: String) { lock.withLock { startFailure = .refused(why) } }
+        func failEventStore(_ why: String) { lock.withLock { storeFailure = .refused(why) } }
         func failStop(_ why: String) { lock.withLock { stopFailure = .unavailable(why) } }
         func stopWorks() { lock.withLock { stopFailure = nil } }
         var recorded: [String] { lock.withLock { calls } }
@@ -128,6 +130,9 @@ struct RuntimeSwitchControllerTests {
             log.add(call)
         }
 
+        func openEventStore() async throws {
+            if let failure = lock.withLock({ storeFailure }) { throw failure }
+        }
         func start(session: UUID) async throws -> AgentRunnerInfo {
             record("start")
             await onStart?()
@@ -632,6 +637,31 @@ struct RuntimeSwitchControllerTests {
         #expect(f.terminals.contains { $0.id == shell.id })
         #expect(f.appState.autoLaunchTerminals.contains(f.managed[0].id))
         #expect(f.log.all == ["destroy Claude Code", "start", "open"])
+    }
+
+    /// crow#1677: an event store that won't open refuses the switch before
+    /// the terminal's agent is touched, so the session never runs an agent
+    /// nobody can see, and is never left half-converted.
+    @Test func anEventStoreThatWontOpenRefusesTheSwitchBeforeAnyTeardown() async throws {
+        let f = fixture(runtime: .terminal)
+        defer { cleanUp(f) }
+        addTerminals(f, panePID: 630)
+        f.world.add(630, exitsAt: nil)
+        let why = "Crow couldn't open the SDK runtime's event store at /x/agent-runtime.sqlite (disk I/O error)."
+        f.runtime.failEventStore(why)
+
+        await #expect(throws: RuntimeSwitchError.eventStoreUnavailable(why)) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        #expect(f.host.destroyed.isEmpty)
+        #expect(f.runtime.recorded.isEmpty)
+        #expect(f.managed.count == 1)
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.resumeByID == false)
+        #expect(f.stored?.agentRuntime == .terminal)
+        #expect(f.world.anyAlive([630]))
+        #expect(RuntimeSwitchError.eventStoreUnavailable(why).localizedDescription
+            == why + " Nothing changed: the session stays on the terminal runtime.")
     }
 
     /// A switch that doesn't happen leaves the session's permission

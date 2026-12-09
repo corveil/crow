@@ -335,12 +335,22 @@ function agentOnEvent(view, event, stream) {
 function agentOnSync(view) {
   view.synced = true;
   view.error = null;
+  view.errorPermanent = false;
   scheduleAgentRender();
 }
 
+// A permanent error (crow#1677) is shown as crowd worded it; any other is
+// tried again by the stream.
 function agentOnError(view, error) {
   view.error = (error && error.message) || String(error || 'error');
+  view.errorPermanent = agentStreamErrorIsPermanent(error);
   scheduleAgentRender();
+}
+
+function agentPlaceholderText(view) {
+  if (!view.error) return 'Loading…';
+  if (view.errorPermanent) return 'Couldn’t load this session’s events: ' + view.error;
+  return 'Couldn’t load this session’s events. Retrying…';
 }
 
 // markdown-it arrived (agent-timeline.js): draw the replies again.
@@ -392,7 +402,7 @@ function renderAgentView() {
   let rows;
   if (!view.synced) {
     rows = [{ type: 'placeholder', key: 'placeholder',
-      text: view.error ? 'Couldn’t load this session’s events. Retrying…' : 'Loading…' }];
+      text: agentPlaceholderText(view) }];
   } else if (view.thread && typeof agentThreadRows === 'function') {
     rows = agentThreadRows(agentTimelineModel(view));
   } else {
@@ -584,6 +594,8 @@ function agentRenderCtx(view, key, previous) {
 }
 
 agentRowRenderers.placeholder = (row) => el('div', 'agent-placeholder', row.text);
+// Drawn again when its words change: "Loading…", then why it didn't load.
+agentRowSigs.placeholder = (row) => row.text;
 
 // The status line above the composer: crowd's `doing_now`, and the working
 // timer beside it. Empty when `doing_now` is null and no subagent runs.

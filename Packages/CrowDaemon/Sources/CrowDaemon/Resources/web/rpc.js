@@ -157,6 +157,9 @@ function rpcConnect() {
       rpcState.pending.delete(msg.id);
       if (waiter.timer) clearTimeout(waiter.timer);
       const rpcErr = msg.error ? new Error(msg.error.message || 'rpc error') : null;
+      // The error's code and its JSON-RPC `data`, for callers that act on
+      // them: `data.retry === false` means trying again won't help.
+      if (rpcErr) { rpcErr.code = msg.error.code; rpcErr.data = msg.error.data; }
       // Late: this call's promise already rejected on its timeout, so settling
       // it again is a no-op and the answer would be lost. Hand it to `onLate`
       // instead — that is what lets a caller retract a "still running" advisory

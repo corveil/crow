@@ -225,6 +225,32 @@ const deliver = ([method, params]) => T.onAgentStreamFrame(method, params);
   deliver(eventFrame(23, 22, { type: 'turn.started', payload: { turn_id: 't10' } }));
   check('an unsubscribed stream ignores frames', seen.events.length === count && !T.agentStreams.has(SID));
 
+  console.log('a permanent error (crow#1677)');
+  {
+    const GONE = 'DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD';
+    const errors = [];
+    const s = T.subscribeAgentEvents(GONE, { onError: (e) => errors.push(e) });
+    timers.splice(0);
+    const never = new Error('Session g has never run on the SDK runtime, so it has no agent events.');
+    never.code = -32000;
+    never.data = { retry: false };
+    const before = subscribes().length;
+    lastSubscribe().reject(never);
+    await tick();
+    check('a permanent error reaches onError with its data',
+      errors.length === 1 && errors[0].data && errors[0].data.retry === false);
+    check('a permanent error waits for no retry', s.retryTimer == null && timers.length === 0);
+    timers.splice(0).forEach((fn) => fn());
+    check('nothing subscribes again on a timer', subscribes().length === before);
+    // A reopened socket may be a restarted crowd: it tries once more.
+    T.setWsConnected(false);
+    T.setWsConnected(true);
+    timers.splice(0).forEach((fn) => fn());
+    check('a reopened socket still tries it once',
+      subscribes().filter((c) => c.params.session_id === GONE).length === 2);
+    s.unsubscribe();
+  }
+
   console.log('sync (crow#1626)');
   {
     const SYNC = 'CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC';
