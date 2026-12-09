@@ -145,11 +145,15 @@ struct SDKSessionLaunchTests {
         return (appState, session)
     }
 
+    /// Each test's own: crowd's one ledger is pruned against each call's
+    /// `AppState`, which here holds only that test's session.
+    private let launches = AgentLaunchLedger()
+
     private func call(
         _ appState: AppState, _ runtime: (any AgentRuntimeControl)?, _ params: [String: JSONValue]
     ) async -> JSONRPCResponse {
         let router = CommandRouter(handlers: makeAgentRuntimeHandlers(
-            status: nil, appState: appState, agentRuntime: runtime))
+            status: nil, appState: appState, agentRuntime: runtime, launches: launches))
         return await router.handle(request: JSONRPCRequest(id: 1, method: "start-agent", params: params))
     }
 
@@ -339,7 +343,7 @@ struct SDKSessionLaunchTests {
             // Up from the moment it was asked for, as the supervisor's slot is.
             lock.withLock { state = .running }
             if lock.withLock({ stallStart }) { await wait() }
-            return AgentRunnerInfo(state: .running, connected: true)
+            return AgentRunnerInfo(state: .running, runnerID: "runner-stub", connected: true)
         }
 
         func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
@@ -381,7 +385,8 @@ struct SDKSessionLaunchTests {
         runtime.stall(start: true, send: false)
         await #expect {
             _ = try await AgentRuntimeLaunch.start(
-                sessionID: id, prompt: "secret prompt", appState: appState, runtime: runtime, limit: .milliseconds(200))
+                sessionID: id, prompt: "secret prompt", appState: appState, runtime: runtime, limit: .milliseconds(200),
+                ledger: launches)
         } throws: { error in
             let message = (error as? DaemonRPCError)?.localizedDescription ?? ""
             return message.contains(AgentRuntimeLaunch.Step.runnerReady.rawValue)
@@ -397,7 +402,8 @@ struct SDKSessionLaunchTests {
         second.stall(start: false, send: true)
         await #expect {
             _ = try await AgentRuntimeLaunch.start(
-                sessionID: id, prompt: "secret prompt", appState: appState, runtime: second, limit: .milliseconds(200))
+                sessionID: id, prompt: "secret prompt", appState: appState, runtime: second, limit: .milliseconds(200),
+                ledger: launches)
         } throws: { error in
             let message = (error as? DaemonRPCError)?.localizedDescription ?? ""
             return message.contains(AgentRuntimeLaunch.Step.firstMessage.rawValue) && !message.contains("secret prompt")
@@ -499,6 +505,103 @@ struct SDKSessionLaunchTests {
                 sessionID: id, prompt: "Go.", appState: appState, runtime: runtime, ledger: ledger)
         }
         #expect(runtime.commandIDs.count == 1)
+    }
+
+    /// Start-agent in the background until `runner` (the session's first)
+    /// holds its first message, then crash that runner before it answers.
+    private func launchThenCrashBeforeTheAnswer(
+        _ f: Supervised.Fixture, _ appState: AppState, _ supervisor: AgentRuntimeSupervisor, _ session: Session,
+        _ params: [String: JSONValue]
+    ) async throws -> JSONRPCResponse {
+        f.world.configure = { $0.silent = ["message"] }
+        let launch = Task { await call(appState, supervisor, params) }
+        #expect(await Self.eventually { f.world.read { $0.runners.first }?.frames("message").count == 1 })
+        let first = try #require(f.world.read { $0.runners.first })
+        f.world.configure = { _ in }
+        first.crash()
+        let failed = await launch.value
+        #expect(await Self.eventually { await supervisor.status(session: session.id).state == .stopped })
+        return failed
+    }
+
+    @Test("a first message whose runner died unanswered is not resent into the conversation a new runner resumes")
+    func replacedRunnerResumingTheConversationGetsNoResend() async throws {
+        let f = try Supervised.Fixture()
+        defer { f.cleanUp() }
+        let (appState, session) = await sdkSession(f, conversation: "conv-1")
+        let supervisor = f.supervisor()
+        let params: [String: JSONValue] = [
+            "session_id": .string(session.id.uuidString), "prompt": .string("Fix the login bug."),
+        ]
+
+        let failed = try await launchThenCrashBeforeTheAnswer(f, appState, supervisor, session, params)
+        #expect(failed.error?.message.contains("exited") == true, "the outcome is unknown")
+
+        // The retry starts a new runner, which resumes conv-1: the message may
+        // be in it, and this runner would apply its id again. Nothing is sent.
+        let retried = await call(appState, supervisor, params)
+        let message = retried.error?.message ?? ""
+        #expect(message.contains("wasn't sent again"))
+        #expect(message.contains("agent_conversations"))
+        #expect(!message.contains("Fix the login bug."))
+        let runners = f.world.read { $0.runners }
+        #expect(runners.count == 2)
+        let second = try #require(runners.last)
+        #expect(second.runnerID != runners.first?.runnerID)
+        #expect(second.frames("start").first?["options"]?.objectValue?["resume"]?.stringValue == "conv-1")
+        #expect(second.frames("message").isEmpty)
+
+        // That ends the launch: the running agent is refused as usual.
+        let again = await call(appState, supervisor, params)
+        #expect(again.error?.message.contains("already running") == true)
+        #expect(second.frames("message").isEmpty)
+    }
+
+    @Test("with no conversation to resume, a first message whose runner died unanswered goes to the new runner")
+    func replacedRunnerWithANewConversationGetsTheMessage() async throws {
+        let f = try Supervised.Fixture()
+        defer { f.cleanUp() }
+        let (appState, session) = await sdkSession(f)
+        let supervisor = f.supervisor()
+        let params: [String: JSONValue] = [
+            "session_id": .string(session.id.uuidString), "prompt": .string("Fix the login bug."),
+        ]
+
+        let failed = try await launchThenCrashBeforeTheAnswer(f, appState, supervisor, session, params)
+        #expect(failed.error != nil)
+
+        // A new conversation can't hold the lost message: the retry sends it.
+        let retried = await call(appState, supervisor, params)
+        #expect(retried.error == nil)
+        let runners = f.world.read { $0.runners }
+        #expect(runners.count == 2)
+        let second = try #require(runners.last)
+        #expect(second.frames("start").first?["options"]?.objectValue?["resume"] == nil)
+        #expect(second.frames("message").map(textBlocks) == [["Fix the login bug."]])
+    }
+
+    @Test("the ledger drops the launches of deleted sessions")
+    func ledgerForgetsDeletedSessions() async {
+        let ledger = AgentLaunchLedger()
+        let kept = UUID(), deleted = UUID()
+        _ = await ledger.begin(kept)
+        _ = await ledger.begin(deleted)
+        await ledger.forget(except: [kept])
+        #expect(await ledger.unfinished(kept) != nil)
+        #expect(await ledger.unfinished(deleted) == nil)
+    }
+
+    @Test("a message with an unknown outcome went to another runner unless that runner gave the same id")
+    func wentToAnotherRunner() {
+        var launch = AgentLaunchLedger.Launch(messageID: UUID())
+        #expect(!launch.wentToAnotherRunner(than: "r2"), "not sent yet")
+        launch.sent = true
+        launch.runnerID = "r1"
+        #expect(!launch.wentToAnotherRunner(than: "r1"))
+        #expect(launch.wentToAnotherRunner(than: "r2"))
+        #expect(launch.wentToAnotherRunner(than: nil))
+        launch.runnerID = nil
+        #expect(launch.wentToAnotherRunner(than: nil), "no id proves nothing")
     }
 
     @Test("only a timeout or a dropped connection may have reached the runner")

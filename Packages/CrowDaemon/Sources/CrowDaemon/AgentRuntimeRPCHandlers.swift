@@ -21,7 +21,8 @@ import Foundation
 func makeAgentRuntimeHandlers(
     status: AgentRuntimeStatusService?,
     appState: AppState,
-    agentRuntime: (any AgentRuntimeControl)?
+    agentRuntime: (any AgentRuntimeControl)?,
+    launches: AgentLaunchLedger = .shared
 ) -> [String: CommandRouter.Handler] {
     [
         "agent-runtime-status": { params in
@@ -50,7 +51,7 @@ func makeAgentRuntimeHandlers(
                 throw DaemonRPCError.applicationError("The SDK runtime supervisor isn't running in this crowd.")
             }
             return try await AgentRuntimeLaunch.start(
-                sessionID: sessionID, prompt: prompt, appState: appState, runtime: agentRuntime)
+                sessionID: sessionID, prompt: prompt, appState: appState, runtime: agentRuntime, ledger: launches)
         },
     ]
 }
