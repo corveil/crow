@@ -176,6 +176,16 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// in Settings → General still wins. Written by `crow skin default`.
     public var webDefaultSkin: String?
 
+    /// The address Crow is reached at from off this machine (CROW-1705): an
+    /// `https` origin with no path, such as `https://crow.example.ts.net`, typed
+    /// once by the operator. `crow mcp connect` and Settings → Web access build
+    /// the remote MCP URLs from it. Crow never detects a proxy itself, so this is
+    /// the first source; the last origin seen through a trusted proxy and a
+    /// placeholder follow (``MCPConnectInfo``). Not a secret. Validated by
+    /// ``PublicURL/normalize(_:)`` on every write: `crow mcp public-url set`,
+    /// the `mcp-public-url-set` RPC and `set-config`.
+    public var publicURL: String?
+
     /// Effective review-exclude patterns: the global `defaults.excludeReviewRepos`
     /// unioned with every workspace's per-workspace `excludeReviewRepos`. A repo
     /// excluded by any workspace (or the global default) is hidden from the review
@@ -266,7 +276,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
         mcpOAuthGrants: [MCPOAuthGrant] = [],
         logSync: LogSyncConfig? = nil,
         corveilConnection: CorveilConnection? = nil,
-        webDefaultSkin: String? = nil
+        webDefaultSkin: String? = nil,
+        publicURL: String? = nil
     ) {
         self.workspaces = workspaces
         self.defaults = defaults
@@ -305,6 +316,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.logSync = logSync
         self.corveilConnection = corveilConnection
         self.webDefaultSkin = webDefaultSkin
+        self.publicURL = publicURL
     }
 
     public init(from decoder: Decoder) throws {
@@ -377,6 +389,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         logSync = try container.decodeIfPresent(LogSyncConfig.self, forKey: .logSync)
         corveilConnection = try container.decodeIfPresent(CorveilConnection.self, forKey: .corveilConnection)
         webDefaultSkin = try container.decodeIfPresent(String.self, forKey: .webDefaultSkin)
+        publicURL = try container.decodeIfPresent(String.self, forKey: .publicURL)
     }
 
     /// Pre-CROW-528 shape of the now-removed `atlassianMCP` config, decoded only
@@ -400,7 +413,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin
+        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin, publicURL
     }
 
     /// Resolve the agent that should drive a newly-created session of the

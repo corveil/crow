@@ -21,7 +21,7 @@ enum WebAuthRoutes {
         webDir: String?
     ) {
         router.add(middleware: WebAuthMiddleware<CrowHTTPContext>(
-            sessions: sessions, devRoot: devRoot, webDir: webDir))
+            sessions: sessions, devRoot: devRoot, webDir: webDir, seenOrigin: .shared))
 
         router.post("/login") { request, _ -> Response in
             guard loginLimiter.allow() else { return Response(status: .tooManyRequests) }
@@ -53,6 +53,10 @@ struct WebAuthMiddleware<Context: RemoteAddressRequestContext>: RouterMiddleware
     let sessions: SessionStore
     let devRoot: String
     let webDir: String?
+    /// Where an authorized request's proxied origin is recorded, for
+    /// `mcp-connect-get` (CROW-1705). Nil records nothing, which is what a test
+    /// router that doesn't pass one gets.
+    var seenOrigin: MCPSeenOrigin? = nil
 
     func handle(
         _ request: Request,
@@ -70,6 +74,14 @@ struct WebAuthMiddleware<Context: RemoteAddressRequestContext>: RouterMiddleware
             configProvider: { ConfigStore.loadConfig(devRoot: devRoot) },
             sessions: sessions)
         if decision.isAuthorized {
+            // Recorded only once the request is authorized, so a stranger on
+            // the far side of the proxy can't plant the origin Settings and
+            // `crow mcp connect` hand out. `MCPSeenOrigin` keeps only a loopback
+            // peer's `X-Forwarded-Host`.
+            seenOrigin?.record(
+                forwardedHost: request.headers[HTTPField.Name("x-forwarded-host")!],
+                forwardedProto: request.headers[HTTPField.Name("x-forwarded-proto")!],
+                peerIsLoopback: WebAuthGuard.isLoopbackPeer(context.remoteAddress))
             return try await next(request, context)
         }
         if Self.serveLoginPageForUnauthorized(method: request.method, accept: request.headers[.accept]) {

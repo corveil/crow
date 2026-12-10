@@ -392,6 +392,13 @@ enum RPCWebSocketHandler {
             // allowlist, which by construction contains none of the methods listed
             // in this switch. `MCPLedgerExportTests` asserts that emptiness.
             return "MCP token management is local-only"
+        case "mcp-connect-get":
+            // Where an MCP client should connect (CROW-1705). No secret, but it
+            // reports the bound address, the last proxied origin and the live
+            // token count, so it is gated beside the `mcp-token-*` verbs, the
+            // `mcp-token-list` precedent. A remote browser builds the same panel
+            // from `get-config` and its own address.
+            return "MCP connection info is local-only"
         case "corveil-verify", "corveil-reinstall-skill":
             // Settings → Corveil CLI's two buttons (CROW-1011). Both execute
             // `defaults.binaries["corveil"]` — an absolute path on the daemon

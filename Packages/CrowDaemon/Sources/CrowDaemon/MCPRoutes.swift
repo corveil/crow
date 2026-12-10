@@ -50,7 +50,10 @@ enum MCPRoutes {
         commandRouter: CommandRouter,
         boundHost: String,
         devRoot: String,
-        serverVersion: String
+        serverVersion: String,
+        // Where a token client's proxied origin is recorded (CROW-1705). Nil
+        // in tests; the daemon passes `MCPSeenOrigin.shared`.
+        seenOrigin: MCPSeenOrigin? = nil
     ) {
         let server = MCPServer(serverVersion: serverVersion)
 
@@ -90,6 +93,12 @@ enum MCPRoutes {
                     "Invalid, expired, or revoked MCP token", origin: origin, invalidToken: true)
             }
             let scopes = authenticated.scopes
+            // A token client reached us: if it came through a trusted proxy,
+            // that proxy's origin is the remote MCP base (CROW-1705).
+            seenOrigin?.record(
+                forwardedHost: request.headers[HTTPField.Name("x-forwarded-host")!],
+                forwardedProto: request.headers[HTTPField.Name("x-forwarded-proto")!],
+                peerIsLoopback: WebAuthGuard.isLoopbackPeer(context.remoteAddress))
             // Who is calling, for the session-write guards (CROW-1562): the audit
             // line, the remote marker and the rate limit, which is keyed on the
             // OAuth grant (or minted token) rather than this hour-long token.

@@ -107,6 +107,10 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow mark-issue-done`](#crow-mark-issue-done) | Close the session's linked issue and complete the session |
 | [`crow mark-session-visited`](#crow-mark-session-visited) | Record that a session was opened (clears an SDK session's unseen_completion) |
 | [`crow mcp`](#crow-mcp) | Serve Crow over MCP, and manage the tokens remote clients use |
+| [`crow mcp connect`](#crow-mcp-connect) | Show how to connect an MCP client: URLs, config snippets and setup prompts |
+| [`crow mcp public-url`](#crow-mcp-public-url) | Set or clear the public URL remote MCP clients use |
+| [`crow mcp public-url clear`](#crow-mcp-public-url-clear) | Clear the public URL |
+| [`crow mcp public-url set`](#crow-mcp-public-url-set) | Set the public URL (an https origin, no path) |
 | [`crow mcp serve`](#crow-mcp-serve) | Serve the MCP surface over stdio (for a local client) |
 | [`crow mcp token`](#crow-mcp-token) | Mint, list and revoke MCP bearer tokens (local-only) |
 | [`crow mcp token list`](#crow-mcp-token-list) | List MCP bearer tokens and OAuth grants (never the secrets themselves) |
@@ -1805,10 +1809,86 @@ crow mark-session-visited --session <session>
 Serve Crow over MCP, and manage the tokens remote clients use.
 
 ```
-crow mcp <serve|token>
+crow mcp <serve|connect|public-url|token>
 ```
 
-Subcommands: [`serve`](#crow-mcp-serve), [`token`](#crow-mcp-token).
+Subcommands: [`serve`](#crow-mcp-serve), [`connect`](#crow-mcp-connect), [`public-url`](#crow-mcp-public-url), [`token`](#crow-mcp-token).
+
+---
+
+## `crow mcp connect`
+
+Show how to connect an MCP client: URLs, config snippets and setup prompts.
+
+```
+crow mcp connect
+```
+
+Prints one JSON object. `cases` has one entry per way to connect, each with `ready` and `missing` (`token`, `public_url`, `web_password`):
+
+```
+local_stdio       a client on this machine that can launch a command:
+`crow mcp serve`, no URL and no token
+local_http        a client on this machine over HTTP:
+http://127.0.0.1:<port>/mcp, with the port crowd bound
+remote_token      a client on another device: <base>/mcp plus an
+Authorization: Bearer <token> header
+claude_connector  Claude web, Desktop or mobile: <base>/mcp over OAuth
+```
+
+<base> comes from `crow mcp public-url set` (`base_source: "setting"`), else the last origin seen through a trusted proxy such as tailscale serve or ngrok (`"seen"`, kept in memory until crowd restarts), else a placeholder (`"placeholder"`). Crow never runs `tailscale` to find it.
+
+Each case carries a copyable `snippet` and, except the connector, a `prompt` to paste into a coding agent. Settings → Web access shows the same thing.
+
+```
+crow mcp connect | jq '.cases[] | select(.id=="local_http") | .url'
+crow mcp connect | jq -r '.cases[] | select(.id=="local_stdio") | .prompt'
+```
+
+---
+
+## `crow mcp public-url`
+
+Set or clear the public URL remote MCP clients use.
+
+```
+crow mcp public-url <set|clear>
+```
+
+The https origin your proxy serves Crow at, such as https://crow.example.ts.net. `crow mcp connect` and Settings → Web access build the remote MCP URLs from it. Read it back with `crow mcp connect | jq .public_url`.
+
+Subcommands: [`set`](#crow-mcp-public-url-set), [`clear`](#crow-mcp-public-url-clear).
+
+---
+
+## `crow mcp public-url clear`
+
+Clear the public URL.
+
+```
+crow mcp public-url clear
+```
+
+---
+
+## `crow mcp public-url set`
+
+Set the public URL (an https origin, no path).
+
+```
+crow mcp public-url set <url>
+```
+
+crow mcp public-url set https://crow.example.ts.net
+```
+crow mcp public-url set https://crow.example.ts.net:8443
+```
+
+Must be https, with no path, query or fragment: Crow appends /mcp itself. A trailing slash and the default port 443 are dropped.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<url>` | yes | The https origin, e.g. https://crow.example.ts.net |
 
 ---
 

@@ -16,7 +16,15 @@ function modalDialog({ title, body, okLabel = 'OK', cancelLabel = 'Cancel', dang
     const backdrop = el('div', 'text-prompt-backdrop modal-dialog-backdrop');
     const card = el('div', 'text-prompt-card');
     if (title) card.appendChild(el('div', 'text-prompt-title', title));
-    if (body) card.appendChild(el('div', 'text-prompt-body', body));
+    // A string body is text; a DOM node is mounted as is, for a dialog that
+    // needs its own controls (the minted-token dialog's copy buttons, CROW-1705).
+    if (body instanceof Node) {
+      const wrap = el('div', 'text-prompt-body');
+      wrap.appendChild(body);
+      card.appendChild(wrap);
+    } else if (body) {
+      card.appendChild(el('div', 'text-prompt-body', body));
+    }
     const actions = el('div', 'text-prompt-actions');
     const ok = el('button', 'text-prompt-btn primary' + (danger ? ' danger' : ''), okLabel);
     function finish(v) {

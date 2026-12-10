@@ -182,6 +182,8 @@ enum RPCLanePolicy {
         // append (CROW-1004).
         "mcp-token-mint": .fixed(.config),
         "mcp-token-revoke": .fixed(.config),
+        // `publicURL` lives in config.json too (CROW-1705).
+        "mcp-public-url-set": .fixed(.config),
         // Corveil connection writes (CROW-1120) — they write config.json, so they
         // share its lane. The two reads (`corveil-status`/`corveil-orgs`) take no
         // lane, like every other read.

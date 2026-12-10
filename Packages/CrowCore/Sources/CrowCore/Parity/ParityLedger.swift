@@ -162,6 +162,7 @@ public enum ParityLedger {
         "mcp-token-list",
         "mcp-token-mint",
         "mcp-token-revoke",
+        "mcp-connect-get",
         "corveil-verify",
         "corveil-reinstall-skill",
         "corveil-connect",
@@ -522,6 +523,16 @@ public enum ParityLedger {
         .write("mcp-token-mint", cli: "mcp token mint"),
         .write("mcp-token-revoke", cli: "mcp token revoke"),
 
+        // Where an MCP client should connect (CROW-1705). `mcp-connect-get` is
+        // local-only, gated beside the token verbs it reports on: it returns the
+        // bound host and port, the last origin seen through a trusted proxy and
+        // the count of live tokens. `mcp-public-url-set` writes a non-secret
+        // field that `set-config` already carries remotely, so it is not gated;
+        // `mcp public-url clear` reuses it with `clear: true`, like `gateway clear`.
+        // Neither is MCP-exported.
+        .read("mcp-connect-get", cli: "mcp connect"),
+        .write("mcp-public-url-set", cli: "mcp public-url set"),
+
         // Corveil CLI (CROW-1011). Local-only, because both execute
         // `defaults.binaries["corveil"]` on the daemon host.
         //
@@ -695,6 +706,8 @@ public enum ParityLedger {
         .field("sidebar.brandmarkColor", read: "ui get", write: "ui set"),
 
         .field("webDefaultSkin", read: "skin list", write: "skin default set"),
+
+        .field("publicURL", read: "mcp connect", write: "mcp public-url set"),
 
         .field("switcher.enabled", read: "ui get", write: "ui set"),
         .field("switcher.binding", read: "ui get", write: "ui set"),
