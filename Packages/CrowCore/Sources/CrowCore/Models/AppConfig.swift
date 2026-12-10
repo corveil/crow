@@ -23,15 +23,16 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// When true, sessions launched by the Jobs scheduler start with
     /// `--permission-mode auto` so their prompts can run `crow`, `gh`, and
     /// `git` without per-call approval. Defaults to true — jobs are
-    /// unattended by definition. Claude Code ≥ 2.1.257 can still stall once
-    /// on the first extra-workdir Read (CROW-1176); Crow does not bypass that.
+    /// unattended by definition. Claude Code 2.1.257–2.1.338 could stall once
+    /// on the first extra-workdir Read (CROW-1176; removed in 2.1.339, #1673);
+    /// Crow does not bypass that kind of prompt.
     /// `--permission-prompts none` is print-mode only and is not emitted (CROW-1215).
     public var jobsAutoPermissionMode: Bool
     /// When true, code-review sessions start with `--permission-mode auto` so
     /// the review prompt can run `crow`, `gh`, and `git` without per-call
     /// approval. Defaults to true — reviews kick off unattended, like jobs.
-    /// Same extra-workdir Read residual as jobs (CROW-1176); review clones
-    /// under `{devRoot}/crow-reviews/` are the likely first hit.
+    /// Same extra-workdir Read residual as jobs on 2.1.257–2.1.338 (CROW-1176);
+    /// review clones under `{devRoot}/crow-reviews/` were the likely first hit.
     /// `--permission-prompts none` is print-mode only and is not emitted (CROW-1215).
     public var reviewAutoPermissionMode: Bool
     /// When true, newly launched work coder views start with

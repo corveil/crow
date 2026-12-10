@@ -42,8 +42,9 @@ public final class AppState {
     /// can run `crow`, `gh`, and `git` commands without per-call approval.
     /// Mirrors `AppConfig.managerAutoPermissionMode`. Applies only to the Manager
     /// launch; worker sessions and CLI-spawned terminals are unaffected.
-    /// Claude Code ≥ 2.1.257 can still stall once on an extra-workdir Read
-    /// (CROW-1176); Crow does not bypass that prompt. `--permission-prompts none`
+    /// Claude Code 2.1.257–2.1.338 could stall once on an extra-workdir Read
+    /// (CROW-1176; removed in 2.1.339, #1673); Crow does not bypass that kind
+    /// of prompt. `--permission-prompts none`
     /// is print-mode only and is not emitted (CROW-1215).
     public var managerAutoPermissionMode: Bool = true
 

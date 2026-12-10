@@ -25,12 +25,13 @@ public enum ClaudeLaunchArgs {
     ///     terminal so orchestration commands (`crow`, `gh`, `git`) can run without
     ///     per-call approval. Requires a supported Claude Code plan and provider.
     ///
-    ///     **Not stall-free as of Claude Code ≥ 2.1.257 (CROW-1176).** Auto mode
-    ///     now prompts once before the first file Read outside the working
-    ///     directories. Do **not** paper over that prompt: `--add-dir` of `$HOME`
+    ///     **Not stall-free on Claude Code 2.1.257–2.1.338 (CROW-1176).** Those
+    ///     versions asked once before the first file Read outside the working
+    ///     directories; 2.1.339 removed that question (#1673), and
+    ///     `permissions.blockReadsOutsideWorkingDirectories` still blocks such
+    ///     Reads. Do **not** paper over either: `--add-dir` of `$HOME`
     ///     / `$TMPDIR` / sibling checkouts is the too-permissive fake;
-    ///     `permissions.blockReadsOutsideWorkingDirectories` only *blocks* those
-    ///     Reads; `--dangerously-skip-permissions` / `bypassPermissions` would
+    ///     `--dangerously-skip-permissions` / `bypassPermissions` would
     ///     also drop the same-release Containment Escape rule (brittle-reject).
     ///     `--permission-prompts none` (≥ 2.1.259) is the deny-not-allow sibling
     ///     and is **print-mode only** (`claude -p`); Crow launches the interactive
@@ -57,8 +58,9 @@ public enum ClaudeLaunchArgs {
             // CROW-1176 / CROW-1215: `--permission-mode auto` only. Do not append
             // `--dangerously-skip-permissions`, `bypassPermissions`, a blanket
             // `--add-dir`, or `--permission-prompts none` (print-mode only; would
-            // not convert a TUI extra-workdir Read stall into a denial, and on
-            // Manager a deny of `$HOME`/`$TMPDIR` Reads is worse than a stall).
+            // not have converted the 2.1.257–2.1.338 extra-workdir Read stall
+            // into a denial, and on Manager a deny of `$HOME`/`$TMPDIR` Reads
+            // is worse than a stall).
             s += " --permission-mode auto"
         }
         if remoteControl {
