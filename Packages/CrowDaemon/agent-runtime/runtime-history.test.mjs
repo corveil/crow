@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { wireBytes } from './runtime-events.mjs';
 import {
-  HISTORY_MAX_BYTES, HISTORY_MAX_EVENTS, HISTORY_PARTIAL_CODE, HISTORY_PARTIAL_TEXT,
+  HISTORY_MAX_BYTES, HISTORY_MAX_EVENTS, HISTORY_PARTIAL_CODE, HISTORY_PARTIAL_TEXT, TRANSCRIPT_FORMAT_CODE,
   claudeConfigDir, findTranscript, groupTurns, importHistory, projectDirName, readChain, translateHistory,
 } from './runtime-history.mjs';
 import { CONV, SESSION_ID, TRANSCRIPT_FIXTURES, readContractFixture, schemaErrors } from './fixtures/harness.mjs';
@@ -484,4 +484,25 @@ test('importHistory reads the transcript it finds, and throws when there is none
   assert.deepEqual(out.events, readContractFixture('imported-history.json'));
   assert.throws(() => importHistory({ sessionId: SESSION_ID, conversationId: 'missing-1', cwd: '/w', home: '/home/op', fsImpl }),
     /no transcript of conversation missing-1 under \/home\/op\/\.claude\/projects/);
+});
+
+test("a transcript holding Claude's messages that reads as no turns throws: its format changed", () => {
+  const path = `/home/op/.claude/projects/-w/${CONV}.jsonl`;
+  const run = (text) => importHistory({ sessionId: SESSION_ID, conversationId: CONV, cwd: '/w', home: '/home/op', fsImpl: fakeFs({ [path]: text }) });
+  const records = fixture('imported-history.jsonl').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  const assistants = records.filter((r) => r.type === 'assistant' && r.isSidechain !== true).length;
+  assert.ok(assistants > 0);
+  // Records that lost the uuid the walk follows: Claude's messages are all there, no turn is.
+  const renamed = records.map(({ uuid, ...r }) => JSON.stringify({ ...r, id: uuid })).join('\n');
+  assert.throws(() => run(renamed), (e) => e.code === TRANSCRIPT_FORMAT_CODE
+    && e.message === `${path} holds ${assistants} of Claude's messages but none read as a turn: Claude Code's transcript format may have changed`);
+  // A transcript with no message of Claude's reads as no turns and says nothing:
+  // a conversation of local commands only, or an old subagent's records.
+  const quiet = [
+    { type: 'summary', summary: 'x', leafUuid: 'u1' },
+    { type: 'user', uuid: 'u1', parentUuid: null, timestamp: '2026-12-08T17:00:00.000Z', message: { role: 'user', content: '<local-command-stdout>ok</local-command-stdout>' } },
+    { type: 'assistant', uuid: 'u2', parentUuid: null, isSidechain: true, timestamp: '2026-12-08T17:00:01.000Z', message: { id: 'm', role: 'assistant', content: [{ type: 'text', text: 'side' }] } },
+  ].map((r) => JSON.stringify(r)).join('\n');
+  assert.deepEqual(run(quiet).events, []);
+  assert.equal(run('').turnsTotal, 0);
 });

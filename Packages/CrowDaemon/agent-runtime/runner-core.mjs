@@ -47,7 +47,7 @@ import {
   EFFORT_LEVELS, chromeEnabledByDefault, chromeExtraArgs, modelCatalog, stripInheritedSession,
 } from './bridge.mjs';
 import { CONTRACT_VERSION, oneLine } from './runtime-events.mjs';
-import { importHistory } from './runtime-history.mjs';
+import { TRANSCRIPT_FORMAT_CODE, importHistory } from './runtime-history.mjs';
 
 /** The socket protocol's version. crowd refuses a runner outside the range it
  *  speaks (`AgentRuntimeSupervisor.runnerProtocols`); a Swift test keeps the
@@ -464,7 +464,9 @@ export function createRunner(deps) {
    * session switched from the terminal, crow#1686): read from its transcript
    * and sent ahead of anything live, as finished turns. They don't change the
    * runner's turn state: nothing runs. A transcript that can't be read leaves
-   * a notice, and the session starts anyway.
+   * a notice, and the session starts anyway. One in a format the import no
+   * longer reads gets its own code, `transcript_format`, so a Claude Code
+   * update that changed it shows up as that, not as a thinner timeline.
    */
   function importEarlierTurns(cwd, conversationId) {
     let history;
@@ -473,9 +475,15 @@ export function createRunner(deps) {
     } catch (e) {
       const why = oneLine(String((e && e.message) || e), 300);
       log(`earlier turns not imported: ${why}`);
-      notice('warning', 'history_unavailable',
-        "The conversation's earlier turns couldn't be read from Claude Code's transcript, so they aren't shown here.",
-        { error: why });
+      if (e && e.code === TRANSCRIPT_FORMAT_CODE) {
+        notice('warning', TRANSCRIPT_FORMAT_CODE,
+          "Claude Code's transcript of this conversation is in a format Crow doesn't read, so its earlier turns aren't shown here. A Claude Code update may have changed it.",
+          { error: why });
+      } else {
+        notice('warning', 'history_unavailable',
+          "The conversation's earlier turns couldn't be read from Claude Code's transcript, so they aren't shown here.",
+          { error: why });
+      }
       return;
     }
     for (const event of history.events) publish(event);

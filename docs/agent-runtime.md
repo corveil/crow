@@ -255,10 +255,11 @@ Or click the header's **Terminal** / **SDK** pill, or use **Switch to SDK runtim
 
 - **The conversation comes along.** Crow stops the agent on one runtime and resumes the same conversation by its id on the other. To the terminal, a managed terminal runs `claude --resume <id>` in the session's permission mode. To the SDK, Crow closes the agent's terminals (Shell tabs stay), waits for them to exit, then starts the runner.
 - **So do its earlier turns, the first time.** When a runner starts on a conversation Crow has no turns of yet, as on a session's first switch to the SDK, it reads the earlier turns from Claude Code's transcript before anything else, and the SDK view opens with them: your messages, the replies, thinking, tool calls with their results and subagent rows, each turn folded with how long it took. Nothing reads as working and no approval is open. It reads past compactions, to the conversation's start.
+  - **History, not status.** The session's status stays as it was before the switch: idle, with no Completed or Failed badge from a turn that ended in the terminal. The first turn it runs on the SDK sets it.
   - **Bounded.** The newest turns that fit in 1,500 events and 16 MiB come in; a row at the top, "Earlier turns are in the transcript only.", says when older ones were left out. Tool output is capped as it is live.
   - **A subagent of those turns** shows its row, prompt and result; its own steps are in its own transcript, which isn't read, and its thread says so.
   - **Once.** Turns are read back only while Crow has none of the session's: never on a reconnect, a restart or the next switch. Turns you run in a terminal after the session has been on the SDK aren't added when you switch back; they stay in the transcript, and the agent still remembers them.
-  - **When the transcript can't be read,** a notice says so, and the session starts anyway, on the same conversation.
+  - **When the transcript can't be read,** a notice says so, and the session starts anyway, on the same conversation. A transcript that holds Claude's messages but reads as no turns, the sign that a Claude Code update changed how it writes transcripts, gets a notice of its own (code `transcript_format`).
 - **One agent at a time.** If the runner fails to start, the session stays on a terminal that resumes the conversation.
 - **Refused, with nothing changed,** for `sdk` while the SDK runtime is off, for a job session or an agent other than Claude Code, for a session with no conversation yet, and mid-turn without `--force`. Managers switch too: see [Managers](#managers).
 - **A review** is made safe for the terminal before its agent starts there ([Move a review to a terminal](#move-a-review-to-a-terminal)).
@@ -386,7 +387,7 @@ The checks a release review runs, in the [`/crow-release-review` test-step forma
 - **A switched session shows its earlier turns**
   - needs: `human`
   - how: in a terminal session that has run a few turns (one with a tool call), click the header's **Terminal** pill and confirm the switch to the SDK
-  - expect: the SDK view opens with those turns, each folded as "Worked for …" with its final reply outside, nothing reads as working, and no "No messages yet"; a new message then runs as the next turn, and the earlier turns aren't shown twice after `crow set-runtime --session <uuid> terminal` and back to `sdk`
+  - expect: the SDK view opens with those turns, each folded as "Worked for …" with its final reply outside, nothing reads as working, no "No messages yet", and the sidebar row shows no Completed or Failed badge; a new message then runs as the next turn, and the earlier turns aren't shown twice after `crow set-runtime --session <uuid> terminal` and back to `sdk`
 - **A crowd restart keeps the turn**
   - needs: `human`
   - how: during a long turn in an SDK session, quit and reopen Crow (or restart `crowd` however you run it)

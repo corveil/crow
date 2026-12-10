@@ -45,6 +45,12 @@ export const HISTORY_MAX_BYTES = 16 * 1024 * 1024;
 export const HISTORY_PARTIAL_CODE = 'history_partial';
 export const HISTORY_PARTIAL_TEXT = 'Earlier turns are in the transcript only.';
 
+/**
+ * The code of the error, and of the runner's notice, when a transcript holds
+ * Claude's messages but reads as no turns: Claude Code changed its format.
+ */
+export const TRANSCRIPT_FORMAT_CODE = 'transcript_format';
+
 const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
@@ -542,9 +548,37 @@ export function translateHistory({
 }
 
 /**
+ * How many of Claude's own messages (main-thread `assistant` records) the
+ * transcript holds, by record type alone: no `uuid`, chain or content shape
+ * needed. Only read when the walk found no turns.
+ */
+export function countAssistantMessages(text) {
+  let n = 0;
+  let start = 0;
+  while (start < text.length) {
+    let end = text.indexOf('\n', start);
+    if (end === -1) end = text.length;
+    if (end > start) {
+      let r = null;
+      try { r = JSON.parse(text.slice(start, end)); } catch (_) { r = null; }
+      if (r && typeof r === 'object' && r.type === 'assistant' && r.isSidechain !== true) n += 1;
+    }
+    start = end + 1;
+  }
+  return n;
+}
+
+/**
  * Read `conversationId`'s transcript and translate its newest turns. Throws
  * when there is no transcript or it can't be read; the runner reports that
  * and starts anyway.
+ *
+ * Also throws when the transcript holds Claude's messages but the walk read
+ * no turn from them. Every main-thread assistant message is a turn's record
+ * in the format this reads, so that file is in one it doesn't: Claude Code
+ * changed how it writes transcripts. The error's `code` is
+ * `transcript_format`, and the runner's notice carries it, where an empty
+ * timeline would say nothing.
  *
  * Returns `{events, turnsShown, turnsTotal, partial, path}`.
  */
@@ -556,5 +590,13 @@ export function importHistory({
   if (!path) throw new Error(`no transcript of conversation ${conversationId} under ${join(claudeConfigDir(env, home), 'projects')}`);
   const text = fsImpl.readFileSync(path, 'utf8');
   const turns = groupTurns(readChain(text));
+  if (!turns.length) {
+    const messages = countAssistantMessages(text);
+    if (messages) {
+      throw Object.assign(
+        new Error(`${path} holds ${messages} of Claude's messages but none read as a turn: Claude Code's transcript format may have changed`),
+        { code: TRANSCRIPT_FORMAT_CODE });
+    }
+  }
   return { ...translateHistory({ sessionId, text, turns, limits, maxEvents, maxBytes }), path };
 }

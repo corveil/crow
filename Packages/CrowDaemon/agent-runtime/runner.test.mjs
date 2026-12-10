@@ -825,6 +825,19 @@ test('an import that fails leaves a notice, and the session starts anyway', asyn
   assert.equal(ofType(c, 'session.started').length, 1);
 });
 
+test('a transcript in a format the import no longer reads leaves its own notice', async () => {
+  const why = "/h/t.jsonl holds 4 of Claude's messages but none read as a turn: Claude Code's transcript format may have changed";
+  const env = setup({ loadHistory: () => { throw Object.assign(new Error(why), { code: 'transcript_format' }); } });
+  const c = await connect(env.runner);
+  assert.equal((await command(env.runner, c, IMPORT_START)).ok, true);
+  const [notice] = ofType(c, 'notice');
+  assert.equal(notice.payload.level, 'warning');
+  assert.equal(notice.payload.code, 'transcript_format');
+  assert.match(notice.payload.text, /format Crow doesn't read/);
+  assert.deepEqual(notice.payload.data, { error: why });
+  assertContract(c);
+});
+
 test('start refuses an import_history that is not true or false', async () => {
   const env = setup();
   const c = await connect(env.runner);

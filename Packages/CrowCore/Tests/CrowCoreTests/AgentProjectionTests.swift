@@ -82,8 +82,10 @@ import Testing
         #expect(state.orderedItems.map(\.ordinal) == (0..<state.items.count).map { Int64($0 + 1) })
         #expect(state.turnCount == Int64(state.turns.count))
         #expect(state.turns.values.allSatisfy { $0.status.isTerminal })
-        // The last scenario with a turn ran last: its turn is the latest.
+        // The last live scenario with a turn ran last: its turn is the
+        // latest. Imported turns, applied after it, never are.
         #expect(state.status.runStatus == .completed)
+        #expect(state.latestTurnID.map { state.turns[$0]?.imported } == .some(nil))
     }
 
     // MARK: - Scenarios
@@ -296,26 +298,62 @@ import Testing
         #expect(cut.items["item:claude:toolu_01CapCat1"]?.item.outputTruncated == true)
     }
 
-    /// Earlier turns read back from a transcript (CROW-1686) start already
-    /// over: at no event does the session read working, and the status row
-    /// keeps the last turn's own end time, not the import's.
-    @Test func importedTurnsNeverMakeTheSessionWork() throws {
+    /// Earlier turns read back from a transcript (CROW-1686) are history.
+    /// At no event does the session read working, and the status row stays
+    /// as it was before the switch: no run status, no completion, no error.
+    /// The derived status reads idle with nothing to flag until a live turn
+    /// ends.
+    @Test func importedTurnsLeaveTheStatusRowAsItWas() throws {
+        let fresh = AgentSessionStatus(sessionID: Self.session)
         let events = try Self.events("imported-history")
         for count in 1...events.count {
             let state = try Self.replay("imported-history", first: count)
-            #expect(state.status.activeTurnID == nil, "after event \(count)")
-            #expect(state.status.activityStartedAt == nil, "after event \(count)")
+            #expect(state.status == fresh, "after event \(count)")
         }
-        let state = try Self.replay("imported-history")
+        var state = try Self.replay("imported-history")
         #expect(state.turns.count == 2)
+        #expect(state.turnCount == 2)
+        #expect(state.latestTurnID == nil)
         #expect(state.turns.values.allSatisfy { $0.imported == true && $0.status == .completed })
-        let latest = try #require(state.turns["turn:claude:0f1e2d3c-0009-4a5b-8c6d-7e8f9a0b1c2d"])
-        #expect(latest.durationMs == 38100)
-        #expect(latest.startedAt == "2026-12-08T17:22:42.000Z")
+        let second = try #require(state.turns["turn:claude:0f1e2d3c-0009-4a5b-8c6d-7e8f9a0b1c2d"])
+        #expect(second.durationMs == 38100)
+        #expect(second.startedAt == "2026-12-08T17:22:42.000Z")
+        #expect(second.endedAt == "2026-12-08T17:23:20.000Z")
+        #expect(second.ordinal == 2)
+
+        // A turn that failed before the switch, at a usage limit, leaves no error either.
+        let failed = "turn:claude:0f1e2d3c-0099-4a5b-8c6d-7e8f9a0b1c2d"
+        AgentProjection.apply([
+            AgentRuntimeEvent(sessionID: Self.session, runnerSeq: 17, at: "2026-12-08T17:30:00.000Z",
+                              body: .turnStarted(AgentRuntimeTurnStarted(turnID: failed, status: .failed, imported: true))),
+            AgentRuntimeEvent(sessionID: Self.session, runnerSeq: 18, at: "2026-12-08T17:30:05.000Z",
+                              body: .turnCompleted(AgentRuntimeTurnCompleted(
+                                turnID: failed, status: .failed,
+                                failure: AgentRuntimeFailure(
+                                    failureClass: .usageLimit, message: "Claude usage limit reached.",
+                                    resetAt: "2099-01-01T00:00:00.000Z"),
+                                usage: AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1),
+                                durationMs: 5000, imported: true))),
+        ], to: &state)
+        #expect(state.status == fresh)
+        #expect(state.turns[failed]?.failure?.failureClass == .usageLimit)
+
+        let now = try #require(RuntimeSessionStatus.parseTimestamp("2026-12-10T12:00:00.000Z"))
+        let derived = RuntimeSessionStatus.derive(.init(runner: .live, status: state.status), now: now)
+        #expect(derived.activity == .idle)
+        #expect(derived.agentState == .idle)
+        #expect(derived.lastErrorClass == nil)
+        #expect(derived.latestRunStatus == nil)
+        #expect(!derived.unseenCompletion(since: .distantPast))
+
+        // The first live turn after them is the one the status row follows.
+        AgentProjection.apply(try Self.events("text-only-turn"), to: &state)
+        #expect(state.latestTurnID == "turn:claude:6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
         #expect(state.status.runStatus == .completed)
-        #expect(state.status.latestTurnCompletedAt == "2026-12-08T17:23:20.000Z")
+        #expect(state.status.latestTurnCompletedAt == "2026-12-08T19:20:01.780Z")
+        #expect(state.turnCount == 4)
         // A live turn's row carries no flag.
-        #expect(try Self.replay("text-only-turn").turns.values.allSatisfy { $0.imported == nil })
+        #expect(state.turns["turn:claude:6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"]?.imported == nil)
     }
 
     @Test func unknownEventsChangeNothingButTheSequence() throws {
