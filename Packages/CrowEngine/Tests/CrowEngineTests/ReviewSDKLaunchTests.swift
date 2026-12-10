@@ -39,7 +39,14 @@ struct ReviewSDKLaunchTests {
         let options = ReviewSDKLaunch.startOptions(sessionID: UUID(), crowPath: Self.crow, bundledSettings: Self.bundled)
         #expect(ReviewSDKLaunch.settingSources == ["user"])
         #expect(options["setting_sources"] == .array([.string("user")]))
-        #expect(Set(options.keys) == ["setting_sources", "settings"])
+        #expect(Set(options.keys) == ["setting_sources", "settings", "chrome"])
+    }
+
+    /// crow#1682: a review never gets the operator's browser, whatever their
+    /// Claude in Chrome default; the runner turns `false` into `--no-chrome`.
+    @Test func aReviewRunnerNeverGetsClaudeInChrome() {
+        let options = ReviewSDKLaunch.startOptions(sessionID: UUID(), crowPath: nil, bundledSettings: Self.bundled)
+        #expect(options["chrome"] == .bool(false))
     }
 
     /// The hooks are exactly what `writeHookConfig` writes for this session

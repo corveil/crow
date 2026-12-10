@@ -102,6 +102,8 @@ function setup(overrides = {}) {
     now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
     cleanupFiles: (o) => cleaned.push(o), closeServer: () => {}, exit: (c) => exits.push(c),
     env: { PATH: '/bin', CLAUDECODE: '1' }, pid: 4242,
+    // Never the operator's ~/.claude.json (ADR 0012).
+    chromeDefault: overrides.chromeDefault || (() => false),
     ...overrides.deps,
   });
   return { runner, clock, fake, bridges, journal, kills, exits, cleaned };
@@ -200,6 +202,47 @@ test('a review start reaches the query with its settings sources and settings un
   assert.deepEqual(fake.state.options.settingSources, ['user']);
   assert.deepEqual(fake.state.options.settings, settings);
   assert.equal(fake.state.options.permissionMode, 'auto');
+});
+
+// crow#1682: an SDK-spawned `claude` never turns Claude in Chrome on by
+// itself, so the runner passes --chrome or --no-chrome.
+test('query options carry --chrome or --no-chrome, and nothing when unsaid', () => {
+  assert.deepEqual(runnerQueryOptions({ cwd: '/w', env: {}, chrome: true }).extraArgs, { chrome: null });
+  assert.deepEqual(runnerQueryOptions({ cwd: '/w', env: {}, chrome: false }).extraArgs, { 'no-chrome': null });
+  assert.equal('extraArgs' in runnerQueryOptions({ cwd: '/w', env: {} }), false);
+});
+
+test("a start follows the operator's Chrome default unless crowd says otherwise", async () => {
+  const startWith = async (chromeDefault, extra) => {
+    let asked = 0;
+    const { runner, fake } = setup({ chromeDefault: () => { asked++; return chromeDefault; } });
+    const c = await connect(runner);
+    const r = await command(runner, c, {
+      type: 'start', command_id: 'c1', options: { cwd: '/w', claude: '/c', ...extra },
+    });
+    assert.equal(r.ok, true, r.error);
+    await command(runner, c, { type: 'message', command_id: uuid(1), text: 'hi' });
+    return { extraArgs: fake.state.options.extraArgs, asked };
+  };
+  // Unsaid: the operator's "Enabled by default".
+  assert.deepEqual(await startWith(true, {}), { extraArgs: { chrome: null }, asked: 1 });
+  assert.deepEqual(await startWith(false, {}), { extraArgs: { 'no-chrome': null }, asked: 1 });
+  // crowd's word wins (a review sends false), and the config isn't read.
+  assert.deepEqual(await startWith(true, { chrome: false }), { extraArgs: { 'no-chrome': null }, asked: 0 });
+  assert.deepEqual(await startWith(false, { chrome: true }), { extraArgs: { chrome: null }, asked: 0 });
+});
+
+test('a start with a bad chrome is refused before anything starts', async () => {
+  const { runner, bridges } = setup();
+  const c = await connect(runner);
+  for (const [i, chrome] of ['true', 1, {}].entries()) {
+    const r = await command(runner, c, {
+      type: 'start', command_id: 'bad' + i, options: { cwd: '/w', claude: '/c', chrome },
+    });
+    assert.equal(r.ok, false, JSON.stringify(chrome));
+    assert.match(r.error, /options\.chrome must be true or false/);
+  }
+  assert.equal(bridges.length, 0);
 });
 
 test('a start with a bad setting_sources or settings is refused before anything starts', async () => {

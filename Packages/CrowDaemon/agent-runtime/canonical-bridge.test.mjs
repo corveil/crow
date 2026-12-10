@@ -1360,7 +1360,10 @@ test('the canonical bridge needs no session to emit, and every event carries the
 function runSidecar(args, lines, extraEnv = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['sidecar.mjs', '--cwd', process.cwd(), '--claude', '/nonexistent/claude', ...args], {
-      cwd: new URL('.', import.meta.url), stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...extraEnv },
+      cwd: new URL('.', import.meta.url), stdio: ['pipe', 'pipe', 'pipe'],
+      // Claude in Chrome's default is read from this (missing) config folder,
+      // never the operator's ~/.claude.json.
+      env: { ...process.env, CLAUDE_CONFIG_DIR: '/nonexistent/crow-test-claude-config', ...extraEnv },
     });
     const out = [];
     let stderr = '';

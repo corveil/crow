@@ -79,6 +79,15 @@ An account is one Claude config folder: the default one, plus one for each disti
 
 While the SDK runtime is on, **Settings → Integrations → Claude Code** lists each account with its state, plan, email and usage, and has **Sign in** (Claude subscription, Anthropic Console or Single sign-on) and **Sign out**. From a phone or another machine, sign-in shows a link to open and a box to paste the code into; on the machine that runs `crowd` it can also complete through the browser.
 
+## Claude in Chrome
+
+An SDK session gets Claude in Chrome (the `mcp__claude-in-chrome__*` tools) when a terminal `claude` would load it by default: when Chrome's **Enabled by default** is on in Claude Code. Turn that on or off from `/chrome` in any terminal `claude`. It is `claudeInChromeDefaultEnabled` in the global config (`~/.claude.json`, or `.claude.json` in a workspace's `CLAUDE_CONFIG_DIR`).
+
+- A `claude` the SDK starts never turns Chrome on by itself, and `/chrome` can't run in an SDK session. So the runner reads that setting when it starts and passes `--chrome` or `--no-chrome` (crow#1682). A change applies to runners started after it: run `crow set-runtime --session <uuid> terminal`, then `sdk`, to pick it up in a running session.
+- It covers work sessions, Managers and scheduled jobs. **A review never gets it**, whatever the setting: the extension acts in your own Chrome with your sign-ins, and a review reads the PR author's text.
+- It needs a Claude subscription sign-in and the extension connected. Behind an API key or a gateway, Claude Code ignores `--chrome` and the session starts without the tools.
+- A runner's log (`~/.local/share/crow/rt/<session-uuid>.log`) says `Claude in Chrome on` in its `started` line when it passed `--chrome`.
+
 ## Start a session
 
 From a Manager, the usual way:
@@ -130,6 +139,7 @@ crow agents set --review-runtime sdk          # every new review, while the SDK 
 | Crow's hooks (status, activity) | Given to the runner by `crowd` | Written to the clone's `settings.local.json` |
 | Crow's allowlist and sandbox settings | Given to the runner by `crowd` | Written to the clone's `settings.json` |
 | The review skill | Sent inline, in the first message and again with every re-review; never read from the clone | `/crow-review-pr`, from the clone's skill copy |
+| Claude in Chrome | Never (`--no-chrome`) | Your Claude Code default |
 
 - The runner loads **user settings only** (Claude Code's `settingSources: ["user"]`). Crow's hooks and its bundled allowlist reach it as flag settings from `crowd`, never from a file in the clone, so a PR can't replace them. `crowd` won't start a review's runner without those sources.
 - **Behind an AI gateway**, the review gets the gateway through its runner's environment, since the clone's `settings.local.json` isn't loaded. Bash commands the agent runs don't inherit the headers. The key never goes into the runner's start options or its log.
@@ -309,6 +319,7 @@ Or in **Settings → General → Agent**, set **New Managers run in** to **Agent
 | A review stays on the SDK after you turn the runtime off, or after a crash loop: "Crow couldn't make this review's clone safe for a terminal agent…" | Something in the clone stops the re-strip, such as a `.claude` committed as a symlink. Crow won't start a terminal agent there. Remove the symlink with `rm` (it isn't followed), or end the review. |
 | A review won't start on the SDK: "Crow couldn't build this review's runner options…" | `crowd` had no user-only settings sources for the review's runner, so it refused to start one that could load the clone's config. Restart Crow; if it persists, run `crow set-runtime --session <review-uuid> terminal` and report it. |
 | A review won't start on the SDK: "The SDK runtime bundle is older than crowd…" | The runner didn't report applying the review's settings sources, so it could have loaded the clone's config; Crow stopped it. Rebuild with `make daemon`, or reinstall the release. |
+| No `mcp__claude-in-chrome__*` tools in an SDK session | Turn on Chrome's **Enabled by default** (`/chrome` in a terminal `claude`), check the extension is connected and the account signs in with a Claude subscription, then restart the runner: `crow set-runtime --session <uuid> terminal`, then `sdk`. Reviews never get them ([Claude in Chrome](#claude-in-chrome)). |
 | The session fell back to the terminal | That was the crash-loop fallback. Fix what the runner log shows, then `crow set-runtime --session <uuid> sdk` moves it back, same conversation. |
 | "Agent not responding to Stop" | Use **Force stop**, or `crow interrupt --session <uuid> --force`. The session stays on the SDK, ready for your next message. |
 | A message is refused | The runner isn't attached yet (starting or reconnecting), or an approval or question is open: answer it first, or send with `--queue`. |
@@ -357,6 +368,10 @@ The checks a release review runs, in the [`/crow-release-review` test-step forma
   - needs: `human`
   - how: `crow agents set --sdk-runtime true`, then `crow start-review --url <pr-url> --runtime sdk` for a PR whose head has a `CLAUDE.md` and a `.claude/settings.json` hook
   - expect: the review opens in the SDK view, posts its review, and the hook never runs; `crow set-runtime --session <review-uuid> terminal` then resumes it in a terminal
+- **An SDK session gets Claude in Chrome**
+  - needs: `human`
+  - how: with Chrome's **Enabled by default** on and the extension connected, start an SDK Manager and ask it to run `ToolSearch` with `select:mcp__claude-in-chrome__tabs_context_mcp`, then call that tool
+  - expect: the tool loads and lists a tab group; with **Enabled by default** off, a new SDK session has no Chrome tools and starts normally
 - **Switch back, same conversation**
   - needs: `human`
   - how: click the header's **SDK** pill and confirm, then send `/status` in the terminal that opens

@@ -12,7 +12,7 @@
 //   crowd → runner
 //     hello      {protocol, crowd_version, ack_through}   first, on every connection
 //     start      {command_id, options:{cwd, claude, resume?, permission_mode?, model?, effort?,
-//                 setting_sources?, settings?, additional_directories?}}
+//                 setting_sources?, settings?, additional_directories?, chrome?}}
 //     message    {command_id (a UUID), content:[blocks] | text, mode: start|steer|queue,
 //                 attachments?: [{path, name}]}
 //     respond    {command_id, request_id, decision: accept|accept_for_session|decline|cancel,
@@ -41,7 +41,9 @@
 // retrying after a reconnect) gets the first answer again. A message's id is
 // also its SDK message uuid, so its turn and item ids derive from it.
 
-import { EFFORT_LEVELS, modelCatalog, stripInheritedSession } from './bridge.mjs';
+import {
+  EFFORT_LEVELS, chromeEnabledByDefault, chromeExtraArgs, modelCatalog, stripInheritedSession,
+} from './bridge.mjs';
 import { CONTRACT_VERSION } from './runtime-events.mjs';
 
 /** The socket protocol's version. crowd refuses a runner outside the range it
@@ -103,10 +105,15 @@ export const SETTING_SOURCES = ['user', 'project', 'local'];
  * A review (crow#1635) sends `['user']` and a flag-settings object with
  * Crow's hooks and allowlist, so nothing in its clone (the PR head) is
  * loaded. A work session sends neither and loads all three sources.
+ *
+ * `chrome` is Claude in Chrome (crow#1682): `true` passes `--chrome`, `false`
+ * `--no-chrome`. A `claude` the SDK spawns never turns it on by itself, even
+ * with the operator's "Enabled by default" on, so the runner decides (see
+ * `start`).
  */
 export function runnerQueryOptions({
   cwd, claude, resume, permissionMode, model, effort, additionalDirectories, env, spawnClaudeCodeProcess,
-  settingSources, settings,
+  settingSources, settings, chrome,
 }) {
   const childEnv = stripInheritedSession(env);
   const options = {
@@ -123,6 +130,8 @@ export function runnerQueryOptions({
   if (effort) options.effort = effort;
   if (additionalDirectories && additionalDirectories.length) options.additionalDirectories = [...additionalDirectories];
   if (spawnClaudeCodeProcess) options.spawnClaudeCodeProcess = spawnClaudeCodeProcess;
+  const chromeArgs = chromeExtraArgs(chrome);
+  if (Object.keys(chromeArgs).length) options.extraArgs = { ...(options.extraArgs || {}), ...chromeArgs };
   return options;
 }
 
@@ -146,6 +155,8 @@ export function settingSourcesProblem(value) {
  * @param {Function} deps.spawnClaude `spawnClaudeGroup`.
  * @param {Function} [deps.createTracker]  `(pid, marker) => tracker`.
  * @param {Function} deps.killGroup   `(pid, signal) => bool`.
+ * @param {Function} [deps.chromeDefault]  `() => bool`: Claude in Chrome when crowd
+ *                                    doesn't say (`chromeEnabledByDefault(env)`).
  * @param {Function} deps.cleanupFiles  `({keepJournal}) => void`: socket and record.
  * @param {Function} deps.closeServer
  * @param {Function} deps.exit
@@ -155,6 +166,7 @@ export function createRunner(deps) {
     sessionId, runnerId, versions = {}, journal, log = () => {},
     createBridge, query, spawnClaude, createTracker = null, killGroup,
     env = process.env, pid = process.pid,
+    chromeDefault = () => chromeEnabledByDefault(env),
     now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout,
     cleanupFiles = () => {}, closeServer = () => {}, exit = (code) => process.exit(code),
   } = deps;
@@ -407,12 +419,18 @@ export function createRunner(deps) {
     if (extra != null && (!Array.isArray(extra) || !extra.every((d) => typeof d === 'string' && d))) {
       return fail('options.additional_directories must be a list of folders');
     }
+    if (o.chrome != null && typeof o.chrome !== 'boolean') return fail('options.chrome must be true or false');
+    // Claude in Chrome: crowd's choice when it makes one (a review is always
+    // off), else what the operator's terminal `claude` does, the global
+    // config's "Enabled by default".
+    const chrome = typeof o.chrome === 'boolean' ? o.chrome : chromeDefault();
     queryOptions = runnerQueryOptions({
       cwd: o.cwd, claude: o.claude, resume: typeof o.resume === 'string' ? o.resume : null,
       permissionMode: o.permission_mode, model: typeof o.model === 'string' && o.model ? o.model : null,
       effort: o.effort || null, additionalDirectories: extra || null, env, spawnClaudeCodeProcess,
       settingSources: o.setting_sources == null ? null : o.setting_sources,
       settings: o.settings == null ? null : o.settings,
+      chrome,
     });
     reportedMode = queryOptions.permissionMode;
     bridge = createBridge({
@@ -423,7 +441,8 @@ export function createRunner(deps) {
     if (o.resume) sdkSessionId = o.resume;
     // The sources only, never `settings`: it names the session's hooks.
     const sources = o.setting_sources == null ? '' : ', settings from ' + (o.setting_sources.join(' ') || 'nowhere');
-    log(`started in ${o.cwd} (${queryOptions.permissionMode}${o.resume ? ', resuming ' + o.resume : ''}${sources})`);
+    log(`started in ${o.cwd} (${queryOptions.permissionMode}${o.resume ? ', resuming ' + o.resume : ''}${sources}`
+      + `${chrome ? ', Claude in Chrome on' : ''})`);
     // The sources the query loads, so crowd can tell a runner that applies a
     // review's from an older one that would ignore them (crow#1635).
     return ok({ setting_sources: queryOptions.settingSources });

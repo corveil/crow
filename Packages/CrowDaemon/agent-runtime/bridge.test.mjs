@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import {
   createInputQueue, validateAnswers, contentText,
   sidecarOptions, INHERITED_SESSION_VARS, PROTOCOL_VERSION, helloEvent,
+  chromeEnabledByDefault, chromeExtraArgs, claudeGlobalConfigPath,
   runProbe, probeOptions, probeEnv, planUsage, managedMcpConfigPath, USAGE_METHOD, createCanonicalBridge,
 } from './bridge.mjs';
 import { runnerQueryOptions } from './runner-core.mjs';
@@ -52,6 +53,49 @@ test('the options match the terminal agent but run no hooks', () => {
   assert.equal('resume' in bare, false);
 });
 
+// crow#1682: a `claude` the SDK spawns has no Claude in Chrome tools unless it
+// is given --chrome, whatever the operator's "Enabled by default" says.
+test('Claude in Chrome: --chrome when on, --no-chrome when off, thinking-display kept', () => {
+  const on = sidecarOptions({ cwd: '/w', env: {}, thinkingDisplay: 'summarized', chrome: true });
+  assert.deepEqual(on.extraArgs, { 'thinking-display': 'summarized', chrome: null });
+  const off = sidecarOptions({ cwd: '/w', env: {}, thinkingDisplay: 'summarized', chrome: false });
+  assert.deepEqual(off.extraArgs, { 'thinking-display': 'summarized', 'no-chrome': null });
+  assert.deepEqual(sidecarOptions({ cwd: '/w', env: {}, chrome: true }).extraArgs, { chrome: null });
+  // Unsaid: no flag at all (an older caller's options are unchanged).
+  assert.deepEqual(sidecarOptions({ cwd: '/w', env: {}, thinkingDisplay: 'omitted' }).extraArgs,
+    { 'thinking-display': 'omitted' });
+  assert.equal('extraArgs' in sidecarOptions({ cwd: '/w', env: {} }), false);
+  assert.deepEqual(chromeExtraArgs(undefined), {});
+  assert.deepEqual(chromeExtraArgs('yes'), {});
+});
+
+test("Claude in Chrome's default is the operator's global config, read where the spawned claude reads it", () => {
+  assert.equal(claudeGlobalConfigPath({}, '/Users/op'), '/Users/op/.claude.json');
+  assert.equal(claudeGlobalConfigPath({ CLAUDE_CONFIG_DIR: ' /Users/op/.claude-work ' }, '/Users/op'),
+    '/Users/op/.claude-work/.claude.json');
+  assert.equal(claudeGlobalConfigPath({ CLAUDE_CONFIG_DIR: '' }, '/Users/op'), '/Users/op/.claude.json');
+
+  const files = {
+    '/h/.claude.json': JSON.stringify({ claudeInChromeDefaultEnabled: true }),
+    '/acct/.claude.json': JSON.stringify({ claudeInChromeDefaultEnabled: false }),
+    '/unset/.claude.json': JSON.stringify({ cachedChromeExtensionInstalled: true }),
+    '/truthy/.claude.json': JSON.stringify({ claudeInChromeDefaultEnabled: 'true' }),
+    '/bad/.claude.json': '{not json',
+    '/null/.claude.json': 'null',
+  };
+  const readFile = (p) => {
+    if (!(p in files)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    return files[p];
+  };
+  const on = (env) => chromeEnabledByDefault(env, { readFile, home: '/h' });
+  assert.equal(on({}), true);
+  // An account's own config folder decides for that account.
+  assert.equal(on({ CLAUDE_CONFIG_DIR: '/acct' }), false);
+  for (const dir of ['/unset', '/truthy', '/bad', '/null', '/missing']) {
+    assert.equal(on({ CLAUDE_CONFIG_DIR: dir }), false, dir);
+  }
+});
+
 // The first stdout line names the protocol and SDK versions, so a reader (and
 // scripts/build-agent-runtime.sh's start check) can tell what it runs. Runs the
 // real sidecar.mjs; it makes no API call until a `message`, and stdin EOF ends
@@ -60,6 +104,9 @@ test('the first stdout line is hello', async () => {
   const child = spawn(process.execPath, ['sidecar.mjs', '--cwd', process.cwd(), '--claude', '/nonexistent/claude',
     '--session-id', '5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21'], {
     cwd: new URL('.', import.meta.url),
+    // A config folder that doesn't exist: the sidecar reads Claude in
+    // Chrome's default from it, never from the operator's ~/.claude.json.
+    env: { ...process.env, CLAUDE_CONFIG_DIR: '/nonexistent/crow-test-claude-config' },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const lines = createInterface({ input: child.stdout });

@@ -39,7 +39,8 @@ import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import {
-  createCanonicalBridge, helloEvent, managedMcpConfigPath, runProbe, sessionFlagProblem, sidecarOptions,
+  chromeEnabledByDefault, createCanonicalBridge, helloEvent, managedMcpConfigPath, runProbe, sessionFlagProblem,
+  sidecarOptions,
 } from './bridge.mjs';
 
 function emit(event) {
@@ -128,6 +129,7 @@ function runSession() {
     effort: args.effort,
     thinkingDisplay: args['thinking-display'],
     disableSettingsHooks: !args['settings-hooks'],
+    chrome: chromeEnabledByDefault(process.env),
   });
   options.stderr = (data) => process.stderr.write(data);
 
