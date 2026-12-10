@@ -98,12 +98,39 @@ public enum HarnessTranscriptLocator {
         return id
     }
 
+    /// `<projects>/<slug(cwd)>/<id>.jsonl`, else `<id>.jsonl` in any other
+    /// project folder: the order Claude Code itself searches when it resumes
+    /// an id (2.1.223+).
+    ///
+    /// A conversation resumed from a new folder keeps appending to its
+    /// transcript in the folder it started in, not the new cwd's: its new
+    /// entries carry the new `cwd`, but the file stays where it was (measured
+    /// on Claude Code 2.1.341, crow#1348). So after a session's cwd moves (the
+    /// primary Manager moved to the development root), a lookup by the
+    /// current cwd alone misses the conversation for good. The fallback is
+    /// still keyed on the conversation's own id, never a guess.
     private static func claudeFile(id: String, cwd: String, projectsDir: String) -> String? {
         let slug = AgentLogSource.posixPathSlug(cwd)
-        guard !slug.isEmpty else { return nil }
-        let dir = (projectsDir as NSString).appendingPathComponent(slug)
-        let file = (dir as NSString).appendingPathComponent("\(id).jsonl")
-        return regularFile(file)
+        if !slug.isEmpty {
+            let dir = (projectsDir as NSString).appendingPathComponent(slug)
+            if let hit = regularFile((dir as NSString).appendingPathComponent("\(id).jsonl")) { return hit }
+        }
+        return claudeFileInAnyProject(id: id, projectsDir: projectsDir)
+    }
+
+    /// `<projects>/*/<id>.jsonl`, the most recently written when more than one
+    /// project holds it. Nil when none does.
+    private static func claudeFileInAnyProject(id: String, projectsDir: String) -> String? {
+        let fm = FileManager.default
+        guard let projects = try? fm.contentsOfDirectory(atPath: projectsDir) else { return nil }
+        var newest: (path: String, modified: Date)?
+        for project in projects {
+            let dir = (projectsDir as NSString).appendingPathComponent(project)
+            guard let file = regularFile((dir as NSString).appendingPathComponent("\(id).jsonl")) else { continue }
+            let modified = (try? fm.attributesOfItem(atPath: file))?[.modificationDate] as? Date ?? .distantPast
+            if newest.map({ modified > $0.modified }) ?? true { newest = (file, modified) }
+        }
+        return newest?.path
     }
 
     /// `<sessions>/<url-encoded-cwd>/<uuid>/chat_history.jsonl`.

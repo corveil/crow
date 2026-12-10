@@ -93,18 +93,6 @@ extension SessionService {
             requested: requested, sessionID: session.id, isPrimary: false, devRoot: devRoot)
     }
 
-    /// The agent pane's folder of a Manager whose runtime folder differs
-    /// from it (crow#1348): where its terminal conversation ran, and so where
-    /// Claude Code keeps that conversation's transcript. Nil for any other
-    /// session, or when the two match.
-    func managerPaneCwdIfMoved(_ session: Session) -> String? {
-        guard session.isManager,
-              let pane = appState.terminals(for: session.id).first(where: { $0.isAgentSurface(session: session) }),
-              let runtimeCwd = managerRuntimeCwd(session),
-              !ManagerSessionController.isSameDirectory(pane.cwd, runtimeCwd) else { return nil }
-        return pane.cwd
-    }
-
     /// An SDK Manager's launch: the hook config, folder trust and gateway env
     /// its terminal launch writes (`SessionSurfaceController.prepareManagerLaunch`),
     /// in its own folder. Returns that folder.

@@ -168,13 +168,20 @@ public final class SessionService {
         ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
     }
     /// Kills the live windows tagged for a terminal, bound in this process or
-    /// not, and returns how many. Used when the primary Manager's saved agent
-    /// pane moves to the development root at the top of a surface rebuild
-    /// (crow#1348), so a window a warm restart would adopt, still running in
-    /// the old folder, goes first. Tests record it instead, so nothing reaches
-    /// tmux (ADR 0012).
+    /// not, and returns how many. Used when a surface rebuild moves the primary
+    /// Manager's saved agent pane to the development root (crow#1348), so a
+    /// window a warm restart would adopt, still running in the old folder,
+    /// goes before the new one opens. Tests record it instead, so nothing
+    /// reaches tmux (ADR 0012).
     var ownedWindowKiller: @MainActor (SessionTerminal) -> Int = {
         TmuxBackend.shared.killWindows(ownedBy: $0.id)
+    }
+    /// Tags the pre-CROW-1539 windows a warm surface rebuild can prove
+    /// belong to their terminals (CROW-1565), including the old window of a
+    /// primary Manager pane the rebuild moves (crow#1348), so the kill above
+    /// can find it. Tests record the candidates instead (ADR 0012).
+    var legacyWindowMigrator: @MainActor ([TmuxLegacyCandidate]) -> Void = {
+        _ = TmuxBackend.shared.migrateLegacyWindows($0)
     }
     /// Called when a Claude auto-mode launch finds
     /// `permissions.blockReadsOutsideWorkingDirectories` on (CROW-1527). The

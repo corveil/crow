@@ -19,9 +19,9 @@ import CrowTerminal
 /// (`relocateManagerCwd`), and `ensureManagerSession`. `managerDevRoot` is
 /// what `crowd` sets it to: its configured root, or nil on the process-CWD
 /// fallback. No tmux backend is configured in this process, so the takeover
-/// opens no window. Launch writes are recorded instead of run,
-/// and window kills are recorded instead of sent, so nothing reaches tmux, the
-/// user's trust stores or the live Manager gateway (ADR 0012).
+/// opens no window. Launch writes are recorded instead of run, and window kills
+/// and the pre-tag window migration are recorded instead of sent, so nothing
+/// reaches tmux, the user's trust stores or the live Manager gateway (ADR 0012).
 @MainActor
 @Suite("Primary Manager cwd reconciled with the dev root (crow#1348)", .serialized)
 struct PrimaryManagerCwdReconcileTests {
@@ -30,6 +30,10 @@ struct PrimaryManagerCwdReconcileTests {
         var prepared: [(sessionID: UUID, cwd: String)] = []
         var killed: [UUID] = []
         var registered: [TerminalRegistration] = []
+        /// The CROW-1565 migration's candidates, on a warm rebuild.
+        var migrated: [TmuxLegacyCandidate] = []
+        /// Migrations and kills, in the order they ran.
+        var events: [String] = []
     }
 
     struct Tree {
@@ -100,9 +104,13 @@ struct PrimaryManagerCwdReconcileTests {
     /// `configured` is `DaemonOptions.devRootConfigured`: `crowd` sets
     /// `managerDevRoot` to `devRoot` when it is true and to nil when it isn't
     /// (`CrowDaemon.run`). `liveWindows` is how many windows the kill finds per
-    /// terminal: 1 for a warm restart, 0 cold.
+    /// terminal: 1 for a warm restart, 0 cold. No cockpit is live in this
+    /// process, so the takeover rebuilds cold; `warm` rebuilds as the takeover
+    /// does when the cockpit survived (`rebuildAllSurfaces(forceRegister: false)`),
+    /// which runs the CROW-1565 migration.
     private func boot(
-        _ t: Tree, devRoot: String, configured: Bool, managerKind: AgentKind? = nil, liveWindows: Int = 0
+        _ t: Tree, devRoot: String, configured: Bool, managerKind: AgentKind? = nil, liveWindows: Int = 0,
+        warm: Bool = false
     ) -> Boot {
         AgentRegistry.shared.register(ClaudeCodeAgent())
         AgentRegistry.shared.register(OpenCodeAgent())
@@ -124,14 +132,23 @@ struct PrimaryManagerCwdReconcileTests {
         service.managerLaunchPreparer = { session, cwd in recorder.prepared.append((session.id, cwd)) }
         service.ownedWindowKiller = { terminal in
             recorder.killed.append(terminal.id)
+            recorder.events.append("kill \(terminal.id)")
             return liveWindows
+        }
+        service.legacyWindowMigrator = { candidates in
+            recorder.migrated += candidates
+            recorder.events.append("migrate")
         }
         service.terminalRegistrar = { registration in
             recorder.registered.append(registration)
             return nil
         }
 
-        service.takeOverTerminalSurfaces()
+        if warm {
+            service.rebuildAllSurfaces(forceRegister: false)
+        } else {
+            service.takeOverTerminalSurfaces()
+        }
         service.ensureManagerSession(devRoot: devRoot)
         return Boot(service: service, appState: appState, store: store, recorder: recorder, before: before)
     }
@@ -363,6 +380,7 @@ struct PrimaryManagerCwdReconcileTests {
             recorder.killed.append(terminal.id)
             return 0
         }
+        service.legacyWindowMigrator = { recorder.migrated += $0 }
 
         service.hydrateState()
 
@@ -371,6 +389,55 @@ struct PrimaryManagerCwdReconcileTests {
         #expect(store.data.terminals.first { $0.id == pane.id }?.tmuxBinding == nil)
         #expect(recorder.killed == [pane.id])
         #expect(recorder.prepared.map(\.cwd) == [t.devRoot])
+    }
+
+    /// A warm upgrade from a build before window tags (CROW-1539, in no
+    /// release yet): the primary's old window has no owner tag, so a kill by
+    /// tag alone would leave the old agent running beside the new window on
+    /// the same conversation. The moved pane offers its old binding and folder
+    /// to the CROW-1565 migration, which can prove and tag that window, and the
+    /// kill runs after it (crow#1348 review).
+    @Test func aMovedPrimarysPreTagWindowIsOfferedToTheMigrationBeforeTheKill() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        var pane = savedPane(cwd: t.elsewhere)
+        let preTag = TmuxBinding(socketPath: "/tmp/crow-1348-test.sock", sessionName: "crow-cockpit", windowIndex: 1)
+        pane.tmuxBinding = preTag
+        JSONStore(directory: t.storeDir).mutate { data in
+            data.sessions = [primarySession()]
+            data.terminals = [pane]
+        }
+
+        let b = boot(t, devRoot: t.devRoot, configured: true, liveWindows: 1, warm: true)
+
+        #expect(b.moved)
+        let candidate = try #require(b.recorder.migrated.first { $0.terminalID == pane.id })
+        #expect(candidate.binding == preTag)
+        #expect(candidate.startDirectories.contains(t.elsewhere), "its window started in the old folder")
+        #expect(b.recorder.events == ["migrate", "kill \(pane.id)"])
+        #expect(b.stored(pane.id)?.cwd == t.devRoot)
+        #expect(b.stored(pane.id)?.tmuxBinding == nil)
+    }
+
+    @Test func aPrimaryThatDidntMoveOffersNothingExtraAndIsNotKilled() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        var pane = savedPane(cwd: t.devRoot)
+        let preTag = TmuxBinding(socketPath: "/tmp/crow-1348-test.sock", sessionName: "crow-cockpit", windowIndex: 1)
+        pane.tmuxBinding = preTag
+        JSONStore(directory: t.storeDir).mutate { data in
+            data.sessions = [primarySession()]
+            data.terminals = [pane]
+        }
+
+        let b = boot(t, devRoot: t.devRoot, configured: true, liveWindows: 1, warm: true)
+
+        #expect(!b.moved)
+        // Offered as before CROW-1565, to be adopted in place, never killed.
+        #expect(b.recorder.migrated.map(\.terminalID) == [pane.id])
+        #expect(b.recorder.migrated.first?.startDirectories == [t.devRoot])
+        #expect(b.recorder.events == ["migrate"])
+        #expect(b.stored(pane.id)?.tmuxBinding == preTag)
     }
 
     // MARK: - SDK primary Manager
@@ -393,19 +460,15 @@ struct PrimaryManagerCwdReconcileTests {
         #expect(service.managerRuntimeCwd(primary) == t.devRoot)
         #expect(service.prepareAgentRuntimeLaunch(sessionID: primary.id) == t.devRoot)
         #expect(recorder.prepared.map(\.cwd) == [t.devRoot])
-        // Its conversation ran in the pane's folder: a runtime switch looks there too.
-        #expect(service.managerPaneCwdIfMoved(primary) == t.elsewhere)
         #expect(service.agentRuntimeAdditionalDirectories(sessionID: primary.id) == [])
 
         // No root configured: the pane's folder is all there is.
         service.managerDevRoot = { nil }
         #expect(service.managerRuntimeCwd(primary) == t.elsewhere)
-        #expect(service.managerPaneCwdIfMoved(primary) == nil)
 
         // With no pane, the root.
         service.managerDevRoot = { t.devRoot }
         appState.terminals[primary.id] = []
         #expect(service.managerRuntimeCwd(primary) == t.devRoot)
-        #expect(service.managerPaneCwdIfMoved(primary) == nil)
     }
 }

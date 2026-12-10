@@ -284,13 +284,11 @@ final class RuntimeSwitchController {
         guard let conversation = HarnessConversationID.sanitize(session.harnessConversationID, rejecting: session.id) else {
             throw RuntimeSwitchError.noConversation(name: session.name)
         }
-        // A Manager's conversation may have run in a pane folder its runtime
-        // no longer uses (the primary moving to the development root,
-        // crow#1348). Claude Code resumes an id from any folder, so a
-        // transcript there counts too.
-        let paneFolder = session.isManager ? owner.managerPaneCwdIfMoved(session) : nil
-        guard ports.transcriptExists(conversation, folder)
-                || paneFolder.map({ ports.transcriptExists(conversation, $0) }) == true else {
+        // The live port finds the transcript in any project folder when it
+        // isn't under `folder`'s: a conversation that ran elsewhere (the
+        // primary Manager before it moved to the development root, crow#1348)
+        // keeps its transcript there, and Claude Code resumes it by id.
+        guard ports.transcriptExists(conversation, folder) else {
             throw RuntimeSwitchError.noTranscript(name: session.name, conversationID: conversation)
         }
         return conversation
