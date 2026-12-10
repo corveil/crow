@@ -66,7 +66,20 @@ for f in skills/crow-workspace/SKILL.md Resources/crow-workspace-SKILL.md.templa
         '## Unattended mode (`--unattended`)' \
         'is `OWNER`, `MEMBER` or `COLLABORATOR`, the signed-in user, or the author of' \
         'never with `gh issue view --comments` or' \
-        'gh api repos/{owner}/{repo}/pulls/{pr_number}/reviews --paginate --jq'
+        'gh api repos/{owner}/{repo}/pulls/{pr_number}/reviews --paginate --jq' \
+        'then {login: .user.login, created_at, body} else {login: .user.login, author_association} end' \
+        'then {login: .user.login, state, submitted_at, body} else {login: .user.login, author_association} end' \
+        '**In Unattended mode**, read comments only with that mode'"'"'s filtered calls'
+
+    # #1689: the Manager's own Step 0 reads in unattended mode are filtered too,
+    # so no outsider's comment body reaches any agent. Every comments/reviews
+    # read in that section must carry the `--jq` trust filter.
+    unfiltered="$(awk '/^## Unattended mode/{on=1; next} on && /^## /{on=0} on' "$f" \
+        | grep -E '/(comments|reviews) --paginate' | grep -vF -- '--paginate --jq' || true)"
+    if [ -n "$unfiltered" ]; then
+        echo "DRIFT: $f has an unfiltered comment read in Unattended mode (#1689): $unfiltered" >&2
+        fail=1
+    fi
 done
 
 # /crow-batch-workspace skill + its scaffold template.
@@ -76,7 +89,8 @@ for f in skills/crow-batch-workspace/SKILL.md Resources/crow-batch-workspace-SKI
         'workspaces["{workspace}"].customInstructions' \
         "## Custom Instructions" \
         'not `defaults`' \
-        "apply \`/crow-workspace\`'s **Unattended mode**"
+        "apply \`/crow-workspace\`'s **Unattended mode**" \
+        'read comments only with its filtered calls,'
 done
 
 # Claude Code 2.1.x registers slash commands only when SKILL.md has YAML
