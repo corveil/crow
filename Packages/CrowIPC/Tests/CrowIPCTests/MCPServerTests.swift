@@ -306,6 +306,52 @@ struct MCPServerTests {
         }
     }
 
+    /// crow#1696: a `background_tasks` description is agent-written (a
+    /// subagent's is its latest progress), so every tool that hands the list
+    /// out scrubs and caps it as `get_session_activity` does.
+    @Test("list_sessions, list_stuck_sessions and get_session scrub and cap background_tasks")
+    func backgroundTasksAreScrubbed() async throws {
+        let key = "sk-citadel-TESTTESTTEST"
+        let id = "5B0E9A3C-2F4D-4C1B-9E7A-6D8F0A1B2C3D"
+        let long = String(repeating: "p", count: MCPToolCatalog.maxActivityTextChars + 500)
+        let row: [String: JSONValue] = [
+            "id": .string(id), "name": .string("sdk-one"), "status": .string("active"),
+            "kind": .string("work"), "agent_runtime": .string("sdk"),
+            "activity": .string("waiting"), "attention": .string("permission_prompt"),
+            "background_tasks": .array([
+                .object([
+                    "task_id": .string("a1"), "kind": .string("subagent"),
+                    "description": .string("Reviewing with \(key)"), "started_at": .string("2026-12-08T20:00:01.000Z"),
+                    "parent_task_id": .null,
+                ]),
+                .object([
+                    "task_id": .string("b1"), "kind": .string("shell"), "description": .string(long),
+                    "started_at": .string("2026-12-08T20:00:02.000Z"), "parent_task_id": .string("a1"),
+                ]),
+            ]),
+        ]
+        let spy = InvokeSpy(responses: [
+            "list-sessions": ["sessions": .array([.object(row)])],
+            "list-sessions-live": ["sessions": .object([:])],
+            "get-session": row,
+        ])
+        for (tool, arguments) in [
+            ("list_sessions", [String: JSONValue]()),
+            ("list_stuck_sessions", [:]),
+            ("get_session", ["session_id": .string(id)]),
+        ] {
+            let result = try result(await send(
+                "tools/call", params: ["name": .string(tool), "arguments": .object(arguments)],
+                invoke: spy.invoke))
+            let text = String(decoding: try JSONEncoder().encode(JSONValue.object(result)), as: UTF8.self)
+            #expect(text.contains("Reviewing with"), "\(tool) keeps the description")
+            #expect(!text.contains(key), "\(tool) leaks the key")
+            #expect(!text.contains(long), "\(tool) leaves a description uncapped")
+            #expect(text.contains("\"truncated\":true"), "\(tool) marks the cut")
+            #expect(text.contains("\"parent_task_id\":\"a1\""), "\(tool) keeps the parent")
+        }
+    }
+
     @Test("A downed daemon is a tool execution error, not a dropped connection")
     func daemonDownIsRecoverable() async throws {
         let spy = InvokeSpy(failure: DaemonDown())

@@ -76,7 +76,7 @@ public enum AgentStateReport {
     /// The fields only SDK-runtime sessions carry, on `list-sessions` and
     /// `get-session` alike. Terminal sessions never have them.
     public static let runtimeFieldNames = [
-        "pending_request", "doing_now", "running_subagents", "last_error_class",
+        "pending_request", "doing_now", "running_subagents", "background_tasks", "last_error_class",
         "working_since", "latest_run_completed_at", "unseen_completion",
     ]
 
@@ -117,6 +117,7 @@ public enum AgentStateReport {
             "pending_request": pendingRequestJSON(status.pendingRequest),
             "doing_now": status.doingNow.map { .string($0) } ?? .null,
             "running_subagents": .int(status.runningSubagents),
+            "background_tasks": backgroundTasksJSON(status.backgroundTasks),
             "last_error_class": status.lastErrorClass.map { .string($0.rawValue) } ?? .null,
             "working_since": status.workingSince.map { .string($0) } ?? .null,
             "latest_run_completed_at": status.latestRunCompletedAt.map { .string($0) } ?? .null,
@@ -159,10 +160,27 @@ public enum AgentStateReport {
         return .object(object)
     }
 
+    /// `background_tasks` (crow#1696): the live tasks that aren't ambient,
+    /// oldest first, whether or not a run is active, as
+    /// `{task_id, kind, description, started_at, parent_task_id}`.
+    /// `description` is never a full command line.
+    public nonisolated static func backgroundTasksJSON(_ tasks: [AgentBackgroundTaskSummary]) -> JSONValue {
+        .array(tasks.map { task in
+            .object([
+                "task_id": .string(task.taskID),
+                "kind": .string(task.kind.rawValue),
+                "description": .string(task.description),
+                "started_at": .string(task.startedAt),
+                "parent_task_id": task.parentTaskID.map { .string($0) } ?? .null,
+            ])
+        })
+    }
+
     /// What `get-session-transcript`'s `include_agent_state` adds for an SDK
     /// session, so MCP's `get_session_activity` can prefer the runtime's view:
-    /// `doing_now`, `pending_request` (with a question's questions) and
-    /// `running_subagents`. Empty for a terminal session.
+    /// `doing_now`, `pending_request` (with a question's questions),
+    /// `running_subagents` and `background_tasks`. Empty for a terminal
+    /// session.
     public static func transcriptRuntimeFields(
         for session: Session, appState: AppState, now: Date = Date()
     ) -> [String: JSONValue] {
@@ -173,6 +191,7 @@ public enum AgentStateReport {
             "doing_now": status.doingNow.map { .string($0) } ?? .null,
             "pending_request": pendingRequestJSON(status.pendingRequest, questions: true),
             "running_subagents": .int(status.runningSubagents),
+            "background_tasks": backgroundTasksJSON(status.backgroundTasks),
         ]
     }
 

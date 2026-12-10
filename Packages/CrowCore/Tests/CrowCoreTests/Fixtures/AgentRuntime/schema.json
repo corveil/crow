@@ -780,11 +780,30 @@
         "doing_now": { "type": "string", "maxLength": 120 },
         "pending_request": { "$ref": "#/$defs/pending_request_summary" },
         "running_subagents": { "type": "integer", "minimum": 0 },
+        "background_tasks": {
+          "description": "The live tasks that aren't ambient, oldest first, whether or not a turn is open (crow#1696). Left out when empty.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/background_task_summary" }
+        },
         "last_error_class": { "$ref": "#/$defs/failure_class" },
         "last_error": { "type": "string" },
         "last_error_reset_at": { "$ref": "#/$defs/timestamp" },
         "latest_turn_completed_at": { "$ref": "#/$defs/timestamp" },
         "last_visited_at": { "$ref": "#/$defs/timestamp" }
+      }
+    },
+    "background_task_summary": {
+      "description": "One live task as the status row lists it. description is never a full command line.",
+      "type": "object",
+      "required": ["task_id", "kind", "description", "started_at"],
+      "additionalProperties": false,
+      "properties": {
+        "task_id": { "type": "string", "minLength": 1 },
+        "kind": { "$ref": "#/$defs/task_kind" },
+        "description": { "type": "string", "maxLength": 1000 },
+        "started_at": { "$ref": "#/$defs/timestamp" },
+        "parent_task_id": { "type": "string", "minLength": 1 }
       }
     },
     "pending_request_summary": {

@@ -568,6 +568,147 @@ import Testing
         #expect(state.changes.itemIDs == ["item:claude:toolu_a", "item:claude:toolu_w"])
     }
 
+    // MARK: - Status with live tasks (crow#1696)
+
+    @Test func theStatusRowFollowsLiveTasksAfterTheirTurnEnds() throws {
+        let parity = "bnteuyrlu", monitor = "bqx595gla", survey = "a7d6c3dd1a28e6929"
+        let parityLine = "1 background command: Run make parity gates in the background"
+
+        // The launching turn closed with a command, a Monitor and a subagent
+        // still running (and an ambient watch, which is never listed).
+        let launched = try Self.replay("background-tasks", first: 15)
+        #expect(launched.status.activeTurnID == nil)
+        #expect(launched.status.runStatus == .completed)
+        #expect(launched.status.backgroundTasks.map(\.taskID) == [parity, monitor, survey])
+        #expect(launched.status.backgroundTasks.map(\.kind) == [.shell, .monitor, .subagent])
+        #expect(launched.status.backgroundTasks.first?.description == "Run make parity gates in the background")
+        #expect(launched.status.backgroundTasks.first?.startedAt == "2026-12-08T19:20:00.200Z")
+        #expect(launched.status.runningSubagents == 1)
+        #expect(launched.status.isWorkingInBackground)
+        #expect(launched.status.doingNow == "Running 1 subagent and 1 background command")
+
+        // The subagent ended: the command still keeps it working.
+        let surveyed = try Self.replay("background-tasks", first: 18)
+        #expect(surveyed.status.backgroundTasks.map(\.taskID) == [parity, monitor])
+        #expect(surveyed.status.runningSubagents == 0)
+        #expect(surveyed.status.doingNow == parityLine)
+
+        // Its end woke the agent: the turn continues the working stretch the
+        // operator's message began, rather than starting a new one.
+        let woken = try Self.replay("background-tasks", first: 19)
+        #expect(woken.status.activeTurnID != nil)
+        #expect(woken.status.activityStartedAt == launched.status.activityStartedAt)
+        #expect(woken.status.activityStartedAt == "2026-12-08T19:20:00.000Z")
+        #expect(woken.status.doingNow == "Working")
+
+        // The wake turn stopped the Monitor and ended; the command runs on.
+        let stopped = try Self.replay("background-tasks", first: 27)
+        #expect(stopped.status.activeTurnID == nil)
+        #expect(stopped.status.backgroundTasks.map(\.taskID) == [parity])
+        #expect(stopped.status.doingNow == parityLine)
+
+        // The last one ended: the session reads as a turn ending does.
+        let settled = try Self.replay("background-tasks", first: 28)
+        #expect(settled.status.backgroundTasks.isEmpty)
+        #expect(!settled.status.isWorkingInBackground)
+        #expect(settled.status.doingNow == nil)
+
+        // The next wake starts a stretch of its own.
+        let last = try Self.replay("background-tasks", first: 30)
+        #expect(last.status.activityStartedAt == "2026-12-08T19:21:32.400Z")
+    }
+
+    @Test func aMonitorAloneIsListedButKeepsNothingWorking() {
+        var state = AgentProjectionState(sessionID: Self.session)
+        AgentProjection.apply([
+            Self.event(.taskUpdated(Self.task("m", kind: .monitor, startedAt: "2026-12-08T20:00:01.000Z"))),
+            Self.event(.taskUpdated(Self.task("w", kind: .shell, startedAt: "2026-12-08T20:00:02.000Z", ambient: true))),
+        ], to: &state)
+        #expect(state.status.backgroundTasks.map(\.taskID) == ["m"])
+        #expect(!state.status.isWorkingInBackground)
+        #expect(state.status.doingNow == nil)
+    }
+
+    @Test func subagentsCountOnceByTaskOrByCallWhetherOrNotTheirTurnIsOpen() {
+        var state = AgentProjectionState(sessionID: Self.session)
+        func call(_ id: String, turn: String) -> AgentRuntimeEvent {
+            Self.event(.itemUpserted(AgentRuntimeItem(
+                itemID: "item:claude:toolu_\(id)", turnID: turn, kind: .toolCall, status: .running,
+                toolName: "Agent", toolKind: .task)))
+        }
+        AgentProjection.apply([
+            // An earlier turn left a background subagent running.
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:t0", status: .running))),
+            call("old", turn: "turn:t0"),
+            Self.event(.taskUpdated(Self.task("old", kind: .subagent, startedAt: "2026-12-08T20:00:00.000Z"))),
+            Self.event(.turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:t0", status: .completed, usage: AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1),
+                durationMs: 1))),
+        ], to: &state)
+        #expect(state.status.runningSubagents == 1)
+        #expect(state.status.doingNow == "Running 1 subagent")
+
+        // The next turn's own subagent counts by its call and its task, once.
+        AgentProjection.apply([
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:t1", status: .running))),
+            call("new", turn: "turn:t1"),
+            Self.event(.taskUpdated(Self.task("new", kind: .subagent, startedAt: "2026-12-08T20:00:05.000Z"))),
+            // An ambient one never counts.
+            Self.event(.taskUpdated(Self.task("amb", kind: .subagent, startedAt: "2026-12-08T20:00:06.000Z", ambient: true))),
+        ], to: &state)
+        #expect(state.status.runningSubagents == 2)
+        // The turn's line names the turn's own work.
+        #expect(state.status.doingNow == "Running 1 subagent")
+
+        // A runner older than the task events sends only the call.
+        AgentProjection.apply(call("bare", turn: "turn:t1"), to: &state)
+        #expect(state.status.runningSubagents == 3)
+        #expect(state.status.doingNow == "Running 2 subagents")
+
+        // The runner died: what it ran died with it.
+        AgentProjection.apply(Self.event(.sessionEnded(AgentRuntimeSessionEnded(reason: .crashed))), to: &state)
+        #expect(state.status.backgroundTasks.isEmpty)
+        #expect(state.status.runningSubagents == 1)  // the bare call, until crowd closes its turn
+    }
+
+    @Test func theBackgroundLineNamesWhatKeepsTheSessionWorking() {
+        func summary(_ kind: AgentTaskKind, _ description: String = "x") -> AgentBackgroundTaskSummary {
+            AgentBackgroundTaskSummary(
+                taskID: UUID().uuidString, kind: kind, description: description, startedAt: "2026-12-08T20:00:00.000Z")
+        }
+        #expect(AgentProjection.backgroundLine([]) == nil)
+        #expect(AgentProjection.backgroundLine([summary(.monitor)]) == nil)
+        #expect(AgentProjection.backgroundLine([summary(.subagent)]) == "Running 1 subagent")
+        #expect(AgentProjection.backgroundLine([summary(.subagent), summary(.subagent)]) == "Running 2 subagents")
+        #expect(AgentProjection.backgroundLine([summary(.shell, "make"), summary(.monitor)]) == "1 background command: make")
+        #expect(AgentProjection.backgroundLine([summary(.shell, "  ")]) == "1 background command")
+        #expect(AgentProjection.backgroundLine([summary(.shell), summary(.shell)]) == "2 background commands")
+        #expect(AgentProjection.backgroundLine([summary(.workflow, "Review")]) == "1 background workflow: Review")
+        #expect(AgentProjection.backgroundLine([summary(.shell), summary(.workflow)]) == "2 background tasks")
+        #expect(AgentProjection.backgroundLine([summary(.unknown("teammate"), "Pair")]) == "1 background task: Pair")
+        #expect(AgentProjection.backgroundLine([summary(.subagent), summary(.shell), summary(.shell), summary(.monitor)])
+            == "Running 1 subagent and 2 background commands")
+        #expect(AgentProjection.backgroundLine([summary(.subagent), summary(.subagent), summary(.other)])
+            == "Running 2 subagents and 1 background task")
+        let long = AgentProjection.backgroundLine([summary(.shell, String(repeating: "y", count: 1000))])
+        #expect(long?.count == AgentProjection.maxDoingNowLength)
+    }
+
+    @Test func liveTasksKeepTheirParentInTheStatusRow() {
+        var state = AgentProjectionState(sessionID: Self.session)
+        var child = Self.task("c", kind: .shell, startedAt: "2026-12-08T20:00:02.000Z")
+        child.parentTaskID = "p"
+        AgentProjection.apply([
+            Self.event(.taskUpdated(Self.task("p", kind: .subagent, startedAt: "2026-12-08T20:00:01.000Z"))),
+            Self.event(.taskUpdated(child)),
+        ], to: &state)
+        #expect(state.status.backgroundTasks == [
+            AgentBackgroundTaskSummary(taskID: "p", kind: .subagent, description: "Task p", startedAt: "2026-12-08T20:00:01.000Z"),
+            AgentBackgroundTaskSummary(
+                taskID: "c", kind: .shell, description: "Task c", startedAt: "2026-12-08T20:00:02.000Z", parentTaskID: "p"),
+        ])
+    }
+
     @Test func aTaskDecodesUnknownKindsAndStatusesAndOmitsWhatItLacks() throws {
         let json = #"{"task_id":"k","kind":"teammate","status":"paused","description":"d","started_at":"2026-12-08T20:00:00.000Z","is_backgrounded":false}"#
         let task = try JSONDecoder().decode(AgentRuntimeTask.self, from: Data(json.utf8))

@@ -68,14 +68,50 @@ struct MCPSessionActivityTests {
     /// What the transcript RPC adds for an SDK session.
     static func sdkRPC(
         _ events: [JSONValue], doingNow: String?, pending: JSONValue = .null, subagents: Int = 0,
-        agentState: String = "working", supported: Bool = true
+        tasks: [JSONValue] = [], agentState: String = "working", supported: Bool = true
     ) -> [String: JSONValue] {
         var o = rpc(events, supported: supported, agentState: agentState)
         o["agent_runtime"] = .string("sdk")
         o["doing_now"] = doingNow.map { .string($0) } ?? .null
         o["pending_request"] = pending
         o["running_subagents"] = .int(subagents)
+        o["background_tasks"] = .array(tasks)
         return o
+    }
+
+    static func task(_ id: String, _ kind: String, _ description: String, parent: String? = nil) -> JSONValue {
+        .object([
+            "task_id": .string(id), "kind": .string(kind), "description": .string(description),
+            "started_at": .string("2026-12-08T20:00:01.000Z"), "parent_task_id": parent.map { .string($0) } ?? .null,
+        ])
+    }
+
+    @Test("For an SDK session the background work its turn left running is listed, with or without a transcript")
+    func sdkBackgroundTasks() throws {
+        let key = "sk-citadel-" + String(repeating: "A", count: 40)
+        let tasks = [
+            Self.task("b1", "shell", "Run the parity gates"),
+            Self.task("k1", "subagent", "Survey with \(key) " + String(repeating: "x", count: 3_000), parent: "a0"),
+        ]
+        let out = activity(Self.sdkRPC(
+            [Self.event("user", "run the gates")], doingNow: "Running 1 subagent and 1 background command",
+            subagents: 1, tasks: tasks, agentState: "working"))
+        let listed = try #require(out["background_tasks"]?.arrayValue).compactMap(\.objectValue)
+        #expect(listed.map { $0["task_id"] } == [.string("b1"), .string("k1")])
+        #expect(listed[0]["kind"] == .string("shell"))
+        #expect(listed[0]["description"] == .string("Run the parity gates"))
+        #expect(listed[0]["parent_task_id"] == .null)
+        #expect(listed[0]["truncated"] == nil)
+        #expect(listed[1]["parent_task_id"] == .string("a0"))
+        #expect(listed[1]["truncated"] == .bool(true))
+        let description = try #require(listed[1]["description"]?.stringValue)
+        #expect(description.count == MCPToolCatalog.maxActivityTextChars)
+        #expect(!description.contains(key))
+        #expect(out["doing_now"] == .string("Running 1 subagent and 1 background command"))
+
+        let bare = activity(Self.sdkRPC([], doingNow: "1 background command: make", tasks: [tasks[0]], supported: false))
+        #expect(bare["background_tasks"]?.arrayValue?.count == 1)
+        #expect(activity(Self.sdkRPC([], doingNow: nil))["background_tasks"] == .array([]))
     }
 
     @Test("For an SDK session the runtime's doing_now decides current_tool, and recent stays the transcript's")
@@ -147,6 +183,7 @@ struct MCPSessionActivityTests {
         #expect(out["doing_now"] == nil)
         #expect(out["pending_request"] == nil)
         #expect(out["running_subagents"] == nil)
+        #expect(out["background_tasks"] == nil)
     }
 
     @Test("An SDK session with no transcript yet still reports what its runtime says")

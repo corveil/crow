@@ -31,6 +31,45 @@ public struct AgentPendingRequestSummary: Sendable, Equatable, Codable {
     }
 }
 
+/// One live task as the status row lists it (crow#1696): enough to say what
+/// runs, not the task's whole state, which its `task.updated` events carry.
+public struct AgentBackgroundTaskSummary: Sendable, Equatable, Codable {
+    public var taskID: String
+    public var kind: AgentTaskKind
+    /// The task's own one line, never a full command line
+    /// (``AgentRuntimeTask/description``).
+    public var description: String
+    /// ISO-8601 in UTC.
+    public var startedAt: String
+    /// The subagent task whose agent launched this one; left out when the
+    /// main conversation did.
+    public var parentTaskID: String?
+
+    public init(
+        taskID: String, kind: AgentTaskKind, description: String, startedAt: String, parentTaskID: String? = nil
+    ) {
+        self.taskID = taskID
+        self.kind = kind
+        self.description = description
+        self.startedAt = startedAt
+        self.parentTaskID = parentTaskID
+    }
+
+    public init(_ task: AgentRuntimeTask) {
+        self.init(
+            taskID: task.taskID, kind: task.kind, description: task.description, startedAt: task.startedAt,
+            parentTaskID: task.parentTaskID)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case taskID = "task_id"
+        case kind
+        case description
+        case startedAt = "started_at"
+        case parentTaskID = "parent_task_id"
+    }
+}
+
 /// One SDK-runtime session's status at a glance: the projection crowd keeps
 /// up to date from the session's events, and what the sidebar pill, the
 /// "doing now" line and the session list read.
@@ -44,17 +83,27 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
     public var runStatus: AgentRunStatus?
     /// The turn that is running or waiting, if any.
     public var activeTurnID: String?
-    /// ISO-8601 in UTC: when the session last went from idle to working.
+    /// ISO-8601 in UTC: when the session last went from idle to working. A
+    /// turn that starts while background work keeps the session working
+    /// (``isWorkingInBackground``) continues that stretch.
     public var activityStartedAt: String?
     /// A short line about what the agent is doing right now ("Running
-    /// swift", "Editing Session.swift"). Never a full command line, which
-    /// can hold secrets.
+    /// swift", "Editing Session.swift"), or, with no turn open, the
+    /// background work that keeps it working ("1 background command: make").
+    /// Never a full command line, which can hold secrets.
     public var doingNow: String?
     /// What the session is blocked on. When several requests are open:
     /// approvals ahead of questions, newer ahead of older.
     public var pendingRequest: AgentPendingRequestSummary?
-    /// Subagents whose launching tool call is still running.
+    /// Subagents running, whether or not the turn that launched them is
+    /// still open: live subagent tasks, and the active turn's subagent calls
+    /// still running (each counted once).
     public var runningSubagents: Int
+    /// The live tasks that aren't housekeeping (`ambient`), oldest first,
+    /// whether or not a turn is open (crow#1696): background commands,
+    /// Monitors, subagents (a foreground one too) and workflows. Left out
+    /// when empty.
+    public var backgroundTasks: [AgentBackgroundTaskSummary]
     /// The class of the latest turn's failure, cleared when a turn
     /// completes.
     public var lastErrorClass: AgentFailureClass?
@@ -78,6 +127,7 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
         sessionID: UUID, runStatus: AgentRunStatus? = nil, activeTurnID: String? = nil,
         activityStartedAt: String? = nil, doingNow: String? = nil,
         pendingRequest: AgentPendingRequestSummary? = nil, runningSubagents: Int = 0,
+        backgroundTasks: [AgentBackgroundTaskSummary] = [],
         lastErrorClass: AgentFailureClass? = nil, lastError: String? = nil,
         lastErrorResetAt: String? = nil, latestTurnCompletedAt: String? = nil,
         lastVisitedAt: String? = nil
@@ -89,11 +139,18 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
         self.doingNow = doingNow
         self.pendingRequest = pendingRequest
         self.runningSubagents = runningSubagents
+        self.backgroundTasks = backgroundTasks
         self.lastErrorClass = lastErrorClass
         self.lastError = lastError
         self.lastErrorResetAt = lastErrorResetAt
         self.latestTurnCompletedAt = latestTurnCompletedAt
         self.lastVisitedAt = lastVisitedAt
+    }
+
+    /// A live task keeps the session working, whether or not a turn is open
+    /// (``AgentTaskKind/keepsSessionWorking``).
+    public var isWorkingInBackground: Bool {
+        backgroundTasks.contains { $0.kind.keepsSessionWorking }
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -104,10 +161,47 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
         case doingNow = "doing_now"
         case pendingRequest = "pending_request"
         case runningSubagents = "running_subagents"
+        case backgroundTasks = "background_tasks"
         case lastErrorClass = "last_error_class"
         case lastError = "last_error"
         case lastErrorResetAt = "last_error_reset_at"
         case latestTurnCompletedAt = "latest_turn_completed_at"
         case lastVisitedAt = "last_visited_at"
+    }
+
+    // `background_tasks` is left out when empty, so a row stored before
+    // crow#1696 reads the same and writes back unchanged.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionID = try c.decode(UUID.self, forKey: .sessionID)
+        runStatus = try c.decodeIfPresent(AgentRunStatus.self, forKey: .runStatus)
+        activeTurnID = try c.decodeIfPresent(String.self, forKey: .activeTurnID)
+        activityStartedAt = try c.decodeIfPresent(String.self, forKey: .activityStartedAt)
+        doingNow = try c.decodeIfPresent(String.self, forKey: .doingNow)
+        pendingRequest = try c.decodeIfPresent(AgentPendingRequestSummary.self, forKey: .pendingRequest)
+        runningSubagents = try c.decode(Int.self, forKey: .runningSubagents)
+        backgroundTasks = try c.decodeIfPresent([AgentBackgroundTaskSummary].self, forKey: .backgroundTasks) ?? []
+        lastErrorClass = try c.decodeIfPresent(AgentFailureClass.self, forKey: .lastErrorClass)
+        lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        lastErrorResetAt = try c.decodeIfPresent(String.self, forKey: .lastErrorResetAt)
+        latestTurnCompletedAt = try c.decodeIfPresent(String.self, forKey: .latestTurnCompletedAt)
+        lastVisitedAt = try c.decodeIfPresent(String.self, forKey: .lastVisitedAt)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(sessionID, forKey: .sessionID)
+        try c.encodeIfPresent(runStatus, forKey: .runStatus)
+        try c.encodeIfPresent(activeTurnID, forKey: .activeTurnID)
+        try c.encodeIfPresent(activityStartedAt, forKey: .activityStartedAt)
+        try c.encodeIfPresent(doingNow, forKey: .doingNow)
+        try c.encodeIfPresent(pendingRequest, forKey: .pendingRequest)
+        try c.encode(runningSubagents, forKey: .runningSubagents)
+        if !backgroundTasks.isEmpty { try c.encode(backgroundTasks, forKey: .backgroundTasks) }
+        try c.encodeIfPresent(lastErrorClass, forKey: .lastErrorClass)
+        try c.encodeIfPresent(lastError, forKey: .lastError)
+        try c.encodeIfPresent(lastErrorResetAt, forKey: .lastErrorResetAt)
+        try c.encodeIfPresent(latestTurnCompletedAt, forKey: .latestTurnCompletedAt)
+        try c.encodeIfPresent(lastVisitedAt, forKey: .lastVisitedAt)
     }
 }

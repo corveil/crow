@@ -774,7 +774,7 @@ public enum MCPToolCatalog {
         "context",
         // SDK-runtime sessions only (#1621): their rows carry these, terminal
         // sessions' rows don't, and `pick` copies only what a row has.
-        "pending_request", "doing_now", "running_subagents", "last_error_class",
+        "pending_request", "doing_now", "running_subagents", "background_tasks", "last_error_class",
         "working_since", "latest_run_completed_at", "unseen_completion",
     ]
 
@@ -808,15 +808,19 @@ public enum MCPToolCatalog {
     }
 
     /// An SDK session's runtime fields that carry agent-written text
-    /// (`doing_now` can be a TodoWrite `activeForm` or a file name, and
-    /// `pending_request` names a tool) go through the scrubber
-    /// `get_session_activity` applies to the same fields (#1621), whichever
-    /// tool hands them out. Terminal sessions' rows don't have them.
+    /// (`doing_now` can be a TodoWrite `activeForm` or a file name,
+    /// `pending_request` names a tool, and a `background_tasks` description
+    /// can be a subagent's progress) go through the scrubber
+    /// `get_session_activity` applies to the same fields (#1621, crow#1696),
+    /// whichever tool hands them out. Terminal sessions' rows don't have them.
     static func scrubRuntimeFields(_ row: [String: JSONValue]) -> [String: JSONValue] {
         let scrub = ActivityScrubber(localPath: nil)
         var out = row
         for key in ["doing_now", "pending_request"] {
             if let value = out[key] { out[key] = scrub.clean(value) }
+        }
+        if let tasks = out["background_tasks"] {
+            out["background_tasks"] = scrubBackgroundTasks(tasks.arrayValue ?? [], scrub: scrub)
         }
         return out
     }

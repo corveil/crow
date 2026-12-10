@@ -381,6 +381,40 @@ private func stoppedSDKSession(state: String? = "exited", runner: String = "stop
     try Send.checkWaitTarget(AgentWait.Snapshot(stoppedSDKSession()), terminal: nil)
 }
 
+/// An SDK session whose turn ended with a background command still running
+/// (crow#1696), as `get-session` reports it: working, at its prompt.
+private func sdkSessionWithBackgroundWork() -> [String: JSONValue] {
+    var result = sdkSession(state: "idle", turn: "idle", lastPrompt: "2026-12-08T20:00:00.000Z")
+    result["activity"] = .string("working")
+    result["doing_now"] = .string("1 background command: npm")
+    result["background_tasks"] = .array([.object([
+        "task_id": .string("b1"), "kind": .string("shell"), "description": .string("npm"),
+        "started_at": .string("2026-12-08T20:00:01.000Z"), "parent_task_id": .null,
+    ])])
+    if case .object(var runner)? = result["agent_runner"] {
+        runner["live_tasks"] = .array([.string("b1")])
+        result["agent_runner"] = .object(runner)
+    }
+    return result
+}
+
+@Test func backgroundWorkHoldsNeitherWaitReadyNorWaitUntilIdle() throws {
+    // A dev server may run for good: the agent is at its prompt, and a
+    // message starts a run beside it.
+    let snap = AgentWait.Snapshot(sdkSessionWithBackgroundWork())
+    #expect(!snap.isWorking)
+    #expect(Send.readyToSend(snap))
+    let clock = FakeClock()
+    let outcome = try AgentWait.poll(
+        timeout: 60, interval: 0.25, now: { clock.now }, sleep: clock.sleep,
+        fetch: { snap }, done: { $0.agentState == "idle" })
+    #expect(outcome == .reached(snap))
+    #expect(clock.sleeps == 0)
+    // --wait-ack: the run the message starts is the pickup.
+    let picked = AgentWait.Snapshot(sdkSession(state: "working", turn: "running", lastPrompt: "2026-12-08T20:00:00.000Z"))
+    #expect(AgentWait.isAccepted(picked, before: snap))
+}
+
 @Test func sendGivesTheRunnerStartTime() {
     #expect(Send.rpcTimeout == 90)
 }

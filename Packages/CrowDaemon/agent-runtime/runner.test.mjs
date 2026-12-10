@@ -1116,6 +1116,116 @@ test('shutdown {when: "idle"} waits for the turn and open requests, then exits o
   assert.equal(journal.pending, 0);
 });
 
+/** In the open turn, Claude runs a command in the background (task `taskId`), then the turn ends. */
+async function backgroundCommandThenTurnEnds(env, { taskId = 'b1', toolUseId = 'toolu_bg', extra = {} } = {}) {
+  await env.fake.push(sdk.assistant(`m_${toolUseId}`, [sdk.toolUse(toolUseId, 'Bash', {
+    command: 'make parity', run_in_background: true, description: 'Run the parity gates',
+  })]));
+  await env.fake.push(sdk.system('task_started', {
+    task_id: taskId, tool_use_id: toolUseId, task_type: 'local_bash', description: 'Run the parity gates',
+    is_backgrounded: true, ...extra,
+  }));
+  await env.fake.push(sdk.toolResult(toolUseId, `Command running in background with ID: ${taskId}.`, {
+    tool_use_result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: taskId },
+  }));
+  await env.fake.push(sdk.result());
+  await flush();
+}
+
+const taskEnds = (taskId, status = 'completed') =>
+  sdk.system('task_notification', { task_id: taskId, status, summary: 'exit code 0', output_file: '' });
+
+test('shutdown {when: "idle"} waits for a background task its turn left running, and for the turn that reads its end', async () => {
+  const env = setup();
+  const { runner, fake, clock } = env;
+  await started(env);
+  await backgroundCommandThenTurnEnds(env);
+  assert.equal(runner.state.turnState, 'idle');
+  assert.deepEqual(runner.state.liveTasks, ['b1']);
+  // crowd reconnecting learns of it from the welcome.
+  const d = await connect(runner);
+  assert.deepEqual(d.of('welcome')[0].live_tasks, ['b1']);
+  assert.equal((await command(runner, d, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' })).ok, true);
+  await clock.advance(60_000);
+  assert.equal(runner.state.exitWhenIdle, 'upgrade');
+  assert.equal(runner.state.closing, false, 'the command still runs');
+  assert.equal(fake.state.closed, false);
+
+  // It ends: Claude Code wakes the agent to read it, and the runner waits for that turn.
+  await fake.push(taskEnds('b1'));
+  await flush();
+  assert.deepEqual(runner.state.liveTasks, []);
+  assert.equal(runner.state.closing, false, 'the wake is due');
+  await clock.advance(1_000);
+  await fake.push(sdk.init());
+  await fake.push(sdk.start('w1'));
+  await fake.push(sdk.assistant('w1', [{ type: 'text', text: 'The gates passed.' }]));
+  await flush();
+  assert.equal(runner.state.turnState, 'running');
+  await clock.advance(10_000);
+  assert.equal(runner.state.closing, false, 'the wake turn runs');
+  await fake.push(sdk.result());
+  await flush();
+  assert.equal(runner.state.closing, true);
+  const ended = sent(d).filter((e) => e.type === 'task.updated' && e.payload.task_id === 'b1').at(-1);
+  assert.equal(ended.payload.status, 'completed', 'it ended on its own, never interrupted');
+  assert.equal(sent(d).at(-1).type, 'session.ended');
+});
+
+test('a wake that never comes holds an idle shutdown only a moment', async () => {
+  const env = setup();
+  const { runner, fake, clock } = env;
+  const c = await started(env);
+  await backgroundCommandThenTurnEnds(env);
+  await command(runner, c, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' });
+  await fake.push(taskEnds('b1'));
+  await clock.advance(4_900);
+  assert.equal(runner.state.closing, false);
+  await clock.advance(200);
+  assert.equal(runner.state.closing, true);
+});
+
+test('an ambient task holds no shutdown, and a forced one records the live task as interrupted', async () => {
+  const ambient = setup();
+  const a = await started(ambient);
+  await ambient.fake.push(sdk.system('task_started', {
+    task_id: 'w0', task_type: 'monitor_ws', description: 'Live session updates', skip_transcript: true,
+  }));
+  await ambient.fake.push(sdk.result());
+  await flush();
+  assert.deepEqual(ambient.runner.state.liveTasks, []);
+  await command(ambient.runner, a, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' });
+  assert.equal(ambient.runner.state.closing, true);
+
+  // The operator's stop (an archive, a runtime switch) ends it now, and says how it ended.
+  const env = setup();
+  const c = await started(env);
+  await backgroundCommandThenTurnEnds(env);
+  env.runner.handleFrame(c, { type: 'shutdown', reason: 'stopped', when: 'now' });
+  await flush();
+  assert.equal(env.runner.state.closing, true);
+  const events = sent(c);
+  const task = events.filter((e) => e.type === 'task.updated' && e.payload.task_id === 'b1').at(-1);
+  assert.equal(task.payload.status, 'interrupted');
+  const call = events.filter((e) => e.type === 'item.upserted' && e.payload.item_id === 'item:claude:toolu_bg').at(-1);
+  assert.equal(call.payload.status, 'interrupted');
+  assert.ok(events.indexOf(task) < events.findIndex((e) => e.type === 'session.ended'));
+  assertContract(c);
+});
+
+test('with no crowd, a background task keeps the runner past 24 hours', async () => {
+  const env = setup();
+  const { runner, fake, exits, clock } = env;
+  const c = await started(env);
+  await backgroundCommandThenTurnEnds(env);
+  runner.detach(c);
+  await clock.advance(25 * 3600 * 1000);
+  assert.equal(exits.length, 0, 'the command still runs');
+  await fake.push(taskEnds('b1'));
+  await clock.advance(11 * 60 * 1000);
+  assert.deepEqual(exits, [0]);
+});
+
 test('a shutdown crowd never acks keeps the journal and record for crowd to read', async () => {
   const { runner, exits, cleaned, clock } = setup();
   const c = await connect(runner);

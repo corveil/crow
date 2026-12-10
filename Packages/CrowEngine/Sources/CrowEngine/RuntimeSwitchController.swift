@@ -295,7 +295,8 @@ final class RuntimeSwitchController {
     }
 
     /// Why the session's agent is mid-turn, or nil when it isn't. An SDK
-    /// session is mid-turn while a run is active or a request is pending; a
+    /// session is mid-turn while a run is active, a request is pending, or
+    /// background work its runner runs would end with it (crow#1696); a
     /// terminal one while its hooks say working, waiting with a prompt open,
     /// or its `agent_state` is `starting`.
     private func midTurn(_ session: Session) async -> String? {
@@ -322,6 +323,12 @@ final class RuntimeSwitchController {
         if !info.pendingRequests.isEmpty {
             let n = info.pendingRequests.count
             return "it is waiting on \(n) request\(n == 1 ? "" : "s")"
+        }
+        // Background work outlives its turn, and stopping the runner ends it
+        // (crow#1696). A forced switch goes ahead and records it interrupted.
+        if !info.liveTasks.isEmpty {
+            let n = info.liveTasks.count
+            return "\(n) background task\(n == 1 ? " is" : "s are") still running"
         }
         return nil
     }

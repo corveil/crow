@@ -171,6 +171,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var conversationID: String?
         var turnState: String?
         var openRequests: Set<String> = []
+        /// The tasks the runner runs that aren't ambient (crow#1696): from its
+        /// welcome, then its `task.updated` events. Background work outlives
+        /// its turn, and stopping the runner ends it.
+        var liveTasks: Set<String> = []
         /// The usage limit the runner reported (crow#1623); see
         /// ``AgentRunnerInfo/usageLimit``.
         var usageLimit: AgentUsageLimit?
@@ -208,6 +212,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var sdkSessionID: String?
         var turnState: String?
         var pendingRequests: [String]
+        /// Absent from a runner older than crow#1696: none known.
+        var liveTasks: [String]
         var lastSeq: Int
         var started: Bool
         var closing: Bool
@@ -231,6 +237,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             sdkSessionID = frame["sdk_session_id"]?.stringValue
             turnState = frame["turn_state"]?.stringValue
             pendingRequests = (frame["pending_requests"]?.arrayValue ?? []).compactMap(\.stringValue)
+            liveTasks = (frame["live_tasks"]?.arrayValue ?? []).compactMap(\.stringValue)
             lastSeq = frame["last_seq"]?.intValue ?? 0
             started = frame["started"]?.boolValue ?? false
             closing = frame["closing"]?.boolValue ?? false
@@ -607,9 +614,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     }
 
     /// No turn runs, nothing waits on the operator, no Stop is in progress,
-    /// and nothing has happened for ``Timing/completedIdle``.
+    /// no task that isn't ambient runs on past its turn (crow#1696: stopping
+    /// the runner would end it), and nothing has happened for
+    /// ``Timing/completedIdle``.
     private func idleLongEnough(_ slot: Slot) -> Bool {
-        slot.turnState != "running" && slot.openRequests.isEmpty && slot.stop == nil
+        slot.turnState != "running" && slot.openRequests.isEmpty && slot.stop == nil && slot.liveTasks.isEmpty
             && now().timeIntervalSince(slot.lastActivity) >= timing.completedIdle
     }
 
@@ -1109,6 +1118,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             slot.welcomeEpoch = epoch
             slot.turnState = welcome.turnState
             slot.openRequests = Set(welcome.pendingRequests)
+            // The events resent after the welcome bring it up to date.
+            slot.liveTasks = Set(welcome.liveTasks)
             let waiting = slot.welcomeWaiters.filter { $0.epoch == epoch }
             slot.welcomeWaiters.removeAll { $0.epoch == epoch }
             for waiter in waiting { waiter.continuation.resume(returning: welcome) }
@@ -1256,6 +1267,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             slot.sawEnded = true
             slot.stop = nil
             if slot.turnState == "running" { slot.turnState = "idle" }
+            // What it ran ended with it.
+            slot.liveTasks.removeAll()
+        case "task.updated":
+            if let id = payload["task_id"]?.stringValue {
+                let live = payload["status"]?.stringValue == AgentTaskStatus.running.rawValue
+                    && payload["ambient"]?.boolValue != true
+                if live { slot.liveTasks.insert(id) } else { slot.liveTasks.remove(id) }
+            }
         case "request.opened":
             if let id = payload["request_id"]?.stringValue { slot.openRequests.insert(id) }
         case "request.resolved":
@@ -1847,7 +1866,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         return AgentRunnerInfo(
             state: slot.state, pid: slot.record.pid, runnerID: slot.record.runnerID, connected: slot.greeted,
             protocolVersion: slot.welcome?.protocolVersion ?? slot.record.protocolVersion, versions: versions,
-            turnState: slot.turnState, pendingRequests: slot.openRequests.sorted(), usageLimit: slot.usageLimit,
+            turnState: slot.turnState, pendingRequests: slot.openRequests.sorted(),
+            liveTasks: slot.liveTasks.sorted(), usageLimit: slot.usageLimit,
             usageLimitReportedAt: slot.usageLimitReportedAt, stop: slot.stop, context: slot.context, model: slot.model)
     }
 

@@ -30,6 +30,33 @@ public enum AgentTaskKind: AgentRuntimeOpenEnum {
         case .unknown(let raw): raw
         }
     }
+
+    /// Whether a live task of this kind keeps its session working after the
+    /// turn that launched it ends (crow#1696): the session doesn't read
+    /// `done`, flags no completion, and `doing_now` names the task. This is
+    /// the one place that rule lives. An ambient task never does, whatever
+    /// its kind (``AgentRuntimeTask/keepsSessionWorking``).
+    ///
+    /// Crow's lifecycle (the runner's idle check, the reaper, the runtime
+    /// switch) waits on every live task that isn't ambient, Monitors
+    /// included: this rule is only about what the session reads as.
+    public var keepsSessionWorking: Bool {
+        switch self {
+        case .subagent, .workflow, .other, .unknown:
+            true
+        // crow#1696 left this to the operator, and it went the suggested
+        // way: Crow's background commands are mostly builds and test runs
+        // Claude wakes on, and a long-lived dev server reading as "1
+        // background command" is honest. `false` lets the session read done
+        // while one runs, as a Monitor does.
+        case .shell:
+            true
+        // A watch reports as events come, for as long as it is asked to: it
+        // is not work the session waits to finish.
+        case .monitor:
+            false
+        }
+    }
 }
 
 /// Where a task stands. Only `running` is live; every other status is final.
@@ -150,8 +177,13 @@ public struct AgentRuntimeTask: Sendable, Equatable, Codable {
         self.ambient = ambient
     }
 
-    /// Running, and not housekeeping: what a reader shows as work in progress.
+    /// Running, and not housekeeping: what a reader shows as work in progress,
+    /// and what Crow's lifecycle never ends without saying so (crow#1696).
     public var isActivity: Bool { status.isLive && ambient != true }
+
+    /// Activity that keeps its session working after its turn ends
+    /// (``AgentTaskKind/keepsSessionWorking``).
+    public var keepsSessionWorking: Bool { isActivity && kind.keepsSessionWorking }
 
     private enum CodingKeys: String, CodingKey {
         case taskID = "task_id"

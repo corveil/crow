@@ -462,6 +462,9 @@ public struct AgentRunnerInfo: Sendable, Equatable {
     /// `not_started`, `idle`, `running` or `interrupted`, from its last welcome.
     public var turnState: String?
     public var pendingRequests: [String]
+    /// The ids of the tasks the runner runs that aren't ambient (crow#1696):
+    /// background work that outlives its turn and ends with the runner.
+    public var liveTasks: [String]
     /// The usage limit the runner last reported (crow#1623): set by its
     /// usage-limit notice or a turn that failed at the limit, cleared by a
     /// turn that completes or a rate-limit update with nothing rejected. Read
@@ -485,7 +488,8 @@ public struct AgentRunnerInfo: Sendable, Equatable {
     public init(
         state: AgentRunnerState, pid: Int32? = nil, runnerID: String? = nil, connected: Bool = false,
         protocolVersion: Int? = nil, versions: [String: String] = [:], turnState: String? = nil,
-        pendingRequests: [String] = [], usageLimit: AgentUsageLimit? = nil, usageLimitReportedAt: Date? = nil,
+        pendingRequests: [String] = [], liveTasks: [String] = [], usageLimit: AgentUsageLimit? = nil,
+        usageLimitReportedAt: Date? = nil,
         stop: AgentStopState? = nil, context: AgentContextUsage? = nil, model: String? = nil
     ) {
         self.state = state
@@ -496,6 +500,7 @@ public struct AgentRunnerInfo: Sendable, Equatable {
         self.versions = versions
         self.turnState = turnState
         self.pendingRequests = pendingRequests
+        self.liveTasks = liveTasks
         self.usageLimit = usageLimit
         self.usageLimitReportedAt = usageLimitReportedAt
         self.stop = stop
@@ -528,6 +533,7 @@ public struct AgentRunnerInfo: Sendable, Equatable {
             "versions": versions.isEmpty ? .null : .object(versions.mapValues { .string($0) }),
             "turn_state": turnState.map { .string($0) } ?? .null,
             "pending_requests": .array(pendingRequests.map { .string($0) }),
+            "live_tasks": .array(liveTasks.map { .string($0) }),
             "usage_limit": AgentStateReport.usageLimitJSON(usageLimitInForce(at: Date())),
             "stop": stop?.json(at: Date()) ?? .null,
             "context": context?.json ?? .null,

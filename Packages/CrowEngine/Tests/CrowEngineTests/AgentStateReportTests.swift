@@ -172,6 +172,55 @@ struct AgentStateReportTests {
         #expect(result["doing_now"] == .string("Waiting for approval: Bash"))
     }
 
+    @Test("background work its turn left running keeps an SDK session working, and get-session lists it (crow#1696)")
+    func sdkBackgroundTasks() async throws {
+        let appState = AppState()
+        var session = Session(name: "sdk", agentRuntime: .sdk)
+        session.lastVisitedAt = RuntimeSessionStatus.parseTimestamp("2026-12-08T19:00:00.000Z")
+        appState.sessions.append(session)
+        let store = Self.tempStore()
+        let router = makeRouter(appState, store: store)
+        let publisher = publisher(appState, store)
+        var state = AgentProjectionState(sessionID: session.id)
+        func task(_ id: String, _ kind: AgentTaskKind, _ status: AgentTaskStatus, _ description: String) -> AgentRuntimeEventBody {
+            .taskUpdated(AgentRuntimeTask(
+                taskID: id, kind: kind, status: status, description: description, startedAt: "2026-12-08T20:00:01.000Z",
+                isBackgrounded: true))
+        }
+        // `sleep 120` in the background, and the turn ended.
+        publish(publisher, session.id, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:1", status: .running)),
+            task("b1", .shell, .running, "sleep"),
+            .turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:1", status: .completed, usage: AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1),
+                durationMs: 5)),
+        ], into: &state)
+        var result = try await getSession(router, session.id)
+        // Working, but at its prompt: `crow send --wait-ready` and `crow wait
+        // --until idle` don't wait for a command that may never end.
+        #expect(result["agent_state"] == .string("idle"))
+        #expect(result["doing_now"] == .string("1 background command: sleep"))
+        #expect(result["background_tasks"] == .array([.object([
+            "task_id": .string("b1"), "kind": .string("shell"), "description": .string("sleep"),
+            "started_at": .string("2026-12-08T20:00:01.000Z"), "parent_task_id": .null,
+        ])]))
+        #expect(result["unseen_completion"] == .bool(false))
+        #expect(result["working_since"] == .string("2026-12-08T20:00:00.000Z"))
+        #expect(appState.existingHookState(for: session.id)?.activityState == .working)
+        let transcript = AgentStateReport.transcriptRuntimeFields(for: session, appState: appState)
+        #expect(transcript["background_tasks"] == result["background_tasks"])
+
+        // It ends: the session reads as the turn's end did (once the hold before leaving working passes).
+        publish(publisher, session.id, [task("b1", .shell, .completed, "sleep")], into: &state)
+        #expect(state.status.backgroundTasks.isEmpty)
+        let derived = RuntimeSessionStatus.derive(
+            .init(runner: .live, status: state.status, pendingRequests: []), now: Date())
+        #expect(derived.activity == .done)
+        #expect(derived.unseenCompletion(since: session.lastVisitedAt!))
+        result = try await getSession(router, session.id)
+        #expect(result["background_tasks"] == .array([]))
+    }
+
     @Test("a runtime usage limit sets usage_limit from the runtime, and a new run clears it")
     func sdkUsageLimit() async throws {
         let appState = AppState()

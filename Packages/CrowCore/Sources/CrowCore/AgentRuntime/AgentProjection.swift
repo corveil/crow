@@ -426,9 +426,11 @@ public enum AgentProjection {
         // A turn that started already over (an earlier turn read back from
         // the transcript, CROW-1686) never made the session work.
         guard !started.status.isTerminal, started.imported != true else { return }
-        if state.status.activeTurnID == nil {
+        if state.status.activeTurnID == nil, !state.status.isWorkingInBackground {
             // Idle to working: work began when the operator sent the
-            // message that opened the turn.
+            // message that opened the turn. A turn that starts while
+            // background work kept the session working (a task's end waking
+            // the agent) continues that stretch (crow#1696).
             let sentAt = started.userItemID.flatMap { state.items[$0]?.item.startedAt }
             state.status.activityStartedAt = sentAt ?? at
         }
@@ -593,14 +595,35 @@ public enum AgentProjection {
         let activeItems = activeID.map { id in
             state.items.values.filter { $0.item.turnID == id && isOpen($0.item.status) }
         } ?? []
-        status.runningSubagents = activeItems.filter {
-            $0.item.kind == .toolCall && $0.item.toolKind == .task
-                && ($0.item.status == .running || $0.item.status == .waiting)
-        }.count
+        // Tasks are independent of turns (crow#1696): a background one keeps
+        // running after its turn ends, so the status lists every live one.
+        // The store loads every live task before applying events.
+        let activity = ordered(state.tasks.values.filter { $0.task.isActivity })
+        status.backgroundTasks = activity.map { AgentBackgroundTaskSummary($0.task) }
+        // A subagent counts while its task lives, or while the active turn's
+        // call that launched it runs (a runner older than the task events
+        // sends only the call). The call's id names the task's, so each one
+        // counts once. A call runs until its subagent ends, so one already
+        // closed means the task's own end is on its way. The store loads a
+        // live task's launching call with it.
+        var subagents = Set(runningSubagentCalls(activeItems).map(\.item.itemID))
+        for row in activity where row.task.kind == .subagent {
+            if let call = row.task.itemID.flatMap({ state.items[$0] }), !isOpen(call.item.status) { continue }
+            subagents.insert(row.task.itemID ?? "task:\(row.task.taskID)")
+        }
+        status.runningSubagents = subagents.count
 
         state.status = status
         state.status.doingNow = doingNow(status: status, activeItems: activeItems)
         if state.status != before { state.changes.status = true }
+    }
+
+    /// The subagent calls among `activeItems` still running or waiting.
+    private static func runningSubagentCalls(_ activeItems: [AgentItemProjection]) -> [AgentItemProjection] {
+        activeItems.filter {
+            $0.item.kind == .toolCall && $0.item.toolKind == .task
+                && ($0.item.status == .running || $0.item.status == .waiting)
+        }
     }
 
     // MARK: - Doing now
@@ -608,7 +631,9 @@ public enum AgentProjection {
     /// A short line about what the session is doing now, or nil when it is
     /// neither working nor waiting. Never a full command line, which can
     /// hold secrets: a command is named by its program alone. It reads only
-    /// the status and `activeItems`, the active turn's open items.
+    /// the status and `activeItems`, the active turn's open items. With no
+    /// turn open, it names the background work that keeps the session
+    /// working (crow#1696).
     static func doingNow(status: AgentSessionStatus, activeItems: [AgentItemProjection]) -> String? {
         if let pending = status.pendingRequest {
             if pending.kind.isApproval {
@@ -616,9 +641,12 @@ public enum AgentProjection {
             }
             return "Waiting for your answer"
         }
-        guard status.activeTurnID != nil else { return nil }
-        if status.runningSubagents == 1 { return "Running 1 subagent" }
-        if status.runningSubagents > 1 { return "Running \(status.runningSubagents) subagents" }
+        guard status.activeTurnID != nil else { return backgroundLine(status.backgroundTasks) }
+        // The turn's own subagents: one left running by an earlier turn
+        // doesn't hide what this turn does.
+        let subagents = runningSubagentCalls(activeItems).count
+        if subagents == 1 { return "Running 1 subagent" }
+        if subagents > 1 { return "Running \(subagents) subagents" }
 
         let todo = inProgressTodo(in: activeItems)
         let current = activeItems
@@ -636,6 +664,30 @@ public enum AgentProjection {
             }
         }
         return capped(todo ?? "Working")
+    }
+
+    /// With no turn open: the background work that keeps the session
+    /// working, or nil when none does. "Running 2 subagents", "1 background
+    /// command: make", "3 background tasks". A task's description is never
+    /// a full command line (``AgentRuntimeTask/description``).
+    static func backgroundLine(_ tasks: [AgentBackgroundTaskSummary]) -> String? {
+        let working = tasks.filter { $0.kind.keepsSessionWorking }
+        guard !working.isEmpty else { return nil }
+        let subagents = working.filter { $0.kind == .subagent }.count
+        let others = working.filter { $0.kind != .subagent }
+        let running = subagents == 1 ? "Running 1 subagent" : "Running \(subagents) subagents"
+        if others.isEmpty { return running }
+        let noun: (singular: String, plural: String) = switch Set(others.map(\.kind.rawValue)) {
+        case [AgentTaskKind.shell.rawValue]: ("command", "commands")
+        case [AgentTaskKind.workflow.rawValue]: ("workflow", "workflows")
+        default: ("task", "tasks")
+        }
+        if subagents == 0, others.count == 1 {
+            let what = others[0].description.trimmingCharacters(in: .whitespacesAndNewlines)
+            return capped(what.isEmpty ? "1 background \(noun.singular)" : "1 background \(noun.singular): \(what)")
+        }
+        let background = "\(others.count) background \(others.count == 1 ? noun.singular : noun.plural)"
+        return subagents == 0 ? background : "\(running) and \(background)"
     }
 
     /// The in-progress entry of the active turn's newest running main-thread
