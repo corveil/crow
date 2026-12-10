@@ -434,8 +434,8 @@ final class SessionSurfaceController {
         var unboundTerminals: Set<UUID> = []
         for original in appState.sessions where original.isManager {
             guard var terminals = appState.terminals[original.id], !terminals.isEmpty else { continue }
-            let session = reconcilePrimaryManagerAgentKind(original)
-            let (moved, unbound) = relocateManagerCwd(session, terminals: &terminals, devRoot: devRoot)
+            var session = reconcilePrimaryManagerAgentKind(original)
+            let (moved, unbound) = relocateManagerCwd(&session, terminals: &terminals, devRoot: devRoot)
             unboundTerminals.formUnion(unbound)
             var changed: [UUID: String] = [:]
             var prepared: Set<String> = []
@@ -500,13 +500,14 @@ final class SessionSurfaceController {
     ///   (`rebuildAllSurfaces`) kills a window still running it (a warm
     ///   restart) once the CROW-1565 migration has had the chance to tag a
     ///   pre-tag one. The new window resumes the same conversation by id
-    ///   (`managerCommand`), which Claude Code resolves from any folder since
-    ///   2.1.223. The primary's Shell tabs stay where they are, and nothing in
-    ///   the old folder is deleted: its `.claude/settings.local.json` may
-    ///   belong to a real project.
+    ///   (`managerCommand`) when the harness resumes an id from any folder
+    ///   (Claude Code 2.1.223+); otherwise it starts a new conversation in
+    ///   `{devRoot}` (`keepOrSetAsideMovedConversation`). The primary's Shell
+    ///   tabs stay where they are, and nothing in the old folder is deleted:
+    ///   its `.claude/settings.local.json` may belong to a real project.
     @MainActor
     private func relocateManagerCwd(
-        _ session: Session, terminals: inout [SessionTerminal], devRoot: String?
+        _ session: inout Session, terminals: inout [SessionTerminal], devRoot: String?
     ) -> (moved: [UUID: String], unbound: Set<UUID>) {
         guard let devRoot = devRoot?.trimmingCharacters(in: .whitespacesAndNewlines),
               !devRoot.isEmpty else { return ([:], []) }
@@ -523,10 +524,12 @@ final class SessionSurfaceController {
                 CrowLog.info("[CrowTelemetry manager:cwd-reconciled from=\(saved.cwd) to=\(devRoot) "
                     + "terminal=\(saved.id)] (crow#1348)")
             }
+            guard !moved.isEmpty else { return (moved, unbound) }
             // Its previous agent is gone or about to be replaced: that
             // agent's SessionStart must not read as "composer ready"
             // (CROW-1233 review).
-            if !moved.isEmpty { appState.resetHookStateForAgentRelaunch(sessionID: session.id) }
+            appState.resetHookStateForAgentRelaunch(sessionID: session.id)
+            keepOrSetAsideMovedConversation(&session)
             return (moved, unbound)
         }
         for i in terminals.indices {
@@ -542,6 +545,33 @@ final class SessionSurfaceController {
             CrowLog.info("[CrowTelemetry manager:cwd_isolated session=\(session.id) terminals=\(moved.count)]")
         }
         return (moved, unbound)
+    }
+
+    /// After the primary Manager moved to `{devRoot}` (crow#1348): keep its
+    /// conversation when its harness resumes an id from any folder
+    /// (`CodingAgent.resumesConversationFromAnyFolder`: Claude Code 2.1.223+).
+    /// Otherwise set it aside, so the relaunch starts a new conversation in
+    /// the root. Without that, a folder-scoped resume (Grok `-c`, `muse
+    /// resume`) would continue whatever session last ran in the root, and an
+    /// unverified resume-by-id could fail to open. The old conversation stays
+    /// in the session's history and on disk. In memory and in the store.
+    @MainActor
+    private func keepOrSetAsideMovedConversation(_ session: inout Session) {
+        guard session.harnessConversationID != nil else { return }
+        let follows = AgentRegistry.shared.agent(for: session.agentKind)?.resumesConversationFromAnyFolder ?? false
+        CrowLog.info("[CrowTelemetry manager:cwd-reconciled-conversation session=\(session.id) "
+            + "harness=\(session.agentKind.rawValue) conversation=\(follows ? "kept" : "new")] (crow#1348)")
+        guard !follows else { return }
+        session.setAsideHarnessConversation()
+        let id = session.id
+        if let idx = appState.sessions.firstIndex(where: { $0.id == id }) {
+            appState.sessions[idx].setAsideHarnessConversation()
+        }
+        store.mutate { data in
+            if let i = data.sessions.firstIndex(where: { $0.id == id }) {
+                data.sessions[i].setAsideHarnessConversation()
+            }
+        }
     }
 
     /// What a Manager launch writes besides its command, for the agent that

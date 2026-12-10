@@ -1,7 +1,12 @@
 import Foundation
 import Testing
+import CrowAntigravity
 import CrowClaude
+import CrowCodex
 import CrowCore
+import CrowCursor
+import CrowGrok
+import CrowMuse
 import CrowOpenCode
 import CrowPersistence
 import CrowTerminal
@@ -114,6 +119,7 @@ struct PrimaryManagerCwdReconcileTests {
     ) -> Boot {
         AgentRegistry.shared.register(ClaudeCodeAgent())
         AgentRegistry.shared.register(OpenCodeAgent())
+        AgentRegistry.shared.register(GrokAgent())
         let store = JSONStore(directory: t.storeDir)
         let appState = AppState()
         appState.remoteControlEnabled = true
@@ -272,6 +278,75 @@ struct PrimaryManagerCwdReconcileTests {
         #expect(!b.moved)
         #expect(b.recorder.killed.isEmpty)
         #expect(b.stored(pane.id)?.cwd == t.elsewhere)
+    }
+
+    // MARK: - The conversation: kept where the harness can follow
+
+    /// Only a documented, folder-independent resume-by-id keeps a moved
+    /// primary's conversation (crow#1348 review). Claude Code 2.1.223+ finds an
+    /// id in any project. Grok `-c` and `muse resume` reopen the last session
+    /// in the current folder, Antigravity ignores the id, and Codex, Cursor and
+    /// OpenCode resume by id but are unverified from another folder.
+    @Test func onlyClaudeCodeResumesAConversationFromAnyFolder() {
+        #expect(ClaudeCodeAgent().resumesConversationFromAnyFolder)
+        let others: [any CodingAgent] = [
+            GrokAgent(), MuseAgent(), AntigravityAgent(), CursorAgent(), OpenCodeAgent(),
+            OpenAICodexAgent(threadProviders: .init(recorded: { _ in "openai" }, configured: { "openai" })),
+        ]
+        for agent in others {
+            #expect(!agent.resumesConversationFromAnyFolder, "\(agent.kind.rawValue)")
+        }
+    }
+
+    /// Grok's `-c` continues the last session in the *current* folder. From
+    /// the root that is someone else's session or none, never the Manager's,
+    /// whose session is stored under the old folder. So a moved Grok primary
+    /// starts a new conversation in the root on purpose. The old one stays in
+    /// its history and on disk (crow#1348 review).
+    @Test func aMovedGrokPrimaryStartsANewConversationInTheRoot() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        var pane = savedPane(cwd: t.elsewhere)
+        pane.command = "grok -c"
+        JSONStore(directory: t.storeDir).mutate { data in
+            data.sessions = [primarySession(agent: .grok)]
+            data.terminals = [pane]
+        }
+
+        let b = boot(t, devRoot: t.devRoot, configured: true, managerKind: .grok, liveWindows: 1)
+
+        #expect(b.moved)
+        #expect(b.primaryTerminals.map(\.cwd) == [t.devRoot])
+        let session = try #require(b.appState.sessions.first { $0.id == AppState.managerSessionID })
+        #expect(session.agentKind == .grok)
+        #expect(session.harnessConversationID == nil)
+        #expect(session.agentConversations.map(\.id) == [Self.conversation], "the old one is still listed")
+        let stored = try #require(b.store.data.sessions.first { $0.id == AppState.managerSessionID })
+        #expect(stored.harnessConversationID == nil)
+        #expect(stored.agentConversations.map(\.id) == [Self.conversation])
+        // A bare launch: never `-c` in the root.
+        let command = try #require(b.primaryTerminals.first?.command)
+        #expect(command.contains("grok"))
+        #expect(!command.hasSuffix(" -c"))
+        #expect(b.recorder.killed == [pane.id])
+    }
+
+    @Test func aGrokPrimaryAlreadyAtTheRootKeepsItsConversation() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        var pane = savedPane(cwd: t.devRoot)
+        pane.command = "grok -c"
+        JSONStore(directory: t.storeDir).mutate { data in
+            data.sessions = [primarySession(agent: .grok)]
+            data.terminals = [pane]
+        }
+
+        let b = boot(t, devRoot: t.devRoot, configured: true, managerKind: .grok, liveWindows: 1)
+
+        #expect(!b.moved)
+        #expect(b.store.data.sessions.first { $0.id == AppState.managerSessionID }?.harnessConversationID
+            == Self.conversation)
+        #expect(b.primaryTerminals.first?.command?.hasSuffix(" -c") == true)
     }
 
     // MARK: - What it leaves alone
