@@ -19,8 +19,10 @@ const { loadClientSource, WEB } = require('./load-client');
 //     subscribe error shows crowd's words instead of "Retrying…" (crow#1677);
 //   - rendering: per-block streaming markdown keeps finished blocks' nodes, a
 //     reference definition renders whole; Thinking/Thought rows and the live
-//     Thinking row; "Working for" ticks once a second without redrawing the
-//     log; the status line shows `doing_now`; tool groups (live header from
+//     Thinking row; the status line is the one working indicator (crow#1687):
+//     it shows `doing_now` (or "Working" before the first turn event) and a
+//     timer that ticks once a second without redrawing the log, and the main
+//     log has no "Working for" row; tool groups (live header from
 //     `doing_now`, finished header naming its actions, a failed call marking
 //     its group, expanding showing input and output); folds ("Worked for",
 //     "You stopped after", "Continued for"), final reply outside, the active
@@ -455,7 +457,7 @@ async function openSDK(T, id) {
   }
 
   // -------------------------------------------------------------------------
-  console.log('\nWorking timer and the status line:');
+  console.log('\nThe status line is the one working indicator (crow#1687):');
   {
     const T = load();
     const now = Date.UTC(2026, 11, 8, 12, 0, 0);
@@ -465,12 +467,13 @@ async function openSDK(T, id) {
     const stream = await openSDK(T);
     replay(stream, [started('t1', 0), upsert(user('u1', 't1', 'Go')), upsert(bash('b1', 't1', 'ls', 'running'))]);
     T.flushFrames();
-    const working = log(T).querySelector('.agent-working');
-    check('"Working for" sits at the end of the log', !!working && log(T).lastElementChild === working);
-    eq('it shows the elapsed time', working.textContent, 'Working for 1m 05s');
+    check('the main log has no "Working for" row during a run', !log(T).querySelector('.agent-working'));
     const status = T.doc.getElementById('agent-status');
-    check('the status line shows doing_now', status.textContent.includes('Running ls'));
-    check('and the timer', status.textContent.includes('1m 05s'));
+    const doing = () => { const n = status.querySelector('.agent-status-doing'); return n ? n.textContent : null; };
+    const timer = () => { const n = status.querySelector('.agent-timer[data-since]'); return n ? n.textContent : null; };
+    check('the status line is shown', status.classList.contains('active'));
+    eq('it shows doing_now', doing(), 'Running ls');
+    eq('and the timer', timer(), '1m 05s');
     const before = rows(T);
     const tickers = T.intervals.filter((i) => i.ms === 1000 && i.fn);
     eq('one shared one-second tick', tickers.length, 1);
@@ -481,8 +484,7 @@ async function openSDK(T, id) {
     eq('a sidebar pill shares it', T.intervals.filter((i) => i.ms === 1000 && i.fn).length, 1);
     T.setNow(now + 1000);
     tickers[0].fn();
-    eq('a tick moves the timer', working.textContent, 'Working for 1m 06s');
-    check('the status timer moves with it', status.textContent.includes('1m 06s'));
+    eq('a tick moves the status timer', timer(), '1m 06s');
     eq('and the sidebar pill\'s', pill.querySelector('.sdk-elapsed').textContent, '1m 06s');
     check('and the log keeps its nodes', rows(T).every((n, i) => n === before[i]) && rows(T).length === before.length);
     eq('without a render', T.pendingFrames(), 0);
@@ -490,12 +492,69 @@ async function openSDK(T, id) {
     Object.defineProperty(T.doc, 'hidden', { configurable: true, get: () => true });
     T.setNow(now + 5000);
     tickers[0].fn();
-    eq('a hidden page keeps the old text', working.textContent, 'Working for 1m 06s');
+    eq('a hidden page keeps the old text', timer(), '1m 06s');
     Object.defineProperty(T.doc, 'hidden', { configurable: true, get: () => false });
-    // doing_now goes null: the line empties.
+    // The run ends: it folds, and still no "Working for" row.
+    live(stream, upsert(bash('b1', 't1', 'ls', 'completed', 'README.md')));
+    live(stream, upsert(reply('a1', 't1', 'Done.', 'completed')));
+    live(stream, completed('t1', 6000, 'completed', 6000));
     T.server.sessions = [Object.assign({}, SDK, { working_since: null, doing_now: null }), SDK2, TERM];
     await T.refreshSessions();
-    eq('no doing_now, an empty status line', status.textContent, '');
+    T.flushFrames();
+    check('the finished run folds into "Worked for"', texts(T, '.agent-fold-label').some((t) => t.startsWith('Worked for')));
+    check('with no "Working for" row', !log(T).querySelector('.agent-working'));
+    eq('idle, an empty status line', status.textContent, '');
+    check('and it is hidden', !status.classList.contains('active'));
+    pill.remove();
+    check('no timer is left in the view', !T.doc.querySelector('#agent-view [data-since]'));
+    // The sidebar's redraw may have stopped it already; else the next tick does.
+    if (tickers[0].fn) tickers[0].fn();
+    check('no timer left: the shared tick stops', !tickers[0].fn);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nThe status line before the first turn event (crow#1687):');
+  {
+    const T = load();
+    const now = Date.UTC(2026, 11, 8, 12, 0, 0);
+    T.setNow(now);
+    const since = new Date(now - 65000).toISOString();
+    const earlier = new Date(now - 120000).toISOString();
+    // A run that ended before the session went busy again doesn't count.
+    T.sessions = [Object.assign({}, SDK, { working_since: since, doing_now: null }), SDK2, TERM];
+    const stream = await openSDK(T);
+    replay(stream, [
+      { type: 'turn.started', session_seq: ++seq, at: earlier, payload: { turn_id: 't0', status: 'running' } },
+      upsert(user('u0', 't0', 'Earlier')), upsert(reply('a0', 't0', 'ok', 'completed')),
+      { type: 'turn.completed', session_seq: ++seq, at: earlier, payload: { turn_id: 't0', status: 'completed', duration_ms: 1000 } },
+    ]);
+    T.flushFrames();
+    const status = T.doc.getElementById('agent-status');
+    const doing = () => { const n = status.querySelector('.agent-status-doing'); return n ? n.textContent : null; };
+    const timer = () => { const n = status.querySelector('.agent-timer[data-since]'); return n ? n.textContent : null; };
+    check('the log shows the live Thinking row', !!log(T).querySelector('.agent-thinking-live'));
+    check('and no "Working for" row', !log(T).querySelector('.agent-working'));
+    check('the status line is shown', status.classList.contains('active'));
+    eq('it reads Working, though crowd has no doing_now yet', doing(), 'Working');
+    eq('with the timer', timer(), '1m 05s');
+    const tickers = T.intervals.filter((i) => i.ms === 1000 && i.fn);
+    eq('one shared one-second tick', tickers.length, 1);
+    T.setNow(now + 1000);
+    tickers[0].fn();
+    eq('which moves it', timer(), '1m 06s');
+    // The first turn event lands and crowd names the step.
+    live(stream, started('t1', 0));
+    T.server.sessions = [Object.assign({}, SDK, { working_since: since, doing_now: 'Thinking' }), SDK2, TERM];
+    await T.refreshSessions();
+    T.flushFrames();
+    eq('then it shows doing_now', doing(), 'Thinking');
+    check('and the main log still has no "Working for" row', !log(T).querySelector('.agent-working'));
+    // The turn ends before list-sessions catches up: not "Working" any more.
+    live(stream, completed('t1', 2000, 'completed', 2000));
+    T.server.sessions = [Object.assign({}, SDK, { working_since: since, doing_now: null }), SDK2, TERM];
+    await T.refreshSessions();
+    T.flushFrames();
+    eq('a turn that ended since the session went busy: an empty status line', status.textContent, '');
   }
 
   // -------------------------------------------------------------------------

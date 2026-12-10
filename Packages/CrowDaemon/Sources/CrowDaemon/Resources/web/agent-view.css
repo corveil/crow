@@ -199,7 +199,7 @@
   border-left: 1px solid var(--border-subtle);
 }
 
-/* ---- Working timer and the status line ---- */
+/* ---- A subagent thread's working timer, and the status line ---- */
 .agent-working {
   align-self: flex-start;
   display: inline-flex; align-items: center; gap: 6px;

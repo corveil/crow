@@ -177,7 +177,7 @@ Opening an SDK session shows the SDK view instead of a terminal or the Chat view
 - **Typed rows.** An edit reads "Edited `path` +N −M" and expands to a diff. A command shows the command, "Running" with a timer, then its output. A web search lists its links, and an MCP call reads "server · tool". Read, Grep and Glob are one line each.
 - **Tasks.** The agent's task list sits above the composer as one line ("Tasks 3/7 · Writing the tests", or "All done") that expands to every step.
 - **Subagents.** Each subagent the agent launches is one row with its status, its latest progress and its time. Tap it to open the subagent's own thread, read-only; **Back** returns to the main thread where you left it.
-- **Status line.** What the agent is doing now, and how long it has been working.
+- **Status line.** What the agent is doing now ("Running swift"), and how long it has been working. It sits above the composer and stays in view while you scroll up. It is the view's one working indicator: the timeline has no "Working for" row, except in a subagent's thread, where that row times the subagent.
 
 ### Approvals and questions
 

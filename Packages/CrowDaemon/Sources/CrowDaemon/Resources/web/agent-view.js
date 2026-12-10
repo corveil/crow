@@ -2,8 +2,9 @@
 // Crow web UI — SDK session view (crow#1626). An SDK session (`agent_runtime:
 // sdk`) has no agent terminal: its agent runs in crowd's runner, which streams
 // structured events. This view draws them: streamed replies as markdown,
-// thinking, tool rows grouped per run, folded finished runs, a "Working for"
-// timer and a composer that sends through `send`.
+// thinking, tool rows grouped per run, folded finished runs, a status line
+// with what the agent is doing and its working timer, and a composer that
+// sends through `send`.
 //
 // It is the only view an SDK session gets. It never touches the Chat view's
 // preference (`crow.chat.view`) or its transcript poll; Chat stays the
@@ -19,7 +20,10 @@
 //     stream syncs and renders once; live updates render once per frame.
 //   - Status: `doing_now`, `working_since` and `running_subagents` come from
 //     list-sessions (crowd derives them); the view never works them out from
-//     items. While subagents run, items only name the one at work.
+//     items. While subagents run, items only name the one at work. The
+//     status line above the composer is the one working indicator: the main
+//     thread's timeline has no "Working for" row (crow#1687). Only a
+//     subagent's thread has one, timing the subagent.
 //   - Rows: agent-timeline.js derives and draws them; agent-tools.js gives
 //     tool calls typed rows and draws the Tasks panel (crow#1628).
 //   - Requests: agent-requests.js draws approvals and questions and answers
@@ -598,7 +602,11 @@ agentRowRenderers.placeholder = (row) => el('div', 'agent-placeholder', row.text
 agentRowSigs.placeholder = (row) => row.text;
 
 // The status line above the composer: crowd's `doing_now`, and the working
-// timer beside it. Empty when `doing_now` is null and no subagent runs.
+// timer beside it. It is the session's one working indicator (crow#1687), and
+// stays in view while the reader scrolls the log. Before the first turn event
+// lands crowd has no `doing_now` yet, though `working_since` is set: the line
+// reads "Working" then, so the start of a run is never blank. Empty when the
+// session is idle.
 function renderAgentStatus() {
   const line = document.getElementById('agent-status');
   if (!line || !agentView) return;
@@ -610,6 +618,7 @@ function renderAgentStatus() {
   // While subagents run: which, or how many (agent-subagents.js).
   const sub = typeof agentSubagentStatusLine === 'function' ? agentSubagentStatusLine(agentView, s) : null;
   if (sub) doing = sub.text;
+  if (!doing && since && agentActiveRun(agentView.turns, since).active) doing = 'Working';
   const sig = String(doing) + '|' + String(since);
   if (line.__sig === sig) return;
   line.__sig = sig;
@@ -628,9 +637,10 @@ function renderAgentStatus() {
 }
 
 // ---------------------------------------------------------------------------
-// Timers. The view's "Working for" and status-line timers are `[data-since]`
-// nodes, like the sidebar rows' Working pills, so the sidebar's one-second
-// ticker (session-row.js) moves them all: it writes only their text, never
+// Timers. The view's timers (the status line's, a subagent thread's "Working
+// for", a running command's, Stop's) are `[data-since]` nodes, like the
+// sidebar rows' Working pills, so the sidebar's one-second ticker
+// (session-row.js) moves them all: it writes only their text, never
 // redraws the log, stops while the page is hidden and once no such node is
 // left. The view writes its own nodes once when it draws them, then makes
 // sure that ticker is running.
