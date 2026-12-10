@@ -172,19 +172,26 @@ public final class AgentMessageQueue {
     /// Queue a message for the next turn. `id` names the entry and is the
     /// command id the caller sent it with: queueing the same id again returns
     /// the entry and adds nothing. With nothing running and nothing held, it
-    /// goes at once.
+    /// goes at once. The operator queues (`crow send --queue`): a session
+    /// whose runner stopped, a completed one left idle, gets a new runner on
+    /// the same conversation first, unless the queue is paused and the entry
+    /// would wait anyway (crow#1685). An archived session takes none.
     @discardableResult
     public func enqueue(sessionID: UUID, text: String, attachments: [String] = [], id: UUID) async throws
         -> AgentQueuedMessage
     {
-        _ = try sdkSession(sessionID)
+        let session = try sdkSession(sessionID)
         if let existing = state(sessionID).entries.first(where: { $0.id == id }) { return existing }
+        if session.status == .archived { throw AgentInputError.sessionArchived(name: session.name, id: sessionID) }
         let message = AgentInputRouter.runtimeMessage(text) ?? ""
         guard !message.isEmpty || !attachments.isEmpty else { throw AgentInputError.emptyMessage }
         // A bad name is refused now, not when its turn comes.
         do { _ = try AgentAttachments.resolve(sessionID: sessionID, names: attachments, folder: artifactFolder(sessionID)) } catch {
             throw AgentInputError.noRoute(error.localizedDescription)
         }
+        if !state(sessionID).paused { try await router.startRunnerForOperator(sessionID: sessionID) }
+        // A repeat that arrived while the runner started was queued by then.
+        if let existing = state(sessionID).entries.first(where: { $0.id == id }) { return existing }
         let entry = AgentQueuedMessage(id: id, text: message, attachments: attachments, queuedAt: now())
         mutate(sessionID) { $0.entries.append(entry) }
         CrowLog.info("[AgentQueue] queued \(id.uuidString.lowercased()) for SDK session \(sessionID.uuidString) (\(state(sessionID).entries.count) queued)")

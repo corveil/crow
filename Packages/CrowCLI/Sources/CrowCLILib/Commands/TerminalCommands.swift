@@ -161,7 +161,9 @@ public struct Send: ParsableCommand {
             answer it with crow approve or crow answer-question. --terminal types into that \
             tmux terminal instead (a Shell tab, say). \
             --wait-ready waits until the session's agent is idle before sending, and fails \
-            on timeout. --wait-ack waits after the send until the agent picks the text up \
+            on timeout. An SDK session whose runner has stopped (a completed session left \
+            idle) needs no wait: the send starts a new runner on the same conversation, \
+            plain or with --queue. --wait-ack waits after the send until the agent picks the text up \
             (agent_state moves to working, or last_prompt_at changes) and reports \
             "accepted"; it exits non-zero with "accepted": false on timeout. Both wait on \
             the session's agent, so with --terminal it must be the agent terminal \
@@ -223,7 +225,7 @@ public struct Send: ParsableCommand {
             let outcome = try AgentWait.poll(
                 timeout: timeout,
                 fetch: { try AgentWait.fetch(session: session) },
-                done: { $0.agentState == AgentReadinessState.idle.rawValue })
+                done: Self.readyToSend)
             guard case .reached(let snap) = outcome else {
                 throw AgentWait.failure(outcome, waitingFor: "idle and ready for input", timeout: timeout)
             }
@@ -235,7 +237,9 @@ public struct Send: ParsableCommand {
         let contextSnap = before ?? (try? rpc(
             "get-session", params: ["session_id": .string(session)], timeoutSeconds: 5
         )).map(AgentWait.Snapshot.init)
-        var result = try rpc("send", params: params)
+        // An SDK session whose runner was stopped (a completed session left
+        // idle) starts it before the message goes (crow#1685).
+        var result = try rpc("send", params: params, timeoutSeconds: Self.rpcTimeout)
         if let contextSnap, let message = ColdCacheWarning.message(for: contextSnap, terminal: terminal) {
             warn(message)
         }
@@ -276,6 +280,19 @@ public struct Send: ParsableCommand {
                  + " (agent_state=\(last?.agentState ?? "null")).")
             throw ExitCode.failure
         }
+    }
+
+    /// The `send` RPC's limit: a send to an SDK session whose runner stopped
+    /// starts one first (crow#1685), as a runtime switch does, so it gets
+    /// `set-runtime`'s 90 s. The web client's table matches.
+    static let rpcTimeout = 90
+
+    /// `--wait-ready`'s condition: the agent is idle, or it is an SDK
+    /// session whose runner has stopped, which the send itself starts on
+    /// the same conversation (crow#1685). Waiting for that runner would
+    /// read `exited` and fail before anything was sent.
+    static func readyToSend(_ snap: AgentWait.Snapshot) -> Bool {
+        snap.agentState == AgentReadinessState.idle.rawValue || snap.startsOnSend
     }
 
     /// The `send` result of a message the SDK runtime took: route `sdk` and

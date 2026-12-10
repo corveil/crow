@@ -473,10 +473,11 @@ public actor AgentRuntimeRecovery {
     }
 
     private func recoverOnce(_ id: UUID) async throws {
-        // A deleted session's rows go with the store's retention; a completed
-        // or archived one is left as it is.
-        guard let session = await environment.session(id),
-              session.status != .completed, session.status != .archived else { return }
+        // A deleted session's rows go with the store's retention; an archived
+        // one is left as it is. A completed one is settled, since the
+        // operator's messages run turns on it (crow#1685), but never resumed
+        // on its own (`decide`).
+        guard let session = await environment.session(id), session.status != .archived else { return }
         var view = try await store.recoveryView(session: id)
         // A live runner (reattached, or still being replaced) keeps its turn
         // and its requests: nothing is settled while it runs.
@@ -507,6 +508,13 @@ public actor AgentRuntimeRecovery {
         // Back on the terminal (#1618's crash-loop fallback, or #1624's flip):
         // that runtime resumes the conversation, never this one.
         guard session.agentRuntime == .sdk else { return }
+        // A completed session's runner isn't started again for it: the
+        // operator's next message does that (crow#1685).
+        if session.status == .completed {
+            environment.log("agent runtime recovery for \(id.uuidString): the session is completed; not resuming it")
+            try await postNotice(id, cut: cut, code: Policy.NoticeCode.stopped, text: Policy.stoppedNotice)
+            return
+        }
         let flagEnabled = await environment.flagEnabled()
         guard flagEnabled else {
             // #1624 flips the session back to the terminal by id.

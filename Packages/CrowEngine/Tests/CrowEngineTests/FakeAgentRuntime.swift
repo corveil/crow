@@ -47,6 +47,7 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     private var _startErrorCount: Int?
     private var _stopError: Error?
     private var _attachOnStart = false
+    private var _notRunningSends = 0
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -151,6 +152,11 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     /// dropped connection does: the message is in, the caller hears an error.
     func loseNextAcks(_ count: Int) { locked { _lostAcks = count } }
 
+    /// The next `count` sends find the runner gone, as when crowd stopped it
+    /// between the caller's check and the send (crow#1685): not applied, and
+    /// the runner is stopped.
+    func stopBeforeNextSends(_ count: Int) { locked { _notRunningSends = count } }
+
     /// A connected runner, its turn and its open requests. A usage limit it
     /// reported stays, as the supervisor's slot keeps it.
     func attach(_ session: UUID, turn: String = "idle", pending: [String] = []) {
@@ -201,6 +207,11 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
         try lockedThrowing {
             _attempts.append(commandID)
             if let error = _sendError { throw error }
+            if _notRunningSends > 0 {
+                _notRunningSends -= 1
+                infos[session] = nil
+                throw AgentRuntimeError.notRunning
+            }
             // Like the runner: the answer to a command id is kept, a refusal too.
             if _refusedIDs.contains(commandID) { throw AgentRuntimeError.runnerFailed("the sidecar is stopping") }
             if _sendRefusals > 0 {

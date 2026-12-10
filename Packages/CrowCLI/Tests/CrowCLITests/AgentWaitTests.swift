@@ -336,3 +336,51 @@ private func sdkSession(state: String?, turn: String?, lastPrompt: String? = nil
     #expect(!Send.acceptedByRuntime(["sent": .bool(true), "route": .string("terminal")]))
     #expect(!Send.acceptedByRuntime(["sent": .bool(true), "route": .string("sdk")]), "no ack id, no acceptance")
 }
+
+// MARK: - A completed SDK session's stopped runner (crow#1685)
+
+/// An SDK session whose runner has stopped: crowd reports it exited.
+private func stoppedSDKSession(state: String? = "exited", runner: String = "stopped") -> [String: JSONValue] {
+    [
+        "id": .string(sessionUUID),
+        "status": .string("completed"),
+        "agent_runtime": .string("sdk"),
+        "agent_terminal_id": .null,
+        "agent_state": state.map { .string($0) } ?? .null,
+        "agent_runner": .object(["state": .string(runner), "connected": .bool(false), "pending_requests": .array([])]),
+    ]
+}
+
+@Test func aStoppedSDKRunnerStartsOnSend() {
+    let stopped = AgentWait.Snapshot(stoppedSDKSession())
+    #expect(stopped.runnerState == "stopped")
+    #expect(stopped.startsOnSend)
+    #expect(AgentWait.Snapshot(stoppedSDKSession(runner: "stopping")).startsOnSend)
+    #expect(!AgentWait.Snapshot(stoppedSDKSession(state: "starting", runner: "starting")).startsOnSend,
+            "a runner coming up is waited for")
+    #expect(!AgentWait.Snapshot(sdkSession(state: "idle", turn: "idle")).startsOnSend)
+    // A terminal session's agent that exited is relaunched, not started by a send.
+    #expect(!AgentWait.Snapshot(agentState: "exited", agentTerminalID: terminalUUID).startsOnSend)
+}
+
+@Test func waitReadySendsToAStoppedSDKRunnerInsteadOfFailingOnExited() throws {
+    #expect(Send.readyToSend(AgentWait.Snapshot(stoppedSDKSession())))
+    // Read from the runner alone (a crowd without agent_state): no state,
+    // which would otherwise fail as "no agent".
+    #expect(Send.readyToSend(AgentWait.Snapshot(stoppedSDKSession(state: nil))))
+    #expect(Send.readyToSend(AgentWait.Snapshot(sdkSession(state: "idle", turn: "idle"))))
+    #expect(!Send.readyToSend(AgentWait.Snapshot(sdkSession(state: "working", turn: "running"))))
+    #expect(!Send.readyToSend(AgentWait.Snapshot(agentState: "exited", agentTerminalID: terminalUUID)))
+
+    let clock = FakeClock()
+    let outcome = try AgentWait.poll(
+        timeout: 5, interval: 0.25, now: { clock.now }, sleep: clock.sleep,
+        fetch: { AgentWait.Snapshot(stoppedSDKSession()) }, done: Send.readyToSend)
+    #expect(outcome == .reached(AgentWait.Snapshot(stoppedSDKSession())))
+    #expect(clock.sleeps == 0, "no wait: the send starts the runner")
+    try Send.checkWaitTarget(AgentWait.Snapshot(stoppedSDKSession()), terminal: nil)
+}
+
+@Test func sendGivesTheRunnerStartTime() {
+    #expect(Send.rpcTimeout == 90)
+}

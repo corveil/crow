@@ -78,6 +78,61 @@ struct AgentComposerTests {
         #expect(f.queue.state(f.sdk.id).entries.isEmpty)
     }
 
+    // MARK: - Completed and archived sessions (crow#1685)
+
+    func setStatus(_ f: Fixture, _ status: SessionStatus) {
+        if let i = f.appState.sessions.firstIndex(where: { $0.id == f.sdk.id }) { f.appState.sessions[i].status = status }
+    }
+
+    @Test("crow send --queue to a completed session whose runner stopped starts it, and the message goes at once")
+    func queueStartsStoppedRunner() async throws {
+        let f = try Self.fixture()
+        setStatus(f, .completed)
+        f.runtime.attachOnStart = true
+        try await f.queue.enqueue(sessionID: f.sdk.id, text: "one more thing", id: Self.id(1))
+        #expect(f.runtime.starts == [f.sdk.id])
+        #expect(f.runtime.sent.map(\.text) == ["one more thing"])
+        #expect(f.runtime.sent.first?.commandID == Self.id(1))
+        #expect(f.queue.state(f.sdk.id).entries.isEmpty)
+        #expect(f.appState.sessions.first { $0.id == f.sdk.id }?.status == .completed)
+    }
+
+    @Test("A paused queue starts no runner: the message waits for Send now, which starts it")
+    func pausedQueueStartsNothing() async throws {
+        let f = try Self.fixture()
+        setStatus(f, .completed)
+        f.runtime.attach(f.sdk.id, turn: "running")
+        try await f.queue.enqueue(sessionID: f.sdk.id, text: "a", id: Self.id(1))
+        await f.queue.turnEnded(sessionID: f.sdk.id, status: "interrupted")
+        #expect(f.queue.state(f.sdk.id).paused)
+        f.runtime.detach(f.sdk.id, state: .stopped)
+        f.runtime.attachOnStart = true
+        try await f.queue.enqueue(sessionID: f.sdk.id, text: "b", id: Self.id(2))
+        #expect(f.runtime.starts.isEmpty)
+        #expect(f.queue.state(f.sdk.id).entries.map(\.text) == ["a", "b"])
+
+        // Send now is the operator's message: it brings the runner back.
+        _ = try await f.queue.sendNow(sessionID: f.sdk.id, id: nil)
+        #expect(f.runtime.starts == [f.sdk.id])
+        #expect(f.runtime.sent.map(\.text) == ["a"])
+    }
+
+    @Test("A queued message to an archived session is refused, or to a runner that won't start; nothing is queued")
+    func queueRefusesArchivedAndFailedStart() async throws {
+        let f = try Self.fixture()
+        setStatus(f, .archived)
+        await #expect(throws: AgentInputError.sessionArchived(name: "sdk-work", id: f.sdk.id)) {
+            try await f.queue.enqueue(sessionID: f.sdk.id, text: "x", id: Self.id(1))
+        }
+        setStatus(f, .completed)
+        f.runtime.startError = AgentRuntimeError.refused("The SDK runtime is off.")
+        await #expect(throws: AgentInputError.runnerNotStarted(name: "sdk-work", why: "The SDK runtime is off.")) {
+            try await f.queue.enqueue(sessionID: f.sdk.id, text: "x", id: Self.id(2))
+        }
+        #expect(f.queue.state(f.sdk.id).isEmpty)
+        #expect(f.runtime.sent.isEmpty)
+    }
+
     @Test("A Stop holds the queue: nothing starts on its own until Send now, which also lifts the pause")
     func holdAfterStop() async throws {
         let f = try Self.fixture()
