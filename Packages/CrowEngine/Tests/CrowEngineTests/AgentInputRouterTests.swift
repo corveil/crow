@@ -1105,8 +1105,9 @@ struct AgentInputRouterRPCTests {
         await expectError(f, "stop-agent-task", ["task_id": .string("bzzzzzzzz")], containing: "has no task bzzzzzzzz")
         await expectError(f, "stop-agent-task", ["task_id": .string("b1")],
                           containing: "Task b1 isn't running: it ended (completed)")
-        await expectError(f, "stop-agent-task", [:], containing: "give task_id")
-        await expectError(f, "stop-agent-task", ["task_id": .string("m1"), "all": .bool(true)], containing: "not both")
+        await expectError(f, "stop-agent-task", [:], containing: "give task_id (one task) or all: true (every running task)")
+        await expectError(f, "stop-agent-task", ["task_id": .string("m1"), "all": .bool(true)],
+                          containing: "give task_id or all: true, not both")
         await expectError(f, "stop-agent-task", ["all": .string("yes")], containing: "all must be true or false")
         await expectError(f, "stop-agent-task", ["session_id": .string(f.base.term.id.uuidString), "all": .bool(true)],
                           containing: "runs its agent in a terminal")

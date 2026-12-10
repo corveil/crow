@@ -384,3 +384,74 @@ private func stoppedSDKSession(state: String? = "exited", runner: String = "stop
 @Test func sendGivesTheRunnerStartTime() {
     #expect(Send.rpcTimeout == 90)
 }
+
+// MARK: - crow stop-agent-task (crow#1697)
+
+/// The message `stop-agent-task` refuses `args` with, or nil when it parses.
+private func stopAgentTaskRefusal(_ args: [String]) -> String? {
+    do {
+        _ = try StopAgentTask.parse(args)
+        return nil
+    } catch {
+        return StopAgentTask.message(for: error)
+    }
+}
+
+@Test func stopAgentTaskTakesATaskOrAllButNotBoth() throws {
+    let neither = stopAgentTaskRefusal(["--session", sessionUUID])
+    #expect(neither?.contains("Give --task <task_id> to stop one task, or --all to stop every running task.") == true,
+            "\(neither ?? "parsed")")
+    let blank = stopAgentTaskRefusal(["--session", sessionUUID, "--task", "  "])
+    #expect(blank?.contains("to stop one task, or --all") == true, "a blank --task names no task: \(blank ?? "parsed")")
+    let both = stopAgentTaskRefusal(["--session", sessionUUID, "--task", "b1", "--all"])
+    #expect(both?.contains("Give --task <task_id> or --all, not both.") == true, "\(both ?? "parsed")")
+    #expect(stopAgentTaskRefusal(["--session", "nope", "--all"]) != nil)
+    #expect(stopAgentTaskRefusal(["--task", "b1"]) != nil, "--session is required")
+}
+
+@Test func stopAgentTaskSendsTheTaskIDOrAll() throws {
+    let one = try StopAgentTask.parse(["--session", sessionUUID, "--task", " b1 "])
+    #expect(one.params == ["session_id": .string(sessionUUID), "task_id": .string("b1")])
+    let all = try StopAgentTask.parse(["--session", sessionUUID, "--all"])
+    #expect(all.params == ["session_id": .string(sessionUUID), "all": .bool(true)])
+    // A stop can wait behind a runner start, past the CLI's default 30 s.
+    #expect(StopAgentTask.rpcTimeout == 90)
+}
+
+@Test func stopAgentTaskWarnsOnlyForATaskThatMayStillRun() {
+    func one(_ fields: [String: JSONValue]) -> [String: JSONValue] {
+        ["session_id": .string(sessionUUID), "task_id": .string("b1")].merging(fields) { $1 }
+    }
+    // Stopped, or found already ended: nothing may still run, so it exits 0.
+    #expect(StopAgentTask.mayStillRun(one(["stopped": .bool(true), "status": .string("stopped")])).isEmpty)
+    #expect(StopAgentTask.mayStillRun(one([
+        "stopped": .bool(false), "reason": .string("not_running"), "status": .string("completed"),
+    ])).isEmpty)
+    // Every other reason may leave it running: one line each, naming the task and why.
+    for reason in ["timeout", "unsupported", "unknown_task"] {
+        let lines = StopAgentTask.mayStillRun(one(["stopped": .bool(false), "reason": .string(reason)]))
+        #expect(lines == ["task b1 wasn't stopped (\(reason))."], "\(reason)")
+    }
+    let failed = StopAgentTask.mayStillRun(one([
+        "stopped": .bool(false), "reason": .string("failed"), "error": .string("not allowed"),
+    ]))
+    #expect(failed == ["task b1 wasn't stopped (failed: not allowed)."])
+    #expect(StopAgentTask.mayStillRun(one(["stopped": .bool(false)])) == ["task b1 wasn't stopped (no reason given)."])
+
+    // --all reads tasks[]: nothing running answers an empty list, which exits 0.
+    let none: [String: JSONValue] = [
+        "session_id": .string(sessionUUID), "all": .bool(true), "stopped": .bool(true), "tasks": .array([]),
+    ]
+    #expect(StopAgentTask.mayStillRun(none).isEmpty)
+    let mixed: [String: JSONValue] = [
+        "session_id": .string(sessionUUID), "all": .bool(true), "stopped": .bool(false),
+        "tasks": .array([
+            .object(["task_id": .string("b1"), "stopped": .bool(true), "status": .string("stopped")]),
+            .object(["task_id": .string("b2"), "stopped": .bool(false), "reason": .string("not_running"),
+                     "status": .string("completed")]),
+            .object(["task_id": .string("a1"), "stopped": .bool(false), "reason": .string("timeout")]),
+        ]),
+    ]
+    #expect(StopAgentTask.mayStillRun(mixed) == ["task a1 wasn't stopped (timeout)."],
+            "only the task that may still run, not the outer answer")
+}

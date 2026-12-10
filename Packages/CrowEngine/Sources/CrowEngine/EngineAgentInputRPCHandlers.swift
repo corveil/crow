@@ -437,8 +437,11 @@ private func stopAgentTask(params: [String: JSONValue], router: AgentInputRouter
         throw RPCError.invalidParams("all must be true or false")
     }
     let all = params["all"]?.boolValue == true
-    guard (taskID != nil) != all else {
-        throw RPCError.invalidParams("give task_id (one task) or all: true (every running task), not both")
+    if taskID != nil && all {
+        throw RPCError.invalidParams("give task_id or all: true, not both")
+    }
+    guard taskID != nil || all else {
+        throw RPCError.invalidParams("give task_id (one task) or all: true (every running task)")
     }
     let commandID = try parseAnswerCommandID(params)
     return try await router.answerOnce(commandID: commandID, sessionID: sessionID) {

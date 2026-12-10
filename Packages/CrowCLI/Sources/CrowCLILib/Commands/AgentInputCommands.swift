@@ -242,10 +242,22 @@ public struct StopAgentTask: ParsableCommand {
     public func validate() throws {
         try validateUUID(session, label: "session UUID")
         let named = !(taskID ?? "").trimmingCharacters(in: .whitespaces).isEmpty
-        guard named != all else {
+        if named && all {
             throw ValidationError("Give --task <task_id> or --all, not both.")
         }
+        guard named || all else {
+            throw ValidationError("Give --task <task_id> to stop one task, or --all to stop every running task.")
+        }
     }
+
+    /// How long the CLI waits for crowd's answer. The runner answers within
+    /// about 5 s, but crowd holds a stop behind a runner start in flight:
+    /// up to 8 s for the old runner to exit, 15 s to connect and 30 s for
+    /// `start`, then the stop's own 30 s command wait (`AgentRuntimeSupervisor`'s
+    /// `Timing`). The default 30 s read could give up while crowd would
+    /// still answer; a retry with the same command id is safe either way.
+    /// The web client's table matches.
+    static let rpcTimeout = 90
 
     var params: [String: JSONValue] {
         var params: [String: JSONValue] = ["session_id": .string(session)]
@@ -258,7 +270,7 @@ public struct StopAgentTask: ParsableCommand {
     }
 
     public func run() throws {
-        let result = try rpc("stop-agent-task", params: params)
+        let result = try rpc("stop-agent-task", params: params, timeoutSeconds: Self.rpcTimeout)
         printJSON(result)
         let running = Self.mayStillRun(result)
         guard running.isEmpty else {
