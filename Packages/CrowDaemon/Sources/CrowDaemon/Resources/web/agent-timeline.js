@@ -15,7 +15,10 @@
 //     stopped after {duration}" when interrupted, "Continued for {duration}"
 //     after a steer), with its final reply left outside the fold;
 //   - while a run is active: a live "Thinking" row when nothing is in
-//     progress, then "Working for {timer}" at the very end.
+//     progress. In a subagent's thread, "Working for {timer}" follows it at
+//     the very end and times the subagent. The main thread has no such row
+//     (crow#1687): the status line above the composer (agent-view.js) is its
+//     one working indicator, with `doing_now` and the session's timer.
 //
 // Drawing goes through a registry, `agentRowRenderers[type] = (row, ctx) =>
 // Node`, so typed rows (diffs, subagents, approvals) can register their own
@@ -616,25 +619,7 @@ function agentBuildTimeline(model) {
   }
   const entries = all.filter((e) => e && (e.parent_item_id || null) === thread);
   const base = { children, requests: (model && model.requests) || [], items: all, thread };
-  // The active turn: the newest one that hasn't ended. A turn queued behind
-  // it is open too, but isn't the one at work.
-  let activeTurnId = null;
-  let queuedTurnId = null;
-  let latestEnd = null;
-  for (const [id, t] of turns) {
-    if (!t) continue;
-    if (!AGENT_TERMINAL_TURN.has(t.status)) {
-      if (t.status === 'queued') queuedTurnId = id;
-      else activeTurnId = id;
-    }
-    const end = agentTime(t.ended_at);
-    if (end != null && (latestEnd == null || end > latestEnd)) latestEnd = end;
-  }
-  if (activeTurnId == null) activeTurnId = queuedTurnId;
-  // Busy before the first turn event lands (crowd is getting the runner
-  // ready), unless a turn has ended since the session went busy.
-  const since = agentTime(model && model.workingSince);
-  const runActive = activeTurnId != null || (since != null && !(latestEnd != null && latestEnd >= since));
+  const { activeTurnId, active: runActive } = agentActiveRun(turns, model && model.workingSince);
 
   // Blocks: one per turn, in the order the session first saw it.
   const blocks = [];
@@ -668,9 +653,36 @@ function agentBuildTimeline(model) {
     if (!busy) {
       rows.push({ type: 'thinking-live', key: 'thinking-live', shimmer: !(model && model.approvalPending) });
     }
-    rows.push({ type: 'working', key: 'working', since: (model && model.workingSince) || null });
+    // Only a subagent's thread: its timer is the subagent's own, which the
+    // status line doesn't show. The main thread's is the status line's.
+    if (thread) rows.push({ type: 'working', key: 'working', since: (model && model.workingSince) || null });
   }
   return rows;
+}
+
+// The run at work, from the turns and the session's `working_since`:
+// { activeTurnId, active }. The active turn is the newest one that hasn't
+// ended; a turn queued behind it is open too, but isn't the one at work. The
+// run is active while such a turn is open, and before the first turn event
+// lands (crowd is getting the runner ready) unless a turn has ended since the
+// session went busy. The timeline and the status line both read it.
+function agentActiveRun(turns, workingSince) {
+  let activeTurnId = null;
+  let queuedTurnId = null;
+  let latestEnd = null;
+  for (const [id, t] of turns || []) {
+    if (!t) continue;
+    if (!AGENT_TERMINAL_TURN.has(t.status)) {
+      if (t.status === 'queued') queuedTurnId = id;
+      else activeTurnId = id;
+    }
+    const end = agentTime(t.ended_at);
+    if (end != null && (latestEnd == null || end > latestEnd)) latestEnd = end;
+  }
+  if (activeTurnId == null) activeTurnId = queuedTurnId;
+  const since = agentTime(workingSince);
+  const active = activeTurnId != null || (since != null && !(latestEnd != null && latestEnd >= since));
+  return { activeTurnId, active };
 }
 
 // A row's signature: when it is unchanged the view keeps the row's node.
@@ -893,7 +905,9 @@ agentRowRenderers['thinking-live'] = (row) => {
   return node;
 };
 
-// The timer's text is written by agent-view.js's shared tick, never by a redraw.
+// A subagent's thread's "Working for" row (the main thread's working
+// indicator is the status line). The timer's text is written by
+// agent-view.js's shared tick, never by a redraw.
 agentRowRenderers.working = (row) => {
   const node = el('div', 'agent-working');
   node.appendChild(el('span', 'agent-working-dot'));
