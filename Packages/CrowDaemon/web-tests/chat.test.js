@@ -1538,6 +1538,13 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   const row = rule('.chat-msg-actions');
   check('desktop: the chip row floats into the bubble\'s top-right corner',
     row.includes('float: right;') && row.includes('display: flex;') && !/position: absolute/.test(row));
+  // A code block or table is its own formatting context, which a float
+  // narrows for its whole height (CSS 2.1 §9.5); leading one clears the row.
+  check('a message that opens with a code block or table clears the row and keeps full width',
+    css.includes('.chat-msg-actions + .chat-msg-body > :first-child:is(.chat-code-block, pre, table) { clear: right; }'));
+  check('your message shows no muted or accent text: time and paste preview are secondary, links inherit',
+    css.includes('.chat-user .chat-msg-time, .chat-user .chat-paste { color: var(--text-secondary); }')
+    && css.includes('.chat-msg.chat-user a { color: inherit; }'));
   const inflowAt = css.indexOf('@media (pointer: coarse), (max-width: 720px) {\n  /* Under the text');
   const inflow = inflowAt < 0 ? '' : css.slice(inflowAt, css.indexOf('\n}', inflowAt));
   check('touch/narrow: the row drops under the text',

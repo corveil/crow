@@ -2527,12 +2527,18 @@ select.text-prompt-input { cursor: pointer; }
 .chat-msg-time::after { content: attr(data-time); }
 /* chatBubble puts the row before the body, so floated right it takes the
    top-right corner. The negative top margin keeps it within the first line,
-   so only that line wraps short. The bubble is a flex item of #chat-log, a
-   formatting context of its own, so the float never leaks past its bottom. */
+   so a first line of prose wraps short beside it. The bubble is a flex item
+   of #chat-log, a formatting context of its own, so the float never leaks
+   past its bottom. */
 .chat-msg-actions {
   float: right; margin: -2px -4px 0 12px;
   display: flex; align-items: center; gap: 4px;
 }
+/* A code block or table starts its own formatting context, which a float
+   narrows for its whole height, not one line (CSS 2.1 §9.5). So when the
+   message opens with one, it clears the row and keeps the bubble's full
+   width; the row sits in the band above it. */
+.chat-msg-actions + .chat-msg-body > :first-child:is(.chat-code-block, pre, table) { clear: right; }
 .chat-code-copy {
   position: absolute; top: 4px; right: 4px;
   background: var(--term-bg); color: var(--term-fg); border-color: var(--border-strong);
@@ -2568,6 +2574,12 @@ select.text-prompt-input { cursor: pointer; }
 .chat-msg a, .chat-notice a, .chat-tool-result a {
   color: var(--accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere;
 }
+/* Your message shows no muted or accent text (crow#1717): its time and a
+   paste card's preview are secondary, and links keep the text color,
+   underlined. Only primary and secondary text then bound how far
+   --msg-user-bg may move from the reply's color. */
+.chat-user .chat-msg-time, .chat-user .chat-paste { color: var(--text-secondary); }
+.chat-msg.chat-user a { color: inherit; }
 
 /* Chat composer `/` menu (chat.js). Opens upward from the composer so the phone
    keyboard never covers it; rows are full-width tap targets. */

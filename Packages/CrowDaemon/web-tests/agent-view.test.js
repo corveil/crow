@@ -890,6 +890,8 @@ async function openSDK(T, id) {
     check('table cells wrap between words, so a wide table scrolls',
       /\.agent-md th, \.agent-md td \{[^}]*overflow-wrap: normal/.test(CSS)
       && /\.agent-md table \{[^}]*overflow-x: auto/.test(CSS));
+    check('your message shows no muted text: its meta line is secondary',
+      CSS.includes('.agent-user .agent-msg-meta { color: var(--text-secondary); }'));
     const phoneAt = CSS.indexOf('/* ---- Phone: one pane');
     const phone = CSS.slice(phoneAt, CSS.indexOf('\n}', phoneAt));
     check('phones keep full-width messages with the 12px gutter',

@@ -140,11 +140,14 @@ import Testing
 
     /// Ticket acceptance: your messages and the agent's span the same column,
     /// so in every skin and mode both message tokens must resolve, the text
-    /// that sits on them must clear 4.5:1, and the two must be far enough
-    /// apart to tell at a glance. "Far enough" is CIE76 ΔE ≥ 15: the pre-#1717
-    /// dark bubbles (a 14% accent wash beside the card) measured 14.5 in
-    /// Corveil, the pair the ticket's screenshot showed as nearly alike, and
-    /// 3.7 in Graphite.
+    /// that sits on each must clear 4.5:1, and the two must be far enough
+    /// apart to tell at a glance. The reference is the pre-#1717 Corveil dark
+    /// pair (a 14% accent wash beside the card), CIE76 ΔE 14.5: the pair the
+    /// ticket's screenshot showed as nearly alike, and side was a second cue
+    /// then. The floor of 20 sits 5.5 above it (about two noticeable steps),
+    /// and every built-in clears 23.5. CIE76 near white is gamut-bound: a white
+    /// reply and a tint that keeps muted text at 4.5:1 top out near 16, which
+    /// is why your own message shows no muted text (userMessageTextTokens).
     @Test func everySkinAndModeTellsMessagesApartByColor() throws {
         let base = WebSkinBase.parse(themeCSS: try Self.themeCSS())
         for (file, skin) in try Self.bundledSkins() {
@@ -154,8 +157,9 @@ import Testing
                                         "\(file) \(mode): --msg-user-bg does not resolve")
                 let reply = try #require(WebSkinContrast.color("--msg-assistant-bg", in: tokens, over: page),
                                          "\(file) \(mode): --msg-assistant-bg does not resolve")
-                for (name, bg) in [("--msg-user-bg", user), ("--msg-assistant-bg", reply)] {
-                    for fgToken in WebSkinContrast.messageTextTokens {
+                for (name, bg, texts) in [("--msg-user-bg", user, WebSkinContrast.userMessageTextTokens),
+                                          ("--msg-assistant-bg", reply, WebSkinContrast.replyTextTokens)] {
+                    for fgToken in texts {
                         let fg = try #require(WebSkinContrast.color(fgToken, in: tokens, over: bg))
                         let ratio = WebSkinContrast.contrast(fg, bg)
                         #expect(ratio >= 4.5,
@@ -167,10 +171,21 @@ import Testing
                             "\(file) \(mode): \(border) does not resolve")
                 }
                 let distance = Self.deltaE(user, reply)
-                #expect(distance >= 15,
-                        "\(file) \(mode): message backgrounds are ΔE \(String(format: "%.1f", distance)) apart, need 15")
+                #expect(distance >= 20,
+                        "\(file) \(mode): message backgrounds are ΔE \(String(format: "%.1f", distance)) apart, need 20")
             }
         }
+    }
+
+    /// The reference the floor above is set against still measures 14.5, and
+    /// fails it: if the formula or the ΔE math drifts, this says so.
+    @Test func thePreTicketDarkPairFailsTheDistanceFloor() throws {
+        let corveil = try Self.corveil()
+        let page = try #require(WebSkinContrast.color("--bg-deep", in: corveil.dark, over: nil))
+        let card = try #require(WebSkinContrast.color("--bg-card", in: corveil.dark, over: nil))
+        let wash = try #require(WebSkinContrast.color("--accent-soft", in: corveil.dark, over: page))
+        let distance = Self.deltaE(wash, card)
+        #expect(abs(distance - 14.5) < 0.5 && distance < 20, "pre-#1717 pair is ΔE \(distance)")
     }
 
     @Test func messageTokensFollowTheSkinAccentWhenLeftOut() throws {

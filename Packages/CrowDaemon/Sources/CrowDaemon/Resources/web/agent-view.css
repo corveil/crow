@@ -52,6 +52,10 @@
 .agent-user .agent-msg-body p { margin: 0; white-space: pre-wrap; }
 .agent-msg-muted { opacity: 0.65; }
 .agent-msg-meta { margin-top: 4px; font-size: 11px; color: var(--text-muted); }
+/* Your message shows no muted text: its meta line is secondary, so only
+   primary and secondary text bound how far --msg-user-bg may move from the
+   reply's color (WebSkinContrast.userMessageTextTokens). */
+.agent-user .agent-msg-meta { color: var(--text-secondary); }
 .agent-assistant {
   background: var(--msg-assistant-bg);
   border: 1px solid var(--msg-assistant-border);

@@ -101,10 +101,15 @@ public enum WebSkinContrast {
     ]
     public static let backgroundTokens = ["--bg-deep", "--bg-surface", "--bg-card", "--bg-elev"]
 
-    /// The two message backgrounds (crow#1717), and the text that sits on
-    /// them: a reply's body, blockquotes, the muted meta line, and links.
-    public static let messageBackgroundTokens = ["--msg-user-bg", "--msg-assistant-bg"]
-    public static let messageTextTokens = ["--text-primary", "--text-secondary", "--text-muted", "--accent"]
+    /// The text on the two message backgrounds (crow#1717). A reply
+    /// (`--msg-assistant-bg`) carries what a card does: body, blockquotes,
+    /// the muted meta line and accent links. Your own message
+    /// (`--msg-user-bg`) shows no muted or accent text (its meta line and
+    /// time are secondary, its links take the text color), so its tint is
+    /// held only to primary and secondary text and can move further from the
+    /// reply's color.
+    public static let replyTextTokens = ["--text-primary", "--text-secondary", "--text-muted", "--accent"]
+    public static let userMessageTextTokens = ["--text-primary", "--text-secondary"]
 
     /// Every checked pair: (foreground, background, floor). Text is 4.5:1
     /// (WCAG 1.4.3); the terminal scroll thumb is a non-text control at 3:1
@@ -114,9 +119,8 @@ public enum WebSkinContrast {
         for bg in backgroundTokens {
             for fg in textTokens { out.append((fg, bg, 4.5)) }
         }
-        for bg in messageBackgroundTokens {
-            for fg in messageTextTokens { out.append((fg, bg, 4.5)) }
-        }
+        for fg in userMessageTextTokens { out.append((fg, "--msg-user-bg", 4.5)) }
+        for fg in replyTextTokens { out.append((fg, "--msg-assistant-bg", 4.5)) }
         out.append(("--on-accent", "--accent-fill", 4.5))
         out.append(("--on-green", "--green-fill", 4.5))
         out.append(("--on-red", "--red-fill", 4.5))

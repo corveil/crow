@@ -114,10 +114,16 @@ leaves them alone and they follow its `--accent` / `--text-muted`.
 The message tokens (crow#1717) paint your messages and the agent's in the SDK
 session view and the Chat view. Both span the conversation column, so these
 colors are the only thing that tells them apart. By default your messages are
-the accent mixed into the page (dark, 22%) or the card (light, 14%), and the
+the accent mixed into the page (dark, 24%) or the card (light, 22%), and the
 agent's are `--bg-card` with `--border-subtle`, so a skin that leaves them out
 follows its own accent. Set `--msg-user-bg` when that mix is too faint or too
 strong for the skin's palette, as Corveil Classic and Graphite do.
+
+Your own message shows no `--text-muted` or `--accent` text: its meta line,
+its time and a paste card's preview are `--text-secondary`, and its links keep
+the text color, underlined. So only `--text-primary` and `--text-secondary`
+bound how far `--msg-user-bg` may move from the reply's color. Against a white
+reply, a tint that kept muted text at 4.5:1 could not get far enough away.
 
 No color literal may appear in the web UI outside `theme.css` and the skin
 files, except the initial `<meta name="theme-color">` in `index.html` and
@@ -127,12 +133,13 @@ files, except the initial `<meta name="theme-color">` in `index.html` and
 
 Every built-in skin, in every mode it has, keeps text, accent and status tokens
 at 4.5:1 or better on `--bg-deep`, `--bg-surface`, `--bg-card` and `--bg-elev`;
-`--text-primary`, `--text-secondary`, `--text-muted` and `--accent` at 4.5:1 on
-`--msg-user-bg` and `--msg-assistant-bg`; `--on-accent` at 4.5:1 on
-`--accent-fill`; and the terminal scroll thumb at 3:1 on `--term-bg` (WCAG 2.2
-§1.4.11). The two message backgrounds are also at least 15 apart (CIE76 ΔE),
-far enough to tell at a glance. A see-through message background is measured
-over `--bg-deep`.
+`--text-primary` and `--text-secondary` at 4.5:1 on `--msg-user-bg`, and those
+plus `--text-muted` and `--accent` on `--msg-assistant-bg`; `--on-accent` at
+4.5:1 on `--accent-fill`; and the terminal scroll thumb at 3:1 on `--term-bg`
+(WCAG 2.2 §1.4.11). The two message backgrounds are also at least 20 apart
+(CIE76 ΔE), far enough to tell at a glance: the pre-#1717 dark bubbles, which
+the ticket showed as nearly alike, measured 14.5, and every built-in now clears
+23.5. A see-through message background is measured over `--bg-deep`.
 
 ## How it is served and applied
 
