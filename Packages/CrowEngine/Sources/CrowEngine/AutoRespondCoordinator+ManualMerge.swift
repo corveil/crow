@@ -88,10 +88,32 @@ extension AutoRespondCoordinator {
                 return .failed(reason: error.localizedDescription)
             }
             CrowLog.info("[QuickAction] Merged \(prURL) (\(method.rawValue), head \(snapshot.headRefOid)) without the agent")
+            markPRMerged(sessionID: sessionID, prURL: prURL, headSha: snapshot.headRefOid)
             let notified = notifyAgentOfMerge(
                 sessionID: sessionID, prNumber: snapshot.number, prURL: prURL, branch: snapshot.headRefName)
             return .merged(prNumber: snapshot.number, method: method, agentNotified: notified)
         }
+    }
+
+    /// Show the merge in the session's PR status now, not on the next board
+    /// poll (CROW-1602). Until a poll catches up, every client renders from
+    /// `appState.prStatus`, and a pre-merge status there means a live
+    /// **Merge PR** on any page that didn't make the click: a reload, another
+    /// tab, the desktop window, a phone.
+    ///
+    /// Also leaves a ``PendingMergedPR`` mark so a poll that started before
+    /// the merge can't write the open PR back (the #838 pattern), and pushes
+    /// `changed` the way a poll does so open clients re-render.
+    func markPRMerged(sessionID: UUID, prURL: String, headSha: String, now: Date = Date()) {
+        // No status yet (no poll has seen the PR): the merge gates required
+        // an approval and passing checks, so start from those.
+        var status = appState.prStatus[sessionID] ?? PRStatus(checksPass: .passing, reviewStatus: .approved)
+        status.mergeable = .merged
+        status.isOpen = false
+        status.headSha = headSha
+        appState.prStatus[sessionID] = status
+        appState.pendingMergedPRs[sessionID] = PendingMergedPR(prURL: prURL, mergedAt: now)
+        onPRStatusChanged?()
     }
 
     /// Type ``ManualMergePolicy/agentNotice(prNumber:prURL:branch:)`` into the

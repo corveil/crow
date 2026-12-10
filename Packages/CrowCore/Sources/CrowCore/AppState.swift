@@ -277,6 +277,14 @@ public final class AppState {
     /// Must be cleaned up when a session is deleted (see `SessionService.deleteSession`).
     public var prStatus: [UUID: PRStatus] = [:]
 
+    /// Direct merges whose optimistic `prStatus` no board poll has confirmed
+    /// yet (CROW-1602). The merge path writes both; `applyPRStatuses` keeps the
+    /// status merged over a stale poll and drops the mark once a fetch
+    /// confirms it (see `PendingMergedPR`). In-memory only, like
+    /// `autoMergeState`, and cleared alongside `prStatus` when a session is
+    /// deleted.
+    public var pendingMergedPRs: [UUID: PendingMergedPR] = [:]
+
     /// What the auto-merge watcher concluded about each session's PR on the
     /// last poll (#888). In-memory only and deliberately absent from
     /// `DaemonStateSnapshot`: it is re-derived from scratch every poll, so

@@ -367,6 +367,31 @@ import CrowPersistence
         #expect(coordinator.held[session.id] == nil)
     }
 
+    /// CROW-1602: a client that didn't make the click (a reload, a second
+    /// tab, a phone) reads `list-sessions-live` and must see the PR merged
+    /// straight away, not a live Merge PR until the next board poll.
+    @Test @MainActor func quickActionMergePRShowsMergedToAFreshRead() async {
+        let (appState, session, _, coordinator) = mergeFixture()
+        appState.prStatus[session.id] = PRStatus(
+            checksPass: .passing, reviewStatus: .approved, mergeable: .mergeable, headSha: GreenPRHost.head)
+        final class Pushes { var count = 0 }
+        let pushes = Pushes()
+        coordinator.onPRStatusChanged = { pushes.count += 1 }
+        let r = router(appState: appState, autoRespond: coordinator)
+
+        let resp = await r.handle(request: JSONRPCRequest(
+            id: 1, method: "quick-action",
+            params: ["session_id": .string(session.id.uuidString), "action": .string("mergePR"),
+                     "head_sha": .string(GreenPRHost.head)]))
+        #expect(resp.result?["merged"]?.boolValue == true)
+
+        let live = await r.handle(request: JSONRPCRequest(id: 2, method: "list-sessions-live"))
+        let pr = live.result?["sessions"]?.objectValue?[session.id.uuidString]?.objectValue?["pr"]?.objectValue
+        #expect(pr?["is_merged"]?.boolValue == true)
+        #expect(pr?["ready_to_merge"]?.boolValue == false)
+        #expect(pushes.count == 1, "open clients get a `changed` push")
+    }
+
     @Test @MainActor func quickActionMergePRRefusesAStaleHead() async {
         let (appState, session, host, coordinator) = mergeFixture()
         let resp = await router(appState: appState, autoRespond: coordinator).handle(request: JSONRPCRequest(

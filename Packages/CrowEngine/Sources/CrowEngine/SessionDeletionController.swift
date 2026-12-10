@@ -145,6 +145,7 @@ final class SessionDeletionController {
         appState.activeTerminalID.removeValue(forKey: id)
         appState.removeHookState(for: id)
         appState.prStatus.removeValue(forKey: id)
+        appState.pendingMergedPRs.removeValue(forKey: id)
         appState.autoMergeState.removeValue(forKey: id)
         appState.autoRebaseState.removeValue(forKey: id)
         appState.isMarkingInReview.removeValue(forKey: id)

@@ -627,6 +627,11 @@ public enum CrowDaemon {
         // automations below (CROW-771).
         await MainActor.run {
             tracker.onLoadingIssuesChanged = { Task { await eventHub.broadcast() } }
+            // A direct Merge PR marks its PR merged in `prStatus` outside the
+            // poll, which is runtime-only too: push it the way a poll does, so
+            // other tabs, the desktop window and phones drop Merge PR now
+            // (CROW-1602).
+            autoRespond?.onPRStatusChanged = { Task { await eventHub.broadcast() } }
         }
 
         // Codex usage limits (CROW-1541): show the limit on the card instead of

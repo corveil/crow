@@ -193,6 +193,11 @@ public final class AutoRespondCoordinator {
     /// notification. The terminal is marked exited either way.
     public var onAgentExited: (@MainActor (UUID, SessionTerminal, AgentExitReason) -> Void)?
 
+    /// Called when the coordinator changes `appState.prStatus` itself, outside
+    /// a board poll: a direct merge marks its PR merged (CROW-1602). The
+    /// daemon wires it to its `changed` push so open clients re-render.
+    public var onPRStatusChanged: (@MainActor () -> Void)?
+
     public init(
         appState: AppState,
         providerManager: ProviderManager,
