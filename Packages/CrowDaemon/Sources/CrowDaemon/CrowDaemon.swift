@@ -108,6 +108,7 @@ public enum CrowDaemon {
         }
 
         log("started: pid \(getpid()); socket \(options.socketPath); store \(storeDirectory.appendingPathComponent("store.json").path)")
+        if let warning = options.unconfiguredDevRootWarning { log(warning) }
 
         let store = JSONStore()
         let git = GitManager()
@@ -401,6 +402,13 @@ public enum CrowDaemon {
                 telemetryDeleteProvider: telemetryDeleteProvider,
                 logUploadBeforeDeleteProvider: logUploadBeforeDeleteProvider,
                 hostBridge: NoopHostBridge())
+            // Every Manager path reads crowd's own configured root, the one
+            // `ensureManagerSession` creates the primary in: the takeover
+            // moves a primary saved anywhere else back to it (crow#1348), and
+            // extra and SDK Managers resolve their folders against it. Nil on
+            // the process-CWD fallback, so nothing is moved there.
+            let managerDevRoot: String? = options.devRootConfigured ? options.devRoot : nil
+            service.managerDevRoot = { managerDevRoot }
             service.wireTerminalReadiness()
             let coordinator = AutoRespondCoordinator(
                 appState: appState, providerManager: providerManager,

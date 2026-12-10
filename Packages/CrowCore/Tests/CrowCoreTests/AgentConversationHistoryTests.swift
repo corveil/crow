@@ -8,6 +8,27 @@ import Testing
 @Suite struct AgentConversationHistoryTests {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
+    /// crow#1348: a primary Manager moved to a folder its harness can't resume
+    /// from starts a new conversation, and the old one stays listed.
+    @Test func aConversationSetAsideStaysInTheHistory() {
+        var session = Session(name: "Manager", kind: .manager, agentKind: .grok)
+        session.recordHarnessConversationID("grok-a", at: t0)
+        let setAside = session.setAsideHarnessConversation()
+        #expect(setAside)
+        #expect(session.harnessConversationID == nil)
+        #expect(session.agentConversations.map(\.id) == ["grok-a"])
+        #expect(session.harnessConversationHistory.first?.startedAt == t0, "its stamps are kept")
+        let again = session.setAsideHarnessConversation()
+        #expect(!again, "nothing left to set aside")
+
+        // An id from before the history existed is added to it first.
+        var legacy = Session(name: "Manager", kind: .manager, agentKind: .muse, harnessConversationID: "muse-a")
+        #expect(legacy.harnessConversationHistory.isEmpty)
+        legacy.setAsideHarnessConversation()
+        #expect(legacy.harnessConversationID == nil)
+        #expect(legacy.agentConversations == [HarnessConversationRef(agentKind: .muse, id: "muse-a")])
+    }
+
     @Test func aNewConversationIsStampedWhenFirstSeen() {
         var session = Session(name: "w", kind: .work, agentKind: .claudeCode)
         let r1 = session.recordHarnessConversationID("conv-a", at: t0)

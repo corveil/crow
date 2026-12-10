@@ -262,6 +262,21 @@ managed-terminal command needs hook/env prep.
 
 ### Resume / continue
 
+- **A primary Manager moved to the development root** (crow#1348). A primary
+  saved outside the root is moved there on the next surface rebuild. It keeps
+  its conversation only when its harness resumes an id from **any** folder
+  (`CodingAgent.resumesConversationFromAnyFolder`). Today that is Claude Code
+  alone: 2.1.223+ searches every project, and the resumed conversation keeps
+  writing its original transcript, which Crow finds by id. Every other harness
+  starts a new conversation in the root, and the old one stays in the session's
+  history:
+  - Grok's `-c` and `muse resume` reopen the last session in the *current*
+    folder, so from the root they would reach someone else's session or none.
+  - Antigravity ignores the id.
+  - Codex, Cursor and OpenCode resume by id, but nobody has verified that
+    from another folder.
+  Flip the property for a harness only with evidence that its by-id resume
+  works from a different cwd.
 - **Claude:** work sessions relaunch with `--continue`; review/job sessions read
   their prompt file on first launch, then fall through to `--continue` on
   restart (`ClaudeCodeAgent.autoLaunchCommand`, CROW-224 / CROW-317). **Manager

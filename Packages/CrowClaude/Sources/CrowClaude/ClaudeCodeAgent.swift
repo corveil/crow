@@ -163,6 +163,14 @@ public struct ClaudeCodeAgent: CodingAgent {
         )
     }
 
+    /// `claude --resume <id>` searches every project under `~/.claude/projects`,
+    /// not only the current folder's, since Claude Code 2.1.223 (CLI reference:
+    /// "Before v2.1.223, the ID search covered only the current project
+    /// directory and its git worktrees"). The resumed conversation keeps
+    /// writing its original transcript, which `HarnessTranscriptLocator` finds
+    /// by id (crow#1348).
+    public var resumesConversationFromAnyFolder: Bool { true }
+
     public func managerLaunchCommand(
         sessionName: String,
         remoteControlEnabled: Bool,

@@ -141,11 +141,18 @@ public final class SessionService {
     /// it so a cold start never writes the user's trust stores or MCP bridges,
     /// or resolves the live Manager gateway (ADR 0012).
     var managerLaunchPreparer: (@MainActor (Session, String) -> Void)?
-    /// The development root `rebuildAllSurfaces` moves a shared-cwd extra
-    /// Manager out of, and builds its `--add-dir` from (CROW-1281, CROW-1538).
-    /// Production reads the live pointer. Tests point it at a temp directory,
-    /// so a relocation never writes under the user's tree (ADR 0012).
-    var managerDevRoot: () -> String? = { ConfigStore.loadDevRoot() }
+    /// The development root Managers run against: `rebuildAllSurfaces` moves
+    /// a shared-cwd extra Manager out of it and a primary saved elsewhere back
+    /// to it (CROW-1281, crow#1348), an extra's `--add-dir` is built from it
+    /// (CROW-1538), and an SDK Manager's folder is resolved against it. Nil
+    /// when none is configured: then nothing is moved.
+    ///
+    /// Defaults to the live pointer. `crowd` sets it to its own configured
+    /// root (`CROW_DEV_ROOT`, `--dev-root` or the pointer; nil when it runs on
+    /// its process CWD), the root `ensureManagerSession` creates the primary
+    /// in, so every Manager path reads one root. Tests point it at a temp
+    /// directory, so a relocation never writes under the user's tree (ADR 0012).
+    public var managerDevRoot: () -> String? = { ConfigStore.loadDevRoot() }
     /// The `crow` path a Manager launch bakes into its hook config and hook
     /// ownership snapshot. Production resolves the stable link, which can
     /// create or retarget `{devRoot}/.claude/bin/crow` or
@@ -159,6 +166,22 @@ public final class SessionService {
     /// either (ADR 0012, crow#1624).
     var handoffCrowBinary: () -> String? = {
         ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
+    }
+    /// Kills the live windows tagged for a terminal, bound in this process or
+    /// not, and returns how many. Used when a surface rebuild moves the primary
+    /// Manager's saved agent pane to the development root (crow#1348), so a
+    /// window a warm restart would adopt, still running in the old folder,
+    /// goes before the new one opens. Tests record it instead, so nothing
+    /// reaches tmux (ADR 0012).
+    var ownedWindowKiller: @MainActor (SessionTerminal) -> Int = {
+        TmuxBackend.shared.killWindows(ownedBy: $0.id)
+    }
+    /// Tags the pre-CROW-1539 windows a warm surface rebuild can prove
+    /// belong to their terminals (CROW-1565), including the old window of a
+    /// primary Manager pane the rebuild moves (crow#1348), so the kill above
+    /// can find it. Tests record the candidates instead (ADR 0012).
+    var legacyWindowMigrator: @MainActor ([TmuxLegacyCandidate]) -> Void = {
+        _ = TmuxBackend.shared.migrateLegacyWindows($0)
     }
     /// Called when a Claude auto-mode launch finds
     /// `permissions.blockReadsOutsideWorkingDirectories` on (CROW-1527). The

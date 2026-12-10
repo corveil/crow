@@ -349,6 +349,23 @@ public struct Session: Identifiable, Codable, Sendable {
         return true
     }
 
+    /// Stop resuming the current harness conversation, so the next launch
+    /// starts a new one. It stays in ``harnessConversationHistory`` (and so in
+    /// ``agentConversations``) and on disk. Returns whether there was one.
+    /// Used when a primary Manager moves to a folder its harness can't resume
+    /// the conversation from (crow#1348).
+    @discardableResult
+    public mutating func setAsideHarnessConversation() -> Bool {
+        guard let current = harnessConversationID else { return false }
+        if !harnessConversationHistory.contains(where: { $0.id == current }) {
+            harnessConversationHistory.append(HarnessConversationRef(agentKind: agentKind, id: current))
+            let overflow = harnessConversationHistory.count - Self.conversationHistoryLimit
+            if overflow > 0 { harnessConversationHistory.removeFirst(overflow) }
+        }
+        harnessConversationID = nil
+        return true
+    }
+
     public init(
         id: UUID = UUID(),
         name: String,

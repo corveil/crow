@@ -367,6 +367,47 @@ struct HarnessTranscriptLocatorTests {
             kind: .claudeCode, conversationID: "../\(id)", cwd: cwd, roots: roots) == nil)
     }
 
+    /// crow#1348: a conversation resumed by id from a new folder keeps
+    /// appending to its transcript in the folder it started in (measured on
+    /// Claude Code 2.1.341). After the primary Manager moves to the
+    /// development root, a lookup by the new cwd finds that file by its id,
+    /// the way Claude Code's own resume does: the cwd's project first, then
+    /// any other.
+    @Test func claudePathFindsAConversationResumedFromAnotherFolderByItsID() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("crow-1348-claude-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let roots = roots(in: dir)
+        let oldFolder = "/Users/dev/src/crow"
+        let devRoot = "/Users/dev/Dev"
+        let id = "33333333-3333-3333-3333-333333333333"
+        let projects = dir.appendingPathComponent("claude")
+        let started = projects.appendingPathComponent(AgentLogSource.posixPathSlug(oldFolder))
+            .appendingPathComponent("\(id).jsonl").path
+        try write(started, "{\"type\":\"user\"}\n")
+        // Another conversation lives in the new folder's project already.
+        try write(projects.appendingPathComponent(AgentLogSource.posixPathSlug(devRoot))
+            .appendingPathComponent("44444444-4444-4444-4444-444444444444.jsonl").path)
+
+        #expect(HarnessTranscriptLocator.path(
+            kind: .claudeCode, conversationID: id, cwd: devRoot, roots: roots) == started)
+        #expect(HarnessTranscriptLocator.chatSource(
+            kind: .claudeCode, conversationID: id, cwd: devRoot, roots: roots)?.path == started,
+            "the chat view shows the moved conversation, not the newest file in the new folder")
+        #expect(HarnessTranscriptLocator.path(
+            kind: .claudeCode, conversationID: "55555555-5555-5555-5555-555555555555",
+            cwd: devRoot, roots: roots) == nil, "an id no project holds is still a miss")
+
+        // The cwd's own project wins when both hold the id.
+        let here = projects.appendingPathComponent(AgentLogSource.posixPathSlug(devRoot))
+            .appendingPathComponent("\(id).jsonl").path
+        try write(here)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: here)
+        #expect(HarnessTranscriptLocator.path(
+            kind: .claudeCode, conversationID: id, cwd: devRoot, roots: roots) == here)
+    }
+
     @Test func grokAntigravityCursorCodexAndMuseResolve() throws {
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .resolvingSymlinksInPath()

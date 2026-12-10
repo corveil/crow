@@ -261,6 +261,34 @@ extension TmuxBackend {
         return true
     }
 
+    /// Kill every live cockpit window tagged for `terminalID`, before or
+    /// without a binding in this process, and return how many. Never starts a
+    /// server: with the cockpit gone there is nothing to kill. Untagged windows
+    /// are never touched, since nothing proves whose they are (CROW-1539).
+    ///
+    /// For a terminal whose saved window must not be adopted: the primary
+    /// Manager moving to the development root at takeover (crow#1348) is
+    /// relaunched in a new window, and the old one, still running its agent
+    /// in the wrong folder after a warm `crowd` restart, must go first.
+    @discardableResult
+    public func killWindows(ownedBy terminalID: UUID) -> Int {
+        guard let ctrl = liveCockpitController() else { return 0 }
+        let windows: [TmuxLiveWindow]
+        do { windows = try ctrl.listWindowIdentities() }
+        catch { reportIfTimeout(error); return 0 }
+        let owned = Self.windows(ownedBy: terminalID, in: windows)
+        for window in owned {
+            ctrl.killWindow(target: ctrl.windowTarget(windowID: window.windowID))
+            observedAltBufferWindows.remove(window.index)
+        }
+        return owned.count
+    }
+
+    /// The windows tagged for `terminalID`. Pure, for `killWindows(ownedBy:)`.
+    nonisolated static func windows(ownedBy terminalID: UUID, in windows: [TmuxLiveWindow]) -> [TmuxLiveWindow] {
+        windows.filter { $0.isOwned(by: terminalID) }
+    }
+
     /// Verified current index of `id`'s window, or nil when unbound or stale.
     /// For callers that hand an index to something outside this type (the
     /// web view's `select-window`).

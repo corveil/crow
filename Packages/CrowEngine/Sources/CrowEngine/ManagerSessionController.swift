@@ -142,6 +142,17 @@ final class ManagerSessionController {
         startSDKManagers()
     }
 
+    /// Whether two folder paths name the same directory: `.`/`..`, a trailing
+    /// slash and symlinks (macOS `/tmp` → `/private/tmp`) don't count as a
+    /// difference, so a primary Manager already at its root is never
+    /// relaunched (`SessionSurfaceController.relocateManagerCwd`, crow#1348).
+    nonisolated static func isSameDirectory(_ a: String, _ b: String) -> Bool {
+        func canonical(_ path: String) -> String {
+            URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+        }
+        return canonical(a) == canonical(b)
+    }
+
     /// Start the `TmuxBackend` poll that flips `appState.managerProcessExited`
     /// when the Manager's agent process exits (#558). Idempotent — the backend
     /// cancels any prior monitor. No-op until the Manager terminal row exists;

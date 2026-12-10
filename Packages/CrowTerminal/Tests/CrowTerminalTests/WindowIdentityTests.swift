@@ -47,6 +47,22 @@ struct WindowIdentityPolicyTests {
         #expect(TmuxBackend.resolve(terminalID: a, windowID: "@3", in: windows) == .mismatch(tag: ""))
     }
 
+    // MARK: windows(ownedBy:) (crow#1348)
+
+    @Test func ownedWindowsAreTheTaggedOnesOnlyWhateverTheirIndex() {
+        let windows = [
+            TmuxLiveWindow(index: 0, windowID: "@0", tag: ""),
+            TmuxLiveWindow(index: 1, windowID: "@1", tag: a.uuidString.lowercased()),
+            TmuxLiveWindow(index: 2, windowID: "@5", tag: b.uuidString),
+            TmuxLiveWindow(index: 3, windowID: "@6", tag: a.uuidString),
+            TmuxLiveWindow(index: 4, windowID: "@7", tag: ""),
+        ]
+        // A recreate that crashed mid-way can leave two windows tagged for A;
+        // both go. Untagged windows and B's never do.
+        #expect(TmuxBackend.windows(ownedBy: a, in: windows).map(\.windowID) == ["@1", "@6"])
+        #expect(TmuxBackend.windows(ownedBy: UUID(), in: windows).isEmpty)
+    }
+
     // MARK: adopt
 
     @Test func adoptFollowsTagNotIndex() {

@@ -332,6 +332,17 @@ public protocol CodingAgent: Sendable {
         conversationID: String?
     ) -> String
 
+    /// Whether `managerLaunchCommand`'s resume finds `conversationID` from a
+    /// folder other than the one the conversation ran in (crow#1348). When a
+    /// primary Manager saved outside the development root moves there, a
+    /// harness that can keeps its conversation. One that can't starts a new
+    /// conversation in the root instead. Its resume is folder-scoped (Grok `-c`
+    /// and `muse resume` reopen the last session in *this* folder, someone
+    /// else's or none) or unverified across folders.
+    ///
+    /// Default false: only a documented, folder-independent resume-by-id opts
+    /// in (Claude Code 2.1.223+).
+    var resumesConversationFromAnyFolder: Bool { get }
     /// Slash-command text to paste into a running agent TUI so its session
     /// title matches Crow's rename, or `nil` when the agent has no rename
     /// surface. Crow sends this after `renameSession` (CROW-629). Opt-in:
@@ -382,6 +393,10 @@ public extension CodingAgent {
 
     /// Default: no aliases — the agent's CLI ships exactly one binary name.
     var alternateLaunchCommandTokens: [String] { [] }
+
+    /// Default: a Manager moved to another folder starts a new conversation
+    /// there (crow#1348). See the requirement.
+    var resumesConversationFromAnyFolder: Bool { false }
 
     /// Every binary name this agent answers to, most-preferred first. The single
     /// ordering used by both the PATH walk and command-token matching, so those

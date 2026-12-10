@@ -221,7 +221,8 @@ struct RuntimeSwitchControllerTests {
         agent: AgentKind = .claudeCode,
         conversation: String? = "conv-1",
         mode: String? = "acceptEdits",
-        withRuntime: Bool = true
+        withRuntime: Bool = true,
+        id: UUID = UUID()
     ) -> Fixture {
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("crow-1624-\(UUID().uuidString)")
@@ -235,7 +236,8 @@ struct RuntimeSwitchControllerTests {
         let fake = FakeRuntime(log: log)
         let host = Host()
 
-        var session = Session(name: "switchy", kind: kind, agentKind: agent, agentRuntime: runtime, agentPermissionMode: mode)
+        var session = Session(
+            id: id, name: "switchy", kind: kind, agentKind: agent, agentRuntime: runtime, agentPermissionMode: mode)
         session.harnessConversationID = conversation
         appState.sessions = [session]
         appState.worktrees[session.id] = [
@@ -956,6 +958,84 @@ struct RuntimeSwitchControllerTests {
         #expect(f.store.data.terminals.map(\.id) == [shell.id])
         #expect(f.runtime.recorded == ["start"])
         #expect(f.world.killed.isEmpty)
+    }
+
+    /// Temp roots for the real transcript lookup, so a test can check the
+    /// switch's live port without reading `~/.claude` (ADR 0012).
+    private func transcriptRoots(_ f: Fixture) -> HarnessTranscriptLocator.Roots {
+        let base = f.root.appendingPathComponent("harness-logs")
+        return HarnessTranscriptLocator.Roots(
+            claudeProjectsDir: base.appendingPathComponent("claude").path,
+            grokSessionsDir: base.appendingPathComponent("grok").path,
+            codexSessionsDir: base.appendingPathComponent("codex").path,
+            antigravityBrainDir: base.appendingPathComponent("agy").path,
+            museSessionsDir: base.appendingPathComponent("muse").path)
+    }
+
+    /// The switch's live port (`Ports.live`), over `roots`.
+    private func useRealTranscriptLookup(_ f: Fixture, roots: HarnessTranscriptLocator.Roots) {
+        f.service.runtimeSwitch.ports.transcriptExists = { id, cwd in
+            HarnessTranscriptLocator.path(kind: .claudeCode, conversationID: id, cwd: cwd, roots: roots) != nil
+        }
+    }
+
+    /// crow#1348: once the rebuild has moved the primary Manager to the
+    /// development root, its pane and its runner are both there, but its
+    /// conversation's transcript is still under the folder it ran in. Claude
+    /// Code resumed the id from the root and kept appending to that file
+    /// (measured on 2.1.341). The switch's lookup finds it there by id.
+    @Test func aMovedPrimaryManagerMovesToTheSDKWithItsTranscriptUnderTheOldFolder() async throws {
+        let f = fixture(runtime: .terminal, kind: .manager, id: AppState.managerSessionID)
+        defer { cleanUp(f) }
+        let (agent, shell) = addManagerTerminals(f, panePID: 320)
+        let oldFolder = agent.cwd
+        let devRoot = f.root.appendingPathComponent("devroot").path
+        // As the rebuild's refresh leaves it (`relocateManagerCwd`).
+        var moved = agent
+        moved.cwd = devRoot
+        moved.tmuxBinding = nil
+        f.appState.terminals[f.session.id] = [moved, shell]
+        f.store.mutate { data in data.terminals = [moved, shell] }
+        f.world.add(320, exitsAt: 0.3)
+        f.appState.hookState(for: f.session.id).activityState = .done
+        let roots = transcriptRoots(f)
+        let transcript = URL(fileURLWithPath: roots.claudeProjectsDir)
+            .appendingPathComponent(AgentLogSource.posixPathSlug(oldFolder))
+            .appendingPathComponent("conv-1.jsonl")
+        try FileManager.default.createDirectory(
+            at: transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "{}\n".write(to: transcript, atomically: true, encoding: .utf8)
+        useRealTranscriptLookup(f, roots: roots)
+        #expect(f.service.managerRuntimeCwd(f.current) == devRoot)
+
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+
+        #expect(result.changed)
+        #expect(result.conversationID == "conv-1")
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.terminals.map(\.id) == [shell.id])
+        #expect(f.runtime.recorded == ["start"])
+    }
+
+    @Test func thePrimaryManagerWithNoTranscriptAnywhereIsRefused() async throws {
+        let f = fixture(runtime: .terminal, kind: .manager, id: AppState.managerSessionID)
+        defer { cleanUp(f) }
+        addManagerTerminals(f, panePID: 330)
+        f.world.add(330, exitsAt: 0.3)
+        f.appState.hookState(for: f.session.id).activityState = .done
+        // Another conversation's transcript is on disk, not this one's.
+        let roots = transcriptRoots(f)
+        let other = URL(fileURLWithPath: roots.claudeProjectsDir)
+            .appendingPathComponent("-somewhere-else").appendingPathComponent("conv-2.jsonl")
+        try FileManager.default.createDirectory(
+            at: other.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "{}\n".write(to: other, atomically: true, encoding: .utf8)
+        useRealTranscriptLookup(f, roots: roots)
+        await #expect(throws: RuntimeSwitchError.noTranscript(name: "switchy", conversationID: "conv-1")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.runtime.recorded.isEmpty)
     }
 
     @Test func aBusyManagerIsRefusedWithoutForce() async throws {

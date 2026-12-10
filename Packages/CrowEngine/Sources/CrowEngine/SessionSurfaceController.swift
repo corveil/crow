@@ -253,21 +253,31 @@ final class SessionSurfaceController {
         let cwdsBeforeRefresh = Dictionary(
             appState.terminals.values.flatMap { $0 }.map { ($0.id, $0.cwd) },
             uniquingKeysWith: { first, _ in first })
-        refreshManagerLaunchCommands()
+        // And the bindings: the refresh drops the binding of the primary's
+        // agent pane when it moves it to the dev root (crow#1348), while its
+        // old window, perhaps a pre-tag one, is still running.
+        let bindingsBeforeRefresh = Dictionary(
+            appState.terminals.values.flatMap { $0 }.compactMap { t in t.tmuxBinding.map { (t.id, $0) } },
+            uniquingKeysWith: { first, _ in first })
+        let relaunchedElsewhere = refreshManagerLaunchCommands()
         // CROW-1565: on a warm rebuild, tag each pre-CROW-1539 window that
         // provably belongs to its terminal, so the tag-only adopt below takes
         // it in place instead of registering a second window running the same
         // conversation. Synchronous and before any per-terminal task, so every
         // candidate is decided together (a window two terminals claim goes to
-        // neither). Then log the windows still untagged: the tasks below never
-        // tag an existing window, so nothing will own them and the operator
-        // has to close them by hand. Neither call kills a window.
+        // neither). A pane the refresh moved offers its old binding and folder
+        // too, so its pre-tag window is tagged and then killed below. Then log
+        // the windows still untagged: the tasks below never tag an existing
+        // window, so nothing will own them and the operator has to close them
+        // by hand. Only the kill of a moved pane's windows closes anything.
         if !forceRegister {
             let devRoot = owner.managerDevRoot()
             var legacy: [TmuxLegacyCandidate] = []
             for session in appState.sessions {
                 for terminal in appState.terminals[session.id] ?? [] {
-                    guard let binding = terminal.tmuxBinding else { continue }
+                    guard let binding = terminal.tmuxBinding
+                            ?? (relaunchedElsewhere.contains(terminal.id) ? bindingsBeforeRefresh[terminal.id] : nil)
+                    else { continue }
                     legacy.append(TmuxLegacyCandidate(
                         terminalID: terminal.id, binding: binding, cwd: terminal.cwd,
                         alsoStartedIn: Self.legacyStartDirectories(
@@ -275,7 +285,10 @@ final class SessionSurfaceController {
                             session: session, devRoot: devRoot)))
                 }
             }
-            TmuxBackend.shared.migrateLegacyWindows(legacy)
+            owner.legacyWindowMigrator(legacy)
+        }
+        killWindowsLeftBehind(relaunchedElsewhere)
+        if !forceRegister {
             TmuxBackend.shared.reportUntaggedCockpitWindows()
         }
 
@@ -342,10 +355,26 @@ final class SessionSurfaceController {
         }
     }
 
+    /// Kill every window tagged for a terminal the refresh moved to a new
+    /// folder (the primary Manager's agent pane, crow#1348), before the
+    /// per-terminal tasks open its new one. Runs after the CROW-1565
+    /// migration, which tags such a terminal's pre-tag window when it can prove
+    /// it, so a warm upgrade from an untagged build doesn't leave the old agent
+    /// running beside the new window on the same conversation.
+    @MainActor
+    private func killWindowsLeftBehind(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        for terminal in appState.terminals.values.flatMap({ $0 }) where ids.contains(terminal.id) {
+            let killed = owner.ownedWindowKiller(terminal)
+            CrowLog.info("[CrowTelemetry manager:old-window-killed terminal=\(terminal.id) "
+                + "killed_windows=\(killed)] (crow#1348)")
+        }
+    }
+
     /// Directories a terminal's pre-tag window may have been started in,
     /// besides its current `cwd` (CROW-1565 review). The migration proves a
     /// window by `pane_start_path`, which never moves, while an extra Manager's
-    /// stored cwd does: `relocateSharedManagerCwd` moves it from the shared dev
+    /// stored cwd does: `relocateManagerCwd` moves it from the shared dev
     /// root into the Manager's identity directory (CROW-1281), either in this
     /// rebuild (`cwdBeforeRefresh` still holds the dev root) or on an earlier
     /// restart whose adopt kept the old window running in the dev root. So a
@@ -389,17 +418,25 @@ final class SessionSurfaceController {
     /// primary switched to another harness while `crowd` was down relaunches
     /// with that harness's writes, not the previous one's (CROW-1538 review).
     ///
-    /// Before any of that, an extra Manager whose stored cwd is still the
-    /// shared `{devRoot}` moves into its identity directory (CROW-1281), and the
-    /// new cwd is persisted. Otherwise its launch writes would land in the
-    /// primary's `.claude/settings.local.json`, last writer wins (ADR 0028).
+    /// Before any of that, each Manager's terminals move to where that
+    /// Manager runs (`relocateManagerCwd`), and the move is persisted: an extra
+    /// Manager still at the shared `{devRoot}` into its identity directory
+    /// (CROW-1281), and a primary saved outside `{devRoot}` back to it
+    /// (crow#1348). Otherwise the launch writes would land in the wrong
+    /// folder: an extra's in the primary's `.claude/settings.local.json`, last
+    /// writer wins (ADR 0028), and the primary's in a folder without the
+    /// `/crow-*` skills. Returns the terminals it moved off their window, for
+    /// `rebuildAllSurfaces` to kill what still runs there.
     @MainActor
-    func refreshManagerLaunchCommands() {
+    @discardableResult
+    func refreshManagerLaunchCommands() -> Set<UUID> {
         let devRoot = owner.managerDevRoot()
+        var unboundTerminals: Set<UUID> = []
         for original in appState.sessions where original.isManager {
             guard var terminals = appState.terminals[original.id], !terminals.isEmpty else { continue }
-            let session = reconcilePrimaryManagerAgentKind(original)
-            let moved = relocateSharedManagerCwd(session, terminals: &terminals, devRoot: devRoot)
+            var session = reconcilePrimaryManagerAgentKind(original)
+            let (moved, unbound) = relocateManagerCwd(&session, terminals: &terminals, devRoot: devRoot)
+            unboundTerminals.formUnion(unbound)
             var changed: [UUID: String] = [:]
             var prepared: Set<String> = []
             for i in terminals.indices where terminals[i].command != nil {
@@ -434,24 +471,67 @@ final class SessionSurfaceController {
                 for i in data.terminals.indices {
                     let id = data.terminals[i].id
                     if let cwd = moved[id] { data.terminals[i].cwd = cwd }
+                    if unbound.contains(id) { data.terminals[i].tmuxBinding = nil }
                     if let command = changed[id] { data.terminals[i].command = command }
                 }
             }
         }
+        return unboundTerminals
     }
 
-    /// Move an extra Manager's terminals that still sit at the shared
-    /// `{devRoot}` into its identity directory (CROW-1281), in place, and
-    /// return the new cwd per moved terminal for the caller to persist. The
-    /// primary and any cwd that is already its own stay put
-    /// (`ManagerIdentity.resolvedCwd`). Runs before the launch writes and the
-    /// command rebuild, which both depend on the cwd.
+    /// Move a Manager's terminals to where that Manager runs, in place, before
+    /// the launch writes and the command rebuild (both depend on the cwd).
+    /// Returns the new cwd per moved terminal and the terminals whose window
+    /// binding was dropped, for the caller to persist. With no development
+    /// root (`managerDevRoot` nil: nothing configured) nothing moves.
+    ///
+    /// - An **extra** Manager whose terminals still sit at the shared
+    ///   `{devRoot}` moves into its identity directory (CROW-1281). Any cwd
+    ///   that is already its own stays put (`ManagerIdentity.resolvedCwd`).
+    /// - The **primary**'s agent pane moves to `{devRoot}` when it was saved
+    ///   anywhere else (crow#1348). `ensureManagerSession` creates it at
+    ///   `{devRoot}`, but only when it has no terminal, so a `crowd` that once
+    ///   ran without a configured root (on its process CWD: the crow checkout
+    ///   the desktop app spawns it from, or wherever it ran before the setup
+    ///   wizard) kept it in that folder on every boot. Claude Code there can't
+    ///   see the `/crow-*` skills in `{devRoot}/.claude/skills/`. The pane
+    ///   keeps its id and loses its binding, so the rebuild opens a new window
+    ///   in `{devRoot}` rather than adopting the old one. The caller
+    ///   (`rebuildAllSurfaces`) kills a window still running it (a warm
+    ///   restart) once the CROW-1565 migration has had the chance to tag a
+    ///   pre-tag one. The new window resumes the same conversation by id
+    ///   (`managerCommand`) when the harness resumes an id from any folder
+    ///   (Claude Code 2.1.223+); otherwise it starts a new conversation in
+    ///   `{devRoot}` (`keepOrSetAsideMovedConversation`). The primary's Shell
+    ///   tabs stay where they are, and nothing in the old folder is deleted:
+    ///   its `.claude/settings.local.json` may belong to a real project.
     @MainActor
-    private func relocateSharedManagerCwd(
-        _ session: Session, terminals: inout [SessionTerminal], devRoot: String?
-    ) -> [UUID: String] {
-        guard session.id != AppState.managerSessionID, let devRoot else { return [:] }
+    private func relocateManagerCwd(
+        _ session: inout Session, terminals: inout [SessionTerminal], devRoot: String?
+    ) -> (moved: [UUID: String], unbound: Set<UUID>) {
+        guard let devRoot = devRoot?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !devRoot.isEmpty else { return ([:], []) }
         var moved: [UUID: String] = [:]
+        var unbound: Set<UUID> = []
+        if session.id == AppState.managerSessionID {
+            for i in terminals.indices where terminals[i].isAgentSurface(session: session) {
+                let saved = terminals[i]
+                guard !ManagerSessionController.isSameDirectory(saved.cwd, devRoot) else { continue }
+                terminals[i].cwd = devRoot
+                terminals[i].tmuxBinding = nil
+                moved[saved.id] = devRoot
+                unbound.insert(saved.id)
+                CrowLog.info("[CrowTelemetry manager:cwd-reconciled from=\(saved.cwd) to=\(devRoot) "
+                    + "terminal=\(saved.id)] (crow#1348)")
+            }
+            guard !moved.isEmpty else { return (moved, unbound) }
+            // Its previous agent is gone or about to be replaced: that
+            // agent's SessionStart must not read as "composer ready"
+            // (CROW-1233 review).
+            appState.resetHookStateForAgentRelaunch(sessionID: session.id)
+            keepOrSetAsideMovedConversation(&session)
+            return (moved, unbound)
+        }
         for i in terminals.indices {
             let isolated = ManagerIdentity.resolvedCwd(
                 requested: terminals[i].cwd, sessionID: session.id,
@@ -464,7 +544,34 @@ final class SessionSurfaceController {
         if !moved.isEmpty {
             CrowLog.info("[CrowTelemetry manager:cwd_isolated session=\(session.id) terminals=\(moved.count)]")
         }
-        return moved
+        return (moved, unbound)
+    }
+
+    /// After the primary Manager moved to `{devRoot}` (crow#1348): keep its
+    /// conversation when its harness resumes an id from any folder
+    /// (`CodingAgent.resumesConversationFromAnyFolder`: Claude Code 2.1.223+).
+    /// Otherwise set it aside, so the relaunch starts a new conversation in
+    /// the root. Without that, a folder-scoped resume (Grok `-c`, `muse
+    /// resume`) would continue whatever session last ran in the root, and an
+    /// unverified resume-by-id could fail to open. The old conversation stays
+    /// in the session's history and on disk. In memory and in the store.
+    @MainActor
+    private func keepOrSetAsideMovedConversation(_ session: inout Session) {
+        guard session.harnessConversationID != nil else { return }
+        let follows = AgentRegistry.shared.agent(for: session.agentKind)?.resumesConversationFromAnyFolder ?? false
+        CrowLog.info("[CrowTelemetry manager:cwd-reconciled-conversation session=\(session.id) "
+            + "harness=\(session.agentKind.rawValue) conversation=\(follows ? "kept" : "new")] (crow#1348)")
+        guard !follows else { return }
+        session.setAsideHarnessConversation()
+        let id = session.id
+        if let idx = appState.sessions.firstIndex(where: { $0.id == id }) {
+            appState.sessions[idx].setAsideHarnessConversation()
+        }
+        store.mutate { data in
+            if let i = data.sessions.firstIndex(where: { $0.id == id }) {
+                data.sessions[i].setAsideHarnessConversation()
+            }
+        }
     }
 
     /// What a Manager launch writes besides its command, for the agent that

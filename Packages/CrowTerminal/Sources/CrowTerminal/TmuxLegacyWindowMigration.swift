@@ -288,7 +288,7 @@ extension TmuxBackend {
 
     /// The cached controller, or a throwaway for the configured socket, when
     /// the cockpit session is live. Not cached (see `cockpitSessionIsLive`).
-    private func liveCockpitController() -> TmuxController? {
+    func liveCockpitController() -> TmuxController? {
         guard !tmuxBinary.isEmpty, !socketPath.isEmpty else { return nil }
         let ctrl = controller ?? TmuxController(
             tmuxBinary: tmuxBinary, socketPath: socketPath, sessionName: TmuxBackend.cockpitSessionName)
