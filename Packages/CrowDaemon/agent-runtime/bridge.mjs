@@ -17,6 +17,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
+import {
+  COMPONENT_TOOL_NAME, componentHookAllow, componentServerProblem, isOwnComponentCall, withComponentServer,
+} from './components.mjs';
 import { contentText, createRuntimeTranslator, ids } from './runtime-events.mjs';
 
 export { contentText };
@@ -613,10 +616,13 @@ export function answersForQuestions(questions, originalInput, answers) {
  * @param {number}  [deps.interruptTimeoutMs]
  * @param {object}  [deps.files]     `{readFile, fileSize, budget}` for attachments; tests pass fakes.
  * @param {Function} [deps.onPermissionMode]  Called with the mode whenever Claude Code reports a new one.
+ * @param {object}  [deps.components] `{createServer}` (components.mjs `componentServerFactory`): every
+ *   query gets a new `crow_session_view` MCP server with the `show_component` tool, pre-approved
+ *   by a `PreToolUse` hook while the call is on that server (crow#1638).
  */
 export function createCanonicalBridge({
   query, emit, sessionId, options = {}, sdkVersion = null, clock, limits, stallMs,
-  interruptTimeoutMs = INTERRUPT_TIMEOUT_MS, files, onPermissionMode = () => {},
+  interruptTimeoutMs = INTERRUPT_TIMEOUT_MS, files, onPermissionMode = () => {}, components = null,
 }) {
   const timers = clock || { now: () => Date.now(), setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (h) => clearTimeout(h) };
   let input = null;
@@ -624,6 +630,10 @@ export function createCanonicalBridge({
   let running = null;
   let stopping = false;
   let resumeId = options.resume || null;
+  // This query has the components server, and its init hasn't shown another
+  // server in its place: only then is `show_component` pre-approved (the
+  // PreToolUse hook, and canUseTool should a call still reach it).
+  let componentsLive = false;
   // request id → { resolve, toolName, input, toolUseID, suggestions, kind, questions, turnId }
   const pending = new Map();
   // Commands are applied once: a message resent with the same id is ignored.
@@ -670,6 +680,13 @@ export function createCanonicalBridge({
   }
 
   function canUseTool(toolName, toolInput, opts = {}) {
+    // Showing a component changes nothing, so it never waits on the operator.
+    // The PreToolUse hook approves it first; this answers a call that still
+    // gets here. Only while the tool is ours: a server of the operator's that
+    // took the name asks as any other does.
+    if (componentsLive && isOwnComponentCall(toolName, opts.mcpServer)) {
+      return Promise.resolve({ behavior: 'allow', updatedInput: toolInput, toolUseID: opts.toolUseID });
+    }
     const toolUseID = opts.toolUseID || randomUUID();
     const requestId = ids.request(toolUseID);
     // The same call asked twice: only the newest ask can be answered.
@@ -703,6 +720,18 @@ export function createCanonicalBridge({
         hooks: [async (hookInput) => {
           try { translator.hook(name, hookInput || {}); } catch (_) { /* a report never fails a hook */ }
           return {};
+        }],
+      }];
+    }
+    // show_component's pre-approval (components.mjs): hooks run before allow
+    // rules and canUseTool, for every call, so this one approves only a call
+    // on our server and passes the rest on to the usual checks.
+    if (components) {
+      merged.PreToolUse = [...(merged.PreToolUse || []), {
+        matcher: COMPONENT_TOOL_NAME,
+        hooks: [async (hookInput) => {
+          const call = hookInput || {};
+          return componentsLive && isOwnComponentCall(call.tool_name, call.mcp_server) ? componentHookAllow() : {};
         }],
       }];
     }
@@ -787,9 +816,48 @@ export function createCanonicalBridge({
     for (const m of messages) deliver(m);
   }
 
+  /**
+   * The query's options with the components server, or without it when it
+   * can't be added: a session never fails to start over its components.
+   */
+  function queryOptions() {
+    componentsLive = false;
+    if (!components) return options;
+    try {
+      const withServer = withComponentServer(options, components.createServer());
+      componentsLive = true;
+      return withServer;
+    } catch (e) {
+      componentsUnavailable(`Components are off for this query: ${(e && e.message) || e}.`);
+      return options;
+    }
+  }
+
+  function componentsUnavailable(text) {
+    translator.notice('warning', 'components_unavailable', text, { turnId: null });
+  }
+
+  /**
+   * The query's init says whether the server Claude got under the name is
+   * ours. When it isn't, the query keeps its server and prompt paragraph
+   * (options can't change mid-query), so the tool may still answer; the
+   * warning says so, and the PreToolUse hook and `canUseTool` stop
+   * pre-approving it, so a call asks like any other MCP tool's. The next
+   * query adds the server again and checks again.
+   */
+  function checkComponentServer(msg) {
+    if (!componentsLive || !msg || msg.type !== 'system' || msg.subtype !== 'init') return;
+    const problem = componentServerProblem(msg);
+    if (!problem) return;
+    componentsLive = false;
+    componentsUnavailable(`Components may not work in this query: ${problem}.`);
+  }
+
   async function run(prompt) {
+    // An MCP server connects to one query at a time: each query gets its own.
+    const base = queryOptions();
     const opts = {
-      ...options, canUseTool, includePartialMessages: true, forwardSubagentText: true, hooks: hooks(),
+      ...base, canUseTool, includePartialMessages: true, forwardSubagentText: true, hooks: hooks(),
     };
     if (resumeId) opts.resume = resumeId;
     translator.queryStarted({ resumed: !!opts.resume });
@@ -801,6 +869,7 @@ export function createCanonicalBridge({
     try {
       for await (const msg of liveQuery) {
         translator.frame(msg);
+        checkComponentServer(msg);
         const mode = translator.permissionMode;
         if (mode && mode !== lastMode) {
           lastMode = mode;

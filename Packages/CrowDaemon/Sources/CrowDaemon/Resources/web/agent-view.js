@@ -157,8 +157,10 @@ function onAgentViewSessions() {
   if (wants !== agentViewOpen()) { redispatchSessionView(s); return; }
   if (!wants || !agentView) return;
   renderAgentStatus();
+  // crowd's queue too: a component's button reads Queued from it (crow#1638).
+  const queued = (s.agent_queue && Array.isArray(s.agent_queue.entries) ? s.agent_queue.entries : []).map((e) => e && e.text);
   const sig = [s.doing_now || '', s.working_since || '', JSON.stringify(s.pending_request || null),
-    s.name || ''].join('|');
+    s.name || '', JSON.stringify(queued)].join('|');
   if (agentView.sessionSig !== sig) {
     agentView.sessionSig = sig;
     scheduleAgentRender();
@@ -391,6 +393,8 @@ function agentTimelineModel(view) {
     workingSince: s.working_since || null,
     approvalPending: view.requests.size > 0 || !!s.pending_request,
     requests: [...view.requests.values()],
+    // Crowd's queued messages: a component's button reads Queued from them.
+    queue: (s.agent_queue && Array.isArray(s.agent_queue.entries)) ? s.agent_queue.entries : [],
   };
 }
 

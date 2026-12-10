@@ -33,6 +33,9 @@
 //
 // Typed tool rows (agent-tools.js, crow#1628) draw through `tool` and `call`.
 // A task list (`todo_list`) is never a row: the Tasks panel shows it.
+//
+// Components (agent-components.js, crow#1638) stay out of a finished turn's
+// fold, one per key; the `show_component` calls that showed them don't draw.
 
 const AGENT_TERMINAL_TURN = new Set(['completed', 'interrupted', 'failed', 'cancelled']);
 // An item the agent is still working on. `waiting` (blocked on the operator)
@@ -419,7 +422,12 @@ function agentItemRow(item, ctx) {
   const key = item.item_id;
   if (agentLaunchesSubagent(item) && typeof agentSubagentRow === 'function') return agentSubagentRow(item, ctx);
   switch (item.kind) {
-    case 'user_message': return { type: 'user', key, item };
+    case 'user_message':
+      // `from`: the title of the component whose button sent it.
+      return { type: 'user', key, item, from: (ctx && ctx.components && ctx.components.from.get(item.item_id)) || null };
+    case 'component':
+      if (typeof agentComponentRow === 'function') return agentComponentRow(item, ctx);
+      return { type: 'generic', key, item };
     case 'assistant_message':
       return { type: 'assistant', key, item, streaming: item.status === 'running' && ctx.live };
     case 'reasoning':
@@ -537,7 +545,9 @@ function agentIsSteer(item) {
 }
 
 // A finished turn: its opening message, then each stretch of work folded,
-// with the steers that split it shown between, then the final reply.
+// with the steers that split it shown between, then the final reply. The
+// components a stretch showed come right after its fold: they are for the
+// operator to act on, not work to fold away.
 function agentFoldTurn(turnId, entries, turn, ctx) {
   const rows = [];
   let i = 0;
@@ -567,6 +577,8 @@ function agentFoldTurn(turnId, entries, turn, ctx) {
   segments.forEach((seg, index) => {
     if (seg.steer) rows.push(agentItemRow(seg.steer, ctx));
     if (!seg.entries.length) return;
+    const shown = seg.entries.filter((e) => e.kind === 'component');
+    const work = shown.length ? seg.entries.filter((e) => e.kind !== 'component') : seg.entries;
     const last = index === segments.length - 1;
     let ms = null;
     if (segments.length === 1 && turn && typeof turn.duration_ms === 'number') {
@@ -582,11 +594,14 @@ function agentFoldTurn(turnId, entries, turn, ctx) {
     if (last && interrupted) label = d ? 'You stopped after ' + d : 'You stopped';
     else if (index === 0) label = d ? 'Worked for ' + d : 'Worked';
     else label = d ? 'Continued for ' + d : 'Continued';
-    rows.push({
-      type: 'fold', key: 'fold:' + turnId + ':' + index, label,
-      interrupted: last && interrupted,
-      children: agentGroupRows(seg.entries, ctx),
-    });
+    if (work.length) {
+      rows.push({
+        type: 'fold', key: 'fold:' + turnId + ':' + index, label,
+        interrupted: last && interrupted,
+        children: agentGroupRows(work, ctx),
+      });
+    }
+    for (const c of shown) rows.push(agentItemRow(c, ctx));
   });
   if (finalReply) rows.push(agentItemRow(finalReply, ctx));
   if (turn && turn.status === 'failed') {
@@ -605,9 +620,16 @@ function agentFoldTurn(turnId, entries, turn, ctx) {
 //   workingSince the session's `working_since`
 //   approvalPending  a request is open
 //   requests     the open requests, for the subagent rows that wait on one
+//   queue        crowd's queued messages (`agent_queue.entries`)
 function agentBuildTimeline(model) {
   // Task lists stay out of the timeline (the Tasks panel shows the latest).
-  const all = agentWithStandIns(((model && model.entries) || []).filter((e) => e && e.kind !== 'todo_list'));
+  let listed = ((model && model.entries) || []).filter((e) => e && e.kind !== 'todo_list');
+  // Components: which is the newest of its key, which buttons sent what, and
+  // the calls that showed one, which don't draw.
+  const components = typeof agentComponentIndex === 'function'
+    ? agentComponentIndex(listed, model && model.queue) : null;
+  if (components && components.hidden.size) listed = listed.filter((e) => !components.hidden.has(e.item_id));
+  const all = agentWithStandIns(listed);
   const thread = (model && model.thread) || null;
   const turns = (model && model.turns) || new Map();
   // Each subagent's own items, for its row's progress line.
@@ -618,7 +640,7 @@ function agentBuildTimeline(model) {
     children.get(e.parent_item_id).push(e);
   }
   const entries = all.filter((e) => e && (e.parent_item_id || null) === thread);
-  const base = { children, requests: (model && model.requests) || [], items: all, thread };
+  const base = { children, requests: (model && model.requests) || [], items: all, thread, components };
   const { activeTurnId, active: runActive } = agentActiveRun(turns, model && model.workingSince);
 
   // Blocks: one per turn, in the order the session first saw it.
@@ -631,7 +653,7 @@ function agentBuildTimeline(model) {
     block.entries.push(e);
   }
 
-  const rows = [];
+  let rows = [];
   const live = Object.assign({}, base, { live: true, doingNow: (model && model.doingNow) || null });
   const still = Object.assign({}, base, { live: false });
   for (const block of blocks) {
@@ -645,6 +667,7 @@ function agentBuildTimeline(model) {
       rows.push(...agentGroupRows(block.entries, isActive ? live : still));
     }
   }
+  if (components) rows = agentComponentCollapse(rows);
 
   if (runActive) {
     const activeEntries = activeTurnId ? (byKey.get('turn:' + activeTurnId) || { entries: [] }).entries : [];
@@ -710,6 +733,7 @@ function agentRowSig(row) {
     case 'thinking-live': return String(row.shimmer);
     case 'working': return String(row.since);
     case 'assistant': return agentStamp(row.item) + '|' + row.streaming + '|' + agentMdGeneration;
+    case 'user': return agentStamp(row.item) + '|' + (row.from || '');
     default: return agentStamp(row.item) + '|' + !!row.live + '|' + !!row.streaming;
   }
 }
@@ -752,6 +776,8 @@ agentRowRenderers.user = (row) => {
   const body = el('div', 'agent-msg-body');
   body.appendChild(el('p', null, item.text || ''));
   node.appendChild(body);
+  // Sent by a component's button (crow#1638).
+  if (row.from) node.appendChild(el('div', 'agent-msg-meta agent-msg-from', 'from ' + row.from));
   // An image uploaded to the session's artifact folder (crow#1631) names
   // its file there: shown from GET /artifacts/<session>/<name>. Others are
   // counted.

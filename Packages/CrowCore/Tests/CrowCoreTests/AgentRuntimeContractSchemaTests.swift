@@ -106,6 +106,9 @@ extension AgentRuntimeContractTests {
         let image = AgentRuntimeImageRef(
             mediaType: "image/png", byteLength: 10, sha256: String(repeating: "a", count: 64), name: "shot.png")
         let todo = AgentRuntimeTodo(content: "Do it", status: .inProgress, activeForm: "Doing it")
+        let button = AgentRuntimeComponent.Button(label: "Hold", message: "Hold PR #1 in the CI queue.")
+        let componentRow = AgentRuntimeComponent.Row(id: "pr-1", text: "#1 Fix it", status: .running, buttons: [button])
+        let component = AgentRuntimeComponent(key: "ci-queue", title: "CI queue", rows: [componentRow], buttons: [button])
         let fullItem = AgentRuntimeItem(
             itemID: item, turnID: turn, parentItemID: "item:claude:toolu_01Parent",
             kind: .toolCall, status: .completed, startedAt: at, completedAt: at,
@@ -115,7 +118,7 @@ extension AgentRuntimeContractTests {
             result: .object([
                 "type": .string("command"), "stdout": .string("o"), "stderr": .string(""), "interrupted": .bool(false),
             ]),
-            resultTruncated: true, todos: [todo]
+            resultTruncated: true, todos: [todo], component: component
         )
         let option = AgentRuntimeQuestionOption(label: "Yes", description: "Do it")
         let question = AgentRuntimeQuestion(id: "q1", header: "H", question: "Q?", multiSelect: true, options: [option])
@@ -158,6 +161,9 @@ extension AgentRuntimeContractTests {
             ("item", try Self.encoded(fullItem)),
             ("image_ref", try Self.encoded(image)),
             ("todo", try Self.encoded(todo)),
+            ("component", try Self.encoded(component)),
+            ("component_row", try Self.encoded(componentRow)),
+            ("component_button", try Self.encoded(button)),
             ("item_delta", try Self.encoded(AgentRuntimeItemDelta(
                 itemID: "item:claude:msg_01#1", turnID: turn, parentItemID: item, stream: .thinking, text: "x"
             ))),

@@ -96,6 +96,12 @@ struct AgentRuntimeSchemaValidator {
                 for (index, element) in elements.enumerated() {
                     validate(element, rule, at: "\(path)[\(index)]", into: &errors)
                 }
+            case "minItems", "maxItems":
+                guard case .array(let elements) = value, case .number(let bound) = rule else { continue }
+                let count = Double(elements.count)
+                if keyword == "minItems" ? count < bound : count > bound {
+                    errors.append("\(path): \(elements.count) items break \(keyword) \(Int(bound))")
+                }
             case "uniqueItems":
                 if case .array(let elements) = value, rule == .bool(true), Set(elements).count != elements.count {
                     errors.append("\(path): items are not unique")

@@ -55,7 +55,7 @@ This skill activates when:
 | `--repo owner/name` | every queueable repo | Run the queue for one repo only. Other repos are never picked up (see **Discovery**). |
 | `--dry-run` | off | Report each queue and what normalize **would** strip, then stop. No label changes, no branch updates, no watcher. |
 
-While the queue runs, the operator can ask you to add, reorder, hold, or release a PR, or to stop. See **Queue file** and **Stopping the queue**.
+While the queue runs, the operator can ask you to add, reorder, hold, or release a PR, or to stop. See **Queue file** and **Stopping the queue**. In an SDK session, those requests can also come from the queue's buttons (see **The queue as a component**).
 
 ## The policy this skill encodes
 
@@ -337,6 +337,21 @@ Then report one line per event:
 - `➕ acme/web is queueable now (#12 Retry the upload, session acme-web-12-retry-upload). Started its queue: #12 holds ci:full.` (Discovery)
 
 Include full session IDs somewhere in the first report (the table may abbreviate).
+
+### The queue as a component
+
+In an SDK session you have the `mcp__crow_session_view__show_component` tool: the operator sees the queue as a card in Crow's session view, and its buttons send the same requests they would type. A terminal session has no such tool; there the text report is all.
+
+After the first report, and after every event that changes a repo's queue (a merge, a new holder, a failure, a PR added, held, released or reordered), show that repo's queue with the tool. Not for a heartbeat that changes nothing. The text report still goes out: the card doesn't replace it.
+
+- **`key`:** `ci-queue:{owner}/{name}`, the same every time, so the view replaces the older card instead of stacking a new one.
+- **`title`:** `CI queue: {owner}/{name}`.
+- **One row per PR**, in queue order: the holder, then the ready PRs in order, then the PRs not ready, then the held ones. `id` is `pr-{number}`. `text` is the number, title and state in one line, like the report's: `#201 Fix tab URL hash · suite running, labeled 6m ago` (at most 300 characters: shorten the title). `status`: `running` for the holder's running suite, `error` for a failed holder, `ok` for ready, `warn` for not ready, `info` for held.
+- **Row buttons:** **Hold** on a queued PR that isn't held, **Release** on a held one, and **Move first** on a ready PR that isn't next. Each `message` is the whole request, repo included: `Hold acme/api#203 in the CI queue.`, `Release acme/api#203 in the CI queue.`, `Move acme/api#205 to the front of the CI queue.`
+- **Below the rows:** **Stop the queue** (`Stop the CI queue on acme/api.`), and with more than one repo, **Stop every queue** (`Stop the CI queue.`).
+- **At most 50 rows.** With more PRs, show the first 49 and a last row `…and N more` with no buttons.
+
+A click reaches you as the operator's next message, exactly as typed. Handle it as that request (**Queue file**, **Stopping the queue**), then show the repo's card again with the same `key`. Leave the buttons out of a stopped repo's card: the queue no longer takes requests there.
 
 ## The approver re-adds `ci:full`
 

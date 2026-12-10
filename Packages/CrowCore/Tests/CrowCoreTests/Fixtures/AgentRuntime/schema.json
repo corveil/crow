@@ -138,7 +138,7 @@
     },
     "item_kind": {
       "type": "string",
-      "enum": ["user_message", "assistant_message", "reasoning", "tool_call", "todo_list"]
+      "enum": ["user_message", "assistant_message", "reasoning", "tool_call", "todo_list", "component"]
     },
     "item_status": {
       "type": "string",
@@ -169,6 +169,7 @@
     },
     "message_delivery": { "type": "string", "enum": ["start", "steer", "queue"] },
     "todo_status": { "type": "string", "enum": ["pending", "in_progress", "completed"] },
+    "component_status": { "type": "string", "enum": ["ok", "warn", "error", "info", "running"] },
     "item_delta_stream": { "type": "string", "enum": ["text", "thinking"] },
     "request_kind": {
       "type": "string",
@@ -310,7 +311,8 @@
           "$ref": "#/$defs/tool_result"
         },
         "result_truncated": { "type": "boolean" },
-        "todos": { "type": "array", "items": { "$ref": "#/$defs/todo" } }
+        "todos": { "type": "array", "items": { "$ref": "#/$defs/todo" } },
+        "component": { "$ref": "#/$defs/component" }
       }
     },
     "tool_result": {
@@ -415,6 +417,40 @@
         "content": { "type": "string" },
         "status": { "$ref": "#/$defs/todo_status" },
         "active_form": { "type": "string" }
+      }
+    },
+    "component": {
+      "type": "object",
+      "description": "What the agent showed with Crow's show_component tool (crow#1638): plain text only, never markup. A newer component with the same key updates the older one. Lengths count Unicode code points.",
+      "required": ["key", "title", "rows"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "\\S" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" },
+        "rows": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/component_row" } },
+        "buttons": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "$ref": "#/$defs/component_button" } }
+      }
+    },
+    "component_row": {
+      "type": "object",
+      "description": "One row. Its id is unique within the component.",
+      "required": ["id", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "\\S" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S" },
+        "status": { "$ref": "#/$defs/component_status" },
+        "buttons": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "$ref": "#/$defs/component_button" } }
+      }
+    },
+    "component_button": {
+      "type": "object",
+      "description": "A button: pressing it sends message as the operator's next message.",
+      "required": ["label", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "\\S" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S" }
       }
     },
     "item_delta": {
@@ -653,6 +689,15 @@
         },
         "checkpointing": {
           "type": "object",
+          "required": ["supported"],
+          "additionalProperties": false,
+          "properties": {
+            "supported": { "type": "boolean" }
+          }
+        },
+        "components": {
+          "type": "object",
+          "description": "Optional (crow#1638): left out reads as no components.",
           "required": ["supported"],
           "additionalProperties": false,
           "properties": {

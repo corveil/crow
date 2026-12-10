@@ -28,6 +28,10 @@ public enum AgentTerminalStatusQuality: AgentRuntimeOpenEnum {
 /// of it a harness fills in, so the UI hides a control the harness cannot
 /// honour instead of guessing from the harness's name. Every field is a
 /// boolean except `turns.terminal_status_quality`.
+///
+/// `components` came after v1 (crow#1638) and is optional: a harness that
+/// leaves it out, and every `session.started` stored before it, reads as
+/// "no components".
 public struct AgentRuntimeCapabilities: Sendable, Equatable, Codable {
     public var turns: Turns
     public var streaming: Streaming
@@ -37,10 +41,12 @@ public struct AgentRuntimeCapabilities: Sendable, Equatable, Codable {
     public var subagents: Subagents
     public var input: Input
     public var checkpointing: Checkpointing
+    public var components: Components?
 
     public init(
         turns: Turns, streaming: Streaming, tools: Tools, approvals: Approvals,
-        planning: Planning, subagents: Subagents, input: Input, checkpointing: Checkpointing
+        planning: Planning, subagents: Subagents, input: Input, checkpointing: Checkpointing,
+        components: Components? = nil
     ) {
         self.turns = turns
         self.streaming = streaming
@@ -50,7 +56,11 @@ public struct AgentRuntimeCapabilities: Sendable, Equatable, Codable {
         self.subagents = subagents
         self.input = input
         self.checkpointing = checkpointing
+        self.components = components
     }
+
+    /// Whether the harness emits `component` items.
+    public var showsComponents: Bool { components?.supported == true }
 
     public struct Turns: Sendable, Equatable, Codable {
         /// A running turn can be interrupted.
@@ -211,11 +221,22 @@ public struct AgentRuntimeCapabilities: Sendable, Equatable, Codable {
             self.supported = supported
         }
     }
+
+    public struct Components: Sendable, Equatable, Codable {
+        /// The agent can show the operator rows and buttons (`component`
+        /// items), and a button sends its message as an ordinary one.
+        public var supported: Bool
+
+        public init(supported: Bool) {
+            self.supported = supported
+        }
+    }
 }
 
 extension AgentRuntimeCapabilities {
-    /// Claude on Crow's SDK runtime, v1. Everything is on except plan-mode
-    /// plan cards and checkpoints, which come after v1.
+    /// Claude on Crow's SDK runtime. Everything is on except plan-mode plan
+    /// cards and checkpoints, which come after v1. Components came after v1
+    /// (crow#1638): the sidecar gives Claude the `show_component` tool.
     public static let claude = AgentRuntimeCapabilities(
         turns: Turns(
             supportsInterrupt: true,
@@ -243,6 +264,7 @@ extension AgentRuntimeCapabilities {
         ),
         subagents: Subagents(supportsSubagents: true, emitsSubagentLifecycle: true),
         input: Input(imagesAsContentBlocks: true),
-        checkpointing: Checkpointing(supported: false)
+        checkpointing: Checkpointing(supported: false),
+        components: Components(supported: true)
     )
 }

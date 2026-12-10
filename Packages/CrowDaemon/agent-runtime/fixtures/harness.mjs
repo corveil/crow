@@ -301,12 +301,12 @@ export const sdk = {
 /** A uuid for command ids: `uuid(7)` → `00000000-0000-4000-8000-000000000007`. */
 export const uuid = (n) => `00000000-0000-4000-a000-${String(n).padStart(12, '0')}`;
 
-/** Start a runner and its first turn (`message`, then init). */
-export async function startTurn(runner, { id = uuid(1), content = 'hi', mode } = {}) {
+/** Start a runner and its first turn (`message`, then init, with `init`'s fields). */
+export async function startTurn(runner, { id = uuid(1), content = 'hi', mode, init = {} } = {}) {
   const problem = runner.bridge.handle({ op: 'message', command_id: id, content, ...(mode ? { mode } : {}) });
   if (problem) throw new Error(problem);
   await settle();
-  await runner.fake.push(sdk.init());
+  await runner.fake.push(sdk.init(init));
   return id;
 }
 

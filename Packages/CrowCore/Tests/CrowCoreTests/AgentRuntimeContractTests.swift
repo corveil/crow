@@ -32,6 +32,8 @@ import Testing
         "tool-result-flags",
         // Earlier turns read back from a transcript (CROW-1686).
         "imported-history",
+        // Components the agent shows, and one it updates (crow#1638).
+        "component",
     ]
 
     static var fixtureDirectory: URL {
@@ -232,6 +234,8 @@ import Testing
         let caps = try Self.roundTrip(AgentRuntimeCapabilities.self, Data(capabilities.utf8))
         #expect(caps.value.turns.terminalStatusQuality == .unknown("partial"))
         #expect(caps.original == caps.reencoded)
+        // Stored before components (crow#1638): none, and still none once re-encoded.
+        #expect(caps.value.components == nil && !caps.value.showsComponents)
 
         let harness = try JSONDecoder().decode(AgentRuntimeHarness.self, from: Data(#""codex""#.utf8))
         #expect(harness == .unknown("codex"))
@@ -402,6 +406,7 @@ import Testing
         "request_decision": AgentRequestDecision.knownCases.map(\.rawValue),
         "response_capability_type": AgentResponseCapabilityType.knownCases.map(\.rawValue),
         "terminal_status_quality": AgentTerminalStatusQuality.knownCases.map(\.rawValue),
+        "component_status": AgentComponentStatus.knownCases.map(\.rawValue),
     ]
 
     @Test func everyEnumMatchesTheSchema() throws {

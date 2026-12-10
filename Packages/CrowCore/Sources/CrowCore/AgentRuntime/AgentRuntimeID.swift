@@ -23,6 +23,7 @@ import Foundation
 /// | tool call, or user message | `item:<harness>:<native id>` |
 /// | text or thinking block | `item:<harness>:<message id>#<block index>` |
 /// | task list written by a tool call | `item:<harness>:<tool use id>#todo_list` |
+/// | component shown by a tool call | `item:<harness>:<tool use id>#component` |
 /// | turn | `turn:<harness>:<uuid of the user message that opened it>` |
 /// | request | `request:<harness>:<tool use id>` |
 public enum AgentRuntimeID {
@@ -45,6 +46,11 @@ public enum AgentRuntimeID {
     /// the same list keep the id of the call that started it.
     public static func todoList(toolUseID: String, harness: AgentRuntimeHarness = .claude) -> String {
         "item:\(harness.rawValue):\(toolUseID)#todo_list"
+    }
+
+    /// The `component` item a `show_component` call shows (crow#1638).
+    public static func component(toolUseID: String, harness: AgentRuntimeHarness = .claude) -> String {
+        "item:\(harness.rawValue):\(toolUseID)#component"
     }
 
     /// The turn a user message opened.

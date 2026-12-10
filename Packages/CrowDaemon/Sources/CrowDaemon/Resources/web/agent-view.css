@@ -789,6 +789,64 @@ div.agent-row.agent-row-flat { padding: 0; }
 .agent-msg-thumbs { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-top: 6px; }
 .agent-msg-thumb { display: block; max-height: 120px; max-width: 200px; border-radius: 8px; border: 1px solid var(--border-subtle); object-fit: cover; }
 
+/* ---- Components (crow#1638, agent-components.js) ----
+   A card the agent shows: title, rows with a status chip, and buttons that
+   send a message. It scrolls with the log; every string is plain text. */
+.agent-component {
+  align-self: stretch; max-width: 760px; min-width: 0;
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 12px; border-radius: 12px;
+  background: var(--bg-card); border: 1px solid var(--border-subtle);
+  color: var(--text-primary); font-size: 13.5px; line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.agent-component-title { font-weight: 600; font-size: 14px; white-space: pre-wrap; }
+.agent-component-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.agent-component-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  padding: 6px 0; border-top: 1px solid var(--border-subtle);
+}
+.agent-component-row:first-child { border-top: 0; }
+.agent-component-row-main { flex: 1 1 14em; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.agent-component-text { min-width: 0; white-space: pre-wrap; }
+.agent-component-chip { align-self: center; }
+.agent-component-chip.status-ok { color: var(--green); }
+.agent-component-chip.status-warn { color: var(--orange); }
+.agent-component-chip.status-error { color: var(--red); }
+.agent-component-chip.status-info { color: var(--blue); }
+.agent-component-chip.status-running { color: var(--accent); }
+.agent-component-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-component-foot { padding-top: 8px; border-top: 1px solid var(--border-subtle); }
+.agent-component-btn {
+  font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  min-height: 30px; padding: 4px 12px; border-radius: 8px;
+  background: transparent; color: var(--accent); border: 1px solid var(--accent-line);
+  overflow-wrap: anywhere; text-align: center;
+}
+.agent-component-btn:hover:not(:disabled) { background: var(--accent-wash); }
+.agent-component-btn:disabled { cursor: default; color: var(--text-muted); border-color: var(--border-subtle); }
+/* An older component of the same key: one line, and a jump to the newer one. */
+.agent-component-stub {
+  align-self: stretch; max-width: 760px; min-width: 0;
+  display: flex; align-items: center; gap: 8px;
+  padding: 2px 4px; font-size: 12px; color: var(--text-muted);
+}
+.agent-component-stub-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-component-jump {
+  font: inherit; font-size: 12px; color: var(--accent); cursor: pointer;
+  background: none; border: 0; padding: 0; flex-shrink: 0;
+}
+.agent-msg-from { font-style: italic; }
+@media (max-width: 720px), (pointer: coarse) {
+  .agent-component-btn { min-height: 44px; padding: 10px 16px; font-size: 14px; }
+  .agent-component-jump { min-height: 44px; }
+}
+@media (max-width: 720px) {
+  .agent-component { max-width: 100%; }
+  /* A row's buttons wrap under its text. */
+  .agent-component-row-main { flex-basis: 100%; }
+}
+
 /* ---- Phone: one pane, touch targets, the hamburger ---- */
 @media (max-width: 720px) {
   #agent-log { padding: 12px 12px 8px; }
