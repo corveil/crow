@@ -621,6 +621,8 @@ struct AgentRuntimeSupervisorTests {
             await inner.lastStoredEventID(session: session, runnerID: runnerID)
         }
 
+        func hasItems(session: UUID) async -> Bool { await inner.hasItems(session: session) }
+
         nonisolated func setCommitHandler(_ handler: @escaping @Sendable (AgentRuntimeCommit) async -> Void) {
             self.handler.set(handler)
         }
@@ -1335,6 +1337,75 @@ struct AgentRuntimeSupervisorTests {
         let second = try await supervisor.start(session: session.id)
         #expect(second.runnerID != first.runnerID)
         #expect(f.world.read { $0.launches.count } == 2)
+    }
+
+    /// crow#1686: a session switched from the terminal resumes a conversation
+    /// the store has nothing of, so its runner reads the earlier turns back.
+    @Test("start asks for the earlier turns only when it resumes a conversation the store has no item of")
+    func importHistoryOnlyWhenResumingIntoAnEmptyStore() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let switched = f.sessions.add(conversation: "conv-switched")
+        let fresh = f.sessions.add()
+        let seen = f.sessions.add(conversation: "conv-seen")
+        await f.sink.submit(AgentRuntimeStoredEvent(
+            sessionID: seen.id, eventID: "old-runner:1", runnerID: "old-runner", runnerSeq: 1,
+            event: f.event("item.upserted", ["item_id": .string("item:claude:a"), "kind": .string("user_message")])))
+        let supervisor = f.supervisor()
+        func startOptions(_ index: Int) -> [String: JSONValue]? {
+            f.world.read { $0.runners }[index].frames("start").first?["options"]?.objectValue
+        }
+
+        _ = try await supervisor.start(session: switched.id)
+        #expect(startOptions(0)?["resume"]?.stringValue == "conv-switched")
+        #expect(startOptions(0)?["import_history"] == .bool(true))
+        _ = try await supervisor.start(session: fresh.id)
+        #expect(startOptions(1)?["resume"] == nil)
+        #expect(startOptions(1)?["import_history"] == nil)
+        _ = try await supervisor.start(session: seen.id)
+        #expect(startOptions(2)?["resume"]?.stringValue == "conv-seen")
+        #expect(startOptions(2)?["import_history"] == nil)
+
+        // The import's items are stored: the next runner never reads them back again.
+        let runner = try #require(f.world.read { $0.runners.first })
+        runner.emit(f.event("item.upserted", ["item_id": .string("item:claude:b"), "kind": .string("user_message")]))
+        #expect(await Self.eventually { await f.storedTypes(switched.id).contains("item.upserted") })
+        try await supervisor.stop(session: switched.id, reason: "stopped")
+        _ = try await supervisor.start(session: switched.id)
+        #expect(startOptions(3)?["resume"]?.stringValue == "conv-switched")
+        #expect(startOptions(3)?["import_history"] == nil)
+    }
+
+    /// crow#1686: an imported turn arrives already over. It never reads as
+    /// running, and the message queue never hears of it.
+    @Test("imported turns leave the turn state and the message queue alone")
+    func importedTurnsAreHistoryOnly() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add(conversation: "conv-1")
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        func info() -> AgentRunnerInfo { supervisor.runnerInfo(session: session.id) }
+        for status in ["completed", "failed"] {
+            runner.emit(f.event("turn.started", [
+                "turn_id": .string("turn:claude:\(status)"), "status": .string(status), "imported": .bool(true),
+            ]))
+            runner.emit(f.event("turn.completed", [
+                "turn_id": .string("turn:claude:\(status)"), "status": .string(status), "imported": .bool(true),
+                "failure": .object(["class": .string("usage_limit"), "message": .string("limit")]),
+            ]))
+        }
+        #expect(await Self.eventually { await f.storedTypes(session.id).count == 4 })
+        #expect(info().turnState != "running")
+        #expect(info().usageLimit == nil)
+        #expect(f.sessions.read { $0.turnsCompleted.isEmpty })
+
+        // A live turn after them is followed as always.
+        runner.emit(f.event("turn.started", ["turn_id": .string("turn:claude:live")]))
+        #expect(await Self.eventually { info().turnState == "running" })
+        runner.emit(f.event("turn.completed", ["turn_id": .string("turn:claude:live"), "status": .string("completed")]))
+        #expect(await Self.eventually { f.sessions.read { $0.turnsCompleted.map(\.1) } == ["completed"] })
     }
 
     @Test("a runner that ignores shutdown is signalled: SIGTERM, then SIGKILL")

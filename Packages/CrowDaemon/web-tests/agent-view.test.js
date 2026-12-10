@@ -652,6 +652,51 @@ async function openSDK(T, id) {
   }
 
   // -------------------------------------------------------------------------
+  console.log('\nEarlier turns read back from the transcript (crow#1686):');
+  {
+    // What a runner started with import_history sends: the contract's golden.
+    const IMPORTED = JSON.parse(fs.readFileSync(path.join(__dirname,
+      '../../CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/imported-history.json'), 'utf8'))
+      .map((e) => Object.assign({}, e, { session_seq: e.runner_seq }));
+    const PROMPTS = ['Why does `swift build` fail?', 'Fix it, and ask a subagent to run the tests.'];
+    const REPLIES = ['`Server.swift` calls `route` before it is declared: line 12 needs `self.route`.',
+      'Fixed `Server.swift`; the build passes and all 42 tests pass.'];
+    const checkImported = (T, how) => {
+      check(how + ': no "No messages yet"', !log(T).textContent.includes('No messages yet'));
+      eq(how + ': the operator\'s messages', texts(T, ':scope > .agent-user .agent-msg-body'), PROMPTS);
+      const folds = [...log(T).querySelectorAll(':scope > .agent-fold')];
+      eq(how + ': each turn is a finished run, folded', folds.map((f) => f.querySelector('.agent-fold-label').textContent),
+        ['Worked for 12s', 'Worked for 38s']);
+      check(how + ': folded shut', folds.every((f) => !f.open));
+      eq(how + ': each final reply outside its fold', texts(T, ':scope > .agent-assistant'), REPLIES);
+      check(how + ': nothing reads working', !log(T).querySelector('.agent-working') && !log(T).querySelector('.live'));
+      check(how + ': no approval card', !log(T).querySelector('.agent-request'));
+    };
+
+    const T = load();
+    replay(await openSDK(T), IMPORTED);
+    T.flushFrames();
+    checkImported(T, 'replayed');
+    const turns = [...T.agentView.turns.values()];
+    check('the view keeps that the turns were imported', turns.length === 2 && turns.every((t) => t.imported === true));
+
+    // A client that opens later gets crowd's snapshot: the same turns.
+    const T2 = load();
+    const items = new Map();
+    for (const e of IMPORTED) if (e.type === 'item.upserted') items.set(e.payload.item_id, e.payload);
+    const turnRows = IMPORTED.filter((e) => e.type === 'turn.completed').map((e) => ({
+      turn_id: e.payload.turn_id, status: e.payload.status, imported: true,
+      started_at: IMPORTED.find((s) => s.type === 'turn.started' && s.payload.turn_id === e.payload.turn_id).at,
+      ended_at: e.at, duration_ms: e.payload.duration_ms, usage: e.payload.usage,
+    }));
+    snapshot(await openSDK(T2), {
+      items: [...items.values()].map((item, i) => ({ item, ordinal: i + 1 })), turns: turnRows, open_requests: [],
+    });
+    T2.flushFrames();
+    checkImported(T2, 'from a snapshot');
+  }
+
+  // -------------------------------------------------------------------------
   console.log('\nUnknown item types:');
   {
     const T = load();

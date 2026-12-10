@@ -747,7 +747,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var options: [String: JSONValue] = [
             "cwd": .string(cwd), "claude": .string(tools.claudePath), "permission_mode": .string(mode),
         ]
-        if let resume = session.harnessConversationID, !resume.isEmpty { options["resume"] = .string(resume) }
+        if let resume = session.harnessConversationID, !resume.isEmpty {
+            options["resume"] = .string(resume)
+            // A conversation the store has nothing of (a session switched from
+            // the terminal, crow#1686): the runner reads its earlier turns
+            // back from the transcript, so the view starts with them. Never
+            // once the store has items: that would draw them twice.
+            if await !sink.hasItems(session: id) { options["import_history"] = .bool(true) }
+        }
         // The model and effort chosen for this session (crow#1631); unset,
         // the runner runs Claude Code's defaults, as the terminal launch does.
         if let model = session.agentModel, !model.isEmpty { options["model"] = .string(model) }
@@ -1099,7 +1106,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private func observe(_ slot: Slot, _ event: JSONValue) async {
         guard let e = event.objectValue else { return }
         let payload = e["payload"]?.objectValue ?? [:]
-        switch e["type"]?.stringValue ?? "" {
+        let type = e["type"]?.stringValue ?? ""
+        // An earlier turn read back from the transcript (crow#1686) ran before
+        // the switch: nothing runs, no queued message waits on it, and how it
+        // ended says nothing about the runner now.
+        if type.hasPrefix("turn."), payload["imported"]?.boolValue == true { return }
+        switch type {
         case "session.started":
             if let id = payload["conversation_id"]?.stringValue { await noteConversation(slot, id) }
             if let model = payload["model"]?.stringValue, !model.isEmpty { slot.model = model }

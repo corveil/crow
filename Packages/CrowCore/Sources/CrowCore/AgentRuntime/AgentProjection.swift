@@ -59,6 +59,8 @@ public struct AgentTurnProjection: Sendable, Equatable, Codable {
     public var costUSD: Double?
     /// The latest context-window reading taken in this turn.
     public var context: AgentRuntimeContextUsage?
+    /// `true` for an earlier turn read back from the transcript (CROW-1686).
+    public var imported: Bool?
     /// The order the session first saw the turn in, from 1.
     public var ordinal: Int64
     public var createdSessionSeq: Int64
@@ -68,7 +70,7 @@ public struct AgentTurnProjection: Sendable, Equatable, Codable {
         turnID: String, status: AgentRunStatus, userItemID: String? = nil,
         startedAt: String? = nil, endedAt: String? = nil, failure: AgentRuntimeFailure? = nil,
         usage: AgentRuntimeTurnUsage? = nil, durationMs: Int? = nil, costUSD: Double? = nil,
-        context: AgentRuntimeContextUsage? = nil, ordinal: Int64,
+        context: AgentRuntimeContextUsage? = nil, imported: Bool? = nil, ordinal: Int64,
         createdSessionSeq: Int64, updatedSessionSeq: Int64
     ) {
         self.turnID = turnID
@@ -81,6 +83,7 @@ public struct AgentTurnProjection: Sendable, Equatable, Codable {
         self.durationMs = durationMs
         self.costUSD = costUSD
         self.context = context
+        self.imported = imported
         self.ordinal = ordinal
         self.createdSessionSeq = createdSessionSeq
         self.updatedSessionSeq = updatedSessionSeq
@@ -97,6 +100,7 @@ public struct AgentTurnProjection: Sendable, Equatable, Codable {
         case durationMs = "duration_ms"
         case costUSD = "cost_usd"
         case context
+        case imported
         case ordinal
         case createdSessionSeq = "created_session_seq"
         case updatedSessionSeq = "updated_session_seq"
@@ -342,11 +346,16 @@ public enum AgentProjection {
     // MARK: - Turns
 
     private static func turnRow(
-        _ turnID: String, status: AgentRunStatus, seq: Int64, in state: inout AgentProjectionState
+        _ turnID: String, status: AgentRunStatus, imported: Bool, seq: Int64, in state: inout AgentProjectionState
     ) -> AgentTurnProjection {
         if let row = state.turns[turnID] { return row }
         state.turnCount += 1
-        state.latestTurnID = turnID
+        // An earlier turn read back from the transcript (CROW-1686) is
+        // history: it gets its row and its place, but never becomes the turn
+        // the status row follows. Until a live turn ends, a switched session
+        // reads as it did before the switch: no run status, no completion to
+        // flag, no last error.
+        if !imported { state.latestTurnID = turnID }
         state.changes.status = true
         return AgentTurnProjection(
             turnID: turnID, status: status, ordinal: state.turnCount,
@@ -356,15 +365,18 @@ public enum AgentProjection {
     private static func startTurn(
         _ started: AgentRuntimeTurnStarted, at: String, seq: Int64, in state: inout AgentProjectionState
     ) {
-        var turn = turnRow(started.turnID, status: started.status, seq: seq, in: &state)
+        var turn = turnRow(started.turnID, status: started.status, imported: started.imported == true, seq: seq, in: &state)
         turn.status = started.status
         turn.userItemID = started.userItemID ?? turn.userItemID
+        turn.imported = started.imported ?? turn.imported
         turn.startedAt = turn.startedAt ?? at
         turn.updatedSessionSeq = seq
         state.turns[started.turnID] = turn
         state.changes.turnIDs.insert(started.turnID)
 
-        guard !started.status.isTerminal else { return }
+        // A turn that started already over (an earlier turn read back from
+        // the transcript, CROW-1686) never made the session work.
+        guard !started.status.isTerminal, started.imported != true else { return }
         if state.status.activeTurnID == nil {
             // Idle to working: work began when the operator sent the
             // message that opened the turn.
@@ -377,13 +389,15 @@ public enum AgentProjection {
     private static func completeTurn(
         _ completed: AgentRuntimeTurnCompleted, at: String, seq: Int64, in state: inout AgentProjectionState
     ) {
-        var turn = turnRow(completed.turnID, status: completed.status, seq: seq, in: &state)
+        var turn = turnRow(
+            completed.turnID, status: completed.status, imported: completed.imported == true, seq: seq, in: &state)
         turn.status = completed.status
         turn.endedAt = at
         turn.failure = completed.failure
         turn.usage = completed.usage
         turn.durationMs = completed.durationMs
         turn.costUSD = completed.costUSD
+        turn.imported = completed.imported ?? turn.imported
         turn.updatedSessionSeq = seq
         state.turns[completed.turnID] = turn
         state.changes.turnIDs.insert(completed.turnID)
@@ -391,8 +405,9 @@ public enum AgentProjection {
         let wasActive = state.status.activeTurnID == completed.turnID
         if wasActive { state.status.activeTurnID = nil }
         // A late completion of an older turn changes that turn's row, not
-        // what the status row says about the latest one.
-        guard wasActive || completed.turnID == state.latestTurnID else { return }
+        // what the status row says about the latest one. Nor does an
+        // imported one (see `turnRow`).
+        guard completed.imported != true, wasActive || completed.turnID == state.latestTurnID else { return }
         state.status.latestTurnCompletedAt = at
         switch completed.status {
         case .completed:

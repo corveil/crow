@@ -30,6 +30,8 @@ import Testing
         "task-progress",
         // Results whose flags change what a row may claim (CROW-1628).
         "tool-result-flags",
+        // Earlier turns read back from a transcript (CROW-1686).
+        "imported-history",
     ]
 
     static var fixtureDirectory: URL {

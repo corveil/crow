@@ -11,7 +11,7 @@ import {
 } from './runtime-events.mjs';
 import { PROTOCOL_VERSION } from './bridge.mjs';
 import {
-  SDK_FIXTURES, createRunner, fakeClock, fixtureImage, goldenRunners, ofType, payloads, playFixture,
+  SDK_FIXTURES, TRANSCRIPT_FIXTURES, createRunner, fakeClock, fixtureImage, goldenRunners, ofType, payloads, playFixture,
   readContractFixture, readSdkFixture, schemaErrors, sdk, settle, startTurn, uuid, withoutTimes,
 } from './fixtures/harness.mjs';
 
@@ -27,8 +27,11 @@ const SCENARIOS = readdirSync(SDK_FIXTURES).filter((f) => f.endsWith('.ndjson') 
 const TEST_CAPS = { 'truncated-tool': { maxToolInputBytes: 512, maxToolOutputTextBytes: 256 } };
 
 test('every golden scenario of #1613 has an SDK input fixture', () => {
+  // A transcript's earlier turns have one in fixtures/transcripts/ instead (runtime-history.test.mjs).
+  const fromTranscripts = readdirSync(TRANSCRIPT_FIXTURES).filter((f) => f.endsWith('.jsonl')).map((f) => `${f.replace(/\.jsonl$/, '')}.json`);
   const goldens = readdirSync(new URL('../../CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/', import.meta.url))
     .filter((f) => f.endsWith('.json') && !['schema.json', 'capabilities-claude.json', 'status-row.json', 'unknown-event.json'].includes(f))
+    .filter((f) => !fromTranscripts.includes(f))
     .map((f) => f.replace(/\.json$/, '')).sort();
   assert.deepEqual(SCENARIOS, goldens);
 });

@@ -12,7 +12,9 @@
 //   crowd → runner
 //     hello      {protocol, crowd_version, ack_through}   first, on every connection
 //     start      {command_id, options:{cwd, claude, resume?, permission_mode?, model?, effort?,
-//                 setting_sources?, settings?, additional_directories?, chrome?}}
+//                 setting_sources?, settings?, additional_directories?, chrome?, import_history?}}
+//                (import_history with resume: the conversation's earlier turns, read
+//                from its transcript, go out as events before the result; crow#1686)
 //     message    {command_id (a UUID), content:[blocks] | text, mode: start|steer|queue,
 //                 attachments?: [{path, name}]}
 //     respond    {command_id, request_id, decision: accept|accept_for_session|decline|cancel,
@@ -44,7 +46,8 @@
 import {
   EFFORT_LEVELS, chromeEnabledByDefault, chromeExtraArgs, modelCatalog, stripInheritedSession,
 } from './bridge.mjs';
-import { CONTRACT_VERSION } from './runtime-events.mjs';
+import { CONTRACT_VERSION, oneLine } from './runtime-events.mjs';
+import { TRANSCRIPT_FORMAT_CODE, importHistory } from './runtime-history.mjs';
 
 /** The socket protocol's version. crowd refuses a runner outside the range it
  *  speaks (`AgentRuntimeSupervisor.runnerProtocols`); a Swift test keeps the
@@ -157,6 +160,9 @@ export function settingSourcesProblem(value) {
  * @param {Function} deps.killGroup   `(pid, signal) => bool`.
  * @param {Function} [deps.chromeDefault]  `() => bool`: Claude in Chrome when crowd
  *                                    doesn't say (`chromeEnabledByDefault(env)`).
+ * @param {Function} [deps.loadHistory]  `({sessionId, conversationId, cwd, env}) =>
+ *                                    {events, turnsShown, turnsTotal}`: a conversation's
+ *                                    earlier turns (runtime-history.mjs `importHistory`).
  * @param {Function} deps.cleanupFiles  `({keepJournal}) => void`: socket and record.
  * @param {Function} deps.closeServer
  * @param {Function} deps.exit
@@ -167,6 +173,7 @@ export function createRunner(deps) {
     createBridge, query, spawnClaude, createTracker = null, killGroup,
     env = process.env, pid = process.pid,
     chromeDefault = () => chromeEnabledByDefault(env),
+    loadHistory = importHistory,
     now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout,
     cleanupFiles = () => {}, closeServer = () => {}, exit = (code) => process.exit(code),
   } = deps;
@@ -420,6 +427,9 @@ export function createRunner(deps) {
       return fail('options.additional_directories must be a list of folders');
     }
     if (o.chrome != null && typeof o.chrome !== 'boolean') return fail('options.chrome must be true or false');
+    if (o.import_history != null && typeof o.import_history !== 'boolean') {
+      return fail('options.import_history must be true or false');
+    }
     // Claude in Chrome: crowd's choice when it makes one (a review is always
     // off), else what the operator's terminal `claude` does, the global
     // config's "Enabled by default".
@@ -443,9 +453,41 @@ export function createRunner(deps) {
     const sources = o.setting_sources == null ? '' : ', settings from ' + (o.setting_sources.join(' ') || 'nowhere');
     log(`started in ${o.cwd} (${queryOptions.permissionMode}${o.resume ? ', resuming ' + o.resume : ''}${sources}`
       + `${chrome ? ', Claude in Chrome on' : ''})`);
+    if (o.import_history === true && typeof o.resume === 'string' && o.resume) importEarlierTurns(o.cwd, o.resume);
     // The sources the query loads, so crowd can tell a runner that applies a
     // review's from an older one that would ignore them (crow#1635).
     return ok({ setting_sources: queryOptions.settingSources });
+  }
+
+  /**
+   * The conversation's earlier turns, which crowd's store doesn't hold yet (a
+   * session switched from the terminal, crow#1686): read from its transcript
+   * and sent ahead of anything live, as finished turns. They don't change the
+   * runner's turn state: nothing runs. A transcript that can't be read leaves
+   * a notice, and the session starts anyway. One in a format the import no
+   * longer reads gets its own code, `transcript_format`, so a Claude Code
+   * update that changed it shows up as that, not as a thinner timeline.
+   */
+  function importEarlierTurns(cwd, conversationId) {
+    let history;
+    try {
+      history = loadHistory({ sessionId, conversationId, cwd, env });
+    } catch (e) {
+      const why = oneLine(String((e && e.message) || e), 300);
+      log(`earlier turns not imported: ${why}`);
+      if (e && e.code === TRANSCRIPT_FORMAT_CODE) {
+        notice('warning', TRANSCRIPT_FORMAT_CODE,
+          "Claude Code's transcript of this conversation is in a format Crow doesn't read, so its earlier turns aren't shown here. A Claude Code update may have changed it.",
+          { error: why });
+      } else {
+        notice('warning', 'history_unavailable',
+          "The conversation's earlier turns couldn't be read from Claude Code's transcript, so they aren't shown here.",
+          { error: why });
+      }
+      return;
+    }
+    for (const event of history.events) publish(event);
+    log(`imported ${history.turnsShown} of ${history.turnsTotal} earlier turns (${history.events.length} events)`);
   }
 
   /**

@@ -68,6 +68,16 @@ actor StoreAgentRuntimeEventSink: AgentRuntimeEventSink {
         try? await store.lastEventID(runnerID: runnerID)
     }
 
+    func hasItems(session: UUID) async -> Bool {
+        if let batcher = batchers[session] { await batcher.flush() }
+        do {
+            return try await store.hasItems(session: session)
+        } catch {
+            log("agent event store: can't tell whether session \(session.uuidString) has items: \(error)")
+            return true
+        }
+    }
+
     /// Opens the store's file when it isn't open yet (crow#1677): crowd that
     /// started with the SDK runtime off opens it here, before the first
     /// runner starts.

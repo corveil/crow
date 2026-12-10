@@ -61,17 +61,23 @@ public struct AgentRuntimeTurnStarted: Sendable, Equatable, Codable {
     public var status: AgentRunStatus
     /// The `user_message` item that opened the turn.
     public var userItemID: String?
+    /// `true` for an earlier turn read back from the harness's transcript
+    /// (CROW-1686): it went before the session switched to the SDK runtime,
+    /// `status` is already its final one, and nothing runs. Absent otherwise.
+    public var imported: Bool?
 
-    public init(turnID: String, status: AgentRunStatus, userItemID: String? = nil) {
+    public init(turnID: String, status: AgentRunStatus, userItemID: String? = nil, imported: Bool? = nil) {
         self.turnID = turnID
         self.status = status
         self.userItemID = userItemID
+        self.imported = imported
     }
 
     private enum CodingKeys: String, CodingKey {
         case turnID = "turn_id"
         case status
         case userItemID = "user_item_id"
+        case imported
     }
 }
 
@@ -87,10 +93,13 @@ public struct AgentRuntimeTurnCompleted: Sendable, Equatable, Codable {
     public var durationMs: Int
     /// What the harness says the turn cost, when it says.
     public var costUSD: Double?
+    /// `true` for an earlier turn read back from the transcript (CROW-1686),
+    /// as on its `turn.started`. Absent otherwise.
+    public var imported: Bool?
 
     public init(
         turnID: String, status: AgentRunStatus, failure: AgentRuntimeFailure? = nil,
-        usage: AgentRuntimeTurnUsage, durationMs: Int, costUSD: Double? = nil
+        usage: AgentRuntimeTurnUsage, durationMs: Int, costUSD: Double? = nil, imported: Bool? = nil
     ) {
         self.turnID = turnID
         self.status = status
@@ -98,6 +107,7 @@ public struct AgentRuntimeTurnCompleted: Sendable, Equatable, Codable {
         self.usage = usage
         self.durationMs = durationMs
         self.costUSD = costUSD
+        self.imported = imported
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -107,6 +117,7 @@ public struct AgentRuntimeTurnCompleted: Sendable, Equatable, Codable {
         case usage
         case durationMs = "duration_ms"
         case costUSD = "cost_usd"
+        case imported
     }
 }
 

@@ -564,6 +564,18 @@ public actor AgentEventStore {
         try withDB { db in try readPendingRequests(db, session).map(\.request) }
     }
 
+    /// Whether the store holds any item of `session`, so its timeline has
+    /// something to draw. crowd asks before a runner's start: only a session
+    /// with none has its earlier turns read back from the transcript
+    /// (CROW-1686). Items are kept when old events are pruned.
+    public func hasItems(session: UUID) throws -> Bool {
+        try withDB { db in
+            try db.first(
+                "SELECT 1 FROM agent_items WHERE session_id = ? LIMIT 1",
+                [.text(session.uuidString)]) { _ in true } ?? false
+        }
+    }
+
     /// What restart recovery (crow#1625) needs about `session`, read in one
     /// transaction: the status row, the newest `turnLimit` turns (newest
     /// first), the pending requests, every request of the newest turn, and the

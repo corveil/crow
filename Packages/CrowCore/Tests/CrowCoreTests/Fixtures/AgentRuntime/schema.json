@@ -227,7 +227,11 @@
       "properties": {
         "turn_id": { "$ref": "#/$defs/turn_id" },
         "status": { "$ref": "#/$defs/run_status" },
-        "user_item_id": { "$ref": "#/$defs/item_id" }
+        "user_item_id": { "$ref": "#/$defs/item_id" },
+        "imported": {
+          "description": "An earlier turn read back from the transcript (crow#1686): it already carries its final status, and nothing runs.",
+          "const": true
+        }
       }
     },
     "turn_completed": {
@@ -240,7 +244,11 @@
         "failure": { "$ref": "#/$defs/failure" },
         "usage": { "$ref": "#/$defs/turn_usage" },
         "duration_ms": { "type": "integer", "minimum": 0 },
-        "cost_usd": { "type": "number", "minimum": 0 }
+        "cost_usd": { "type": "number", "minimum": 0 },
+        "imported": {
+          "description": "An earlier turn read back from the transcript (crow#1686).",
+          "const": true
+        }
       }
     },
     "turn_usage": {

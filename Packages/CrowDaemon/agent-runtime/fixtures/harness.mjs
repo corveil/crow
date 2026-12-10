@@ -10,6 +10,8 @@ import { createCanonicalBridge } from '../bridge.mjs';
 /** #1613's golden events and schema, read in place (never copied). */
 export const CONTRACT_FIXTURES = new URL('../../../CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/', import.meta.url);
 export const SDK_FIXTURES = new URL('./sdk/', import.meta.url);
+/** Claude Code transcripts whose earlier turns a golden scenario holds (crow#1686, runtime-history.mjs). */
+export const TRANSCRIPT_FIXTURES = new URL('./transcripts/', import.meta.url);
 
 export const SESSION_ID = '5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21';
 
