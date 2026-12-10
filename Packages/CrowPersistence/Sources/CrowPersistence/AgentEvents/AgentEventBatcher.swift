@@ -243,7 +243,8 @@ public actor AgentEventBatcher {
         case .turnStarted(let turn): "turn:\(turn.turnID)"
         case .turnCompleted(let turn): "turn:\(turn.turnID)"
         case .requestOpened(let request), .requestResolved(let request): "request:\(request.requestID)"
-        case .sessionStarted, .sessionEnded, .usageUpdated, .notice, .unknown: nil
+        // A task has no ordinal, so where it first appears changes nothing.
+        case .sessionStarted, .sessionEnded, .usageUpdated, .notice, .taskUpdated, .unknown: nil
         }
     }
 }

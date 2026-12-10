@@ -101,6 +101,8 @@ public struct AgentRuntimeEvent: Sendable, Equatable, Codable {
             body = .usageUpdated(try c.decode(AgentRuntimeUsageUpdate.self, forKey: .payload))
         case .notice:
             body = .notice(try c.decode(AgentRuntimeNotice.self, forKey: .payload))
+        case .taskUpdated:
+            body = .taskUpdated(try c.decode(AgentRuntimeTask.self, forKey: .payload))
         case .unknown(let raw):
             body = .unknown(type: raw, raw: try c.decode(AgentRuntimeJSON.self, forKey: .payload))
         }
@@ -126,6 +128,7 @@ public struct AgentRuntimeEvent: Sendable, Equatable, Codable {
         case .requestResolved(let p): try c.encode(p, forKey: .payload)
         case .usageUpdated(let p): try c.encode(p, forKey: .payload)
         case .notice(let p): try c.encode(p, forKey: .payload)
+        case .taskUpdated(let p): try c.encode(p, forKey: .payload)
         case .unknown(_, let raw): try c.encode(raw, forKey: .payload)
         }
     }
@@ -162,6 +165,10 @@ public enum AgentRuntimeEventBody: Sendable, Equatable {
     /// `notice`: something to tell the operator that is not part of the
     /// conversation.
     case notice(AgentRuntimeNotice)
+    /// `task.updated`: the whole current state of one task (a background
+    /// command, Monitor, subagent or workflow), each time it changes. The
+    /// latest snapshot for a `task_id` replaces every earlier one.
+    case taskUpdated(AgentRuntimeTask)
     /// An event type this build does not know, kept as it arrived so it can
     /// be stored and passed on unchanged.
     case unknown(type: String, raw: AgentRuntimeJSON)
@@ -179,6 +186,7 @@ public enum AgentRuntimeEventBody: Sendable, Equatable {
         case .requestResolved: .requestResolved
         case .usageUpdated: .usageUpdated
         case .notice: .notice
+        case .taskUpdated: .taskUpdated
         case .unknown(let type, _): .unknown(type)
         }
     }
@@ -196,11 +204,12 @@ public enum AgentRuntimeEventType: AgentRuntimeOpenEnum {
     case requestResolved
     case usageUpdated
     case notice
+    case taskUpdated
     case unknown(String)
 
     public static let knownCases: [AgentRuntimeEventType] = [
         .sessionStarted, .sessionEnded, .turnStarted, .turnCompleted, .itemUpserted,
-        .itemDelta, .requestOpened, .requestResolved, .usageUpdated, .notice,
+        .itemDelta, .requestOpened, .requestResolved, .usageUpdated, .notice, .taskUpdated,
     ]
 
     public var rawValue: String {
@@ -215,6 +224,7 @@ public enum AgentRuntimeEventType: AgentRuntimeOpenEnum {
         case .requestResolved: "request.resolved"
         case .usageUpdated: "usage.updated"
         case .notice: "notice"
+        case .taskUpdated: "task.updated"
         case .unknown(let raw): raw
         }
     }

@@ -6,6 +6,7 @@ import Darwin
 import CrowCore
 import CrowEngine
 import CrowIPC
+import CrowPersistence
 import Foundation
 import Testing
 
@@ -1222,6 +1223,10 @@ struct AgentRuntimeSupervisorTests {
         _ = try await supervisor.start(session: session.id)
         let stored = await sink.events(session: session.id)
         #expect(stored.prefix(2).map(\.eventID) == ["\(record.runnerID):1", "\(record.runnerID):2"])
+        // The runner wrote no session.ended: crowd's follows its events,
+        // before the next runner's (crow#1695).
+        #expect(stored.dropFirst(2).first?.runnerID == AgentRuntimeStoredEvent.crowdRunnerID)
+        #expect(stored.dropFirst(2).first?.event.objectValue?["type"]?.stringValue == "session.ended")
         #expect(f.world.read { $0.launches.count } == 1)
     }
 
@@ -1266,7 +1271,9 @@ struct AgentRuntimeSupervisorTests {
             at: f.directory.bundles.appendingPathComponent("0.0.1-old"), withIntermediateDirectories: true)
 
         await f.supervisor().bootstrap()
-        #expect(await f.stored(session.id).map(\.runnerSeq) == [2, 3])
+        // Then crowd's session.ended: nothing saw the runner go (crow#1695).
+        #expect(await f.stored(session.id).map(\.runnerSeq) == [2, 3, 0])
+        #expect(await f.storedTypes(session.id).last == "session.ended")
         #expect(!exists(f.directory.recordPath(session.id)))
         #expect(!exists(f.directory.journalPath(session.id)))
         #expect(f.directory.sessionsWith(ext: "sock").isEmpty)
@@ -1294,8 +1301,95 @@ struct AgentRuntimeSupervisorTests {
         ]
         try Data(lines.joined(separator: "\n").utf8).write(to: URL(fileURLWithPath: f.directory.journalPath(session.id)))
         await f.supervisor().bootstrap()
-        #expect(await f.stored(session.id).map(\.runnerSeq) == [1, 2, 3])
+        #expect(await f.stored(session.id).map(\.runnerSeq) == [1, 2, 3, 0])
         #expect(!exists(f.directory.journalPath(session.id)))
+    }
+
+    @Test("a runner that died while crowd was away ends with crowd's session.ended after its journal, unless it wrote its own")
+    func deadRunnerGetsSessionEnded() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        func journal(_ id: UUID, _ runnerID: String, _ types: [String]) throws {
+            let lines = types.enumerated().map { i, type in
+                #"{"runner_seq":\#(i + 1),"event_id":"\#(runnerID):\#(i + 1)","event":{"type":"\#(type)"}}"#
+            }
+            try Data(lines.joined(separator: "\n").utf8).write(to: URL(fileURLWithPath: f.directory.journalPath(id)))
+        }
+        // Killed while its task ran: its journal just stops.
+        let killed = f.sessions.add()
+        let a = try f.record(killed.id, pid: 99_991, startTime: 5)
+        try journal(killed.id, a.runnerID, ["task.updated"])
+        // Stopped on its own: its last event is its own session.ended.
+        let stopped = f.sessions.add()
+        let b = try f.record(stopped.id, pid: 99_992, startTime: 5)
+        try journal(stopped.id, b.runnerID, ["turn.completed", "session.ended"])
+        // Killed with everything acked: no journal at all.
+        let quiet = f.sessions.add()
+        _ = try f.record(quiet.id, pid: 99_993, startTime: 5)
+        // A journal an earlier drain couldn't store, its record gone.
+        let orphan = f.sessions.add()
+        try journal(orphan.id, AgentRunnerRecord.newRunnerID(), ["item.upserted"])
+
+        await f.supervisor().bootstrap()
+        #expect(await f.storedTypes(killed.id) == ["task.updated", "session.ended"])
+        let ended = try #require(await f.stored(killed.id).last)
+        #expect(ended.runnerID == AgentRuntimeStoredEvent.crowdRunnerID)
+        #expect(ended.event.objectValue?["payload"]?.objectValue?["reason"]?.stringValue == "crashed")
+        #expect(await f.storedTypes(stopped.id) == ["turn.completed", "session.ended"])
+        #expect(await f.stored(stopped.id).allSatisfy { $0.runnerID == b.runnerID }, "no second one")
+        #expect(await f.storedTypes(quiet.id) == ["session.ended"])
+        #expect(await f.storedTypes(orphan.id) == ["item.upserted", "session.ended"])
+        #expect(await f.stored(orphan.id).last?.runnerID == AgentRuntimeStoredEvent.crowdRunnerID)
+        #expect(f.world.read { $0.signals.isEmpty })
+    }
+
+    @Test("what a runner ran while crowd was away ends with it in the store: its tasks and the calls that launched them")
+    func deadRunnerTasksEndInTheStore() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let store = try AgentEventStore.inMemory()
+        let session = f.sessions.add()
+        let record = try f.record(session.id, pid: 99_994, startTime: 5)
+        // A turn launched a background command and a Monitor, then ended;
+        // both ran on when the runner was killed with crowd down.
+        let at = "2026-12-08T19:00:00.000Z"
+        func call(_ id: String, _ tool: String) -> AgentRuntimeEventBody {
+            .itemUpserted(AgentRuntimeItem(
+                itemID: id, turnID: "turn:1", kind: .toolCall, status: .running, startedAt: at,
+                toolName: tool, toolKind: .command))
+        }
+        func task(_ id: String, _ kind: AgentTaskKind, _ item: String) -> AgentRuntimeEventBody {
+            .taskUpdated(AgentRuntimeTask(
+                taskID: id, kind: kind, status: .running, description: id, itemID: item,
+                startedAt: at, isBackgrounded: true))
+        }
+        let bodies: [AgentRuntimeEventBody] = [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:1", status: .running)),
+            call("item:claude:toolu_bg1", "Bash"),
+            task("bg1", .shell, "item:claude:toolu_bg1"),
+            call("item:claude:toolu_mon1", "Monitor"),
+            task("mon1", .monitor, "item:claude:toolu_mon1"),
+            .turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:1", status: .completed,
+                usage: AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1), durationMs: 10)),
+        ]
+        var lines: [String] = []
+        for (i, body) in bodies.enumerated() {
+            let event = String(decoding: try JSONEncoder().encode(
+                AgentRuntimeEvent(sessionID: session.id, at: at, body: body)), as: UTF8.self)
+            lines.append(#"{"runner_seq":\#(i + 1),"event_id":"\#(record.runnerID):\#(i + 1)","event":\#(event)}"#)
+        }
+        try Data(lines.joined(separator: "\n").utf8).write(to: URL(fileURLWithPath: f.directory.journalPath(session.id)))
+
+        await f.supervisor(sink: StoreAgentRuntimeEventSink(store: store, publish: { _, _ in })).bootstrap()
+        #expect(try await store.tasks(session: session.id).isEmpty, "nothing still running")
+        let tasks = try await store.tasks(session: session.id, includeEnded: true)
+        #expect(tasks.map(\.taskID) == ["bg1", "mon1"])
+        #expect(tasks.map(\.status) == [.interrupted, .interrupted])
+        let items = try await store.snapshot(session: session.id).items
+        #expect(items.map(\.item.itemID) == ["item:claude:toolu_bg1", "item:claude:toolu_mon1"])
+        #expect(items.map(\.item.status) == [.interrupted, .interrupted])
+        await store.close()
     }
 
     @Test("a live pid with another start time is a reused pid: never signalled, never connected")

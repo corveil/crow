@@ -345,6 +345,12 @@ test('only the newest snapshot of a streaming item is kept', () => {
   up(5, 'item:claude:a#0', 'Hello');
   assert.deepEqual(j.after(0).map((e) => e.runner_seq), [3, 5]);
   assert.deepEqual(streamKey({ type: 'notice', payload: {} }), { tag: null, drops: null });
+  // A task is a whole snapshot too, keyed apart from the item that launched it.
+  const task = (seq, status) => j.append({ runner_seq: seq, event_id: `R:${seq}`,
+    event: { v: 1, type: 'task.updated', payload: { task_id: 'b1', item_id: 'item:claude:a#0', status } } });
+  task(6, 'running');
+  task(7, 'completed');
+  assert.deepEqual(j.after(0).map((e) => e.runner_seq), [3, 5, 7]);
 });
 
 test('the journal reports when unacked events reach the cap', () => {

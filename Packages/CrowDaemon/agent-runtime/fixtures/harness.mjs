@@ -236,7 +236,7 @@ export async function playFixture(steps, { limits, clock = fakeClock() } = {}) {
   return runners;
 }
 
-const PAYLOAD_TIMES = ['started_at', 'completed_at', 'created_at', 'resolved_at'];
+const PAYLOAD_TIMES = ['started_at', 'completed_at', 'created_at', 'resolved_at', 'ended_at'];
 
 /** An event without its timestamps: what a golden comparison looks at. */
 export function withoutTimes(event) {

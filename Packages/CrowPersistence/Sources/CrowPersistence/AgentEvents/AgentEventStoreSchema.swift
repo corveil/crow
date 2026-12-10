@@ -146,6 +146,26 @@ enum AgentEventStoreSchema {
             """,
             "CREATE INDEX agent_runner_cursors_session ON agent_runner_cursors(session_id)",
         ],
+        // 2: tasks (crow#1695), each the latest `task.updated` snapshot. A
+        // task outlives the turn that launched it, so it is its own row.
+        [
+            """
+            CREATE TABLE agent_tasks (
+                session_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                status TEXT NOT NULL,
+                item_id TEXT,
+                started_at TEXT NOT NULL,
+                ended_at TEXT,
+                created_session_seq INTEGER NOT NULL,
+                updated_session_seq INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (session_id, task_id)
+            )
+            """,
+            "CREATE INDEX agent_tasks_status ON agent_tasks(session_id, status)",
+        ],
     ]
 
     /// Sets the connection's pragmas, then runs the migrations it lacks.

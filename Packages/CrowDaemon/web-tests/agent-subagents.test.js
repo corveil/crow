@@ -70,7 +70,8 @@ const CHILD_TEXT_ID = 'item:claude:msg_01ChildText1#0';
 const TURN = 'turn:claude:0a1b2c3d-4444-4a6b-8c7d-000000000005';
 const TITLE = 'Find SessionHookState readers';
 // The scenario's events up to and including runner_seq `n`, as the store
-// hands them on (session_seq = runner_seq here).
+// hands them on (session_seq = runner_seq here). Its `task.updated` events
+// (crow#1695, at 5, 11 and 13) go through too: the view draws no tasks yet.
 const upTo = (n) => SCENARIO.filter((e) => e.runner_seq <= n).map((e) => Object.assign({}, e, { session_seq: e.runner_seq }));
 const at = (seq) => SCENARIO.find((e) => e.runner_seq === seq);
 
@@ -266,7 +267,7 @@ function scrollBox(node, height) {
   {
     const T = load();
     const stream = await openSDK(T);
-    replay(stream, upTo(9));
+    replay(stream, upTo(10));
     T.flushFrames();
     const rows = log(T).querySelectorAll('.agent-subagent');
     eq('one subagent row', rows.length, 1);
@@ -312,7 +313,7 @@ function scrollBox(node, height) {
     check('the row keeps its node', log(T).querySelector('.agent-subagent') === row);
 
     // It settles live: Completed, its result, a fixed time.
-    live(stream, Object.assign({}, at(10), { session_seq: 10 }));
+    for (const n of [11, 12]) live(stream, Object.assign({}, at(n), { session_seq: n }));
     T.flushFrames();
     const done = log(T).querySelector('.agent-subagent');
     eq('it moves to Completed without a reload', done.querySelector('.agent-subagent-label').textContent, 'Completed');
@@ -326,7 +327,7 @@ function scrollBox(node, height) {
     eq('a tick leaves it alone', time.textContent, '3s');
 
     // The turn ends: the row folds with the run's work, the reply outside.
-    for (const n of [11, 12, 13]) live(stream, Object.assign({}, at(n), { session_seq: n }));
+    for (const n of [13, 14, 15, 16]) live(stream, Object.assign({}, at(n), { session_seq: n }));
     T.flushFrames();
     const fold = log(T).querySelector('.agent-fold');
     check('a finished run folds', !!fold && fold.querySelector('.agent-fold-label').textContent === 'Worked for 21s');
@@ -389,7 +390,7 @@ function scrollBox(node, height) {
     const T = load();
     vm.runInContext(fs.readFileSync(path.join(WEB, 'markdown-it.min.js'), 'utf8'), T.ctx);
     const stream = await openSDK(T);
-    replay(stream, upTo(9));
+    replay(stream, upTo(10));
     T.flushFrames();
     const lg = log(T);
     scrollBox(lg, 1000);
@@ -422,7 +423,7 @@ function scrollBox(node, height) {
     eq('Back names where it goes', back.getAttribute('aria-label'), 'Back to sdk-one');
 
     // It streams live, and settles, in its thread.
-    live(stream, Object.assign({}, at(10), { session_seq: 10 }));
+    for (const n of [11, 12]) live(stream, Object.assign({}, at(n), { session_seq: n }));
     T.flushFrames();
     eq('the bar follows: Completed', bar.querySelector('.agent-thread-state .agent-subagent-label').textContent, 'Completed');
     check('the finished thread folds its work', !!lg.querySelector('.agent-fold'));
@@ -445,15 +446,15 @@ function scrollBox(node, height) {
   {
     const T = load();
     const stream = await openSDK(T);
-    replay(stream, upTo(5));
+    replay(stream, upTo(6));
     T.flushFrames();
     log(T).querySelector('.agent-subagent').click();
     T.H.sync();
     eq('the child call shows running', rowFor(T, GREP_ID).classList.contains('live'), true);
-    for (const n of [6, 7]) live(stream, Object.assign({}, at(n), { session_seq: n }));
+    for (const n of [7, 8]) live(stream, Object.assign({}, at(n), { session_seq: n }));
     T.flushFrames();
     eq('a streamed reply appears', log(T).querySelector('.agent-assistant').textContent.trim(), 'Two files read it: AppState.swift defines it,');
-    live(stream, Object.assign({}, at(8), { session_seq: 8 }));
+    live(stream, Object.assign({}, at(9), { session_seq: 9 }));
     T.flushFrames();
     check('and grows', log(T).querySelector('.agent-assistant').textContent.includes('applies transitions.'));
     // Main-thread items arriving meanwhile stay out of the thread.
@@ -512,7 +513,7 @@ function scrollBox(node, height) {
     T.flushFrames();
     const bar = T.doc.getElementById('agent-thread-bar');
     check('the bar can already go back to the session', !bar.hidden && !!bar.querySelector('.agent-thread-back'));
-    replay(T.stream(), upTo(9));
+    replay(T.stream(), upTo(10));
     T.flushFrames();
     check('once synced, the thread shows', !!rowFor(T, GREP_ID));
     eq('the breadcrumb names the subagent', bar.querySelector('.agent-thread-title').textContent, TITLE);
@@ -525,7 +526,7 @@ function scrollBox(node, height) {
     T2.H.sync();
     let threw = null;
     try {
-      replay(T2.stream(), upTo(9));
+      replay(T2.stream(), upTo(10));
       T2.flushFrames();
       T2.H.sync();
     } catch (e) { threw = e; }
@@ -548,7 +549,7 @@ function scrollBox(node, height) {
     const status = (T) => T.doc.getElementById('agent-status').textContent;
     const T = load();
     const stream = await openSDK(T);
-    replay(stream, upTo(9));
+    replay(stream, upTo(10));
     const s = T.sessions.find((x) => x.id === SDK.id);
     Object.assign(s, { running_subagents: 1, doing_now: 'Running 1 subagent', working_since: at(3).at });
     T.flushFrames();
@@ -813,7 +814,7 @@ function scrollBox(node, height) {
     const T = load();
     const stream = await openSDK(T);
     const editId = 'item:claude:toolu_01ChildEdit1';
-    replay(stream, upTo(9).concat([
+    replay(stream, upTo(10).concat([
       upsert({ item_id: 'item:claude:main#todo_list', turn_id: TURN, kind: 'todo_list', status: 'running',
         todos: [{ content: 'Find the readers', status: 'in_progress', active_form: 'Finding the readers' },
           { content: 'Report', status: 'pending' }] }),
@@ -856,7 +857,7 @@ function scrollBox(node, height) {
   {
     const T = load();
     const stream = await openSDK(T);
-    replay(stream, upTo(9));
+    replay(stream, upTo(10));
     T.flushFrames();
     log(T).querySelector('.agent-subagent').click();
     T.H.sync();

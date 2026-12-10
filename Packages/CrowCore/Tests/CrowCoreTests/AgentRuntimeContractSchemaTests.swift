@@ -150,11 +150,21 @@ extension AgentRuntimeContractTests {
             ("session_ended", try Self.encoded(AgentRuntimeSessionEnded(reason: .crashed, exitCode: 1))),
             ("turn_started", try Self.encoded(AgentRuntimeTurnStarted(
                 turnID: turn, status: .running, userItemID: "item:claude:6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
-                imported: true
+                imported: true,
+                cause: AgentRuntimeTurnCause(kind: .taskNotification, taskID: "bnteuyrlu")
             ))),
+            ("turn_cause", try Self.encoded(AgentRuntimeTurnCause(kind: .taskNotification, taskID: "bnteuyrlu"))),
+            ("task", try Self.encoded(AgentRuntimeTask(
+                taskID: "bnteuyrlu", runID: "0mxhtypak-970d1dd0", kind: .shell, status: .completed,
+                description: "Run the parity gates", itemID: item, parentTaskID: "a7d6c3dd1a28e6929",
+                startedAt: at, endedAt: at, summary: "Background command \"Run the parity gates\" completed (exit code 0)",
+                usage: AgentRuntimeTaskUsage(totalTokens: 10, toolUses: 1, durationMs: 5), lastToolName: "Bash",
+                isBackgrounded: true, ambient: true
+            ))),
+            ("task_usage", try Self.encoded(AgentRuntimeTaskUsage(totalTokens: 10, toolUses: 1, durationMs: 5))),
             ("turn_completed", try Self.encoded(AgentRuntimeTurnCompleted(
                 turnID: turn, status: .failed, failure: failure, usage: usage, durationMs: 5, costUSD: 0.01,
-                imported: true
+                imported: true, cause: AgentRuntimeTurnCause(kind: .taskNotification)
             ))),
             ("turn_usage", try Self.encoded(usage)),
             ("failure", try Self.encoded(failure)),

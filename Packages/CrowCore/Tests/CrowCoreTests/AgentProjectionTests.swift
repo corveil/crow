@@ -202,18 +202,18 @@ import Testing
     }
 
     @Test func subagentCountsWhileItsTaskRuns() throws {
-        let launched = try Self.replay("subagent", first: 5)
+        let launched = try Self.replay("subagent", first: 6)
         #expect(launched.status.runningSubagents == 1)
         #expect(launched.status.doingNow == "Running 1 subagent")
         let child = try #require(launched.items["item:claude:toolu_01ChildGrep1"])
         #expect(child.threadID == "item:claude:toolu_01TaskLaunch1")
         #expect(child.item.parentItemID == "item:claude:toolu_01TaskLaunch1")
 
-        let childText = try Self.replay("subagent", first: 8).items["item:claude:msg_01ChildText1#0"]
+        let childText = try Self.replay("subagent", first: 9).items["item:claude:msg_01ChildText1#0"]
         #expect(childText?.threadID == "item:claude:toolu_01TaskLaunch1")
         #expect(childText?.item.text == "Two files read it: AppState.swift defines it, EngineHookRPCHandlers.swift applies transitions.")
 
-        let done = try Self.replay("subagent", first: 10)
+        let done = try Self.replay("subagent", first: 12)
         #expect(done.status.runningSubagents == 0)
         #expect(done.status.doingNow == "Working")
         #expect(try Self.replay("subagent").status.runningSubagents == 0)
@@ -445,10 +445,143 @@ import Testing
             Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:t", status: .running, userItemID: "item:user"))),
             Self.event(.itemDelta(AgentRuntimeItemDelta(itemID: "item:d", turnID: "turn:d", stream: .text, text: "x"))),
             Self.event(Self.request("r", kind: .command, createdAt: "x", turn: "turn:r")),
+            Self.event(.taskUpdated(Self.task("k1", startedAt: "2026-12-08T20:00:00.000Z"))),
         ], status: status, latestTurnID: "turn:latest")
-        #expect(rows.itemIDs == ["item:user", "item:d"])
+        #expect(rows.itemIDs == ["item:user", "item:d", "item:claude:toolu_k1"])
         #expect(rows.turnIDs == ["turn:active", "turn:latest", "turn:t", "turn:d", "turn:r"])
         #expect(rows.requestIDs == ["r"])
+        #expect(rows.taskIDs == ["k1"])
+    }
+
+    // MARK: - Tasks (crow#1695)
+
+    static func task(
+        _ id: String, kind: AgentTaskKind = .shell, status: AgentTaskStatus = .running, startedAt: String,
+        endedAt: String? = nil, summary: String? = nil, ambient: Bool? = nil
+    ) -> AgentRuntimeTask {
+        AgentRuntimeTask(
+            taskID: id, kind: kind, status: status, description: "Task \(id)", itemID: "item:claude:toolu_\(id)",
+            startedAt: startedAt, endedAt: endedAt, summary: summary, isBackgrounded: true, ambient: ambient)
+    }
+
+    @Test func backgroundTasksProjectApartFromTurns() throws {
+        let state = try Self.replay("background-tasks")
+        let tasks = state.tasks.mapValues(\.task)
+        #expect(tasks.count == 4)
+        #expect(tasks["bnteuyrlu"]?.kind == .shell)
+        #expect(tasks["bqx595gla"]?.kind == .monitor)
+        #expect(tasks["a7d6c3dd1a28e6929"]?.kind == .subagent)
+        #expect(tasks["w0live"]?.ambient == true)
+        #expect(tasks["bqx595gla"]?.status == .stopped)
+        #expect(tasks["bnteuyrlu"]?.status == .completed)
+        #expect(tasks["bnteuyrlu"]?.summary?.contains("exit code 0") == true)
+        #expect(tasks["a7d6c3dd1a28e6929"]?.usage == AgentRuntimeTaskUsage(totalTokens: 38000, toolUses: 3, durationMs: 30100))
+        #expect(state.liveTasks.isEmpty)
+        // The background command's call ran until its task ended, then took its summary.
+        let call = try #require(state.items["item:claude:toolu_01BgParity1"]?.item)
+        #expect(call.status == .completed)
+        #expect(call.outputText == tasks["bnteuyrlu"]?.summary)
+        // The turns Claude started to read a notification say so; the operator's says nothing.
+        let causes = state.turns.values.sorted { $0.ordinal < $1.ordinal }.map { $0.cause?.taskID }
+        #expect(causes == [nil, "a7d6c3dd1a28e6929", "bnteuyrlu"])
+        // The result's word, on turn.completed, wins over the guess made when the turn started.
+        var confirmed = AgentProjectionState(sessionID: Self.session)
+        AgentProjection.apply([
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:w", status: .running))),
+            Self.event(.turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:w", status: .completed, usage: AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1),
+                durationMs: 1, cause: AgentRuntimeTurnCause(kind: .taskNotification)))),
+        ], to: &confirmed)
+        #expect(confirmed.turns["turn:w"]?.cause == AgentRuntimeTurnCause(kind: .taskNotification))
+        // A result that names something else replaces an inferred wake; one
+        // that names nothing (no origin) leaves it.
+        let usage = AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1)
+        let inferred = AgentRuntimeTurnCause(kind: .taskNotification, taskID: "b1")
+        var corrected = AgentProjectionState(sessionID: Self.session)
+        AgentProjection.apply([
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:x", status: .running, cause: inferred))),
+            Self.event(.turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:x", status: .completed, usage: usage, durationMs: 1,
+                cause: AgentRuntimeTurnCause(kind: .other)))),
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:y", status: .running, cause: inferred))),
+            Self.event(.turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:y", status: .completed, usage: usage, durationMs: 1))),
+        ], to: &corrected)
+        #expect(corrected.turns["turn:x"]?.cause == AgentRuntimeTurnCause(kind: .other))
+        #expect(corrected.turns["turn:y"]?.cause == inferred)
+
+        // Midway, after the launching turn closed: three running, one ambient, none in a turn.
+        let midway = try Self.replay("background-tasks", first: 16)
+        #expect(midway.turns.values.allSatisfy { $0.status != .running })
+        #expect(midway.liveTasks.map(\.taskID) == ["bnteuyrlu", "bqx595gla", "a7d6c3dd1a28e6929", "w0live"])
+        #expect(midway.liveTasks.filter(\.isActivity).count == 3)
+        #expect(midway.items["item:claude:toolu_01BgParity1"]?.item.status == .running)
+    }
+
+    @Test func aTaskKeepsItsLatestSnapshotAndEndsWithItsRunner() {
+        var state = AgentProjectionState(sessionID: Self.session)
+        var first = Self.event(.taskUpdated(Self.task("b", startedAt: "2026-12-08T20:00:02.000Z")))
+        first.sessionSeq = 5
+        AgentProjection.apply([
+            first,
+            Self.event(.taskUpdated(Self.task("a", kind: .subagent, startedAt: "2026-12-08T20:00:01.000Z"))),
+            Self.event(.taskUpdated(Self.task("w", kind: .monitor, startedAt: "2026-12-08T20:00:00.000Z", ambient: true))),
+        ], to: &state)
+        #expect(state.changes.taskIDs == ["a", "b", "w"])
+        #expect(state.liveTasks.map(\.taskID) == ["w", "a", "b"])
+        #expect(state.tasks["b"]?.createdSessionSeq == 5)
+
+        AgentProjection.apply(Self.event(.taskUpdated(Self.task(
+            "b", status: .completed, startedAt: "2026-12-08T20:00:02.000Z",
+            endedAt: "2026-12-08T20:00:09.000Z", summary: "done"))), to: &state)
+        #expect(state.tasks["b"]?.task.summary == "done")
+        #expect(state.tasks["b"]?.createdSessionSeq == 5)
+        #expect(state.tasks["b"]?.updatedSessionSeq == state.highWater)
+        #expect(state.liveTasks.map(\.taskID) == ["w", "a"])
+
+        // The calls that launched them: a's and w's run on past their turn, b's took its end.
+        func call(_ id: String, _ status: AgentItemStatus, completedAt: String? = nil) -> AgentRuntimeEvent {
+            Self.event(.itemUpserted(AgentRuntimeItem(
+                itemID: "item:claude:toolu_\(id)", turnID: "turn:t1", kind: .toolCall, status: status,
+                startedAt: "2026-12-08T20:00:00.000Z", completedAt: completedAt, toolName: "Bash", toolKind: .command)))
+        }
+        AgentProjection.apply([
+            call("a", .running), call("w", .running), call("b", .completed, completedAt: "2026-12-08T20:00:09.000Z"),
+        ], to: &state)
+        state.changes = AgentProjectionChanges()
+
+        // The runner died: what it ran died with it, and so did the calls still waiting on it.
+        AgentProjection.apply(Self.event(
+            .sessionEnded(AgentRuntimeSessionEnded(reason: .crashed, exitCode: 1)), at: "2026-12-08T20:01:00.000Z"), to: &state)
+        #expect(state.liveTasks.isEmpty)
+        #expect(state.tasks["a"]?.task.status == .interrupted)
+        #expect(state.tasks["a"]?.task.endedAt == "2026-12-08T20:01:00.000Z")
+        #expect(state.tasks["b"]?.task.status == .completed)
+        #expect(state.tasks["b"]?.task.endedAt == "2026-12-08T20:00:09.000Z")
+        for id in ["a", "w"] {
+            let item = state.items["item:claude:toolu_\(id)"]?.item
+            #expect(item?.status == .interrupted, "\(id)")
+            #expect(item?.completedAt == "2026-12-08T20:01:00.000Z", "\(id)")
+        }
+        #expect(state.items["item:claude:toolu_b"]?.item.status == .completed)
+        #expect(state.items["item:claude:toolu_b"]?.item.completedAt == "2026-12-08T20:00:09.000Z")
+        #expect(state.changes.itemIDs == ["item:claude:toolu_a", "item:claude:toolu_w"])
+    }
+
+    @Test func aTaskDecodesUnknownKindsAndStatusesAndOmitsWhatItLacks() throws {
+        let json = #"{"task_id":"k","kind":"teammate","status":"paused","description":"d","started_at":"2026-12-08T20:00:00.000Z","is_backgrounded":false}"#
+        let task = try JSONDecoder().decode(AgentRuntimeTask.self, from: Data(json.utf8))
+        #expect(task.kind == .unknown("teammate"))
+        #expect(task.status == .unknown("paused"))
+        #expect(!task.status.isLive)
+        #expect(!task.isActivity)
+        let encoded = try #require(String(data: try JSONEncoder().encode(task), encoding: .utf8))
+        for key in ["run_id", "item_id", "ended_at", "summary", "usage", "ambient"] {
+            #expect(!encoded.contains(key))
+        }
+        let cause = try JSONDecoder().decode(AgentRuntimeTurnStarted.self, from: Data(
+            #"{"turn_id":"turn:w","status":"running","cause":{"kind":"cron","task_id":"k"}}"#.utf8)).cause
+        #expect(cause == AgentRuntimeTurnCause(kind: .unknown("cron"), taskID: "k"))
     }
 
     @Test(arguments: [

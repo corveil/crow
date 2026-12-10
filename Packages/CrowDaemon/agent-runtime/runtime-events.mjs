@@ -3,7 +3,8 @@
 //
 // `createRuntimeTranslator` keeps the state one runner needs to turn the
 // SDK's frames into typed events: the open turn, item snapshots with derived
-// ids, streaming text, subagent threads, task lists, usage and rate limits.
+// ids, streaming text, subagent threads, task lists, background tasks, usage
+// and rate limits.
 // It emits whole envelopes (`v`, `session_id`, `runner_seq`, `at`, `type`,
 // `payload`) and nothing past this file knows an SDK message type.
 //
@@ -42,6 +43,18 @@ export const STALL_MS = 10 * 60 * 1000;
 /** Subagent frames that arrive before their task is registered wait here. */
 export const MAX_BUFFERED_PARENTS = 64;
 export const MAX_BUFFERED_FRAMES = 256;
+/**
+ * A task that leaves the SDK's live set (`background_tasks_changed`), or
+ * that `task_updated` says ended, waits this long for its `task_notification`
+ * to say how it ended. The level can arrive before the notification.
+ */
+export const TASK_END_GRACE_MS = 5000;
+/** A turn Claude starts within this long of a task's end, with no turn open between, is that task's wake. */
+export const WAKE_WINDOW_MS = 60 * 1000;
+/** Ended tasks kept so a late frame finds them, oldest dropped first. */
+export const MAX_ENDED_TASKS = 256;
+/** Most bytes of a task's `summary`. */
+export const MAX_TASK_SUMMARY_BYTES = 4096;
 
 /**
  * `AgentRuntimeCapabilities.claude`: every flag on except plan mode and
@@ -386,13 +399,110 @@ const SECRET_PATTERNS = [
   /(x-api-key|api[_-]?key|authorization|token)(["']?\s*[:=]\s*["']?)[^\s"',}]+/gi,
 ];
 
-/** One readable line, with credentials and tokens removed, at most `max` characters. */
-export function oneLine(text, max = 4096) {
-  let s = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+/** `text` with credentials and tokens removed, its whitespace kept. */
+export function redactSecrets(text) {
+  let s = String(text == null ? '' : text);
   for (const re of SECRET_PATTERNS) {
     s = s.replace(re, (m, a, b) => (b !== undefined && typeof a === 'string' && /[:=]/.test(b) ? a + b + '[redacted]' : '[redacted]'));
   }
+  return s;
+}
+
+/** One readable line, with credentials and tokens removed, at most `max` characters. */
+export function oneLine(text, max = 4096) {
+  const s = redactSecrets(String(text == null ? '' : text).replace(/\s+/g, ' ').trim());
   return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+// --- Tasks (crow#1695) ---
+
+// Claude Code's task types. A Monitor that runs a command is a `local_bash`
+// task: only its tool call (`Monitor`) tells it from a command.
+const TASK_TYPE_KINDS = new Map([
+  ['local_bash', 'shell'],
+  ['monitor_mcp', 'monitor'], ['monitor_ws', 'monitor'],
+  ['local_agent', 'subagent'], ['remote_agent', 'subagent'], ['in_process_teammate', 'subagent'],
+  ['local_workflow', 'workflow'],
+]);
+
+/** What a task runs (`AgentTaskKind`), from Claude Code's task type and the tool that launched it. */
+export function taskKind(taskType, toolName) {
+  if (toolName === 'Monitor') return 'monitor';
+  if (typeof taskType === 'string' && TASK_TYPE_KINDS.has(taskType)) return TASK_TYPE_KINDS.get(taskType);
+  // Claude Code before task types: the launching tool says.
+  if (taskType === undefined) {
+    if (TASK_TOOLS.has(toolName)) return 'subagent';
+    if (toolKind(toolName) === 'command') return 'shell';
+  }
+  return 'other';
+}
+
+const COMMAND_WRAPPERS = new Set(['sudo', 'env', 'time', 'nohup', 'exec', 'command']);
+
+/**
+ * The program a shell command runs, by its base name, never its arguments:
+ * `swift` for `cd Packages/CrowCore && FOO=1 /usr/bin/swift test`. The same
+ * rule as `AgentProjection.programName`.
+ */
+export function commandProgram(command) {
+  for (const segment of String(command == null ? '' : command).split('&&')) {
+    let program = null;
+    for (const word of segment.split(/[ \t\n]+/).filter(Boolean)) {
+      if (word.includes('=') && !word.startsWith('=')) continue; // FOO=bar
+      if (COMMAND_WRAPPERS.has(word) || word.startsWith('-')) continue;
+      program = word;
+      break;
+    }
+    if (!program) continue;
+    const trimmed = program.replace(/^["'()]+|["'()]+$/g, '');
+    const base = trimmed.split('/').filter(Boolean).pop() || trimmed;
+    if (!base || base === 'cd') continue;
+    return base;
+  }
+  return null;
+}
+
+// Claude Code cuts a long description to 1,000 characters and marks the cut.
+const CLIP_MARKER = /… \[\+\d+ chars\]$/;
+
+/** Whether a task's description is (the start of) the command it runs: Claude Code's stand-in when the call gave none. */
+function isCommandLine(description, command) {
+  if (typeof command !== 'string' || !command.trim()) return false;
+  const d = String(description || '').trim();
+  if (!d) return true;
+  if (d === command.trim()) return true;
+  const clipped = d.replace(CLIP_MARKER, '');
+  return clipped !== d && clipped.length > 0 && command.trim().startsWith(clipped);
+}
+
+function nonNegative(n) {
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.floor(n) : undefined;
+}
+
+/** A task's `usage` in the contract's shape, or undefined when it says nothing. */
+function taskUsage(usage, durationMs) {
+  const out = {};
+  if (usage && typeof usage === 'object') {
+    for (const key of ['total_tokens', 'tool_uses', 'duration_ms']) {
+      const n = nonNegative(usage[key]);
+      if (n !== undefined) out[key] = n;
+    }
+  }
+  if (out.duration_ms === undefined && nonNegative(durationMs) !== undefined) out.duration_ms = nonNegative(durationMs);
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** A task's final status from `task_notification` or a `task_updated` patch. */
+function taskEndStatus(s) {
+  if (s === 'completed' || s === 'failed') return s;
+  if (s === 'stopped' || s === 'killed') return 'stopped';
+  return null;
+}
+
+/** The item status a launching tool call takes when its task ends. */
+function itemStatusForTask(status) {
+  if (status === 'completed' || status === 'failed') return status;
+  return 'interrupted';
 }
 
 /** Tokens of one turn, added up over every result it took (`turn_usage`). */
@@ -543,7 +653,7 @@ function hasEchoFields(msg) {
 
 const FINAL_ITEM = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
 const ORDERED_EVENTS = new Set(['turn.started', 'turn.completed', 'item.upserted', 'item.delta',
-  'request.opened', 'request.resolved']);
+  'request.opened', 'request.resolved', 'task.updated']);
 
 const realClock = {
   now: () => Date.now(),
@@ -634,6 +744,14 @@ export function createRuntimeTranslator(deps) {
   let todoList = null; // { itemId, turnId, startedAt, completed, source }
   const tasks = new Map(); // TaskCreate id → todo
 
+  // The harness's tasks (crow#1695): background commands, Monitors,
+  // subagents and workflows, by task id, independent of turns. Live ones,
+  // and the last MAX_ENDED_TASKS ended ones, for late frames.
+  const runTasks = new Map();
+  // A task that ended while no turn was open: the turn Claude starts next
+  // is its wake. { taskId, at }
+  let pendingWake = null;
+
   // Usage.
   let windowTokens = null;
   const rootUsage = { input: 0, cacheRead: 0, cacheCreation: 0, output: 0, seen: false };
@@ -722,8 +840,9 @@ export function createRuntimeTranslator(deps) {
 
   // `status` is the turn's run status. A turn read back from the transcript
   // has already ended, so it starts with its final status: a reader never
-  // takes it for one at work.
-  function openTurn(turnId, userItemId, status = 'running') {
+  // takes it for one at work. `cause` says why Claude began a turn of its
+  // own (a task's wake, crow#1695).
+  function openTurn(turnId, userItemId, status = 'running', cause = undefined) {
     openedTurns.add(turnId);
     if (openedTurns.size > 4096) openedTurns.delete(openedTurns.values().next().value);
     turn = {
@@ -732,12 +851,49 @@ export function createRuntimeTranslator(deps) {
       blocked: false, blockedResetAt: null, steers: new Set(),
     };
     if (userItemId) turn.items.add(userItemId);
+    else if (cause) turn.cause = cause;
+    // Whatever turn opens, a task's end can wake no later one.
+    pendingWake = null;
     rootUsage.seen = false;
     const payload = { turn_id: turnId, status };
     if (userItemId) payload.user_item_id = userItemId;
+    else if (cause) payload.cause = cause;
     if (imported) payload.imported = true;
     emitEvent('turn.started', payload);
     return turn;
+  }
+
+  /**
+   * Why Claude starts a turn of its own: a task that just ended while no turn
+   * was open woke it. Inferred: no frame before a wake turn says so.
+   */
+  function wakeCause() {
+    if (!pendingWake || clock.now() - pendingWake.at > WAKE_WINDOW_MS) return undefined;
+    return { kind: 'task_notification', task_id: pendingWake.taskId };
+  }
+
+  /**
+   * What a self-started turn's result says began it, which replaces what
+   * `wakeCause` inferred when the turn began. A `task-notification` with no
+   * `subkind` is `task_notification`: a task's end or a Monitor's event, or
+   * a delivery the harness frames as one (sdk.d.ts: plugin, background
+   * event, some webhook and PR-steward deliveries). It names a task only on
+   * evidence: its `runId`, which sdk.d.ts says a task's own notification
+   * carries when the task has one, or the inferred wake, unless that task
+   * had a run id this one doesn't carry. Any other origin is `other`: the
+   * inferred cause was wrong. No origin says nothing.
+   */
+  function resultCause(origin, t) {
+    if (!isRecord(origin)) return undefined;
+    if (origin.kind !== 'task-notification' || origin.subkind !== undefined) return { kind: 'other' };
+    let taskId;
+    if (typeof origin.runId === 'string' && origin.runId) {
+      for (const task of runTasks.values()) if (task.runId === origin.runId) taskId = task.id;
+    } else if (t.cause && t.cause.task_id) {
+      const inferred = runTasks.get(t.cause.task_id);
+      if (!inferred || !inferred.runId) taskId = t.cause.task_id;
+    }
+    return taskId ? { kind: 'task_notification', task_id: taskId } : { kind: 'task_notification' };
   }
 
   /** Make sure a frame of the main thread has a turn to land in. */
@@ -752,7 +908,7 @@ export function createRuntimeTranslator(deps) {
     const frameUuid = msg && typeof msg.uuid === 'string' && msg.uuid;
     let anchor = echoed[0] || frameUuid || `${sessionId}-${runnerSeq + 1}`;
     if (openedTurns.has(ids.turn(anchor))) anchor = frameUuid || `${sessionId}-${runnerSeq + 1}`;
-    return openTurn(ids.turn(anchor));
+    return openTurn(ids.turn(anchor), undefined, 'running', wakeCause());
   }
 
   /** Claude took these user messages in: steers join the open turn, a queued message opens its own. */
@@ -789,9 +945,18 @@ export function createRuntimeTranslator(deps) {
     closeIfDone();
   }
 
-  /** A background subagent that hasn't finished: its thread outlives turns. */
+  /**
+   * Still running in the background past its turn: a background subagent
+   * that hasn't finished, or a tool call (a background command or Monitor)
+   * whose task still runs. Its thread outlives turns.
+   */
   function liveBackground(rec) {
-    return !!(rec && rec.meta.task && rec.meta.background && !rec.meta.taskDone && !FINAL_ITEM.has(rec.snap.status));
+    if (!rec || FINAL_ITEM.has(rec.snap.status)) return false;
+    if (rec.meta.runTaskId) {
+      const t = runTasks.get(rec.meta.runTaskId);
+      return !!(t && t.status === 'running');
+    }
+    return !!(rec.meta.task && rec.meta.background && !rec.meta.taskDone);
   }
 
   /** The item is a running background subagent, or sits in one's thread. */
@@ -905,6 +1070,7 @@ export function createRuntimeTranslator(deps) {
     const payload = { turn_id: t.id, status, usage, duration_ms: 0 };
     if (failure) payload.failure = failure;
     if (imported) payload.imported = true;
+    if (t.resultCause) payload.cause = t.resultCause;
     const durations = t.results.map((r) => r.duration_ms).filter((d) => typeof d === 'number' && d >= 0);
     payload.duration_ms = Math.round(durations.length ? durations.reduce((a, b) => a + b, 0) : clock.now() - t.startedMs);
     // A turn with a result of unknown cost reports none, not part of it.
@@ -1142,6 +1308,8 @@ export function createRuntimeTranslator(deps) {
         status, started_at: nowIso(), tool_name: block.name, tool_kind: toolKind(block.name),
       }, { rawInput: block.input });
     }
+    const created = !rec.meta.seenCall;
+    rec.meta.seenCall = true;
     rec.meta.rawInput = block.input;
     if (TASK_TOOLS.has(block.name)) {
       rec.meta.task = true;
@@ -1150,6 +1318,7 @@ export function createRuntimeTranslator(deps) {
       if (block.input && block.input.run_in_background === true) rec.meta.background = true;
     }
     put(rec, changes);
+    if (created) linkLateCall(block.id);
     return rec;
   }
 
@@ -1231,7 +1400,11 @@ export function createRuntimeTranslator(deps) {
       // A background subagent keeps running after its launch returns.
       if (rec.meta.background && !isError && !rec.meta.taskDone) { put(rec, changes); return; }
     }
-    if (!FINAL_ITEM.has(rec.snap.status) || rec.snap.status !== status) {
+    // A background command or Monitor: the result only says it launched. Its
+    // task's end finishes the item (settleTaskItem).
+    if (!isError && !rec.meta.task) linkLaunchResult(rec, msg);
+    const running = !isError && liveBackground(rec);
+    if (!running && (!FINAL_ITEM.has(rec.snap.status) || rec.snap.status !== status)) {
       changes.status = status;
       changes.completed_at = nowIso();
     }
@@ -1385,6 +1558,353 @@ export function createRuntimeTranslator(deps) {
     return rec && rec.meta.task ? rec : null;
   }
 
+  // --- the harness's tasks (crow#1695) ---
+  //
+  // Every task Claude Code runs, whatever its type, by task id: a background
+  // command, a Monitor, a subagent (foreground or background), a workflow.
+  // `task_started` fills a task in; `task_progress` and `task_updated` keep it
+  // current; `task_notification` ends it with its status, summary and usage.
+  // `background_tasks_changed` is the SDK's live background set, replaced
+  // whole each time: a task that leaves it waits TASK_END_GRACE_MS for its
+  // notification, then ends as completed. Each change is one `task.updated`
+  // carrying the whole task.
+
+  function toolUseIdOf(rec) {
+    return rec.snap.item_id.slice(`item:${HARNESS}:`.length);
+  }
+
+  function clearTaskTimers(t) {
+    if (t.endTimer) { clock.clearTimeout(t.endTimer); t.endTimer = null; }
+    if (t.holdTimer) { clock.clearTimeout(t.holdTimer); t.holdTimer = null; }
+  }
+
+  function newRunTask(taskId, runId) {
+    const old = runTasks.get(taskId);
+    if (old) clearTaskTimers(old);
+    const t = {
+      id: taskId, runId, taskType: undefined, toolUseId: undefined, toolName: undefined, command: undefined,
+      status: 'running', description: '', parentTaskId: undefined, startedAt: nowIso(), endedAt: undefined,
+      summary: undefined, usage: undefined, lastToolName: undefined, isBackgrounded: false, ambient: false,
+      seenInLevel: false, ending: null, endedBy: null, endTimer: null, holdTimer: null, emitted: null,
+    };
+    // Re-inserted, so the map's order is the order runs began.
+    runTasks.delete(taskId);
+    runTasks.set(taskId, t);
+    return t;
+  }
+
+  /**
+   * The task a frame is about, or null for a late frame. `mode` is `start`
+   * (task_started: a task that ended starts a new run), `level` or `end`
+   * (either makes a task it doesn't know), or `update`.
+   */
+  function runTaskFor(msg, mode) {
+    const id = msg.task_id;
+    if (typeof id !== 'string' || !id) return null;
+    const runId = typeof msg.run_id === 'string' && msg.run_id ? msg.run_id : undefined;
+    const t = runTasks.get(id);
+    if (!t) return mode === 'update' ? null : newRunTask(id, runId);
+    // Run ids sort in the order the runs opened: an older one is late.
+    if (runId && t.runId && runId < t.runId) return null;
+    if (runId && t.runId && runId > t.runId) return newRunTask(id, runId);
+    if (mode === 'start' && t.status !== 'running' && !(runId && runId === t.runId)) return newRunTask(id, runId);
+    if (runId && !t.runId) t.runId = runId;
+    return t;
+  }
+
+  /** A task that runs a command line (a background Bash, or a Monitor of one): Claude Code may describe it by that command. */
+  function commandTask(t) {
+    if (t.taskType === 'local_bash') return true;
+    return t.taskType === undefined && (t.toolName === 'Monitor' || toolKind(t.toolName) === 'command');
+  }
+
+  /** What a command task goes by when its program can't be told. */
+  function neutralTaskLabel(t) {
+    return taskKind(t.taskType, t.toolName) === 'monitor' ? 'a watch' : 'a command';
+  }
+
+  /**
+   * What the task does, never a full command line: a command with no
+   * description of its own is named by its program. Until the call that
+   * launched a command task is seen, its description may be the command line
+   * itself (the set announces it first; a subagent's frames may still wait),
+   * so it goes by a neutral label until then.
+   */
+  function taskDescription(t) {
+    if (commandTask(t)) {
+      if (typeof t.command !== 'string') return neutralTaskLabel(t);
+      if (isCommandLine(t.description, t.command)) return commandProgram(t.command) || neutralTaskLabel(t);
+    }
+    return oneLine(t.description, 1000);
+  }
+
+  /** How the task ended, in Claude Code's words, with a command line its description stood in for named as the description is. */
+  function taskSummary(t) {
+    if (typeof t.summary !== 'string' || !t.summary) return undefined;
+    let s = t.summary;
+    if (commandTask(t)) {
+      const known = typeof t.command === 'string';
+      if (!known || isCommandLine(t.description, t.command)) {
+        const label = taskDescription(t);
+        for (const whole of known ? [t.description, t.command] : [t.description]) {
+          for (const form of new Set([whole, String(whole || '').trim()])) if (form) s = s.split(form).join(label);
+        }
+      }
+    }
+    return utf8Prefix(redactSecrets(s), MAX_TASK_SUMMARY_BYTES);
+  }
+
+  function taskSnapshot(t) {
+    const snap = { task_id: t.id };
+    if (t.runId) snap.run_id = t.runId;
+    snap.kind = taskKind(t.taskType, t.toolName);
+    snap.status = t.status;
+    snap.description = taskDescription(t);
+    if (t.toolUseId) snap.item_id = ids.item(t.toolUseId);
+    if (t.parentTaskId) snap.parent_task_id = t.parentTaskId;
+    snap.started_at = t.startedAt;
+    if (t.endedAt) snap.ended_at = t.endedAt;
+    const summary = taskSummary(t);
+    if (summary) snap.summary = summary;
+    if (t.usage) snap.usage = { ...t.usage };
+    if (t.lastToolName) snap.last_tool_name = t.lastToolName;
+    snap.is_backgrounded = t.isBackgrounded === true;
+    if (t.ambient) snap.ambient = true;
+    return snap;
+  }
+
+  /** One `task.updated` with the whole task, when it changed. A task the level announced waits for its task_started. */
+  function emitTask(t) {
+    if (t.holdTimer) return false;
+    const snap = taskSnapshot(t);
+    const json = JSON.stringify(snap);
+    if (json === t.emitted) return false;
+    t.emitted = json;
+    emitEvent('task.updated', snap);
+    return true;
+  }
+
+  /**
+   * Ties a task to the tool call that launched it: the tool names the kind
+   * (a Monitor is a `local_bash` task), and the call of a background command
+   * or Monitor stays running until the task ends. A subagent's call keeps
+   * its own rules.
+   */
+  function linkTaskItem(t) {
+    if (!t.toolUseId) return;
+    const rec = items.get(ids.item(t.toolUseId));
+    if (!rec || rec.snap.kind !== 'tool_call') return;
+    t.toolName = rec.snap.tool_name;
+    const input = rec.meta.rawInput;
+    if (input && typeof input.command === 'string') t.command = input.command;
+    if (rec.meta.task || !t.isBackgrounded || t.status !== 'running') return;
+    rec.meta.runTaskId = t.id;
+    // Its launch result came first and completed it: the task runs on.
+    if (rec.snap.status === 'completed') put(rec, { status: 'running', completed_at: undefined });
+  }
+
+  /** A task that started before its call was seen (the call's frames waited for its subagent): link it now. */
+  function linkLateCall(toolUseId) {
+    for (const t of runTasks.values()) {
+      if (t.toolUseId !== toolUseId || t.toolName !== undefined) continue;
+      linkTaskItem(t);
+      emitTask(t);
+    }
+  }
+
+  /** A command's or Monitor's launch result names the task it left running. */
+  function linkLaunchResult(rec, msg) {
+    const r = msg && msg.tool_use_result;
+    if (!isRecord(r)) return;
+    const id = typeof r.backgroundTaskId === 'string' ? r.backgroundTaskId
+      : rec.snap.tool_name === 'Monitor' && typeof r.taskId === 'string' ? r.taskId : null;
+    const t = id && runTasks.get(id);
+    if (!t || t.status !== 'running') return;
+    if (!t.toolUseId) t.toolUseId = toolUseIdOf(rec);
+    if (t.toolUseId !== toolUseIdOf(rec)) return;
+    t.isBackgrounded = true;
+    linkTaskItem(t);
+    emitTask(t);
+  }
+
+  /**
+   * The call that launched `t` ends with it: the task's status, and its
+   * summary as the call's output. An end the level or a `task_updated` patch
+   * only assumed (`endedBy`) may be corrected by a notification after the
+   * grace, so the call stays in reach until then (`t.settled`), and is
+   * settled again from what its launch left: the correction's status,
+   * summary and `is_error` replace the assumed ones.
+   */
+  function settleTaskItem(t) {
+    if (!t.toolUseId) return;
+    let rec = items.get(ids.item(t.toolUseId));
+    const again = !!t.settled && (!rec || rec === t.settled.rec);
+    if (again) rec = t.settled.rec;
+    if (!rec || rec.meta.runTaskId !== t.id || (!again && FINAL_ITEM.has(rec.snap.status))) return;
+    const launched = again ? t.settled.launched : {
+      output_text: rec.snap.output_text, output_truncated: rec.snap.output_truncated, is_error: rec.snap.is_error,
+    };
+    const changes = {
+      ...launched, status: itemStatusForTask(t.status), completed_at: again ? rec.snap.completed_at : nowIso(),
+    };
+    const summary = taskSummary(t);
+    if (summary) {
+      const out = capOutputText(summary, maxOutput);
+      changes.output_text = out.text;
+      changes.output_truncated = out.truncated || undefined;
+    }
+    if (t.status === 'failed') changes.is_error = true;
+    put(rec, changes);
+    t.settled = t.endedBy === 'level' || t.endedBy === 'update' ? { rec, launched } : null;
+    // Its turn closed already: nothing else will forget it.
+    if (!turn || turn.id !== rec.snap.turn_id) forget(rec);
+  }
+
+  function pruneEndedTasks() {
+    let ended = 0;
+    for (const t of runTasks.values()) if (t.status !== 'running') ended += 1;
+    for (const [id, t] of runTasks) {
+      if (ended <= MAX_ENDED_TASKS) break;
+      if (t.status !== 'running') { runTasks.delete(id); ended -= 1; }
+    }
+  }
+
+  function endTask(t, status, { summary, usage, by }) {
+    clearTaskTimers(t);
+    t.ending = null;
+    if (t.status === 'running') t.endedAt = nowIso();
+    t.status = status;
+    t.endedBy = by;
+    if (typeof summary === 'string' && summary) t.summary = summary;
+    if (usage) t.usage = usage;
+    emitTask(t);
+    settleTaskItem(t);
+    pruneEndedTasks();
+  }
+
+  /** The task looks over (it left the level, or task_updated said so): its notification has a while to say how. */
+  function armTaskEnd(t) {
+    if (t.endTimer) return;
+    t.endTimer = clock.setTimeout(() => {
+      t.endTimer = null;
+      if (t.status === 'running' && t.ending) endTask(t, t.ending.status, { summary: t.ending.summary, by: t.ending.by });
+    }, TASK_END_GRACE_MS);
+  }
+
+  function taskStarted(msg) {
+    const t = runTaskFor(msg, 'start');
+    if (!t || t.status !== 'running') return;
+    if (typeof msg.task_type === 'string' && msg.task_type) t.taskType = msg.task_type;
+    if (typeof msg.tool_use_id === 'string' && msg.tool_use_id) t.toolUseId = msg.tool_use_id;
+    if (typeof msg.description === 'string' && msg.description) t.description = msg.description;
+    if (typeof msg.parent_task_id === 'string' && msg.parent_task_id) t.parentTaskId = msg.parent_task_id;
+    t.isBackgrounded = msg.is_backgrounded === true || t.seenInLevel;
+    if (msg.ambient === true || msg.skip_transcript === true) t.ambient = true;
+    if (t.holdTimer) { clock.clearTimeout(t.holdTimer); t.holdTimer = null; }
+    linkTaskItem(t);
+    emitTask(t);
+  }
+
+  function taskProgress(msg) {
+    const t = runTaskFor(msg, 'update');
+    if (!t || t.status !== 'running') return;
+    if (typeof msg.description === 'string' && msg.description) t.description = msg.description;
+    if (typeof msg.last_tool_name === 'string' && msg.last_tool_name) t.lastToolName = msg.last_tool_name;
+    const usage = taskUsage(msg.usage);
+    if (usage) t.usage = usage;
+    emitTask(t);
+  }
+
+  function taskUpdated(msg) {
+    const t = runTaskFor(msg, 'update');
+    if (!t || t.status !== 'running') return;
+    const patch = isRecord(msg.patch) ? msg.patch : {};
+    if (typeof patch.description === 'string' && patch.description) t.description = patch.description;
+    if (patch.is_backgrounded === true && !t.isBackgrounded) {
+      t.isBackgrounded = true;
+      linkTaskItem(t);
+    }
+    const end = taskEndStatus(patch.status);
+    if (end) {
+      t.ending = { status: end, summary: typeof patch.error === 'string' ? patch.error : undefined, by: 'update' };
+      armTaskEnd(t);
+    }
+    emitTask(t);
+  }
+
+  function taskNotification(msg) {
+    // A task an earlier Claude Code process left: its end was recorded when that process ended.
+    if (msg.reason === 'worker_restart' && !runTasks.has(msg.task_id)) return;
+    const t = runTaskFor(msg, 'end');
+    if (!t) return;
+    const status = taskEndStatus(msg.status) || 'stopped';
+    const usage = taskUsage(msg.usage, msg.duration_ms);
+    if (t.status === 'running') {
+      if (typeof msg.tool_use_id === 'string' && msg.tool_use_id && !t.toolUseId) {
+        t.toolUseId = msg.tool_use_id;
+        linkTaskItem(t);
+      }
+      if (msg.ambient === true || msg.skip_transcript === true) t.ambient = true;
+      endTask(t, status, { summary: msg.summary, usage, by: 'notification' });
+    } else if (t.endedBy === 'level' || t.endedBy === 'update') {
+      // Ended on the level or its patch alone: the notification says how
+      // after all, for the task and for the call that launched it.
+      t.status = status;
+      t.endedBy = 'notification';
+      if (typeof msg.summary === 'string' && msg.summary) t.summary = msg.summary;
+      if (usage) t.usage = usage;
+      emitTask(t);
+      settleTaskItem(t);
+    } else {
+      return;
+    }
+    // Claude Code wakes Claude to read it. With no turn open, the turn it
+    // starts next is this wake.
+    if (!t.ambient && !turn && !stalledTurn && !pendingWake) pendingWake = { taskId: t.id, at: clock.now() };
+  }
+
+  function backgroundTasksChanged(msg) {
+    const next = new Set();
+    for (const e of Array.isArray(msg.tasks) ? msg.tasks : []) {
+      if (!isRecord(e) || typeof e.task_id !== 'string' || !e.task_id) continue;
+      next.add(e.task_id);
+      const before = runTasks.get(e.task_id);
+      const t = runTaskFor(e, 'level');
+      // An ended task the level still lists is on its way out, not back.
+      if (!t || t.status !== 'running') continue;
+      const fresh = t !== before;
+      t.seenInLevel = true;
+      t.isBackgrounded = true;
+      if (typeof e.task_type === 'string' && e.task_type && !t.taskType) t.taskType = e.task_type;
+      if (fresh && typeof e.description === 'string') t.description = e.description;
+      if (fresh && nonNegative(e.start_time)) t.startedAt = iso(nonNegative(e.start_time));
+      if (typeof e.parent_task_id === 'string' && e.parent_task_id) t.parentTaskId = e.parent_task_id;
+      if (e.ambient === true) t.ambient = true;
+      // Back in the set: the end its absence suggested was wrong.
+      if (t.ending && t.ending.by === 'level') {
+        t.ending = null;
+        if (t.endTimer) { clock.clearTimeout(t.endTimer); t.endTimer = null; }
+      }
+      // A task usually joins the level just before its task_started, which
+      // names the call that launched it (and so its kind): wait for that.
+      if (fresh) t.holdTimer = clock.setTimeout(() => { t.holdTimer = null; emitTask(t); }, COALESCE_MS);
+      emitTask(t);
+    }
+    for (const t of runTasks.values()) {
+      if (t.status !== 'running' || !t.seenInLevel || next.has(t.id) || t.ending) continue;
+      t.ending = { status: 'completed', by: 'level' };
+      armTaskEnd(t);
+    }
+  }
+
+  /** Every task still running ends: the Claude Code process that ran it is gone, or a new one starts. */
+  function endRunningTasks() {
+    for (const t of Array.from(runTasks.values())) {
+      if (t.status === 'running') endTask(t, 'interrupted', { by: 'query' });
+    }
+    pendingWake = null;
+  }
+
   // --- system frames ---
 
   function sessionInit(msg) {
@@ -1435,25 +1955,31 @@ export function createRuntimeTranslator(deps) {
             error_status: msg.error_status === undefined ? null : msg.error_status, error: msg.error || null } });
       }
       case 'task_started': {
-        const parent = msg.tool_use_id;
-        if (typeof parent !== 'string') return undefined;
+        const parent = typeof msg.tool_use_id === 'string' ? msg.tool_use_id : null;
         const rec = taskRecord(parent);
         if (rec && rec.snap.status !== 'running' && !FINAL_ITEM.has(rec.snap.status)) put(rec, { status: 'running' });
         // A subagent's task_id is its agent_id: an approval it asks before
         // any of its frames is read still lands in its thread.
         const agentTask = msg.task_type === undefined || msg.task_type === 'local_agent';
-        if (agentTask && typeof msg.task_id === 'string' && msg.task_id) {
+        if (parent && agentTask && typeof msg.task_id === 'string' && msg.task_id) {
           agentParents.set(msg.task_id, parent);
           if (agentParents.size > 1024) agentParents.delete(agentParents.keys().next().value);
         }
-        return register(parent);
+        taskStarted(msg);
+        return parent ? register(parent) : undefined;
       }
       case 'task_progress': {
         const rec = taskRecord(msg.tool_use_id);
         if (rec && (rec.snap.status === 'pending' || rec.snap.status === 'waiting')) put(rec, { status: 'running' });
+        taskProgress(msg);
         return undefined;
       }
+      case 'task_updated':
+        return taskUpdated(msg);
+      case 'background_tasks_changed':
+        return backgroundTasksChanged(msg);
       case 'task_notification': {
+        taskNotification(msg);
         const rec = taskRecord(msg.tool_use_id);
         if (!rec) return undefined;
         rec.meta.taskDone = true;
@@ -1532,6 +2058,7 @@ export function createRuntimeTranslator(deps) {
     stalledTurn = null;
     if (!turn) return;
     turn.results.push({ usage: msg.usage, duration_ms: msg.duration_ms, _cost: cost });
+    if (!turn.userItemId && !turn.resultCause) turn.resultCause = resultCause(msg.origin, turn);
     const outcome = classifyResult(msg, turn);
     // A steer Claude hasn't taken in runs next, as part of this turn.
     if (outcome.status === 'completed' && turn.steers.size && hasEchoFields(msg)) { turn.held = outcome; return; }
@@ -1700,6 +2227,9 @@ export function createRuntimeTranslator(deps) {
    */
   function queryStarted({ resumed } = {}) {
     lastTotalCost = resumed ? null : 0;
+    // A new Claude Code process: none of the last one's tasks run in it, and
+    // its live set starts empty (it sends none until one changes).
+    endRunningTasks();
   }
 
   function queryEnded({ error, stopping } = {}) {
@@ -1721,6 +2251,9 @@ export function createRuntimeTranslator(deps) {
       }
     }
     for (const uuid of Array.from(waiting.keys())) cancelMessage(uuid);
+    // Every task ran in that process, background commands and Monitors
+    // with their calls: they end with it.
+    endRunningTasks();
     // Background subagents ran in that process: their threads end with it.
     for (const rec of Array.from(items.values()).filter(liveBackground)) {
       if (!items.has(rec.snap.item_id)) continue; // released with an outer one
@@ -1838,6 +2371,12 @@ export function createRuntimeTranslator(deps) {
     request(id) { return requests.get(id) || null; },
     get bufferedParents() { return buffers.size; },
     get coalescingItems() { return coalescing.size; },
+    /** The tasks still running, as their last `task.updated` said, ambient ones included. */
+    get liveTasks() {
+      return Array.from(runTasks.values()).filter((t) => t.status === 'running').map(taskSnapshot);
+    },
+    /** Tasks kept, live and recently ended, for leak tests. */
+    get keptTasks() { return runTasks.size; },
     /** What the translator still holds, for leak tests. */
     get held() { return { items: items.size, requests: requests.size, streams: streams.size }; },
   };

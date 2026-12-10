@@ -23,7 +23,7 @@ import Testing
         "text-only-turn", "thinking-and-bash", "edit-tool", "todo-list", "subagent",
         "approval-always-allow", "question-after-restart", "interrupted-turn",
         "usage-limit-failure", "image-message", "truncated-tool", "unknown-event",
-        "imported-history",
+        "imported-history", "background-tasks",
     ]
 
     /// A scenario's events as a producer emits them: no store sequences, and
@@ -99,7 +99,7 @@ import Testing
 
         let db = try SQLiteConnection(path: store.path)
         defer { db.close() }
-        #expect(try db.first("PRAGMA user_version") { $0.int(0) } == 1)
+        #expect(try db.first("PRAGMA user_version") { $0.int(0) } == 2)
         #expect(try db.first("PRAGMA journal_mode") { $0.text(0) } == "wal")
         #expect(try db.first("PRAGMA auto_vacuum") { $0.int(0) } == 2)  // incremental
         var tables: [String] = []
@@ -108,13 +108,37 @@ import Testing
         }
         #expect(tables == [
             "agent_command_receipts", "agent_events", "agent_items", "agent_runner_cursors",
-            "agent_runtime_requests", "agent_session_status", "agent_streams", "agent_turns",
+            "agent_runtime_requests", "agent_session_status", "agent_streams", "agent_tasks", "agent_turns",
         ])
 
         // Reopening runs nothing again and keeps the data.
         let reopened = try AgentEventStore(directory: dir)
-        #expect(try await reopened.schemaVersion() == 1)
+        #expect(try await reopened.schemaVersion() == 2)
         await reopened.close()
+    }
+
+    /// A file from a build before tasks (crow#1695) gains the tasks table on
+    /// open and keeps what it held.
+    @Test func aVersionOneFileGainsTheTasksTable() async throws {
+        let dir = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let db = try SQLiteConnection(path: dir.appendingPathComponent(AgentEventStore.fileName).path)
+        try db.transaction(immediate: true) {
+            for statement in AgentEventStoreSchema.migrations[0] { try db.run(statement) }
+            try db.run("PRAGMA user_version = 1")
+        }
+        try db.run("""
+            INSERT INTO agent_streams (session_id, high_water, pruned_through, updated_at)
+            VALUES ('\(Self.session.uuidString)', 7, 0, 0)
+            """)
+        db.close()
+
+        let store = try AgentEventStore(directory: dir)
+        #expect(try await store.schemaVersion() == 2)
+        #expect(try await store.streamMarks(session: Self.session).highWater == 7)
+        #expect(try await store.tasks(session: Self.session, includeEnded: true).isEmpty)
+        await store.close()
     }
 
     /// The file holds full tool inputs, so it and its `-wal` and `-shm` files
@@ -512,6 +536,8 @@ import Testing
         #expect(snapshot.items == expected.orderedItems)
         #expect(snapshot.turns == expected.turns.values.sorted { $0.ordinal < $1.ordinal })
         #expect(snapshot.openRequests == expected.pendingRequests)
+        #expect(try await store.tasks(session: session, includeEnded: true)
+            == AgentProjection.ordered(Array(expected.tasks.values)).map(\.task))
         #expect(snapshot.snapshotSessionSeq == Int64(inputs.count))
         #expect(!snapshot.hasMoreBefore)
     }
@@ -591,6 +617,57 @@ import Testing
         #expect(done.pendingRequests.isEmpty)
         #expect(done.latestTurnRequests.map(\.status) == [.resolved])
         #expect(try await store.recoveryView(session: Self.session, turnLimit: 1).recentTurns.count == 1)
+    }
+
+    /// Tasks outlive their turns (crow#1695): the live ones are kept and read
+    /// back across batches, and a runner's end ends them even in a batch
+    /// that names none of them.
+    @Test func liveTasksOutliveTheirTurnsAndEndWithTheirRunner() async throws {
+        let store = try AgentEventStore.inMemory()
+        let inputs = try Self.inputs("background-tasks")
+        // The launching turn is over; its three tasks and an ambient one run on.
+        try await store.append(session: Self.session, events: Array(inputs.prefix(16)))
+        let live = try await store.tasks(session: Self.session)
+        #expect(live.map(\.taskID) == ["bnteuyrlu", "bqx595gla", "a7d6c3dd1a28e6929", "w0live"])
+        #expect(live.map(\.kind) == [.shell, .monitor, .subagent, .monitor])
+        #expect(live.filter(\.isActivity).count == 3)
+        #expect(try await store.statusRows().first?.status.activeTurnID == nil)
+        let rows = try await Self.rawRows(store, """
+            SELECT task_id, kind, status, item_id FROM agent_tasks WHERE task_id = 'bnteuyrlu'
+            """)
+        #expect(rows == [["bnteuyrlu", "shell", "running", "item:claude:toolu_01BgParity1"]])
+
+        // One at a time: each batch names one task, and the rest stay as they were.
+        for input in inputs[16..<20] { try await store.append(session: Self.session, events: [input]) }
+        #expect(try await store.tasks(session: Self.session).map(\.taskID) == ["bnteuyrlu", "bqx595gla", "w0live"])
+        #expect(try await store.tasks(session: Self.session, includeEnded: true).count == 4)
+
+        // The runner dies: what it ran ends with it.
+        let ended = AgentEventInput(eventID: "crowd:ended", event: AgentRuntimeEvent(
+            sessionID: Self.session, at: "2026-12-08T19:25:00.000Z",
+            body: .sessionEnded(AgentRuntimeSessionEnded(reason: .crashed, exitCode: 1))))
+        try await store.append(session: Self.session, events: [ended])
+        #expect(try await store.tasks(session: Self.session).isEmpty)
+        let all = try await store.tasks(session: Self.session, includeEnded: true)
+        #expect(all.map(\.status) == [.interrupted, .interrupted, .completed, .interrupted])
+        #expect(all.first?.endedAt == "2026-12-08T19:25:00.000Z")
+        // So do the calls that launched them, though that batch named none of them.
+        let calls = try await Self.rawRows(store, """
+            SELECT item_id, status FROM agent_items WHERE item_id IN
+                ('item:claude:toolu_01BgParity1', 'item:claude:toolu_01BgMonitor1', 'item:claude:toolu_01BgSurvey1')
+            ORDER BY item_id
+            """)
+        #expect(calls == [
+            ["item:claude:toolu_01BgMonitor1", "interrupted"],
+            ["item:claude:toolu_01BgParity1", "interrupted"],
+            ["item:claude:toolu_01BgSurvey1", "completed"],
+        ])
+        // As the reducer has it with every event in memory.
+        var expected = AgentProjectionState(sessionID: Self.session)
+        AgentProjection.apply(Array(inputs[..<20]).map(\.event) + [ended.event], to: &expected)
+        let snapshot = try await store.snapshot(session: Self.session, itemLimit: 1_000)
+        #expect(snapshot.items == expected.orderedItems)
+        #expect(snapshot.status == expected.status)
     }
 
     /// Reads the store's own connection for a raw query, values as text.
@@ -709,7 +786,8 @@ import Testing
         #expect(byID[waiting]?.highWater == 5)
         #expect(byID[asking]?.status.runStatus == .failed)
         #expect(byID[done]?.status.runStatus == .completed)
-        #expect(byID[done]?.highWater == 13)
+        #expect(byID[done]?.highWater == 16)
+        #expect(try await reopened.tasks(session: done, includeEnded: true).map(\.status) == [.completed])
         // Appending after the reopen carries on from the stored marks.
         let rest = Array(try Self.inputs("approval-always-allow", session: waiting)[5...])
         let result = try await reopened.append(session: waiting, events: rest)
@@ -787,6 +865,8 @@ import Testing
         try await store.append(session: kept, events: try Self.inputs("approval-always-allow", session: kept).prefix(5).map { $0 })
         try await store.append(session: gone, events: try Self.inputs("approval-always-allow", session: gone).prefix(5).map { $0 },
                                command: AgentCommand(id: "gone-cmd", type: "send", sessionID: gone))
+        try await store.append(session: gone, events: try Self.inputs("background-tasks", session: gone).prefix(16).map { $0 })
+        #expect(try await store.tasks(session: gone).count == 4)
 
         // An empty set (store.json failed to load) deletes nothing.
         #expect(try await store.prune(liveSessionIDs: []).sessionsDeleted.isEmpty)
@@ -795,7 +875,8 @@ import Testing
         let report = try await store.prune(liveSessionIDs: [kept])
         #expect(report.sessionsDeleted == [gone])
         for table in ["agent_events", "agent_command_receipts", "agent_items", "agent_turns",
-                      "agent_runtime_requests", "agent_session_status", "agent_streams", "agent_runner_cursors"] {
+                      "agent_runtime_requests", "agent_session_status", "agent_streams", "agent_runner_cursors",
+                      "agent_tasks"] {
             #expect(try await Self.rawRows(store, "SELECT COUNT(*) FROM \(table) WHERE session_id = '\(gone.uuidString)'")
                 == [["0"]], "\(table)")
         }

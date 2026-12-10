@@ -62,6 +62,10 @@
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "notice" } } },
           "then": { "properties": { "payload": { "$ref": "#/$defs/notice" } } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "task.updated" } } },
+          "then": { "properties": { "payload": { "$ref": "#/$defs/task" } } }
         }
       ]
     },
@@ -104,7 +108,8 @@
         "request.opened",
         "request.resolved",
         "usage.updated",
-        "notice"
+        "notice",
+        "task.updated"
       ]
     },
     "harness": { "type": "string", "enum": ["claude"] },
@@ -195,6 +200,13 @@
       "enum": ["live", "message", "not_resumable"]
     },
     "terminal_status_quality": { "type": "string", "enum": ["strong", "weak", "none"] },
+    "task_kind": { "type": "string", "enum": ["shell", "monitor", "subagent", "workflow", "other"] },
+    "task_status": {
+      "description": "Only running is live; the rest are final.",
+      "type": "string",
+      "enum": ["running", "completed", "failed", "stopped", "interrupted"]
+    },
+    "turn_cause_kind": { "type": "string", "enum": ["task_notification", "other"] },
 
     "session_started": {
       "type": "object",
@@ -232,7 +244,18 @@
         "imported": {
           "description": "An earlier turn read back from the transcript (crow#1686): it already carries its final status, and nothing runs.",
           "const": true
-        }
+        },
+        "cause": { "$ref": "#/$defs/turn_cause" }
+      }
+    },
+    "turn_cause": {
+      "description": "Why the agent began a turn of its own. Set only on a turn with no user_item_id. turn.started's is inferred; turn.completed's is what the harness's result says, and replaces it.",
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "$ref": "#/$defs/turn_cause_kind" },
+        "task_id": { "description": "task_notification: the task whose notification woke the agent, when that is known.", "type": "string", "minLength": 1 }
       }
     },
     "turn_completed": {
@@ -249,6 +272,10 @@
         "imported": {
           "description": "An earlier turn read back from the transcript (crow#1686).",
           "const": true
+        },
+        "cause": {
+          "description": "Why the agent began this turn of its own, as the harness's result says: it confirms, or supplies, the cause turn.started could only infer (crow#1695).",
+          "$ref": "#/$defs/turn_cause"
         }
       }
     },
@@ -586,6 +613,39 @@
         "text": { "type": "string", "minLength": 1 },
         "turn_id": { "$ref": "#/$defs/turn_id" },
         "data": { "description": "Structured detail, any JSON, for readers that know the code." }
+      }
+    },
+
+    "task": {
+      "description": "task.updated: the whole current state of one task (a background command, Monitor, subagent or workflow), sent each time it changes. The latest snapshot for a task_id replaces every earlier one. description is never a full command line.",
+      "type": "object",
+      "required": ["task_id", "kind", "status", "description", "started_at", "is_backgrounded"],
+      "additionalProperties": false,
+      "properties": {
+        "task_id": { "type": "string", "minLength": 1 },
+        "run_id": { "type": "string", "minLength": 1 },
+        "kind": { "$ref": "#/$defs/task_kind" },
+        "status": { "$ref": "#/$defs/task_status" },
+        "description": { "type": "string", "maxLength": 1000 },
+        "item_id": { "$ref": "#/$defs/item_id" },
+        "parent_task_id": { "type": "string", "minLength": 1 },
+        "started_at": { "$ref": "#/$defs/timestamp" },
+        "ended_at": { "$ref": "#/$defs/timestamp" },
+        "summary": { "type": "string" },
+        "usage": { "$ref": "#/$defs/task_usage" },
+        "last_tool_name": { "type": "string", "minLength": 1 },
+        "is_backgrounded": { "type": "boolean" },
+        "ambient": { "description": "Housekeeping, not activity. Left out when false.", "const": true }
+      }
+    },
+    "task_usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "total_tokens": { "$ref": "#/$defs/token_count" },
+        "tool_uses": { "type": "integer", "minimum": 0 },
+        "duration_ms": { "type": "integer", "minimum": 0 }
       }
     },
 
