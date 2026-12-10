@@ -464,7 +464,9 @@ call) said in the row with Stop back; Stop all calling `all: true`, never
 interrupting the session, with per-task outcomes. The background Bash card:
 "Running in background" with its time, then "Completed · 1m 31s" (or Failed,
 Stopped) and the task's summary, never the launch placeholder; a foreground
-command unchanged. Subagent rows showing their task's progress; a group's
+command unchanged; with no task (a transcript's turn), "Started in background" with
+no outcome or time, its own output when it has one, and an interrupted call's
+own row. Subagent rows showing their task's progress; a group's
 "2 working · 1 failed · 1 done". The wake label ("Woke when `make` finished",
 a subagent's title, a Monitor's event, an unknown task) before its turn's fold,
 or its live Thinking row. A snapshot's `tasks` standing in for the events before

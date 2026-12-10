@@ -518,6 +518,32 @@ const AFTER_TURN = {
     T.flushFrames();
     check('a foreground command is not a background one', !rowFor(T, 'f1').querySelector('.agent-chip-background')
       && text(rowFor(T, 'f1').querySelector('.agent-chip-running')).startsWith('Running '));
+
+    // No task for it (a turn read back from a terminal transcript, crow#1686,
+    // or a runner older than crow#1695): only its launch is known.
+    const noTask = (id, seq, extra) => live(stream, { type: 'item.upserted', session_seq: seq, payload: Object.assign({
+      item_id: id, turn_id: 'turn:claude:0a1b2c3d-1695-4a6b-8c7d-000000000001', kind: 'tool_call', tool_name: 'Bash',
+      tool_kind: 'command', status: 'completed', started_at: '2026-12-08T19:20:00.000Z', completed_at: '2026-12-08T19:20:00.100Z',
+      input: { command: 'npm run dev', description: 'Start the dev server', run_in_background: true },
+      output_text: 'Command running in background with ID: nt' + seq + '. Output is being written to: /tmp/nt.output' }, extra || {}) });
+    noTask('n1', 953);
+    T.flushFrames();
+    const n1 = rowFor(T, 'n1');
+    eq('no task: it only started, as far as the view knows', text(n1.querySelector('.agent-chip-background')), 'Started in background');
+    check('no outcome, no time', !/Completed|Failed|Stopped|\d+s\b/.test(text(n1.querySelector('.agent-chip-background')))
+      && !n1.querySelector('.agent-chip-background [data-since]'));
+    eq('its body says what isn\'t known', text(n1.querySelector('.agent-call-note')),
+      'Started in background. Crow has no record of how it ended.');
+    check('and never the launch placeholder', !n1.textContent.includes('Command running in background'));
+    noTask('n2', 954, { output_text: 'Background command "Start the dev server" failed with exit code 1', is_error: true });
+    T.flushFrames();
+    eq('no task, but its own output says how it ended: that, with no time',
+      [text(rowFor(T, 'n2').querySelector('.agent-chip-background')), text(rowFor(T, 'n2').querySelector('.agent-output'))],
+      ['Failed', 'Background command "Start the dev server" failed with exit code 1']);
+    noTask('n3', 955, { status: 'interrupted' });
+    T.flushFrames();
+    check('no task, interrupted: the call\'s own row says so', !rowFor(T, 'n3').querySelector('.agent-chip-background')
+      && text(rowFor(T, 'n3')).includes('Stopped'));
   }
 
   // -------------------------------------------------------------------------

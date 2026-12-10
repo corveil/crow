@@ -438,8 +438,9 @@ function agentTaskOfItem(itemId) {
 
 // A Bash call that went to the background, or null for any other:
 // { live, status, since, ran, summary }. `status` is running, completed,
-// failed, stopped or interrupted. `summary` is how it ended (the task's, else
-// the call's output once it isn't the launch placeholder).
+// failed, stopped, interrupted, or unknown (no task says how it ended).
+// `summary` is how it ended (the task's, else the call's output once it isn't
+// the launch placeholder).
 function agentBackgroundCommand(item) {
   if (!item || item.kind !== 'tool_call' || item.tool_name !== 'Bash' || item.status === 'cancelled') return null;
   const task = agentTaskOfItem(item.item_id);
@@ -453,15 +454,27 @@ function agentBackgroundCommand(item) {
   if (live) {
     return { live, status: 'running', since: (task && task.started_at) || item.started_at || null, ran: '', summary: null };
   }
-  // A launch that failed never became a task: the call's own row says so.
-  if (!task && item.status === 'failed') return null;
+  if (!task) {
+    // No task for it: a turn read back from a terminal transcript
+    // (crow#1686), or a runner older than crow#1695. The call then tells only
+    // how its launch went. One that failed or was interrupted keeps its own
+    // row, which says so. One that completed with the launch placeholder only
+    // started: how the command ended isn't known, so the card names no
+    // outcome and no time. Its own output, if any, says how it ended, but not
+    // how long it ran.
+    if (item.status === 'failed' || item.status === 'interrupted') return null;
+    if (!out || AGENT_BACKGROUND_LAUNCH.test(out)) {
+      return { live, status: 'unknown', since: null, ran: '', summary: null };
+    }
+    return { live, status: agentToolState(item) === 'failed' ? 'failed' : 'completed', since: null, ran: '', summary: out };
+  }
   const state = agentToolState(item);
   const status = taskEnded ? task.status
     : state === 'stopped' ? 'stopped' : state === 'failed' ? 'failed' : 'completed';
-  const start = agentTime((task && task.started_at) || item.started_at);
-  const end = agentTime((task && task.ended_at) || item.completed_at);
+  const start = agentTime(task.started_at || item.started_at);
+  const end = agentTime(task.ended_at || item.completed_at);
   const ran = start != null && end != null && end >= start ? agentFormatDuration(end - start) : '';
-  const summary = (task && typeof task.summary === 'string' && task.summary.trim()) ? task.summary
+  const summary = (typeof task.summary === 'string' && task.summary.trim()) ? task.summary
     : (out && !AGENT_BACKGROUND_LAUNCH.test(out) ? out : null);
   return { live, status, since: null, ran, summary };
 }
@@ -471,8 +484,10 @@ const AGENT_BACKGROUND_END = {
 };
 
 // The card's chip: "Running in background 1m 02s", then how it ended and
-// how long it ran ("Completed · 1m 32s").
+// how long it ran ("Completed · 1m 32s"), or "Started in background" when
+// that isn't known.
 function agentBackgroundCommandChip(bg) {
+  if (bg.status === 'unknown') return el('span', 'agent-chip agent-chip-background', 'Started in background');
   if (bg.live) {
     const chip = el('span', 'agent-chip agent-chip-running agent-chip-background', 'Running in background');
     if (bg.since) {
@@ -495,6 +510,9 @@ function agentBackgroundCommandBody(bg, ctx) {
   }
   if (bg.summary) {
     return agentOutputNode(bg.summary, ctx, { error: bg.status === 'failed', part: 'summary' });
+  }
+  if (bg.status === 'unknown') {
+    return el('div', 'agent-call-note', 'Started in background. Crow has no record of how it ended.');
   }
   return el('div', 'agent-call-note', (AGENT_BACKGROUND_END[bg.status] || 'Ended') + ' in background');
 }
