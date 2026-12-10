@@ -29,6 +29,7 @@ The schema version is `PRAGMA user_version`. Migrations only move forward, and a
 | `agent_items` | item | The latest snapshot, its thread (`main` or the launching task call), kind, status and ordinal. |
 | `agent_turns` | turn | Status, start and end, usage, cost and failure class. |
 | `agent_runtime_requests` | request | The latest snapshot, its kind, status and response capability. |
+| `agent_tasks` | task | The latest `task.updated` snapshot (crow#1695), its kind, status, launching item, start and end. Schema version 2 adds it. |
 | `agent_session_status` | session | The status row (`AgentSessionStatus`) and the reducer's counters. |
 | `agent_streams` | session | The high-water `session_seq` and the pruned-through `session_seq`. |
 | `agent_runner_cursors` | runner | The newest event stored from that runner. It survives pruning. |
@@ -42,7 +43,7 @@ Every projection row holds its snapshot in `payload_json` and copies the fields 
 1. With a command, it reserves the command's receipt first. If the command id was already accepted, nothing is written and the earlier result comes back. If it was rejected, the earlier error is thrown again. A command id another session already used is refused.
 2. It skips events whose `event_id` is already stored. It also skips any event at or below the newest `runner_seq` stored from that runner. A runner's resend after a reconnect is harmless, even for events already pruned or dropped as superseded.
 3. It gives each new event the session's next `session_seq`.
-4. It folds every event into the projections with `AgentProjection.apply`. It loads only the rows the reducer reads: the status row, the rows the batch names, the active and latest turns, the pending requests and the active turn's open items. The reducer reads nothing else, so the projections come out the same however the events were batched.
+4. It folds every event into the projections with `AgentProjection.apply`. It loads only the rows the reducer reads: the status row, the rows the batch names, the active and latest turns, the pending requests, every live task and the active turn's open items. The reducer reads nothing else, so the projections come out the same however the events were batched.
 5. It moves the session's high-water mark.
 
 If anything fails, for example an event of another session or one with a newer contract version, the whole batch rolls back. After a commit, the stored events are published on `committedBatches()`. A rolled-back batch publishes nothing. Each stream holds at most 256 unread batches (`bufferingNewest:`). A consumer that falls further behind loses the oldest, sees the gap in `session_seq`, and reads what it missed with `events(session:after:)`.
@@ -57,6 +58,7 @@ Each read runs in one read transaction:
 
 - `events(session:after:limit:maxBytes:)` returns a page and both marks. It sets `snapshotRequired` when the cursor is older than the pruned-through mark.
 - `snapshot(session:itemLimit:beforeOrdinal:maxBytes:)` returns the status row, the pending requests and the newest items, with `hasMoreBefore` and the `snapshotSessionSeq` they reflect. The newest page (no `beforeOrdinal`) also returns `taskList`, the main conversation's most recently updated `todo_list` item, wherever it sits. A list keeps the ordinal of the call that started it, so in a long run it can be older than every item in the page.
+- `tasks(session:includeEnded:)` returns the session's tasks oldest first: the running ones, or every one kept. A task outlives its turn, and a runner's `session.ended` ends the live ones as `interrupted`.
 - `statusRows()` and `coldLoad()` rebuild crowd's view after a restart from the projections alone, with no transcript and no runner.
 - `pendingRequests(session:)`, `receipt(commandID:)` and `lastEventID(runnerID:)` read one thing each.
 - `recoveryView(session:turnLimit:)` is restart recovery's read (#1625), in one transaction: the status row, the newest turns first, the latest turn's requests whatever their status, the pending requests, and the active turn's open items. Recovery settles a dead runner's turn with explicit events of its own, ids `crowd:recovery:<session>:…`, so a batch written twice is stored once.

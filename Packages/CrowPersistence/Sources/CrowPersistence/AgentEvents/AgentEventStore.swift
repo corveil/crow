@@ -576,6 +576,17 @@ public actor AgentEventStore {
         }
     }
 
+    /// The session's tasks (crow#1695), oldest first: only the running ones
+    /// unless `includeEnded`. Ambient tasks are included; `isActivity` tells
+    /// them apart.
+    public func tasks(session: UUID, includeEnded: Bool = false) throws -> [AgentRuntimeTask] {
+        try withDB { db in
+            try db.transaction(immediate: false) {
+                try readTasks(db, session, liveOnly: !includeEnded).map(\.task)
+            }
+        }
+    }
+
     /// What restart recovery (crow#1625) needs about `session`, read in one
     /// transaction: the status row, the newest `turnLimit` turns (newest
     /// first), the pending requests, every request of the newest turn, and the
@@ -744,8 +755,9 @@ public actor AgentEventStore {
     // MARK: - Projection rows
 
     /// Loads what `AgentProjection.apply` needs for `events`: the status row
-    /// and counters, every row the events name, every pending request, and
-    /// the open items of the active turn and of every turn the events name.
+    /// and counters, every row the events name, every pending request, every
+    /// live task, and the open items of the active turn and of every turn the
+    /// events name.
     private func loadState(
         _ db: SQLiteConnection, session: UUID, events: [AgentRuntimeEvent],
         statusRow: StatusRow?, highWater: Int64
@@ -783,6 +795,17 @@ public actor AgentEventStore {
         }
         for request in try readPendingRequests(db, session) {
             state.requests[request.request.requestID] = request
+        }
+        for taskID in rows.taskIDs {
+            if let task = try db.first("""
+                SELECT payload_json, created_session_seq, updated_session_seq
+                FROM agent_tasks WHERE session_id = ? AND task_id = ?
+                """, [.text(key), .text(taskID)], decodeTask) {
+                state.tasks[taskID] = task
+            }
+        }
+        for task in try readTasks(db, session, liveOnly: true) {
+            state.tasks[task.task.taskID] = task
         }
         return state
     }
@@ -854,6 +877,25 @@ public actor AgentEventStore {
                     .text(try encode(request)),
                 ])
         }
+        for taskID in state.changes.taskIDs.sorted() {
+            guard let row = state.tasks[taskID] else { continue }
+            let task = row.task
+            try db.run("""
+                INSERT INTO agent_tasks
+                    (session_id, task_id, kind, status, item_id, started_at, ended_at,
+                     created_session_seq, updated_session_seq, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id, task_id) DO UPDATE SET
+                    kind = excluded.kind, status = excluded.status, item_id = excluded.item_id,
+                    started_at = excluded.started_at, ended_at = excluded.ended_at,
+                    updated_session_seq = excluded.updated_session_seq,
+                    payload_json = excluded.payload_json
+                """, [
+                    .text(key), .text(task.taskID), .text(task.kind.rawValue), .text(task.status.rawValue),
+                    .text(task.itemID), .text(task.startedAt), .text(task.endedAt),
+                    .int(row.createdSessionSeq), .int(row.updatedSessionSeq), .text(try encode(task)),
+                ])
+        }
         try db.run("""
             INSERT INTO agent_session_status
                 (session_id, run_status, active_turn_id, latest_turn_id, item_count, turn_count,
@@ -894,6 +936,23 @@ public actor AgentEventStore {
         AgentRequestProjection(
             request: try decode(AgentRuntimeRequest.self, row.text(column)),
             createdSessionSeq: row.int(column + 1), updatedSessionSeq: row.int(column + 2))
+    }
+
+    private func decodeTask(_ row: SQLiteRow) throws -> AgentTaskProjection {
+        AgentTaskProjection(
+            task: try decode(AgentRuntimeTask.self, row.text(0)),
+            createdSessionSeq: row.int(1), updatedSessionSeq: row.int(2))
+    }
+
+    /// The session's tasks, oldest first; only the running ones with `liveOnly`.
+    private func readTasks(_ db: SQLiteConnection, _ session: UUID, liveOnly: Bool) throws -> [AgentTaskProjection] {
+        var tasks: [AgentTaskProjection] = []
+        let sql = "SELECT payload_json, created_session_seq, updated_session_seq FROM agent_tasks WHERE session_id = ?"
+            + (liveOnly ? " AND status = '\(AgentTaskStatus.running.rawValue)'" : "")
+        try db.query(sql, [.text(session.uuidString)]) { row in
+            tasks.append(try decodeTask(row))
+        }
+        return AgentProjection.ordered(tasks)
     }
 
     private func readTurn(_ db: SQLiteConnection, _ session: UUID, _ turnID: String) throws -> AgentTurnProjection? {
@@ -990,6 +1049,7 @@ public actor AgentEventStore {
     private static let sessionTables = [
         "agent_events", "agent_command_receipts", "agent_items", "agent_turns",
         "agent_runtime_requests", "agent_session_status", "agent_streams", "agent_runner_cursors",
+        "agent_tasks",
     ]
 
     /// Test support: a raw query on the store's own connection, every value
@@ -1044,6 +1104,7 @@ public actor AgentEventStore {
         case .requestResolved(let payload): try encode(payload)
         case .usageUpdated(let payload): try encode(payload)
         case .notice(let payload): try encode(payload)
+        case .taskUpdated(let payload): try encode(payload)
         case .unknown(_, let raw): try encode(raw)
         }
     }
@@ -1069,6 +1130,7 @@ public actor AgentEventStore {
         case .requestOpened(let p), .requestResolved(let p): (p.turnID, p.itemID)
         case .usageUpdated(let p): (p.turnID, nil)
         case .notice(let p): (p.turnID, nil)
+        case .taskUpdated(let p): (nil, p.itemID)
         case .sessionStarted, .sessionEnded, .unknown: (nil, nil)
         }
     }

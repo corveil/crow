@@ -319,6 +319,50 @@ test('a background subagent outlives a failed turn too, and ends with the query'
   assertValid(runner.events);
 });
 
+test('live tasks outlive a failed turn, end as interrupted with their query, and the next query starts with none (crow#1695)', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await runner.fake.push(sdk.assistant('m1', [
+    sdk.toolUse('toolu_cmd', 'Bash', { command: 'make parity', description: 'Run the parity gates', run_in_background: true }),
+    sdk.toolUse('toolu_agent', 'Agent', { description: 'Survey PRs', prompt: 'p', run_in_background: true }),
+  ]));
+  await runner.fake.push(sdk.system('task_started', { task_id: 'b1', tool_use_id: 'toolu_cmd', task_type: 'local_bash', description: 'Run the parity gates', is_backgrounded: true }));
+  await runner.fake.push(sdk.toolResult('toolu_cmd', 'Command running in background with ID: b1.', { tool_use_result: { backgroundTaskId: 'b1' } }));
+  await runner.fake.push(sdk.system('task_started', { task_id: 'a1', tool_use_id: 'toolu_agent', task_type: 'local_agent', description: 'Survey PRs', is_backgrounded: true }));
+  await runner.fake.push(sdk.toolResult('toolu_agent', 'Async agent launched successfully.', { tool_use_result: { status: 'async_launched', agentId: 'a1' } }));
+  await runner.fake.push(sdk.result({ is_error: true, api_error_status: 500, result: 'API Error: 500' }));
+  const latestTask = (id) => payloads(runner.events, 'task.updated').filter((p) => p.task_id === id).at(-1);
+  const latestItem = (id) => payloads(runner.events, 'item.upserted').filter((p) => p.item_id === `item:claude:${id}`).at(-1);
+  assert.equal(payloads(runner.events, 'turn.completed')[0].status, 'failed');
+  assert.deepEqual([latestItem('toolu_cmd').status, latestItem('toolu_agent').status], ['running', 'running']);
+  assert.deepEqual(runner.bridge.translator.liveTasks.map((t) => [t.task_id, t.kind]), [['b1', 'shell'], ['a1', 'subagent']]);
+  // The Claude Code process that ran them is gone: they end with it.
+  await runner.fake.end();
+  await settle();
+  for (const id of ['b1', 'a1']) {
+    const task = latestTask(id);
+    assert.equal(task.status, 'interrupted');
+    assert.ok(task.ended_at);
+  }
+  assert.deepEqual([latestItem('toolu_cmd').status, latestItem('toolu_agent').status], ['interrupted', 'interrupted']);
+  assert.deepEqual(runner.bridge.translator.liveTasks, []);
+  // The next message runs a new query, which starts with no tasks; the old
+  // process's notification changes nothing, and its task id may run again.
+  runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'again' });
+  await settle();
+  assert.equal(runner.fake.state.calls, 2);
+  await runner.fake.push(sdk.init());
+  const before = payloads(runner.events, 'task.updated').length;
+  await runner.fake.push(sdk.system('task_notification', { task_id: 'b1', status: 'completed', summary: 'late', output_file: '', reason: 'worker_restart' }));
+  await runner.fake.push(sdk.system('task_notification', { task_id: 'gone', status: 'completed', summary: 'older', output_file: '', reason: 'worker_restart' }));
+  assert.equal(payloads(runner.events, 'task.updated').length, before);
+  await runner.fake.push(sdk.system('task_started', { task_id: 'b1', task_type: 'local_bash', description: 'Run the parity gates', is_backgrounded: true }));
+  assert.equal(latestTask('b1').status, 'running');
+  await runner.fake.push(sdk.result());
+  assert.deepEqual(payloads(runner.events, 'turn.completed').map((p) => p.status), ['failed', 'completed']);
+  assertValid(runner.events);
+});
+
 /**
  * One turn that launches a subagent which runs Bash (asked and approved),
  * reads a 64 KiB result and answers. In the background, the launching turn

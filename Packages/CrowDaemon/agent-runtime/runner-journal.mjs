@@ -26,6 +26,7 @@ export const JOURNAL_CAP_BYTES = 64 * 1024 * 1024;
  * In the runtime event contract (ADR 0035), `item.upserted` is a full
  * snapshot and replaces earlier snapshots and deltas of its item;
  * `item.delta` appends to the snapshot before it and replaces nothing.
+ * `task.updated` is a whole task and replaces the task's earlier ones.
  *
  * @returns {{tag: string|null, drops: string|null}}
  */
@@ -35,6 +36,8 @@ export function streamKey(event) {
   const item = event.payload && event.payload.item_id;
   if (event.type === 'item.upserted' && item) return { tag: 'item:' + item, drops: 'item:' + item };
   if (event.type === 'item.delta' && item) return { tag: 'item:' + item, drops: null };
+  const task = event.payload && event.payload.task_id;
+  if (event.type === 'task.updated' && task) return { tag: 'task:' + task, drops: 'task:' + task };
   return none;
 }
 

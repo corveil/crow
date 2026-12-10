@@ -49,6 +49,8 @@ public struct AgentTurnProjection: Sendable, Equatable, Codable {
     /// turn reads `waiting` while one of its requests is pending.
     public var status: AgentRunStatus
     public var userItemID: String?
+    /// Why the agent began the turn on its own (`turn.started`'s `cause`).
+    public var cause: AgentRuntimeTurnCause?
     /// ISO-8601 in UTC: the `at` of the turn's `turn.started`.
     public var startedAt: String?
     /// ISO-8601 in UTC: the `at` of the turn's `turn.completed`.
@@ -68,7 +70,7 @@ public struct AgentTurnProjection: Sendable, Equatable, Codable {
 
     public init(
         turnID: String, status: AgentRunStatus, userItemID: String? = nil,
-        startedAt: String? = nil, endedAt: String? = nil, failure: AgentRuntimeFailure? = nil,
+        cause: AgentRuntimeTurnCause? = nil, startedAt: String? = nil, endedAt: String? = nil, failure: AgentRuntimeFailure? = nil,
         usage: AgentRuntimeTurnUsage? = nil, durationMs: Int? = nil, costUSD: Double? = nil,
         context: AgentRuntimeContextUsage? = nil, imported: Bool? = nil, ordinal: Int64,
         createdSessionSeq: Int64, updatedSessionSeq: Int64
@@ -76,6 +78,7 @@ public struct AgentTurnProjection: Sendable, Equatable, Codable {
         self.turnID = turnID
         self.status = status
         self.userItemID = userItemID
+        self.cause = cause
         self.startedAt = startedAt
         self.endedAt = endedAt
         self.failure = failure
@@ -93,6 +96,7 @@ public struct AgentTurnProjection: Sendable, Equatable, Codable {
         case turnID = "turn_id"
         case status
         case userItemID = "user_item_id"
+        case cause
         case startedAt = "started_at"
         case endedAt = "ended_at"
         case failure
@@ -126,18 +130,39 @@ public struct AgentRequestProjection: Sendable, Equatable, Codable {
     }
 }
 
+/// One task as the projections keep it: its latest snapshot (crow#1695).
+/// Tasks are independent of turns: a background one outlives its turn.
+public struct AgentTaskProjection: Sendable, Equatable, Codable {
+    public var task: AgentRuntimeTask
+    public var createdSessionSeq: Int64
+    public var updatedSessionSeq: Int64
+
+    public init(task: AgentRuntimeTask, createdSessionSeq: Int64, updatedSessionSeq: Int64) {
+        self.task = task
+        self.createdSessionSeq = createdSessionSeq
+        self.updatedSessionSeq = updatedSessionSeq
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case task
+        case createdSessionSeq = "created_session_seq"
+        case updatedSessionSeq = "updated_session_seq"
+    }
+}
+
 /// Which rows an `apply` changed, so a store writes back only those.
 public struct AgentProjectionChanges: Sendable, Equatable {
     public var itemIDs: Set<String> = []
     public var turnIDs: Set<String> = []
     public var requestIDs: Set<String> = []
+    public var taskIDs: Set<String> = []
     /// The status row, or the session's counters beside it, changed.
     public var status = false
 
     public init() {}
 
     public var isEmpty: Bool {
-        itemIDs.isEmpty && turnIDs.isEmpty && requestIDs.isEmpty && !status
+        itemIDs.isEmpty && turnIDs.isEmpty && requestIDs.isEmpty && taskIDs.isEmpty && !status
     }
 }
 
@@ -145,9 +170,10 @@ public struct AgentProjectionChanges: Sendable, Equatable {
 ///
 /// A store needn't hold a session's every row in memory. The reducer reads
 /// only the status row and counters, the rows the events name, the active
-/// and latest turns, every pending request of the session, and the open
-/// items of the active turn. Before applying events a store loads the status
-/// row and counters, then every pending request, then what
+/// and latest turns, every pending request and every live task of the
+/// session, and the open items of the active turn. Before applying events a
+/// store loads the status row and counters, then every pending request and
+/// every live task, then what
 /// `AgentProjection.rowsToLoad(for:status:latestTurnID:)` names. Because the
 /// reducer reads nothing else, its result doesn't depend on how the events
 /// were batched. A row missing from the state is treated as new, so leaving
@@ -165,6 +191,8 @@ public struct AgentProjectionState: Sendable, Equatable {
     public var items: [String: AgentItemProjection]
     public var turns: [String: AgentTurnProjection]
     public var requests: [String: AgentRequestProjection]
+    /// Tasks by `task_id`: every live one, and any the events named.
+    public var tasks: [String: AgentTaskProjection]
     /// What `apply` changed since the caller last reset this.
     public var changes: AgentProjectionChanges
 
@@ -172,7 +200,7 @@ public struct AgentProjectionState: Sendable, Equatable {
         sessionID: UUID, status: AgentSessionStatus? = nil, latestTurnID: String? = nil,
         itemCount: Int64 = 0, turnCount: Int64 = 0, highWater: Int64 = 0,
         items: [String: AgentItemProjection] = [:], turns: [String: AgentTurnProjection] = [:],
-        requests: [String: AgentRequestProjection] = [:]
+        requests: [String: AgentRequestProjection] = [:], tasks: [String: AgentTaskProjection] = [:]
     ) {
         self.sessionID = sessionID
         self.status = status ?? AgentSessionStatus(sessionID: sessionID)
@@ -183,6 +211,7 @@ public struct AgentProjectionState: Sendable, Equatable {
         self.items = items
         self.turns = turns
         self.requests = requests
+        self.tasks = tasks
         self.changes = AgentProjectionChanges()
     }
 
@@ -197,6 +226,11 @@ public struct AgentProjectionState: Sendable, Equatable {
         AgentProjection.orderedPending(requests.values.filter { $0.request.status == .pending })
             .map(\.request)
     }
+
+    /// Tasks still running, oldest first; ambient ones included.
+    public var liveTasks: [AgentRuntimeTask] {
+        AgentProjection.ordered(tasks.values.filter { $0.task.status.isLive }).map(\.task)
+    }
 }
 
 /// The ids of the rows a batch of events needs loaded before it is applied.
@@ -205,6 +239,7 @@ public struct AgentProjectionRowsToLoad: Sendable, Equatable {
     /// Turns to load, and whose open items to load.
     public var turnIDs: Set<String> = []
     public var requestIDs: Set<String> = []
+    public var taskIDs: Set<String> = []
 
     public init() {}
 }
@@ -243,6 +278,13 @@ public enum AgentProjection {
             completeTurn(completed, at: event.at, seq: seq, in: &state)
         case .requestOpened(let request), .requestResolved(let request):
             upsertRequest(request, seq: seq, in: &state)
+        case .taskUpdated(let task):
+            upsertTask(task, seq: seq, in: &state)
+        case .sessionEnded:
+            // Its tasks ran in the harness process that ended with it. A
+            // runner that stops cleanly ends them itself first; this covers
+            // one that crashed, or a session.ended crowd wrote for it.
+            endLiveTasks(at: event.at, seq: seq, in: &state)
         case .usageUpdated(let update):
             if let turnID = update.turnID, let context = update.context,
                var turn = state.turns[turnID] {
@@ -251,7 +293,7 @@ public enum AgentProjection {
                 state.turns[turnID] = turn
                 state.changes.turnIDs.insert(turnID)
             }
-        case .sessionStarted, .sessionEnded, .notice, .unknown:
+        case .sessionStarted, .notice, .unknown:
             // Nothing to project. crowd closes a turn a dead runner left
             // open with explicit events of its own.
             break
@@ -285,6 +327,8 @@ public enum AgentProjection {
                 rows.turnIDs.insert(request.turnID)
             case .usageUpdated(let update):
                 if let turnID = update.turnID { rows.turnIDs.insert(turnID) }
+            case .taskUpdated(let task):
+                rows.taskIDs.insert(task.taskID)
             case .sessionStarted, .sessionEnded, .notice, .unknown:
                 break
             }
@@ -369,6 +413,7 @@ public enum AgentProjection {
         turn.status = started.status
         turn.userItemID = started.userItemID ?? turn.userItemID
         turn.imported = started.imported ?? turn.imported
+        turn.cause = started.cause ?? turn.cause
         turn.startedAt = turn.startedAt ?? at
         turn.updatedSessionSeq = seq
         state.turns[started.turnID] = turn
@@ -438,6 +483,41 @@ public enum AgentProjection {
         }
         state.changes.requestIDs.insert(request.requestID)
     }
+
+    // MARK: - Tasks
+
+    private static func upsertTask(_ task: AgentRuntimeTask, seq: Int64, in state: inout AgentProjectionState) {
+        if var row = state.tasks[task.taskID] {
+            row.task = task
+            row.updatedSessionSeq = seq
+            state.tasks[task.taskID] = row
+        } else {
+            state.tasks[task.taskID] = AgentTaskProjection(task: task, createdSessionSeq: seq, updatedSessionSeq: seq)
+        }
+        state.changes.taskIDs.insert(task.taskID)
+    }
+
+    private static func endLiveTasks(at: String, seq: Int64, in state: inout AgentProjectionState) {
+        for (id, var row) in state.tasks where row.task.status.isLive {
+            row.task.status = .interrupted
+            row.task.endedAt = at
+            row.updatedSessionSeq = seq
+            state.tasks[id] = row
+            state.changes.taskIDs.insert(id)
+        }
+    }
+
+    /// `tasks` oldest first: by when they started, then by when the session
+    /// first saw them.
+    public static func ordered(_ tasks: [AgentTaskProjection]) -> [AgentTaskProjection] {
+        tasks.sorted { a, b in
+            if a.task.startedAt != b.task.startedAt { return a.task.startedAt < b.task.startedAt }
+            if a.createdSessionSeq != b.createdSessionSeq { return a.createdSessionSeq < b.createdSessionSeq }
+            return a.task.taskID < b.task.taskID
+        }
+    }
+
+    // MARK: - Request order
 
     /// `requests` with the one a status row names first: approvals ahead of
     /// questions, then newer ahead of older, then the later one stored.

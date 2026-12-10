@@ -8,6 +8,7 @@ import {
   CONTRACT_VERSION, CLAUDE_CAPABILITIES, COALESCE_MS, MAX_BUFFERED_FRAMES, MAX_BUFFERED_PARENTS,
   capToolInput, capOutputText, classifyResult, normalizeTurnUsage, toolKind, requestKind, ids, utf8Prefix, oneLine,
   structuredToolResult, commandResultRepeats, wireBytes, MAX_TOOL_RESULT_BYTES, MAX_TOOL_ITEM_BYTES,
+  TASK_END_GRACE_MS, WAKE_WINDOW_MS, taskKind, commandProgram,
 } from './runtime-events.mjs';
 import { PROTOCOL_VERSION } from './bridge.mjs';
 import {
@@ -519,7 +520,7 @@ test('subagent frames wait for their task, then land in its thread', async () =>
   assert.equal(runner.bridge.translator.bufferedParents, 1);
   await runner.fake.push(sdk.system('task_started', { task_id: 'k1', tool_use_id: 'toolu_A', description: 'look' }));
   assertValid(runner.events);
-  const released = runner.events.slice(before).map((e) => e.payload);
+  const released = runner.events.slice(before).filter((e) => e.type !== 'task.updated').map((e) => e.payload);
   assert.deepEqual(released.map((p) => [p.item_id, p.parent_item_id]), [
     ['item:claude:c1#0', 'item:claude:toolu_A'], ['item:claude:toolu_c', 'item:claude:toolu_A'],
   ]);
@@ -570,11 +571,237 @@ test('frames for unregistered subagents are capped at 64 parents and 256 frames 
   await runner.fake.push(sdk.assistant('m', [sdk.toolUse('toolu_p64', 'Agent', { description: 'd', prompt: 'p' })]));
   const before = runner.events.length;
   await runner.fake.push(sdk.system('task_started', { task_id: 'k', tool_use_id: 'toolu_p64', description: 'd' }));
-  const texts = runner.events.slice(before).map((e) => e.payload.text);
+  const texts = runner.events.slice(before).filter((e) => e.type !== 'task.updated').map((e) => e.payload.text);
   assert.equal(texts.length, MAX_BUFFERED_FRAMES);
   assert.equal(texts.at(-1), `frame ${MAX_BUFFERED_FRAMES + 2}`);
   const dropped = payloads(runner.events, 'notice').filter((n) => n.code === 'subagent_frames_dropped');
   assert.deepEqual(dropped.map((n) => n.data.parent_item_id), ['item:claude:toolu_p0', 'item:claude:toolu_p64']);
+  assertValid(runner.events);
+});
+
+// --- the harness's tasks (crow#1695) ---
+
+const latestItem = (runner, toolUseId) => payloads(runner.events, 'item.upserted')
+  .filter((p) => p.item_id === `item:claude:${toolUseId}`).at(-1);
+const latestTask = (runner, taskId) => payloads(runner.events, 'task.updated').filter((p) => p.task_id === taskId).at(-1);
+const T0 = Date.parse('2026-12-08T19:20:00.000Z');
+/** `background_tasks_changed`: the whole live set, as [task_id, description, task_type, extra] entries. */
+const level = (...entries) => sdk.system('background_tasks_changed', {
+  tasks: entries.map(([task_id, description, task_type = 'local_bash', extra = {}]) => ({ task_id, task_type, description, start_time: T0, ...extra })),
+});
+const notify = (taskId, status, extra = {}) => sdk.system('task_notification', { task_id: taskId, status, output_file: '', ...extra });
+
+/** A Bash call run in the background, in the order Claude Code sends it: the set, task_started, the launch result. */
+async function launchCommand(runner, { toolUseId = 'toolu_bg', taskId = 'b1', command = 'make parity', description = 'Run the parity gates' } = {}) {
+  const input = { command, run_in_background: true, ...(description ? { description } : {}) };
+  const said = description || command;
+  await runner.fake.push(sdk.assistant(`m_${toolUseId}`, [sdk.toolUse(toolUseId, 'Bash', input)]));
+  await runner.fake.push(level([taskId, said]));
+  await runner.fake.push(sdk.system('task_started', { task_id: taskId, tool_use_id: toolUseId, task_type: 'local_bash', description: said, is_backgrounded: true }));
+  await runner.fake.push(sdk.toolResult(toolUseId, `Command running in background with ID: ${taskId}.`,
+    { tool_use_result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: taskId } }));
+}
+
+/** A turn Claude starts on its own: no user frame, the stream just starts. */
+async function selfStartedTurn(runner, id) {
+  await runner.fake.push(sdk.init());
+  await runner.fake.push(sdk.start(id));
+  await runner.fake.push(sdk.assistant(id, [{ type: 'text', text: 'Read it.' }]));
+  await runner.fake.push(sdk.result());
+  return payloads(runner.events, 'turn.started').at(-1);
+}
+
+test('task kinds come from the task type, and from the launching tool where the type does not tell', () => {
+  assert.equal(taskKind('local_bash', 'Bash'), 'shell');
+  assert.equal(taskKind('local_bash', 'Monitor'), 'monitor');
+  assert.equal(taskKind('monitor_mcp'), 'monitor');
+  assert.equal(taskKind('local_agent', 'Agent'), 'subagent');
+  assert.equal(taskKind(undefined, 'Task'), 'subagent');
+  assert.equal(taskKind('local_workflow'), 'workflow');
+  assert.equal(taskKind('dream'), 'other');
+  assert.equal(taskKind(undefined, undefined), 'other');
+  assert.equal(commandProgram('cd /repo && API_TOKEN=x env npm test -- --grep slow'), 'npm');
+  assert.equal(commandProgram('/usr/local/bin/pytest -q'), 'pytest');
+  assert.equal(commandProgram('  '), null);
+});
+
+test('a background command is a shell task; its call runs past its launch and its turn, then takes the task\'s end', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await launchCommand(runner);
+  await runner.fake.push(sdk.result());
+  assert.equal(payloads(runner.events, 'turn.completed')[0].status, 'completed');
+  const launched = latestItem(runner, 'toolu_bg');
+  assert.equal(launched.status, 'running');
+  assert.match(launched.output_text, /running in background/);
+  assert.equal(launched.completed_at, undefined);
+  const { started_at: startedAt, ...task } = latestTask(runner, 'b1');
+  assert.equal(startedAt, new Date(T0).toISOString());
+  assert.deepEqual(task, {
+    task_id: 'b1', kind: 'shell', status: 'running', description: 'Run the parity gates', item_id: 'item:claude:toolu_bg', is_backgrounded: true,
+  });
+  assert.deepEqual(runner.bridge.translator.liveTasks.map((t) => t.task_id), ['b1']);
+  // task_updated says it is over; the notification says how.
+  await runner.fake.push(sdk.system('task_updated', { task_id: 'b1', patch: { status: 'completed', end_time: T0 + 4000 } }));
+  assert.equal(latestTask(runner, 'b1').status, 'running');
+  const summary = 'Background command "Run the parity gates" completed (exit code 0)';
+  await runner.fake.push(notify('b1', 'completed', { tool_use_id: 'toolu_bg', summary, duration_ms: 4200 }));
+  await runner.fake.push(level());
+  const ended = latestTask(runner, 'b1');
+  assert.deepEqual([ended.status, ended.summary, ended.usage], ['completed', summary, { duration_ms: 4200 }]);
+  assert.ok(ended.ended_at);
+  const item = latestItem(runner, 'toolu_bg');
+  assert.deepEqual([item.status, item.output_text, item.is_error], ['completed', summary, false]);
+  assert.ok(item.completed_at);
+  assert.deepEqual(runner.bridge.translator.liveTasks, []);
+  assert.deepEqual(runner.bridge.translator.held, { items: 0, requests: 0, streams: 0 });
+  assertValid(runner.events);
+});
+
+test('a command with no description of its own is named by its program in its task and its summary', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  const command = 'API_TOKEN=abc123 npm test -- --grep "slow suite"';
+  await launchCommand(runner, { command, description: null });
+  assert.equal(latestTask(runner, 'b1').description, 'npm');
+  await runner.fake.push(notify('b1', 'failed', { tool_use_id: 'toolu_bg', summary: `Background command "${command}" failed with exit code 1` }));
+  const ended = latestTask(runner, 'b1');
+  assert.deepEqual([ended.status, ended.summary], ['failed', 'Background command "npm" failed with exit code 1']);
+  const item = latestItem(runner, 'toolu_bg');
+  assert.deepEqual([item.status, item.output_text, item.is_error], ['failed', ended.summary, true]);
+  // Claude Code cuts a long one to 1,000 characters and marks the cut: still the command.
+  const long = `pytest ${'tests/unit/test_module.py '.repeat(60).trim()}`;
+  const clipped = `${long.slice(0, 1000)}… [+${long.length - 1000} chars]`;
+  await runner.fake.push(sdk.assistant('m2', [sdk.toolUse('toolu_long', 'Bash', { command: long, run_in_background: true })]));
+  await runner.fake.push(sdk.system('task_started', { task_id: 'b2', tool_use_id: 'toolu_long', task_type: 'local_bash', description: clipped, is_backgrounded: true }));
+  assert.equal(latestTask(runner, 'b2').description, 'pytest');
+  for (const p of payloads(runner.events, 'task.updated')) assert.doesNotMatch(JSON.stringify(p), /abc123|slow suite|test_module/);
+  assertValid(runner.events);
+});
+
+test('a Monitor is a monitor task though Claude Code runs it as local_bash; stopping it ends it as stopped', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await runner.fake.push(sdk.assistant('m1', [sdk.toolUse('toolu_mon', 'Monitor', { command: 'tail -f build.log', description: 'Watch the build log' })]));
+  await runner.fake.push(sdk.system('task_started', { task_id: 'mon1', tool_use_id: 'toolu_mon', task_type: 'local_bash', description: 'Watch the build log', is_backgrounded: true }));
+  await runner.fake.push(sdk.toolResult('toolu_mon', 'Monitor started.', { tool_use_result: { taskId: 'mon1', timeoutMs: 300000, persistent: false } }));
+  assert.deepEqual([latestTask(runner, 'mon1').kind, latestItem(runner, 'toolu_mon').status], ['monitor', 'running']);
+  await runner.fake.push(sdk.system('task_updated', { task_id: 'mon1', patch: { status: 'killed' } }));
+  await runner.fake.push(notify('mon1', 'stopped', { tool_use_id: 'toolu_mon', summary: 'Monitor "Watch the build log" stopped' }));
+  await runner.fake.push(sdk.result());
+  const ended = latestTask(runner, 'mon1');
+  assert.deepEqual([ended.status, ended.summary], ['stopped', 'Monitor "Watch the build log" stopped']);
+  assert.ok(ended.ended_at);
+  assert.equal(latestItem(runner, 'toolu_mon').status, 'interrupted');
+  // It ended inside a turn: the next turn Claude starts is not its wake.
+  assert.equal((await selfStartedTurn(runner, 'w1')).cause, undefined);
+  assertValid(runner.events);
+});
+
+test('a task gone from the background set waits for its notification, then ends as completed with no summary', async () => {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  await startTurn(runner);
+  await launchCommand(runner);
+  await runner.fake.push(sdk.result());
+  // The set empties before the notification comes.
+  await runner.fake.push(level());
+  clock.advance(TASK_END_GRACE_MS - 1);
+  await settle();
+  assert.equal(latestTask(runner, 'b1').status, 'running');
+  assert.equal(latestItem(runner, 'toolu_bg').status, 'running');
+  clock.advance(1);
+  await settle();
+  const ended = latestTask(runner, 'b1');
+  assert.deepEqual([ended.status, ended.summary], ['completed', undefined]);
+  assert.equal(latestItem(runner, 'toolu_bg').status, 'completed');
+  // A notification after all still says how it ended, and wakes Claude.
+  await runner.fake.push(notify('b1', 'failed', { tool_use_id: 'toolu_bg', summary: 'Background command "Run the parity gates" failed with exit code 2' }));
+  assert.deepEqual([latestTask(runner, 'b1').status, latestTask(runner, 'b1').summary],
+    ['failed', 'Background command "Run the parity gates" failed with exit code 2']);
+  assert.deepEqual((await selfStartedTurn(runner, 'w1')).cause, { kind: 'task_notification', task_id: 'b1' });
+  // A task back in the set was not over: the end its absence suggested is dropped.
+  await startTurn(runner, { id: uuid(2) });
+  await launchCommand(runner, { toolUseId: 'toolu_bg2', taskId: 'b2' });
+  await runner.fake.push(level());
+  await runner.fake.push(level(['b2', 'Run the parity gates']));
+  clock.advance(TASK_END_GRACE_MS * 2);
+  await settle();
+  assert.equal(latestTask(runner, 'b2').status, 'running');
+  // task_updated alone ends it too, after the same wait.
+  await runner.fake.push(sdk.system('task_updated', { task_id: 'b2', patch: { status: 'killed' } }));
+  clock.advance(TASK_END_GRACE_MS);
+  await settle();
+  assert.equal(latestTask(runner, 'b2').status, 'stopped');
+  assertValid(runner.events);
+});
+
+test('an ambient task is tracked but never wakes a turn', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await runner.fake.push(sdk.result());
+  await runner.fake.push(level(['w0', 'Live session updates', 'monitor_ws']));
+  await runner.fake.push(sdk.system('task_started', { task_id: 'w0', task_type: 'monitor_ws', description: 'Live session updates', skip_transcript: true }));
+  // The next set leaves `ambient` out; skip_transcript said it already.
+  await runner.fake.push(level(['w0', 'Live session updates', 'monitor_ws']));
+  const task = latestTask(runner, 'w0');
+  assert.deepEqual([task.kind, task.ambient, task.item_id], ['monitor', true, undefined]);
+  await runner.fake.push(notify('w0', 'completed', { summary: '', skip_transcript: true }));
+  assert.equal(latestTask(runner, 'w0').status, 'completed');
+  assert.equal((await selfStartedTurn(runner, 'w1')).cause, undefined);
+  assertValid(runner.events);
+});
+
+test('a turn Claude starts to read a task\'s notification records it as its cause; no other turn does', async () => {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  await startTurn(runner);
+  await launchCommand(runner);
+  await runner.fake.push(sdk.result());
+  await runner.fake.push(notify('b1', 'completed', { tool_use_id: 'toolu_bg', summary: 'done' }));
+  clock.advance(300);
+  await settle();
+  const wake = await selfStartedTurn(runner, 'w1');
+  assert.deepEqual(wake.cause, { kind: 'task_notification', task_id: 'b1' });
+  assert.equal(wake.user_item_id, undefined);
+  assert.equal(payloads(runner.events, 'turn.started')[0].cause, undefined);
+  // A message the operator sends first takes the turn: no cause, and none left for later.
+  await startTurn(runner, { id: uuid(2) });
+  await launchCommand(runner, { toolUseId: 'toolu_bg2', taskId: 'b2' });
+  await runner.fake.push(sdk.result());
+  await runner.fake.push(notify('b2', 'completed', { tool_use_id: 'toolu_bg2', summary: 'done' }));
+  await startTurn(runner, { id: uuid(3) });
+  await runner.fake.push(sdk.result());
+  assert.equal(payloads(runner.events, 'turn.started').at(-1).cause, undefined);
+  assert.equal((await selfStartedTurn(runner, 'w2')).cause, undefined);
+  // A turn long after the notification is not its wake.
+  await startTurn(runner, { id: uuid(4) });
+  await launchCommand(runner, { toolUseId: 'toolu_bg3', taskId: 'b3' });
+  await runner.fake.push(sdk.result());
+  await runner.fake.push(notify('b3', 'completed', { tool_use_id: 'toolu_bg3', summary: 'done' }));
+  clock.advance(WAKE_WINDOW_MS + 1);
+  await settle();
+  assert.equal((await selfStartedTurn(runner, 'w3')).cause, undefined);
+  assertValid(runner.events);
+});
+
+test('a frame from an older run of a task is late; a newer run starts the task over', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await runner.fake.push(sdk.system('task_started', { task_id: 'k1', run_id: 'r2', task_type: 'local_workflow', description: 'Release checks' }));
+  await runner.fake.push(notify('k1', 'failed', { run_id: 'r1', summary: 'old run' }));
+  await runner.fake.push(sdk.system('task_progress', { task_id: 'k1', run_id: 'r1', description: 'old', usage: { total_tokens: 1 } }));
+  const task = latestTask(runner, 'k1');
+  assert.deepEqual([task.kind, task.status, task.run_id, task.description, task.usage], ['workflow', 'running', 'r2', 'Release checks', undefined]);
+  await runner.fake.push(notify('k1', 'completed', { run_id: 'r2', summary: 'all green', usage: { total_tokens: 900, tool_uses: 4, duration_ms: 1200 } }));
+  await runner.fake.push(sdk.system('task_started', { task_id: 'k1', run_id: 'r3', task_type: 'local_workflow', description: 'Release checks again' }));
+  const rerun = latestTask(runner, 'k1');
+  assert.deepEqual([rerun.status, rerun.run_id, rerun.summary, rerun.usage], ['running', 'r3', undefined, undefined]);
+  // A task's progress keeps its latest description, tool and usage.
+  await runner.fake.push(sdk.system('task_progress', { task_id: 'k1', run_id: 'r3', description: 'Checking tags', last_tool_name: 'Bash', usage: { total_tokens: 300, tool_uses: 1, duration_ms: 50 } }));
+  const progressed = latestTask(runner, 'k1');
+  assert.deepEqual([progressed.description, progressed.last_tool_name, progressed.usage],
+    ['Checking tags', 'Bash', { total_tokens: 300, tool_uses: 1, duration_ms: 50 }]);
   assertValid(runner.events);
 });
 

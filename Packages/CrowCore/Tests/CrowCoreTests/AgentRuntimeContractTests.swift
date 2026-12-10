@@ -34,6 +34,9 @@ import Testing
         "imported-history",
         // Components the agent shows, and one it updates (crow#1638).
         "component",
+        // Background shells, Monitors and subagents as tasks, and the turn a
+        // task's end wakes (crow#1695).
+        "background-tasks",
     ]
 
     static var fixtureDirectory: URL {
@@ -130,6 +133,11 @@ import Testing
             case .turnCompleted(let turn):
                 #expect(turn.status.isTerminal)
                 #expect((turn.status == .failed) == (turn.failure != nil))
+            case .taskUpdated(let task):
+                #expect(!task.taskID.isEmpty)
+                #expect(task.itemID.map { $0.hasPrefix("item:claude:") } ?? true)
+                // A final snapshot says when the task ended; a live one doesn't.
+                #expect(task.status.isLive == (task.endedAt == nil))
             default:
                 break
             }
@@ -407,6 +415,9 @@ import Testing
         "response_capability_type": AgentResponseCapabilityType.knownCases.map(\.rawValue),
         "terminal_status_quality": AgentTerminalStatusQuality.knownCases.map(\.rawValue),
         "component_status": AgentComponentStatus.knownCases.map(\.rawValue),
+        "task_kind": AgentTaskKind.knownCases.map(\.rawValue),
+        "task_status": AgentTaskStatus.knownCases.map(\.rawValue),
+        "turn_cause_kind": AgentTurnCauseKind.knownCases.map(\.rawValue),
     ]
 
     @Test func everyEnumMatchesTheSchema() throws {

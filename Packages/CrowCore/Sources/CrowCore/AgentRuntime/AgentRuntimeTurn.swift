@@ -65,12 +65,19 @@ public struct AgentRuntimeTurnStarted: Sendable, Equatable, Codable {
     /// (CROW-1686): it went before the session switched to the SDK runtime,
     /// `status` is already its final one, and nothing runs. Absent otherwise.
     public var imported: Bool?
+    /// Why the agent began a turn of its own, when it knows: set only on a
+    /// turn with no `user_item_id`.
+    public var cause: AgentRuntimeTurnCause?
 
-    public init(turnID: String, status: AgentRunStatus, userItemID: String? = nil, imported: Bool? = nil) {
+    public init(
+        turnID: String, status: AgentRunStatus, userItemID: String? = nil, imported: Bool? = nil,
+        cause: AgentRuntimeTurnCause? = nil
+    ) {
         self.turnID = turnID
         self.status = status
         self.userItemID = userItemID
         self.imported = imported
+        self.cause = cause
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -78,6 +85,7 @@ public struct AgentRuntimeTurnStarted: Sendable, Equatable, Codable {
         case status
         case userItemID = "user_item_id"
         case imported
+        case cause
     }
 }
 

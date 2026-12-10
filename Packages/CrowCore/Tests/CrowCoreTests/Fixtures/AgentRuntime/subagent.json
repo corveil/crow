@@ -112,6 +112,22 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 5,
+    "at": "2026-12-08T19:24:01.000Z",
+    "type": "task.updated",
+    "payload": {
+      "task_id": "task-1",
+      "kind": "subagent",
+      "status": "running",
+      "description": "Find SessionHookState readers",
+      "item_id": "item:claude:toolu_01TaskLaunch1",
+      "started_at": "2026-12-08T19:24:01.000Z",
+      "is_backgrounded": false
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
     "at": "2026-12-08T19:24:01.250Z",
     "type": "item.upserted",
     "payload": {
@@ -132,7 +148,7 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 6,
+    "runner_seq": 7,
     "at": "2026-12-08T19:24:01.500Z",
     "type": "item.upserted",
     "payload": {
@@ -156,7 +172,7 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 7,
+    "runner_seq": 8,
     "at": "2026-12-08T19:24:01.580Z",
     "type": "item.delta",
     "payload": {
@@ -170,7 +186,7 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 8,
+    "runner_seq": 9,
     "at": "2026-12-08T19:24:01.660Z",
     "type": "item.delta",
     "payload": {
@@ -184,7 +200,7 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 9,
+    "runner_seq": 10,
     "at": "2026-12-08T19:24:01.950Z",
     "type": "item.upserted",
     "payload": {
@@ -201,7 +217,29 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 10,
+    "runner_seq": 11,
+    "at": "2026-12-08T19:24:01.950Z",
+    "type": "task.updated",
+    "payload": {
+      "task_id": "task-1",
+      "kind": "subagent",
+      "status": "running",
+      "description": "Find SessionHookState readers",
+      "item_id": "item:claude:toolu_01TaskLaunch1",
+      "started_at": "2026-12-08T19:24:01.000Z",
+      "usage": {
+        "total_tokens": 4200,
+        "tool_uses": 1,
+        "duration_ms": 2600
+      },
+      "last_tool_name": "Grep",
+      "is_backgrounded": false
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
     "at": "2026-12-08T19:24:04.200Z",
     "type": "item.upserted",
     "payload": {
@@ -225,7 +263,31 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 11,
+    "runner_seq": 13,
+    "at": "2026-12-08T19:24:04.200Z",
+    "type": "task.updated",
+    "payload": {
+      "task_id": "task-1",
+      "kind": "subagent",
+      "status": "completed",
+      "description": "Find SessionHookState readers",
+      "item_id": "item:claude:toolu_01TaskLaunch1",
+      "started_at": "2026-12-08T19:24:01.000Z",
+      "ended_at": "2026-12-08T19:24:04.200Z",
+      "summary": "Two files read SessionHookState: AppState.swift (definition) and EngineHookRPCHandlers.swift (transitions).",
+      "usage": {
+        "total_tokens": 4200,
+        "tool_uses": 1,
+        "duration_ms": 2600
+      },
+      "last_tool_name": "Grep",
+      "is_backgrounded": false
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 14,
     "at": "2026-12-08T19:24:04.280Z",
     "type": "item.delta",
     "payload": {
@@ -238,7 +300,7 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 12,
+    "runner_seq": 15,
     "at": "2026-12-08T19:24:04.570Z",
     "type": "item.upserted",
     "payload": {
@@ -254,7 +316,7 @@
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
-    "runner_seq": 13,
+    "runner_seq": 16,
     "at": "2026-12-08T19:24:04.820Z",
     "type": "turn.completed",
     "payload": {
