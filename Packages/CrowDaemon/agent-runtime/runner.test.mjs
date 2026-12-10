@@ -1117,7 +1117,7 @@ test('shutdown {when: "idle"} waits for the turn and open requests, then exits o
 });
 
 /** In the open turn, Claude runs a command in the background (task `taskId`), then the turn ends. */
-async function backgroundCommand(env, { taskId = 'b1', toolUseId = 'toolu_bg', extra = {} } = {}) {
+async function backgroundCommandThenTurnEnds(env, { taskId = 'b1', toolUseId = 'toolu_bg', extra = {} } = {}) {
   await env.fake.push(sdk.assistant(`m_${toolUseId}`, [sdk.toolUse(toolUseId, 'Bash', {
     command: 'make parity', run_in_background: true, description: 'Run the parity gates',
   })]));
@@ -1139,7 +1139,7 @@ test('shutdown {when: "idle"} waits for a background task its turn left running,
   const env = setup();
   const { runner, fake, clock } = env;
   await started(env);
-  await backgroundCommand(env);
+  await backgroundCommandThenTurnEnds(env);
   assert.equal(runner.state.turnState, 'idle');
   assert.deepEqual(runner.state.liveTasks, ['b1']);
   // crowd reconnecting learns of it from the welcome.
@@ -1176,7 +1176,7 @@ test('a wake that never comes holds an idle shutdown only a moment', async () =>
   const env = setup();
   const { runner, fake, clock } = env;
   const c = await started(env);
-  await backgroundCommand(env);
+  await backgroundCommandThenTurnEnds(env);
   await command(runner, c, { type: 'shutdown', command_id: 'sd', reason: 'upgrade', when: 'idle' });
   await fake.push(taskEnds('b1'));
   await clock.advance(4_900);
@@ -1200,7 +1200,7 @@ test('an ambient task holds no shutdown, and a forced one records the live task 
   // The operator's stop (an archive, a runtime switch) ends it now, and says how it ended.
   const env = setup();
   const c = await started(env);
-  await backgroundCommand(env);
+  await backgroundCommandThenTurnEnds(env);
   env.runner.handleFrame(c, { type: 'shutdown', reason: 'stopped', when: 'now' });
   await flush();
   assert.equal(env.runner.state.closing, true);
@@ -1217,7 +1217,7 @@ test('with no crowd, a background task keeps the runner past 24 hours', async ()
   const env = setup();
   const { runner, fake, exits, clock } = env;
   const c = await started(env);
-  await backgroundCommand(env);
+  await backgroundCommandThenTurnEnds(env);
   runner.detach(c);
   await clock.advance(25 * 3600 * 1000);
   assert.equal(exits.length, 0, 'the command still runs');

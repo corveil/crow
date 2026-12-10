@@ -1982,7 +1982,7 @@ A Stop or a Force stop also pauses the session's message queue when it has messa
 
 ### `crow stop-agent-task`
 
-Stop one background task of an SDK session (crow#1697), or all of them, without stopping the session: a background command, a Monitor, a subagent or a workflow. The turn, if one runs, goes on, and so does the agent. Name the task by its `task_id`, from the `task.updated` events in [`crow agent-events`](#crow-agent-events). The command waits for each task to end, about 5 seconds at most.
+Stop one background task of an SDK session (crow#1697), or all of them, without stopping the session: a background command, a Monitor, a subagent or a workflow. The turn, if one runs, goes on, and so does the agent. Name the task by its `task_id`, from `background_tasks` in [`crow get-session`](#crow-get-session) (#1696) or the `task.updated` events in [`crow agent-events`](#crow-agent-events). The command waits for each task to end, about 5 seconds at most.
 
 ```bash
 crow stop-agent-task --session <uuid> --task bthn8ww4f

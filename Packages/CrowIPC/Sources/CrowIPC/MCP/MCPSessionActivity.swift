@@ -322,9 +322,6 @@ extension MCPToolCatalog {
         return .object(out)
     }
 
-    /// Cut `text` to `limit` characters. `Character` is a grapheme cluster, so
-    /// the cut never lands inside an emoji or a multi-byte character. The flag
-    /// is true only when something was actually cut.
     /// `background_tasks` (crow#1696) as every MCP tool hands it out:
     /// `[{task_id, kind, description, started_at, parent_task_id}]`, each
     /// field scrubbed and each description capped like an event's text, with
@@ -343,6 +340,9 @@ extension MCPToolCatalog {
         })
     }
 
+    /// Cut `text` to `limit` characters. `Character` is a grapheme cluster, so
+    /// the cut never lands inside an emoji or a multi-byte character. The flag
+    /// is true only when something was actually cut.
     static func cap(_ text: String, _ limit: Int) -> (String, Bool) {
         guard text.count > limit else { return (text, false) }
         return (String(text.prefix(limit)), true)
