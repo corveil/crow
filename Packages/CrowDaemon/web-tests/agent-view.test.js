@@ -869,6 +869,33 @@ async function openSDK(T, id) {
     check('the composer text is 16px', /#agent-input \{[^}]*font-size: 16px/.test(CSS));
   }
 
+  // -------------------------------------------------------------------------
+  // crow#1717: jsdom does no layout, so these pin the rules; the look is a
+  // browser check.
+  console.log('\nMessages fill the column, told apart by color:');
+  {
+    const rule = (sel) => {
+      const i = CSS.indexOf('\n' + sel + ' {');
+      return i < 0 ? '' : CSS.slice(i, CSS.indexOf('}', i));
+    };
+    check('the log is a column of at most 1200px, centered',
+      /#agent-log \{[^}]*padding: 16px max\(16px, calc\(\(100% - 1200px\) \/ 2\)\) 8px;/.test(CSS));
+    check('no row keeps the old 760px cap', !/760px/.test(CSS));
+    const msg = rule('.agent-msg'), user = rule('.agent-user'), reply = rule('.agent-assistant');
+    check('your messages and replies both span the column',
+      msg.includes('align-self: stretch;') && !/max-width/.test(msg) && !/align-self/.test(user + reply));
+    check('they differ by their own skin tokens, not by side',
+      user.includes('background: var(--msg-user-bg);') && user.includes('border: 1px solid var(--msg-user-border);')
+      && reply.includes('background: var(--msg-assistant-bg);') && reply.includes('border: 1px solid var(--msg-assistant-border);'));
+    check('table cells wrap between words, so a wide table scrolls',
+      /\.agent-md th, \.agent-md td \{[^}]*overflow-wrap: normal/.test(CSS)
+      && /\.agent-md table \{[^}]*overflow-x: auto/.test(CSS));
+    const phoneAt = CSS.indexOf('/* ---- Phone: one pane');
+    const phone = CSS.slice(phoneAt, CSS.indexOf('\n}', phoneAt));
+    check('phones keep full-width messages with the 12px gutter',
+      phone.includes('#agent-log { padding: 12px 12px 8px; }') && !/\.agent-msg \{/.test(phone));
+  }
+
   if (failed) { console.log('\n' + failed + ' failed'); process.exit(1); }
   console.log('\nall passed');
 })().catch((e) => { console.error(e); process.exit(1); });

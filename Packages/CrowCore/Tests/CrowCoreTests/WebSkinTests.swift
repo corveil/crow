@@ -136,6 +136,70 @@ import Testing
         }
     }
 
+    // MARK: - Messages (crow#1717)
+
+    /// Ticket acceptance: your messages and the agent's span the same column,
+    /// so in every skin and mode both message tokens must resolve, the text
+    /// that sits on them must clear 4.5:1, and the two must be far enough
+    /// apart to tell at a glance. "Far enough" is CIE76 ΔE ≥ 15: the pre-#1717
+    /// dark bubbles (a 14% accent wash beside the card) measured 14.5 in
+    /// Corveil, the pair the ticket's screenshot showed as nearly alike, and
+    /// 3.7 in Graphite.
+    @Test func everySkinAndModeTellsMessagesApartByColor() throws {
+        let base = WebSkinBase.parse(themeCSS: try Self.themeCSS())
+        for (file, skin) in try Self.bundledSkins() {
+            for (mode, tokens) in base.resolved(skin) {
+                let page = try #require(WebSkinContrast.color("--bg-deep", in: tokens, over: nil))
+                let user = try #require(WebSkinContrast.color("--msg-user-bg", in: tokens, over: page),
+                                        "\(file) \(mode): --msg-user-bg does not resolve")
+                let reply = try #require(WebSkinContrast.color("--msg-assistant-bg", in: tokens, over: page),
+                                         "\(file) \(mode): --msg-assistant-bg does not resolve")
+                for (name, bg) in [("--msg-user-bg", user), ("--msg-assistant-bg", reply)] {
+                    for fgToken in WebSkinContrast.messageTextTokens {
+                        let fg = try #require(WebSkinContrast.color(fgToken, in: tokens, over: bg))
+                        let ratio = WebSkinContrast.contrast(fg, bg)
+                        #expect(ratio >= 4.5,
+                                "\(file) \(mode): \(fgToken) on \(name) is \(String(format: "%.2f", ratio)):1, needs 4.5")
+                    }
+                }
+                for border in ["--msg-user-border", "--msg-assistant-border"] {
+                    #expect(WebSkinContrast.color(border, in: tokens, over: page) != nil,
+                            "\(file) \(mode): \(border) does not resolve")
+                }
+                let distance = Self.deltaE(user, reply)
+                #expect(distance >= 15,
+                        "\(file) \(mode): message backgrounds are ΔE \(String(format: "%.1f", distance)) apart, need 15")
+            }
+        }
+    }
+
+    @Test func messageTokensFollowTheSkinAccentWhenLeftOut() throws {
+        let base = WebSkinBase.parse(themeCSS: try Self.themeCSS())
+        let skin = WebSkin(id: "teal", name: "Teal", dark: ["--accent": "#2DD4BF"])
+        let tokens = try #require(base.resolved(skin).first?.tokens)
+        let page = try #require(WebSkinContrast.color("--bg-deep", in: tokens, over: nil))
+        let user = try #require(WebSkinContrast.color("--msg-user-bg", in: tokens, over: page))
+        #expect(user.g > user.r, "a skin that sets only its accent gets a user tint in that accent")
+    }
+
+    /// CIE76 ΔE between two sRGB colors (D65).
+    private static func deltaE(_ a: WebSkinContrast.RGB, _ b: WebSkinContrast.RGB) -> Double {
+        func lab(_ c: WebSkinContrast.RGB) -> (Double, Double, Double) {
+            func lin(_ v: Double) -> Double {
+                let s = v / 255
+                return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
+            }
+            let r = lin(c.r), g = lin(c.g), bl = lin(c.b)
+            let x = (r * 0.4124 + g * 0.3576 + bl * 0.1805) / 0.95047
+            let y = r * 0.2126 + g * 0.7152 + bl * 0.0722
+            let z = (r * 0.0193 + g * 0.1192 + bl * 0.9505) / 1.08883
+            func f(_ t: Double) -> Double { t > 0.008856 ? cbrt(t) : 7.787 * t + 16.0 / 116.0 }
+            return (116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z)))
+        }
+        let p = lab(a), q = lab(b)
+        return ((p.0 - q.0) * (p.0 - q.0) + (p.1 - q.1) * (p.1 - q.1) + (p.2 - q.2) * (p.2 - q.2)).squareRoot()
+    }
+
     // MARK: - Validation + CSS generation
 
     @Test func terminalTokensMustBeLiteralColors() {

@@ -21,6 +21,7 @@
     "--text-muted": "#9C9EA3",
     "--accent": "#DDC482",
     "--accent-muted": "#C29B52",
+    "--msg-user-bg": "#3A3017",
     "--green": "#34C759",
     "--yellow": "#FFD60A",
     "--orange": "#FF9F0A",

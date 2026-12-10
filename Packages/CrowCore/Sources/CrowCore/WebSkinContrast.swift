@@ -101,6 +101,11 @@ public enum WebSkinContrast {
     ]
     public static let backgroundTokens = ["--bg-deep", "--bg-surface", "--bg-card", "--bg-elev"]
 
+    /// The two message backgrounds (crow#1717), and the text that sits on
+    /// them: a reply's body, blockquotes, the muted meta line, and links.
+    public static let messageBackgroundTokens = ["--msg-user-bg", "--msg-assistant-bg"]
+    public static let messageTextTokens = ["--text-primary", "--text-secondary", "--text-muted", "--accent"]
+
     /// Every checked pair: (foreground, background, floor). Text is 4.5:1
     /// (WCAG 1.4.3); the terminal scroll thumb is a non-text control at 3:1
     /// (WCAG 2.2 §1.4.11).
@@ -108,6 +113,9 @@ public enum WebSkinContrast {
         var out: [(String, String, Double)] = []
         for bg in backgroundTokens {
             for fg in textTokens { out.append((fg, bg, 4.5)) }
+        }
+        for bg in messageBackgroundTokens {
+            for fg in messageTextTokens { out.append((fg, bg, 4.5)) }
         }
         out.append(("--on-accent", "--accent-fill", 4.5))
         out.append(("--on-green", "--green-fill", 4.5))
@@ -117,14 +125,16 @@ public enum WebSkinContrast {
         return out.map { (foreground: $0.0, background: $0.1, minimum: $0.2) }
     }()
 
-    /// Pairs below their floor, in mode then ``pairs`` order. A pair whose
-    /// colors cannot be resolved to sRGB (a `color-mix()`, a named color) is
-    /// skipped rather than guessed at.
+    /// Pairs below their floor, in mode then ``pairs`` order. A see-through
+    /// background is measured over `--bg-deep`, the page under it. A pair
+    /// whose colors cannot be resolved to sRGB (a named color, a color-mix in
+    /// another space) is skipped rather than guessed at.
     public static func warnings(for skin: WebSkin, base: WebSkinBase) -> [Warning] {
         var out: [Warning] = []
         for (mode, tokens) in base.resolved(skin) {
+            let page = color("--bg-deep", in: tokens, over: nil)
             for pair in pairs {
-                guard let bg = color(pair.background, in: tokens, over: nil),
+                guard let bg = color(pair.background, in: tokens, over: page),
                       let fg = color(pair.foreground, in: tokens, over: bg) else { continue }
                 let ratio = contrast(fg, bg)
                 if ratio < pair.minimum {
@@ -151,27 +161,37 @@ public enum WebSkinContrast {
     }
 
     /// Resolve `token` to an opaque color: follow `var()` (with its fallback),
-    /// read `#rgb`/`#rrggbb`/`#rrggbbaa` and `rgb()`/`rgba()`, and composite
-    /// any alpha over `background` (an opaque color with alpha and no
-    /// background is treated as unresolvable).
+    /// read `#rgb`/`#rrggbb`/`#rrggbbaa`, `rgb()`/`rgba()`, `transparent` and
+    /// `color-mix(in srgb, …)`, and composite any alpha over `background` (a
+    /// color with alpha and no background is treated as unresolvable).
     public static func color(_ token: String, in map: [String: String], over background: RGB?) -> RGB? {
         guard let raw = map[token] else { return nil }
         return parse(raw, in: map, over: background, depth: 0)
     }
 
     static func parse(_ raw: String, in map: [String: String], over background: RGB?, depth: Int) -> RGB? {
+        guard let (c, alpha) = rgba(raw, in: map, depth: depth) else { return nil }
+        return composite(c, alpha: alpha, over: background)
+    }
+
+    /// A color and its alpha, not yet composited.
+    private static func rgba(_ raw: String, in map: [String: String], depth: Int) -> (RGB, Double)? {
         guard depth < 8 else { return nil }
         let v = raw.trimmingCharacters(in: .whitespaces)
         let lower = v.lowercased()
+        if lower == "transparent" { return (RGB(r: 0, g: 0, b: 0), 0) }
         if lower.hasPrefix("var("), lower.hasSuffix(")") {
             let inner = String(v.dropFirst(4).dropLast())
             let parts = inner.split(separator: ",", maxSplits: 1).map {
                 $0.trimmingCharacters(in: .whitespaces)
             }
             if let name = parts.first, let value = map[name] {
-                return parse(value, in: map, over: background, depth: depth + 1)
+                return rgba(value, in: map, depth: depth + 1)
             }
-            return parts.count == 2 ? parse(parts[1], in: map, over: background, depth: depth + 1) : nil
+            return parts.count == 2 ? rgba(parts[1], in: map, depth: depth + 1) : nil
+        }
+        if lower.hasPrefix("color-mix("), lower.hasSuffix(")") {
+            return mix(String(v.dropFirst(10).dropLast()), in: map, depth: depth)
         }
         if v.hasPrefix("#") {
             let hex = Array(v.dropFirst())
@@ -184,17 +204,76 @@ public enum WebSkinContrast {
             default: return nil
             }
             func byte(_ i: Int) -> Double { Double(Int(String(digits[i...i + 1]), radix: 16) ?? 0) }
-            return composite(RGB(r: byte(0), g: byte(2), b: byte(4)), alpha: byte(6) / 255, over: background)
+            return (RGB(r: byte(0), g: byte(2), b: byte(4)), byte(6) / 255)
         }
         if lower.hasPrefix("rgb"), let open = lower.firstIndex(of: "("), lower.hasSuffix(")") {
             let inner = lower[lower.index(after: open)..<lower.index(before: lower.endIndex)]
             let parts = inner.split(whereSeparator: { $0 == "," || $0 == " " || $0 == "/" })
                 .compactMap { Double($0) }
             guard parts.count == 3 || parts.count == 4 else { return nil }
-            return composite(RGB(r: parts[0], g: parts[1], b: parts[2]),
-                             alpha: parts.count == 4 ? parts[3] : 1, over: background)
+            return (RGB(r: parts[0], g: parts[1], b: parts[2]), parts.count == 4 ? parts[3] : 1)
         }
         return nil
+    }
+
+    /// `color-mix(in srgb, A [p%], B [q%])` per CSS Color 5: a missing
+    /// percentage is what the other leaves of 100 (both missing is 50/50),
+    /// percentages are scaled to sum to 100, a sum under 100 scales the alpha,
+    /// and the mix is premultiplied, so mixing with `transparent` keeps A's hue.
+    /// Other color spaces are not resolved.
+    private static func mix(_ args: String, in map: [String: String], depth: Int) -> (RGB, Double)? {
+        let parts = topLevelCommaSplit(args)
+        guard parts.count == 3,
+              parts[0].split(separator: " ").map({ $0.lowercased() }) == ["in", "srgb"] else { return nil }
+        func stop(_ text: String) -> (color: String, percent: Double?) {
+            var words = text.split(separator: " ").map(String.init)
+            guard words.count > 1 else { return (text, nil) }
+            // The percentage may come before the color or after it.
+            for at in [words.count - 1, 0] where words[at].hasSuffix("%") {
+                if let p = Double(words[at].dropLast()) {
+                    words.remove(at: at)
+                    return (words.joined(separator: " "), p)
+                }
+            }
+            return (text, nil)
+        }
+        let a = stop(parts[1]), b = stop(parts[2])
+        var p1 = a.percent, p2 = b.percent
+        switch (p1, p2) {
+        case (nil, nil): p1 = 50; p2 = 50
+        case (let x?, nil): p2 = 100 - x
+        case (nil, let y?): p1 = 100 - y
+        default: break
+        }
+        guard let w1 = p1, let w2 = p2, w1 >= 0, w2 >= 0, w1 + w2 > 0,
+              let (c1, a1) = rgba(a.color, in: map, depth: depth + 1),
+              let (c2, a2) = rgba(b.color, in: map, depth: depth + 1) else { return nil }
+        let sum = w1 + w2
+        let f1 = w1 / sum, f2 = w2 / sum
+        let alpha = a1 * f1 + a2 * f2
+        let scale = min(sum, 100) / 100
+        guard alpha > 0 else { return (RGB(r: 0, g: 0, b: 0), 0) }
+        func channel(_ x: Double, _ y: Double) -> Double { (x * a1 * f1 + y * a2 * f2) / alpha }
+        // Two opaque stops sum to 1 give or take a rounding error; keep them opaque.
+        let mixed = alpha * scale
+        return (RGB(r: channel(c1.r, c2.r), g: channel(c1.g, c2.g), b: channel(c1.b, c2.b)),
+                mixed > 0.9999 ? 1 : mixed)
+    }
+
+    /// Split on commas that are not inside parentheses.
+    private static func topLevelCommaSplit(_ text: String) -> [String] {
+        var out: [String] = [], current = "", depth = 0
+        for ch in text {
+            if ch == "(" { depth += 1 } else if ch == ")" { depth -= 1 }
+            if ch == ",", depth == 0 {
+                out.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        out.append(current.trimmingCharacters(in: .whitespaces))
+        return out
     }
 
     private static func composite(_ c: RGB, alpha: Double, over background: RGB?) -> RGB? {

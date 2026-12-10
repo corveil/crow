@@ -213,4 +213,31 @@ import Testing
         #expect(WebSkinContrast.color("--a", in: map, over: nil) == nil, "alpha needs a background")
         #expect(WebSkinContrast.color("--a", in: map, over: bg)!.r > 127)
     }
+
+    /// crow#1717: Corveil's message colors are `color-mix()`es, so the contrast
+    /// check resolves the sRGB form instead of skipping it.
+    @Test func colorMixInSRGBResolves() {
+        let map = [
+            "--red": "#FF0000", "--blue": "#0000FF", "--bg": "#000000",
+            "--half": "color-mix(in srgb, var(--red), var(--blue))",
+            "--quarter": "color-mix(in srgb, var(--red) 25%, var(--blue))",
+            "--leading": "color-mix(in srgb, 25% var(--red), var(--blue))",
+            "--wash": "color-mix(in srgb, var(--red) 40%, transparent)",
+            "--short": "color-mix(in srgb, var(--red) 20%, var(--blue) 30%)",
+            "--nested": "color-mix(in srgb, var(--half) 50%, rgb(255, 255, 255))",
+            "--oklch": "color-mix(in oklch, var(--red) 50%, var(--blue))",
+        ]
+        #expect(WebSkinContrast.color("--half", in: map, over: nil) == .init(r: 127.5, g: 0, b: 127.5))
+        #expect(WebSkinContrast.color("--quarter", in: map, over: nil) == .init(r: 63.75, g: 0, b: 191.25))
+        #expect(WebSkinContrast.color("--leading", in: map, over: nil) == .init(r: 63.75, g: 0, b: 191.25))
+        // Premultiplied: a wash keeps the hue and takes alpha, so it needs a background.
+        #expect(WebSkinContrast.color("--wash", in: map, over: nil) == nil)
+        let black = WebSkinContrast.RGB(r: 0, g: 0, b: 0)
+        #expect(WebSkinContrast.color("--wash", in: map, over: black) == .init(r: 102, g: 0, b: 0))
+        // 20% + 30% scales to 40/60 at half alpha.
+        let short = WebSkinContrast.color("--short", in: map, over: black)
+        #expect(short.map { abs($0.r - 51) < 0.001 && abs($0.b - 76.5) < 0.001 } == true)
+        #expect(WebSkinContrast.color("--nested", in: map, over: nil) == .init(r: 191.25, g: 127.5, b: 191.25))
+        #expect(WebSkinContrast.color("--oklch", in: map, over: nil) == nil, "only srgb is resolved")
+    }
 }

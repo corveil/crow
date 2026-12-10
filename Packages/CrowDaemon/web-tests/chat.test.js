@@ -185,6 +185,11 @@ T.applyChatPage(st, { supported: true, reset: true, cursor: 3, path: '/c.jsonl',
 const cB = log.querySelector('.chat-assistant');
 const msgCopy = cB.querySelector(':scope > .chat-msg-actions > .chat-msg-copy');
 check('each bubble has a message Copy', msgCopy && log.querySelector('.chat-user > .chat-msg-actions > .chat-msg-copy'));
+// crow#1717: the row comes before the body, so on desktop it floats into the
+// bubble's top-right corner (CSS moves it under the text on touch).
+check('the chip row is first in the bubble, then the body',
+  [cB, log.querySelector('.chat-user')].every((b) => b.firstElementChild.classList.contains('chat-msg-actions')
+    && b.children[1].classList.contains('chat-msg-body') && b.children.length === 2));
 msgCopy.click();
 check('message Copy puts the exact source markdown on the clipboard', copied.pop() === SRC);
 check('button reads Copied after a click', msgCopy.classList.contains('copied')
@@ -1517,32 +1522,36 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   }
 
   const css = fs.readFileSync(WEB + 'app.css', 'utf8');
-  const at = css.indexOf('@media (pointer: fine) and (min-width: 721px) {');
-  const gutter = at < 0 ? '' : css.slice(at, css.indexOf('\n}', at));
-  check('hidden desktop gutter chips do not hit-test over the next bubble',
-    gutter.includes('.chat-msg > .chat-msg-actions { pointer-events: none; }')
-    && gutter.includes('.chat-msg:hover > .chat-msg-actions, .chat-msg-actions:focus-within,')
-    && gutter.includes('.chat-msg-actions > .chat-chip.speaking { pointer-events: auto; }'));
-  // #1504: the gutter stack must start flush against its bubble, with the
-  // gap as its own padding. An offset (calc(100% + 6px), top: 2px) leaves a
-  // strip that is neither, where :hover drops, the stack above stops
-  // hit-testing, and the chips vanish before the pointer reaches them.
-  // jsdom does no layout, so this pins the rules; the hover is a browser check.
+  // crow#1717: the chips and time moved inside the bubble, so the 64px gutter
+  // beside it (and the hover bridge across it, #1504) is gone. jsdom does no
+  // layout, so this pins the rules; the hover is a browser check.
   const rule = (sel) => {
     const i = css.indexOf('\n' + sel + ' {');
     return i < 0 ? '' : css.slice(i, css.indexOf('}', i));
   };
-  const stack = rule('.chat-msg-actions');
-  const asst = rule('.chat-assistant > .chat-msg-actions');
-  const usr = rule('.chat-user > .chat-msg-actions');
-  check('gutter chips sit flush against the bubble, gap as padding (no hover dead zone)',
-    /\btop: 0;/.test(stack) && stack.includes('padding-top: 2px;')
-    && asst.includes('left: 100%;') && asst.includes('padding-left: 6px;')
-    && usr.includes('right: 100%;') && usr.includes('padding-right: 6px;')
-    && !/calc\(100% \+/.test(asst + usr));
-  const inflowAt = css.indexOf('@media (pointer: coarse), (max-width: 720px) {');
+  const bubble = rule('.chat-msg');
+  check('a bubble spans the column, with no gutter reserved beside it',
+    bubble.includes('align-self: stretch;') && !/max-width/.test(bubble));
+  check('nothing positions the chips outside the bubble',
+    !/left: 100%|right: 100%|calc\(100% - 64px\)/.test(css)
+    && !css.includes('@media (pointer: fine) and (min-width: 721px)'));
+  const row = rule('.chat-msg-actions');
+  check('desktop: the chip row floats into the bubble\'s top-right corner',
+    row.includes('float: right;') && row.includes('display: flex;') && !/position: absolute/.test(row));
+  const inflowAt = css.indexOf('@media (pointer: coarse), (max-width: 720px) {\n  /* Under the text');
   const inflow = inflowAt < 0 ? '' : css.slice(inflowAt, css.indexOf('\n}', inflowAt));
-  check('in-flow (touch/narrow) chips drop the gutter padding', /position: static;[^}]*padding: 0;/.test(inflow));
+  check('touch/narrow: the row drops under the text',
+    inflow.includes('.chat-user, .chat-assistant { display: flex; flex-direction: column; }')
+    && /float: none; order: 1;/.test(inflow));
+  check('you and the agent differ by skin color, not side',
+    /\n\.chat-user \{[^}]*background: var\(--msg-user-bg\)/.test(css)
+    && /\n\.chat-assistant \{[^}]*background: var\(--msg-assistant-bg\)/.test(css)
+    && !/\n\.chat-(user|assistant) \{[^}]*align-self/.test(css));
+  check('table cells wrap between words, so a wide table scrolls',
+    /\.chat-msg \.md th, \.chat-msg \.md td \{[^}]*overflow-wrap: normal/.test(css)
+    && /\.chat-msg \.md table \{[^}]*overflow-x: auto/.test(css));
+  check('the log is a column of at most 1200px, centered',
+    /#chat-log \{[^}]*padding: 16px max\(16px, calc\(\(100% - 1200px\) \/ 2\)\) 8px;/.test(css));
 
   T.selectedId = 'F-1';
   T.setChatViewActive(true);
