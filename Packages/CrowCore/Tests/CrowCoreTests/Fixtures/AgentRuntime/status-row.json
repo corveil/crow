@@ -15,6 +15,21 @@
     }
   },
   "running_subagents": 0,
+  "background_tasks": [
+    {
+      "task_id": "bnteuyrlu",
+      "kind": "shell",
+      "description": "Run make parity gates in the background",
+      "started_at": "2026-12-08T19:24:40.200Z"
+    },
+    {
+      "task_id": "bqx595gla",
+      "kind": "monitor",
+      "description": "Watch the build log for errors",
+      "started_at": "2026-12-08T19:24:40.210Z",
+      "parent_task_id": "a7d6c3dd1a28e6929"
+    }
+  ],
   "last_error_class": "usage_limit",
   "last_error": "Claude usage limit reached. Your limit resets at 21:00 UTC.",
   "last_error_reset_at": "2026-12-08T21:00:00.000Z",

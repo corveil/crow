@@ -166,6 +166,11 @@ import Testing
         #expect(row.pendingRequest?.responseCapability == .live(supportsFeedback: true))
         #expect(row.lastErrorClass == .usageLimit)
         #expect(row.runningSubagents == 0)
+        #expect(row.backgroundTasks.map(\.taskID) == ["bnteuyrlu", "bqx595gla"])
+        #expect(row.backgroundTasks.map(\.kind) == [.shell, .monitor])
+        #expect(row.backgroundTasks.last?.parentTaskID == "a7d6c3dd1a28e6929")
+        // The shell keeps the session working; the Monitor alone wouldn't.
+        #expect(row.isWorkingInBackground)
     }
 
     // MARK: - Unknown values
@@ -300,6 +305,10 @@ import Testing
             from: Data(#"{"session_id":"\#(session)","running_subagents":0}"#.utf8)
         )
         #expect(row == AgentSessionStatus(sessionID: try #require(UUID(uuidString: session))))
+        // No live tasks: the row is written without `background_tasks`, as
+        // a row stored before crow#1696 was.
+        let encoded = try #require(String(data: try JSONEncoder().encode(row), encoding: .utf8))
+        #expect(!encoded.contains("background_tasks"))
     }
 
     @Test func aMissingRequiredFieldThrows() {

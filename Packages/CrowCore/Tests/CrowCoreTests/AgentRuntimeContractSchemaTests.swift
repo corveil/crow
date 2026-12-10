@@ -190,6 +190,11 @@ extension AgentRuntimeContractTests {
             ("session_status", try Self.encoded(AgentSessionStatus(
                 sessionID: session, runStatus: .waiting, activeTurnID: turn, activityStartedAt: at,
                 doingNow: "Waiting for approval: Bash", pendingRequest: pending, runningSubagents: 1,
+                backgroundTasks: [
+                    AgentBackgroundTaskSummary(taskID: "a1", kind: .subagent, description: "Survey", startedAt: at),
+                    AgentBackgroundTaskSummary(
+                        taskID: "b1", kind: .shell, description: "make", startedAt: at, parentTaskID: "a1"),
+                ],
                 lastErrorClass: .usageLimit, lastError: "e", lastErrorResetAt: at,
                 latestTurnCompletedAt: at, lastVisitedAt: at
             ))),

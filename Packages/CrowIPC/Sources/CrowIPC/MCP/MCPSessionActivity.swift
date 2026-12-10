@@ -33,7 +33,8 @@ extension MCPToolCatalog {
             transcript: agent_state, the last prompt it was given, its most recent \
             events (messages, tool calls and results), the tool it is running, and \
             any question it is waiting on the operator to answer. For an SDK-runtime \
-            session the runtime's own doing_now, running_subagents and \
+            session the runtime's own doing_now, running_subagents, \
+            background_tasks (work still running after its turn ended) and \
             pending_request are returned too, and they decide current_tool and \
             pending_question. Long text is cut and marked truncated. Takes the session UUID from list_sessions. Claude \
             Code and Codex sessions only; for other agents supported is false with a \
@@ -114,6 +115,7 @@ extension MCPToolCatalog {
             if let runtime = RuntimeActivity(rpc) {
                 out["doing_now"] = runtime.doingNow.map { .string(scrub.clean($0)) } ?? .null
                 out["running_subagents"] = .int(runtime.runningSubagents)
+                out["background_tasks"] = runtime.backgroundTasks(scrub: scrub)
                 out["pending_request"] = runtime.pendingRequestSummary(scrub: scrub)
                 out["pending_question"] = runtime.pendingQuestion(scrub: scrub)
             }
@@ -148,6 +150,7 @@ extension MCPToolCatalog {
             // unpaired calls. `recent` still comes from the transcript.
             out["doing_now"] = runtime.doingNow.map { .string(scrub.clean($0)) } ?? .null
             out["running_subagents"] = .int(runtime.runningSubagents)
+            out["background_tasks"] = runtime.backgroundTasks(scrub: scrub)
             out["pending_request"] = runtime.pendingRequestSummary(scrub: scrub)
             out["current_tool"] = runtime.doingNow.map { line in
                 var tool: [String: JSONValue] = ["doing_now": .string(scrub.clean(line))]
@@ -244,18 +247,38 @@ extension MCPToolCatalog {
     static let maxQuestionShortChars = 200
 
     /// What `get-session-transcript` adds for an SDK-runtime session (#1621):
-    /// `doing_now`, `pending_request` and `running_subagents`. Nil for a
-    /// terminal session, whose result has none of them.
+    /// `doing_now`, `pending_request`, `running_subagents` and
+    /// `background_tasks` (crow#1696). Nil for a terminal session, whose
+    /// result has none of them.
     struct RuntimeActivity {
         let doingNow: String?
         let runningSubagents: Int
         let pendingRequest: [String: JSONValue]?
+        let tasks: [JSONValue]
 
         init?(_ rpc: [String: JSONValue]) {
             guard rpc["agent_runtime"]?.stringValue == "sdk" || rpc.keys.contains("doing_now") else { return nil }
             doingNow = rpc["doing_now"]?.stringValue
             runningSubagents = rpc["running_subagents"]?.intValue ?? 0
             pendingRequest = rpc["pending_request"]?.objectValue
+            tasks = rpc["background_tasks"]?.arrayValue ?? []
+        }
+
+        /// The live tasks that aren't ambient, whether or not a turn is open:
+        /// `[{task_id, kind, description, started_at, parent_task_id}]`, each
+        /// description capped like an event's text.
+        func backgroundTasks(scrub: ActivityScrubber) -> JSONValue {
+            .array(tasks.compactMap(\.objectValue).map { task in
+                var out: [String: JSONValue] = [:]
+                for key in ["task_id", "kind", "started_at", "parent_task_id"] {
+                    out[key] = scrub.clean(task[key] ?? .null)
+                }
+                let (text, cut) = MCPToolCatalog.cap(
+                    scrub.clean(task["description"]?.stringValue ?? ""), MCPToolCatalog.maxActivityTextChars)
+                out["description"] = .string(text)
+                if cut { out["truncated"] = .bool(true) }
+                return .object(out)
+            })
         }
 
         /// The request without its questions: `{id, kind, tool_name, since,

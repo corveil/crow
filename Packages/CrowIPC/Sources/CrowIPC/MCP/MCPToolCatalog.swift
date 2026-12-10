@@ -774,7 +774,7 @@ public enum MCPToolCatalog {
         "context",
         // SDK-runtime sessions only (#1621): their rows carry these, terminal
         // sessions' rows don't, and `pick` copies only what a row has.
-        "pending_request", "doing_now", "running_subagents", "last_error_class",
+        "pending_request", "doing_now", "running_subagents", "background_tasks", "last_error_class",
         "working_since", "latest_run_completed_at", "unseen_completion",
     ]
 

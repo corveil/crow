@@ -49,10 +49,13 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
     /// working, or waiting on a request.
     public var doingNow: String?
     public var runningSubagents: Int
+    /// The live tasks that aren't housekeeping, oldest first, whether or not
+    /// a run is active (crow#1696): the status row's `background_tasks`.
+    public var backgroundTasks: [AgentBackgroundTaskSummary]
     public var lastErrorClass: AgentFailureClass?
     public var lastError: String?
     /// ISO-8601 in UTC: when the current working stretch began. Nil unless a
-    /// run is active.
+    /// run is active, or background work keeps the session working.
     public var workingSince: String?
     /// The active run's status, else the latest run's. Nil before the first.
     public var latestRunStatus: AgentRunStatus?
@@ -68,6 +71,7 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
         runner: RuntimeRunnerPhase, activity: AgentActivityState, attention: RuntimeAttention? = nil,
         attentionSince: Date? = nil, agentState: AgentReadinessState,
         pendingRequest: AgentRuntimeRequest? = nil, doingNow: String? = nil, runningSubagents: Int = 0,
+        backgroundTasks: [AgentBackgroundTaskSummary] = [],
         lastErrorClass: AgentFailureClass? = nil, lastError: String? = nil, workingSince: String? = nil,
         latestRunStatus: AgentRunStatus? = nil, latestRunCompletedAt: String? = nil,
         usageLimitResetsAt: Date? = nil, holdingWorkingUntil: Date? = nil
@@ -80,6 +84,7 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
         self.pendingRequest = pendingRequest
         self.doingNow = doingNow
         self.runningSubagents = runningSubagents
+        self.backgroundTasks = backgroundTasks
         self.lastErrorClass = lastErrorClass
         self.lastError = lastError
         self.workingSince = workingSince
@@ -127,19 +132,28 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
     /// | Question pending | waiting | question | waiting_permission |
     /// | Usage limit, resets later, no run active | waiting | – | usage_limited |
     /// | Run active | working | – | working |
-    /// | Latest run completed | done | – | idle |
     /// | Latest run failed | waiting | – | idle |
+    /// | Background work keeps it working | working | – | working |
+    /// | Latest run completed | done | – | idle |
     /// | Interrupted, cancelled, or no run yet | idle | – | idle |
+    ///
+    /// Background work is a live task that outlived its turn: a background
+    /// command or subagent (``AgentTaskKind/keepsSessionWorking`` says which
+    /// kinds). Until the last one ends the session reads `working` and flags
+    /// no completion; then it reads as the run's end did. A failed run still
+    /// shows at once: it needs the operator, whatever runs on.
     public static func derive(_ inputs: Inputs, now: Date) -> RuntimeSessionStatus {
         let row = inputs.status
         let pending = orderedPending(inputs.pendingRequests).first
         let active = row?.activeTurnID != nil
+        let background = row?.isWorkingInBackground == true && row?.runStatus != .failed
         var out = RuntimeSessionStatus(
             runner: inputs.runner, activity: .idle, agentState: .idle,
             pendingRequest: pending,
             runningSubagents: row?.runningSubagents ?? 0,
+            backgroundTasks: row?.backgroundTasks ?? [],
             lastErrorClass: row?.lastErrorClass, lastError: row?.lastError,
-            workingSince: active ? row?.activityStartedAt : nil,
+            workingSince: active || background ? row?.activityStartedAt : nil,
             latestRunStatus: row?.runStatus,
             latestRunCompletedAt: row?.latestTurnCompletedAt)
 
@@ -176,7 +190,7 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
             return out
         }
 
-        if active {
+        if active || background {
             out.activity = .working
             out.agentState = .working
             out.doingNow = row?.doingNow.map(capped) ?? "Working"
@@ -244,9 +258,11 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
     /// True when the latest run completed (not interrupted or cancelled)
     /// after `seenAt`: the operator's last visit, or the session's creation
     /// when it was never opened, so a session started in the background
-    /// still flags its first finished run. False while `working` is held.
+    /// still flags its first finished run. False while the session works:
+    /// while `working` is held, or background work keeps it working
+    /// (crow#1696).
     public func unseenCompletion(since seenAt: Date) -> Bool {
-        guard holdingWorkingUntil == nil, latestRunStatus == .completed,
+        guard activity != .working, holdingWorkingUntil == nil, latestRunStatus == .completed,
               let completed = latestRunCompletedAt.flatMap(Self.parseTimestamp) else { return false }
         return completed > seenAt
     }

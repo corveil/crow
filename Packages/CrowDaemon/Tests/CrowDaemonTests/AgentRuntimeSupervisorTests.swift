@@ -88,6 +88,8 @@ struct AgentRuntimeSupervisorTests {
         var dropAcks = false
         var started = false
         var turnRunning = false
+        /// The welcome's `live_tasks` (crow#1696).
+        var liveTasks: [String] = []
         /// Exit with this status right after answering `start`.
         var crashAfterStart: Int32?
         var failing: [String: String] = [:]
@@ -154,7 +156,8 @@ struct AgentRuntimeSupervisorTests {
                     "protocol": .int(protocolVersion), "pid": .int(Int(pid)),
                     "versions": .object(["events": .int(1), "node": .string("v22.0.0"), "sdk": .string("0.3.332")]),
                     "turn_state": .string(turnRunning ? "running" : (started ? "idle" : "not_started")),
-                    "pending_requests": .array([]), "last_seq": .int(lastSeq), "started": .bool(started),
+                    "pending_requests": .array([]), "live_tasks": .array(liveTasks.map { .string($0) }),
+                    "last_seq": .int(lastSeq), "started": .bool(started),
                     "closing": .bool(closing || exitWhenIdle),
                 ]
                 let resend = journal.filter { $0.seq > acked }
@@ -1007,6 +1010,81 @@ struct AgentRuntimeSupervisorTests {
         #expect(runner.frames("shutdown").first?["when"]?.stringValue == "now")
         #expect(await Self.eventually { info().state == .stopped })
         #expect(f.sessions.read { $0.fallbacks.isEmpty }, "an expected stop, not a crash")
+    }
+
+    @Test("a completed session's runner is kept while background work its turn left runs, and retired once it ends (crow#1696)")
+    func completedRunnerKeptForBackgroundWork() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let clock = Clock()
+        let supervisor = f.supervisor(now: { clock.now })
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        func info() -> AgentRunnerInfo { supervisor.runnerInfo(session: session.id) }
+        func task(_ id: String, _ status: String, ambient: Bool = false) -> JSONValue {
+            var payload: [String: JSONValue] = [
+                "task_id": .string(id), "kind": .string("shell"), "status": .string(status),
+                "description": .string("make"), "started_at": .string("2026-12-08T00:00:00.000Z"),
+                "is_backgrounded": .bool(true),
+            ]
+            if ambient { payload["ambient"] = .bool(true) }
+            return f.event("task.updated", payload)
+        }
+        func reapAndSettle() async throws {
+            await supervisor.reap()
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        let idle = AgentRuntimeSupervisor.Timing().completedIdle
+
+        // The turn ran a command in the background and ended; an ambient
+        // watch runs too, and never counts.
+        runner.emit(f.event("turn.started"))
+        runner.emit(task("b1", "running"))
+        runner.emit(task("w0", "running", ambient: true))
+        runner.emit(f.event("turn.completed"))
+        #expect(await Self.eventually { info().turnState == "idle" && info().liveTasks == ["b1"] })
+        #expect(info().json.objectValue?["live_tasks"] == .array([.string("b1")]))
+        f.sessions.update { $0.sessions[session.id]?.status = .completed }
+        clock.advance(idle * 6)
+        try await reapAndSettle()
+        #expect(runner.frames("shutdown").isEmpty, "the command still runs")
+
+        // A crowd that reconnects learns what runs from the welcome.
+        runner.snapshot { $0.liveTasks = ["b1", "k1"] }
+        runner.drop()
+        #expect(await Self.eventually { runner.snapshot { $0.connections == 2 } && info().liveTasks == ["b1", "k1"] })
+        runner.snapshot { $0.liveTasks = [] }
+
+        // They end: idle from then on, and retired once the window passes.
+        runner.emit(task("b1", "completed"))
+        runner.emit(task("k1", "stopped"))
+        #expect(await Self.eventually { info().liveTasks.isEmpty })
+        clock.advance(idle - 1)
+        try await reapAndSettle()
+        #expect(runner.frames("shutdown").isEmpty, "not idle long enough yet")
+        clock.advance(1)
+        await supervisor.reap()
+        #expect(await Self.eventually { runner.snapshot { $0.exited } })
+        #expect(runner.frames("shutdown").first?["when"]?.stringValue == "now")
+    }
+
+    @Test("the runner's session.ended ends what it ran: no live task outlives it (crow#1696)")
+    func sessionEndedClearsLiveTasks() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        runner.emit(f.event("task.updated", [
+            "task_id": .string("k1"), "kind": .string("subagent"), "status": .string("running"),
+            "description": .string("Survey"), "started_at": .string("2026-12-08T00:00:00.000Z"),
+            "is_backgrounded": .bool(true),
+        ]))
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).liveTasks == ["k1"] })
+        runner.emit(f.event("session.ended", ["reason": .string("stopped")]))
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).liveTasks.isEmpty })
     }
 
     @Test("a message to a completed session's runner restarts its idle window")

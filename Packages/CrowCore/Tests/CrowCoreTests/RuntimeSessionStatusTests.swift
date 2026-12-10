@@ -11,12 +11,17 @@ import Testing
 
     static func row(
         run: AgentRunStatus? = nil, active: Bool = false, doingNow: String? = nil,
-        subagents: Int = 0, error: AgentFailureClass? = nil, resetAt: String? = nil,
-        completedAt: String? = nil, startedAt: String? = "2026-12-08T20:00:00.000Z"
+        subagents: Int = 0, background: [AgentTaskKind] = [], error: AgentFailureClass? = nil,
+        resetAt: String? = nil, completedAt: String? = nil, startedAt: String? = "2026-12-08T20:00:00.000Z"
     ) -> AgentSessionStatus {
         AgentSessionStatus(
             sessionID: session, runStatus: run, activeTurnID: active ? "turn:t1" : nil,
             activityStartedAt: startedAt, doingNow: doingNow, runningSubagents: subagents,
+            backgroundTasks: background.enumerated().map { index, kind in
+                AgentBackgroundTaskSummary(
+                    taskID: "task\(index)", kind: kind, description: "Task \(index)",
+                    startedAt: "2026-12-08T20:00:0\(index + 1).000Z")
+            },
             lastErrorClass: error, lastError: error.map { "failed: \($0.rawValue)" },
             lastErrorResetAt: resetAt, latestTurnCompletedAt: completedAt)
     }
@@ -132,6 +137,75 @@ import Testing
     @Test func noRunYetIsIdle() {
         Self.expectRow(Self.derive(nil), .idle, nil, .idle)
         Self.expectRow(Self.derive(Self.row()), .idle, nil, .idle)
+    }
+
+    // MARK: - Background work (crow#1696)
+
+    @Test(arguments: [AgentTaskKind.shell, .subagent, .workflow, .other])
+    func backgroundWorkKeepsACompletedRunWorking(_ kind: AgentTaskKind) {
+        let s = Self.derive(Self.row(
+            run: .completed, doingNow: "1 background command: make", subagents: kind == .subagent ? 1 : 0,
+            background: [kind, .monitor], completedAt: "2026-12-08T20:00:08.000Z"))
+        Self.expectRow(s, .working, nil, .working)
+        #expect(s.doingNow == "1 background command: make")
+        #expect(s.workingSince == "2026-12-08T20:00:00.000Z")
+        #expect(s.backgroundTasks.map(\.kind) == [kind, .monitor])
+        #expect(s.latestRunStatus == .completed)
+        #expect(s.latestRunCompletedAt == "2026-12-08T20:00:08.000Z")
+        // No completion to flag until the last one ends.
+        #expect(!s.unseenCompletion(since: RuntimeSessionStatus.parseTimestamp("2026-12-08T20:00:01.000Z")!))
+    }
+
+    @Test func aMonitorAloneLetsTheRunReadDone() {
+        let s = Self.derive(Self.row(run: .completed, background: [.monitor], completedAt: "2026-12-08T20:00:08.000Z"))
+        Self.expectRow(s, .done, nil, .idle)
+        #expect(s.doingNow == nil)
+        #expect(s.workingSince == nil)
+        // Still listed: it runs.
+        #expect(s.backgroundTasks.map(\.kind) == [.monitor])
+        #expect(s.unseenCompletion(since: RuntimeSessionStatus.parseTimestamp("2026-12-08T20:00:01.000Z")!))
+    }
+
+    @Test func backgroundWorkYieldsToWhatNeedsTheOperator() {
+        // A request, a gone runner and a usage limit outrank it, as they do a run.
+        let approval = Self.derive(
+            Self.row(run: .completed, background: [.shell]), pending: [Self.request("r1", .command)])
+        Self.expectRow(approval, .waiting, .permissionPrompt, .waitingPermission)
+        Self.expectRow(Self.derive(.gone, Self.row(run: .completed, background: [.shell])), .idle, nil, .exited)
+        let limited = Self.derive(Self.row(
+            run: .failed, background: [.shell], error: .usageLimit, resetAt: "2026-12-08T21:00:00.000Z"))
+        Self.expectRow(limited, .waiting, nil, .usageLimited)
+        // A failed run needs the operator, whatever runs on.
+        let failed = Self.derive(Self.row(run: .failed, background: [.shell], error: .providerError))
+        Self.expectRow(failed, .waiting, nil, .idle)
+        #expect(failed.workingSince == nil)
+        #expect(failed.backgroundTasks.map(\.kind) == [.shell])
+        // An interrupted run leaves its background work running, and working.
+        Self.expectRow(Self.derive(Self.row(run: .interrupted, background: [.subagent])), .working, nil, .working)
+    }
+
+    @Test func whenTheLastTaskEndsTheSessionReadsAsTheRunsEnd() {
+        let t0 = Self.now
+        let seen = t0.addingTimeInterval(-60)
+        let background = RuntimeSessionStatus.publish(
+            Self.derive(Self.row(
+                run: .completed, doingNow: "1 background command: make", background: [.shell],
+                completedAt: "2026-12-08T20:00:08.000Z"), now: t0),
+            previous: nil, now: t0)
+        #expect(background.activity == .working)
+        #expect(!background.unseenCompletion(since: seen))
+
+        // The command ended: the hold before leaving working applies, as after a run.
+        let done = Self.row(run: .completed, completedAt: "2026-12-08T20:00:08.000Z")
+        let held = RuntimeSessionStatus.publish(Self.derive(done, now: t0), previous: background, now: t0)
+        Self.expectRow(held, .working, nil, .working)
+        #expect(held.doingNow == "1 background command: make")
+        #expect(!held.unseenCompletion(since: seen))
+
+        let t2 = t0.addingTimeInterval(2)
+        let published = RuntimeSessionStatus.publish(Self.derive(done, now: t2), previous: held, now: t2)
+        Self.expectRow(published, .done, nil, .idle)
+        #expect(published.unseenCompletion(since: seen))
     }
 
     // MARK: - Order between rows

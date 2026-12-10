@@ -211,7 +211,7 @@ watcher verdicts — and reports each reason with its underlying message:
 
 `list_sessions` keeps each row's activity and readiness fields. An SDK-runtime
 session's row also has `pending_request`, `doing_now`, `running_subagents`,
-`last_error_class`, `working_since`, `latest_run_completed_at` and
+`background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at` and
 `unseen_completion`; a terminal session's row never does. Their meaning is in
 [`crow get-session`](cli-reference.md#crow-get-session). `doing_now` and
 `pending_request` carry text the agent wrote (a todo's wording, a file or tool name),
@@ -285,8 +285,10 @@ a short one, and the answer is bounded whatever the file holds. It returns:
 
 For an SDK-runtime session (#1621), the runtime knows what the agent is doing and what
 it waits on, so its answer wins over the transcript's. The tool adds `doing_now`,
-`running_subagents` and `pending_request` (`{id, kind, tool_name, since,
-response_capability}`). `current_tool` is `null` when the runtime says nothing is
+`running_subagents`, `background_tasks` (the work still running after its turn
+ended, #1696: `[{task_id, kind, description, started_at, parent_task_id}]`, each
+description capped like an event's text) and `pending_request` (`{id, kind,
+tool_name, since, response_capability}`). `current_tool` is `null` when the runtime says nothing is
 running, and otherwise carries `doing_now` plus the transcript's open call when there
 is one. `pending_question` comes from the runtime's pending question, with a
 `request_id` beside its `tool_id`, and is `null` when the pending request is an

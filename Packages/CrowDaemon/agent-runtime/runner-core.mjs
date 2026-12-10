@@ -34,7 +34,9 @@
 //
 //   runner → crowd
 //     welcome    {runner_id, session_id, protocol, versions, pid, sdk_session_id,
-//                 turn_state, pending_requests, last_seq, started, closing}
+//                 turn_state, pending_requests, live_tasks, last_seq, started, closing}
+//                (live_tasks: the ids of the tasks still running that aren't
+//                ambient, crow#1696; an older crowd ignores it)
 //     event      {runner_seq, event_id, event}   `event`: the runtime event
 //                contract's envelope (ADR 0035), from bridge.mjs's canonical bridge
 //     result     {command_id, ok, error?, …}
@@ -79,6 +81,9 @@ export const DEFAULT_TIMEOUTS = {
   finalAck: 1_000,
   /** With no crowd connected for this long, and nothing running or waiting, the runner exits. */
   orphan: 24 * 60 * 60 * 1000,
+  /** A task that ends with no turn open wakes the agent to read its end:
+   *  the idle check waits this long for that turn (crow#1696). */
+  taskWake: 5_000,
   orphanCheck: 10 * 60 * 1000,
   /** How often a working `claude`'s descendants are recorded. */
   descendantPoll: 2_000,
@@ -203,6 +208,10 @@ export function createRunner(deps) {
   let claude = null;
   let waiters = [];
   let orphanTimer = null;
+  /** When a task that isn't ambient last ended with no turn open, until a turn opens. */
+  let taskEndedAt = null;
+  /** Looks again once a task's wake is no longer due. */
+  let wakeTimer = null;
   /** Option changes that wait for the running turn to end (crow#1631). */
   let pendingOptions = null;
   /** The permission mode crowd was last told of: the start's, then what Claude Code reports. */
@@ -214,8 +223,21 @@ export function createRunner(deps) {
   // Code runs a message (a steer it runs as the next turn included) and
   // closes it with Claude Code's result, so its state is the turn's.
   const busy = () => !!(bridge && bridge.translator.openTurnId);
-  /** Nothing running, asked or waiting to run: what `shutdown {when: "idle"}` and the orphan exit wait for. */
-  const idle = () => !busy() && !(bridge && (bridge.pendingCount || bridge.waitingMessages));
+  /**
+   * The live tasks that aren't housekeeping (crow#1696): a background command,
+   * Monitor, subagent or workflow outlives its turn, and ending the query
+   * ends it. Ambient ones never hold the runner.
+   */
+  const liveTaskIds = () => (bridge ? bridge.translator.liveTasks.filter((t) => !t.ambient).map((t) => t.task_id) : []);
+  /** When a task ended with no turn open, while the turn Claude Code wakes the agent with may still come, else null. */
+  const wakeDueSince = () => (taskEndedAt != null && now() - taskEndedAt < timeouts.taskWake ? taskEndedAt : null);
+  /**
+   * Nothing running, asked or waiting to run: what `shutdown {when: "idle"}`
+   * and the orphan exit wait for. A task still running keeps the runner, and
+   * one that just ended keeps it a moment longer, for the turn that reads it.
+   */
+  const idle = () => !busy() && !(bridge && (bridge.pendingCount || bridge.waitingMessages))
+    && liveTaskIds().length === 0 && wakeDueSince() == null;
   /** not_started | idle | running | interrupted */
   const turnState = () => (!bridge ? 'not_started' : busy() ? 'running' : lastTurnEnd);
 
@@ -300,7 +322,13 @@ export function createRunner(deps) {
         if (claude) claude.sawInit = true;
         break;
       case 'turn.started':
+        taskEndedAt = null;
         startPolling();
+        break;
+      case 'task.updated':
+        // Claude Code wakes the agent to read a task's end. One that ended
+        // with its process (`interrupted`) wakes nothing.
+        if (!busy() && p.ambient !== true && !['running', 'interrupted'].includes(p.status)) taskEndedAt = now();
         break;
       case 'turn.completed':
         lastTurnEnd = p.status === 'interrupted' ? 'interrupted' : 'idle';
@@ -343,11 +371,21 @@ export function createRunner(deps) {
   }
 
   function maybeExitWhenIdle() {
-    if (exitWhenIdle && !closing && idle()) {
+    if (!exitWhenIdle || closing) return;
+    if (idle()) {
       const reason = exitWhenIdle;
       exitWhenIdle = null;
       shutdown(reason, 'now');
+      return;
     }
+    recheckAfterWake();
+  }
+
+  /** A wake that never comes doesn't hold a waiting shutdown: look again when it is no longer due. */
+  function recheckAfterWake() {
+    const since = wakeDueSince();
+    if (since == null || wakeTimer) return;
+    wakeTimer = setTimer(() => { wakeTimer = null; maybeExitWhenIdle(); }, since + timeouts.taskWake - now());
   }
 
   // --- claude -----------------------------------------------------------------
@@ -738,6 +776,7 @@ export function createRunner(deps) {
       sdk_session_id: sdkSessionId,
       turn_state: turnState(),
       pending_requests: bridge ? bridge.pendingRequestIds : [],
+      live_tasks: liveTaskIds(),
       last_seq: lastSeq,
       started: !!bridge,
       closing: closing || !!exitWhenIdle,
@@ -789,7 +828,8 @@ export function createRunner(deps) {
   // --- Lifetime -----------------------------------------------------------------
 
   /**
-   * Stop. `idle` waits until no turn runs and nothing is pending. The query is
+   * Stop. `idle` waits until no turn runs, nothing is pending, and no task
+   * that isn't ambient runs on past its turn (crow#1696). The query is
    * closed and its `claude` given 5 s to exit (then its group is killed), the
    * last events are sent, and the files go once crowd has acked them all. A
    * journal crowd never acked stays, with the record, for crowd to read.
@@ -802,11 +842,13 @@ export function createRunner(deps) {
     if (when === 'idle' && !idle()) {
       if (!exitWhenIdle) log(`will stop once idle (${reason})`);
       exitWhenIdle = reason;
+      recheckAfterWake();
       return;
     }
     closing = true;
     exitWhenIdle = null;
     if (orphanTimer) clearTimer(orphanTimer);
+    if (wakeTimer) clearTimer(wakeTimer);
     log(`stopping (${reason})`);
     const cut = new Promise((resolve) => { cutShort = resolve; });
     const orCut = (wait) => Promise.race([wait, cut.then(() => false)]);
@@ -869,7 +911,8 @@ export function createRunner(deps) {
     terminate,
     get state() {
       return {
-        turnState: turnState(), pending: bridge ? bridge.pendingRequestIds : [], lastSeq, sdkSessionId,
+        turnState: turnState(), pending: bridge ? bridge.pendingRequestIds : [], liveTasks: liveTaskIds(),
+        lastSeq, sdkSessionId,
         connected: !!conn, started: !!bridge, closing, exitWhenIdle,
         waiting: bridge ? bridge.waitingMessages : 0, claudePid: claude ? claude.pid : null,
       };

@@ -116,8 +116,12 @@ struct RuntimeSwitchControllerTests {
 
         init(log: Log) { self.log = log }
 
-        func set(turnState: String? = nil, pending: [String] = [], state: AgentRunnerState = .running) {
-            lock.withLock { info = AgentRunnerInfo(state: state, turnState: turnState, pendingRequests: pending) }
+        func set(
+            turnState: String? = nil, pending: [String] = [], tasks: [String] = [], state: AgentRunnerState = .running
+        ) {
+            lock.withLock {
+                info = AgentRunnerInfo(state: state, turnState: turnState, pendingRequests: pending, liveTasks: tasks)
+            }
         }
         func failStart(_ why: String) { lock.withLock { startFailure = .refused(why) } }
         func failEventStore(_ why: String) { lock.withLock { storeFailure = .refused(why) } }
@@ -390,6 +394,27 @@ struct RuntimeSwitchControllerTests {
             try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
         }
         #expect(f.current.agentRuntime == .sdk)
+    }
+
+    @Test func backgroundWorkIsMidTurnTooAndAForcedSwitchStillGoes() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        // The turn ended, and left a command and a subagent running (crow#1696).
+        f.runtime.set(turnState: "idle", tasks: ["b1", "k1"])
+        await #expect(throws: RuntimeSwitchError.midTurn(name: "switchy", why: "2 background tasks are still running")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        f.runtime.set(turnState: "idle", tasks: ["b1"])
+        await #expect(throws: RuntimeSwitchError.midTurn(name: "switchy", why: "1 background task is still running")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(!f.runtime.recorded.contains { $0.hasPrefix("stop") })
+
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal, force: true)
+        #expect(result.changed)
+        #expect(f.runtime.recorded.last == "stop flipped")
+        #expect(f.current.agentRuntime == .terminal)
     }
 
     @Test func forceInterruptsTheTurnBeforeTheStop() async throws {
@@ -1291,6 +1316,23 @@ struct RuntimeSwitchControllerTests {
         #expect(f.managed.count == 1)
         #expect(f.service.runtimeSwitch.waitingForIdle.isEmpty)
         #expect(f.runtime.recorded.contains("stop flipped"))
+        #expect(!f.runtime.recorded.contains("interrupt"))
+    }
+
+    @Test func flagOffWaitsForBackgroundWorkToEnd() async throws {
+        let f = fixture(runtime: .sdk)
+        defer { cleanUp(f) }
+        f.host.flag = false
+        f.runtime.set(turnState: "idle", tasks: ["b1"])
+        await f.service.reconcileSDKRuntimeFlag()
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.service.runtimeSwitch.waitingForIdle == [f.session.id])
+        #expect(!f.runtime.recorded.contains { $0.hasPrefix("stop") })
+
+        f.runtime.set(turnState: "idle")
+        await f.service.agentRunnerStatusChanged(sessionID: f.session.id)
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.service.runtimeSwitch.waitingForIdle.isEmpty)
         #expect(!f.runtime.recorded.contains("interrupt"))
     }
 
