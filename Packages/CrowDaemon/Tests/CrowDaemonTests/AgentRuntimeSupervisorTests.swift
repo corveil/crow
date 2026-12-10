@@ -892,7 +892,7 @@ struct AgentRuntimeSupervisorTests {
         let ok = f.sessions.add()
         let terminal = f.sessions.add(runtime: .terminal)
         let codex = f.sessions.add(agent: .codex)
-        let done = f.sessions.add(status: .completed)
+        let archived = f.sessions.add(status: .archived)
         let busy = f.sessions.add()
         let unreadable = f.sessions.add()
         f.sessions.update {
@@ -913,7 +913,9 @@ struct AgentRuntimeSupervisorTests {
         let supervisor = f.supervisor()
         #expect(await refusal(terminal.id, supervisor)?.contains("terminal runtime") == true)
         #expect(await refusal(codex.id, supervisor)?.contains("Claude Code only") == true)
-        #expect(await refusal(done.id, supervisor)?.contains("completed") == true)
+        // crow#1685: archived says so, and how to bring it back.
+        #expect(await refusal(archived.id, supervisor)
+            == AgentInputError.archivedMessage(name: archived.name, id: archived.id))
         #expect(await refusal(busy.id, supervisor)?.contains("one agent") == true)
         // Panes it can't read could hold an agent: no start until they can be read.
         #expect(await refusal(unreadable.id, supervisor)?.contains("couldn't read") == true)
@@ -940,6 +942,104 @@ struct AgentRuntimeSupervisorTests {
         try await Task.sleep(for: .milliseconds(50))
         #expect(supervisor.runnerInfo(session: session.id).state == .running)
         #expect(f.world.read { $0.runners[0].frames("shutdown").isEmpty })
+    }
+
+    // MARK: - Completed and archived sessions (crow#1685)
+
+    @Test("a completed session's runner starts, resuming its conversation, and the session stays completed")
+    func completedSessionStarts() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add(status: .completed, conversation: "conv-done")
+        let supervisor = f.supervisor()
+        let info = try await supervisor.start(session: session.id)
+        #expect(info.state == .running && info.connected)
+        let runner = try #require(f.world.read { $0.runners.first })
+        #expect(runner.frames("start").first?["options"]?.objectValue?["resume"]?.stringValue == "conv-done")
+        #expect(f.sessions.read { $0.sessions[session.id]?.status } == .completed)
+    }
+
+    @Test("a completed session's runner is retired only once idle long enough, with no turn or request open")
+    func completedRunnerRetiredWhenIdle() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let clock = Clock()
+        let supervisor = f.supervisor(now: { clock.now })
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        func info() -> AgentRunnerInfo { supervisor.runnerInfo(session: session.id) }
+        func reapAndSettle() async throws {
+            await supervisor.reap()
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        let idle = AgentRuntimeSupervisor.Timing().completedIdle
+        #expect(idle == 600, "ten minutes, as the operator decided")
+
+        // Marked completed mid-turn (a merged PR, say): the turn goes on.
+        runner.emit(f.event("turn.started"))
+        #expect(await Self.eventually { info().turnState == "running" })
+        f.sessions.update { $0.sessions[session.id]?.status = .completed }
+        clock.advance(idle * 6)
+        try await reapAndSettle()
+        #expect(runner.frames("shutdown").isEmpty, "a running turn keeps it")
+
+        // An open approval keeps it too.
+        runner.emit(f.event("request.opened", ["request_id": .string("request:claude:a")]))
+        runner.emit(f.event("turn.completed"))
+        #expect(await Self.eventually { info().turnState == "idle" && info().pendingRequests == ["request:claude:a"] })
+        clock.advance(idle * 6)
+        try await reapAndSettle()
+        #expect(runner.frames("shutdown").isEmpty, "an open request keeps it")
+
+        // Answered: idle from then on, and kept until the window passes.
+        runner.emit(f.event("request.resolved", ["request_id": .string("request:claude:a")]))
+        #expect(await Self.eventually { info().pendingRequests.isEmpty })
+        clock.advance(idle - 1)
+        try await reapAndSettle()
+        #expect(runner.frames("shutdown").isEmpty, "not idle long enough yet")
+        #expect(info().state == .running)
+
+        clock.advance(1)
+        await supervisor.reap()
+        #expect(await Self.eventually { runner.snapshot { $0.exited } })
+        #expect(runner.frames("shutdown").first?["when"]?.stringValue == "now")
+        #expect(await Self.eventually { info().state == .stopped })
+        #expect(f.sessions.read { $0.fallbacks.isEmpty }, "an expected stop, not a crash")
+    }
+
+    @Test("a message to a completed session's runner restarts its idle window")
+    func messageKeepsCompletedRunner() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add(status: .completed)
+        let clock = Clock()
+        let supervisor = f.supervisor(now: { clock.now })
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        let idle = AgentRuntimeSupervisor.Timing().completedIdle
+        clock.advance(idle + 60)
+        try await supervisor.send(session: session.id, content: [.text("one more thing")], commandID: UUID(), mode: .start)
+        await supervisor.reap()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(runner.frames("shutdown").isEmpty)
+        #expect(supervisor.runnerInfo(session: session.id).state == .running)
+    }
+
+    @Test("an archived session's runner is stopped at the next reap, idle or not")
+    func archivedRunnerStoppedAtOnce() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        runner.emit(f.event("turn.started"))
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).turnState == "running" })
+        f.sessions.update { $0.sessions[session.id]?.status = .archived }
+        await supervisor.reap()
+        #expect(await Self.eventually { runner.snapshot { $0.exited } })
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).state == .stopped })
     }
 
     @Test("a socket path past sun_path is refused with the reason")
@@ -1229,7 +1329,7 @@ struct AgentRuntimeSupervisorTests {
         #expect(await f.storedTypes(session.id) == ["session.ended"])
     }
 
-    @Test("deleted, completed, archived and terminal sessions' runners get shutdown at startup")
+    @Test("deleted, archived and terminal sessions' runners get shutdown at startup; a completed one's is kept")
     func retiredSessionsShutDown() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
@@ -1245,14 +1345,18 @@ struct AgentRuntimeSupervisorTests {
         }
         let supervisor = f.supervisor()
         await supervisor.bootstrap()
-        for id in [completed.id, archived.id, terminal.id, deleted] {
+        for id in [archived.id, terminal.id, deleted] {
             let runner = try #require(runners[id])
             #expect(runner.frames("shutdown").first?["when"]?.stringValue == "now")
             #expect(runner.snapshot { $0.exited })
             #expect(!exists(f.directory.recordPath(id)))
         }
-        #expect(runners[live.id]?.frames("shutdown").isEmpty == true)
-        #expect(supervisor.runnerInfo(session: live.id).state == .running)
+        // crow#1685: a completed session's agent stays open to the operator
+        // until it has been idle a while; the reaper retires it then.
+        for id in [live.id, completed.id] {
+            #expect(runners[id]?.frames("shutdown").isEmpty == true)
+            #expect(supervisor.runnerInfo(session: id).state == .running)
+        }
         #expect(f.world.read { $0.signals.isEmpty })
     }
 

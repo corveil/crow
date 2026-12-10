@@ -389,16 +389,32 @@ import Testing
         #expect(try await f.notices().isEmpty)
     }
 
-    @Test("completed and archived sessions are left as they are")
-    func retiredSessionsAreLeft() async throws {
-        for status in [SessionStatus.completed, .archived] {
-            let f = try Fixture(status: status)
-            try await f.startTurn()
-            let mark = try await f.highWater()
-            await f.recovery().recoverAll()
-            #expect(try await f.highWater() == mark, "\(status)")
-            #expect(f.runtime.starts.isEmpty && f.runtime.sent.isEmpty, "\(status)")
-        }
+    @Test("an archived session is left as it is")
+    func archivedSessionIsLeft() async throws {
+        let f = try Fixture(status: .archived)
+        try await f.startTurn()
+        let mark = try await f.highWater()
+        await f.recovery().recoverAll()
+        #expect(try await f.highWater() == mark)
+        #expect(f.runtime.starts.isEmpty && f.runtime.sent.isEmpty)
+    }
+
+    /// crow#1685: the operator's messages run turns on a completed session,
+    /// so a runner that dies in one leaves it open. Recovery closes it, and
+    /// the next message, not recovery, starts a runner.
+    @Test("a completed session is settled and told to send a message, but never restarted or continued")
+    func completedSessionIsSettledNotResumed() async throws {
+        let f = try Fixture(status: .completed)
+        try await f.startTurn()
+        await f.recovery().runnerExited(session: f.id)
+        #expect(try await f.view().latestTurn.map(Policy.isCut) == true)
+        #expect(f.runtime.starts.isEmpty)
+        #expect(f.runtime.sent.isEmpty)
+        #expect(try await f.notices().map(\.text) == [Policy.stoppedNotice])
+        // A second pass changes nothing: the notice's receipt records it.
+        let mark = try await f.highWater()
+        await f.recovery().recoverAll()
+        #expect(try await f.highWater() == mark)
     }
 
     // MARK: - Resume by id

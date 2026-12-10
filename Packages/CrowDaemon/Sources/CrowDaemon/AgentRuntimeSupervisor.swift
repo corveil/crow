@@ -49,6 +49,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var crashWindow: TimeInterval = 600
         var crashLimit = 3
         var reaperInterval: Duration = .seconds(30)
+        /// A completed session's runner is stopped once it has been idle this
+        /// long, with no turn running and no approval or question open
+        /// (crow#1685). Until then the operator's next message goes straight
+        /// to it; after, that message starts a new one.
+        var completedIdle: TimeInterval = 600
     }
 
     /// What a runner is started with. `tools()` only returns it when the
@@ -178,12 +183,18 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var model: String?
         /// The models Claude Code offers, once read from this runner.
         var catalog: AgentRuntimeCatalog?
+        /// When this runner last did anything: it was started or adopted, it
+        /// sent an event, or crowd sent it a message or an answer. A
+        /// completed session's runner idle since long enough is retired
+        /// (crow#1685).
+        var lastActivity: Date
 
-        init(session: UUID, record: AgentRunnerRecord, state: AgentRunnerState, spawned: Bool) {
+        init(session: UUID, record: AgentRunnerRecord, state: AgentRunnerState, spawned: Bool, at: Date) {
             self.session = session
             self.record = record
             self.state = state
             self.spawned = spawned
+            lastActivity = at
         }
 
         var greeted: Bool { connection != nil && welcomeEpoch == epoch }
@@ -358,6 +369,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             fields["content"] = .array(content.map(\.json))
         }
         let frame = fields
+        // Noted before it waits its turn: a retirement queued behind it then
+        // sees a runner that isn't idle (crow#1685).
+        noteActivity(session)
         _ = try await inOrder(session) {
             try await self.command(session, "message", frame, commandID: commandID.uuidString.lowercased())
         }
@@ -376,6 +390,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             fields["answers"] = .object(answers.mapValues { .array($0.map { .string($0) }) })
         }
         let frame = fields
+        noteActivity(session)
         _ = try await inOrder(session) { try await self.command(session, "respond", frame, commandID: commandID) }
     }
 
@@ -512,9 +527,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         slots = [:]
     }
 
-    /// Stop the runners of sessions that were deleted, completed or archived,
-    /// or moved back to the terminal runtime. Turning the global flag off
-    /// stops nothing.
+    /// Stop the runners of sessions that were deleted or archived, or moved
+    /// back to the terminal runtime, and of completed sessions once they are
+    /// idle (crow#1685). Turning the global flag off stops nothing.
     private func startReaper() {
         guard reaper == nil else { return }
         let interval = timing.reaperInterval
@@ -530,21 +545,65 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     func reap() async {
         for (id, slot) in slots where [.running, .reconnecting].contains(slot.state) {
             let session = await sessions.session(id)
-            if let why = Self.retireReason(session) {
+            switch Self.retirement(session) {
+            case .now(let why)?:
                 log("agent runner for \(id.uuidString): \(why); stopping it")
                 Task { try? await self.stop(session: id, reason: "stopped") }
+            case .whenIdle?:
+                guard idleLongEnough(slot) else { continue }
+                // Checked again in the session's order, so a message sent
+                // since keeps it.
+                let token = slot.token
+                Task { _ = try? await self.inOrder(id) { await self.retireIdle(id, token: token) } }
+            case nil:
+                break
             }
         }
     }
 
-    /// Why a session's runner must go, nil when it may stay.
-    private static func retireReason(_ session: Session?) -> String? {
-        guard let session else { return "the session was deleted" }
-        if session.status == .completed || session.status == .archived {
-            return "the session is \(session.status.rawValue)"
-        }
-        if session.agentRuntime != .sdk { return "the session is on the terminal runtime" }
+    /// When a session's runner must go.
+    enum Retirement: Equatable {
+        /// At once: the session was deleted or archived, or moved to the
+        /// terminal runtime. Nothing runs its agent on the SDK any more.
+        case now(String)
+        /// Once it is idle: the session is completed. Its agent stays open to
+        /// the operator's messages, as a terminal session's does, until it
+        /// has sat idle for ``Timing/completedIdle`` (crow#1685).
+        case whenIdle(String)
+    }
+
+    /// When a session's runner must go, nil when it may stay.
+    static func retirement(_ session: Session?) -> Retirement? {
+        guard let session else { return .now("the session was deleted") }
+        if session.status == .archived { return .now("the session is archived") }
+        if session.agentRuntime != .sdk { return .now("the session is on the terminal runtime") }
+        if session.status == .completed { return .whenIdle("the session is completed") }
         return nil
+    }
+
+    /// No turn runs, nothing waits on the operator, no Stop is in progress,
+    /// and nothing has happened for ``Timing/completedIdle``.
+    private func idleLongEnough(_ slot: Slot) -> Bool {
+        slot.turnState != "running" && slot.openRequests.isEmpty && slot.stop == nil
+            && now().timeIntervalSince(slot.lastActivity) >= timing.completedIdle
+    }
+
+    /// Stop a completed session's idle runner, if it still is one. Runs in
+    /// the session's order: a message sent before it went out first, and
+    /// one sent while it stops waits for it, then starts a new runner.
+    private func retireIdle(_ id: UUID, token: UUID) async {
+        guard case .whenIdle(let why)? = Self.retirement(await sessions.session(id)) else { return }
+        // Nothing suspends from this check to the stop's `stopping` state.
+        guard let slot = slots[id], slot.token == token, [.running, .reconnecting].contains(slot.state),
+              idleLongEnough(slot) else { return }
+        log("agent runner for \(id.uuidString): \(why) and its agent has been idle for "
+            + "\(Int(timing.completedIdle / 60)) minutes; stopping it")
+        await stopRunner(slot, reason: "stopped")
+    }
+
+    /// A message or answer is on its way to the session's runner.
+    private func noteActivity(_ id: UUID) {
+        slots[id]?.lastActivity = now()
     }
 
     // MARK: - Ordering
@@ -610,8 +669,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             throw AgentRuntimeError.refused(
                 "SDK runtime supports \(SDKRuntimeSettings.supportedKindsDescription) only in this release.")
         }
-        if session.status == .completed || session.status == .archived {
-            throw AgentRuntimeError.refused("Session \(session.name) is \(session.status.rawValue).")
+        // A completed session starts: its agent stays open to the operator's
+        // messages, as a terminal session's does (crow#1685). The paths that
+        // start runners on their own (recovery, Managers, reviews, job runs)
+        // skip completed sessions themselves.
+        if session.status == .archived {
+            throw AgentRuntimeError.refused(AgentInputError.archivedMessage(name: session.name, id: id))
         }
         switch await sessions.terminalAgent(id) {
         case .none: break
@@ -692,7 +755,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
         directory.rotateLogIfNeeded(id)
 
-        let slot = Slot(session: id, record: record, state: .starting, spawned: true)
+        let slot = Slot(session: id, record: record, state: .starting, spawned: true, at: now())
         slot.connecting = true
         slots[id] = slot
         publish(slot)
@@ -823,9 +886,17 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         if slots[id] != nil { return }
         guard directory.readRecord(id)?.runnerID == record.runnerID else { return }
         guard let slot = await adopt(id, record: record) else { return }
-        if let why = Self.retireReason(session) {
+        switch Self.retirement(session) {
+        case .now(let why)?:
             log("agent runner for \(id.uuidString): \(why); stopping it")
             await stopRunner(slot, reason: "stopped")
+        case .whenIdle?:
+            // The reaper stops it once it is idle (crow#1685). One from
+            // another crowd version finishes its turn and goes, and isn't
+            // replaced: the operator's next message starts a new one.
+            if slot.state == .replacing { slot.replaceAfterExit = false }
+        case nil:
+            break
         }
     }
 
@@ -849,7 +920,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                 return nil
             }
         }
-        let slot = Slot(session: id, record: record, state: .reconnecting, spawned: false)
+        let slot = Slot(session: id, record: record, state: .reconnecting, spawned: false, at: now())
         slot.connecting = true
         defer { slot.connecting = false }
         slots[id] = slot
@@ -1105,6 +1176,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     /// events are the turn's whole state.
     private func observe(_ slot: Slot, _ event: JSONValue) async {
         guard let e = event.objectValue else { return }
+        slot.lastActivity = now()
         let payload = e["payload"]?.objectValue ?? [:]
         let type = e["type"]?.stringValue ?? ""
         // An earlier turn read back from the transcript (crow#1686) ran before

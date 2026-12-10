@@ -28,6 +28,7 @@ The operator has now chosen how the real feature works (the SDK runtime epic, cr
 - **Packaging.** The sidecar ships as a JS bundle in crowd's resources. It needs Node 18.14 or newer on the host, the SDK's own floor, and crowd checks for it before it offers the runtime.
 - **Permissions.** An SDK session starts in the permission mode the terminal launch would use for that session kind, and the operator can change it per session.
 - **Sign-in.** Crow drives the operator's own installed Claude Code, with its own login. It runs only Claude Code's own `claude auth` commands, and it never reads, stores or sends credentials. Usage access beyond that is decided after v1.
+- **Completed sessions (crow#1685).** Completing a session changes its status, not its agent, as on the terminal runtime. The operator's message to a completed SDK session starts its runner on the same conversation if it was stopped, and the session stays completed. crowd stops a completed session's runner only once no turn runs, no request is open and it has been idle 10 minutes. An archived session takes no messages, and its runner stops at once.
 - **Phone and done.** Every SDK UI has a phone layout. v1 is done when work sessions run in SDK mode for a week with no flip back and nothing lost.
 
 ### Exception to ADR 0001
@@ -92,6 +93,6 @@ Every event is an envelope (`AgentRuntimeEvent`):
 ## References
 
 - PR: [crow#1640](https://github.com/corveil/crow/pull/1640) (this ADR and the contract).
-- Epic: crow#1612. This ADR and the contract: crow#1613. Flag: crow#1614. Packaging: crow#1615. Sign-in: crow#1616. Sidecar events: crow#1617. Runner: crow#1618. Event store: crow#1619. Session status: crow#1621.
+- Epic: crow#1612. This ADR and the contract: crow#1613. Flag: crow#1614. Packaging: crow#1615. Sign-in: crow#1616. Sidecar events: crow#1617. Runner: crow#1618. Event store: crow#1619. Session status: crow#1621. Completed sessions: crow#1685.
 - Related ADRs: [0001](./0001-tmux-only-terminal-backend.md) (amended here), [0004](./0004-manager-auto-permission-mode.md), [0009](./0009-crowd-sole-authority-clients-only.md), [0011](./0011-agent-handoff-preserves-session-not-chat.md), [0014](./0014-pluggable-coding-agent-adapter.md), [0015](./0015-harness-capability-tiers.md), [0028](./0028-manager-resume-by-id.md), [0033](./0033-agent-sdk-chat-typescript-sidecar.md) (superseded in part).
 - Code: [`Packages/CrowCore/Sources/CrowCore/AgentRuntime/`](../../Packages/CrowCore/Sources/CrowCore/AgentRuntime/), [`Packages/CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/`](../../Packages/CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/), [`Packages/CrowCore/Tests/CrowCoreTests/AgentRuntimeContractTests.swift`](../../Packages/CrowCore/Tests/CrowCoreTests/AgentRuntimeContractTests.swift), and the spike it replaces, [`spikes/agent-sdk-sidecar/`](../../spikes/agent-sdk-sidecar/).

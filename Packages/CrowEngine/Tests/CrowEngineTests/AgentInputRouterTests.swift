@@ -162,9 +162,11 @@ struct AgentInputRouterTests {
     @Test("An SDK session refuses text while its runner is detached and while a request is open")
     func deliverRefusals() async {
         let f = Self.fixture()
+        f.runtime.detach(f.sdk.id)
         await #expect(throws: AgentInputError.runnerDetached(name: "sdk-work")) {
             try await f.router.deliver(sessionID: f.sdk.id, text: "hi", origin: .operatorSend)
         }
+        #expect(f.runtime.starts.isEmpty, "a reconnecting runner comes back on its own")
         f.runtime.attach(f.sdk.id, turn: "running", pending: ["request:claude:toolu_1"])
         do {
             try await f.router.deliver(sessionID: f.sdk.id, text: "hi", origin: .operatorSend)
@@ -193,6 +195,119 @@ struct AgentInputRouterTests {
         } catch {
             #expect(error.localizedDescription.contains("didn't answer in time"))
         }
+    }
+
+    // MARK: - Completed and archived sessions (crow#1685)
+
+    func setStatus(_ f: Fixture, _ status: SessionStatus) {
+        if let i = f.appState.sessions.firstIndex(where: { $0.id == f.sdk.id }) { f.appState.sessions[i].status = status }
+    }
+
+    @Test("The operator's message to a completed session starts its stopped runner, then goes; the session stays completed")
+    func completedSessionStartsRunner() async throws {
+        let f = Self.fixture()
+        setStatus(f, .completed)
+        f.runtime.attachOnStart = true
+        let receipt = try await f.router.deliver(sessionID: f.sdk.id, text: "one more thing\n", origin: .operatorSend)
+        #expect(f.runtime.starts == [f.sdk.id])
+        #expect(f.runtime.sent.map(\.text) == ["one more thing"])
+        #expect(receipt.commandID == f.runtime.sent.first?.commandID)
+        #expect(f.appState.sessions.first { $0.id == f.sdk.id }?.status == .completed)
+
+        // Its runner is up now: the next message goes straight to it.
+        try await f.router.deliver(sessionID: f.sdk.id, text: "and another", origin: .operatorSend)
+        #expect(f.runtime.starts.count == 1)
+        #expect(f.runtime.sent.count == 2)
+    }
+
+    @Test("Moved back to active, a session whose runner was stopped starts it for the operator's message too")
+    func activeSessionStartsStoppedRunner() async throws {
+        let f = Self.fixture()
+        f.runtime.attachOnStart = true
+        try await f.router.deliver(sessionID: f.sdk.id, text: "hi", origin: .operatorSend)
+        #expect(f.runtime.starts == [f.sdk.id])
+        #expect(f.runtime.sent.count == 1)
+    }
+
+    @Test("A runner being retired is started again: the supervisor's start waits the old one out")
+    func stoppingRunnerIsStartedAgain() async throws {
+        let f = Self.fixture()
+        setStatus(f, .completed)
+        f.runtime.detach(f.sdk.id, state: .stopping)
+        f.runtime.attachOnStart = true
+        try await f.router.deliver(sessionID: f.sdk.id, text: "hi", origin: .operatorSend)
+        #expect(f.runtime.starts == [f.sdk.id])
+        #expect(f.runtime.sent.count == 1)
+    }
+
+    @Test("Crow's own prompts never start a stopped runner: they wait for one")
+    func crowPromptsDontStartRunner() async {
+        let f = Self.fixture()
+        setStatus(f, .completed)
+        f.runtime.attachOnStart = true
+        for origin in [AgentInputOrigin.autoRespond, .mcp, .quickAction, .heldPrompt, .mergeNotice, .scheduledJob] {
+            await #expect(throws: AgentInputError.runnerDetached(name: "sdk-work")) {
+                try await f.router.deliver(sessionID: f.sdk.id, text: "hi", mode: .queue, origin: origin)
+            }
+        }
+        #expect(f.runtime.starts.isEmpty)
+        #expect(f.runtime.sent.isEmpty)
+    }
+
+    @Test("A start that fails says the runner isn't running and why")
+    func startFailureSaysWhy() async {
+        let f = Self.fixture()
+        setStatus(f, .completed)
+        f.runtime.startError = AgentRuntimeError.refused("The SDK runtime is off.")
+        await #expect(throws: AgentInputError.runnerNotStarted(name: "sdk-work", why: "The SDK runtime is off.")) {
+            try await f.router.deliver(sessionID: f.sdk.id, text: "hi", origin: .operatorSend)
+        }
+        #expect(f.runtime.sent.isEmpty)
+    }
+
+    @Test("A runner retired between the check and the send is started again, and the message goes under the same id")
+    func retiredMidSendIsResent() async throws {
+        let f = Self.fixture()
+        setStatus(f, .completed)
+        f.runtime.attach(f.sdk.id)
+        f.runtime.attachOnStart = true
+        f.runtime.stopBeforeNextSends(1)
+        let receipt = try await f.router.deliver(sessionID: f.sdk.id, text: "hi", origin: .operatorSend)
+        #expect(f.runtime.starts == [f.sdk.id])
+        #expect(f.runtime.attempts.count == 2)
+        #expect(Set(f.runtime.attempts) == [try #require(receipt.commandID)])
+        #expect(f.runtime.sent.count == 1)
+
+        // Crow's own prompt doesn't start one: it hears the runner is gone.
+        f.runtime.stopBeforeNextSends(1)
+        await #expect(throws: AgentInputError.notDelivered(
+            "The SDK runtime didn't take the message: The session's SDK runtime isn't running.")) {
+            try await f.router.deliver(sessionID: f.sdk.id, text: "x", mode: .queue, origin: .autoRespond)
+        }
+        #expect(f.runtime.starts.count == 1)
+    }
+
+    @Test("An archived session refuses every message, says it is archived, and starts nothing")
+    func archivedSessionRefuses() async {
+        let f = Self.fixture()
+        setStatus(f, .archived)
+        f.runtime.attachOnStart = true
+        await #expect(throws: AgentInputError.sessionArchived(name: "sdk-work", id: f.sdk.id)) {
+            try await f.router.deliver(sessionID: f.sdk.id, text: "hi", origin: .operatorSend)
+        }
+        // Even while a runner is still attached, before crowd retires it.
+        f.runtime.attach(f.sdk.id)
+        do {
+            try await f.router.deliver(sessionID: f.sdk.id, text: "hi", origin: .autoRespond)
+            Issue.record("expected a refusal")
+        } catch {
+            let message = error.localizedDescription
+            #expect(message.contains("is archived"))
+            #expect(!message.contains("isn't attached"))
+            #expect(message.contains("crow set-status --session \(f.sdk.id.uuidString) active"))
+        }
+        #expect(f.runtime.starts.isEmpty)
+        #expect(f.runtime.sent.isEmpty)
     }
 
     // MARK: - Holds
