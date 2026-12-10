@@ -28,6 +28,8 @@ The trust scope is explicit: only the Manager. The user can disable Manager auto
 > `{devRoot}`, so workspace worktrees under it are inside the working set;
 > `$HOME` / `$TMPDIR` Reads can still stall. Live state:
 > [capability matrix Auto-permission](../agent-harness-matrix.md#auto-permission).
+> **[Corrected 2026-12-10, #1673: Claude Code 2.1.339 removed this prompt, so
+> the stall applied to 2.1.257 through 2.1.338 only.]**
 >
 > **Amendment (2026-09-09, CROW-1215):** `--permission-prompts none` (≥ 2.1.259)
 > is CROW-1176's deny-not-allow sibling and was **declined**. It is print-mode

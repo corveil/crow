@@ -11,10 +11,12 @@ import Foundation
 /// a Manager nobody is watching, nobody answers it (CROW-1523; see the
 /// Auto-permission prose in `docs/agent-harness-matrix.md`).
 ///
-/// The setting is off by default, but nobody has to set it by hand. The
-/// one-time auto-mode outside-read prompt (CROW-1176) offers a "block" choice,
-/// and picking it writes the key into `~/.claude/settings.json`. One click in
-/// any session switches every later Crow session into this mode.
+/// The setting is off by default, but nobody had to set it by hand. On Claude
+/// Code 2.1.257–2.1.338 the one-time auto-mode outside-read prompt (CROW-1176)
+/// offered a "block" choice, and picking it wrote the key into
+/// `~/.claude/settings.json`, so one click switched every later Crow session
+/// into this mode. 2.1.339 removed the prompt (#1673), but a key written that
+/// way stays set.
 ///
 /// **Read only.** Crow reports the setting and never changes it. Removing or
 /// overriding the operator's choice, `--dangerously-skip-permissions` /

@@ -1,8 +1,117 @@
 # 0015 — Harness capability tiers & phased parity
 
-- **Status:** Accepted
+- **Status:** Accepted; terminal tier frozen 2026-12-10 ([below](#terminal-tier-frozen-2026-12-10))
 - **Date:** 2026-07-23
 - **Deciders:** @dgershman
+
+## Terminal tier frozen (2026-12-10)
+
+On 2026-12-10 the operator set Crow's direction: every session moves to the
+SDK view, the Agent SDK runtime
+([#1612](https://github.com/corveil/crow/issues/1612),
+[ADR 0035](./0035-sdk-runtime-for-claude-sessions.md)), and terminal-only work
+stops. The rest of this ADR was written for the terminal runtime, where a
+harness runs as a TUI in a tmux pane, Crow reads its state from hook files and
+drives it by pasting into the pane. That tier is **frozen** as of 2026-12-10.
+
+**Why.** On the SDK runtime, approvals, questions, interrupts and status are
+typed events in the session (ADR 0035's contract). Most of the gaps this ADR
+tracks don't exist there: a TUI prompt that stalls an unattended session, a
+hook file a harness doesn't load, remote control faked by a paste. Re-checking
+them keeps producing tickets nobody will work on. The 2026-12-09 audit filed
+[#1669](https://github.com/corveil/crow/issues/1669)–[#1674](https://github.com/corveil/crow/issues/1674),
+and all six were closed on 2026-12-10 as terminal-only.
+
+**What changes.**
+
+- **Gaps get tickets only on the SDK path.** File one when a gap affects
+  ADR 0035's runtime contract, or a harness that runs on it. Today that is
+  Claude Code, driven through the Claude Agent SDK. Codex joins when
+  [#1636](https://github.com/corveil/crow/issues/1636) puts it on the contract.
+- **Terminal-only gaps are recorded, not filed.** When one makes this ADR or
+  the [matrix](../agent-harness-matrix.md) wrong, correct the text in a docs PR
+  and mark the gap as known. No ticket and no code change.
+- **A change that reaches both runtimes is an SDK gap.** The SDK runtime runs
+  the same `claude` as a terminal session, so a Claude Code change to
+  permission modes, settings loading or hooks can reach SDK sessions too.
+  Judge it by its effect there.
+- **Terminal pins are no longer re-check targets.** The matrix's
+  [re-check rows](../agent-harness-matrix.md#version-pinned-reasons--re-check-targets)
+  that cover only the terminal runtime stay as the record of their last check.
+  "A stale pin is a bug" ([Consequences](#consequences)) now applies to pins on
+  the SDK path.
+- **Terminal sessions keep working.** The freeze stops new work on them; it
+  removes nothing. It covers capability gaps only, and doesn't change how a
+  security bug is handled in either runtime.
+
+**What an audit checks now.** The weekly `crow-harness-gap-audit` job reads
+this ADR, the matrix and the [gap audit](../agent-harness-gap-audit.md). On
+the SDK path it should check:
+
+1. **The Claude Agent SDK's changelog**, from the version Crow bundles
+   (`@anthropic-ai/claude-agent-sdk` in
+   `Packages/CrowDaemon/agent-runtime/package.json`; 0.3.332 at the freeze).
+   Look for changes to what the sidecar maps onto the contract: message types,
+   `canUseTool` permission requests, `AskUserQuestion`, `interrupt()`,
+   `setPermissionMode` and `setModel`, hooks, `settingSources`, resume by
+   session id, and usage and rate-limit reports. An SDK message that the
+   sidecar drops without a contract event is a gap.
+2. **Claude Code's changelog**, for changes that reach SDK sessions:
+   permission modes and auto mode, how approvals and questions are asked, what
+   settings load (an SDK review must load nothing from the PR), resume by id,
+   how an SDK run ends (2.1.337 made one end `is_error: true` when auto mode
+   couldn't check an action), and Claude in Chrome. TUI-only changes, such as
+   startup screens, pane prompts, `--rc` and the alt screen, are
+   terminal-only.
+3. **The contract** ([ADR 0035](./0035-sdk-runtime-for-claude-sessions.md#contract)).
+   A capability flag the sidecar sets (`AgentRuntimeCapabilities`) that the
+   SDK no longer backs is a gap, and so is an event type the sidecar can no
+   longer fill.
+4. **The host requirements** in
+   [`docs/agent-runtime.md`](../agent-runtime.md#requirements): the Node floor
+   (18.14.0, the SDK's own) and the bundle's SDK version against the installed
+   Claude Code (`crow agents runtime-status`).
+5. **Other harnesses only once they run on the contract** (#1636 for Codex's
+   app-server and ACP). Until then their matrix columns are frozen with the
+   terminal tier.
+
+The honesty rules below still hold: an honest gap beats a faked capability,
+and a bypass flag stays rejected. Changing the job's prompt is its owner's
+call; this list is what it can follow.
+
+**Two facts corrected at the freeze.** Both come from the 2026-12-09 audit,
+whose tickets were closed as terminal-only. They are corrected here and in the
+matrix so the record isn't wrong while terminal sessions still run.
+
+- **Codex hooks don't load in Crow's worktrees**
+  ([#1669](https://github.com/corveil/crow/issues/1669)). Since
+  [openai/codex#21969](https://github.com/openai/codex/pull/21969) (merged
+  2026-05-13), Codex in a linked git worktree swaps the worktree's project
+  hooks for the main clone's `.codex/` layer, and keys hook trust on the main
+  clone's path. Crow's `.work` and `.job` sessions run in linked worktrees, so
+  the per-worktree `.codex/hooks.json` Crow writes (CROW-1060) and the trust
+  hashes it seeds (CROW-1381) are never read there. Codex state detection in
+  those sessions stays dark: no `Stop` → `.done`, no `Interrupt`, no async
+  `PostToolUse`. If the main clone has its own `.codex/hooks.json`, its hooks
+  fire for every worktree session of that repo, with the wrong session UUID
+  baked in. Review clones are full `gh repo clone` checkouts, not linked
+  worktrees, so they are unaffected. The audit reproduced this offline on
+  codex-cli 0.166.0 and read the same code at `rust-v0.175.0`. Not fixed:
+  Codex stays a terminal harness until #1636. Decision item 7 and the matrix's
+  Codex hook cells say so.
+- **Claude's one-time outside-read question is gone**
+  ([#1673](https://github.com/corveil/crow/issues/1673)). The Claude Code
+  2.1.339 changelog: *"Removed auto mode's one-time question before its first
+  read outside the working directories;
+  `permissions.blockReadsOutsideWorkingDirectories` still blocks such reads."*
+  The stall in the CROW-1176 amendment (≥ 2.1.257, once per host since
+  CROW-1523) applied to 2.1.257 through 2.1.338 only. The block setting's
+  stall (CROW-1523, item 3) and Crow's launch warning (CROW-1527) still apply.
+  This comes from the changelog, not a live probe. The same release made auto
+  mode ask instead of refuse when its safety check can't run, and added a
+  warning that the built-in safety check is ending. Whether those arrive in
+  the SDK view as requests, rather than blocking a turn, is for the SDK soak
+  on #1612 to confirm.
 
 ## Context
 
@@ -385,6 +494,10 @@ deliberate, documented gaps (full grid in the
 >    `--permission-mode auto` and does **not** paper over the prompt. The
 >    matrix Auto-permission cell is ⚠️ with that residual. Containment Escape
 >    is a security classifier, not a Crow gap — do not disable it.
+>
+> **[Corrected 2026-12-10, #1673: Claude Code 2.1.339 removed this one-time
+> question, so the stall applied to 2.1.257 through 2.1.338 only. See
+> [Terminal tier frozen](#terminal-tier-frozen-2026-12-10).]**
 
 > **Amendment (2026-09-09, CROW-1215):** Claude Code **≥ 2.1.259** added
 > `--permission-prompts none` — CROW-1176's deny-not-allow sibling, not a
@@ -423,6 +536,8 @@ deliberate, documented gaps (full grid in the
 > (interactive, no `-p`) *and* is documented as converting extra-workdir
 > auto-mode Read prompts into denials without dropping Containment Escape —
 > then re-evaluate for `.job` only, never Manager.
+> **[2026-12-10, #1673: the stall this flag was weighed against is gone since
+> Claude Code 2.1.339. The decline stands.]**
 
 > **Amendment (2026-10-27, CROW-1345):** Cursor's **Auto-review** run mode
 > (`--auto-review`) is now in the official
@@ -558,7 +673,7 @@ deliberate, documented gaps (full grid in the
 >    So one unattended session per host can stall on it, not every session.
 >    The first-time dialog wasn't redrawn live (the flag was already set, and
 >    a fresh config dir isn't signed in), and Crow doesn't flip the user's
->    global flag to force it.
+>    global flag to force it. **[Gone in Claude Code 2.1.339, #1673.]**
 > 3. **With the block setting on, change 2 is a new stall.** Read-tool calls
 >    outside are denied, and Crow's bare `Read` allow doesn't override that.
 >    Bash commands that name an outside path (`cat $HOME/…`,
@@ -776,6 +891,14 @@ records the rationale for each gap here (verbatim reasons preserved from source)
    host-global plugin is a self-suppressing fallback). The live per-harness
    hook-scope state is `docs/agent-harness-matrix.md`.)*
 
+   *Codex correction (2026-12-10, [#1669](https://github.com/corveil/crow/issues/1669)):
+   since [openai/codex#21969](https://github.com/openai/codex/pull/21969), Codex
+   in a linked git worktree reads the main clone's `.codex/hooks.json`, not the
+   worktree's. Crow's `.work` and `.job` sessions are linked worktrees, so the
+   Codex closure above doesn't hold there and those sessions get no hook-driven
+   state. Recorded, not fixed: the terminal tier is frozen
+   ([above](#terminal-tier-frozen-2026-12-10)).*
+
 8. **Capability availability is gated on binary registration.** A harness whose
    `findBinary()` misses is registered as *known-but-unavailable* (surfaced-but-
    disabled in the pickers since #879 — see ADR 0014's *Superseded behavior*
@@ -808,7 +931,10 @@ that will close them (Cursor/Codex/OpenCode launchers are written but
   the single place that says which is which.
 - **Version-pinned reasons are re-check targets, not settled facts.** Each pin
   must be re-verified when the harness ships a new release; a stale pin is a bug.
-  These pins are the explicit **seed for a follow-up capability audit** — the
+  **Since the 2026-12-10 freeze ([above](#terminal-tier-frozen-2026-12-10)),
+  that applies to pins on the SDK path. Terminal-only pins stay as the record
+  of their last check.** These pins are the explicit **seed for a follow-up
+  capability audit** — the
   audit walks each row and confirms (or retires) the reason. **That audit is now
   recorded in [`agent-harness-gap-audit.md`](../agent-harness-gap-audit.md)
   ([#828](https://github.com/corveil/crow/issues/828)):** of the eight gaps above,
@@ -841,8 +967,9 @@ that will close them (Cursor/Codex/OpenCode launchers are written but
   `codex_hooks`→`hooks`
   rename (**v0.139.0+**), the `ClaudeHooksEngine` reuse (**codex 0.123.0**),
   Claude's recap subagent (**≥ 2.1.108**), Claude's extra-workdir auto-mode
-  Read prompt (**≥ 2.1.257**, CROW-1176 — auto can stall, once per host; no
-  silent bypass; `--permission-prompts none` declined CROW-1215; with
+  Read prompt (**2.1.257–2.1.338**, CROW-1176 — auto could stall, once per
+  host; removed in 2.1.339, #1673; no silent bypass;
+  `--permission-prompts none` declined CROW-1215; with
   `blockReadsOutsideWorkingDirectories` on, outside-path Bash asks ≥ 2.1.327,
   CROW-1523), Claude's gateway auto-mode
   server check (**≥ 2.1.319**, CROW-1426 — no local fallback; Corveil forwards
@@ -891,10 +1018,12 @@ that will close them (Cursor/Codex/OpenCode launchers are written but
 
 ## References
 
-- Issue: [#827](https://github.com/corveil/crow/issues/827); Cursor → Grok Build channel detection: [#1571](https://github.com/corveil/crow/issues/1571); persist re-check: [#1175](https://github.com/corveil/crow/issues/1175); `--permission-prompts none` re-check: [#1215](https://github.com/corveil/crow/issues/1215); Cursor `--auto-review` re-check: [#1345](https://github.com/corveil/crow/issues/1345); Antigravity Auto mode re-check: [#1427](https://github.com/corveil/crow/issues/1427)
+- Issue: [#827](https://github.com/corveil/crow/issues/827); terminal tier freeze: [#1690](https://github.com/corveil/crow/issues/1690) (direction [#1612](https://github.com/corveil/crow/issues/1612); corrections [#1669](https://github.com/corveil/crow/issues/1669), [#1673](https://github.com/corveil/crow/issues/1673)); Cursor → Grok Build channel detection: [#1571](https://github.com/corveil/crow/issues/1571); persist re-check: [#1175](https://github.com/corveil/crow/issues/1175); `--permission-prompts none` re-check: [#1215](https://github.com/corveil/crow/issues/1215); Cursor `--auto-review` re-check: [#1345](https://github.com/corveil/crow/issues/1345); Antigravity Auto mode re-check: [#1427](https://github.com/corveil/crow/issues/1427)
 - Related ADRs: [0014](./0014-pluggable-coding-agent-adapter.md) (the adapter),
   [0004](./0004-manager-auto-permission-mode.md) (`--permission-mode auto`),
-  [0011](./0011-agent-handoff-preserves-session-not-chat.md) (handoff)
+  [0011](./0011-agent-handoff-preserves-session-not-chat.md) (handoff),
+  [0035](./0035-sdk-runtime-for-claude-sessions.md) (the SDK runtime and its
+  contract, which new gap tickets are judged against)
 - Code:
   - `Packages/CrowCodex/Sources/CrowCodex/{OpenAICodexAgent,CodexHookConfigWriter,CodexSignalSource}.swift`
   - `Packages/CrowCursor/Sources/CrowCursor/{CursorAgent,CursorHookConfigWriter,CursorSignalSource}.swift`

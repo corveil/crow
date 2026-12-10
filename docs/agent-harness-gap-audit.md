@@ -5,6 +5,16 @@
 **Audit ticket:** [#828](https://github.com/corveil/crow/issues/828).
 **Audited:** 2026-07-23. **Codex RC row re-probed:** 2026-08-13 against installed `codex-cli 0.141.0` ([CROW-1001](https://github.com/corveil/crow/issues/1001) — §2 #3 / §3b Remote control). **Codex hook-async row re-checked:** 2026-08-13 against upstream `main` ([CROW-999](https://github.com/corveil/crow/issues/999) — §2 #4 / §3b Hook async). **Cursor persist re-probed:** 2026-09-02 against installed `cursor-agent 2026.08.31-4057e58` ([CROW-1175](https://github.com/corveil/crow/issues/1175) — §3a Resume / Remote control). **Claude `--permission-prompts none` re-checked:** 2026-09-09 against official CLI reference + headless docs ([CROW-1215](https://github.com/corveil/crow/issues/1215) — Auto-permission; print-mode only, declined). **Claude gateway auto-mode server check re-checked:** 2026-11-11 against installed Claude Code 2.1.322 behind the Corveil gateway ([CROW-1426](https://github.com/corveil/crow/issues/1426) — Auto-permission; check forwarded, gateway launch lines pin `CLAUDE_CODE_AUTO_MODE_SERVER=1`). **Claude auto-mode workdir / outside-read re-checked:** 2026-11-25 against installed Claude Code 2.1.332 ([CROW-1523](https://github.com/corveil/crow/issues/1523) — Auto-permission; no new ask or deny under Crow's defaults; the CROW-1176 prompt is once per host; with `blockReadsOutsideWorkingDirectories` on, outside-path Bash asks, follow-up [#1527](https://github.com/corveil/crow/issues/1527); CROW-1426 `=0` re-check pending the fallback removal). **Cursor `--auto-review` re-checked:** 2026-10-27 against installed `cursor-agent 2026.10.22-27dcf5f` + official Run Modes / permissions docs ([CROW-1345](https://github.com/corveil/crow/issues/1345) — §3a Auto-permission; stalls on an approval card and loses to a persisted Run Everything, declined).
 
+> **Terminal tier frozen (2026-12-10).** This audit checks harnesses run as
+> TUIs in tmux panes. Every Crow session is moving to the SDK runtime
+> ([#1612](https://github.com/corveil/crow/issues/1612),
+> [ADR 0035](adr/0035-sdk-runtime-for-claude-sessions.md)), so its terminal
+> rows are now a record, not a checklist. Don't file a ticket for a
+> terminal-only gap. Correct the [matrix](agent-harness-matrix.md) if a cell
+> is wrong. New gap tickets are for the SDK path only, and
+> [ADR 0015](adr/0015-harness-capability-tiers.md#terminal-tier-frozen-2026-12-10)
+> lists what an audit checks there.
+
 > **Re-check 2026-08-13 ([CROW-999](https://github.com/corveil/crow/issues/999)):**
 > **row 4 (Codex hook async) has flipped to available** and is now wired behind
 > a version gate. The version snapshot below is the 2026-07-23 audit's and is
