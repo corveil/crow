@@ -174,24 +174,31 @@ public struct AgentRuntimeTask: Sendable, Equatable, Codable {
 /// What made the agent start a turn of its own, with no message from the
 /// operator.
 public enum AgentTurnCauseKind: AgentRuntimeOpenEnum {
-    /// A task ended, and the harness woke the agent to read how.
+    /// A task-notification delivery woke the agent: a task's end, a
+    /// Monitor's event, or a delivery the harness frames as one.
     case taskNotification
+    /// The harness's result names something else (a scheduled prompt, a
+    /// peer's message): what was inferred when the turn began was wrong.
+    case other
     case unknown(String)
 
-    public static let knownCases: [AgentTurnCauseKind] = [.taskNotification]
+    public static let knownCases: [AgentTurnCauseKind] = [.taskNotification, .other]
 
     public var rawValue: String {
         switch self {
         case .taskNotification: "task_notification"
+        case .other: "other"
         case .unknown(let raw): raw
         }
     }
 }
 
-/// `turn.started`'s `cause`: why a turn with no `user_item_id` began.
+/// Why a turn with no `user_item_id` began: on `turn.started` as inferred,
+/// on `turn.completed` as the harness's result says, which replaces it.
 public struct AgentRuntimeTurnCause: Sendable, Equatable, Codable {
     public var kind: AgentTurnCauseKind
-    /// `task_notification`: the task whose end woke the agent.
+    /// `task_notification`: the task whose notification woke the agent,
+    /// when that is known.
     public var taskID: String?
 
     public init(kind: AgentTurnCauseKind, taskID: String? = nil) {

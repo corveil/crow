@@ -873,20 +873,25 @@ export function createRuntimeTranslator(deps) {
   }
 
   /**
-   * What a self-started turn's result says began it. A background task's
-   * notification (a task's end, or a Monitor's event) is `origin.kind`
-   * `task-notification` with no `subkind` (a subkind is a scheduled prompt,
-   * a peer's message, an outside event); its `runId` names the task's run
-   * when Claude Code knows it. Confirms, or supplies, what `wakeCause`
-   * inferred when the turn began.
+   * What a self-started turn's result says began it, which replaces what
+   * `wakeCause` inferred when the turn began. A `task-notification` with no
+   * `subkind` is `task_notification`: a task's end or a Monitor's event, or
+   * a delivery the harness frames as one (sdk.d.ts: plugin, background
+   * event, some webhook and PR-steward deliveries). It names a task only on
+   * evidence: its `runId`, which sdk.d.ts says a task's own notification
+   * carries when the task has one, or the inferred wake, unless that task
+   * had a run id this one doesn't carry. Any other origin is `other`: the
+   * inferred cause was wrong. No origin says nothing.
    */
   function resultCause(origin, t) {
-    if (!isRecord(origin) || origin.kind !== 'task-notification' || origin.subkind !== undefined) return undefined;
+    if (!isRecord(origin)) return undefined;
+    if (origin.kind !== 'task-notification' || origin.subkind !== undefined) return { kind: 'other' };
     let taskId;
     if (typeof origin.runId === 'string' && origin.runId) {
       for (const task of runTasks.values()) if (task.runId === origin.runId) taskId = task.id;
-    } else if (t.cause) {
-      taskId = t.cause.task_id;
+    } else if (t.cause && t.cause.task_id) {
+      const inferred = runTasks.get(t.cause.task_id);
+      if (!inferred || !inferred.runId) taskId = t.cause.task_id;
     }
     return taskId ? { kind: 'task_notification', task_id: taskId } : { kind: 'task_notification' };
   }
@@ -1722,12 +1727,26 @@ export function createRuntimeTranslator(deps) {
     emitTask(t);
   }
 
-  /** A background command's or Monitor's call takes its task's end: its status, and its summary for the launch placeholder. */
+  /**
+   * The call that launched `t` ends with it: the task's status, and its
+   * summary as the call's output. An end the level or a `task_updated` patch
+   * only assumed (`endedBy`) may be corrected by a notification after the
+   * grace, so the call stays in reach until then (`t.settled`), and is
+   * settled again from what its launch left: the correction's status,
+   * summary and `is_error` replace the assumed ones.
+   */
   function settleTaskItem(t) {
     if (!t.toolUseId) return;
-    const rec = items.get(ids.item(t.toolUseId));
-    if (!rec || rec.meta.runTaskId !== t.id || FINAL_ITEM.has(rec.snap.status)) return;
-    const changes = { status: itemStatusForTask(t.status), completed_at: nowIso() };
+    let rec = items.get(ids.item(t.toolUseId));
+    const again = !!t.settled && (!rec || rec === t.settled.rec);
+    if (again) rec = t.settled.rec;
+    if (!rec || rec.meta.runTaskId !== t.id || (!again && FINAL_ITEM.has(rec.snap.status))) return;
+    const launched = again ? t.settled.launched : {
+      output_text: rec.snap.output_text, output_truncated: rec.snap.output_truncated, is_error: rec.snap.is_error,
+    };
+    const changes = {
+      ...launched, status: itemStatusForTask(t.status), completed_at: again ? rec.snap.completed_at : nowIso(),
+    };
     const summary = taskSummary(t);
     if (summary) {
       const out = capOutputText(summary, maxOutput);
@@ -1736,6 +1755,7 @@ export function createRuntimeTranslator(deps) {
     }
     if (t.status === 'failed') changes.is_error = true;
     put(rec, changes);
+    t.settled = t.endedBy === 'level' || t.endedBy === 'update' ? { rec, launched } : null;
     // Its turn closed already: nothing else will forget it.
     if (!turn || turn.id !== rec.snap.turn_id) forget(rec);
   }
@@ -1827,12 +1847,14 @@ export function createRuntimeTranslator(deps) {
       if (msg.ambient === true || msg.skip_transcript === true) t.ambient = true;
       endTask(t, status, { summary: msg.summary, usage, by: 'notification' });
     } else if (t.endedBy === 'level' || t.endedBy === 'update') {
-      // Ended on the level or its patch alone: the notification says how after all.
+      // Ended on the level or its patch alone: the notification says how
+      // after all, for the task and for the call that launched it.
       t.status = status;
       t.endedBy = 'notification';
       if (typeof msg.summary === 'string' && msg.summary) t.summary = msg.summary;
       if (usage) t.usage = usage;
       emitTask(t);
+      settleTaskItem(t);
     } else {
       return;
     }

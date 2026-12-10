@@ -53,9 +53,9 @@ Every event is an envelope (`AgentRuntimeEvent`):
 | `type` | `payload` |
 |---|---|
 | `session.started` | The conversation id (the SDK session id), harness, model, permission mode, cwd, harness and SDK versions, `api_key_source`, and the capability flags. Sent again if the conversation id changes. |
-| `session.ended` | Why: `stopped`, `crashed` or `flipped`, and the exit code if there is one. |
+| `session.ended` | Why: `stopped`, `crashed` or `flipped`, and the exit code if there is one. crowd writes one (`crashed`) for a runner that died without its own, whether it saw the exit or found the runner gone when it started (crow#1695). |
 | `turn.started` | The turn id and its run status. A turn the agent began on its own says why in `cause`: `task_notification` and the task it reads (crow#1695). |
-| `turn.completed` | The final run status, a failure if it failed, usage, `duration_ms` and `cost_usd` if known. A turn the agent began on its own carries the `cause` its result confirms (crow#1695). |
+| `turn.completed` | The final run status, a failure if it failed, usage, `duration_ms` and `cost_usd` if known. A turn the agent began on its own carries the `cause` its result gives, which replaces `turn.started`'s: `task_notification` (with the task only when the result bears it out) or `other` when the result names something else (crow#1695). |
 | `item.upserted` | A full item snapshot. The latest snapshot for an `item_id` wins. |
 | `item.delta` | Text to append to a streaming item's text or thinking, between snapshots. |
 | `request.opened` | A full runtime request snapshot: an approval or questions the agent waits on. |

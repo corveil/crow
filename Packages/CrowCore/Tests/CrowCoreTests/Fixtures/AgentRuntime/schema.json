@@ -206,7 +206,7 @@
       "type": "string",
       "enum": ["running", "completed", "failed", "stopped", "interrupted"]
     },
-    "turn_cause_kind": { "type": "string", "enum": ["task_notification"] },
+    "turn_cause_kind": { "type": "string", "enum": ["task_notification", "other"] },
 
     "session_started": {
       "type": "object",
@@ -249,13 +249,13 @@
       }
     },
     "turn_cause": {
-      "description": "Why the agent began a turn of its own. Set only on a turn with no user_item_id.",
+      "description": "Why the agent began a turn of its own. Set only on a turn with no user_item_id. turn.started's is inferred; turn.completed's is what the harness's result says, and replaces it.",
       "type": "object",
       "required": ["kind"],
       "additionalProperties": false,
       "properties": {
         "kind": { "$ref": "#/$defs/turn_cause_kind" },
-        "task_id": { "description": "task_notification: the task whose end woke the agent.", "type": "string", "minLength": 1 }
+        "task_id": { "description": "task_notification: the task whose notification woke the agent, when that is known.", "type": "string", "minLength": 1 }
       }
     },
     "turn_completed": {

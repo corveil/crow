@@ -49,7 +49,8 @@ public struct AgentTurnProjection: Sendable, Equatable, Codable {
     /// turn reads `waiting` while one of its requests is pending.
     public var status: AgentRunStatus
     public var userItemID: String?
-    /// Why the agent began the turn on its own (`turn.started`'s `cause`).
+    /// Why the agent began the turn on its own: `turn.completed`'s `cause`
+    /// when it has one, else `turn.started`'s.
     public var cause: AgentRuntimeTurnCause?
     /// ISO-8601 in UTC: the `at` of the turn's `turn.started`.
     public var startedAt: String?

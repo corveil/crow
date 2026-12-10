@@ -500,7 +500,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             unlink(directory.socketPath(id))
         }
         for id in directory.sessionsWith(ext: "journal") where orphaned(id) {
-            if await drainJournal(id, runnerID: nil, after: 0), orphaned(id) { unlink(directory.journalPath(id)) }
+            if await drainJournal(id, runnerID: nil, after: 0, end: .afterEvents), orphaned(id) {
+                unlink(directory.journalPath(id))
+            }
         }
         for id in directory.sessionsWith(ext: "log") where byID[id] == nil && orphaned(id) {
             directory.removeLog(id)
@@ -713,7 +715,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         // Events a previous runner left that the sink couldn't take yet: a new
         // runner journals to the same file, so they are stored first.
         if FileManager.default.fileExists(atPath: directory.journalPath(id)) {
-            guard await drainJournal(id, runnerID: nil, after: 0) else {
+            guard await drainJournal(id, runnerID: nil, after: 0, end: .afterEvents) else {
                 throw AgentRuntimeError.unavailable(
                     "Crow couldn't store the events session \(session.name)'s previous runner left. Try again.")
             }
@@ -914,8 +916,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                 log("agent runner for \(id.uuidString): pid \(pid) is gone or reused; clearing its files")
                 // From the last event the sink has, as `handleExit` does: one
                 // stored whose ack never reached the journal isn't stored twice.
+                // It died while crowd was away, so nothing saw it go: its
+                // `session.ended` follows, as `handleExit` writes one.
                 let after = await sink.lastStoredSeq(session: id, runnerID: record.runnerID)
-                let drained = await drainJournal(id, runnerID: record.runnerID, after: after)
+                let drained = await drainJournal(id, runnerID: record.runnerID, after: after, end: .always)
                 directory.removeRunnerFiles(id, keepJournal: !drained)
                 return nil
             }
@@ -1678,12 +1682,30 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
     }
 
+    /// Whether draining a dead runner's journal also writes crowd's
+    /// `session.ended` (`crashed`) for it, when the journal holds none of the
+    /// runner's own. That event ends what the runner ran: its live tasks and
+    /// the calls that launched them (crow#1695).
+    private enum JournalEnd {
+        /// The caller writes it (`handleExit`).
+        case never
+        /// The runner is gone and nothing saw it go (`adopt`, its pid gone).
+        case always
+        /// A journal an earlier drain couldn't store (no record names it):
+        /// whatever `session.ended` crowd wrote then went in before these
+        /// events, so one follows them. Nothing when it holds no events.
+        case afterEvents
+    }
+
     /// Store a dead runner's unacked events (`runnerID` nil: a journal with
     /// no record, whose event ids name their runner), and commit them with
-    /// everything the sink holds for the session. False when that commit
-    /// failed: the journal must then be kept.
+    /// everything the sink holds for the session; then its `session.ended`,
+    /// as `end` says. False when that commit failed: the journal must then be
+    /// kept, and nothing ends until a later drain stores it.
     @discardableResult
-    private func drainJournal(_ id: UUID, runnerID: String?, after: Int, slot: Slot? = nil) async -> Bool {
+    private func drainJournal(
+        _ id: UUID, runnerID: String?, after: Int, slot: Slot? = nil, end: JournalEnd = .never
+    ) async -> Bool {
         let journal = directory.readJournal(id)
         var count = 0
         for entry in journal.entries where entry.runnerSeq > after {
@@ -1706,6 +1728,17 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             return false
         }
         if count > 0 { log("agent runner for \(id.uuidString): stored \(count) event(s) from its journal") }
+        // A runner that stops writes `session.ended` last, so a journal
+        // holding unacked events holds it too, if the runner wrote one.
+        let endedItself = journal.entries.contains { $0.event.objectValue?["type"]?.stringValue == "session.ended" }
+        let writeEnd = switch end {
+        case .never: false
+        case .always: !endedItself
+        case .afterEvents: !endedItself && !journal.entries.isEmpty
+        }
+        if writeEnd {
+            await storeCrowdEvent(id, .sessionEnded(AgentRuntimeSessionEnded(reason: .crashed)))
+        }
         return true
     }
 

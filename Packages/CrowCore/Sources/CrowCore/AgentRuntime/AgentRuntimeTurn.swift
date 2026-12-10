@@ -105,8 +105,11 @@ public struct AgentRuntimeTurnCompleted: Sendable, Equatable, Codable {
     /// as on its `turn.started`. Absent otherwise.
     public var imported: Bool?
     /// Why the agent began a turn of its own, as the harness's result says
-    /// (crow#1695): it confirms, or supplies, the `cause` `turn.started`
-    /// could only infer. Set only on a turn with no `user_item_id`.
+    /// (crow#1695). It replaces the `cause` `turn.started` could only infer:
+    /// confirms it, drops a task the result doesn't bear out, or says `other`
+    /// when the result names something else. Absent when the result says
+    /// nothing, and then the inferred cause stands. Set only on a turn with
+    /// no `user_item_id`.
     public var cause: AgentRuntimeTurnCause?
 
     public init(

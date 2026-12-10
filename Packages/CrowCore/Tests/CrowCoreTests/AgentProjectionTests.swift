@@ -493,6 +493,22 @@ import Testing
                 durationMs: 1, cause: AgentRuntimeTurnCause(kind: .taskNotification)))),
         ], to: &confirmed)
         #expect(confirmed.turns["turn:w"]?.cause == AgentRuntimeTurnCause(kind: .taskNotification))
+        // A result that names something else replaces an inferred wake; one
+        // that names nothing (no origin) leaves it.
+        let usage = AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1)
+        let inferred = AgentRuntimeTurnCause(kind: .taskNotification, taskID: "b1")
+        var corrected = AgentProjectionState(sessionID: Self.session)
+        AgentProjection.apply([
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:x", status: .running, cause: inferred))),
+            Self.event(.turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:x", status: .completed, usage: usage, durationMs: 1,
+                cause: AgentRuntimeTurnCause(kind: .other)))),
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:y", status: .running, cause: inferred))),
+            Self.event(.turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:y", status: .completed, usage: usage, durationMs: 1))),
+        ], to: &corrected)
+        #expect(corrected.turns["turn:x"]?.cause == AgentRuntimeTurnCause(kind: .other))
+        #expect(corrected.turns["turn:y"]?.cause == inferred)
 
         // Midway, after the launching turn closed: three running, one ambient, none in a turn.
         let midway = try Self.replay("background-tasks", first: 16)

@@ -732,12 +732,29 @@ test('a self-started turn\'s result says what began it, and turn.completed carri
   assert.deepEqual(lastCompleted().cause, { kind: 'task_notification', task_id: 'b2' });
   // A scheduled prompt or a peer's message is no task's wake; an operator's turn has no cause.
   await selfStartedTurn(runner, 'w4', { origin: { ...origin, subkind: 'scheduled-trigger' } });
-  assert.equal(lastCompleted().cause, undefined);
+  assert.deepEqual(lastCompleted().cause, { kind: 'other' });
   await selfStartedTurn(runner, 'w5', { origin: { kind: 'peer', from: 'other' } });
-  assert.equal(lastCompleted().cause, undefined);
+  assert.deepEqual(lastCompleted().cause, { kind: 'other' });
   await startTurn(runner, { id: uuid(3) });
   await runner.fake.push(sdk.result({ origin }));
   assert.equal(lastCompleted().cause, undefined);
+  // A result that says otherwise replaces the inferred wake.
+  await startTurn(runner, { id: uuid(4) });
+  await launchCommand(runner, { toolUseId: 'toolu_bg3', taskId: 'b3' });
+  await runner.fake.push(sdk.result());
+  await runner.fake.push(notify('b3', 'completed', { tool_use_id: 'toolu_bg3', summary: 'done' }));
+  const w6 = await selfStartedTurn(runner, 'w6', { origin: { ...origin, subkind: 'scheduled-trigger' } });
+  assert.deepEqual([w6.cause, lastCompleted().cause], [{ kind: 'task_notification', task_id: 'b3' }, { kind: 'other' }]);
+  // A task with a run id has it on its own notification: a delivery without
+  // one (a plugin's, say) woke this turn, not that task.
+  await startTurn(runner, { id: uuid(5) });
+  await launchCommand(runner, { toolUseId: 'toolu_bg4', taskId: 'b4', runId: 'r-b4' });
+  await runner.fake.push(sdk.result());
+  await runner.fake.push(notify('b4', 'completed', { run_id: 'r-b4', tool_use_id: 'toolu_bg4', summary: 'done' }));
+  const w7 = await selfStartedTurn(runner, 'w7', { origin });
+  assert.deepEqual([w7.cause, lastCompleted().cause], [{ kind: 'task_notification', task_id: 'b4' }, { kind: 'task_notification' }]);
+  assert.deepEqual(new Set(payloads(runner.events, 'turn.completed').map((p) => p.cause && p.cause.kind)),
+    new Set([undefined, 'task_notification', 'other']));
   assertValid(runner.events);
 });
 
@@ -795,6 +812,60 @@ test('a task gone from the background set waits for its notification, then ends 
   clock.advance(TASK_END_GRACE_MS);
   await settle();
   assert.equal(latestTask(runner, 'b2').status, 'stopped');
+  assertValid(runner.events);
+});
+
+test('a notification after an assumed end corrects the call that launched the task too', async () => {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  await startTurn(runner);
+  await launchCommand(runner);
+  await runner.fake.push(sdk.result());
+  // The set empties, and the grace runs out with no notification: assumed completed.
+  await runner.fake.push(level());
+  clock.advance(TASK_END_GRACE_MS + 10);
+  await settle();
+  const assumed = latestItem(runner, 'toolu_bg');
+  assert.deepEqual([assumed.status, assumed.is_error], ['completed', false]);
+  // It failed after all: the call takes the failure and its summary, and
+  // keeps when it ended, as the task does.
+  clock.advance(1000);
+  await runner.fake.push(notify('b1', 'failed', { tool_use_id: 'toolu_bg', summary: 'exit code 2' }));
+  const failed = latestItem(runner, 'toolu_bg');
+  assert.deepEqual([failed.status, failed.is_error, failed.output_text], ['failed', true, 'exit code 2']);
+  assert.equal(failed.completed_at, assumed.completed_at);
+  assert.equal(failed.completed_at, latestTask(runner, 'b1').ended_at);
+  assert.equal(failed.input.command, 'make parity');
+  // Nothing corrects it twice.
+  const count = runner.events.filter((e) => e.type === 'item.upserted').length;
+  await runner.fake.push(notify('b1', 'completed', { tool_use_id: 'toolu_bg', summary: 'done' }));
+  assert.equal(runner.events.filter((e) => e.type === 'item.upserted').length, count);
+  assert.equal(latestItem(runner, 'toolu_bg').status, 'failed');
+
+  // A patch's assumed failure, corrected to a completion: the call's
+  // is_error is its launch's again, and its output the summary.
+  await startTurn(runner, { id: uuid(2) });
+  await launchCommand(runner, { toolUseId: 'toolu_bg2', taskId: 'b2' });
+  await runner.fake.push(sdk.system('task_updated', { task_id: 'b2', patch: { status: 'failed' } }));
+  clock.advance(TASK_END_GRACE_MS + 10);
+  await settle();
+  assert.deepEqual([latestItem(runner, 'toolu_bg2').status, latestItem(runner, 'toolu_bg2').is_error], ['failed', true]);
+  await runner.fake.push(notify('b2', 'completed', { tool_use_id: 'toolu_bg2', summary: 'all green' }));
+  const fixed = latestItem(runner, 'toolu_bg2');
+  assert.deepEqual([fixed.status, fixed.is_error, fixed.output_text], ['completed', false, 'all green']);
+  assert.equal(latestTask(runner, 'b2').status, 'completed');
+
+  // With no summary, the call keeps its launch's output.
+  await startTurn(runner, { id: uuid(3) });
+  await launchCommand(runner, { toolUseId: 'toolu_bg3', taskId: 'b3' });
+  await runner.fake.push(sdk.result());
+  await runner.fake.push(level());
+  clock.advance(TASK_END_GRACE_MS + 10);
+  await settle();
+  await runner.fake.push(notify('b3', 'stopped', { tool_use_id: 'toolu_bg3' }));
+  const stopped = latestItem(runner, 'toolu_bg3');
+  assert.deepEqual([stopped.status, stopped.is_error, stopped.output_text],
+    ['interrupted', false, 'Command running in background with ID: b3.']);
   assertValid(runner.events);
 });
 
