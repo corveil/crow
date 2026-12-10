@@ -192,6 +192,7 @@ Opening an SDK session shows the SDK view instead of a terminal or the Chat view
 - **Stop and Force stop.** **Stop** interrupts the turn and shows "Stopping…" with a timer. If the agent doesn't stop within about 20 seconds, every browser shows "Agent not responding to Stop" with **Force stop**, which kills the agent's processes and leaves the session ready for your next message.
 - **Pickers.** Model, effort and permission mode (**Supervised**, **Auto-accept edits**, **Auto** for a model that supports it). A change applies at once when the agent is idle, else when the turn ends, and is kept for the session.
 - **Images.** Paste, drop or attach images; they upload to the session's artifacts folder and go to the agent with your message.
+- **`/` menu.** Type `/` at the start of the message box to list the session's skills, slash commands and built-ins. ↑/↓ move, Enter or Tab picks, Esc closes, and on a phone a tap picks. Picking puts `/name ` in the box and nothing else; when you send, Claude Code expands it in the runner, as it does a `/name` you type yourself. The list is the one the Chat view shows ([where its entries come from](web-chat-view.md#-menu-claude-code)), read from the folder the agent runs in: a work session's worktree, a Manager's own folder (so the development root's `/crow-*` skills are there), and for a review only your own entries. Of the built-ins it lists the ones the SDK runs: `/compact` (the view shows "Compacting the conversation."), `/context` (the usage table, as a reply) and `/clear` (a new conversation; the messages above stay in the view).
 - **Context meter.** A ring and "used / max" for the context window, amber from 80 % and red from 90 %.
 
 ### The sidebar and the header
@@ -360,6 +361,10 @@ The checks a release review runs, in the [`/crow-release-review` test-step forma
   - needs: `human`
   - how: in an SDK session in **Supervised** mode, ask for a change that needs a command, then approve it from the bar above the composer; ask the agent to ask you a question with options
   - expect: the row shows Approved and the command runs; the question panel takes a pick and the agent continues with it
+- **The `/` menu lists and runs skills**
+  - needs: `human`
+  - how: in an SDK work session, type `/` in the composer, narrow the list, pick one of your skills, add an argument and send; then type `/compact` and send
+  - expect: a list of skills, commands and built-ins appears and narrows as you type; picking puts `/name ` in the box; the agent runs the skill rather than replying to the literal text; `/compact` shows "Compacting the conversation." then "Conversation compacted."
 - **Stop works**
   - needs: `human`
   - how: during a long turn, click **Stop**

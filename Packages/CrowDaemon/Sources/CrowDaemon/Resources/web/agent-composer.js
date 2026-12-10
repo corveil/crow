@@ -22,6 +22,8 @@
 //     JPEG first) and shows as a thumbnail. Send carries the uploaded names.
 //   - The context meter: a ring and "used / max" from the runner's
 //     `usage.updated`; amber from 80 %, red from 90 %.
+//   - The `/` menu of skills and commands: agent-slash.js (crow#1684), which
+//     this file mounts and keeps in step with the session and the composer.
 //
 // Every control sends a `command_id`; crowd applies a repeat once. It calls
 // the view's helpers and terminal.js's upload helpers, never Chat's.
@@ -90,6 +92,7 @@ function agentComposerOpen(sessionId) {
   };
   const root = document.getElementById('agent-view');
   if (root) root.classList.remove('agent-sheet-open');
+  if (typeof agentSlashOpenSession === 'function') agentSlashOpenSession(sessionId);
   agentComposerLoadOptions(sessionId, false);
   agentComposerRender();
 }
@@ -98,6 +101,7 @@ function agentComposerClose() {
   const state = agentComposerOpenState;
   if (state && state.phaseTimer) clearTimeout(state.phaseTimer);
   agentComposerOpenState = null;
+  if (typeof agentSlashCloseSession === 'function') agentSlashCloseSession();
 }
 
 // One runtime event in the open view (agent-view.js agentOnEvent).
@@ -210,6 +214,7 @@ function agentComposerRender() {
   agentComposerRenderPickers(state);
   agentComposerRenderMeter(state, s);
   agentComposerArmPhaseTimer(state, stop, phase);
+  if (typeof agentSlashSync === 'function') agentSlashSync();
   if (typeof agentTickNow === 'function') agentTickNow();
 }
 
@@ -641,6 +646,9 @@ function agentComposerMount(root, form, input, send) {
   form.insertBefore(options, send);
   form.insertBefore(meter, send);
   form.appendChild(stop);
+  // The `/` menu (agent-slash.js): its keys are caught on the form, ahead of
+  // the box's own.
+  if (typeof agentSlashMount === 'function') agentSlashMount(form, input);
 
   // ⌘/Ctrl-click queues; a plain click steers (or sends, idle).
   send.addEventListener('click', (e) => {
