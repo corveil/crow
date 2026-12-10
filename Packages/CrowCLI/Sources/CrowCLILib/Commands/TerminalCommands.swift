@@ -235,7 +235,9 @@ public struct Send: ParsableCommand {
         let contextSnap = before ?? (try? rpc(
             "get-session", params: ["session_id": .string(session)], timeoutSeconds: 5
         )).map(AgentWait.Snapshot.init)
-        var result = try rpc("send", params: params)
+        // An SDK session whose runner was stopped (a completed session left
+        // idle) starts it before the message goes (crow#1685).
+        var result = try rpc("send", params: params, timeoutSeconds: 60)
         if let contextSnap, let message = ColdCacheWarning.message(for: contextSnap, terminal: terminal) {
             warn(message)
         }

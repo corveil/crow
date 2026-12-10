@@ -61,6 +61,16 @@ public enum AgentInputOrigin: String, Sendable {
     case autoDispatch = "auto_dispatch"
     /// A Scratch item sent to a Manager (`todo work`, `talk`, `explore`).
     case scratch
+
+    /// Whether a message from here starts an SDK session's stopped runner
+    /// before it goes (crow#1685). Only the operator's own messages do, as a
+    /// terminal session's agent stays open to them after it completes: the
+    /// runner of a completed session is stopped once it is idle, and the
+    /// next message brings it back on the same conversation. Crow's own
+    /// prompts wait for a runner instead (``AgentInputHold/runnerDetached``),
+    /// and the paths that start one themselves (Managers, job runs, reviews,
+    /// restart recovery) do so before they deliver.
+    public var startsStoppedRunner: Bool { self == .operatorSend }
 }
 
 /// The way into a session's agent right now.
@@ -99,6 +109,10 @@ public enum AgentInputError: Error, LocalizedError, Equatable {
     case terminalSession(name: String, verb: String)
     /// The runner isn't connected.
     case runnerDetached(name: String)
+    /// The session is archived: nothing runs its SDK agent (crow#1685).
+    case sessionArchived(name: String, id: UUID)
+    /// The runner was stopped, and starting it again for this message failed.
+    case runnerNotStarted(name: String, why: String)
     /// An approval or question is open: answer it first.
     case requestPending(name: String, requestIDs: [String])
     /// Nothing left to send once the trailing newline is dropped.
@@ -126,6 +140,10 @@ public enum AgentInputError: Error, LocalizedError, Equatable {
             "Session \(name) runs its agent in a terminal, not on the SDK runtime; \(verb) works on SDK sessions only."
         case .runnerDetached(let name):
             "Session \(name)'s SDK runner isn't attached, so its agent can't take input now. Try again once it is running."
+        case .sessionArchived(let name, let id):
+            Self.archivedMessage(name: name, id: id)
+        case .runnerNotStarted(let name, let why):
+            "Session \(name)'s SDK runner isn't running, and Crow couldn't start it for this message: \(why)"
         case .requestPending(let name, let ids):
             "Session \(name)'s agent is waiting on "
                 + (ids.count == 1 ? "request \(ids[0])" : "requests \(ids.joined(separator: ", "))")
@@ -141,6 +159,13 @@ public enum AgentInputError: Error, LocalizedError, Equatable {
             "decision must be one of \(AgentRequestDecision.runtimeDecisions.map(\.rawValue).joined(separator: ", ")), "
                 + "not \(raw)."
         }
+    }
+
+    /// Why an archived SDK session's agent takes no message, and how to get
+    /// it back. crowd's supervisor refuses a start with the same words.
+    public static func archivedMessage(name: String, id: UUID) -> String {
+        "Session \(name) is archived, so its agent can't take messages. To talk to it again, move it back to "
+            + "active: crow set-status --session \(id.uuidString) active."
     }
 }
 
@@ -315,7 +340,11 @@ public final class AgentInputRouter {
     /// always did (`mode` means nothing there). An SDK session gets it as one
     /// user message in `mode`, and it counts as delivered once the runtime
     /// accepted it. An SDK session refuses it while its runner isn't
-    /// attached and while an approval or question is open.
+    /// attached and while an approval or question is open, and always once
+    /// it is archived. The operator's own message (`origin`
+    /// ``AgentInputOrigin/startsStoppedRunner``) first starts a runner that
+    /// was stopped, resuming the conversation, whatever the session's status
+    /// (crow#1685).
     ///
     /// `commandID` names an SDK message: a caller that retries passes the
     /// same id each time, so the runner applies it once. Nil mints one.
@@ -353,17 +382,38 @@ public final class AgentInputRouter {
         attachments: [AgentRuntimeAttachment]
     ) async throws -> UUID {
         guard let runtime, let session = session(sessionID) else { throw AgentInputError.sessionNotFound }
-        let info = runnerInfo(sessionID)
+        // Archived: nothing runs its agent, so say so rather than that the
+        // runner isn't attached (crow#1685).
+        if session.status == .archived {
+            throw AgentInputError.sessionArchived(name: session.name, id: sessionID)
+        }
+        var info = runnerInfo(sessionID)
+        if origin.startsStoppedRunner, Self.restartable(info.state) {
+            info = try await startStoppedRunner(session, runtime: runtime)
+        }
         guard info.state == .running, info.connected else { throw AgentInputError.runnerDetached(name: session.name) }
         guard info.pendingRequests.isEmpty else {
             throw AgentInputError.requestPending(name: session.name, requestIDs: info.pendingRequests)
         }
         let message = Self.runtimeMessage(text) ?? ""
         guard !message.isEmpty || !attachments.isEmpty else { throw AgentInputError.emptyMessage }
-        do {
+        let send: @Sendable () async throws -> Void = {
             try await runtime.send(
                 session: sessionID, content: [.text(message)], attachments: attachments, commandID: commandID,
                 mode: mode.runtimeMode)
+        }
+        do {
+            do {
+                try await send()
+            } catch AgentRuntimeError.notRunning where origin.startsStoppedRunner {
+                // Stopped between the check and the send: crowd retired an
+                // idle completed session's runner just then. The message
+                // never reached it, so it goes to the new one under the same id.
+                _ = try await startStoppedRunner(session, runtime: runtime)
+                try await send()
+            }
+        } catch let error as AgentInputError {
+            throw error
         } catch {
             CrowLog.info("[AgentInput] \(origin.rawValue) → SDK session \(sessionID.uuidString) not accepted: \(error.localizedDescription)")
             let why = "The SDK runtime didn't take the message: \(error.localizedDescription)"
@@ -372,6 +422,29 @@ public final class AgentInputRouter {
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) → SDK session \(sessionID.uuidString) accepted (\(mode.rawValue), \(message.count) chars, \(attachments.count) attachment(s), command \(commandID.uuidString.lowercased()))")
         return commandID
+    }
+
+    /// A runner in this state is started again for the operator's message:
+    /// none runs, or the one that ran is on its way out (crowd retiring a
+    /// completed session's idle runner). The supervisor's `start` waits that
+    /// one out. A runner starting, reconnecting or being replaced comes back
+    /// on its own.
+    nonisolated static func restartable(_ state: AgentRunnerState) -> Bool {
+        state == .stopped || state == .stopping
+    }
+
+    /// Start the session's runner for the operator's message (crow#1685). It
+    /// resumes the session's conversation by id, and the session keeps its
+    /// status: a completed session stays completed, as a terminal session
+    /// does when you type to its agent.
+    private func startStoppedRunner(_ session: Session, runtime: any AgentRuntimeControl) async throws -> AgentRunnerInfo {
+        CrowLog.info("[AgentInput] starting the stopped SDK runner of \(session.status.rawValue) session \(session.id.uuidString) for the operator's message")
+        do {
+            return try await runtime.start(session: session.id)
+        } catch {
+            CrowLog.info("[AgentInput] SDK session \(session.id.uuidString)'s runner didn't start: \(error.localizedDescription)")
+            throw AgentInputError.runnerNotStarted(name: session.name, why: error.localizedDescription)
+        }
     }
 
     // MARK: - Requests

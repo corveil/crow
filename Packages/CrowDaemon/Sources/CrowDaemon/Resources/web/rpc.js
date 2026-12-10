@@ -54,6 +54,9 @@ const RPC_TIMEOUTS_MS = {
   // A runtime switch waits out the old agent and, on a failed start, rolls
   // back to a terminal: about 45 s at worst (crow#1624). CLI: 90s.
   'set-runtime': 90000,
+  // A message to an SDK session whose runner was stopped (a completed
+  // session left idle) starts the runner first (crow#1685). CLI: 60s.
+  'send': 60000,
   // 16 capture-pane snapshots for the session grid (CROW-1153).
   'list-session-terminal-snapshots': 45000,
 };

@@ -220,7 +220,7 @@ crow queue list --session <uuid>
 crow set-agent-options --session <uuid> --model default --effort high --permission-mode acceptEdits
 ```
 
-`crow list-sessions` and `crow get-session` report `agent_runtime` for every session, and for an SDK session its `agent_runner`, `doing_now`, `pending_request` and `running_subagents`. `crow send` refuses an SDK session while its runner isn't attached or a request is open, and says which.
+`crow list-sessions` and `crow get-session` report `agent_runtime` for every session, and for an SDK session its `agent_runner`, `doing_now`, `pending_request` and `running_subagents`. `crow send` starts an SDK session's stopped runner first ([Completed and archived sessions](#completed-and-archived-sessions)), and refuses while its runner is starting or reconnecting, the session is archived, or a request is open, and says which.
 
 ## Scheduled jobs
 
@@ -298,6 +298,13 @@ Or in **Settings → General → Agent**, set **New Managers run in** to **Agent
 - **Its earlier turns.** A Manager moved to the SDK opens with the turns it ran in its terminal, as a work session does ([Switch back and forth](#switch-back-and-forth)), read from the transcript under its own folder.
 - **Flip back.** `crow set-runtime --session <manager-id> terminal` stops the runner, then opens the Manager's terminal with `claude --resume <id>`, in the permission mode the Manager last ran in on the SDK (never with permissions bypassed), as a work session comes back; `sdk` closes that terminal (Shell tabs stay) and starts a runner on the same conversation. With the runtime turned off, every SDK Manager moves back to a terminal at its next idle moment. An agent handoff of an SDK extra Manager moves it to a terminal first; the new agent's brief carries the Manager's recent messages instead of terminal scrollback.
 
+## Completed and archived sessions
+
+- **A completed session still takes your messages**, as a terminal session's agent does after it completes. Send from the SDK view or with `crow send`: if the session's runner has stopped, Crow starts a new one that resumes the same conversation by its id, then delivers the message. The session stays **Completed**. Moving it back to active isn't needed, and doesn't change this.
+- **Its runner stops once it is idle.** A completed session's runner keeps running while a turn runs or an approval or question is open, and stops after 10 minutes with neither. Your next message starts it again. Only your own messages do that: Crow's prompts (CI, reviews, quick actions), MCP `send_prompt` and restart recovery never start a completed session's runner.
+- **If it crashes mid-turn,** Crow closes what it left open, as for any session, and says "Stopped when the runner exited. Send a message to continue." It doesn't resume the conversation on its own.
+- **An archived session takes no messages.** Crow stops its runner at once, and a message is refused with "Session … is archived". Move it back to active (`crow set-status --session <id> active`) to talk to its agent again.
+
 ## crowd restarts and runner crashes
 
 - **A `crowd` restart or upgrade changes nothing.** The runner keeps going while `crowd` is down, and the next `crowd` reconnects to it. The turn in progress, open approvals and questions are all still live. Events the runner produced meanwhile are kept in its journal and stored when `crowd` is back, so the timeline has no gap.
@@ -331,7 +338,7 @@ Or in **Settings → General → Agent**, set **New Managers run in** to **Agent
 | No `mcp__claude-in-chrome__*` tools in an SDK session | Turn on Chrome's **Enabled by default** (`/chrome` in a terminal `claude`), check the extension is connected and the account signs in with a Claude subscription, then restart the runner: `crow set-runtime --session <uuid> terminal`, then `sdk`. Reviews never get them ([Claude in Chrome](#claude-in-chrome)). |
 | The session fell back to the terminal | That was the crash-loop fallback. Fix what the runner log shows, then `crow set-runtime --session <uuid> sdk` moves it back, same conversation. |
 | "Agent not responding to Stop" | Use **Force stop**, or `crow interrupt --session <uuid> --force`. The session stays on the SDK, ready for your next message. |
-| A message is refused | The runner isn't attached yet (starting or reconnecting), or an approval or question is open: answer it first, or send with `--queue`. |
+| A message is refused | The runner isn't attached yet (starting or reconnecting), an approval or question is open (answer it first, or send with `--queue`), or the session is archived (move it back to active). |
 | Turn it all off | `crow agents set --sdk-runtime false`. Every SDK session moves back to a terminal at its next idle moment; `crow list-sessions \| jq '.sessions[] \| select(.agent_runtime == "sdk") \| .name'` lists any still waiting to move. |
 
 ## Not in v1
