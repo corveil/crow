@@ -1057,9 +1057,13 @@ struct AgentRuntimeSupervisorTests {
         runner.snapshot { $0.liveTasks = [] }
 
         // They end: idle from then on, and retired once the window passes.
+        // The last end is a status change, so the flag-off reconciler, which
+        // waits on background work, looks again.
+        let changesBefore = f.sessions.read { $0.statusChanges.count }
         runner.emit(task("b1", "completed"))
         runner.emit(task("k1", "stopped"))
         #expect(await Self.eventually { info().liveTasks.isEmpty })
+        #expect(await Self.eventually { f.sessions.read { $0.statusChanges.count } > changesBefore })
         clock.advance(idle - 1)
         try await reapAndSettle()
         #expect(runner.frames("shutdown").isEmpty, "not idle long enough yet")

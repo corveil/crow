@@ -264,21 +264,10 @@ extension MCPToolCatalog {
             tasks = rpc["background_tasks"]?.arrayValue ?? []
         }
 
-        /// The live tasks that aren't ambient, whether or not a turn is open:
-        /// `[{task_id, kind, description, started_at, parent_task_id}]`, each
-        /// description capped like an event's text.
+        /// The live tasks that aren't ambient, whether or not a turn is open
+        /// (``MCPToolCatalog/scrubBackgroundTasks(_:scrub:)``).
         func backgroundTasks(scrub: ActivityScrubber) -> JSONValue {
-            .array(tasks.compactMap(\.objectValue).map { task in
-                var out: [String: JSONValue] = [:]
-                for key in ["task_id", "kind", "started_at", "parent_task_id"] {
-                    out[key] = scrub.clean(task[key] ?? .null)
-                }
-                let (text, cut) = MCPToolCatalog.cap(
-                    scrub.clean(task["description"]?.stringValue ?? ""), MCPToolCatalog.maxActivityTextChars)
-                out["description"] = .string(text)
-                if cut { out["truncated"] = .bool(true) }
-                return .object(out)
-            })
+            MCPToolCatalog.scrubBackgroundTasks(tasks, scrub: scrub)
         }
 
         /// The request without its questions: `{id, kind, tool_name, since,
@@ -336,6 +325,24 @@ extension MCPToolCatalog {
     /// Cut `text` to `limit` characters. `Character` is a grapheme cluster, so
     /// the cut never lands inside an emoji or a multi-byte character. The flag
     /// is true only when something was actually cut.
+    /// `background_tasks` (crow#1696) as every MCP tool hands it out:
+    /// `[{task_id, kind, description, started_at, parent_task_id}]`, each
+    /// field scrubbed and each description capped like an event's text, with
+    /// `truncated` when cut. A description is agent-written: a subagent's is
+    /// its latest progress.
+    static func scrubBackgroundTasks(_ tasks: [JSONValue], scrub: ActivityScrubber) -> JSONValue {
+        .array(tasks.compactMap(\.objectValue).map { task in
+            var out: [String: JSONValue] = [:]
+            for key in ["task_id", "kind", "started_at", "parent_task_id"] {
+                out[key] = scrub.clean(task[key] ?? .null)
+            }
+            let (text, cut) = cap(scrub.clean(task["description"]?.stringValue ?? ""), maxActivityTextChars)
+            out["description"] = .string(text)
+            if cut { out["truncated"] = .bool(true) }
+            return .object(out)
+        })
+    }
+
     static func cap(_ text: String, _ limit: Int) -> (String, Bool) {
         guard text.count > limit else { return (text, false) }
         return (String(text.prefix(limit)), true)

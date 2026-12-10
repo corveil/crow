@@ -213,10 +213,12 @@ watcher verdicts — and reports each reason with its underlying message:
 session's row also has `pending_request`, `doing_now`, `running_subagents`,
 `background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at` and
 `unseen_completion`; a terminal session's row never does. Their meaning is in
-[`crow get-session`](cli-reference.md#crow-get-session). `doing_now` and
-`pending_request` carry text the agent wrote (a todo's wording, a file or tool name),
-so `list_sessions`, `list_stuck_sessions` and `get_session` redact gateway keys in
-them the way `get_session_activity` does.
+[`crow get-session`](cli-reference.md#crow-get-session). `doing_now`,
+`pending_request` and each `background_tasks` description carry text the agent wrote
+(a todo's wording, a file or tool name, a subagent's progress), so `list_sessions`,
+`list_stuck_sessions` and `get_session` redact gateway keys in them the way
+`get_session_activity` does. A `background_tasks` description is also cut at 2,000
+characters, with `truncated: true`, as there.
 
 `get_session` returns everything `crow get-session` prints, plus what three other
 reads hold about the same session:
