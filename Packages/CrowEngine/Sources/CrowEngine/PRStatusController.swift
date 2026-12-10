@@ -168,6 +168,12 @@ final class PRStatusController {
                 }
             }
 
+            // CROW-1602: a direct merge already marked this PR merged. Hold
+            // that over a poll that started before the merge. Applied before
+            // the transitions and the needs-refine gate, so neither acts on a
+            // merged PR as if it were open.
+            applyPendingMerge(sessionID: session.id, prURL: prLink.url, to: &newStatus, now: now)
+
             // Checks-failing edge: fire only when transitioning from
             // non-failing to failing. `transitions(from:to:…)` returns at
             // most one `.checksFailing` and handles the `old == nil` first-
@@ -269,6 +275,15 @@ final class PRStatusController {
         if !pendingMergeLabelSessions.isEmpty {
             pendingMergeLabelSessions.formIntersection(Set(sessionsWithPRs.map { $0.id }))
         }
+        // Same for direct-merge marks (CROW-1602), plus any past their hold
+        // window: a mark whose PR this poll didn't fetch has nothing left to
+        // guard once a late poll can't be a stale one.
+        if !appState.pendingMergedPRs.isEmpty {
+            let liveSessionIDs = Set(sessionsWithPRs.map { $0.id })
+            appState.pendingMergedPRs = appState.pendingMergedPRs.filter {
+                liveSessionIDs.contains($0.key) && !$0.value.hasExpired(at: now)
+            }
+        }
 
         if !transitions.isEmpty {
             owner.onPRStatusTransitions?(transitions)
@@ -277,6 +292,32 @@ final class PRStatusController {
         owner.autoMerge.applyAutoMerge(viewerPRs: viewerPRs)
         owner.autoRebase.applyAutoRebase(viewerPRs: viewerPRs)
         owner.autoReReview.applyAutoReRequestReview(viewerPRs: viewerPRs)
+    }
+
+    /// Reconcile `status`, just built from a fetched record for `prURL`, with
+    /// the session's ``PendingMergedPR`` mark, if any (CROW-1602).
+    ///
+    /// - The record says merged: the poll has caught up. Drop the mark.
+    /// - The record says open, for the PR that was merged, inside the hold
+    ///   window: it came from a poll that started before the merge (or
+    ///   GitHub's read-after-write lag). Keep the status merged.
+    /// - Anything else, fetched data wins and the mark goes: the session now
+    ///   links another PR, the PR came back closed without a merge, or an
+    ///   open record arrived after the window, from a poll that started after
+    ///   the merge.
+    private func applyPendingMerge(sessionID: UUID, prURL: String, to status: inout PRStatus, now: Date) {
+        guard let pending = appState.pendingMergedPRs[sessionID] else { return }
+        let readsOpen = !status.isMerged && status.isOpen && pending.prURL == prURL
+        if readsOpen, !pending.hasExpired(at: now) {
+            status.mergeable = .merged
+            status.isOpen = false
+            return
+        }
+        if readsOpen {
+            CrowLog.info("[IssueTracker] \(prURL) still reads open \(Int(now.timeIntervalSince(pending.mergedAt)))s "
+                + "after Crow merged it; showing it open again")
+        }
+        appState.pendingMergedPRs.removeValue(forKey: sessionID)
     }
 
     /// Why a needs-refine evaluation did NOT dispatch, or `nil` when it did

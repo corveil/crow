@@ -2943,6 +2943,8 @@ The PR must be open, not a draft, `MERGEABLE` and approved (`reviewDecision: APP
 
 When `can_ask_agent` is `true`, `--via-agent` sends the old merge prompt through the agent instead; the web offers this as **Ask agent to merge**. GitLab sessions keep the prompt path unchanged.
 
+A merge shows on every client at once (CROW-1602). The daemon marks the session's PR merged (`is_merged: true`, `ready_to_merge: false`) before it answers, pushes `changed` to open clients, and starts a board refresh. A reload, a second tab or a phone opened right after the merge shows no **Merge PR**. A board poll that started before the merge can't put the open PR back: the merged status holds until a fetch confirms it, for up to five minutes. After that, a fetch that still reads the PR as open wins.
+
 ---
 
 ## Gateway Commands

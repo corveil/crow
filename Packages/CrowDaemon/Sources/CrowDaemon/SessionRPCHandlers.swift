@@ -652,8 +652,10 @@ func makeSessionHandlers(
                     throw DaemonRPCError.invalidParams("head_sha must be a commit SHA (7-64 hex characters)")
                 }
                 let result = await autoRespond.mergePRDirectly(sessionID: id, expectedHeadSha: headSha)
-                // The PR changed on the host: refresh the board now rather
-                // than leave the button up until the next poll.
+                // The PR changed on the host. A merge already shows in
+                // `prStatus` (CROW-1602); refresh the board now so it, the
+                // stale-PR follow-up and auto-complete catch up without
+                // waiting for the next poll.
                 if result.changedHost, let tracker { Task { await tracker.refresh() } }
                 return quickActionMergeJSON(result)
             }
