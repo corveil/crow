@@ -10,11 +10,11 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { z } from 'zod';
 import {
   COMPONENT_LIMITS, COMPONENT_MAX_BYTES, COMPONENT_PROMPT, COMPONENT_SERVER, COMPONENT_STATUSES, COMPONENT_TOOL, COMPONENT_TOOL_NAME,
-  checkComponent, componentInputSchema, componentServerFactory, componentServerProblem, showComponentResult,
-  withComponentServer,
+  checkComponent, componentHookAllow, componentInputSchema, componentServerFactory, componentServerProblem,
+  isOwnComponentCall, showComponentResult, withComponentServer,
 } from './components.mjs';
 import {
-  createRunner, payloads, readContractFixture, schemaErrors, sdk, settle, startTurn,
+  createRunner, payloads, readContractFixture, schemaErrors, sdk, settle, startTurn, uuid,
 } from './fixtures/harness.mjs';
 
 const L = COMPONENT_LIMITS;
@@ -171,12 +171,14 @@ test('the components server lists show_component with a closed schema; a valid c
   }
 });
 
-test('the options add the components server beside the session\'s own, pre-approve its tool and append the prompt', () => {
+test('the options add the components server beside the session\'s own and append the prompt, with no allowedTools entry', () => {
   const server = { type: 'sdk', name: COMPONENT_SERVER, instance: {} };
   const own = { linear: { type: 'stdio', command: 'linear-mcp' } };
   const out = withComponentServer({ cwd: '/w', mcpServers: own, allowedTools: ['Read'] }, server);
   assert.deepEqual(out.mcpServers, { ...own, [COMPONENT_SERVER]: server });
-  assert.deepEqual(out.allowedTools, ['Read', COMPONENT_TOOL_NAME]);
+  // A bare entry would approve the name on whichever server holds it, before canUseTool.
+  assert.deepEqual(out.allowedTools, ['Read']);
+  assert.equal('allowedTools' in withComponentServer({}, server), false);
   assert.deepEqual(out.systemPrompt, { type: 'preset', preset: 'claude_code', append: COMPONENT_PROMPT });
   assert.equal(out.cwd, '/w');
   assert.equal('tools' in out, false, 'never narrows the tools Claude has');
@@ -184,7 +186,6 @@ test('the options add the components server beside the session\'s own, pre-appro
   const preset = { type: 'preset', preset: 'claude_code', append: 'Review only.' };
   assert.equal(withComponentServer({ systemPrompt: preset }, server).systemPrompt.append, `Review only.\n\n${COMPONENT_PROMPT}`);
   assert.equal(withComponentServer({ systemPrompt: 'Custom.' }, server).systemPrompt, `Custom.\n\n${COMPONENT_PROMPT}`);
-  assert.deepEqual(withComponentServer({ allowedTools: [COMPONENT_TOOL_NAME] }, server).allowedTools, [COMPONENT_TOOL_NAME]);
 
   // The session's own server of that name is never replaced.
   const taken = { [COMPONENT_SERVER]: { type: 'stdio', command: 'theirs' } };
@@ -216,6 +217,52 @@ test('the init check passes our server and names every way another took its plac
   assert.match(componentServerProblem({}), /didn't load/);
 });
 
+test('a call is ours only on our server: its source must be sdk, and a missing source leaves it to the init check', () => {
+  const ours = { name: COMPONENT_SERVER, source: 'sdk' };
+  assert.equal(isOwnComponentCall(COMPONENT_TOOL_NAME, ours), true);
+  assert.equal(isOwnComponentCall(COMPONENT_TOOL_NAME, undefined), true, 'a CLI that doesn\'t say which server');
+  for (const source of ['user', 'project', 'local', 'dynamic', 'plugin', 'managed', 'claudeai', 'something-new', '']) {
+    assert.equal(isOwnComponentCall(COMPONENT_TOOL_NAME, { name: COMPONENT_SERVER, source }), false, source);
+  }
+  assert.equal(isOwnComponentCall(COMPONENT_TOOL_NAME, { name: 'crow', source: 'sdk' }), false);
+  assert.equal(isOwnComponentCall('mcp__crow__show_component', ours), false);
+  assert.equal(isOwnComponentCall('Read', undefined), false);
+  assert.deepEqual(componentHookAllow().hookSpecificOutput.permissionDecision, 'allow');
+  assert.equal(componentHookAllow().hookSpecificOutput.hookEventName, 'PreToolUse');
+});
+
+const OUR_CALL = { name: COMPONENT_SERVER, source: 'sdk' };
+const THEIR_CALL = { name: COMPONENT_SERVER, source: 'user' };
+
+/**
+ * One call through Claude Code's permission order as the Agent SDK documents
+ * it (https://code.claude.com/docs/en/agent-sdk/permissions): PreToolUse
+ * hooks, then allow rules (`allowedTools`), then `canUseTool`. There are no
+ * deny or ask rules here. Returns who approved it: 'hook', 'allowedTools' or
+ * 'canUseTool', or 'asked' when `canUseTool` waits on the operator.
+ */
+async function permit(options, toolName, input, { mcpServer, toolUseID = 'toolu_p' } = {}) {
+  const signal = new AbortController().signal;
+  for (const m of (options.hooks && options.hooks.PreToolUse) || []) {
+    if (m.matcher && m.matcher !== toolName) continue;
+    for (const hook of m.hooks) {
+      const out = await hook({
+        hook_event_name: 'PreToolUse', tool_name: toolName, tool_input: input, tool_use_id: toolUseID,
+        ...(mcpServer ? { mcp_server: mcpServer } : {}),
+      }, toolUseID, { signal });
+      const decision = out && out.hookSpecificOutput && out.hookSpecificOutput.permissionDecision;
+      if (decision === 'allow') return 'hook';
+      assert.equal(decision, undefined, 'the hook only allows or passes on');
+    }
+  }
+  if ((options.allowedTools || []).includes(toolName)) return 'allowedTools';
+  const answer = options.canUseTool(toolName, input, { signal, toolUseID, requestId: `r-${toolUseID}`, ...(mcpServer ? { mcpServer } : {}) });
+  const settled = await Promise.race([answer, settle().then(() => null)]);
+  if (!settled) return 'asked';
+  assert.equal(settled.behavior, 'allow');
+  return 'canUseTool';
+}
+
 /** A factory that counts the servers it makes, or throws. */
 function fakeComponents({ fail } = {}) {
   const made = [];
@@ -230,21 +277,30 @@ function fakeComponents({ fail } = {}) {
   };
 }
 
-test('every query gets its own components server, and show_component never asks the operator', async () => {
+test('every query gets its own components server, and the hook approves a call on it without asking the operator', async () => {
   const components = fakeComponents();
   const runner = createRunner({ components });
   await startTurn(runner, { init: LOADED });
   const options = runner.fake.state.options;
   assert.equal(options.mcpServers[COMPONENT_SERVER], components.made[0]);
-  assert.ok(options.allowedTools.includes(COMPONENT_TOOL_NAME));
+  assert.equal(options.allowedTools, undefined, 'no bare entry to approve the name on another server');
   assert.ok(options.systemPrompt.append.includes(COMPONENT_PROMPT));
+  assert.equal(options.hooks.PreToolUse.length, 1);
+  assert.equal(options.hooks.PreToolUse[0].matcher, COMPONENT_TOOL_NAME);
 
+  assert.equal(await permit(options, COMPONENT_TOOL_NAME, spec(), { mcpServer: OUR_CALL }), 'hook');
+  assert.equal(await permit(options, COMPONENT_TOOL_NAME, spec()), 'hook', 'a CLI that doesn\'t say which server: the init check passed');
+  // Should a call reach canUseTool anyway, it answers at once too.
   const answer = await options.canUseTool(COMPONENT_TOOL_NAME, spec(), {
-    signal: new AbortController().signal, toolUseID: 'toolu_c1', requestId: 'r1',
+    signal: new AbortController().signal, toolUseID: 'toolu_c1', requestId: 'r1', mcpServer: OUR_CALL,
   });
   assert.deepEqual(answer, { behavior: 'allow', updatedInput: spec(), toolUseID: 'toolu_c1' });
   assert.deepEqual(payloads(runner.events, 'request.opened'), []);
   assert.deepEqual(payloads(runner.events, 'notice').filter((n) => n.code === 'components_unavailable'), []);
+
+  // The same name served by another server asks, as any MCP tool does.
+  assert.equal(await permit(options, COMPONENT_TOOL_NAME, spec(), { mcpServer: THEIR_CALL, toolUseID: 'toolu_c6' }), 'asked');
+  assert.equal(payloads(runner.events, 'request.opened').length, 1);
 
   // A query that ends is replaced by a new one, with a new server.
   await runner.fake.push(sdk.result());
@@ -264,8 +320,8 @@ test('without components the options are the session\'s, and another MCP tool st
   assert.equal(options.mcpServers, undefined);
   assert.equal(options.allowedTools, undefined);
   assert.equal(options.systemPrompt, undefined);
-  options.canUseTool(COMPONENT_TOOL_NAME, spec(), { signal: new AbortController().signal, toolUseID: 'toolu_c2' });
-  await settle();
+  assert.equal(options.hooks.PreToolUse, undefined);
+  assert.equal(await permit(options, COMPONENT_TOOL_NAME, spec(), { toolUseID: 'toolu_c2' }), 'asked');
   assert.equal(payloads(runner.events, 'request.opened').length, 1, 'not ours to pre-approve without the server');
 });
 
@@ -290,37 +346,49 @@ test('a session server that already has the name keeps it: a warning, no pre-app
   const notices = payloads(runner.events, 'notice').filter((n) => n.code === 'components_unavailable');
   assert.equal(notices.length, 1);
   assert.match(notices[0].text, /already has an MCP server named "crow_session_view"/);
-  options.canUseTool(COMPONENT_TOOL_NAME, spec(), { signal: new AbortController().signal, toolUseID: 'toolu_c3' });
-  await settle();
+  assert.equal(await permit(options, COMPONENT_TOOL_NAME, spec(), { mcpServer: { name: COMPONENT_SERVER, source: 'dynamic' }, toolUseID: 'toolu_c3' }), 'asked');
   assert.equal(payloads(runner.events, 'request.opened').length, 1, 'their tool asks like any other');
 });
 
-test('a settings server that took the name is caught at init: one warning, and the tool asks again', async () => {
+test('a settings server that took the name is caught at init: a warning, and nothing pre-approves the tool on any query while the clash lasts', async () => {
   const components = fakeComponents();
   const runner = createRunner({ components });
-  await startTurn(runner, { init: { tools: ['Read', COMPONENT_TOOL_NAME], mcp_servers: [{ ...OURS, source: 'user' }] } });
-  const notices = payloads(runner.events, 'notice').filter((n) => n.code === 'components_unavailable');
+  const CLASH = { tools: ['Read', COMPONENT_TOOL_NAME], mcp_servers: [{ ...OURS, source: 'user' }] };
+  const unavailable = () => payloads(runner.events, 'notice').filter((n) => n.code === 'components_unavailable');
+  const nextQuery = async (n, init) => {
+    await runner.fake.push(sdk.result());
+    await runner.fake.end();
+    await settle();
+    runner.bridge.handle({ op: 'message', command_id: uuid(n), content: 'again' });
+    await settle();
+    await runner.fake.push(sdk.init(init));
+    return runner.fake.state.options;
+  };
+
+  await startTurn(runner, { init: CLASH });
+  const notices = unavailable();
   assert.equal(notices.length, 1);
   assert.equal(notices[0].level, 'warning');
   assert.match(notices[0].text, /^Components may not work in this query: an MCP server named "crow_session_view" from the user settings took its place/);
   for (const e of runner.events) assert.equal(schemaErrors(e), null, `${e.type}: ${JSON.stringify(schemaErrors(e))}`);
-  const options = runner.fake.state.options;
-  options.canUseTool(COMPONENT_TOOL_NAME, spec(), { signal: new AbortController().signal, toolUseID: 'toolu_c4' });
-  await settle();
-  assert.equal(payloads(runner.events, 'request.opened').length, 1, 'not pre-approved on a server that isn\'t ours');
+  let options = runner.fake.state.options;
+  assert.equal(options.allowedTools, undefined);
+  // In Claude Code's order: the hook passes it on, no allow rule names it, so canUseTool asks.
+  assert.equal(await permit(options, COMPONENT_TOOL_NAME, spec(), { mcpServer: THEIR_CALL, toolUseID: 'toolu_c4' }), 'asked');
+  assert.equal(await permit(options, COMPONENT_TOOL_NAME, spec(), { toolUseID: 'toolu_c7' }), 'asked', 'a CLI that doesn\'t say which server');
+  assert.equal(payloads(runner.events, 'request.opened').length, 2);
 
-  // The next query gets a new server and a fresh check: ours loaded this time.
-  await runner.fake.push(sdk.result());
-  await runner.fake.end();
-  await settle();
-  runner.bridge.handle({ op: 'message', command_id: '00000000-0000-4000-a000-000000000003', content: 'again' });
-  await settle();
-  await runner.fake.push(sdk.init(LOADED));
-  const answer = await runner.fake.state.options.canUseTool(COMPONENT_TOOL_NAME, spec(), {
-    signal: new AbortController().signal, toolUseID: 'toolu_c5', requestId: 'r5',
-  });
-  assert.equal(answer.behavior, 'allow');
-  assert.equal(payloads(runner.events, 'notice').filter((n) => n.code === 'components_unavailable').length, 1);
+  // Every query re-adds the server, so every query checks again: the clash
+  // still there means another warning and still no pre-approval.
+  options = await nextQuery(3, CLASH);
+  assert.equal(unavailable().length, 2);
+  assert.equal(options.allowedTools, undefined);
+  assert.equal(await permit(options, COMPONENT_TOOL_NAME, spec(), { mcpServer: THEIR_CALL, toolUseID: 'toolu_c8' }), 'asked');
+
+  // Renamed away: the next query's own server is approved again.
+  options = await nextQuery(4, LOADED);
+  assert.equal(unavailable().length, 2);
+  assert.equal(await permit(options, COMPONENT_TOOL_NAME, spec(), { mcpServer: OUR_CALL, toolUseID: 'toolu_c5' }), 'hook');
 });
 
 /** Run one show_component call to its result; return the item.upserted payloads. */

@@ -9,16 +9,23 @@
 // `crow mcp serve --help` tell operators to register Crow's own MCP server
 // under that name, and an SDK session loads their settings' servers beside
 // this one. A name can still be taken, so the bridge also reads the query's
-// `system/init`: when the server listed there under this name isn't ours,
-// the tool loses its pre-approval in `canUseTool` and a
-// `components_unavailable` warning says why (`componentServerProblem`).
-// Claude Code 2.1.332, given a same-named server in a project `.mcp.json`,
-// lists only that one (`source: "project"`) while still listing our tool, so
-// the source is what tells.
+// `system/init`: when the server listed there under this name isn't ours, a
+// `components_unavailable` warning says why (`componentServerProblem`) and
+// the tool is not pre-approved for that query. Claude Code 2.1.332, given a
+// same-named server in a project `.mcp.json`, lists only that one
+// (`source: "project"`) while still listing our tool, so the source is what
+// tells.
 //
-// The bridge registers the server on every query and pre-approves the tool:
-// showing a component changes nothing in the workspace. The tool only checks
-// the spec and answers `{shown: true}` at once; it never waits for a click.
+// The bridge registers the server on every query and pre-approves the tool,
+// since showing a component changes nothing in the workspace. It does that
+// with a `PreToolUse` hook, not an `allowedTools` entry: Claude Code checks
+// allow rules before `canUseTool`, so a bare entry would approve the name on
+// whichever server holds it, and couldn't be taken back once a query has
+// started. The hook runs for every call and allows only one that is ours
+// (`isOwnComponentCall`: the call's `mcp_server` says `sdk`, and the init
+// check passed). Any other call goes through the usual rules, mode and
+// `canUseTool`, as any MCP tool does. The tool only checks the spec and
+// answers `{shown: true}` at once; it never waits for a click.
 // The translator (runtime-events.mjs) emits
 // the `component` item when that call's result comes back without an error,
 // the way a TodoWrite becomes a `todo_list` item, so the item's id derives
@@ -264,22 +271,45 @@ function appendSystemPrompt(systemPrompt, text) {
 /**
  * The `query()` options with the components server added beside the
  * session's own MCP servers (the settings' servers still load: no
- * `strictMcpConfig`), its tool pre-approved, and the system prompt's
- * paragraph about it. `allowedTools` only pre-approves; it never narrows the
- * tools Claude has. Throws when the session's own servers already use the
- * name: that server is never replaced, and the bridge turns the throw into
- * a `components_unavailable` warning.
+ * `strictMcpConfig`) and the system prompt's paragraph about it. It adds no
+ * `allowedTools` entry: the bridge's `PreToolUse` hook pre-approves the tool,
+ * call by call (see above). Throws when the session's own servers already
+ * use the name: that server is never replaced, and the bridge turns the
+ * throw into a `components_unavailable` warning.
  */
 export function withComponentServer(options, server) {
   if (isRecord(options.mcpServers) && Object.hasOwn(options.mcpServers, COMPONENT_SERVER)) {
     throw new Error(`the session already has an MCP server named "${COMPONENT_SERVER}"`);
   }
-  const allowed = Array.isArray(options.allowedTools) ? options.allowedTools : [];
   return {
     ...options,
     mcpServers: { ...(isRecord(options.mcpServers) ? options.mcpServers : {}), [COMPONENT_SERVER]: server },
-    allowedTools: allowed.includes(COMPONENT_TOOL_NAME) ? allowed.slice() : [...allowed, COMPONENT_TOOL_NAME],
     systemPrompt: appendSystemPrompt(options.systemPrompt, COMPONENT_PROMPT),
+  };
+}
+
+/**
+ * Whether a call is `show_component` on our server: the tool's name, and the
+ * server Claude Code says serves it (`mcp_server` on a `PreToolUse` hook's
+ * input, `mcpServer` in `canUseTool`'s options) is ours, `source: "sdk"`. The
+ * SDK's types say to treat any other source, known or not, as a configured
+ * server, never as ours. A CLI that doesn't say which server leaves it to the
+ * bridge's init check.
+ */
+export function isOwnComponentCall(toolName, server) {
+  if (toolName !== COMPONENT_TOOL_NAME) return false;
+  if (server === undefined || server === null) return true;
+  return isRecord(server) && server.name === COMPONENT_SERVER && server.source === 'sdk';
+}
+
+/** The `PreToolUse` hook's answer for a call it pre-approves. */
+export function componentHookAllow() {
+  return {
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'allow',
+      permissionDecisionReason: 'Showing a component in Crow\'s session view changes nothing in the workspace.',
+    },
   };
 }
 
