@@ -64,8 +64,14 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
     /// For `usage_limited`: when the limit lifts.
     public var usageLimitResetsAt: Date?
     /// Set while `working` is held after the run ended
-    /// (``workingExitHold``): when the hold ends.
+    /// (``workingExitHold``), or after background work ended
+    /// (``backgroundExitHold``): when the hold ends.
     public var holdingWorkingUntil: Date?
+    /// Background work alone keeps the session working (crow#1696): no run
+    /// is active. `activity` reads `working` and `agent_state` reads `idle`,
+    /// since a message now starts a run, as at Claude Code's own prompt with
+    /// a background command running.
+    public var workingInBackground: Bool
 
     public init(
         runner: RuntimeRunnerPhase, activity: AgentActivityState, attention: RuntimeAttention? = nil,
@@ -74,7 +80,7 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
         backgroundTasks: [AgentBackgroundTaskSummary] = [],
         lastErrorClass: AgentFailureClass? = nil, lastError: String? = nil, workingSince: String? = nil,
         latestRunStatus: AgentRunStatus? = nil, latestRunCompletedAt: String? = nil,
-        usageLimitResetsAt: Date? = nil, holdingWorkingUntil: Date? = nil
+        usageLimitResetsAt: Date? = nil, holdingWorkingUntil: Date? = nil, workingInBackground: Bool = false
     ) {
         self.runner = runner
         self.activity = activity
@@ -92,6 +98,7 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
         self.latestRunCompletedAt = latestRunCompletedAt
         self.usageLimitResetsAt = usageLimitResetsAt
         self.holdingWorkingUntil = holdingWorkingUntil
+        self.workingInBackground = workingInBackground
     }
 
     /// The facts the derivation reads.
@@ -120,6 +127,14 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
     /// that needs the operator (a pending request, a failed run) is not held.
     public static let workingExitHold: TimeInterval = 2
 
+    /// How long `working` is held after the last background task ends with
+    /// no run active (crow#1696). Claude Code wakes the agent to read a
+    /// task's end with a run of its own; this covers the wait for it, so
+    /// the session doesn't flash `done`, and flag a completion, in between.
+    /// The runner's idle check waits as long for that run (`taskWake` in
+    /// `runner-core.mjs`).
+    public static let backgroundExitHold: TimeInterval = 5
+
     // MARK: - The table
 
     /// The status `inputs` read as at `now`. The first row that matches wins:
@@ -133,7 +148,7 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
     /// | Usage limit, resets later, no run active | waiting | – | usage_limited |
     /// | Run active | working | – | working |
     /// | Latest run failed | waiting | – | idle |
-    /// | Background work keeps it working | working | – | working |
+    /// | Background work keeps it working | working | – | idle |
     /// | Latest run completed | done | – | idle |
     /// | Interrupted, cancelled, or no run yet | idle | – | idle |
     ///
@@ -141,7 +156,11 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
     /// command or subagent (``AgentTaskKind/keepsSessionWorking`` says which
     /// kinds). Until the last one ends the session reads `working` and flags
     /// no completion; then it reads as the run's end did. A failed run still
-    /// shows at once: it needs the operator, whatever runs on.
+    /// shows at once: it needs the operator, whatever runs on. `agent_state`
+    /// says whether the agent takes input, not whether work runs: with no run
+    /// active a message starts one, so it reads `idle`, and `crow send
+    /// --wait-ready` and `crow wait --until idle` don't wait on a background
+    /// command that may never end, such as a dev server.
     public static func derive(_ inputs: Inputs, now: Date) -> RuntimeSessionStatus {
         let row = inputs.status
         let pending = orderedPending(inputs.pendingRequests).first
@@ -192,7 +211,8 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
 
         if active || background {
             out.activity = .working
-            out.agentState = .working
+            out.agentState = active ? .working : .idle
+            out.workingInBackground = !active
             out.doingNow = row?.doingNow.map(capped) ?? "Working"
             return out
         }
@@ -222,6 +242,13 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
     /// it would buy nothing: it reads `waiting` with no attention, which fires
     /// no browser notification, and the PR gates treat only `idle` and `done`
     /// as settled.
+    ///
+    /// Background work (crow#1696) keeps `activity` at `working` on its own.
+    /// A run that ends while it runs still holds `agent_state` at `working`
+    /// for ``workingExitHold``, as a run ending with none would, so a queued
+    /// message's run reads as one stretch. When the last task ends with no
+    /// run active, the hold is ``backgroundExitHold``, covering the run
+    /// Claude Code wakes the agent with to read it.
     public static func publish(
         _ derived: RuntimeSessionStatus, previous: RuntimeSessionStatus?, now: Date
     ) -> RuntimeSessionStatus {
@@ -231,6 +258,13 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
             // One working stretch keeps one start, across a queued or steered
             // next run.
             out.workingSince = previous.workingSince ?? derived.workingSince
+            if derived.workingInBackground, previous.agentState == .working {
+                let deadline = previous.holdingWorkingUntil ?? now.addingTimeInterval(workingExitHold)
+                if now < deadline {
+                    out.agentState = .working
+                    out.holdingWorkingUntil = deadline
+                }
+            }
             return out
         }
         switch derived.agentState {
@@ -240,11 +274,19 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
             break
         }
         if derived.latestRunStatus == .failed { return derived }
-        let deadline = previous.holdingWorkingUntil ?? now.addingTimeInterval(workingExitHold)
+        // A status held at `working` is never background work's own: its
+        // deadline stands. Background work that just ended starts a hold of
+        // its own, whatever was held while it ran.
+        let deadline = previous.workingInBackground
+            ? now.addingTimeInterval(backgroundExitHold)
+            : previous.holdingWorkingUntil ?? now.addingTimeInterval(workingExitHold)
         guard now < deadline else { return derived }
         var held = derived
         held.activity = .working
-        held.agentState = .working
+        // The agent is at its prompt once its run has ended: a hold that
+        // follows background work, or one already reading `idle`, keeps it so.
+        held.agentState = previous.workingInBackground || previous.agentState != .working
+            ? derived.agentState : .working
         held.attention = nil
         held.attentionSince = nil
         held.doingNow = previous.doingNow

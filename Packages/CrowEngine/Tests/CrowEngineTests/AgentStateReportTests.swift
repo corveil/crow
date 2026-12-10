@@ -196,7 +196,9 @@ struct AgentStateReportTests {
                 durationMs: 5)),
         ], into: &state)
         var result = try await getSession(router, session.id)
-        #expect(result["agent_state"] == .string("working"))
+        // Working, but at its prompt: `crow send --wait-ready` and `crow wait
+        // --until idle` don't wait for a command that may never end.
+        #expect(result["agent_state"] == .string("idle"))
         #expect(result["doing_now"] == .string("1 background command: sleep"))
         #expect(result["background_tasks"] == .array([.object([
             "task_id": .string("b1"), "kind": .string("shell"), "description": .string("sleep"),

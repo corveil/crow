@@ -208,7 +208,13 @@ export function createRunner(deps) {
   let claude = null;
   let waiters = [];
   let orphanTimer = null;
-  /** When a task that isn't ambient last ended with no turn open, until a turn opens. */
+  /**
+   * When a task that isn't ambient last ended with no turn open, until a turn opens.
+   * Not the translator's `pendingWake`, which names the wake turn's cause: that
+   * keeps the first end (the one Claude reads first) for a minute, and is set
+   * only after the `task.updated` this runner reacts to has been emitted. Is a
+   * wake still due is a question about the latest end, asked as it is emitted.
+   */
   let taskEndedAt = null;
   /** Looks again once a task's wake is no longer due. */
   let wakeTimer = null;
