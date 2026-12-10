@@ -105,6 +105,12 @@ enum RPCLanePolicy {
         // runner in order with the session's messages and answers.
         "approve": .on("session_id"),
         "interrupt": .on("session_id"),
+        // crow#1697: a task stop waits for its task's end (up to about 5 s),
+        // so it takes no lane: a message sent meanwhile doesn't wait behind
+        // it. Nothing it does needs ordering with the session's input (it
+        // names a task, not the turn), and the supervisor still holds it
+        // behind a runner start in flight.
+        "stop-agent-task": .concurrent,
         // The SDK message queue and agent options (crow#1631): each changes
         // one session's queue or options, in the order they were asked.
         "queue-remove": .on("session_id"),

@@ -13,10 +13,14 @@ import Foundation
 // before, and an SDK session gets the runtime's send, respond and interrupt.
 
 /// Where crowd reads an SDK session's open requests: #1619's projection of
-/// the session's runtime events.
+/// the session's runtime events. Its tasks too (crow#1697), so a task stop
+/// is checked against what the session runs.
 public protocol AgentRuntimeRequestSource: Sendable {
     /// The session's pending requests, the one its status row names first.
     func pendingRequests(session: UUID) async throws -> [AgentRuntimeRequest]
+    /// The session's tasks, oldest first: the running ones, and with
+    /// `includeEnded` the ended ones the store still keeps.
+    func tasks(session: UUID, includeEnded: Bool) async throws -> [AgentRuntimeTask]
 }
 
 /// How a message sent while the agent is working is treated. With no turn
@@ -115,6 +119,10 @@ public enum AgentInputError: Error, LocalizedError, Equatable {
     case runnerNotStarted(name: String, why: String)
     /// An approval or question is open: answer it first.
     case requestPending(name: String, requestIDs: [String])
+    /// The session has no task by that id (crow#1697).
+    case taskNotFound(name: String, taskID: String)
+    /// The task has already ended (crow#1697).
+    case taskNotRunning(taskID: String, status: String)
     /// Nothing left to send once the trailing newline is dropped.
     case emptyMessage
     /// No request store in this process.
@@ -149,6 +157,10 @@ public enum AgentInputError: Error, LocalizedError, Equatable {
                 + (ids.count == 1 ? "request \(ids[0])" : "requests \(ids.joined(separator: ", "))")
                 + ". Answer it first: crow approve for an approval, crow answer-question for a question, "
                 + "or stop the turn with crow interrupt."
+        case .taskNotFound(let name, let taskID):
+            "Session \(name) has no task \(taskID). Its tasks are the task.updated events in crow agent-events."
+        case .taskNotRunning(let taskID, let status):
+            "Task \(taskID) isn't running: it ended (\(status))."
         case .emptyMessage:
             "There is nothing to send: the message is empty."
         case .requestsUnavailable:
@@ -589,6 +601,51 @@ public final class AgentInputRouter {
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) \(force ? "force-stopped" : "interrupted") SDK session \(sessionID.uuidString)")
         return force ? .forceStopped : .interruptRequested
+    }
+
+    // MARK: - Stop a task
+
+    /// Stop one of an SDK session's tasks by its task id, or with nil every
+    /// live task that isn't housekeeping (crow#1697). The rest of the
+    /// session goes on: the turn, if one runs, and Claude Code with it.
+    ///
+    /// A named task must be one the session runs now, as its event store
+    /// records it; a stop of all of them with no runner stops nothing (its
+    /// tasks ended with it). Waits for the runner's answer, about 5 s at
+    /// most per task. `commandID` names the stop: a repeat with the same id
+    /// is applied once. Nil mints one.
+    public func stopTask(
+        sessionID: UUID, taskID: String?, origin: AgentInputOrigin, commandID: String? = nil
+    ) async throws -> [AgentTaskStopOutcome] {
+        guard let session = session(sessionID) else { throw AgentInputError.sessionNotFound }
+        guard session.agentRuntime == .sdk else {
+            throw AgentInputError.terminalSession(name: session.name, verb: "stopping a task")
+        }
+        guard let runtime else { throw AgentInputError.noRoute("This Crow process doesn't run the SDK runtime.") }
+        if let taskID {
+            guard let requests else { throw AgentInputError.requestsUnavailable }
+            let tasks = try await requests.tasks(session: sessionID, includeEnded: true)
+            guard let task = tasks.last(where: { $0.taskID == taskID }) else {
+                throw AgentInputError.taskNotFound(name: session.name, taskID: taskID)
+            }
+            guard task.status.isLive else {
+                throw AgentInputError.taskNotRunning(taskID: taskID, status: task.status.rawValue)
+            }
+        } else if runnerInfo(sessionID).state == .stopped {
+            return []
+        }
+        guard runnerAttached(sessionID) else { throw AgentInputError.runnerDetached(name: session.name) }
+        let commandID = commandID ?? newCommandID().uuidString.lowercased()
+        let outcomes: [AgentTaskStopOutcome]
+        do {
+            outcomes = try await runtime.stopTask(session: sessionID, taskID: taskID, commandID: commandID)
+        } catch {
+            throw AgentInputError.notDelivered("The SDK runtime didn't take the task stop: \(error.localizedDescription)")
+        }
+        let stopped = outcomes.filter(\.stopped).count
+        CrowLog.info("[AgentInput] \(origin.rawValue) stopped \(stopped) of \(outcomes.count) task(s) "
+            + "(\(taskID ?? "all")) of SDK session \(sessionID.uuidString)")
+        return outcomes
     }
 }
 

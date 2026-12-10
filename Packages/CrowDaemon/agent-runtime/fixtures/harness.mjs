@@ -75,6 +75,9 @@ export function scriptedQuery() {
     // `cancelResult` set: the query has Claude Code's cancel_async_message
     // (`cancelAsyncMessage`), answering with it; `withdrawn` lists the uuids asked.
     cancelResult: undefined, withdrawn: [],
+    // `stopTask` (crow#1697): `stops` lists the task ids asked; `onStopTask(id)`,
+    // when set, is what it does (a throw rejects). `noStopTask`: an SDK without it.
+    stops: [], onStopTask: null, noStopTask: false,
   };
   let frames = [];
   let wake = null;
@@ -117,6 +120,14 @@ export function scriptedQuery() {
       state.closed = true;
       if (!state.hangOnClose && wake) { const w = wake; wake = null; w(); }
     };
+    // Claude Code answers a stop at once, and says nothing of the task: the
+    // test pushes its frames.
+    if (!state.noStopTask) {
+      gen.stopTask = async (taskId) => {
+        state.stops.push(taskId);
+        if (state.onStopTask) await state.onStopTask(taskId);
+      };
+    }
     // `initResult` set: the query answers `initializationResult()` with it (an Error rejects).
     if (state.initResult !== undefined) {
       gen.initializationResult = async () => {

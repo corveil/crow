@@ -349,6 +349,8 @@ export const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image
 export const MAX_IMAGE_BASE64_BYTES = 5 * 1024 * 1024;
 /** How long an interrupt, and then a close, may take before the next step. */
 export const INTERRUPT_TIMEOUT_MS = 10_000;
+/** How long a task stop waits for the task's end (crow#1697). Claude Code answers in well under a second. */
+export const STOP_TASK_TIMEOUT_MS = 5_000;
 /** The SDK callback hooks the canonical bridge reports. They return `{}`, so they never change a decision. */
 export const HOOK_EVENTS = ['Stop', 'SubagentStart', 'SubagentStop', 'Notification', 'PreCompact'];
 
@@ -648,9 +650,19 @@ export function createCanonicalBridge({
   let initInfo = null; // { query, promise }
   // The permission mode Claude Code last reported, for `onPermissionMode`.
   let lastMode = null;
+  // Task stops waiting for their task's end (crow#1697): task id → checks.
+  const taskStops = new Map();
+
+  /** Every event goes out; a task's change also wakes the stops waiting on it. */
+  function emitEvent(event) {
+    emit(event);
+    const id = event && event.type === 'task.updated' && event.payload ? event.payload.task_id : null;
+    const waiting = id && taskStops.get(id);
+    if (waiting) for (const check of Array.from(waiting)) check();
+  }
 
   const translator = createRuntimeTranslator({
-    sessionId, emit, sdkVersion, clock: timers, limits, stallMs,
+    sessionId, emit: emitEvent, sdkVersion, clock: timers, limits, stallMs,
     onTurnClosed: (turnId) => { if (escalation && escalation.turnId === turnId) clearEscalation(); },
     // Claude Code's own cancel (`cancel_async_message`), not in the SDK's
     // published types, so it is feature-detected. Without it, or when the
@@ -1042,6 +1054,81 @@ export function createCanonicalBridge({
     return initInfo.promise;
   }
 
+  /**
+   * Stop one task the harness runs (crow#1697): a background command, a
+   * Monitor, a subagent or a workflow, by its task id. The rest of the
+   * session goes on: no turn is interrupted, and Claude Code keeps running.
+   *
+   * Claude Code's `stop_task` answers at once and says nothing about the
+   * task, even for an id it doesn't know or a task that already ended, so
+   * the translator's view decides those first. A stop it takes ends with a
+   * `task_notification` of status `stopped` (after a `task_updated` patch
+   * saying `killed`), which the translator turns into the task's end.
+   *
+   * Resolves `{task_id, stopped: true, status: "stopped"}` once that end
+   * arrives, else `{task_id, stopped: false, reason, status?, error?}`, the
+   * reason one of: `unknown_task` (never seen), `not_running` (it had ended,
+   * or ended another way meanwhile; `status` says how), `timeout` (no end
+   * within `timeoutMs`), `unsupported` (Claude Code has no stop for its
+   * type) or `failed` (`error` says why). Never rejects.
+   */
+  function stopTask(taskId, { timeoutMs = STOP_TASK_TIMEOUT_MS } = {}) {
+    const answer = (r) => Promise.resolve({ task_id: taskId, ...r });
+    const task = typeof taskId === 'string' && taskId ? translator.task(taskId) : null;
+    if (!task) return answer({ stopped: false, reason: 'unknown_task' });
+    if (task.status !== 'running') return answer({ stopped: false, reason: 'not_running', status: task.status });
+    const liveQuery = q;
+    // A running task always has a query: its end ends every task it ran.
+    if (!liveQuery) return answer({ stopped: false, reason: 'failed', error: "Claude Code isn't running" });
+    if (typeof liveQuery.stopTask !== 'function') {
+      return answer({ stopped: false, reason: 'unsupported', error: "this Agent SDK can't stop a task" });
+    }
+    return new Promise((resolve) => {
+      let timer = null;
+      const finish = (r) => {
+        const waiting = taskStops.get(taskId);
+        if (!waiting || !waiting.has(check)) return;
+        waiting.delete(check);
+        if (!waiting.size) taskStops.delete(taskId);
+        timers.clearTimeout(timer);
+        resolve({ task_id: taskId, ...r });
+      };
+      // The task's end, however it came: by this stop, or on its own meanwhile.
+      function check() {
+        const t = translator.task(taskId);
+        if (!t || t.status === 'running') return;
+        finish(t.status === 'stopped' ? { stopped: true, status: 'stopped' }
+          : { stopped: false, reason: 'not_running', status: t.status });
+      }
+      if (!taskStops.has(taskId)) taskStops.set(taskId, new Set());
+      taskStops.get(taskId).add(check);
+      timer = timers.setTimeout(() => {
+        // Claude Code said it killed the task, but its notification hasn't
+        // come: the translator ends it as stopped once its grace runs out.
+        if (translator.taskEnding(taskId) === 'stopped') finish({ stopped: true, status: 'stopped' });
+        else finish({ stopped: false, reason: 'timeout' });
+      }, timeoutMs);
+      Promise.resolve()
+        .then(() => liveQuery.stopTask(taskId))
+        .then(() => check(), (e) => {
+          const error = String((e && e.message) || e);
+          // Claude Code's stop for a task type it has no stop for.
+          finish({ stopped: false, reason: /unsupported task type/i.test(error) ? 'unsupported' : 'failed', error });
+        });
+    });
+  }
+
+  /**
+   * Stop every live task that isn't housekeeping (`ambient`), each with its
+   * own `stopTask`, all at once. Claude Code keeps running: this never
+   * restarts it. Resolves one `stopTask` answer per task, in the order the
+   * tasks began; none when nothing runs.
+   */
+  function stopAllTasks(opts = {}) {
+    const live = translator.liveTasks.filter((t) => !t.ambient);
+    return Promise.all(live.map((t) => stopTask(t.task_id, opts)));
+  }
+
   /** A command crowd sent that the bridge refused: a notice, so crowd can tell the operator. */
   function commandError(cmd, text) {
     const data = {};
@@ -1079,6 +1166,8 @@ export function createCanonicalBridge({
     /** The live query is being killed (Force stop): messages wait for its end. */
     holdUntilQueryEnds() { holdUntilEnded(q); },
     initializationResult,
+    stopTask,
+    stopAllTasks,
     get done() { return running; },
     /** The live query, for `setPermissionMode` and `setModel`; null between queries. */
     get query() { return q; },

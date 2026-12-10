@@ -2375,6 +2375,20 @@ export function createRuntimeTranslator(deps) {
     get liveTasks() {
       return Array.from(runTasks.values()).filter((t) => t.status === 'running').map(taskSnapshot);
     },
+    /** One task, live or recently ended, as its `task.updated` says; null for one never seen (or long gone). */
+    task(id) {
+      const t = runTasks.get(id);
+      return t ? taskSnapshot(t) : null;
+    },
+    /**
+     * How a running task's end was announced before its notification came
+     * (a `task_updated` patch, or leaving the live set), or null: the status
+     * it ends with if the notification never does (crow#1697).
+     */
+    taskEnding(id) {
+      const t = runTasks.get(id);
+      return t && t.status === 'running' && t.ending ? t.ending.status : null;
+    },
     /** Tasks kept, live and recently ended, for leak tests. */
     get keptTasks() { return runTasks.size; },
     /** What the translator still holds, for leak tests. */

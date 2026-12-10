@@ -411,6 +411,29 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
     }
 
+    /// What a runner from before crow#1697 answers `stop_task` with.
+    static let unknownStopTask = "unknown command stop_task"
+
+    func stopTask(session: UUID, taskID: String?, commandID: String) async throws -> [AgentTaskStopOutcome] {
+        // It waits its turn behind a start, but not for its answer: the
+        // runner waits up to 5 s for the task to end, and a message sent
+        // meanwhile shouldn't wait behind that.
+        try await inOrder(session) {}
+        let fields: [String: JSONValue] = taskID.map { ["task_id": .string($0)] } ?? ["all": .bool(true)]
+        let answer: [String: JSONValue]
+        do {
+            answer = try await command(session, "stop_task", fields, commandID: commandID)
+        } catch AgentRuntimeError.runnerFailed(let why) where why.hasPrefix(Self.unknownStopTask) {
+            throw AgentRuntimeError.refused(
+                "This session's SDK runner is older than this Crow and can't stop a single task. "
+                    + "crow interrupt --force ends all of its work; a runner this Crow starts can stop one task.")
+        }
+        guard taskID != nil else {
+            return (answer["tasks"]?.arrayValue ?? []).compactMap(AgentTaskStopOutcome.init(json:))
+        }
+        return AgentTaskStopOutcome(json: .object(answer)).map { [$0] } ?? []
+    }
+
     @discardableResult
     func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws
         -> AgentOptionsReceipt

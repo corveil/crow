@@ -9,7 +9,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  CANCEL_MESSAGE, DECLINE_MESSAGE, HOOK_EVENTS, INTERRUPT_TIMEOUT_MS, MAX_IMAGE_BASE64_BYTES, attachmentContent,
+  CANCEL_MESSAGE, DECLINE_MESSAGE, HOOK_EVENTS, INTERRUPT_TIMEOUT_MS, MAX_IMAGE_BASE64_BYTES, STOP_TASK_TIMEOUT_MS,
+  attachmentContent,
   createCanonicalBridge, modelCatalog, parseMessageContent, permissionResultFromDecision, sessionFlagProblem,
   sessionPermissionUpdates, sidecarOptions, sniffImageType,
 } from './bridge.mjs';
@@ -360,6 +361,173 @@ test('live tasks outlive a failed turn, end as interrupted with their query, and
   assert.equal(latestTask('b1').status, 'running');
   await runner.fake.push(sdk.result());
   assert.deepEqual(payloads(runner.events, 'turn.completed').map((p) => p.status), ['failed', 'completed']);
+  assertValid(runner.events);
+});
+
+// --- Stopping one task (crow#1697) ---
+
+const BACKGROUND_WORK = [
+  // [task id, task type, launching call, description, its launch result]
+  ['b1', 'local_bash', 'toolu_cmd', 'Sleep in background', { backgroundTaskId: 'b1' }],
+  ['m1', 'local_bash', 'toolu_mon', 'tick every 30s', { taskId: 'm1', timeoutMs: 300000, persistent: false }],
+  ['a1', 'local_agent', 'toolu_agent', 'sleeper', { status: 'async_launched', agentId: 'a1' }],
+];
+
+/**
+ * A turn that leaves a background command, a Monitor and a background
+ * subagent running, framed as Claude Code 2.1.332 frames them (the live
+ * probe in crow#1697's PR): the live set, `task_started`, then the call's
+ * launch result. The turn then ends.
+ */
+async function launchBackgroundWork(runner) {
+  await startTurn(runner);
+  await runner.fake.push(sdk.assistant('m1', [
+    sdk.toolUse('toolu_cmd', 'Bash', { command: 'sleep 600', description: 'Sleep in background', run_in_background: true }),
+    sdk.toolUse('toolu_mon', 'Monitor', { command: 'while true; do echo tick; sleep 30; done', description: 'tick every 30s', timeout_ms: 300000 }),
+    sdk.toolUse('toolu_agent', 'Agent', { description: 'sleeper', prompt: 'p', run_in_background: true }),
+  ]));
+  const level = [];
+  for (const [id, type, toolUseId, description, launched] of BACKGROUND_WORK) {
+    level.push({ task_id: id, task_type: type, description });
+    await runner.fake.push(sdk.system('background_tasks_changed', { tasks: [...level] }));
+    await runner.fake.push(sdk.system('task_started', { task_id: id, tool_use_id: toolUseId, task_type: type, description, is_backgrounded: true }));
+    await runner.fake.push(sdk.toolResult(toolUseId, 'launched', { tool_use_result: launched }));
+  }
+  await runner.fake.push(sdk.result());
+}
+
+/** What Claude Code sends once it stopped a task: a `killed` patch, a `stopped` notification, then the live set without it. */
+async function taskStopped(runner, taskId, stillRunning) {
+  const [, , toolUseId, description] = BACKGROUND_WORK.find(([id]) => id === taskId);
+  await runner.fake.push(sdk.system('task_updated', { task_id: taskId, patch: { status: 'killed', end_time: 1796932394923 } }));
+  await runner.fake.push(sdk.system('task_notification', { task_id: taskId, tool_use_id: toolUseId, status: 'stopped', summary: description, output_file: '' }));
+  await runner.fake.push(sdk.system('background_tasks_changed', {
+    tasks: BACKGROUND_WORK.filter(([id]) => stillRunning.includes(id)).map(([id, type]) => ({ task_id: id, task_type: type })),
+  }));
+}
+
+const latestTaskOf = (runner, id) => payloads(runner.events, 'task.updated').filter((p) => p.task_id === id).at(-1);
+const liveTaskIds = (runner) => runner.bridge.translator.liveTasks.map((t) => t.task_id);
+
+test('stopTask stops a background command, a Monitor and a subagent one at a time, and the session goes on (crow#1697)', async () => {
+  const runner = createRunner();
+  await launchBackgroundWork(runner);
+  assert.deepEqual(runner.bridge.translator.liveTasks.map((t) => [t.task_id, t.kind]), [['b1', 'shell'], ['m1', 'monitor'], ['a1', 'subagent']]);
+
+  const stopping = runner.bridge.stopTask('b1');
+  let answer = null;
+  stopping.then((r) => { answer = r; });
+  await settle();
+  assert.deepEqual(runner.fake.state.stops, ['b1']);
+  // Claude Code has answered, but the task hasn't ended yet: the stop waits.
+  assert.equal(answer, null);
+  await taskStopped(runner, 'b1', ['m1', 'a1']);
+  assert.deepEqual(await stopping, { task_id: 'b1', stopped: true, status: 'stopped' });
+  assert.equal(latestTaskOf(runner, 'b1').status, 'stopped');
+  // The command's call ends with its task.
+  const call = payloads(runner.events, 'item.upserted').filter((p) => p.item_id === 'item:claude:toolu_cmd').at(-1);
+  assert.equal(call.status, 'interrupted');
+  assert.deepEqual(liveTaskIds(runner), ['m1', 'a1']);
+
+  const monitor = runner.bridge.stopTask('m1');
+  await settle();
+  await taskStopped(runner, 'm1', ['a1']);
+  assert.deepEqual(await monitor, { task_id: 'm1', stopped: true, status: 'stopped' });
+
+  const subagent = runner.bridge.stopTask('a1');
+  await settle();
+  await taskStopped(runner, 'a1', []);
+  assert.deepEqual(await subagent, { task_id: 'a1', stopped: true, status: 'stopped' });
+  assert.deepEqual(runner.fake.state.stops, ['b1', 'm1', 'a1']);
+  assert.deepEqual(liveTaskIds(runner), []);
+
+  // Nothing else stopped: no interrupt, no close, and the next message runs on the same query.
+  assert.equal(runner.fake.state.interrupts, 0);
+  assert.equal(runner.fake.state.closed, false);
+  assert.equal(runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'still there?' }), null);
+  await settle();
+  assert.equal(runner.fake.state.calls, 1);
+  assert.equal(runner.fake.state.prompts.length, 2);
+  assertValid(runner.events);
+});
+
+test('stopTask: an unknown or ended task never reaches Claude Code, no end in 5 s is a timeout, and an end of another kind says so (crow#1697)', async () => {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  await launchBackgroundWork(runner);
+  // Claude Code answers a stop of these as if it had stopped something: the bridge answers them itself.
+  for (const id of ['bzzzzzzzz', '', undefined]) {
+    assert.deepEqual(await runner.bridge.stopTask(id), { task_id: id, stopped: false, reason: 'unknown_task' });
+  }
+  await runner.fake.push(sdk.system('task_notification', { task_id: 'b1', tool_use_id: 'toolu_cmd', status: 'completed', summary: 'exit 0', output_file: '' }));
+  assert.deepEqual(await runner.bridge.stopTask('b1'), { task_id: 'b1', stopped: false, reason: 'not_running', status: 'completed' });
+  assert.deepEqual(runner.fake.state.stops, []);
+
+  // No end within the wait.
+  let answer = null;
+  const silent = runner.bridge.stopTask('m1');
+  silent.then((r) => { answer = r; });
+  await settle();
+  clock.advance(STOP_TASK_TIMEOUT_MS - 1);
+  await settle();
+  assert.equal(answer, null);
+  clock.advance(1);
+  assert.deepEqual(await silent, { task_id: 'm1', stopped: false, reason: 'timeout' });
+  assert.equal(latestTaskOf(runner, 'm1').status, 'running');
+
+  // Claude Code's patch says it killed the task but its notification is late:
+  // stopped, as the translator records it once the grace runs out.
+  const patched = runner.bridge.stopTask('m1');
+  await settle();
+  await runner.fake.push(sdk.system('task_updated', { task_id: 'm1', patch: { status: 'killed' } }));
+  clock.advance(STOP_TASK_TIMEOUT_MS);
+  assert.deepEqual(await patched, { task_id: 'm1', stopped: true, status: 'stopped' });
+  assert.equal(latestTaskOf(runner, 'm1').status, 'stopped');
+
+  // The task finished on its own before the stop reached it.
+  const racing = runner.bridge.stopTask('a1');
+  await settle();
+  await runner.fake.push(sdk.system('task_notification', { task_id: 'a1', tool_use_id: 'toolu_agent', status: 'completed', summary: 'done', output_file: '' }));
+  assert.deepEqual(await racing, { task_id: 'a1', stopped: false, reason: 'not_running', status: 'completed' });
+  assert.deepEqual(runner.fake.state.stops, ['m1', 'm1', 'a1']);
+  assert.equal(clock.pendingTimers, 0, 'no stop leaves a timer behind');
+  assertValid(runner.events);
+});
+
+test('stopTask: a task type Claude Code has no stop for is unsupported, another refusal fails, and so does an SDK without stopTask (crow#1697)', async () => {
+  const cases = [
+    ['a task type with no stop', (s) => { s.onStopTask = () => { throw new Error('StopTask: Unsupported task type: dream'); }; },
+      { reason: 'unsupported', error: 'StopTask: Unsupported task type: dream' }],
+    ['a refusal', (s) => { s.onStopTask = () => { throw new Error('stop_task is not supported in this context (callback not registered)'); }; },
+      { reason: 'failed', error: 'stop_task is not supported in this context (callback not registered)' }],
+    ['no stopTask', (s) => { s.noStopTask = true; }, { reason: 'unsupported', error: "this Agent SDK can't stop a task" }],
+  ];
+  for (const [label, arrange, expected] of cases) {
+    const runner = createRunner();
+    arrange(runner.fake.state);
+    await launchBackgroundWork(runner);
+    assert.deepEqual(await runner.bridge.stopTask('b1'), { task_id: 'b1', stopped: false, ...expected }, label);
+    assert.equal(latestTaskOf(runner, 'b1').status, 'running', label);
+  }
+});
+
+test('stopAllTasks stops each live task but housekeeping, each with its own stop, and never restarts Claude Code (crow#1697)', async () => {
+  const runner = createRunner();
+  await launchBackgroundWork(runner);
+  await runner.fake.push(sdk.system('task_started', { task_id: 'd1', task_type: 'dream', description: 'Consolidating memory', ambient: true }));
+  assert.deepEqual(liveTaskIds(runner), ['b1', 'm1', 'a1', 'd1']);
+  const all = runner.bridge.stopAllTasks();
+  await settle();
+  assert.deepEqual(runner.fake.state.stops, ['b1', 'm1', 'a1']);
+  await taskStopped(runner, 'b1', ['m1', 'a1']);
+  await taskStopped(runner, 'a1', ['m1']);
+  await taskStopped(runner, 'm1', []);
+  assert.deepEqual(await all, ['b1', 'm1', 'a1'].map((id) => ({ task_id: id, stopped: true, status: 'stopped' })));
+  assert.deepEqual(liveTaskIds(runner), ['d1']);
+  assert.deepEqual([runner.fake.state.interrupts, runner.fake.state.closed, runner.fake.state.calls], [0, false, 1]);
+  // Only housekeeping left: nothing to stop.
+  assert.deepEqual(await runner.bridge.stopAllTasks(), []);
+  assert.deepEqual(runner.fake.state.stops, ['b1', 'm1', 'a1']);
   assertValid(runner.events);
 });
 

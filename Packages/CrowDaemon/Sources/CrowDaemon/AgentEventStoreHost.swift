@@ -60,11 +60,16 @@ final class AgentEventStoreHost: Sendable {
 }
 
 /// SDK sessions' open requests for the input route (crow#1623): the pending
-/// requests of #1619's projection, the one the status row names first.
+/// requests of #1619's projection, the one the status row names first. And
+/// their tasks (crow#1695), which a task stop is checked against (crow#1697).
 struct AgentEventStoreRequestSource: AgentRuntimeRequestSource {
     let store: AgentEventStore
 
     func pendingRequests(session: UUID) async throws -> [AgentRuntimeRequest] {
         try await store.pendingRequests(session: session)
+    }
+
+    func tasks(session: UUID, includeEnded: Bool) async throws -> [AgentRuntimeTask] {
+        try await store.tasks(session: session, includeEnded: includeEnded)
     }
 }

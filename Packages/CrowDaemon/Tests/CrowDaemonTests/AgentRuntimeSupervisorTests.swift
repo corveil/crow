@@ -1848,6 +1848,52 @@ struct AgentRuntimeSupervisorTests {
         #expect(runner.frames("set_options").count == 1)
     }
 
+    @Test("stop_task carries a task id or all, its answer comes back per task, and an older runner is named (crow#1697)")
+    func stopTaskRoutes() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+
+        runner.answers["stop_task"] = ["task_id": .string("b1"), "stopped": .bool(true), "status": .string("stopped")]
+        let one = try await supervisor.stopTask(session: session.id, taskID: "b1", commandID: "st-1")
+        #expect(one == [AgentTaskStopOutcome(taskID: "b1", stopped: true, status: "stopped")])
+
+        runner.answers["stop_task"] = [
+            "all": .bool(true), "stopped": .bool(false),
+            "tasks": .array([
+                .object(["task_id": .string("b2"), "stopped": .bool(true), "status": .string("stopped")]),
+                .object(["task_id": .string("a1"), "stopped": .bool(false), "reason": .string("timeout")]),
+            ]),
+        ]
+        let all = try await supervisor.stopTask(session: session.id, taskID: nil, commandID: "st-2")
+        #expect(all == [
+            AgentTaskStopOutcome(taskID: "b2", stopped: true, status: "stopped"),
+            AgentTaskStopOutcome(taskID: "a1", stopped: false, reason: "timeout"),
+        ])
+
+        let frames = runner.frames("stop_task")
+        #expect(frames.map { $0["command_id"]?.stringValue } == ["st-1", "st-2"])
+        #expect(frames.map { $0["task_id"]?.stringValue } == ["b1", nil])
+        #expect(frames.map { $0["all"]?.boolValue } == [nil, true])
+
+        // A runner from before crow#1697 doesn't know the command: crowd says so.
+        runner.failing["stop_task"] = "unknown command stop_task"
+        do {
+            _ = try await supervisor.stopTask(session: session.id, taskID: "b1", commandID: "st-3")
+            Issue.record("an older runner's refusal should throw")
+        } catch let AgentRuntimeError.refused(why) {
+            #expect(why.contains("older than this Crow"))
+        }
+        // Any other refusal comes back as the runner said it.
+        runner.failing["stop_task"] = "the runner has not been started"
+        await #expect(throws: AgentRuntimeError.runnerFailed("the runner has not been started")) {
+            _ = try await supervisor.stopTask(session: session.id, taskID: "b1", commandID: "st-4")
+        }
+    }
+
     // MARK: - Composer (crow#1631)
 
     @Test("a Stop's phase follows the clock: stopping, closing at 10 s, unresponsive at 20 s (crow#1631)")

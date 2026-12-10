@@ -171,6 +171,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow skin remove`](#crow-skin-remove) | Remove a custom skin (built-ins cannot be removed) |
 | [`crow start-agent`](#crow-start-agent) | Start an SDK session's agent with its first prompt |
 | [`crow start-review`](#crow-start-review) | Start a review session for a pull request |
+| [`crow stop-agent-task`](#crow-stop-agent-task) | Stop one background task of an SDK session (a command, Monitor or subagent), or all of them |
 | [`crow telemetry`](#crow-telemetry) | View or change session-analytics collection |
 | [`crow telemetry get`](#crow-telemetry-get) | Show the current telemetry settings |
 | [`crow telemetry set`](#crow-telemetry-set) | Change telemetry settings |
@@ -2874,6 +2875,24 @@ crow start-review --url <url> [--runtime <runtime>]
 | --- | --- | --- | --- |
 | `--url` | `<url>` | yes | Pull request URL |
 | `--runtime` | `<runtime>` | no | How the review agent runs: terminal or sdk. Defaults to the runtime set for reviews. |
+
+---
+
+## `crow stop-agent-task`
+
+Stop one background task of an SDK session (a command, Monitor or subagent), or all of them.
+
+```
+crow stop-agent-task --session <session> [--task <task>] [--all]
+```
+
+For a session on the SDK runtime. Stops the task named by --task (its task_id: the task.updated events in crow agent-events name it), or with --all every running task that isn't housekeeping, without stopping the session: the turn, if one runs, and the agent go on. Claude Code stops background commands, Monitors and subagents alike; stopping a subagent stops the commands it runs. Waits for each task to end, about 5 seconds at most, and prints {task_id, stopped, status} for one task, or {all, stopped, tasks: [...]} for all of them. A task that wasn't stopped carries a reason: not_running (it ended on its own first; status says how), timeout (it hadn't ended in time; the stop may still land), unsupported, failed or unknown_task. A --task that isn't running is refused. Exits non-zero when a task may still be running.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--task` | `<task>` | no | The task's task_id |
+| `--all` | — | no | Stop every running task that isn't housekeeping |
 
 ---
 

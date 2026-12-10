@@ -214,3 +214,68 @@ public struct Interrupt: ParsableCommand {
         }
     }
 }
+
+/// Stop one task of an SDK session, or all of them, while the session goes on (crow#1697).
+public struct StopAgentTask: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "stop-agent-task",
+        abstract: "Stop one background task of an SDK session (a command, Monitor or subagent), or all of them",
+        discussion: """
+            For a session on the SDK runtime. Stops the task named by --task (its task_id: \
+            the task.updated events in crow agent-events name it), or with --all every \
+            running task that isn't housekeeping, without stopping the session: the turn, \
+            if one runs, and the agent go on. Claude Code stops background commands, \
+            Monitors and subagents alike; stopping a subagent stops the commands it runs. \
+            Waits for each task to end, about 5 seconds at most, and prints {task_id, \
+            stopped, status} for one task, or {all, stopped, tasks: [...]} for all of them. \
+            A task that wasn't stopped carries a reason: not_running (it ended on its own \
+            first; status says how), timeout (it hadn't ended in time; the stop may still \
+            land), unsupported, failed or unknown_task. A --task that isn't running is \
+            refused. Exits non-zero when a task may still be running.
+            """)
+    @Option(name: .long, help: "Session UUID") var session: String
+    @Option(name: .customLong("task"), help: "The task's task_id") var taskID: String?
+    @Flag(name: .long, help: "Stop every running task that isn't housekeeping") var all: Bool = false
+
+    public init() {}
+
+    public func validate() throws {
+        try validateUUID(session, label: "session UUID")
+        let named = !(taskID ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+        guard named != all else {
+            throw ValidationError("Give --task <task_id> or --all, not both.")
+        }
+    }
+
+    var params: [String: JSONValue] {
+        var params: [String: JSONValue] = ["session_id": .string(session)]
+        if all {
+            params["all"] = .bool(true)
+        } else if let taskID {
+            params["task_id"] = .string(taskID.trimmingCharacters(in: .whitespaces))
+        }
+        return params
+    }
+
+    public func run() throws {
+        let result = try rpc("stop-agent-task", params: params)
+        printJSON(result)
+        let running = Self.mayStillRun(result)
+        guard running.isEmpty else {
+            for line in running { warn(line) }
+            throw ExitCode.failure
+        }
+    }
+
+    /// The tasks of a `stop-agent-task` answer that may still run: not
+    /// stopped, and not found already ended. One line each, for the warning.
+    static func mayStillRun(_ result: [String: JSONValue]) -> [String] {
+        let outcomes = result["tasks"]?.arrayValue?.compactMap(\.objectValue) ?? [result]
+        return outcomes.compactMap { o in
+            guard o["stopped"]?.boolValue != true, o["reason"]?.stringValue != "not_running" else { return nil }
+            let id = o["task_id"]?.stringValue ?? "?"
+            let reason = o["reason"]?.stringValue ?? "no reason given"
+            return "task \(id) wasn't stopped (\(reason)" + (o["error"]?.stringValue.map { ": \($0)" } ?? "") + ")."
+        }
+    }
+}

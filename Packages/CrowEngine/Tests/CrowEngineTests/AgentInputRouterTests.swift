@@ -1068,6 +1068,97 @@ struct AgentInputRouterRPCTests {
         #expect(result["outcome"] == .string("interrupt_requested"))
     }
 
+    // MARK: stop-agent-task (crow#1697)
+
+    private static func task(_ id: String, _ status: AgentTaskStatus = .running, kind: AgentTaskKind = .shell) -> AgentRuntimeTask {
+        AgentRuntimeTask(
+            taskID: id, kind: kind, status: status, description: "sleep", startedAt: "2026-12-10T19:00:00.000Z",
+            endedAt: status.isLive ? nil : "2026-12-10T19:01:00.000Z", isBackgrounded: true)
+    }
+
+    @Test("stop-agent-task stops a running task and answers with its outcome; the turn is left alone")
+    func stopOneTask() async throws {
+        let f = Self.fixture()
+        f.requests.setTasks(f.sdk.id, [Self.task("b1"), Self.task("a1", kind: .subagent)])
+        f.runtime.attach(f.sdk.id, turn: "running")
+        let result = try await call(f, "stop-agent-task", ["task_id": .string("b1")])
+        #expect(result == [
+            "session_id": .string(f.sdk.id.uuidString), "task_id": .string("b1"),
+            "stopped": .bool(true), "status": .string("stopped"),
+        ])
+        #expect(f.runtime.taskStops.map(\.taskID) == ["b1"])
+        #expect(f.runtime.interrupts.isEmpty)
+        #expect(f.runtime.forceStops.isEmpty)
+
+        // Not stopped: the runner's reason comes back as it said it.
+        f.runtime.taskStopOutcomes = [AgentTaskStopOutcome(taskID: "a1", stopped: false, reason: "timeout")]
+        let timedOut = try await call(f, "stop-agent-task", ["task_id": .string("a1")])
+        #expect(timedOut["stopped"] == .bool(false))
+        #expect(timedOut["reason"] == .string("timeout"))
+    }
+
+    @Test("stop-agent-task refuses a task the session doesn't run, an ended one, bad params, and a terminal session")
+    func stopTaskRefusals() async throws {
+        let f = Self.fixture()
+        f.requests.setTasks(f.sdk.id, [Self.task("b1", .completed), Self.task("m1")])
+        f.runtime.attach(f.sdk.id, turn: "idle")
+        await expectError(f, "stop-agent-task", ["task_id": .string("bzzzzzzzz")], containing: "has no task bzzzzzzzz")
+        await expectError(f, "stop-agent-task", ["task_id": .string("b1")],
+                          containing: "Task b1 isn't running: it ended (completed)")
+        await expectError(f, "stop-agent-task", [:], containing: "give task_id")
+        await expectError(f, "stop-agent-task", ["task_id": .string("m1"), "all": .bool(true)], containing: "not both")
+        await expectError(f, "stop-agent-task", ["all": .string("yes")], containing: "all must be true or false")
+        await expectError(f, "stop-agent-task", ["session_id": .string(f.base.term.id.uuidString), "all": .bool(true)],
+                          containing: "runs its agent in a terminal")
+        // The store says it runs, but no runner is attached to stop it.
+        f.runtime.detach(f.sdk.id)
+        await expectError(f, "stop-agent-task", ["task_id": .string("m1")], containing: "isn't attached")
+        // The runtime didn't take it.
+        f.runtime.attach(f.sdk.id)
+        f.runtime.taskStopError = AgentRuntimeError.unavailable("The SDK runtime didn't answer in 30 seconds.")
+        await expectError(f, "stop-agent-task", ["task_id": .string("m1")], containing: "didn't take the task stop")
+        #expect(f.runtime.taskStops.map(\.taskID) == ["m1"])
+    }
+
+    @Test("stop-agent-task with all stops every task through the runner; with no runner there is nothing to stop")
+    func stopAllTasks() async throws {
+        let f = Self.fixture()
+        var result = try await call(f, "stop-agent-task", ["all": .bool(true)])
+        #expect(result == [
+            "session_id": .string(f.sdk.id.uuidString), "all": .bool(true), "stopped": .bool(true), "tasks": .array([]),
+        ])
+        #expect(f.runtime.taskStops.isEmpty, "no runner: its tasks ended with it")
+
+        f.runtime.attach(f.sdk.id, turn: "running")
+        f.runtime.taskStopOutcomes = [
+            AgentTaskStopOutcome(taskID: "b1", stopped: true, status: "stopped"),
+            AgentTaskStopOutcome(taskID: "b2", stopped: false, status: "completed", reason: "not_running"),
+        ]
+        result = try await call(f, "stop-agent-task", ["all": .bool(true)])
+        #expect(result["stopped"] == .bool(false))
+        #expect(result["tasks"] == .array([
+            .object(["task_id": .string("b1"), "stopped": .bool(true), "status": .string("stopped")]),
+            .object(["task_id": .string("b2"), "stopped": .bool(false), "status": .string("completed"),
+                     "reason": .string("not_running")]),
+        ]))
+        #expect(f.runtime.taskStops.map(\.taskID) == [nil])
+    }
+
+    @Test("stop-agent-task: a repeat of a command id gets the first answer and stops nothing more")
+    func stopTaskCommandIDOnce() async throws {
+        let f = Self.fixture()
+        f.requests.setTasks(f.sdk.id, [Self.task("b1")])
+        f.runtime.attach(f.sdk.id)
+        let params: [String: JSONValue] = [
+            "task_id": .string("b1"), "command_id": .string("0A1B2C3D-0000-4000-8000-0000000000DD"),
+        ]
+        let first = try await call(f, "stop-agent-task", params)
+        // The store now has it ended; the repeat still gets the first answer.
+        f.requests.setTasks(f.sdk.id, [Self.task("b1", .stopped)])
+        #expect(try await call(f, "stop-agent-task", params) == first)
+        #expect(f.runtime.taskStops.map(\.commandID) == ["0a1b2c3d-0000-4000-8000-0000000000dd"])
+    }
+
     // MARK: answer-question
 
     private static let twoAnswers: JSONValue = .array([
