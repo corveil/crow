@@ -271,7 +271,7 @@ check('no Epics section', q('.epics-section').length === 0);
 check('no Epic select', q('select.ticket-epic').length === 0);
 check('the ticket list still renders (empty on Done)', /No tickets in this view/.test(board.textContent));
 
-console.log('\nAn epic filter follows the tab too:');
+console.log('\nAn epic filter survives a tab that hides its epic:');
 reset();
 T.ticketFilter = 'Backlog';
 render(mixed);
@@ -281,9 +281,35 @@ const closedChip = [...q('.card-list .epic-chip')].find((c) => /Closed parent ep
 closedChip.onclick({ stopPropagation() {} });
 check('the chip filters to the closed epic, on All', T.ticketEpicFilter === CLOSED_PARENT && T.ticketFilter === 'All'
   && epicTitles().includes('Closed parent epic'));
+// The #5616 case: a closed epic's leftover Backlog tickets, on Backlog.
 T.ticketFilter = 'Backlog';
 render(mixed);
-check('moving to a tab without that epic clears the filter', T.ticketEpicFilter === 'All');
+const listed = () => [...q('.card-list .board-card .card-title')].map((t) => t.textContent);
+check('Backlog keeps the closed epic\'s filter', T.ticketEpicFilter === CLOSED_PARENT);
+check('and lists only its Backlog tickets', listed().join() === 'Ticket 1651');
+check('its card stays listed, active, among the open epics', epicTitles().length === 4
+  && epicTitles().includes('Closed parent epic') && q('.epic-card.active').length === 1
+  && /Closed parent epic/.test(q('.epic-card.active')[0].textContent));
+check('and the Epic select still shows it', epicOptions().length === 4
+  && doc.querySelector('select.ticket-epic').value === CLOSED_PARENT);
+// An open epic's Done sub-tickets, on Done.
+reset();
+T.ticketFilter = 'All';
+render(mixed);
+[...q('.epic-card')].find((c) => /Open epic, all done/.test(c.textContent)).querySelector('.epic-filter-btn').onclick();
+T.ticketFilter = 'Done';
+render(mixed);
+check('Done keeps an open epic\'s filter', T.ticketEpicFilter === OPEN_DONE);
+check('and lists only its Done sub-tickets, not other Done tickets', listed().join() === 'Ticket 1661');
+check('Done shows the closed epics plus the filtered open one', epicTitles().length === 3
+  && epicTitles().includes('Open epic, all done'));
+// Clearing the filter drops the open epic from Done again.
+[...q('.epic-card.active .epic-filter-btn')][0].onclick();
+check('clearing the filter from its card', T.ticketEpicFilter === 'All');
+T.ticketFilter = 'Done';
+render(mixed);
+check('Done lists only closed epics once the filter is clear', epicTitles().length === 2
+  && !epicTitles().includes('Open epic, all done'));
 
 // CROW-1721: the desktop app opens `_blank` links from a bubbling click listener
 // on `window` (tauri-plugin-opener), skipping clicks already default-prevented.

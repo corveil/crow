@@ -35,11 +35,15 @@ function renderTicketBoard(root) {
   // Epics (CROW-1609) come from the repo-scoped board, not the status/search
   // view, so an epic's progress and PRs don't change as you filter tickets.
   // Which epics show follows the status tab, by each epic's own state
-  // (CROW-1721): the section and the Epic select list the same ones.
+  // (CROW-1721): the section and the Epic select list the same ones. The epic
+  // filter is checked against the repo's epics, not the tab's, so it keeps
+  // narrowing across status tabs: a closed epic's leftover Backlog tickets, an
+  // open epic's Done ones.
   const repoIssues = ticketRepoFilter === 'All'
     ? allIssues : allIssues.filter((i) => i.repo === ticketRepoFilter);
-  const epics = epicsForTab(collectEpics(repoIssues), ticketFilter);
-  if (ticketEpicFilter !== 'All' && !epics.some((e) => e.id === ticketEpicFilter)) ticketEpicFilter = 'All';
+  const repoEpics = collectEpics(repoIssues);
+  if (ticketEpicFilter !== 'All' && !repoEpics.some((e) => e.id === ticketEpicFilter)) ticketEpicFilter = 'All';
+  const epics = epicsForTab(repoEpics, ticketFilter, ticketEpicFilter);
 
   let issues = repoIssues.slice();
   if (ticketFilter !== 'All') issues = issues.filter((i) => i.project_status === ticketFilter);
@@ -451,11 +455,12 @@ function collectEpics(issues) {
 // The epics a status tab shows (CROW-1721): Done shows the closed ones, the
 // working tabs (Backlog through In Review) the open ones, All both, open first.
 // An open epic whose sub-tickets are all done is still open, so it stays on the
-// working tabs.
-function epicsForTab(epics, status) {
+// working tabs. The epic the board is filtered to (`activeId`) shows on every
+// tab, so the select can show it and its card can clear it.
+function epicsForTab(epics, status, activeId) {
   if (status === 'All') return epics;
   const done = status === 'Done';
-  return epics.filter((e) => e.closed === done);
+  return epics.filter((e) => e.closed === done || e.id === activeId);
 }
 
 // Short reference for an epic: `Epic #12` for a GitHub/GitLab `org/repo#12`
