@@ -21,6 +21,10 @@
 //                 feedback?, answers?}
 //     interrupt  {command_id}
 //     force_stop {command_id}
+//     stop_task  {command_id, task_id} | {command_id, all: true}
+//                → result {task_id, stopped, status?, reason?, error?}, or with
+//                `all` {all, stopped, tasks: [those]}: one task stopped, or
+//                every live non-ambient one, without stopping the session (crow#1697)
 //     set_options {command_id, options:{permission_mode?, model?, effort?}}
 //                (model or effort null: back to Claude Code's default)
 //     options    {command_id}   → result {models, model, effort, permission_mode}
@@ -80,6 +84,8 @@ export const DEFAULT_TIMEOUTS = {
   descendantPoll: 2_000,
   /** How long `options` waits for Claude Code to report its models. */
   initInfo: 20_000,
+  /** How long `stop_task` waits for a task's end, well inside crowd's 30 s command wait. */
+  stopTask: 5_000,
 };
 
 /** What the composer's pickers call each permission mode, for the notices. */
@@ -553,6 +559,29 @@ export function createRunner(deps) {
   }
 
   /**
+   * Stop one task (`task_id`), or every live task that isn't housekeeping
+   * (`all`), with the SDK's `stopTask` (crow#1697). Nothing else stops: the
+   * turn runs on, and Claude Code is never restarted for it. Answers once
+   * each task has ended or its wait ran out; `stopped` false says why.
+   */
+  async function stopTask(frame) {
+    if (!bridge) return fail('the runner has not been started');
+    const hasId = frame.task_id !== undefined && frame.task_id !== null;
+    if (hasId && (typeof frame.task_id !== 'string' || !frame.task_id)) return fail('task_id must be a task id');
+    if (frame.all !== undefined && typeof frame.all !== 'boolean') return fail('all must be true or false');
+    if (hasId === (frame.all === true)) return fail('stop_task takes a task_id or all: true');
+    const opts = { timeoutMs: timeouts.stopTask };
+    if (!hasId) {
+      const tasks = await bridge.stopAllTasks(opts);
+      if (tasks.length) log(`stopped ${tasks.filter((t) => t.stopped).length} of ${tasks.length} task(s)`);
+      return ok({ all: true, stopped: tasks.every((t) => t.stopped), tasks });
+    }
+    const answer = await bridge.stopTask(frame.task_id, opts);
+    log(`stop of task ${frame.task_id}: ${answer.stopped ? 'stopped' : answer.reason}`);
+    return ok(answer);
+  }
+
+  /**
    * Change the model, effort or permission mode (crow#1631). The next query
    * starts with them. The live one gets them now when no turn runs, else
    * when the running turn ends (`applied: "after_turn"`), so a turn never
@@ -663,6 +692,7 @@ export function createRunner(deps) {
       case 'respond': return respond(frame);
       case 'interrupt': return interrupt();
       case 'force_stop': return forceStop();
+      case 'stop_task': return stopTask(frame);
       case 'set_options': return setOptions(frame);
       case 'options': return options();
       case 'shutdown':

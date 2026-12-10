@@ -138,6 +138,8 @@ const deliver = (msg) => cur().deliver(msg);
   check('set-runtime 90s', T.rpcTimeoutFor('set-runtime') === 90000);
   // crow#1685: a send may start a stopped SDK runner first.
   check('send 90s', T.rpcTimeoutFor('send') === 90000);
+  // crow#1697: a task stop may wait behind a runner start, then ~5 s for the task.
+  check('stop-agent-task 90s', T.rpcTimeoutFor('stop-agent-task') === 90000);
 
   console.log('\nTimeout rejects tagged and RETAINS the pending entry:');
   await reset();

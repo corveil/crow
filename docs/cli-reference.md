@@ -1979,6 +1979,26 @@ crow interrupt --session <uuid>
 
 A Stop or a Force stop also pauses the session's message queue when it has messages: nothing queued starts on its own until you send a message or run [`crow queue send-now`](#crow-queue-send-now). The pause goes on before the stop is sent, so a turn that ends by itself meanwhile doesn't start the next message either; with nothing running (`idle`) the queue is left as it was. An empty queue is never paused. While a stop is in progress, `agent_runner.stop` in `get-session` shows its `phase`: `stopping`, `closing` (the interrupt got no answer in 10 s and the runner is closing the query), `unresponsive` (nothing ended the turn 20 s after the Stop: use `--force`) or `force_stopping`. It is null again once the turn ends.
 
+### `crow stop-agent-task`
+
+Stop one background task of an SDK session (crow#1697), or all of them, without stopping the session: a background command, a Monitor, a subagent or a workflow. The turn, if one runs, goes on, and so does the agent. Name the task by its `task_id`, from the `task.updated` events in [`crow agent-events`](#crow-agent-events). The command waits for each task to end, about 5 seconds at most.
+
+```bash
+crow stop-agent-task --session <uuid> --task bthn8ww4f
+# → {"session_id": "<uuid>", "status": "stopped", "stopped": true, "task_id": "bthn8ww4f"}
+
+crow stop-agent-task --session <uuid> --all
+# → {"all": true, "session_id": "<uuid>", "stopped": true, "tasks": [{"status": "stopped", "stopped": true, "task_id": "bthn8ww4f"}, {"status": "stopped", "stopped": true, "task_id": "aaf6cdc33dbc01faa"}]}
+```
+
+Claude Code stops background commands, Monitors and subagents alike, and stopping a subagent also stops the commands it is running. Stopping a subagent tells the agent it was stopped, which may start a short turn of its own. `--all` stops every running task except housekeeping (`ambient`) ones; with no runner it stops nothing and prints an empty `tasks`. A task that wasn't stopped has `stopped: false` and a `reason`: `not_running` (it ended on its own first; `status` says how), `timeout` (it hadn't ended within the wait; the stop may still land), `unsupported` (Claude Code can't stop this kind of task), `failed` (Claude Code refused; `error` says why) or `unknown_task`. A `--task` the session doesn't run, or one that has ended, is refused. The command exits non-zero when a task may still be running (`timeout`, `unsupported`, `failed`, `unknown_task`). Terminal sessions are refused. It never interrupts the turn: [`crow interrupt`](#crow-interrupt) does that, and `crow interrupt --force` ends everything the agent runs.
+
+| Arg / Flag   | Required | Description |
+| ------------ | -------- | ----------- |
+| `--session`  | yes      | Session UUID |
+| `--task`     | one of   | The task's `task_id` |
+| `--all`      | one of   | Every running task that isn't housekeeping |
+
 ### `crow queue list`
 
 List the messages queued for an SDK session's next turns (crow#1631), in the order they go. crowd holds the queue, so every browser and the CLI see the same one, and a reload keeps it. When a turn ends normally crowd sends the first message as the next turn. After a Stop, a Force stop or a failed turn a queue with messages is paused and nothing starts on its own; removing its last message lifts the pause.

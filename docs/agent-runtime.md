@@ -227,6 +227,7 @@ crow approve --session <uuid> --decision accept                             # or
 crow approve --session <uuid> --decision decline --feedback "Use rg instead."
 crow answer-question --session <uuid> --answers '[{"selected":[0]}]'          # option indexes, per question
 crow interrupt --session <uuid>                                             # --force kills the agent's processes
+crow stop-agent-task --session <uuid> --task <task_id>                     # one background task; --all for every one
 crow queue list --session <uuid>
 crow set-agent-options --session <uuid> --model default --effort high --permission-mode acceptEdits
 ```

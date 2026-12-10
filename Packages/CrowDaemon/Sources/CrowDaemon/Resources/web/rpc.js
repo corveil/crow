@@ -58,6 +58,9 @@ const RPC_TIMEOUTS_MS = {
   // session left idle) starts the runner first (crow#1685), as a runtime
   // switch does. CLI: 90s.
   'send': 90000,
+  // A task stop waits for its task's end (about 5 s), and crowd holds it
+  // behind a runner start in flight (crow#1697). CLI: 90s.
+  'stop-agent-task': 90000,
   // 16 capture-pane snapshots for the session grid (CROW-1153).
   'list-session-terminal-snapshots': 45000,
 };

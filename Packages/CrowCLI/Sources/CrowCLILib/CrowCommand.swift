@@ -80,6 +80,7 @@ public struct CrowCommand: ParsableCommand {
             AnswerQuestion.self,
             Approve.self,
             Interrupt.self,
+            StopAgentTask.self,
             Queue.self,
             GetAgentOptions.self,
             SetAgentOptions.self,

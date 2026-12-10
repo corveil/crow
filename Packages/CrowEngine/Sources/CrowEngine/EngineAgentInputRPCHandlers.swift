@@ -3,7 +3,9 @@ import CrowIPC
 import Foundation
 
 /// `approve` and `interrupt` (crow#1623): answer an SDK session's approval,
-/// and stop its running turn, through the session's input route.
+/// and stop its running turn, through the session's input route. And
+/// `stop-agent-task` (crow#1697): stop one of its tasks, or all of them,
+/// while the session goes on. It is the operator's: it has no MCP tool.
 ///
 /// Both work on SDK sessions only. A terminal session's agent asks for
 /// approval in its own TUI, and is interrupted there. Both have an MCP mode
@@ -28,6 +30,10 @@ func makeEngineAgentInputHandlers(
         "interrupt": { @Sendable params in
             try await interruptTurn(
                 params: params, appState: appState, router: router, queue: queue, limiter: mcpRateLimiter)
+        },
+
+        "stop-agent-task": { @Sendable params in
+            try await stopAgentTask(params: params, router: router)
         },
     ]
     return handlers
@@ -409,5 +415,53 @@ private func interruptTurn(
                 origin, sessionID: sessionID, text: nil, outcome: EngineMCPGuard.refusedOutcome(error), extra: extra)
         }
         throw error
+    }
+}
+
+// MARK: - stop-agent-task
+
+/// `stop-agent-task` (crow#1697): stop one task of an SDK session
+/// (`task_id`), or every live task that isn't housekeeping (`all: true`),
+/// without stopping the session. Answers once each task has ended or the
+/// runner's wait ran out: `{session_id, task_id, stopped, status?, reason?,
+/// error?}` for one, `{session_id, all, stopped, tasks: [those]}` for all,
+/// where `stopped` says every task was. `command_id` names the stop: a
+/// repeat gets the first answer.
+private func stopAgentTask(params: [String: JSONValue], router: AgentInputRouter) async throws -> [String: JSONValue] {
+    guard let idStr = params["session_id"]?.stringValue, let sessionID = UUID(uuidString: idStr) else {
+        throw RPCError.invalidParams("session_id required")
+    }
+    let taskID = (params["task_id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines))
+        .flatMap { $0.isEmpty ? nil : $0 }
+    if let all = params["all"], all != .null, all.boolValue == nil {
+        throw RPCError.invalidParams("all must be true or false")
+    }
+    let all = params["all"]?.boolValue == true
+    if taskID != nil && all {
+        throw RPCError.invalidParams("give task_id or all: true, not both")
+    }
+    guard taskID != nil || all else {
+        throw RPCError.invalidParams("give task_id (one task) or all: true (every running task)")
+    }
+    let commandID = try parseAnswerCommandID(params)
+    return try await router.answerOnce(commandID: commandID, sessionID: sessionID) {
+        let outcomes: [AgentTaskStopOutcome]
+        do {
+            outcomes = try await router.stopTask(
+                sessionID: sessionID, taskID: taskID, origin: .operatorSend, commandID: commandID)
+        } catch {
+            throw RPCError.applicationError(error.localizedDescription)
+        }
+        var result: [String: JSONValue] = ["session_id": .string(sessionID.uuidString)]
+        if let taskID {
+            let outcome = outcomes.first(where: { $0.taskID == taskID })
+                ?? AgentTaskStopOutcome(taskID: taskID, stopped: false, reason: AgentTaskStopOutcome.Reason.unknownTask)
+            result.merge(outcome.json) { _, new in new }
+        } else {
+            result["all"] = .bool(true)
+            result["stopped"] = .bool(outcomes.allSatisfy(\.stopped))
+            result["tasks"] = .array(outcomes.map { .object($0.json) })
+        }
+        return result
     }
 }

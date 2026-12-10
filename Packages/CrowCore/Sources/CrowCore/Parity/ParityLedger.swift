@@ -306,6 +306,10 @@ public enum ParityLedger {
         // `interrupt_session` has no force stop: both stay with the operator.
         .write("approve", cli: "approve", mcp: .write(scope: .sessionsPrompt)),
         .write("interrupt", cli: "interrupt", mcp: .write(scope: .sessionsPrompt)),
+        // crow#1697: stop one task of an SDK session (a background command,
+        // Monitor or subagent), or all of them, while the session goes on.
+        // An operator verb: ending another agent's work has no MCP tool.
+        .write("stop-agent-task", cli: "stop-agent-task"),
         // crow#1631: the SDK session view's composer. The message queue crowd
         // holds for each SDK session (`crow send --queue` adds to it), and the
         // model, effort and permission mode the session runs with. Operator

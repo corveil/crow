@@ -556,6 +556,101 @@ test('an interrupt with no turn running is answered idle and reaches nothing', a
   assert.equal(fake.state.interrupts, 0);
 });
 
+/** A background command (`b1`) Claude launched in the running turn. */
+async function backgroundCommand(fake, id = 'b1', toolUseId = 'toolu_cmd') {
+  await fake.push(sdk.assistant(`m-${id}`, [sdk.toolUse(toolUseId, 'Bash', { command: 'sleep 600', run_in_background: true })]));
+  await fake.push(sdk.system('task_started', { task_id: id, tool_use_id: toolUseId, task_type: 'local_bash', description: 'Sleep', is_backgrounded: true }));
+  await fake.push(sdk.toolResult(toolUseId, 'Command running in background', { tool_use_result: { backgroundTaskId: id } }));
+}
+
+test('stop_task stops one task and answers once it ended; the turn and Claude Code go on (crow#1697)', async () => {
+  const env = setup();
+  const { runner, fake, kills } = env;
+  const c = await started(env);
+  await backgroundCommand(fake);
+  await backgroundCommand(fake, 'b2', 'toolu_cmd2');
+  runner.handleFrame(c, { type: 'stop_task', command_id: 'st-1', task_id: 'b1' });
+  await flush();
+  assert.deepEqual(fake.state.stops, ['b1']);
+  assert.equal(c.result('st-1'), undefined, 'it waits for the task to end');
+  await fake.push(sdk.system('task_updated', { task_id: 'b1', patch: { status: 'killed' } }));
+  await fake.push(sdk.system('task_notification', { task_id: 'b1', tool_use_id: 'toolu_cmd', status: 'stopped', summary: 'Sleep', output_file: '' }));
+  await flush();
+  const r = c.result('st-1');
+  assert.deepEqual({ ...r, type: undefined, command_id: undefined }, {
+    type: undefined, command_id: undefined, ok: true, task_id: 'b1', stopped: true, status: 'stopped',
+  });
+  assert.equal(ofType(c, 'task.updated').filter((e) => e.payload.task_id === 'b1').at(-1).payload.status, 'stopped');
+  // Only that task: the turn still runs on the same Claude Code, and the other task with it.
+  assert.equal(runner.state.turnState, 'running');
+  assert.deepEqual([fake.state.calls, fake.state.interrupts, kills.length], [1, 0, 0]);
+  assert.deepEqual(env.bridges[0].translator.liveTasks.map((t) => t.task_id), ['b2']);
+  // A repeat of the command id is the first answer again, and stops nothing more.
+  runner.handleFrame(c, { type: 'stop_task', command_id: 'st-1', task_id: 'b1' });
+  await flush();
+  assert.equal(c.of('result').filter((f) => f.command_id === 'st-1').length, 2);
+  assert.deepEqual(fake.state.stops, ['b1']);
+  assertContract(c);
+});
+
+test('stop_task: an unknown task, a stop that times out, and the frames it refuses (crow#1697)', async () => {
+  const env = setup();
+  const { runner, fake, clock } = env;
+  const c = await connect(runner);
+  // Before start there is nothing to stop.
+  assert.match((await command(runner, c, { type: 'stop_task', command_id: 'early', task_id: 'b1' })).error, /not been started/);
+  assert.equal((await command(runner, c, START)).ok, true);
+  assert.equal((await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' })).ok, true);
+  await fake.push(sdk.init());
+  await backgroundCommand(fake);
+  for (const [frame, error] of [
+    [{}, /task_id or all/],
+    [{ task_id: 'b1', all: true }, /task_id or all/],
+    [{ all: false }, /task_id or all/],
+    [{ task_id: 42 }, /task_id must be/],
+    [{ all: 'yes' }, /all must be/],
+  ]) {
+    const r = await command(runner, c, { type: 'stop_task', command_id: `bad-${JSON.stringify(frame)}`, ...frame });
+    assert.deepEqual([r.ok, error.test(r.error)], [false, true], JSON.stringify(frame));
+  }
+  // A task Claude Code never ran: answered without asking it.
+  const unknown = await command(runner, c, { type: 'stop_task', command_id: 'st-x', task_id: 'bzzzzzzzz' });
+  assert.deepEqual([unknown.ok, unknown.stopped, unknown.reason], [true, false, 'unknown_task']);
+  assert.deepEqual(fake.state.stops, []);
+  // Claude Code takes the stop, but the task never ends.
+  runner.handleFrame(c, { type: 'stop_task', command_id: 'st-t', task_id: 'b1' });
+  await flush();
+  assert.equal(c.result('st-t'), undefined);
+  await clock.advance(5_000);
+  const timedOut = c.result('st-t');
+  assert.deepEqual([timedOut.ok, timedOut.stopped, timedOut.reason], [true, false, 'timeout']);
+  assert.deepEqual(fake.state.stops, ['b1']);
+});
+
+test('stop_task {all: true} stops every live task, and with none answers at once (crow#1697)', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  const c = await started(env);
+  const none = await command(runner, c, { type: 'stop_task', command_id: 'all-0', all: true });
+  assert.deepEqual([none.ok, none.all, none.stopped, none.tasks], [true, true, true, []]);
+  await backgroundCommand(fake);
+  await backgroundCommand(fake, 'b2', 'toolu_cmd2');
+  runner.handleFrame(c, { type: 'stop_task', command_id: 'all-1', all: true });
+  await flush();
+  assert.deepEqual(fake.state.stops, ['b1', 'b2']);
+  await fake.push(sdk.system('task_notification', { task_id: 'b1', tool_use_id: 'toolu_cmd', status: 'stopped', summary: 'Sleep', output_file: '' }));
+  // b2 finished on its own first.
+  await fake.push(sdk.system('task_notification', { task_id: 'b2', tool_use_id: 'toolu_cmd2', status: 'completed', summary: 'Sleep', output_file: '' }));
+  await flush();
+  const r = c.result('all-1');
+  assert.deepEqual([r.ok, r.all, r.stopped], [true, true, false]);
+  assert.deepEqual(r.tasks, [
+    { task_id: 'b1', stopped: true, status: 'stopped' },
+    { task_id: 'b2', stopped: false, reason: 'not_running', status: 'completed' },
+  ]);
+  assert.equal(runner.state.turnState, 'running');
+});
+
 test('approvals keep waiting while crowd is away and are reported on reconnect', async () => {
   const env = setup();
   const { runner, fake } = env;

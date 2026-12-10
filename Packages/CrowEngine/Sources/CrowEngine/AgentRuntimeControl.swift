@@ -316,6 +316,65 @@ public struct AgentStopState: Sendable, Equatable {
     }
 }
 
+/// What stopping one of an SDK session's tasks did (crow#1697): the
+/// runner's answer for that task. The session itself goes on: no turn is
+/// interrupted, and Claude Code keeps running.
+public struct AgentTaskStopOutcome: Sendable, Equatable {
+    /// Why a stop didn't stop its task.
+    public enum Reason {
+        /// The runner never saw the task.
+        public static let unknownTask = "unknown_task"
+        /// It had already ended, or ended another way while the stop
+        /// waited: ``status`` says how.
+        public static let notRunning = "not_running"
+        /// It hadn't ended when the runner's wait (about 5 s) ran out. The
+        /// stop may still land.
+        public static let timeout = "timeout"
+        /// Claude Code can't stop this kind of task. On Claude Code 2.1.332
+        /// it stops commands, Monitors and subagents alike.
+        public static let unsupported = "unsupported"
+        /// Claude Code refused the stop: ``error`` says why.
+        public static let failed = "failed"
+    }
+
+    public var taskID: String
+    /// The task ended as `stopped`.
+    public var stopped: Bool
+    /// How the task ended: `stopped`, or with ``Reason/notRunning`` the
+    /// status it ended with. Nil when it hasn't ended.
+    public var status: String?
+    /// Why it wasn't stopped, nil when it was: one of ``Reason``.
+    public var reason: String?
+    /// Claude Code's own words, with ``Reason/failed`` or ``Reason/unsupported``.
+    public var error: String?
+
+    public init(taskID: String, stopped: Bool, status: String? = nil, reason: String? = nil, error: String? = nil) {
+        self.taskID = taskID
+        self.stopped = stopped
+        self.status = status
+        self.reason = reason
+        self.error = error
+    }
+
+    /// One answer of the runner's `stop_task`.
+    public init?(json: JSONValue) {
+        guard let o = json.objectValue, let taskID = o["task_id"]?.stringValue else { return nil }
+        self.taskID = taskID
+        stopped = o["stopped"]?.boolValue ?? false
+        status = o["status"]?.stringValue
+        reason = o["reason"]?.stringValue
+        error = o["error"]?.stringValue
+    }
+
+    public var json: [String: JSONValue] {
+        var o: [String: JSONValue] = ["task_id": .string(taskID), "stopped": .bool(stopped)]
+        if let status { o["status"] = .string(status) }
+        if let reason { o["reason"] = .string(reason) }
+        if let error { o["error"] = .string(error) }
+        return o
+    }
+}
+
 /// How full the context window is, from the runner's latest `usage.updated`
 /// (crow#1631): the main conversation's last model call. Subagents' calls
 /// don't count.
@@ -523,6 +582,13 @@ public protocol AgentRuntimeControl: AnyObject, Sendable {
     func interrupt(session: UUID, commandID: String) async throws
     /// Kill the agent's process group now. The runner stays for the next message.
     func forceStop(session: UUID, commandID: String) async throws
+    /// Stop one of the session's tasks (a background command, Monitor,
+    /// subagent or workflow) by its task id, or with nil every live task
+    /// that isn't housekeeping (crow#1697). The session goes on: no turn is
+    /// interrupted, and Claude Code is never restarted for it. Answers once
+    /// each task has ended or the runner's wait (about 5 s) ran out, one
+    /// outcome per task.
+    func stopTask(session: UUID, taskID: String?, commandID: String) async throws -> [AgentTaskStopOutcome]
     /// Change the permission mode, model or effort, live and for later starts.
     /// The live query gets it now when no turn runs, else when the turn ends.
     @discardableResult
@@ -565,4 +631,9 @@ extension AgentRuntimeControl {
 
     /// No other session's catalog to show.
     public func latestCatalog() -> AgentRuntimeCatalog? { nil }
+
+    /// A runtime that can't stop a task.
+    public func stopTask(session: UUID, taskID: String?, commandID: String) async throws -> [AgentTaskStopOutcome] {
+        throw AgentRuntimeError.refused("This SDK runtime can't stop a task.")
+    }
 }

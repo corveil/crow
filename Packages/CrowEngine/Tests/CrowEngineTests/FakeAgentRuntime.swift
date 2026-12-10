@@ -48,6 +48,9 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     private var _stopError: Error?
     private var _attachOnStart = false
     private var _notRunningSends = 0
+    private var _taskStops: [TaskStop] = []
+    private var _taskStopOutcomes: [AgentTaskStopOutcome]?
+    private var _taskStopError: Error?
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -77,6 +80,28 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     var options: [AgentRuntimeOptionsChange] { locked { _options } }
     /// Every `stop` and its reason, in order (crow#1634).
     var stops: [(session: UUID, reason: String)] { locked { _stops } }
+
+    /// One `stopTask` (crow#1697): nil `taskID` stops them all.
+    struct TaskStop: Equatable {
+        var session: UUID
+        var taskID: String?
+        var commandID: String
+    }
+
+    /// Every `stopTask`, in order.
+    var taskStops: [TaskStop] { locked { _taskStops } }
+
+    /// What `stopTask` answers; nil: the named task stopped, or none for all.
+    var taskStopOutcomes: [AgentTaskStopOutcome]? {
+        get { locked { _taskStopOutcomes } }
+        set { locked { _taskStopOutcomes = newValue } }
+    }
+
+    /// Every `stopTask` throws this while set, after it is recorded.
+    var taskStopError: Error? {
+        get { locked { _taskStopError } }
+        set { locked { _taskStopError = newValue } }
+    }
 
     /// Every `start` throws this while set.
     var startError: Error? {
@@ -257,6 +282,16 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
         }
     }
 
+    func stopTask(session: UUID, taskID: String?, commandID: String) async throws -> [AgentTaskStopOutcome] {
+        let (outcomes, error) = locked { () -> ([AgentTaskStopOutcome]?, Error?) in
+            _taskStops.append(TaskStop(session: session, taskID: taskID, commandID: commandID))
+            return (_taskStopOutcomes, _taskStopError)
+        }
+        if let error { throw error }
+        if let outcomes { return outcomes }
+        return taskID.map { [AgentTaskStopOutcome(taskID: $0, stopped: true, status: "stopped")] } ?? []
+    }
+
     @discardableResult
     func setOptions(session: UUID, options: AgentRuntimeOptionsChange, commandID: String) async throws
         -> AgentOptionsReceipt
@@ -309,13 +344,23 @@ extension FakeAgentRuntime {
 final class FakeRequestSource: AgentRuntimeRequestSource, @unchecked Sendable {
     private let lock = NSLock()
     private var requests: [UUID: [AgentRuntimeRequest]] = [:]
+    private var taskList: [UUID: [AgentRuntimeTask]] = [:]
 
     func set(_ session: UUID, _ list: [AgentRuntimeRequest]) {
         lock.withLock { requests[session] = list }
     }
 
+    /// The session's tasks, live and ended (crow#1697).
+    func setTasks(_ session: UUID, _ list: [AgentRuntimeTask]) {
+        lock.withLock { taskList[session] = list }
+    }
+
     func pendingRequests(session: UUID) async throws -> [AgentRuntimeRequest] {
         lock.withLock { requests[session] ?? [] }
+    }
+
+    func tasks(session: UUID, includeEnded: Bool) async throws -> [AgentRuntimeTask] {
+        lock.withLock { (taskList[session] ?? []).filter { includeEnded || $0.status.isLive } }
     }
 }
 
