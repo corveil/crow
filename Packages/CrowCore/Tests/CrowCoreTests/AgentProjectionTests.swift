@@ -447,7 +447,7 @@ import Testing
             Self.event(Self.request("r", kind: .command, createdAt: "x", turn: "turn:r")),
             Self.event(.taskUpdated(Self.task("k1", startedAt: "2026-12-08T20:00:00.000Z"))),
         ], status: status, latestTurnID: "turn:latest")
-        #expect(rows.itemIDs == ["item:user", "item:d"])
+        #expect(rows.itemIDs == ["item:user", "item:d", "item:claude:toolu_k1"])
         #expect(rows.turnIDs == ["turn:active", "turn:latest", "turn:t", "turn:d", "turn:r"])
         #expect(rows.requestIDs == ["r"])
         #expect(rows.taskIDs == ["k1"])
@@ -484,6 +484,15 @@ import Testing
         // The turns Claude started to read a notification say so; the operator's says nothing.
         let causes = state.turns.values.sorted { $0.ordinal < $1.ordinal }.map { $0.cause?.taskID }
         #expect(causes == [nil, "a7d6c3dd1a28e6929", "bnteuyrlu"])
+        // The result's word, on turn.completed, wins over the guess made when the turn started.
+        var confirmed = AgentProjectionState(sessionID: Self.session)
+        AgentProjection.apply([
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:w", status: .running))),
+            Self.event(.turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:w", status: .completed, usage: AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1),
+                durationMs: 1, cause: AgentRuntimeTurnCause(kind: .taskNotification)))),
+        ], to: &confirmed)
+        #expect(confirmed.turns["turn:w"]?.cause == AgentRuntimeTurnCause(kind: .taskNotification))
 
         // Midway, after the launching turn closed: three running, one ambient, none in a turn.
         let midway = try Self.replay("background-tasks", first: 16)
@@ -514,7 +523,18 @@ import Testing
         #expect(state.tasks["b"]?.updatedSessionSeq == state.highWater)
         #expect(state.liveTasks.map(\.taskID) == ["w", "a"])
 
-        // The runner died: what it ran died with it.
+        // The calls that launched them: a's and w's run on past their turn, b's took its end.
+        func call(_ id: String, _ status: AgentItemStatus, completedAt: String? = nil) -> AgentRuntimeEvent {
+            Self.event(.itemUpserted(AgentRuntimeItem(
+                itemID: "item:claude:toolu_\(id)", turnID: "turn:t1", kind: .toolCall, status: status,
+                startedAt: "2026-12-08T20:00:00.000Z", completedAt: completedAt, toolName: "Bash", toolKind: .command)))
+        }
+        AgentProjection.apply([
+            call("a", .running), call("w", .running), call("b", .completed, completedAt: "2026-12-08T20:00:09.000Z"),
+        ], to: &state)
+        state.changes = AgentProjectionChanges()
+
+        // The runner died: what it ran died with it, and so did the calls still waiting on it.
         AgentProjection.apply(Self.event(
             .sessionEnded(AgentRuntimeSessionEnded(reason: .crashed, exitCode: 1)), at: "2026-12-08T20:01:00.000Z"), to: &state)
         #expect(state.liveTasks.isEmpty)
@@ -522,6 +542,14 @@ import Testing
         #expect(state.tasks["a"]?.task.endedAt == "2026-12-08T20:01:00.000Z")
         #expect(state.tasks["b"]?.task.status == .completed)
         #expect(state.tasks["b"]?.task.endedAt == "2026-12-08T20:00:09.000Z")
+        for id in ["a", "w"] {
+            let item = state.items["item:claude:toolu_\(id)"]?.item
+            #expect(item?.status == .interrupted, "\(id)")
+            #expect(item?.completedAt == "2026-12-08T20:01:00.000Z", "\(id)")
+        }
+        #expect(state.items["item:claude:toolu_b"]?.item.status == .completed)
+        #expect(state.items["item:claude:toolu_b"]?.item.completedAt == "2026-12-08T20:00:09.000Z")
+        #expect(state.changes.itemIDs == ["item:claude:toolu_a", "item:claude:toolu_w"])
     }
 
     @Test func aTaskDecodesUnknownKindsAndStatusesAndOmitsWhatItLacks() throws {

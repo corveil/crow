@@ -651,6 +651,23 @@ import Testing
         let all = try await store.tasks(session: Self.session, includeEnded: true)
         #expect(all.map(\.status) == [.interrupted, .interrupted, .completed, .interrupted])
         #expect(all.first?.endedAt == "2026-12-08T19:25:00.000Z")
+        // So do the calls that launched them, though that batch named none of them.
+        let calls = try await Self.rawRows(store, """
+            SELECT item_id, status FROM agent_items WHERE item_id IN
+                ('item:claude:toolu_01BgParity1', 'item:claude:toolu_01BgMonitor1', 'item:claude:toolu_01BgSurvey1')
+            ORDER BY item_id
+            """)
+        #expect(calls == [
+            ["item:claude:toolu_01BgMonitor1", "interrupted"],
+            ["item:claude:toolu_01BgParity1", "interrupted"],
+            ["item:claude:toolu_01BgSurvey1", "completed"],
+        ])
+        // As the reducer has it with every event in memory.
+        var expected = AgentProjectionState(sessionID: Self.session)
+        AgentProjection.apply(Array(inputs[..<20]).map(\.event) + [ended.event], to: &expected)
+        let snapshot = try await store.snapshot(session: Self.session, itemLimit: 1_000)
+        #expect(snapshot.items == expected.orderedItems)
+        #expect(snapshot.status == expected.status)
     }
 
     /// Reads the store's own connection for a raw query, values as text.

@@ -807,6 +807,16 @@ public actor AgentEventStore {
         for task in try readTasks(db, session, liveOnly: true) {
             state.tasks[task.task.taskID] = task
         }
+        // A live task's launching call ends with it when the runner's
+        // session.ended comes, in whatever batch that is.
+        for itemID in Set(state.tasks.values.filter { $0.task.status.isLive }.compactMap(\.task.itemID))
+        where state.items[itemID] == nil {
+            if let item = try db.first(
+                "SELECT \(Self.itemColumns) FROM agent_items WHERE session_id = ? AND item_id = ?",
+                [.text(key), .text(itemID)], decodeItem) {
+                state.items[itemID] = item
+            }
+        }
         return state
     }
 

@@ -170,10 +170,11 @@ public struct AgentProjectionChanges: Sendable, Equatable {
 ///
 /// A store needn't hold a session's every row in memory. The reducer reads
 /// only the status row and counters, the rows the events name, the active
-/// and latest turns, every pending request and every live task of the
-/// session, and the open items of the active turn. Before applying events a
-/// store loads the status row and counters, then every pending request and
-/// every live task, then what
+/// and latest turns, every pending request, every live task of the session
+/// and the tool call that launched it, and the open items of the active
+/// turn. Before applying events a store loads the status row and counters,
+/// then every pending request and every live task with its launching item,
+/// then what
 /// `AgentProjection.rowsToLoad(for:status:latestTurnID:)` names. Because the
 /// reducer reads nothing else, its result doesn't depend on how the events
 /// were batched. A row missing from the state is treated as new, so leaving
@@ -329,6 +330,8 @@ public enum AgentProjection {
                 if let turnID = update.turnID { rows.turnIDs.insert(turnID) }
             case .taskUpdated(let task):
                 rows.taskIDs.insert(task.taskID)
+                // A runner's end in the same batch ends its launching call.
+                if let item = task.itemID { rows.itemIDs.insert(item) }
             case .sessionStarted, .sessionEnded, .notice, .unknown:
                 break
             }
@@ -443,6 +446,9 @@ public enum AgentProjection {
         turn.durationMs = completed.durationMs
         turn.costUSD = completed.costUSD
         turn.imported = completed.imported ?? turn.imported
+        // The result's word on why the turn began outranks the guess made
+        // when it started.
+        turn.cause = completed.cause ?? turn.cause
         turn.updatedSessionSeq = seq
         state.turns[completed.turnID] = turn
         state.changes.turnIDs.insert(completed.turnID)
@@ -504,6 +510,16 @@ public enum AgentProjection {
             row.updatedSessionSeq = seq
             state.tasks[id] = row
             state.changes.taskIDs.insert(id)
+            // The call that launched it (a background command or Monitor, a
+            // background subagent) ran until the task ended: it ends with it,
+            // as the sidecar's own settleTaskItem does when it sees the end.
+            if let itemID = row.task.itemID, var item = state.items[itemID], isOpen(item.item.status) {
+                item.item.status = .interrupted
+                item.item.completedAt = item.item.completedAt ?? at
+                item.updatedSessionSeq = seq
+                state.items[itemID] = item
+                state.changes.itemIDs.insert(itemID)
+            }
         }
     }
 

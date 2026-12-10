@@ -592,22 +592,23 @@ const level = (...entries) => sdk.system('background_tasks_changed', {
 const notify = (taskId, status, extra = {}) => sdk.system('task_notification', { task_id: taskId, status, output_file: '', ...extra });
 
 /** A Bash call run in the background, in the order Claude Code sends it: the set, task_started, the launch result. */
-async function launchCommand(runner, { toolUseId = 'toolu_bg', taskId = 'b1', command = 'make parity', description = 'Run the parity gates' } = {}) {
+async function launchCommand(runner, { toolUseId = 'toolu_bg', taskId = 'b1', command = 'make parity', description = 'Run the parity gates', runId } = {}) {
   const input = { command, run_in_background: true, ...(description ? { description } : {}) };
   const said = description || command;
+  const run = runId ? { run_id: runId } : {};
   await runner.fake.push(sdk.assistant(`m_${toolUseId}`, [sdk.toolUse(toolUseId, 'Bash', input)]));
-  await runner.fake.push(level([taskId, said]));
-  await runner.fake.push(sdk.system('task_started', { task_id: taskId, tool_use_id: toolUseId, task_type: 'local_bash', description: said, is_backgrounded: true }));
+  await runner.fake.push(level([taskId, said, 'local_bash', run]));
+  await runner.fake.push(sdk.system('task_started', { task_id: taskId, tool_use_id: toolUseId, task_type: 'local_bash', description: said, is_backgrounded: true, ...run }));
   await runner.fake.push(sdk.toolResult(toolUseId, `Command running in background with ID: ${taskId}.`,
     { tool_use_result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: taskId } }));
 }
 
-/** A turn Claude starts on its own: no user frame, the stream just starts. */
-async function selfStartedTurn(runner, id) {
+/** A turn Claude starts on its own: no user frame, the stream just starts. `result` adds to its result (an `origin`). */
+async function selfStartedTurn(runner, id, result = {}) {
   await runner.fake.push(sdk.init());
   await runner.fake.push(sdk.start(id));
   await runner.fake.push(sdk.assistant(id, [{ type: 'text', text: 'Read it.' }]));
-  await runner.fake.push(sdk.result());
+  await runner.fake.push(sdk.result(result));
   return payloads(runner.events, 'turn.started').at(-1);
 }
 
@@ -676,6 +677,67 @@ test('a command with no description of its own is named by its program in its ta
   await runner.fake.push(sdk.system('task_started', { task_id: 'b2', tool_use_id: 'toolu_long', task_type: 'local_bash', description: clipped, is_backgrounded: true }));
   assert.equal(latestTask(runner, 'b2').description, 'pytest');
   for (const p of payloads(runner.events, 'task.updated')) assert.doesNotMatch(JSON.stringify(p), /abc123|slow suite|test_module/);
+  assertValid(runner.events);
+});
+
+test('a command task whose call is not known yet goes by a neutral label, never by its command line', async () => {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  await startTurn(runner);
+  const command = 'curl -H "X-Trace: 1" https://example.test/hook --data payload=1';
+  // The set announces it, and task_started comes after the hold.
+  await runner.fake.push(sdk.assistant('m1', [sdk.toolUse('toolu_curl', 'Bash', { command, run_in_background: true })]));
+  await runner.fake.push(level(['c1', command]));
+  clock.advance(COALESCE_MS + 10);
+  await settle();
+  assert.equal(latestTask(runner, 'c1').description, 'a command');
+  await runner.fake.push(sdk.system('task_started', { task_id: 'c1', tool_use_id: 'toolu_curl', task_type: 'local_bash', description: command, is_backgrounded: true }));
+  assert.equal(latestTask(runner, 'c1').description, 'curl');
+  // A subagent's own call waits with its frames for the subagent's task_started; the call's task starts first.
+  await runner.fake.push(sdk.assistant('m2', [sdk.toolUse('toolu_A', 'Agent', { description: 'Post the hook', prompt: 'p' })]));
+  await runner.fake.push(sdk.assistant('c2', [sdk.toolUse('toolu_child', 'Bash', { command, run_in_background: true })], 'toolu_A'));
+  await runner.fake.push(sdk.system('task_started', { task_id: 'c2', tool_use_id: 'toolu_child', task_type: 'local_bash', description: command, is_backgrounded: true, parent_task_id: 'k1' }));
+  assert.equal(latestTask(runner, 'c2').description, 'a command');
+  await runner.fake.push(sdk.system('task_started', { task_id: 'k1', tool_use_id: 'toolu_A', task_type: 'local_agent', description: 'Post the hook' }));
+  assert.deepEqual([latestTask(runner, 'c2').description, latestTask(runner, 'c2').parent_task_id], ['curl', 'k1']);
+  // A call never seen: its summary says what its description says.
+  await runner.fake.push(sdk.system('task_started', { task_id: 'c3', tool_use_id: 'toolu_unseen', task_type: 'local_bash', description: command, is_backgrounded: true }));
+  await runner.fake.push(notify('c3', 'completed', { tool_use_id: 'toolu_unseen', summary: `Background command "${command}" completed (exit code 0)` }));
+  assert.deepEqual([latestTask(runner, 'c3').description, latestTask(runner, 'c3').summary],
+    ['a command', 'Background command "a command" completed (exit code 0)']);
+  for (const p of payloads(runner.events, 'task.updated')) assert.doesNotMatch(JSON.stringify(p), /example\.test|--data|X-Trace/);
+  assertValid(runner.events);
+});
+
+test('a self-started turn\'s result says what began it, and turn.completed carries that cause', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await launchCommand(runner, { runId: 'r-b1' });
+  // Its notification comes while the turn is still open: no wake is inferred.
+  await runner.fake.push(notify('b1', 'completed', { run_id: 'r-b1', tool_use_id: 'toolu_bg', summary: 'done' }));
+  await runner.fake.push(sdk.result());
+  const origin = { kind: 'task-notification', producer: 'session-task' };
+  const lastCompleted = () => payloads(runner.events, 'turn.completed').at(-1);
+  assert.equal((await selfStartedTurn(runner, 'w1', { origin: { ...origin, runId: 'r-b1' } })).cause, undefined);
+  assert.deepEqual(lastCompleted().cause, { kind: 'task_notification', task_id: 'b1' });
+  // A Monitor's event wakes Claude with no task ending: only the result says so.
+  assert.equal((await selfStartedTurn(runner, 'w2', { origin })).cause, undefined);
+  assert.deepEqual(lastCompleted().cause, { kind: 'task_notification' });
+  // With no run id, the result confirms the inferred task.
+  await startTurn(runner, { id: uuid(2) });
+  await launchCommand(runner, { toolUseId: 'toolu_bg2', taskId: 'b2' });
+  await runner.fake.push(sdk.result());
+  await runner.fake.push(notify('b2', 'completed', { tool_use_id: 'toolu_bg2', summary: 'done' }));
+  assert.deepEqual((await selfStartedTurn(runner, 'w3', { origin })).cause, { kind: 'task_notification', task_id: 'b2' });
+  assert.deepEqual(lastCompleted().cause, { kind: 'task_notification', task_id: 'b2' });
+  // A scheduled prompt or a peer's message is no task's wake; an operator's turn has no cause.
+  await selfStartedTurn(runner, 'w4', { origin: { ...origin, subkind: 'scheduled-trigger' } });
+  assert.equal(lastCompleted().cause, undefined);
+  await selfStartedTurn(runner, 'w5', { origin: { kind: 'peer', from: 'other' } });
+  assert.equal(lastCompleted().cause, undefined);
+  await startTurn(runner, { id: uuid(3) });
+  await runner.fake.push(sdk.result({ origin }));
+  assert.equal(lastCompleted().cause, undefined);
   assertValid(runner.events);
 });
 

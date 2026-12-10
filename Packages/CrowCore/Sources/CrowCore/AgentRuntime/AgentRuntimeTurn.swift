@@ -104,10 +104,15 @@ public struct AgentRuntimeTurnCompleted: Sendable, Equatable, Codable {
     /// `true` for an earlier turn read back from the transcript (CROW-1686),
     /// as on its `turn.started`. Absent otherwise.
     public var imported: Bool?
+    /// Why the agent began a turn of its own, as the harness's result says
+    /// (crow#1695): it confirms, or supplies, the `cause` `turn.started`
+    /// could only infer. Set only on a turn with no `user_item_id`.
+    public var cause: AgentRuntimeTurnCause?
 
     public init(
         turnID: String, status: AgentRunStatus, failure: AgentRuntimeFailure? = nil,
-        usage: AgentRuntimeTurnUsage, durationMs: Int, costUSD: Double? = nil, imported: Bool? = nil
+        usage: AgentRuntimeTurnUsage, durationMs: Int, costUSD: Double? = nil, imported: Bool? = nil,
+        cause: AgentRuntimeTurnCause? = nil
     ) {
         self.turnID = turnID
         self.status = status
@@ -116,6 +121,7 @@ public struct AgentRuntimeTurnCompleted: Sendable, Equatable, Codable {
         self.durationMs = durationMs
         self.costUSD = costUSD
         self.imported = imported
+        self.cause = cause
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -126,6 +132,7 @@ public struct AgentRuntimeTurnCompleted: Sendable, Equatable, Codable {
         case durationMs = "duration_ms"
         case costUSD = "cost_usd"
         case imported
+        case cause
     }
 }
 

@@ -851,6 +851,7 @@ export function createRuntimeTranslator(deps) {
       blocked: false, blockedResetAt: null, steers: new Set(),
     };
     if (userItemId) turn.items.add(userItemId);
+    else if (cause) turn.cause = cause;
     // Whatever turn opens, a task's end can wake no later one.
     pendingWake = null;
     rootUsage.seen = false;
@@ -862,10 +863,32 @@ export function createRuntimeTranslator(deps) {
     return turn;
   }
 
-  /** Why Claude starts a turn of its own: a task that just ended while no turn was open woke it. */
+  /**
+   * Why Claude starts a turn of its own: a task that just ended while no turn
+   * was open woke it. Inferred: no frame before a wake turn says so.
+   */
   function wakeCause() {
     if (!pendingWake || clock.now() - pendingWake.at > WAKE_WINDOW_MS) return undefined;
     return { kind: 'task_notification', task_id: pendingWake.taskId };
+  }
+
+  /**
+   * What a self-started turn's result says began it. A background task's
+   * notification (a task's end, or a Monitor's event) is `origin.kind`
+   * `task-notification` with no `subkind` (a subkind is a scheduled prompt,
+   * a peer's message, an outside event); its `runId` names the task's run
+   * when Claude Code knows it. Confirms, or supplies, what `wakeCause`
+   * inferred when the turn began.
+   */
+  function resultCause(origin, t) {
+    if (!isRecord(origin) || origin.kind !== 'task-notification' || origin.subkind !== undefined) return undefined;
+    let taskId;
+    if (typeof origin.runId === 'string' && origin.runId) {
+      for (const task of runTasks.values()) if (task.runId === origin.runId) taskId = task.id;
+    } else if (t.cause) {
+      taskId = t.cause.task_id;
+    }
+    return taskId ? { kind: 'task_notification', task_id: taskId } : { kind: 'task_notification' };
   }
 
   /** Make sure a frame of the main thread has a turn to land in. */
@@ -1042,6 +1065,7 @@ export function createRuntimeTranslator(deps) {
     const payload = { turn_id: t.id, status, usage, duration_ms: 0 };
     if (failure) payload.failure = failure;
     if (imported) payload.imported = true;
+    if (t.resultCause) payload.cause = t.resultCause;
     const durations = t.results.map((r) => r.duration_ms).filter((d) => typeof d === 'number' && d >= 0);
     payload.duration_ms = Math.round(durations.length ? durations.reduce((a, b) => a + b, 0) : clock.now() - t.startedMs);
     // A turn with a result of unknown cost reports none, not part of it.
@@ -1279,6 +1303,8 @@ export function createRuntimeTranslator(deps) {
         status, started_at: nowIso(), tool_name: block.name, tool_kind: toolKind(block.name),
       }, { rawInput: block.input });
     }
+    const created = !rec.meta.seenCall;
+    rec.meta.seenCall = true;
     rec.meta.rawInput = block.input;
     if (TASK_TOOLS.has(block.name)) {
       rec.meta.task = true;
@@ -1287,6 +1313,7 @@ export function createRuntimeTranslator(deps) {
       if (block.input && block.input.run_in_background === true) rec.meta.background = true;
     }
     put(rec, changes);
+    if (created) linkLateCall(block.id);
     return rec;
   }
 
@@ -1580,24 +1607,43 @@ export function createRuntimeTranslator(deps) {
     return t;
   }
 
-  /** What the task does, never a full command line: a command with no description of its own is named by its program. */
+  /** A task that runs a command line (a background Bash, or a Monitor of one): Claude Code may describe it by that command. */
+  function commandTask(t) {
+    if (t.taskType === 'local_bash') return true;
+    return t.taskType === undefined && (t.toolName === 'Monitor' || toolKind(t.toolName) === 'command');
+  }
+
+  /** What a command task goes by when its program can't be told. */
+  function neutralTaskLabel(t) {
+    return taskKind(t.taskType, t.toolName) === 'monitor' ? 'a watch' : 'a command';
+  }
+
+  /**
+   * What the task does, never a full command line: a command with no
+   * description of its own is named by its program. Until the call that
+   * launched a command task is seen, its description may be the command line
+   * itself (the set announces it first; a subagent's frames may still wait),
+   * so it goes by a neutral label until then.
+   */
   function taskDescription(t) {
-    const kind = taskKind(t.taskType, t.toolName);
-    if ((kind === 'shell' || kind === 'monitor') && isCommandLine(t.description, t.command)) {
-      return commandProgram(t.command) || (kind === 'monitor' ? 'a watch' : 'a command');
+    if (commandTask(t)) {
+      if (typeof t.command !== 'string') return neutralTaskLabel(t);
+      if (isCommandLine(t.description, t.command)) return commandProgram(t.command) || neutralTaskLabel(t);
     }
     return oneLine(t.description, 1000);
   }
 
-  /** How the task ended, in Claude Code's words, with a command line its description stood in for named by its program. */
+  /** How the task ended, in Claude Code's words, with a command line its description stood in for named as the description is. */
   function taskSummary(t) {
     if (typeof t.summary !== 'string' || !t.summary) return undefined;
     let s = t.summary;
-    const kind = taskKind(t.taskType, t.toolName);
-    if ((kind === 'shell' || kind === 'monitor') && isCommandLine(t.description, t.command)) {
-      const program = taskDescription(t);
-      for (const whole of [t.description, t.command]) {
-        for (const form of new Set([whole, String(whole || '').trim()])) if (form) s = s.split(form).join(program);
+    if (commandTask(t)) {
+      const known = typeof t.command === 'string';
+      if (!known || isCommandLine(t.description, t.command)) {
+        const label = taskDescription(t);
+        for (const whole of known ? [t.description, t.command] : [t.description]) {
+          for (const form of new Set([whole, String(whole || '').trim()])) if (form) s = s.split(form).join(label);
+        }
       }
     }
     return utf8Prefix(redactSecrets(s), MAX_TASK_SUMMARY_BYTES);
@@ -1650,6 +1696,15 @@ export function createRuntimeTranslator(deps) {
     rec.meta.runTaskId = t.id;
     // Its launch result came first and completed it: the task runs on.
     if (rec.snap.status === 'completed') put(rec, { status: 'running', completed_at: undefined });
+  }
+
+  /** A task that started before its call was seen (the call's frames waited for its subagent): link it now. */
+  function linkLateCall(toolUseId) {
+    for (const t of runTasks.values()) {
+      if (t.toolUseId !== toolUseId || t.toolName !== undefined) continue;
+      linkTaskItem(t);
+      emitTask(t);
+    }
   }
 
   /** A command's or Monitor's launch result names the task it left running. */
@@ -1981,6 +2036,7 @@ export function createRuntimeTranslator(deps) {
     stalledTurn = null;
     if (!turn) return;
     turn.results.push({ usage: msg.usage, duration_ms: msg.duration_ms, _cost: cost });
+    if (!turn.userItemId && !turn.resultCause) turn.resultCause = resultCause(msg.origin, turn);
     const outcome = classifyResult(msg, turn);
     // A steer Claude hasn't taken in runs next, as part of this turn.
     if (outcome.status === 'completed' && turn.steers.size && hasEchoFields(msg)) { turn.held = outcome; return; }

@@ -164,7 +164,7 @@ extension AgentRuntimeContractTests {
             ("task_usage", try Self.encoded(AgentRuntimeTaskUsage(totalTokens: 10, toolUses: 1, durationMs: 5))),
             ("turn_completed", try Self.encoded(AgentRuntimeTurnCompleted(
                 turnID: turn, status: .failed, failure: failure, usage: usage, durationMs: 5, costUSD: 0.01,
-                imported: true
+                imported: true, cause: AgentRuntimeTurnCause(kind: .taskNotification)
             ))),
             ("turn_usage", try Self.encoded(usage)),
             ("failure", try Self.encoded(failure)),

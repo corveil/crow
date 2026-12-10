@@ -272,6 +272,10 @@
         "imported": {
           "description": "An earlier turn read back from the transcript (crow#1686).",
           "const": true
+        },
+        "cause": {
+          "description": "Why the agent began this turn of its own, as the harness's result says: it confirms, or supplies, the cause turn.started could only infer (crow#1695).",
+          "$ref": "#/$defs/turn_cause"
         }
       }
     },
