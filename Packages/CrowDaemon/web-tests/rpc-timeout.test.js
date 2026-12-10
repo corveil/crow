@@ -137,7 +137,7 @@ const deliver = (msg) => cur().deliver(msg);
   check('todo-ticket 90s', T.rpcTimeoutFor('todo-ticket') === 90000);
   check('set-runtime 90s', T.rpcTimeoutFor('set-runtime') === 90000);
   // crow#1685: a send may start a stopped SDK runner first.
-  check('send 60s', T.rpcTimeoutFor('send') === 60000);
+  check('send 90s', T.rpcTimeoutFor('send') === 90000);
 
   console.log('\nTimeout rejects tagged and RETAINS the pending entry:');
   await reset();

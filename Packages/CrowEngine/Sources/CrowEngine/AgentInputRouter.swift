@@ -433,6 +433,20 @@ public final class AgentInputRouter {
         state == .stopped || state == .stopping
     }
 
+    /// Bring back an SDK session's stopped runner for a message the operator
+    /// is about to send another way: `crow send --queue`, which `crowd`'s
+    /// queue sends only to an attached runner (crow#1685). Nothing happens
+    /// when a runner runs, starts or reconnects, or for a terminal session.
+    /// Refuses an archived session, as ``deliver`` does.
+    public func startRunnerForOperator(sessionID: UUID) async throws {
+        guard let runtime, let session = session(sessionID), session.agentRuntime == .sdk else { return }
+        if session.status == .archived {
+            throw AgentInputError.sessionArchived(name: session.name, id: sessionID)
+        }
+        guard Self.restartable(runnerInfo(sessionID).state) else { return }
+        _ = try await startStoppedRunner(session, runtime: runtime)
+    }
+
     /// Start the session's runner for the operator's message (crow#1685). It
     /// resumes the session's conversation by id, and the session keeps its
     /// status: a completed session stays completed, as a terminal session

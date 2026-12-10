@@ -526,6 +526,35 @@ struct ManagerSDKRuntimeTests {
         #expect(f.runtime.sent.map(\.text) == ["Talk about todo 3"])
     }
 
+    /// crow#1685: only the operator's own message (`crow send`, the SDK
+    /// view) brings a completed session's agent back. Crow's lines to a
+    /// Manager don't, as before completed SDK sessions could start.
+    @Test func aCompletedManagersStoppedRunnerIsntStartedForCrowsLines() async throws {
+        let f = fixture()
+        defer { cleanUp(f) }
+        let id = f.service.createManagerSession(name: "done", cwd: f.devRoot, agentKind: .claudeCode)
+        _ = await f.service.awaitManagerLaunch(sessionID: id)
+        if let i = f.appState.sessions.firstIndex(where: { $0.id == id }) { f.appState.sessions[i].status = .completed }
+        f.runtime.detach(id, state: .stopped)
+
+        for origin in [AgentInputOrigin.scratch, .autoDispatch, .workOnIssue] {
+            do {
+                _ = try await f.service.deliverToSDKManager(sessionID: id, text: "Talk about todo 3", origin: origin)
+                Issue.record("expected a refusal for \(origin)")
+            } catch {
+                #expect(error.localizedDescription.contains("is completed"))
+                #expect(error.localizedDescription.contains("crow send"))
+            }
+        }
+        #expect(f.runtime.starts == [id], "only its first launch")
+        #expect(f.runtime.sent.isEmpty)
+
+        // Its runner still up: the line goes to it.
+        f.runtime.attach(id)
+        _ = try await f.service.deliverToSDKManager(sessionID: id, text: "Talk about todo 3", origin: .scratch)
+        #expect(f.runtime.sent.map(\.text) == ["Talk about todo 3"])
+    }
+
     @Test func anOpenApprovalRefusesTheInputInsteadOfAnsweringIt() async throws {
         let f = fixture()
         defer { cleanUp(f) }

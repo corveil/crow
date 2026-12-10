@@ -35,10 +35,14 @@ public enum AgentWait {
         /// An SDK session's `agent_runner.turn_state`: `running` while a turn
         /// runs (crow#1618).
         public var turnState: String?
+        /// An SDK session's `agent_runner.state`: `stopped` when no runner
+        /// serves it (crow#1685).
+        public var runnerState: String?
 
         public init(
             agentState: String?, lastPromptAt: String? = nil, agentTerminalID: String? = nil,
-            context: [String: JSONValue]? = nil, agentRuntime: String? = nil, turnState: String? = nil
+            context: [String: JSONValue]? = nil, agentRuntime: String? = nil, turnState: String? = nil,
+            runnerState: String? = nil
         ) {
             self.agentState = agentState
             self.lastPromptAt = lastPromptAt
@@ -46,6 +50,7 @@ public enum AgentWait {
             self.context = context
             self.agentRuntime = agentRuntime
             self.turnState = turnState
+            self.runnerState = runnerState
         }
 
         public init(_ result: [String: JSONValue]) {
@@ -55,6 +60,7 @@ public enum AgentWait {
             context = result["context"]?.objectValue
             agentRuntime = result["agent_runtime"]?.stringValue
             turnState = runner?["turn_state"]?.stringValue
+            runnerState = runner?["state"]?.stringValue
             agentState = result["agent_state"]?.stringValue
                 ?? (agentRuntime == "sdk" ? Self.runnerState(runner) : nil)
         }
@@ -83,6 +89,12 @@ public enum AgentWait {
 
         /// The session's agent runs on the SDK runtime.
         public var isSDK: Bool { agentRuntime == "sdk" }
+
+        /// An SDK session whose runner has stopped, or is stopping (a
+        /// completed session left idle): `crow send` to its agent starts a
+        /// new runner on the same conversation before the message goes
+        /// (crow#1685), so there is no agent to wait for first.
+        public var startsOnSend: Bool { isSDK && (runnerState == "stopped" || runnerState == "stopping") }
 
         /// An SDK session's agent is still in a turn: its runner says a turn
         /// runs, or its state reads working.

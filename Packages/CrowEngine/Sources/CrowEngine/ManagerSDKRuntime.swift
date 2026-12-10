@@ -516,6 +516,15 @@ extension SessionService {
         if let launch = manager.sdkLaunches[sessionID] {
             _ = await launch.value
         } else if runtime.runnerInfo(session: sessionID).state == .stopped {
+            // A completed Manager's runner isn't started for these lines
+            // (work-on-issue, auto-dispatch, Scratch): only the operator's
+            // own message brings a completed session's agent back
+            // (crow#1685). An archived one is refused on delivery.
+            if session.status == .completed {
+                throw AgentInputError.noRoute(
+                    "\(session.name) is completed and its SDK runner has stopped, so Crow doesn't start it for this. "
+                        + "Send it a message (crow send) to bring its agent back, or move it back to active.")
+            }
             do {
                 _ = try await runtime.start(session: sessionID)
             } catch {

@@ -220,7 +220,7 @@ crow queue list --session <uuid>
 crow set-agent-options --session <uuid> --model default --effort high --permission-mode acceptEdits
 ```
 
-`crow list-sessions` and `crow get-session` report `agent_runtime` for every session, and for an SDK session its `agent_runner`, `doing_now`, `pending_request` and `running_subagents`. `crow send` starts an SDK session's stopped runner first ([Completed and archived sessions](#completed-and-archived-sessions)), and refuses while its runner is starting or reconnecting, the session is archived, or a request is open, and says which.
+`crow list-sessions` and `crow get-session` report `agent_runtime` for every session, and for an SDK session its `agent_runner`, `doing_now`, `pending_request` and `running_subagents`. `crow send` (plain or `--queue`) starts an SDK session's stopped runner first ([Completed and archived sessions](#completed-and-archived-sessions)), and refuses while its runner is starting or reconnecting, the session is archived, or a request is open, and says which.
 
 ## Scheduled jobs
 
@@ -301,7 +301,8 @@ Or in **Settings → General → Agent**, set **New Managers run in** to **Agent
 ## Completed and archived sessions
 
 - **A completed session still takes your messages**, as a terminal session's agent does after it completes. Send from the SDK view or with `crow send`: if the session's runner has stopped, Crow starts a new one that resumes the same conversation by its id, then delivers the message. The session stays **Completed**. Moving it back to active isn't needed, and doesn't change this.
-- **Its runner stops once it is idle.** A completed session's runner keeps running while a turn runs or an approval or question is open, and stops after 10 minutes with neither. Your next message starts it again. Only your own messages do that: Crow's prompts (CI, reviews, quick actions), MCP `send_prompt` and restart recovery never start a completed session's runner.
+- **Queued and waiting sends start it too.** `crow send --queue` (or the composer's queue) starts the stopped runner, then queues the message, which goes at once since no turn runs. A paused queue starts nothing: the message waits behind it, as any queued message does. `crow send --wait-ready` doesn't wait on a stopped runner (it would never become idle on its own); it sends, and the send starts it. The CLI and the web UI give `send` 90 seconds, so the runner's start fits.
+- **Its runner stops once it is idle.** A completed session's runner keeps running while a turn runs or an approval or question is open, and stops after 10 minutes with neither. Your next message starts it again. Only your own messages do that: Crow's prompts (CI, reviews, quick actions), Crow's lines to a completed Manager (work-on-issue, auto-dispatch, Scratch), MCP `send_prompt` and restart recovery never start a completed session's runner. Those to a Manager are refused with a message that says to send it a message or move it back to active.
 - **If it crashes mid-turn,** Crow closes what it left open, as for any session, and says "Stopped when the runner exited. Send a message to continue." It doesn't resume the conversation on its own.
 - **An archived session takes no messages.** Crow stops its runner at once, and a message is refused with "Session … is archived". Move it back to active (`crow set-status --session <id> active`) to talk to its agent again.
 
