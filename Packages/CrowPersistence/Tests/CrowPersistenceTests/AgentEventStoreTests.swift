@@ -759,6 +759,38 @@ import Testing
         #expect(try await store.snapshot(session: none).taskList == nil, "a session with no list has none")
     }
 
+    /// Every page carries the tasks its reader needs (crow#1698): the live
+    /// ones, and the ended ones its items launched or its turns woke on.
+    @Test func snapshotsCarryTheTasksTheirPageNeeds() async throws {
+        let store = try AgentEventStore.inMemory()
+        let inputs = try Self.inputs("background-tasks")
+        let parity = "bnteuyrlu", monitor = "bqx595gla", survey = "a7d6c3dd1a28e6929", ambient = "w0live"
+        // The launching turn has ended with all four running: the page is only
+        // its last reply, and every live task comes with it, ambient included.
+        try await store.append(session: Self.session, events: Array(inputs.prefix(15)))
+        let running = try await store.snapshot(session: Self.session, itemLimit: 1)
+        #expect(running.items.map(\.item.itemID) == ["item:claude:msg_01BgLaunch1#0"])
+        #expect(running.tasks.map(\.taskID) == [parity, monitor, survey, ambient])
+        #expect(running.tasks.allSatisfy { $0.status == .running })
+        #expect(running.tasks.first?.itemID == "item:claude:toolu_01BgParity1")
+
+        // All ended. A page with their calls carries those three; the ambient
+        // task launched nothing in it and woke nothing.
+        try await store.append(session: Self.session, events: Array(inputs.dropFirst(15)))
+        let whole = try await store.snapshot(session: Self.session)
+        #expect(whole.tasks.map(\.taskID) == [parity, monitor, survey])
+        #expect(whole.tasks.map(\.status) == [.completed, .stopped, .completed])
+        // A page holding only the last wake's reply: its turn woke on the
+        // parity run, so that task comes with it.
+        let last = try await store.snapshot(session: Self.session, itemLimit: 1)
+        #expect(last.items.map(\.item.itemID) == ["item:claude:msg_01BgWake3#0"])
+        #expect(last.tasks.map(\.taskID) == [parity])
+        // An older page carries its own.
+        let older = try await store.snapshot(session: Self.session, itemLimit: 1, beforeOrdinal: 5)
+        #expect(older.items.map(\.item.itemID) == ["item:claude:toolu_01BgSurvey1"])
+        #expect(older.tasks.map(\.taskID) == [survey])
+    }
+
     @Test func reopeningGivesTheSameRowsWithNoJSONLAndNoRunner() async throws {
         let dir = Self.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

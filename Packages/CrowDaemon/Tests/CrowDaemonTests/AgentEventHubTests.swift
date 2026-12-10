@@ -348,6 +348,41 @@ struct AgentEventHubTests {
         await temp.cleanUp()
     }
 
+    @Test("a snapshot carries the live tasks and the ended ones its items launched, an ended one without its summary (crow#1698)")
+    func snapshotCarriesTasks() async throws {
+        let temp = try TempStore()
+        let session = UUID()
+        let call = AgentRuntimeItem(
+            itemID: "call", turnID: "t1", kind: .toolCall, status: .completed, toolName: "Bash", toolKind: .command)
+        let ended = AgentRuntimeTask(
+            taskID: "done", kind: .shell, status: .completed, description: "Build", itemID: "call",
+            startedAt: "2026-12-10T10:00:00.000Z", endedAt: "2026-12-10T10:01:00.000Z",
+            summary: "Background command \"Build\" completed (exit code 0)",
+            usage: AgentRuntimeTaskUsage(durationMs: 60_000), isBackgrounded: true)
+        let live = AgentRuntimeTask(
+            taskID: "live", kind: .subagent, status: .running, description: "Listing open PRs",
+            itemID: "elsewhere", startedAt: "2026-12-10T10:00:00.000Z", isBackgrounded: true)
+        let other = AgentRuntimeTask(
+            taskID: "other", kind: .shell, status: .completed, description: "Old", itemID: "not-in-page",
+            startedAt: "2026-12-10T09:00:00.000Z", endedAt: "2026-12-10T09:01:00.000Z", isBackgrounded: true)
+        try await Self.append(temp.store, session, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "t1", status: .running)),
+            .itemUpserted(call), .taskUpdated(ended), .taskUpdated(live), .taskUpdated(other),
+        ])
+        let hub = AgentEventHub(store: temp.store)
+        let wire = Wire()
+        await Self.subscribe(hub, wire, connection: UUID(), session: session)
+        let snapshot = try #require(wire.result(id: 1)?["snapshot"]?.objectValue)
+        let tasks = (snapshot["tasks"]?.arrayValue ?? []).compactMap(\.objectValue)
+        #expect(tasks.map { $0["task_id"]?.stringValue } == ["done", "live"])
+        let done = try #require(tasks.first)
+        #expect(done["item_id"]?.stringValue == "call")
+        #expect(done["status"]?.stringValue == "completed")
+        #expect(done["summary"] == nil && done["usage"] == nil, "its call's output holds the summary")
+        #expect(tasks.last?["description"]?.stringValue == "Listing open PRs")
+        await temp.cleanUp()
+    }
+
     @Test("an SDK event goes only to the connections subscribed to its session")
     func fanOutBySession() async throws {
         let temp = try TempStore()

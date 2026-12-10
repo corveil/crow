@@ -481,7 +481,9 @@ public actor AgentEventStore {
     /// the status row, the pending requests, and the newest items before
     /// `beforeOrdinal` (up to `itemLimit`, and `maxBytes` of payload but at
     /// least one), with the high-water mark they reflect. The newest page
-    /// also carries the current task list, wherever it sits.
+    /// also carries the current task list, wherever it sits. Every page
+    /// carries the tasks a reader of it needs (crow#1698): the live ones, and
+    /// the ended ones its items launched or its turns woke on.
     public func snapshot(
         session: UUID, itemLimit: Int = 200, beforeOrdinal: Int64? = nil, maxBytes: Int = 1_048_576
     ) throws -> AgentSessionSnapshot {
@@ -523,10 +525,15 @@ public actor AgentEventStore {
                         taskList = try decodeItem(row)
                     }
                 }
+                let launched = Set(items.map(\.item.itemID))
+                let woke = Set(turns.compactMap { $0.cause?.taskID })
+                let tasks = try readTasks(db, session, liveOnly: false).map(\.task).filter { task in
+                    task.status.isLive || woke.contains(task.taskID) || task.itemID.map(launched.contains) == true
+                }
                 return AgentSessionSnapshot(
                     sessionID: session, status: status, openRequests: open.map(\.request), items: items,
                     turns: turns, hasMoreBefore: hasMore, snapshotSessionSeq: marks.highWater,
-                    prunedThrough: marks.prunedThrough, taskList: taskList)
+                    prunedThrough: marks.prunedThrough, taskList: taskList, tasks: tasks)
             }
         }
     }

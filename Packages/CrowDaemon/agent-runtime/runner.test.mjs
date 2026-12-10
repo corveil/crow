@@ -173,6 +173,13 @@ test('query options keep Crow hooks on, use the session permission mode and neve
   assert.equal(PERMISSION_MODES.includes('bypassPermissions'), false);
 });
 
+// crow#1698: the SDK view stops background tasks one by one, so Stop ends
+// only the turn and leaves background subagents and workflows running.
+test('query options declare the per-task stop affordance', () => {
+  assert.equal(runnerQueryOptions({ cwd: '/w', env: {} }).perTaskStopAffordance, true);
+  assert.equal(runnerQueryOptions({ cwd: '/r', env: {}, settingSources: ['user'], settings: {} }).perTaskStopAffordance, true);
+});
+
 test('start never passes continue, whatever crowd sends, and the query resumes by id', async () => {
   const { runner, fake } = setup();
   const c = await connect(runner);

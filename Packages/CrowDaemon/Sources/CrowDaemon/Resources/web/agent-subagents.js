@@ -5,9 +5,11 @@
 // session's one stream, with the main thread's.
 //
 //   - Rows. A launch draws as one button: a status dot and label, the title,
-//     a detail line (its latest progress while it runs, its result once it
-//     has settled), elapsed time and a chevron. It opens the subagent's
-//     thread. Two or more adjacent launches draw as one collapsible group.
+//     a detail line (its latest progress while it runs: its task's
+//     `task_progress` description when the view has its task, crow#1698;
+//     its result once it has settled), elapsed time and a chevron. It opens
+//     the subagent's thread. Two or more adjacent launches draw as one
+//     collapsible group, whose header counts them ("2 working · 1 done").
 //     agent-timeline.js calls `agentSubagentRow` / `agentSubagentGroupRow`
 //     to build them; the renderers and signatures are registered here.
 //   - Threads. `#/sessions/<id>/thread/<item id>` (router.js) shows one
@@ -34,8 +36,6 @@ const AGENT_SUBAGENT_LABEL = {
   queued: 'Queued', running: 'Running', waiting: 'Waiting', idle: 'Idle',
   completed: 'Completed', failed: 'Failed', stopped: 'Stopped',
 };
-// The order a group's summary lists them in.
-const AGENT_SUBAGENT_ORDER = ['waiting', 'running', 'queued', 'idle', 'failed', 'stopped', 'completed'];
 const AGENT_SUBAGENT_OPEN = new Set(['queued', 'running', 'waiting', 'idle']);
 
 for (const type of ['subagent', 'subagent-group', 'subagent-prompt', 'subagent-result']) AGENT_LAYOUT_ROWS.add(type);
@@ -74,14 +74,18 @@ function agentRequestIsQuestion(request) {
   return !!request && request.kind === 'user_input';
 }
 
-// One line: what it is doing now (its newest item), what it asks, or how it
+// One line: what it asks, its latest progress (its task's `task_progress`
+// description, crow#1698), what it is doing now (its newest item), or how it
 // ended (the first line of its result).
-function agentSubagentDetail(item, status, kids, request) {
+function agentSubagentDetail(item, status, kids, request, task) {
   if (status === 'waiting' && request) {
     if (agentRequestIsQuestion(request)) return 'Waiting for your answer';
     return 'Waiting for your approval' + (request.tool_name ? ': ' + request.tool_name : '');
   }
   if (AGENT_SUBAGENT_OPEN.has(status)) {
+    const progress = task && task.status === 'running' && typeof task.description === 'string'
+      ? task.description.trim() : '';
+    if (progress && progress !== agentSubagentTitle(item)) return agentFirstLine(progress);
     for (let k = kids.length - 1; k >= 0; k--) {
       // A call with a request is drawn as that request; its progress is the call's.
       const kid = kids[k].kind === 'request' && kids[k].tool ? kids[k].tool : kids[k];
@@ -149,27 +153,39 @@ function agentRequestsBySubagent(requests, items) {
 }
 
 // The row for one launch. `ctx` is the timeline's: `children` (parent id →
-// its items), `requests` and `items`.
+// its items), `requests`, `items` and `taskOf` (launch id → its task).
 function agentSubagentRow(item, ctx) {
   const c = ctx || {};
   const kids = (c.children && c.children.get(item.item_id)) || [];
   const request = agentRequestsBySubagent(c.requests, c.items).get(item.item_id) || null;
+  const task = (c.taskOf && c.taskOf.get(item.item_id)) || null;
   const status = agentSubagentStatus(item, request);
   const elapsed = agentSubagentElapsed(item, status);
   return {
     type: 'subagent', key: item.item_id, item, status,
     title: agentSubagentTitle(item),
-    detail: agentSubagentDetail(item, status, kids, request),
+    detail: agentSubagentDetail(item, status, kids, request, task),
     since: elapsed.since, elapsed: elapsed.text,
   };
 }
 
-// "2 running, 1 completed"
+// How a group's launches stand, as its header counts them: "2 working · 1
+// done". Queued counts as working; a stand-in that runs nothing as idle.
+const AGENT_SUBAGENT_TALLY = [
+  ['waiting', ['waiting'], 'waiting'],
+  ['working', ['running', 'queued'], 'working'],
+  ['idle', ['idle'], 'idle'],
+  ['failed', ['failed'], 'failed'],
+  ['stopped', ['stopped'], 'stopped'],
+  ['done', ['completed'], 'done'],
+];
 function agentSubagentSummary(statuses) {
   const counts = new Map();
   for (const s of statuses) counts.set(s, (counts.get(s) || 0) + 1);
-  return AGENT_SUBAGENT_ORDER.filter((s) => counts.has(s))
-    .map((s) => counts.get(s) + ' ' + AGENT_SUBAGENT_LABEL[s].toLowerCase()).join(', ');
+  return AGENT_SUBAGENT_TALLY
+    .map(([, members, word]) => [members.reduce((n, m) => n + (counts.get(m) || 0), 0), word])
+    .filter(([n]) => n > 0)
+    .map(([n, word]) => n + ' ' + word).join(' · ');
 }
 
 // Two or more adjacent launches. Its elapsed time runs from the first start

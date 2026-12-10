@@ -190,6 +190,11 @@ public struct AgentSessionSnapshot: Sendable, Equatable {
     /// was last updated (crow#1628). Only on the newest page (no
     /// `beforeOrdinal`); nil when the session has none.
     public var taskList: AgentItemProjection? = nil
+    /// The tasks (crow#1695) a reader of this page needs, oldest first: every
+    /// live one, and each ended one that an item in the page launched or a
+    /// turn in the page names as its `cause` (crow#1698). Their
+    /// `task.updated` events may be long gone from the replay window.
+    public var tasks: [AgentRuntimeTask] = []
 }
 
 /// What restart recovery (crow#1625) reads about one session, in one read

@@ -278,8 +278,18 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
   color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
 }
 .subagent-badge .ico { display: inline-flex; }
+/* Background work with no turn open on an SDK row (crow#1698): "2 running". */
+.background-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.background-badge-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: 0 0 auto;
+  animation: crow-pulse 1.5s ease-in-out infinite;
+}
 @media (prefers-reduced-motion: reduce) {
   .sdk-pill.pulse .sdk-pill-dot,
+  .background-badge-dot,
   .dot.sdk-dot.pulse { animation: none; }
 }
 /* Org-goal tag (#723): the sidebar glyph reuses .badge sizing (non-clickable);

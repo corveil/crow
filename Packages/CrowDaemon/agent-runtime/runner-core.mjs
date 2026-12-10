@@ -124,6 +124,14 @@ export const SETTING_SOURCES = ['user', 'project', 'local'];
  * `--no-chrome`. A `claude` the SDK spawns never turns it on by itself, even
  * with the operator's "Enabled by default" on, so the runner decides (see
  * `start`).
+ *
+ * `perTaskStopAffordance` (crow#1698) tells Claude Code that this consumer
+ * stops background tasks one at a time (the SDK view's Details and
+ * `crow stop-agent-task`, through `stop_task`), so Stop (an interrupt) ends
+ * only the turn. Without it Claude Code fails closed and an interrupt also
+ * stops every background subagent and workflow. Background commands and
+ * Monitors outlive an interrupt either way: checked live on Agent SDK 0.3.332
+ * with Claude Code 2.1.341.
  */
 export function runnerQueryOptions({
   cwd, claude, resume, permissionMode, model, effort, additionalDirectories, env, spawnClaudeCodeProcess,
@@ -136,6 +144,7 @@ export function runnerQueryOptions({
     systemPrompt: { type: 'preset', preset: 'claude_code' },
     settingSources: settingSources || DEFAULT_SETTING_SOURCES,
     permissionMode: permissionMode || 'default',
+    perTaskStopAffordance: true,
   };
   if (settings) options.settings = settings;
   if (claude) options.pathToClaudeCodeExecutable = claude;

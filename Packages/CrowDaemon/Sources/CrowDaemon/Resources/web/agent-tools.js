@@ -4,7 +4,9 @@
 // of its own, and adds the Tasks panel above the composer.
 //
 //   command      Bash: the command, its description, Running with a timer,
-//                Failed or Stopped, and stdout then stderr in an output box
+//                Failed or Stopped, and stdout then stderr in an output box;
+//                a background one reads "Running in background" until its
+//                task ends, then how it ended (agent-background.js)
 //   file_change  Edit, MultiEdit, Write, NotebookEdit: "Edited path +N −M",
 //                expanding to a unified diff
 //   web          WebSearch (the query and its links), WebFetch (URL, prompt)
@@ -446,6 +448,13 @@ agentToolRenderers.command = {
     const frag = document.createDocumentFragment();
     const command = agentStr(agentInput(item).command);
     if (command) frag.appendChild(el('pre', 'agent-cmd', command));
+    // Sent to the background (crow#1698): a note while its task runs, then
+    // how it ended, never Claude Code's launch placeholder.
+    const bg = typeof agentBackgroundCommand === 'function' ? agentBackgroundCommand(item) : null;
+    if (bg) {
+      frag.appendChild(agentBackgroundCommandBody(bg, ctx));
+      return frag;
+    }
     const state = agentTypedState(item);
     if (state === 'in_progress') return frag;
     const output = agentCommandOutput(item);
@@ -673,8 +682,11 @@ function agentSummaryParts(parent, parts) {
 }
 
 // "Running 12s" while a command runs; Failed, Declined, Stopped, Waiting or
-// Queued; nothing once a call is done.
+// Queued; nothing once a call is done. A command sent to the background reads
+// "Running in background" until its task ends, then how it ended (crow#1698).
 function agentTypedChip(item, kind) {
+  const bg = kind === 'command' && typeof agentBackgroundCommand === 'function' ? agentBackgroundCommand(item) : null;
+  if (bg) return agentBackgroundCommandChip(bg);
   const state = agentTypedState(item);
   if (state === 'in_progress' && item.status === 'running' && kind === 'command') {
     const chip = el('span', 'agent-chip agent-chip-running', 'Running');

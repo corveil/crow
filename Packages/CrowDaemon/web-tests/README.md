@@ -441,6 +441,38 @@ thread to a nested subagent's card; the question panel hidden in a thread, its
 digit keys off, and "Open question" focusing its first answer in the main
 thread; a launch needing approval drawn as its card only while it waits).
 
+## `agent-background.test.js` — background work in the SDK session view (crow#1698)
+
+Drives the real `agent-background.js` with `agent-view.js`, `agent-timeline.js`,
+`agent-tools.js`, `agent-subagents.js` and `session-row.js` the same way as
+`agent-view.test.js`, fed #1695's golden `background-tasks.json` scenario (a
+background `make parity`, a Monitor and a background subagent that outlive
+their turn, then two wakes; read in place from CrowCore's fixtures), with
+crowd's `background_tasks` set on the session row as list-sessions would.
+Coverage: the status line after the turn with one task ("Running · {title} ·
+time") and with several ("Running 1 subagent, 1 command and 1 Monitor"), the
+newest subagent progress as its detail, its time from the earliest
+`started_at` moved by the shared tick without a render, Details and Stop / Stop
+all; a turn, a pending request or an exited agent taking the line back; a task
+the stream saw end dropped before crowd's list catches up; the line leaving
+with the last task, and showing a Monitor whatever `activity` says. Details
+right above the line: each live task's kind icon, title, progress, time, a link
+to its card (a command's opens its fold and scrolls to it; a subagent's opens
+its thread) and Stop, calling `stop-agent-task` with `task_id` and reading
+"Stopping…" until the task leaves; refusals (timeout, unsupported, a failed
+call) said in the row with Stop back; Stop all calling `all: true`, never
+interrupting the session, with per-task outcomes. The background Bash card:
+"Running in background" with its time, then "Completed · 1m 31s" (or Failed,
+Stopped) and the task's summary, never the launch placeholder; a foreground
+command unchanged. Subagent rows showing their task's progress; a group's
+"2 working · 1 failed · 1 done". The wake label ("Woke when `make` finished",
+a subagent's title, a Monitor's event, an unknown task) before its turn's fold,
+or its live Thinking row. A snapshot's `tasks` standing in for the events before
+it. The sidebar row's "N running" badge with no turn open (none during a turn,
+for a pending request, an exited agent or a terminal session; a subagent's own
+command not counted apart). No Monitor command line in the line, Details, the
+badge or a wake label. Leaving the session clearing the line and Details.
+
 ## `agent-composer.test.js` — the SDK view's composer controls (crow#1631)
 
 Drives the real `agent-composer.js` with `agent-view.js`, a fake
