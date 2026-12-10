@@ -15,7 +15,8 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
-import { basename, isAbsolute } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, isAbsolute, join } from 'node:path';
 import { contentText, createRuntimeTranslator, ids } from './runtime-events.mjs';
 
 export { contentText };
@@ -77,8 +78,9 @@ export function stripInheritedSession(env) {
  *
  * Those are the spike's defaults. The canonical sidecar takes the rest as
  * parameters, so the runner (crow#1618) can choose them per session: the
- * permission mode, the effort, the thinking display, and whether the settings'
- * hooks run (`disableSettingsHooks: false` turns Crow's own hooks back on).
+ * permission mode, the effort, the thinking display, whether the settings'
+ * hooks run (`disableSettingsHooks: false` turns Crow's own hooks back on),
+ * and Claude in Chrome (`chrome`: see `chromeExtraArgs`).
  */
 /** The SDK's `PermissionMode`, `EffortLevel` and adaptive-thinking `display` values. */
 export const PERMISSION_MODES = ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk', 'auto'];
@@ -101,9 +103,47 @@ export function sessionFlagProblem({ permissionMode, effort, thinkingDisplay }) 
   return null;
 }
 
+/**
+ * Claude Code's global config file, as the spawned `claude` resolves it:
+ * `.claude.json` in `$CLAUDE_CONFIG_DIR` (an account's own config folder),
+ * else in the home folder.
+ */
+export function claudeGlobalConfigPath(env, home = homedir()) {
+  const dir = typeof env.CLAUDE_CONFIG_DIR === 'string' ? env.CLAUDE_CONFIG_DIR.trim() : '';
+  return join(dir || home, '.claude.json');
+}
+
+/**
+ * Whether the operator turned on Claude in Chrome's "Enabled by default"
+ * (`/chrome` in a terminal `claude`; `claudeInChromeDefaultEnabled` in the
+ * global config). An interactive `claude` follows it on its own; one the SDK
+ * spawns doesn't, and has no Chrome tools without `--chrome` (crow#1682). A
+ * missing or unreadable file, or the key unset, reads as off.
+ */
+export function chromeEnabledByDefault(env, { readFile = readFileSync, home } = {}) {
+  try {
+    const config = JSON.parse(readFile(claudeGlobalConfigPath(env, home), 'utf8'));
+    return !!config && config.claudeInChromeDefaultEnabled === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * The `extraArgs` (CLI flags) for a Claude in Chrome choice: `true` is
+ * `--chrome`, `false` is `--no-chrome`, anything else leaves the flag out.
+ * Without a claude.ai sign-in (an API key, a gateway) Claude Code ignores
+ * `--chrome` and starts without the tools.
+ */
+export function chromeExtraArgs(chrome) {
+  if (chrome === true) return { chrome: null };
+  if (chrome === false) return { 'no-chrome': null };
+  return {};
+}
+
 export function sidecarOptions({
   cwd, claude, resume, model, env, permissionMode = 'default', effort, thinkingDisplay,
-  disableSettingsHooks = true,
+  disableSettingsHooks = true, chrome,
 }) {
   const childEnv = stripInheritedSession(env);
   const options = {
@@ -119,6 +159,8 @@ export function sidecarOptions({
   if (model) options.model = model;
   if (effort) options.effort = effort;
   if (thinkingDisplay) options.extraArgs = { ...(options.extraArgs || {}), 'thinking-display': thinkingDisplay };
+  const chromeArgs = chromeExtraArgs(chrome);
+  if (Object.keys(chromeArgs).length) options.extraArgs = { ...(options.extraArgs || {}), ...chromeArgs };
   return options;
 }
 

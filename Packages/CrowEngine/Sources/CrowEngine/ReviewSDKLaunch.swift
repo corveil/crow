@@ -27,6 +27,10 @@ import Foundation
 ///   (``AgentRuntimeEnvironment/applyReviewGateway(_:resolved:toolEnvScriptPath:)``),
 ///   never through these options, so the key is in neither the start frame
 ///   nor a command line.
+/// - **No Claude in Chrome** (`chrome: false`, the CLI's `--no-chrome`,
+///   crow#1682). The extension acts in the operator's own Chrome with their
+///   sign-ins, and a review reads the PR author's text. A work session's
+///   runner follows the operator's "Enabled by default" instead.
 /// - **The skill is inlined** in the first message
 ///   (`ReviewSessionController.clonePrompt(…inlineSkill: true)`, the prompt
 ///   file's content): the runner can't resolve `/crow-review-pr` from the
@@ -57,13 +61,15 @@ public enum ReviewSDKLaunch {
     }
 
     /// What a review adds to the runner's `start` options. The runner passes
-    /// both to the SDK unchanged.
+    /// the sources and settings to the SDK unchanged, and `chrome: false` as
+    /// `--no-chrome`.
     public static func startOptions(
         sessionID: UUID, crowPath: String?, bundledSettings: String = Scaffolder.bundledSettings()
     ) -> [String: JSONValue] {
         [
             "setting_sources": .array(settingSources.map { .string($0) }),
             "settings": settings(sessionID: sessionID, crowPath: crowPath, bundledSettings: bundledSettings),
+            "chrome": .bool(false),
         ]
     }
 
