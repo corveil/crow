@@ -28,7 +28,10 @@ func makeEngineChatHandlers(
     mcpRateLimiter: MCPRateLimiter = .shared,
     // crow#1623: an SDK session's question is answered as data through its
     // runtime. Nil builds one with no runtime (the app, tests of the picker).
-    inputRouter: AgentInputRouter? = nil
+    inputRouter: AgentInputRouter? = nil,
+    // crow#1684: the folder an SDK Manager's runner runs in
+    // (`SessionService.managerRuntimeCwd`), for its `/` menu.
+    managerRuntimeFolder: @escaping @MainActor @Sendable (Session) -> String? = { _ in nil }
 ) -> [String: CommandRouter.Handler] {
     let capturedAppState = appState
     let router = inputRouter ?? AgentInputRouter(appState: appState, runtime: nil)
@@ -169,7 +172,10 @@ func makeEngineChatHandlers(
             guard let idStr = params["session_id"]?.stringValue, let id = UUID(uuidString: idStr) else {
                 throw RPCError.invalidParams("session_id required")
             }
-            let ctx = try await MainActor.run { try chatContext(capturedAppState, id) }
+            let (ctx, folder) = try await MainActor.run { () throws -> (ChatContext, String) in
+                let ctx = try chatContext(capturedAppState, id)
+                return (ctx, commandsFolder(capturedAppState, ctx, id, managerRuntimeFolder: managerRuntimeFolder))
+            }
             // Claude Code only for now: other harnesses expand slash input differently.
             guard ctx.kind == .claudeCode else {
                 return ["supported": .bool(false), "commands": .array([])]
@@ -177,7 +183,7 @@ func makeEngineChatHandlers(
             // A review worktree's `.claude/` is the PR author's: list only the
             // operator's own skills and commands there (defense in depth — a
             // pick only inserts `/name `, which still has to be sent).
-            let projectDir = (ctx.cwd.isEmpty || ctx.sessionKind == .review) ? nil : ctx.cwd
+            let projectDir = (folder.isEmpty || ctx.sessionKind == .review) ? nil : folder
             // Directory walks stay off the MainActor (#892).
             let cmds = ChatCommandCatalog.discover(.live(projectDir: projectDir))
             return [
@@ -306,6 +312,20 @@ private func chatContext(_ appState: AppState, _ id: UUID) throws -> ChatContext
     let cwd = agentTerm?.cwd ?? appState.primaryWorktree(for: id)?.worktreePath ?? ""
     return ChatContext(kind: s.agentKind, conversationID: s.harnessConversationID, cwd: cwd, terminalID: agentTerm?.id,
                        sessionKind: s.kind)
+}
+
+/// The folder whose `.claude/` the `/` menu reads: the agent's. An SDK
+/// session has no agent terminal, so it is its runner's folder: the worktree,
+/// or a Manager's own folder (crow#1684). A Shell tab left open beside an SDK
+/// agent doesn't count.
+@MainActor
+private func commandsFolder(
+    _ appState: AppState, _ ctx: ChatContext, _ id: UUID, managerRuntimeFolder: (Session) -> String?
+) -> String {
+    guard let s = appState.sessions.first(where: { $0.id == id }), s.agentRuntime == .sdk else { return ctx.cwd }
+    if let worktree = appState.primaryWorktree(for: id)?.worktreePath { return worktree }
+    if s.isManager, let folder = managerRuntimeFolder(s) { return folder }
+    return ctx.cwd
 }
 
 /// The context meter's numbers: the transcript's latest call, with the window

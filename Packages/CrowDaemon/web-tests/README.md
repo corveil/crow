@@ -469,10 +469,21 @@ attachment refuses decline feedback through `agentComposerAttachments`,
 ⌘-click declines too, and Send steers again once it is answered. In a
 subagent's thread (crow#1629) a dropped file is ignored, and the queue, the
 stop banner, the tray and the pickers are hidden there (computed styles, shown
-again in the main thread). The phone
+again in the main thread). The `/` menu (`agent-slash.js`, crow#1684): it
+opens on a leading `/` only (not later in the message or after a space), reads
+`list-chat-commands` once per opening with the session's id, lists every skill
+and command but only the built-ins the SDK runs (`/cost` left out), narrows by
+name prefix, then name, then description, says when nothing matches (Enter then
+sends), moves with ↑/↓ (wrapping) and names the active row as the box's
+`aria-activedescendant`, picks with Enter, Tab, a click or a phone tap
+(inserting `/name `, keeping what follows, the caret after it, and sending
+nothing), closes on Esc without the key reaching the page, leaves ⌘+Enter to
+the queue, closes after a send, stays closed (and isn't asked again at once)
+when the list fails or is unsupported, stays out of an approval's feedback, and
+reads the new session's list after a switch. The phone
 rules (44 px Stop and Force stop, the pickers' bottom sheet, the ring-only
-meter, 16 px text) are checked in the stylesheet, and `agent-composer.js` calls
-none of `chat.js`'s functions.
+meter, 16 px text, 44 px `/` menu rows) are checked in the stylesheet, and
+`agent-composer.js` and `agent-slash.js` call none of `chat.js`'s functions.
 
 ## `version-banner.test.js` — version-update banner (#942)
 

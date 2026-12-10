@@ -14,6 +14,7 @@ struct ChatRPCTests {
         let appState: AppState
         let router: CommandRouter
         let tmp: URL
+        let service: SessionService
     }
 
     private func fixture() throws -> Fixture {
@@ -27,7 +28,9 @@ struct ChatRPCTests {
             appState: appState, store: store, sessionService: service, issueTracker: nil,
             telemetryPort: nil, devRoot: tmp.path, hostBridge: NoopHostBridge(),
             loadConfig: { nil }, applyConfig: { _ in nil })
-        return Fixture(appState: appState, router: makeEngineRouter(ctx), tmp: tmp)
+        // A Manager's runner folder is under this dev root, never the live one.
+        service.managerDevRoot = { tmp.path }
+        return Fixture(appState: appState, router: makeEngineRouter(ctx), tmp: tmp, service: service)
     }
 
     /// A session whose primary worktree is a temp dir holding one project skill.
@@ -74,6 +77,53 @@ struct ChatRPCTests {
         #expect(workNames.contains(marker))
         #expect(!reviewNames.contains(marker))
         #expect(reviewNames.contains("compact"))
+    }
+
+    /// `<dir>/.claude/skills/<name>/SKILL.md`.
+    private func writeSkill(_ name: String, in dir: URL) throws {
+        let skillDir = dir.appendingPathComponent(".claude/skills/\(name)", isDirectory: true)
+        try FileManager.default.createDirectory(at: skillDir, withIntermediateDirectories: true)
+        try Data("---\ndescription: project skill\n---\n".utf8).write(to: skillDir.appendingPathComponent("SKILL.md"))
+    }
+
+    @Test("list-chat-commands reads an SDK session's worktree, not a Shell tab's folder (crow#1684)")
+    func sdkWorkSessionListsItsWorktree() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        let marker = "crow-test-skill-\(UUID().uuidString.prefix(8).lowercased())"
+        var session = try addSession(f, kind: .work, skill: marker)
+        session.agentRuntime = .sdk
+        f.appState.sessions[f.appState.sessions.count - 1] = session
+        // A Shell tab somewhere else: the SDK agent doesn't run there.
+        let elsewhere = f.tmp.appendingPathComponent("elsewhere", isDirectory: true)
+        let other = "crow-test-other-\(UUID().uuidString.prefix(8).lowercased())"
+        try writeSkill(other, in: elsewhere)
+        f.appState.terminals[session.id] = [
+            SessionTerminal(sessionID: session.id, name: "Shell", cwd: elsewhere.path),
+        ]
+
+        let listed = names(await call(f, "list-chat-commands", session))
+        #expect(listed.contains(marker))
+        #expect(!listed.contains(other))
+    }
+
+    @Test("list-chat-commands reads an SDK Manager's own folder (crow#1684)")
+    func sdkManagersListTheirFolder() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.tmp) }
+        let marker = "crow-test-skill-\(UUID().uuidString.prefix(8).lowercased())"
+        // The dev root's skills, as `{devRoot}/.claude/skills` holds Crow's.
+        try writeSkill(marker, in: f.tmp)
+        // No worktree and no terminal: the runner's folder is all there is.
+        let primary = Session(id: AppState.managerSessionID, name: "Manager", kind: .manager, agentRuntime: .sdk)
+        let extra = Session(name: "Manager 2", kind: .manager, agentRuntime: .sdk)
+        f.appState.sessions.append(contentsOf: [primary, extra])
+
+        // The primary runs at the dev root; an extra Manager under
+        // `.crow/managers/<id>`, whose parents include the dev root.
+        #expect(f.service.managerRuntimeCwd(extra) == ManagerIdentity.directory(devRoot: f.tmp.path, sessionID: extra.id))
+        #expect(names(await call(f, "list-chat-commands", primary)).contains(marker))
+        #expect(names(await call(f, "list-chat-commands", extra)).contains(marker))
     }
 
     @Test("list-chat-commands is Claude-only")

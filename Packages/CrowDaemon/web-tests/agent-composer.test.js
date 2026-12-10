@@ -31,7 +31,15 @@ const { loadClientSource, WEB } = require('./load-client');
 //   - a live approval (agent-requests.js) owns Send: its label, decline
 //     feedback even on ⌘-click, attachments refused through
 //     `agentComposerAttachments`, and Steer back once it is answered;
-//   - isolation: agent-composer.js calls none of chat.js's functions.
+//   - the `/` menu (agent-slash.js, crow#1684): it opens on a leading `/`
+//     only, reads `list-chat-commands` once for the session, keeps only the
+//     built-ins the SDK runs, filters, moves with ↑/↓, picks with Enter, Tab,
+//     a click or a tap (inserting `/name ` and keeping what follows), closes
+//     on Esc without the key going further, doesn't send on Enter while open,
+//     stays closed when the list fails or isn't supported, in an approval,
+//     and after a send; a session switch reads the new session's list;
+//   - isolation: agent-composer.js and agent-slash.js call none of chat.js's
+//     functions.
 const epilogue = `
 ;globalThis.__t = {
   selectSession: (id, o) => selectSession(id, o),
@@ -686,6 +694,215 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
   }
 
   // -------------------------------------------------------------------------
+  console.log('\nThe / menu (agent-slash.js, crow#1684):');
+  {
+    const COMMANDS = [
+      { name: 'clear', description: 'Start a new conversation', kind: 'builtin', scope: 'builtin' },
+      { name: 'compact', description: 'Summarize the conversation to free up context', kind: 'builtin', scope: 'builtin' },
+      { name: 'context', description: 'Show what is using the context window', kind: 'builtin', scope: 'builtin' },
+      // A built-in nobody checked on the SDK runtime: left out.
+      { name: 'cost', description: 'Show what the session cost', kind: 'builtin', scope: 'builtin' },
+      { name: 'crow-workspace', description: 'Set up a work session', kind: 'skill', scope: 'project' },
+      { name: 'deploy', description: 'Ship it', kind: 'command', scope: 'user' },
+      { name: 'stripe:docs', description: 'Read compact Stripe docs', kind: 'skill', scope: 'plugin' },
+    ];
+    const key = (T, k, init) => {
+      const e = new T.window.KeyboardEvent('keydown', Object.assign({ key: k, bubbles: true, cancelable: true }, init || {}));
+      T.$('agent-input').dispatchEvent(e);
+      return e;
+    };
+    const menu = (T) => T.$('agent-slash-menu');
+    const shown = (T) => !!menu(T) && !menu(T).hidden;
+    const rows = (T) => [...menu(T).querySelectorAll('.agent-slash-item')].map((n) => n.dataset.name);
+    const active = (T) => { const n = menu(T).querySelector('.agent-slash-item.active'); return n && n.dataset.name; };
+
+    const T = load();
+    T.server['list-chat-commands'] = () => ({ supported: true, commands: COMMANDS });
+    await open(T, []);
+    const input = T.$('agent-input');
+    check('the menu sits in the composer, closed', !!menu(T) && menu(T).parentNode === T.$('agent-composer') && !shown(T));
+    eq('the box names it as its list', [input.getAttribute('aria-controls'), menu(T).getAttribute('role')], ['agent-slash-menu', 'listbox']);
+
+    type(T, 'hi /co');
+    await settle();
+    check('a / later in the message opens nothing', !shown(T));
+    eq('and reads no list', T.called('list-chat-commands').length, 0);
+    type(T, ' /co');
+    await settle();
+    check('nor does one after a leading space', !shown(T));
+
+    type(T, '/');
+    await settle();
+    check('a leading / opens it', shown(T));
+    eq('read once, for this session', T.called('list-chat-commands').map((c) => c.params), [{ session_id: SDK_ID }]);
+    eq('every skill and command, and only the built-ins the SDK runs',
+      rows(T), ['clear', 'compact', 'context', 'crow-workspace', 'deploy', 'stripe:docs']);
+    eq('the first row is active', active(T), 'clear');
+    check('aria: expanded, with the active row', input.getAttribute('aria-expanded') === 'true'
+      && input.getAttribute('aria-activedescendant') === 'agent-slash-opt-0');
+    const first = menu(T).querySelector('.agent-slash-item');
+    eq('a row reads /name and its kind', [first.querySelector('.agent-slash-name').textContent,
+      first.querySelector('.agent-slash-kind').textContent], ['/clear', 'built-in']);
+    eq('kinds name their scope', [...menu(T).querySelectorAll('.agent-slash-kind')].map((n) => n.textContent),
+      ['built-in', 'built-in', 'built-in', 'project skill', 'user command', 'plugin skill']);
+
+    type(T, '/comp');
+    await settle();
+    eq('typing narrows it: name prefixes first, then descriptions', rows(T), ['compact', 'stripe:docs']);
+    type(T, '/space');
+    eq('a name that holds the text matches too', rows(T), ['crow-workspace']);
+    type(T, '/zzz');
+    check('no match says so', shown(T) && rows(T).length === 0
+      && menu(T).textContent.includes('No matching skills or commands'));
+    key(T, 'Enter');
+    await settle();
+    eq('and Enter there sends what was typed', (lastSend(T) || {}).text, '/zzz');
+    check('which closes it', !shown(T));
+    eq('the list was read once for all of that', T.called('list-chat-commands').length, 1);
+
+    type(T, '/co');
+    eq('/co: prefixes, then descriptions that hold it', rows(T), ['compact', 'context', 'clear', 'stripe:docs']);
+    let e = key(T, 'ArrowDown');
+    eq('↓ moves down', active(T), 'context');
+    check('and is the menu\'s', e.defaultPrevented);
+    key(T, 'ArrowDown');
+    key(T, 'ArrowDown');
+    key(T, 'ArrowDown');
+    eq('↓ wraps to the top', active(T), 'compact');
+    key(T, 'ArrowUp');
+    eq('↑ wraps to the bottom', active(T), 'stripe:docs');
+    key(T, 'ArrowUp');
+    key(T, 'ArrowUp');
+    eq('↑ moves up', active(T), 'context');
+    check('the active row is the box\'s active descendant',
+      T.$('agent-input').getAttribute('aria-activedescendant') === 'agent-slash-opt-1');
+    const sends = T.called('send').length;
+    e = key(T, 'Enter');
+    await settle();
+    eq('Enter picks: /name and a space', input.value, '/context ');
+    eq('without sending', T.called('send').length, sends);
+    check('and closes the menu', !shown(T) && input.getAttribute('aria-expanded') === 'false' && e.defaultPrevented);
+    eq('the caret sits after it', input.selectionStart, '/context '.length);
+    key(T, 'Enter');
+    await settle();
+    eq('the next Enter sends it', (lastSend(T) || {}).text, '/context ');
+
+    type(T, '/dep and then some');
+    input.setSelectionRange(3, 3);
+    input.dispatchEvent(new T.window.MouseEvent('click', { bubbles: true }));
+    check('the caret back inside the /token opens it again', shown(T) && rows(T)[0] === 'deploy');
+    key(T, 'Tab');
+    eq('Tab picks, keeping what follows', input.value, '/deploy and then some');
+    check('closed', !shown(T));
+
+    type(T, '/c');
+    const seen = [];
+    T.doc.addEventListener('keydown', (ev) => seen.push(ev.key));
+    e = key(T, 'Escape');
+    check('Esc closes it', !shown(T) && e.defaultPrevented);
+    eq('and goes no further', seen, []);
+    eq('the text stays', input.value, '/c');
+    type(T, '/c');
+    click(T, menu(T).querySelector('.agent-slash-item[data-name="stripe:docs"]'));
+    eq('a click picks', input.value, '/stripe:docs ');
+    check('closed after the click', !shown(T));
+
+    type(T, '/compact');
+    check('open on an exact name', shown(T));
+    click(T, T.$('agent-send'));
+    await settle();
+    eq('Send sends the text as typed', (lastSend(T) || {}).text, '/compact');
+    check('and the emptied box closes the menu', !shown(T));
+    type(T, '/compact');
+    key(T, 'Enter', { metaKey: true });
+    await settle();
+    eq('⌘+Enter isn\'t the menu\'s: it sends what is typed', (lastSend(T) || {}).text, '/compact');
+    check('closed after it', !shown(T));
+  }
+  {
+    // A phone: a tap picks.
+    const T = load({ coarse: true });
+    T.server['list-chat-commands'] = () => ({ supported: true, commands: [
+      { name: 'crow-workspace', description: 'Set up a work session', kind: 'skill', scope: 'project' },
+    ] });
+    await open(T, []);
+    type(T, '/cr');
+    await settle();
+    const item = T.doc.querySelector('#agent-slash-menu .agent-slash-item');
+    const down = new T.window.Event('pointerdown', { bubbles: true, cancelable: true });
+    item.dispatchEvent(down);
+    check('phone: the press keeps the box focused', down.defaultPrevented);
+    click(T, item);
+    eq('phone: a tap picks', T.$('agent-input').value, '/crow-workspace ');
+  }
+  {
+    // crowd can't read the list: the menu stays closed, and it tries again later.
+    const T = load();
+    let calls = 0;
+    T.server['list-chat-commands'] = () => { calls++; throw new Error('boom'); };
+    await open(T, []);
+    type(T, '/');
+    await settle();
+    check('a failed read leaves it closed', T.$('agent-slash-menu').hidden);
+    type(T, '/c');
+    await settle();
+    eq('and isn\'t retried at once', calls, 1);
+    T.setNow(BASE + 31000);
+    T.server['list-chat-commands'] = () => { calls++; return { supported: true, commands: [
+      { name: 'compact', description: '', kind: 'builtin', scope: 'builtin' }] }; };
+    type(T, '/co');
+    await settle();
+    check('30 s on, the next / reads it again and opens', calls === 2 && !T.$('agent-slash-menu').hidden);
+  }
+  {
+    const T = load();
+    T.server['list-chat-commands'] = () => ({ supported: false, commands: [] });
+    await open(T, []);
+    type(T, '/');
+    await settle();
+    check('supported: false leaves it closed', T.$('agent-slash-menu').hidden);
+    type(T, '/c');
+    await settle();
+    eq('and isn\'t asked again', T.called('list-chat-commands').length, 1);
+  }
+  {
+    // An approval owns the composer: its text is decline feedback.
+    const T = load();
+    T.server['list-chat-commands'] = () => ({ supported: true, commands: [
+      { name: 'compact', description: '', kind: 'builtin', scope: 'builtin' }] });
+    const stream = await open(T, [started('turn:s', 0)]);
+    live(stream, { type: 'request.opened', session_seq: ++seq, payload: {
+      request_id: 'request:claude:slash', kind: 'command', status: 'pending', tool_name: 'Bash',
+      created_at: at(1), response_capability: { type: 'live' }, offered_decisions: ['accept', 'decline'],
+    } });
+    T.flushFrames();
+    type(T, '/co');
+    await settle();
+    check('no menu in an approval\'s feedback', T.$('agent-slash-menu').hidden);
+    eq('and no list read', T.called('list-chat-commands').length, 0);
+  }
+  {
+    // Another session: the menu closes and that session's list is read.
+    const T = load();
+    T.server.sessions.push(Object.assign(sdkRow(), { id: 'sess-sdk-2', name: 'sdk-two', worktree_path: '/wt/b' }));
+    T.server['list-chat-commands'] = (p) => ({ supported: true, commands: [
+      { name: p.session_id === SDK_ID ? 'first-skill' : 'second-skill', description: '', kind: 'skill', scope: 'project' }] });
+    await open(T, []);
+    type(T, '/');
+    await settle();
+    check('open in the first session', !T.$('agent-slash-menu').hidden);
+    await T.selectSession('sess-sdk-2');
+    await settle();
+    T.streams[T.streams.length - 1].handlers.onSync(T.streams[T.streams.length - 1]);
+    T.flushFrames();
+    check('switching sessions closes it', T.$('agent-slash-menu').hidden);
+    type(T, '/');
+    await settle();
+    eq('the new session reads its own list', T.called('list-chat-commands').map((c) => c.params.session_id), [SDK_ID, 'sess-sdk-2']);
+    eq('and shows it', [...T.doc.querySelectorAll('#agent-slash-menu .agent-slash-item')].map((n) => n.dataset.name), ['second-skill']);
+  }
+
+  // -------------------------------------------------------------------------
   console.log('\nPhone layout and isolation:');
   {
     const css = CSS;
@@ -700,12 +917,16 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
         .every((c) => css.includes('#agent-view.thread-open ' + c + ',') || css.includes('#agent-view.thread-open ' + c + ' {'))
       && css.includes('#agent-view.thread-open.agent-sheet-open .agent-pickers:not([hidden])'));
     const composer = fs.readFileSync(path.join(WEB, 'agent-composer.js'), 'utf8');
+    const slash = fs.readFileSync(path.join(WEB, 'agent-slash.js'), 'utf8');
     const chat = fs.readFileSync(path.join(WEB, 'chat.js'), 'utf8');
     const chatFns = [...chat.matchAll(/^(?:async\s+)?function\s+([A-Za-z0-9_$]+)\s*\(/gm)].map((m) => m[1]);
-    const used = chatFns.filter((name) => new RegExp('\\b' + name.replace(/\$/g, '\\$') + '\\s*\\(').test(composer));
-    eq('agent-composer.js calls none of chat.js\'s functions', used, []);
+    const calls = (src) => chatFns.filter((name) => new RegExp('\\b' + name.replace(/\$/g, '\\$') + '\\s*\\(').test(src));
+    eq('agent-composer.js calls none of chat.js\'s functions', calls(composer), []);
+    eq('agent-slash.js calls none of chat.js\'s functions', calls(slash), []);
+    check('phone: the / menu\'s rows are at least 44 px', /\.agent-slash-item \{ min-height: 44px;/.test(phone));
     const index = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
     check('index.html loads it after agent-view.js', index.indexOf('/agent-composer.js') > index.indexOf('/agent-view.js'));
+    check('and agent-slash.js after agent-composer.js', index.indexOf('/agent-slash.js') > index.indexOf('/agent-composer.js'));
   }
 
   console.log(failed ? '\n' + failed + ' failed' : '\nall passed');
