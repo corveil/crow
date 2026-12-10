@@ -324,6 +324,22 @@ export function createRunner(deps) {
       notice('error', 'journal_full',
         `crowd hasn't stored the last ${mib} MiB of this session's events, so the turn was interrupted before any more could pile up.`);
       interrupt();
+      stopChattyTasks();
+    }
+  }
+
+  /**
+   * The journal cap's interrupt spares background subagents and workflows
+   * (`perTaskStopAffordance`, crow#1698), and they go on adding events of
+   * their own, so it stops them too: what the interrupt stopped before that
+   * declaration. Background commands and Monitors outlived it then as now;
+   * they add only their task's events.
+   */
+  function stopChattyTasks() {
+    if (!bridge || typeof bridge.stopTask !== 'function') return;
+    for (const t of bridge.translator.liveTasks) {
+      if (t.ambient || (t.kind !== 'subagent' && t.kind !== 'workflow')) continue;
+      bridge.stopTask(t.task_id, { timeoutMs: timeouts.stopTask }).catch(() => {});
     }
   }
 

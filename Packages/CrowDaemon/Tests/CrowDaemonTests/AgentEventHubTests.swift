@@ -383,6 +383,37 @@ struct AgentEventHubTests {
         await temp.cleanUp()
     }
 
+    @Test("an ended task goes with the item fit drops; a live one stays (crow#1698)")
+    func fitDropsTheTasksOfDroppedItems() async throws {
+        let temp = try TempStore()
+        let session = UUID()
+        let big = String(repeating: "y", count: 3_000)
+        let call = AgentRuntimeItem(
+            itemID: "call", turnID: "t1", kind: .toolCall, status: .completed, toolName: "Bash", toolKind: .command,
+            outputText: big)
+        let ended = AgentRuntimeTask(
+            taskID: "done", kind: .shell, status: .completed, description: "Build", itemID: "call",
+            startedAt: "2026-12-10T10:00:00.000Z", endedAt: "2026-12-10T10:01:00.000Z", isBackgrounded: true)
+        let live = AgentRuntimeTask(
+            taskID: "live", kind: .shell, status: .running, description: "Serve", itemID: "call",
+            startedAt: "2026-12-10T10:00:00.000Z", isBackgrounded: true)
+        try await Self.append(temp.store, session, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "t1", status: .running)),
+            .itemUpserted(call), .taskUpdated(ended), .taskUpdated(live),
+            Self.running("newer", big, status: .completed),
+        ])
+        let snapshot = try await temp.store.snapshot(session: session)
+        #expect(snapshot.tasks.map(\.taskID) == ["done", "live"])
+        let whole = AgentEventsRPC.fit(snapshot, frameBytes: 1_048_576, keepOne: true)
+        #expect((whole["tasks"]?.arrayValue ?? []).count == 2)
+        let cut = AgentEventsRPC.fit(snapshot, frameBytes: 5_000, keepOne: true)
+        let ids = (cut["items"]?.arrayValue ?? []).compactMap { $0.objectValue?["item"]?.objectValue?["item_id"]?.stringValue }
+        #expect(ids == ["newer"])
+        let tasks = (cut["tasks"]?.arrayValue ?? []).compactMap { $0.objectValue?["task_id"]?.stringValue }
+        #expect(tasks == ["live"])
+        await temp.cleanUp()
+    }
+
     @Test("an SDK event goes only to the connections subscribed to its session")
     func fanOutBySession() async throws {
         let temp = try TempStore()

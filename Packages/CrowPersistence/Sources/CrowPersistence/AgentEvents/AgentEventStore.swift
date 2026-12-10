@@ -525,11 +525,10 @@ public actor AgentEventStore {
                         taskList = try decodeItem(row)
                     }
                 }
-                let launched = Set(items.map(\.item.itemID))
-                let woke = Set(turns.compactMap { $0.cause?.taskID })
-                let tasks = try readTasks(db, session, liveOnly: false).map(\.task).filter { task in
-                    task.status.isLive || woke.contains(task.taskID) || task.itemID.map(launched.contains) == true
-                }
+                let tasks = try readPageTasks(
+                    db, session,
+                    launchedBy: Set(items.map(\.item.itemID)),
+                    wokeFor: Set(turns.compactMap { $0.cause?.taskID })).map(\.task)
                 return AgentSessionSnapshot(
                     sessionID: session, status: status, openRequests: open.map(\.request), items: items,
                     turns: turns, hasMoreBefore: hasMore, snapshotSessionSeq: marks.highWater,
@@ -967,6 +966,28 @@ public actor AgentEventStore {
         let sql = "SELECT payload_json, created_session_seq, updated_session_seq FROM agent_tasks WHERE session_id = ?"
             + (liveOnly ? " AND status = '\(AgentTaskStatus.running.rawValue)'" : "")
         try db.query(sql, [.text(session.uuidString)]) { row in
+            tasks.append(try decodeTask(row))
+        }
+        return AgentProjection.ordered(tasks)
+    }
+
+    /// The tasks a snapshot page needs (crow#1698): the live ones, and the
+    /// ended ones its items launched or its turns woke for. Selected in SQL,
+    /// so a long-lived session's ended tasks aren't all read for every page.
+    private func readPageTasks(
+        _ db: SQLiteConnection, _ session: UUID, launchedBy itemIDs: Set<String>, wokeFor taskIDs: Set<String>
+    ) throws -> [AgentTaskProjection] {
+        var clauses = ["status = '\(AgentTaskStatus.running.rawValue)'"]
+        var values: [SQLiteValue] = [.text(session.uuidString)]
+        for (column, ids) in [("item_id", itemIDs), ("task_id", taskIDs)] where !ids.isEmpty {
+            clauses.append("\(column) IN (" + Array(repeating: "?", count: ids.count).joined(separator: ", ") + ")")
+            values += ids.sorted().map { .text($0) }
+        }
+        var tasks: [AgentTaskProjection] = []
+        try db.query("""
+            SELECT payload_json, created_session_seq, updated_session_seq FROM agent_tasks
+            WHERE session_id = ? AND (\(clauses.joined(separator: " OR ")))
+            """, values) { row in
             tasks.append(try decodeTask(row))
         }
         return AgentProjection.ordered(tasks)

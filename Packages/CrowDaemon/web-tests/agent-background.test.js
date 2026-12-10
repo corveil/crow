@@ -39,6 +39,7 @@ const epilogue = `
   get sessions() { return sessions; }, set sessions(v) { sessions = v; },
   set sessionsLoaded(v) { sessionsLoaded = v; },
   uiConfig,
+  agentOpenTaskCard: (v, id) => agentOpenTaskCard(v, id),
   stub() {
     ensureTerminal = function () {};
     fitTerminal = function () {};
@@ -634,6 +635,92 @@ const AFTER_TURN = {
     T2.flushFrames();
     eq('a snapshot\'s wake turn is labelled by its task', text(log(T2).querySelector('.agent-wake-text')),
       'Woke when Run make parity gates in the background finished');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nA task whose launch is older than the loaded page:');
+  {
+    // crowd's snapshot holds the newest 200 items, a subagent's own among
+    // them: a long-running task's launch can fall out of it.
+    const TURN1 = 'turn:claude:0a1b2c3d-1695-4a6b-8c7d-000000000001';
+    const child = { item_id: 'item:claude:toolu_01BgChild1', parent_item_id: SURVEY_ITEM, turn_id: TURN1,
+      kind: 'tool_call', tool_name: 'Bash', tool_kind: 'command', status: 'running',
+      started_at: '2026-12-08T19:20:20.000Z', input: { command: 'gh pr list', description: 'List open PRs' } };
+    const tasks = [at(7).payload, at(9).payload, at(16).payload];
+    eq('the subagent has reported progress', at(16).payload.last_tool_name, 'Bash');
+    const open = async (items) => {
+      const T = load();
+      T.setNow(START + 45000);
+      const stream = await openSDK(T);
+      snapshot(stream, {
+        items: items.map((item, i) => ({ item, ordinal: 500 + i, updated_session_seq: 16 })),
+        snapshot_session_seq: 16, has_more_before: true, open_requests: [],
+        turns: [{ turn_id: TURN1, status: 'completed', started_at: '2026-12-08T19:20:00.000Z',
+          ended_at: '2026-12-08T19:20:00.200Z', duration_ms: 4000 }],
+        tasks,
+      });
+      T.setRow(AFTER_TURN);
+      return T;
+    };
+
+    // Its own items are loaded: its thread can still be opened.
+    const T = await open([at(14).payload, child]);
+    T.setRow({ background_tasks: running(SURVEY) });
+    eq('one subagent: its title isn\'t its progress', parts(line(T).querySelector('.agent-status-main')),
+      'Running · Earlier subagent · Listing open PRs · 44s');
+    T.setRow({ background_tasks: running(PARITY, MONITOR, SURVEY) });
+    eq('several: its progress is the detail', text(line(T).querySelector('.agent-status-detail')), 'Listing open PRs');
+    line(T).querySelector('.agent-background-toggle').click();
+    T.flushFrames();
+    const row = (id) => panel(T).querySelector('[data-task-id="' + id + '"]');
+    eq('a command whose call isn\'t loaded has no link', [!!row(PARITY).querySelector('.agent-background-open'),
+      text(row(PARITY).querySelector('.agent-background-name'))], [false, 'Run make parity gates in the background']);
+    check('nor a Monitor', !row(MONITOR).querySelector('.agent-background-open'));
+    eq('the subagent: "Earlier subagent", its progress under it',
+      [text(row(SURVEY).querySelector('.agent-background-open')), text(row(SURVEY).querySelector('.agent-background-detail'))],
+      ['Earlier subagent', 'Listing open PRs']);
+    row(SURVEY).querySelector('.agent-background-open').click();
+    await settle();
+    T.flushFrames();
+    eq('its link opens its thread, through its stand-in', T.agentView.thread, SURVEY_ITEM);
+    check('which shows its own call', !!rowFor(T, child.item_id));
+    // A click on a task Details can't reach does nothing (no link is drawn).
+    T.window.location.hash = '#/sessions/' + SDK.id;
+    await T.onHashChange();
+    T.agentView.backgroundOpen = true;
+    T.agentOpenTaskCard(T.agentView, PARITY);
+    eq('an unreachable card: nothing happens, Details stays', [T.agentView.thread, T.agentView.backgroundOpen], [null, true]);
+
+    // Nothing of it loaded: no link at all.
+    const T2 = await open([at(14).payload]);
+    line(T2).querySelector('.agent-background-toggle').click();
+    T2.flushFrames();
+    check('a subagent with nothing loaded has no link',
+      !panel(T2).querySelector('[data-task-id="' + SURVEY + '"] .agent-background-open'));
+    eq('and still its progress', text(panel(T2).querySelector('[data-task-id="' + SURVEY + '"] .agent-background-detail')),
+      'Listing open PRs');
+
+    // Before any progress, its description is still its title.
+    const T3 = load();
+    const s3 = await openSDK(T3);
+    snapshot(s3, { items: [{ item: at(14).payload, ordinal: 500 }], snapshot_session_seq: 11, open_requests: [],
+      turns: [], tasks: [at(11).payload] });
+    T3.setRow({ agent_state: 'idle', background_tasks: running(SURVEY) });
+    eq('no progress yet: its description', text(line(T3).querySelector('.agent-status-doing')), 'Running · Survey the open PRs');
+    check('and no detail', !line(T3).querySelector('.agent-status-detail'));
+
+    // A wake for it, its launch out of the page.
+    const T4 = load();
+    const s4 = await openSDK(T4);
+    snapshot(s4, {
+      items: [{ item: at(24).payload, ordinal: 600 }], snapshot_session_seq: 26, open_requests: [],
+      turns: [{ turn_id: at(19).payload.turn_id, status: 'completed', cause: { kind: 'task_notification', task_id: SURVEY },
+        started_at: at(19).at, ended_at: at(26).at, duration_ms: 4000 }],
+      tasks: [at(17).payload],
+    });
+    T4.flushFrames();
+    eq('its wake doesn\'t name its progress', text(log(T4).querySelector('.agent-wake-text')),
+      'Woke when an earlier subagent finished');
   }
 
   // -------------------------------------------------------------------------

@@ -74,7 +74,8 @@ function agentTopLevelTasks(tasks) {
 // The session's live background tasks, oldest first: crowd's list, with what
 // the view's task snapshots add. A task whose end the stream has already
 // carried is left out: crowd's list catches up on its next refresh.
-//   { task_id, kind, description, started_at, parent_task_id, item_id, item, seq }
+//   { task_id, kind, description, started_at, parent_task_id, item_id, item,
+//     last_tool_name, seq }
 function agentBackgroundTasks(view, s) {
   const listed = s && Array.isArray(s.background_tasks) ? s.background_tasks : [];
   const out = [];
@@ -91,25 +92,50 @@ function agentBackgroundTasks(view, s) {
       parent_task_id: b.parent_task_id || (full && full.parent_task_id) || null,
       item_id: itemId,
       item: itemId && view.items ? view.items.get(itemId) || null : null,
+      last_tool_name: (full && full.last_tool_name) || null,
       seq: (view && view.taskSeq && view.taskSeq.get(b.task_id)) || 0,
     });
   }
   return out;
 }
 
+// Whether a subagent task's description is its progress: `task_progress`
+// replaces the launch's description and sets `last_tool_name` with it, and
+// the task keeps that text once it ends.
+function agentTaskReportedProgress(t) {
+  return !!t && t.kind === 'subagent' && !!t.last_tool_name;
+}
+
 // A task's one line: a subagent's launch title when its launch is loaded,
-// else the task's own description.
+// else the task's own description. A subagent whose launch isn't loaded (it
+// is older than the 200 items a view starts from) and whose description is
+// now its progress goes by its stand-in row's title, "Earlier subagent".
 function agentTaskTitle(t) {
-  if (t.kind === 'subagent' && t.item && agentLaunchesSubagent(t.item)) return agentSubagentTitle(t.item);
+  if (t.kind === 'subagent') {
+    if (t.item && agentLaunchesSubagent(t.item)) return agentSubagentTitle(t.item);
+    if (agentTaskReportedProgress(t)) return agentSubagentTitle({ stand_in: true });
+  }
   return (t.description || '').trim() || agentTaskKind(t.kind).name;
 }
 
 // A subagent's latest progress (its task's description once `task_progress`
 // replaced it), or null when that is still its title.
 function agentTaskProgress(t) {
-  if (t.kind !== 'subagent' || !t.item) return null;
+  if (t.kind !== 'subagent') return null;
   const progress = (t.description || '').trim();
   return progress && progress !== agentTaskTitle(t) ? progress : null;
+}
+
+// Whether the view can show what launched a task: a subagent's thread (by
+// its launch, or by its own items when the launch is older than the loaded
+// ones: agent-view.js `agentThreadKnown`), else the launching call, in a
+// thread the view can open. Details links a task only then.
+function agentTaskReachable(view, t) {
+  if (!view || !t || !t.item_id) return false;
+  if (t.kind === 'subagent') return agentThreadKnown(view, t.item_id);
+  const item = view.items.get(t.item_id);
+  if (!item) return false;
+  return !item.parent_item_id || agentThreadKnown(view, item.parent_item_id);
 }
 
 // The status line's background state, or null to show the turn's line:
@@ -301,7 +327,7 @@ function agentBackgroundDetails(view, panel, bg) {
     id: t.task_id, kind: t.kind, title: agentTaskTitle(t), progress: agentTaskProgress(t),
     from: t.parent_task_id && bg.tasks.some((p) => p.task_id === t.parent_task_id)
       ? agentTaskTitle(bg.tasks.find((p) => p.task_id === t.parent_task_id)) : null,
-    since: t.started_at, item: t.item_id, stop: agentStopState(view, t.task_id),
+    since: t.started_at, link: agentTaskReachable(view, t), stop: agentStopState(view, t.task_id),
   }));
   const all = agentStopState(view, '*');
   const sig = JSON.stringify([rows, all && all.state]);
@@ -341,7 +367,7 @@ function agentBackgroundRow(view, r, bg) {
   glyph.title = kind.name;
   li.appendChild(glyph);
   const main = el('span', 'agent-background-main');
-  if (r.item) {
+  if (r.link) {
     const open = el('button', 'agent-background-open', r.title);
     open.type = 'button';
     open.title = r.kind === 'subagent' ? 'Open its thread' : 'Show the call that started it';
@@ -371,18 +397,19 @@ function agentBackgroundRow(view, r, bg) {
 
 // Brings the card that launched a task into view: a subagent opens its
 // thread; a command or Monitor is shown where its call sits, its folds open.
+// Does nothing for a task the view can't reach (Details draws no link then).
 function agentOpenTaskCard(view, taskId) {
   if (!view) return;
   const task = view.tasks.get(taskId);
-  const itemId = task && task.item_id;
-  if (!itemId) return;
-  const item = view.items.get(itemId) || null;
+  if (!agentTaskReachable(view, task)) return;
+  const itemId = task.item_id;
   view.backgroundOpen = false;
-  if (task.kind === 'subagent' && item && agentLaunchesSubagent(item)) {
+  if (task.kind === 'subagent') {
     agentOpenThread(itemId);
     return;
   }
-  const thread = (item && item.parent_item_id) || null;
+  const item = view.items.get(itemId);
+  const thread = item.parent_item_id || null;
   if (thread === view.thread) {
     view.focus = { thread, itemId };
     scheduleAgentRender();
@@ -490,6 +517,9 @@ function agentWakeParts(task, byId) {
     if (program) { name = program; code = true; }
   } else if (task.kind === 'subagent' && item && agentLaunchesSubagent(item)) {
     name = agentSubagentTitle(item);
+  } else if (agentTaskReportedProgress(task)) {
+    // Its launch isn't loaded and its description is its last progress.
+    name = 'an earlier subagent';
   }
   if (!name) name = (task.description || '').trim() || agentTaskKind(task.kind).one;
   const end = AGENT_WAKE_END[task.status];

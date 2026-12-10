@@ -468,7 +468,12 @@ command unchanged. Subagent rows showing their task's progress; a group's
 "2 working · 1 failed · 1 done". The wake label ("Woke when `make` finished",
 a subagent's title, a Monitor's event, an unknown task) before its turn's fold,
 or its live Thinking row. A snapshot's `tasks` standing in for the events before
-it. The sidebar row's "N running" badge with no turn open (none during a turn,
+it. A task whose launch is older than the snapshot's page: no Details link for a
+command or Monitor, nor for a subagent with nothing of it loaded; a subagent
+whose own items are loaded still opening its thread through its stand-in;
+"Earlier subagent" (not its progress) as the title once it has reported
+progress, its description before; its wake reading "an earlier subagent". The
+sidebar row's "N running" badge with no turn open (none during a turn,
 for a pending request, an exited agent or a terminal session; a subagent's own
 command not counted apart). No Monitor command line in the line, Details, the
 badge or a wake label. Leaving the session clearing the line and Details.
