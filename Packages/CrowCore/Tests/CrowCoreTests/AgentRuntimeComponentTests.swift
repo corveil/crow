@@ -35,7 +35,7 @@ extension AgentRuntimeContractTests {
                 Issue.record("\(component.itemID) does not follow its call")
                 continue
             }
-            #expect(call.itemID == callID && call.toolName == "mcp__crow__show_component")
+            #expect(call.itemID == callID && call.toolName == "mcp__crow_session_view__show_component")
             #expect(call.status == .completed && call.isError == false)
             #expect(call.turnID == component.turnID)
         }

@@ -1,6 +1,7 @@
 // node --test — components (crow#1638): the `show_component` check, its zod
-// schema, the in-process `crow` MCP server, the bridge's query options, and
-// the `component` item the translator emits beside a successful call.
+// schema, the in-process `crow_session_view` MCP server, the bridge's query
+// options and its check of the query's init, and the `component` item the
+// translator emits beside a successful call.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
@@ -9,7 +10,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { z } from 'zod';
 import {
   COMPONENT_LIMITS, COMPONENT_MAX_BYTES, COMPONENT_PROMPT, COMPONENT_SERVER, COMPONENT_STATUSES, COMPONENT_TOOL, COMPONENT_TOOL_NAME,
-  checkComponent, componentInputSchema, componentServerFactory, showComponentResult, withComponentServer,
+  checkComponent, componentInputSchema, componentServerFactory, componentServerProblem, showComponentResult,
+  withComponentServer,
 } from './components.mjs';
 import {
   createRunner, payloads, readContractFixture, schemaErrors, sdk, settle, startTurn,
@@ -132,7 +134,7 @@ test('the zod schema Claude sees accepts and refuses what the check does', () =>
   }
 });
 
-/** A real `crow` server from the SDK's `createSdkMcpServer`, with an MCP client on it. */
+/** A real components server from the SDK's `createSdkMcpServer`, with an MCP client on it. */
 async function connectedServer() {
   const server = componentServerFactory({ createSdkMcpServer, tool, z }).createServer();
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
@@ -142,7 +144,7 @@ async function connectedServer() {
   return { server, client };
 }
 
-test('the crow server lists show_component with a closed schema; a valid call shows, an unknown field is a tool error', async () => {
+test('the components server lists show_component with a closed schema; a valid call shows, an unknown field is a tool error', async () => {
   const { server, client } = await connectedServer();
   try {
     assert.equal(server.type, 'sdk');
@@ -169,11 +171,11 @@ test('the crow server lists show_component with a closed schema; a valid call sh
   }
 });
 
-test('the options add the crow server beside the session\'s own, pre-approve its tool and append the prompt', () => {
+test('the options add the components server beside the session\'s own, pre-approve its tool and append the prompt', () => {
   const server = { type: 'sdk', name: COMPONENT_SERVER, instance: {} };
   const own = { linear: { type: 'stdio', command: 'linear-mcp' } };
   const out = withComponentServer({ cwd: '/w', mcpServers: own, allowedTools: ['Read'] }, server);
-  assert.deepEqual(out.mcpServers, { ...own, crow: server });
+  assert.deepEqual(out.mcpServers, { ...own, [COMPONENT_SERVER]: server });
   assert.deepEqual(out.allowedTools, ['Read', COMPONENT_TOOL_NAME]);
   assert.deepEqual(out.systemPrompt, { type: 'preset', preset: 'claude_code', append: COMPONENT_PROMPT });
   assert.equal(out.cwd, '/w');
@@ -183,6 +185,35 @@ test('the options add the crow server beside the session\'s own, pre-approve its
   assert.equal(withComponentServer({ systemPrompt: preset }, server).systemPrompt.append, `Review only.\n\n${COMPONENT_PROMPT}`);
   assert.equal(withComponentServer({ systemPrompt: 'Custom.' }, server).systemPrompt, `Custom.\n\n${COMPONENT_PROMPT}`);
   assert.deepEqual(withComponentServer({ allowedTools: [COMPONENT_TOOL_NAME] }, server).allowedTools, [COMPONENT_TOOL_NAME]);
+
+  // The session's own server of that name is never replaced.
+  const taken = { [COMPONENT_SERVER]: { type: 'stdio', command: 'theirs' } };
+  assert.throws(() => withComponentServer({ mcpServers: taken }, server), /already has an MCP server named "crow_session_view"/);
+});
+
+test('the server is never named crow, the name Crow\'s docs give its own MCP server', () => {
+  assert.notEqual(COMPONENT_SERVER, 'crow');
+  assert.equal(COMPONENT_TOOL_NAME, 'mcp__crow_session_view__show_component');
+});
+
+/** An init whose MCP servers are `servers`, and whose tools are `tools`. */
+const init = (servers, tools = ['Read', COMPONENT_TOOL_NAME]) => ({ type: 'system', subtype: 'init', tools, mcp_servers: servers });
+const OURS = { name: COMPONENT_SERVER, status: 'connected', source: 'sdk' };
+/** The init fields Claude Code sends when the components server loaded. */
+const LOADED = { tools: ['Read', COMPONENT_TOOL_NAME], mcp_servers: [OURS] };
+
+test('the init check passes our server and names every way another took its place', () => {
+  assert.equal(componentServerProblem(init([{ name: 'linear', status: 'connected', source: 'user' }, OURS])), null);
+  assert.equal(componentServerProblem(init([{ name: COMPONENT_SERVER, status: 'connected' }])), null, 'a CLI without source, tool listed');
+  assert.equal(componentServerProblem(init([OURS], undefined)), null, 'no tool list to check');
+  // A server of the operator's under the name, whichever of the two Claude Code kept.
+  assert.match(componentServerProblem(init([{ ...OURS, source: 'user' }])), /named "crow_session_view" from the user settings took its place/);
+  assert.match(componentServerProblem(init([OURS, { ...OURS, source: 'project' }])), /from the project settings/);
+  assert.match(componentServerProblem(init([{ name: COMPONENT_SERVER, status: 'connected' }], ['Read', 'mcp__crow_session_view__theirs'])),
+    /has no mcp__crow_session_view__show_component tool/, 'a CLI without source: the tool tells');
+  assert.match(componentServerProblem(init([])), /didn't load the "crow_session_view" MCP server/);
+  assert.match(componentServerProblem(init([{ ...OURS, status: 'failed' }])), /failed to start/);
+  assert.match(componentServerProblem({}), /didn't load/);
 });
 
 /** A factory that counts the servers it makes, or throws. */
@@ -199,12 +230,12 @@ function fakeComponents({ fail } = {}) {
   };
 }
 
-test('every query gets its own crow server, and show_component never asks the operator', async () => {
+test('every query gets its own components server, and show_component never asks the operator', async () => {
   const components = fakeComponents();
   const runner = createRunner({ components });
-  await startTurn(runner);
+  await startTurn(runner, { init: LOADED });
   const options = runner.fake.state.options;
-  assert.equal(options.mcpServers.crow, components.made[0]);
+  assert.equal(options.mcpServers[COMPONENT_SERVER], components.made[0]);
   assert.ok(options.allowedTools.includes(COMPONENT_TOOL_NAME));
   assert.ok(options.systemPrompt.append.includes(COMPONENT_PROMPT));
 
@@ -213,6 +244,7 @@ test('every query gets its own crow server, and show_component never asks the op
   });
   assert.deepEqual(answer, { behavior: 'allow', updatedInput: spec(), toolUseID: 'toolu_c1' });
   assert.deepEqual(payloads(runner.events, 'request.opened'), []);
+  assert.deepEqual(payloads(runner.events, 'notice').filter((n) => n.code === 'components_unavailable'), []);
 
   // A query that ends is replaced by a new one, with a new server.
   await runner.fake.push(sdk.result());
@@ -222,7 +254,7 @@ test('every query gets its own crow server, and show_component never asks the op
   await settle();
   assert.equal(runner.fake.state.calls, 2);
   assert.equal(components.made.length, 2);
-  assert.equal(runner.fake.state.options.mcpServers.crow, components.made[1]);
+  assert.equal(runner.fake.state.options.mcpServers[COMPONENT_SERVER], components.made[1]);
 });
 
 test('without components the options are the session\'s, and another MCP tool still asks', async () => {
@@ -237,7 +269,7 @@ test('without components the options are the session\'s, and another MCP tool st
   assert.equal(payloads(runner.events, 'request.opened').length, 1, 'not ours to pre-approve without the server');
 });
 
-test('a crow server that can\'t be made leaves a warning, and the turn runs without it', async () => {
+test('a components server that can\'t be made leaves a warning, and the turn runs without it', async () => {
   const runner = createRunner({ components: fakeComponents({ fail: 'no zod' }) });
   await startTurn(runner);
   assert.equal(runner.fake.state.calls, 1);
@@ -247,10 +279,54 @@ test('a crow server that can\'t be made leaves a warning, and the turn runs with
   assert.match(notice.text, /no zod/);
 });
 
+test('a session server that already has the name keeps it: a warning, no pre-approval, the turn runs', async () => {
+  const theirs = { type: 'stdio', command: 'theirs-mcp' };
+  const runner = createRunner({ components: fakeComponents(), options: { mcpServers: { [COMPONENT_SERVER]: theirs } } });
+  await startTurn(runner);
+  const options = runner.fake.state.options;
+  assert.equal(options.mcpServers[COMPONENT_SERVER], theirs);
+  assert.equal(options.allowedTools, undefined);
+  assert.equal(options.systemPrompt, undefined, 'no paragraph about a tool Claude doesn\'t have');
+  const notices = payloads(runner.events, 'notice').filter((n) => n.code === 'components_unavailable');
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].text, /already has an MCP server named "crow_session_view"/);
+  options.canUseTool(COMPONENT_TOOL_NAME, spec(), { signal: new AbortController().signal, toolUseID: 'toolu_c3' });
+  await settle();
+  assert.equal(payloads(runner.events, 'request.opened').length, 1, 'their tool asks like any other');
+});
+
+test('a settings server that took the name is caught at init: one warning, and the tool asks again', async () => {
+  const components = fakeComponents();
+  const runner = createRunner({ components });
+  await startTurn(runner, { init: { tools: ['Read', COMPONENT_TOOL_NAME], mcp_servers: [{ ...OURS, source: 'user' }] } });
+  const notices = payloads(runner.events, 'notice').filter((n) => n.code === 'components_unavailable');
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].level, 'warning');
+  assert.match(notices[0].text, /^Components may not work in this query: an MCP server named "crow_session_view" from the user settings took its place/);
+  for (const e of runner.events) assert.equal(schemaErrors(e), null, `${e.type}: ${JSON.stringify(schemaErrors(e))}`);
+  const options = runner.fake.state.options;
+  options.canUseTool(COMPONENT_TOOL_NAME, spec(), { signal: new AbortController().signal, toolUseID: 'toolu_c4' });
+  await settle();
+  assert.equal(payloads(runner.events, 'request.opened').length, 1, 'not pre-approved on a server that isn\'t ours');
+
+  // The next query gets a new server and a fresh check: ours loaded this time.
+  await runner.fake.push(sdk.result());
+  await runner.fake.end();
+  await settle();
+  runner.bridge.handle({ op: 'message', command_id: '00000000-0000-4000-a000-000000000003', content: 'again' });
+  await settle();
+  await runner.fake.push(sdk.init(LOADED));
+  const answer = await runner.fake.state.options.canUseTool(COMPONENT_TOOL_NAME, spec(), {
+    signal: new AbortController().signal, toolUseID: 'toolu_c5', requestId: 'r5',
+  });
+  assert.equal(answer.behavior, 'allow');
+  assert.equal(payloads(runner.events, 'notice').filter((n) => n.code === 'components_unavailable').length, 1);
+});
+
 /** Run one show_component call to its result; return the item.upserted payloads. */
 async function showOnce(input, { isError = false, id = 'toolu_show1' } = {}) {
   const runner = createRunner({ components: fakeComponents() });
-  await startTurn(runner);
+  await startTurn(runner, { init: LOADED });
   await runner.fake.push(sdk.assistant('msg_1', [sdk.toolUse(id, COMPONENT_TOOL_NAME, input)]));
   const answer = isError
     ? 'The component was not shown: rows[0].color is not a field of this.'

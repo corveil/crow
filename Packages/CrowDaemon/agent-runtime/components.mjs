@@ -4,11 +4,22 @@
 // typing one.
 //
 // The agent shows one with Crow's own tool, `show_component`, on an
-// in-process MCP server named `crow` (so Claude calls it
-// `mcp__crow__show_component`). The bridge registers the server on every
-// query and pre-approves the tool: showing a component changes nothing in
-// the workspace. The tool only checks the spec and answers `{shown: true}` at
-// once; it never waits for a click. The translator (runtime-events.mjs) emits
+// in-process MCP server named `crow_session_view` (so Claude calls it
+// `mcp__crow_session_view__show_component`). Not `crow`: docs/mcp.md and
+// `crow mcp serve --help` tell operators to register Crow's own MCP server
+// under that name, and an SDK session loads their settings' servers beside
+// this one. A name can still be taken, so the bridge also reads the query's
+// `system/init`: when the server listed there under this name isn't ours,
+// the tool loses its pre-approval in `canUseTool` and a
+// `components_unavailable` warning says why (`componentServerProblem`).
+// Claude Code 2.1.332, given a same-named server in a project `.mcp.json`,
+// lists only that one (`source: "project"`) while still listing our tool, so
+// the source is what tells.
+//
+// The bridge registers the server on every query and pre-approves the tool:
+// showing a component changes nothing in the workspace. The tool only checks
+// the spec and answers `{shown: true}` at once; it never waits for a click.
+// The translator (runtime-events.mjs) emits
 // the `component` item when that call's result comes back without an error,
 // the way a TodoWrite becomes a `todo_list` item, so the item's id derives
 // from the tool use id and the same frames always give the same events.
@@ -23,8 +34,8 @@
 // plain `node`. The SDK's `createSdkMcpServer` and `tool`, and zod, are
 // passed in.
 
-/** The in-process MCP server's name and its one tool. */
-export const COMPONENT_SERVER = 'crow';
+/** The in-process MCP server's name (never `crow`: see above) and its one tool. */
+export const COMPONENT_SERVER = 'crow_session_view';
 export const COMPONENT_TOOL = 'show_component';
 /** The tool as Claude names it. */
 export const COMPONENT_TOOL_NAME = `mcp__${COMPONENT_SERVER}__${COMPONENT_TOOL}`;
@@ -228,7 +239,7 @@ export function componentTool({ tool, z }) {
 }
 
 /**
- * What the bridge needs to give a query the `crow` server: `createServer()`
+ * What the bridge needs to give a query the components server: `createServer()`
  * makes a new one (an MCP server connects to one query at a time). Pass the
  * SDK's `createSdkMcpServer` and `tool`, and zod.
  */
@@ -251,12 +262,18 @@ function appendSystemPrompt(systemPrompt, text) {
 }
 
 /**
- * The `query()` options with the `crow` server added beside the session's
- * own MCP servers (the settings' servers still load: no `strictMcpConfig`),
- * its tool pre-approved, and the system prompt's paragraph about it.
- * `allowedTools` only pre-approves; it never narrows the tools Claude has.
+ * The `query()` options with the components server added beside the
+ * session's own MCP servers (the settings' servers still load: no
+ * `strictMcpConfig`), its tool pre-approved, and the system prompt's
+ * paragraph about it. `allowedTools` only pre-approves; it never narrows the
+ * tools Claude has. Throws when the session's own servers already use the
+ * name: that server is never replaced, and the bridge turns the throw into
+ * a `components_unavailable` warning.
  */
 export function withComponentServer(options, server) {
+  if (isRecord(options.mcpServers) && Object.hasOwn(options.mcpServers, COMPONENT_SERVER)) {
+    throw new Error(`the session already has an MCP server named "${COMPONENT_SERVER}"`);
+  }
   const allowed = Array.isArray(options.allowedTools) ? options.allowedTools : [];
   return {
     ...options,
@@ -264,4 +281,29 @@ export function withComponentServer(options, server) {
     allowedTools: allowed.includes(COMPONENT_TOOL_NAME) ? allowed.slice() : [...allowed, COMPONENT_TOOL_NAME],
     systemPrompt: appendSystemPrompt(options.systemPrompt, COMPONENT_PROMPT),
   };
+}
+
+/**
+ * Why a query's `system/init` frame shows that the components server the
+ * bridge added isn't the one Claude got, or null when it is. Another server
+ * of the same name in the operator's settings would otherwise take its place,
+ * or lose its own, without a word. Reads `mcp_servers[].source` (`sdk` for
+ * ours; a settings scope such as `user` or `project` for theirs) and, on a
+ * CLI too old to send it, whether `tools` has the tool. The server is
+ * `alwaysLoad`, so it is connected and its tool listed by the time init goes
+ * out.
+ */
+export function componentServerProblem(init) {
+  const servers = isRecord(init) && Array.isArray(init.mcp_servers) ? init.mcp_servers : [];
+  const named = servers.filter((s) => isRecord(s) && s.name === COMPONENT_SERVER);
+  if (!named.length) return `Claude Code didn't load the "${COMPONENT_SERVER}" MCP server`;
+  const other = named.find((s) => typeof s.source === 'string' && s.source && s.source !== 'sdk');
+  if (other) {
+    return `an MCP server named "${COMPONENT_SERVER}" from the ${other.source} settings took its place; rename that server to get components back`;
+  }
+  if (named.some((s) => s.status === 'failed')) return `the "${COMPONENT_SERVER}" MCP server failed to start`;
+  if (Array.isArray(init.tools) && !init.tools.includes(COMPONENT_TOOL_NAME)) {
+    return `Claude Code has no ${COMPONENT_TOOL_NAME} tool`;
+  }
+  return null;
 }

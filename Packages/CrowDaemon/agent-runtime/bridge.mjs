@@ -17,7 +17,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
-import { COMPONENT_TOOL_NAME, withComponentServer } from './components.mjs';
+import { COMPONENT_TOOL_NAME, componentServerProblem, withComponentServer } from './components.mjs';
 import { contentText, createRuntimeTranslator, ids } from './runtime-events.mjs';
 
 export { contentText };
@@ -615,7 +615,8 @@ export function answersForQuestions(questions, originalInput, answers) {
  * @param {object}  [deps.files]     `{readFile, fileSize, budget}` for attachments; tests pass fakes.
  * @param {Function} [deps.onPermissionMode]  Called with the mode whenever Claude Code reports a new one.
  * @param {object}  [deps.components] `{createServer}` (components.mjs `componentServerFactory`): every
- *   query gets a new `crow` MCP server with the pre-approved `show_component` tool (crow#1638).
+ *   query gets a new `crow_session_view` MCP server with the pre-approved `show_component` tool
+ *   (crow#1638).
  */
 export function createCanonicalBridge({
   query, emit, sessionId, options = {}, sdkVersion = null, clock, limits, stallMs,
@@ -627,6 +628,9 @@ export function createCanonicalBridge({
   let running = null;
   let stopping = false;
   let resumeId = options.resume || null;
+  // This query has the components server, and its init hasn't shown another
+  // server in its place: only then is `show_component` pre-approved here.
+  let componentsLive = false;
   // request id → { resolve, toolName, input, toolUseID, suggestions, kind, questions, turnId }
   const pending = new Map();
   // Commands are applied once: a message resent with the same id is ignored.
@@ -674,8 +678,10 @@ export function createCanonicalBridge({
 
   function canUseTool(toolName, toolInput, opts = {}) {
     // Showing a component changes nothing, so it never waits on the operator,
-    // whatever the permission mode makes of the allow rule.
-    if (components && toolName === COMPONENT_TOOL_NAME) {
+    // whatever the permission mode makes of the allow rule. Only while the
+    // tool is ours: a server of the operator's that took the name asks as
+    // any other does.
+    if (componentsLive && toolName === COMPONENT_TOOL_NAME) {
       return Promise.resolve({ behavior: 'allow', updatedInput: toolInput, toolUseID: opts.toolUseID });
     }
     const toolUseID = opts.toolUseID || randomUUID();
@@ -796,18 +802,38 @@ export function createCanonicalBridge({
   }
 
   /**
-   * The query's options with the `crow` server, or without it when it can't
-   * be made: a session never fails to start over its components.
+   * The query's options with the components server, or without it when it
+   * can't be added: a session never fails to start over its components.
    */
   function queryOptions() {
+    componentsLive = false;
     if (!components) return options;
     try {
-      return withComponentServer(options, components.createServer());
+      const withServer = withComponentServer(options, components.createServer());
+      componentsLive = true;
+      return withServer;
     } catch (e) {
-      translator.notice('warning', 'components_unavailable',
-        `Components are off for this query: ${(e && e.message) || e}`, { turnId: null });
+      componentsUnavailable(`Components are off for this query: ${(e && e.message) || e}.`);
       return options;
     }
+  }
+
+  function componentsUnavailable(text) {
+    translator.notice('warning', 'components_unavailable', text, { turnId: null });
+  }
+
+  /**
+   * The query's init says whether the server Claude got under the name is
+   * ours. When it isn't, the query keeps its options (they can't change
+   * mid-query), so the tool may still answer; the warning says so, and
+   * `canUseTool` stops pre-approving it.
+   */
+  function checkComponentServer(msg) {
+    if (!componentsLive || !msg || msg.type !== 'system' || msg.subtype !== 'init') return;
+    const problem = componentServerProblem(msg);
+    if (!problem) return;
+    componentsLive = false;
+    componentsUnavailable(`Components may not work in this query: ${problem}.`);
   }
 
   async function run(prompt) {
@@ -826,6 +852,7 @@ export function createCanonicalBridge({
     try {
       for await (const msg of liveQuery) {
         translator.frame(msg);
+        checkComponentServer(msg);
         const mode = translator.permissionMode;
         if (mode && mode !== lastMode) {
           lastMode = mode;

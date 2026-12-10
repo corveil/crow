@@ -340,7 +340,7 @@ Include full session IDs somewhere in the first report (the table may abbreviate
 
 ### The queue as a component
 
-In an SDK session you have the `mcp__crow__show_component` tool: the operator sees the queue as a card in Crow's session view, and its buttons send the same requests they would type. A terminal session has no such tool; there the text report is all.
+In an SDK session you have the `mcp__crow_session_view__show_component` tool: the operator sees the queue as a card in Crow's session view, and its buttons send the same requests they would type. A terminal session has no such tool; there the text report is all.
 
 After the first report, and after every event that changes a repo's queue (a merge, a new holder, a failure, a PR added, held, released or reordered), show that repo's queue with the tool. Not for a heartbeat that changes nothing. The text report still goes out: the card doesn't replace it.
 

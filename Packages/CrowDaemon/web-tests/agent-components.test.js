@@ -177,7 +177,7 @@ const item = (p) => ev('item.upserted', Object.assign({ status: 'completed', sta
 const user = (id, turn, text, extra) => item(Object.assign({ item_id: 'item:claude:' + id, turn_id: turn, kind: 'user_message', text }, extra || {}));
 const reply = (id, turn, text) => item({ item_id: 'item:claude:' + id + '#0', turn_id: turn, kind: 'assistant_message', text });
 const showCall = (id, turn, status, extra) => item(Object.assign({ item_id: 'item:claude:' + id, turn_id: turn,
-  kind: 'tool_call', tool_name: 'mcp__crow__show_component', tool_kind: 'mcp', status }, extra || {}));
+  kind: 'tool_call', tool_name: 'mcp__crow_session_view__show_component', tool_kind: 'mcp', status }, extra || {}));
 const component = (id, turn, spec) => item({ item_id: 'item:claude:' + id + '#component', turn_id: turn, kind: 'component', component: spec });
 const bash = (id, turn) => item({ item_id: 'item:claude:' + id, turn_id: turn, kind: 'tool_call', tool_name: 'Bash',
   tool_kind: 'command', input: { command: 'gh pr list' }, output_text: '201\n203', status: 'completed' });

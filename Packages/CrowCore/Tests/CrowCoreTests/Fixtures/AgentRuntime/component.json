@@ -99,7 +99,7 @@
       "kind": "tool_call",
       "status": "running",
       "started_at": "2026-12-08T19:20:00.000Z",
-      "tool_name": "mcp__crow__show_component",
+      "tool_name": "mcp__crow_session_view__show_component",
       "tool_kind": "mcp",
       "input": {
         "key": "ci-queue:acme/api",
@@ -159,7 +159,7 @@
       "kind": "tool_call",
       "status": "completed",
       "started_at": "2026-12-08T19:20:00.000Z",
-      "tool_name": "mcp__crow__show_component",
+      "tool_name": "mcp__crow_session_view__show_component",
       "tool_kind": "mcp",
       "input": {
         "key": "ci-queue:acme/api",
@@ -280,7 +280,7 @@
       "kind": "tool_call",
       "status": "running",
       "started_at": "2026-12-08T19:20:00.040Z",
-      "tool_name": "mcp__crow__show_component",
+      "tool_name": "mcp__crow_session_view__show_component",
       "tool_kind": "mcp",
       "input": {
         "key": "ci-queue:acme/web",
@@ -307,7 +307,7 @@
       "kind": "tool_call",
       "status": "failed",
       "started_at": "2026-12-08T19:20:00.040Z",
-      "tool_name": "mcp__crow__show_component",
+      "tool_name": "mcp__crow_session_view__show_component",
       "tool_kind": "mcp",
       "input": {
         "key": "ci-queue:acme/web",
@@ -414,7 +414,7 @@
       "kind": "tool_call",
       "status": "running",
       "started_at": "2026-12-08T19:20:00.370Z",
-      "tool_name": "mcp__crow__show_component",
+      "tool_name": "mcp__crow_session_view__show_component",
       "tool_kind": "mcp",
       "input": {
         "key": "ci-queue:acme/api",
@@ -469,7 +469,7 @@
       "kind": "tool_call",
       "status": "completed",
       "started_at": "2026-12-08T19:20:00.370Z",
-      "tool_name": "mcp__crow__show_component",
+      "tool_name": "mcp__crow_session_view__show_component",
       "tool_kind": "mcp",
       "input": {
         "key": "ci-queue:acme/api",

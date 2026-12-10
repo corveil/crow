@@ -15,9 +15,13 @@
 //     their result). A refused call keeps its row, with the reason;
 //   - sends a button's `message` as the operator's next message through
 //     `send`, with a command id. Idle, it starts a turn. While a turn runs it
-//     queues, the default; ⌘/Ctrl-click steers it in, as the composer's
-//     modifier does, unless a request is open. The button disables at the
-//     first click, so a double tap sends once;
+//     queues, the default (crow#1638): a card can be several steps old, so a
+//     plain click never cuts into the agent's work. ⌘/Ctrl-click steers it
+//     in instead, unless a request is open. That is the reverse of the
+//     composer, whose Send steers and ⌘/Ctrl-Send queues: on both the
+//     modifier picks the control's other mode, so it means opposite things on
+//     the two, and each button's hint says what its own does. The button
+//     disables at the first click, so a double tap sends once;
 //   - tags the bubble of a message a button sent "from {title}".
 //
 // Sent and Queued are read from the log and crowd's queue (a later message
@@ -27,7 +31,7 @@
 // agent-timeline.js calls `agentComponentIndex`, `agentComponentRow` and
 // `agentComponentCollapse`; the rest is drawing and the click.
 
-const AGENT_COMPONENT_TOOL = 'mcp__crow__show_component';
+const AGENT_COMPONENT_TOOL = 'mcp__crow_session_view__show_component';
 const AGENT_COMPONENT_STATUS_LABELS = { ok: 'OK', warn: 'Warning', error: 'Error', info: 'Info', running: 'Running' };
 const AGENT_COMPONENT_STATE_LABELS = { sending: 'Sending…', queued: 'Queued', sent: 'Sent' };
 
@@ -258,8 +262,9 @@ async function agentComponentClick(item, message, slot, node, ev) {
   const s = agentComposerRow(view.sessionId);
   const params = { session_id: view.sessionId, text: message, raw: true, command_id: agentComposerNewId() };
   if (agentComposerTurnRunning(view, s)) {
-    // Queue is the default; ⌘/Ctrl steers, as in the composer, while the
-    // agent is free to take it.
+    // Queue is the default; ⌘/Ctrl picks the other mode, steer, while the
+    // agent is free to take it. (The composer's Send is the other way round:
+    // steer by default, ⌘/Ctrl to queue.)
     const steer = !!(ev && (ev.metaKey || ev.ctrlKey)) && !agentComposerRequestPending(view, s);
     params.mode = steer ? 'steer' : 'queue';
   }

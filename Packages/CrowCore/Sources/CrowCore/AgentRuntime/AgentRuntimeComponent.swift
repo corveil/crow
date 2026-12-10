@@ -25,9 +25,9 @@ public enum AgentComponentStatus: AgentRuntimeOpenEnum {
 }
 
 /// What the agent showed the operator with Crow's `show_component` tool
-/// (`mcp__crow__show_component`, crow#1638): a titled list of rows, each
-/// with an optional status chip and buttons, and buttons for the whole
-/// component. A button's `message` is what the operator sends when they
+/// (`mcp__crow_session_view__show_component`, crow#1638): a titled list of
+/// rows, each with an optional status chip and buttons, and buttons for the
+/// whole component. A button's `message` is what the operator sends when they
 /// press it, as an ordinary message.
 ///
 /// It is structured data and never markup: a reader draws every string as
