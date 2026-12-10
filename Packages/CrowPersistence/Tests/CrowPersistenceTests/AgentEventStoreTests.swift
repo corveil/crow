@@ -23,6 +23,7 @@ import Testing
         "text-only-turn", "thinking-and-bash", "edit-tool", "todo-list", "subagent",
         "approval-always-allow", "question-after-restart", "interrupted-turn",
         "usage-limit-failure", "image-message", "truncated-tool", "unknown-event",
+        "imported-history",
     ]
 
     /// A scenario's events as a producer emits them: no store sequences, and
@@ -803,6 +804,30 @@ import Testing
 
         try await store.deleteSession(kept)
         #expect(try await store.statusRows().isEmpty)
+    }
+
+    /// crowd has a runner read a switched session's earlier turns back from
+    /// the transcript only while the store holds no item of it (CROW-1686).
+    @Test func hasItemsTellsASessionWithATimelineFromOneWithout() async throws {
+        let store = try AgentEventStore.inMemory()
+        #expect(try await store.hasItems(session: Self.session) == false)
+        // A notice alone (an import that failed) draws no timeline.
+        let notice = AgentRuntimeEvent(
+            sessionID: Self.session, runnerSeq: 1, at: "2026-12-08T20:00:00.000Z",
+            body: .notice(AgentRuntimeNotice(level: .warning, code: "history_unavailable", text: "No transcript.")))
+        try await store.append(session: Self.session, events: Self.inputs([notice], prefix: "notice"))
+        #expect(try await store.hasItems(session: Self.session) == false)
+
+        try await store.append(session: Self.session, events: try Self.inputs("imported-history"))
+        #expect(try await store.hasItems(session: Self.session))
+        #expect(try await store.hasItems(session: UUID()) == false)
+
+        // A deferred store answers as its empty file would, without making it.
+        let dir = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let deferred = AgentEventStore.deferred(directory: dir)
+        #expect(try await deferred.hasItems(session: Self.session) == false)
+        #expect(!FileManager.default.fileExists(atPath: dir.path))
     }
 
     @Test func maintenancePrunesUntilCancelled() async throws {

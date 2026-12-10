@@ -59,6 +59,8 @@ public struct AgentTurnProjection: Sendable, Equatable, Codable {
     public var costUSD: Double?
     /// The latest context-window reading taken in this turn.
     public var context: AgentRuntimeContextUsage?
+    /// `true` for an earlier turn read back from the transcript (CROW-1686).
+    public var imported: Bool?
     /// The order the session first saw the turn in, from 1.
     public var ordinal: Int64
     public var createdSessionSeq: Int64
@@ -68,7 +70,7 @@ public struct AgentTurnProjection: Sendable, Equatable, Codable {
         turnID: String, status: AgentRunStatus, userItemID: String? = nil,
         startedAt: String? = nil, endedAt: String? = nil, failure: AgentRuntimeFailure? = nil,
         usage: AgentRuntimeTurnUsage? = nil, durationMs: Int? = nil, costUSD: Double? = nil,
-        context: AgentRuntimeContextUsage? = nil, ordinal: Int64,
+        context: AgentRuntimeContextUsage? = nil, imported: Bool? = nil, ordinal: Int64,
         createdSessionSeq: Int64, updatedSessionSeq: Int64
     ) {
         self.turnID = turnID
@@ -81,6 +83,7 @@ public struct AgentTurnProjection: Sendable, Equatable, Codable {
         self.durationMs = durationMs
         self.costUSD = costUSD
         self.context = context
+        self.imported = imported
         self.ordinal = ordinal
         self.createdSessionSeq = createdSessionSeq
         self.updatedSessionSeq = updatedSessionSeq
@@ -97,6 +100,7 @@ public struct AgentTurnProjection: Sendable, Equatable, Codable {
         case durationMs = "duration_ms"
         case costUSD = "cost_usd"
         case context
+        case imported
         case ordinal
         case createdSessionSeq = "created_session_seq"
         case updatedSessionSeq = "updated_session_seq"
@@ -359,11 +363,14 @@ public enum AgentProjection {
         var turn = turnRow(started.turnID, status: started.status, seq: seq, in: &state)
         turn.status = started.status
         turn.userItemID = started.userItemID ?? turn.userItemID
+        turn.imported = started.imported ?? turn.imported
         turn.startedAt = turn.startedAt ?? at
         turn.updatedSessionSeq = seq
         state.turns[started.turnID] = turn
         state.changes.turnIDs.insert(started.turnID)
 
+        // A turn that started already over (an earlier turn read back from
+        // the transcript, CROW-1686) never made the session work.
         guard !started.status.isTerminal else { return }
         if state.status.activeTurnID == nil {
             // Idle to working: work began when the operator sent the
@@ -384,6 +391,7 @@ public enum AgentProjection {
         turn.usage = completed.usage
         turn.durationMs = completed.durationMs
         turn.costUSD = completed.costUSD
+        turn.imported = completed.imported ?? turn.imported
         turn.updatedSessionSeq = seq
         state.turns[completed.turnID] = turn
         state.changes.turnIDs.insert(completed.turnID)

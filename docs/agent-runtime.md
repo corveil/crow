@@ -177,6 +177,7 @@ Opening an SDK session shows the SDK view instead of a terminal or the Chat view
 - **Typed rows.** An edit reads "Edited `path` +N −M" and expands to a diff. A command shows the command, "Running" with a timer, then its output. A web search lists its links, and an MCP call reads "server · tool". Read, Grep and Glob are one line each.
 - **Tasks.** The agent's task list sits above the composer as one line ("Tasks 3/7 · Writing the tests", or "All done") that expands to every step.
 - **Subagents.** Each subagent the agent launches is one row with its status, its latest progress and its time. Tap it to open the subagent's own thread, read-only; **Back** returns to the main thread where you left it.
+- **Earlier turns.** A session switched from a terminal opens with the turns it ran there, each folded like any finished run ([Switch back and forth](#switch-back-and-forth)).
 - **Status line.** What the agent is doing now ("Running swift"), and how long it has been working. It sits above the composer and stays in view while you scroll up. It is the view's one working indicator: the timeline has no "Working for" row, except in a subagent's thread, where that row times the subagent.
 
 ### Approvals and questions
@@ -253,6 +254,11 @@ crow set-runtime --session <uuid> terminal --force   # interrupts a running turn
 Or click the header's **Terminal** / **SDK** pill, or use **Switch to SDK runtime** / **Switch to terminal runtime** in the session menu. Mid-turn, the web asks first and offers **Switch anyway**.
 
 - **The conversation comes along.** Crow stops the agent on one runtime and resumes the same conversation by its id on the other. To the terminal, a managed terminal runs `claude --resume <id>` in the session's permission mode. To the SDK, Crow closes the agent's terminals (Shell tabs stay), waits for them to exit, then starts the runner.
+- **So do its earlier turns, the first time.** When a runner starts on a conversation Crow has no turns of yet, as on a session's first switch to the SDK, it reads the earlier turns from Claude Code's transcript before anything else, and the SDK view opens with them: your messages, the replies, thinking, tool calls with their results and subagent rows, each turn folded with how long it took. Nothing reads as working and no approval is open. It reads past compactions, to the conversation's start.
+  - **Bounded.** The newest turns that fit in 1,500 events and 16 MiB come in; a row at the top, "Earlier turns are in the transcript only.", says when older ones were left out. Tool output is capped as it is live.
+  - **A subagent of those turns** shows its row, prompt and result; its own steps are in its own transcript, which isn't read, and its thread says so.
+  - **Once.** Turns are read back only while Crow has none of the session's: never on a reconnect, a restart or the next switch. Turns you run in a terminal after the session has been on the SDK aren't added when you switch back; they stay in the transcript, and the agent still remembers them.
+  - **When the transcript can't be read,** a notice says so, and the session starts anyway, on the same conversation.
 - **One agent at a time.** If the runner fails to start, the session stays on a terminal that resumes the conversation.
 - **Refused, with nothing changed,** for `sdk` while the SDK runtime is off, for a job session or an agent other than Claude Code, for a session with no conversation yet, and mid-turn without `--force`. Managers switch too: see [Managers](#managers).
 - **A review** is made safe for the terminal before its agent starts there ([Move a review to a terminal](#move-a-review-to-a-terminal)).
@@ -287,6 +293,7 @@ Or in **Settings → General → Agent**, set **New Managers run in** to **Agent
 - **Not yet: scheduled jobs that target a Manager.** A job with `--manager` still types into the Manager's terminal. With a workspace name, each run's fresh Manager gets a terminal, whatever **New Managers run in** says. With the id of a Manager on the SDK, the run is skipped with "The Manager has no agent terminal, so nothing was sent", and nothing is lost. Move that Manager back with `crow set-runtime --session <id> terminal` to run such jobs.
 - **Seeded means acknowledged.** A Manager's brief (from `create-manager --prompt`, `todo explore`, an MCP spawn or a `crow:auto` dispatch) is its first message. `seeded: true` means the runner acknowledged that message; it is sent once, however often the Manager restarts. A `warning` points at the session view and `crow send`, since there is no terminal to look at.
 - **No terminal-only commands.** Renaming an SDK Manager doesn't type `/rename`, and remote control doesn't apply.
+- **Its earlier turns.** A Manager moved to the SDK opens with the turns it ran in its terminal, as a work session does ([Switch back and forth](#switch-back-and-forth)), read from the transcript under its own folder.
 - **Flip back.** `crow set-runtime --session <manager-id> terminal` stops the runner, then opens the Manager's terminal with `claude --resume <id>`, in the permission mode the Manager last ran in on the SDK (never with permissions bypassed), as a work session comes back; `sdk` closes that terminal (Shell tabs stay) and starts a runner on the same conversation. With the runtime turned off, every SDK Manager moves back to a terminal at its next idle moment. An agent handoff of an SDK extra Manager moves it to a terminal first; the new agent's brief carries the Manager's recent messages instead of terminal scrollback.
 
 ## crowd restarts and runner crashes
@@ -301,7 +308,7 @@ Or in **Settings → General → Agent**, set **New Managers run in** to **Agent
 
 | What | Where |
 |---|---|
-| The conversation | Claude Code's JSONL transcript under `~/.claude/projects/` (or the account's `CLAUDE_CONFIG_DIR`), as for a terminal session. Log sync, handoff and resume read it. Crow never writes it. |
+| The conversation | Claude Code's JSONL transcript under `~/.claude/projects/` (or the account's `CLAUDE_CONFIG_DIR`), as for a terminal session. Log sync, handoff and resume read it, and a runner reads it once to show a switched session's earlier turns. Crow never writes it. |
 | Runtime state | `agent-runtime.sqlite` beside `store.json` in Crow's data folder (`~/Library/Application Support/crow/` on macOS): events, items, turns, requests and each session's status row. Owner-only (0600), since it holds full tool inputs. It exists only once the SDK runtime has been on. [The event store](agent-event-store.md) describes it. |
 | Per-session settings | `store.json`: the session's runtime, its permission mode, model and effort, and its message queue. |
 | Runner files | `~/.local/share/crow/rt/` (0700): per session, `<session-uuid>.sock`, `.json` (the runner's record), `.journal` (events not yet stored) and `.log`, plus `bundles/<version>/`, the copy of the runtime each runner runs from. A runner that stops cleanly removes its socket, record and journal; the log stays. |
@@ -376,6 +383,10 @@ The checks a release review runs, in the [`/crow-release-review` test-step forma
   - needs: `human`
   - how: click the header's **SDK** pill and confirm, then send `/status` in the terminal that opens
   - expect: a terminal runs `claude --resume` on the same conversation, with the earlier messages in its history
+- **A switched session shows its earlier turns**
+  - needs: `human`
+  - how: in a terminal session that has run a few turns (one with a tool call), click the header's **Terminal** pill and confirm the switch to the SDK
+  - expect: the SDK view opens with those turns, each folded as "Worked for …" with its final reply outside, nothing reads as working, and no "No messages yet"; a new message then runs as the next turn, and the earlier turns aren't shown twice after `crow set-runtime --session <uuid> terminal` and back to `sdk`
 - **A crowd restart keeps the turn**
   - needs: `human`
   - how: during a long turn in an SDK session, quit and reopen Crow (or restart `crowd` however you run it)

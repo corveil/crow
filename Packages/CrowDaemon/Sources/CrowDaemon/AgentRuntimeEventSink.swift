@@ -59,11 +59,20 @@ protocol AgentRuntimeEventSink: Sendable {
     /// the start when it throws (crow#1677): an agent whose events go nowhere
     /// is one nobody can see.
     func prepare() async throws
+    /// Whether the store holds an item of `session` once what the sink holds
+    /// for it is committed: its timeline has something to draw. A runner's
+    /// first start reads a switched session's earlier turns back only when it
+    /// has none (crow#1686). True when the sink can't tell, so turns that may
+    /// be there already are never read back twice.
+    func hasItems(session: UUID) async -> Bool
 }
 
 extension AgentRuntimeEventSink {
     /// Always ready.
     func prepare() async throws {}
+
+    /// Can't tell: never read earlier turns back.
+    func hasItems(session: UUID) async -> Bool { true }
 
     /// Stores one event now, with everything submitted before it. Throws when
     /// the commit failed.
@@ -148,6 +157,10 @@ actor InMemoryAgentRuntimeEventSink: AgentRuntimeEventSink {
 
     func lastStoredEventID(session: UUID, runnerID: String) -> String? {
         lastIDs[Self.key(session, runnerID)]
+    }
+
+    func hasItems(session: UUID) -> Bool {
+        (events[session] ?? []).contains { $0.event.objectValue?["type"]?.stringValue == "item.upserted" }
     }
 
     nonisolated func setCommitHandler(_ handler: @escaping @Sendable (AgentRuntimeCommit) async -> Void) {

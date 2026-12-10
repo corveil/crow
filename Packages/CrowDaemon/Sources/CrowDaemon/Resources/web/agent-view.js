@@ -54,7 +54,7 @@ function newAgentViewState(sessionId) {
     // item_id → the latest item snapshot, and ids in the order first seen.
     items: new Map(),
     order: [],
-    // turn_id → { status, started_at, ended_at, duration_ms, failure }
+    // turn_id → { status, started_at, ended_at, duration_ms, failure, imported }
     turns: new Map(),
     // request_id → the open request.
     requests: new Map(),
@@ -275,6 +275,7 @@ function agentOnSnapshot(view, snapshot) {
       turn_id: t.turn_id, status: t.status, user_item_id: t.user_item_id || null,
       started_at: t.started_at || null, ended_at: t.ended_at || null,
       duration_ms: typeof t.duration_ms === 'number' ? t.duration_ms : null, failure: t.failure || null,
+      imported: t.imported === true,
     });
   }
   for (const r of snap.open_requests || []) {
@@ -303,9 +304,11 @@ function agentOnEvent(view, event, stream) {
       if (typeof p.cwd === 'string' && p.cwd) view.cwd = p.cwd;
       return;
     case 'turn.started':
+      // An earlier turn read back from the transcript (crow#1686) starts
+      // already over: it folds like any finished turn and never reads working.
       agentSetTurn(view, p.turn_id, {
         status: p.status || 'running', user_item_id: p.user_item_id || null,
-        started_at: event.at || null, ended_at: null,
+        started_at: event.at || null, ended_at: null, imported: p.imported === true,
       });
       break;
     case 'turn.completed':

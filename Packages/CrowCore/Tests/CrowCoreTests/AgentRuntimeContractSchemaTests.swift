@@ -146,10 +146,12 @@ extension AgentRuntimeContractTests {
             ))),
             ("session_ended", try Self.encoded(AgentRuntimeSessionEnded(reason: .crashed, exitCode: 1))),
             ("turn_started", try Self.encoded(AgentRuntimeTurnStarted(
-                turnID: turn, status: .running, userItemID: "item:claude:6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+                turnID: turn, status: .running, userItemID: "item:claude:6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+                imported: true
             ))),
             ("turn_completed", try Self.encoded(AgentRuntimeTurnCompleted(
-                turnID: turn, status: .failed, failure: failure, usage: usage, durationMs: 5, costUSD: 0.01
+                turnID: turn, status: .failed, failure: failure, usage: usage, durationMs: 5, costUSD: 0.01,
+                imported: true
             ))),
             ("turn_usage", try Self.encoded(usage)),
             ("failure", try Self.encoded(failure)),

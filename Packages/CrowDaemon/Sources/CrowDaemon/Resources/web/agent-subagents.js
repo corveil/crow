@@ -336,6 +336,13 @@ function agentThreadRows(model) {
     ? { type: 'placeholder', key: 'subagent-stand-in',
       text: 'This subagent started before the loaded history: its prompt and first steps aren’t shown.' }
     : { type: 'subagent-prompt', key: 'subagent-prompt', item: task });
+  // A subagent of an earlier turn read back from the transcript (crow#1686):
+  // its own steps are in its own transcript, which isn't read.
+  const taskTurn = model.turns && task.turn_id ? model.turns.get(task.turn_id) : null;
+  if (taskTurn && taskTurn.imported && !own.length) {
+    rows.push({ type: 'placeholder', key: 'subagent-imported',
+      text: 'This subagent ran before the session switched to the SDK runtime: its steps are in the transcript only.' });
+  }
   if (!open && task.output_text && !own.some((e) => e.kind === 'assistant_message')) {
     rows.push({ type: 'subagent-result', key: 'subagent-result', item: task });
   }

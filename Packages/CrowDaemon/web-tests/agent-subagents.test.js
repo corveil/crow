@@ -774,6 +774,40 @@ function scrollBox(node, height) {
   }
 
   // -------------------------------------------------------------------------
+  console.log('\nA subagent of an earlier turn read back from the transcript (crow#1686):');
+  {
+    const IMPORTED = JSON.parse(fs.readFileSync(path.join(FIXTURES, 'imported-history.json'), 'utf8'))
+      .map((e) => Object.assign({}, e, { session_seq: e.runner_seq }));
+    const IMPORTED_TASK = 'item:claude:toolu_01HistTask1';
+    const T = load();
+    replay(await openSDK(T), IMPORTED);
+    T.flushFrames();
+    const row = rowFor(T, IMPORTED_TASK);
+    check('its row shows', !!row && row.classList.contains('agent-subagent'));
+    eq('finished', row.querySelector('.agent-subagent-label').textContent, 'Completed');
+    row.click();
+    T.H.sync();
+    T.flushFrames();
+    eq('it opens its thread', T.H.here(), threadHash(IMPORTED_TASK));
+    const lg = log(T);
+    check('with its prompt at the top', lg.firstElementChild.classList.contains('agent-subagent-prompt')
+      && lg.firstElementChild.textContent.includes('Run swift test and report failures.'));
+    eq('and a note that its steps are in the transcript only', [...lg.querySelectorAll('.agent-placeholder')].map((n) => n.textContent),
+      ['This subagent ran before the session switched to the SDK runtime: its steps are in the transcript only.']);
+    check('then its result', lg.lastElementChild.textContent.includes('All 42 tests pass.'));
+    check('nothing reads working', !lg.querySelector('.agent-working'));
+
+    // A live subagent's empty thread has no such note.
+    const T2 = load();
+    replay(await openSDK(T2), upTo(4));
+    T2.flushFrames();
+    rowFor(T2, TASK_ID).click();
+    T2.H.sync();
+    T2.flushFrames();
+    check('a live subagent\'s thread has no note', !log(T2).textContent.includes('transcript only'));
+  }
+
+  // -------------------------------------------------------------------------
   console.log('\nA subagent\'s thread draws typed tool rows; the Tasks panel stays the main thread\'s:');
   {
     const T = load();

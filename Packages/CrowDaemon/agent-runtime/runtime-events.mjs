@@ -284,6 +284,36 @@ export function commandResultRepeats(result, text) {
 
 const TASK_TOOLS = new Set(['Task', 'Agent']);
 
+// Claude Code's own words for a call that never ran, as its transcript keeps
+// them: the operator interrupted the turn, or declined or cancelled the call.
+const INTERRUPTED_TEXT = '[Request interrupted by user';
+const DECLINED_TEXTS = [
+  "The user doesn't want to proceed with this tool use",
+  "The user doesn't want to take this action right now",
+];
+// A transcript record's `toolDenialKind` → the item's status. The rest
+// (a permission rule, auto mode) blocked the call: a plain failure.
+const DENIAL_STATUS = { 'user-rejected': 'cancelled', cancelled: 'cancelled', interrupted: 'interrupted' };
+
+/**
+ * How a failed call read back from the transcript ended (crow#1686), or null
+ * for a plain failure: `cancelled` when the operator declined or cancelled
+ * it, `interrupted` when the operator stopped the turn. Claude Code records
+ * it as the record's `toolDenialKind` (set when the record holds one result)
+ * and in the result's text. Live, the bridge knows it from the request
+ * instead.
+ */
+export function readBackOutcome(msg, text) {
+  const content = msg && msg.message && Array.isArray(msg.message.content) ? msg.message.content : [];
+  const results = content.filter((b) => b && b.type === 'tool_result').length;
+  const kind = msg && results === 1 && typeof msg.toolDenialKind === 'string' ? msg.toolDenialKind : null;
+  if (kind && DENIAL_STATUS[kind]) return DENIAL_STATUS[kind];
+  const s = String(text == null ? '' : text);
+  if (s.startsWith(INTERRUPTED_TEXT)) return 'interrupted';
+  if (DECLINED_TEXTS.some((t) => s.startsWith(t))) return 'cancelled';
+  return null;
+}
+
 /** What a tool does, so a reader can pick a row without knowing every tool name. */
 export function toolKind(name) {
   if (typeof name !== 'string') return 'other';
@@ -526,6 +556,10 @@ const realClock = {
  *   messages; the bridge calls `messageWithdrawn` for each one it confirms.
  * @param {Function} [deps.onStalled]      `(turnId) => void`: the bridge stops the stalled query.
  * @param {Function} [deps.onConversation] `(conversationId) => void`: the SDK session id to resume.
+ * @param {boolean}  [deps.imported]  A translator for a conversation's earlier turns, read back from
+ *   Claude Code's transcript (crow#1686, runtime-history.mjs), not for a live query. Its events go out
+ *   at once (no live session comes first), its turns are opened and closed with `importedTurnStarted`
+ *   and `importedTurnEnded` and carry `imported: true`, and its `clock` gives each record's own time.
  */
 export function createRuntimeTranslator(deps) {
   const {
@@ -537,6 +571,7 @@ export function createRuntimeTranslator(deps) {
     withdrawMessages = () => {},
     onStalled = () => {},
     onConversation = () => {},
+    imported = false,
   } = deps;
   const maxInput = limits.maxToolInputBytes || MAX_TOOL_INPUT_BYTES;
   const maxOutput = limits.maxToolOutputTextBytes || MAX_TOOL_OUTPUT_TEXT_BYTES;
@@ -547,8 +582,9 @@ export function createRuntimeTranslator(deps) {
   // Turn and item events wait for the first `session.started`, so a reader
   // sees the session before its first turn. If Claude Code dies before it
   // starts, the query's end lets them out anyway, without one, so the turn
-  // and its failure are still recorded.
-  let sessionStarted = false;
+  // and its failure are still recorded. Earlier turns read back have no live
+  // session to wait for.
+  let sessionStarted = imported;
   const held = [];
   let conversation = null; // the last session.started payload
   // The permission mode and model Claude Code reported last (init, status).
@@ -676,7 +712,10 @@ export function createRuntimeTranslator(deps) {
 
   // --- turns ---
 
-  function openTurn(turnId, userItemId) {
+  // `status` is the turn's run status. A turn read back from the transcript
+  // has already ended, so it starts with its final status: a reader never
+  // takes it for one at work.
+  function openTurn(turnId, userItemId, status = 'running') {
     openedTurns.add(turnId);
     if (openedTurns.size > 4096) openedTurns.delete(openedTurns.values().next().value);
     turn = {
@@ -686,8 +725,9 @@ export function createRuntimeTranslator(deps) {
     };
     if (userItemId) turn.items.add(userItemId);
     rootUsage.seen = false;
-    const payload = { turn_id: turnId, status: 'running' };
+    const payload = { turn_id: turnId, status };
     if (userItemId) payload.user_item_id = userItemId;
+    if (imported) payload.imported = true;
     emitEvent('turn.started', payload);
     return turn;
   }
@@ -841,7 +881,9 @@ export function createRuntimeTranslator(deps) {
       const { kind } = rec.snap;
       if (kind === 'assistant_message' || kind === 'reasoning') {
         put(rec, { status: status === 'completed' ? 'completed' : 'interrupted', completed_at: at });
-      } else if (kind === 'tool_call' && status !== 'completed') {
+      } else if (kind === 'tool_call' && (status !== 'completed' || imported)) {
+        // Read back, a call the transcript holds no result for never
+        // finished, whatever the turn did.
         put(rec, { status: 'interrupted', completed_at: at });
       }
     }
@@ -854,6 +896,7 @@ export function createRuntimeTranslator(deps) {
     const usage = normalizeTurnUsage(t.results.map((r) => r.usage));
     const payload = { turn_id: t.id, status, usage, duration_ms: 0 };
     if (failure) payload.failure = failure;
+    if (imported) payload.imported = true;
     const durations = t.results.map((r) => r.duration_ms).filter((d) => typeof d === 'number' && d >= 0);
     payload.duration_ms = Math.round(durations.length ? durations.reduce((a, b) => a + b, 0) : clock.now() - t.startedMs);
     // A turn with a result of unknown cost reports none, not part of it.
@@ -1166,7 +1209,7 @@ export function createRuntimeTranslator(deps) {
     if (isError) {
       if (req && (req.decision === 'decline' || req.decision === 'cancel')) status = 'cancelled';
       else if (turn && turn.interruptRequested && rec.snap.turn_id === turn.id) status = 'interrupted';
-      else status = 'failed';
+      else status = (imported && readBackOutcome(msg, text)) || 'failed';
     }
     if (rec.meta.task) {
       const launch = msg && msg.tool_use_result;
@@ -1683,6 +1726,56 @@ export function createRuntimeTranslator(deps) {
     emitEvent('usage.updated', payload);
   }
 
+  // --- earlier turns, read back (crow#1686) ---
+
+  /**
+   * An earlier turn read back from the transcript opens: the operator's
+   * message as its user item when one opened it (`text` or `images`; a turn
+   * Claude started itself, on a background task's notification, has none),
+   * then the turn, already at its final `status`. Its records follow through
+   * `frame`, and `importedTurnEnded` closes it.
+   */
+  function importedTurnStarted({ uuid, text, images = [], status = 'completed' }) {
+    if (turn) importedTurnEnded();
+    const turnId = ids.turn(uuid);
+    const userItemId = text || images.length ? importedUserItem(uuid, turnId, 'start', text, images) : undefined;
+    openTurn(turnId, userItemId, status);
+  }
+
+  /** A message the operator sent while a read-back turn ran, which Claude took in then. */
+  function importedMessage({ uuid, text, images = [] }) {
+    if (!turn || (!text && !images.length)) return;
+    importedUserItem(uuid, turn.id, 'steer', text, images);
+  }
+
+  function importedUserItem(uuid, turnId, delivery, text, images) {
+    const itemId = ids.item(uuid);
+    const at = nowIso();
+    const snap = { item_id: itemId, turn_id: turnId, kind: 'user_message', status: 'completed',
+      started_at: at, completed_at: at, delivery };
+    if (text) snap.text = text;
+    if (images.length) snap.images = images.map((i) => ({ ...i }));
+    put(newItem(snap), {}, true);
+    return itemId;
+  }
+
+  /**
+   * The read-back turn ends. No result frame of it was kept, so what one
+   * would say comes from its records: the tokens of each model message
+   * (`usages`) and how long it took (`durationMs`, else from its first record
+   * to its last). Its cost is unknown, so none is reported.
+   */
+  function importedTurnEnded({ status = 'completed', durationMs, usages = [] } = {}) {
+    if (!turn) return;
+    for (const usage of usages) turn.results.push({ usage, _cost: null });
+    const ms = typeof durationMs === 'number' && durationMs >= 0 ? durationMs : clock.now() - turn.startedMs;
+    turn.results.push({ duration_ms: Math.max(0, ms), _cost: null });
+    // A turn that failed did so on the model's error message, which the
+    // records kept (`assistantRecord`).
+    const failure = status === 'failed' ? classifyResult({ subtype: 'success', is_error: true }, turn).failure : undefined;
+    closeTurn(status, failure);
+  }
+
   return {
     frame,
     userMessage,
@@ -1696,6 +1789,9 @@ export function createRuntimeTranslator(deps) {
     usageReport,
     notice,
     flushAll,
+    importedTurnStarted,
+    importedMessage,
+    importedTurnEnded,
     /** Claude Code confirmed it dropped this queued message. */
     messageWithdrawn(uuid) { cancelMessage(uuid); },
     sessionEnded(reason, exitCode) {

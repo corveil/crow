@@ -296,6 +296,28 @@ import Testing
         #expect(cut.items["item:claude:toolu_01CapCat1"]?.item.outputTruncated == true)
     }
 
+    /// Earlier turns read back from a transcript (CROW-1686) start already
+    /// over: at no event does the session read working, and the status row
+    /// keeps the last turn's own end time, not the import's.
+    @Test func importedTurnsNeverMakeTheSessionWork() throws {
+        let events = try Self.events("imported-history")
+        for count in 1...events.count {
+            let state = try Self.replay("imported-history", first: count)
+            #expect(state.status.activeTurnID == nil, "after event \(count)")
+            #expect(state.status.activityStartedAt == nil, "after event \(count)")
+        }
+        let state = try Self.replay("imported-history")
+        #expect(state.turns.count == 2)
+        #expect(state.turns.values.allSatisfy { $0.imported == true && $0.status == .completed })
+        let latest = try #require(state.turns["turn:claude:0f1e2d3c-0009-4a5b-8c6d-7e8f9a0b1c2d"])
+        #expect(latest.durationMs == 38100)
+        #expect(latest.startedAt == "2026-12-08T17:22:42.000Z")
+        #expect(state.status.runStatus == .completed)
+        #expect(state.status.latestTurnCompletedAt == "2026-12-08T17:23:20.000Z")
+        // A live turn's row carries no flag.
+        #expect(try Self.replay("text-only-turn").turns.values.allSatisfy { $0.imported == nil })
+    }
+
     @Test func unknownEventsChangeNothingButTheSequence() throws {
         let state = try Self.replay("unknown-event")
         #expect(state.highWater == 43)  // the fixture's events carry a store's sequences

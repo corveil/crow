@@ -14,8 +14,11 @@ import { createCanonicalBridge, INTERRUPT_TIMEOUT_MS, PROTOCOL_VERSION } from '.
 import {
   createDescendantTracker, descendantsOf, GROUP_WATCH_SCRIPT, parseProcessTable, spawnClaudeGroup,
 } from './claude-process.mjs';
-import { CONV, SESSION_ID, schemaErrors, scriptedQuery, sdk, uuid } from './fixtures/harness.mjs';
+import {
+  CONV, SESSION_ID, TRANSCRIPT_FIXTURES, readContractFixture, schemaErrors, scriptedQuery, sdk, uuid,
+} from './fixtures/harness.mjs';
 import { CONTRACT_VERSION } from './runtime-events.mjs';
+import { groupTurns, readChain, translateHistory } from './runtime-history.mjs';
 import {
   createRunner, PERMISSION_MODES, RUNNER_PROTOCOL_VERSION, runnerQueryOptions,
 } from './runner-core.mjs';
@@ -104,6 +107,8 @@ function setup(overrides = {}) {
     env: { PATH: '/bin', CLAUDECODE: '1' }, pid: 4242,
     // Never the operator's ~/.claude.json (ADR 0012).
     chromeDefault: overrides.chromeDefault || (() => false),
+    // Nor a transcript of theirs.
+    loadHistory: overrides.loadHistory || (() => { throw new Error('no transcript in this test'); }),
     ...overrides.deps,
   });
   return { runner, clock, fake, bridges, journal, kills, exits, cleaned };
@@ -740,6 +745,91 @@ test('start refuses an unknown effort; a message carries its attachments to the 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// --- Earlier turns (crow#1686) ---------------------------------------------------
+
+const TRANSCRIPT = fs.readFileSync(new URL('imported-history.jsonl', TRANSCRIPT_FIXTURES), 'utf8');
+const IMPORT_START = { ...START, options: { ...START.options, resume: CONV, import_history: true } };
+
+/** A loader over the fixture transcript that records what it was asked. */
+function fixtureLoader(calls) {
+  return (args) => {
+    calls.push(args);
+    return translateHistory({ sessionId: args.sessionId, text: TRANSCRIPT, turns: groupTurns(readChain(TRANSCRIPT)) });
+  };
+}
+
+test('start with import_history sends the earlier turns before its result, then the live session follows them', async () => {
+  const calls = [];
+  const env = setup({ loadHistory: fixtureLoader(calls) });
+  const c = await connect(env.runner);
+  assert.equal((await command(env.runner, c, IMPORT_START)).ok, true);
+  assert.equal(calls.length, 1);
+  assert.deepEqual({ ...calls[0], env: undefined }, { sessionId: SESSION_ID, conversationId: CONV, cwd: '/w', env: undefined });
+  assert.equal(calls[0].env.PATH, '/bin');
+
+  const golden = readContractFixture('imported-history.json');
+  assert.deepEqual(sent(c), golden);
+  assert.deepEqual(c.events().map((f) => f.event_id), golden.map((e) => `R1:${e.runner_seq}`));
+  const lastEvent = c.frames.findLastIndex((f) => f.type === 'event');
+  assert.ok(lastEvent < c.frames.findIndex((f) => f.type === 'result'), 'the events go before the result');
+  // Journaled (where only an item's newest snapshot is kept), so a crowd that missed them gets them again.
+  assert.equal(env.journal.after(0).at(-1).runner_seq, golden.length);
+  // Nothing runs: Claude Code isn't started and the runner's turn state is untouched.
+  assert.equal(env.fake.state.calls, 0);
+  assert.equal((await connect(env.runner, golden.length)).of('welcome')[0].turn_state, 'idle');
+
+  const live = await connect(env.runner, golden.length);
+  assert.equal((await command(env.runner, live, { type: 'message', command_id: uuid(1), text: 'and now?' })).ok, true);
+  await env.fake.push(sdk.init());
+  await flush();
+  assert.equal(env.fake.state.options.resume, CONV);
+  const [session] = ofType(live, 'session.started');
+  assert.equal(session.runner_seq, golden.length + 1);
+  assertContract(live);
+});
+
+test('no import without resume, without import_history, or on a second start', async () => {
+  const calls = [];
+  for (const options of [{ ...START.options, import_history: true }, { ...START.options, resume: CONV }]) {
+    const env = setup({ loadHistory: fixtureLoader(calls) });
+    const c = await connect(env.runner);
+    assert.equal((await command(env.runner, c, { ...START, options })).ok, true);
+    assert.deepEqual(sent(c), []);
+  }
+  assert.equal(calls.length, 0);
+
+  const env = setup({ loadHistory: fixtureLoader(calls) });
+  const c = await connect(env.runner);
+  assert.equal((await command(env.runner, c, IMPORT_START)).ok, true);
+  // crowd retrying the start, and a start after a reconnect.
+  assert.equal((await command(env.runner, c, IMPORT_START)).ok, true);
+  const again = await connect(env.runner, 1000);
+  assert.equal((await command(env.runner, again, { ...IMPORT_START, command_id: 'c-start-2' })).already_started, true);
+  assert.equal(calls.length, 1);
+});
+
+test('an import that fails leaves a notice, and the session starts anyway', async () => {
+  const env = setup({ loadHistory: () => { throw new Error('no transcript of conversation x under /h/.claude/projects'); } });
+  const c = await connect(env.runner);
+  assert.equal((await command(env.runner, c, IMPORT_START)).ok, true);
+  const [notice] = ofType(c, 'notice');
+  assert.equal(notice.payload.level, 'warning');
+  assert.equal(notice.payload.code, 'history_unavailable');
+  assert.deepEqual(notice.payload.data, { error: 'no transcript of conversation x under /h/.claude/projects' });
+  assertContract(c);
+  assert.equal((await command(env.runner, c, { type: 'message', command_id: uuid(1), text: 'go' })).ok, true);
+  await env.fake.push(sdk.init());
+  await flush();
+  assert.equal(ofType(c, 'session.started').length, 1);
+});
+
+test('start refuses an import_history that is not true or false', async () => {
+  const env = setup();
+  const c = await connect(env.runner);
+  const r = await command(env.runner, c, { ...START, options: { ...START.options, resume: CONV, import_history: 'yes' } });
+  assert.match(r.error, /import_history must be true or false/);
 });
 
 // --- Interrupt and force stop ---------------------------------------------------
