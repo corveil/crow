@@ -70,6 +70,7 @@ public struct WebSkin: Codable, Equatable, Sendable {
         "--accent", "--accent-muted", "--accent-soft", "--accent-wash", "--accent-line",
         "--attention-wash",
         "--skel-lo", "--skel-hi", "--skel-still", "--badge-wash",
+        "--msg-user-bg", "--msg-user-border", "--msg-assistant-bg", "--msg-assistant-border",
         "--green", "--yellow", "--orange", "--red", "--blue", "--purple",
         "--grade-a", "--grade-b", "--grade-c", "--grade-d", "--grade-f",
         "--term-bg", "--term-fg", "--term-cursor", "--term-cursor-accent", "--term-selection",

@@ -2212,20 +2212,23 @@ select.text-prompt-input { cursor: pointer; }
   font-size: 14px; font-weight: 600; pointer-events: none;
 }
 
+/* The conversation column, as in the SDK session view (crow#1717): the pane's
+   width up to 1200px, centered, with every row on the same two edges. */
 #chat-log {
   flex: 1; min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 16px 16px 8px;
+  padding: 16px max(16px, calc((100% - 1200px) / 2)) 8px;
   display: flex; flex-direction: column; gap: 8px;
 }
+/* Yours and the agent's both span the column; the --msg-* skin tokens, not
+   the side, tell them apart. The chips and time sit inside the bubble, so
+   nothing reserves a gutter beside it. */
 .chat-msg {
-  /* Reserve a gutter for the desktop chips beside the bubble (.chat-msg-actions):
-     92% alone clipped "Copied" against #chat-log with the sidebar open. */
-  max-width: min(760px, calc(100% - 64px));
+  align-self: stretch; min-width: 0;
   padding: 8px 12px;
-  border-radius: 14px;
+  border-radius: 12px;
   line-height: 1.45;
   font-size: 14px;
   overflow-wrap: anywhere;
@@ -2237,17 +2240,14 @@ select.text-prompt-input { cursor: pointer; }
   background: var(--badge-wash); border-radius: 4px; padding: 0 4px;
 }
 .chat-user {
-  align-self: flex-end;
-  background: var(--accent-soft);
+  background: var(--msg-user-bg);
+  border: 1px solid var(--msg-user-border);
   color: var(--text-primary);
-  border-bottom-right-radius: 4px;
 }
 .chat-assistant {
-  align-self: flex-start;
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
+  background: var(--msg-assistant-bg);
+  border: 1px solid var(--msg-assistant-border);
   color: var(--text-primary);
-  border-bottom-left-radius: 4px;
 }
 .chat-code, .chat-tool-result, .chat-tool-full {
   font-family: var(--font-mono); font-size: 12px;
@@ -2258,7 +2258,7 @@ select.text-prompt-input { cursor: pointer; }
 }
 .chat-tool {
   align-self: flex-start;
-  max-width: min(760px, 92%);
+  max-width: 100%;
   font-size: 12.5px;
   color: var(--text-muted);
 }
@@ -2282,8 +2282,7 @@ select.text-prompt-input { cursor: pointer; }
 .chat-tool-result.error { color: var(--red); }
 /* Question card (CROW-1512): a Claude AskUserQuestion, answered from Chat. */
 .chat-question {
-  align-self: flex-start;
-  width: min(760px, 100%);
+  align-self: stretch;
   box-sizing: border-box;
   background: var(--bg-card);
   border: 1px solid var(--accent-line);
@@ -2426,7 +2425,6 @@ select.text-prompt-input { cursor: pointer; }
 #app.chat-active .action-btn.action-attach { display: none; }
 @media (max-width: 720px) {
   #chat-log { padding: 12px 12px 8px; }
-  .chat-msg, .chat-tool { max-width: 96%; }
   /* The floating hamburger sits over the header's left edge; keep the toggle
      on its own line so the name never collides with it. */
   .detail-top { flex-wrap: wrap; }
@@ -2457,7 +2455,9 @@ select.text-prompt-input { cursor: pointer; }
 }
 .chat-msg .md hr { border: 0; border-top: 1px solid var(--border-subtle); margin: 10px 0; }
 .chat-msg .md table { border-collapse: collapse; display: block; overflow-x: auto; font-size: 13px; }
-.chat-msg .md th, .chat-msg .md td { border: 1px solid var(--border-subtle); padding: 4px 8px; text-align: left; }
+/* Cells wrap between words only, so a wide table scrolls instead of squeezing
+   its columns to a letter or two (the bubble's overflow-wrap: anywhere). */
+.chat-msg .md th, .chat-msg .md td { border: 1px solid var(--border-subtle); padding: 4px 8px; text-align: left; overflow-wrap: normal; }
 .chat-msg .md th { background: var(--badge-wash); }
 .chat-msg .md .chat-code-block { margin: 0 0 8px; }
 .chat-msg .md > .chat-code-block:last-child { margin-bottom: 0; }
@@ -2494,10 +2494,11 @@ select.text-prompt-input { cursor: pointer; }
 
 /* Message chips (chat.js chatBubble): Copy (CROW-1392) and Listen (#1488).
    Each label is CSS content, not a text node, and user-select is off, so a
-   hand-made selection or the copied markdown never picks it up. Desktop:
-   stacked in the gutter beside the bubble, shown on hover/focus. Touch: always
-   shown, in their own row under the text so they cover nothing. */
-.chat-msg { position: relative; }
+   hand-made selection or the copied markdown never picks it up. They sit
+   inside the bubble (crow#1717), so nothing reaches past it or past the pane.
+   Desktop: one row floated into the bubble's top-right corner, the text
+   wrapping beside it so it covers nothing, shown on hover/focus. Touch and
+   narrow: always shown, in their own row under the text. */
 .chat-code-block { position: relative; }
 .chat-chip {
   font: inherit; font-size: 11px; font-weight: 600; line-height: 1;
@@ -2505,8 +2506,6 @@ select.text-prompt-input { cursor: pointer; }
   border: 1px solid var(--border-subtle);
   background: var(--bg-card); color: var(--text-secondary);
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
-  /* The gutter chips sit past their containing block's edge, so shrink-to-fit
-     would fall back to min-content and stack the label one letter per line. */
   white-space: nowrap;
 }
 .chat-copy::before { content: 'Copy'; }
@@ -2516,29 +2515,30 @@ select.text-prompt-input { cursor: pointer; }
 .chat-msg-listen::before { content: 'Listen'; }
 .chat-msg-listen.speaking::before { content: 'Stop'; }
 /* The message's time (chat.js chatMessageTimeNode, #1537): muted text, not a
-   chip, first in the column. Its label is CSS content from data attributes,
-   for the same reason as the chips'. Desktop: the date (older days only)
-   stacks over the time, so "Nov 24, 2025" fits the 64px gutter that one
-   line would overflow. */
+   chip, first in the row. Its label is CSS content from data attributes, for
+   the same reason as the chips'. One line: the date (older days only), then
+   the time. */
 .chat-msg-time {
   font-size: 10px; line-height: 1.25; color: var(--text-muted);
-  font-variant-numeric: tabular-nums; white-space: nowrap; padding: 3px 0 1px;
+  font-variant-numeric: tabular-nums; white-space: nowrap; padding: 0 2px;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
-.chat-msg-time[data-date]::before { content: attr(data-date); display: block; }
-.chat-msg-time::after { content: attr(data-time); display: block; }
-.chat-user .chat-msg-time { text-align: right; }
-/* Desktop: beside the bubble, in the gutter its max-width leaves, so the chips
-   never cover the text (a short bubble is narrower than a chip). The 6px gap
-   and 2px drop are the stack's own padding, not offsets: the stack starts
-   flush against the bubble, so the pointer never crosses a strip that is
-   neither, where :hover would drop and the stack stop hit-testing (#1504). */
+.chat-msg-time[data-date]::before { content: attr(data-date) ', '; }
+.chat-msg-time::after { content: attr(data-time); }
+/* chatBubble puts the row before the body, so floated right it takes the
+   top-right corner. The negative top margin keeps it within the first line,
+   so a first line of prose wraps short beside it. The bubble is a flex item
+   of #chat-log, a formatting context of its own, so the float never leaks
+   past its bottom. */
 .chat-msg-actions {
-  position: absolute; top: 0; padding-top: 2px; z-index: 1;
-  display: flex; flex-direction: column; gap: 4px;
+  float: right; margin: -2px -4px 0 12px;
+  display: flex; align-items: center; gap: 4px;
 }
-.chat-assistant > .chat-msg-actions { left: 100%; padding-left: 6px; align-items: flex-start; }
-.chat-user > .chat-msg-actions { right: 100%; padding-right: 6px; align-items: flex-end; }
+/* A code block or table starts its own formatting context, which a float
+   narrows for its whole height, not one line (CSS 2.1 §9.5). So when the
+   message opens with one, it clears the row and keeps the bubble's full
+   width; the row sits in the band above it. */
+.chat-msg-actions + .chat-msg-body > :first-child:is(.chat-code-block, pre, table) { clear: right; }
 .chat-code-copy {
   position: absolute; top: 4px; right: 4px;
   background: var(--term-bg); color: var(--term-fg); border-color: var(--border-strong);
@@ -2552,32 +2552,16 @@ select.text-prompt-input { cursor: pointer; }
   .chat-code-block:hover > .chat-code-copy,
   .chat-chip:hover, .chat-chip:focus-visible, .chat-chip.copied, .chat-chip.speaking { opacity: 1; }
 }
-/* The gutter stack is taller than a one-line bubble and sits a layer above
-   the next message, so while hidden it must not hit-test: otherwise its
-   invisible chips take clicks (and reveal themselves) over the next bubble.
-   It turns on with its own bubble's hover or keyboard focus; a playing Stop
-   stays clickable. Touch and narrow layouts are in-flow with no hover, so
-   they keep the default. */
-@media (pointer: fine) and (min-width: 721px) {
-  .chat-msg > .chat-msg-actions { pointer-events: none; }
-  .chat-msg:hover > .chat-msg-actions, .chat-msg-actions:focus-within,
-  .chat-msg-actions > .chat-chip.speaking { pointer-events: auto; }
-}
 @media (pointer: coarse), (max-width: 720px) {
+  /* Under the text: the bubble stacks its body, then the row (order). */
+  .chat-user, .chat-assistant { display: flex; flex-direction: column; }
   .chat-msg > .chat-msg-actions {
-    position: static; flex-direction: row; justify-content: flex-end; margin-top: 6px;
-    padding: 0; /* the gutter's hover-bridge padding; in-flow there is no gap */
+    float: none; order: 1; justify-content: flex-end; margin: 6px 0 0;
   }
-  /* One line, left of the chips; a tap shows the full date in its place. */
-  .chat-msg-time { align-self: center; padding: 0 2px; cursor: pointer; }
-  .chat-msg-time[data-date]::before { content: attr(data-date) ', '; display: inline; }
-  .chat-msg-time::after { display: inline; }
-  .chat-msg-time.full::before { content: attr(data-full); display: inline; }
+  /* A tap shows the full date in the time's place. */
+  .chat-msg-time { cursor: pointer; }
+  .chat-msg-time.full::before { content: attr(data-full); }
   .chat-msg-time.full::after { content: none; }
-}
-/* In-flow there, so no gutter to reserve. */
-@media (pointer: coarse) and (min-width: 721px) {
-  .chat-msg { max-width: min(760px, 92%); }
 }
 /* Always-visible on touch: give the code block's first line room under it. */
 @media (pointer: coarse) {
@@ -2590,6 +2574,12 @@ select.text-prompt-input { cursor: pointer; }
 .chat-msg a, .chat-notice a, .chat-tool-result a {
   color: var(--accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere;
 }
+/* Your message shows no muted or accent text (crow#1717): its time and a
+   paste card's preview are secondary, and links keep the text color,
+   underlined. Only primary and secondary text then bound how far
+   --msg-user-bg may move from the reply's color. */
+.chat-user .chat-msg-time, .chat-user .chat-paste { color: var(--text-secondary); }
+.chat-msg.chat-user a { color: inherit; }
 
 /* Chat composer `/` menu (chat.js). Opens upward from the composer so the phone
    keyboard never covers it; rows are full-width tap targets. */

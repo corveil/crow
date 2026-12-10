@@ -709,7 +709,7 @@ function chatMessageTime(ts, now) {
 // from data attributes, never a text node, so Copy, a drag selection,
 // textContent and Listen never see it. On a phone, where a title tooltip
 // never shows, a tap swaps it for the full date (CSS limits that to the
-// in-flow row; the desktop gutter is too narrow for it).
+// touch and narrow row; on desktop the title tooltip shows it).
 function chatMessageTimeNode(t) {
   const n = document.createElement('time');
   n.className = 'chat-msg-time';
@@ -744,7 +744,9 @@ function chatBubble(role, text, ts, pastes, source) {
   if (t) actions.appendChild(chatMessageTimeNode(t));
   actions.appendChild(chatCopyButton('chat-chip chat-copy chat-msg-copy', 'Copy message as markdown', () => src));
   if (role === 'assistant' && chatSpeechSupported()) actions.appendChild(chatListenButton(body));
-  b.appendChild(actions);
+  // Before the body: on desktop the row floats into the bubble's top-right
+  // corner and the text wraps beside it; on touch CSS moves it under the text.
+  b.insertBefore(actions, body);
   // Desktop right-click, like the terminal's menu. Not on touch: Android fires
   // contextmenu for the long press that starts a text selection. Checked per
   // event, so a convertible that switches pointer mid-transcript follows it.

@@ -45,7 +45,8 @@ Rules for a custom skin:
   `--shadow-*` must hold a color (a literal, `var()`, a color function such as
   `color-mix()`/`hsl()`, or a named color). An invalid skin is refused.
 - **Contrast is a warning, not a gate.** Text and status tokens below 4.5:1 on
-  the four surfaces, `--on-accent`/`--on-green`/`--on-red` below 4.5:1 on their
+  the four surfaces, message text below 4.5:1 on the two message
+  backgrounds, `--on-accent`/`--on-green`/`--on-red` below 4.5:1 on their
   fills, `--term-fg` below 4.5:1 on `--term-bg`, and the terminal scroll thumb
   below 3:1 are reported with the measured ratio, and the skin is saved anyway.
 
@@ -100,6 +101,7 @@ skin. Fonts are set through `fonts`, not as tokens.
 | Text | `--text-primary` `--text-secondary` `--text-muted` |
 | Accent | `--accent` `--accent-muted` `--accent-soft` `--accent-wash` `--accent-line` `--attention-wash` |
 | Washes | `--skel-lo` `--skel-hi` `--skel-still` `--badge-wash` |
+| Messages | `--msg-user-bg` `--msg-user-border` `--msg-assistant-bg` `--msg-assistant-border` |
 | Status text | `--green` `--yellow` `--orange` `--red` `--blue` `--purple` |
 | Scorecard grades | `--grade-a` … `--grade-f` |
 | Terminal | `--term-bg` `--term-fg` `--term-cursor` `--term-cursor-accent` `--term-selection`, the 16 ANSI colors `--term-black` … `--term-bright-white`, `--term-hud-bg` |
@@ -109,6 +111,20 @@ skin. Fonts are set through `fonts`, not as tokens.
 washes are `color-mix()`es of other tokens in `theme.css`, so a skin usually
 leaves them alone and they follow its `--accent` / `--text-muted`.
 
+The message tokens (crow#1717) paint your messages and the agent's in the SDK
+session view and the Chat view. Both span the conversation column, so these
+colors are the only thing that tells them apart. By default your messages are
+the accent mixed into the page (dark, 24%) or the card (light, 22%), and the
+agent's are `--bg-card` with `--border-subtle`, so a skin that leaves them out
+follows its own accent. Set `--msg-user-bg` when that mix is too faint or too
+strong for the skin's palette, as Corveil Classic and Graphite do.
+
+Your own message shows no `--text-muted` or `--accent` text: its meta line,
+its time and a paste card's preview are `--text-secondary`, and its links keep
+the text color, underlined. So only `--text-primary` and `--text-secondary`
+bound how far `--msg-user-bg` may move from the reply's color. Against a white
+reply, a tint that kept muted text at 4.5:1 could not get far enough away.
+
 No color literal may appear in the web UI outside `theme.css` and the skin
 files, except the initial `<meta name="theme-color">` in `index.html` and
 `login.html` (and `manifest.webmanifest`), which are fixed before any CSS loads.
@@ -117,8 +133,13 @@ files, except the initial `<meta name="theme-color">` in `index.html` and
 
 Every built-in skin, in every mode it has, keeps text, accent and status tokens
 at 4.5:1 or better on `--bg-deep`, `--bg-surface`, `--bg-card` and `--bg-elev`;
-`--on-accent` at 4.5:1 on `--accent-fill`; and the terminal scroll thumb at
-3:1 on `--term-bg` (WCAG 2.2 §1.4.11).
+`--text-primary` and `--text-secondary` at 4.5:1 on `--msg-user-bg`, and those
+plus `--text-muted` and `--accent` on `--msg-assistant-bg`; `--on-accent` at
+4.5:1 on `--accent-fill`; and the terminal scroll thumb at 3:1 on `--term-bg`
+(WCAG 2.2 §1.4.11). The two message backgrounds are also at least 20 apart
+(CIE76 ΔE), far enough to tell at a glance: the pre-#1717 dark bubbles, which
+the ticket showed as nearly alike, measured 14.5, and every built-in now clears
+23.5. A see-through message background is measured over `--bg-deep`.
 
 ## How it is served and applied
 

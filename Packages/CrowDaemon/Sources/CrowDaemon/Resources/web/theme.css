@@ -128,6 +128,19 @@
   --skel-hi: color-mix(in srgb, var(--text-muted) 28%, transparent);
   --skel-still: color-mix(in srgb, var(--text-muted) 18%, transparent);
   --badge-wash: color-mix(in srgb, var(--text-muted) 16%, transparent);
+  /* Messages in the SDK session view and the Chat view (crow#1717). Yours and
+     the agent's span the same column, so color alone tells them apart. These
+     are their own tokens because the cards and washes they used to borrow
+     paint the rest of the UI too. A skin that leaves them out follows its own
+     accent and card. Your message never shows muted or accent text (its meta
+     line and time are secondary, its links take the text color), so only
+     primary and secondary text bound how far the tint may move; WebSkinTests
+     holds the two backgrounds at least 20 apart (CIE76 ΔE). In dark the tint
+     starts from the page, so it gains hue before lightness. */
+  --msg-user-bg: color-mix(in srgb, var(--accent) 24%, var(--bg-deep));
+  --msg-user-border: color-mix(in srgb, var(--accent) 24%, transparent);
+  --msg-assistant-bg: var(--bg-card);
+  --msg-assistant-border: var(--border-subtle);
 
   /* Status text. Each pair is ≥4.5:1 on this theme's page background. */
   --green: #3DDC84;
@@ -191,6 +204,8 @@
   /* pink-deep on paper is 5.91:1. pink-bright on paper is 3.55:1 and fails AA. */
   --accent: var(--pink-deep);
   --accent-muted: #A8004E;
+  /* On paper the tint is mixed into the card. */
+  --msg-user-bg: color-mix(in srgb, var(--accent) 22%, var(--bg-card));
   --shadow-raised: 0 2px 12px rgba(10, 6, 11, 0.18);
   --shadow-card: 0 1px 2px rgba(10, 6, 11, 0.10), 0 10px 24px rgba(10, 6, 11, 0.08);
   --shadow-popover: 0 8px 28px rgba(10, 6, 11, 0.18);
