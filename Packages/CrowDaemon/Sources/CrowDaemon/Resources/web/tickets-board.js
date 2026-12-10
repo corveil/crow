@@ -34,9 +34,11 @@ function renderTicketBoard(root) {
 
   // Epics (CROW-1609) come from the repo-scoped board, not the status/search
   // view, so an epic's progress and PRs don't change as you filter tickets.
+  // Which epics show follows the status tab, by each epic's own state
+  // (CROW-1721): the section and the Epic select list the same ones.
   const repoIssues = ticketRepoFilter === 'All'
     ? allIssues : allIssues.filter((i) => i.repo === ticketRepoFilter);
-  const epics = collectEpics(repoIssues);
+  const epics = epicsForTab(collectEpics(repoIssues), ticketFilter);
   if (ticketEpicFilter !== 'All' && !epics.some((e) => e.id === ticketEpicFilter)) ticketEpicFilter = 'All';
 
   let issues = repoIssues.slice();
@@ -182,7 +184,8 @@ function ticketCard(i) {
     cb.checked = isSel;
     cb.onclick = (e) => { e.stopPropagation(); toggleIssueSelect(i.url); };
     card.appendChild(cb);
-    card.onclick = () => toggleIssueSelect(i.url);
+    // A link on the card opens and leaves the selection alone (CROW-1721).
+    card.onclick = (e) => { if (!clickOnLink(e)) toggleIssueSelect(i.url); };
   }
   const meta = el('div', 'card-meta');
   meta.appendChild(el('span', 'repo-tag', i.repo));
@@ -274,13 +277,18 @@ function ticketCard(i) {
 // #751: an anchor styled as an action button that opens a URL in a new tab
 // (same safe-href handling as linkChip). Falls back to a disabled-looking span
 // for non-http(s) urls.
+//
+// The link lets its click bubble, as linkChip does (CROW-1721): the desktop app
+// opens `_blank` links from a click listener on `window`, and a stopped click
+// opened nothing there. A selectable card skips link clicks itself
+// (`clickOnLink`). Only the inert span stops its click, so it can't toggle one.
 function openLinkButton(text, url) {
   const safe = /^https?:\/\//i.test(url || '');
   const a = document.createElement(safe ? 'a' : 'span');
   a.className = 'action-btn open-link-btn';
   if (safe) { a.href = url; a.target = '_blank'; a.rel = 'noopener'; }
+  else a.onclick = (e) => e.stopPropagation();
   a.textContent = text;
-  a.onclick = (e) => e.stopPropagation(); // don't toggle selection in select mode
   return a;
 }
 
@@ -373,15 +381,18 @@ function ticketEpicId(i) {
 // sub-issues). `progress` is the tracker's count over all the epic's
 // sub-issues when it gave one; otherwise it is counted from the tickets on this
 // board, and `countedOnBoard` says so. `openPRs` are the open (or draft) PRs
-// linked to its tickets on this board. Unfinished epics sort first, then the
-// ones with the most tickets here.
+// linked to its tickets on this board. `closed` is the epic's own state
+// (CROW-1721): an epic ticket's `state`, else the `parent_state` its tickets
+// carry; a tracker that gives neither (Jira, GitLab) leaves the epic open.
+// Open epics sort first, then unfinished ones, then the ones with the most
+// tickets here.
 function collectEpics(issues) {
   const byId = new Map();
   const epicFor = (id) => {
     let e = byId.get(id);
     if (!e) {
-      e = { id, key: null, title: null, url: null, repo: null, provider: null,
-        progress: null, countedOnBoard: false, issue: null, children: [], openPRs: [] };
+      e = { id, key: null, title: null, url: null, repo: null, provider: null, state: null,
+        closed: false, progress: null, countedOnBoard: false, issue: null, children: [], openPRs: [] };
       byId.set(id, e);
     }
     return e;
@@ -395,6 +406,7 @@ function collectEpics(issues) {
     e.title = e.title || i.parent_summary || null;
     e.url = e.url || i.parent_url || null;
     e.provider = e.provider || i.provider || null;
+    e.state = e.state || i.parent_state || null;
     if (!e.repo && i.parent_key) {
       const hash = i.parent_key.lastIndexOf('#');
       e.repo = hash > 0 ? i.parent_key.slice(0, hash) : i.repo;
@@ -409,11 +421,13 @@ function collectEpics(issues) {
     e.url = i.url;
     e.repo = i.repo;
     e.provider = i.provider;
+    e.state = i.state || null;
     e.key = e.key || (i.repo + '#' + i.number);
     if (i.sub_issues) e.progress = i.sub_issues;
   }
   const epics = [...byId.values()];
   for (const e of epics) {
+    e.closed = String(e.state || '').toLowerCase() === 'closed';
     if (!e.progress) {
       e.countedOnBoard = true;
       e.progress = {
@@ -426,10 +440,22 @@ function collectEpics(issues) {
       .map((c) => ({ number: c.pr_number, url: c.pr_url, state: c.pr_state }));
   }
   const finished = (e) => (e.progress.total > 0 && e.progress.done >= e.progress.total ? 1 : 0);
-  epics.sort((a, b) => (finished(a) - finished(b))
+  const closed = (e) => (e.closed ? 1 : 0);
+  epics.sort((a, b) => (closed(a) - closed(b))
+    || (finished(a) - finished(b))
     || (b.children.length - a.children.length)
     || (a.title || a.key || '').localeCompare(b.title || b.key || ''));
   return epics;
+}
+
+// The epics a status tab shows (CROW-1721): Done shows the closed ones, the
+// working tabs (Backlog through In Review) the open ones, All both, open first.
+// An open epic whose sub-tickets are all done is still open, so it stays on the
+// working tabs.
+function epicsForTab(epics, status) {
+  if (status === 'All') return epics;
+  const done = status === 'Done';
+  return epics.filter((e) => e.closed === done);
 }
 
 // Short reference for an epic: `Epic #12` for a GitHub/GitLab `org/repo#12`
@@ -503,6 +529,7 @@ function epicCard(e) {
   if (e.repo) meta.appendChild(el('span', 'repo-tag', e.repo));
   if (e.url) meta.appendChild(linkChip(epicRef(e), e.url, 'ticket'));
   else meta.appendChild(el('span', 'epic-ref', epicRef(e)));
+  if (e.closed) meta.appendChild(el('span', 'epic-closed-badge', 'Closed'));
   card.appendChild(meta);
   card.appendChild(el('div', 'card-title', e.title || e.key || 'Untitled epic'));
 
@@ -567,6 +594,9 @@ function cascadeButton(e) {
   if (!isSafeEpicURL(e.url)) {
     btn.disabled = true;
     btn.title = 'This epic has no link to cascade from';
+  } else if (e.closed) {
+    btn.disabled = true;
+    btn.title = 'This epic is closed';
   } else if (!e.countedOnBoard && total > 0 && done >= total) {
     btn.disabled = true;
     btn.title = 'Every sub-issue is done';

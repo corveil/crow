@@ -831,7 +831,7 @@ body.update-banner-visible #back-to-sidebar {
 .card-title { color: var(--text-primary); font-weight: 600; font-size: 13px; margin-top: 6px; }
 .card-sub { display: flex; flex-wrap: wrap; gap: 8px; color: var(--text-secondary); font-size: 11px; margin-top: 4px; }
 .branch-tag { color: var(--text-muted); font-family: var(--font-mono); }
-.draft-badge {
+.draft-badge, .epic-closed-badge {
   color: var(--text-muted); border: 1px solid var(--border-subtle);
   border-radius: 8px; padding: 1px 6px; font-size: 10px; font-weight: 600;
 }

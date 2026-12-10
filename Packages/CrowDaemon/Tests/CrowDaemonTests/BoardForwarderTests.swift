@@ -710,15 +710,26 @@ private struct StubShellRunner: ShellRunner {
             id: "github:corveil/crow#1601", number: 1601, title: "Sub", state: "open",
             url: "https://github.com/corveil/crow/issues/1601", repo: "corveil/crow", provider: .github,
             parentKey: "corveil/crow#1600", parentSummary: "Epics on the board",
-            parentURL: "https://github.com/corveil/crow/issues/1600",
+            parentURL: "https://github.com/corveil/crow/issues/1600", parentState: "open",
             parentProgress: SubIssueProgress(completed: 3, total: 7))
         let fields = ticketEpicFields(issue)
         #expect(fields["parent_key"] == .string("corveil/crow#1600"))
         #expect(fields["parent_summary"] == .string("Epics on the board"))
         #expect(fields["parent_url"] == .string("https://github.com/corveil/crow/issues/1600"))
+        #expect(fields["parent_state"] == .string("open"))
         #expect(fields["parent_progress"] == .object(["done": .int(3), "total": .int(7)]))
         #expect(fields["sub_issues"] == .null)
         #expect(fields["is_epic"] == .bool(false))
+    }
+
+    @Test func subTicketOfAClosedEpicSaysSo() {
+        // CROW-1721: the board hides a closed epic on the working tabs by it.
+        let issue = AssignedIssue(
+            id: "github:corveil/corveil#5617", number: 5617, title: "Sub", state: "open",
+            url: "https://github.com/corveil/corveil/issues/5617", repo: "corveil/corveil", provider: .github,
+            parentKey: "corveil/corveil#5616", parentURL: "https://github.com/corveil/corveil/issues/5616",
+            parentState: "closed")
+        #expect(ticketEpicFields(issue)["parent_state"] == .string("closed"))
     }
 
     @Test func epicCarriesItsOwnSubIssues() {
@@ -738,8 +749,10 @@ private struct StubShellRunner: ShellRunner {
             id: "github:o/r#1", number: 1, title: "T", state: "open", url: "u", repo: "o/r", provider: .github)
         let fields = ticketEpicFields(issue)
         // Every key is present, so a client can tell "no epic" from an old daemon.
-        #expect(Set(fields.keys) == ["parent_key", "parent_summary", "parent_url", "parent_progress", "sub_issues", "is_epic"])
-        for key in ["parent_key", "parent_summary", "parent_url", "parent_progress", "sub_issues"] {
+        #expect(Set(fields.keys) == [
+            "parent_key", "parent_summary", "parent_url", "parent_state", "parent_progress", "sub_issues", "is_epic",
+        ])
+        for key in ["parent_key", "parent_summary", "parent_url", "parent_state", "parent_progress", "sub_issues"] {
             #expect(fields[key] == .null, "\(key)")
         }
     }

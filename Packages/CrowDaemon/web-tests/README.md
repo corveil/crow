@@ -18,7 +18,7 @@ older payload with the new fields absent.
 ## `epics.test.js` — Ticket Board epics (CROW-1609)
 
 Drives `renderTicketBoard` against mock board payloads carrying the epic fields
-(`parent_key` / `parent_summary` / `parent_url` / `parent_progress`,
+(`parent_key` / `parent_summary` / `parent_url` / `parent_state` / `parent_progress`,
 `sub_issues`, `is_epic`). Coverage: no Epics section, select or card chip when
 no ticket has an epic; one epic's card (title, `Epic #N` link, the tracker's
 `done/total` and bar, only its open PRs, View Epic, Show tickets, Cascade); the
@@ -27,10 +27,17 @@ select, which clears the status segment and resets when the epic leaves the
 board; the board-counted fallback for a tracker with no progress (Jira); an
 `is_epic` ticket as its own epic card with an Epic badge; finished epics sorting
 last with Cascade disabled; folding the section; an unsafe epic URL getting no
-href and no Cascade; and Cascade opening the New Manager dialog, creating
+href and no Cascade; Cascade opening the New Manager dialog, creating
 nothing until confirmed, then calling `create-manager` with
 `/crow-cascade-epic <url>`, the epic's name and the chosen workspace, and
-showing Go to Cascade once that Manager exists.
+showing Go to Cascade once that Manager exists. CROW-1721: the section and the
+Epic select follow the status tab by each epic's own state (`state` for an
+epic ticket, `parent_state` for a parent): closed epics on Done, open ones on
+the working tabs (an all-done open epic included), both on All with the closed
+ones last and marked Closed, none when the tab leaves it empty, and an epic
+filter cleared when the tab drops its epic. View Epic, View Issue and View PR
+let their click reach a `window` click listener, the desktop app's opener
+path, and in select mode a link click opens without toggling the card.
 
 ## `scorecard.test.js` — Manager metering on the scorecard (CROW-983)
 

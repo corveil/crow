@@ -13,7 +13,7 @@ final class GitHubSubIssueParentTests: XCTestCase {
         for query in [GitHubTaskBackend.consolidatedIssuesQuery, GitHubTaskBackend.consolidatedIssuesQueryNoProjects] {
             // Both searches (open and closed) carry it.
             XCTAssertEqual(query.components(separatedBy: GitHubTaskBackend.issueHierarchyFields).count - 1, 2)
-            XCTAssertTrue(query.contains("parent { number title url repository { nameWithOwner }"))
+            XCTAssertTrue(query.contains("parent { number title url state repository { nameWithOwner }"))
         }
     }
 
@@ -42,7 +42,7 @@ final class GitHubSubIssueParentTests: XCTestCase {
             "state": "OPEN", "repository": ["nameWithOwner": "corveil/crow"], "labels": ["nodes": []],
             "parent": [
                 "number": 1600, "title": "Epics on the board",
-                "url": "https://github.com/corveil/crow/issues/1600",
+                "url": "https://github.com/corveil/crow/issues/1600", "state": "OPEN",
                 "repository": ["nameWithOwner": "corveil/crow"],
                 "subIssuesSummary": ["total": 7, "completed": 3],
             ],
@@ -52,10 +52,34 @@ final class GitHubSubIssueParentTests: XCTestCase {
         XCTAssertEqual(issue.parentKey, "corveil/crow#1600")
         XCTAssertEqual(issue.parentSummary, "Epics on the board")
         XCTAssertEqual(issue.parentURL, "https://github.com/corveil/crow/issues/1600")
+        XCTAssertEqual(issue.parentState, "open", "normalized like the issue's own state")
         XCTAssertEqual(issue.parentProgress, SubIssueProgress(completed: 3, total: 7))
         // No sub-issues of its own: not a parent, so no progress and not an epic.
         XCTAssertNil(issue.subIssueProgress)
         XCTAssertFalse(issue.isEpic)
+    }
+
+    func testParsesAClosedParent() {
+        // CROW-1721: a sub-ticket still on the board whose epic was closed.
+        let issue = GitHubTaskBackend.parseIssueNodes(["nodes": [[
+            "number": 5617, "title": "Sub", "url": "https://github.com/acme/api/issues/5617",
+            "state": "OPEN", "repository": ["nameWithOwner": "acme/api"],
+            "parent": ["number": 5616, "title": "Done epic", "url": "https://github.com/acme/api/issues/5616",
+                       "state": "CLOSED", "repository": ["nameWithOwner": "acme/api"]],
+        ]]], defaultState: "open")[0]
+        XCTAssertEqual(issue.state, "open")
+        XCTAssertEqual(issue.parentState, "closed")
+    }
+
+    func testParentWithoutStateHasNoParentState() {
+        // A parent node that doesn't carry `state` (an older payload) is left
+        // nil, not defaulted: the board counts that epic as open.
+        let issue = GitHubTaskBackend.parseIssueNodes(["nodes": [[
+            "number": 5, "title": "Sub", "url": "https://github.com/a/b/issues/5",
+            "repository": ["nameWithOwner": "a/b"],
+            "parent": ["number": 4, "title": "Epic", "url": "https://github.com/a/b/issues/4"],
+        ]]], defaultState: "closed")[0]
+        XCTAssertNil(issue.parentState)
     }
 
     func testParentInAnotherRepoKeysOnThatRepo() {
@@ -77,6 +101,7 @@ final class GitHubSubIssueParentTests: XCTestCase {
         XCTAssertNil(issue.parentKey)
         XCTAssertNil(issue.parentSummary)
         XCTAssertNil(issue.parentURL)
+        XCTAssertNil(issue.parentState)
         XCTAssertNil(issue.parentProgress)
     }
 
@@ -108,7 +133,7 @@ final class GitHubSubIssueParentTests: XCTestCase {
           "openIssues":{"nodes":[
             {"number":1601,"title":"Sub","url":"https://github.com/corveil/crow/issues/1601","state":"OPEN",
              "repository":{"nameWithOwner":"corveil/crow"},"labels":{"nodes":[]},
-             "parent":{"number":1600,"title":"Epic","url":"https://github.com/corveil/crow/issues/1600",
+             "parent":{"number":1600,"title":"Epic","url":"https://github.com/corveil/crow/issues/1600","state":"CLOSED",
                        "repository":{"nameWithOwner":"corveil/crow"},"subIssuesSummary":{"total":2,"completed":1}},
              "subIssuesSummary":{"total":0,"completed":0}}
           ]},
@@ -117,8 +142,11 @@ final class GitHubSubIssueParentTests: XCTestCase {
         """)]
         let listing = try await GitHubTaskBackend(shellRunner: fake).listAssigned()
         XCTAssertEqual(listing.open.first?.parentKey, "corveil/crow#1600")
+        XCTAssertEqual(listing.open.first?.parentState, "closed")
         XCTAssertEqual(listing.open.first?.parentProgress, SubIssueProgress(completed: 1, total: 2))
         XCTAssertEqual(fake.calls.count, 1)
+        let query = fake.calls[0].args.first { $0.hasPrefix("query=") } ?? ""
+        XCTAssertTrue(query.contains("parent { number title url state "), "the read asks the parent for its state")
     }
 
     func testListAssignedRetriesWithoutHierarchyWhenTheSchemaLacksIt() async throws {

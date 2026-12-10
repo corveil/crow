@@ -293,7 +293,8 @@ func reviewRuntimeParam(
 }
 
 /// A ticket's epic fields on the `list-tickets` payload (CROW-1609): its epic
-/// (`parent_*`), that epic's progress over all of its sub-issues, and its own
+/// (`parent_*`), that epic's state (`parent_state`, CROW-1721) and progress
+/// over all of its sub-issues, and its own
 /// sub-issues and `is_epic` when it is an epic itself. Kept out of the row
 /// literal, which is already near the type-checker's budget (CROW-1134).
 func ticketEpicFields(_ issue: AssignedIssue) -> [String: JSONValue] {
@@ -308,6 +309,7 @@ func ticketEpicFields(_ issue: AssignedIssue) -> [String: JSONValue] {
         "parent_key": string(issue.parentKey),
         "parent_summary": string(issue.parentSummary),
         "parent_url": string(issue.parentURL),
+        "parent_state": string(issue.parentState),
         "parent_progress": progress(issue.parentProgress),
         "sub_issues": progress(issue.subIssueProgress),
         "is_epic": .bool(issue.isEpic),

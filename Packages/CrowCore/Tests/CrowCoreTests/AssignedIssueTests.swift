@@ -109,13 +109,14 @@ import Testing
         url: "https://github.com/corveil/crow/issues/1601", repo: "corveil/crow",
         provider: .github,
         parentKey: "corveil/crow#1600", parentSummary: "Epics on the board",
-        parentURL: "https://github.com/corveil/crow/issues/1600",
+        parentURL: "https://github.com/corveil/crow/issues/1600", parentState: "closed",
         parentProgress: SubIssueProgress(completed: 3, total: 7),
         subIssueProgress: SubIssueProgress(completed: 1, total: 2)
     )
     let decoded = try JSONDecoder().decode(AssignedIssue.self, from: JSONEncoder().encode(issue))
     #expect(decoded.parentKey == "corveil/crow#1600")
     #expect(decoded.parentURL == "https://github.com/corveil/crow/issues/1600")
+    #expect(decoded.parentState == "closed")
     #expect(decoded.parentProgress == SubIssueProgress(completed: 3, total: 7))
     #expect(decoded.subIssueProgress == SubIssueProgress(completed: 1, total: 2))
 }
@@ -130,6 +131,7 @@ import Testing
     let decoded = try JSONDecoder().decode(
         AssignedIssue.self, from: JSONSerialization.data(withJSONObject: json))
     #expect(decoded.parentURL == nil)
+    #expect(decoded.parentState == nil)
     #expect(decoded.parentProgress == nil)
     #expect(decoded.subIssueProgress == nil)
     #expect(decoded.isEpic == false)

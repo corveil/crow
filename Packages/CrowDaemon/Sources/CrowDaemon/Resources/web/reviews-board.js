@@ -229,16 +229,15 @@ function reviewCard(r) {
     cb.checked = isSel;
     cb.onclick = (e) => { e.stopPropagation(); toggleReviewSelect(r.url); };
     card.appendChild(cb);
-    card.onclick = () => toggleReviewSelect(r.url);
+    // The PR chip is the only way to open the PR, and in select mode the card
+    // beneath it toggles selection — don't do both on one click. The card skips
+    // the link's click rather than the chip stopping it: the desktop app opens
+    // `_blank` links from a click listener on `window` (CROW-1721).
+    card.onclick = (e) => { if (!clickOnLink(e)) toggleReviewSelect(r.url); };
   }
   const meta = el('div', 'card-meta');
   meta.appendChild(el('span', 'repo-tag', r.repo));
-  const chip = linkChip('#' + r.pr_number, r.url, 'pr');
-  // The chip is the only way to open the PR, and in select mode the card
-  // beneath it toggles selection — don't do both on one click. Kept local to
-  // reviewCard: linkChip is shared with ticketCard, whose behavior is unchanged.
-  if (selecting) chip.onclick = (e) => e.stopPropagation();
-  meta.appendChild(chip);
+  meta.appendChild(linkChip('#' + r.pr_number, r.url, 'pr'));
   if (r.is_draft) meta.appendChild(el('span', 'draft-badge', 'Draft'));
   // Outside the requested queue, `requested_at` (the PR's `updatedAt`) answers
   // the wrong question: under these headings you want to know when the PR
