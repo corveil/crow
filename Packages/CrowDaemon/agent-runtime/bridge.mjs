@@ -17,6 +17,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
+import { COMPONENT_TOOL_NAME, withComponentServer } from './components.mjs';
 import { contentText, createRuntimeTranslator, ids } from './runtime-events.mjs';
 
 export { contentText };
@@ -613,10 +614,12 @@ export function answersForQuestions(questions, originalInput, answers) {
  * @param {number}  [deps.interruptTimeoutMs]
  * @param {object}  [deps.files]     `{readFile, fileSize, budget}` for attachments; tests pass fakes.
  * @param {Function} [deps.onPermissionMode]  Called with the mode whenever Claude Code reports a new one.
+ * @param {object}  [deps.components] `{createServer}` (components.mjs `componentServerFactory`): every
+ *   query gets a new `crow` MCP server with the pre-approved `show_component` tool (crow#1638).
  */
 export function createCanonicalBridge({
   query, emit, sessionId, options = {}, sdkVersion = null, clock, limits, stallMs,
-  interruptTimeoutMs = INTERRUPT_TIMEOUT_MS, files, onPermissionMode = () => {},
+  interruptTimeoutMs = INTERRUPT_TIMEOUT_MS, files, onPermissionMode = () => {}, components = null,
 }) {
   const timers = clock || { now: () => Date.now(), setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (h) => clearTimeout(h) };
   let input = null;
@@ -670,6 +673,11 @@ export function createCanonicalBridge({
   }
 
   function canUseTool(toolName, toolInput, opts = {}) {
+    // Showing a component changes nothing, so it never waits on the operator,
+    // whatever the permission mode makes of the allow rule.
+    if (components && toolName === COMPONENT_TOOL_NAME) {
+      return Promise.resolve({ behavior: 'allow', updatedInput: toolInput, toolUseID: opts.toolUseID });
+    }
     const toolUseID = opts.toolUseID || randomUUID();
     const requestId = ids.request(toolUseID);
     // The same call asked twice: only the newest ask can be answered.
@@ -787,9 +795,26 @@ export function createCanonicalBridge({
     for (const m of messages) deliver(m);
   }
 
+  /**
+   * The query's options with the `crow` server, or without it when it can't
+   * be made: a session never fails to start over its components.
+   */
+  function queryOptions() {
+    if (!components) return options;
+    try {
+      return withComponentServer(options, components.createServer());
+    } catch (e) {
+      translator.notice('warning', 'components_unavailable',
+        `Components are off for this query: ${(e && e.message) || e}`, { turnId: null });
+      return options;
+    }
+  }
+
   async function run(prompt) {
+    // An MCP server connects to one query at a time: each query gets its own.
+    const base = queryOptions();
     const opts = {
-      ...options, canUseTool, includePartialMessages: true, forwardSubagentText: true, hooks: hooks(),
+      ...base, canUseTool, includePartialMessages: true, forwardSubagentText: true, hooks: hooks(),
     };
     if (resumeId) opts.resume = resumeId;
     translator.queryStarted({ resumed: !!opts.resume });

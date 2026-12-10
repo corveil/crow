@@ -163,6 +163,8 @@ export function settingSourcesProblem(value) {
  * @param {Function} [deps.loadHistory]  `({sessionId, conversationId, cwd, env}) =>
  *                                    {events, turnsShown, turnsTotal}`: a conversation's
  *                                    earlier turns (runtime-history.mjs `importHistory`).
+ * @param {object} [deps.components]  `{createServer}` (components.mjs `componentServerFactory`):
+ *                                    the `show_component` tool on every query (crow#1638).
  * @param {Function} deps.cleanupFiles  `({keepJournal}) => void`: socket and record.
  * @param {Function} deps.closeServer
  * @param {Function} deps.exit
@@ -170,7 +172,7 @@ export function settingSourcesProblem(value) {
 export function createRunner(deps) {
   const {
     sessionId, runnerId, versions = {}, journal, log = () => {},
-    createBridge, query, spawnClaude, createTracker = null, killGroup,
+    createBridge, query, spawnClaude, createTracker = null, killGroup, components = null,
     env = process.env, pid = process.pid,
     chromeDefault = () => chromeEnabledByDefault(env),
     loadHistory = importHistory,
@@ -447,6 +449,7 @@ export function createRunner(deps) {
       query, emit: onBridgeEvent, sessionId, options: queryOptions, sdkVersion: versions.sdk || null,
       clock: { now, setTimeout: setTimer, clearTimeout: clearTimer },
       onPermissionMode: () => reportMode(),
+      components,
     });
     if (o.resume) sdkSessionId = o.resume;
     // The sources only, never `settings`: it names the session's hooks.

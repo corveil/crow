@@ -51,6 +51,9 @@
         },
         "checkpointing": {
           "supported": false
+        },
+        "components": {
+          "supported": true
         }
       }
     }
@@ -310,6 +313,9 @@
         },
         "checkpointing": {
           "supported": false
+        },
+        "components": {
+          "supported": true
         }
       }
     }

@@ -37,7 +37,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
-import { query } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
+import { componentServerFactory } from './components.mjs';
 import {
   chromeEnabledByDefault, createCanonicalBridge, helloEvent, managedMcpConfigPath, runProbe, sessionFlagProblem,
   sidecarOptions,
@@ -133,7 +135,10 @@ function runSession() {
   });
   options.stderr = (data) => process.stderr.write(data);
 
-  const bridge = createCanonicalBridge({ query, emit, options, sessionId, sdkVersion: SDK_VERSION });
+  const bridge = createCanonicalBridge({
+    query, emit, options, sessionId, sdkVersion: SDK_VERSION,
+    components: componentServerFactory({ createSdkMcpServer, tool, z }),
+  });
 
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on('line', (line) => {

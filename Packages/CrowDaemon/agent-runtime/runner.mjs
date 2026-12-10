@@ -20,9 +20,11 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { query } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
 import { createCanonicalBridge, PROTOCOL_VERSION } from './bridge.mjs';
 import { createDescendantTracker, killGroup, spawnClaudeGroup } from './claude-process.mjs';
+import { componentServerFactory } from './components.mjs';
 import { createRunner, RUNNER_PROTOCOL_VERSION } from './runner-core.mjs';
 import { createJournal } from './runner-journal.mjs';
 
@@ -116,6 +118,7 @@ const runner = createRunner({
   log,
   createBridge: createCanonicalBridge,
   query,
+  components: componentServerFactory({ createSdkMcpServer, tool, z }),
   spawnClaude: spawnClaudeGroup,
   createTracker: (pid, marker) => createDescendantTracker(pid, marker),
   killGroup: (pid, signal) => killGroup(pid, signal),

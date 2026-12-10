@@ -20,6 +20,7 @@
 // so this file) with plain `node` to read PROTOCOL_VERSION.
 
 import { createHash } from 'node:crypto';
+import { COMPONENT_TOOL_NAME, checkComponent } from './components.mjs';
 
 /** The runtime event contract's version, `v` on every event. Equals bridge.mjs `PROTOCOL_VERSION` (tested). */
 export const CONTRACT_VERSION = 1;
@@ -42,7 +43,11 @@ export const STALL_MS = 10 * 60 * 1000;
 export const MAX_BUFFERED_PARENTS = 64;
 export const MAX_BUFFERED_FRAMES = 256;
 
-/** `AgentRuntimeCapabilities.claude`: every flag on except plan mode and checkpoints. */
+/**
+ * `AgentRuntimeCapabilities.claude`: every flag on except plan mode and
+ * checkpoints. `components`: the bridge gives Claude the `show_component`
+ * tool (crow#1638).
+ */
 export const CLAUDE_CAPABILITIES = Object.freeze({
   turns: {
     supports_interrupt: true,
@@ -67,6 +72,7 @@ export const CLAUDE_CAPABILITIES = Object.freeze({
   subagents: { supports_subagents: true, emits_subagent_lifecycle: true },
   input: { images_as_content_blocks: true },
   checkpointing: { supported: false },
+  components: { supported: true },
 });
 
 /** `AgentRuntimeID`: every id is derived from Claude's own ids, never random. */
@@ -76,6 +82,8 @@ export const ids = {
   /** One text or thinking block; the index counts every block of the model's message. */
   block: (messageId, blockIndex) => `item:${HARNESS}:${messageId}#${blockIndex}`,
   todoList: (toolUseId) => `item:${HARNESS}:${toolUseId}#todo_list`,
+  /** The `component` item a `show_component` call shows (crow#1638). */
+  component: (toolUseId) => `item:${HARNESS}:${toolUseId}#component`,
   turn: (userMessageUuid) => `turn:${HARNESS}:${userMessageUuid}`,
   request: (toolUseId) => `request:${HARNESS}:${toolUseId}`,
 };
@@ -1232,6 +1240,26 @@ export function createRuntimeTranslator(deps) {
     if (structured && !commandResultRepeats(structured, text)) addResult(rec, changes, structured);
     put(rec, changes);
     if (!isError) taskListFromTool(rec, msg);
+    if (!isError && rec.snap.tool_name === COMPONENT_TOOL_NAME) componentFromTool(rec);
+  }
+
+  // --- components (crow#1638) ---
+
+  /**
+   * A `show_component` call came back without an error: the component it
+   * showed, as one finished item beside the call. Nothing is kept for it.
+   * An input the check refuses (the tool refused it too, so this is another
+   * server's answer) shows nothing.
+   */
+  function componentFromTool(rec) {
+    const checked = checkComponent(rec.meta.rawInput);
+    if (checked.error) return;
+    const toolUseId = rec.snap.item_id.slice(`item:${HARNESS}:`.length);
+    const at = nowIso();
+    const snap = { item_id: ids.component(toolUseId), turn_id: rec.snap.turn_id };
+    if (rec.snap.parent_item_id) snap.parent_item_id = rec.snap.parent_item_id;
+    Object.assign(snap, { kind: 'component', status: 'completed', started_at: at, completed_at: at, component: checked.component });
+    emitEvent('item.upserted', snap);
   }
 
   function userRecord(msg, parent) {

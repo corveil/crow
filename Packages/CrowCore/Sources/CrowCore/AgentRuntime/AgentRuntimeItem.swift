@@ -14,10 +14,13 @@ public enum AgentItemKind: AgentRuntimeOpenEnum {
     case toolCall
     /// The agent's task list, the Tasks panel's source.
     case todoList
+    /// Rows and buttons the agent showed the operator (crow#1638), from a
+    /// `show_component` call that succeeded.
+    case component
     case unknown(String)
 
     public static let knownCases: [AgentItemKind] = [
-        .userMessage, .assistantMessage, .reasoning, .toolCall, .todoList,
+        .userMessage, .assistantMessage, .reasoning, .toolCall, .todoList, .component,
     ]
 
     public var rawValue: String {
@@ -27,6 +30,7 @@ public enum AgentItemKind: AgentRuntimeOpenEnum {
         case .reasoning: "reasoning"
         case .toolCall: "tool_call"
         case .todoList: "todo_list"
+        case .component: "component"
         case .unknown(let raw): raw
         }
     }
@@ -214,7 +218,8 @@ public struct AgentRuntimeImageRef: Sendable, Equatable, Codable {
 ///   `is_error` once it has a result, `result` when the tool reports one a
 ///   row draws from, and the `*_truncated` flags when a value was cut (see
 ///   `AgentRuntimeLimits`);
-/// - `todo_list`: `todos`.
+/// - `todo_list`: `todos`;
+/// - `component`: `component`.
 public struct AgentRuntimeItem: Sendable, Equatable, Codable {
     /// Stable and derived from the harness's own ids; see `AgentRuntimeID`.
     public var itemID: String
@@ -288,6 +293,9 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
     /// `todo_list`: the whole list as of this snapshot.
     public var todos: [AgentRuntimeTodo]?
 
+    /// `component`: what the agent showed, as the sidecar checked it.
+    public var component: AgentRuntimeComponent?
+
     public init(
         itemID: String, turnID: String, parentItemID: String? = nil,
         kind: AgentItemKind, status: AgentItemStatus,
@@ -298,7 +306,7 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
         input: AgentRuntimeJSON? = nil, outputText: String? = nil, isError: Bool? = nil,
         inputTruncated: Bool? = nil, outputTruncated: Bool? = nil,
         result: AgentRuntimeJSON? = nil, resultTruncated: Bool? = nil,
-        todos: [AgentRuntimeTodo]? = nil
+        todos: [AgentRuntimeTodo]? = nil, component: AgentRuntimeComponent? = nil
     ) {
         self.itemID = itemID
         self.turnID = turnID
@@ -320,6 +328,7 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
         self.result = result
         self.resultTruncated = resultTruncated
         self.todos = todos
+        self.component = component
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -343,6 +352,7 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
         case result
         case resultTruncated = "result_truncated"
         case todos
+        case component
     }
 }
 

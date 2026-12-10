@@ -17,6 +17,8 @@ Every scenario validates against `schema.json` (the Swift tests check this on ev
 
 `imported-history.json` (crow#1686) is what a runner started with `import_history` sends before anything live: a conversation's earlier turns, read back from Claude Code's transcript (`Packages/CrowDaemon/agent-runtime/fixtures/transcripts/imported-history.jsonl`, two prompts with thinking, a failed Bash, an Edit and a Task called in parallel). Each turn's `turn.started` already carries its final status, both turn events carry `imported: true`, and every `at` is the record's own time. There is no `session.started`: no query runs yet.
 
+`component.json` (crow#1638) holds the components the agent shows with Crow's `show_component` tool: a call whose result shows a CI queue (rows with status chips and buttons, one row with an empty button list the sidecar leaves out, and a button below the rows), a call the tool refused (an unknown field) that shows nothing, and, in the next turn, opened by the text of one of the first component's buttons, the same key shown again with a row changed. Each `component` item comes right after its call's final snapshot and is named for its tool use (`AgentRuntimeID.component`). The web UI's `agent-components.test.js` replays it.
+
 In `thinking-and-bash.json`, one model message holds a thinking block (`#0`), a text block (`#1`) and the Bash tool use (block 2): a block index counts every block of the message, never a position within one record.
 
 Optional fields are left out, never `null`. Ids follow `AgentRuntimeID`. The files are edited by hand: when the contract changes, change the Swift types, `schema.json` and the fixtures in the same commit.

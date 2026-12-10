@@ -485,6 +485,35 @@ rules (44 px Stop and Force stop, the pickers' bottom sheet, the ring-only
 meter, 16 px text, 44 px `/` menu rows) are checked in the stylesheet, and
 `agent-composer.js` and `agent-slash.js` call none of `chat.js`'s functions.
 
+## `agent-components.test.js` — components in the SDK session view (crow#1638)
+
+Drives the real `agent-components.js` with `agent-timeline.js`,
+`agent-view.js` and `agent-composer.js`, a fake `subscribeAgentEvents` and a
+stubbed rpc. Coverage: a component draws its title, rows, status chips (with
+their words, and an unknown status as itself) and buttons, its own buttons
+below the rows, with `<img onerror>` in every text field shown as literal
+text, no element made from it and nothing run. The `show_component` call that
+showed one draws no row, running or done; a refused call keeps its row and its
+reason. One card per key: a newer component right after the older one replaces
+it in place; with a row between, the older one leaves an "Updated below" line
+with no buttons, whose jump brings the newer one into view. A finished turn's
+component stays out of its "Worked for" fold, between the fold and the reply. A
+click sends the button's message as the next message once, even on a double
+tap and a tap on its redrawn node, raw and with a command id: idle with no
+mode; while a turn runs it queues (the default, said in the button's hint),
+⌘-click steers, and with a request open ⌘-click still queues. The button reads
+Sending…, then Sent and stays disabled while the others stay live; a queued
+click reads Queued from crowd's queue, which shows it at once, and is live
+again once the queue drops it; a failed send gives the button back with the
+error under the composer. The bubble of a message a button sent reads
+"from {title}", and a reload reads Sent and the tag from the log. CrowCore's
+golden `component.json` replayed into the view gives one card, an "Updated
+below" line, the refused call in turn one's fold and the tagged second
+message. The phone rules (44 px buttons, a row's buttons wrapping under its
+text) are checked in the stylesheet, a plain tap sends, and
+`agent-components.js` writes no markup and calls none of `chat.js`'s
+functions.
+
 ## `version-banner.test.js` — version-update banner (#942)
 
 Drives `renderVersionUpdateBanner` / `refreshVersionUpdateBanner` against
