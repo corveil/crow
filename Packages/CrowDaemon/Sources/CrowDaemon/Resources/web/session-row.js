@@ -172,6 +172,32 @@ function subagentBadge(count) {
   return b;
 }
 
+// An SDK session's background work with no turn open (crow#1698): crowd's
+// `background_tasks` that aren't another live task's own (a subagent's
+// command), or [] while a turn is open, a request waits or the agent is gone.
+// `agent_state` reads `idle` beside background work (crow#1696), and holds
+// `working` for 2 s after a run ends.
+function sdkBackgroundWork(s) {
+  if (!s || s.agent_runtime !== 'sdk' || s.pending_request || agentExited(s)) return [];
+  if (s.agent_state !== 'idle' && s.agent_state !== 'usage_limited') return [];
+  const tasks = Array.isArray(s.background_tasks) ? s.background_tasks.filter((t) => t && t.task_id) : [];
+  const ids = new Set(tasks.map((t) => t.task_id));
+  return tasks.filter((t) => !t.parent_task_id || !ids.has(t.parent_task_id));
+}
+
+// "2 running", spelled out in its title: "Running in the background: 2
+// subagents and 1 command". Never a command line: only the kinds.
+function backgroundWorkBadge(tasks) {
+  const what = typeof agentTaskCountPhrase === 'function' ? agentTaskCountPhrase(tasks)
+    : tasks.length + (tasks.length === 1 ? ' task' : ' tasks');
+  const b = el('span', 'badge background-badge');
+  b.appendChild(el('span', 'background-badge-dot'));
+  b.appendChild(el('span', 'background-badge-label', tasks.length + ' running'));
+  b.title = 'Running in the background: ' + what;
+  b.setAttribute('aria-label', tasks.length + ' running in the background: ' + what);
+  return b;
+}
+
 // One 1-second ticker for every Working pill. It rewrites only the text of the
 // `[data-since]` nodes, so the sidebar's signature doesn't change each second
 // and no row is rebuilt. It runs while such a node is on the page and stops
@@ -440,7 +466,12 @@ function sessionRow(s) {
     badges.appendChild(activity);
   }
   if (pill) badges.appendChild(sdkPillNode(pill));
-  const subagents = sdk && !exited ? Number(s.running_subagents) || 0 : 0;
+  // With no turn open, background work is one badge, "2 running"
+  // (crow#1698), which counts the subagents too; during a turn the bot badge
+  // counts them.
+  const background = sdk ? sdkBackgroundWork(s) : [];
+  if (background.length) badges.appendChild(backgroundWorkBadge(background));
+  const subagents = sdk && !exited && !background.length ? Number(s.running_subagents) || 0 : 0;
   if (subagents > 0) badges.appendChild(subagentBadge(subagents));
   if (badges.children.length) content.appendChild(badges);
 

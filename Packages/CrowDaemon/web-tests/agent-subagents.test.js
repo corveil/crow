@@ -348,7 +348,7 @@ function scrollBox(node, height) {
     eq('tools, then subagents, then a tool', m.map((r) => r.type), ['tool-group', 'subagent-group', 'tool']);
     eq('the group holds both launches', m[1].children.map((r) => r.key), ['k1', 'k2']);
     eq('the tool group holds only tools', m[0].items.map((i) => i.item_id), ['b1', 'b2']);
-    eq('its summary', m[1].summary, '1 running, 1 completed');
+    eq('its summary counts working and done', m[1].summary, '1 working · 1 done');
 
     const stream = await openSDK(T);
     replay(stream, [
@@ -362,7 +362,7 @@ function scrollBox(node, height) {
     const head = group.querySelector('summary');
     eq('a dot per subagent', head.querySelectorAll('.agent-subagent-dot').length, 2);
     eq('"{n} subagents"', head.querySelector('.agent-subagent-group-count').textContent, '2 subagents');
-    eq('a status summary', head.querySelector('.agent-subagent-group-summary').textContent, '2 running');
+    eq('a status summary', head.querySelector('.agent-subagent-group-summary').textContent, '2 working');
     check('elapsed ticks while they run', !!head.querySelector('.agent-subagent-time[data-since]'));
     eq('its toggle is at least 44px tall', T.window.getComputedStyle(head).minHeight, '44px');
     group.open = true;
@@ -372,7 +372,7 @@ function scrollBox(node, height) {
     live(stream, upsert(task('k2', 't1', 'Count Swift files', 'completed', { completed_at: ts(3000), output_text: '42 Swift files' })));
     T.flushFrames();
     const g2 = log(T).querySelector('.agent-subagent-group');
-    eq('the summary follows', g2.querySelector('.agent-subagent-group-summary').textContent, '1 running, 1 completed');
+    eq('the summary follows', g2.querySelector('.agent-subagent-group-summary').textContent, '1 working · 1 done');
     check('an opened group stays open', g2.open === true);
     eq('its row moved to Completed', g2.querySelectorAll('.agent-subagent-label')[1].textContent, 'Completed');
     // Five: three dots and "+2".

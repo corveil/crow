@@ -123,9 +123,22 @@ enum AgentEventsRPC {
     /// page always moves on. `before_ordinal` is where the next older page
     /// starts. `task_list` is the current task list, whether or not its item
     /// is in the page, so a reload rebuilds the Tasks panel (crow#1628).
+    /// `tasks` are the live tasks and the ended ones the page needs, as
+    /// `task.updated` carries them (crow#1698): the view links a running task
+    /// to the call that launched it, and labels a turn a task's end woke.
+    /// An ended task leaves out its `summary` and `usage`: its call's output
+    /// already holds the summary, and a page of them would crowd out items.
+    /// An ended task whose item or turn is dropped to fit goes with it.
     static func fit(_ snapshot: AgentSessionSnapshot, frameBytes: Int, keepOne: Bool) -> [String: JSONValue] {
         let items = snapshot.items.map(json)
         let sizes = items.map { encodedSize($0) + 1 }
+        let taskJSON = { (task: AgentRuntimeTask) -> JSONValue in
+            guard !task.status.isLive else { return json(task) }
+            var ended = task
+            ended.summary = nil
+            ended.usage = nil
+            return json(ended)
+        }
         var shape: [String: JSONValue] = [
             "status": snapshot.status.map(json) ?? .null,
             "open_requests": .array(snapshot.openRequests.map(json)),
@@ -136,6 +149,7 @@ enum AgentEventsRPC {
             "snapshot_session_seq": .int(Int(snapshot.snapshotSessionSeq)),
             "pruned_through": .int(Int(snapshot.prunedThrough)),
             "task_list": .null,
+            "tasks": .array(snapshot.tasks.map(taskJSON)),
         ]
         // Counted in the envelope below, unless it alone would crowd out the
         // items.
@@ -152,8 +166,16 @@ enum AgentEventsRPC {
         }
         let kept = Array(snapshot.items[first...])
         let keptIDs = Set(kept.map(\.item.turnID))
+        let keptTurns = snapshot.turns.filter { keptIDs.contains($0.turnID) }
         shape["items"] = .array(Array(items[first...]))
-        shape["turns"] = .array(snapshot.turns.filter { keptIDs.contains($0.turnID) }.map(json))
+        shape["turns"] = .array(keptTurns.map(json))
+        if first > 0 {
+            let launched = Set(kept.map(\.item.itemID))
+            let woke = Set(keptTurns.compactMap { $0.cause?.taskID })
+            shape["tasks"] = .array(snapshot.tasks.filter { task in
+                task.status.isLive || woke.contains(task.taskID) || task.itemID.map(launched.contains) == true
+            }.map(taskJSON))
+        }
         let hasMore = snapshot.hasMoreBefore || first > 0
         shape["has_more_before"] = .bool(hasMore)
         if hasMore {

@@ -228,6 +228,78 @@
 .agent-status.active { padding: 4px 16px; border-top: 1px solid var(--border-subtle); }
 .agent-status-doing { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .agent-status-sep { color: var(--text-muted); }
+
+/* ---- Background work after the turn (crow#1698, agent-background.js) ----
+   The status line keeps one line: what runs and its time shrink and cut off,
+   Details and Stop never do. */
+.agent-status.background { padding: 2px 8px 2px 16px; }
+.agent-status-main {
+  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; overflow: hidden;
+}
+.agent-status-main .agent-status-doing { flex: 0 1 auto; }
+.agent-status-detail {
+  color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto;
+}
+.agent-status-main .agent-timer, .agent-status-main .agent-status-sep { flex-shrink: 0; }
+.agent-status-btn {
+  flex-shrink: 0; min-height: 28px;
+  font: inherit; font-size: 12px; font-weight: 600; color: var(--text-primary);
+  background: var(--bg-elev); border: 1px solid var(--border-subtle); border-radius: 8px;
+  padding: 2px 10px; cursor: pointer; white-space: nowrap;
+}
+.agent-status-btn:hover:not(:disabled) { border-color: var(--border-strong); }
+.agent-status-btn:disabled { color: var(--orange); cursor: default; }
+.agent-status-btn:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
+.agent-background-toggle[aria-expanded="true"] { color: var(--accent); border-color: var(--accent-line); }
+.agent-background {
+  border-top: 1px solid var(--border-subtle); background: var(--bg-surface);
+  font-size: 12.5px; color: var(--text-secondary);
+  max-height: 40vh; overflow-y: auto; overscroll-behavior: contain;
+}
+.agent-background[hidden] { display: none; }
+.agent-background-head {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  padding: 6px 16px 2px;
+}
+.agent-background-title { font-weight: 600; color: var(--text-primary); }
+.agent-background-note { color: var(--text-muted); font-size: 11.5px; }
+.agent-background-list { list-style: none; margin: 0; padding: 2px 8px 4px 16px; }
+.agent-background-task {
+  display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 0;
+}
+.agent-background-task.child { padding-left: 18px; }
+.agent-background-kind { display: inline-flex; flex-shrink: 0; color: var(--text-muted); }
+.agent-background-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.agent-background-open, .agent-background-name {
+  min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-primary); text-align: left;
+}
+.agent-background-open {
+  font: inherit; background: none; border: 0; padding: 0; cursor: pointer;
+  text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 2px;
+}
+.agent-background-open:hover { color: var(--accent); }
+.agent-background-detail, .agent-background-error {
+  font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.agent-background-detail { color: var(--text-muted); }
+.agent-background-error { color: var(--red); white-space: normal; }
+.agent-background-time { flex-shrink: 0; color: var(--text-muted); font-size: 11.5px; }
+.agent-background-foot { display: flex; justify-content: flex-end; padding: 0 8px 8px 16px; }
+
+/* A background command's chip, once it ended. */
+.agent-chip-completed { color: var(--green); }
+
+/* A turn the agent began because background work ended. */
+.agent-wake {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--text-muted);
+}
+.agent-wake-mark { flex-shrink: 0; }
+.agent-wake-code {
+  font-family: var(--font-mono); font-size: 11.5px;
+  padding: 0 4px; border-radius: 4px; background: var(--badge-wash); color: var(--text-secondary);
+}
 .agent-send-error {
   padding: 4px 16px; font-size: 12px; color: var(--red);
   border-top: 1px solid var(--border-subtle); background: var(--bg-surface);
@@ -857,6 +929,11 @@ div.agent-row.agent-row-flat { padding: 0; }
   #agent-log { padding: 12px 12px 8px; }
   .agent-tasks-toggle { padding: 6px 12px; }
   .agent-tasks-list { padding: 0 12px 8px 26px; }
+  .agent-status.background { padding: 2px 8px 2px 12px; }
+  .agent-background-head { padding: 6px 12px 2px; }
+  .agent-background-list { padding: 2px 8px 4px 12px; }
+  /* A phone keeps the line short: a subagent's progress is in Details. */
+  .agent-status.background .agent-status-detail { display: none; }
 }
 @media (max-width: 720px), (pointer: coarse) {
   /* Fold and group toggles are finger-sized. */
@@ -876,6 +953,9 @@ div.agent-row.agent-row-flat { padding: 0; }
   .agent-question-option { padding: 10px 12px; }
   /* Stop and Force stop stay in reach and finger-sized (crow#1631). */
   .agent-stop, .agent-force-stop { min-height: 44px; min-width: 44px; padding: 10px 16px; }
+  /* Background work's Details, Stop and links (crow#1698). */
+  .agent-status-btn { min-height: 44px; min-width: 44px; padding: 6px 12px; }
+  .agent-background-open { min-height: 44px; }
   .agent-tool { min-width: 44px; min-height: 44px; }
   /* The `/` menu's rows are finger-sized (crow#1684). */
   .agent-slash-item { min-height: 44px; padding: 10px 12px; }

@@ -9,6 +9,8 @@
 //   agentToolLabel(item), agentGroupSummary(items), agentFormatDuration(ms)
 //
 // Rows, in order:
+//   - a turn the agent began because a background task ended opens with its
+//     label, "Woke when `make` finished" (agent-background.js, crow#1698);
 //   - each turn's messages; adjacent tool calls (and thinking) of one turn
 //     group into one row, and a group of one shows that call in place;
 //   - a finished turn folds its work into "Worked for {duration}" ("You
@@ -284,6 +286,18 @@ function agentToolAction(item) {
       return { key: 'web', present: 'Searching', past: 'Searched', base: 'Search', object: 'the web' };
     case 'TodoWrite':
       return { key: 'todo', present: 'Updating', past: 'Updated', base: 'Update', object: 'the task list' };
+    // Background work (crow#1698). A Monitor is named by its description
+    // alone (the row's head already says Monitor), never its command line.
+    case 'Monitor': {
+      const what = typeof input.description === 'string' ? input.description.trim() : '';
+      return what
+        ? { key: 'other', present: '', past: '', base: '', object: what }
+        : { key: 'other', present: 'Watching', past: 'Watched', base: 'Watch', object: 'for events' };
+    }
+    case 'TaskStop': case 'KillShell': case 'KillBash':
+      return { key: 'other', present: 'Stopping', past: 'Stopped', base: 'Stop', object: 'a background task' };
+    case 'TaskOutput': case 'BashOutput':
+      return { key: 'other', present: 'Reading', past: 'Read', base: 'Read', object: 'a background task’s output' };
     default: break;
   }
   if (name.startsWith('mcp__')) {
@@ -325,7 +339,7 @@ function agentToolLabel(item) {
   const a = agentToolAction(item);
   const state = agentToolState(item);
   const verb = state === 'in_progress' ? a.present : state === 'done' ? a.past : a.base;
-  return a.object ? verb + ' ' + a.object : verb;
+  return [verb, a.object].filter(Boolean).join(' ');
 }
 
 const AGENT_TOOL_STATE_LABEL = {
@@ -615,12 +629,15 @@ function agentFoldTurn(turnId, entries, turn, ctx) {
 //                every thread's
 //   thread       null for the main thread, or the item id of the subagent
 //                whose thread the rows show
-//   turns        Map turn_id → { status, started_at, ended_at, duration_ms, failure }
+//   turns        Map turn_id → { status, started_at, ended_at, duration_ms,
+//                failure, cause }
 //   doingNow     the session's `doing_now` (crowd's, from list-sessions)
 //   workingSince the session's `working_since`
 //   approvalPending  a request is open
 //   requests     the open requests, for the subagent rows that wait on one
 //   queue        crowd's queued messages (`agent_queue.entries`)
+//   tasks        Map task_id → the latest task snapshot (crow#1695): a
+//                subagent row's progress and a wake's label read it
 function agentBuildTimeline(model) {
   // Task lists stay out of the timeline (the Tasks panel shows the latest).
   let listed = ((model && model.entries) || []).filter((e) => e && e.kind !== 'todo_list');
@@ -640,8 +657,19 @@ function agentBuildTimeline(model) {
     children.get(e.parent_item_id).push(e);
   }
   const entries = all.filter((e) => e && (e.parent_item_id || null) === thread);
-  const base = { children, requests: (model && model.requests) || [], items: all, thread, components };
+  // Each launching call's task (crow#1695): a subagent row's progress.
+  const tasks = model && model.tasks && typeof model.tasks.values === 'function' ? model.tasks : null;
+  const taskOf = new Map();
+  if (tasks) for (const t of tasks.values()) if (t && t.item_id) taskOf.set(t.item_id, t);
+  const base = { children, requests: (model && model.requests) || [], items: all, thread, components, taskOf };
   const { activeTurnId, active: runActive } = agentActiveRun(turns, model && model.workingSince);
+  // A turn the agent began because a task ended is labelled (crow#1698), in
+  // the main thread, where the task's notification arrived.
+  const wakeRow = (turnId) => {
+    if (thread || !turnId || typeof agentWakeRow !== 'function') return null;
+    const turn = turns.get(turnId);
+    return turn ? agentWakeRow(turnId, turn, model, typeof agentItemIndex === 'function' ? agentItemIndex(all) : null) : null;
+  };
 
   // Blocks: one per turn, in the order the session first saw it.
   const blocks = [];
@@ -658,6 +686,8 @@ function agentBuildTimeline(model) {
   const still = Object.assign({}, base, { live: false });
   for (const block of blocks) {
     const turn = block.turnId ? turns.get(block.turnId) : null;
+    const wake = wakeRow(block.turnId);
+    if (wake) rows.push(wake);
     if (turn && AGENT_TERMINAL_TURN.has(turn.status) && block.turnId !== activeTurnId) {
       rows.push(...agentFoldTurn(block.turnId, block.entries, turn, still));
     } else {
@@ -671,6 +701,10 @@ function agentBuildTimeline(model) {
 
   if (runActive) {
     const activeEntries = activeTurnId ? (byKey.get('turn:' + activeTurnId) || { entries: [] }).entries : [];
+    // A wake whose turn has nothing to show yet is labelled above its
+    // Thinking row.
+    const wake = activeTurnId && !byKey.has('turn:' + activeTurnId) ? wakeRow(activeTurnId) : null;
+    if (wake) rows.push(wake);
     const busy = activeEntries.some((e) => AGENT_IN_PROGRESS.has(e.status)
       && e.kind !== 'user_message' && e.kind !== 'todo_list' && e.kind !== 'notice');
     if (!busy) {

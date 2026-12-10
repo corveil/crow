@@ -35,6 +35,11 @@
 //   - Composer controls (Stop, steer or queue, the queue, pickers, images,
 //     the context meter): agent-composer.js, through the `agentComposer*`
 //     hooks below (crow#1631).
+//   - Background work (crow#1698): `task.updated` events, and the snapshot's
+//     `tasks`, are kept per task id. What runs is crowd's `background_tasks`;
+//     the tasks only add what it doesn't carry (the launching call, a
+//     subagent's progress, how a task ended). With no turn open the status
+//     line says what runs, with Details and Stop (agent-background.js).
 
 function sessionUsesAgentView(s) {
   return !!s && s.agent_runtime === 'sdk';
@@ -54,8 +59,17 @@ function newAgentViewState(sessionId) {
     // item_id → the latest item snapshot, and ids in the order first seen.
     items: new Map(),
     order: [],
-    // turn_id → { status, started_at, ended_at, duration_ms, failure, imported }
+    // turn_id → { status, started_at, ended_at, duration_ms, failure, imported,
+    // cause }
     turns: new Map(),
+    // task_id → the latest `task.updated` snapshot (crow#1695), and the
+    // session_seq it came at, so the newest subagent progress can be found.
+    tasks: new Map(),
+    taskSeq: new Map(),
+    // Background work (agent-background.js): stops in flight or refused, by
+    // task id ('*' for Stop all), and whether Details is open.
+    stops: new Map(),
+    backgroundOpen: false,
     // request_id → the open request.
     requests: new Map(),
     // request_id → a request this view saw settle, for its outcome.
@@ -229,6 +243,7 @@ function closeAgentSession() {
   if (log) log.textContent = '';
   const status = document.getElementById('agent-status');
   if (status) { status.textContent = ''; status.__sig = null; }
+  if (typeof renderAgentBackground === 'function') renderAgentBackground(null, null);
   if (typeof renderAgentTasks === 'function') renderAgentTasks(null);
   if (typeof renderAgentThreadChrome === 'function') renderAgentThreadChrome(null);
 }
@@ -251,6 +266,14 @@ function agentSetTurn(view, turnId, patch) {
   view.turns.set(turnId, Object.assign({ turn_id: turnId }, view.turns.get(turnId) || {}, patch));
 }
 
+// A task's latest snapshot replaces the one held (crow#1695): a reader never
+// merges fields. `seq` orders them; a snapshot's tasks come at its seq.
+function agentSetTask(view, task, seq) {
+  if (!task || typeof task.task_id !== 'string' || !task.task_id) return;
+  view.tasks.set(task.task_id, task);
+  view.taskSeq.set(task.task_id, typeof seq === 'number' ? seq : 0);
+}
+
 // A snapshot replaces everything the view held. It renders at sync.
 function agentOnSnapshot(view, snapshot) {
   const snap = snapshot || {};
@@ -259,6 +282,12 @@ function agentOnSnapshot(view, snapshot) {
   view.turns = new Map();
   view.requests = new Map();
   view.todoList = null;
+  view.tasks = new Map();
+  view.taskSeq = new Map();
+  // The live tasks, and the ended ones the page's calls launched or its
+  // turns woke on: what the events before the page said about them.
+  const at = typeof snap.snapshot_session_seq === 'number' ? snap.snapshot_session_seq : 0;
+  for (const t of snap.tasks || []) agentSetTask(view, t, at);
   const rows = (snap.items || []).filter((r) => r && r.item && r.item.item_id)
     .slice().sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0));
   for (const row of rows) {
@@ -277,7 +306,7 @@ function agentOnSnapshot(view, snapshot) {
       turn_id: t.turn_id, status: t.status, user_item_id: t.user_item_id || null,
       started_at: t.started_at || null, ended_at: t.ended_at || null,
       duration_ms: typeof t.duration_ms === 'number' ? t.duration_ms : null, failure: t.failure || null,
-      imported: t.imported === true,
+      imported: t.imported === true, cause: t.cause || null,
     });
   }
   for (const r of snap.open_requests || []) {
@@ -308,16 +337,27 @@ function agentOnEvent(view, event, stream) {
     case 'turn.started':
       // An earlier turn read back from the transcript (crow#1686) starts
       // already over: it folds like any finished turn and never reads working.
+      // A turn the agent began on its own says why (`cause`): a task's end
+      // woke it (crow#1695).
       agentSetTurn(view, p.turn_id, {
         status: p.status || 'running', user_item_id: p.user_item_id || null,
         started_at: event.at || null, ended_at: null, imported: p.imported === true,
+        cause: p.cause || null,
       });
       break;
-    case 'turn.completed':
-      agentSetTurn(view, p.turn_id, {
+    case 'turn.completed': {
+      // The harness's result names the cause for sure, and replaces the one
+      // inferred at the start.
+      const patch = {
         status: p.status || 'completed', ended_at: event.at || null,
         duration_ms: typeof p.duration_ms === 'number' ? p.duration_ms : null, failure: p.failure || null,
-      });
+      };
+      if (p.cause) patch.cause = p.cause;
+      agentSetTurn(view, p.turn_id, patch);
+      break;
+    }
+    case 'task.updated':
+      agentSetTask(view, p, event.session_seq);
       break;
     case 'request.opened':
       if (p.request_id) view.requests.set(p.request_id, p);
@@ -395,6 +435,9 @@ function agentTimelineModel(view) {
     requests: [...view.requests.values()],
     // Crowd's queued messages: a component's button reads Queued from them.
     queue: (s.agent_queue && Array.isArray(s.agent_queue.entries)) ? s.agent_queue.entries : [],
+    // task_id → the latest task snapshot: a background command's card, a
+    // subagent's progress and a wake's label read it (crow#1698).
+    tasks: view.tasks,
   };
 }
 
@@ -613,13 +656,18 @@ agentRowSigs.placeholder = (row) => row.text;
 // stays in view while the reader scrolls the log. Before the first turn event
 // lands crowd has no `doing_now` yet, though `working_since` is set: the line
 // reads "Working" then, so the start of a run is never blank. Empty when the
-// session is idle.
+// session is idle. With no turn open and background work running, it says
+// what runs instead, with Details and Stop (agent-background.js, crow#1698).
 function renderAgentStatus() {
   const line = document.getElementById('agent-status');
   if (!line || !agentView) return;
   // The composer follows the row too: Stop, the queue, the options.
   if (typeof agentComposerOnSessions === 'function') agentComposerOnSessions();
   const s = sessions.find((x) => x.id === agentView.sessionId) || {};
+  const background = typeof agentBackgroundStatus === 'function' && agentView.synced
+    ? agentBackgroundStatus(agentView, s) : null;
+  if (typeof renderAgentBackground === 'function') renderAgentBackground(agentView, background);
+  if (background) return;
   let doing = s.doing_now || null;
   const since = s.working_since || null;
   // While subagents run: which, or how many (agent-subagents.js).

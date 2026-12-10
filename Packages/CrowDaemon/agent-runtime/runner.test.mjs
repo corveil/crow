@@ -173,6 +173,13 @@ test('query options keep Crow hooks on, use the session permission mode and neve
   assert.equal(PERMISSION_MODES.includes('bypassPermissions'), false);
 });
 
+// crow#1698: the SDK view stops background tasks one by one, so Stop ends
+// only the turn and leaves background subagents and workflows running.
+test('query options declare the per-task stop affordance', () => {
+  assert.equal(runnerQueryOptions({ cwd: '/w', env: {} }).perTaskStopAffordance, true);
+  assert.equal(runnerQueryOptions({ cwd: '/r', env: {}, settingSources: ['user'], settings: {} }).perTaskStopAffordance, true);
+});
+
 test('start never passes continue, whatever crowd sends, and the query resumes by id', async () => {
   const { runner, fake } = setup();
   const c = await connect(runner);
@@ -1079,8 +1086,29 @@ test('the journal cap interrupts the turn and says why', async () => {
   for (let i = 0; i < 20; i++) bridges[0].translator.notice('info', 'filler', 'x'.repeat(200));
   await flush();
   assert.equal(fake.state.interrupts, 1);
+  assert.deepEqual(fake.state.stops, [], 'nothing runs in the background');
   const b = await connect(runner);
   assert.equal(codes(b).filter((code) => code === 'journal_full').length, 1);
+});
+
+// crow#1698: the interrupt spares background subagents (perTaskStopAffordance),
+// so the cap stops them itself; a background command it leaves running, as
+// the interrupt always did.
+test('the journal cap also stops background subagents, not background commands', async () => {
+  const env = setup({ capBytes: 4_000 });
+  const { runner, fake, bridges } = env;
+  const c = await started(env);
+  await backgroundCommand(fake);
+  await fake.push(sdk.assistant('m-a1', [sdk.toolUse('toolu_agent', 'Agent', { description: 'sleeper', prompt: 'p', run_in_background: true })]));
+  await fake.push(sdk.system('task_started', { task_id: 'a1', tool_use_id: 'toolu_agent', task_type: 'local_agent', description: 'sleeper', is_backgrounded: true }));
+  await fake.push(sdk.toolResult('toolu_agent', 'launched', { tool_use_result: { status: 'async_launched', agentId: 'a1' } }));
+  await flush();
+  assert.deepEqual(bridges[0].translator.liveTasks.map((t) => [t.task_id, t.kind]), [['b1', 'shell'], ['a1', 'subagent']]);
+  runner.detach(c);
+  for (let i = 0; i < 40; i++) bridges[0].translator.notice('info', 'filler', 'x'.repeat(200));
+  await flush();
+  assert.equal(fake.state.interrupts, 1);
+  assert.deepEqual(fake.state.stops, ['a1']);
 });
 
 // --- Shutdown and orphans -----------------------------------------------------
