@@ -15,9 +15,11 @@ import CrowTerminal
 ///
 /// These tests boot the way `crowd`'s first poll tick does: a fresh
 /// `AppState` seeded verbatim from the store (`CrowDaemon.reseed`), then
-/// `reconcilePrimaryManagerCwd`, `takeOverTerminalSurfaces` and
-/// `ensureManagerSession`. No tmux backend is configured in this process, so
-/// the takeover opens no window. Launch writes are recorded instead of run,
+/// `takeOverTerminalSurfaces`, whose refresh moves the primary
+/// (`relocateManagerCwd`), and `ensureManagerSession`. `managerDevRoot` is
+/// what `crowd` sets it to: its configured root, or nil on the process-CWD
+/// fallback. No tmux backend is configured in this process, so the takeover
+/// opens no window. Launch writes are recorded instead of run,
 /// and window kills are recorded instead of sent, so nothing reaches tmux, the
 /// user's trust stores or the live Manager gateway (ADR 0012).
 @MainActor
@@ -43,7 +45,13 @@ struct PrimaryManagerCwdReconcileTests {
         let appState: AppState
         let store: JSONStore
         let recorder: Recorder
-        let moved: Bool
+        /// The primary's terminals as the store held them before this boot.
+        let before: [SessionTerminal]
+
+        /// Whether this boot moved the primary's agent pane: its cwd changed.
+        @MainActor var moved: Bool {
+            primaryTerminals.contains { t in before.contains { $0.id == t.id && $0.cwd != t.cwd } }
+        }
 
         @MainActor var primaryTerminals: [SessionTerminal] {
             appState.terminals(for: AppState.managerSessionID)
@@ -89,10 +97,10 @@ struct PrimaryManagerCwdReconcileTests {
     }
 
     /// One `crowd` start against `t`'s store, as its first poll tick runs it.
-    /// `configured` is `DaemonOptions.devRootConfigured`; the dev-root pointer
-    /// (`managerDevRoot`) exists exactly when it is true, as in production
-    /// with no `--dev-root` / `CROW_DEV_ROOT`. `liveWindows` is how many
-    /// windows the kill finds per terminal: 1 for a warm restart, 0 cold.
+    /// `configured` is `DaemonOptions.devRootConfigured`: `crowd` sets
+    /// `managerDevRoot` to `devRoot` when it is true and to nil when it isn't
+    /// (`CrowDaemon.run`). `liveWindows` is how many windows the kill finds per
+    /// terminal: 1 for a warm restart, 0 cold.
     private func boot(
         _ t: Tree, devRoot: String, configured: Bool, managerKind: AgentKind? = nil, liveWindows: Int = 0
     ) -> Boot {
@@ -103,13 +111,14 @@ struct PrimaryManagerCwdReconcileTests {
         appState.remoteControlEnabled = true
         if let managerKind { appState.agentsByKind[SessionKind.manager.rawValue] = managerKind }
         let data = store.data
+        let before = data.terminals.filter { $0.sessionID == AppState.managerSessionID }
         appState.sessions = data.sessions
         for session in data.sessions {
             appState.terminals[session.id] = data.terminals.filter { $0.sessionID == session.id }
         }
         let service = SessionService(store: store, appState: appState, hostBridge: NoopHostBridge())
         let recorder = Recorder()
-        service.managerDevRoot = { configured ? t.devRoot : nil }
+        service.managerDevRoot = { configured ? devRoot : nil }
         let crow = t.root.appendingPathComponent("bin/crow").path
         service.managerCrowBinary = { crow }
         service.managerLaunchPreparer = { session, cwd in recorder.prepared.append((session.id, cwd)) }
@@ -122,10 +131,9 @@ struct PrimaryManagerCwdReconcileTests {
             return nil
         }
 
-        let moved = service.reconcilePrimaryManagerCwd(devRoot: devRoot, devRootConfigured: configured)
         service.takeOverTerminalSurfaces()
         service.ensureManagerSession(devRoot: devRoot)
-        return Boot(service: service, appState: appState, store: store, recorder: recorder, moved: moved)
+        return Boot(service: service, appState: appState, store: store, recorder: recorder, before: before)
     }
 
     // MARK: - Configured: the primary moves to the development root
@@ -241,15 +249,12 @@ struct PrimaryManagerCwdReconcileTests {
             data.sessions = [primarySession()]
             data.terminals = [pane]
         }
-        let store = JSONStore(directory: t.storeDir)
-        let appState = AppState()
-        appState.sessions = store.data.sessions
-        appState.terminals[AppState.managerSessionID] = store.data.terminals
-        let service = SessionService(store: store, appState: appState, hostBridge: NoopHostBridge())
-        service.ownedWindowKiller = { _ in Issue.record("nothing may be killed"); return 0 }
 
-        #expect(!service.reconcilePrimaryManagerCwd(devRoot: "  ", devRootConfigured: true))
-        #expect(appState.terminals(for: AppState.managerSessionID).map(\.cwd) == [t.elsewhere])
+        let b = boot(t, devRoot: "  ", configured: true, liveWindows: 1)
+
+        #expect(!b.moved)
+        #expect(b.recorder.killed.isEmpty)
+        #expect(b.stored(pane.id)?.cwd == t.elsewhere)
     }
 
     // MARK: - What it leaves alone
@@ -332,6 +337,40 @@ struct PrimaryManagerCwdReconcileTests {
         #expect(second.stored(created.id)?.cwd == t.devRoot)
         #expect(second.recorder.prepared.map(\.cwd) == [t.devRoot])
         #expect(second.recorder.registered.isEmpty)
+    }
+
+    // MARK: - Every rebuild entry point
+
+    /// The move is part of the rebuild's refresh, so the app's `hydrateState`
+    /// (and `restartTmuxServer`, which rebuilds the same way) get it too, not
+    /// only `crowd`'s takeover (crow#1348 review).
+    @Test func hydrateStateMovesTheSavedPrimaryToo() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        let pane = savedPane(cwd: t.elsewhere)
+        let store = JSONStore(directory: t.storeDir)
+        store.mutate { data in
+            data.sessions = [primarySession()]
+            data.terminals = [pane]
+        }
+        AgentRegistry.shared.register(ClaudeCodeAgent())
+        let appState = AppState()
+        let service = SessionService(store: store, appState: appState, hostBridge: NoopHostBridge())
+        let recorder = Recorder()
+        service.managerDevRoot = { t.devRoot }
+        service.managerLaunchPreparer = { session, cwd in recorder.prepared.append((session.id, cwd)) }
+        service.ownedWindowKiller = { terminal in
+            recorder.killed.append(terminal.id)
+            return 0
+        }
+
+        service.hydrateState()
+
+        #expect(appState.terminals(for: AppState.managerSessionID).map(\.cwd) == [t.devRoot])
+        #expect(store.data.terminals.first { $0.id == pane.id }?.cwd == t.devRoot)
+        #expect(store.data.terminals.first { $0.id == pane.id }?.tmuxBinding == nil)
+        #expect(recorder.killed == [pane.id])
+        #expect(recorder.prepared.map(\.cwd) == [t.devRoot])
     }
 
     // MARK: - SDK primary Manager

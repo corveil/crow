@@ -402,6 +402,13 @@ public enum CrowDaemon {
                 telemetryDeleteProvider: telemetryDeleteProvider,
                 logUploadBeforeDeleteProvider: logUploadBeforeDeleteProvider,
                 hostBridge: NoopHostBridge())
+            // Every Manager path reads crowd's own configured root, the one
+            // `ensureManagerSession` creates the primary in: the takeover
+            // moves a primary saved anywhere else back to it (crow#1348), and
+            // extra and SDK Managers resolve their folders against it. Nil on
+            // the process-CWD fallback, so nothing is moved there.
+            let managerDevRoot: String? = options.devRootConfigured ? options.devRoot : nil
+            service.managerDevRoot = { managerDevRoot }
             service.wireTerminalReadiness()
             let coordinator = AutoRespondCoordinator(
                 appState: appState, providerManager: providerManager,
@@ -640,7 +647,7 @@ public enum CrowDaemon {
         // persisted tmux windows + ensure the Manager) on startup (CROW-581).
         startBoardPoll(
             tracker: tracker, eventHub: eventHub, sessionService: sessionService,
-            appState: appState, devRoot: options.devRoot, devRootConfigured: options.devRootConfigured)
+            appState: appState, devRoot: options.devRoot)
 
         // Drive the session-log collector (CROW-1056). Opt-in and default OFF —
         // the tick is a cheap no-op until a workspace ticks `uploadSessionLogs`

@@ -345,7 +345,7 @@ final class SessionSurfaceController {
     /// Directories a terminal's pre-tag window may have been started in,
     /// besides its current `cwd` (CROW-1565 review). The migration proves a
     /// window by `pane_start_path`, which never moves, while an extra Manager's
-    /// stored cwd does: `relocateSharedManagerCwd` moves it from the shared dev
+    /// stored cwd does: `relocateManagerCwd` moves it from the shared dev
     /// root into the Manager's identity directory (CROW-1281), either in this
     /// rebuild (`cwdBeforeRefresh` still holds the dev root) or on an earlier
     /// restart whose adopt kept the old window running in the dev root. So a
@@ -389,17 +389,21 @@ final class SessionSurfaceController {
     /// primary switched to another harness while `crowd` was down relaunches
     /// with that harness's writes, not the previous one's (CROW-1538 review).
     ///
-    /// Before any of that, an extra Manager whose stored cwd is still the
-    /// shared `{devRoot}` moves into its identity directory (CROW-1281), and the
-    /// new cwd is persisted. Otherwise its launch writes would land in the
-    /// primary's `.claude/settings.local.json`, last writer wins (ADR 0028).
+    /// Before any of that, each Manager's terminals move to where that
+    /// Manager runs (`relocateManagerCwd`), and the move is persisted: an extra
+    /// Manager still at the shared `{devRoot}` into its identity directory
+    /// (CROW-1281), and a primary saved outside `{devRoot}` back to it
+    /// (crow#1348). Otherwise the launch writes would land in the wrong
+    /// folder: an extra's in the primary's `.claude/settings.local.json`, last
+    /// writer wins (ADR 0028), and the primary's in a folder without the
+    /// `/crow-*` skills.
     @MainActor
     func refreshManagerLaunchCommands() {
         let devRoot = owner.managerDevRoot()
         for original in appState.sessions where original.isManager {
             guard var terminals = appState.terminals[original.id], !terminals.isEmpty else { continue }
             let session = reconcilePrimaryManagerAgentKind(original)
-            let moved = relocateSharedManagerCwd(session, terminals: &terminals, devRoot: devRoot)
+            let (moved, unbound) = relocateManagerCwd(session, terminals: &terminals, devRoot: devRoot)
             var changed: [UUID: String] = [:]
             var prepared: Set<String> = []
             for i in terminals.indices where terminals[i].command != nil {
@@ -434,24 +438,63 @@ final class SessionSurfaceController {
                 for i in data.terminals.indices {
                     let id = data.terminals[i].id
                     if let cwd = moved[id] { data.terminals[i].cwd = cwd }
+                    if unbound.contains(id) { data.terminals[i].tmuxBinding = nil }
                     if let command = changed[id] { data.terminals[i].command = command }
                 }
             }
         }
     }
 
-    /// Move an extra Manager's terminals that still sit at the shared
-    /// `{devRoot}` into its identity directory (CROW-1281), in place, and
-    /// return the new cwd per moved terminal for the caller to persist. The
-    /// primary and any cwd that is already its own stay put
-    /// (`ManagerIdentity.resolvedCwd`). Runs before the launch writes and the
-    /// command rebuild, which both depend on the cwd.
+    /// Move a Manager's terminals to where that Manager runs, in place, before
+    /// the launch writes and the command rebuild (both depend on the cwd).
+    /// Returns the new cwd per moved terminal and the terminals whose window
+    /// binding was dropped, for the caller to persist. With no development
+    /// root (`managerDevRoot` nil: nothing configured) nothing moves.
+    ///
+    /// - An **extra** Manager whose terminals still sit at the shared
+    ///   `{devRoot}` moves into its identity directory (CROW-1281). Any cwd
+    ///   that is already its own stays put (`ManagerIdentity.resolvedCwd`).
+    /// - The **primary**'s agent pane moves to `{devRoot}` when it was saved
+    ///   anywhere else (crow#1348). `ensureManagerSession` creates it at
+    ///   `{devRoot}`, but only when it has no terminal, so a `crowd` that once
+    ///   ran without a configured root (on its process CWD: the crow checkout
+    ///   the desktop app spawns it from, or wherever it ran before the setup
+    ///   wizard) kept it in that folder on every boot. Claude Code there can't
+    ///   see the `/crow-*` skills in `{devRoot}/.claude/skills/`. The pane
+    ///   keeps its id, loses its binding so the rebuild opens a new window in
+    ///   `{devRoot}` rather than adopting the old one, and a window still
+    ///   running it (a warm restart) is killed first, by its owner tag. The
+    ///   new window resumes the same conversation by id (`managerCommand`),
+    ///   which Claude Code resolves from any folder since 2.1.223. The
+    ///   primary's Shell tabs stay where they are, and nothing in the old
+    ///   folder is deleted: its `.claude/settings.local.json` may belong to a
+    ///   real project.
     @MainActor
-    private func relocateSharedManagerCwd(
+    private func relocateManagerCwd(
         _ session: Session, terminals: inout [SessionTerminal], devRoot: String?
-    ) -> [UUID: String] {
-        guard session.id != AppState.managerSessionID, let devRoot else { return [:] }
+    ) -> (moved: [UUID: String], unbound: Set<UUID>) {
+        guard let devRoot = devRoot?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !devRoot.isEmpty else { return ([:], []) }
         var moved: [UUID: String] = [:]
+        var unbound: Set<UUID> = []
+        if session.id == AppState.managerSessionID {
+            for i in terminals.indices where terminals[i].isAgentSurface(session: session) {
+                let saved = terminals[i]
+                guard !ManagerSessionController.isSameDirectory(saved.cwd, devRoot) else { continue }
+                let killed = owner.ownedWindowKiller(saved)
+                terminals[i].cwd = devRoot
+                terminals[i].tmuxBinding = nil
+                moved[saved.id] = devRoot
+                unbound.insert(saved.id)
+                CrowLog.info("[CrowTelemetry manager:cwd-reconciled from=\(saved.cwd) to=\(devRoot) "
+                    + "terminal=\(saved.id) killed_windows=\(killed)] (crow#1348)")
+            }
+            // Its previous agent is gone or about to be replaced: that
+            // agent's SessionStart must not read as "composer ready"
+            // (CROW-1233 review).
+            if !moved.isEmpty { appState.resetHookStateForAgentRelaunch(sessionID: session.id) }
+            return (moved, unbound)
+        }
         for i in terminals.indices {
             let isolated = ManagerIdentity.resolvedCwd(
                 requested: terminals[i].cwd, sessionID: session.id,
@@ -464,7 +507,7 @@ final class SessionSurfaceController {
         if !moved.isEmpty {
             CrowLog.info("[CrowTelemetry manager:cwd_isolated session=\(session.id) terminals=\(moved.count)]")
         }
-        return moved
+        return (moved, unbound)
     }
 
     /// What a Manager launch writes besides its command, for the agent that

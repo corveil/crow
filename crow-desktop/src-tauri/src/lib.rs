@@ -76,11 +76,7 @@ fn resolve_crowd_bin(
 /// None when it is missing or blank (first run: crowd then falls back to its
 /// process CWD until the wizard runs and re-execs it).
 ///
-/// The sidecar passes it as `--dev-root` (crow#1348). crowd reads the same
-/// pointer itself, but naming it on the command line keeps the daemon off its
-/// process CWD (the crow checkout in debug builds), where a primary Manager
-/// once created runs without the `/crow-*` skills. `CROW_DEV_ROOT` still
-/// wins inside crowd.
+/// See `sidecar_dev_root_arg` for when the sidecar passes it.
 fn dev_root_pointer(home: &Path) -> Option<String> {
     let pointer = home.join("Library/Application Support/crow/devroot");
     let raw = std::fs::read_to_string(pointer).ok()?;
@@ -90,6 +86,22 @@ fn dev_root_pointer(home: &Path) -> Option<String> {
     } else {
         Some(root.to_string())
     }
+}
+
+/// The `--dev-root` the sidecar passes crowd (crow#1348): the App Support
+/// pointer (`dev_root_pointer`), so crowd never falls back to its process CWD
+/// (the crow checkout in debug builds), where a primary Manager once created
+/// runs without the `/crow-*` skills.
+///
+/// None when `CROW_DEV_ROOT` is set (non-blank, as crowd reads it). crowd
+/// applies `--dev-root` after `CROW_DEV_ROOT` (`DaemonOptions.parse`), so the
+/// flag would override the variable. Passing nothing leaves the precedence
+/// as it was: `CROW_DEV_ROOT`, then the pointer, which crowd reads itself.
+fn sidecar_dev_root_arg(crow_dev_root: Option<&str>, home: Option<&Path>) -> Option<String> {
+    if crow_dev_root.is_some_and(|root| !root.trim().is_empty()) {
+        return None;
+    }
+    home.and_then(dev_root_pointer)
 }
 
 /// Whether something is accepting TCP connections on 127.0.0.1:PORT.
@@ -321,10 +333,10 @@ pub fn run() {
                     }
                 }
                 // Run against the configured development root, never the
-                // sidecar's own CWD (crow#1348).
-                if let Some(root) = std::env::var_os("HOME")
-                    .and_then(|home| dev_root_pointer(Path::new(&home)))
-                {
+                // sidecar's own CWD (crow#1348). `CROW_DEV_ROOT` still wins.
+                let env_root = std::env::var("CROW_DEV_ROOT").ok();
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                if let Some(root) = sidecar_dev_root_arg(env_root.as_deref(), home.as_deref()) {
                     cmd.arg("--dev-root").arg(root);
                 }
                 // No --web-dir: the sidecar serves the frozen web assets baked
@@ -416,7 +428,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{crow_commit_url, dev_root_pointer, resolve_crowd_bin};
+    use super::{crow_commit_url, dev_root_pointer, resolve_crowd_bin, sidecar_dev_root_arg};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -586,6 +598,34 @@ mod tests {
         fs::create_dir_all(&support).unwrap();
         fs::write(support.join("devroot"), "  \n").unwrap();
         assert_eq!(dev_root_pointer(&home), None, "blank pointer");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// crowd applies `--dev-root` after `CROW_DEV_ROOT`, so passing the
+    /// pointer while the variable is set would override it (crow#1348 review).
+    #[test]
+    fn sidecar_dev_root_arg_leaves_crow_dev_root_in_charge() {
+        let home = scratch_dir();
+        let support = home.join("Library/Application Support/crow");
+        fs::create_dir_all(&support).unwrap();
+        fs::write(support.join("devroot"), "/Users/jane/Dev\n").unwrap();
+
+        assert_eq!(
+            sidecar_dev_root_arg(None, Some(&home)),
+            Some("/Users/jane/Dev".to_string()),
+            "no CROW_DEV_ROOT: the pointer is passed"
+        );
+        assert_eq!(
+            sidecar_dev_root_arg(Some("/Users/jane/Other"), Some(&home)),
+            None,
+            "CROW_DEV_ROOT set: no --dev-root, so the variable wins inside crowd"
+        );
+        // A blank CROW_DEV_ROOT is unset to crowd, so the pointer is passed.
+        assert_eq!(
+            sidecar_dev_root_arg(Some("  "), Some(&home)),
+            Some("/Users/jane/Dev".to_string())
+        );
+        assert_eq!(sidecar_dev_root_arg(None, None), None, "no HOME");
         let _ = fs::remove_dir_all(&home);
     }
 }
