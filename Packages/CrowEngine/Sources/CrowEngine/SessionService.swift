@@ -160,6 +160,14 @@ public final class SessionService {
     var handoffCrowBinary: () -> String? = {
         ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
     }
+    /// Kills the live windows tagged for a terminal, bound in this process or
+    /// not, and returns how many. Used when the primary Manager's saved agent
+    /// pane moves to the development root before takeover (crow#1348), so a
+    /// window a warm restart would adopt, still running in the old folder,
+    /// goes first. Tests record it instead, so nothing reaches tmux (ADR 0012).
+    var ownedWindowKiller: @MainActor (SessionTerminal) -> Int = {
+        TmuxBackend.shared.killWindows(ownedBy: $0.id)
+    }
     /// Called when a Claude auto-mode launch finds
     /// `permissions.blockReadsOutsideWorkingDirectories` on (CROW-1527). The
     /// daemon wires it to the `claudeOutsideReadsBlocked` notification. Nil in

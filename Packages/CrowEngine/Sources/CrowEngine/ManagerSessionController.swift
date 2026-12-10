@@ -142,6 +142,82 @@ final class ManagerSessionController {
         startSDKManagers()
     }
 
+    /// Move the primary Manager's saved agent pane to the development root
+    /// (crow#1348). Returns whether anything moved.
+    ///
+    /// `ensureManagerSession` creates the primary's terminal at `devRoot` only
+    /// when it has none, and every later boot rebuilds the saved row in its
+    /// saved folder. A `crowd` that ever started without a configured root
+    /// (its process CWD, e.g. the crow checkout the desktop app spawns it
+    /// from, or the folder it ran in before the setup wizard wrote the
+    /// pointer) therefore kept the Manager there for good. The `/crow-*`
+    /// skills live in `{devRoot}/.claude/skills/`, so Claude Code there
+    /// answered "unknown command" for `/crow-workspace` and the board's
+    /// **Work on**.
+    ///
+    /// Call it once at boot, **before** `takeOverTerminalSurfaces`: the
+    /// takeover's `refreshManagerLaunchCommands` then makes its launch writes
+    /// (hooks, folder trust, gateway env) in the development root, not the
+    /// stale folder, and its per-terminal rebuild registers a new window there.
+    /// Called after the takeover, the rebuild already queued for the old row
+    /// would adopt or relaunch it in the old folder and write it back.
+    ///
+    /// The pane keeps its terminal id and gets `cwd = devRoot` and no binding,
+    /// so the takeover opens a fresh window rather than adopting the old one.
+    /// On a warm restart that old window is still running the agent in the
+    /// old folder: it is killed first, verified by its owner tag. The new
+    /// window resumes the same conversation by id (`managerCommand`), which
+    /// Claude Code finds from any folder since 2.1.223.
+    ///
+    /// Does nothing when the root isn't configured (`devRootConfigured` false,
+    /// `crowd` on its process CWD): that would only move the Manager from one
+    /// wrong folder to another. Leaves the primary's Shell tabs and every extra
+    /// Manager (whose `.crow/managers/<uuid>` folder is intentional, CROW-1281)
+    /// alone, and deletes nothing in the old folder: its
+    /// `.claude/settings.local.json` may belong to a real project.
+    @discardableResult
+    func reconcilePrimaryManagerCwd(devRoot: String, devRootConfigured: Bool) -> Bool {
+        guard devRootConfigured else { return false }
+        let root = devRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !root.isEmpty else { return false }
+        let managerID = AppState.managerSessionID
+        guard let session = appState.sessions.first(where: { $0.id == managerID }),
+              var terminals = appState.terminals[managerID], !terminals.isEmpty else { return false }
+        var moved: Set<UUID> = []
+        for i in terminals.indices where terminals[i].isAgentSurface(session: session) {
+            let saved = terminals[i]
+            guard !Self.isSameDirectory(saved.cwd, root) else { continue }
+            let killed = owner.ownedWindowKiller(saved)
+            terminals[i].cwd = root
+            terminals[i].tmuxBinding = nil
+            moved.insert(saved.id)
+            CrowLog.info("[CrowTelemetry manager:cwd-reconciled from=\(saved.cwd) to=\(root) "
+                + "terminal=\(saved.id) killed_windows=\(killed)] (crow#1348)")
+        }
+        guard !moved.isEmpty else { return false }
+        appState.terminals[managerID] = terminals
+        // The pane's previous agent is gone or about to be replaced: its
+        // SessionStart must not read as "composer ready" (CROW-1233 review).
+        appState.resetHookStateForAgentRelaunch(sessionID: managerID)
+        store.mutate { data in
+            for i in data.terminals.indices where moved.contains(data.terminals[i].id) {
+                data.terminals[i].cwd = root
+                data.terminals[i].tmuxBinding = nil
+            }
+        }
+        return true
+    }
+
+    /// Whether two folder paths name the same directory: `.`/`..`, a trailing
+    /// slash and symlinks (macOS `/tmp` → `/private/tmp`) don't count as a
+    /// difference, so a Manager already at its root is never relaunched.
+    nonisolated static func isSameDirectory(_ a: String, _ b: String) -> Bool {
+        func canonical(_ path: String) -> String {
+            URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+        }
+        return canonical(a) == canonical(b)
+    }
+
     /// Start the `TmuxBackend` poll that flips `appState.managerProcessExited`
     /// when the Manager's agent process exits (#558). Idempotent — the backend
     /// cancels any prior monitor. No-op until the Manager terminal row exists;
@@ -1218,6 +1294,10 @@ extension SessionService {
 
 extension SessionService {
     public func ensureManagerSession(devRoot: String) { manager.ensureManagerSession(devRoot: devRoot) }
+    @discardableResult
+    public func reconcilePrimaryManagerCwd(devRoot: String, devRootConfigured: Bool) -> Bool {
+        manager.reconcilePrimaryManagerCwd(devRoot: devRoot, devRootConfigured: devRootConfigured)
+    }
     public func restartManager(devRoot: String) { manager.restartManager(devRoot: devRoot) }
     func armManagerExitMonitor() { manager.armManagerExitMonitor() }
 

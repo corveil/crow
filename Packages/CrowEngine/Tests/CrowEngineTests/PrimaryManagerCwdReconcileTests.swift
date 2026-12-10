@@ -1,0 +1,372 @@
+import Foundation
+import Testing
+import CrowClaude
+import CrowCore
+import CrowOpenCode
+import CrowPersistence
+import CrowTerminal
+@testable import CrowEngine
+
+/// crow#1348: the primary Manager kept the folder its terminal was first saved
+/// in. A `crowd` without a configured development root (its process CWD: the
+/// crow checkout the desktop app spawns it from, or wherever it ran before the
+/// setup wizard) saved the Manager there, and every later boot rebuilt it
+/// there, where the `/crow-*` skills don't exist.
+///
+/// These tests boot the way `crowd`'s first poll tick does: a fresh
+/// `AppState` seeded verbatim from the store (`CrowDaemon.reseed`), then
+/// `reconcilePrimaryManagerCwd`, `takeOverTerminalSurfaces` and
+/// `ensureManagerSession`. No tmux backend is configured in this process, so
+/// the takeover opens no window. Launch writes are recorded instead of run,
+/// and window kills are recorded instead of sent, so nothing reaches tmux, the
+/// user's trust stores or the live Manager gateway (ADR 0012).
+@MainActor
+@Suite("Primary Manager cwd reconciled with the dev root (crow#1348)", .serialized)
+struct PrimaryManagerCwdReconcileTests {
+    @MainActor
+    final class Recorder {
+        var prepared: [(sessionID: UUID, cwd: String)] = []
+        var killed: [UUID] = []
+        var registered: [TerminalRegistration] = []
+    }
+
+    struct Tree {
+        let root: URL
+        let storeDir: URL
+        let devRoot: String
+        /// Where an unconfigured `crowd` saved the primary: its process CWD.
+        let elsewhere: String
+    }
+
+    struct Boot {
+        let service: SessionService
+        let appState: AppState
+        let store: JSONStore
+        let recorder: Recorder
+        let moved: Bool
+
+        @MainActor var primaryTerminals: [SessionTerminal] {
+            appState.terminals(for: AppState.managerSessionID)
+        }
+        @MainActor func stored(_ id: UUID) -> SessionTerminal? {
+            store.data.terminals.first { $0.id == id }
+        }
+    }
+
+    private static let conversation = "0b4c5a8b-1348-4c2e-9d1a-5f0e6a7b8c9d"
+
+    private func tree() -> Tree {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("crow-1348-\(UUID().uuidString)")
+        let devRoot = root.appendingPathComponent("devroot").path
+        let elsewhere = root.appendingPathComponent("crow-checkout").path
+        for dir in [devRoot, elsewhere] {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        }
+        return Tree(root: root, storeDir: root.appendingPathComponent("store"), devRoot: devRoot, elsewhere: elsewhere)
+    }
+
+    private func cleanUp(_ t: Tree) {
+        TmuxBackend.shared.stopManagerExitMonitor()
+        try? FileManager.default.removeItem(at: t.root)
+    }
+
+    private func primarySession(agent: AgentKind = .claudeCode) -> Session {
+        Session(
+            id: AppState.managerSessionID, name: "Manager", kind: .manager, agentKind: agent,
+            harnessConversationID: Self.conversation)
+    }
+
+    /// The primary's agent pane as a previous `crowd` saved it, with the
+    /// window binding it left behind.
+    private func savedPane(cwd: String) -> SessionTerminal {
+        var pane = SessionTerminal(
+            sessionID: AppState.managerSessionID, name: "Manager", cwd: cwd,
+            command: "claude --resume '\(Self.conversation)' --rc --name 'Manager'")
+        pane.tmuxBinding = TmuxBinding(
+            socketPath: "/tmp/crow-1348-test.sock", sessionName: "crow-cockpit", windowIndex: 1, windowID: "@7")
+        return pane
+    }
+
+    /// One `crowd` start against `t`'s store, as its first poll tick runs it.
+    /// `configured` is `DaemonOptions.devRootConfigured`; the dev-root pointer
+    /// (`managerDevRoot`) exists exactly when it is true, as in production
+    /// with no `--dev-root` / `CROW_DEV_ROOT`. `liveWindows` is how many
+    /// windows the kill finds per terminal: 1 for a warm restart, 0 cold.
+    private func boot(
+        _ t: Tree, devRoot: String, configured: Bool, managerKind: AgentKind? = nil, liveWindows: Int = 0
+    ) -> Boot {
+        AgentRegistry.shared.register(ClaudeCodeAgent())
+        AgentRegistry.shared.register(OpenCodeAgent())
+        let store = JSONStore(directory: t.storeDir)
+        let appState = AppState()
+        appState.remoteControlEnabled = true
+        if let managerKind { appState.agentsByKind[SessionKind.manager.rawValue] = managerKind }
+        let data = store.data
+        appState.sessions = data.sessions
+        for session in data.sessions {
+            appState.terminals[session.id] = data.terminals.filter { $0.sessionID == session.id }
+        }
+        let service = SessionService(store: store, appState: appState, hostBridge: NoopHostBridge())
+        let recorder = Recorder()
+        service.managerDevRoot = { configured ? t.devRoot : nil }
+        let crow = t.root.appendingPathComponent("bin/crow").path
+        service.managerCrowBinary = { crow }
+        service.managerLaunchPreparer = { session, cwd in recorder.prepared.append((session.id, cwd)) }
+        service.ownedWindowKiller = { terminal in
+            recorder.killed.append(terminal.id)
+            return liveWindows
+        }
+        service.terminalRegistrar = { registration in
+            recorder.registered.append(registration)
+            return nil
+        }
+
+        let moved = service.reconcilePrimaryManagerCwd(devRoot: devRoot, devRootConfigured: configured)
+        service.takeOverTerminalSurfaces()
+        service.ensureManagerSession(devRoot: devRoot)
+        return Boot(service: service, appState: appState, store: store, recorder: recorder, moved: moved)
+    }
+
+    // MARK: - Configured: the primary moves to the development root
+
+    @Test func aConfiguredBootMovesTheSavedPrimaryToTheDevRoot() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        let pane = savedPane(cwd: t.elsewhere)
+        JSONStore(directory: t.storeDir).mutate { data in
+            data.sessions = [primarySession()]
+            data.terminals = [pane]
+        }
+
+        let b = boot(t, devRoot: t.devRoot, configured: true)
+
+        #expect(b.moved)
+        // Exactly one primary Manager terminal, the same row, now at the root.
+        #expect(b.primaryTerminals.count == 1)
+        let terminal = try #require(b.primaryTerminals.first)
+        #expect(terminal.id == pane.id)
+        #expect(terminal.cwd == t.devRoot)
+        // No binding: the takeover opens a new window instead of adopting the
+        // one running in the old folder, which was killed first.
+        #expect(terminal.tmuxBinding == nil)
+        #expect(b.recorder.killed == [pane.id])
+        // Persisted, so the next boot finds it already at the root.
+        #expect(b.stored(pane.id)?.cwd == t.devRoot)
+        #expect(b.stored(pane.id)?.tmuxBinding == nil)
+        // Hooks, folder trust and gateway env go to the root, never the old folder.
+        #expect(b.recorder.prepared.map(\.cwd) == [t.devRoot])
+        // ensureManagerSession created no second terminal.
+        #expect(b.recorder.registered.isEmpty)
+        // The relaunch resumes the same conversation by id.
+        #expect(terminal.command?.contains("--resume '\(Self.conversation)'") == true)
+        #expect(b.store.data.sessions.first { $0.id == AppState.managerSessionID }?.harnessConversationID
+            == Self.conversation)
+    }
+
+    @Test func theNextBootFindsItAtTheRootAndChangesNothing() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        let pane = savedPane(cwd: t.elsewhere)
+        JSONStore(directory: t.storeDir).mutate { data in
+            data.sessions = [primarySession()]
+            data.terminals = [pane]
+        }
+        _ = boot(t, devRoot: t.devRoot, configured: true)
+
+        let second = boot(t, devRoot: t.devRoot, configured: true, liveWindows: 1)
+
+        #expect(!second.moved)
+        #expect(second.recorder.killed.isEmpty, "a Manager already at its root is never relaunched")
+        #expect(second.primaryTerminals.map(\.cwd) == [t.devRoot])
+    }
+
+    @Test func aPrimaryAlreadyAtTheRootIsLeftAloneWhateverTheSpelling() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        // A trailing slash and a `.` component name the same folder.
+        let pane = savedPane(cwd: t.devRoot + "/./")
+        JSONStore(directory: t.storeDir).mutate { data in
+            data.sessions = [primarySession()]
+            data.terminals = [pane]
+        }
+
+        let b = boot(t, devRoot: t.devRoot, configured: true, liveWindows: 1)
+
+        #expect(!b.moved)
+        #expect(b.recorder.killed.isEmpty)
+        #expect(b.primaryTerminals.first?.cwd == pane.cwd)
+        #expect(b.stored(pane.id)?.tmuxBinding == pane.tmuxBinding)
+    }
+
+    @Test func sameDirectoryIgnoresSpellingAndSymlinks() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        let link = t.root.appendingPathComponent("devroot-link").path
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: t.devRoot)
+
+        #expect(ManagerSessionController.isSameDirectory(t.devRoot, t.devRoot + "/"))
+        #expect(ManagerSessionController.isSameDirectory(t.devRoot, t.root.path + "/x/../devroot"))
+        #expect(ManagerSessionController.isSameDirectory(link, t.devRoot))
+        #expect(!ManagerSessionController.isSameDirectory(t.elsewhere, t.devRoot))
+    }
+
+    // MARK: - Not configured: nothing moves
+
+    @Test func anUnconfiguredBootLeavesTheSavedCwdUnchanged() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        let pane = savedPane(cwd: t.elsewhere)
+        JSONStore(directory: t.storeDir).mutate { data in
+            data.sessions = [primarySession()]
+            data.terminals = [pane]
+        }
+
+        // crowd on its process CWD: moving the Manager there would only swap
+        // one wrong folder for another.
+        let b = boot(t, devRoot: t.devRoot, configured: false, liveWindows: 1)
+
+        #expect(!b.moved)
+        #expect(b.recorder.killed.isEmpty)
+        #expect(b.primaryTerminals.map(\.cwd) == [t.elsewhere])
+        #expect(b.stored(pane.id)?.cwd == t.elsewhere)
+        #expect(b.stored(pane.id)?.tmuxBinding == pane.tmuxBinding)
+    }
+
+    @Test func aBlankDevRootIsNeverAPlaceToMoveTo() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        let pane = savedPane(cwd: t.elsewhere)
+        JSONStore(directory: t.storeDir).mutate { data in
+            data.sessions = [primarySession()]
+            data.terminals = [pane]
+        }
+        let store = JSONStore(directory: t.storeDir)
+        let appState = AppState()
+        appState.sessions = store.data.sessions
+        appState.terminals[AppState.managerSessionID] = store.data.terminals
+        let service = SessionService(store: store, appState: appState, hostBridge: NoopHostBridge())
+        service.ownedWindowKiller = { _ in Issue.record("nothing may be killed"); return 0 }
+
+        #expect(!service.reconcilePrimaryManagerCwd(devRoot: "  ", devRootConfigured: true))
+        #expect(appState.terminals(for: AppState.managerSessionID).map(\.cwd) == [t.elsewhere])
+    }
+
+    // MARK: - What it leaves alone
+
+    @Test func anExtraManagerInItsIdentityFolderIsNotTouched() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        let extra = Session(name: "ios-keyboard-cursor", kind: .manager, agentKind: .claudeCode,
+                            harnessConversationID: "ses-extra")
+        let extraCwd = ManagerIdentity.directory(devRoot: t.devRoot, sessionID: extra.id)
+        var extraPane = SessionTerminal(
+            sessionID: extra.id, name: "ios-keyboard-cursor", cwd: extraCwd,
+            command: "claude --resume 'ses-extra' --rc --name 'ios-keyboard-cursor'")
+        extraPane.tmuxBinding = TmuxBinding(
+            socketPath: "/tmp/crow-1348-test.sock", sessionName: "crow-cockpit", windowIndex: 2, windowID: "@8")
+        let pane = savedPane(cwd: t.elsewhere)
+        JSONStore(directory: t.storeDir).mutate { data in
+            data.sessions = [primarySession(), extra]
+            data.terminals = [pane, extraPane]
+        }
+
+        let b = boot(t, devRoot: t.devRoot, configured: true, liveWindows: 1)
+
+        #expect(b.moved)
+        #expect(b.recorder.killed == [pane.id], "only the primary's pane is relaunched")
+        #expect(b.appState.terminals(for: extra.id).map(\.cwd) == [extraCwd])
+        #expect(b.stored(extraPane.id)?.cwd == extraCwd)
+        #expect(b.stored(extraPane.id)?.tmuxBinding == extraPane.tmuxBinding)
+        #expect(b.primaryTerminals.map(\.cwd) == [t.devRoot])
+    }
+
+    @Test func thePrimarysShellTabsStayWhereTheyAre() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        let pane = savedPane(cwd: t.elsewhere)
+        var shell = SessionTerminal(sessionID: AppState.managerSessionID, name: "Shell", cwd: t.elsewhere)
+        shell.tmuxBinding = TmuxBinding(
+            socketPath: "/tmp/crow-1348-test.sock", sessionName: "crow-cockpit", windowIndex: 3, windowID: "@9")
+        JSONStore(directory: t.storeDir).mutate { data in
+            data.sessions = [primarySession()]
+            data.terminals = [pane, shell]
+        }
+
+        let b = boot(t, devRoot: t.devRoot, configured: true, liveWindows: 1)
+
+        #expect(b.moved)
+        #expect(b.recorder.killed == [pane.id], "a Shell tab is the operator's, not the agent's")
+        let byID = Dictionary(uniqueKeysWithValues: b.primaryTerminals.map { ($0.id, $0) })
+        #expect(byID[pane.id]?.cwd == t.devRoot)
+        #expect(byID[shell.id]?.cwd == t.elsewhere)
+        #expect(b.stored(shell.id)?.tmuxBinding == shell.tmuxBinding)
+        #expect(b.primaryTerminals.count == 2)
+    }
+
+    // MARK: - First run: the setup wizard sets the root after the Manager exists
+
+    /// A new install: `crowd` starts before the setup wizard has written the
+    /// dev-root pointer, so it runs on its process CWD, and its first tick
+    /// creates the primary Manager there. The wizard then writes the pointer
+    /// and re-execs `crowd` (`run-setup`). Before crow#1348 that configured
+    /// boot rebuilt the Manager in the CWD again, on every new install.
+    @Test func theFirstConfiguredBootAfterTheSetupWizardMovesTheManagerToTheRoot() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        // OpenCode as the Manager agent: its launch seeds no global folder
+        // trust, so the real first-boot terminal creation runs in the temp tree.
+        let first = boot(t, devRoot: t.elsewhere, configured: false, managerKind: .openCode)
+
+        #expect(!first.moved)
+        #expect(first.recorder.registered.map(\.cwd) == [t.elsewhere], "the unconfigured boot saves the CWD")
+        let created = try #require(first.store.data.terminals.first { $0.sessionID == AppState.managerSessionID })
+        #expect(created.cwd == t.elsewhere)
+
+        // `run-setup` wrote the pointer and re-exec'd: same store, configured root.
+        let second = boot(t, devRoot: t.devRoot, configured: true, managerKind: .openCode)
+
+        #expect(second.moved)
+        #expect(second.primaryTerminals.map(\.id) == [created.id])
+        #expect(second.primaryTerminals.map(\.cwd) == [t.devRoot])
+        #expect(second.stored(created.id)?.cwd == t.devRoot)
+        #expect(second.recorder.prepared.map(\.cwd) == [t.devRoot])
+        #expect(second.recorder.registered.isEmpty)
+    }
+
+    // MARK: - SDK primary Manager
+
+    @Test func anSDKPrimaryRunsAtTheDevRootNotItsPanesFolder() throws {
+        let t = tree()
+        defer { cleanUp(t) }
+        let store = JSONStore(directory: t.storeDir)
+        let appState = AppState()
+        var primary = primarySession()
+        primary.agentRuntime = .sdk
+        appState.sessions = [primary]
+        // A pane still open from its terminal, saved in the wrong folder.
+        appState.terminals[primary.id] = [savedPane(cwd: t.elsewhere)]
+        let service = SessionService(store: store, appState: appState, hostBridge: NoopHostBridge())
+        let recorder = Recorder()
+        service.managerLaunchPreparer = { session, cwd in recorder.prepared.append((session.id, cwd)) }
+
+        service.managerDevRoot = { t.devRoot }
+        #expect(service.managerRuntimeCwd(primary) == t.devRoot)
+        #expect(service.prepareAgentRuntimeLaunch(sessionID: primary.id) == t.devRoot)
+        #expect(recorder.prepared.map(\.cwd) == [t.devRoot])
+        // Its conversation ran in the pane's folder: a runtime switch looks there too.
+        #expect(service.managerPaneCwdIfMoved(primary) == t.elsewhere)
+        #expect(service.agentRuntimeAdditionalDirectories(sessionID: primary.id) == [])
+
+        // No root configured: the pane's folder is all there is.
+        service.managerDevRoot = { nil }
+        #expect(service.managerRuntimeCwd(primary) == t.elsewhere)
+        #expect(service.managerPaneCwdIfMoved(primary) == nil)
+
+        // With no pane, the root.
+        service.managerDevRoot = { t.devRoot }
+        appState.terminals[primary.id] = []
+        #expect(service.managerRuntimeCwd(primary) == t.devRoot)
+        #expect(service.managerPaneCwdIfMoved(primary) == nil)
+    }
+}

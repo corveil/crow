@@ -76,16 +76,33 @@ extension SessionService {
     /// The folder an SDK Manager runs in: the one its terminal would. The
     /// primary Manager runs at the development root; an extra Manager in its
     /// identity folder under `.crow/managers/` (ADR 0028), so its conversation
-    /// and hook config are its own. A Manager whose agent pane is still open
-    /// (one switching over) keeps that pane's folder, moved out of a shared
-    /// development root the way `handoffExtraManager` moves it.
+    /// and hook config are its own. An extra Manager whose agent pane is still
+    /// open (one switching over) keeps that pane's folder, moved out of a
+    /// shared development root the way `handoffExtraManager` moves it.
+    ///
+    /// The primary never takes its pane's folder (crow#1348): that folder may
+    /// be one a `crowd` without a configured root saved (its process CWD),
+    /// where the `/crow-*` skills don't exist. Only with no development root
+    /// configured does it fall back to the pane's folder.
     func managerRuntimeCwd(_ session: Session) -> String? {
         let devRoot = managerDevRoot()
         let pane = appState.terminals(for: session.id).first { $0.isAgentSurface(session: session) }
+        if session.id == AppState.managerSessionID { return devRoot ?? pane?.cwd }
         guard let requested = pane?.cwd ?? devRoot else { return nil }
-        if session.id == AppState.managerSessionID { return requested }
         return ManagerIdentity.resolvedCwd(
             requested: requested, sessionID: session.id, isPrimary: false, devRoot: devRoot)
+    }
+
+    /// The agent pane's folder of a Manager whose runtime folder differs
+    /// from it (crow#1348): where its terminal conversation ran, and so where
+    /// Claude Code keeps that conversation's transcript. Nil for any other
+    /// session, or when the two match.
+    func managerPaneCwdIfMoved(_ session: Session) -> String? {
+        guard session.isManager,
+              let pane = appState.terminals(for: session.id).first(where: { $0.isAgentSurface(session: session) }),
+              let runtimeCwd = managerRuntimeCwd(session),
+              !ManagerSessionController.isSameDirectory(pane.cwd, runtimeCwd) else { return nil }
+        return pane.cwd
     }
 
     /// An SDK Manager's launch: the hook config, folder trust and gateway env

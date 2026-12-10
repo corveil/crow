@@ -108,6 +108,7 @@ public enum CrowDaemon {
         }
 
         log("started: pid \(getpid()); socket \(options.socketPath); store \(storeDirectory.appendingPathComponent("store.json").path)")
+        if let warning = options.unconfiguredDevRootWarning { log(warning) }
 
         let store = JSONStore()
         let git = GitManager()
@@ -639,7 +640,7 @@ public enum CrowDaemon {
         // persisted tmux windows + ensure the Manager) on startup (CROW-581).
         startBoardPoll(
             tracker: tracker, eventHub: eventHub, sessionService: sessionService,
-            appState: appState, devRoot: options.devRoot)
+            appState: appState, devRoot: options.devRoot, devRootConfigured: options.devRootConfigured)
 
         // Drive the session-log collector (CROW-1056). Opt-in and default OFF —
         // the tick is a cheap no-op until a workspace ticks `uploadSessionLogs`

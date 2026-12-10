@@ -101,4 +101,17 @@ struct DaemonOptions {
         }
         return options
     }
+
+    /// The startup warning for a `crowd` running on its process CWD because
+    /// no development root is configured (crow#1348), or nil when one is. On
+    /// that CWD the Manager can't see the `/crow-*` skills, and a primary
+    /// Manager created there runs there until a configured boot moves it.
+    var unconfiguredDevRootWarning: String? {
+        guard !devRootConfigured else { return nil }
+        return "WARNING: no development root is configured (no CROW_DEV_ROOT, no --dev-root, no "
+            + "~/Library/Application Support/crow/devroot), so crowd is using its working directory "
+            + "\(devRoot). A Manager started here can't see the /crow-* skills, and nothing is "
+            + "scaffolded. Run the setup wizard or pass --dev-root; the next configured start moves "
+            + "the primary Manager to the development root."
+    }
 }

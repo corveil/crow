@@ -196,6 +196,22 @@ import CrowPersistence
         #expect(options.devRootConfigured == (ConfigStore.loadDevRoot() != nil))
     }
 
+    /// crow#1348: a `crowd` on its process CWD says so loudly at startup,
+    /// naming the folder; a configured one says nothing.
+    @Test func anUnconfiguredDevRootIsAStartupWarning() throws {
+        var options = DaemonOptions()
+        options.devRoot = "/Users/jane/crow"
+        options.devRootConfigured = false
+        let warning = try #require(options.unconfiguredDevRootWarning)
+        #expect(warning.hasPrefix("WARNING:"))
+        #expect(warning.contains("/Users/jane/crow"))
+        #expect(warning.contains("--dev-root"))
+
+        options.devRootConfigured = true
+        #expect(options.unconfiguredDevRootWarning == nil)
+        #expect(DaemonOptions.parse(["crowd", "--dev-root", "/tmp/dev"]).unconfiguredDevRootWarning == nil)
+    }
+
     @Test func malformedPortKeepsDefault() {
         let options = DaemonOptions.parse(["crowd", "--http-port", "not-a-number"])
         #expect(options.httpPort == 8787)

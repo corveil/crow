@@ -26,7 +26,8 @@ extension CrowDaemon {
         eventHub: EventHub,
         sessionService: SessionService?,
         appState: AppState,
-        devRoot: String
+        devRoot: String,
+        devRootConfigured: Bool
     ) {
         Task {
             var didTakeOver = false
@@ -51,6 +52,12 @@ extension CrowDaemon {
                             // are still live and this adopts them in place —
                             // gated on the cockpit-alive probe so a live pane is
                             // never re-registered or double-launched.
+                            // crow#1348: first move a primary Manager saved
+                            // outside the configured root (a `crowd` that once
+                            // ran on its process CWD) to the root, before the
+                            // takeover adopts or relaunches it in place.
+                            sessionService.reconcilePrimaryManagerCwd(
+                                devRoot: devRoot, devRootConfigured: devRootConfigured)
                             sessionService.takeOverTerminalSurfaces()
                             sessionService.ensureManagerSession(devRoot: devRoot)
                         }

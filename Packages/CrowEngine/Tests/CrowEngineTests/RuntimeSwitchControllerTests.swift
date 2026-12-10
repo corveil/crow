@@ -221,7 +221,8 @@ struct RuntimeSwitchControllerTests {
         agent: AgentKind = .claudeCode,
         conversation: String? = "conv-1",
         mode: String? = "acceptEdits",
-        withRuntime: Bool = true
+        withRuntime: Bool = true,
+        id: UUID = UUID()
     ) -> Fixture {
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("crow-1624-\(UUID().uuidString)")
@@ -235,7 +236,8 @@ struct RuntimeSwitchControllerTests {
         let fake = FakeRuntime(log: log)
         let host = Host()
 
-        var session = Session(name: "switchy", kind: kind, agentKind: agent, agentRuntime: runtime, agentPermissionMode: mode)
+        var session = Session(
+            id: id, name: "switchy", kind: kind, agentKind: agent, agentRuntime: runtime, agentPermissionMode: mode)
         session.harnessConversationID = conversation
         appState.sessions = [session]
         appState.worktrees[session.id] = [
@@ -956,6 +958,48 @@ struct RuntimeSwitchControllerTests {
         #expect(f.store.data.terminals.map(\.id) == [shell.id])
         #expect(f.runtime.recorded == ["start"])
         #expect(f.world.killed.isEmpty)
+    }
+
+    /// crow#1348: the primary Manager's runner starts at the development root,
+    /// not in its pane's folder, while its terminal conversation's transcript
+    /// sits under that folder. Claude Code resumes an id from any folder, so
+    /// the switch accepts the transcript there.
+    @Test func thePrimaryManagerMovesToTheSDKWithItsTranscriptUnderItsPanesFolder() async throws {
+        let f = fixture(runtime: .terminal, kind: .manager, id: AppState.managerSessionID)
+        defer { cleanUp(f) }
+        let (agent, shell) = addManagerTerminals(f, panePID: 320)
+        f.world.add(320, exitsAt: 0.3)
+        f.appState.hookState(for: f.session.id).activityState = .done
+        let devRoot = f.root.appendingPathComponent("devroot").path
+        final class Looked { var folders: [String] = [] }
+        let looked = Looked()
+        f.service.runtimeSwitch.ports.transcriptExists = { id, cwd in
+            looked.folders.append(cwd)
+            return id == "conv-1" && cwd == agent.cwd
+        }
+        #expect(f.service.managerRuntimeCwd(f.current) == devRoot)
+
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+
+        #expect(result.changed)
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(Array(looked.folders.prefix(2)) == [devRoot, agent.cwd])
+        #expect(f.terminals.map(\.id) == [shell.id])
+        #expect(f.runtime.recorded == ["start"])
+    }
+
+    @Test func thePrimaryManagerWithNoTranscriptAnywhereIsRefused() async throws {
+        let f = fixture(runtime: .terminal, kind: .manager, id: AppState.managerSessionID)
+        defer { cleanUp(f) }
+        addManagerTerminals(f, panePID: 330)
+        f.world.add(330, exitsAt: 0.3)
+        f.appState.hookState(for: f.session.id).activityState = .done
+        f.service.runtimeSwitch.ports.transcriptExists = { _, _ in false }
+        await #expect(throws: RuntimeSwitchError.noTranscript(name: "switchy", conversationID: "conv-1")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.runtime.recorded.isEmpty)
     }
 
     @Test func aBusyManagerIsRefusedWithoutForce() async throws {
