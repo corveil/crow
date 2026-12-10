@@ -31,6 +31,11 @@ public struct AssignedIssue: Identifiable, Codable, Sendable {
     public var parentSummary: String?
     /// Link to the epic/parent (CROW-1609). nil when the tracker gives no URL.
     public var parentURL: String?
+    /// The epic/parent's own state, normalized like `state` (`open` /
+    /// `closed`), so the board can tell a closed epic from an open one
+    /// (CROW-1721). nil when the tracker doesn't report it (Jira, GitLab); the
+    /// board then counts the epic as open.
+    public var parentState: String?
     /// The parent's sub-issue progress, counted over *all* its sub-issues, not
     /// only the ones on this board (GitHub `subIssuesSummary`, CROW-1609). nil
     /// when the tracker doesn't report it (Jira, GitLab).
@@ -71,6 +76,7 @@ public struct AssignedIssue: Identifiable, Codable, Sendable {
         updatedAt: Date? = nil, priority: TicketPriority? = nil,
         priorityName: String? = nil, parentKey: String? = nil,
         parentSummary: String? = nil, parentURL: String? = nil,
+        parentState: String? = nil,
         parentProgress: SubIssueProgress? = nil, subIssueProgress: SubIssueProgress? = nil,
         projectStatus: TicketStatus = .unknown,
         body: String? = nil, author: String? = nil, createdAt: Date? = nil,
@@ -94,6 +100,7 @@ public struct AssignedIssue: Identifiable, Codable, Sendable {
         self.parentKey = parentKey
         self.parentSummary = parentSummary
         self.parentURL = parentURL
+        self.parentState = parentState
         self.parentProgress = parentProgress
         self.subIssueProgress = subIssueProgress
         self.projectStatus = projectStatus

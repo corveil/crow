@@ -19,14 +19,14 @@ extension GitHubTaskBackend {
     // MARK: - Query documents
 
     /// The sub-issue hierarchy of an issue node (CROW-1609): its parent epic,
-    /// with that epic's progress over all of its sub-issues, and the issue's
-    /// own sub-issue progress. `parent` is a single object, not a connection,
+    /// with that epic's state (CROW-1721) and progress over all of its
+    /// sub-issues, and the issue's own sub-issue progress. `parent` is a single object, not a connection,
     /// so it adds next to nothing to the query's cost.
     ///
     /// Kept in one constant so `withoutHierarchy` can strip it for a GitHub
     /// whose schema has no sub-issues.
     static let issueHierarchyFields =
-        "parent { number title url repository { nameWithOwner } subIssuesSummary { total completed } }"
+        "parent { number title url state repository { nameWithOwner } subIssuesSummary { total completed } }"
         + " subIssuesSummary { total completed }"
 
     /// `query` with `issueHierarchyFields` removed, for a GitHub whose schema
@@ -268,6 +268,7 @@ extension GitHubTaskBackend {
                 parentKey: parent?.key,
                 parentSummary: parent?.title,
                 parentURL: parent?.url,
+                parentState: parent?.state,
                 parentProgress: parent?.progress,
                 subIssueProgress: parseSubIssueProgress(node["subIssuesSummary"]),
                 projectStatus: projectStatus,
@@ -281,11 +282,12 @@ extension GitHubTaskBackend {
 
     /// An issue node's sub-issue parent (CROW-1609). The key is `org/repo#N`:
     /// a parent can live in another repo, so the number alone is ambiguous.
-    /// Its repo comes from `repository`, else from the URL. nil when there is
-    /// no parent (or GitHub nulled it, e.g. under SAML).
+    /// Its repo comes from `repository`, else from the URL. Its state is
+    /// lowercased like an issue's own (`open` / `closed`, CROW-1721). nil when
+    /// there is no parent (or GitHub nulled it, e.g. under SAML).
     static func parseParent(
         _ node: [String: Any]?
-    ) -> (key: String, title: String?, url: String?, progress: SubIssueProgress?)? {
+    ) -> (key: String, title: String?, url: String?, state: String?, progress: SubIssueProgress?)? {
         guard let node, let number = node["number"] as? Int else { return nil }
         let url = node["url"] as? String
         let repo = ((node["repository"] as? [String: Any])?["nameWithOwner"] as? String)
@@ -295,6 +297,7 @@ extension GitHubTaskBackend {
             key: "\(repo)#\(number)",
             title: node["title"] as? String,
             url: url,
+            state: (node["state"] as? String)?.lowercased(),
             progress: parseSubIssueProgress(node["subIssuesSummary"])
         )
     }

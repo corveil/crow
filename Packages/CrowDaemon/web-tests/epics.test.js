@@ -18,6 +18,9 @@ const epilogue = `
   set ticketEpicFilter(v){ticketEpicFilter=v;},
   set epicsCollapsed(v){epicsCollapsed=v;},
   set sessions(v){sessions=v;},
+  get ticketSelectionMode(){return ticketSelectionMode;},
+  set ticketSelectionMode(v){ticketSelectionMode=v;},
+  get selectedIssueIDs(){return selectedIssueIDs;},
   set rpc(v){rpc = v;},
   set selectSession(v){selectSession = v;},
   set alertModal(v){alertModal = v;},
@@ -91,6 +94,7 @@ function render(payload) {
 function reset() {
   T.ticketSort = 'updated_desc'; T.ticketRepoFilter = 'All'; T.ticketFilter = 'All';
   T.ticketSearch = ''; T.ticketEpicFilter = 'All'; T.epicsCollapsed = false; T.sessions = [];
+  T.ticketSelectionMode = false; T.selectedIssueIDs.clear();
 }
 const flush = () => new Promise((r) => setImmediate(r));
 
@@ -191,6 +195,170 @@ render({ counts: {}, issues: [ticket(7, Object.assign({}, epicFields,
   { parent_url: 'javascript:alert(1)', parent_progress: { done: 0, total: 2 } }))] });
 check('Cascade is disabled for a non-http(s) epic link', q('.epic-cascade-btn')[0].disabled);
 check('no epic href rendered for it', ![...q('.epic-card a')].some((a) => /javascript/.test(a.getAttribute('href') || '')));
+
+// CROW-1721: the Epics section follows the status tab, by each epic's own state.
+// The board holds tickets closed since yesterday (the Done column), so a closed
+// epic ticket, and a closed parent named by a still-open ticket, both reach it.
+const CLOSED_PARENT = 'https://github.com/corveil/crow/issues/1650';
+const OPEN_DONE = 'https://github.com/corveil/crow/issues/1660';
+const mixed = {
+  counts: {}, issues: [
+    // An open epic: a parent named by a Backlog ticket, open on the tracker.
+    ticket(1601, Object.assign({}, epicFields, { parent_state: 'open' })),
+    // A closed parent still named by an open Backlog ticket.
+    ticket(1651, { parent_key: 'corveil/crow#1650', parent_summary: 'Closed parent epic',
+      parent_url: CLOSED_PARENT, parent_state: 'closed', parent_progress: { done: 3, total: 4 } }),
+    // A closed epic ticket of your own, in Done (like corveil/corveil#5616).
+    ticket(5616, { title: 'Closed epic ticket', is_epic: true, state: 'closed', project_status: 'Done',
+      sub_issues: { done: 5, total: 5 }, labels: [{ name: 'epic' }] }),
+    // An open epic whose sub-tickets are all done: it is still open.
+    ticket(1661, { project_status: 'Done', state: 'closed', parent_key: 'corveil/crow#1660',
+      parent_summary: 'Open epic, all done', parent_url: OPEN_DONE, parent_state: 'open',
+      parent_progress: { done: 2, total: 2 } }),
+    // A Jira epic: no parent state, so it counts as open.
+    ticket(5, { provider: 'jira', parent_key: 'PROJ-100', parent_summary: 'Jira epic',
+      parent_url: 'https://acme.atlassian.net/browse/PROJ-100' }),
+  ],
+};
+const epicTitles = () => [...q('.epic-card .card-title')].map((t) => t.textContent);
+const epicOptions = () => [...q('select.ticket-epic option')].map((o) => o.value).filter((v) => v !== 'All');
+
+console.log('\nEpics follow the status tab:');
+for (const tab of ['Backlog', 'Ready', 'In Progress', 'In Review']) {
+  reset();
+  T.ticketFilter = tab;
+  render(mixed);
+  const titles = epicTitles();
+  check(tab + ': open epics only', titles.length === 3
+    && titles.includes('Epics on the board') && titles.includes('Open epic, all done') && titles.includes('Jira epic'));
+  check(tab + ': no closed epic ticket, no closed parent',
+    !titles.includes('Closed epic ticket') && !titles.includes('Closed parent epic'));
+}
+reset();
+T.ticketFilter = 'Backlog';
+render(mixed);
+check('the heading counts the open epics', q('.epics-count')[0].textContent === '3');
+check('the Epic select lists the same epics as the section',
+  epicOptions().length === 3 && !epicOptions().includes(CLOSED_PARENT)
+  && !epicOptions().includes('https://github.com/corveil/crow/issues/5616'));
+check('an open epic with every sub-ticket done still sorts last', epicTitles()[2] === 'Open epic, all done');
+check('no Closed badge on the open tabs', q('.epic-closed-badge').length === 0);
+
+reset();
+T.ticketFilter = 'Done';
+render(mixed);
+check('Done: closed epics only', epicTitles().length === 2
+  && epicTitles().includes('Closed epic ticket') && epicTitles().includes('Closed parent epic'));
+check('Done: the Epic select lists them too', epicOptions().length === 2
+  && epicOptions().includes(CLOSED_PARENT) && epicOptions().includes('https://github.com/corveil/crow/issues/5616'));
+check('Done: each closed epic is marked Closed', q('.epic-card .epic-closed-badge').length === 2);
+check('a closed epic can\'t be cascaded', [...q('.epic-cascade-btn')].every((b) => b.disabled && /closed/.test(b.title)));
+
+reset();
+T.ticketFilter = 'All';
+render(mixed);
+const all = epicTitles();
+check('All: every epic', all.length === 5);
+check('All: open epics first, closed ones last',
+  all.slice(3).sort().join() === 'Closed epic ticket,Closed parent epic');
+check('All: only the closed ones are marked Closed', q('.epic-closed-badge').length === 2);
+
+console.log('\nA tab with no epics for it:');
+reset();
+T.ticketFilter = 'Done';
+render(withEpic);
+check('no Epics section', q('.epics-section').length === 0);
+check('no Epic select', q('select.ticket-epic').length === 0);
+check('the ticket list still renders (empty on Done)', /No tickets in this view/.test(board.textContent));
+
+console.log('\nAn epic filter survives a tab that hides its epic:');
+reset();
+T.ticketFilter = 'Backlog';
+render(mixed);
+// The chip on a Backlog ticket whose epic is closed still filters to it: it
+// clears the status segment to All, where the closed epic shows.
+const closedChip = [...q('.card-list .epic-chip')].find((c) => /Closed parent epic/.test(c.textContent));
+closedChip.onclick({ stopPropagation() {} });
+check('the chip filters to the closed epic, on All', T.ticketEpicFilter === CLOSED_PARENT && T.ticketFilter === 'All'
+  && epicTitles().includes('Closed parent epic'));
+// The #5616 case: a closed epic's leftover Backlog tickets, on Backlog.
+T.ticketFilter = 'Backlog';
+render(mixed);
+const listed = () => [...q('.card-list .board-card .card-title')].map((t) => t.textContent);
+check('Backlog keeps the closed epic\'s filter', T.ticketEpicFilter === CLOSED_PARENT);
+check('and lists only its Backlog tickets', listed().join() === 'Ticket 1651');
+check('its card stays listed, active, among the open epics', epicTitles().length === 4
+  && epicTitles().includes('Closed parent epic') && q('.epic-card.active').length === 1
+  && /Closed parent epic/.test(q('.epic-card.active')[0].textContent));
+check('and the Epic select still shows it', epicOptions().length === 4
+  && doc.querySelector('select.ticket-epic').value === CLOSED_PARENT);
+// An open epic's Done sub-tickets, on Done.
+reset();
+T.ticketFilter = 'All';
+render(mixed);
+[...q('.epic-card')].find((c) => /Open epic, all done/.test(c.textContent)).querySelector('.epic-filter-btn').onclick();
+T.ticketFilter = 'Done';
+render(mixed);
+check('Done keeps an open epic\'s filter', T.ticketEpicFilter === OPEN_DONE);
+check('and lists only its Done sub-tickets, not other Done tickets', listed().join() === 'Ticket 1661');
+check('Done shows the closed epics plus the filtered open one', epicTitles().length === 3
+  && epicTitles().includes('Open epic, all done'));
+// Clearing the filter drops the open epic from Done again.
+[...q('.epic-card.active .epic-filter-btn')][0].onclick();
+check('clearing the filter from its card', T.ticketEpicFilter === 'All');
+T.ticketFilter = 'Done';
+render(mixed);
+check('Done lists only closed epics once the filter is clear', epicTitles().length === 2
+  && !epicTitles().includes('Open epic, all done'));
+
+// CROW-1721: the desktop app opens `_blank` links from a bubbling click listener
+// on `window` (tauri-plugin-opener), skipping clicks already default-prevented.
+// A link button must let its click reach it, as the pill does.
+console.log('\nLink buttons reach the opener\'s window listener:');
+const opened = [];
+const opener = (e) => {
+  if (e.defaultPrevented) return;
+  const a = e.composedPath().find((n) => n.nodeName && n.nodeName.toUpperCase() === 'A');
+  if (!a || !a.href || a.target !== '_blank') return;
+  e.preventDefault(); // the plugin opens the browser and cancels the webview's navigation
+  opened.push(a.getAttribute('href'));
+};
+window.addEventListener('click', opener);
+const click = (node) => node.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+reset();
+render(withEpic);
+const viewEpic = [...q('.epic-card .open-link-btn')].find((a) => a.textContent === 'View Epic');
+opened.length = 0;
+click(viewEpic);
+check('View Epic reaches the window listener', opened.join() === EPIC_URL);
+opened.length = 0;
+click(q('.epic-card .link-chip')[0]);
+check('the epic pill does too, as before', opened.join() === EPIC_URL);
+const issueCard = [...q('.card-list .board-card')].find((c) => /Ticket 1601/.test(c.textContent));
+const viewIssue = [...issueCard.querySelectorAll('.open-link-btn')].find((a) => a.textContent === 'View Issue');
+const viewPR = [...issueCard.querySelectorAll('.open-link-btn')].find((a) => a.textContent === 'View PR');
+opened.length = 0;
+click(viewIssue); click(viewPR);
+check('View Issue and View PR reach it', opened.join() === 'https://github.com/corveil/crow/issues/1601,https://github.com/corveil/crow/pull/1700');
+
+console.log('\nSelect mode still ignores link clicks:');
+reset();
+T.ticketSelectionMode = true;
+render(withEpic);
+const selCard = () => [...q('.card-list .board-card')].find((c) => /Ticket 1603/.test(c.textContent));
+const ISSUE_1603 = 'https://github.com/corveil/crow/issues/1603';
+opened.length = 0;
+click([...selCard().querySelectorAll('.open-link-btn')].find((a) => a.textContent === 'View Issue'));
+check('View Issue opens in select mode', opened.join() === ISSUE_1603);
+check('and the card\'s selection doesn\'t change', !T.selectedIssueIDs.has(ISSUE_1603) && !selCard().classList.contains('selected'));
+opened.length = 0;
+click(selCard().querySelector('.link-chip'));
+check('the Issue pill opens without toggling either', opened.join() === ISSUE_1603 && !T.selectedIssueIDs.has(ISSUE_1603));
+click(selCard().querySelector('.card-title'));
+check('a click elsewhere on the card still selects it', T.selectedIssueIDs.has(ISSUE_1603));
+click([...selCard().querySelectorAll('.open-link-btn')].find((a) => a.textContent === 'View Issue'));
+check('and a link click leaves it selected', T.selectedIssueIDs.has(ISSUE_1603));
+window.removeEventListener('click', opener);
 
 (async () => {
   console.log('\nCascade:');

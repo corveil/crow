@@ -105,6 +105,18 @@ const ticketedTicket = [...board.querySelectorAll('button')].find((b) => b.textC
 const ticketedWork = [...board.querySelectorAll('button')].find((b) => b.textContent === 'Work');
 check('Ticket disabled once a ticket exists', ticketedTicket && ticketedTicket.disabled);
 check('Work enabled once a ticket exists', ticketedWork && !ticketedWork.disabled);
+// CROW-1721: a link button's click bubbles to `window`, where the desktop app's
+// opener (tauri-plugin-opener) opens `_blank` links in the browser.
+(() => {
+  const reached = [];
+  const opener = (e) => { if (!e.defaultPrevented) { reached.push(e.target.getAttribute('href')); e.preventDefault(); } };
+  window.addEventListener('click', opener);
+  const link = board.querySelector('.scratch-links .open-link-btn');
+  link.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  window.removeEventListener('click', opener);
+  check('a link button opens a new tab', link.getAttribute('target') === '_blank');
+  check('its click reaches the window listener', reached.join() === 'https://github.com/corveil/crow/issues/1');
+})();
 
 const filingItem = {
   ...item,

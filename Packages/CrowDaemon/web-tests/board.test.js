@@ -290,6 +290,20 @@ check('ticked card carries .selected', q('.board-card.selected').length === 1);
 [...q('.board-card')].find((c) => c.className.includes('selecting') && !c.className.includes('selected')).onclick();
 check('card click toggles → "2 reviews selected"', /2 reviews selected/.test(q('.bulk-count')[0].textContent));
 check('action reads Start Review (2)', !!btn('Start Review (2)'));
+// CROW-1721: the PR chip is a `_blank` link the desktop app opens from a click
+// listener on `window` (tauri-plugin-opener). In select mode its click must
+// still reach that listener, and the card must not toggle on it.
+(() => {
+  const reached = [];
+  const opener = (e) => { if (!e.defaultPrevented) { reached.push(e.target.getAttribute('href')); e.preventDefault(); } };
+  window.addEventListener('click', opener);
+  const card = [...q('.board-card')].find((c) => c.className.includes('selecting') && c.className.includes('selected'));
+  const chip = card.querySelector('.link-chip');
+  chip.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  window.removeEventListener('click', opener);
+  check('select mode: the PR chip\'s click reaches the window listener', reached.join() === chip.getAttribute('href'));
+  check('and doesn\'t toggle the card', /2 reviews selected/.test(q('.bulk-count')[0].textContent));
+})();
 
 console.log('\nCancel:');
 btn('Cancel').onclick();

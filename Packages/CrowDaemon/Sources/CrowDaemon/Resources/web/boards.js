@@ -112,6 +112,16 @@ function linkChip(text, url, type) {
   return a;
 }
 
+// Whether a click landed on a link (CROW-1721). A card that toggles selection
+// on click skips these, so a link on it opens without changing the selection.
+// The link can't stop the click itself: the desktop app opens `_blank` links
+// from a click listener on `window` (tauri-plugin-opener), which a stopped
+// click never reaches, so the link would open nothing there.
+function clickOnLink(e) {
+  const t = e && e.target;
+  return !!(t && typeof t.closest === 'function' && t.closest('a[href]'));
+}
+
 // `maxVisible` caps how many pills render, with a trailing `+N` for the rest —
 // the sidebar row is narrow and passes 2 (native LabelPillsView's cap). Board
 // cards omit it and render every label, as before (CROW-773).
