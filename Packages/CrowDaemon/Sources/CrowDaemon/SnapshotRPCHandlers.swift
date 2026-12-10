@@ -176,8 +176,17 @@ func makeSnapshotHandlers(
         "set-config": { params in
             guard let json = params["config"]?.stringValue,
                   let data = json.data(using: .utf8),
-                  let incoming = try? JSONDecoder().decode(AppConfig.self, from: data) else {
+                  let decoded = try? JSONDecoder().decode(AppConfig.self, from: data) else {
                 throw DaemonRPCError.invalidParams("config must be a valid AppConfig JSON string")
+            }
+            // `publicURL` (CROW-1705) is validated on every write path, this one
+            // included, so a whole-config save can't store what
+            // `mcp-public-url-set` would refuse.
+            var incoming = decoded
+            do {
+                incoming.publicURL = try PublicURL.normalizeOptional(incoming.publicURL)
+            } catch let error as PublicURL.Invalid {
+                throw DaemonRPCError.invalidParams("publicURL: \(error.message)")
             }
             // The browser can't see or change credentials, so keep whatever is
             // already on disk (nil-current drops any credential shell — see

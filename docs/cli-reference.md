@@ -3126,6 +3126,8 @@ Returns a per-session `results` list (each `uploaded` / `already` / `skipped` / 
 
 Crow serves an MCP surface so agent clients that speak MCP — Cowork, a Grok bot, Claude's connectors — can read the board without a Crow-launched session. Nine read tools over ten read RPCs, plus eleven writes: `add_todo` (scope `todos:write`) adds a Scratch item and nothing else; `set_session_status` (scope `sessions:status`) sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket to In Review, and refuses `completed`, `archived` and Manager sessions; `send_prompt`, `answer_question`, `approve_request` and `interrupt_session` (scope `sessions:prompt`) reach a running session's agent, behind crowd's MCP write guards (a remote marker, an audit line, rate limits, the session's opt-out and an agent-in-pane check, or an attached runner for an SDK session); and `create_manager`, `start_work`, `start_review`, `explore_todo` and `ticket_todo` (scope `sessions:spawn`) start a new agent, behind the same guards. `start_work` and `start_review` also have a URL rule (only issues and pull requests in repositories a workspace tracks, rebuilt from their parts); `explore_todo` and `ticket_todo` take a Scratch item's id and are Explore and Ticket on it. `get_session_activity` reads agent transcripts and needs `transcripts:read`, which no other scope implies. There is no session deletion, no completing or archiving, and no config access. See [MCP](mcp.md) for client setup and the full tool list.
 
+Not sure which to use? `crow mcp connect` lists every case with its URL, config snippet and setup prompt.
+
 There are two transports, with two different trust models:
 
 | Transport | Verb / endpoint | Credential | For |
@@ -3156,6 +3158,40 @@ crow mcp serve --scope sessions:read --scope sessions:spawn                     
 | `--scope` | no       | Serve these scopes' tools (repeatable). Defaults to every scope but `sessions:prompt` and `sessions:spawn`, `todos:write` and `sessions:status` included. Those two are served only when named. |
 
 No token is needed: a caller that can run this could already run every other `crow` verb, so a token would gate nothing. Unlike every other verb, **stdout carries framed JSON-RPC** rather than one JSON object — it is a transport, not a query. Diagnostics go to stderr.
+
+### `crow mcp connect`
+
+Where a client should connect (CROW-1705). Prints one JSON object whose `cases` list every way to connect, each with `ready` and what is `missing` (`token`, `public_url`, `web_password`), a copyable `snippet`, and (except the connector) a `prompt` to paste into a coding agent. Settings → Web access → **Connect an MCP client** shows the same data. **Local-only** on `/rpc`, beside the token verbs whose count it reports.
+
+```bash
+crow mcp connect
+crow mcp connect | jq '.cases[] | select(.id=="local_http") | .url'          # http://127.0.0.1:<bound port>/mcp
+crow mcp connect | jq '.cases[] | select(.id=="local_stdio") | {ready, missing}'
+crow mcp connect | jq -r '.cases[] | select(.id=="remote_token") | .prompt'  # paste into the agent you are connecting
+```
+
+| `id` | Client | Address |
+| --- | --- | --- |
+| `local_stdio` | this machine, can launch a command | `crow mcp serve`, no URL or token; always ready |
+| `local_http` | this machine, HTTP only | `http://127.0.0.1:<port>/mcp` with the port `crowd` bound, plus a token |
+| `remote_token` | another device | `<base>/mcp` plus `Authorization: Bearer <token>` |
+| `claude_connector` | Claude web, Desktop, mobile | `<base>/mcp` over OAuth; needs the web password and an `https` base |
+
+`<base>` is, in order, the `publicURL` setting (`base_source: "setting"`), the last origin seen on an authorized request through a trusted proxy, a loopback peer sending `X-Forwarded-Host` (`"seen"`, in memory until `crowd` restarts), or `<your-public-url>` (`"placeholder"`). Crow never runs `tailscale` or any other proxy CLI to find it.
+
+Returns `{"http": {"host": "127.0.0.1", "port": 8787}, "public_url": null, "seen_origin": null, "web_password_set": false, "active_tokens": 0, "base": "<your-public-url>", "base_source": "placeholder", "docs_url": "...", "cases": [...]}`. `active_tokens` counts minted, unexpired tokens; OAuth access tokens don't count.
+
+### `crow mcp public-url set`
+
+Record the `https` origin your proxy serves Crow at, so the remote cases above name a real URL. An origin only: no path, query or fragment, since Crow appends `/mcp` itself. A trailing `/` and port `443` are dropped. `set-config` and Settings → Web access validate the same way.
+
+```bash
+crow mcp public-url set https://crow.example.ts.net
+crow mcp public-url set https://crow.example.ts.net:8443   # e.g. a Funnel port
+crow mcp public-url clear
+```
+
+Returns `{"saved": true, "public_url": "https://crow.example.ts.net"}` (`null` after `clear`). Read it back with `crow mcp connect | jq .public_url`.
 
 ### `crow mcp token mint`
 

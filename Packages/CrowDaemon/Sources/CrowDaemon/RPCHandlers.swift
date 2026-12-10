@@ -77,6 +77,13 @@ func makeCommandRouter(
     // The default exists so tests that don't exercise kickoff build a router
     // without threading one through; production passes the daemon's instance.
     reviewSerializer: ReviewKickoffSerializer = ReviewKickoffSerializer(),
+    // Where `crowd` listens and the last origin seen through a trusted proxy,
+    // for `mcp-connect-get` (CROW-1705). The defaults match `DaemonOptions`'
+    // own and give a test router a fresh, empty recorder; production passes
+    // the bound address and `MCPSeenOrigin.shared`.
+    httpHost: String = "127.0.0.1",
+    httpPort: Int = 8787,
+    seenOrigin: MCPSeenOrigin = MCPSeenOrigin(),
     fallback: CommandRouter? = nil
 ) -> CommandRouter {
     // First-wins on a key collision. Groups are disjoint today; the uniquing
@@ -119,6 +126,10 @@ func makeCommandRouter(
     handlers.merge(makeWorkspaceHandlers(appState: appState, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeSkinHandlers(sources: skinSources, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeMCPTokenHandlers(devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(
+        makeMCPConnectHandlers(
+            devRoot: devRoot, httpHost: httpHost, httpPort: httpPort, seenOrigin: seenOrigin)
+    ) { existing, _ in existing }
     handlers.merge(makeCorveilHandlers(appState: appState, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(
         makeCorveilConnectionHandlers(cache: corveilOrgCache, devRoot: devRoot)

@@ -513,6 +513,12 @@ Crow's MCP surface (CROW-1004) — nine read tools over ten read RPCs, plus `add
 ```
 crow mcp serve [--scope sessions:read] [--scope board:read] [--scope todos:read] [--scope todos:write] [--scope transcripts:read] [--scope sessions:prompt] [--scope sessions:status] [--scope sessions:spawn]
                                                               → speaks MCP on stdin/stdout; for a LOCAL client, no token
+crow mcp connect                                              → {"http":{host,port},"public_url","seen_origin","web_password_set","active_tokens",
+                                                                 "base","base_source":"setting|seen|placeholder","docs_url",
+                                                                 "cases":[{id:"local_stdio|local_http|remote_token|claude_connector",title,summary,
+                                                                 ready,missing:["token","public_url","web_password"],url?,header?,claude_add?,snippet?,prompt?,steps?,docs}]}
+crow mcp public-url set https://crow.example.ts.net           → {"saved":true,"public_url":"https://crow.example.ts.net"}
+crow mcp public-url clear                                     → {"saved":true,"public_url":null}
 crow mcp token list                                           → {"tokens":[{id,name,prefix,scopes,created_at,expires_at,expired}],"count":N,
                                                                  "grants":[{id,kind:"oauth",client_name,client_id,redirect_uris,scopes,created_at,last_refreshed_at,refresh_expires_at,expired,active_access_tokens}],"grant_count":N}
 crow mcp token mint --name N --scope S [--expires-in 90d | --no-expiry]
@@ -521,6 +527,7 @@ crow mcp token revoke --id <uuid> | --name N                  → {"revoked":tru
 ```
 
 - **Two transports, two trust models.** `crow mcp serve` bridges stdio to the Unix socket with **no token** — a caller who can run it can already run every other `crow` verb. Off-box clients POST to `/mcp` with `Authorization: Bearer <token>`.
+- **Where to connect:** `mcp connect` answers it per case. A client on this machine that can launch a command uses `crow mcp serve` (no URL). `local_http` carries the port `crowd` actually bound. Remote URLs use `<base>`: the `public-url` setting, else the last origin seen through a trusted proxy, else `<your-public-url>`. Each case's `prompt` is ready to paste into the agent being connected. `mcp connect` is local-only on `/rpc`; `public-url set` takes an `https` origin with no path.
 - `mcp serve` is the one verb whose **stdout is not a single JSON object**: it streams framed JSON-RPC. Diagnostics go to stderr.
 - The three `token` verbs are **local-only** (like `gateway`/`web-password`) — a remote peer must not mint the credential that gates remote access. Settings → Web access has the same controls, local browser only.
 - Scopes are `sessions:read`, `board:read`, `todos:read`, `transcripts:read`, and the writes `todos:write` (`add_todo`), `sessions:prompt` (`send_prompt`, `answer_question`, `approve_request`, `interrupt_session`) `sessions:status` (`set_session_status`) and `sessions:spawn` (`create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo`). `tools/list` is filtered **by the token**, so a `board:read` client never learns the session tools exist.

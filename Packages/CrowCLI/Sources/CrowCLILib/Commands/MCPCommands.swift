@@ -5,12 +5,14 @@ import Foundation
 
 /// The `crow mcp` verb family (CROW-1004).
 ///
-/// Two unrelated jobs under one noun, because both are "MCP" to the person typing:
+/// Three jobs under one noun, because both are "MCP" to the person typing:
 ///
 /// - `crow mcp serve` is the **local transport**. It bridges stdin/stdout to the
 ///   daemon's 0600 Unix socket, so a local client (Cowork, Claude Desktop) speaks
 ///   MCP without a token — machine locality is the trust boundary, exactly as it is
 ///   for every other `crow` verb (ADR 0002).
+/// - `crow mcp connect` and `crow mcp public-url …` say **where** a client should
+///   connect (CROW-1705): every case, local and remote, with what each still needs.
 /// - `crow mcp token …` manages the **remote** credential: bearer tokens for
 ///   `POST /mcp`, which an off-box client (a Grok bot) must present. Those RPCs are
 ///   local-only on `/rpc` (``RPCWebSocketHandler.localOnlyDenial``), so this CLI is
@@ -20,7 +22,7 @@ public struct MCP: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "mcp",
         abstract: "Serve Crow over MCP, and manage the tokens remote clients use",
-        subcommands: [MCPServe.self, MCPToken.self]
+        subcommands: [MCPServe.self, MCPConnect.self, MCPPublicURL.self, MCPToken.self]
     )
 
     public init() {}
@@ -172,6 +174,112 @@ public struct MCPServe: ParsableCommand {
         case "todo-work", "todo-talk": 60
         default: 30
         }
+    }
+}
+
+// MARK: - connect
+
+/// `crow mcp connect` — where an MCP client should connect (CROW-1705).
+public struct MCPConnect: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "connect",
+        abstract: "Show how to connect an MCP client: URLs, config snippets and setup prompts",
+        discussion: """
+        Prints one JSON object. `cases` has one entry per way to connect, each \
+        with `ready` and `missing` (`token`, `public_url`, `web_password`):
+
+          local_stdio       a client on this machine that can launch a command:
+                            `crow mcp serve`, no URL and no token
+          local_http        a client on this machine over HTTP:
+                            http://127.0.0.1:<port>/mcp, with the port crowd bound
+          remote_token      a client on another device: <base>/mcp plus an
+                            Authorization: Bearer <token> header
+          claude_connector  Claude web, Desktop or mobile: <base>/mcp over OAuth
+
+        <base> comes from `crow mcp public-url set` (`base_source: "setting"`), \
+        else the last origin seen through a trusted proxy such as tailscale \
+        serve or ngrok (`"seen"`, kept in memory until crowd restarts), else a \
+        placeholder (`"placeholder"`). Crow never runs `tailscale` to find it.
+
+        Each case carries a copyable `snippet` and, except the connector, a \
+        `prompt` to paste into a coding agent. Settings → Web access shows the \
+        same thing.
+
+          crow mcp connect | jq '.cases[] | select(.id=="local_http") | .url'
+          crow mcp connect | jq -r '.cases[] | select(.id=="local_stdio") | .prompt'
+        """
+    )
+
+    public init() {}
+
+    public func run() throws {
+        printJSON(try rpc("mcp-connect-get"))
+    }
+}
+
+// MARK: - public-url
+
+/// `crow mcp public-url set|clear` — the address Crow is reached at from off
+/// this machine (CROW-1705).
+public struct MCPPublicURL: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "public-url",
+        abstract: "Set or clear the public URL remote MCP clients use",
+        discussion: """
+        The https origin your proxy serves Crow at, such as \
+        https://crow.example.ts.net. `crow mcp connect` and Settings → Web \
+        access build the remote MCP URLs from it. Read it back with \
+        `crow mcp connect | jq .public_url`.
+        """,
+        subcommands: [MCPPublicURLSet.self, MCPPublicURLClear.self]
+    )
+
+    public init() {}
+}
+
+public struct MCPPublicURLSet: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "set",
+        abstract: "Set the public URL (an https origin, no path)",
+        discussion: """
+          crow mcp public-url set https://crow.example.ts.net
+          crow mcp public-url set https://crow.example.ts.net:8443
+
+        Must be https, with no path, query or fragment: Crow appends /mcp \
+        itself. A trailing slash and the default port 443 are dropped.
+        """
+    )
+
+    @Argument(help: "The https origin, e.g. https://crow.example.ts.net")
+    public var url: String
+
+    public init() {}
+
+    public func validate() throws {
+        // crowd validates too (`mcp-public-url-set`); checking here gives the
+        // message before a round trip.
+        do {
+            _ = try PublicURL.normalize(url)
+        } catch let error as PublicURL.Invalid {
+            throw ValidationError(error.message)
+        }
+    }
+
+    public func run() throws {
+        printJSON(try rpc("mcp-public-url-set", params: ["url": .string(url)]))
+    }
+}
+
+public struct MCPPublicURLClear: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "clear",
+        abstract: "Clear the public URL"
+    )
+
+    public init() {}
+
+    public func run() throws {
+        printJSON(try rpc("mcp-public-url-set", params: ["clear": .bool(true)]))
     }
 }
 

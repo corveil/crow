@@ -433,3 +433,68 @@
   .st-claude-actions .action-btn,
   .st-claude-code-row .action-btn { padding: 7px 14px; font-size: 12px; }
 }
+
+/* Settings → Web access → Connect an MCP client (CROW-1705). */
+.st-mcp-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px; }
+.st-mcp-tab {
+  padding: 5px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.st-mcp-tab:hover { color: var(--text-primary); border-color: var(--border-strong); }
+.st-mcp-tab.active { color: var(--accent); border-color: var(--accent); background: var(--accent-wash); }
+.st-mcp-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.st-mcp-case {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-card);
+  min-width: 0;
+}
+.st-mcp-case > .st-help:first-of-type { margin-bottom: 8px; }
+.st-mcp-status { font-size: 12px; margin-bottom: 10px; overflow-wrap: anywhere; }
+.st-mcp-status.ready { color: var(--green, var(--accent)); }
+.st-mcp-status.missing { color: var(--text-secondary); }
+.st-mcp-copy-line { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.st-mcp-code-inline {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.st-mcp-block { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+.st-mcp-pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  overflow-x: auto;
+  white-space: pre;
+}
+.st-mcp-steps { margin: 0; padding-left: 18px; font-size: 12px; color: var(--text-secondary); line-height: 1.5; }
+.st-mcp-steps li + li { margin-top: 4px; }
+.st-mcp-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.st-mcp-minted { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.st-mcp-minted .st-label { margin: 6px 0 0; }
+.st-mcp-copy-line .action-btn, .st-mcp-block .action-btn { flex: 0 0 auto; }

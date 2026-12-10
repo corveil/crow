@@ -244,7 +244,8 @@ struct ParityGateTests {
                     registrationAccessToken: "rat", accessTokenExpiresAt: Date()),
                 health: CorveilConnectionHealth(
                     lastRefreshAt: Date(), lastRefreshError: "probe", needsReconnect: true)),
-            webDefaultSkin: "graphite"
+            webDefaultSkin: "graphite",
+            publicURL: "https://crow.example.ts.net"
         )
     }
 

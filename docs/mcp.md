@@ -15,6 +15,62 @@ behind `sessions:status`, and `create_manager`, `start_work`, `start_review`,
 > mirrors it into other harnesses (CROW-528, [configuration.md](configuration.md)).
 > See [ADR 0019](adr/0019-read-only-mcp-server.md) for why the two coexist.
 
+## Which case are you?
+
+Where to connect depends on where the client runs:
+
+| Where the client runs | Use | Setup |
+| --- | --- | --- |
+| This machine, and it can launch a command (Claude Code, Claude Desktop, Cursor) | `crow mcp serve` over stdio. No URL, no token. | [Local client (stdio)](#local-client-stdio) |
+| This machine, but it speaks only HTTP | `http://127.0.0.1:<port>/mcp` and a token. The port is the one `crowd` bound (`--http-port`, default `8787`). | [Remote client (HTTP)](#remote-client-http) |
+| Another device: a laptop on your tailnet, a bot on a server | `<public-url>/mcp` and a token, through the HTTPS proxy in front of `crowd` | [Remote client (HTTP)](#remote-client-http) |
+| Claude on the web, Desktop or mobile | `<public-url>/mcp` as a custom connector, over OAuth and the web password | [Claude connectors](#claude-connectors-desktop-mobile-web) |
+
+`localhost:8787` is the right answer for only one of these. You don't have to work it
+out by hand:
+
+```bash
+crow mcp connect
+```
+
+prints every case with its URL, a config snippet, a `claude mcp add` line and a
+setup prompt to paste into the coding agent you are connecting, plus `ready` and
+what is `missing` (`token`, `public_url`, `web_password`). Settings → Web access →
+**Connect an MCP client** shows the same thing, with copy buttons, and after
+**Mint token** offers the prompt and snippet with the new token filled in.
+
+```bash
+crow mcp connect | jq -r '.cases[] | select(.id=="local_stdio") | .prompt'
+```
+
+### The public URL
+
+The remote cases need the address your proxy serves Crow at, such as a
+`tailscale serve` name, an ngrok domain or a port forward. Crow never runs
+`tailscale` or any other proxy to find it. It takes the first of:
+
+1. **The Public URL setting**, typed once (`base_source: "setting"`):
+
+   ```bash
+   crow mcp public-url set https://crow.example.ts.net
+   crow mcp public-url clear
+   ```
+
+   It must be an `https` origin with no path; Crow appends `/mcp`. Settings → Web
+   access has the same field, and from a remote browser it starts out filled with
+   the address you reached Settings at.
+2. **The last origin seen through your proxy** (`"seen"`): the `X-Forwarded-Host`
+   of the last request that passed web auth or carried a valid MCP token, from a
+   loopback peer only. It is kept in memory, so it is empty again after `crowd`
+   restarts. A request from any other peer is never recorded, since it could name
+   any host it liked.
+3. **A placeholder**, `<your-public-url>` (`"placeholder"`), until one of the above
+   exists.
+
+If you use Funnel on its own port for Claude connectors (see below) and `tailscale
+serve` for everything else, the two URLs differ. Set the one you use most, and use
+the Funnel URL for the connector.
+
 ## What it can and cannot do
 
 **Read-only by default, and structurally so.** The tool catalog is a closed allowlist
@@ -584,7 +640,9 @@ crow mcp token mint --name capture-bot --scope todos:read --scope todos:write
 Copy it now. Only a SHA-256 hash is stored, so there is no `--reveal` to come back
 to; a lost token is replaced, not recovered.
 
-Then point the client at the endpoint:
+Then point the client at the endpoint. `crow mcp connect` prints this snippet with
+your URL in it, and Settings → Web access fills in the token right after **Mint
+token**:
 
 ```json
 {

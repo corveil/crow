@@ -848,6 +848,9 @@ public enum CrowDaemon {
             agentRuntime: agentRuntimeSupervisor,
             agentEventStore: agentEventStore.store,
             reviewSerializer: reviewSerializer,
+            httpHost: options.host,
+            httpPort: options.httpPort,
+            seenOrigin: .shared,
             fallback: engineFallback)
 
         // Unix socket — lets the existing `crow` CLI talk to the daemon. By
@@ -953,7 +956,8 @@ public enum CrowDaemon {
             commandRouter: commandRouter,
             boundHost: options.host,
             devRoot: options.devRoot,
-            serverVersion: buildInfo.version)
+            serverVersion: buildInfo.version,
+            seenOrigin: .shared)
         // OAuth for `/mcp` (CROW-1465), so Claude's connectors (web, Desktop,
         // mobile) can connect. Exempt from `WebAuthMiddleware` like `/mcp`; the
         // consent step always requires the web password. Registrations, consents

@@ -180,4 +180,43 @@ struct MCPCommandParsingTests {
     func listParses() throws {
         _ = try #require(try parse(["mcp", "token", "list"]) as? MCPTokenList)
     }
+
+    // MARK: - connect / public-url (CROW-1705)
+
+    @Test("connect and public-url are registered")
+    func connectRegistered() throws {
+        let names = MCP.configuration.subcommands.map { $0.configuration.commandName }
+        #expect(names.contains("connect"))
+        #expect(names.contains("public-url"))
+        let urlNames = MCPPublicURL.configuration.subcommands.map { $0.configuration.commandName }
+        #expect(Set(urlNames) == ["set", "clear"])
+    }
+
+    @Test("connect takes no arguments")
+    func connectParses() throws {
+        _ = try #require(try parse(["mcp", "connect"]) as? MCPConnect)
+        expectRejected(["mcp", "connect", "extra"])
+    }
+
+    @Test("public-url set takes an https origin")
+    func publicURLSet() throws {
+        let set = try #require(
+            try parse(["mcp", "public-url", "set", "https://crow.example.ts.net"]) as? MCPPublicURLSet)
+        #expect(set.url == "https://crow.example.ts.net")
+        _ = try #require(try parse(["mcp", "public-url", "set", "https://crow.example.ts.net:8443/"]) as? MCPPublicURLSet)
+    }
+
+    @Test("public-url set refuses what crowd would refuse, before the round trip")
+    func publicURLSetRejects() {
+        expectRejected(["mcp", "public-url", "set"], "a URL is required")
+        expectRejected(["mcp", "public-url", "set", "http://crow.example"], "plain http")
+        expectRejected(["mcp", "public-url", "set", "https://crow.example/mcp"], "a path")
+        expectRejected(["mcp", "public-url", "set", "crow.example"], "no scheme")
+    }
+
+    @Test("public-url clear takes no arguments")
+    func publicURLClear() throws {
+        _ = try #require(try parse(["mcp", "public-url", "clear"]) as? MCPPublicURLClear)
+        expectRejected(["mcp", "public-url", "clear", "https://crow.example"])
+    }
 }
