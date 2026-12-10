@@ -170,10 +170,20 @@ server.on('error', (e) => {
 // A socket file left by a dead runner. crowd creates the record with O_EXCL
 // before it starts a runner, so no live runner can own this path.
 try { fs.unlinkSync(args.socket); } catch (_) { /* none */ }
-server.listen(args.socket, () => {
-  try { fs.chmodSync(args.socket, 0o600); } catch (_) { /* umask already did */ }
-  log(`runner ${runnerId} for ${args.session} listening (pid ${process.pid}, protocol ${RUNNER_PROTOCOL_VERSION})`);
-});
+// The socket is owner read-write from the moment it exists: `listen` binds a
+// path before it returns, so a 0o177 umask around it makes it 0o600 (the
+// process's 0o077 would make it 0o700 until the chmod below, a window crowd
+// or a test could see). The chmod stays for a platform whose bind ignores
+// the umask.
+const umask = process.umask(0o177);
+try {
+  server.listen(args.socket, () => {
+    try { fs.chmodSync(args.socket, 0o600); } catch (_) { /* the umask already did */ }
+    log(`runner ${runnerId} for ${args.session} listening (pid ${process.pid}, protocol ${RUNNER_PROTOCOL_VERSION})`);
+  });
+} finally {
+  process.umask(umask);
+}
 
 process.on('SIGTERM', () => runner.terminate());
 process.on('SIGINT', () => runner.terminate());
