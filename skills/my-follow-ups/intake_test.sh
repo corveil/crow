@@ -113,6 +113,7 @@ SH
 chmod +x "$TMP/bin/corveil"
 export FX="$TMP/fx" CORVEIL_BIN="$TMP/bin/corveil"
 
+ID=(--me "Dustin Hilgaertner" --org "Acme")   # who corveil is signed in as (step 1)
 PD="$TMP/page"          # the page folder, as {devRoot}/.claude/my-follow-ups/
 mkdir -p "$PD/run/raw/decisions"
 cat > "$PD/config.json" <<'JSON'
@@ -124,7 +125,7 @@ printf '%s' '{"status":"drop","note":"","by":"u1","at":"2026-12-10T10:00:00Z"}' 
 printf '%s' '{"status":"file","note":"","by":"u1","at":"2026-12-10T10:00:00Z","result":"File: filed acme/api#9 and checked it off.","ticket":"https://github.com/acme/api/issues/9"}' > "$PD/run/raw/decisions/$ME_DONE.json"
 
 echo "== collect =="
-out=$(intake collect --config "$PD/config.json" --decisions "$PD/run/raw/decisions" --out "$PD/run/followups.json" --now "$NOW"); rc=$?
+out=$(intake collect "${ID[@]}" --config "$PD/config.json" --decisions "$PD/run/raw/decisions" --out "$PD/run/followups.json" --now "$NOW"); rc=$?
 check "collect exits 0" "0" "$rc"
 check "collect reports what it kept" '{"status":"ok","total":9,"read":9,"mine_open":6,"shown":5,"window":3,"waiting":1,"decided":1,"older":1,"undated":1,"meetings_unread":1}' \
   "$(jq -c '{status, total, read, mine_open, shown, window, waiting, decided, older, undated, meetings_unread}' <<<"$out")"
@@ -145,25 +146,43 @@ check "every corveil read sets CORVEIL_NO_CAPTURE=1" "0" "$(grep -cv '^1|' "$FX/
 contains "pages through with --offset" "$calls" "entities --type FollowUp --limit 1000 --offset 8 --no-capture"
 check "each meeting is read once" "1" "$(grep -c "entity $MEET1" "$FX/calls.log")"
 
-out=$(intake collect --config "$PD/config.json" --out "$TMP/nodec.json" --now "$NOW")
+out=$(intake collect "${ID[@]}" --config "$PD/config.json" --out "$TMP/nodec.json" --now "$NOW")
 check "without decisions only the window shows" "3" "$(jq -r .shown <<<"$out")"
 
-out=$(FX_EMPTY=1 intake collect --config "$PD/config.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
+out=$(FX_EMPTY=1 intake collect "${ID[@]}" --config "$PD/config.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
 check "no FollowUps at all exits 1" "1" "$rc"
 check "and names the Ledger" "ledger" "$(jq -r .step <<<"$out")"
-out=$(FX_FAIL=1 intake collect --config "$PD/config.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
+out=$(FX_FAIL=1 intake collect "${ID[@]}" --config "$PD/config.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
 check "a failing corveil exits 2" "2" "$rc"
 contains "with its message" "$out" "unknown entity type FollowUp"
-out=$(CORVEIL_BIN="$TMP/nope" intake collect --config "$PD/config.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
+out=$(CORVEIL_BIN="$TMP/nope" intake collect "${ID[@]}" --config "$PD/config.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
 check "a missing corveil CLI exits 2" "2" "$rc"
 contains "and says the Ledger isn't set up here" "$out" "isn't set up here"
 printf '%s' '{"repo": "acme/api"}' > "$TMP/nome.json"
-out=$(intake collect --config "$TMP/nome.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
+out=$(intake collect "${ID[@]}" --config "$TMP/nome.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
 check "collect needs me" "1" "$rc"
 printf '%s' '{"me": "X", "repo": "acme/api; rm -rf /", "days": 0}' > "$TMP/badcfg.json"
-out=$(intake collect --config "$TMP/badcfg.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
+out=$(intake collect "${ID[@]}" --config "$TMP/badcfg.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
 check "a bad config exits 1" "1" "$rc"
 check "with each error" "2" "$(jq '.errors | length' <<<"$out")"
+
+# Whose page it is: collect stops before it reads anything when corveil is
+# signed in as someone else.
+out=$(intake collect --config "$PD/config.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
+check "collect needs --me and --org" "2 parse_args" "$rc $(jq -r .step <<<"$out")"
+calls=$(wc -l < "$FX/calls.log" | tr -d ' ')
+out=$(intake collect --me "Danny Gershman" --org "Acme" --config "$PD/config.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
+check "signed in as someone else exits 1" "1" "$rc"
+check "at step identity, naming what differs" 'identity ["me"]' "$(jq -r '"\(.step) \(.differs | tojson)"' <<<"$out")"
+contains "and says whose page it is" "$(jq -r .message <<<"$out")" "This page is Dustin Hilgaertner in Acme, but corveil is signed in as Danny Gershman in Acme."
+out=$(intake collect --me "Dustin Hilgaertner" --org "Other Co" --config "$PD/config.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
+check "another org exits 1 too" '1 ["org"]' "$rc $(jq -c .differs <<<"$out")"
+check "neither read Corveil" "$calls" "$(wc -l < "$FX/calls.log" | tr -d ' ')"
+out=$(intake collect --me "  dustin HILGAERTNER " --org "ACME" --config "$PD/config.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
+check "names compare as the assignee does: case and spaces aside" "0" "$rc"
+printf '%s' '{"me": "Dustin Hilgaertner", "repo": "acme/api"}' > "$TMP/noorg.json"
+out=$(intake collect --me "Dustin Hilgaertner" --org "Any Org" --config "$TMP/noorg.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
+check "a config with no org checks me only" "0" "$rc"
 
 echo "== build =="
 cat > "$PD/recs.json" <<JSON
@@ -266,7 +285,7 @@ printf '%s' '{"status":"bogus","note":7,"by":"u3","at":"t","ticket":"javascript:
 printf '%s' 'not json' > "$D/eeeeeeee-0000-4000-8000-000000000001.json"
 out=$(intake readback --items "$I" --decisions "$D"); rc=$?
 check "readback exits 0" "0" "$rc"
-check "counts" '{"items":5,"file":1,"triage":1,"commitment":1,"drop":1,"undecided":1,"notes":1,"waiting_on_you":1,"waiting_on_claude":3,"done":1,"to_act":4,"redecided":1,"pending":1,"orphans":1,"earlier":0}' \
+check "counts" '{"items":5,"file":1,"triage":1,"commitment":1,"drop":1,"undecided":1,"notes":1,"waiting_on_you":1,"waiting_on_claude":3,"done":1,"to_act":4,"redecided":1,"reopened":0,"pending":1,"orphans":1,"earlier":0}' \
   "$(jq -c .counts <<<"$out")"
 check "to_act: commitments and drops first, then file, then triage" \
   "$ME_B $ME_WAIT $OTHER $ME_A" "$(jq -r '[.to_act[].id] | join(" ")' <<<"$out")"
@@ -283,6 +302,33 @@ printf '%s' '{"status":"drop","note":"","by":"u1","at":"t","result":"Drop: check
 out=$(intake readback --items "$I" --decisions "$D")
 check "a finished card that aged off the page is only counted" "1 1 4" "$(jq -r '"\(.counts.orphans) \(.counts.earlier) \(.to_act | length)"' <<<"$out")"
 
+# A doc file that isn't exactly one JSON value is reported, and the rest still read.
+D2="$TMP/dec2"; cp -R "$D" "$D2"
+: > "$D2/eeeeeeee-0000-4000-8000-000000000002.json"
+printf '%s\n%s\n' '{"status":"drop"}' '{"status":"file"}' > "$D2/eeeeeeee-0000-4000-8000-000000000003.json"
+out=$(intake readback --items "$I" --decisions "$D2"); rc=$?
+check "an empty doc file and a two-doc file don't fail readback" "0" "$rc"
+check "both are reported as unreadable" '["file is not valid JSON"] 2' \
+  "$(jq -c '[.invalid[] | select(.id | endswith("000000000002") or endswith("000000000003"))] | "\(map(.problem) | unique | tojson) \(length)"' -r <<<"$out")"
+
+# The decisions collection keeps every doc a viewer ever wrote, so it outgrows
+# a command line: 300 docs with 4000-character notes are 1.2 MB, past macOS's
+# ARG_MAX (1 MB) and Linux's 128 KB limit for one argument.
+BIG="$TMP/big"; mkdir -p "$BIG"
+long=$(printf '%04000d' 0)
+for (( i = 1; i <= 300; i++ )); do
+  printf '{"status":"drop","note":"%s","by":"u1","at":"2026-01-01T00:00:00Z","result":"Drop: checked it off."}' "$long" \
+    > "$BIG/$(printf 'dddddddd-0000-4000-8000-%012d' "$i").json"
+done
+printf '%s' '{"status":"commitment","note":"","by":"u1","at":"t"}' > "$BIG/$ME_B.json"
+out=$(intake readback --items "$I" --decisions "$BIG"); rc=$?
+check "a 1.2 MB decisions collection reads back" "0 ok" "$rc $(jq -r .status <<<"$out")"
+check "every doc is joined" "300 1 $ME_B" "$(jq -r '"\(.counts.earlier) \(.counts.to_act) \(.to_act[0].id)"' <<<"$out")"
+cp "$BIG"/dddddddd-*.json "$PD/run/raw/decisions/"
+out=$(intake collect "${ID[@]}" --config "$PD/config.json" --decisions "$PD/run/raw/decisions" --out "$TMP/big-followups.json" --now "$NOW"); rc=$?
+check "collect reads the same collection" "0 ok" "$rc $(jq -r .status <<<"$out")"
+rm -f "$PD"/run/raw/decisions/dddddddd-*.json
+
 # The doc_state rules one at a time, through the inline list output shape.
 state_of() { # state_of <doc-json> → the item's state
   printf '{"id":"%s","data":%s,"version":3}\n' "$ME_PAGE2" "$1" > "$TMP/one.jsonl"
@@ -293,6 +339,20 @@ check "a status: claude" "claude 3" "$(state_of '{"status":"drop"}')"
 check "a note alone: claude" "claude 3" "$(state_of '{"status":null,"note":"is this a dupe?"}')"
 check "Note: answered, no status: done" "done 3" "$(state_of '{"status":null,"note":"dupe?","result":"Note: yes, of #12."}')"
 check "Note: answered, then a choice: claude" "claude 3" "$(state_of '{"status":"drop","note":"dupe?","result":"Note: yes, of #12."}')"
+# The page was built at $NOW. A note written after that, on a card Claude
+# answered, is a new question; one written before it is the one Claude answered.
+check "Note: answered, note written before the build: done" "done 3" \
+  "$(state_of '{"status":null,"note":"dupe?","at":"2026-12-11T07:59:59.999Z","result":"Note: yes, of #12."}')"
+check "Note: answered, note written again after the build: claude" "claude 3" \
+  "$(state_of '{"status":null,"note":"and of #13?","at":"2026-12-11T08:00:01.250Z","result":"Note: yes, of #12."}')"
+out=$(intake readback --items "$I" --decisions "$TMP/one.jsonl")
+check "it's on the list, marked reopened" "$ME_PAGE2 true 1 false" \
+  "$(jq -r '"\(.to_act[0].id) \(.to_act[0].reopened) \(.counts.reopened) \(.to_act[0].redecided)"' <<<"$out")"
+check "a note cleared after the build: done" "done 3" \
+  "$(state_of '{"status":null,"note":" ","at":"2026-12-11T09:00:00Z","result":"Note: yes, of #12."}')"
+check "a time it can't read: done" "done 3" "$(state_of '{"status":null,"note":"x","at":"yesterday","result":"Note: yes."}')"
+check "a filed card's note edited after the build: done, never filed twice" "done 3" \
+  "$(state_of '{"status":"file","note":"also X","at":"2026-12-11T09:00:00Z","result":"File: filed acme/api#3 and checked it off."}')"
 check "Drop: for drop: done" "done 3" "$(state_of '{"status":"drop","result":"Drop: checked it off."}')"
 check "Commitment: then drop: claude" "claude 3" "$(state_of '{"status":"drop","result":"Commitment: checked it off."}')"
 check "a result, then the choice cleared: done" "done 3" "$(state_of '{"status":null,"result":"File: filed acme/api#3 and checked it off."}')"

@@ -268,6 +268,9 @@ __INTAKE_DATA__
   // ---- Decisions (the `decisions` db collection, one doc per FollowUp id) ----
 
   var server = {}, pending = {}, sent = {}, written = {}, timers = {}, held = {}, retried = {};
+  // When the page built (ms), and when this tab last saw Claude write each
+  // card's result. A note written after both is a question Claude hasn't seen.
+  var BUILT = Date.parse(str(DATA.generated_at)) || 0, answeredAt = {};
   var db = null, user = null, myId = null, canWrite = null, ready = false;
   var names = {};
   var filter = "all";
@@ -282,11 +285,19 @@ __INTAKE_DATA__
     for (var i = 0; i < RESULT_PREFIX.length; i++) if (r.indexOf(RESULT_PREFIX[i][0]) === 0) return RESULT_PREFIX[i][1];
     return null;
   }
+  // Same rule as reopened in intake.sh: a note with no choice, which Claude
+  // answered, written again after the page was built.
+  function reopenedNote(id) {
+    var d = view(id), r = str(d.result).trim(), at = Date.parse(str(d.at));
+    if (statusOf(id) || !str(d.note).trim() || r.indexOf("Note:") !== 0 || !BUILT || isNaN(at)) return false;
+    return at > Math.max(BUILT, answeredAt[id] || 0);
+  }
   // Same rule as doc_state in intake.sh: a final result for a different choice
   // than the one picked now puts the card back on Claude's list.
   function stateOf(id) {
     var d = view(id), st = statusOf(id), r = str(d.result).trim(), note = str(d.note).trim();
     if (r.indexOf("Pending:") === 0) return "claude";
+    if (reopenedNote(id)) return "claude";
     if (r) { var c = resultChoice(r); return (c === null || !st || st === c) ? "done" : "claude"; }
     return (st || note) ? "claude" : "you";
   }
@@ -320,7 +331,11 @@ __INTAKE_DATA__
     if (r || t) {
       c.did.hidden = false;
       c.didText.textContent = r.indexOf("Pending:") === 0 ? "Claude is on it. " + r.slice(8).trim() : r;
-      if (state === "claude" && r && r.indexOf("Pending:") !== 0) c.didText.textContent = r + " (You changed the choice since, so Claude acts again on the next check.)";
+      if (state === "claude" && r && r.indexOf("Pending:") !== 0) {
+        c.didText.textContent = r + (reopenedNote(it.id)
+          ? " (You changed the note since, so Claude answers it on the next check.)"
+          : " (You changed the choice since, so Claude acts again on the next check.)");
+      }
       if (t) { c.link.href = t; c.link.hidden = false; } else { c.link.hidden = true; c.link.removeAttribute("href"); }
     } else {
       c.did.hidden = true;
@@ -496,6 +511,11 @@ __INTAKE_DATA__
         if (!d.exists) return;
         var body = d.data();
         if (body && typeof body === "object") next[d.id] = body;
+      });
+      // A result that changes while the page is open is Claude answering.
+      if (ready) Object.keys(next).forEach(function (k) {
+        var was = server[k] ? str(server[k].result) : "", now = str(next[k].result);
+        if (now && now !== was) answeredAt[k] = Date.now();
       });
       server = next;
       ready = true;

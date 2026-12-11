@@ -131,9 +131,9 @@ One meeting can leave a dozen follow-ups. Page mode puts them on one private cla
 | **Commitment** | Checks it off without a ticket: it's yours to keep, not a code change. |
 | **Drop** | Checks it off without a ticket: it isn't needed. |
 
-A note shapes its own card, such as "file it in acme/web" or "already sent it". A note with no pick gets an answer on the card.
+A note shapes its own card, such as "file it in acme/web" or "already sent it". A note with no pick gets an answer on the card. Write that note again after the answer and the next check answers the new one.
 
-**The check.** `/my-follow-ups page check` reads the picks back, re-reads each FollowUp (one that is already done, or no longer yours, is left alone), and acts. It writes what it did on the card under **Claude did**, such as `File: filed acme/api#812 and checked it off.`, with a link to the ticket. Then it refreshes the page: cards that are done drop off once their meeting leaves the window, and the day's new follow-ups appear. A check does everything that needs no question first and republishes the page, then asks: before quoting a meeting into a public repo, and for each Triage draft.
+**The check.** `/my-follow-ups page check` reads the picks back, re-reads each FollowUp (one that is already done, or no longer yours, is left alone), and acts. It writes what it did on the card under **Claude did**, such as `File: filed acme/api#812 and checked it off.`, with a link to the ticket. Then it refreshes the page: cards that are done drop off once their meeting leaves the window, and the day's new follow-ups appear. A check does everything that needs no question first and republishes the page, then asks: for a repo when the page has none, before quoting a meeting into a public repo, and for each Triage draft.
 
 **Changing your mind.** Pick another choice on a card that Claude already acted on, and the next check acts on the new pick. A follow-up already checked off is never reopened; its card says so.
 
@@ -144,7 +144,7 @@ crow job add --name "Follow-up page" --new-manager --workspace <workspace> --dai
   --prompt "/my-follow-ups page check"
 ```
 
-The Manager stays open after the run. That's where the public-repo question and Triage's drafts wait for you. Pick a workspace whose repos cover the work, since Triage shortlists repos from it. Keep the job local (not `--shared`): the page is yours, and the check reads Corveil as whoever that machine's `corveil` CLI is signed in as. A run signed in as someone else stops instead of publishing their follow-ups to your page.
+The Manager stays open after the run. That's where the repo and public-repo questions and Triage's drafts wait for you. Pick a workspace whose repos cover the work, since Triage shortlists repos from it. Keep the job local (not `--shared`): the page is yours, and the check reads Corveil as whoever that machine's `corveil` CLI is signed in as. A run signed in as someone else stops instead of publishing their follow-ups to your page: `intake.sh collect` compares who `corveil` is signed in as with the page's owner before it reads anything.
 
 **Where it lives.** `{devRoot}/.claude/my-follow-ups/` holds the page's config (`me`, `org`, `repo`, `days`, `title`), Claude's recommendations, the page's URL, the built page, and `published/items.json`. The page keeps Crow's [decision-page contract](decision-pages.md): its cards are published as data next to it, and each pick is a doc in its `decisions` collection, keyed by the FollowUp's id. Each publish registers the page with `crow page register --surface my-follow-ups`, so [`/crow-control-room`](decision-pages.md#the-page-registry) lists it with how many cards still wait on you. The helper `intake.sh` (pre-approved by Crow) reads Corveil with `--no-capture`, builds the page, and joins the picks to the cards. Meeting text only ever passes through `jq` into the page's data, and the page shows it as plain text.
 

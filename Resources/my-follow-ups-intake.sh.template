@@ -4,10 +4,12 @@
 # (a recommendation per follow-up, publishing the page, acting on the
 # decisions) lives in SKILL.md.
 #
-#   collect  --config F --out F [--decisions PATH] [--now T]
+#   collect  --config F --out F --me NAME --org ORG [--decisions PATH] [--now T]
 #                 read every FollowUp from Corveil (each page, --no-capture), keep mine:
 #                 open ones from the last `days` days, ones this page decided in that
-#                 window, and any still waiting on Claude; then read their meetings
+#                 window, and any still waiting on Claude; then read their meetings.
+#                 NAME and ORG are who the corveil CLI is signed in as: collect
+#                 refuses (exit 1, step `identity`) when they aren't the config's
 #   build    --followups F --out F [--recs F] [--config F] [--template F] [--items-out F] [--url-file F] [--now T]
 #                 validate, then write the page and its published items
 #   readback --items F --decisions PATH
@@ -47,6 +49,8 @@ URL_FILE=""
 NOW=""
 PAGE_DIR=""
 STATE_DIR=""
+WHO_ME=""
+WHO_ORG=""
 CORVEIL_BIN="${CORVEIL_BIN:-corveil}"
 
 die() { # die <step> <message>
@@ -86,6 +90,8 @@ parse_args() {
       --now)       NOW="${2:-}"; shift 2 ;;
       --page-dir)  PAGE_DIR="${2:-}"; shift 2 ;;
       --state-dir) STATE_DIR="${2:-}"; shift 2 ;;
+      --me)        WHO_ME="${2:-}"; shift 2 ;;
+      --org)       WHO_ORG="${2:-}"; shift 2 ;;
       --help|-h)   usage ;;
       *) die "parse_args" "unknown argument: $1" ;;
     esac
@@ -107,7 +113,8 @@ need_json() { # need_json <flag> <path>
 # every result with the label of the choice it acted on (`File:`, `Triage:`,
 # `Commitment:`, `Drop:`), or `Note:` for a note with no choice. A final result
 # written for a different choice than the card's status now is a re-decision,
-# so the card goes back on Claude's list.
+# so the card goes back on Claude's list. So is a note Claude answered that was
+# written again after the page was last built (`reopened`).
 # shellcheck disable=SC2016  # $vars below are jq's, not the shell's
 DEFS='
 def CHOICES: ["file","triage","commitment","drop"];
@@ -133,11 +140,23 @@ def clean_doc:
     at: (if (.at | type) == "string" then .at else null end),
     ticket: (if (.ticket | is_url) then .ticket else null end),
     result: (if (.result | type) == "string" then .result else "" end) };
+# A time in seconds, or null. Reads what the page writes (toISOString in
+# JavaScript, with milliseconds) and what build writes (whole seconds).
+def epoch: if type == "string" then (sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch null) else null end;
+# Input: a clean doc. A card with a note and no choice, which Claude answered
+# (`Note:`), whose note was written after the page was built at $built
+# (seconds; null: unknown). That is a new question. The check rebuilds the
+# page after it answers, so a note it answered is older than the build.
+def reopened($built):
+  .status == null and (.note | trimmed) != "" and $built != null
+  and ((.result | trimmed) | startswith("Note:"))
+  and ((.at | epoch) as $at | $at != null and $at > $built);
 # Input: a clean doc. "you": waiting on a person. "claude": waiting on Claude.
 # "done": Claude wrote a final result for the decision it holds now.
-def doc_state:
+def doc_state($built):
   (.result | trimmed) as $r
   | if ($r | startswith("Pending:")) then "claude"
+    elif reopened($built) then "claude"
     elif $r != "" then
       ($r | result_choice) as $c
       | if $c == null or .status == null or .status == $c then "done" else "claude" end
@@ -150,7 +169,9 @@ def redecided:
 '
 
 # Collects decision docs as [{id, raw}] from a directory of <id>.json files
-# or from one JSON file (array of docs, an {id: doc} map, or JSON Lines).
+# or from one JSON file (array of docs, an {id: doc} map, or JSON Lines). A
+# file that isn't exactly one JSON value (empty, two docs, not JSON) is an
+# unreadable doc, reported by readback.
 load_decisions() {
   if [[ -d "$DECISIONS" ]]; then
     local f id first=1
@@ -160,7 +181,7 @@ load_decisions() {
       id=$(basename "$f" .json)
       [[ $first -eq 1 ]] || printf ','
       first=0
-      jq -c --arg id "$id" '{id: $id, raw: .}' "$f" 2>/dev/null \
+      jq -cs --arg id "$id" 'if length == 1 then {id: $id, raw: .[0]} else error("not one doc") end' "$f" 2>/dev/null \
         || jq -cn --arg id "$id" '{id: $id, raw: null, unreadable: true}'
     done
     printf ']'
@@ -176,6 +197,14 @@ load_decisions() {
   else
     die "parse_args" "decisions not found: $DECISIONS"
   fi
+}
+
+# decisions_to <file> <step>: writes the decision docs to <file> as one JSON
+# array. jq reads them from there with --slurpfile: the collection keeps every
+# doc a viewer ever wrote, so it can outgrow a command line (ARG_MAX).
+decisions_to() {
+  ( load_decisions ) > "$1" || { cat "$1"; exit 2; }
+  jq -e 'type == "array"' "$1" >/dev/null 2>&1 || die "$2" "could not read the decision docs in $DECISIONS"
 }
 
 # The config: whose follow-ups, which repo File files into, how many days
@@ -231,7 +260,7 @@ COLLECT="$DEFS"'
     | ($d != null and (($d | .status != null) or ($d.note | trimmed) != "" or ($d.result | trimmed) != "")) as $decided
     | { e: ., open: $open, dated: $dated, md: $md, ok_id: (.id | is_uuid),
         why: (if ($open and $recent) then "window"
-              elif $d != null and ($d | doc_state) == "claude" then "waiting"
+              elif $d != null and ($d | doc_state(null)) == "claude" then "waiting"
               elif $decided and $recent then "decided"
               else null end) } ] as $rows
 | [ $rows[] | select(.why != null and .ok_id) | .e as $e | ($e.properties // {}) as $p
@@ -273,19 +302,34 @@ cmd_collect() {
     jq -cn '{status:"error", step:"config", errors:["me is required: your canonical Person name in Corveil"]}'
     exit 1
   fi
+  [[ -n "$WHO_ME" && -n "$WHO_ORG" ]] \
+    || die "parse_args" "--me and --org are required: the canonical Person name and org that corveil is signed in as"
+  # The page is one person's. A run signed in as someone else would publish
+  # their follow-ups to it, so it stops here, before any read.
+  local who
+  who=$(jq -cn --argjson cfg "$cfg" --arg me "$WHO_ME" --arg org "$WHO_ORG" '
+    def norm: ascii_downcase | gsub("^\\s+|\\s+$"; "");
+    [ (if ($cfg.me | norm) != ($me | norm) then "me" else empty end),
+      (if $cfg.org != null and ($cfg.org | norm) != ($org | norm) then "org" else empty end) ]')
+  if [[ "$who" != "[]" ]]; then
+    jq -cn --argjson cfg "$cfg" --arg me "$WHO_ME" --arg org "$WHO_ORG" --argjson differs "$who" '
+      {status: "error", step: "identity", differs: $differs,
+       page: {me: $cfg.me, org: $cfg.org}, signed_in: {me: $me, org: $org},
+       message: "This page is \($cfg.me) in \($cfg.org // "an unnamed org"), but corveil is signed in as \($me) in \($org). It belongs to someone else: nothing was read."}'
+    exit 1
+  fi
   command -v "$CORVEIL_BIN" >/dev/null 2>&1 \
     || die "preflight" "the corveil CLI was not found ($CORVEIL_BIN): the Follow-up Ledger isn't set up here"
-
-  local docs="[]"
-  if [[ -n "$DECISIONS" ]]; then
-    docs=$(load_decisions) || { printf '%s\n' "$docs"; exit 2; }
-    jq -e 'type == "array"' <<<"$docs" >/dev/null 2>&1 || die "decisions" "could not read the decision docs in $DECISIONS"
-  fi
 
   local tmp
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/my-follow-ups-collect.XXXXXX") || die "collect" "cannot create a temporary folder"
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" EXIT
+  if [[ -n "$DECISIONS" ]]; then
+    decisions_to "$tmp/docs.json" "decisions"
+  else
+    printf '[]\n' > "$tmp/docs.json"
+  fi
 
   # Every page: 1000 is the server's maximum page size, and a larger --limit
   # silently returns 20 rows (corveil/corveil#5265).
@@ -313,7 +357,6 @@ cmd_collect() {
   local i
   : > "$tmp/pages.json"
   for (( i = 0; i < pages; i++ )); do cat "$tmp/page-$i.json" >> "$tmp/pages.json"; done
-  printf '%s\n' "$docs" > "$tmp/docs.json"
   local base
   base=$(jq -cn --argjson cfg "$cfg" --arg now "$NOW" --slurpfile docs "$tmp/docs.json" \
     --slurpfile pages "$tmp/pages.json" '$docs[0] as $docs | '"$COLLECT" 2>&1) \
@@ -582,8 +625,9 @@ def ORDER: {commitment: 0, drop: 1, "": 2, file: 3, triage: 4};
          (select($b.by != null and ($b.by | type) != "string") | {id, field: "by", value: $b.by, problem: "not a user id string; ignored"})),
       (select(.ok and (.id | member($ids) | not) and (.id | is_uuid | not))
        | {id, field: "id", value: .id, problem: "not on the page and not a FollowUp id; never acted on"}) ] as $invalid
+| ($env.run_at | epoch) as $built
 | def blank: {status: null, note: "", by: null, at: null, ticket: null, result: "", version: null};
-  def row($d): $d + {state: ($d | doc_state), redecided: ($d | redecided),
+  def row($d): $d + {state: ($d | doc_state($built)), redecided: ($d | redecided), reopened: ($d | reopened($built)),
                      pending: (($d.result | trimmed) | startswith("Pending:"))};
   [ $env.items[] | . as $it | row($by_id[$it.id] // blank)
     | {id: $it.id, title: $it.title, group: $it.group, recommend: ($it.recommend.choice // null), orphan: false} + . ] as $rows
@@ -591,7 +635,7 @@ def ORDER: {commitment: 0, drop: 1, "": 2, file: 3, triage: 4};
     | . as $d | row($by_id[$d.id]) | {id: $d.id, title: null, group: null, recommend: null, orphan: true} + . ] as $orphans
 | ([ $rows[], $orphans[] ] | to_entries | map(select(.value.state == "claude"))
    | sort_by([ORDER[.value.status // ""], .key]) | map(.value
-       | {id, title, status, note, ticket, result, version, pending, redecided, orphan})) as $to_act
+       | {id, title, status, note, ticket, result, version, pending, redecided, reopened, orphan})) as $to_act
 | {
     status: "ok",
     title: $env.title,
@@ -610,6 +654,7 @@ def ORDER: {commitment: 0, drop: 1, "": 2, file: 3, triage: 4};
       done: ($rows | map(select(.state == "done")) | length),
       to_act: ($to_act | length),
       redecided: ($to_act | map(select(.redecided)) | length),
+      reopened: ($to_act | map(select(.reopened)) | length),
       pending: ($to_act | map(select(.pending)) | length),
       orphans: ($orphans | map(select(.state == "claude")) | length),
       earlier: ($orphans | map(select(.state != "claude")) | length)
@@ -630,10 +675,12 @@ cmd_readback() {
   [[ -n "$DECISIONS" ]] || die "parse_args" "--decisions is required"
   jq -e '.contract == "decision-page/1" and .surface == "my-follow-ups" and (.items | type) == "array"' "$ITEMS" >/dev/null 2>&1 \
     || die "readback" "not this page's items: --items must be the published items.json from intake.sh build ($ITEMS)"
-  local docs out
-  docs=$(load_decisions) || { printf '%s\n' "$docs"; exit 2; }
-  jq -e 'type == "array"' <<<"$docs" >/dev/null 2>&1 || die "readback" "could not read the decision docs in $DECISIONS"
-  out=$(jq -cn --slurpfile env "$ITEMS" --argjson docs "$docs" '$env[0] as $env | '"$READBACK" 2>&1) \
+  local tmp out
+  tmp=$(mktemp "${TMPDIR:-/tmp}/my-follow-ups-docs.XXXXXX") || die "readback" "cannot create a temporary file"
+  # shellcheck disable=SC2064
+  trap "rm -f '$tmp'" EXIT
+  decisions_to "$tmp" "readback"
+  out=$(jq -cn --slurpfile env "$ITEMS" --slurpfile docs "$tmp" '$env[0] as $env | $docs[0] as $docs | '"$READBACK" 2>&1) \
     || die "readback" "readback filter failed: $out"
   printf '%s\n' "$out"
 }

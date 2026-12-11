@@ -953,7 +953,9 @@ for f in "$myfu_left" "$myfu_right"; do
         '**Collection `decisions`, one doc per card, doc id = the FollowUp'"'"'s id.**' \
         '`{status: "file" | "triage" | "commitment" | "drop" | null, note, by, at, ticket, result}`' \
         '(`File:`, `Triage:`, `Commitment:`, `Drop:`), `Note:` for a note with no pick, `Closed:`' \
-        'bash .claude/skills/my-follow-ups/intake.sh collect --config' \
+        "bash .claude/skills/my-follow-ups/intake.sh collect --me '<canonical_name>' --org '<org_name>' --config" \
+        'File with no `repo` yet, File into a public repo, and Triage' \
+        '(`reopened`)' \
         'bash .claude/skills/my-follow-ups/intake.sh build --followups' \
         'bash .claude/skills/my-follow-ups/intake.sh readback --items' \
         '`root`: `{devRoot}/.claude/my-follow-ups/published`, and `files`: one entry, `items.json`' \
@@ -973,7 +975,9 @@ for f in skills/my-follow-ups/page.html Resources/my-follow-ups-page.html.templa
         'c.use("db")' \
         'db.collection("decisions")' \
         'ref.update(patch)' \
-        'var RESULT_PREFIX = [["File:", "file"], ["Triage:", "triage"], ["Commitment:", "commitment"], ["Drop:", "drop"], ["Note:", ""]];'
+        'var RESULT_PREFIX = [["File:", "file"], ["Triage:", "triage"], ["Commitment:", "commitment"], ["Drop:", "drop"], ["Note:", ""]];' \
+        'function reopenedNote(id)' \
+        'if (reopenedNote(id)) return "claude";'
 done
 # The page and readback must read a result the same way.
 # shellcheck disable=SC2016
@@ -985,7 +989,11 @@ for f in skills/my-follow-ups/intake.sh Resources/my-follow-ups-intake.sh.templa
         'elif startswith("Drop:") then "drop"' \
         'elif startswith("Note:") then ""' \
         '--no-capture' \
-        'contract: "decision-page/1"'
+        'contract: "decision-page/1"' \
+        'def reopened($built):' \
+        'elif reopened($built) then "claude"' \
+        'step: "identity"' \
+        '--slurpfile docs "$tmp"'
 done
 require settings.json 'Bash(bash .claude/skills/my-follow-ups/intake.sh *)'
 # shellcheck disable=SC2016

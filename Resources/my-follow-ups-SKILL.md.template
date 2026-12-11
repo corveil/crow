@@ -204,8 +204,8 @@ Run every command from `{devRoot}`. The helper is `bash .claude/skills/my-follow
 
    Exit 1 means the saved state is unreadable or the run has ended: stop and say so.
 2. **The config.** Read `config.json` if it exists.
-   - If its `me` or `org` differs from the `canonical_name` and `org_name` step 1 found, **stop**: the page belongs to someone else, and this run would publish my follow-ups to their page. Say whose it is.
-   - Otherwise write it with `me` and `org` from step 1, and with `--repo` and `--days` from the arguments when given. `repo` may hold only letters, digits, `.`, `_` and `-`, with exactly one `/`. Without a `repo`, File asks me for one at the first File pick (and saves it).
+   - If its `me` or `org` differs from the `canonical_name` and `org_name` step 1 found, **stop**: the page belongs to someone else, and this run would publish my follow-ups to their page. Say whose it is. `collect` checks this too (step 7.3).
+   - Otherwise write it with `me` and `org` from step 1, and with `--repo` and `--days` from the arguments when given. `repo` may hold only letters, digits, `.`, `_` and `-`, with exactly one `/`. Without a `repo`, File picks wait until I name one (step 7.8, **Ask last**), and the repo is then saved.
 3. **`page check` with no `artifact-url`:** there is no page yet. Say so, and do `page` instead.
 
 ### 7.2 Read the decisions
@@ -223,10 +223,10 @@ If the `list` is refused (not found, no access), stop. Don't publish a new page 
 ### 7.3 Collect
 
 ```bash
-bash .claude/skills/my-follow-ups/intake.sh collect --config .claude/my-follow-ups/config.json --decisions .claude/my-follow-ups/run/raw/decisions --out .claude/my-follow-ups/run/followups.json
+bash .claude/skills/my-follow-ups/intake.sh collect --me '<canonical_name>' --org '<org_name>' --config .claude/my-follow-ups/config.json --decisions .claude/my-follow-ups/run/raw/decisions --out .claude/my-follow-ups/run/followups.json
 ```
 
-Before the first publish, leave out `--decisions`. `collect` reads every page of FollowUps with `--no-capture`, keeps mine, and reads each one's meeting. It keeps:
+`--me` and `--org` are the `canonical_name` and `org_name` step 1 found this run, never the values in `config.json`, in single quotes (write an apostrophe in a name as `'\''`). If either differs from `config.json`, `collect` exits 1 at step `identity` before it reads anything: stop, and say whose page it is. Before the first publish, leave out `--decisions`. `collect` reads every page of FollowUps with `--no-capture`, keeps mine, and reads each one's meeting. It keeps:
 
 - open ones from meetings in the last `days` days;
 - ones decided on this page in that window, open or not, so their cards show what you did;
@@ -294,7 +294,7 @@ Read the decisions (step 7.2), then join them to the cards on the page:
 bash .claude/skills/my-follow-ups/intake.sh readback --items .claude/my-follow-ups/published/items.json --decisions .claude/my-follow-ups/run/raw/decisions
 ```
 
-Save the output as `run/readback.json`. Its `to_act` list is the work, already in order: commitments and drops, notes with no pick, File, then Triage, each in page order. A card is on it when it has a pick or a note and no final result. A card whose final result was written for a different pick than it holds now is back on it (`redecided`), and so is one whose result starts with `Pending:`. A decision on a follow-up no longer on the page is on it too, marked `orphan: true`, but only when its id is a FollowUp UUID. Report `invalid` rows and never act on them.
+Save the output as `run/readback.json`. Its `to_act` list is the work, already in order: commitments and drops, notes with no pick, File, then Triage, each in page order. A card is on it when it has a pick or a note and no final result. A card whose final result was written for a different pick than it holds now is back on it (`redecided`), and so is one whose result starts with `Pending:`. So is a card with a note and no pick whose note I wrote again after the page was built (`reopened`): a new question on a note you answered. A decision on a follow-up no longer on the page is on it too, marked `orphan: true`, but only when its id is a FollowUp UUID. Report `invalid` rows and never act on them.
 
 ### 7.8 Check: act
 
@@ -313,8 +313,8 @@ Work through `to_act` in order. Read each card's note before you act on its pick
    |---|---|---|
    | **Commitment** | Check it off: `ontology_update_entity` with `{"entity_id": "<id>", "properties": {"status": "done"}, "reason": "Marked a commitment on the follow-up page by <canonical_name>: <the note, or: not a ticket>"}` | `Commitment: checked it off.` |
    | **Drop** | The same write, with the reason `Dropped on the follow-up page by <canonical_name>: <the note, or: not needed>` | `Drop: checked it off.` |
-   | A note, no pick | Answer or act on the note within its card, and change nothing in Corveil. A note that asks for an action ("file it in acme/api") gets the answer that its pick does that. | `Note: <your answer>` |
-   | **File** | Step 4 for this item, into `repo` (ask once and save it if there's none). Step 4.1 also reuses the card's `ticket` from an earlier check. If the note names another repo, ask me before filing there. | `File: filed <owner/repo#N> and checked it off.`, with `ticket` = the issue URL |
+   | A note, no pick | Answer or act on the note within its card, and change nothing in Corveil. A note that asks for an action ("file it in acme/api") gets the answer that its pick does that. A `reopened` card's note is a new question: answer the note as it reads now. | `Note: <your answer>` |
+   | **File** | Step 4 for this item, into `repo`. With no `repo` in `config.json`, it's a card that asks (**Ask last**): ask me once, save my answer as `repo`, and file every File card of the run there. Step 4.1 also reuses the card's `ticket` from an earlier check. If the note names another repo, ask me before filing there. | `File: filed <owner/repo#N> and checked it off.`, with `ticket` = the issue URL |
    | **Triage** | Step 5 for this item. At most 5 a check, as in step 3: give the rest `Pending: waiting for the next check (5 triage items a run).` If the card already has a `ticket` from an earlier check, don't diagnose again: check it off with that link (step 5.2's write). | See below |
 
    Triage results, by `/crow-diagnose`'s outcome:
@@ -328,7 +328,7 @@ Work through `to_act` in order. Read each card's note before you act on its pick
 3. **When a Corveil write fails,** stop making Corveil changes and name the missing piece as step 4.3 does. Write `Pending: <the missing piece>` on the cards you didn't finish. A card whose issue was filed but not checked off gets `Pending: filed <owner/repo#N>; the Corveil check-off failed.` with its `ticket`, so the next check checks it off instead of filing again.
 4. **Write back as you go,** at least before every question you ask me: one `ArtifactData` `batch` of `update` entries on `decisions/<id>`, each with `data` = `{"result": "…"}` (plus `"ticket"` when there is one) and pinned with `if_version` from step 7.2. Write only `result` and `ticket`; `update` merges, so my pick, note, `by` and `at` stay. If a pinned write fails because the doc changed, `get` it and write the same result with its new version: the result says what you did, and a changed pick shows up on the next check.
 
-**Ask last.** Do every card that needs no question first, then refresh the page (step 7.9), then the cards that ask: File into a public repo, and Triage. A check that runs unattended then publishes the day's page before it waits for me. In a shared job's run, push the state (step 7.9) before your first question: the run's turn ends there.
+**Ask last.** Do every card that needs no question first, then refresh the page (step 7.9), then the cards that ask: File with no `repo` yet, File into a public repo, and Triage. A check that runs unattended then publishes the day's page before it waits for me. In a shared job's run, push the state (step 7.9) before your first question: the run's turn ends there.
 
 ### 7.9 Check: refresh and report
 
@@ -361,5 +361,5 @@ The page and this skill both keep the [decision-page contract](https://github.co
 - **Capabilities:** `{"db": {}, "user": {"scopes": ["profile"]}}`.
 - **Collection `decisions`, one doc per card, doc id = the FollowUp's id.** The id stays the same from day to day, so a pick made on Monday is still there on Tuesday's page.
 - **Doc shape:** `{status: "file" | "triage" | "commitment" | "drop" | null, note, by, at, ticket, result}`. I write `status` and `note` (and the page writes `by` and `at`). Only you write `ticket` and `result`.
-- **`result` starts with the label of the pick it acted on** (`File:`, `Triage:`, `Commitment:`, `Drop:`), `Note:` for a note with no pick, `Closed:` for a follow-up already closed elsewhere, or `Pending:` while the action isn't finished. A final result for a different pick than the card holds now puts the card back on the check's list.
+- **`result` starts with the label of the pick it acted on** (`File:`, `Triage:`, `Commitment:`, `Drop:`), `Note:` for a note with no pick, `Closed:` for a follow-up already closed elsewhere, or `Pending:` while the action isn't finished. A final result for a different pick than the card holds now puts the card back on the check's list. So does a note with no pick, answered with `Note:`, whose `at` is later than the page's build (`run_at`).
 - **Cards are published as data.** `build` writes `published/items.json` with `surface` = `my-follow-ups` and `run_id` = the build date. Each card is one item: `summary` is the quote, `group` the meeting, `evidence` the owner, when it was said, its kind and due date, and `choices` the four picks. Never put a decision in it, and never seed the collection.
