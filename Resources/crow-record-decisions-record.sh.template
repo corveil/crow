@@ -248,7 +248,10 @@ def page_of($f):
         note: (($d.note? | text) // ($n.text? | text)),
         by: ($d.by? | if type == "string" and length > 0 then . else null end),
         of: ([ $d.at?, $n.at? ] | map(select(type == "string")) | max),
-        ticket: ($d.ticket? | if is_url then . else null end),
+        # On triage a ticket is the action of a Kick off only. A change by a
+        # viewer merges over the doc and keeps it, so on Later or Drop it is the
+        # ticket of an earlier version (triage.sh reports it as filed_not_go).
+        ticket: ($d.ticket? | if is_url and ($surface != "crow-triage" or $status == "go") then . else null end),
         result: (($results[$it.id] | text)
                  // ($d.result? | if is_final then . else null end)
                  // (if ($default | length) > 0 and $status != null
@@ -256,15 +259,27 @@ def page_of($f):
         marker: ($d.corveil? | if type == "object" then . else null end),
         version: ($d._version? // null)
       } ]
-| map(select(.d != null)) as $rows
+| map(select(.d != null)) as $rows0
+# A changed choice whose ticket and result are still the ones recorded with the
+# earlier choice: Claude acted on that one, not on this one, and the page keeps
+# the fields Claude wrote when a viewer changes the decision. So it waits for an
+# action of its own; recording it now would pair the new choice with the old
+# action (PR #1728 review). Triage needs none: Later and Drop are acted on at
+# once, and its ticket counts for Kick off only (above).
+| [ $rows0[] | .marker as $m
+    | . + {stale: ($surface != "crow-triage" and $m != null and ($m.acted | type) == "object"
+                   and ($m.acted.choice // null) != .status
+                   and ($m.acted.ticket // null) == .ticket and ($m.acted.result // null) == .result)} ] as $rows
 | def decided: if $surface == "crow-backlog-brief" then .status != null or .note != null else .status != null end;
   def acted:
-    if $surface == "crow-triage" then .status == "later" or .status == "drop" or (.status == "go" and .ticket != null)
+    if .stale then false
+    elif $surface == "crow-triage" then .status == "later" or .status == "drop" or (.status == "go" and .ticket != null)
     elif $surface == "crow-backlog-brief" then (.status != null or .note != null) and .result != null
     elif $surface == "crow-release-review" then .status != null and .result != null
     else .status != null and (.result != null or .ticket != null) end;
   def waiting_why:
-    if $surface == "crow-triage" then "Kick off with no ticket filed yet"
+    if .stale then "the decision changed after Claude acted on it: waiting for an action on the new one"
+    elif $surface == "crow-triage" then "Kick off with no ticket filed yet"
     elif $surface == "crow-release-review" then
       (if .status == "hold" then "a hold needs its own line in --results: what was agreed" else "no result yet: pass --results or --result" end)
     else "no final result yet" end;
@@ -341,6 +356,9 @@ def page_of($f):
         reason: "Records the decision a person made on the decision page \"\($first.title // "" | tostring | plain | clip(80))\" for item \(.it.id), after Crow acted on it."
       };
   def mark($data): {op: "update", collection: "decisions", doc_id: .it.id, data: {corveil: $data}, if_version: .version};
+  # What was recorded as acted on, so a later change of choice can tell that
+  # the ticket and result on the doc still belong to this one.
+  def acted_rec: {choice: .status, ticket, result};
   # Viewers can write a decision doc, `corveil` included, so nothing read from
   # the marker is ever a write target: it only says whether to write. The
   # Decision is found by `external_id` (ontology_create_entity dedups on it),
@@ -360,11 +378,11 @@ def page_of($f):
                    else [ {link_type: "PRODUCED", decision_end: "source"}, {link_type: "DECIDED_ON", decision_end: "target"} ] end),
            mark: mark({id: null, of, at: $now,
                        since: (if .need == "pending" then ($m.since | if epoch != null then . else $m.at end) else $now end),
-                       pending: []}) } ]
+                       pending: [], acted: acted_rec}) } ]
    else [] end) as $record
 | (if $corveil == "no" then
      [ $done[] | select(.need == "new" or .need == "changed")
-       | mark({skipped: "no Corveil MCP server", of, at: $now}) ]
+       | mark({skipped: "no Corveil MCP server", of, at: $now, acted: acted_rec}) ]
    else [] end) as $skip
 | ($file_errors + $surface_errors
    + (if $page_url == null then ["no page URL: pass --url-file (artifact-url) once the page is published"] else [] end)) as $errors

@@ -93,7 +93,7 @@ check "the ticket is PRODUCED and the decider DECIDED_ON it" \
   "$(jq -c '[.links[] | del(.key, .source, .target) | with_entries(select(.value != null))]' <<<"$r7")"
 check "the plan hands out no entity id to write to" "null" "$(jq -c '.entity_id' <<<"$r7")"
 check "mark: a pinned update of corveil only" \
-  '{"op":"update","collection":"decisions","doc_id":"7","data":{"corveil":{"id":null,"of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z","since":"2026-10-12T11:00:00Z","pending":[]}},"if_version":null}' \
+  '{"op":"update","collection":"decisions","doc_id":"7","data":{"corveil":{"id":null,"of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z","since":"2026-10-12T11:00:00Z","pending":[],"acted":{"choice":"go","ticket":"https://github.com/acme/api/issues/622","result":null}}},"if_version":null}' \
   "$(jq -c .mark <<<"$r7")"
 r8=$(jq -c '.record[] | select(.doc_id == "8")' <<<"$out")
 check "markup is stripped from the name" "Later: Drop the branch rule, see the PR (acme-ci-2026-10-12 · 8)" "$(jq -r .create.name <<<"$r8")"
@@ -119,10 +119,12 @@ check "a recorded decision is not recorded twice" '[{"id":"7"}]' "$(jq -c .up_to
 check "a decision changed since it was recorded is recorded again" '[{"doc_id":"8","why":"changed"}]' \
   "$(jq -c '[.record[] | {doc_id, why}]' <<<"$out")"
 check "the changed decision's new choice is in the name" "Drop: Drop the branch rule, see the PR (acme-ci-2026-10-12 · 8)" "$(jq -r '.record[0].create.name' <<<"$out")"
-check "the mark takes the new of, and its id is left for Corveil's answer" '{"id":null,"of":"2026-10-12T12:00:00Z","at":"2026-10-12T13:00:00Z","since":"2026-10-12T13:00:00Z","pending":[]}' "$(jq -c '.record[0].mark.data.corveil' <<<"$out")"
+check "the mark takes the new of, and its id is left for Corveil's answer" '{"id":null,"of":"2026-10-12T12:00:00Z","at":"2026-10-12T13:00:00Z","since":"2026-10-12T13:00:00Z","pending":[],"acted":{"choice":"drop","ticket":null,"result":null}}' "$(jq -c '.record[0].mark.data.corveil' <<<"$out")"
 # PR #1728 review: a Kick off recorded with a note and a ticket, then changed
-# to Drop with no note. The merge must not keep the old note, ticket or result.
-echo '{"status":"drop","note":"","by":"u_1","at":"2026-10-12T12:30:00Z","ticket":null,"corveil":{"id":"e-7","of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z","since":"2026-10-12T11:00:00Z","pending":[]}}' > "$TR/raw/decisions/7.json"
+# to Drop with no note. The page writes the change with `update`, which merges,
+# so the doc still carries Claude's ticket. The Decision must not keep the old
+# note, and must not pair Drop with the Kick off's ticket.
+echo '{"status":"drop","note":"","by":"u_1","at":"2026-10-12T12:30:00Z","ticket":"https://github.com/acme/api/issues/622","corveil":{"id":"e-7","of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z","since":"2026-10-12T11:00:00Z","pending":[],"acted":{"choice":"go","ticket":"https://github.com/acme/api/issues/622","result":null}}}' > "$TR/raw/decisions/7.json"
 out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --profiles "$T/profiles.json" --corveil yes --now 2026-10-12T13:00:00Z)
 r7=$(jq -c '.record[] | select(.doc_id == "7")' <<<"$out")
 check "Kick off changed to Drop is recorded again" "changed" "$(jq -r .why <<<"$r7")"
@@ -130,6 +132,8 @@ check "the change clears the old note, ticket and result" '{"choice":"drop","not
   "$(jq -c '.create.properties | {choice, note, ticket_url, result}' <<<"$r7")"
 check "the change links no ticket, and prunes the old PRODUCED edge" '[[],["PRODUCED","DECIDED_ON"]]' \
   "$(jq -c '[[.links[] | select(.link_type == "PRODUCED")], [.prune[].link_type]]' <<<"$r7")"
+contains "the description names no ticket" "$(jq -r .create.properties.description <<<"$r7")" 'decided on the decision page'
+check "nor does it end with the old ticket" "0" "$(jq -r '.create.properties.description' <<<"$r7" | grep -c 'Ticket:')"
 
 echo '{"status":"go","note":"","by":"u_1","at":"2026-10-12T10:41:07Z","ticket":"https://github.com/acme/api/issues/622","corveil":{"id":"e-7","of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z","pending":["PRODUCED Issue acme/api#622"]}}' > "$TR/raw/decisions/7.json"
 rm "$TR/raw/decisions/8.json"
@@ -181,7 +185,9 @@ check "no server records nothing" "0" "$(jq '.record | length' <<<"$out")"
 check "no server marks each new or changed decision as skipped" '["7","8"]' "$(jq -c '[.skip[].doc_id]' <<<"$out")"
 check "the skip mark says why, and echoes no id from the page" \
   '[{"skipped":"no Corveil MCP server","of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z"},{"skipped":"no Corveil MCP server","of":"2026-10-12T12:00:00Z","at":"2026-10-12T11:00:00Z"}]' \
-  "$(jq -c '[.skip[].data.corveil]' <<<"$out")"
+  "$(jq -c '[.skip[].data.corveil | del(.acted)]' <<<"$out")"
+check "the skip mark keeps what was acted on, for a later change" '{"choice":"go","ticket":"https://github.com/acme/api/issues/622","result":null}' \
+  "$(jq -c '.skip[0].data.corveil.acted' <<<"$out")"
 echo '{"status":"go","note":"","by":"u_1","at":"2026-10-12T10:41:07Z","ticket":"https://github.com/acme/api/issues/622","corveil":{"skipped":"no Corveil MCP server","of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z"}}' > "$TR/raw/decisions/7.json"
 rm "$TR/raw/decisions/8.json"
 out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --corveil no)
@@ -239,6 +245,24 @@ echo '{"status":"go","note":"","by":"u_1","at":"2026-10-27T09:00:00Z","result":"
 out=$(plan --items "$BR/rounds/r20261027/brief.json" --decisions "$D" --url-file "$BR/artifact-url" --corveil yes)
 check "a Pending: result waits" '[{"id":"r20261027-pr-acme-api-51","status":"go","why":"no final result yet"}]' "$(jq -c .waiting <<<"$out")"
 
+# PR #1728 review: the page keeps Claude's result when a viewer changes the
+# choice afterwards. The old result belongs to the old choice, so the change
+# waits for an action of its own.
+echo '{"status":"drop","note":"","by":"u_1","at":"2026-10-27T11:00:00Z","result":"Labelled P3 with a comment.","corveil":{"id":"e-9","of":"2026-10-27T09:01:00Z","at":"2026-10-27T10:00:00Z","since":"2026-10-27T10:00:00Z","pending":[],"acted":{"choice":"later","ticket":null,"result":"Labelled P3 with a comment."}}}' > "$D/r20261027-acme-web-9.json"
+out=$(plan --items "$BR/rounds/r20261027/brief.json" --decisions "$D" --url-file "$BR/artifact-url" --corveil yes)
+check "a choice changed after its result is not recorded with that result" "0" \
+  "$(jq '[.record[] | select(.doc_id == "r20261027-acme-web-9")] | length' <<<"$out")"
+check "it waits for an action on the new choice" '{"id":"r20261027-acme-web-9","status":"drop","why":"the decision changed after Claude acted on it: waiting for an action on the new one"}' \
+  "$(jq -c '.waiting[] | select(.id == "r20261027-acme-web-9")' <<<"$out")"
+echo '{"status":"drop","note":"","by":"u_1","at":"2026-10-27T11:00:00Z","result":"Closed it as won'"'"'t do.","corveil":{"id":"e-9","of":"2026-10-27T09:01:00Z","at":"2026-10-27T10:00:00Z","since":"2026-10-27T10:00:00Z","pending":[],"acted":{"choice":"later","ticket":null,"result":"Labelled P3 with a comment."}}}' > "$D/r20261027-acme-web-9.json"
+out=$(plan --items "$BR/rounds/r20261027/brief.json" --decisions "$D" --url-file "$BR/artifact-url" --corveil yes)
+check "once Claude acts on the new choice, it is recorded with the new result" '{"why":"changed","choice":"drop","result":"Closed it as won'"'"'t do."}' \
+  "$(jq -c '.record[] | select(.doc_id == "r20261027-acme-web-9") | {why, choice: .create.properties.choice, result: .create.properties.result}' <<<"$out")"
+echo '{"status":"later","note":"Also tag the owner","by":"u_1","at":"2026-10-27T11:30:00Z","result":"Labelled P3 with a comment.","corveil":{"id":"e-9","of":"2026-10-27T09:01:00Z","at":"2026-10-27T10:00:00Z","since":"2026-10-27T10:00:00Z","pending":[],"acted":{"choice":"later","ticket":null,"result":"Labelled P3 with a comment."}}}' > "$D/r20261027-acme-web-9.json"
+out=$(plan --items "$BR/rounds/r20261027/brief.json" --decisions "$D" --url-file "$BR/artifact-url" --corveil yes)
+check "a note added after the action, same choice, is recorded with that action" '{"why":"changed","note":"Also tag the owner","result":"Labelled P3 with a comment."}' \
+  "$(jq -c '.record[] | select(.doc_id == "r20261027-acme-web-9") | {why, note: .create.properties.note, result: .create.properties.result}' <<<"$out")"
+
 out=$(plan --items "$BR/rounds/r20261027/brief.json" --decisions "$D" --corveil yes); rc=$?
 check "no page URL is an error" "1" "$rc"
 contains "the error names artifact-url" "$(jq -r '.errors[0]' <<<"$out")" "artifact-url"
@@ -283,6 +307,13 @@ echo '{"api-52":"Held out of api v2.4.0: reverted in acme/api#60"}' > "$RR/resul
 out=$(plan --items "$RR/items.json" --decisions "$RR/raw/decisions" --notes "$RR/raw/notes" --url-file "$RR/artifact-url" \
        --repo api --result "Shipped in api v2.4.0" --results "$RR/results.json" --corveil yes)
 check "a hold with its own result is recorded" "Held out of api v2.4.0: reverted in acme/api#60" "$(jq -r '.record[] | select(.doc_id == "api-52") | .create.properties.result' <<<"$out")"
+# A ship recorded as shipped, then changed to a question on a later run for the
+# same repo: the release line passed again is the earlier choice's action.
+echo '{"value":"question","at":"2026-10-25T12:00:00Z","corveil":{"id":"e-51","of":"2026-10-25T10:05:00Z","at":"2026-10-25T11:00:00Z","since":"2026-10-25T11:00:00Z","pending":[],"acted":{"choice":"ship","ticket":null,"result":"Shipped in api v2.4.0"}}}' > "$RR/raw/decisions/api-51.json"
+out=$(plan --items "$RR/items.json" --decisions "$RR/raw/decisions" --notes "$RR/raw/notes" --url-file "$RR/artifact-url" \
+       --repo api --result "Shipped in api v2.4.0" --corveil yes)
+check "a release decision changed after it shipped waits, not recorded as shipped" '["the decision changed after Claude acted on it: waiting for an action on the new one"]' \
+  "$(jq -c '[.waiting[] | select(.id == "api-51") | .why]' <<<"$out")"
 
 # ─── usage ───────────────────────────────────────────────────────────────────
 echo "usage"

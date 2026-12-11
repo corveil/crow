@@ -104,7 +104,7 @@ For each `record` entry, in order:
    - For each other edge, call `ontology_unlink` with `link_type`, `source_entity_id`, `target_entity_id`, `confirm: true` and `reason` = "The decision on the page changed; this edge described an earlier version of it."
    - Never unlink an edge that doesn't have the step 1 Decision at that end.
 4. **The mark.** Fill `mark.data.corveil.id` with the entity id from step 1, and `pending` with the keys left over. Keep `since` as given: the 7 days of retries run from it. When `mark.if_version` is `null`, set it from the list result.
-5. **A Decision write that fails** (Corveil down, or the call refused): make no links. Write the mark as `{"skipped": "Corveil refused: {short reason}", "of": …, "at": …}`. The next run tries again.
+5. **A Decision write that fails** (Corveil down, or the call refused): make no links. Write the mark as `{"skipped": "Corveil refused: {short reason}", "of": …, "at": …, "acted": …}`, with `of`, `at` and `acted` from the entry's `mark`. The next run tries again.
 
 Then write every mark in one `ArtifactData` `batch`, up to 50 entries per call.
 
@@ -128,6 +128,12 @@ One `Decision` per decided item, once Claude has acted on it:
 | `/crow-backlog-brief` | A decision or a note, and a final `result` (not `Pending: …`). `earlier` actions count too. |
 | `/crow-release-review` | A decision, and a result for it: `--result` for the repo that went live, or its own line in `--results`. A **Hold** always needs its own line, saying what was agreed. |
 
+**A change after the action.** A viewer's change merges over the doc, so the `ticket` and `result` Claude wrote stay on it. They belong to the choice Claude acted on, not to the new one:
+
+- **On triage**, a `ticket` counts only for **Kick off**. **Later** and **Drop** are acted on at once, so a Kick off changed to Drop is recorded as Drop with no ticket, and its old `PRODUCED` edge is pruned.
+- **Elsewhere**, a choice changed after it was recorded, while its `ticket` and `result` are still the ones recorded with the earlier choice (the marker's `acted`), waits for an action of its own. It shows in `waiting` with that reason, and Corveil keeps the earlier decision until Claude acts on the new one.
+- A note added after the action, with the same choice, is recorded with that action.
+
 - **Name:** the choice, the item's title and where it was decided: `Kick off: Fix the stale latest tag (acme-ci-2026-10-12 · 7)`. A brief card's id already holds its round: `Deprioritize: Remove the old banner (r20261026-acme-web-9)`.
 - **`external_id`:** `crow:decision:{page id}:{doc id}`. The page id is the artifact's id in its URL. Recording the same item again finds the same entity, so a re-read never records a decision twice.
 - **Properties:** `description` (one paragraph), `decision_page`, `page_url`, `surface`, `run_id`, `item_id`, `item_title`, `item_url`, `choice`, `choice_label`, `recommended`, `against_recommendation`, `note`, `decided_by` (a name from `profiles`, else the user id), `decided_by_id`, `decided_at`, `ticket_url`, `result` and `recorded_by: "crow-record-decisions"`.
@@ -142,8 +148,12 @@ One `Decision` per decided item, once Claude has acted on it:
 
 Claude writes `corveil` on the item's decision doc, and only Claude:
 
-- **Recorded:** `{id, of, at, since, pending}`. `id` is the Decision's entity id, and `of` is the doc's `at` that was recorded. `since` is when that version was first recorded, and `pending` lists the links still waiting for their target. The card says **Recorded in Corveil**.
-- **Skipped:** `{skipped, of, at}`. The card says **Not recorded in Corveil:** and the reason.
+- **Recorded:** `{id, of, at, since, pending, acted}`.
+  - `id` is the Decision's entity id, and `of` is the doc's `at` that was recorded.
+  - `since` is when that version was first recorded, and `pending` lists the links still waiting for their target.
+  - `acted` is `{choice, ticket, result}` as recorded.
+  - The card says **Recorded in Corveil**.
+- **Skipped:** `{skipped, of, at, acted}`. The card says **Not recorded in Corveil:** and the reason.
 
 The plan reads it only to decide whether to write, never where:
 
@@ -151,6 +161,7 @@ The plan reads it only to decide whether to write, never where:
 - A changed one is written again to the same entity, found by its `external_id`.
 - A skipped one is written once Corveil is there.
 - `pending` links are retried for 7 days from `since`. A retry keeps `since`, so the window never restarts.
+- **On the brief, retries also end with the round.** The plan sees only the cards in the round's `brief.json`, and a card with a final `result` leaves it when the next round is composed. A shared job keeps only the current round's files, so an earlier round can't be passed in. A link still pending then stays out. A late ticket is still in Corveil, just not linked to the Decision.
 
 A viewer who edits `corveil` can at most get their item recorded again, which lands on the same Decision, or keep it from being recorded. The worst case is no record. Nothing else in the graph can be written.
 

@@ -100,9 +100,15 @@ Once Claude has acted on a decided item, the surface records it as a Corveil `De
 - **What:** one `Decision` per item, named with the choice, the item's title and where it was decided. It carries the page, the item, the choice, the note, who decided (a name from `profiles`), when, and the `ticket` or `result`. It links to the item's GitHub issue or PR (`REFERENCES`) and the ticket it filed (`PRODUCED`). It also links from the decider's `Person` (`DECIDED_ON`), when exactly one Person in Corveil has their name.
 - **Idempotent:** `external_id` is `crow:decision:{page id}:{doc id}`, with the page id from the artifact's URL. Recording an item again finds the same entity. Every write goes to the id Corveil returns for that `external_id`.
 - **On the doc:** Claude writes `corveil`, with a pinned `update`:
-  - `{id, of, at, since, pending}` once recorded. `id` is the entity and `of` the doc's `at` that was recorded. `since` is when that version was first recorded, and `pending` the links whose target wasn't in the graph yet.
-  - `{skipped, of, at}` when it wasn't (no Corveil MCP server, or Corveil refused).
-- **Re-reads:** a doc whose `at` is still `of` is up to date. A changed decision is written again to the same entity. A skipped one is recorded once Corveil is there. Pending links are retried for 7 days from `since`.
+  - `{id, of, at, since, pending, acted}` once recorded. `id` is the entity and `of` the doc's `at` that was recorded. `since` is when that version was first recorded, `pending` the links whose target wasn't in the graph yet, and `acted` the `{choice, ticket, result}` recorded.
+  - `{skipped, of, at, acted}` when it wasn't (no Corveil MCP server, or Corveil refused).
+- **Re-reads:**
+  - A doc whose `at` is still `of` is up to date.
+  - A changed decision is written again to the same entity. A skipped one is recorded once Corveil is there.
+  - Pending links are retried for 7 days from `since`. On the brief they also stop when the card leaves the round's `brief.json`.
+- **A change after the action:** a viewer's `update` keeps Claude's `ticket` and `result` on the doc, but they belong to the choice Claude acted on.
+  - On `/crow-triage` a `ticket` counts only for Kick off, so a Kick off changed to Drop is recorded as Drop with no ticket.
+  - Elsewhere, a choice changed while its `ticket` and `result` are still the ones in `acted` waits for an action of its own. A note added with the same choice is recorded with that action.
 - **A change replaces the record:** the fields that describe the decision (`choice`, `note`, `decided_by`, `decided_at`, `ticket_url`, `result` and the like) are always sent, `""` when empty, so a changed decision clears the old one's facts. Edges an earlier version made (`PRODUCED`, `DECIDED_ON`) that the current one doesn't are removed from the Decision.
 - **The marker is not trusted:** viewers can write a decision doc, `corveil` included. So the step reads `corveil` only to decide whether to write, and never as the entity to write to.
 - **On the card:** the page shows **Recorded in Corveil**, or **Not recorded in Corveil:** and why.

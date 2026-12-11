@@ -18,9 +18,12 @@ After a decision-page skill acts on a decided item, one shared step records it a
 - **When:** only once the item is acted on. That means a final `result` on the brief, a filed ticket or a Later/Drop on triage, and the shipped release (or an agreed hold) on the release review.
 - **Idempotent:** `external_id` = `crow:decision:{page id}:{doc id}`. Recording the same item again finds the same entity.
 - **Every write goes to the id Corveil returns.** The step calls `ontology_create_entity` with the `external_id` each time, and that call dedups on it. The step then updates and links only the id that call returned. It never writes to an id read from the page (PR #1728 review).
-- **On the card:** Claude writes a `corveil` field on the item's decision doc, `{id, of, at, since, pending}` or `{skipped, of, at}`, and each page shows **Recorded in Corveil** or **Not recorded in Corveil**.
+- **On the card:** Claude writes a `corveil` field on the item's decision doc, `{id, of, at, since, pending, acted}` or `{skipped, of, at, acted}`, and each page shows **Recorded in Corveil** or **Not recorded in Corveil**.
   - `of` is the decision's `at` when it was recorded. A changed decision is written again to the same entity.
-  - A link whose target the GitHub sensor hasn't read yet is retried for 7 days from `since`, the first record of that version. A retry keeps `since`, so the window doesn't restart.
+  - A link whose target the GitHub sensor hasn't read yet is retried for 7 days from `since`, the first record of that version. A retry keeps `since`, so the window doesn't restart. On the brief, retries also end when the card leaves the round's `brief.json`. A shared job keeps only the current round, so an earlier round can't be passed in.
+- **A change after the action waits for its own action.** The pages merge a viewer's change over the doc, so Claude's `ticket` and `result` stay on it after the choice changes. They describe the choice Claude acted on.
+  - On triage a `ticket` counts only for Kick off, since Later and Drop need no action, as `triage.sh`'s `filed_not_go` already says.
+  - Elsewhere, `acted` on the marker holds the `{choice, ticket, result}` recorded. A new choice with the same ticket and result waits, so the Decision never pairs a choice with an action taken for another (PR #1728 review).
 - **Never blocking:** without the Corveil MCP server, the step writes a `skipped` marker and records the item on a later run. It runs after the action, so it can't hold one.
 
 ## Consequences

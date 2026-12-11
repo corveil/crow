@@ -891,12 +891,14 @@ done
 # shellcheck disable=SC2016  # the needles are literal jq, not expansions
 require skills/crow-record-decisions/record.sh \
     'external_id: "crow:decision:\($page_key):\(.it.id)"' \
-    'mark({skipped: "no Corveil MCP server", of, at: $now})' \
+    'mark({skipped: "no Corveil MCP server", of, at: $now, acted: acted_rec})' \
     'mark({id: null, of, at: $now,' \
     'first_recorded($m) | . != null and . + 7 * 86400 > $t' \
     'def CLEARABLE: ["choice", "against_recommendation", "note", "decided_by", "decided_by_id", "decided_at", "ticket_url", "result"];' \
     'elif (.key | member(CLEARABLE)) then .value = ""' \
     'prune: (if .need == "pending" then []' \
+    'ticket: ($d.ticket? | if is_url and ($surface != "crow-triage" or $status == "go") then . else null end),' \
+    'and ($m.acted.ticket // null) == .ticket and ($m.acted.result // null) == .result' \
     'elif ($m.of // null) != .of then "changed"' \
     'and ($surface != "crow-release-review" or $status != "hold")'
 require settings.json 'Bash(bash .claude/skills/crow-record-decisions/record.sh *)'
