@@ -434,6 +434,10 @@ const uiConfig = { hideSessionDetails: false, brandmarkColor: 'gold', notificati
   // sessions may run on the Agent SDK. Separate from the Chat view above. null
   // until the config loads, like chatViewEnabled.
   sdkRuntimeEnabled: null,
+  // Suggested next message in an SDK session's composer (#1734, `crow agents
+  // set --sdk-prompt-suggestions`): on unless the config turns it off. null
+  // until the config loads.
+  sdkPromptSuggestions: null,
   // Debug mode (Settings → About, `crow ui set --debug-mode`): gates
   // diagnostic features such as the sidebar recording indicator.
   debugMode: false };
@@ -446,6 +450,10 @@ async function loadUIConfig() {
     uiConfig.brandmarkColor = (cfg.sidebar && cfg.sidebar.brandmarkColor === 'pink') ? 'pink' : 'gold';
     uiConfig.chatViewEnabled = !!(cfg.chatView && cfg.chatView.enabled);
     uiConfig.sdkRuntimeEnabled = !!(cfg.sdkRuntime && cfg.sdkRuntime.enabled === true);
+    uiConfig.sdkPromptSuggestions = !(cfg.sdkRuntime && cfg.sdkRuntime.promptSuggestions === false);
+    // Off hides a suggestion already shown at once; the runner stops asking
+    // for new ones when it next starts (#1734).
+    if (typeof agentSuggestionSync === 'function') agentSuggestionSync();
     // An open Settings modal holds its own copy of the config; bring its SDK
     // runtime controls up to date so a CLI write shows there too (#1614).
     if (window.CrowSettingsTabs && typeof window.CrowSettingsTabs.syncSdkRuntime === 'function') {

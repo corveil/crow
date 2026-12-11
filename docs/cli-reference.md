@@ -1180,13 +1180,14 @@ Takes no flags.
         "job": "terminal",
         "manager": "terminal"
       },
-      "continue_after_restart": true
+      "continue_after_restart": true,
+      "prompt_suggestions": true
     }
   }
 }
 ```
 
-`sdk_runtime` is the experimental SDK runtime flag (`AppConfig.sdkRuntime`): `enabled` is the global opt-in, `by_kind` the stored per-role runtimes, and `effective` the runtime (`terminal` or `sdk`) a new session of each role would get. Every role is `terminal` while `enabled` is false. Only `work`, `job` and `manager` can run on the SDK in this release, so a hand-edited `review` entry shows in `by_kind` but resolves to `terminal`. `continue_after_restart` says whether Crow asks an SDK session's agent to continue a turn its runner's exit cut short (on by default; see `--sdk-continue-after-restart` below).
+`sdk_runtime` is the experimental SDK runtime flag (`AppConfig.sdkRuntime`): `enabled` is the global opt-in, `by_kind` the stored per-role runtimes, and `effective` the runtime (`terminal` or `sdk`) a new session of each role would get. Every role is `terminal` while `enabled` is false. Only `work`, `job` and `manager` can run on the SDK in this release, so a hand-edited `review` entry shows in `by_kind` but resolves to `terminal`. `continue_after_restart` says whether Crow asks an SDK session's agent to continue a turn its runner's exit cut short (on by default; see `--sdk-continue-after-restart` below). `prompt_suggestions` says whether an SDK session suggests your next message after each reply (on by default; see `--sdk-prompt-suggestions` below).
 
 ```bash
 crow agents list | jq .agents.sdk_runtime
@@ -1206,6 +1207,7 @@ crow agents set --job-runtime sdk
 crow agents set --manager-runtime sdk
 crow agents set --sdk-runtime false
 crow agents set --sdk-continue-after-restart false
+crow agents set --sdk-prompt-suggestions false
 ```
 
 | Flag              | Required | Description                                                        |
@@ -1222,6 +1224,7 @@ crow agents set --sdk-continue-after-restart false
 | `--job-runtime`   | no       | Runtime for scheduled job runs while the flag is on (`terminal\|sdk`); a job's own `--runtime` wins |
 | `--manager-runtime` | no     | Runtime for new Managers while the flag is on (`terminal\|sdk`); Claude Code Managers only |
 | `--sdk-continue-after-restart` | no | Continue an SDK session's turn after its runner exits mid-turn (`true\|false`, default `true`) |
+| `--sdk-prompt-suggestions` | no | Suggest your next message after each reply in an SDK session (`true\|false`, default `true`) |
 
 Returns the same `agents` subtree as `list`, plus `"saved": true`.
 
@@ -1238,6 +1241,7 @@ Notes:
 - `by_kind` echoes the stored map verbatim, including a hand-edited key that isn't a real role. Such a key shows up in `by_kind` and is absent from `effective`; that difference is the tell.
 - **The SDK runtime flag has two layers.** `--sdk-runtime` is the global opt-in; `--work-runtime` and `--review-runtime` are the runtimes new coding sessions and new PR reviews get while it is on, `--job-runtime` the runtime of scheduled job runs whose job says `default` ([Scheduled jobs on the SDK](agent-runtime.md#scheduled-jobs)), and `--manager-runtime` the one new Managers get (crow#1634). Turning the flag off keeps the stored choices, but every role resolves to `terminal` until it is back on, and Crow moves SDK sessions and Managers back to a terminal at their next idle moment. Setting a runtime doesn't move a session that already exists: use `crow set-runtime`. A review resolves to `sdk` only when its review agent (`--review`) is Claude Code. The flag is separate from the Chat view (`crow ui set --chat-view`). Over RPC the params are `sdk_runtime_enabled` (a boolean) and `sdk_runtime_by_kind` (`{"work": "terminal"|"sdk", "review": "terminal"|"sdk", "job": "terminal"|"sdk", "manager": "terminal"|"sdk"}`); all four roles are accepted in this release. A role that isn't a session kind, or a value other than `true`/`false` or `terminal`/`sdk`, is rejected before anything is written.
 - **`--sdk-continue-after-restart` decides what happens to a turn a runner's exit cut short** ([#1625](https://github.com/corveil/crow/issues/1625)). A `crowd` restart or upgrade alone cuts nothing: the runner outlives `crowd`, which reattaches to it. When the runner itself is gone (it crashed, or the machine rebooted), Crow ends that turn as failed with `runner_exited`, expires its pending approvals, keeps its pending questions answerable by message, and resumes the conversation by its id. With this setting on (the default), Crow then sends the agent a prompt that starts "Continue where you left off." and asks it to check the outcome of any step that changes state before it repeats it. It does so only when no approval or question was open on the turn, the session isn't completed, archived or paused, and fewer than 3 continuations have chained within 5 minutes. Otherwise, or with the setting off, the session posts "Stopped when the runner exited. Send a message to continue." Over RPC the param is `sdk_continue_after_restart` (a boolean).
+- **`--sdk-prompt-suggestions` decides whether an SDK session suggests your next message** ([#1734](https://github.com/corveil/crow/issues/1734)). On (the default), the runner asks Claude Code for a suggestion after each reply, and the SDK view shows it grayed out in the message box (Tab or Option+click uses it). Each suggestion is a small extra model call. A runner reads the setting when it starts, so a change applies to runners started after it; the view hides suggestions at once. Settings → General's **Suggest your next message** writes the same field. Over RPC the param is `sdk_prompt_suggestions` (a boolean).
 - Not to be confused with the older web-facing `list-agents` RPC, whose per-agent `default` flag means the *registry* default (whichever agent registered first). `default_agent_kind` here is the *configured* default; a `known` row deliberately carries no `default` field.
 
 ### `crow agents runtime-status`

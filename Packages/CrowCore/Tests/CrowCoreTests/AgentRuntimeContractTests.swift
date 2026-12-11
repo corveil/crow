@@ -37,6 +37,8 @@ import Testing
         // Background shells, Monitors and subagents as tasks, and the turn a
         // task's end wakes (crow#1695).
         "background-tasks",
+        // Claude Code's suggested next message after each turn (crow#1734).
+        "prompt-suggestion",
     ]
 
     static var fixtureDirectory: URL {
@@ -138,6 +140,9 @@ import Testing
                 #expect(task.itemID.map { $0.hasPrefix("item:claude:") } ?? true)
                 // A final snapshot says when the task ended; a live one doesn't.
                 #expect(task.status.isLive == (task.endedAt == nil))
+            case .suggestionUpdated(let suggestion):
+                #expect(!suggestion.text.isEmpty && suggestion.text.count <= AgentRuntimeSuggestion.maxTextLength)
+                #expect(suggestion.turnID.map { $0.hasPrefix("turn:claude:") } ?? true)
             default:
                 break
             }

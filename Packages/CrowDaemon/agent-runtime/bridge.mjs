@@ -155,6 +155,9 @@ export function sidecarOptions({
     systemPrompt: { type: 'preset', preset: 'claude_code' },
     settingSources: ['user', 'project', 'local'],
     permissionMode,
+    // A suggested next message after each turn (crow#1734). The stdio
+    // session has no setting for it; the runner's is `runnerQueryOptions`.
+    promptSuggestions: true,
   };
   if (disableSettingsHooks) options.settings = { disableAllHooks: true };
   if (claude) options.pathToClaudeCodeExecutable = claude;

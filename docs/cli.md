@@ -357,7 +357,7 @@ crow agents list
 
 `config_readable` is false when config.json exists but could not be decoded — the values shown are then defaults, not your settings.
 
-`sdk_runtime` is the SDK runtime flag: `enabled`, the stored `by_kind`, and `effective`, the runtime (`terminal` or `sdk`) a new session of each role would get. Every role is `terminal` while the flag is off. `continue_after_restart` says whether Crow asks an SDK session's agent to continue a turn its runner's exit cut short, once it resumes the conversation (on unless you turned it off).
+`sdk_runtime` is the SDK runtime flag: `enabled`, the stored `by_kind`, and `effective`, the runtime (`terminal` or `sdk`) a new session of each role would get. Every role is `terminal` while the flag is off. `continue_after_restart` says whether Crow asks an SDK session's agent to continue a turn its runner's exit cut short, once it resumes the conversation (on unless you turned it off). `prompt_suggestions` says whether an SDK session suggests your next message after each reply (on unless you turned it off).
 
 ---
 
@@ -384,12 +384,12 @@ crowd checks at startup and when config.json changes, and answers from that cach
 Change the default agent, a per-role override, or the SDK runtime flag.
 
 ```
-crow agents set [--default <default>] [--work <work>] [--review <review>] [--job <job>] [--manager <manager>] [--clear <clear> ...] [--sdk-runtime <sdk-runtime>] [--work-runtime <work-runtime>] [--review-runtime <review-runtime>] [--job-runtime <job-runtime>] [--manager-runtime <manager-runtime>] [--sdk-continue-after-restart <sdk-continue-after-restart>]
+crow agents set [--default <default>] [--work <work>] [--review <review>] [--job <job>] [--manager <manager>] [--clear <clear> ...] [--sdk-runtime <sdk-runtime>] [--work-runtime <work-runtime>] [--review-runtime <review-runtime>] [--job-runtime <job-runtime>] [--manager-runtime <manager-runtime>] [--sdk-continue-after-restart <sdk-continue-after-restart>] [--sdk-prompt-suggestions <sdk-prompt-suggestions>]
 ```
 
 Only the flags you pass change; at least one is required.
 
---sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on, --review-runtime terminal|sdk the runtime new PR reviews get (a review on the SDK loads none of the pull request's own .claude/ config), --job-runtime terminal|sdk the runtime of scheduled job runs whose job doesn't pick one (`crow job edit --runtime`), and --manager-runtime terminal|sdk the one new Managers (the primary Manager, when it is first created, included) get. Coding sessions, reviews, scheduled jobs and Managers can run on the SDK in this release, with Claude Code only; a Manager on another agent stays in a terminal. --sdk-continue-after-restart true|false decides whether, after an SDK session's runner exits mid-turn and Crow resumes the conversation, Crow asks the agent to continue the cut turn (on by default; at most 3 times in 5 minutes). Off, the session waits for your next message.
+--sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on, --review-runtime terminal|sdk the runtime new PR reviews get (a review on the SDK loads none of the pull request's own .claude/ config), --job-runtime terminal|sdk the runtime of scheduled job runs whose job doesn't pick one (`crow job edit --runtime`), and --manager-runtime terminal|sdk the one new Managers (the primary Manager, when it is first created, included) get. Coding sessions, reviews, scheduled jobs and Managers can run on the SDK in this release, with Claude Code only; a Manager on another agent stays in a terminal. --sdk-continue-after-restart true|false decides whether, after an SDK session's runner exits mid-turn and Crow resumes the conversation, Crow asks the agent to continue the cut turn (on by default; at most 3 times in 5 minutes). Off, the session waits for your next message. --sdk-prompt-suggestions true|false decides whether an SDK session suggests your next message after each reply, shown grayed out in its message box (on by default; each suggestion is a small extra model call). It applies to runners started after the change.
 
 --clear <role> removes that role's override so the role falls back to the default; repeat the flag per role. Setting and clearing the same role in one call is rejected.
 
@@ -409,6 +409,7 @@ An agent kind that is not currently available is rejected and nothing is written
 | `--job-runtime` | `<job-runtime>` | no | Runtime for scheduled job runs while the SDK runtime flag is on (a job's --runtime overrides it). Values: `terminal`, `sdk`. |
 | `--manager-runtime` | `<manager-runtime>` | no | Runtime for new Managers while the SDK runtime flag is on. Values: `terminal`, `sdk`. |
 | `--sdk-continue-after-restart` | `<sdk-continue-after-restart>` | no | Continue an SDK session's turn after its runner exits mid-turn (true\|false) |
+| `--sdk-prompt-suggestions` | `<sdk-prompt-suggestions>` | no | Suggest your next message after each reply in an SDK session (true\|false) |
 
 ---
 

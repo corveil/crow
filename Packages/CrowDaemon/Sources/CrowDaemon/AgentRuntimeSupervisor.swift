@@ -78,6 +78,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// `AppConfig.managerAutoPermissionMode` (ADR 0004): a Manager's first
         /// start runs in `auto` while it is on, else `default` (crow#1634).
         var managerAutoPermissionMode: @Sendable () async -> Bool = { true }
+        /// `AppConfig.sdkRuntime.promptSuggestions` (#1734), read afresh per
+        /// start: whether the runner asks Claude Code for a suggested next
+        /// message after each turn.
+        var promptSuggestions: @Sendable () async -> Bool = { true }
         /// Whether an agent (not a shell) runs in the session's managed tmux panes.
         var terminalAgent: @Sendable (UUID) async -> TerminalAgent
         /// Hooks, gateway env and the launch gate in the worktree, as for a
@@ -858,6 +862,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         if let effort = session.agentEffort, AgentComposerOptions.effortLevels.contains(effort) {
             options["effort"] = .string(effort)
         }
+        // Suggested next messages (#1734), always sent so the runner never
+        // guesses. Read per start: a change applies to runners started after it.
+        options["prompt_suggestions"] = .bool(await sessions.promptSuggestions())
         let extra = await sessions.additionalDirectories(id)
         if !extra.isEmpty { options["additional_directories"] = .array(extra.map { .string($0) }) }
         // A review's settings sources and flag settings (#1635). They never

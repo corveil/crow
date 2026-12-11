@@ -59,7 +59,7 @@ Or in **Settings → General → Agent**: turn on **Run sessions on the Agent SD
 - With the opt-in off, every session runs in a terminal, whatever the per-kind runtimes say. See [Turn it all off](#turn-it-all-off).
 - A change applies within about two seconds. No restart.
 
-The keys are `sdkRuntime.enabled`, `sdkRuntime.byKind.work`, `sdkRuntime.byKind.review`, `sdkRuntime.byKind.job`, `sdkRuntime.byKind.manager` and `sdkRuntime.continueAfterRestart` in `{devRoot}/.claude/config.json` ([configuration](configuration.md#agent-selection)).
+The keys are `sdkRuntime.enabled`, `sdkRuntime.byKind.work`, `sdkRuntime.byKind.review`, `sdkRuntime.byKind.job`, `sdkRuntime.byKind.manager`, `sdkRuntime.continueAfterRestart` and `sdkRuntime.promptSuggestions` in `{devRoot}/.claude/config.json` ([configuration](configuration.md#agent-selection)).
 
 ## Sign-in
 
@@ -199,6 +199,7 @@ Opening an SDK session shows the SDK view instead of a terminal or the Chat view
 - **`/` menu.** Type `/` at the start of the message box to list the session's skills, slash commands and built-ins. ↑/↓ move, Enter or Tab picks, Esc closes, and on a phone a tap picks. Picking puts `/name ` in the box and nothing else; when you send, Claude Code expands it in the runner, as it does a `/name` you type yourself. The list is the one the Chat view shows ([where its entries come from](web-chat-view.md#-menu-claude-code)), read from the folder the agent runs in: a work session's worktree, a Manager's own folder (so the development root's `/crow-*` skills are there), and for a review only your own entries. Of the built-ins it lists the ones the SDK runs: `/compact` (the view shows "Compacting the conversation."), `/context` (the usage table, as a reply) and `/clear` (a new conversation; the messages above stay in the view).
 - **Context meter.** A ring and "used / max" for the context window, amber from 80 % and red from 90 %.
 - **Keeps the keyboard.** On a desktop, a click anywhere in the session (a message, the log's empty space, the status line, the Artifacts strip, the header) gives focus back to the message box, with the caret where it was, so a dictation tool that pastes into the focused field, such as Wispr Flow, still lands there. Focus stays where the click put it when the click lands in a text field, opens a menu, a dialog or the image viewer, ends with text selected (so you can copy from a reply), or lands in a question's panel, and a key that presses a button keeps focus on that button. After a click gives the box focus, ↑/↓, PageUp/PageDown, Home/End and Space (Shift+Space up) still scroll the log, as they did when the click left focus on the page, until you type, paste or click in the box. With focus elsewhere in the session, ⌘V or Ctrl+V pastes into the message box (files attach) and typing goes there too, except Space, which scrolls or presses the focused button, and a bare digit while a question is open, which still picks an option. Phones keep the keyboard down until you tap the box. The Chat view's composer works the same way.
+- **Suggested next message.** After a reply, Claude Code may suggest what you might send next (it skips some turns, such as the first, one after an API error, and plan mode). While the agent is idle and the message box is empty, the box shows it grayed out in place of "Message the agent…". **Tab**, **→** or **Option+click** (Alt+click on Windows and Linux) puts it in the box as text you can edit or send; on a phone, the **Use suggestion** chip above the box does. Typing anything else hides it, and Enter never sends a suggestion you haven't taken. A new turn, a sent message or `/clear` drops it; a reload keeps it, since `crowd` keeps the latest on the session's status row. It is on by default, and each suggestion is a small extra model call. To turn it off, clear **Suggest your next message** in Settings → General → Agent, or run `crow agents set --sdk-prompt-suggestions false`. The view hides suggestions at once; a runner reads the setting when it starts, so it stops asking for them once it next starts (#1734).
 
 ### Components
 
@@ -217,7 +218,7 @@ An SDK session's agent has one Crow tool of its own, `mcp__crow_session_view__sh
 
 ### On a phone
 
-Every part of the SDK view has a phone layout. Buttons and rows are at least 44 px tall, the message box uses a 16 px font so iOS doesn't zoom, and the composer clears the home indicator. The model, effort and mode pickers sit behind one options button in a bottom sheet, the context meter is the ring alone, a card's buttons wrap under their row's text, image thumbnails scroll sideways, and every state is spelled out in text, since a phone has no hover. Settings → Integrations' Claude Code card works at 360 px, so you can sign in from a phone.
+Every part of the SDK view has a phone layout. Buttons and rows are at least 44 px tall, the message box uses a 16 px font so iOS doesn't zoom, and the composer clears the home indicator. The model, effort and mode pickers sit behind one options button in a bottom sheet, the context meter is the ring alone, a card's buttons wrap under their row's text, image thumbnails scroll sideways, a suggested next message has a **Use suggestion** chip above the box, since a phone has no Tab key, and every state is spelled out in text, since a phone has no hover. Settings → Integrations' Claude Code card works at 360 px, so you can sign in from a phone.
 
 ## Drive it from the CLI
 
@@ -411,6 +412,18 @@ The checks a release review runs, in the [`/crow-release-review` test-step forma
   - needs: `human`
   - how: in an SDK work session, type `/` in the composer, narrow the list, pick one of your skills, add an argument and send; then type `/compact` and send
   - expect: a list of skills, commands and built-ins appears and narrows as you type; picking puts `/name ` in the box; the agent runs the skill rather than replying to the literal text; `/compact` shows "Compacting the conversation." then "Conversation compacted."
+- **The sidecar asks for suggestions**
+  - needs: `agent`
+  - how: `gh api "repos/corveil/crow/contents/Packages/CrowDaemon/agent-runtime/runner-core.mjs?ref=<tag>" -H "Accept: application/vnd.github.raw" | grep -n promptSuggestions`
+  - expect: `promptSuggestions` in `runnerQueryOptions`, on unless crowd's `start` sends `prompt_suggestions: false`
+- **A suggestion shows after a reply**
+  - needs: `human`
+  - how: in an SDK session, send a message and wait for the reply to finish, leaving the box empty
+  - expect: a gray suggested message in the box. Tab or Option+click turns it into real text, and typing hides it.
+- **The setting turns it off**
+  - needs: `human`
+  - how: clear **Suggest your next message** in Settings → General → Agent, then finish another turn in a session whose runner started after the change
+  - expect: no gray suggestion
 - **Stop works**
   - needs: `human`
   - how: during a long turn, click **Stop**

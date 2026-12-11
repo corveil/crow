@@ -263,6 +263,21 @@ public enum AgentsRPC {
         return on
     }
 
+    /// `sdk_prompt_suggestions` (#1734): whether an SDK session's runner asks
+    /// Claude Code for a suggested next message after each turn.
+    ///
+    /// - Returns: `nil` when the key is absent or null ("leave unchanged").
+    /// - Throws: `RPCError.invalidParams` when present but not a Bool.
+    public static func decodeSDKPromptSuggestions(
+        _ params: [String: JSONValue], _ key: String = "sdk_prompt_suggestions"
+    ) throws -> Bool? {
+        guard let value = params[key], value != .null else { return nil }
+        guard let on = value.boolValue else {
+            throw RPCError.invalidParams("\(key) must be a boolean (true or false)")
+        }
+        return on
+    }
+
     /// Decode the per-kind runtime map (`{"work": "sdk"}`).
     ///
     /// - Returns: empty when the key is absent or null ("leave unchanged").
@@ -307,11 +322,13 @@ public enum AgentsRPC {
         _ stored: inout SDKRuntimeSettings,
         enabled: Bool?,
         byKind: [SessionKind: AgentRuntime],
-        continueAfterRestart: Bool? = nil
+        continueAfterRestart: Bool? = nil,
+        promptSuggestions: Bool? = nil
     ) {
         if let enabled { stored.enabled = enabled }
         for (role, runtime) in byKind { stored.byKind[role.rawValue] = runtime }
         if let continueAfterRestart { stored.continueAfterRestart = continueAfterRestart }
+        if let promptSuggestions { stored.promptSuggestions = promptSuggestions }
     }
 
     // MARK: - Mutation
@@ -408,6 +425,7 @@ public enum AgentsRPC {
                 "by_kind": .object(runtimeByKind),
                 "effective": .object(runtimeEffective),
                 "continue_after_restart": .bool(config.sdkRuntime.continueAfterRestart),
+                "prompt_suggestions": .bool(config.sdkRuntime.promptSuggestions),
             ]),
         ])
     }

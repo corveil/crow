@@ -9,8 +9,9 @@ import Foundation
 /// itself runs. The two are switched independently.
 ///
 /// Read and written by `crow agents list` / `crow agents set --sdk-runtime
-/// --work-runtime --job-runtime --sdk-continue-after-restart`. Settings →
-/// General's Agent group edits all but the last.
+/// --work-runtime --job-runtime --sdk-continue-after-restart
+/// --sdk-prompt-suggestions`. Settings → General's Agent group edits all but
+/// `continueAfterRestart`.
 public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// The global opt-in. While false, ``runtime(for:)`` is `.terminal` for
     /// every kind.
@@ -23,6 +24,12 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// runner's exit cut short, once it resumes the conversation. On by
     /// default; off, the session waits for the operator's next message.
     public var continueAfterRestart: Bool
+    /// Whether an SDK session's runner asks Claude Code for a suggested next
+    /// message after each turn (crow#1734), shown as ghost text in the SDK
+    /// view's composer. On by default; each suggestion is a small extra model
+    /// call. Read when a runner starts, so a change applies to runners started
+    /// after it.
+    public var promptSuggestions: Bool
 
     /// Session kinds that may run on the SDK in this release. `agents-set`
     /// rejects the others, and ``runtime(for:)`` resolves them to `.terminal`
@@ -35,10 +42,14 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     public static let supportedKindsDescription = "work sessions, reviews, scheduled jobs and Managers"
 
 
-    public init(enabled: Bool = false, byKind: [String: AgentRuntime] = [:], continueAfterRestart: Bool = true) {
+    public init(
+        enabled: Bool = false, byKind: [String: AgentRuntime] = [:], continueAfterRestart: Bool = true,
+        promptSuggestions: Bool = true
+    ) {
         self.enabled = enabled
         self.byKind = byKind
         self.continueAfterRestart = continueAfterRestart
+        self.promptSuggestions = promptSuggestions
     }
 
     /// The runtime a new session of `kind` gets. `.terminal` while the flag is
@@ -92,7 +103,8 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// `enabled` reads as off. In `byKind`, an entry whose key isn't a session
     /// kind or whose value isn't a known runtime is dropped, which for a runtime
     /// means `.terminal` anyway. A wrong-typed `byKind` reads as empty. An
-    /// absent or wrong-typed `continueAfterRestart` reads as on, its default.
+    /// absent or wrong-typed `continueAfterRestart` or `promptSuggestions` reads
+    /// as on, its default.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
@@ -106,9 +118,10 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
         }
         self.byKind = byKind
         continueAfterRestart = (try? c.decodeIfPresent(Bool.self, forKey: .continueAfterRestart)) ?? true
+        promptSuggestions = (try? c.decodeIfPresent(Bool.self, forKey: .promptSuggestions)) ?? true
     }
 
-    enum CodingKeys: String, CodingKey { case enabled, byKind, continueAfterRestart }
+    enum CodingKeys: String, CodingKey { case enabled, byKind, continueAfterRestart, promptSuggestions }
 
     private struct AnyKey: CodingKey {
         let stringValue: String

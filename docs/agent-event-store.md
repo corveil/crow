@@ -30,7 +30,7 @@ The schema version is `PRAGMA user_version`. Migrations only move forward, and a
 | `agent_turns` | turn | Status, start and end, usage, cost and failure class. |
 | `agent_runtime_requests` | request | The latest snapshot, its kind, status and response capability. |
 | `agent_tasks` | task | The latest `task.updated` snapshot (crow#1695), its kind, status, launching item, start and end. Schema version 2 adds it. |
-| `agent_session_status` | session | The status row (`AgentSessionStatus`) and the reducer's counters. |
+| `agent_session_status` | session | The status row (`AgentSessionStatus`) and the reducer's counters. The row keeps the latest suggested next message (`suggestion.updated`, crow#1734) until a `turn.started` or `session.started` clears it, so a snapshot carries it to a reloaded view. |
 | `agent_streams` | session | The high-water `session_seq` and the pruned-through `session_seq`. |
 | `agent_runner_cursors` | runner | The newest event stored from that runner. It survives pruning. |
 

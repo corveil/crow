@@ -132,7 +132,9 @@
   // which only changes how a terminal session's transcript is shown. Saved with
   // the rest of the config through set-config; `crow agents set --sdk-runtime /
   // --work-runtime / --review-runtime / --job-runtime / --manager-runtime`
-  // writes the same fields.
+  // writes the same fields. Below the selects, the suggested next message
+  // (sdkRuntime.promptSuggestions, crow#1734; `--sdk-prompt-suggestions`), on
+  // unless it is false.
 
   // The rendered controls, so syncSdkRuntime can update them in place.
   let sdkToggle = null;
@@ -140,6 +142,7 @@
   let sdkReviewSelect = null;
   let sdkJobSelect = null;
   let sdkManagerSelect = null;
+  let sdkSuggestionsToggle = null;
 
   // A config block as Swift might send it, or as a hand edit left it, reduced to
   // the two values the controls show. Anything unexpected reads as off/terminal.
@@ -170,22 +173,29 @@
     const managerSelect = S.selectField('New Managers run in', rt.byKind, 'manager', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
     ], { help: 'Applies to new Managers (New Manager, Scratch, crow:auto) while the toggle above is on, with Claude Code only. Move an existing Manager with its header pill. CLI: crow agents set --manager-runtime terminal|sdk.' });
+    // The suggested next message (crow#1734). On unless stored as false, so
+    // toggleField's own `!!value` is corrected below.
+    const suggestions = S.toggleField('Suggest your next message', rt, 'promptSuggestions',
+      'After each reply in an SDK session, Claude suggests what you might send next, grayed out in the message box. Tab or Option+click uses it. Each suggestion is a small extra model call. CLI: crow agents set --sdk-prompt-suggestions true|false.');
     sdkToggle = toggle.querySelector('input');
     sdkWorkSelect = select.querySelector('select');
     sdkReviewSelect = reviewSelect.querySelector('select');
     sdkJobSelect = jobSelect.querySelector('select');
     sdkManagerSelect = managerSelect.querySelector('select');
+    sdkSuggestionsToggle = suggestions.querySelector('input');
     sdkToggle.classList.add('st-sdk-runtime-toggle');
     sdkWorkSelect.classList.add('st-sdk-runtime-work');
     sdkReviewSelect.classList.add('st-sdk-runtime-review');
     sdkJobSelect.classList.add('st-sdk-runtime-job');
     sdkManagerSelect.classList.add('st-sdk-runtime-manager');
+    sdkSuggestionsToggle.classList.add('st-sdk-prompt-suggestions');
+    sdkSuggestionsToggle.checked = rt.promptSuggestions !== false;
     // An absent byKind entry means Terminal; show it as such.
     sdkWorkSelect.value = rt.byKind.work === 'sdk' ? 'sdk' : 'terminal';
     sdkReviewSelect.value = rt.byKind.review === 'sdk' ? 'sdk' : 'terminal';
     sdkJobSelect.value = rt.byKind.job === 'sdk' ? 'sdk' : 'terminal';
     sdkManagerSelect.value = rt.byKind.manager === 'sdk' ? 'sdk' : 'terminal';
-    const sels = [sdkWorkSelect, sdkReviewSelect, sdkJobSelect, sdkManagerSelect];
+    const sels = [sdkWorkSelect, sdkReviewSelect, sdkJobSelect, sdkManagerSelect, sdkSuggestionsToggle];
     for (const sel of sels) sel.disabled = !rt.enabled;
     const onToggle = sdkToggle.onchange;
     sdkToggle.onchange = () => { onToggle(); for (const sel of sels) sel.disabled = !rt.enabled; };
@@ -194,6 +204,7 @@
     body.appendChild(reviewSelect);
     body.appendChild(jobSelect);
     body.appendChild(managerSelect);
+    body.appendChild(suggestions);
   }
 
   // Called by loadUIConfig (rpc.js) on every config load, including the
@@ -215,6 +226,10 @@
     const cont = block && typeof block === 'object' ? block.continueAfterRestart : undefined;
     if (typeof cont === 'boolean') rt.continueAfterRestart = cont;
     else delete rt.continueAfterRestart;
+    // Likewise `--sdk-prompt-suggestions` (#1734), which has a control.
+    const sugg = block && typeof block === 'object' ? block.promptSuggestions : undefined;
+    if (typeof sugg === 'boolean') rt.promptSuggestions = sugg;
+    else delete rt.promptSuggestions;
     if (sdkToggle && sdkToggle.isConnected) sdkToggle.checked = rt.enabled;
     if (sdkWorkSelect && sdkWorkSelect.isConnected) {
       sdkWorkSelect.value = rt.byKind.work === 'sdk' ? 'sdk' : 'terminal';
@@ -231,6 +246,10 @@
     if (sdkManagerSelect && sdkManagerSelect.isConnected) {
       sdkManagerSelect.value = rt.byKind.manager === 'sdk' ? 'sdk' : 'terminal';
       sdkManagerSelect.disabled = !rt.enabled;
+    }
+    if (sdkSuggestionsToggle && sdkSuggestionsToggle.isConnected) {
+      sdkSuggestionsToggle.checked = rt.promptSuggestions !== false;
+      sdkSuggestionsToggle.disabled = !rt.enabled;
     }
   };
 

@@ -330,6 +330,35 @@ import CrowPersistence
         #expect(onDisk.sdkRuntime == SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk, "manager": .sdk]))
     }
 
+    /// `sdk_prompt_suggestions` (#1734) is something to set on its own, leaves
+    /// the rest of the block alone, is echoed as `prompt_suggestions`, and a
+    /// non-Bool is refused before anything is written.
+    @Test @MainActor func setPromptSuggestionsPersistsAlone() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        var seed = AppConfig()
+        seed.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk], continueAfterRestart: false)
+        try ConfigStore.saveConfig(seed, devRoot: devRoot)
+
+        let off = await call("agents-set", ["sdk_prompt_suggestions": .bool(false)], devRoot: devRoot)
+        #expect(off.error == nil)
+        #expect(agents(off)?["sdk_runtime"]?.objectValue?["prompt_suggestions"] == .bool(false))
+        var onDisk = try #require(ConfigStore.loadConfig(devRoot: devRoot))
+        #expect(onDisk.sdkRuntime == SDKRuntimeSettings(
+            enabled: true, byKind: ["work": .sdk], continueAfterRestart: false, promptSuggestions: false))
+
+        let before = try Data(contentsOf: URL(fileURLWithPath: configPath(devRoot)))
+        let bad = await call("agents-set", ["sdk_prompt_suggestions": .string("true")], devRoot: devRoot)
+        #expect(bad.error?.code == RPCErrorCode.invalidParams)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: configPath(devRoot))) == before)
+
+        _ = await call("agents-set", ["sdk_prompt_suggestions": .bool(true)], devRoot: devRoot)
+        onDisk = try #require(ConfigStore.loadConfig(devRoot: devRoot))
+        #expect(onDisk.sdkRuntime.promptSuggestions == true)
+        let got = agents(await call("agents-get", devRoot: devRoot))?["sdk_runtime"]?.objectValue
+        #expect(got?["prompt_suggestions"] == .bool(true))
+    }
+
     /// A bad SDK runtime param is rejected before `mutateConfig`, so config.json
     /// keeps its bytes and its mtime (no spurious "Config reloaded" push).
     @Test @MainActor func sdkRuntimeRejectionsLeaveConfigUntouched() async throws {

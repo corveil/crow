@@ -113,6 +113,11 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
     public var lastErrorResetAt: String?
     /// ISO-8601 in UTC, when the latest turn ended.
     public var latestTurnCompletedAt: String?
+    /// The harness's latest guess at the operator's next message
+    /// (`suggestion.updated`, crow#1734), until the next `turn.started` or
+    /// `session.started` clears it. The SDK view shows it grayed out in an
+    /// empty composer, so a reload still has it.
+    public var promptSuggestion: AgentRuntimeSuggestion?
     /// ISO-8601 in UTC, when the operator last opened the session. A turn
     /// that completed after it is an unseen completion.
     ///
@@ -130,7 +135,7 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
         backgroundTasks: [AgentBackgroundTaskSummary] = [],
         lastErrorClass: AgentFailureClass? = nil, lastError: String? = nil,
         lastErrorResetAt: String? = nil, latestTurnCompletedAt: String? = nil,
-        lastVisitedAt: String? = nil
+        promptSuggestion: AgentRuntimeSuggestion? = nil, lastVisitedAt: String? = nil
     ) {
         self.sessionID = sessionID
         self.runStatus = runStatus
@@ -144,6 +149,7 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
         self.lastError = lastError
         self.lastErrorResetAt = lastErrorResetAt
         self.latestTurnCompletedAt = latestTurnCompletedAt
+        self.promptSuggestion = promptSuggestion
         self.lastVisitedAt = lastVisitedAt
     }
 
@@ -166,6 +172,7 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
         case lastError = "last_error"
         case lastErrorResetAt = "last_error_reset_at"
         case latestTurnCompletedAt = "latest_turn_completed_at"
+        case promptSuggestion = "prompt_suggestion"
         case lastVisitedAt = "last_visited_at"
     }
 
@@ -185,6 +192,7 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         lastErrorResetAt = try c.decodeIfPresent(String.self, forKey: .lastErrorResetAt)
         latestTurnCompletedAt = try c.decodeIfPresent(String.self, forKey: .latestTurnCompletedAt)
+        promptSuggestion = try c.decodeIfPresent(AgentRuntimeSuggestion.self, forKey: .promptSuggestion)
         lastVisitedAt = try c.decodeIfPresent(String.self, forKey: .lastVisitedAt)
     }
 
@@ -202,6 +210,7 @@ public struct AgentSessionStatus: Sendable, Equatable, Codable {
         try c.encodeIfPresent(lastError, forKey: .lastError)
         try c.encodeIfPresent(lastErrorResetAt, forKey: .lastErrorResetAt)
         try c.encodeIfPresent(latestTurnCompletedAt, forKey: .latestTurnCompletedAt)
+        try c.encodeIfPresent(promptSuggestion, forKey: .promptSuggestion)
         try c.encodeIfPresent(lastVisitedAt, forKey: .lastVisitedAt)
     }
 }

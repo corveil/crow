@@ -556,6 +556,21 @@ rules (44 px Stop and Force stop, the pickers' bottom sheet, the ring-only
 meter, 16 px text, 44 px `/` menu rows) are checked in the stylesheet, and
 `agent-composer.js` and `agent-slash.js` call none of `chat.js`'s functions.
 
+## `agent-suggestion.test.js` — the suggested next message (crow#1734)
+
+Drives the real `agent-suggestion.js` with `agent-view.js`,
+`agent-composer.js` and `agent-requests.js`, a fake `subscribeAgentEvents`
+and a stubbed rpc. Coverage: after a turn, `suggestion.updated` shows grayed
+out in the empty box in place of the placeholder, with a hover hint, and Enter
+in the empty box sends nothing. Tab, → and Option+click put it in the box as
+real text (Shift+Tab and a plain click don't), and Enter then sends it as typed
+text and clears it. Typing anything else hides it, and emptying the box again
+doesn't bring it back. A new turn and a `session.started` clear it; a running
+turn or a request waiting on the operator hides it. A snapshot's status row
+(`prompt_suggestion`) brings it back after a reload. Turning
+`uiConfig.sdkPromptSuggestions` off hides it at once. On a touch screen a "Use
+suggestion" chip above the composer puts it in the box and nothing is sent.
+
 ## `agent-components.test.js` — components in the SDK session view (crow#1638)
 
 Drives the real `agent-components.js` with `agent-timeline.js`,

@@ -66,6 +66,10 @@
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "task.updated" } } },
           "then": { "properties": { "payload": { "$ref": "#/$defs/task" } } }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "suggestion.updated" } } },
+          "then": { "properties": { "payload": { "$ref": "#/$defs/suggestion" } } }
         }
       ]
     },
@@ -109,7 +113,8 @@
         "request.resolved",
         "usage.updated",
         "notice",
-        "task.updated"
+        "task.updated",
+        "suggestion.updated"
       ]
     },
     "harness": { "type": "string", "enum": ["claude"] },
@@ -615,6 +620,16 @@
         "data": { "description": "Structured detail, any JSON, for readers that know the code." }
       }
     },
+    "suggestion": {
+      "description": "suggestion.updated (crow#1734): the harness's guess at the operator's next message, made after a turn. It holds until the next turn.started or session.started. A reader never sends it without the operator accepting it.",
+      "type": "object",
+      "required": ["text"],
+      "additionalProperties": false,
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "turn_id": { "description": "The turn the suggestion follows.", "$ref": "#/$defs/turn_id" }
+      }
+    },
 
     "task": {
       "description": "task.updated: the whole current state of one task (a background command, Monitor, subagent or workflow), sent each time it changes. The latest snapshot for a task_id replaces every earlier one. description is never a full command line.",
@@ -790,6 +805,10 @@
         "last_error": { "type": "string" },
         "last_error_reset_at": { "$ref": "#/$defs/timestamp" },
         "latest_turn_completed_at": { "$ref": "#/$defs/timestamp" },
+        "prompt_suggestion": {
+          "description": "The latest suggestion.updated, until a turn.started or session.started clears it (crow#1734).",
+          "$ref": "#/$defs/suggestion"
+        },
         "last_visited_at": { "$ref": "#/$defs/timestamp" }
       }
     },

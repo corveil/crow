@@ -55,6 +55,8 @@ export const WAKE_WINDOW_MS = 60 * 1000;
 export const MAX_ENDED_TASKS = 256;
 /** Most bytes of a task's `summary`. */
 export const MAX_TASK_SUMMARY_BYTES = 4096;
+/** Most characters of a suggested next message (`AgentRuntimeSuggestion.maxTextLength`). */
+export const MAX_SUGGESTION_CHARS = 4096;
 
 /**
  * `AgentRuntimeCapabilities.claude`: every flag on except plan mode and
@@ -653,7 +655,7 @@ function hasEchoFields(msg) {
 
 const FINAL_ITEM = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
 const ORDERED_EVENTS = new Set(['turn.started', 'turn.completed', 'item.upserted', 'item.delta',
-  'request.opened', 'request.resolved', 'task.updated']);
+  'request.opened', 'request.resolved', 'task.updated', 'suggestion.updated']);
 
 const realClock = {
   now: () => Date.now(),
@@ -710,6 +712,8 @@ export function createRuntimeTranslator(deps) {
   let reportedModel = null;
 
   let turn = null; // the open turn
+  // The turn closed last: a suggestion Claude Code makes after it follows it.
+  let lastClosedTurnId = null;
   // The turn the stall watchdog failed before Claude Code reported its
   // result. Claude Code is still in it until that result comes: its late
   // frames and its result open and close nothing, and a new message waits.
@@ -1079,6 +1083,7 @@ export function createRuntimeTranslator(deps) {
       if (cost > 0) payload.cost_usd = Math.round(cost * 1e6) / 1e6;
     }
     turn = null;
+    lastClosedTurnId = t.id;
     disarmStall();
     emitEvent('turn.completed', payload);
     // Keep what a later frame may still update; forget the rest.
@@ -2067,6 +2072,25 @@ export function createRuntimeTranslator(deps) {
     closeTurn(outcome.status, outcome.failure);
   }
 
+  // --- suggested next message (crow#1734) ---
+
+  /**
+   * Claude Code's guess at the operator's next message, sent after a turn's
+   * result when the query asks for `promptSuggestions`. It is for the message
+   * that opens the next turn, so one that comes once a turn is open (a queued
+   * message went first) is already stale and goes nowhere. Readers clear it
+   * themselves at the next `turn.started` or `session.started`.
+   */
+  function promptSuggestion(msg) {
+    const text = typeof msg.suggestion === 'string' ? msg.suggestion.trim() : '';
+    if (!text || turn || stalledTurn) return;
+    // By code point, so a cut never splits a surrogate pair.
+    const chars = Array.from(text);
+    const payload = { text: chars.length > MAX_SUGGESTION_CHARS ? chars.slice(0, MAX_SUGGESTION_CHARS).join('').trimEnd() : text };
+    if (lastClosedTurnId) payload.turn_id = lastClosedTurnId;
+    emitEvent('suggestion.updated', payload);
+  }
+
   // --- the one switch ---
 
   /** A main-thread frame Claude Code sent for the turn the watchdog failed: it opens no turn. */
@@ -2123,6 +2147,7 @@ export function createRuntimeTranslator(deps) {
       case 'auth_status':
         if (msg.error) notice('error', 'auth', `Claude sign-in failed: ${msg.error}`);
         return;
+      case 'prompt_suggestion': promptSuggestion(msg); return;
       default:
         return;
     }

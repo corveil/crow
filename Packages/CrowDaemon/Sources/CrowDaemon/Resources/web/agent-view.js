@@ -49,6 +49,10 @@
 //     Each open request's call and the calls above it come beside the page
 //     (`request_items`), so an approval a subagent asks for shows its command
 //     and its subagent before that subagent's thread is loaded.
+//   - Suggested next message (crow#1734): `suggestion.updated`, and the
+//     snapshot's status row, set `view.suggestion`; a new turn, a
+//     `session.started` or a send clears it. agent-suggestion.js shows it in
+//     the empty composer and puts it in the box when taken.
 
 function sessionUsesAgentView(s) {
   return !!s && s.agent_runtime === 'sdk';
@@ -146,6 +150,9 @@ function newAgentViewState(sessionId) {
     // The thread switches this view pushed, newest last ({ from, to } hashes),
     // so its Back can step back through history instead of adding to it.
     trail: [],
+    // The suggested next message ({ text, turn_id }), until a turn starts
+    // (crow#1734, agent-suggestion.js).
+    suggestion: null,
   };
 }
 
@@ -444,6 +451,9 @@ function agentOnSnapshot(view, snapshot) {
     const req = r && r.request ? r.request : r;
     if (req && req.request_id) view.requests.set(req.request_id, req);
   }
+  // crowd keeps the latest suggestion on the status row (crow#1734).
+  view.suggestion = typeof agentSuggestionOf === 'function'
+    ? agentSuggestionOf(snap.status && snap.status.prompt_suggestion) : null;
   // A running item held from before is the stream's to update again.
   for (const item of view.items.values()) agentSeedStream(view, item);
   if (typeof agentPagesOnSnapshot === 'function') agentPagesOnSnapshot(view, snap, keeps);
@@ -470,7 +480,10 @@ function agentOnEvent(view, event, stream) {
     case 'session.started':
       // Paths in tool rows read relative to it (agent-tools.js).
       if (typeof p.cwd === 'string' && p.cwd) view.cwd = p.cwd;
-      return;
+      // A runner starting the conversation again, or a new one (`/clear`).
+      if (!view.suggestion) return;
+      view.suggestion = null;
+      break;
     case 'turn.started':
       // An earlier turn read back from the transcript (crow#1686) starts
       // already over: it folds like any finished turn and never reads working.
@@ -481,6 +494,8 @@ function agentOnEvent(view, event, stream) {
         started_at: event.at || null, ended_at: null, imported: p.imported === true,
         cause: p.cause || null,
       });
+      // The suggestion was for the message that opened it.
+      if (p.imported !== true) view.suggestion = null;
       break;
     case 'turn.completed': {
       // The harness's result names the cause for sure, and replaces the one
@@ -495,6 +510,9 @@ function agentOnEvent(view, event, stream) {
     }
     case 'task.updated':
       agentSetTask(view, p, event.session_seq);
+      break;
+    case 'suggestion.updated':
+      view.suggestion = typeof agentSuggestionOf === 'function' ? agentSuggestionOf(p) : null;
       break;
     case 'request.opened':
       if (p.request_id) view.requests.set(p.request_id, p);
@@ -1017,6 +1035,7 @@ function ensureAgentDom() {
   form.onsubmit = (e) => { e.preventDefault(); sendAgentMessage(); };
   root.appendChild(form);
   if (typeof agentComposerMount === 'function') agentComposerMount(root, form, input, send);
+  if (typeof agentSuggestionMount === 'function') agentSuggestionMount(root, form, input);
   return root;
 }
 
@@ -1076,6 +1095,7 @@ async function sendAgentMessage(opts) {
     view.stuck = true;
     scheduleAgentRender();
     if (typeof agentComposerSent === 'function') agentComposerSent(view, Object.assign({ text }, extra), result);
+    if (typeof agentSuggestionSent === 'function') agentSuggestionSent(view);
   }
   if (agentView === view) renderAgentSendState();
   return ok;

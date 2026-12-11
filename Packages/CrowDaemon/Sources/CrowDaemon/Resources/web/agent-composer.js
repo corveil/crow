@@ -215,6 +215,8 @@ function agentComposerRender() {
   agentComposerRenderMeter(state, s);
   agentComposerArmPhaseTimer(state, stop, phase);
   if (typeof agentSlashSync === 'function') agentSlashSync();
+  // Last: it may replace the placeholder agent-requests.js just set (crow#1734).
+  if (typeof agentSuggestionRender === 'function') agentSuggestionRender();
   if (typeof agentTickNow === 'function') agentTickNow();
 }
 
