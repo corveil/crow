@@ -1074,8 +1074,14 @@ def sha_in($fulls): lc as $p | any($fulls[]; startswith($p));
         head_moved: ($h == null or (($s.head | lc | startswith($h)) | not)),
         since: $s.since, since_sha: $s.since_sha, studied_since: ($t.since_sha // null),
         pinned: ($t.since | nonempty_str),
+        # A page built before #1710 has no since_sha. A pinned range cannot move
+        # unseen (since must match the page), and a from that is not a v* tag
+        # cannot be compared with the tag scope found: neither reads as a
+        # release, so what left the range is gone, for the operator to decide.
         released: (if ($t.since_sha | nonempty_str) then ($s.since_sha | lc) != ($t.since_sha | lc)
-                   else ($s.since != $t.from and ($out | length) > 0) end),
+                   elif ($t.since | nonempty_str) then false
+                   else (($t.from | type) == "string" and ($t.from | test("^v[0-9]"))
+                         and $s.since != $t.from and ($out | length) > 0) end),
         out: $out,
         new_prs: [ $s.prs[] | select(flagged | not) | select($covered["\($r)#\(.pr)"] == null)
                    | {key: "\($r)#\(.pr)", pr, title, url, merged_at, author} ],
@@ -1083,20 +1089,26 @@ def sha_in($fulls): lc as $p | any($fulls[]; startswith($p));
                    | select(.via_pr == null or $covered["\($r)#\(.via_pr)"] == null)
                    | select(.sha | sha_known($item_shas) | not)
                    | {sha, subject, date, pr_hint, via_pr} ],
-        merged: [ $its[] | select(.not_merged == true and ._key != null and $s.prs_set[._key] == true) | .id ] }
+        merged: [ $its[] | select(.not_merged == true and ._key != null and $s.prs_set[._key] == true) | .id ],
+        # An open PR on the page that is neither open nor in the range: closed
+        # unmerged, or (on a repo that released) merged before the release.
+        left_open: [ $its[] | select(._home == $r and .not_merged == true and ._key != null)
+                     | select($s.prs_set[._key] != true and $s.open_set[._key] != true) | .id ] }
     | . + { shipped: (if .released then .out else [] end),
             from: (if .released then .since else $t.from end),
             to: (if .released then ((.since | next_version) // "next") else $t.to end),
             to_guessed: .released } ] as $repos
-| [ $its[] | select(.not_merged == true and ._key != null) | ($scope_of[._home] // null) as $s | select($s != null)
-    | select($s.prs_set[._key] != true and $s.open_set[._key] != true) | .id ] as $closed
+| [ $repos[] | select(.released | not) | .left_open[] ] as $closed
 | ([ $repos[] | select(.released) | .id ] | set_of) as $released_tabs
-| [ $its[] | select($released_tabs[.repo] == true)
-    | select(if ._home == null then true else ($scope_of[._home] // null) == null end) | .id ] as $unknown
+| ([ $its[] | select($released_tabs[.repo] == true)
+     | select(if ._home == null then true else ($scope_of[._home] // null) == null end) | .id ]
+   + [ $repos[] | select(.released) | .left_open[] ]) as $unknown
 | def repo_line:
     ([ (if .released then "\(.since) shipped" + (if (.shipped | length) > 0 then " (\(plural(.shipped | length; "change")) retired)" else "" end) else empty end),
        (((.new_prs | length) + (.new_direct_commits | length)) as $n | if $n > 0 then plural($n; "new change") else empty end),
-       (if (.merged | length) > 0 then plural(.merged | length; "open PR") + " merged" else empty end) ]) as $parts
+       (if (.merged | length) > 0 then plural(.merged | length; "open PR") + " merged" else empty end),
+       (if .released and (.left_open | length) > 0
+        then plural(.left_open | length; "open PR") + " closed or merged before the release" else empty end) ]) as $parts
     | "\(.name): " + (if ($parts | length) > 0 then $parts | join(", ") else "main moved, nothing new to study" end);
   [ $repos[] | select(.head_moved or .released) ] as $moved
 | { status: (if ($moved | length) > 0 then "moved" else "unchanged" end),

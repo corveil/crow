@@ -237,7 +237,7 @@ Write `D/page.json`: the page without its items. Across all repos:
 | `title` | yes | The page name, 2–6 words: `Acme Release Review`. It becomes the `<title>`. |
 | `heading` | | The longer heading: "Acme release review: api v2.4.0 and infra v0.9.0". |
 | `generated` | | `YYYY-MM-DD`. |
-| `repos` | yes | One per repo: `{id, name, repo, from, to, head, since, count_label, how, live}`. `repo` is `owner/name` and `head` is scope's full `head`, the commit the study covered: the daily check needs both. `since` is the `--since` you passed to scope, if any. `how` is the release mechanics from **Phase 2**, one paragraph per string; `live` is the read-only command that shows what is deployed. `R advance` adds `since_sha` and keeps `head` current, and after a release sets `to_guessed` (the page marks `to` as a guess). |
+| `repos` | yes | One per repo: `{id, name, repo, from, to, head, since, since_sha, count_label, how, live}`. `repo` is `owner/name`, `head` is scope's full `head` (the commit the study covered), and `since_sha` is scope's `since_sha` (where the range starts): the daily check needs all three, and tells a release by `since_sha`. `since` is the `--since` you passed to scope, if any. `how` is the release mechanics from **Phase 2**, one paragraph per string; `live` is the read-only command that shows what is deployed. `R advance` keeps `head` and `since_sha` current, and after a release sets `to_guessed` (the page marks `to` as a guess). |
 | `verdict` | yes | `{level, headline, paragraphs}`: `high`/`medium`/`low`, one line on what to ship and what to hold, then the reasoning. |
 | `blockers` | | `[{title, why, action, url, soft}]`. A hard blocker stops a tag; `soft: true` is a "do first". |
 | `top_risks`, `user_visible` | | The biggest risks, and what users will notice. |
@@ -251,7 +251,6 @@ Write `D/page.json`: the page without its items. Across all repos:
 | `method` | | How the review was made, one string per step. |
 
 The daily check writes four more, through `R advance`; don't write them by hand: `checked_at` and `check_note` (the page's "as of" line), `studied_at` (when the items last changed from a study; changes added then show as **new**), and `retired` (which `R retire` also writes). `R ids` keeps `runbook_seq`.
-
 
 Then put the page and the items together:
 
@@ -398,11 +397,11 @@ One dossier, one URL, every day. Run it by hand, or on a schedule (**Scheduling 
    | Key | What |
    |---|---|
    | `status` | `unchanged` (no repo's `main` moved and none released) or `moved`. |
-   | `repos` | Per repo: `head_moved`, `released` (its range now starts at a new release), `pinned` (its range starts at a `since`: `released` only after someone moves it, **Phase 8**), `new_prs`, `new_direct_commits`, `merged` (items whose open PR merged) and `shipped`. A release also has the new `from`, and a `to` that is a guess (`to_guessed`). |
+   | `repos` | Per repo: `head_moved`, `released` (its range now starts at a new release), `pinned` (its range starts at a `since`: `released` only after someone moves it, **Phase 8**), `new_prs`, `new_direct_commits`, `merged` (items whose open PR merged), `left_open` (items whose open PR is neither open nor in the range) and `shipped`. A release also has the new `from`, and a `to` that is a guess (`to_guessed`). |
    | `to_study` | The new PRs and direct commits, and their `count`: only these get studied. A PR is new when no item has it and the page hadn't studied it. |
    | `shipped` | Items whose PR left the range when their repo released. `advance` retires them. |
-   | `gone` | Items whose PR left the range without a release (a PR closed unmerged, a force-push). `advance` leaves them: decide with the operator. |
-   | `unknown` | Items on a released tab that can't be matched to a commit (no PR, no `sha`). Decide whether they shipped: `R retire` the ones that did. |
+   | `gone` | Items whose PR left the range without a release (a force-push), or whose open PR closed unmerged. `advance` leaves them: decide with the operator. |
+   | `unknown` | Items on a released tab whose shipping the range can't show: no PR and no `sha`, or an open PR that closed or merged before the release. Check each (for a PR: `gh pr view {N} -R {owner/name} --json state,mergedAt`), and `R retire` the ones that shipped. |
    | `check_note` | One line on what moved: the page's "as of" line. |
 
 4. **`unchanged`:** stamp, build, republish, stop.
@@ -433,7 +432,7 @@ One dossier, one URL, every day. Run it by hand, or on a schedule (**Scheduling 
    5. Act on `to_act` (**Phase 6**). Then `R ids --items D/items.json`, build, publish to the same URL, and push the state.
    6. Report the `check_note`, the new changes with their risk, what was retired, and anything in `gone` or `unknown`.
 
-`advance` is the only writer of `checked_at`, `check_note`, `studied_at` and each repo's `head` and `since_sha`, and `advance` and `retire` the only writers of `retired`. Never set them by hand: a wrong `head` makes the next check skip commits or study them twice.
+`advance` is the only writer of `checked_at`, `check_note` and `studied_at`, and, after the first build copies them from scope, of each repo's `head` and `since_sha`. `advance` and `retire` are the only writers of `retired`. Never set them by hand: a wrong `head` makes the next check skip commits or study them twice.
 
 ## Write discipline
 
@@ -531,8 +530,7 @@ A shared job's run (#1709) has `$CROW_JOB_STATE_DIR` set. Crow restores that dir
   ```
 
   `push` replaces the `--state-dir` folder whole, so it takes only `{job state}/release-review/{slug}`, under `$CROW_JOB_STATE_DIR` in a shared job's run: never the job state itself, where other skills keep theirs.
-- **A page this account can't use stops the run.**
- `artifact-url` may name a page another operator's run published. If `Artifact` `read` of it, its `ArtifactData`, or the publish to it is refused (not found, no access, owner-only), stop. Don't publish without `url`: that makes a second page, and the next push would save it for both operators. Push as usual, then tell the operator the URL, and that its owner has to share it with this account, with edit rights. The next run tries again.
+- **A page this account can't use stops the run.** `artifact-url` may name a page another operator's run published. If `Artifact` `read` of it, its `ArtifactData`, or the publish to it is refused (not found, no access, owner-only), stop. Don't publish without `url`: that makes a second page, and the next push would save it for both operators. Push as usual, then tell the operator the URL, and that its owner has to share it with this account, with edit rights. The next run tries again.
 - **The run ends at the save.** Crow saves the directory once, when the run's turn ends, then removes it. After that, `state pull` and `state push` exit 1 and say the run has ended, so this Manager can't run another check. The next scheduled run carries on from the save, or start one now with `crow job run --id <job-id>`.
 - **Tags never run in a job.** A check publishes and reports. Every tag still needs the operator's go in chat (**Phase 7**).
 - Without `$CROW_JOB_STATE_DIR` (a local job, or by hand), skip both. The dossier lives in `D` alone.
@@ -567,12 +565,11 @@ A shared job's run (#1709) has `$CROW_JOB_STATE_DIR` set. Crow restores that dir
 | `scope` warns `the studied commit … is not in this clone` | A force-push, or a clone that never fetched it. Every PR without an item counts as new: check `to_study` before studying it all. |
 | `advance` → `is new on main and has no item` | Study that PR too, and pass its file to the same `advance`. Nothing was written. |
 | `advance` → `nothing moved on main` | A `--study` on an unchanged check. Run it without, and add any other change by editing `items.json` and running `ids`. |
-| `compare` lists `gone` or `unknown` items | `advance` leaves them on the page. Decide with the operator: `R retire` the ones that shipped, remove a closed PR's item from `items.json`, or keep it, and say so in the next report. |
+| `compare` lists `gone` or `unknown` items | `advance` leaves them on the page. Check each `unknown` one (a PR's `state` and `mergedAt`), then decide with the operator: `R retire` the ones that shipped, remove a closed PR's item from `items.json`, or keep it, and say so in the next report. |
 | `retire` → `is not an item or runbook id on the page` | Check the id against `items.json`. Nothing was written. |
 | `check` → `runbook id … was retired` | A step reuses a retired id: remove that id and run `R ids`, which numbers it after `runbook_seq`. |
 | A pinned repo shipped and the check didn't see it | Move its `since` to the commit that shipped (**Phase 8**), and run the check again. |
 | `state push` → `--state-dir must be` | Pass exactly `"$CROW_JOB_STATE_DIR/release-review/{slug}"`. `push` replaces that folder whole, so it refuses any other. |
-
 | `state pull` / `state push` exits 1 | Its `errors` say why: the saved state is unreadable, or this run already ended. Stop; never start a new page instead. |
 | A shared job's run can't `read` or publish to the page in `artifact-url` | Stop. Never publish a new page. Push the state, and tell the operator the URL and that its owner has to share it with this account, with edit rights (**Shared job state**). |
 | The `Artifact` tool refuses `root` or `files` | Publish the page alone, and tell the operator the items weren't published as data this time. `D/published/items.json` is still current. |

@@ -875,6 +875,35 @@ check "a from that isn't the tag is no release while every item is in range" "fa
 scope_json acme/api "$A40" "$A40" v2.4.0 "$S3" '[]' '[]' > "$DD/api.json"
 out=$(rr compare --items "$DD/legacy.json" --scope "$DD/api.json" --scope "$DD/infra.json")
 check "a new tag with items out of range is a release" '{"released":true,"shipped":["api-51","api-52"]}' "$(jq -c '{released: .repos[0].released, shipped}' <<<"$out")"
+# A force-push drops #52 from the range on a page with no since_sha: no
+# release is read from a from that isn't a v* tag, or from a pinned range.
+scope_json acme/api "$A40" "$A40" v2.3.0 "$S1" "[[51, \"c51\", true]]" '[]' > "$DD/api.json"
+out=$(rr compare --items "$DD/legacy2.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "a from that isn't a tag reads no release, even with an item out of range" '{"released":false,"shipped":[],"gone":["api-52"]}' \
+  "$(jq -c '{released: .repos[0].released, shipped, gone}' <<<"$out")"
+jq '.repos[0] |= (.since = "e2c90ea" | .from = "sha-e2c90ea")' "$DD/legacy.json" > "$DD/legacy-pinned.json"
+scope_json acme/api "$A40" "$A40" e2c90ea "$S1" "[[51, \"c51\", true]]" '[]' > "$DD/api.json"
+out=$(rr compare --items "$DD/legacy-pinned.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "nor does a pinned range with no since_sha" '{"released":false,"shipped":[],"gone":["api-52"]}' \
+  "$(jq -c '{released: .repos[0].released, shipped, gone}' <<<"$out")"
+
+echo "-- an open PR on the page that is no longer open"
+jq --arg a "$A40" --arg s1 "$S1" --arg s2 "$S2" \
+  '.repos[0] |= (.since_sha = $s1 | .head = $a) | .repos[1] |= (.since_sha = $s2)' "$DD/legacy.json" > "$DD/open.json"
+scope_json acme/api "$A40" "$A40" v2.3.0 "$S1" "[[51, \"c51\", true], [52, \"c52\", true]]" '[]' > "$DD/api.json"
+scope_json acme/infra "$B40" "$B40" v0.8.0 "$S2" '[[7, "c7", true]]' '[]' > "$DD/infra.json"
+out=$(rr compare --items "$DD/open.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "with no release, it was closed: gone" '{"gone":["infra-9"],"unknown":[],"left_open":["infra-9"]}' \
+  "$(jq -c '{gone, unknown, left_open: .repos[1].left_open}' <<<"$out")"
+S5=$(printf '5%.0s' {1..40})
+scope_json acme/infra "$B40" "$B40" v0.9.0 "$S5" '[]' '[]' > "$DD/infra.json"
+out=$(rr compare --items "$DD/open.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "after a release it may have shipped: unknown, not gone" '{"shipped":["infra-7"],"gone":[],"unknown":["infra-9"]}' \
+  "$(jq -c '{shipped, gone, unknown}' <<<"$out")"
+check "and the note asks about it" "Infra: v0.9.0 shipped (1 change retired), 1 open PR closed or merged before the release." "$(jq -r .check_note <<<"$out")"
+out=$(rr advance --items "$DD/open.json" --scope "$DD/api.json" --scope "$DD/infra.json" --now 2026-12-11T08:30:00Z); rc=$?
+check "advance leaves it on the page" '0 ["infra-9"] ["api-51","api-52","infra-9"]' \
+  "$rc $(jq -c .unknown <<<"$out") $(jq -c '[.items[].id]' "$DD/open.json")"
 
 echo "-- a repo with a pinned since: its release shows once since moves"
 # No v* tag marks the release, so the range start is pinned. Until someone
