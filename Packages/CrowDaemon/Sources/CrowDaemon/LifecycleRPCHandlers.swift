@@ -348,21 +348,30 @@ func makeLifecycleHandlers(
                 let sharedNames = await sharedJobNames(sharedJobs)
 
                 if params["shared"]?.boolValue == true {
-                    // A shared job runs on whichever machine claims its
-                    // period, and a Manager belongs to one machine (CROW-1606).
-                    guard managerRef == nil else { throw RPCError.invalidParams(sharedManagerJobRefusal) }
                     // A shared job is published to the shared repo, never
                     // written to config.json (ADR 0036).
                     guard let sharedJobs, await sharedJobs.settings != nil else {
                         throw SharedJobStoreError.notConfigured
                     }
-                    let workspace = params["workspace"]?.stringValue ?? ""
                     let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
-                    try validateJobWorkspace(workspace, config: config)
+                    let workspace: String
+                    let target: JobTarget
+                    if let managerRef {
+                        // A shared job runs on whichever machine claims its
+                        // period: a fresh Manager there (#1709), never an
+                        // existing Manager, which is one machine's (CROW-1606).
+                        (target, workspace) = try JobRPC.resolveManagerTarget(
+                            managerRef, managerSessionIDs: await managerSessionIDs(), config: config)
+                        guard target.canBeShared else { throw RPCError.invalidParams(sharedManagerJobRefusal) }
+                    } else {
+                        workspace = params["workspace"]?.stringValue ?? ""
+                        try validateJobWorkspace(workspace, config: config)
+                        target = .repo
+                    }
                     let localNames = config.jobs.map(\.name)
                     let job = JobConfig(
                         name: name, workspace: workspace, repo: repo,
-                        prompts: prompts, schedule: schedule, enabled: enabled,
+                        prompts: prompts, schedule: schedule, enabled: enabled, target: target,
                         shared: true, timeZone: timeZone ?? TimeZone.current.identifier,
                         agentRuntime: agentRuntime)
                     try await sharedJobs.update { jobs in
@@ -597,9 +606,12 @@ private struct JobEdits: Sendable {
         // `manager` retargets the job to a Manager; `repo` makes it a repo job
         // (again); a lone `workspace` moves a repo or fresh-Manager job.
         if let managerRef = params["manager"]?.stringValue {
-            guard !job.shared else { throw RPCError.invalidParams(sharedManagerJobRefusal) }
-            (job.target, job.workspace) = try JobRPC.resolveManagerTarget(
+            let (target, workspace) = try JobRPC.resolveManagerTarget(
                 managerRef, managerSessionIDs: managerSessionIDs, config: config)
+            // A shared job may open a fresh Manager (#1709), never target an
+            // existing one: that Manager is one machine's (CROW-1606).
+            guard !job.shared || target.canBeShared else { throw RPCError.invalidParams(sharedManagerJobRefusal) }
+            (job.target, job.workspace) = (target, workspace)
             job.repo = ""
             // A Manager job types into a Manager's terminal (crow#1633): a
             // runtime pinned for its repo runs no longer applies.
@@ -635,7 +647,8 @@ private struct JobEdits: Sendable {
     }
 }
 
-/// Why a shared job can't target a Manager (CROW-1606 / CROW-1607).
+/// Why a shared job can't target an existing Manager (CROW-1606 / CROW-1607).
+/// A fresh Manager per run is allowed (#1709); this is the `.manager` refusal.
 let sharedManagerJobRefusal =
     "A shared job can't run in a Manager: it runs on whichever machine claims its period, "
     + "and a Manager belongs to one machine. Keep the Manager job local, or share a repo job."

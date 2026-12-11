@@ -109,6 +109,22 @@ public final class SharedJobsService {
         return await store.remoteDescription()
     }
 
+    /// A job's saved state (#1709), fetched from the store. Throws when the
+    /// repo isn't set up or can't be reached.
+    public func loadState(jobID: UUID) async throws -> SharedJobState? {
+        guard let store = currentStore() else { throw SharedJobStoreError.notConfigured }
+        return try await store.loadState(jobID: jobID)
+    }
+
+    /// Save a job's state over `expected`, the version its run restored.
+    @discardableResult
+    public func saveState(
+        jobID: UUID, jobName: String, files: [String: Data], expected: String?
+    ) async throws -> String {
+        guard let store = currentStore() else { throw SharedJobStoreError.notConfigured }
+        return try await store.saveState(jobID: jobID, jobName: jobName, files: files, expected: expected)
+    }
+
     private func currentStore() -> (any SharedJobStore)? {
         let settings = settingsProvider()
         if settings != storeSettings {

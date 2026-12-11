@@ -34,6 +34,10 @@
 #                                                     re-check each pick and its open PRs on GitHub, then
 #                                                     label crow:auto on those that still pass, up to the
 #                                                     limit and kickoff.wave_size; log each
+#   state    pull|push --brief-dir DIR --state-dir DIR
+#                                                     a shared Crow job's run (#1709): pull copies the
+#                                                     brief's state from $CROW_JOB_STATE_DIR into the
+#                                                     brief's folder; push copies it back
 #
 # Exit codes: 0 ok; 1 invalid input (an `errors` list says what); 2 usage or
 # environment error; 3 hold (build: the operator wrote in the last
@@ -69,6 +73,7 @@ PREV=""; DECISIONS=""; ROUNDS=""; BRIEF=""; TEMPLATE="$SCRIPT_DIR/page.html"
 NOW=""; MERGED_SINCE=""; DAYS=60; ISSUE=""; REF=""; MIN_FREE=""; COUNT=""
 ACTIVE_MINUTES=""; IDLE_MINUTES=""; ROUND_HOURS=""; MAX_READ_AGE=600; FIRST_PUBLISH=0
 PICKS=""; LOG=""; ROUND_ID=""; AUTOKICK=""; ITEMS_OUT=""; URL_FILE=""
+BRIEF_DIR=""; STATE_DIR=""
 REPO_PATHS=()
 CONFIG_JSON=""; CHECK_RESULT=""
 TMP_FILES=()
@@ -86,7 +91,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,53p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,57p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -137,7 +142,7 @@ require_jq_16() {
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --config|--out|--backlog|--scope|--round|--cards|--stats|--prs|--prev-brief|--decisions|--rounds|--brief|--template|--now|--merged-since|--days|--issue|--ref|--repo-path|--min-free|--active-minutes|--idle-minutes|--round-hours|--max-read-age|--count|--picks|--log|--round-id|--autokick|--items-out|--url-file)
+      --config|--out|--backlog|--scope|--round|--cards|--stats|--prs|--prev-brief|--decisions|--rounds|--brief|--template|--now|--merged-since|--days|--issue|--ref|--repo-path|--min-free|--active-minutes|--idle-minutes|--round-hours|--max-read-age|--count|--picks|--log|--round-id|--autokick|--items-out|--url-file|--brief-dir|--state-dir)
         [[ $# -ge 2 ]] || die "parse_args" "$1 needs a value"
         case "$1" in
           --config)         CONFIG="$2" ;;
@@ -171,6 +176,8 @@ parse_args() {
           --autokick)       AUTOKICK="$2" ;;
           --items-out)      ITEMS_OUT="$2" ;;
           --url-file)       URL_FILE="$2" ;;
+          --brief-dir)      BRIEF_DIR="$2" ;;
+          --state-dir)      STATE_DIR="$2" ;;
         esac
         shift 2 ;;
       --first-publish) FIRST_PUBLISH=1; shift ;;
@@ -1950,6 +1957,89 @@ cmd_corveil() {
   esac
 }
 
+# ─── state ───────────────────────────────────────────────────────────────────
+
+# A shared Crow job's run (#1709) gets $CROW_JOB_STATE_DIR. Crow restores it
+# from the shared jobs repo before the run's first prompt and saves it back
+# once the run ends, so the next run, on whichever machine claims the period,
+# carries on the same brief and publishes to the same page. These are the
+# files that carry it: the config, the page's URL, the round on the page, and
+# that round's round, cards and brief. Nothing else (fetches, raw reads, the
+# built page) goes there: the state is capped, and the next run rebuilds them.
+STATE_TOP_FILES="config.json artifact-url current-round"
+STATE_ROUND_FILES="round.json cards.json brief.json"
+
+state_round() { # state_round <dir> — the round id in <dir>/current-round, or nothing
+  [[ -f "$1/current-round" ]] || return 0
+  tr -d '[:space:]' < "$1/current-round"
+}
+
+state_files() { # state_files <dir> <round> — the state files present in <dir>, one per line
+  local f
+  for f in $STATE_TOP_FILES; do
+    if [[ -e "$1/$f" || -L "$1/$f" ]]; then echo "$f"; fi
+  done
+  [[ -n "$2" ]] || return 0
+  for f in $STATE_ROUND_FILES; do
+    if [[ -e "$1/rounds/$2/$f" || -L "$1/rounds/$2/$f" ]]; then echo "rounds/$2/$f"; fi
+  done
+}
+
+# pull: the saved state wins. It copies over the brief folder's copies, and
+# leaves everything else there alone. push: the state folder becomes exactly
+# the brief's state, the current round only, swapped in whole.
+cmd_state() {
+  local action="$1"
+  [[ "$action" == pull || "$action" == push ]] || die "parse_args" "state needs pull or push"
+  [[ -n "$BRIEF_DIR" ]] || die "parse_args" "--brief-dir is required"
+  [[ -n "$STATE_DIR" ]] || die "parse_args" "--state-dir is required"
+  local from="$BRIEF_DIR" to="$STATE_DIR"
+  if [[ "$action" == pull ]]; then from="$STATE_DIR"; to="$BRIEF_DIR"; fi
+  local round previous errors=() files=() f
+  round=$(state_round "$from")
+  previous=$(state_round "$to")
+  # The state is written by whoever can push to the shared repo, so a round
+  # id must be a plain name before it becomes a path.
+  if [[ -n "$round" && ! "$round" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+    errors+=("current-round in $from is not a round id: $round")
+  else
+    while IFS= read -r f; do
+      if [[ -L "$from/$f" ]]; then errors+=("$f is a symlink: the job state keeps plain files only"); continue; fi
+      if [[ ! -f "$from/$f" ]]; then errors+=("$f is not a file"); continue; fi
+      if [[ "$f" == *.json ]] && ! jq empty "$from/$f" 2>/dev/null; then errors+=("$f is not valid JSON"); continue; fi
+      files+=("$f")
+    done < <(state_files "$from" "$round")
+  fi
+  if [[ ${#errors[@]} -gt 0 ]]; then
+    jq -cn --arg action "$action" '{status: "error", action: $action, errors: $ARGS.positional}' --args "${errors[@]}"
+    exit 1
+  fi
+  if [[ ${#files[@]} -eq 0 ]]; then
+    jq -cn --arg action "$action" '{status: "ok", action: $action, round: null, files: [],
+      note: (if $action == "pull" then "Nothing saved yet: this run starts the brief, and push saves it."
+             else "Nothing to save yet." end)}'
+    return 0
+  fi
+  if [[ "$action" == pull ]]; then
+    for f in "${files[@]}"; do
+      { mkdir -p "$(dirname "$to/$f")" && cp -f "$from/$f" "$to/$f"; } || die "state" "cannot write $to/$f"
+    done
+  else
+    local tmp
+    mkdir -p "$(dirname "$to")" || die "state" "cannot create $(dirname "$to")"
+    tmp=$(mktemp -d "$(dirname "$to")/.brief-state.XXXXXX") || die "state" "cannot create a folder beside $to"
+    for f in "${files[@]}"; do
+      { mkdir -p "$(dirname "$tmp/$f")" && cp "$from/$f" "$tmp/$f"; } || { rm -rf "$tmp"; die "state" "cannot copy $f"; }
+    done
+    { rm -rf "$to" && mv "$tmp" "$to"; } || { rm -rf "$tmp"; die "state" "cannot replace $to"; }
+  fi
+  jq -cn --arg action "$action" --arg round "$round" --arg previous "$previous" \
+    '{status: "ok", action: $action,
+      round: (if $round == "" then null else $round end),
+      replaced_round: (if $previous == "" or $previous == $round then null else $previous end),
+      files: $ARGS.positional}' --args "${files[@]}"
+}
+
 sub="${1:-}"
 [[ $# -gt 0 ]] && shift
 case "$sub" in
@@ -1967,7 +2057,8 @@ case "$sub" in
   memory)   parse_args "$@"; cmd_memory ;;
   litmus)   parse_args "$@"; cmd_litmus ;;
   autokick) parse_args "$@"; cmd_autokick ;;
+  state)    action="${1:-}"; [[ $# -gt 0 ]] && shift; parse_args "$@"; cmd_state "$action" ;;
   corveil)  require_jq_16; cmd_corveil "$@" ;;
   --help|-h|"") usage ;;
-  *) die "parse_args" "unknown subcommand: $sub (expected config, fetch, scope, prs, stats, compose, check, build, mark-read, readback, deferred, memory, litmus, autokick or corveil)" ;;
+  *) die "parse_args" "unknown subcommand: $sub (expected config, fetch, scope, prs, stats, compose, check, build, mark-read, readback, deferred, memory, litmus, autokick, state or corveil)" ;;
 esac

@@ -15,6 +15,7 @@ import CrowPersistence
         let store: InMemorySharedJobStore
         let service: SharedJobsService
         let router: CommandRouter
+        let appState: AppState
     }
 
     private static let local = JobConfig(
@@ -36,10 +37,11 @@ import CrowPersistence
             devRoot: devRoot,
             settingsProvider: { ConfigStore.loadConfig(devRoot: devRoot)?.sharedJobs },
             storeFactory: { _, _ in store.handle(machine: "machine-a", operatorName: "Dana") })
+        let appState = AppState()
         let router = makeCommandRouter(
-            appState: AppState(), store: JSONStore.temporary(), git: GitManager(),
+            appState: appState, store: JSONStore.temporary(), git: GitManager(),
             devRoot: devRoot, cockpit: nil, sharedJobs: service)
-        return Fixture(devRoot: devRoot, store: store, service: service, router: router)
+        return Fixture(devRoot: devRoot, store: store, service: service, router: router, appState: appState)
     }
 
     @MainActor
@@ -104,37 +106,80 @@ import CrowPersistence
         #expect(resp.error?.code == RPCErrorCode.invalidParams)
     }
 
-    /// A Manager job (CROW-1606) runs in one machine's Manager, and a shared
-    /// job runs on whichever machine claims its period, so the two never meet:
-    /// not on add, not by sharing a local Manager job, not by retargeting a
-    /// shared job. Each is refused and nothing is published or moved.
-    @Test @MainActor func aManagerJobIsNeverShared() async throws {
+    /// A job that targets an existing Manager (CROW-1606) runs in one
+    /// machine's Manager, and a shared job runs on whichever machine claims
+    /// its period, so the two never meet: not on add, not by sharing a local
+    /// Manager job, not by retargeting a shared job. Each is refused with the
+    /// same message, and nothing is published or moved (#1709 keeps this).
+    @Test @MainActor func anExistingManagerJobIsNeverShared() async throws {
         let f = try fixture()
+        let manager = Session(name: "brief", status: .active, kind: .manager)
+        f.appState.sessions.append(manager)
         var params = addParams
         params["workspace"] = nil
         params["repo"] = nil
-        params["manager"] = .string("Corveil")
+        params["manager"] = .string(manager.id.uuidString)
         let added = await call(f, "job-add", params)
         #expect(added.error?.code == RPCErrorCode.invalidParams)
-        #expect(added.error?.message.contains("can't run in a Manager") == true)
+        #expect(added.error?.message == sharedManagerJobRefusal)
         #expect(f.service.definitions.isEmpty)
 
         let managerJob = JobConfig(
-            name: "loop", workspace: "Corveil", repo: "", prompts: ["/crow-backlog-brief check"],
-            schedule: .interval(seconds: 3600), target: .newManager)
+            name: "loop", workspace: "", repo: "", prompts: ["/crow-backlog-brief check"],
+            schedule: .interval(seconds: 3600), target: .manager(sessionID: manager.id))
         var config = try #require(ConfigStore.loadConfig(devRoot: f.devRoot))
         config.jobs.append(managerJob)
         try ConfigStore.saveConfig(config, devRoot: f.devRoot)
         let shared = await call(f, "job-share", ["job_id": .string(managerJob.id.uuidString)])
         #expect(shared.error?.code == RPCErrorCode.invalidParams)
+        #expect(shared.error?.message == sharedManagerJobRefusal)
         #expect(localJobs(f).contains { $0.id == managerJob.id })
         #expect(f.service.definitions.isEmpty)
 
         let repoJob = try #require(await call(f, "job-add", addParams).result?["job"]?.objectValue)
         let id = try #require(repoJob["id"])
-        let edit = await call(f, "job-edit", ["job_id": id, "manager": .string("Corveil")])
+        let edit = await call(f, "job-edit", ["job_id": id, "manager": .string(manager.id.uuidString)])
         #expect(edit.error?.code == RPCErrorCode.invalidParams)
+        #expect(edit.error?.message == sharedManagerJobRefusal)
         #expect(f.service.definitions.map(\.target) == [.repo])
+    }
+
+    /// #1709: a job that opens a fresh Manager each run can be shared: any
+    /// machine can open one. On add, by sharing a local one, and by
+    /// retargeting a shared repo job.
+    @Test @MainActor func aFreshManagerJobCanBeShared() async throws {
+        let f = try fixture()
+        var params = addParams
+        params["name"] = .string("Backlog brief (crow)")
+        params["workspace"] = nil
+        params["repo"] = nil
+        params["manager"] = .string("corveil")
+        let added = await call(f, "job-add", params)
+        #expect(added.error == nil, "\(String(describing: added.error))")
+        let job = try #require(added.result?["job"]?.objectValue)
+        #expect(job["shared"] == .bool(true))
+        #expect(job["target"] == .string("newManager"))
+        #expect(job["workspace"] == .string("Corveil"))
+        #expect(job["repo"] == nil)
+        #expect(localJobs(f).map(\.name) == ["local-audit"])
+
+        let local = JobConfig(
+            name: "loop", workspace: "Corveil", repo: "", prompts: ["/flag-audit"],
+            schedule: .interval(seconds: 86_400), target: .newManager)
+        var config = try #require(ConfigStore.loadConfig(devRoot: f.devRoot))
+        config.jobs.append(local)
+        try ConfigStore.saveConfig(config, devRoot: f.devRoot)
+        let shared = await call(f, "job-share", ["job_id": .string(local.id.uuidString)])
+        #expect(shared.error == nil, "\(String(describing: shared.error))")
+        #expect(!localJobs(f).contains { $0.id == local.id })
+
+        let repoJob = try #require(await call(f, "job-add", addParams).result?["job"]?.objectValue)
+        let id = try #require(repoJob["id"])
+        let edit = await call(f, "job-edit", ["job_id": id, "manager": .string("Corveil")])
+        #expect(edit.error == nil, "\(String(describing: edit.error))")
+        #expect(edit.result?["job"]?.objectValue?["target"] == .string("newManager"))
+        #expect(Set(f.service.definitions.map(\.target)) == [.newManager])
+        #expect(f.service.definitions.allSatisfy { $0.repo.isEmpty && $0.workspace == "Corveil" })
     }
 
     @Test @MainActor func editEnableDeleteGoToTheSharedRepo() async throws {

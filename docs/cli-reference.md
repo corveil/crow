@@ -757,6 +757,10 @@ crow job add --name "backlog-brief" --manager <manager-session-uuid> \
 # A fresh Manager in the Corveil workspace each Monday.
 crow job add --name "flag-audit" --manager Corveil --prompt "/flag-audit" --daily-at 08:30 --weekdays mon
 
+# The same, said outright, and shared: once a day on whichever operator's machine is up.
+crow job add --name "Backlog brief (crow)" --shared --new-manager --workspace Corveil \
+  --prompt "/crow-backlog-brief crow check" --daily-at 08:30
+
 # Each prompt one turn on the SDK runtime, in the SDK view.
 crow job add --name "sdk-triage" --workspace Corveil --repo corveil/crow \
   --prompt "Triage the open issues" --prompt "Summarise what you changed" --daily-at 07:00 --runtime sdk
@@ -767,7 +771,8 @@ crow job add --name "sdk-triage" --workspace Corveil --repo corveil/crow \
 | `--name`             | yes      | Job name; must be unique                                               |
 | `--workspace`        | repo job | Workspace name (a folder under the dev root)                           |
 | `--repo`             | repo job | Repository slug, `owner/repo`                                          |
-| `--manager`          | Manager job | A Manager's session UUID, or a workspace name (or UUID) for a fresh Manager each run. Not with `--workspace` / `--repo`, or `--shared`: a Manager is on one machine |
+| `--manager`          | Manager job | A Manager's session UUID, or a workspace name (or UUID) for a fresh Manager each run. Not with `--workspace` / `--repo`. With `--shared`, only a workspace: an existing Manager is on one machine |
+| `--new-manager`      | Manager job | A fresh Manager tagged with `--workspace` each run, no repo. Not with `--repo` / `--manager` |
 | `--prompt`           | one of   | Prompt text; repeatable, sent in order                                  |
 | `--prompt-file`      | one of   | Read a prompt from a file; repeatable. `-` reads stdin (at most once)  |
 | `--interval-seconds` | one of   | Run every N seconds                                                    |
@@ -893,7 +898,17 @@ crow job unshare --id <job-uuid>
 
 `share` publishes a local job to the shared repo and removes it from this machine's config. It runs next at its first scheduled time after the share, so a job that already ran today doesn't run again today. `unshare` removes a shared job from the repo for everyone and keeps it here as a local job. Its last shared run becomes its `lastRunAt`. Names are unique across local and shared jobs.
 
-A Manager job (`--manager`) is never shared: `add --shared --manager`, `share` of a Manager job and `edit --manager` of a shared job are refused, because a shared job runs on whichever machine claims its period and a Manager belongs to one machine.
+A shared job runs in a repo or in a fresh Manager, which any machine can open (`--new-manager --workspace W`, or `--manager W`). A job that targets an existing Manager session is never shared: `add --shared --manager <session-uuid>`, `share` of such a job and `edit --manager <session-uuid>` of a shared job are refused, because a shared job runs on whichever machine claims its period and that Manager belongs to one machine.
+
+#### Job state for shared Manager loops
+
+A Manager loop such as `/crow-backlog-brief` keeps state between runs: its page's URL, the round on the page. A shared job's next run may be on the other machine, so a shared fresh-Manager run keeps that state in the shared repo ([#1709](https://github.com/corveil/crow/issues/1709)):
+
+- Before the first prompt, Crow restores the job's state from `refs/crow/state/<job>` into a directory of the run's own. The fresh Manager's terminals see it as `$CROW_JOB_STATE_DIR`. A job with no state yet gets an empty directory.
+- Once the run's last turn has ended (the Manager is idle, its agent has exited, or it was closed), Crow saves the directory back as a child commit, compare-and-swap against the version it restored. Nothing is pushed when nothing changed. If another run saved first, this run's save is dropped and the newer state stays.
+- The state is plain files only, at most 1 MiB each, 4 MiB and 200 files in all. A symlink or a file over the cap fails the save. A failed save is logged on the machine that ran it, and the next run starts from the last state that was saved.
+- A restore that fails (the repo can't be reached) fails the run, and no Manager opens: a loop that started without its state would, for example, publish a second page. The period is spent, as for any launch that fails after its claim.
+- What a run writes after its turn ends (a cron armed inside that Manager, say) isn't saved. Deleting a shared job leaves its state ref; `git push origin :refs/crow/state/<job-id>` removes it.
 
 Every shared edit (`add --shared`, `edit`, `enable`, `disable`, `delete`, `duplicate`, `share`, `unshare`) is a compare-and-swap push to the shared repo. It fails with an error, and changes nothing, when the repo can't be reached.
 

@@ -548,8 +548,8 @@ struct ManagerJobSchedulerTests {
     ) -> () -> [(name: String, cwd: String, prompt: String, workspaceID: UUID, id: UUID)] {
         var created: [(name: String, cwd: String, prompt: String, workspaceID: UUID, id: UUID)] = []
         let appState = f.appState
-        f.scheduler.managerJobs.createManager = { name, cwd, prompt, workspaceID in
-            let session = Session(name: name, status: .active, kind: .manager, agentKind: .claudeCode)
+        f.scheduler.managerJobs.createManager = { name, cwd, prompt, workspaceID, sessionID in
+            let session = Session(id: sessionID, name: name, status: .active, kind: .manager, agentKind: .claudeCode)
             appState.sessions.append(session)
             if paneUp {
                 appState.terminals[session.id] = [
@@ -629,7 +629,7 @@ struct ManagerJobSchedulerTests {
         defer { try? FileManager.default.removeItem(at: f.root) }
         try ConfigStore.saveConfig(AppConfig(workspaces: [WorkspaceInfo(name: "Corveil")]), devRoot: f.root.path)
         var opened = 0
-        f.scheduler.managerJobs.createManager = { _, _, _, _ in opened += 1; return UUID() }
+        f.scheduler.managerJobs.createManager = { _, _, _, _, id in opened += 1; return id }
 
         await tickAndWait(f, jobs: [dueJob(.newManager, workspace: "Gone")])
 
@@ -644,7 +644,7 @@ struct ManagerJobSchedulerTests {
         defer { try? FileManager.default.removeItem(at: f.root) }
         try ConfigStore.saveConfig(AppConfig(workspaces: [WorkspaceInfo(name: "Corveil")]), devRoot: f.root.path)
         var opened = 0
-        f.scheduler.managerJobs.createManager = { _, _, _, _ in opened += 1; return UUID() }
+        f.scheduler.managerJobs.createManager = { _, _, _, _, id in opened += 1; return id }
         let huge = String(repeating: "x", count: ManagerCreation.maxPromptBytes + 1)
 
         await tickAndWait(f, jobs: [dueJob(.newManager, prompts: [huge], workspace: "Corveil")])

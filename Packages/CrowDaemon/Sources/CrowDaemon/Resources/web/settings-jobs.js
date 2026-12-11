@@ -15,6 +15,12 @@
     ['manager', 'A Manager (its prompts go to that Manager)'],
     ['newManager', 'A new Manager each run'],
   ];
+  // A shared job runs on whichever machine claims its period: in a repo or a
+  // fresh Manager there (#1709), never an existing Manager, which is one
+  // machine's (CROW-1606).
+  const SHARED_TARGETS = TARGETS.filter((t) => t[0] !== 'manager');
+  const NEW_MANAGER_HELP = 'No repo or worktree. Each run opens a Manager tagged with this workspace, seeded with the first prompt. '
+    + 'Those Managers stay open until you close them, so a short interval piles them up: schedule this in hours or days.';
   // Where a repo job's runs run their agent (crow#1633). '' is the default:
   // follow Settings → General "Scheduled jobs run in". Local jobs keep it as
   // `agentRuntime` in config.json, shared jobs as `agent_runtime` (job-edit).
@@ -166,8 +172,9 @@
       };
       row.querySelector('.st-row-actions').insertBefore(enable, row.querySelector('.st-row-actions').firstChild);
       if (last && last.detail) row.querySelector('.st-row-sub').title = last.detail;
-      // A Manager job stays local: its Manager is on this machine (CROW-1606).
-      if (canShare && job.target !== 'manager' && job.target !== 'newManager') {
+      // A job that targets an existing Manager stays local: that Manager is
+      // on this machine (CROW-1606). A fresh-Manager job can go (#1709).
+      if (canShare && job.target !== 'manager') {
         const share = S.iconBtn('share', 'Share: move to the shared jobs repo');
         share.onclick = () => sharedAction(share, async () => {
           await rpc('job-share', { job_id: job.id });
@@ -274,7 +281,7 @@
 
   function sharedSummary(job) {
     const parts = [jobScope(job), scheduleSummary(job.schedule) + (job.time_zone ? ' ' + job.time_zone : '')];
-    if (job.agent_runtime === 'sdk') parts.push('Agent SDK');
+    if (job.agent_runtime === 'sdk' && job.target !== 'newManager') parts.push('Agent SDK');
     if (job.last_run_at) {
       parts.push('last run by ' + (job.last_run_by || '?') + ' on ' + (job.last_run_machine || '?')
         + ', ' + new Date(job.last_run_at).toLocaleString());
@@ -289,14 +296,19 @@
   // Save a shared job's edits straight to the shared repo (the sub-form's Done).
   async function commitSharedJob(d) {
     const before = shared.jobs.find((j) => j.id === d.id) || {};
-    const params = {
-      job_id: d.id, name: d.name.trim(), workspace: d.workspace, repo: d.repo,
-      prompts: d.prompts, schedule: d.schedule,
-    };
+    const params = { job_id: d.id, name: d.name.trim(), prompts: d.prompts, schedule: d.schedule };
+    if (d.target === 'newManager') {
+      // `manager` with a workspace name: a fresh Manager there each run.
+      params.manager = d.workspace;
+    } else {
+      params.workspace = d.workspace;
+      params.repo = d.repo;
+      // Always present on a listed shared job (null = default), so this
+      // restates the stored choice unless the Runtime select changed it. A
+      // Manager job types into a terminal, so it sends none.
+      if ('agent_runtime' in d) params.agent_runtime = d.agent_runtime || 'default';
+    }
     if (d.time_zone) params.time_zone = d.time_zone.trim();
-    // Always present on a listed shared job (null = default), so this restates
-    // the stored choice unless the Runtime select changed it.
-    if ('agent_runtime' in d) params.agent_runtime = d.agent_runtime || 'default';
     try {
       await rpc('job-edit', params);
       if (!!before.enabled !== !!d.enabled) await rpc(d.enabled ? 'job-enable' : 'job-disable', { job_id: d.id });
@@ -353,32 +365,24 @@
     body.appendChild(S.textField('Name', d, 'name', { placeholder: 'Nightly triage' }));
     const wsOptions = [['', '(choose workspace)']].concat(S.cfg.workspaces.map((w) => [w.name, w.name]));
     if (d.shared) {
-      // A shared job always runs in a repo: a Manager is one machine's (CROW-1606).
+      d.target = d.target === 'newManager' ? 'newManager' : 'repo';
+      body.appendChild(targetField(d, SHARED_TARGETS, d.target === 'newManager'
+        ? NEW_MANAGER_HELP + ' Each run gets $CROW_JOB_STATE_DIR: Crow restores it from the shared repo before the '
+          + 'first prompt and saves it back when the run ends, so the next run, on any machine, starts from it.'
+        : null));
       body.appendChild(S.selectField('Workspace', d, 'workspace', wsOptions));
-      body.appendChild(S.textField('Repo', d, 'repo', { placeholder: 'owner/repo' }));
+      if (d.target === 'repo') {
+        body.appendChild(S.textField('Repo', d, 'repo', { placeholder: 'owner/repo' }));
+      }
       body.appendChild(S.readonlyNote('Shared job: Done saves it for every operator right away.'));
       body.appendChild(S.textField('Time zone', d, 'time_zone', { placeholder: 'America/New_York' }));
-      if (sdkRuntimeOn()) body.appendChild(runtimeField(d, 'agent_runtime'));
+      if (d.target === 'repo' && sdkRuntimeOn()) body.appendChild(runtimeField(d, 'agent_runtime'));
     } else {
       d.target = d.target || 'repo';
-      const targetSel = el('select', 'st-select');
-      for (const [val, lab] of TARGETS) {
-        const o = el('option', null, lab);
-        o.value = val;
-        if (d.target === val) o.selected = true;
-        targetSel.appendChild(o);
-      }
-      targetSel.onchange = () => {
-        d.target = targetSel.value;
-        S.markDirty();
-        S.render();
-      };
-      body.appendChild(S.field('Runs in', targetSel,
+      body.appendChild(targetField(d, TARGETS,
         d.target === 'manager'
           ? 'No repo or worktree. A scheduled run waits up to 30 minutes for a busy Manager (or one still taking another job\'s prompts, or with a draft in its prompt box), then skips; the run history says which.'
-          : d.target === 'newManager'
-            ? 'No repo or worktree. Each run opens a Manager tagged with this workspace, seeded with the first prompt. Those Managers stay open until you close them, so a short interval piles them up: schedule this in hours or days.'
-            : null));
+          : d.target === 'newManager' ? NEW_MANAGER_HELP : null));
       if (d.target === 'manager') {
         const managers = managerSessions();
         const opts = [['', '(choose Manager)']].concat(managers.map((m) => [m.id, m.name]));
@@ -449,6 +453,23 @@
         body.appendChild(line);
       }
     }
+  }
+
+  // The "Runs in" select over `targets`.
+  function targetField(d, targets, help) {
+    const targetSel = el('select', 'st-select');
+    for (const [val, lab] of targets) {
+      const o = el('option', null, lab);
+      o.value = val;
+      if (d.target === val) o.selected = true;
+      targetSel.appendChild(o);
+    }
+    targetSel.onchange = () => {
+      d.target = targetSel.value;
+      S.markDirty();
+      S.render();
+    };
+    return S.field('Runs in', targetSel, help);
   }
 
   function renderIntervalEditor(body, sched) {

@@ -152,22 +152,20 @@ private func settle(_ seconds: Double = 0.3) async {
         #expect(await store.claimCount == 0)
     }
 
-    /// A Manager belongs to one machine (CROW-1606), so the RPCs never share a
-    /// Manager job. A definition that targets one anyway (a hand edit, a newer
-    /// build) is never claimed, so no period is spent on it.
-    @Test @MainActor func aSharedDefinitionThatTargetsAManagerIsNeverClaimed() async throws {
+    /// An existing Manager belongs to one machine (CROW-1606), so the RPCs
+    /// never share a job that targets one. A definition that does anyway (a
+    /// hand edit, an older build) is never claimed, so no period is spent on
+    /// it. A fresh Manager can be shared (#1709); see SharedManagerJobTests.
+    @Test @MainActor func aSharedDefinitionThatTargetsAnExistingManagerIsNeverClaimed() async throws {
         let root = try tempRoot("manager-target")
         var existing = hourlySharedJob(name: "existing")
         existing.target = .manager(sessionID: UUID())
         existing.repo = ""
-        var fresh = hourlySharedJob(name: "fresh")
-        fresh.target = .newManager
-        fresh.repo = ""
-        let store = InMemorySharedJobStore(definitions: [existing, fresh])
+        let store = InMemorySharedJobStore(definitions: [existing])
         let launches = Launches()
         let a = machine("machine-a", root: root, launches: launches) { _, _ in store.handle(machine: "machine-a") }
         await a.shared.refresh()
-        #expect(a.shared.definitions.count == 2)
+        #expect(a.shared.definitions.count == 1)
         a.scheduler.tick()
         await settle()
         #expect(launches.runs.isEmpty)

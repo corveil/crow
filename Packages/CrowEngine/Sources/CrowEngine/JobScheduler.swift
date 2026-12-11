@@ -13,6 +13,8 @@ import CrowTerminal
 ///   fixed gap.
 /// - `.manager` / `.newManager` (CROW-1606): hands off to `ManagerJobRunner`,
 ///   which types the prompts into a Manager — no repo, worktree or branch.
+///   A shared `.newManager` run restores the job's state before its Manager
+///   opens and saves it once the run ends (#1709).
 ///
 /// A repo job's run uses the SDK runtime (crow#1633) when the global flag is
 /// on, the job (or `sdkRuntime.byKind.job`) says `sdk`, and the job agent is
@@ -116,16 +118,18 @@ public final class JobScheduler {
         self.managerJobs = ManagerJobRunner(
             appState: appState,
             io: managerIO ?? .live,
-            createManager: { [unowned sessionService] name, cwd, prompt, workspaceID in
+            createManager: { [unowned sessionService] name, cwd, prompt, workspaceID, sessionID in
                 // A Manager job types into its Manager's terminal (#1633), so
                 // its fresh Manager gets one, whatever new Managers default to
                 // (crow#1634).
                 sessionService.createManagerSession(
-                    name: name, cwd: cwd, initialPrompt: prompt, workspaceID: workspaceID, runtime: .terminal)
+                    name: name, cwd: cwd, initialPrompt: prompt, workspaceID: workspaceID, runtime: .terminal,
+                    sessionID: sessionID)
             })
         // A later prompt of a sent Manager run that never went in: recorded,
         // without moving the schedule.
         managerJobs.onFollowUpNotSent = { [unowned self] jobID, record in
+            guard self.sharedJobs?.definition(id: jobID) == nil else { return }
             self.onJobRun(jobID, record, false)
         }
         // A Manager run re-reads its job before every paste, so a job
@@ -133,6 +137,9 @@ public final class JobScheduler {
         managerJobs.currentJob = { [unowned self] id in
             self.allJobs().first { $0.id == id }
         }
+        // A shared fresh-Manager run's state lives in the shared repo (#1709).
+        // Weak: a run saves its state long after it started.
+        managerJobs.sharedJobs = { [weak self] in self?.sharedJobs }
     }
 
     /// Local jobs plus the shared ones this process knows about.
@@ -192,10 +199,11 @@ public final class JobScheduler {
 
         // Shared jobs fire per period, and only for the machine that claims it
         // (ADR 0036). Local jobs above are untouched by any of this. A shared
-        // job never targets a Manager (a session id names a Manager on one
-        // machine; CROW-1606), so a definition that does is never claimed.
+        // job may open a fresh Manager (#1709), but never targets an existing
+        // one (a session id names a Manager on one machine; CROW-1606), so a
+        // definition that does is never claimed.
         guard let sharedJobs else { return started }
-        for job in sharedJobs.definitions where job.enabled && !job.target.isManager {
+        for job in sharedJobs.definitions where job.enabled && job.target.canBeShared {
             guard let period = Self.sharedClaimDue(
                 job: job, now: now,
                 inFlight: inFlight.contains(job.id),
@@ -270,6 +278,9 @@ public final class JobScheduler {
         /// The job was deleted, retargeted or disabled before its prompt went
         /// in (CROW-1606).
         case jobWithdrawn(String)
+        /// A shared fresh-Manager job's state couldn't be restored, so no
+        /// Manager was opened (#1709).
+        case stateUnavailable(String)
 
         public var errorDescription: String? {            switch self {
             case .noDevRoot: "No dev root configured"
@@ -282,6 +293,7 @@ public final class JobScheduler {
                 "The Manager is \(what), so nothing was sent. Run the job again once it is free."
             case .managerUnavailable(let why): "\(why), so nothing was sent."
             case .jobWithdrawn(let why): "\(why) before its prompt went in, so nothing was sent."
+            case .stateUnavailable(let why): "\(why), so no Manager was opened."
             }
         }
     }
@@ -423,18 +435,19 @@ public final class JobScheduler {
         return (.sdk, nil)
     }
 
-    /// A Manager job's run (CROW-1606). Every outcome is recorded; a
-    /// scheduled run advances the schedule whatever happened, a manual one
-    /// only when it sent.
+    /// A Manager job's run (CROW-1606). Every outcome of a local job is
+    /// recorded; a scheduled run advances the schedule whatever happened, a
+    /// manual one only when it sent. A shared job's run is its claim (ADR
+    /// 0036), so it records nothing here: its outcome goes to the log.
     private func launchManagerJob(
         _ job: JobConfig, devRoot: String, manual: Bool
     ) async throws -> JobLaunch {
         do {
             let run = try await managerJobs.run(job, devRoot: devRoot, manual: manual, startedAt: Date())
-            onJobRun(job.id, run.record, true)
+            if !job.shared { onJobRun(job.id, run.record, true) }
             return JobLaunch(sessionID: run.sessionID, terminalID: run.terminalID, runtime: .terminal)
         } catch let notRun as ManagerJobRunner.NotRun {
-            onJobRun(job.id, notRun.record, !manual)
+            if !job.shared { onJobRun(job.id, notRun.record, !manual) }
             throw notRun.error
         }
     }

@@ -1,7 +1,7 @@
 # 0036 — Shared jobs: one definition both operators see, fired once per period
 
 - **Status:** Accepted
-- **Date:** 2026-12-08
+- **Date:** 2026-12-08 (amended 2026-12-11, [#1709](https://github.com/corveil/crow/issues/1709): job state)
 - **Deciders:** @dhilgaertner, @dgershman
 
 ## Context
@@ -128,6 +128,20 @@ How it is built:
   - Each git command gets at most 30 s, and a whole edit or claim at most 40 s, retries included, so it finishes inside the CLI's 90 s wait.
   - When the host rejects an edit's push, Crow refetches. If `refs/crow/jobs` moved, another machine published first, and the edit is reapplied. If it didn't move, the host refused the ref. That is reported as a refusal and not retried.
 
+### Amendment — #1709: a shared job can open a fresh Manager, and keeps its state in the shared repo
+
+A Manager loop such as `/crow-backlog-brief` reads what its last run left: the page's URL, the current round and its cards. A shared job's next period may fire on the other machine, where that state isn't. So a shared job may now target a **fresh Manager** (`.newManager`, opened by whichever machine claims the period), and a run of one keeps a small state directory in the same repo as the definitions.
+
+- **Which targets can be shared.** `JobTarget.canBeShared` is true for `.repo` and `.newManager` and false for `.manager(sessionID)`. An existing Manager is a session on one machine, so a job that targets it is still refused, with the same message, by `job-add`, `job-share` and `job-edit`. The scheduler's tick skips a fetched definition that targets one, in case an older or hand-edited `jobs.json` has it.
+- **The ref.** `refs/crow/state/<job-id>` (lower-case UUID) points at a commit whose tree is the state directory. Each save's parent is the version it replaced, so `git log refs/crow/state/<job-id>` is the state's history. It is mirrored into `refs/crow-remote/state/*` with the other refs.
+- **Restore before the first prompt.** The run picks the Manager's session id up front, restores the state into `$TMPDIR/crow/job-state/<session-id>/` (mode 0700, emptied first), and only then opens the Manager. The session's terminals get `CROW_JOB_STATE_DIR` while that directory exists, so a pane rebuilt later sees it too. A job with no state ref yet gets an empty directory. **A restore that fails fails the run, and no Manager opens**: a loop that started without its state would, for example, publish a second page. The period is spent, like any launch that fails after its claim.
+- **Save after the run.** Once the last follow-up prompt has gone in and the Manager has been idle on two polls in a row (or its agent has exited, or the session is gone, or the six-hour follow-up cap passed), the run reads the directory and saves it with the same compare-and-swap as a definition edit: `--force-with-lease=refs/crow/state/<job>:<restored version>` (empty when there was none). Unchanged files push nothing. A missing directory is never saved, so it can't erase the state. **A lost race isn't retried.** If another run saved since this one restored, this run's save is dropped and the newer state stays, because merging two runs' state is the loop's business, not Crow's.
+- **Caps.** Regular files only, at most 1 MiB each, 4 MiB and 200 files in all, at relative paths with no `.`, `..` or empty component. A symlink, or a file of another kind, fails the whole save, so a run can't publish a file from outside its directory. `.DS_Store` is skipped. The restore checks the same caps against the tree before it reads a blob, so a hand-pushed state ref can't fill the disk.
+- **Failures are logged, not surfaced.** A save that fails (unreachable, refused, over a cap, or lost to a newer save) is logged on the machine that ran it. The run has already ended by then, and the next run starts from the last state that was saved.
+- **Housekeeping.** Each new run removes state directories whose Manager session no longer exists, unless a run in this process is still restoring into or saving from that directory. Deleting or unsharing a job leaves its state ref; `git push origin :refs/crow/state/<job-id>` removes it.
+- **No new trust boundary.** The state lives in the repo whose writers can already change any shared job's prompt, so being able to write a job's state grants nothing new. It is data the loop reads, and the loop has to treat it as input, as it already treats its own `.claude/` files. A shared run records no run locally, as with repo jobs: the period's claim is the record.
+- **Out of scope.** Archiving the fresh Manager after its run, state for `/crow-release-review` and `/flag-audit`, and shared jobs that target an existing Manager.
+
 ## Consequences
 
 - Two operators define a job once and it fires once per period on whichever machine is up. Each sees who ran it last, and on which machine.
@@ -159,4 +173,4 @@ How it is built:
 - PR: [corveil/crow#1610](https://github.com/corveil/crow/pull/1610)
 - Related: [#801](https://github.com/corveil/crow/issues/801) (Crow as a Corveil worker runner). Corveil ADRs [0014](https://github.com/corveil/corveil/blob/main/docs/adr/0014-action-crow-runner.md), [0034](https://github.com/corveil/corveil/blob/main/docs/adr/0034-retire-managed-worker-execution.md), [0054](https://github.com/corveil/corveil/blob/main/docs/adr/0054-one-worker-model-actions-are-user-workers.md) and [0060](https://github.com/corveil/corveil/blob/main/docs/adr/0060-worker-definitions-action-sot.md).
 - Related ADRs: [0012](./0012-tests-never-touch-live-data.md), [0016](./0016-cli-control-plane-parity.md), [0020](./0020-first-class-corveil-integration.md)
-- Code: `Packages/CrowCore/Sources/CrowCore/Models/SharedJobs.swift` (period keys, refs, claim trailers, `jobs.json`), `Packages/CrowCore/Sources/CrowCore/Models/JobConfig.swift`, `Packages/CrowEngine/Sources/CrowEngine/SharedJobStore.swift`, `Packages/CrowEngine/Sources/CrowEngine/SharedJobsService.swift`, `Packages/CrowEngine/Sources/CrowEngine/JobScheduler.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/SharedJobRPCHandlers.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/LifecycleRPCHandlers.swift` (`job-*`), `Packages/CrowCLI/Sources/CrowCLILib/Commands/JobCommands.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/settings-jobs.js`
+- Code: `Packages/CrowCore/Sources/CrowCore/Models/SharedJobs.swift` (period keys, refs, claim trailers, `jobs.json`), `Packages/CrowCore/Sources/CrowCore/Models/JobConfig.swift`, `Packages/CrowCore/Sources/CrowCore/Models/JobState.swift` (state directory and caps, #1709), `Packages/CrowEngine/Sources/CrowEngine/ManagerJobRunner.swift` (restore and save, #1709), `Packages/CrowEngine/Sources/CrowEngine/SharedJobStore.swift`, `Packages/CrowEngine/Sources/CrowEngine/SharedJobsService.swift`, `Packages/CrowEngine/Sources/CrowEngine/JobScheduler.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/SharedJobRPCHandlers.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/LifecycleRPCHandlers.swift` (`job-*`), `Packages/CrowCLI/Sources/CrowCLILib/Commands/JobCommands.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/settings-jobs.js`

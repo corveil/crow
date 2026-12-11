@@ -15,6 +15,24 @@ import CrowCore
         #expect(env["CROW_ARTIFACTS_DIR"] == ArtifactPaths.dir(sessionID: id).path)
     }
 
+    /// #1709: a shared job's fresh Manager has a state directory, and every
+    /// terminal of that session (a rebuilt pane too) is told where it is.
+    /// Other sessions have none and get no variable.
+    @Test func aSessionWithAJobStateDirectoryIsToldWhereItIs() throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("crow-1709-env-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID()
+        #expect(SessionSurfaceController.artifactsEnv(sessionID: id, jobStateRoot: root)["CROW_JOB_STATE_DIR"] == nil)
+
+        let dir = JobStatePaths.dir(sessionID: id, root: root)
+        try JobStateFiles.write([:], to: dir)
+        let env = SessionSurfaceController.artifactsEnv(sessionID: id, jobStateRoot: root)
+        #expect(env["CROW_JOB_STATE_DIR"] == dir.path)
+        #expect(env["CROW_SESSION_ID"] == id.uuidString)
+        #expect(SessionSurfaceController.artifactsEnv(sessionID: UUID(), jobStateRoot: root)["CROW_JOB_STATE_DIR"] == nil)
+    }
+
     @Test func showImageSkillIsBundledAndReferencesTheEnv() {
         let body = Scaffolder.bundledShowImageSkill()
         #expect(body.contains("name: crow-show-image"))
