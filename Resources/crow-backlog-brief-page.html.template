@@ -173,6 +173,7 @@ textarea[readonly] { background: var(--sunk); }
 .who { font-size: 12px; color: var(--muted); min-height: 1em; }
 .result { font-size: 13px; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; }
 .result a { font-weight: 600; }
+.result .cv { margin-top: 4px; font-size: 12px; color: var(--muted); }
 @media (max-width: 760px) {
   .card { grid-template-columns: minmax(0, 1fr); }
   .c-rail { border-left: 0; border-top: 1px solid var(--rule); }
@@ -587,7 +588,7 @@ __BRIEF_DATA__
     r.btns.forEach(function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-v") === st)); b.disabled = !can; });
     r.who.textContent = whoLine(d, it);
     var res = str(d.result), t = safeUrl(d.ticket);
-    if (res || t) { r.result.innerHTML = resultHTML(res, t); r.result.hidden = false; }
+    if (res || t) { r.result.innerHTML = resultHTML(res, t) + corveilHTML(d.corveil); r.result.hidden = false; }
     else r.result.hidden = true;
     r.ta.readOnly = !can;
     var typing = document.activeElement === r.ta || (pending[it.id] && "note" in pending[it.id]);
@@ -599,6 +600,13 @@ __BRIEF_DATA__
     var m = /^\s*Pending:\s*/.exec(res);
     return "<span class='lbl'>" + (m ? "Claude is on it" : "Claude did") + "</span>" + md(m ? res.slice(m[0].length) : res) +
       (t ? " <a href='" + esc(t) + "' target='_blank' rel='noopener'>Open ↗</a>" : "");
+  }
+
+  // `corveil` is what Claude's record step put in Corveil (/crow-record-decisions).
+  function corveilHTML(c) {
+    if (!c || typeof c !== "object") return "";
+    if (str(c.skipped)) return "<div class='cv'>Not recorded in Corveil: " + esc(c.skipped) + "</div>";
+    return str(c.id) ? "<div class='cv'>Recorded in Corveil</div>" : "";
   }
 
   function paintEarlier() {

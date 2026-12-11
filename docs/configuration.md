@@ -52,6 +52,8 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/skills/crow-release-test/*-brief.md`               | Briefs for the case writers, the Chrome Manager and the ticket drafters |
 | `{devRoot}/.claude/skills/crow-release-test/profiles/`                | Bundled product profiles (`corveil-corveil.md` and its scripts) |
 | `{devRoot}/.claude/release-test/`                                     | Per-release run folder: scope, PRs, cases, page, db dumps, test-object state, findings |
+| `{devRoot}/.claude/skills/crow-record-decisions/SKILL.md`             | Records a decision page's acted decisions in Corveil; the brief, triage and release review run it after they act ([decision-page contract](decision-pages.md#recording-decisions-in-corveil)) |
+| `{devRoot}/.claude/skills/crow-record-decisions/record.sh`            | Plans each Corveil Decision, its links and the card's `corveil` write-back |
 | `{devRoot}/.claude/skills/my-follow-ups/SKILL.md`                     | Corveil follow-ups skill invoked via `/my-follow-ups` ([docs](my-follow-ups.md)) |
 | `{devRoot}/.claude/skills/my-follow-ups/page.html`                    | Page template that `intake.sh build` fills for `/my-follow-ups page` |
 | `{devRoot}/.claude/skills/my-follow-ups/intake.sh`                    | FollowUp collect, page build, decisions readback, job state   |

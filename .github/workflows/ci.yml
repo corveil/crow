@@ -182,11 +182,14 @@ jobs:
       - name: crow-release-test scope / check-cases / build / tally (CROW-1724)
         run: bash skills/crow-release-test/release_test_test.sh
 
+      - name: crow-record-decisions plan (#1713)
+        run: bash skills/crow-record-decisions/record_test.sh
+
       # jq 1.6 is still what some Macs resolve first (Homebrew), and it rejects
       # 1.7-only syntax such as a keyword used as an object key — which once
       # made `watch` release an unmerged wave. The runner's jq is newer, so run
       # the suite again under a pinned, checksum-verified 1.6.
-      - name: crow-cascade-epic, crow-triage, crow-ci-queue, crow-backlog-brief, crow-release-review, crow-control-room, crow-diagnose and crow-release-test under jq 1.6 (CROW-1312 / CROW-1325 / CROW-1365 / CROW-1367 / CROW-1371 / CROW-1712 / CROW-1415 / CROW-1724)
+      - name: crow-cascade-epic, crow-triage, crow-ci-queue, crow-backlog-brief, crow-release-review, crow-control-room, crow-diagnose, crow-release-test and crow-record-decisions under jq 1.6 (CROW-1312 / CROW-1325 / CROW-1365 / CROW-1367 / CROW-1371 / CROW-1712 / CROW-1415 / CROW-1724 / #1713)
         run: |
           mkdir -p "$RUNNER_TEMP/jq16"
           curl -fsSL -o "$RUNNER_TEMP/jq16/jq" https://github.com/jqlang/jq/releases/download/jq-1.6/jq-linux64
@@ -203,6 +206,7 @@ jobs:
           PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-control-room/control_room_test.sh
           PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-diagnose/diagnose_test.sh
           PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-release-test/release_test_test.sh
+          PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-record-decisions/record_test.sh
 
       - name: NSLog ban (CROW-874)
         run: bash scripts/check-no-nslog.sh

@@ -73,6 +73,7 @@ This skill activates when:
 | `D/page.html` | The built page. You publish this exact file path. |
 | `D/artifact-url` | The published URL, one line. Republishing from a later conversation needs it. |
 | `D/raw/{notes,decisions,checks,runbook}/` | The last `ArtifactData list` of each collection. |
+| `D/record/`, `D/results-{repo id}.json` | The Corveil record step's fresh read, and what happened to each held change (**Phase 8**). |
 
 Below, `D` is `{devRoot}/.claude/release-review/{slug}` and `R` is `bash .claude/skills/crow-release-review/release.sh`. Run from `{devRoot}`. `release.sh` is pre-approved (`Bash(bash .claude/skills/crow-release-review/release.sh *)`). Every subcommand prints one JSON object (`report` prints Markdown) and exits 0 on success, 1 with an `errors` list, or 2 on a usage error. `scope` calls `git fetch` and `gh`, so it needs `dangerouslyDisableSandbox: true`; the rest only read and write files under `D`. If the sandbox refuses a write under `.claude/`, re-run the same command with `dangerouslyDisableSandbox: true`.
 
@@ -83,7 +84,7 @@ The read-back and the verify loop rely on it. The page and this skill both keep 
 - **Capabilities:** `{"db": {}, "user": {}}`. The page calls `user.can("data.write")`: `false` renders a read-only page.
 - **Four collections, one doc each, with stable ids:**
   - Collection `notes`, doc id = item id: `{text, at}`. Written by viewers only.
-  - Collection `decisions`, doc id = item id: `{value, at}`, where `value` is `"ship"`, `"question"`, `"hold"` or `""`. Written by viewers only.
+  - Collection `decisions`, doc id = item id: `{value, at}`, where `value` is `"ship"`, `"question"`, `"hold"` or `""`. Written by viewers only, except `corveil`: what the Corveil record step (`/crow-record-decisions`) recorded, or why it didn't, which only Claude writes. The page shows it under the decision.
   - Collection `checks`, doc id = step id: `{status, note, by, at}`, where `status` is `"pass"`, `"fail"` or `""`. Written by viewers and by Claude.
   - Collection `runbook`, doc id = runbook id: `{done, at}`, plus `by` when known. Written by viewers, and by Claude for a step it ran.
 
@@ -336,7 +337,8 @@ One repo at a time, in the runbook's order:
 4. **A stale expectation is not a failure.** An RDS instance renamed since the study, an image tag one hex digit longer: record the actual value and the discrepancy in the note, and judge the step on what it was checking.
 5. **A pre-existing problem is not the release's risk.** When a check surfaces something the release didn't cause (in the reference run, a stray prod DB-dump bucket), add it to `findings`, not to the item's risk, and offer a ticket.
 6. **Update the page.** Set the stage's `progress` to `done` (or `held`, with why), add any findings, rebuild with `--url-file`, and republish.
-7. **Report**: passed, failed with evidence, steps left for people (`for_people`), and the time-gated ones (`time_gated`). Offer to come back for the time-gated steps: a one-off `CronCreate` at that time in Claude Code (session-only), or the operator asks again.
+7. **Record the repo's decisions in Corveil.** Write `D/results-{repo id}.json` with your file writer: `{"{item id}": "{what happened}"}` for each of the repo's changes marked **Hold**, such as `"Held out of api v2.4.0: reverted in #60"`. Then follow `/crow-record-decisions` (`.claude/skills/crow-record-decisions/SKILL.md`) with `K` = `D/record`, `--items D/items.json`, `--url-file D/artifact-url`, `--notes D/record/notes`, `--repo {repo id}`, `--result "Shipped in {repo name} {version}"` and `--results D/results-{repo id}.json`. It writes one Corveil `Decision` per decided change of that repo, linked to its PR, and marks the change **Recorded in Corveil**. A hold without its own line waits. Without a Corveil MCP server it marks each change **Not recorded in Corveil** instead. It never holds the release.
+8. **Report**: passed, failed with evidence, steps left for people (`for_people`), and the time-gated ones (`time_gated`). Offer to come back for the time-gated steps: a one-off `CronCreate` at that time in Claude Code (session-only), or the operator asks again.
 
 A second coding agent can run the same steps from the **Copy agent brief** box on the Test ledger tab. It follows the same write rules.
 
@@ -358,7 +360,7 @@ The operator ticks things on the page while you work, so:
 
 - If a pinned write fails because the doc changed, `get` it. If a person has set it now, leave it; otherwise write again with the new version.
 - **Runbook:** you may tick a step you ran yourself (`{"done": true, "at": "…", "by": "agent"}`), following its `write` in `runbook.steps` exactly as for a check: `set` for a new doc, a pinned `update` (it's in `pins_needed` when the version is unknown), or `leave` when a person ticked or unticked it. Never untick one.
-- **Never write `notes` or `decisions`.**
+- **Never write `notes` or `decisions`**, except `corveil` on a decided change, which the Corveil record step writes (**Phase 8**).
 
 ## Republishing
 

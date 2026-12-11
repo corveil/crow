@@ -22,6 +22,8 @@
       "Bash(.claude/skills/crow-release-test/release-test.sh *)",
       "Bash(bash .claude/skills/my-follow-ups/intake.sh *)",
       "Bash(.claude/skills/my-follow-ups/intake.sh *)",
+      "Bash(bash .claude/skills/crow-record-decisions/record.sh *)",
+      "Bash(.claude/skills/crow-record-decisions/record.sh *)",
       "Bash(crow new-session:*)",
       "Bash(crow rename-session:*)",
       "Bash(crow select-session:*)",

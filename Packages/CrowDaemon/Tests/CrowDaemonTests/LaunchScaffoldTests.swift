@@ -59,6 +59,8 @@ struct LaunchScaffoldTests {
         "skills/crow-release-test/profiles/corveil-corveil/testobjs.py",
         "skills/crow-release-test/profiles/corveil-corveil/mcp_client.py",
         "skills/crow-release-test/profiles/corveil-corveil/workers.py",
+        "skills/crow-record-decisions/SKILL.md",
+        "skills/crow-record-decisions/record.sh",
         "skills/my-follow-ups/SKILL.md",
         "skills/my-follow-ups/page.html",
         "skills/my-follow-ups/intake.sh",
