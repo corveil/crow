@@ -131,11 +131,11 @@ One meeting can leave a dozen follow-ups. Page mode puts them on one private cla
 | **Commitment** | Checks it off without a ticket: it's yours to keep, not a code change. |
 | **Drop** | Checks it off without a ticket: it isn't needed. |
 
-A note shapes its own card, such as "file it in acme/web" or "already sent it". A note with no pick gets an answer on the card. Write that note again after the answer and the next check answers the new one.
+A note shapes its own card, such as "file it in acme/web" or "already sent it". A note with no pick gets an answer on the card.
 
 **The check.** `/my-follow-ups page check` reads the picks back, re-reads each FollowUp (one that is already done, or no longer yours, is left alone), and acts. It writes what it did on the card under **Claude did**, such as `File: filed acme/api#812 and checked it off.`, with a link to the ticket. Then it refreshes the page: cards that are done drop off once their meeting leaves the window, and the day's new follow-ups appear. A check does everything that needs no question first and republishes the page, then asks: for a repo when the page has none, before quoting a meeting into a public repo, and for each Triage draft.
 
-**Changing your mind.** Pick another choice on a card that Claude already acted on, and the next check acts on the new pick. A follow-up already checked off is never reopened; its card says so.
+**Changing your mind.** Pick another choice on a card that Claude already acted on, and the next check acts on the new pick. Change a card in any other way after Claude acted, such as a new note or the same choice picked again (clear it, then pick it), and the next check takes it up again. That's how you send back a follow-up Claude left open, such as a Triage that needed more information: add the missing piece as a note. The check re-reads each FollowUp first, so a follow-up already checked off is never filed again or reopened; its card says so, and a new note on it gets an answer.
 
 **Daily job.** Publish the page by hand once, so it knows the repo, then let a Crow job run the check each morning in a fresh Manager:
 

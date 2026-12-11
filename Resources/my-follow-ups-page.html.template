@@ -268,9 +268,9 @@ __INTAKE_DATA__
   // ---- Decisions (the `decisions` db collection, one doc per FollowUp id) ----
 
   var server = {}, pending = {}, sent = {}, written = {}, timers = {}, held = {}, retried = {};
-  // When the page built (ms), and when this tab last saw Claude write each
-  // card's result. A note written after both is a question Claude hasn't seen.
-  var BUILT = Date.parse(str(DATA.generated_at)) || 0, answeredAt = {};
+  // The `seen` collection, read only here: Claude writes {at} for a card with
+  // each result, the `at` of the decision it acted on.
+  var seenAt = {};
   var db = null, user = null, myId = null, canWrite = null, ready = false;
   var names = {};
   var filter = "all";
@@ -285,20 +285,24 @@ __INTAKE_DATA__
     for (var i = 0; i < RESULT_PREFIX.length; i++) if (r.indexOf(RESULT_PREFIX[i][0]) === 0) return RESULT_PREFIX[i][1];
     return null;
   }
-  // Same rule as reopened in intake.sh: a note with no choice, which Claude
-  // answered, written again after the page was built.
-  function reopenedNote(id) {
-    var d = view(id), r = str(d.result).trim(), at = Date.parse(str(d.at));
-    if (statusOf(id) || !str(d.note).trim() || r.indexOf("Note:") !== 0 || !BUILT || isNaN(at)) return false;
-    return at > Math.max(BUILT, answeredAt[id] || 0);
+  // Same rules as redecided and reopened in intake.sh. A final result for a
+  // different choice than the one picked now is a re-decision. Every change
+  // here writes a new `at`, so a card whose `at` isn't the one Claude saw (a
+  // new note, or a choice picked again) goes back to Claude too.
+  function redecided(id) {
+    var r = str(view(id).result).trim(), st = statusOf(id), c = resultChoice(r);
+    return !!r && r.indexOf("Pending:") !== 0 && c !== null && !!st && st !== c;
   }
-  // Same rule as doc_state in intake.sh: a final result for a different choice
-  // than the one picked now puts the card back on Claude's list.
+  function reopened(id) {
+    var d = view(id), r = str(d.result).trim();
+    if (!r || r.indexOf("Pending:") === 0 || redecided(id) || typeof seenAt[id] !== "string") return false;
+    if (!statusOf(id) && !str(d.note).trim()) return false;
+    return str(d.at) !== seenAt[id];
+  }
   function stateOf(id) {
     var d = view(id), st = statusOf(id), r = str(d.result).trim(), note = str(d.note).trim();
     if (r.indexOf("Pending:") === 0) return "claude";
-    if (reopenedNote(id)) return "claude";
-    if (r) { var c = resultChoice(r); return (c === null || !st || st === c) ? "done" : "claude"; }
+    if (r) return (redecided(id) || reopened(id)) ? "claude" : "done";
     return (st || note) ? "claude" : "you";
   }
 
@@ -332,9 +336,11 @@ __INTAKE_DATA__
       c.did.hidden = false;
       c.didText.textContent = r.indexOf("Pending:") === 0 ? "Claude is on it. " + r.slice(8).trim() : r;
       if (state === "claude" && r && r.indexOf("Pending:") !== 0) {
-        c.didText.textContent = r + (reopenedNote(it.id)
-          ? " (You changed the note since, so Claude answers it on the next check.)"
-          : " (You changed the choice since, so Claude acts again on the next check.)");
+        c.didText.textContent = r + (redecided(it.id)
+          ? " (You changed the choice since, so Claude acts again on the next check.)"
+          : " (You changed this card since, so Claude takes it up again on the next check.)");
+      } else if (state === "done" && /\bleft open\b/i.test(r) && can) {
+        c.didText.textContent = r + " (Still open in Corveil. Add a note or change the choice, and Claude takes it up again on the next check.)";
       }
       if (t) { c.link.href = t; c.link.hidden = false; } else { c.link.hidden = true; c.link.removeAttribute("href"); }
     } else {
@@ -512,11 +518,6 @@ __INTAKE_DATA__
         var body = d.data();
         if (body && typeof body === "object") next[d.id] = body;
       });
-      // A result that changes while the page is open is Claude answering.
-      if (ready) Object.keys(next).forEach(function (k) {
-        var was = server[k] ? str(server[k].result) : "", now = str(next[k].result);
-        if (now && now !== was) answeredAt[k] = Date.now();
-      });
       server = next;
       ready = true;
       paint();
@@ -526,6 +527,15 @@ __INTAKE_DATA__
       setStatus("Live updates stopped. Reload to see new decisions.");
       paint();
     });
+    db.collection("seen").onSnapshot(function (snap) {
+      var next = {};
+      snap.docs.forEach(function (d) {
+        var body = d.exists ? d.data() : null;
+        if (body && typeof body.at === "string") next[d.id] = body.at;
+      });
+      seenAt = next;
+      if (ready) paint();
+    }, function () {});
     if (canWrite === false) setStatus("You can view these decisions but not change them.");
   })();
 })();

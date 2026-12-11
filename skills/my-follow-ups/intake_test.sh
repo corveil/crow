@@ -115,6 +115,7 @@ export FX="$TMP/fx" CORVEIL_BIN="$TMP/bin/corveil"
 
 ID=(--me "Dustin Hilgaertner" --org "Acme")   # who corveil is signed in as (step 1)
 PD="$TMP/page"          # the page folder, as {devRoot}/.claude/my-follow-ups/
+OWN=(--config "$PD/config.json" "${ID[@]}")   # readback's owner check
 mkdir -p "$PD/run/raw/decisions"
 cat > "$PD/config.json" <<'JSON'
 {"me": "Dustin Hilgaertner", "org": "Acme", "repo": "acme/api", "days": 7}
@@ -180,9 +181,15 @@ check "another org exits 1 too" '1 ["org"]' "$rc $(jq -c .differs <<<"$out")"
 check "neither read Corveil" "$calls" "$(wc -l < "$FX/calls.log" | tr -d ' ')"
 out=$(intake collect --me "  dustin HILGAERTNER " --org "ACME" --config "$PD/config.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
 check "names compare as the assignee does: case and spaces aside" "0" "$rc"
+# A config with no org can't say which org the page is for, so a run signed
+# in to another org under the same name would read that org's follow-ups.
 printf '%s' '{"me": "Dustin Hilgaertner", "repo": "acme/api"}' > "$TMP/noorg.json"
-out=$(intake collect --me "Dustin Hilgaertner" --org "Any Org" --config "$TMP/noorg.json" --out "$TMP/x.json" --now "$NOW"); rc=$?
-check "a config with no org checks me only" "0" "$rc"
+calls=$(wc -l < "$FX/calls.log" | tr -d ' ')
+out=$(intake collect --me "Dustin Hilgaertner" --org "Other Co" --config "$TMP/noorg.json" --out "$TMP/noorg-out.json" --now "$NOW"); rc=$?
+check "a config with no org is refused" "1 config" "$rc $(jq -r .step <<<"$out")"
+contains "and says org is required" "$(jq -r '.errors | join(" ")' <<<"$out")" "org is required"
+check "before any Corveil read" "$calls" "$(wc -l < "$FX/calls.log" | tr -d ' ')"
+check "and no followups file is written" "no" "$([[ -e "$TMP/noorg-out.json" ]] && echo yes || echo no)"
 
 echo "== build =="
 cat > "$PD/recs.json" <<JSON
@@ -283,7 +290,17 @@ printf '%s' '{"status":"drop","note":"","by":"u1","at":"t","result":"Pending: th
 printf '%s' '{"status":"file","note":"","by":"u1","at":"t"}' > "$D/$OTHER.json"
 printf '%s' '{"status":"bogus","note":7,"by":"u3","at":"t","ticket":"javascript:alert(1)"}' > "$D/not-a-uuid.json"
 printf '%s' 'not json' > "$D/eeeeeeee-0000-4000-8000-000000000001.json"
+# readback hands Claude the cards to act on, so it checks the owner first too.
 out=$(intake readback --items "$I" --decisions "$D"); rc=$?
+check "readback needs --config" "2 parse_args" "$rc $(jq -r .step <<<"$out")"
+out=$(intake readback --config "$PD/config.json" --items "$I" --decisions "$D"); rc=$?
+check "and --me and --org" "2 parse_args" "$rc $(jq -r .step <<<"$out")"
+out=$(intake readback --config "$PD/config.json" --me "Danny Gershman" --org "Acme" --items "$I" --decisions "$D"); rc=$?
+check "readback as someone else lists nothing to act on" "1 identity null" "$rc $(jq -r .step <<<"$out") $(jq -c .to_act <<<"$out")"
+out=$(intake readback --config "$TMP/noorg.json" "${ID[@]}" --items "$I" --decisions "$D"); rc=$?
+check "readback with no org in the config is refused" "1 config" "$rc $(jq -r .step <<<"$out")"
+
+out=$(intake readback "${OWN[@]}" --items "$I" --decisions "$D"); rc=$?
 check "readback exits 0" "0" "$rc"
 check "counts" '{"items":5,"file":1,"triage":1,"commitment":1,"drop":1,"undecided":1,"notes":1,"waiting_on_you":1,"waiting_on_claude":3,"done":1,"to_act":4,"redecided":1,"reopened":0,"pending":1,"orphans":1,"earlier":0}' \
   "$(jq -c .counts <<<"$out")"
@@ -299,14 +316,14 @@ check "its bad fields are reported" "status note ticket" "$(jq -r '[.invalid[] |
 check "an unreadable doc is reported" "file is not valid JSON" "$(jq -r '.invalid[] | select(.id == "eeeeeeee-0000-4000-8000-000000000001") | .problem' <<<"$out")"
 check "people" '["u1","u2"]' "$(jq -c .people <<<"$out")"
 printf '%s' '{"status":"drop","note":"","by":"u1","at":"t","result":"Drop: checked it off."}' > "$D/ffffffff-0000-4000-8000-000000000001.json"
-out=$(intake readback --items "$I" --decisions "$D")
+out=$(intake readback "${OWN[@]}" --items "$I" --decisions "$D")
 check "a finished card that aged off the page is only counted" "1 1 4" "$(jq -r '"\(.counts.orphans) \(.counts.earlier) \(.to_act | length)"' <<<"$out")"
 
 # A doc file that isn't exactly one JSON value is reported, and the rest still read.
 D2="$TMP/dec2"; cp -R "$D" "$D2"
 : > "$D2/eeeeeeee-0000-4000-8000-000000000002.json"
 printf '%s\n%s\n' '{"status":"drop"}' '{"status":"file"}' > "$D2/eeeeeeee-0000-4000-8000-000000000003.json"
-out=$(intake readback --items "$I" --decisions "$D2"); rc=$?
+out=$(intake readback "${OWN[@]}" --items "$I" --decisions "$D2"); rc=$?
 check "an empty doc file and a two-doc file don't fail readback" "0" "$rc"
 check "both are reported as unreadable" '["file is not valid JSON"] 2' \
   "$(jq -c '[.invalid[] | select(.id | endswith("000000000002") or endswith("000000000003"))] | "\(map(.problem) | unique | tojson) \(length)"' -r <<<"$out")"
@@ -321,7 +338,7 @@ for (( i = 1; i <= 300; i++ )); do
     > "$BIG/$(printf 'dddddddd-0000-4000-8000-%012d' "$i").json"
 done
 printf '%s' '{"status":"commitment","note":"","by":"u1","at":"t"}' > "$BIG/$ME_B.json"
-out=$(intake readback --items "$I" --decisions "$BIG"); rc=$?
+out=$(intake readback "${OWN[@]}" --items "$I" --decisions "$BIG"); rc=$?
 check "a 1.2 MB decisions collection reads back" "0 ok" "$rc $(jq -r .status <<<"$out")"
 check "every doc is joined" "300 1 $ME_B" "$(jq -r '"\(.counts.earlier) \(.counts.to_act) \(.to_act[0].id)"' <<<"$out")"
 cp "$BIG"/dddddddd-*.json "$PD/run/raw/decisions/"
@@ -329,39 +346,74 @@ out=$(intake collect "${ID[@]}" --config "$PD/config.json" --decisions "$PD/run/
 check "collect reads the same collection" "0 ok" "$rc $(jq -r .status <<<"$out")"
 rm -f "$PD"/run/raw/decisions/dddddddd-*.json
 
+# A card left open and then sent back stays on the page while it waits on
+# Claude, whatever its age: ME_OLD is from before the window.
+RD="$TMP/reopen"; mkdir -p "$RD/decisions" "$RD/seen"
+printf '%s' '{"status":"triage","note":"It is in acme/api.","by":"u1","at":"2026-12-11T12:00:00.000Z","result":"Triage: needs info, left open."}' > "$RD/decisions/$ME_OLD.json"
+printf '%s' '{"at":"2026-12-10T09:00:00.000Z"}' > "$RD/seen/$ME_OLD.json"
+intake collect "${ID[@]}" --config "$PD/config.json" --decisions "$RD/decisions" --seen "$RD/seen" --out "$TMP/reopen.json" --now "$NOW" >/dev/null
+check "a reopened card from before the window is kept, as waiting" "waiting" \
+  "$(jq -r --arg id "$ME_OLD" '.followups[] | select(.id == $id) | .shown_because' "$TMP/reopen.json")"
+printf '%s' '{"at":"2026-12-11T12:00:00.000Z"}' > "$RD/seen/$ME_OLD.json"
+intake collect "${ID[@]}" --config "$PD/config.json" --decisions "$RD/decisions" --seen "$RD/seen" --out "$TMP/reopen.json" --now "$NOW" >/dev/null
+check "once Claude has seen it, it ages off" "" \
+  "$(jq -r --arg id "$ME_OLD" '.followups[] | select(.id == $id) | .shown_because' "$TMP/reopen.json")"
+
 # The doc_state rules one at a time, through the inline list output shape.
-state_of() { # state_of <doc-json> → the item's state
+state_of() { # state_of <doc-json> [seen-at] → the item's state
   printf '{"id":"%s","data":%s,"version":3}\n' "$ME_PAGE2" "$1" > "$TMP/one.jsonl"
-  intake readback --items "$I" --decisions "$TMP/one.jsonl" | jq -r ".items[] | select(.id == \"$ME_PAGE2\") | .state + \" \" + (.version | tostring)"
+  if [[ -n "${2:-}" ]]; then
+    printf '{"id":"%s","data":{"at":"%s"},"version":7}\n' "$ME_PAGE2" "$2" > "$TMP/seen.jsonl"
+  else
+    : > "$TMP/seen.jsonl"
+  fi
+  intake readback "${OWN[@]}" --items "$I" --decisions "$TMP/one.jsonl" --seen "$TMP/seen.jsonl" \
+    | jq -r ".items[] | select(.id == \"$ME_PAGE2\") | .state + \" \" + (.version | tostring)"
 }
 check "no status, no note: you" "you 3" "$(state_of '{"status":null,"note":"  "}')"
 check "a status: claude" "claude 3" "$(state_of '{"status":"drop"}')"
 check "a note alone: claude" "claude 3" "$(state_of '{"status":null,"note":"is this a dupe?"}')"
 check "Note: answered, no status: done" "done 3" "$(state_of '{"status":null,"note":"dupe?","result":"Note: yes, of #12."}')"
 check "Note: answered, then a choice: claude" "claude 3" "$(state_of '{"status":"drop","note":"dupe?","result":"Note: yes, of #12."}')"
-# The page was built at $NOW. A note written after that, on a card Claude
-# answered, is a new question; one written before it is the one Claude answered.
-check "Note: answered, note written before the build: done" "done 3" \
-  "$(state_of '{"status":null,"note":"dupe?","at":"2026-12-11T07:59:59.999Z","result":"Note: yes, of #12."}')"
-check "Note: answered, note written again after the build: claude" "claude 3" \
-  "$(state_of '{"status":null,"note":"and of #13?","at":"2026-12-11T08:00:01.250Z","result":"Note: yes, of #12."}')"
-out=$(intake readback --items "$I" --decisions "$TMP/one.jsonl")
-check "it's on the list, marked reopened" "$ME_PAGE2 true 1 false" \
-  "$(jq -r '"\(.to_act[0].id) \(.to_act[0].reopened) \(.counts.reopened) \(.to_act[0].redecided)"' <<<"$out")"
-check "a note cleared after the build: done" "done 3" \
-  "$(state_of '{"status":null,"note":" ","at":"2026-12-11T09:00:00Z","result":"Note: yes, of #12."}')"
-check "a time it can't read: done" "done 3" "$(state_of '{"status":null,"note":"x","at":"yesterday","result":"Note: yes."}')"
-check "a filed card's note edited after the build: done, never filed twice" "done 3" \
-  "$(state_of '{"status":"file","note":"also X","at":"2026-12-11T09:00:00Z","result":"File: filed acme/api#3 and checked it off."}')"
+# The `seen` collection holds {at} per card: the `at` Claude acted on, written
+# with the result. The page writes `at` on every change, so a card whose `at`
+# moved on was changed since.
+check "Note: answered, unchanged since (at = seen): done" "done 3" \
+  "$(state_of '{"status":null,"note":"dupe?","at":"2026-12-11T09:00:00.000Z","result":"Note: yes, of #12."}' 2026-12-11T09:00:00.000Z)"
+check "Note: answered, the note written again: claude" "claude 3" \
+  "$(state_of '{"status":null,"note":"and of #13?","at":"2026-12-11T09:05:00.000Z","result":"Note: yes, of #12."}' 2026-12-11T09:00:00.000Z)"
+out=$(intake readback "${OWN[@]}" --items "$I" --decisions "$TMP/one.jsonl" --seen "$TMP/seen.jsonl")
+check "it's on the list, marked reopened, with the at to write as seen and the seen doc's version" \
+  "$ME_PAGE2 true 1 false 2026-12-11T09:05:00.000Z 2026-12-11T09:00:00.000Z 7" \
+  "$(jq -r '.counts.reopened as $n | .to_act[0] | "\(.id) \(.reopened) \($n) \(.redecided) \(.at) \(.seen) \(.seen_version)"' <<<"$out")"
+check "a seen field inside the decision doc is ignored: only the seen collection counts" "done 3" \
+  "$(state_of '{"status":"triage","note":"x","at":"2026-12-11T12:00:00Z","seen":"2026-12-11T09:00:00Z","result":"Triage: needs info, left open."}')"
+check "a note cleared since, no choice: done" "done 3" \
+  "$(state_of '{"status":null,"note":" ","at":"2026-12-11T09:05:00Z","result":"Note: yes, of #12."}' 2026-12-11T09:00:00Z)"
+check "a result with no seen: done" "done 3" "$(state_of '{"status":null,"note":"x","at":"2026-12-11T09:05:00Z","result":"Note: yes."}')"
+# A card left open: a new note, or the same choice picked again, sends it back.
+check "Triage left open, unchanged since: done" "done 3" \
+  "$(state_of '{"status":"triage","note":"","at":"2026-12-11T09:00:00Z","result":"Triage: needs info, left open. Which repo?"}' 2026-12-11T09:00:00Z)"
+check "Triage left open, then a note with the missing info: claude" "claude 3" \
+  "$(state_of '{"status":"triage","note":"It is in acme/api","at":"2026-12-11T12:00:00.000Z","result":"Triage: needs info, left open. Which repo?"}' 2026-12-11T09:00:00Z)"
+check "Triage declined, then Triage picked again: claude" "claude 3" \
+  "$(state_of '{"status":"triage","note":"","at":"2026-12-11T12:00:00Z","result":"Triage: not filed, you declined the draft. Left open."}' 2026-12-11T09:00:00Z)"
+check "a choice changed since is a re-decision, not reopened" "true false" \
+  "$(state_of '{"status":"drop","note":"","at":"2026-12-11T12:00:00Z","result":"Triage: needs info, left open."}' 2026-12-11T09:00:00Z >/dev/null
+     intake readback "${OWN[@]}" --items "$I" --decisions "$TMP/one.jsonl" --seen "$TMP/seen.jsonl" | jq -r '"\(.to_act[0].redecided) \(.to_act[0].reopened)"')"
+check "a filed card changed since goes back too (the check re-reads it first and never files twice)" "claude 3" \
+  "$(state_of '{"status":"file","note":"also X","at":"2026-12-11T12:00:00Z","result":"File: filed acme/api#3 and checked it off.","ticket":"https://github.com/acme/api/issues/3"}' 2026-12-11T09:00:00Z)"
+check "the choice cleared since, no note: done" "done 3" \
+  "$(state_of '{"status":null,"note":"","at":"2026-12-11T12:00:00Z","result":"Triage: needs info, left open."}' 2026-12-11T09:00:00Z)"
 check "Drop: for drop: done" "done 3" "$(state_of '{"status":"drop","result":"Drop: checked it off."}')"
 check "Commitment: then drop: claude" "claude 3" "$(state_of '{"status":"drop","result":"Commitment: checked it off."}')"
 check "a result, then the choice cleared: done" "done 3" "$(state_of '{"status":null,"result":"File: filed acme/api#3 and checked it off."}')"
 check "Closed: is final for any choice" "done 3" "$(state_of '{"status":"triage","result":"Closed: already checked off in Corveil."}')"
 check "an invalid status reads undecided" "you 3" "$(state_of '{"status":"go"}')"
 
-out=$(intake readback --items "$F" --decisions "$D"); rc=$?
+out=$(intake readback "${OWN[@]}" --items "$F" --decisions "$D"); rc=$?
 check "readback refuses a file that isn't this page's items" "2" "$rc"
-out=$(intake readback --items "$I"); rc=$?
+out=$(intake readback "${OWN[@]}" --items "$I"); rc=$?
 check "readback needs --decisions" "2" "$rc"
 
 echo "== state =="

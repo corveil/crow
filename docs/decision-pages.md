@@ -88,7 +88,7 @@ Join the decision docs to the current items by id:
 | State | When |
 |---|---|
 | **Waiting on a person** | No doc, or `status: null` and no note. |
-| **Waiting on Claude** | A `status` or a note, and no final `result`: blank, or `Pending: …`. On `/crow-triage`, which writes no `result`: a Kick off item with no `ticket`. On `/my-follow-ups page`, also a final `result` written for a different choice than the `status` holds now, or a note with no `status`, answered with `Note:`, whose `at` is later than the page's `run_at`. |
+| **Waiting on Claude** | A `status` or a note, and no final `result`: blank, or `Pending: …`. On `/crow-triage`, which writes no `result`: a Kick off item with no `ticket`. On `/my-follow-ups page`, also a final `result` written for a different choice than the `status` holds now, or one the viewer changed since Claude acted on it (its `at` is no longer the one in the surface's `seen` collection). |
 | **Done** | A final `result`. On `/crow-triage`: a Later or Drop decision, or a Kick off item with a `ticket`. |
 
 ## Surface extensions
@@ -99,7 +99,7 @@ A surface may add collections and docs of its own. It never changes the shape of
 |---|---|
 | `/crow-triage` | Nothing. |
 | `/crow-backlog-brief` | Card ids carry the round id (`r20261026-acme-api-123`). Collection `rounds`, doc id = round id: `{done, at, by}` for **I'm done with this brief**. Doc `decisions/{round_id}-general` for the **Anything else?** note. |
-| `/my-follow-ups page` | Item ids are Corveil FollowUp ids, the same from one day's page to the next. Choices are `file`, `triage`, `commitment` and `drop`. Every `result` starts with the label of the choice it acted on (`File:`, `Triage:`, `Commitment:`, `Drop:`), `Note:` for a note with no choice, or `Closed:` for a follow-up already closed elsewhere. A final `result` for a different choice than the doc's `status` now puts the item back on Claude's list. So does a note with no choice, answered with `Note:`, that was written again after the page was built (`at` later than `run_at`): it's a new question. |
+| `/my-follow-ups page` | Item ids are Corveil FollowUp ids, the same from one day's page to the next. Choices are `file`, `triage`, `commitment` and `drop`. Every `result` starts with the label of the choice it acted on (`File:`, `Triage:`, `Commitment:`, `Drop:`), `Note:` for a note with no choice, or `Closed:` for a follow-up already closed elsewhere. A final `result` for a different choice than the doc's `status` now puts the item back on Claude's list. Collection `seen`, doc id = item id: `{at}`, written only by Claude in the same `batch` as each result, holding the decision's `at` it acted on. The page writes a new `at` on every change, so an item whose `at` is no longer its seen `at` was changed since (a new note, or the same choice made again) and goes back on Claude's list too: a follow-up Claude left open can be sent back from the page. |
 
 ## Publishing
 
