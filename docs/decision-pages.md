@@ -94,7 +94,7 @@ Join the decision docs to the current items by id:
 
 ## Recording decisions in Corveil
 
-Once Claude has acted on a decided item, the surface records it as a Corveil `Decision`, through the Corveil MCP server's ontology tools. It is one shared step, the bundled `crow-record-decisions` skill, which each surface runs after it acts. [ADR 0038](adr/0038-decisions-recorded-in-corveil.md) records why.
+Once Claude has acted on a decided item, the surface records it as a Corveil `Decision`, through the Corveil MCP server's ontology tools. It is one shared step, the bundled `crow-record-decisions` skill, which `/crow-triage`, `/crow-backlog-brief` and `/crow-release-review` run after they act. `/my-follow-ups page` doesn't run it: acting on a follow-up already writes the outcome to its `FollowUp` in Corveil (`status`, `ticket_url`). [ADR 0038](adr/0038-decisions-recorded-in-corveil.md) records why.
 
 - **When:** an item counts as acted on when it is **Done** (**What is waiting**, above). The release review, which writes no `result`, passes the release's outcome itself.
 - **What:** one `Decision` per item, named with the choice, the item's title and where it was decided. It carries the page, the item, the choice, the note, who decided (a name from `profiles`), when, and the `ticket` or `result`. It links to the item's GitHub issue or PR (`REFERENCES`) and the ticket it filed (`PRODUCED`). It also links from the decider's `Person` (`DECIDED_ON`), when exactly one Person in Corveil has their name.
@@ -214,7 +214,7 @@ A new decision page, or one moving onto this contract:
 1. Its build writes `published/items.json` with this envelope, and its publish sends it as above.
 2. Its decision docs have this shape, with `status` drawn from each item's `choices`.
 3. Its `ticket`, `result` and `corveil` are written by Claude only.
-4. After it acts, it runs `crow-record-decisions` (**Recording decisions in Corveil**).
+4. After it acts, it runs `crow-record-decisions` (**Recording decisions in Corveil**), unless its action already writes the outcome to Corveil, as `/my-follow-ups page` does.
 5. It adds its row to **Surface extensions**.
 6. It registers the page after every publish with `crow page register --items … --decisions …` (**The page registry**).
 
