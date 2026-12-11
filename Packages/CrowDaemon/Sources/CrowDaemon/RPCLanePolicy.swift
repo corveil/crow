@@ -177,6 +177,11 @@ enum RPCLanePolicy {
         "skin-remove": .fixed(.config),
         "skin-default-set": .fixed(.config),
         "skin-default-clear": .fixed(.config),
+        // The page registry (CROW-1712) is its own small file, not config.json.
+        // `PageRegistry` serializes every read-modify-write under one lock, so
+        // two registers can't lose each other's page without a lane.
+        "page-register": .concurrent,
+        "page-remove": .concurrent,
         "workspace-add": .fixed(.config),
         "workspace-edit": .fixed(.config),
         "workspace-remove": .fixed(.config),

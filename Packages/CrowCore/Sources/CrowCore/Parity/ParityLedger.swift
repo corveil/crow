@@ -176,6 +176,7 @@ public enum ParityLedger {
         "corveil-link-gateway",
         "notifications-add-sound",
         "skin-add",
+        "page-register",
     ]
 
     /// Why the Claude sign-in writes have no `crow` verb (crow#1616).
@@ -482,6 +483,12 @@ public enum ParityLedger {
         .write("skin-remove", cli: "skin remove"),
         .write("skin-default-set", cli: "skin default set"),
         .write("skin-default-clear", cli: "skin default clear"),
+        // Decision-page registry (CROW-1712): `{devRoot}/.claude/pages.json`.
+        // The skills register on every publish; the control room, the
+        // Artifacts strip and MCP read `page-list`.
+        .write("page-register", cli: "page register"),
+        .read("page-list", cli: "page list"),
+        .write("page-remove", cli: "page remove"),
         .read(
             "get-config",
             noCLI: """

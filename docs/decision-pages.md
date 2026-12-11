@@ -152,6 +152,28 @@ A synthetic triage with one item, decided and filed. `published/items.json`, ser
 
 A brief's card adds `result`, such as `"result": "Started session api-622-stale-latest"`, and its buttons can carry their own words, such as `{"value": "go", "label": "I'll merge it", "hint": "you merge"}`.
 
+## The page registry
+
+Each skill keeps its page's URL in its own folder, so Crow also keeps one list of every page this machine published: `{devRoot}/.claude/pages.json`, written only by `crowd`. The skills register their page on every publish, and `crow page list` reads it:
+
+```bash
+crow page register --surface crow-triage --url https://claude.ai/artifact/… \
+  --items .claude/triage/{slug}/published/items.json --decisions .claude/triage/{slug}/raw/decisions
+crow page list
+```
+
+- **The URL is the key.** Registering the same URL again updates its record in place and sets `last_run` to now. Flags you pass replace what was stored; flags you leave out keep it.
+- **The registry holds paths, not data.** `--items` is the page's local `published/items.json`; `--decisions` is where its skill reads the decisions back (the `decisions/` folder `ArtifactData list` writes with `out_dir`, or one JSON file). `list` reads both on every call, so a read-back moves `waiting` without another register.
+- **`waiting`** is **Waiting on a person** above, counted in the last read-back: items with no doc, or a doc with no `status` the item offers and no note. `decisions_at` says when that read-back happened. Until the first one, every item counts as waiting.
+- A page with no `items.json` (`/crow-release-review` today) is listed with no counts. One whose `items.json` can't be read, or isn't `decision-page/1`, has no counts and a `problem`.
+- `/crow-control-room` publishes the list as one page at one stable URL. Each machine keeps its own registry.
+
+| Surface | Registers with |
+|---|---|
+| `/crow-triage` | `published/items.json` and `raw/decisions` |
+| `/crow-backlog-brief` | `published/items.json` and the current round's `raw/decisions` |
+| `/crow-release-review` | `--title` only, until it publishes its items as data |
+
 ## Adopting the contract
 
 A new decision page, or one moving onto this contract:
@@ -160,5 +182,6 @@ A new decision page, or one moving onto this contract:
 2. Its decision docs have this shape, with `status` drawn from each item's `choices`.
 3. Its `ticket` and `result` are written by Claude only.
 4. It adds its row to **Surface extensions**.
+5. It registers the page after every publish with `crow page register --items … --decisions …` (**The page registry**).
 
 `/crow-release-review` doesn't keep this contract yet: it splits a decision across `decisions {value}` and `notes {text}`, and adds `checks` and `runbook`. It moves onto it in its own ticket.

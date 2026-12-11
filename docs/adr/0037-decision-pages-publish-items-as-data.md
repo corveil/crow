@@ -35,6 +35,17 @@ Every decision page keeps one contract, specified in [`docs/decision-pages.md`](
 - **A versioned contract to keep.** `contract` is `decision-page/1`. Readers ignore fields they don't know. A new field is documented first, and changing or removing one changes the version.
 - **`choices` and `recommend.choice` make the brief's buttons and recommendations machine-readable.** Triage recommendations are free text ("Pick 8 or 8-alt"), so theirs map to no choice (`null`).
 
+### Amendment — #1712: a registry lists the pages
+
+T6 needs one place that says which pages exist, when each last ran, and how many items wait on a person. The listing this ADR deferred is a small registry, built only as far as that needs:
+
+- **Where.** `{devRoot}/.claude/pages.json`, one record per page keyed by URL: `{url, surface, items, decisions, session, title, registered_at, last_run}`. Only `crowd` writes it (`crow page register`, `crow page remove`), under one process-wide lock, rewriting the small file atomically. It isn't in `store.json`: a page isn't a session, nothing reaps it, and a person can read the file.
+- **Paths, not data.** A record holds the path of the page's local `published/items.json` and of its last decisions read, never their contents. `crow page list` reads both on every call and counts the items **waiting on a person** (this contract's rule). So the count moves as soon as a skill's read-back lands, with no second register, and there is no copy to go stale. The cost is a little file reading per list, for a handful of pages.
+- **Register on every publish.** The skills call `crow page register` after each publish. The URL is the key, so a republish updates in place and moves `last_run`. Flags left out keep what was stored.
+- **Local-only writes.** `page-register` records host paths that `crowd` then reads, so a remote `/rpc` peer is refused, as with `skin-add`.
+- **One machine.** Each machine keeps its own registry. Sharing it between machines is out of scope, so the control room page (`/crow-control-room`) runs as a local job.
+- **Readers.** `crow page list`, `/crow-control-room`, and next the session's Artifacts strip (T9) and MCP (T10), all through `page-list`, so they agree on the count.
+
 ## Alternatives considered
 
 - **The page loads `items.json` instead of embedding its data.** That gives one copy, but it changes every page and makes a page blank when the fetch fails. Page changes are out of scope here; this can come later without changing the file.

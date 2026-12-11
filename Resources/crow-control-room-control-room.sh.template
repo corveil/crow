@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# crow-control-room helper (CROW-1712) — the deterministic half of
+# /crow-control-room. The LLM half (publishing the page, reporting it) lives
+# in SKILL.md.
+#
+#   build [--dir D] [--pages F] [--template F] [--now T]
+#         read the registered pages and write D/page.html (and D/pages.json)
+#
+# --dir is the control room's folder (default .claude/control-room, run from
+# the dev root). It holds page.html, the pages snapshot pages.json, and
+# artifact-url once the page is published.
+#
+# --pages reads the pages from a file holding `crow page list` output.
+# Without it, build runs `crow page list` itself ($CROW_BIN overrides the
+# binary) and saves the output as D/pages.json.
+#
+# The built page carries each page's url, surface, title, last run, run id,
+# item and waiting counts, when the decisions were last read, its session's
+# name, and any problem. Local paths (items, decisions, and any path in a
+# problem) and session ids stay out of it. Pages are ordered most waiting first, then newest run first.
+#
+# Prints one JSON object and exits 0 on success, 1 when the pages input isn't
+# `crow page list` output, 2 on a usage or environment error. Requires jq 1.6
+# or newer.
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DIR=".claude/control-room"
+PAGES=""
+TEMPLATE="$SCRIPT_DIR/page.html"
+NOW=""
+CROW_BIN="${CROW_BIN:-crow}"
+
+die() { # die <step> <message>
+  jq -cn --arg step "$1" --arg msg "$2" '{status:"error", step:$step, message:$msg}'
+  exit 2
+}
+
+usage() {
+  sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  exit 2
+}
+
+# Same floor as triage.sh: the filters below are written for jq 1.6.
+require_jq_16() {
+  command -v jq >/dev/null 2>&1 || { echo '{"status":"error","step":"preflight","message":"jq is required"}'; exit 2; }
+  local v
+  v=$(jq --version 2>/dev/null)
+  if [[ "$v" =~ ^jq-([0-9]+)\.([0-9]+) ]]; then
+    local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
+    if (( major < 1 || (major == 1 && minor < 6) )); then
+      die "preflight" "jq 1.6 or newer is required (found $v at $(command -v jq))"
+    fi
+  fi
+}
+
+parse_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dir)      DIR="${2:-}"; shift 2 ;;
+      --pages)    PAGES="${2:-}"; shift 2 ;;
+      --template) TEMPLATE="${2:-}"; shift 2 ;;
+      --now)      NOW="${2:-}"; shift 2 ;;
+      --help|-h)  usage ;;
+      *) die "parse_args" "unknown argument: $1" ;;
+    esac
+  done
+  require_jq_16
+  [[ -n "$DIR" ]] || die "parse_args" "--dir must not be empty"
+  [[ -z "$NOW" || "$NOW" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+    || die "parse_args" "--now must be an ISO 8601 UTC time such as 2026-12-11T09:00:00Z (got $NOW)"
+  [[ -z "$PAGES" || -f "$PAGES" ]] || die "parse_args" "pages file not found: $PAGES"
+}
+
+# read_page_url <file>: the URL on the file's first line, "" when the file is
+# missing or empty (before the first publish). Anything else is an error.
+read_page_url() {
+  [[ -f "$1" ]] || return 0
+  local url
+  url=$(head -n 1 "$1" | tr -d '[:space:]')
+  [[ -z "$url" || "$url" =~ ^https?://[^[:space:]]+$ ]] || die "build" "the page URL file holds no http(s) URL on its first line: $1"
+  printf '%s' "$url"
+}
+
+# Checks the `crow page list` output and turns it into the page's data:
+# only the fields the page shows, ordered most waiting first (pages with no
+# count last), then newest run first. jq's sort_by is stable.
+# shellcheck disable=SC2016  # $vars below are jq's, not the shell's
+ROOM='
+def str: if type == "string" then . else null end;
+def count: if type == "number" and . >= 0 then floor else null end;
+def url: if type == "string" and test("^https?://[^[:space:]]+$") then . else null end;
+if type != "object" or (.pages | type) != "array" then
+  error("not `crow page list` output: no pages array")
+else . end
+| [ .pages[]
+    | select(type == "object")
+    | { url: (.url | url),
+        surface: (.surface | str),
+        title: (.title | str),
+        last_run: (.last_run | str),
+        run_id: (.run_id | str),
+        run_at: (.run_at | str),
+        item_count: (.item_count | count),
+        waiting: (.waiting | count),
+        decisions_at: (.decisions_at | str),
+        session_name: (.session_name | str),
+        problem: (.problem | str | if . == null then null else gsub("/[^[:space:]]+"; "…") end) }
+    | select(.url != null) ] as $pages
+| ($pages | sort_by(.last_run // "") | reverse
+    | sort_by(if .waiting == null then 1 else 0 - .waiting end)) as $sorted
+| { generated_at: $now, page_url: (if $url == "" then null else $url end), pages: $sorted }
+'
+
+cmd_build() {
+  [[ -f "$TEMPLATE" ]] || die "build" "page template not found: $TEMPLATE"
+  local n
+  n=$(grep -cxF -- "__CONTROL_ROOM_DATA__" "$TEMPLATE")
+  [[ "$n" == "1" ]] || die "build" "template must have exactly one line \"__CONTROL_ROOM_DATA__\" (found $n): $TEMPLATE"
+
+  mkdir -p "$DIR" || die "build" "cannot create $DIR"
+  DIR=$(cd "$DIR" && pwd) || die "build" "cannot read $DIR"
+
+  local listing tmp
+  if [[ -n "$PAGES" ]]; then
+    listing=$(cat "$PAGES") || die "build" "cannot read $PAGES"
+  else
+    command -v "$CROW_BIN" >/dev/null 2>&1 || die "pages" "the crow CLI is not on PATH ($CROW_BIN)"
+    listing=$("$CROW_BIN" page list 2>&1) \
+      || die "pages" "crow page list failed (is crowd running?): $(printf '%s' "$listing" | head -c 400)"
+    tmp=$(mktemp "$DIR/.pages.XXXXXX") || die "build" "cannot write to $DIR"
+    printf '%s\n' "$listing" > "$tmp" && mv -f "$tmp" "$DIR/pages.json" \
+      || { rm -f "$tmp"; die "build" "could not save the pages to $DIR/pages.json"; }
+  fi
+
+  local page_url now room
+  page_url=$(read_page_url "$DIR/artifact-url") || { printf '%s\n' "$page_url"; exit 2; }
+  now="${NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+  room=$(jq -c --arg now "$now" --arg url "$page_url" "$ROOM" <<<"$listing" 2>&1) || {
+    jq -cn --arg msg "${room#jq: error*: }" '{status:"error", step:"pages", errors:[$msg]}'
+    exit 1
+  }
+
+  # `<` is escaped inside the JSON so no page text can close the data
+  # <script> block; JSON.parse turns < back into `<`.
+  local data
+  data=$(sed 's/</\\u003c/g' <<<"$room") || die "build" "could not serialize the pages"
+
+  tmp=$(mktemp "$DIR/.control-room.XXXXXX") || die "build" "cannot write to $DIR"
+  {
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      case "$line" in
+        "__CONTROL_ROOM_DATA__") printf '%s\n' "$data" ;;
+        *) printf '%s\n' "$line" ;;
+      esac
+    done < "$TEMPLATE"
+  } > "$tmp" || { rm -f "$tmp"; die "build" "could not write the page"; }
+  mv -f "$tmp" "$DIR/page.html" || { rm -f "$tmp"; die "build" "could not move the page into place at $DIR/page.html"; }
+
+  # The problems in full, paths and all, for the operator's report: the page
+  # only shows them with the paths cut.
+  local problems
+  problems=$(jq -c '[.pages[] | select(type == "object" and (.problem | type) == "string")
+                     | {url, surface, title, problem}]' <<<"$listing") || problems='[]'
+
+  jq -c --arg out "$DIR/page.html" --argjson bytes "$(wc -c < "$DIR/page.html" | tr -d ' ')" \
+    --argjson problems "$problems" '
+    {status: "ok", out: $out, bytes: $bytes, page_url,
+     pages: (.pages | length),
+     waiting: ([.pages[] | .waiting // 0] | add // 0),
+     pages_waiting: ([.pages[] | select((.waiting // 0) > 0)] | length),
+     not_counted: ([.pages[] | select(.waiting == null)] | length),
+     problems: $problems}' <<<"$room"
+}
+
+sub="${1:-}"
+[[ $# -gt 0 ]] && shift
+case "$sub" in
+  build) parse_args "$@"; cmd_build ;;
+  --help|-h|"") usage ;;
+  *) die "parse_args" "unknown subcommand: $sub (expected build)" ;;
+esac

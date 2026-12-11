@@ -127,6 +127,7 @@ Crow scaffolds the following under the dev root (see `Packages/CrowEngine/Source
     ├── CLAUDE.md                     # Manager context, loaded by every session (kept under 12KB)
     ├── settings.local.json           # pre-approved permissions for crow/gh/git (settings.json is yours — untouched)
     ├── config.json                   # workspace config (workspaces + defaults)
+    ├── pages.json                    # decision-page registry (`crow page register` / `crow page list`)
     ├── prompts/                      # prompt files for crow-workspace sessions
     └── skills/
         ├── crow-workspace/           # /crow-workspace skill + setup.sh
@@ -137,6 +138,7 @@ Crow scaffolds the following under the dev root (see `Packages/CrowEngine/Source
         ├── crow-ci-queue/            # /crow-ci-queue skill + queue.sh
         ├── crow-backlog-brief/       # /crow-backlog-brief skill + page.html + brief.sh
         ├── crow-release-review/      # /crow-release-review skill + page.html + release.sh
+        ├── crow-control-room/        # /crow-control-room skill + page.html + control-room.sh
         ├── crow-diagnose/            # /crow-diagnose skill + diagnose.sh
         ├── crow-release-test/        # /crow-release-test skill + release-test.sh + page.html + briefs + profiles/
         ├── my-follow-ups/            # /my-follow-ups skill (Corveil follow-ups)

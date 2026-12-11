@@ -254,6 +254,14 @@ Before the **first** publish in a conversation, the `Artifact` tool may ask for 
 
 Write the returned URL to `D/artifact-url`. Then build again with `--url-file D/artifact-url` and publish the same `file_path` again (omit `icon` and `capabilities`), so the agent brief carries the page's URL.
 
+**Register the page with Crow after every publish,** so `/crow-control-room` lists it. Pass the URL from `D/artifact-url` and the page's title:
+
+```bash
+crow page register --surface crow-release-review --url {page_url} --title "{page title}"
+```
+
+The same URL updates its record in place. The page doesn't publish its items as data yet, so the control room lists it without a waiting count. If `crow page register` fails (`crowd` isn't running), say so and carry on: the page is published either way.
+
 **Verify once:** `ArtifactData` `list` on each of `notes`, `decisions`, `checks` and `runbook`. A new page has no documents, which is correct. Never write probe rows into a real release page.
 
 Then give the operator the link and five facts:
@@ -361,6 +369,7 @@ Progress, findings and corrected text change during a release. Republishing neve
 3. Publish the same `file_path`:
    - **In this conversation:** call `Artifact` with the same `file_path`. Omit `icon` and `capabilities` (both carry forward); the URL stays the same.
    - **In a later conversation:** first `Artifact` `read` the URL in `artifact-url`, then publish the same file with `url` set to it. Publishing without `url` creates a second, separate page.
+4. Register the page again (**Phase 5**), so its last run moves.
 
 Rules:
 

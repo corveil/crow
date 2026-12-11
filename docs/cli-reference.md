@@ -2499,6 +2499,45 @@ crow skin default clear
 
 ---
 
+## Page Commands
+
+The decision-page registry (CROW-1712): which decision pages this machine published, at `{devRoot}/.claude/pages.json`. `/crow-triage`, `/crow-backlog-brief` and `/crow-release-review` register their page on every publish, and `/crow-control-room` publishes one page that lists them. A page's items and decisions follow the [decision-page contract](decision-pages.md); the registry only records where they are, and reads them on every `list`.
+
+### `crow page register`
+
+Record a page, keyed by its URL. Registering the same URL again updates it in place: `last_run` becomes now, `surface` and each flag you pass replace what was stored, and a flag you leave out keeps it. `--items` is the page's local `published/items.json`, checked now: a file that isn't a `decision-page/1` envelope is refused. `--decisions` is where the skill reads the page's decisions back (the `decisions/` folder `ArtifactData list` writes with `out_dir`, or one JSON file); it may not exist yet. `--session` defaults to `$CROW_SESSION_ID`. Relative paths resolve against the current directory. Local-only: the daemon reads the paths, so a remote `/rpc` caller is refused.
+
+```bash
+crow page register --surface crow-triage --url https://claude.ai/artifact/CGuQYfkktKUpf7ZGxFDdxZ \
+  --items .claude/triage/corveil-ci/published/items.json --decisions .claude/triage/corveil-ci/raw/decisions
+# {"created":true,"page":{"url":"https://claude.ai/artifact/CGuQYfkktKUpf7ZGxFDdxZ","surface":"crow-triage","title":"CI Ticket Triage",
+#   "last_run":"2026-12-11T15:02:11Z","session":"…","waiting":15,...},"registry":"…/.claude/pages.json"}
+crow page register --surface crow-release-review --url https://claude.ai/artifact/… --title "Release api v2.4.0"
+```
+
+A page with no `--items` (the release review today) is listed with no counts.
+
+### `crow page list`
+
+Every registered page, newest `last_run` first. `--surface` and `--session` filter.
+
+```bash
+crow page list
+crow page list --surface crow-backlog-brief
+```
+
+Each page has `url`, `surface`, `title` (from its `items.json`, else the registered one), `last_run`, `registered_at`, `session` and `session_name` (while the session exists), the registered `items` and `decisions` paths, `run_id` and `run_at` from its `items.json`, `item_count`, and `waiting` with `waiting_ids`. An item **waits on a person** when its decision doc is missing, or has no `status` the item offers and no note. `decisions_at` is when the last read-back happened; until the first one, every item counts as waiting. A page whose `items.json` can't be read has null counts and says why in `problem`.
+
+### `crow page remove`
+
+Forget a page. The claude.ai page, its decisions and the skill's folder are untouched, and the skill's next publish registers it again.
+
+```bash
+crow page remove --url https://claude.ai/artifact/CGuQYfkktKUpf7ZGxFDdxZ
+```
+
+---
+
 ## Workspace Commands
 
 Read and write `AppConfig.workspaces` — the same list the web Settings → Workspaces tab edits. Writes land under the shared config lock, and the daemon's config poll broadcasts a `configReloaded` event, so an open web tab refreshes within a couple of seconds.

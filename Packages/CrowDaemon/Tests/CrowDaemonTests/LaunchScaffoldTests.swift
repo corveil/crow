@@ -38,6 +38,9 @@ struct LaunchScaffoldTests {
         "skills/crow-release-review/SKILL.md",
         "skills/crow-release-review/page.html",
         "skills/crow-release-review/release.sh",
+        "skills/crow-control-room/SKILL.md",
+        "skills/crow-control-room/page.html",
+        "skills/crow-control-room/control-room.sh",
         "skills/crow-diagnose/SKILL.md",
         "skills/crow-diagnose/diagnose.sh",
         "skills/crow-release-test/SKILL.md",
@@ -158,7 +161,8 @@ struct LaunchScaffoldTests {
     /// `triage.sh`, the `/crow-triage` helper (CROW-1325), `queue.sh`, the
     /// `/crow-ci-queue` helper (CROW-1365), `brief.sh`, the
     /// `/crow-backlog-brief` helper (CROW-1367), `release.sh`, the
-    /// `/crow-release-review` helper (CROW-1371), `diagnose.sh`, the
+    /// `/crow-release-review` helper (CROW-1371), `control-room.sh`, the
+    /// `/crow-control-room` helper (CROW-1712), `diagnose.sh`, the
     /// `/crow-diagnose` helper (CROW-1415), and `release-test.sh` plus its
     /// `mktemp` shim, the `/crow-release-test` helpers (CROW-1724).
     @Test func skillScriptsAreExecutable() throws {
@@ -175,6 +179,7 @@ struct LaunchScaffoldTests {
             "skills/crow-ci-queue/queue.sh",
             "skills/crow-backlog-brief/brief.sh",
             "skills/crow-release-review/release.sh",
+            "skills/crow-control-room/control-room.sh",
             "skills/crow-diagnose/diagnose.sh",
             "skills/crow-release-test/release-test.sh",
             "skills/crow-release-test/scripts/bin/mktemp",

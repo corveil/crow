@@ -215,6 +215,8 @@ parity:
 	@bash skills/crow-backlog-brief/brief_test.sh
 	@echo "==> crow-release-review scope / ids / build / readback / extract (CROW-1371)..."
 	@bash skills/crow-release-review/release_test.sh
+	@echo "==> crow-control-room page build from the page registry (CROW-1712)..."
+	@bash skills/crow-control-room/control_room_test.sh
 	@echo "==> crow-diagnose source / dupes / ticket-standard check / filing (CROW-1415)..."
 	@bash skills/crow-diagnose/diagnose_test.sh
 	@echo "==> crow-release-test scope / check-cases / build / tally (CROW-1724)..."

@@ -314,6 +314,14 @@ Write the URL to `artifact-url` and the round id to `current-round`, then run th
 
 **Every later publish goes to the same URL, with the same `root` and `files`.** A publish without them keeps the old `items.json`, which then lists the previous round's cards. In the same conversation, publish the same `file_path`, `root` and `files`, and omit `icon` and `capabilities`. In a later conversation, `Artifact` `read` the URL from `artifact-url` first, then publish with `url` set to it. Update `current-round` after each new round's publish. In a shared job's run, a `read` or publish of that URL that is refused stops the run. Never publish without `url` then (**Shared job state**).
 
+**Register the page with Crow after every publish,** so `/crow-control-room` lists it with the cards still waiting on the operator. Pass the URL from `artifact-url` and the round you just published:
+
+```bash
+crow page register --surface crow-backlog-brief --url {page_url} --items .claude/backlog-brief/{slug}/published/items.json --decisions R/raw/decisions
+```
+
+The same URL updates its record in place, so each round moves `--decisions` to its own folder. **Phase 6** reads into that folder, so the waiting count follows each read-back without another register. If `crow page register` fails (`crowd` isn't running), say so and carry on: the round is published either way.
+
 ## Phase 5: Wait
 
 The first time, give the operator the link and five facts:
