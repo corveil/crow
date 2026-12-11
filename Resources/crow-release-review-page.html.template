@@ -2,9 +2,13 @@
 <!--
   /crow-release-review page template (CROW-1371). `release.sh build` fills the
   title and the #release-data block from items.json. Never edit a built page by
-  hand: change items.json and build again. Notes, decisions, step results and
+  hand: change items.json and build again. Decisions, notes, step results and
   runbook ticks are not in this file; they live in the artifact's db
-  collections (notes, decisions, checks, runbook), keyed by the ids in the data.
+  collections (decisions, checks, runbook), keyed by the ids in the data. A
+  decision doc keeps the decision-page contract (docs/decision-pages.md):
+  {status, note, by, at}, plus ticket and result, which only Claude writes. A
+  page published before #1710 kept {value, at} there and its notes in a
+  `notes` collection; both still show, read-only.
 -->
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -64,6 +68,7 @@ header.top .wrap { padding-block: 22px 14px; display: grid; gap: 14px; }
 .ver b { font-family: var(--font-display); font-weight: 600; font-size: 0.95rem; }
 .ver span { font-family: var(--font-mono); font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
 .ver .arrow { color: var(--accent); }
+.guess { font-style: italic; }
 
 nav.tabs { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); }
 nav.tabs .wrap { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
@@ -164,6 +169,9 @@ details.item > summary::-webkit-details-marker { display: none; }
 textarea { font: inherit; font-size: 0.93rem; width: 100%; min-height: 76px; resize: vertical; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--fg); }
 textarea:disabled { border-style: dashed; }
 .save { font-size: 0.78rem; color: var(--muted); min-height: 1.2em; }
+.did { display: grid; gap: 3px; font-size: 0.88rem; border-left: 3px solid var(--accent); padding: 2px 0 2px 10px; }
+.did .lbl { color: var(--accent); }
+.who { font-size: 0.8rem; color: var(--muted); }
 .notes { display: grid; gap: 6px; }
 .corveil { margin: 0; font-size: 12px; color: var(--muted); }
 
@@ -203,6 +211,7 @@ details.method > summary { cursor: pointer; font-family: var(--font-display); fo
     <div class="eyebrow" id="hdr-eyebrow">Release review</div>
     <h1 id="hdr-title">Release review</h1>
     <div class="versions" id="versions"></div>
+    <div class="status-line" id="as-of" hidden></div>
     <div class="status-line" id="db-status" role="status">Loading saved notes and check-offs…</div>
   </div>
 </header>
@@ -228,15 +237,27 @@ __RELEASE_DATA__
   const arr = (v) => Array.isArray(v) ? v : [];
   const str = (v) => typeof v === "string" ? v : "";
   const safeUrl = (u) => typeof u === "string" && /^https?:\/\/\S+$/.test(u) ? u : null;
-  const ITEMS = DATA.items.map(i => Object.assign({}, i, { test_steps: arr(i.test_steps) }));
+  // A change that shipped and is still being verified (shipped_in) keeps its
+  // steps on the ledger and its card in its tab, apart from what is to ship.
+  const ALL_ITEMS = DATA.items.map(i => Object.assign({}, i, { test_steps: arr(i.test_steps) }));
+  const ITEMS = ALL_ITEMS.filter(i => !str(i.shipped_in));
+  const SHIPPED = ALL_ITEMS.filter(i => str(i.shipped_in));
   const REPOS = DATA.repos;
   const RUNBOOK = arr(DATA.runbook);
-  const allSteps = ITEMS.flatMap(i => i.test_steps.map(s => Object.assign({}, s, { item: i })));
+  const allSteps = ALL_ITEMS.flatMap(i => i.test_steps.map(s => Object.assign({}, s, { item: i })));
   const DECISION_LABEL = { ship: "OK to ship", question: "Question", hold: "Hold" };
   const AGENT_NEEDS = ["agent", "agent+aws"];
   const RISK_RANK = { high: 0, medium: 1, low: 2 };
   const NOTE_MAX = 4000, NOTE_DEBOUNCE_MS = 900;
   const ref = (i) => (str(i.label) || i.repo) + (i.pr != null ? " #" + i.pr : "");
+  // The daily check (#1710) stamps when it last compared main with the study,
+  // and dates each change it added. Changes added by the latest study are new.
+  const lastStudy = str(DATA.studied_at).slice(0, 10);
+  const isNew = (i) => !!lastStudy && str(i.added) === lastStudy;
+  const day = (d) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(str(d)); if (!m) return str(d);
+    try { return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString(undefined, { month: "short", day: "numeric" }); } catch (_) { return str(d); } };
+  const when = (iso) => { try { const t = new Date(iso); if (isNaN(t)) return str(iso);
+    return t.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); } catch (_) { return str(iso); } };
   const itemsOf = (repoId) => ITEMS.filter(i => i.repo === repoId);
   const repoTab = (repoId) => "repo-" + repoId;
 
@@ -258,19 +279,22 @@ __RELEASE_DATA__
   };
   const list = (xs) => h("ul", { class: "plain" }, arr(xs).map(t => h("li", { text: t })));
 
-  // ---------- saved state: the notes, decisions, checks and runbook collections ----------
+  // ---------- saved state: the decisions, checks and runbook collections ----------
 
-  const COLS = ["notes", "decisions", "checks", "runbook"];
+  // notes is read only: a page published before #1710 kept each change's note
+  // there. A decision doc's own note wins as soon as it has one. seen is read
+  // only too: Claude writes {at}, the decision's at it answered, with each result.
+  const COLS = ["decisions", "checks", "runbook", "notes", "seen"];
   const DEFAULTS = {
-    notes: { text: "", at: "" },
-    decisions: { value: "", at: "" },
+    decisions: { status: null, note: "", by: null, at: null },
     checks: { status: "", note: "", by: "", at: "" },
     runbook: { done: false, at: "" },
   };
-  const server = { notes: {}, decisions: {}, checks: {}, runbook: {} };   // from the live snapshots
-  const overlay = { notes: {}, decisions: {}, checks: {}, runbook: {} };  // this view's unconfirmed writes
-  const loaded = { notes: false, decisions: false, checks: false, runbook: false };
-  let db = null, myId = null, canWrite = null;
+  const server = { notes: {}, decisions: {}, checks: {}, runbook: {}, seen: {} };   // from the live snapshots
+  const overlay = { notes: {}, decisions: {}, checks: {}, runbook: {}, seen: {} };  // this view's unconfirmed writes
+  const loaded = { notes: false, decisions: false, checks: false, runbook: false, seen: false };
+  let db = null, user = null, myId = null, canWrite = null;
+  const names = {};
 
   const view = (col, id) => Object.assign({}, server[col][id] || {}, overlay[col][id] || {});
   const writable = () => !!db && canWrite !== false && COLS.every(c => loaded[c]);
@@ -278,12 +302,15 @@ __RELEASE_DATA__
     const v = view("checks", id);
     return { status: v.status === "pass" || v.status === "fail" ? v.status : "", note: str(v.note), by: str(v.by) };
   };
-  const decisionOf = (id) => { const v = view("decisions", id).value; return DECISION_LABEL[v] ? v : ""; };
-  const noteOf = (id) => str(view("notes", id).text);
+  // A decision doc's status wins over the value an older page wrote, as soon
+  // as the key is there: a viewer who cleared the decision wrote null.
+  const decisionOf = (id) => { const v = view("decisions", id); const s = "status" in v ? v.status : v.value; return DECISION_LABEL[s] ? s : ""; };
+  const noteOf = (id) => { const v = view("decisions", id); return "note" in v ? str(v.note) : str((server.notes[id] || {}).text); };
   // `corveil` is what Claude's record step put in Corveil (/crow-record-decisions).
   const corveilLine = (c) => !c || typeof c !== "object" ? ""
     : str(c.skipped) ? "Not recorded in Corveil: " + str(c.skipped)
     : str(c.id) ? "Recorded in Corveil" : "";
+  const legacyBase = (col, id) => col === "decisions" && server.notes[id] ? { note: str(server.notes[id].text) } : {};
   const doneOf = (id) => view("runbook", id).done === true;
   function setStatus(t) { const el = $("#db-status"); if (el) el.textContent = t; }
 
@@ -304,7 +331,9 @@ __RELEASE_DATA__
   }
   function send(col, id, patch) {
     const ref = db.collection(col).doc(id);
-    const full = () => Object.assign({}, DEFAULTS[col], server[col][id] || {}, patch);
+    // A new decision doc carries the note an older page kept in notes, so
+    // the first decision on it doesn't hide that note.
+    const full = () => Object.assign({}, DEFAULTS[col], legacyBase(col, id), server[col][id] || {}, patch);
     if (!server[col][id]) return ref.set(full());
     return ref.update(patch).catch(e => {
       if (e && e.code === "invalid_argument") return ref.set(full());   // deleted meanwhile
@@ -319,8 +348,10 @@ __RELEASE_DATA__
     inflight.add(path);
     const patch = Object.assign({}, q.patch, { at: new Date().toISOString() });
     // Always stamp who wrote it: a tick that kept an earlier by "agent" would
-    // read back as Claude's, and Claude could overwrite it.
+    // read back as Claude's, and Claude could overwrite it. A decision's by is
+    // the viewer's user id, never a name, and only when the page knows it.
     if (q.col === "checks" || q.col === "runbook") patch.by = myId || "viewer";
+    else if (q.col === "decisions" && myId) patch.by = myId;
     let ok = false, err = null;
     try { await send(q.col, q.id, patch); ok = true; }
     catch (e) {
@@ -358,8 +389,14 @@ __RELEASE_DATA__
   $("#hdr-title").textContent = str(DATA.heading) || str(DATA.title) || "Release review";
   for (const r of REPOS) {
     $("#versions").append(h("div", { class: "ver" }, h("b", { text: r.name }),
-      h("span", null, r.from, h("span", { class: "arrow" }, "  →  "), r.to),
-      h("span", { text: str(r.count_label) || itemsOf(r.id).length + " changes" })));
+      h("span", null, r.from, h("span", { class: "arrow" }, "  →  "), r.to,
+        r.to_guessed === true ? h("span", { class: "guess", title: "Guessed by the daily check after a release: Claude confirms it with you", text: " (a guess)" }) : null),
+      h("span", { text: (str(r.count_label) || itemsOf(r.id).length + " changes") + (str(r.head) ? " · main @ " + r.head.slice(0, 7) : "") })));
+  }
+  if (str(DATA.checked_at)) {
+    const asOf = $("#as-of");
+    asOf.textContent = "As of " + when(DATA.checked_at) + (str(DATA.check_note) ? ": " + DATA.check_note : "");
+    asOf.hidden = false;
   }
 
   // ---------- tabs ----------
@@ -444,6 +481,13 @@ __RELEASE_DATA__
     p.append(g);
     if (arr(DATA.cleared).length) p.append(h("div", { class: "panel" }, h("h2", { text: "Checked and not blocking" }), list(DATA.cleared)));
 
+    const fresh = ITEMS.filter(isNew);
+    if (fresh.length) {
+      p.append(h("div", { class: "panel" }, h("h2", { text: "New on main since the last study" }),
+        h("p", { class: "lede", text: "Added " + day(lastStudy) + ". Open a change in its repo tab for the write-up, tests and notes." }),
+        h("ul", { class: "plain" }, fresh.map(i => h("li", null, h("span", { class: "pill risk-" + i.risk_level, text: i.risk_level }), " ",
+          h("a", { href: "#" + repoTab(i.repo), onclick: (e) => { e.preventDefault(); openItem(i); } }, ref(i) + " · " + i.title))))));
+    }
     const risky = ITEMS.filter(i => i.risk_level !== "low").sort((a, b) => (RISK_RANK[a.risk_level] || 0) - (RISK_RANK[b.risk_level] || 0));
     if (risky.length) {
       p.append(h("div", { class: "panel" }, h("h2", { text: "Medium and high-risk changes" }),
@@ -462,6 +506,7 @@ __RELEASE_DATA__
   function matches(i) {
     const f = state.filter;
     if (f === "undecided" && decisionOf(i.id)) return false;
+    if (f === "new" && !isNew(i)) return false;
     if (f === "failed" && !i.test_steps.some(s => checkOf(s.id).status === "fail")) return false;
     if (["high", "medium", "low"].includes(f) && i.risk_level !== f) return false;
     if (state.q) {
@@ -473,13 +518,15 @@ __RELEASE_DATA__
   function renderRepo(repo) {
     const p = $("#panel-" + repoTab(repo.id)); p.textContent = "";
     const head = h("div", { class: "panel" },
-      h("div", { class: "sum-meta" }, h("h2", { text: repo.name + "  " + repo.from + " → " + repo.to }),
+      h("div", { class: "sum-meta" }, h("h2", { text: repo.name + "  " + repo.from + " → " + repo.to + (repo.to_guessed === true ? " (a guess)" : "") }),
         str(repo.repo) ? h("span", { class: "prn", text: repo.repo + (str(repo.head) ? " @ " + repo.head.slice(0, 12) : "") }) : null),
       ...arr(repo.how).map(t => h("p", { class: "lede", text: t })));
     if (str(repo.live)) head.append(h("div", { class: "cmd" }, h("span", { class: "lbl", text: "What is live" }), copyBlock(repo.live)));
     p.append(head);
     const tb = h("div", { class: "toolbar", role: "group", "aria-label": "Filter changes" });
-    for (const [f, label] of [["all", "All"], ["high", "High risk"], ["medium", "Medium risk"], ["low", "Low risk"], ["undecided", "No decision yet"], ["failed", "Failed tests"]]) {
+    const chips = [["all", "All"], ["high", "High risk"], ["medium", "Medium risk"], ["low", "Low risk"], ["undecided", "No decision yet"], ["failed", "Failed tests"]];
+    if (itemsOf(repo.id).some(isNew)) chips.splice(1, 0, ["new", "New"]);
+    for (const [f, label] of chips) {
       tb.append(h("button", { type: "button", class: "chip", "aria-pressed": String(state.filter === f), onclick: () => { state.filter = f; render(); } }, label));
     }
     tb.append(h("input", { type: "search", id: "q-" + repo.id, placeholder: "Filter by PR, title, word…", "aria-label": "Search changes", value: state.q,
@@ -488,6 +535,12 @@ __RELEASE_DATA__
     const box = h("div", { class: "items" });
     p.append(box);
     fillItems(repo, box);
+    const shipped = SHIPPED.filter(i => i.repo === repo.id);
+    if (shipped.length) {
+      p.append(h("div", { class: "panel" }, h("h2", { text: "Shipped, still being verified" }),
+        h("p", { class: "lede", text: "These changes are live. Each stays here until every test step that is not optional has a result and none failed, so the checks after the release can still be ticked. A failed check keeps the change here until you decide what happens." })));
+      p.append(h("div", { class: "items" }, shipped.map(renderItem)));
+    }
   }
   function fillItems(repo, box) {
     box.textContent = "";
@@ -512,7 +565,9 @@ __RELEASE_DATA__
           h("span", { class: "pill risk-" + i.risk_level, text: i.risk_level + " risk" }),
           h("span", { class: "pill cat", text: i.category }),
           i.blocker ? h("span", { class: "pill blk", text: "blocker" }) : null,
-          i.not_merged ? h("span", { class: "pill open", text: "not merged" }) : null),
+          i.not_merged ? h("span", { class: "pill open", text: "not merged" }) : null,
+          isNew(i) ? h("span", { class: "pill open", text: "new " + day(i.added) }) : null,
+          str(i.shipped_in) ? h("span", { class: "pill cat", text: "shipped in " + i.shipped_in }) : null),
         h("h3", { text: i.title }),
         h("p", { class: "fixes", text: i.fixes })),
       h("div", { class: "sum-side" },
@@ -537,12 +592,35 @@ __RELEASE_DATA__
     else b.append(h("p", { class: "empty", text: "No production test needed for this change." }));
 
     const can = writable();
+    const did = view("decisions", i.id), ticket = safeUrl(did.ticket);
+    // An answer the operator has changed something since: the decision's at is
+    // no longer the one Claude answered (its seen doc), so it was about the earlier one.
+    const seenAt = (server.seen[i.id] || {}).at;
+    const stale = str(did.result) && !str(did.result).startsWith("Pending:") && typeof seenAt === "string" && str(did.at) !== seenAt;
+    const didBox = (str(did.result) || ticket) ? h("div", { class: "did" },
+      h("span", { class: "lbl", text: stale ? "Claude, before your last change" : str(did.result).startsWith("Pending:") ? "Claude is on it" : "Claude did" }),
+      str(did.result) ? h("p", { text: str(did.result) }) : null,
+      ticket ? h("p", null, "Ticket: ", link(ticket)) : null) : null;
+    if (str(i.shipped_in)) {
+      // Shipped: its decision is the record of the release, so it is not asked again.
+      const who = whoLine(i.id);
+      if (dec || who) b.append(h("p", { class: "who", text: (dec ? "Decided: " + DECISION_LABEL[dec] : "") + (who ? " " + who : "") }));
+      if (noteOf(i.id)) b.append(h("div", null, h("span", { class: "lbl", text: "Notes" }), h("p", { text: noteOf(i.id) })));
+      if (didBox) b.append(didBox);
+      const cvs = corveilLine(view("decisions", i.id).corveil);
+      if (cvs) b.append(h("p", { class: "corveil", text: cvs }));
+      d.append(b);
+      return d;
+    }
     const decide = h("div", { class: "decide", role: "group", "aria-label": "Decision for " + ref(i) }, h("span", { class: "lbl", text: "Decision  " }));
     for (const val of ["ship", "question", "hold"]) {
       decide.append(h("button", { type: "button", class: "btn " + val, "aria-pressed": String(dec === val), disabled: !can,
-        onclick: (e) => { e.preventDefault(); save("decisions", i.id, { value: dec === val ? "" : val }); render(); } }, DECISION_LABEL[val]));
+        onclick: (e) => { e.preventDefault(); save("decisions", i.id, { status: dec === val ? null : val }); render(); } }, DECISION_LABEL[val]));
     }
+    const who = whoLine(i.id);
+    if (who) decide.append(h("span", { class: "who", text: who }));
     b.append(decide);
+    if (didBox) b.append(didBox);
     const cv = corveilLine(view("decisions", i.id).corveil);
     if (cv) b.append(h("p", { class: "corveil", text: cv }));
 
@@ -556,13 +634,28 @@ __RELEASE_DATA__
       const text = ta.value.slice(0, NOTE_MAX);
       if (text === noteOf(i.id)) { if (saveEl.textContent === "Editing…") saveEl.textContent = ""; return; }
       saveEl.textContent = "Saving…";
-      save("notes", i.id, { text }, ok => { saveEl.textContent = ok ? "Saved" : "Not saved"; });
+      save("decisions", i.id, { note: text }, ok => { saveEl.textContent = ok ? "Saved" : "Not saved"; });
     };
     ta.addEventListener("input", () => { saveEl.textContent = "Editing…"; clearTimeout(timer); timer = setTimeout(flush, NOTE_DEBOUNCE_MS); });
     ta.addEventListener("blur", () => { flush(); if (deferred) setTimeout(render, 0); });
     b.append(h("div", { class: "notes" }, h("label", { class: "lbl", for: "note-" + i.id, text: "Notes for Claude" }), ta, saveEl));
     d.append(b);
     return d;
+  }
+  function whoLine(id) {
+    const v = view("decisions", id);
+    if (!decisionOf(id) && !noteOf(id)) return "";
+    const name = typeof v.by === "string" && v.by !== "viewer" ? names[v.by] : "";
+    if (!name) return "";
+    return "by " + name + (str(v.at) ? ", " + when(v.at) : "");
+  }
+  // Decision docs carry the viewer's user id; the profile scope turns it into a name.
+  function resolveNames() {
+    if (!user || typeof user.profiles !== "function") return;
+    const ids = [...new Set(Object.values(server.decisions).map(d => d && d.by).filter(b => typeof b === "string" && b && b !== "viewer" && !(b in names)))];
+    if (!ids.length) return;
+    ids.forEach(x => { names[x] = ""; });
+    user.profiles(ids).then(ps => { ids.forEach(x => { names[x] = (ps && ps[x] && ps[x].name) || ""; }); scheduleRender(); }, () => {});
   }
   function renderStep(s, inLedger) {
     const st = checkOf(s.id);
@@ -573,7 +666,7 @@ __RELEASE_DATA__
     cb.checked = st.status === "pass";
     cb.addEventListener("change", () => { save("checks", s.id, { status: cb.checked ? "pass" : "" }); render(); });
     row.append(cb, h("div", { class: "st" },
-      inLedger ? h("span", { class: "prn", text: ref(s.item) + " · " + s.item.title }) : null,
+      inLedger ? h("span", { class: "prn", text: ref(s.item) + " · " + s.item.title + (str(s.item.shipped_in) ? " · shipped in " + s.item.shipped_in : "") }) : null,
       h("b", { text: s.step }),
       h("div", { class: "how", text: s.how }),
       h("div", { class: "exp", text: "Expect: " + s.expect }),
@@ -743,7 +836,7 @@ __RELEASE_DATA__
       c.use("user").catch(() => null),
       c.use("db").catch(() => null),
     ]);
-    const user = got[0];
+    user = got[0];
     if (user) {
       try { myId = await user.id(); } catch (_) { myId = null; }
       try { canWrite = await user.can("data.write"); } catch (_) { canWrite = null; }
@@ -758,6 +851,7 @@ __RELEASE_DATA__
         snap.docs.forEach(d => { if (d.exists) { const body = d.data(); if (body && typeof body === "object") next[d.id] = body; } });
         server[col] = next;
         loaded[col] = true;
+        if (col === "decisions") resolveNames();
         scheduleRender();
       }, err => {
         if (err && err.code === "revoked") canWrite = false;

@@ -56,7 +56,7 @@ One record per page, keyed by URL. The skills that publish a decision page regis
 |---|---|
 | `/crow-triage` | `--surface crow-triage`, its `published/items.json`, and `raw/decisions` |
 | `/crow-backlog-brief` | `--surface crow-backlog-brief`, its `published/items.json`, and the current round's `raw/decisions` |
-| `/crow-release-review` | `--surface crow-release-review` and a `--title`. It publishes no `items.json` yet, so its waiting count is blank (**Not counted**). |
+| `/crow-release-review` | `--surface crow-release-review`, its dossier's `published/items.json`, and `raw/decisions` |
 
 A page published some other way can be registered by hand:
 

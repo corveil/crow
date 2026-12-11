@@ -188,6 +188,16 @@ f=$(mutate '.items += [{"repo": "api", "title": "No PR", "category": "c", "audie
 out=$(rr ids --items "$f"); rc=$?
 check "an item with no id and no pr exits 1" "1" "$rc"
 contains "asks for an id" "$(jq -r '.errors | join(" | ")' <<<"$out")" 'item "No PR" has no id and no pr'
+# A runbook step removed after its release never hands its id (and its old
+# tick in the db) to a new step: runbook_seq remembers the highest number.
+check "assemble records the highest runbook number" "2" "$(jq -r '.runbook_seq' "$ITEMS")"
+f=$(mutate '.runbook = [.runbook[0]] + [{"phase": "Next release", "action": "Tag the next version"}]')
+rr ids --items "$f" >/dev/null
+check "a new step after a removed one skips its number" '["rb-01","rb-03"]' "$(jq -c '[.runbook[].id]' "$f")"
+check "and runbook_seq moves up" "3" "$(jq -r '.runbook_seq' "$f")"
+f=$(mutate 'del(.runbook_seq) | .runbook += [{"phase": "p", "action": "a"}]')
+rr ids --items "$f" >/dev/null
+check "a page from before runbook_seq numbers from its runbook" '["rb-01","rb-02","rb-03"]' "$(jq -c '[.runbook[].id]' "$f")"
 
 echo "== check =="
 out=$(rr check --items "$ITEMS"); rc=$?
@@ -233,6 +243,20 @@ expect_error "a finding without title" '.findings = [{"why": "x"}]' 'finding 1: 
 expect_error "a bad generated date" '.generated = "yesterday"' 'generated must be a date'
 expect_error "a top_risks that is not a list" '.top_risks = "x"' 'top_risks must be an array of strings'
 expect_error "no items" '.items = []' 'items must be a non-empty array'
+expect_error "a bad checked_at" '.checked_at = "this morning"' 'checked_at must be an ISO 8601 time'
+expect_error "a bad studied_at" '.studied_at = "2026-12-11"' 'studied_at must be an ISO 8601 time'
+expect_error "a bad added date" '.items[0].added = "Dec 11"' 'added must be a date, YYYY-MM-DD'
+expect_error "a bad sha" '.items[0].sha = "not-a-sha"' 'sha must be a commit hash'
+expect_error "a bad runbook_seq" '.runbook_seq = -1' 'runbook_seq must be a whole number'
+expect_error "a bad retired list" '.retired = ["api/51"]' 'retired must be an array of item and runbook ids'
+expect_error "a retired id back on the page" '.retired = ["api-51"]' 'item id "api-51" was retired when it shipped'
+expect_error "a retired runbook id back on the page" '.retired = ["rb-01"]' 'runbook id "rb-01" was retired'
+expect_error "a to_guessed that is not a boolean" '.repos[0].to_guessed = "yes"' 'to_guessed must be true or false'
+expect_error "no items on a page that never shipped" '.items = []' 'items must be a non-empty array'
+f=$(mutate '.checked_at = "2026-12-11T08:30:00Z" | .studied_at = "2026-12-10T08:30:00.123+01:00" | .check_note = "Nothing new."
+            | .items[0].added = "2026-12-10" | .items[0].sha = "abc1234" | .retired = ["api-40"] | .repos[0].since_sha = "abc"')
+out=$(rr check --items "$f"); rc=$?
+check "the daily check's fields are valid" "0" "$rc"
 f=$(mutate '.repos += [{"id": "web", "name": "Web", "from": "v1", "to": "v2"}] | del(.runbook)')
 out=$(rr check --items "$f"); rc=$?
 check "an empty repo and no runbook are only warnings" "0" "$rc"
@@ -261,7 +285,7 @@ lacks "item text cannot open a comment in the data block" "$data_line" "<!--"
 bs=$(printf "%s" "\\")
 check "the escaped text is still in the data" "1" "$(grep -cF "Staff sessions ${bs}u003c/script>" "$OUTPAGE")"
 check "exactly one data block" "1" "$(grep -c 'id="release-data"' "$OUTPAGE")"
-contains "the page subscribes to checks" "$html" 'const COLS = ["notes", "decisions", "checks", "runbook"]'
+contains "the page subscribes to checks, and reads seen" "$html" 'const COLS = ["decisions", "checks", "runbook", "notes", "seen"]'
 contains "the page reads the db through claude.use" "$html" 'c.use("db")'
 contains "the page asks whether the viewer may write" "$html" 'user.can("data.write")'
 # The tab panels are display: grid, which beats the browser's own [hidden]
@@ -278,6 +302,33 @@ out=$(rr build --items "$ITEMS" --out "$OUTPAGE" --url "javascript:alert(1)"); r
 check "a non-http url exits 2" "2" "$rc"
 out=$(rr build --items "$ITEMS" --out "$OUTPAGE" --url "https://x" --url-file "$TMP/artifact-url"); rc=$?
 check "--url with --url-file exits 2" "2" "$rc"
+
+echo "== build: items as data =="
+DOSSIER="$TMP/acme-dossier"
+mkdir -p "$DOSSIER"
+out=$(rr build --items "$ITEMS" --out "$DOSSIER/page.html" --url-file "$DOSSIER/artifact-url" --now 2026-12-11T08:30:00Z); rc=$?
+check "build exits 0" "0" "$rc"
+contains "build writes the items as data next to the page" "$(jq -r .items_out <<<"$out")" "acme-dossier/published/items.json"
+E=$(cat "$DOSSIER/published/items.json")
+check "the envelope keeps the decision-page contract" \
+  '{"contract":"decision-page/1","surface":"crow-release-review","title":"Acme <Release> & Review","run_id":"acme-dossier","run_at":"2026-12-11T08:30:00Z","page_url":null}' \
+  "$(jq -c 'del(.items)' <<<"$E")"
+check "items go in page order, tab by tab" '["api-51","api-52","infra-9","infra-7"]' "$(jq -c '[.items[].id]' <<<"$E")"
+check "every item has every field" '["choices","evidence","group","id","recommend","risk","summary","title","url"]' "$(jq -c '[.items[] | keys] | unique | .[0]' <<<"$E")"
+check "choices are the three buttons" '[{"value":"ship","label":"OK to ship","hint":null},{"value":"question","label":"Question","hint":null},{"value":"hold","label":"Hold","hint":null}]' \
+  "$(jq -c '.items[0].choices' <<<"$E")"
+check "an item reads as summary, risk, url and group" \
+  '{"summary":"Clients retry blind.","risk":{"level":"low","text":"Header only."},"url":"https://github.com/acme/api/pull/51","group":"api","recommend":null}' \
+  "$(jq -c '.items[0] | {summary, risk, url, group, recommend}' <<<"$E")"
+check "a blocker recommends Hold" '{"choice":"hold","text":"Hold","why":"Conflicts with main."}' "$(jq -c '.items[2].recommend' <<<"$E")"
+lacks "no decision, result or test step goes in the data" "$E" '"test_steps"'
+echo "https://claude.ai/artifact/D0ss1er" > "$DOSSIER/artifact-url"
+rr build --items "$ITEMS" --out "$DOSSIER/page.html" --url-file "$DOSSIER/artifact-url" >/dev/null
+check "after the first publish the data carries page_url" "https://claude.ai/artifact/D0ss1er" "$(jq -r .page_url "$DOSSIER/published/items.json")"
+out=$(rr build --items "$ITEMS" --out "$DOSSIER/page.html" --items-out "$ITEMS"); rc=$?
+check "--items-out may not overwrite the items file" "2" "$rc"
+out=$(rr build --items "$ITEMS" --out "$DOSSIER/page.html" --now yesterday); rc=$?
+check "a bad --now exits 2" "2" "$rc"
 
 if command -v node >/dev/null 2>&1; then
   rt=$(node -e '
@@ -325,7 +376,7 @@ printf '{"done": tru' > "$RAW/runbook/rb-02.json"
 
 out=$(rr readback --items "$ITEMS" --data "$RAW"); rc=$?
 check "readback exits 0" "0" "$rc"
-check "counts" '{"items":4,"steps":5,"pass":1,"fail":1,"pending":3,"noted":1,"set_by_people":1,"ship":1,"question":0,"hold":1,"undecided":2,"notes":1,"runbook_done":1,"runbook_total":2}' "$(jq -c .counts <<<"$out")"
+check "counts" '{"items":4,"shipped":0,"steps":5,"pass":1,"fail":1,"pending":3,"noted":1,"set_by_people":1,"ship":1,"question":0,"hold":1,"undecided":2,"notes":1,"to_act":1,"runbook_done":1,"runbook_total":2}' "$(jq -c .counts <<<"$out")"
 check "per-repo counts" '[{"id":"api","pass":1,"fail":0,"pending":3,"hold":1},{"id":"infra","pass":0,"fail":1,"pending":0,"hold":0}]' "$(jq -c '[.repos[] | {id, pass, fail, pending, hold}]' <<<"$out")"
 check "to_run skips done, optional and people steps" '["api-52-1"]' "$(jq -c '[.to_run[].id]' <<<"$out")"
 check "to_run carries how and expect" '{"how":"Query the logs","expect":"One event"}' "$(jq -c '.to_run[0] | {how, expect}' <<<"$out")"
@@ -347,7 +398,7 @@ check "an unreadable runbook doc reads as not done" "false" "$(jq -r '.runbook.s
 check "out_dir files carry no version" "null" "$(jq -c '.steps[0].version' <<<"$out")"
 check "write says how to record each step" '{"api-51-1":"update","api-51-2":"set","api-52-1":"update","api-52-2":"set","infra-7-1":"leave"}' \
   "$(jq -c '[.steps[] | {(.id): .write}] | add' <<<"$out")"
-check "docs Claude may update with no version known need a pin" '["checks:api-51-1","checks:api-52-1","runbook:rb-02"]' \
+check "docs Claude may update with no version known need a pin" '["checks:api-51-1","checks:api-52-1","runbook:rb-02","decisions:api-52"]' \
   "$(jq -c '[.pins_needed[] | "\(.collection):\(.id)"]' <<<"$out")"
 check "a runbook tick with no by is a person's" '{"owner":null,"write":"leave"}' "$(jq -c '.runbook.steps[0] | {owner, write}' <<<"$out")"
 check "to_run carries the write mode" '{"exists":true,"write":"update"}' "$(jq -c '.to_run[0] | {exists, write}' <<<"$out")"
@@ -425,6 +476,90 @@ check "and is not in pins_needed" '[]' "$(jq -c '.pins_needed' <<<"$out")"
 echo '{"done": false, "at": "x"}' > "$TMP/rb/runbook/rb-01.json"
 out=$(rr readback --items "$ITEMS" --data "$TMP/rb")
 check "an empty runbook doc is safe to update" "update" "$(jq -r '.runbook.steps[0].write' <<<"$out")"
+
+echo "== readback: the decision-page shape =="
+NEW="$TMP/raw-new"
+mkdir -p "$NEW/decisions" "$NEW/notes"
+echo '{"status": "question", "note": "Do staff need warning?", "by": "u_op", "at": "2026-12-11T09:00:00Z"}' > "$NEW/decisions/api-52.json"
+echo '{"status": "ship", "note": "", "by": "u_op", "at": "2026-12-11T09:01:00Z"}' > "$NEW/decisions/api-51.json"
+echo '{"status": "hold", "note": "", "by": "u_op", "at": "x", "result": "Pending: asking about the revert", "ticket": "https://github.com/acme/infra/issues/12"}' > "$NEW/decisions/infra-9.json"
+# An older page's docs: {value} kept the decision and `notes` the note. A
+# viewer who then cleared the decision on the new page wrote status null.
+echo '{"value": "hold", "at": "x", "status": null, "by": "u_op"}' > "$NEW/decisions/infra-7.json"
+echo '{"text": "Older note on 7", "at": "2026-10-27T15:32:00Z"}' > "$NEW/notes/infra-7.json"
+echo '{"text": "A note the new doc replaced", "at": "x"}' > "$NEW/notes/api-52.json"
+out=$(rr readback --items "$ITEMS" --data "$NEW"); rc=$?
+check "readback reads the decision-page shape" "0" "$rc"
+check "status is the decision" '{"ship":["api-51"],"question":["api-52"],"hold":["infra-9"],"undecided":["infra-7"]}' "$(jq -c .decisions <<<"$out")"
+check "status null wins over an older value" '""' "$(jq -c '.items[] | select(.id == "infra-7") | .decision' <<<"$out")"
+check "the doc's note wins over a notes doc" "Do staff need warning?" "$(jq -r '.items[] | select(.id == "api-52") | .note' <<<"$out")"
+check "an older page's note still reads back" "Older note on 7" "$(jq -r '.items[] | select(.id == "infra-7") | .note' <<<"$out")"
+check "by, ticket and result read back" '{"by":"u_op","ticket":"https://github.com/acme/infra/issues/12","result":"Pending: asking about the revert"}' \
+  "$(jq -c '.items[] | select(.id == "infra-9") | {by, ticket, result}' <<<"$out")"
+check "waiting on Claude: a question, a note, a hold with an interim result" '["api-52","infra-7","infra-9"]' "$(jq -c '[.to_act[].id]' <<<"$out")"
+check "an OK to ship with no note waits on nobody" "false" "$(jq -c '[.to_act[].id] | index("api-51") != null' <<<"$out")"
+check "Claude updates a doc that exists" '{"write":"update","base":null}' "$(jq -c '.to_act[0] | {write, base}' <<<"$out")"
+check "legacy docs are counted" "1" "$(jq -r .legacy <<<"$out")"
+echo '{"result": "Answered on the page: a heads-up goes out at 09:00."}' > "$TMP/result.json"
+jq -s '.[0] + .[1]' "$NEW/decisions/api-52.json" "$TMP/result.json" > "$TMP/r.json" && mv "$TMP/r.json" "$NEW/decisions/api-52.json"
+out=$(rr readback --items "$ITEMS" --data "$NEW")
+check "a final result takes it off the list" '["infra-7","infra-9"]' "$(jq -c '[.to_act[].id]' <<<"$out")"
+# The page lives for days: a follow-up after Claude's answer waits on Claude
+# again. With each result Claude writes the item's seen doc, {at}: the
+# decision's at it acted on. The page writes a new at on every change.
+cp "$NEW/decisions/api-52.json" "$TMP/api-52-saved.json"
+mkdir -p "$NEW/seen"
+echo '{"at": "2026-12-11T09:00:00Z"}' > "$NEW/seen/api-52.json"
+out=$(rr readback --items "$ITEMS" --data "$NEW")
+check "a result for the at Claude saw stays off the list" '["infra-7","infra-9"]' "$(jq -c '[.to_act[].id]' <<<"$out")"
+check "with no seen doc yet, Claude sets one with its result" '{"at":"x","seen":null,"seen_write":"set"}' \
+  "$(jq -c '.to_act[] | select(.id == "infra-9") | {at, seen, seen_write}' <<<"$out")"
+jq '. + {status: "hold", note: "New concern next day: EU staff too?", at: "2026-12-12T09:00:00.000Z"}' \
+  "$TMP/api-52-saved.json" > "$NEW/decisions/api-52.json"
+out=$(rr readback --items "$ITEMS" --data "$NEW")
+check "a change after Claude's result is back on the list, as a follow-up" '[["api-52",true,"hold"],["infra-7",false,""],["infra-9",false,"hold"]]' \
+  "$(jq -c '[.to_act[] | [.id, .follow_up, .decision]]' <<<"$out")"
+check "with the earlier result to read, and the at to write to its seen doc" \
+  '{"result":"Answered on the page: a heads-up goes out at 09:00.","at":"2026-12-12T09:00:00.000Z","seen":"2026-12-11T09:00:00Z","seen_write":"update"}' \
+  "$(jq -c '.to_act[0] | {result, at, seen, seen_write}' <<<"$out")"
+check "an out_dir seen doc needs a pin, like its decision" '["decisions:api-52","seen:api-52"]' \
+  "$(jq -c '[.pins_needed[] | select(.id == "api-52") | "\(.collection):\(.id)"]' <<<"$out")"
+echo '{"at": "2026-12-12T09:00:00.000Z"}' > "$NEW/seen/api-52.json"
+out=$(rr readback --items "$ITEMS" --data "$NEW")
+check "answered again, it leaves the list" '["infra-7","infra-9"]' "$(jq -c '[.to_act[].id]' <<<"$out")"
+echo '{"at": 5}' > "$NEW/seen/api-52.json"
+out=$(rr readback --items "$ITEMS" --data "$NEW")
+check "a seen at that isn't a string is reported, and the result read as final" '["seen:api-52:at"] ["infra-7","infra-9"]' \
+  "$(jq -c '[.invalid[] | select(.collection == "seen") | "\(.collection):\(.id):\(.field)"]' <<<"$out") $(jq -c '[.to_act[].id]' <<<"$out")"
+rm -r "$NEW/seen"
+cp "$TMP/api-52-saved.json" "$NEW/decisions/api-52.json"
+rm "$NEW/decisions/infra-7.json"
+out=$(rr readback --items "$ITEMS" --data "$NEW")
+check "a note with no decision doc is set, carrying the note" '{"write":"set","base":{"status":null,"note":"Older note on 7","by":null,"at":"2026-10-27T15:32:00Z"}}' \
+  "$(jq -c '.to_act[] | select(.id == "infra-7") | {write, base}' <<<"$out")"
+echo '{"status": "maybe", "note": 3, "ticket": "javascript:x", "result": 5}' > "$NEW/decisions/infra-7.json"
+out=$(rr readback --items "$ITEMS" --data "$NEW")
+check "bad decision fields are reported, never trusted" '["decisions:infra-7:status","decisions:infra-7:note","decisions:infra-7:ticket","decisions:infra-7:result"]' \
+  "$(jq -c '[.invalid[] | "\(.collection):\(.id):\(.field)"]' <<<"$out")"
+check "and read as no decision" '{"decision":"","ticket":null,"result":null}' "$(jq -c '.items[] | select(.id == "infra-7") | {decision, ticket, result}' <<<"$out")"
+# Docs of a change that shipped and was retired are its release's record.
+mkdir -p "$NEW/checks" "$NEW/runbook"
+echo '{"status": "ship"}' > "$NEW/decisions/api-40.json"
+echo '{"status": "pass", "note": "ok", "by": "agent"}' > "$NEW/checks/api-40-1.json"
+echo '{"done": true}' > "$NEW/runbook/rb-01.json"
+echo '{"done": true}' > "$NEW/runbook/rb-07.json"
+echo '{"text": "stray"}' > "$NEW/notes/api-41.json"
+mkdir -p "$NEW/seen"
+echo '{"at": "x"}' > "$NEW/seen/api-40.json"
+echo '{"at": "x"}' > "$NEW/seen/api-41.json"
+f=$(mutate '.retired = ["api-40"] | .runbook = [.runbook[1]] | .runbook_seq = 2')
+out=$(rr readback --items "$f" --data "$NEW")
+check "a runbook step removed by hand is an orphan, even below runbook_seq" '["notes:api-41","runbook:rb-01","runbook:rb-07","seen:api-41"]' \
+  "$(jq -c '[.orphans[] | "\(.collection):\(.id)"]' <<<"$out")"
+f=$(mutate '.retired = ["api-40", "rb-01"] | .runbook = [.runbook[1]] | .runbook_seq = 2')
+out=$(rr readback --items "$f" --data "$NEW")
+check "retired docs are not orphans" '["notes:api-41","runbook:rb-07","seen:api-41"]' "$(jq -c '[.orphans[] | "\(.collection):\(.id)"]' <<<"$out")"
+check "they are counted as retired" '{"checks":1,"decisions":1,"notes":0,"runbook":1,"seen":1}' "$(jq -c .retired <<<"$out")"
 
 echo "== report =="
 md=$(rr report --items "$ITEMS" --data "$RAW"); rc=$?
@@ -600,6 +735,23 @@ SH
   out=$(scope --repo acme/api --path "$G/clone" --since v2.3.0 --target "$c3" --out "$TMP/scope/t.json"); rc=$?
   check "an explicit --target" "$c3" "$(jq -r .head "$TMP/scope/t.json")"
 
+  # The daily check: --studied is the head the page last studied. Everything
+  # in the range that it reaches was studied then.
+  rm -f "$TMP/gh/pulls-$c2.json"
+  out=$(scope --repo acme/api --path "$G/clone" --since v2.3.0 --studied "${c2:0:12}" --out "$TMP/scope/s.json"); rc=$?
+  check "scope --studied exits 0" "0" "$rc"
+  check "it records the studied commit" "${c2:0:12} $c2" "$(jq -r '"\(.studied_ref) \(.studied)"' "$TMP/scope/s.json")"
+  # (#51 is a direct commit here: the search above stopped returning it.)
+  check "a PR after it wasn't studied" '[{"pr":52,"studied":false}]' "$(jq -c '[.prs[] | {pr, studied}]' "$TMP/scope/s.json")"
+  check "the commit it names was, a later one wasn't" '[{"subject":"Retry-After on 429s (#51)","studied":true},{"subject":"Fix a typo","studied":false}]' \
+    "$(jq -c '[.direct_commits[] | {subject, studied}]' "$TMP/scope/s.json")"
+  out=$(scope --repo acme/api --path "$G/clone" --since v2.3.0 --studied 0123456789ab --out "$TMP/scope/s.json"); rc=$?
+  check "an unknown studied commit does not fail scope" "0" "$rc"
+  contains "but warns that everything counts as new" "$(jq -r '.warnings | join(" | ")' <<<"$out")" "is not in this clone"
+  check "and marks nothing" "null null" "$(jq -r '"\(.studied) \(.prs[0].studied)"' "$TMP/scope/s.json")"
+  scope --repo acme/api --path "$G/clone" --since v2.3.0 --out "$TMP/scope/s.json" >/dev/null
+  check "without --studied no row carries the mark" "0" "$(jq '[.prs[], .direct_commits[] | select(has("studied"))] | length' "$TMP/scope/s.json")"
+
   git init -q "$G/notags"
   echo x > "$G/notags/a"; git -C "$G/notags" add a; git -C "$G/notags" commit -q -m one
   git -C "$G/notags" remote add origin "$G/notags"
@@ -618,9 +770,394 @@ SH
   check "a malformed --repo exits 2" "2" "$rc"
   out=$(scope --repo acme/api --path "$TMP" --out "$TMP/scope/n.json"); rc=$?
   check "a path that is not a checkout exits 2" "2" "$rc"
+
+  # A PR merged after the last check, and a tag cut on it before this one:
+  # it shipped, and is in neither range. scope --studied lists it.
+  scope --repo acme/api --path "$G/clone" --studied "$c4" --out "$TMP/scope/u.json" >/dev/null
+  check "with nothing shipped past the studied head, none is listed" '[]' "$(jq -c .shipped_unstudied "$TMP/scope/u.json")"
+  c5=$(commit "Late fix (#53)")
+  git -C "$G/work" tag v2.4.0 "$c5"
+  git -C "$G/work" push -q origin main --tags
+  out=$(scope --repo acme/api --path "$G/clone" --studied "$c4" --out "$TMP/scope/u.json"); rc=$?
+  check "scope sees the release past the studied head" "0 v2.4.0" "$rc $(jq -r .since "$TMP/scope/u.json")"
+  check "and lists what it shipped unstudied" "[{\"sha\":\"$c5\",\"subject\":\"Late fix (#53)\",\"pr_hint\":53}]" "$(jq -c .shipped_unstudied "$TMP/scope/u.json")"
+  scope --repo acme/api --path "$G/clone" --since v2.3.0 --studied "$c4" --out "$TMP/scope/u.json" >/dev/null
+  check "a range that starts before the studied head lists none" '[]' "$(jq -c .shipped_unstudied "$TMP/scope/u.json")"
+  scope --repo acme/api --path "$G/clone" --out "$TMP/scope/u.json" >/dev/null
+  check "without --studied it is unknown" 'null' "$(jq -c .shipped_unstudied "$TMP/scope/u.json")"
 else
   echo "  skip: git not on PATH (scope)"
 fi
+
+echo "== compare / advance (the daily check) =="
+# A dossier studied at api aaaa… and infra bbbb…. The scopes below stand in for
+# release.sh scope --studied, so no git or gh is needed.
+DD="$TMP/daily"
+mkdir -p "$DD"
+A40=$(printf 'a%.0s' {1..40}); B40=$(printf 'b%.0s' {1..40}); S1=$(printf '1%.0s' {1..40}); S2=$(printf '2%.0s' {1..40})
+jq --arg b "${B40:0:12}" '.repos[1].head = $b | .repos[1].repo = "acme/infra" | .studied_at = "2026-12-10T08:30:00Z"' "$ITEMS" > "$DD/items.json"
+# scope_json <repo> <head> <studied> <since> <since_sha> <prs> <open> [direct] [shipped_unstudied]
+scope_json() {
+  jq -n --arg repo "$1" --arg head "$2" --arg studied "$3" --arg since "$4" --arg since_sha "$5" \
+        --argjson prs "$6" --argjson open "$7" --argjson direct "${8:-[]}" --argjson unstudied "${9:-[]}" \
+    '{status: "ok", repo: $repo, head: $head, head_short: $head[0:12], since: $since, since_sha: $since_sha,
+      studied_ref: $studied[0:12], studied: $studied, shipped_unstudied: $unstudied,
+      prs: [$prs[] | {pr: .[0], title: "PR \(.[0])", url: "https://github.com/\($repo)/pull/\(.[0])", sha: .[1], studied: .[2]}],
+      open_prs: [$open[] | {pr: ., title: "open \(.)"}],
+      direct_commits: $direct}'
+}
+scope_json acme/api "$A40" "$A40" v2.3.0 "$S1" "[[51, \"c51\", true], [52, \"c52\", true]]" '[]' > "$DD/api.json"
+scope_json acme/infra "$B40" "$B40" v0.8.0 "$S2" '[[7, "c7", true]]' '[9]' > "$DD/infra.json"
+dc() { rr compare --items "$DD/items.json" --scope "$DD/api.json" --scope "$DD/infra.json" --now 2026-12-11T08:30:00Z; }
+da() { rr advance --items "$DD/items.json" --scope "$DD/api.json" --scope "$DD/infra.json" --now "${NOW_DA:-2026-12-11T08:30:00Z}" "$@"; }
+
+out=$(dc); rc=$?
+check "compare exits 0" "0" "$rc"
+check "nothing moved" '{"status":"unchanged","count":0}' "$(jq -c '{status, count: .to_study.count}' <<<"$out")"
+check "the note says so, with the study's date" "Nothing new on main since the last study (2026-12-10)." "$(jq -r .check_note <<<"$out")"
+cp "$DD/items.json" "$DD/before.json"
+out=$(da); rc=$?
+check "advance with nothing moved exits 0" "0" "$rc"
+check "it only stamps the check" '{"change":"unchanged","added":[],"retired":[]}' "$(jq -c '{change, added, retired}' <<<"$out")"
+check "checked_at and check_note are the page's as-of line" '{"checked_at":"2026-12-11T08:30:00Z","check_note":"Nothing new on main since the last study (2026-12-10)."}' \
+  "$(jq -c '{checked_at, check_note}' "$DD/items.json")"
+check "the study's date stays" "2026-12-10T08:30:00Z" "$(jq -r .studied_at "$DD/items.json")"
+check "each repo now records its full head and range start" "$A40 $S1" "$(jq -r '.repos[0] | "\(.head) \(.since_sha)"' "$DD/items.json")"
+check "the items are as they were" "$(jq -c .items "$DD/before.json")" "$(jq -c .items "$DD/items.json")"
+check "and the count label stays" "2 PRs" "$(jq -r '.repos[0].count_label' "$DD/items.json")"
+echo '[]' > "$TMP/empty-study.json"
+cp "$STUDY_A" "$TMP/again.json"
+out=$(da --study "$TMP/again.json"); rc=$?
+check "a study with nothing moved exits 1" "1" "$rc"
+contains "and says there is nothing to add" "$out" "nothing moved on main"
+check "items.json is untouched" "2026-12-11T08:30:00Z" "$(jq -r .checked_at "$DD/items.json")"
+
+echo "-- main moved: a new PR, a direct commit, an open PR merged"
+A2=$(printf 'c%.0s' {1..40}); B2=$(printf 'd%.0s' {1..40}); H1=$(printf 'e%.0s' {1..40})
+scope_json acme/api "$A2" "$A40" v2.3.0 "$S1" "[[51, \"c51\", true], [52, \"c52\", true], [53, \"c53\", false]]" '[]' \
+  "[{\"sha\": \"$H1\", \"subject\": \"Hotfix\", \"date\": \"x\", \"pr_hint\": null, \"via_pr\": null, \"covered\": false, \"studied\": false}]" > "$DD/api.json"
+scope_json acme/infra "$B2" "$B40" v0.8.0 "$S2" '[[7, "c7", true], [9, "c9", false]]' '[]' > "$DD/infra.json"
+out=$(dc)
+check "compare sees it" "moved" "$(jq -r .status <<<"$out")"
+check "only the new commits are to study" '{"count":2,"prs":["acme/api#53"],"direct":["Hotfix"]}' \
+  "$(jq -c '{count: .to_study.count, prs: [.to_study.prs[].key], direct: [.to_study.direct_commits[].subject]}' <<<"$out")"
+check "a not-merged item whose PR merged is named" '["infra-9"]' "$(jq -c '[.repos[].merged[]]' <<<"$out")"
+check "the note sums it up" "API: 2 new changes; Infra: 1 open PR merged." "$(jq -r .check_note <<<"$out")"
+out=$(da); rc=$?
+check "advance without studying them exits 1" "1" "$rc"
+contains "and names the PR" "$(jq -r '.errors | join(" | ")' <<<"$out")" "acme/api#53 is new on main and has no item"
+check "items.json is untouched" "$A40" "$(jq -r '.repos[0].head' "$DD/items.json")"
+cat > "$TMP/study-new.json" <<JSON
+[{"repo": "api", "pr": 53, "url": "https://github.com/acme/api/pull/53", "title": "Faster search", "category": "api",
+  "audience": "Everyone", "before": "Slow.", "after": "Fast.", "fixes": "Slow search.", "pros": ["Speed"], "cons": ["None found"],
+  "risk_level": "medium", "risk": "A new index.", "test_steps": [{"step": "Index exists", "how": "psql", "expect": "it does", "needs": "agent+aws"}]},
+ {"repo": "api", "id": "api-hotfix", "sha": "${H1:0:9}", "title": "Hotfix", "category": "ops", "audience": "Nobody",
+  "before": "b", "after": "a", "fixes": "f", "pros": ["p"], "cons": ["c"], "risk_level": "low", "risk": "r"}]
+JSON
+out=$(da --study "$TMP/study-new.json"); rc=$?
+check "advance with the study exits 0" "0" "$rc"
+check "it adds just the new items" '{"change":"moved","added":["api-53","api-hotfix"]}' "$(jq -c '{change, added}' <<<"$out")"
+check "new items are dated and get ids" '[{"id":"api-53","added":"2026-12-11","steps":["api-53-1"]},{"id":"api-hotfix","added":"2026-12-11","steps":[]}]' \
+  "$(jq -c '[.items[] | select(.added != null) | {id, added, steps: [(.test_steps // [])[].id]}]' "$DD/items.json")"
+check "the merged PR is no longer not_merged" "null" "$(jq -c '.items[] | select(.id == "infra-9") | .not_merged' "$DD/items.json")"
+check "the study moved to the new heads" "$A2 $B2" "$(jq -r '[.repos[].head] | join(" ")' "$DD/items.json")"
+check "a moved repo drops its count label" "null" "$(jq -c '.repos[0].count_label' "$DD/items.json")"
+check "studied_at and checked_at are this check" "2026-12-11T08:30:00Z 2026-12-11T08:30:00Z" "$(jq -r '"\(.studied_at) \(.checked_at)"' "$DD/items.json")"
+check "the old items keep their ids" '["api-51","api-52","infra-7","infra-9","api-53","api-hotfix"]' "$(jq -c '[.items[].id]' "$DD/items.json")"
+rr build --items "$DD/items.json" --out "$DD/page.html" >/dev/null
+check "the published data lists the new items too" '["api-51","api-52","infra-9","api-53","api-hotfix","infra-7"]' "$(jq -c '[.items[].id]' "$DD/published/items.json")"
+
+echo "-- the next day: the same scopes, studied at the new heads"
+scope_json acme/api "$A2" "$A2" v2.3.0 "$S1" "[[51, \"c51\", true], [52, \"c52\", true], [53, \"c53\", true]]" '[]' \
+  "[{\"sha\": \"$H1\", \"subject\": \"Hotfix\", \"covered\": false, \"studied\": true}]" > "$DD/api.json"
+scope_json acme/infra "$B2" "$B2" v0.8.0 "$S2" '[[7, "c7", true], [9, "c9", true]]' '[]' > "$DD/infra.json"
+out=$(NOW_DA=2026-12-12T08:30:00Z da); rc=$?
+check "nothing new the next day" "0 unchanged" "$rc $(jq -r .change <<<"$out")"
+check "the hotfix, known by a short sha, is still in range" '{"gone":[],"unknown":[]}' "$(jq -c '{gone, unknown}' <<<"$out")"
+check "the as-of line moves, the study date stays" "2026-12-12T08:30:00Z Nothing new on main since the last study (2026-12-11)." \
+  "$(jq -r '"\(.checked_at) \(.check_note)"' "$DD/items.json")"
+
+echo "-- a release tagged before the hotfix: it ships 51 and 52, and the hotfix stays"
+A3=$(printf 'f%.0s' {1..40}); S3=$(printf '3%.0s' {1..40})
+scope_json acme/api "$A3" "$A2" v2.4.0 "$S3" '[[53, "c53", true]]' '[]' \
+  "[{\"sha\": \"$H1\", \"subject\": \"Hotfix\", \"covered\": false, \"studied\": true}]" > "$DD/api.json"
+out=$(dc)
+check "a short-sha item still in range is not shipped" '{"shipped":["api-51","api-52"],"gone":[]}' "$(jq -c '{shipped, gone}' <<<"$out")"
+
+echo "-- a release: api v2.4.0 ships 51, 52 and the hotfix"
+scope_json acme/api "$A3" "$A2" v2.4.0 "$S3" '[[53, "c53", true], [54, "c54", false]]' '[]' > "$DD/api.json"
+cat > "$TMP/study-54.json" <<'JSON'
+[{"repo": "api", "pr": 54, "title": "Dark mode", "category": "ui", "audience": "Everyone", "before": "Light.", "after": "Dark.",
+  "fixes": "Glare.", "pros": ["Eyes"], "cons": ["None found"], "risk_level": "low", "risk": "CSS only."}]
+JSON
+out=$(dc)
+check "the release is seen" '{"released":true,"from":"v2.4.0","to":"v2.4.1","to_guessed":true}' "$(jq -c '.repos[0] | {released, from, to, to_guessed}' <<<"$out")"
+check "the shipped changes are named" '["api-51","api-52","api-hotfix"]' "$(jq -c .shipped <<<"$out")"
+check "those with tests to run are kept to verify, the rest retired" '{"verify":["api-51","api-52"],"retire":["api-hotfix"]}' \
+  "$(jq -c '{verify, retire}' <<<"$out")"
+check "the note says what shipped" "API: v2.4.0 shipped (3 changes), 1 new change." "$(jq -r .check_note <<<"$out")"
+out=$(da --study "$TMP/study-54.json"); rc=$?
+check "advance through a release exits 0" "0" "$rc"
+check "it retires the hotfix and keeps the others to verify" '{"shipped":["api-51","api-52","api-hotfix"],"verifying":["api-51","api-52"],"retired":["api-hotfix"],"added":["api-54"]}' \
+  "$(jq -c '{shipped, verifying, retired, added}' <<<"$out")"
+check "the shipped changes stay on the page, marked" '[["api-51","v2.4.0","2026-12-11"],["api-52","v2.4.0","2026-12-11"]]' \
+  "$(jq -c '[.items[] | select(.shipped_in != null) | [.id, .shipped_in, .shipped_at]]' "$DD/items.json")"
+check "with the current ones" '["api-51","api-52","infra-7","infra-9","api-53","api-54"]' "$(jq -c '[.items[].id]' "$DD/items.json")"
+check "and only the hotfix is retired" '["api-hotfix"]' "$(jq -c .retired "$DD/items.json")"
+check "the range starts at the release, the next version guessed" '{"from":"v2.4.0","to":"v2.4.1","to_guessed":true,"since_sha":"'"$S3"'"}' \
+  "$(jq -c '.repos[0] | {from, to, to_guessed, since_sha}' "$DD/items.json")"
+check "infra did not release" '{"from":"v0.8.0","to":"v0.9.0","to_guessed":null}' "$(jq -c '.repos[1] | {from, to, to_guessed}' "$DD/items.json")"
+rr build --items "$DD/items.json" --out "$DD/page.html" >/dev/null
+contains "the page carries the guess" "$(cat "$DD/page.html")" '"to_guessed":true'
+contains "and the shipped changes" "$(cat "$DD/page.html")" '"shipped_in":"v2.4.0"'
+check "the published items ask only about what is still to ship" '["infra-9","api-53","api-54","infra-7"]' "$(jq -c '[.items[].id]' "$DD/published/items.json")"
+
+echo "-- verifying what shipped"
+mkdir -p "$DD/raw/decisions" "$DD/raw/checks"
+echo '{"status": "hold", "note": "", "by": "u_op", "at": "2026-12-10T09:00:00Z"}' > "$DD/raw/decisions/api-51.json"
+echo '{"status": "pass", "note": "ok", "by": "agent", "at": "x"}' > "$DD/raw/checks/api-51-1.json"
+out=$(rr readback --items "$DD/items.json" --data "$DD/raw")
+check "its steps are still to run, marked shipped" '{"to_run":[["api-52-1","v2.4.0"]],"time_gated":[["api-51-2","v2.4.0"]],"for_people":[["api-51-2","v2.4.0"]]}' \
+  "$(jq -c '[.to_run, .time_gated, .for_people] | map([.[] | select(.item == "api-51" or .item == "api-52") | [.id, .shipped_in]])
+            | {to_run: .[0], time_gated: .[1], for_people: .[2]}' <<<"$out")"
+check "a shipped change asks nothing" '{"to_act":[],"shipped":2,"undecided":[]}' \
+  "$(jq -c '{to_act: [.to_act[] | select(.id | startswith("api-5"))], shipped: .counts.shipped, undecided: [.decisions.undecided[] | select(. == "api-51" or . == "api-52")]}' <<<"$out")"
+check "and it is not verified while a step has no result" '[]' "$(jq -c .verified <<<"$out")"
+check "its baseline is no longer asked for" '[]' "$(jq -c '[.baselines_needed[] | select(.item == "api-52")]' <<<"$out")"
+echo '{"status": "pass", "note": "Dashboard fine.", "by": "u_op", "at": "x"}' > "$DD/raw/checks/api-51-2.json"
+out=$(rr readback --items "$DD/items.json" --data "$DD/raw")
+check "once every step that is not optional has a result, it is verified" '[{"id":"api-51","repo":"api","shipped_in":"v2.4.0"}]' "$(jq -c .verified <<<"$out")"
+rr retire --items "$DD/items.json" --id api-51 >/dev/null
+out=$(rr readback --items "$DD/items.json" --data "$DD/raw")
+check "retired then, its docs are the release's record" '{"orphans":[],"retired":{"checks":2,"decisions":1,"notes":0,"runbook":0,"seen":0}}' "$(jq -c '{orphans, retired}' <<<"$out")"
+# A failed check after the release is the worst outcome: never verified, and
+# listed apart so it is not retired off the page unseen.
+echo '{"status": "fail", "note": "Index missing.", "by": "agent", "at": "x"}' > "$DD/raw/checks/api-52-1.json"
+out=$(rr readback --items "$DD/items.json" --data "$DD/raw")
+check "a shipped change with a failed step is not verified" '[]' "$(jq -c .verified <<<"$out")"
+check "it is listed apart, with its failed steps" '[{"id":"api-52","repo":"api","shipped_in":"v2.4.0","failed":["api-52-1"],"ticket":null}]' \
+  "$(jq -c .failed_after_release <<<"$out")"
+check "and the failure stays in failed" '["api-52-1"]' "$(jq -c '[.failed[] | select(.item == "api-52") | .id]' <<<"$out")"
+echo '{"status": "pass", "note": "Re-run after the fix: index present.", "by": "agent", "at": "x"}' > "$DD/raw/checks/api-52-1.json"
+out=$(rr readback --items "$DD/items.json" --data "$DD/raw")
+check "a re-run that passes verifies it" '{"verified":["api-52"],"failed_after_release":[]}' "$(jq -c '{verified: [.verified[].id], failed_after_release}' <<<"$out")"
+
+echo "-- the day after the release"
+scope_json acme/api "$A3" "$A3" v2.4.0 "$S3" '[[53, "c53", true], [54, "c54", true]]' '[]' > "$DD/api.json"
+out=$(dc)
+check "a change still verifying is out of range but not gone" '{"status":"unchanged","gone":[],"unknown":[],"retire":[]}' \
+  "$(jq -c '{status, gone, unknown, retire}' <<<"$out")"
+NOW_DA=2026-12-12T08:30:00Z da >/dev/null
+check "and stays on the page" '["api-52","v2.4.0"]' "$(jq -c '.items[] | select(.id == "api-52") | [.id, .shipped_in]' "$DD/items.json")"
+A4=$(printf '9%.0s' {1..40}); S6=$(printf '6%.0s' {1..40})
+scope_json acme/api "$A4" "$A3" v2.5.0 "$S6" '[]' '[]' '[]' \
+  '[{"sha": "7777777777777777777777777777777777777777", "subject": "Late fix (#55)", "pr_hint": 55}]' > "$DD/api.json"
+out=$(dc)
+check "a commit the release shipped unstudied is named" '[{"repo":"api","sha":"7777777777777777777777777777777777777777","subject":"Late fix (#55)","pr_hint":55}]' \
+  "$(jq -c .shipped_unstudied <<<"$out")"
+check "and the note says so" "API: v2.5.0 shipped (2 changes), 1 commit shipped that the dossier never studied." "$(jq -r .check_note <<<"$out")"
+check "the repo's next release lists it as overdue, and retires nothing it can't see" '{"shipped":["api-53","api-54"],"verify":["api-53"],"retire":["api-54"],"overdue":[{"id":"api-52","shipped_in":"v2.4.0"}]}' \
+  "$(jq -c '{shipped, verify, retire, overdue}' <<<"$out")"
+out=$(NOW_DA=2026-12-13T08:30:00Z da); rc=$?
+check "advance reports the overdue change and the unstudied commit" '0 [{"id":"api-52","shipped_in":"v2.4.0"}] 1' \
+  "$rc $(jq -c .overdue <<<"$out") $(jq -c '.shipped_unstudied | length' <<<"$out")"
+check "and leaves the overdue change on the page" '["api-52","v2.4.0"]' "$(jq -c '.items[] | select(.id == "api-52") | [.id, .shipped_in]' "$DD/items.json")"
+
+echo "-- a page from before the check: no since_sha, short heads"
+jq --arg b "${B40:0:12}" '.repos[1].head = $b | .repos[1].repo = "acme/infra"' "$ITEMS" > "$DD/legacy.json"
+scope_json acme/api "$A40" "$A40" v2.3.0 "$S1" "[[51, \"c51\", true], [52, \"c52\", true]]" '[]' > "$DD/api.json"
+scope_json acme/infra "$B40" "$B40" v0.8.0 "$S2" '[[7, "c7", true]]' '[9]' > "$DD/infra.json"
+out=$(rr compare --items "$DD/legacy.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "a short head matches the full one" "unchanged" "$(jq -r .status <<<"$out")"
+jq '.repos[0].from = "release-2.3"' "$DD/legacy.json" > "$DD/legacy2.json"
+out=$(rr compare --items "$DD/legacy2.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "a from that isn't the tag is no release while every item is in range" "false" "$(jq -r '.repos[0].released' <<<"$out")"
+scope_json acme/api "$A40" "$A40" v2.4.0 "$S3" '[]' '[]' > "$DD/api.json"
+out=$(rr compare --items "$DD/legacy.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "a new tag with items out of range is a release" '{"released":true,"shipped":["api-51","api-52"]}' "$(jq -c '{released: .repos[0].released, shipped}' <<<"$out")"
+# A force-push drops #52 from the range on a page with no since_sha: no
+# release is read from a from that isn't a v* tag, or from a pinned range.
+scope_json acme/api "$A40" "$A40" v2.3.0 "$S1" "[[51, \"c51\", true]]" '[]' > "$DD/api.json"
+out=$(rr compare --items "$DD/legacy2.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "a from that isn't a tag reads no release, even with an item out of range" '{"released":false,"shipped":[],"gone":["api-52"]}' \
+  "$(jq -c '{released: .repos[0].released, shipped, gone}' <<<"$out")"
+jq '.repos[0] |= (.since = "e2c90ea" | .from = "sha-e2c90ea")' "$DD/legacy.json" > "$DD/legacy-pinned.json"
+scope_json acme/api "$A40" "$A40" e2c90ea "$S1" "[[51, \"c51\", true]]" '[]' > "$DD/api.json"
+out=$(rr compare --items "$DD/legacy-pinned.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "nor does a pinned range with no since_sha" '{"released":false,"shipped":[],"gone":["api-52"]}' \
+  "$(jq -c '{released: .repos[0].released, shipped, gone}' <<<"$out")"
+
+echo "-- an open PR on the page that is no longer open"
+jq --arg a "$A40" --arg s1 "$S1" --arg s2 "$S2" \
+  '.repos[0] |= (.since_sha = $s1 | .head = $a) | .repos[1] |= (.since_sha = $s2)' "$DD/legacy.json" > "$DD/open.json"
+scope_json acme/api "$A40" "$A40" v2.3.0 "$S1" "[[51, \"c51\", true], [52, \"c52\", true]]" '[]' > "$DD/api.json"
+scope_json acme/infra "$B40" "$B40" v0.8.0 "$S2" '[[7, "c7", true]]' '[]' > "$DD/infra.json"
+out=$(rr compare --items "$DD/open.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "with no release, it was closed: gone" '{"gone":["infra-9"],"unknown":[],"left_open":["infra-9"]}' \
+  "$(jq -c '{gone, unknown, left_open: .repos[1].left_open}' <<<"$out")"
+S5=$(printf '5%.0s' {1..40})
+scope_json acme/infra "$B40" "$B40" v0.9.0 "$S5" '[]' '[]' > "$DD/infra.json"
+out=$(rr compare --items "$DD/open.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "after a release it may have shipped: unknown, not gone" '{"shipped":["infra-7"],"gone":[],"unknown":["infra-9"]}' \
+  "$(jq -c '{shipped, gone, unknown}' <<<"$out")"
+check "and the note asks about it" "Infra: v0.9.0 shipped (1 change), 1 open PR closed or merged before the release." "$(jq -r .check_note <<<"$out")"
+out=$(rr advance --items "$DD/open.json" --scope "$DD/api.json" --scope "$DD/infra.json" --now 2026-12-11T08:30:00Z); rc=$?
+check "advance leaves it on the page" '0 ["infra-9"] ["api-51","api-52","infra-7","infra-9"]' \
+  "$rc $(jq -c .unknown <<<"$out") $(jq -c '[.items[].id]' "$DD/open.json")"
+
+echo "-- a label that names no tab"
+# A Terraform PR filed on the api tab with label "tf", which names no tab, and
+# no url: its #747 is not api's #747, so api's #747 is still new.
+jq --arg a "$A40" --arg s1 "$S1" --arg s2 "$S2" '.repos[0] |= (.since_sha = $s1 | .head = $a) | .repos[1] |= (.since_sha = $s2)
+  | .items += [.items[0] | .id = "tf-747" | ."label" = "tf" | .pr = 747 | del(.url) | .test_steps = []]' "$DD/legacy.json" > "$DD/label.json"
+out=$(rr check --items "$DD/label.json")
+contains "check warns about it" "$(jq -r '.warnings | join(" | ")' <<<"$out")" 'item "tf-747" has label "tf", which names no repo tab, and no PR url'
+scope_json acme/api "$A40" "$A40" v2.3.0 "$S1" "[[51, \"c51\", true], [52, \"c52\", true], [747, \"c747\", false]]" '[]' > "$DD/api.json"
+scope_json acme/infra "$B40" "$B40" v0.8.0 "$S2" '[[7, "c7", true]]' '[9]' > "$DD/infra.json"
+out=$(rr compare --items "$DD/label.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "it does not cover the tab repo's PR of the same number" '["acme/api#747"]' "$(jq -c '[.to_study.prs[].key]' <<<"$out")"
+jq '(.items[] | select(.id == "tf-747") | ."label") = "infra"' "$DD/label.json" > "$DD/label2.json"
+out=$(rr check --items "$DD/label2.json")
+check "a label that names a tab is not warned about" "0" "$(jq '[.warnings[] | select(contains("names no repo tab"))] | length' <<<"$out")"
+scope_json acme/infra "$B40" "$B40" v0.8.0 "$S2" '[[7, "c7", true], [747, "i747", false]]' '[9]' > "$DD/infra.json"
+out=$(rr compare --items "$DD/label2.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "and keys the item to that tab's repo: infra's #747 is covered, api's is new" '["acme/api#747"]' "$(jq -c '[.to_study.prs[].key]' <<<"$out")"
+
+echo "-- a repo with a pinned since: its release shows once since moves"
+# No v* tag marks the release, so the range start is pinned. Until someone
+# moves since to the commit that shipped, scope starts at the same commit and
+# nothing reads as released.
+S4=$(printf '4%.0s' {1..40})
+jq --arg a "$A40" --arg s "$S1" '.repos[0] |= (.since = "e2c90ea" | .since_sha = $s | .head = $a)' "$DD/legacy.json" > "$DD/pinned.json"
+scope_json acme/api "$A40" "$A40" e2c90ea "$S1" "[[51, \"c51\", true], [52, \"c52\", true]]" '[]' > "$DD/api.json"
+scope_json acme/infra "$B40" "$B40" v0.8.0 "$S2" '[[7, "c7", true]]' '[9]' > "$DD/infra.json"
+out=$(rr compare --items "$DD/pinned.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "a pinned repo is flagged, and not released" '{"status":"unchanged","pinned":true,"released":false}' \
+  "$(jq -c '{status, pinned: .repos[0].pinned, released: .repos[0].released}' <<<"$out")"
+jq '.repos[0].since = "f00dfee"' "$DD/pinned.json" > "$DD/pinned2.json"
+scope_json acme/api "$A40" "$A40" f00dfee "$S4" "[[52, \"c52\", true]]" '[]' > "$DD/api.json"
+out=$(rr compare --items "$DD/pinned2.json" --scope "$DD/api.json" --scope "$DD/infra.json")
+check "once since moves to what shipped, the release is seen" '{"released":true,"shipped":["api-51"]}' \
+  "$(jq -c '{released: .repos[0].released, shipped}' <<<"$out")"
+out=$(rr advance --items "$DD/pinned2.json" --scope "$DD/api.json" --scope "$DD/infra.json" --now 2026-12-11T08:30:00Z); rc=$?
+check "advance marks it shipped in that commit and starts the range there" '0 ["api-51"] "f00dfee" {"from":"f00dfee","to":"next","to_guessed":true,"since_sha":"'"$S4"'"}' \
+  "$rc $(jq -c .verifying <<<"$out") $(jq -c '.items[] | select(.id == "api-51") | .shipped_in' "$DD/pinned2.json") $(jq -c '.repos[0] | {from, to, to_guessed, since_sha}' "$DD/pinned2.json")"
+
+echo "-- everything shipped"
+jq --arg a "$A40" --arg s "$S1" '.repos[0] |= (.since_sha = $s | .head = $a) | .repos[1] |= (.since_sha = $s | .head = $a)
+  | .items = [.items[] | select(.not_merged != true) | del(.test_steps)]' "$DD/legacy.json" > "$DD/all.json"
+scope_json acme/api "$A40" "$A40" v2.4.0 "$S3" '[]' '[]' > "$DD/api.json"
+scope_json acme/infra "$B40" "$A40" v0.9.0 "$S4" '[]' '[]' > "$DD/infra.json"
+out=$(rr advance --items "$DD/all.json" --scope "$DD/api.json" --scope "$DD/infra.json" --now 2026-12-11T08:30:00Z); rc=$?
+check "a release that ships every change, none with tests left, leaves an empty page" '0 ["api-51","api-52","infra-7"] []' \
+  "$rc $(jq -c .retired <<<"$out") $(jq -c .items "$DD/all.json")"
+out=$(rr build --items "$DD/all.json" --out "$DD/all.html"); rc=$?
+check "and it still builds" "0" "$rc"
+
+echo "-- retire: done runbook steps, and changes the operator says shipped"
+cp "$DD/legacy.json" "$DD/ret.json"
+out=$(rr retire --items "$DD/ret.json" --id rb-01 --id infra-9 --id rb-01); rc=$?
+check "retire exits 0" '0 ["rb-01","infra-9"]' "$rc $(jq -c .retired <<<"$out")"
+check "they leave the page" '["api-51","api-52","infra-7"] ["rb-02"]' "$(jq -c '[.items[].id]' "$DD/ret.json") $(jq -c '[.runbook[].id]' "$DD/ret.json")"
+check "and are listed as retired" '["rb-01","infra-9"]' "$(jq -c .retired "$DD/ret.json")"
+mkdir -p "$DD/rraw/runbook" "$DD/rraw/decisions"
+echo '{"done": true, "by": "u_op"}' > "$DD/rraw/runbook/rb-01.json"
+echo '{"status": "hold"}' > "$DD/rraw/decisions/infra-9.json"
+out=$(rr readback --items "$DD/ret.json" --data "$DD/rraw")
+check "their docs read back as retired" '{"orphans":[],"retired":{"checks":0,"decisions":1,"notes":0,"runbook":1,"seen":0}}' "$(jq -c '{orphans, retired}' <<<"$out")"
+out=$(rr retire --items "$DD/ret.json" --id rb-01); rc=$?
+check "retiring it again changes nothing" '0 [] ["rb-01"]' "$rc $(jq -c .retired <<<"$out") $(jq -c .already <<<"$out")"
+cp "$DD/ret.json" "$DD/ret-before.json"
+out=$(rr retire --items "$DD/ret.json" --id rb-02 --id nope-1); rc=$?
+check "an id that is not on the page exits 1" "1" "$rc"
+contains "and names it" "$(jq -r '.errors | join(" | ")' <<<"$out")" '"nope-1" is not an item or runbook id on the page'
+check "and items.json is unchanged" "$(jq -c . "$DD/ret-before.json")" "$(jq -c . "$DD/ret.json")"
+out=$(rr retire --items "$DD/ret.json"); rc=$?
+check "retire without --id exits 2" "2" "$rc"
+jq '.runbook += [{"phase": "Next release", "action": "Tag it"}]' "$DD/ret.json" > "$DD/ret2.json"
+rr ids --items "$DD/ret2.json" >/dev/null
+check "a new step never takes a retired number" '["rb-02","rb-03"]' "$(jq -c '[.runbook[].id]' "$DD/ret2.json")"
+
+echo "-- setup errors"
+scope_json acme/api "$A40" "$A40" v2.3.0 "$S1" "[[51, \"c51\", true], [52, \"c52\", true]]" '[]' > "$DD/api.json"
+out=$(rr compare --items "$DD/legacy.json" --scope "$DD/api.json"); rc=$?
+check "a repo without a scope exits 2" "2" "$rc"
+contains "and names it" "$(jq -r '.errors | join(" | ")' <<<"$out")" 'repo "infra" (acme/infra) has no --scope'
+jq 'del(.studied_ref, .studied)' "$DD/infra.json" > "$DD/infra-nostudied.json"
+out=$(rr compare --items "$DD/legacy.json" --scope "$DD/api.json" --scope "$DD/infra-nostudied.json"); rc=$?
+check "a scope without --studied exits 2" "2" "$rc"
+contains "and says to pass it" "$(jq -r '.errors | join(" | ")' <<<"$out")" "run scope with --studied ${B40:0:12}"
+scope_json acme/web "$A40" "$A40" v1 "$S1" '[]' '[]' > "$DD/web.json"
+out=$(rr compare --items "$DD/legacy.json" --scope "$DD/api.json" --scope "$DD/infra.json" --scope "$DD/web.json"); rc=$?
+check "a scope for another repo exits 2" "2" "$rc"
+out=$(rr compare --items "$DD/legacy.json" --scope "$DD/api.json" --scope "$DD/api.json" --scope "$DD/infra.json"); rc=$?
+contains "two scopes for one repo are refused" "$(jq -r '.errors | join(" | ")' <<<"$out")" "acme/api has more than one --scope"
+jq '.repos[0].since = "e2c90ea"' "$DD/legacy.json" > "$DD/pinned.json"
+out=$(rr compare --items "$DD/pinned.json" --scope "$DD/api.json" --scope "$DD/infra.json"); rc=$?
+contains "a pinned range start must be passed again" "$(jq -r '.errors | join(" | ")' <<<"$out")" "run scope with --since e2c90ea"
+out=$(rr compare --items "$DD/legacy.json" --scope "$DD/api.json" --scope "$DD/infra.json" --study "$STUDY_A"); rc=$?
+check "compare takes no --study" "2" "$rc"
+out=$(rr compare --items "$DD/legacy.json" --scope "$STUDY_A"); rc=$?
+check "a file that is not a scope exits 2" "2" "$rc"
+out=$(rr compare --items "$DD/legacy.json"); rc=$?
+check "compare without --scope exits 2" "2" "$rc"
+jq '.[0].risk_level = "huge"' "$TMP/study-54.json" > "$TMP/bad-54.json"
+out=$(rr advance --items "$DD/legacy.json" --scope "$DD/api.json" --scope "$DD/infra.json" --study "$TMP/bad-54.json"); rc=$?
+check "a bad study file exits 1" "1" "$rc"
+contains "and names the file" "$(jq -r '.errors[0]' <<<"$out")" "bad-54.json: item 1: risk_level"
+
+echo "== state (shared job) =="
+SDIR="$TMP/state-review"; SS="$TMP/job-state/release-review/acme"
+mkdir -p "$SDIR"
+out=$(rr state pull --dir "$SDIR" --state-dir "$SS"); rc=$?
+check "pull with nothing saved is fine" '0 []' "$rc $(jq -c .files <<<"$out")"
+cp "$DD/items.json" "$SDIR/items.json"
+echo "https://claude.ai/artifact/D0ss1er" > "$SDIR/artifact-url"
+echo "scratch" > "$SDIR/page.html"
+out=$(rr state push --dir "$SDIR" --state-dir "$SS"); rc=$?
+check "push saves the items and the URL only" '0 ["items.json","artifact-url"]' "$rc $(jq -c .files <<<"$out")"
+check "and nothing else" "artifact-url items.json" "$(find "$SS" -mindepth 1 | sed 's|.*/||' | sort | tr '\n' ' ' | sed 's/ $//')"
+OD="$TMP/other-machine"
+out=$(rr state pull --dir "$OD" --state-dir "$SS"); rc=$?
+check "another machine pulls the same dossier" "0 https://claude.ai/artifact/D0ss1er" "$rc $(cat "$OD/artifact-url")"
+check "with the same items" "$(jq -c . "$SDIR/items.json")" "$(jq -c . "$OD/items.json")"
+echo '{"title": "older"}' > "$OD/items.json"
+rr state pull --dir "$OD" --state-dir "$SS" >/dev/null
+check "the saved state wins over an older local copy" "$(jq -c . "$SDIR/items.json")" "$(jq -c . "$OD/items.json")"
+rm "$SS/artifact-url"; ln -s "$SDIR/artifact-url" "$SS/artifact-url"
+out=$(rr state pull --dir "$OD" --state-dir "$SS"); rc=$?
+check "a symlink in the state is refused" "1" "$rc"
+contains "and named" "$out" "artifact-url is a symlink"
+rm "$SS/artifact-url"; echo "not a url" > "$SS/artifact-url"
+out=$(rr state pull --dir "$OD" --state-dir "$SS"); rc=$?
+check "a state URL that isn't one is refused" "1" "$rc"
+rm "$SS/artifact-url"
+head -c 1048577 /dev/zero | tr '\0' 'x' > "$SDIR/artifact-url"
+out=$(rr state push --dir "$SDIR" --state-dir "$SS"); rc=$?
+check "a file over the job state's cap is refused" "1" "$rc"
+contains "with its size" "$out" "over the job state's 1048576 a file"
+echo "https://claude.ai/artifact/D0ss1er" > "$SDIR/artifact-url"
+out=$(CROW_JOB_STATE_DIR="$TMP/job-state-gone" rr state push --dir "$SDIR" --state-dir "$TMP/job-state-gone/release-review/acme"); rc=$?
+check "after the run's save, push stops" "1" "$rc"
+contains "and says the run has ended" "$out" "this shared job run has ended"
+check "and recreates nothing" "no" "$([[ -e "$TMP/job-state-gone" ]] && echo yes || echo no)"
+mkdir -p "$TMP/job-state/other-skill"; echo keep > "$TMP/job-state/other-skill/state.json"
+out=$(rr state push --dir "$SDIR" --state-dir "$TMP/job-state"); rc=$?
+check "push refuses the job state itself" "2" "$rc"
+contains "and says what it must be" "$out" "must be {job state}/release-review/{slug}"
+check "and deletes nothing" "keep" "$(cat "$TMP/job-state/other-skill/state.json")"
+out=$(rr state push --dir "$SDIR" --state-dir "$TMP/job-state/release-review/.."); rc=$?
+check "push refuses a .. path" "2" "$rc"
+out=$(CROW_JOB_STATE_DIR="$TMP/job-state" rr state push --dir "$SDIR" --state-dir "$TMP/elsewhere/release-review/acme"); rc=$?
+check "in a shared job's run, push refuses a folder outside its state" "2" "$rc"
+contains "and names the job state" "$out" "is not under $TMP/job-state"
+out=$(CROW_JOB_STATE_DIR="$TMP/job-state" rr state push --dir "$SDIR" --state-dir "$TMP/job-state/release-review/acme"); rc=$?
+check "and takes its own dossier's folder" '0 ["items.json","artifact-url"]' "$rc $(jq -c .files <<<"$out")"
+out=$(rr state sync --dir "$SDIR" --state-dir "$SS"); rc=$?
+check "state needs pull or push" "2" "$rc"
+
+out=$(rr state push --state-dir "$SS"); rc=$?
+check "state needs --dir" "2" "$rc"
 
 echo "== usage =="
 out=$(rr bogus --items "$ITEMS"); rc=$?
