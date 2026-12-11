@@ -70,8 +70,8 @@
 }
 /* A code block or table opening the reply would be narrowed for its whole
    height by the float: it clears the row instead (as in Chat). */
-.agent-msg-actions + .agent-msg-body > :first-child:is(pre, table),
-.agent-msg-actions + .agent-msg-body > .agent-md-block:first-child > :first-child:is(pre, table) { clear: right; }
+.agent-msg-actions + .agent-msg-body > :first-child:is(.chat-code-block, pre, table),
+.agent-msg-actions + .agent-msg-body > .agent-md-block:first-child > :first-child:is(.chat-code-block, pre, table) { clear: right; }
 .agent-user .chat-msg-time { color: var(--text-secondary); }
 @media (pointer: fine) {
   .agent-msg:hover > .agent-msg-actions > .chat-msg-time,
@@ -98,9 +98,11 @@
 }
 @keyframes agent-caret { to { visibility: hidden; } }
 
-/* markdown-it output; each streamed block is a .agent-md-block. */
-.agent-md p, .agent-md ul, .agent-md ol, .agent-md pre,
+/* markdown-it output; each streamed block is a .agent-md-block. A code block
+   sits in a .chat-code-block wrapper with its Copy chip (message-copy.js). */
+.agent-md p, .agent-md ul, .agent-md ol, .agent-md pre, .agent-md .chat-code-block,
 .agent-md blockquote, .agent-md table { margin: 0 0 8px; }
+.agent-md .chat-code-block > pre { margin: 0; }
 .agent-md > :last-child,
 .agent-md > .agent-md-block:last-child > :last-child { margin-bottom: 0; }
 .agent-md .agent-md-plain { white-space: pre-wrap; }
@@ -132,6 +134,26 @@
    let the table squeeze each column to a letter or two before it scrolled. */
 .agent-md th, .agent-md td { border: 1px solid var(--border-subtle); padding: 3px 8px; overflow-wrap: normal; }
 .agent-md a { color: var(--accent); }
+
+/* ---- Copy (crow#1739) ----
+   The Copy chips and their labels (CSS content, user-select:none, so never in
+   a selection or the copied text) and the code block's Copy are Chat's
+   (app.css .chat-chip, .chat-code-block, .chat-code-copy). A message's Copy
+   shares the time's chip row (.agent-msg-actions above): floated top-right
+   and shown on hover on desktop, under the text and always shown on touch. A
+   reply still streaming shows no message Copy: it appears once the reply is
+   whole. A row with neither a time nor text is hidden. */
+.agent-msg-actions[hidden],
+.agent-assistant.streaming .chat-msg-copy { display: none; }
+@media (pointer: fine) {
+  .agent-msg:hover > .agent-msg-actions > .chat-chip { opacity: 1; }
+}
+@media (pointer: fine) and (max-width: 720px) {
+  .agent-msg-actions > .chat-chip { opacity: 1; }
+}
+@media (pointer: coarse) {
+  .agent-md .chat-code-block > pre { padding-top: 28px; }
+}
 
 /* ---- Work rows: thinking, tools, groups ---- */
 .agent-row {

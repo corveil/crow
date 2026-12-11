@@ -692,7 +692,7 @@ function formatChatDuration(ms) {
 // record with no timestamp): no time beats a wrong one. `now` is injectable
 // for tests.
 // The SDK view shows the same time on its messages (agent-timeline.js
-// agentMessageTimeRow, #1738), from this and chatMessageTimeNode.
+// agentMessageActions, #1738), from this and chatMessageTimeNode.
 function chatMessageTime(ts, now) {
   if (!ts) return null;
   const d = new Date(ts);
@@ -751,46 +751,13 @@ function chatBubble(role, text, ts, pastes, source) {
   // Before the body: on desktop the row floats into the bubble's top-right
   // corner and the text wraps beside it; on touch CSS moves it under the text.
   b.insertBefore(actions, body);
-  // Desktop right-click, like the terminal's menu. Not on touch: Android fires
-  // contextmenu for the long press that starts a text selection. Checked per
-  // event, so a convertible that switches pointer mid-transcript follows it.
-  b.oncontextmenu = (e) => {
-    if (isCoarsePointer()) return;
-    const sel = chatSelectionIn(b);
-    showCardMenu(e, [{ label: 'Copy', url: sel }, { label: 'Copy as markdown', url: src }]);
-  };
+  // Desktop right-click: Copy and Copy as markdown (message-copy.js).
+  messageCopyMenu(b, () => src);
   return b;
 }
 
-// Selected text inside `root`, or '' when the selection is empty or elsewhere.
-function chatSelectionIn(root) {
-  const sel = window.getSelection && window.getSelection();
-  if (!sel || sel.isCollapsed || !sel.rangeCount) return '';
-  const range = sel.getRangeAt(0);
-  return root.contains(range.commonAncestorContainer) ? sel.toString() : '';
-}
-
-function chatCopyButton(className, label, getText) {
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = className;
-  btn.title = label;
-  btn.setAttribute('aria-label', label);
-  let timer = 0;
-  btn.onclick = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    copyToClipboard(getText());
-    btn.classList.add('copied');
-    btn.setAttribute('aria-label', 'Copied');
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      btn.classList.remove('copied');
-      btn.setAttribute('aria-label', label);
-    }, 1500);
-  };
-  return btn;
-}
+// chatSelectionIn and chatCopyButton live in message-copy.js (crow#1739),
+// shared with the SDK session view.
 
 // ---------------------------------------------------------------------------
 // Listen (#1488): read an assistant bubble aloud with the browser's Web Speech
@@ -1262,21 +1229,7 @@ function setChatFollowState(btn) {
   btn.setAttribute('aria-label', label);
 }
 
-// Wrap each code block (markdown-it's <pre><code>, or the fallback's
-// pre.chat-code) so it gets its own Copy, which copies just the block's
-// contents — the rendered text is the fence body, minus fences and the
-// language tag. The trailing newline is dropped so a pasted shell line
-// doesn't run on its own.
-function addChatCodeCopy(root) {
-  for (const pre of [...root.querySelectorAll('pre')]) {
-    if (pre.closest('.chat-paste')) continue; // a paste card has its own Copy
-    const wrap = el('div', 'chat-code-block');
-    pre.parentNode.insertBefore(wrap, pre);
-    wrap.appendChild(pre);
-    wrap.appendChild(chatCopyButton('chat-chip chat-copy chat-code-copy', 'Copy code',
-      () => pre.textContent.replace(/\n$/, '')));
-  }
-}
+// addChatCodeCopy (a Copy on each code block) lives in message-copy.js.
 
 // ---------------------------------------------------------------------------
 // Pasted content (CROW-1551). Claude Code records a paste inside the user

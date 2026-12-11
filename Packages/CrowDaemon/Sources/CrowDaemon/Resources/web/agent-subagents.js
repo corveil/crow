@@ -311,9 +311,11 @@ agentRowRenderers['subagent-prompt'] = (row) => {
 // A settled subagent whose thread holds no reply of its own: its result.
 agentRowRenderers['subagent-result'] = (row) => {
   const node = el('div', 'agent-msg agent-assistant agent-subagent-result');
+  const text = row.item.output_text || '';
   const body = el('div', 'agent-msg-body agent-md');
-  agentRenderMarkdown(body, row.item.output_text || '', false);
+  agentRenderMarkdown(body, text, false);
   node.appendChild(body);
+  agentMessageActions(node, body, null, text, () => text || null);
   return node;
 };
 

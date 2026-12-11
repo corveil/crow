@@ -42,7 +42,7 @@ A Claude session on the SDK runtime doesn't use the Chat view: it opens in its o
 
 Each message has one or two small buttons. On a desktop they sit beside the message and show when you hover over it. On a phone they sit under the text. Their labels are never part of a text selection or of what Copy copies.
 
-- **Copy** copies the message's markdown source. Each code block also has its own Copy, which copies just the code.
+- **Copy** copies the message's markdown source. Each code block also has its own Copy, which copies just the code. On a desktop, a right-click on a message offers **Copy** (the selected text) and **Copy as markdown**. The SDK view has the same Copy buttons and menu ([agent-runtime.md](agent-runtime.md#the-timeline)).
 - **Listen** (agent messages only) reads the message aloud with the browser's built-in speech (the Web Speech API). It runs on the device, with no server, key or cost. The button turns into **Stop** while that message is playing; tap it again to stop.
   - It reads the rendered text, so markdown symbols such as `**` and backticks are not read out. Each code block is read as "Code block", and a bare link as "link to" its site (for example "link to github.com").
   - Only one message plays at a time. Listen on another message stops the first, and so does switching session, switching to the terminal, or opening a board.
