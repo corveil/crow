@@ -686,12 +686,17 @@ function formatChatDuration(ms) {
 // line's ISO 8601 time, in UTC. Shown in local time: `time` alone for today,
 // with `date` for an older day (and the year for an older year). `label` is
 // the one-line form, `full` the long form for the tooltip. Null for a missing
-// or unparsable `ts` (the SDK spike's events, an older transcript), so that
-// message renders as it did before. `now` is injectable for tests.
+// or unparsable `ts` (an older transcript), so that message renders as it did
+// before; also null at or before the Unix epoch, which is no real message's
+// time but what a clock that never got one reads (an imported SDK turn's
+// record with no timestamp): no time beats a wrong one. `now` is injectable
+// for tests.
+// The SDK view shows the same time on its messages (agent-timeline.js
+// agentMessageTimeRow, #1738), from this and chatMessageTimeNode.
 function chatMessageTime(ts, now) {
   if (!ts) return null;
   const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return null;
+  if (Number.isNaN(d.getTime()) || d.getTime() <= 0) return null;
   const n = now || new Date();
   const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   const today = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth()

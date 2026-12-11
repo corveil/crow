@@ -31,6 +31,10 @@ const { loadClientSource, WEB } = require('./load-client');
 //     failure, keeps a draft per session, and follows Chat's Enter rules for
 //     desktop and touch (its controls: agent-composer.test.js);
 //   - the pure helpers: block splitting, durations, tool labels, summaries;
+//   - message times (crow#1738): each user and assistant message shows its
+//     time as Chat does (sent; finished, else begun while it streams), live,
+//     imported and on older pages, and none for a missing, unreadable or
+//     epoch time;
 //   - the spike's UI is gone;
 //   - history (crow#1732, agent-history.js): the main thread pages back
 //     through `get-agent-snapshot` once scrolled near its top, one page at a
@@ -56,6 +60,7 @@ const epilogue = `
   agentGroupSummary: (i) => agentGroupSummary(i),
   agentProgramName: (c) => agentProgramName(c),
   agentRowRenderers: () => agentRowRenderers,
+  chatMessageTime: (ts, now) => chatMessageTime(ts, now),
   get agentRenderCount() { return agentRenderCount; },
   get agentView() { return agentView; },
   get agentDrafts() { return agentDrafts; },
@@ -681,6 +686,14 @@ async function openSDK(T, id) {
       eq(how + ': each final reply outside its fold', texts(T, ':scope > .agent-assistant'), REPLIES);
       check(how + ': nothing reads working', !log(T).querySelector('.agent-working') && !log(T).querySelector('.live'));
       check(how + ': no approval card', !log(T).querySelector('.agent-request'));
+      // crow#1738: read-back items carry their records' own times.
+      const msgs = [...log(T).querySelectorAll(':scope > .agent-user, :scope > .agent-assistant')];
+      check(how + ': each message shows its time', msgs.length === 4 && msgs.every((n) => {
+        const time = n.querySelector(':scope > .agent-msg-actions > time.chat-msg-time');
+        const item = [...IMPORTED].reverse().find((e) => e.type === 'item.upserted' && e.payload.item_id === n.dataset.itemId);
+        const want = item && (n.classList.contains('agent-user') ? item.payload.started_at : item.payload.completed_at);
+        return !!time && !!want && time.getAttribute('datetime') === new Date(want).toISOString();
+      }));
     };
 
     const T = load();
@@ -738,6 +751,72 @@ async function openSDK(T, id) {
     try { T.flushFrames(); } catch (e) { threw2 = e; }
     T.window.console.error = origError;
     check('a renderer that throws falls back to a generic row', threw2 === null && log(T).querySelectorAll('.agent-generic').length >= 3);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nMessage times, as in Chat (crow#1738):');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    const timeOf = (n) => n && n.querySelector(':scope > .agent-msg-actions > time.chat-msg-time');
+    const row = (id) => log(T).querySelector('[data-item-id="' + id + '"]');
+    replay(stream, [
+      started('t1', 0),
+      upsert(user('u1', 't1', 'Hello there', { started_at: at(0), completed_at: at(0) })),
+      upsert(Object.assign(reply('a1', 't1', 'Thinking it **over**', 'running'), { started_at: at(2000) })),
+    ]);
+    T.flushFrames();
+    const u = row('u1');
+    const uTime = timeOf(u);
+    check('your message shows when it was sent', !!uTime && uTime.getAttribute('datetime') === at(0));
+    check('in the chip row before the body', u.firstElementChild.classList.contains('agent-msg-actions')
+      && u.firstElementChild.nextElementSibling.classList.contains('agent-msg-body'));
+    check('formatted as Chat formats it', uTime.dataset.time === T.chatMessageTime(at(0)).time
+      && uTime.title === T.chatMessageTime(at(0)).full);
+    check('the time adds no text (selection and copy stay clean)',
+      !uTime.textContent && u.textContent === 'Hello there');
+    let a = row('a1');
+    check('a streaming reply shows when it began', timeOf(a) && timeOf(a).getAttribute('datetime') === at(2000));
+    check('its text still draws into the body', a.querySelector(':scope > .agent-msg-body').textContent.includes('Thinking it'));
+    timeOf(a).click();
+    check('a tap shows the full date (phone)', timeOf(a).classList.contains('full'));
+    live(stream, upsert(Object.assign(reply('a1', 't1', 'Thinking it **over** still', 'running'), { started_at: at(2000) })));
+    T.flushFrames();
+    check('a streaming redraw keeps the node and the tapped full date', row('a1') === a && timeOf(a).classList.contains('full'));
+    live(stream, upsert(Object.assign(reply('a1', 't1', 'Done thinking.'), { started_at: at(2000), completed_at: at(9000) })));
+    live(stream, completed('t1', 9000, 'completed', 9000));
+    T.flushFrames();
+    a = row('a1');
+    check('once finished, the reply shows when it finished', timeOf(a).getAttribute('datetime') === at(9000)
+      && a.querySelectorAll('.chat-msg-time').length === 1);
+    eq('its text is only the reply', a.textContent, 'Done thinking.');
+
+    // No time, an unreadable one, or the epoch a clock with none reads: no row.
+    live(stream, started('t2', 10000));
+    live(stream, upsert(user('u2', 't2', 'No time')));
+    live(stream, upsert(Object.assign(user('u3', 't2', 'Epoch', { delivery: 'steer' }), { started_at: new Date(0).toISOString() })));
+    live(stream, upsert(Object.assign(reply('a2', 't2', 'Garbled time'), { started_at: 'garbage', completed_at: 'garbage' })));
+    T.flushFrames();
+    for (const [id, how] of [['u2', 'no time'], ['u3', 'the epoch'], ['a2', 'an unreadable time']]) {
+      check(how + ': no chip row', !!row(id) && !row(id).querySelector('.agent-msg-actions, .chat-msg-time'));
+    }
+    check('no "Invalid Date" anywhere', !/Invalid/.test(log(T).innerHTML));
+    check('a message without a time keeps its body first', row('u2').firstElementChild.classList.contains('agent-msg-body'));
+
+    // A queued message shows when you sent it, beside "Queued".
+    live(stream, upsert(user('u4', 't3', 'Later', { status: 'pending', delivery: 'queue', started_at: at(11000) })));
+    T.flushFrames();
+    check('a queued message shows when you sent it', timeOf(row('u4')).getAttribute('datetime') === at(11000)
+      && row('u4').textContent === 'LaterQueued');
+
+    // The styles: Chat's row, placed for desktop and phone.
+    check('the row floats into the top-right corner on desktop',
+      /\n\.agent-msg-actions \{[^}]*float: right;/.test(CSS));
+    check('shown on hover with a pointer', /@media \(pointer: fine\) \{\s*\.agent-msg:hover > \.agent-msg-actions > \.chat-msg-time/.test(CSS));
+    check('under the text on touch and narrow screens',
+      /@media \(pointer: coarse\), \(max-width: 720px\) \{[^@]*\.agent-msg > \.agent-msg-actions \{[^}]*float: none; order: 1;/.test(CSS));
+    check('your message\'s time is secondary text, not muted',
+      CSS.includes('.agent-user .chat-msg-time { color: var(--text-secondary); }'));
   }
 
   // -------------------------------------------------------------------------
@@ -942,10 +1021,12 @@ async function openSDK(T, id) {
     d.promise = new Promise((resolve, reject) => { d.resolve = resolve; d.reject = reject; });
     return d;
   }
-  // Turn n: a prompt and its reply, at ordinals 2n - 1 and 2n.
+  // Turn n: a prompt and its reply, at ordinals 2n - 1 and 2n, each with its time.
   const exchange = (n) => [
-    { item: user('u' + n, 't' + n, n === 1 ? 'Workspace context' : 'Prompt ' + n), ordinal: 2 * n - 1, updated_session_seq: 10 * n },
-    { item: reply('a' + n, 't' + n, 'Reply ' + n), ordinal: 2 * n, updated_session_seq: 10 * n + 1 },
+    { item: user('u' + n, 't' + n, n === 1 ? 'Workspace context' : 'Prompt ' + n, { started_at: at(n * 1000) }),
+      ordinal: 2 * n - 1, updated_session_seq: 10 * n },
+    { item: Object.assign(reply('a' + n, 't' + n, 'Reply ' + n), { started_at: at(n * 1000 + 100), completed_at: at(n * 1000 + 400) }),
+      ordinal: 2 * n, updated_session_seq: 10 * n + 1 },
   ];
   const turnRow = (n) => ({ turn_id: 't' + n, status: 'completed', started_at: at(n * 1000), ended_at: at(n * 1000 + 500), duration_ms: 500 });
   const turnsOf = (from, to) => { const out = []; for (let n = from; n <= to; n++) out.push(n); return out; };
@@ -1008,6 +1089,13 @@ async function openSDK(T, id) {
     await settle();
     T.flushFrames();
     eq('the whole conversation, in order', messages(T), expected(1, 10));
+    // crow#1738: older pages' messages carry their times.
+    eq('every message, older pages too, shows its time',
+      [...log(T).querySelectorAll('.agent-msg')].map((n) => {
+        const time = n.querySelector(':scope > .agent-msg-actions > .chat-msg-time');
+        return time && time.getAttribute('datetime');
+      }),
+      turnsOf(1, 10).flatMap((n) => [at(n * 1000), at(n * 1000 + 400)]));
     check('the top marks the start', top().classList.contains('start') && top().textContent === 'Start of conversation');
     check('with the first prompt right under it', rows(T)[1].classList.contains('agent-user')
       && rows(T)[1].textContent === 'Workspace context');
