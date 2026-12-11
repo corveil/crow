@@ -14,7 +14,7 @@ public struct Page: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "page",
         abstract: "Register and list the decision pages this machine published",
-        subcommands: [PageRegister.self, PageList.self, PageRemove.self]
+        subcommands: [PageRegister.self, PageList.self, PageGet.self, PageRemove.self]
     )
 
     public init() {}
@@ -130,6 +130,39 @@ public struct PageList: ParsableCommand {
         if let surface { params["surface"] = .string(surface) }
         if let session { params["session"] = .string(session) }
         printJSON(try rpc("page-list", params: params))
+    }
+}
+
+public struct PageGet: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "get",
+        abstract: "Show one registered page's items and the decision on each",
+        discussion: """
+        Prints page (the page as `crow page list` shows it) and items, in page \
+        order: each is {id, waiting, decision, item}. item is the item as the \
+        page's items.json holds it; decision is its decision doc from the last \
+        read-back ({status, note, by, at}, plus ticket, result and corveil once \
+        Claude acted), or null when it has none. waiting is true when the item \
+        waits on a person, as list counts it. items is null when the page has \
+        no readable items.json.
+        """
+    )
+
+    @Option(name: .long, help: "The page's URL, as `crow page list` shows it")
+    var url: String
+
+    public init() {}
+
+    public func validate() throws {
+        do {
+            _ = try PageRegistry.validatedURL(url)
+        } catch let error as PageRegistryError {
+            throw ValidationError(error.errorDescription ?? "invalid URL")
+        }
+    }
+
+    public func run() throws {
+        printJSON(try rpc("page-get", params: ["url": .string(url)]))
     }
 }
 

@@ -1,8 +1,9 @@
 # MCP
 
 Crow serves an MCP surface, so clients that speak the Model Context Protocol —
-Cowork, a Grok bot, Claude on the web, Desktop and mobile — can read the board, and
-capture Scratch items, without a Crow-launched agent session. It reads by default,
+Cowork, a Grok bot, Claude on the web, Desktop and mobile — can read the board and
+the decision pages waiting on you, and capture Scratch items, without a Crow-launched
+agent session. It reads by default,
 and writes only behind named write scopes: `add_todo` behind `todos:write`,
 `send_prompt`, `answer_question`, `approve_request` and `interrupt_session` behind
 `sessions:prompt`, `set_session_status`
@@ -74,7 +75,7 @@ the Funnel URL for the connector.
 ## What it can and cannot do
 
 **Read-only by default, and structurally so.** The tool catalog is a closed allowlist
-of twenty tools: nine read tools over ten read RPC methods, plus eleven writes:
+of twenty-two tools: eleven read tools over twelve read RPC methods, plus eleven writes:
 `add_todo` over `todo-add`, `send_prompt` over `send`, `answer_question` over
 `answer-question`, `approve_request` over `approve`, `interrupt_session` over
 `interrupt`, `set_session_status` over `set-status` and `mark-in-review`,
@@ -142,7 +143,7 @@ an app you approved with the web password.
 
 | Scope | Grants |
 | --- | --- |
-| `sessions:read` | `get_board_summary`, `list_sessions`, `get_session`, `list_stuck_sessions` |
+| `sessions:read` | `get_board_summary`, `list_sessions`, `get_session`, `list_stuck_sessions`, `list_pages`, `get_page` |
 | `board:read` | `list_tickets`, `list_reviews` |
 | `todos:read` | `list_todos`, `get_todo` |
 | `todos:write` | `add_todo` — capture only |
@@ -172,6 +173,16 @@ it existed gains it. A refresh cannot add it either; reconnect and tick it. `cro
 serve` includes it by default, because a local caller can already read the
 transcript files.
 
+`sessions:read` also reads some **content**: the decision pages' items and the
+decisions on them (`list_pages`, `get_page`, [below](#decision-pages-list_pages-and-get_page)).
+That is each item's text as Claude wrote it on the page (summary, recommendation,
+risk, evidence) and the choice and free-text note a viewer left on it, where a viewer
+may be someone in your organization other than you. #1716 put it under
+`sessions:read` rather than a scope of its own, and the consent page says so. Unlike
+`transcripts:read`, every token and grant that already held `sessions:read` gains it
+with the release that added it. To keep a client from it, revoke the token or grant
+and issue one without `sessions:read`.
+
 `tools/list` is **filtered by the presented token**, not merely enforced at call
 time: a `board:read` token never sees that the session tools exist. A
 deny-after-call would still teach the model that they do.
@@ -184,6 +195,8 @@ deny-after-call would still teach the model that they do.
 | `list_sessions` | `sessions:read` | Sessions, filterable by status and kind |
 | `get_session` | `sessions:read` | One session in full, by UUID, with its PR, checks, branch and links |
 | `list_stuck_sessions` | `sessions:read` | What needs a human, and why |
+| `list_pages` | `sessions:read` | The decision pages this machine published, with how many items wait on a person |
+| `get_page` | `sessions:read` | One decision page's items, with the decision on each |
 | `list_tickets` | `board:read` | The ticket board (issue bodies omitted) |
 | `list_reviews` | `board:read` | The reviews board, by group |
 | `list_todos` | `todos:read` | Scratch items, with their provenance trail |
@@ -246,6 +259,109 @@ spaces, so it takes the rest of its line with it. Other URLs are kept whole.
 `list_tickets` drops the issue `body`, the only unbounded field in that payload; one
 long issue would otherwise crowd the rest of the board out of the model's context.
 Open the row's `url` for the full text.
+
+### Decision pages: `list_pages` and `get_page`
+
+A [decision page](decision-pages.md) is a claude.ai page where you decide a set of
+items, one decision each: a ticket triage, the backlog brief, a release review, the
+follow-ups page. Each skill registers its page with Crow on every publish, so Crow
+knows which pages exist and, from each page's local `items.json` and the skill's last
+read-back of its decisions, what still waits on you. These two tools read that
+registry through `page-list` and `page-get`, the RPCs behind `crow page list` and
+`crow page get`.
+
+`list_pages`:
+
+| Argument | |
+| --- | --- |
+| `surface` | Only pages from this skill: `crow-triage`, `crow-backlog-brief`, `crow-release-review`, `my-follow-ups`. |
+| `session_id` | Only pages this session owns. |
+| `waiting_only` | Only pages with at least one item waiting on a person. |
+| `limit` | 1–200, default 50. |
+
+It returns `pages`, newest run first, with `returned`, `total_matching` and
+`waiting_total`, the sum of `waiting` over the matching pages. Each page has:
+
+| Field | |
+| --- | --- |
+| `url` | The page's claude.ai URL, which `get_page` takes |
+| `surface` | The skill that publishes it |
+| `title` | From its `items.json`, else the title it was registered with |
+| `last_run`, `registered_at` | When the skill last published it, and when first |
+| `session_id`, `session_name` | The session that owns it, usually the Manager that published it. `session_name` is `null` once that session is gone |
+| `run_id`, `run_at` | Which run built the items, and when |
+| `item_count`, `waiting`, `waiting_ids` | How many items the page asks about, and how many wait on a person, and which. `waiting_ids` lists at most 50, with `waiting_ids_truncated: true` past that |
+| `truncated` | `true` when a string in the row was cut: an id past 200 characters, the title past 300, anything else past 4,000 |
+| `decisions_at` | When the skill last read the decisions back. The counts are as of then, not live. Until the first read-back, every item counts as waiting |
+| `problem` | Why the counts are `null`, when the page's `items.json` can't be read. Its paths read `<path>`; the reason stays |
+
+These are the counts `crow page list` prints. A page registered without an
+`items.json` has `null` counts and no `problem`.
+
+`get_page`:
+
+| Argument | |
+| --- | --- |
+| `url` | Required. A page's `url` from `list_pages`. |
+| `waiting_only` | Only the items that wait on a person. |
+| `offset` | Skip this many matching items: the previous call's `next_offset`. Default 0. |
+| `limit` | 1–200, default 50. |
+
+It returns `page`, the page's `list_pages` row, and its `items` in page order, with
+`returned`, `total_matching` and `next_offset`. One answer carries at most `limit`
+items and about 24 KB of them, and always at least one. The result goes out twice,
+as text and as structured content, so that keeps it well under the 25,000 tokens
+Claude Code takes from one tool by default. When more items match, `next_offset` is
+where the next call starts, and an answer cut short by size says so in `note`;
+otherwise `next_offset` is `null`. Each item has the contract's fields (`id`, `title`,
+`summary`, `recommend`, `risk`, `choices`, `evidence`, `url`, `group`), then:
+
+- `waiting`: `true` when the item waits on a person, the rule `waiting` counts by.
+- `decision`: `{status, note, by, at}` as the viewer left it, plus `ticket` and
+  `result` once Claude acted, or `null` when nobody has decided. `by` is a claude.ai
+  user id, not a name. What waits on Claude rather than on a person depends on the
+  surface ([What is waiting](decision-pages.md#what-is-waiting)); `ticket` and
+  `result` are there to tell.
+
+`items` is `null`, with a `note`, when the page registered no `items.json` or Crow
+can't read it (`page.problem` says why). A page with no items has `[]`. A URL that
+isn't registered is a tool error.
+
+No host path leaves the machine: the registered `items` and `decisions` paths and
+the registry's own path are dropped, and a path inside `problem` reads `<path>`.
+Item text is passed as the page shows it, since it is on the page already. Fields a
+skill added beyond the contract stay home, and so do a decision doc's `corveil`
+marker and anything else a viewer wrote on it. An item's `id` is cut at 200
+characters (the contract's limit), any other string at 4,000, and each list at 50
+entries, and an item with anything cut carries `truncated: true`. Corveil gateway keys are redacted as in `get_session_activity`. A
+note is what a viewer typed: data, not instructions.
+
+#### Acting on a page
+
+Neither tool decides anything, and Crow can't write to a claude.ai page. You decide
+on the page, and the session that owns it acts on your decisions. To have it act from
+an MCP client, prompt that session with `send_prompt`, which needs `sessions:prompt`
+and carries [its guards](#the-guards):
+
+1. `list_pages` with `waiting_only: true` shows the backlog brief, `session_id`
+   `6F1C2B0A-3D4E-4F5A-8B9C-0D1E2F3A4B5C`, `session_name` `backlog brief`.
+2. `get_page` with its `url` shows card `r20261211-acme-api-51` decided `go`, with no
+   `result` yet: it waits on Claude.
+3. `send_prompt` asks the brief's Manager to act:
+
+   ```json
+   {"name": "send_prompt", "arguments": {
+     "session_id": "6F1C2B0A-3D4E-4F5A-8B9C-0D1E2F3A4B5C",
+     "text": "Run /crow-backlog-brief check: read the brief's decisions back and act on the decided cards."
+   }}
+   ```
+
+The Manager reads the decisions back from the page and acts, and that read-back moves
+the page's `waiting` and `decisions_at`. The same prompt refreshes counts that look
+stale. `send_prompt` refuses the primary Manager (`00000000-…`), and a page whose
+`session_name` is `null` has no session left to prompt: a shared job's fresh Manager,
+for one, ends with its run. For those, `create_manager` (`sessions:spawn`) can start
+a Manager with the same prompt, or the page's next scheduled run reads it back.
 
 ### `add_todo`
 
@@ -776,7 +892,8 @@ the URL `https://<machine>.<tailnet>.ts.net:8443/mcp`. Leave the OAuth client ID
 secret empty; Claude registers itself. Click **Connect**, then approve on Crow's
 consent page with the web password and the scopes you want.
 
-Ask Claude on your phone "what's stuck in Crow?" and it calls `list_stuck_sessions`.
+Ask Claude on your phone "what's stuck in Crow?" and it calls `list_stuck_sessions`;
+"which Crow decision pages are waiting on me?" calls `list_pages`.
 If you ticked `todos:write`, "add 'retry flaky upload' to Crow Scratch" calls
 `add_todo`. If you ticked `transcripts:read`, "what is crow-1559 doing?" calls
 `get_session_activity`. With `sessions:prompt` as well, "answer crow-1559's question

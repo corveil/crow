@@ -46,9 +46,10 @@ public struct MCPServe: ParsableCommand {
         other `crow` verb — a token would gate nothing. Remote clients use \
         `POST /mcp` with a token from `crow mcp token mint` instead.
 
-        The surface is identical either way: nine read tools over ten read \
-        RPCs, plus eleven writes. add_todo (todos:write) adds a Scratch item and \
-        nothing else. set_session_status (sessions:status) sets a work session \
+        The surface is identical either way: eleven read tools over twelve \
+        read RPCs, plus eleven writes. list_pages and get_page (sessions:read) \
+        list the decision pages and what waits on each. add_todo (todos:write) \
+        adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session \
         to active, paused or inReview, and can move its ticket to In Review; it \
         refuses completed, archived and Manager sessions. send_prompt, \
         answer_question, approve_request and interrupt_session \

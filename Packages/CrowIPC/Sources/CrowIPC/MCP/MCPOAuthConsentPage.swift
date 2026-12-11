@@ -13,7 +13,9 @@ public enum MCPOAuthConsentPage {
     /// What each scope lets a connected app do, in the operator's terms.
     public static func describe(_ scope: MCPScope) -> String {
         switch scope {
-        case .sessionsRead: return "Sessions: what each one is doing, its status, and what is stuck"
+        case .sessionsRead:
+            return "Sessions: what each one is doing, its status, and what is stuck. Also your decision "
+                + "pages: each item Claude put on them and the decision and note left on it"
         case .boardRead: return "The ticket and review boards"
         case .todosRead: return "The Scratch list"
         case .transcriptsRead:

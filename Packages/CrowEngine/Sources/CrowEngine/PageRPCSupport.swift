@@ -93,6 +93,37 @@ public enum PageRPC {
         ])
     }
 
+    /// `page-get`'s answer (CROW-1716): the page as `page-list` shows it, and
+    /// `items`, each `{id, waiting, decision, item}`. `item` is the item as
+    /// `items.json` holds it, and `decision` its decision doc from the last
+    /// read-back, or null. `items` is null when the page has no readable
+    /// `items.json`; `page.problem` then says why, when one is registered.
+    public static func detailJSON(
+        _ page: RegisteredPage, detail: DecisionPageDetail, sessionName: String?
+    ) -> [String: JSONValue] {
+        let items: JSONValue = detail.items.map { states in
+            .array(states.map { state in
+                .object([
+                    "id": .string(state.id),
+                    "waiting": .bool(state.waiting),
+                    "decision": state.decision.flatMap(object) ?? .null,
+                    "item": object(state.item) ?? .object([:]),
+                ])
+            })
+        } ?? .null
+        return [
+            "page": pageJSON(page, summary: detail.summary, sessionName: sessionName),
+            "items": items,
+        ]
+    }
+
+    /// JSON object bytes as a `JSONValue`, or nil when they aren't one.
+    private static func object(_ data: Data) -> JSONValue? {
+        guard let value = try? JSONDecoder().decode(JSONValue.self, from: data),
+              value.objectValue != nil else { return nil }
+        return value
+    }
+
     public static func rpcError(_ error: PageRegistryError) -> RPCError {
         switch error {
         case .invalid(let message): .invalidParams(message)

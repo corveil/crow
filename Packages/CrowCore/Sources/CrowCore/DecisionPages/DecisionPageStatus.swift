@@ -57,6 +57,44 @@ public struct DecisionPageItems: Equatable, Sendable {
     public var items: [Item]
 }
 
+/// One item of a page with its decision, as `crow page get` and MCP's
+/// `get_page` show it (CROW-1716).
+///
+/// The item and its decision doc are kept as JSON object bytes, every field
+/// included, so a reader gets them as the page and the viewer wrote them,
+/// fields this Crow doesn't know included.
+public struct DecisionPageItemState: Equatable, Sendable {
+    public var id: String
+    /// The item as `items.json` holds it: a JSON object.
+    public var item: Data
+    /// Its decision doc from the last read-back, a JSON object, or nil when it
+    /// has none.
+    public var decision: Data?
+    /// Waiting on a person, as `waiting` counts it.
+    public var waiting: Bool
+
+    public init(id: String, item: Data, decision: Data?, waiting: Bool) {
+        self.id = id
+        self.item = item
+        self.decision = decision
+        self.waiting = waiting
+    }
+}
+
+/// A registered page with each of its items (CROW-1716).
+public struct DecisionPageDetail: Equatable, Sendable {
+    /// The same summary `crow page list` shows, from the same read.
+    public var summary: DecisionPageSummary
+    /// Every item, in page order. Nil when the page has no readable
+    /// `items.json`: none registered, or one with a `problem`.
+    public var items: [DecisionPageItemState]?
+
+    public init(summary: DecisionPageSummary, items: [DecisionPageItemState]?) {
+        self.summary = summary
+        self.items = items
+    }
+}
+
 /// Reads a page's items and decisions and says what waits on a person
 /// (CROW-1712). Pure file reads, no network: the decisions are whatever the
 /// page's skill last read back with `ArtifactData list`.
@@ -81,11 +119,43 @@ public enum DecisionPageStatus {
         do {
             items = try loadItems(path: itemsPath)
         } catch {
-            return DecisionPageSummary(
-                title: page.title,
-                problem: (error as? PageRegistryError)?.errorDescription ?? error.localizedDescription)
+            return unreadable(page, error)
         }
         let read = page.decisions.flatMap(loadDecisions(path:))
+        return summary(page, items: items, read: read)
+    }
+
+    /// The page's summary and every item with its decision, from one read of
+    /// its `items.json` and decisions, so the items agree with the counts
+    /// (CROW-1716). Never throws: a page whose `items.json` can't be read has
+    /// nil items and a `problem`.
+    public static func detail(_ page: RegisteredPage) -> DecisionPageDetail {
+        guard let itemsPath = page.items else {
+            return DecisionPageDetail(summary: DecisionPageSummary(title: page.title), items: nil)
+        }
+        let document: (items: DecisionPageItems, bodies: [[String: Any]])
+        do {
+            document = try loadItemsDocument(path: itemsPath)
+        } catch {
+            return DecisionPageDetail(summary: unreadable(page, error), items: nil)
+        }
+        let read = page.decisions.flatMap(loadDecisions(path:))
+        var states: [DecisionPageItemState] = []
+        for (item, body) in zip(document.items.items, document.bodies) {
+            let doc = read?.docs[item.id]
+            states.append(DecisionPageItemState(
+                id: item.id,
+                item: objectData(body) ?? Data("{}".utf8),
+                decision: doc.flatMap(objectData),
+                waiting: isWaiting(item, doc: doc)))
+        }
+        return DecisionPageDetail(summary: summary(page, items: document.items, read: read), items: states)
+    }
+
+    private static func summary(
+        _ page: RegisteredPage, items: DecisionPageItems,
+        read: (docs: [String: [String: Any]], at: Date?)?
+    ) -> DecisionPageSummary {
         let waitingIDs = items.items
             .filter { isWaiting($0, doc: read?.docs[$0.id]) }
             .map(\.id)
@@ -97,6 +167,19 @@ public enum DecisionPageStatus {
             waiting: waitingIDs.count,
             waitingIDs: waitingIDs,
             decisionsAt: read?.at)
+    }
+
+    private static func unreadable(_ page: RegisteredPage, _ error: Error) -> DecisionPageSummary {
+        DecisionPageSummary(
+            title: page.title,
+            problem: (error as? PageRegistryError)?.errorDescription ?? error.localizedDescription)
+    }
+
+    /// A JSON object as bytes, keys sorted so the same object always encodes
+    /// the same way. Nil for a value `JSONSerialization` can't write.
+    private static func objectData(_ object: [String: Any]) -> Data? {
+        guard JSONSerialization.isValidJSONObject(object) else { return nil }
+        return try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }
 
     /// Whether `item` waits on a person, given its decision doc (nil: none).
@@ -123,6 +206,12 @@ public enum DecisionPageStatus {
     /// Loads and checks a page's `items.json`. Throws ``PageRegistryError``
     /// with a reason a person can act on.
     public static func loadItems(path: String) throws -> DecisionPageItems {
+        try loadItemsDocument(path: path).items
+    }
+
+    /// ``loadItems(path:)``, with each item's whole object beside it, in the
+    /// same order.
+    private static func loadItemsDocument(path: String) throws -> (items: DecisionPageItems, bodies: [[String: Any]]) {
         let object = try readJSONObject(path: path, cap: maxItemsBytes, what: "items file")
         guard let contract = object["contract"] as? String else {
             throw PageRegistryError.invalid(
@@ -136,6 +225,7 @@ public enum DecisionPageStatus {
             throw PageRegistryError.invalid("\(path) has no `items` array")
         }
         var items: [DecisionPageItems.Item] = []
+        var bodies: [[String: Any]] = []
         for (index, raw) in rawItems.enumerated() {
             guard let entry = raw as? [String: Any], let id = entry["id"] as? String, !id.isEmpty else {
                 throw PageRegistryError.invalid("\(path): item \(index) has no string `id`")
@@ -144,8 +234,9 @@ public enum DecisionPageStatus {
                 ($0 as? [String: Any])?["value"] as? String
             }
             items.append(.init(id: id, title: entry["title"] as? String, choices: choices))
+            bodies.append(entry)
         }
-        return DecisionPageItems(
+        let parsed = DecisionPageItems(
             contract: contract,
             surface: object["surface"] as? String,
             title: object["title"] as? String,
@@ -153,6 +244,7 @@ public enum DecisionPageStatus {
             runAt: object["run_at"] as? String,
             pageURL: object["page_url"] as? String,
             items: items)
+        return (parsed, bodies)
     }
 
     // MARK: - Decisions

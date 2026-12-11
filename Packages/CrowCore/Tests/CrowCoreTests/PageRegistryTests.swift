@@ -280,4 +280,69 @@ struct PageRegistryTests {
         try write(#"{"contract": "decision-page/2", "items": []}"#, to: future)
         #expect(throws: PageRegistryError.self) { try DecisionPageStatus.loadItems(path: future) }
     }
+
+    // MARK: - One page's items (CROW-1716)
+
+    private func object(_ data: Data?) throws -> [String: Any] {
+        let bytes = try #require(data)
+        let parsed = try JSONSerialization.jsonObject(with: bytes)
+        return try #require(parsed as? [String: Any])
+    }
+
+    @Test func detailListsEveryItemWithItsDecisionFromTheSameRead() throws {
+        let devRoot = try tempDevRoot("detail")
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        let itemsPath = "\(devRoot)/.claude/triage/ci/published/items.json"
+        let decisions = "\(devRoot)/.claude/triage/ci/raw/decisions"
+        // A field this Crow doesn't know rides along in `item`.
+        try write(itemsJSON(ids: ["7", "8", "9"]).replacingOccurrences(
+            of: #""group": null}"#, with: #""group": null, "later_field": [1, 2]}"#), to: itemsPath)
+        try write(#"{"status": "go", "note": "Ping the team.", "by": "u_1", "at": "2026-12-11T10:00:00Z", "ticket": "https://github.com/acme/api/issues/622"}"#,
+                  to: "\(decisions)/7.json")
+        try write(#"{"status": null, "note": "  ", "by": "u_1", "at": "2026-12-11T10:01:00Z"}"#,
+                  to: "\(decisions)/8.json")
+        let page = RegisteredPage(
+            url: url, surface: "crow-triage", items: itemsPath, decisions: decisions,
+            registeredAt: t0, lastRun: t0)
+
+        let detail = DecisionPageStatus.detail(page)
+        #expect(detail.summary == DecisionPageStatus.summarize(page))
+        #expect(detail.summary.waitingIDs == ["8", "9"])
+        let items = try #require(detail.items)
+        #expect(items.map(\.id) == ["7", "8", "9"])
+        #expect(items.map(\.waiting) == [false, true, true])
+        #expect(items[2].decision == nil, "no doc for 9")
+
+        let seven = try object(items[0].item)
+        #expect(seven["title"] as? String == "Item 7")
+        #expect((seven["choices"] as? [Any])?.count == 3)
+        #expect(seven["later_field"] as? [Int] == [1, 2])
+        let decided = try object(items[0].decision)
+        #expect(decided["status"] as? String == "go")
+        #expect(decided["ticket"] as? String == "https://github.com/acme/api/issues/622")
+        #expect(try object(items[1].decision)["note"] as? String == "  ")
+    }
+
+    @Test func detailOfAPageWithNoReadableItemsHasNoItems() throws {
+        let devRoot = try tempDevRoot("detail-none")
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        let bare = DecisionPageStatus.detail(RegisteredPage(
+            url: url, surface: "crow-release-review", title: "Release v1.4", registeredAt: t0, lastRun: t0))
+        #expect(bare.items == nil)
+        #expect(bare.summary.title == "Release v1.4")
+        #expect(bare.summary.problem == nil)
+
+        let gone = DecisionPageStatus.detail(RegisteredPage(
+            url: url, surface: "crow-triage", items: "\(devRoot)/gone.json", registeredAt: t0, lastRun: t0))
+        #expect(gone.items == nil)
+        #expect(gone.summary.problem?.contains("not found") == true)
+
+        // An empty page is not the same as an unreadable one.
+        let empty = "\(devRoot)/empty.json"
+        try write(itemsJSON(ids: []), to: empty)
+        let none = DecisionPageStatus.detail(RegisteredPage(
+            url: url, surface: "crow-triage", items: empty, registeredAt: t0, lastRun: t0))
+        #expect(none.items == [])
+        #expect(none.summary.waiting == 0)
+    }
 }

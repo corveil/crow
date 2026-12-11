@@ -4,7 +4,7 @@ import Testing
 import CrowCore
 @testable import CrowCLILib
 
-// MARK: - `crow page` command parsing (CROW-1712)
+// MARK: - `crow page` command parsing (CROW-1712; `get`, CROW-1716)
 
 private func itemsFile() throws -> URL {
     let file = FileManager.default.temporaryDirectory
@@ -22,6 +22,7 @@ private func itemsFile() throws -> URL {
     #expect(try Page.parseAsRoot(["list"]) is PageList)
     #expect(try Page.parseAsRoot(["list", "--surface", "crow-backlog-brief"]) is PageList)
     #expect(try Page.parseAsRoot(["remove", "--url", "https://claude.ai/artifact/x"]) is PageRemove)
+    #expect(try Page.parseAsRoot(["get", "--url", "https://claude.ai/artifact/x"]) is PageGet)
 }
 
 @Test func pageRegisterMakesPathsAbsoluteAndTakesTheSessionFromTheEnvironment() throws {
@@ -71,4 +72,6 @@ func pageRegisterRejects(_ args: [String]) {
     #expect(throws: (any Error).self) { try PageList.parse(["--session", "nope"]) }
     #expect(throws: (any Error).self) { try PageRemove.parse(["--url", "not a url"]) }
     #expect(throws: (any Error).self) { try PageRemove.parse([]) }
+    #expect(throws: (any Error).self) { try PageGet.parse(["--url", "not a url"]) }
+    #expect(throws: (any Error).self) { try PageGet.parse([]) }
 }

@@ -20,6 +20,16 @@ import Foundation
 public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Comparable {
     /// Read sessions and their derived state: the board summary, the session
     /// list, one session, and the stuck-session join.
+    ///
+    /// Also the decision pages sessions published (`list_pages`, `get_page`,
+    /// #1716), and that is **content**, not only metadata: each item's text as
+    /// Claude wrote it on the page (summary, recommendation, risk, evidence) and
+    /// the decision and free-text note a viewer left on it. #1716 put it here
+    /// rather than behind a scope of its own, and the consent page says so
+    /// (`MCPOAuthConsentPage.describe`, in CrowIPC). Unlike ``transcriptsRead``, every
+    /// token and grant that already held `sessions:read` gained it with that
+    /// release. It is bounded the way a transcript isn't: no host paths, capped
+    /// strings, and only the contract's fields.
     case sessionsRead = "sessions:read"
     /// Read the ticket and review boards.
     case boardRead = "board:read"

@@ -3,16 +3,18 @@ import CrowEngine
 import CrowIPC
 import Foundation
 
-/// The decision-page registry (CROW-1712): `crow page register|list|remove`.
+/// The decision-page registry (CROW-1712): `crow page register|list|get|remove`.
 ///
 /// The registry is `{devRoot}/.claude/pages.json` (``PageRegistry``). Skills
-/// register their page on every publish; `page-list` reads each page's local
-/// `items.json` and last decisions read on every call, so its `waiting` count
-/// moves as soon as a read-back lands, with no second register.
+/// register their page on every publish; `page-list` and `page-get` read each
+/// page's local `items.json` and last decisions read on every call, so
+/// `waiting` moves as soon as a read-back lands, with no second register.
 ///
 /// `page-register` is local-only in `RPCWebSocketHandler.localOnlyDenial`: it
-/// records host paths that `page-list` then reads, like `skin-add`. The read
-/// and `page-remove` are un-gated: neither takes a path.
+/// records host paths that `page-list` then reads, like `skin-add`. The reads
+/// and `page-remove` are un-gated: none takes a path, so they read only paths
+/// a local register recorded. MCP's `list_pages` and `get_page` (CROW-1716)
+/// read `page-list` and `page-get`.
 func makePageHandlers(appState: AppState, devRoot: String) -> [String: CommandRouter.Handler] {
     let handlers: [String: CommandRouter.Handler] = [
         "page-register": { params in
@@ -58,6 +60,27 @@ func makePageHandlers(appState: AppState, devRoot: String) -> [String: CommandRo
                 return ["pages": .array(listed), "registry": .string(registry.path)]
             }
         },
+        "page-get": { params in
+            try await mapRPCError {
+                guard let raw = params["url"]?.stringValue else {
+                    throw RPCError.invalidParams("url is required")
+                }
+                let url: String
+                let pages: [RegisteredPage]
+                do {
+                    url = try PageRegistry.validatedURL(raw)
+                    pages = try PageRegistry(devRoot: devRoot).pages()
+                } catch let error as PageRegistryError {
+                    throw PageRPC.rpcError(error)
+                }
+                guard let page = pages.first(where: { $0.url == url }) else {
+                    throw RPCError.invalidParams("no page is registered at \(url)")
+                }
+                let detail = DecisionPageStatus.detail(page)
+                return PageRPC.detailJSON(
+                    page, detail: detail, sessionName: await sessionName(page, appState: appState))
+            }
+        },
         "page-remove": { params in
             try await mapRPCError {
                 guard let url = params["url"]?.stringValue else {
@@ -82,9 +105,13 @@ func makePageHandlers(appState: AppState, devRoot: String) -> [String: CommandRo
 /// A page with its counts read now and its session's name, while the session exists.
 private func pageJSON(_ page: RegisteredPage, appState: AppState) async -> JSONValue {
     let summary = DecisionPageStatus.summarize(page)
-    let sessionName: String? = await MainActor.run {
+    return PageRPC.pageJSON(page, summary: summary, sessionName: await sessionName(page, appState: appState))
+}
+
+/// The name of the session that registered `page`, while it exists.
+private func sessionName(_ page: RegisteredPage, appState: AppState) async -> String? {
+    await MainActor.run {
         guard let id = page.session.flatMap(UUID.init(uuidString:)) else { return nil }
         return appState.sessions.first(where: { $0.id == id })?.name
     }
-    return PageRPC.pageJSON(page, summary: summary, sessionName: sessionName)
 }
