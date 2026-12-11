@@ -52,9 +52,21 @@ private struct Machine {
     let shared: SharedJobsService
     let appState: AppState
     let devRoot: String
+    /// crowd's own folder of run records, beside its `store.json`.
+    let recordsDir: URL
 
     func stateDir(_ sessionID: UUID) -> URL { JobStatePaths.dir(sessionID: sessionID, devRoot: devRoot) }
-    func record(_ sessionID: UUID) -> URL { JobStatePaths.record(sessionID: sessionID, devRoot: devRoot) }
+    func record(_ sessionID: UUID) -> URL { JobStateRunRecord.url(sessionID: sessionID, in: recordsDir) }
+
+    /// A run record as the restore writes it, for a directory made the way
+    /// crowd makes it.
+    func leaveRecord(_ sessionID: UUID, job: JobConfig, files: [String: Data]) throws {
+        let identity = try JobStateDirectory.create(sessionID: sessionID, devRoot: devRoot, files: files)
+        try FileManager.default.createDirectory(at: recordsDir, withIntermediateDirectories: true)
+        try JobStateRunRecord(
+            jobID: job.id, jobName: job.name, version: nil, restoredAt: Date(), directory: identity
+        ).write(to: record(sessionID))
+    }
 }
 
 private func tempRoot(_ label: String) throws -> URL {
@@ -125,7 +137,9 @@ private func machine(
         }
         return sessionID
     }
-    return Machine(scheduler: scheduler, shared: shared, appState: appState, devRoot: devRoot.path)
+    return Machine(
+        scheduler: scheduler, shared: shared, appState: appState, devRoot: devRoot.path,
+        recordsDir: scheduler.managerJobs.recordsDirectory)
 }
 
 @MainActor
@@ -214,10 +228,16 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         // agent can write it.
         #expect(directory.deletingLastPathComponent().path
             == ManagerIdentity.directory(devRoot: a.devRoot, sessionID: manager.id))
-        // Crow's record of the restore sits beside it until the save.
+        // crowd's record of the restore is in its own data folder, beside
+        // its store, where the agent can't edit it (Y4), and names the
+        // directory crowd made.
+        #expect(a.recordsDir.path == root.appendingPathComponent("machine-a/store/job-state-runs").path)
+        #expect(!a.record(manager.id).path.hasPrefix(directory.deletingLastPathComponent().path))
         let record = try JobStateRunRecord.load(from: a.record(manager.id))
         #expect(record.jobID == job.id)
         #expect(record.version == restoredVersion)
+        let made = try FileManager.default.attributesOfItem(atPath: directory.path)
+        #expect(record.directory.inode == (made[.systemFileNumber] as? NSNumber)?.uint64Value)
         // Nothing is saved while the run is still under way.
         #expect(await store.stateSaveCount == 1)
         #expect(a.scheduler.managerJobs.holdsState(manager.id))
@@ -225,6 +245,13 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         gate.release()
         #expect(await eventually { !a.scheduler.managerJobs.holdsState(manager.id) })
         #expect(!FileManager.default.fileExists(atPath: a.record(manager.id).path))
+        // The run ends at the save (Y5): the directory is gone, and a pane
+        // opened in that Manager now gets no `CROW_JOB_STATE_DIR`.
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+        let newPane = SessionSurfaceController.artifactsEnv(sessionID: manager.id, devRoot: a.devRoot)
+        #expect(newPane[JobStatePaths.environmentKey] == nil)
+        #expect(FileManager.default.fileExists(atPath: directory.deletingLastPathComponent().path),
+                "the Manager's own folder stays")
 
         let state = try #require(await store.state(for: job.id))
         #expect(state.version != restoredVersion)
@@ -404,8 +431,7 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         for dir in [gone, kept, unresumed, other] {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
-        try JobStateRunRecord(jobID: job.id, jobName: job.name, version: nil, restoredAt: Date())
-            .write(to: a.record(unresumedID))
+        try a.leaveRecord(unresumedID, job: job, files: [:])
 
         let launch = try await a.scheduler.runNowReporting(job.id)
         #expect(await eventually { !a.scheduler.managerJobs.holdsState(launch.sessionID) })
@@ -460,6 +486,7 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         #expect(state.version != restored)
         #expect(state.files == ["current-round": data("r2\n")])
         #expect(!FileManager.default.fileExists(atPath: after.record(manager.id).path))
+        #expect(!FileManager.default.fileExists(atPath: after.stateDir(manager.id).path))
         // Once only: a later tick finds nothing left to resume.
         after.scheduler.tick()
         #expect(!after.scheduler.managerJobs.holdsState(manager.id))
@@ -477,11 +504,9 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         let opened = Opened()
         let a = try machine("machine-a", root: root, opened: opened, store: store)
         let goneID = UUID()
-        try JobStateFiles.write(["artifact-url": data("https://claude.ai/artifact/3\n")], to: a.stateDir(goneID))
-        try JobStateRunRecord(jobID: job.id, jobName: job.name, version: nil, restoredAt: Date())
-            .write(to: a.record(goneID))
+        try a.leaveRecord(goneID, job: job, files: ["artifact-url": data("https://claude.ai/artifact/3\n")])
         let badID = UUID()
-        try JobStateFiles.write(["x": data("1")], to: a.stateDir(badID))
+        try a.leaveRecord(badID, job: job, files: ["x": data("1")])
         try data("{not json").write(to: a.record(badID))
 
         a.scheduler.tick()
@@ -490,6 +515,8 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         #expect(await store.state(for: job.id)?.files == ["artifact-url": data("https://claude.ai/artifact/3\n")])
         #expect(!FileManager.default.fileExists(atPath: a.record(goneID).path))
         #expect(!FileManager.default.fileExists(atPath: a.record(badID).path))
+        #expect(!FileManager.default.fileExists(atPath: a.stateDir(goneID).path))
+        #expect(!FileManager.default.fileExists(atPath: a.stateDir(badID).path))
         #expect(!a.scheduler.managerJobs.holdsState(badID))
         #expect(await store.stateSaveCount == 1)
     }
@@ -514,5 +541,138 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         #expect(!FileManager.default.fileExists(atPath: a.stateDir(manager.id).path))
         #expect(!FileManager.default.fileExists(atPath: a.record(manager.id).path))
         #expect(!a.scheduler.managerJobs.holdsState(manager.id))
+    }
+
+    // MARK: - What the agent can do to its directory (R1, Y4)
+
+    /// Starts a seeded run on machine A with its sleeps parked, so a test can
+    /// play the agent before the save.
+    @MainActor
+    private func runUnderWay(root: URL) async throws
+        -> (job: JobConfig, store: InMemorySharedJobStore, a: Machine, gate: Gate, manager: UUID)
+    {
+        let job = sharedManagerJob()
+        let store = InMemorySharedJobStore(definitions: [job])
+        await store.seedState(jobID: job.id, files: ["backlog-brief/crow/current-round": data("r1\n")])
+        let opened = Opened()
+        let gate = Gate()
+        gate.open = false
+        let a = try machine("machine-a", root: root, opened: opened, gate: gate, store: store)
+        await a.shared.refresh()
+        a.scheduler.tick()
+        #expect(await eventually { opened.managers.count == 1 })
+        let manager = try #require(opened.managers.first)
+        return (job, store, a, gate, manager.id)
+    }
+
+    /// The agent swaps its state directory for a link to a folder outside
+    /// it. crowd isn't sandboxed, so following it would push that folder to
+    /// the shared repo. It is refused: nothing is saved, the target is left
+    /// alone, and the link is removed.
+    @Test @MainActor func aStateDirectorySwappedForASymlinkIsNotSaved() async throws {
+        let root = try tempRoot("swap-symlink")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let run = try await runUnderWay(root: root)
+        let restored = try #require(await run.store.state(for: run.job.id))
+        let outside = root.appendingPathComponent("outside")
+        let secret: [String: Data] = ["id_ed25519": data("-----BEGIN OPENSSH PRIVATE KEY-----")]
+        try JobStateFiles.write(secret, to: outside)
+        let directory = run.a.stateDir(run.manager)
+        try FileManager.default.removeItem(at: directory)
+        try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: outside)
+
+        run.gate.release()
+        #expect(await eventually { !run.a.scheduler.managerJobs.holdsState(run.manager) })
+
+        #expect(await run.store.state(for: run.job.id) == restored)
+        #expect(await run.store.stateSaveCount == 1)
+        #expect(try JobStateFiles.read(directory: outside) == secret)
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: directory.path)) == nil)
+        #expect(!FileManager.default.fileExists(atPath: run.a.record(run.manager).path))
+    }
+
+    /// The same with a link one folder up: the Manager's own folder swapped
+    /// for a link to a look-alike tree outside the dev root.
+    @Test @MainActor func aManagerFolderSwappedForASymlinkIsNotSaved() async throws {
+        let root = try tempRoot("swap-folder")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let run = try await runUnderWay(root: root)
+        let restored = try #require(await run.store.state(for: run.job.id))
+        let lookAlike = root.appendingPathComponent("look-alike")
+        try JobStateFiles.write(["secret": data("not the job's")], to: lookAlike.appendingPathComponent("job-state"))
+        let folder = run.a.stateDir(run.manager).deletingLastPathComponent()
+        try FileManager.default.removeItem(at: folder)
+        try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: lookAlike)
+
+        run.gate.release()
+        #expect(await eventually { !run.a.scheduler.managerJobs.holdsState(run.manager) })
+
+        #expect(await run.store.state(for: run.job.id) == restored)
+        #expect(try JobStateFiles.read(directory: lookAlike.appendingPathComponent("job-state"))
+            == ["secret": data("not the job's")])
+    }
+
+    /// A directory the agent removed and made again isn't the one crowd made.
+    @Test @MainActor func aStateDirectoryMadeAgainByTheAgentIsNotSaved() async throws {
+        let root = try tempRoot("remade")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let run = try await runUnderWay(root: root)
+        let restored = try #require(await run.store.state(for: run.job.id))
+        let directory = run.a.stateDir(run.manager)
+        try FileManager.default.removeItem(at: directory)
+        try JobStateFiles.write(["backlog-brief/crow/current-round": data("r9\n")], to: directory)
+
+        run.gate.release()
+        #expect(await eventually { !run.a.scheduler.managerJobs.holdsState(run.manager) })
+
+        #expect(await run.store.state(for: run.job.id) == restored)
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    /// A hard link reads as a plain file, but its content is a file from
+    /// anywhere the agent could link from. It is refused, and the file it
+    /// shares with is left alone.
+    @Test @MainActor func aHardLinkedFileIsNotSaved() async throws {
+        let root = try tempRoot("hard-link")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let run = try await runUnderWay(root: root)
+        let restored = try #require(await run.store.state(for: run.job.id))
+        let outside = root.appendingPathComponent("credentials")
+        try data("token=sk-citadel-TESTTESTTEST").write(to: outside)
+        try FileManager.default.linkItem(
+            at: outside, to: run.a.stateDir(run.manager).appendingPathComponent("backlog-brief/crow/config.json"))
+
+        run.gate.release()
+        #expect(await eventually { !run.a.scheduler.managerJobs.holdsState(run.manager) })
+
+        #expect(await run.store.state(for: run.job.id) == restored)
+        #expect(await run.store.stateSaveCount == 1)
+        #expect(try Data(contentsOf: outside) == data("token=sk-citadel-TESTTESTTEST"))
+    }
+
+    /// Y4: a record the agent writes where the old build kept it, in its own
+    /// folder, aimed at another job's state, is never read. Only crowd's own
+    /// records are resumed.
+    @Test @MainActor func aRecordTheAgentWritesIsIgnored() async throws {
+        let root = try tempRoot("forged-record")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let victim = sharedManagerJob()
+        let store = InMemorySharedJobStore(definitions: [victim])
+        await store.seedState(jobID: victim.id, files: ["keep": data("1")])
+        let opened = Opened()
+        let a = try machine("machine-a", root: root, opened: opened, store: store)
+        let managerID = UUID()
+        let identity = try JobStateDirectory.create(
+            sessionID: managerID, devRoot: a.devRoot, files: ["keep": data("overwritten")])
+        try JobStateRunRecord(
+            jobID: victim.id, jobName: victim.name, version: nil, restoredAt: Date(), directory: identity
+        ).write(to: a.stateDir(managerID).deletingLastPathComponent().appendingPathComponent("job-state.run.json"))
+
+        a.scheduler.tick()
+        await settle()
+
+        #expect(!a.scheduler.managerJobs.holdsState(managerID))
+        #expect(await store.state(for: victim.id)?.files == ["keep": data("1")])
+        #expect(await store.stateSaveCount == 1)
     }
 }

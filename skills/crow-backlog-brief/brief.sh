@@ -1993,6 +1993,14 @@ cmd_state() {
   [[ "$action" == pull || "$action" == push ]] || die "parse_args" "state needs pull or push"
   [[ -n "$BRIEF_DIR" ]] || die "parse_args" "--brief-dir is required"
   [[ -n "$STATE_DIR" ]] || die "parse_args" "--state-dir is required"
+  # Crow saves the run's state once, when the run ends, and then removes
+  # $CROW_JOB_STATE_DIR. A later check in the same Manager would write state
+  # nobody saves, so it stops here instead of recreating the folder.
+  if [[ -n "${CROW_JOB_STATE_DIR:-}" && ! -d "$CROW_JOB_STATE_DIR" ]]; then
+    jq -cn --arg action "$action" --arg dir "$CROW_JOB_STATE_DIR" '{status: "error", action: $action,
+      errors: ["\($dir) is gone: this shared job run has ended, and Crow saved its state then. Nothing more from this Manager is saved. The next run, or `crow job run`, carries on from the save."]}'
+    exit 1
+  fi
   local from="$BRIEF_DIR" to="$STATE_DIR"
   if [[ "$action" == pull ]]; then from="$STATE_DIR"; to="$BRIEF_DIR"; fi
   local round previous errors=() files=() f

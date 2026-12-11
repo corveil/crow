@@ -1139,6 +1139,16 @@ check "a symlink is never pushed" "1" "$rc"
 contains "and says why" "$o" "config.json is a symlink"
 check "state needs pull or push" "2" "$(rc_of brief state sync --brief-dir "$SD" --state-dir "$SS")"
 check "and both folders" "2" "$(rc_of brief state pull --brief-dir "$SD")"
+JD="$TMP/job-state-ended"
+o=$(CROW_JOB_STATE_DIR="$JD" brief state push --brief-dir "$SD" --state-dir "$JD/backlog-brief/acme"); rc=$?
+check "push after Crow saved the run and removed its folder is refused" "1" "$rc"
+contains "and says the run has ended" "$o" "this shared job run has ended"
+check "and the folder isn't made again" "no" "$([[ -e "$JD" ]] && echo yes || echo no)"
+o=$(CROW_JOB_STATE_DIR="$JD" brief state pull --brief-dir "$SD" --state-dir "$JD/backlog-brief/acme"); rc=$?
+check "so is pull" "1" "$rc"
+mkdir -p "$JD"
+check "while the run's folder is there, push works" "0" \
+  "$(CROW_JOB_STATE_DIR="$JD" rc_of brief state push --brief-dir "$SD" --state-dir "$JD/backlog-brief/acme")"
 
 # ─── memory ──────────────────────────────────────────────────────────────────
 echo "memory"

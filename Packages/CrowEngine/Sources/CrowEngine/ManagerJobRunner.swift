@@ -59,9 +59,10 @@ public struct ManagerJobIO {
 ///   shared jobs repo into a directory in the Manager's own folder, which its
 ///   terminals see as `$CROW_JOB_STATE_DIR`. Once the run's last turn has
 ///   ended, the directory is saved back, compare-and-swap against the version
-///   it restored (see `restoreState` / `finishState`). A record of the
-///   restore sits beside it, so a run cut off by a restart is saved on the
-///   next start (`resumeInterruptedSaves`).
+///   it restored, and removed: the run is over (see `restoreState` /
+///   `finishState`). crowd keeps a record of the restore in its own folder,
+///   so a run cut off by a restart is saved on the next start
+///   (`resumeInterruptedSaves`).
 ///
 /// Later prompts go in one at a time, each once the Manager is ready again.
 /// One that never goes in adds a record to the job's history saying why.
@@ -95,6 +96,9 @@ final class ManagerJobRunner {
     /// (#1709). The scheduler wires it to its `sharedJobs`. Nil: no shared
     /// jobs here, and such a run fails rather than start without its state.
     var sharedJobs: () -> SharedJobsService? = { nil }
+    /// Where crowd keeps its records of shared runs' restores (#1709): its own
+    /// data folder, which the Manager's agent can't write.
+    let recordsDirectory: URL
     /// Sessions whose run still needs its state directory: from the restore
     /// until the save, so a prune can't take it.
     private var pendingState: Set<UUID> = []
@@ -134,12 +138,14 @@ final class ManagerJobRunner {
         appState: AppState,
         io: ManagerJobIO,
         createManager: @escaping (String, String, String, UUID, UUID) -> UUID,
+        recordsDirectory: URL,
         busyPoll: TimeInterval = 15,
         promptGap: TimeInterval = 20
     ) {
         self.appState = appState
         self.io = io
         self.createManager = createManager
+        self.recordsDirectory = recordsDirectory
         self.busyPoll = busyPoll
         self.promptGap = promptGap
     }
@@ -391,7 +397,7 @@ final class ManagerJobRunner {
             }
             self.release(sessionID, token: claim)
             if let state {
-                await self.finishState(state, jobID: job.id, jobName: job.name, sessionID: sessionID)
+                await self.finishState(state, jobID: job.id, jobName: job.name)
                 self.pendingState.remove(sessionID)
             }
         }
@@ -476,61 +482,79 @@ final class ManagerJobRunner {
     /// A shared fresh-Manager run's state directory and what was restored
     /// into it.
     struct RestoredState {
-        let directory: URL
-        /// Crow's record of the restore (`JobStatePaths.record`), removed once
-        /// the save is done.
-        let record: URL
+        let sessionID: UUID
+        let devRoot: String
+        /// The directory crowd made. A save refuses any other.
+        let identity: JobStateDirectoryIdentity
         /// The saved version restored; nil when the job had no state yet.
         let version: String?
         /// The files restored; nil when not known (a run resumed after a
         /// restart), and the store tells an unchanged save apart instead.
         let files: [String: Data]?
+
+        var directory: URL { JobStatePaths.dir(sessionID: sessionID, devRoot: devRoot) }
+    }
+
+    /// crowd's record of the run in Manager `sessionID`.
+    private func recordURL(_ sessionID: UUID) -> URL {
+        JobStateRunRecord.url(sessionID: sessionID, in: recordsDirectory)
     }
 
     /// Fetch the job's saved state and write it into the run's own
-    /// directory, in the folder of the Manager `sessionID` about to open,
-    /// with the record of the restore beside it. A job with no state yet gets
-    /// an empty directory. Clears out the state of Managers that are gone
+    /// directory, in the folder of the Manager `sessionID` about to open, and
+    /// keep a record of the restore in crowd's folder. A job with no state yet
+    /// gets an empty directory. Clears out the state of Managers that are gone
     /// first.
     private func restoreState(_ job: JobConfig, sessionID: UUID, devRoot: String) async throws -> RestoredState {
         guard let service = sharedJobs() else { throw SharedJobStoreError.notConfigured }
         pruneStateDirectories(devRoot: devRoot)
         let saved = try await service.loadState(jobID: job.id)
-        let directory = JobStatePaths.dir(sessionID: sessionID, devRoot: devRoot)
-        let record = JobStatePaths.record(sessionID: sessionID, devRoot: devRoot)
         let files = saved?.files ?? [:]
+        let identity: JobStateDirectoryIdentity
         do {
-            try JobStateFiles.write(files, to: directory)
-            try JobStateRunRecord(jobID: job.id, jobName: job.name, version: saved?.version, restoredAt: Date())
-                .write(to: record)
+            identity = try JobStateDirectory.create(sessionID: sessionID, devRoot: devRoot, files: files)
+            try FileManager.default.createDirectory(
+                at: recordsDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try JobStateRunRecord(
+                jobID: job.id, jobName: job.name, version: saved?.version, restoredAt: Date(), directory: identity
+            ).write(to: recordURL(sessionID))
         } catch {
             discardState(sessionID: sessionID, devRoot: devRoot)
             throw error
         }
         CrowLog.info("[JobScheduler] Job '\(job.name)': restored \(files.count) state file(s)"
             + (saved.map { " (version \($0.version.prefix(12)))" } ?? " (none saved yet)"))
-        return RestoredState(directory: directory, record: record, version: saved?.version, files: files)
+        return RestoredState(
+            sessionID: sessionID, devRoot: devRoot, identity: identity, version: saved?.version, files: files)
     }
 
     /// The end of a shared fresh-Manager run: wait for the Manager's last
     /// turn to end, then save its state directory over the version the run
-    /// restored, and drop the record of the restore. Nothing is pushed when
-    /// nothing changed. A save that fails (too large, a symlink, another run
-    /// saved first, the repo unreachable) is logged, and the next run starts
-    /// from the last state that was saved.
-    private func finishState(_ state: RestoredState, jobID: UUID, jobName: String, sessionID: UUID) async {
-        await waitForRunEnd(sessionID)
-        defer { try? FileManager.default.removeItem(at: state.record) }
-        let unsaved = "[JobScheduler] Job '\(jobName)': the state of its run in Manager \(sessionID.uuidString) was not saved"
-        // A missing directory is not an empty state: saving it would wipe
-        // what the job had.
-        guard FileManager.default.fileExists(atPath: state.directory.path) else {
-            CrowLog.info("\(unsaved): \(state.directory.path) is gone")
-            return
-        }
+    /// restored. Nothing is pushed when nothing changed. A save that fails
+    /// (too large, a link, a directory crowd didn't make, another run saved
+    /// first, the repo unreachable) is logged, and the next run starts from
+    /// the last state that was saved.
+    ///
+    /// Either way the run is over: its directory and record are removed, so
+    /// a later turn in that Manager finds `$CROW_JOB_STATE_DIR` gone rather
+    /// than writing state nobody will save.
+    private func finishState(_ state: RestoredState, jobID: UUID, jobName: String) async {
+        await waitForRunEnd(state.sessionID)
+        defer { discardState(sessionID: state.sessionID, devRoot: state.devRoot) }
+        let unsaved = "[JobScheduler] Job '\(jobName)': the state of its run in Manager "
+            + "\(state.sessionID.uuidString) was not saved"
         let files: [String: Data]
         do {
-            files = try JobStateFiles.read(directory: state.directory)
+            // Read without following a link anywhere below the dev root, and
+            // only from the directory crowd made.
+            guard let read = try JobStateDirectory.read(
+                sessionID: state.sessionID, devRoot: state.devRoot, expecting: state.identity) else {
+                // A missing directory is not an empty state: saving it would
+                // wipe what the job had.
+                CrowLog.info("\(unsaved): \(state.directory.path) is gone")
+                return
+            }
+            files = read
         } catch {
             CrowLog.info("\(unsaved): \(Self.describe(error))")
             return
@@ -584,46 +608,42 @@ final class ManagerJobRunner {
     }
 
     /// Finish the saves of shared runs that crowd was stopped in the middle
-    /// of. Each one left its record beside its state directory; its Manager
-    /// was restored with the session, and its pane still points at the
+    /// of. Each one left its record in crowd's folder; its Manager was
+    /// restored with the session, and its pane still points at the
     /// directory. Each is saved once that Manager's turn ends, as if the run
-    /// had never stopped, or reported unsaved when the record or directory
-    /// can't be read. The scheduler calls this once, on its first tick.
+    /// had never stopped, or reported unsaved when the record can't be read.
+    /// The scheduler calls this once, on its first tick.
     func resumeInterruptedSaves(devRoot: String) {
         let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(atPath: JobStatePaths.managersRoot(devRoot: devRoot).path) else {
-            return
-        }
-        for name in names {
-            guard let sessionID = UUID(uuidString: name), !pendingState.contains(sessionID) else { continue }
-            let recordURL = JobStatePaths.record(sessionID: sessionID, devRoot: devRoot)
-            guard fm.fileExists(atPath: recordURL.path) else { continue }
+        guard let names = try? fm.contentsOfDirectory(atPath: recordsDirectory.path) else { return }
+        for name in names.sorted() where name.hasSuffix(".json") {
+            guard let sessionID = UUID(uuidString: String(name.dropLast(".json".count))),
+                  !pendingState.contains(sessionID) else { continue }
             let record: JobStateRunRecord
             do {
-                record = try JobStateRunRecord.load(from: recordURL)
+                record = try JobStateRunRecord.load(from: recordURL(sessionID))
             } catch {
                 CrowLog.info("[JobScheduler] The state of a shared job's run in Manager \(sessionID.uuidString) "
-                    + "was not saved: its record is unreadable (\(Self.describe(error)))")
-                try? fm.removeItem(at: recordURL)
+                    + "was not saved: crowd's record of it is unreadable (\(Self.describe(error)))")
+                discardState(sessionID: sessionID, devRoot: devRoot)
                 continue
             }
             CrowLog.info("[JobScheduler] Job '\(record.jobName)': its run in Manager \(sessionID.uuidString) "
                 + "was cut off by a restart; its state will be saved when that Manager's turn ends")
             pendingState.insert(sessionID)
             let state = RestoredState(
-                directory: JobStatePaths.dir(sessionID: sessionID, devRoot: devRoot), record: recordURL,
-                version: record.version, files: nil)
+                sessionID: sessionID, devRoot: devRoot, identity: record.directory, version: record.version, files: nil)
             Task { @MainActor in
-                await self.finishState(state, jobID: record.jobID, jobName: record.jobName, sessionID: sessionID)
+                await self.finishState(state, jobID: record.jobID, jobName: record.jobName)
                 self.pendingState.remove(sessionID)
             }
         }
     }
 
-    /// Drop a run's state directory and its record: the run never started.
+    /// Drop a run's state directory and crowd's record of it.
     private func discardState(sessionID: UUID, devRoot: String) {
-        try? FileManager.default.removeItem(at: JobStatePaths.dir(sessionID: sessionID, devRoot: devRoot))
-        try? FileManager.default.removeItem(at: JobStatePaths.record(sessionID: sessionID, devRoot: devRoot))
+        JobStateDirectory.remove(sessionID: sessionID, devRoot: devRoot)
+        try? FileManager.default.removeItem(at: recordURL(sessionID))
     }
 
     /// Remove the state of Managers that no longer exist and have no save
@@ -637,9 +657,9 @@ final class ManagerJobRunner {
         let live = Set(appState.sessions.map(\.id)).union(pendingState)
         for name in names {
             guard let id = UUID(uuidString: name), !live.contains(id) else { continue }
-            // A record left here is a run crowd never got to resume.
-            guard !fm.fileExists(atPath: JobStatePaths.record(sessionID: id, devRoot: devRoot).path) else { continue }
-            try? fm.removeItem(at: JobStatePaths.dir(sessionID: id, devRoot: devRoot))
+            // A record left in crowd's folder is a run not yet resumed.
+            guard !fm.fileExists(atPath: recordURL(id).path) else { continue }
+            JobStateDirectory.remove(sessionID: id, devRoot: devRoot)
         }
     }
 

@@ -31,15 +31,6 @@ public enum JobStatePaths {
             .appendingPathComponent("job-state", isDirectory: true)
     }
 
-    /// Crow's record of a run's restore, beside its state directory: which
-    /// job, and the version restored. It outlives crowd, so a run cut off by
-    /// a restart is still saved (or reported unsaved) on the next start.
-    public static func record(sessionID: UUID, devRoot: String) -> URL {
-        managersRoot(devRoot: devRoot)
-            .appendingPathComponent(sessionID.uuidString, isDirectory: true)
-            .appendingPathComponent("job-state.run.json", isDirectory: false)
-    }
-
     /// `CROW_JOB_STATE_DIR` for a session's terminals: set only when the
     /// session is a shared job's run, which is when its directory exists.
     /// Read at each terminal launch, so a Manager whose pane is rebuilt keeps
@@ -54,20 +45,35 @@ public enum JobStatePaths {
     }
 }
 
-/// What Crow keeps beside a run's state directory until the run's state is
-/// saved (`JobStatePaths.record`).
+/// crowd's record of a run's restore, kept until the run's state is saved.
+/// It outlives crowd, so a run cut off by a restart is still saved (or
+/// reported unsaved) on the next start.
+///
+/// It lives in crowd's own data folder (beside `store.json`), never in the
+/// Manager's folder: the agent can write there, and a record it could edit
+/// would let it save its files as another job's state.
 public struct JobStateRunRecord: Codable, Equatable, Sendable {
     public var jobID: UUID
     public var jobName: String
     /// The version restored; nil when the job had no state yet.
     public var version: String?
     public var restoredAt: Date
+    /// The state directory crowd made for the run. A save refuses any other.
+    public var directory: JobStateDirectoryIdentity
 
-    public init(jobID: UUID, jobName: String, version: String?, restoredAt: Date) {
+    public init(
+        jobID: UUID, jobName: String, version: String?, restoredAt: Date, directory: JobStateDirectoryIdentity
+    ) {
         self.jobID = jobID
         self.jobName = jobName
         self.version = version
         self.restoredAt = restoredAt
+        self.directory = directory
+    }
+
+    /// The record of the run in Manager `sessionID`, in `folder`.
+    public static func url(sessionID: UUID, in folder: URL) -> URL {
+        folder.appendingPathComponent("\(sessionID.uuidString).json", isDirectory: false)
     }
 
     public static func load(from url: URL) throws -> JobStateRunRecord {
@@ -95,6 +101,12 @@ public enum JobStateError: Error, LocalizedError, Equatable {
     case notAFile(String)
     /// A path that would land outside the directory, or can't be a file name.
     case unsafePath(String)
+    /// A file with another hard link: its content may be a file from outside
+    /// the directory.
+    case linked(String)
+    /// The state directory isn't the one crowd made for the run: removed and
+    /// made again, or moved in from elsewhere.
+    case replaced
 
     public var errorDescription: String? {
         switch self {
@@ -108,6 +120,10 @@ public enum JobStateError: Error, LocalizedError, Equatable {
             "\(path) is not a regular file (a symlink, say), so the job state can't hold it"
         case .unsafePath(let path):
             "'\(path)' isn't a safe path inside the job state directory"
+        case .linked(let path):
+            "\(path) has another hard link, so the job state can't hold it"
+        case .replaced:
+            "The job state directory isn't the one Crow made for this run"
         }
     }
 }
@@ -131,39 +147,21 @@ public enum JobStateFiles {
     /// - Throws: `JobStateError` for a symlink or other non-file, or when the
     ///   files break a cap.
     public static func read(directory: URL) throws -> [String: Data] {
-        let fm = FileManager.default
-        var isDirectory: ObjCBool = false
-        guard fm.fileExists(atPath: directory.path, isDirectory: &isDirectory) else { return [:] }
-        guard isDirectory.boolValue else { throw JobStateError.notAFile(directory.path) }
-        var files: [String: Data] = [:]
-        var total = 0
-        func walk(_ relative: String) throws {
-            let absolute = relative.isEmpty ? directory.path : directory.appendingPathComponent(relative).path
-            for name in try fm.contentsOfDirectory(atPath: absolute).sorted() where !ignoredNames.contains(name) {
-                let child = relative.isEmpty ? name : relative + "/" + name
-                let path = (absolute as NSString).appendingPathComponent(name)
-                // Doesn't follow a symlink: a link reads as a link.
-                let attributes = try fm.attributesOfItem(atPath: path)
-                switch attributes[.type] as? FileAttributeType {
-                case .typeDirectory?:
-                    try walk(child)
-                case .typeRegular?:
-                    let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
-                    guard size <= maxFileBytes else { throw JobStateError.fileTooLarge(path: child, bytes: size) }
-                    guard files.count < maxFiles else { throw JobStateError.tooManyFiles(files.count + 1) }
-                    let data = try Data(contentsOf: URL(fileURLWithPath: path))
-                    total += data.count
-                    guard total <= maxTotalBytes else { throw JobStateError.tooLarge(bytes: total) }
-                    files[child] = data
-                default:
-                    throw JobStateError.notAFile(child)
-                }
-            }
+        // The directory's own name is opened without following a link, and
+        // so is everything in it (`JobStateDirectory.readTree`).
+        let parent = open(directory.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard parent >= 0 else {
+            if errno == ENOENT { return [:] }
+            throw JobStateError.notAFile(directory.deletingLastPathComponent().path)
         }
-        try walk("")
-        // A file can grow between its size check and its read.
-        try validate(files)
-        return files
+        defer { close(parent) }
+        let fd = openat(parent, directory.lastPathComponent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno == ENOENT { return [:] }
+            throw JobStateError.notAFile(directory.path)
+        }
+        defer { close(fd) }
+        return try JobStateDirectory.readTree(fd)
     }
 
     /// Replace `directory` with exactly `files`. The directory and its

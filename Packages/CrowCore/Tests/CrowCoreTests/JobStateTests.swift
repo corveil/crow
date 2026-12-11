@@ -52,27 +52,32 @@ struct JobStateTests {
         #expect(JobStatePaths.environment(sessionID: session, devRoot: devRoot.path).isEmpty)
     }
 
-    /// In the fresh Manager's own folder, `{devRoot}/.crow/managers/<id>/`,
-    /// with the record of the restore beside it.
+    /// In the fresh Manager's own folder, `{devRoot}/.crow/managers/<id>/`.
     @Test func theDirectoryIsInTheManagersOwnFolder() {
         let session = UUID()
         let folder = "/dev/root/.crow/managers/\(session.uuidString)"
         #expect(JobStatePaths.dir(sessionID: session, devRoot: "/dev/root").path == folder + "/job-state")
-        #expect(JobStatePaths.record(sessionID: session, devRoot: "/dev/root").path == folder + "/job-state.run.json")
         #expect(JobStatePaths.managersRoot(devRoot: "/dev/root").path == "/dev/root/.crow/managers")
     }
 
+    /// The record of a restore is named for the session, in whichever folder
+    /// crowd keeps them: its own data folder, not the Manager's.
     @Test func theRunRecordRoundTrips() throws {
         let dir = try tempDir("record")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("job-state.run.json")
+        let session = UUID()
+        let url = JobStateRunRecord.url(sessionID: session, in: dir)
+        #expect(url.path == dir.appendingPathComponent(session.uuidString + ".json").path)
         let record = JobStateRunRecord(
             jobID: UUID(), jobName: "Backlog brief", version: "0123abcd",
-            restoredAt: Date(timeIntervalSince1970: 1_765_000_000))
+            restoredAt: Date(timeIntervalSince1970: 1_765_000_000),
+            directory: JobStateDirectoryIdentity(device: 16_777_231, inode: 1_234_567_890_123))
         try record.write(to: url)
         #expect(try JobStateRunRecord.load(from: url) == record)
 
-        let first = JobStateRunRecord(jobID: UUID(), jobName: "x", version: nil, restoredAt: record.restoredAt)
+        let first = JobStateRunRecord(
+            jobID: UUID(), jobName: "x", version: nil,
+            restoredAt: record.restoredAt, directory: record.directory)
         try first.write(to: url)
         #expect(try JobStateRunRecord.load(from: url).version == nil)
     }
@@ -143,6 +148,32 @@ struct JobStateTests {
         }
     }
 
+    /// The directory itself is opened without following a link, too.
+    @Test func aSymlinkedDirectoryIsRefused() throws {
+        let root = try tempDir("symlinked-dir")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let elsewhere = root.appendingPathComponent("elsewhere")
+        try JobStateFiles.write(["secret": data("not the job's")], to: elsewhere)
+        let dir = root.appendingPathComponent("run")
+        try FileManager.default.createSymbolicLink(at: dir, withDestinationURL: elsewhere)
+        #expect(throws: JobStateError.notAFile(dir.path)) {
+            try JobStateFiles.read(directory: dir)
+        }
+    }
+
+    @Test func aHardLinkedFileIsRefused() throws {
+        let root = try tempDir("hard-link")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outside = root.appendingPathComponent("secret")
+        try data("not the job's").write(to: outside)
+        let dir = root.appendingPathComponent("run")
+        try JobStateFiles.write(["kept": data("1")], to: dir)
+        try FileManager.default.linkItem(at: outside, to: dir.appendingPathComponent("rounds-link"))
+        #expect(throws: JobStateError.linked("rounds-link")) {
+            try JobStateFiles.read(directory: dir)
+        }
+    }
+
     @Test func readEnforcesTheCaps() throws {
         let root = try tempDir("caps")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -190,6 +221,141 @@ struct JobStateTests {
         // Nothing was removed by the refused writes.
         #expect(try JobStateFiles.read(directory: dir) == ["kept": data("1")])
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("escape").path))
+    }
+
+    // MARK: - The run's directory, as crowd makes and reads it
+
+    private let files: [String: Data] = [
+        "backlog-brief/crow/artifact-url": Data("https://claude.ai/artifact/1\n".utf8),
+        "backlog-brief/crow/rounds/r1/cards.json": Data("[]".utf8),
+    ]
+
+    @Test func createThenReadRoundTripsAndTheDirectoryIsPrivate() throws {
+        let devRoot = try tempDir("dir-round-trip")
+        defer { try? FileManager.default.removeItem(at: devRoot) }
+        let session = UUID()
+        let identity = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
+        #expect(try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: identity) == files)
+
+        let dir = JobStatePaths.dir(sessionID: session, devRoot: devRoot.path)
+        for url in [dir, dir.deletingLastPathComponent()] {
+            let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber
+            #expect(mode?.intValue == 0o700, "\(url.lastPathComponent)")
+        }
+
+        // Making it again empties it first.
+        let again = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: ["only": data("1")])
+        #expect(try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: again) == ["only": data("1")])
+    }
+
+    @Test func aMissingDirectoryReadsAsNil() throws {
+        let devRoot = try tempDir("dir-missing")
+        defer { try? FileManager.default.removeItem(at: devRoot) }
+        let session = UUID()
+        #expect(try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: nil) == nil)
+        let identity = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
+        JobStateDirectory.remove(sessionID: session, devRoot: devRoot.path)
+        #expect(try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: identity) == nil)
+        #expect(FileManager.default.fileExists(atPath: JobStatePaths.dir(sessionID: session, devRoot: devRoot.path)
+            .deletingLastPathComponent().path), "the Manager's own folder stays")
+    }
+
+    /// R1: the agent swaps `job-state` for a link to somewhere else. crowd
+    /// refuses it, and never reads what it points at.
+    @Test func aStateDirectoryReplacedByASymlinkIsRefused() throws {
+        let devRoot = try tempDir("dir-symlink")
+        defer { try? FileManager.default.removeItem(at: devRoot) }
+        let session = UUID()
+        let identity = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
+        let elsewhere = devRoot.appendingPathComponent("elsewhere")
+        try JobStateFiles.write(["secret": data("not the job's")], to: elsewhere)
+        let dir = JobStatePaths.dir(sessionID: session, devRoot: devRoot.path)
+        try FileManager.default.removeItem(at: dir)
+        try FileManager.default.createSymbolicLink(at: dir, withDestinationURL: elsewhere)
+
+        #expect(throws: JobStateError.notAFile("job-state")) {
+            try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: identity)
+        }
+        // Even with no identity to check, the link isn't followed.
+        #expect(throws: JobStateError.notAFile("job-state")) {
+            try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: nil)
+        }
+
+        // Removing it unlinks the link and leaves its target alone.
+        JobStateDirectory.remove(sessionID: session, devRoot: devRoot.path)
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: dir.path)) == nil)
+        #expect(try JobStateFiles.read(directory: elsewhere) == ["secret": data("not the job's")])
+    }
+
+    /// A link higher up, at the Manager's folder or `managers`, is refused
+    /// the same way, by `create` as well as `read`.
+    @Test func aSymlinkAboveTheDirectoryIsRefused() throws {
+        let devRoot = try tempDir("dir-symlink-above")
+        defer { try? FileManager.default.removeItem(at: devRoot) }
+        let session = UUID()
+        let identity = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
+        let managerFolder = JobStatePaths.dir(sessionID: session, devRoot: devRoot.path).deletingLastPathComponent()
+        let moved = devRoot.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: managerFolder, to: moved)
+        try FileManager.default.createSymbolicLink(at: managerFolder, withDestinationURL: moved)
+        #expect(throws: JobStateError.notAFile(".crow/managers/\(session.uuidString)")) {
+            try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: identity)
+        }
+        #expect(throws: JobStateError.notAFile(".crow/managers/\(session.uuidString)")) {
+            try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
+        }
+        // `remove` leaves the link's target alone.
+        JobStateDirectory.remove(sessionID: session, devRoot: devRoot.path)
+        #expect(try JobStateFiles.read(directory: moved.appendingPathComponent("job-state")) == files)
+
+        let other = UUID()
+        let managers = JobStatePaths.managersRoot(devRoot: devRoot.path)
+        try FileManager.default.removeItem(at: managers)
+        try FileManager.default.createSymbolicLink(at: managers, withDestinationURL: moved)
+        #expect(throws: JobStateError.notAFile(".crow/managers")) {
+            try JobStateDirectory.create(sessionID: other, devRoot: devRoot.path, files: files)
+        }
+        #expect(!FileManager.default.fileExists(atPath: moved.appendingPathComponent(other.uuidString).path))
+    }
+
+    /// A directory the agent removed and made again, or moved in from
+    /// elsewhere, isn't the one crowd made.
+    @Test func aRecreatedDirectoryIsRefused() throws {
+        let devRoot = try tempDir("dir-replaced")
+        defer { try? FileManager.default.removeItem(at: devRoot) }
+        let session = UUID()
+        let identity = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
+        let dir = JobStatePaths.dir(sessionID: session, devRoot: devRoot.path)
+        try FileManager.default.removeItem(at: dir)
+        try JobStateFiles.write(["artifact-url": data("https://claude.ai/artifact/other\n")], to: dir)
+        #expect(throws: JobStateError.replaced) {
+            try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: identity)
+        }
+    }
+
+    /// R1: a hard link reads as a plain file, so the link count gives it away.
+    @Test func aHardLinkInTheDirectoryIsRefused() throws {
+        let devRoot = try tempDir("dir-hard-link")
+        defer { try? FileManager.default.removeItem(at: devRoot) }
+        let session = UUID()
+        let identity = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
+        let outside = devRoot.appendingPathComponent("secret")
+        try data("not the job's").write(to: outside)
+        let dir = JobStatePaths.dir(sessionID: session, devRoot: devRoot.path)
+        try FileManager.default.linkItem(
+            at: outside, to: dir.appendingPathComponent("backlog-brief/crow/config.json"))
+        #expect(throws: JobStateError.linked("backlog-brief/crow/config.json")) {
+            try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: identity)
+        }
+    }
+
+    @Test func createRefusesBadFilesBeforeMakingAnything() throws {
+        let devRoot = try tempDir("dir-unsafe")
+        defer { try? FileManager.default.removeItem(at: devRoot) }
+        #expect(throws: JobStateError.unsafePath("../escape")) {
+            try JobStateDirectory.create(sessionID: UUID(), devRoot: devRoot.path, files: ["../escape": data("x")])
+        }
+        #expect(!FileManager.default.fileExists(atPath: JobStatePaths.managersRoot(devRoot: devRoot.path).path))
     }
 
     @Test func safePaths() {

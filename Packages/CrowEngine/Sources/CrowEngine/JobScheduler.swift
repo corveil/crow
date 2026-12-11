@@ -128,7 +128,10 @@ public final class JobScheduler {
                 sessionService.createManagerSession(
                     name: name, cwd: cwd, initialPrompt: prompt, workspaceID: workspaceID, runtime: .terminal,
                     sessionID: sessionID)
-            })
+            },
+            // Beside crowd's store, out of the Manager's reach (#1709).
+            recordsDirectory: sessionService.store.storeURL.deletingLastPathComponent()
+                .appendingPathComponent("job-state-runs", isDirectory: true))
         // A later prompt of a sent Manager run that never went in: recorded,
         // without moving the schedule.
         managerJobs.onFollowUpNotSent = { [unowned self] jobID, record in

@@ -114,7 +114,7 @@ Auto kick-off isn't in `config.json`. It is a Crow setting, so one switch and on
    B state pull --brief-dir .claude/backlog-brief/{slug} --state-dir "$CROW_JOB_STATE_DIR/backlog-brief/{slug}"
    ```
 
-   Exit 1 means the saved state is unreadable: stop and say so. Never start a new page instead.
+   Exit 1 means the saved state is unreadable, or this run has already ended (its `errors` say which): stop and say so. Never start a new page instead.
 3. **No `config.json` yet:** write it from the arguments, ask for anything missing (repos, operator), and run `B config --config C` until it's clean.
 4. **`current-round` exists:** this is a resume. Read that round's `brief.json` and go to **Phase 6**. The readback says where the loop stands.
 5. **Ontology:** on when `ontology` is `auto` and `B corveil whoami` exits 0. Exit 3 (no CLI) or a failing `whoami` means skip it, and say so in the brief's `method`.
@@ -505,7 +505,7 @@ A shared job's run (#1709) has `$CROW_JOB_STATE_DIR` set. Crow restores that dir
   ```
 
 - **A page this account can't use stops the run.** `artifact-url` may name a page another operator's run published. If `Artifact` `read` of it, its `decisions`, or the publish to it is refused (not found, no access, owner-only), stop. Don't publish without `url`: that makes a second page, and the next push would save it for both operators. Push as usual, then tell the operator the URL, and that its owner has to share it with this account, with edit rights. The next run tries again.
-- Crow saves the directory once, when the run ends. Don't arm a Manager cron in a shared job's run: what a later tick writes isn't saved. A run that crowd's restart cut off is still saved, once its Manager's turn ends after the restart.
+- **The run ends at the save.** Crow saves the directory once, when the run's turn ends, then removes it. After that, `state pull` and `state push` exit 1 and say the run has ended, so this Manager can't run another check: don't arm a Manager cron in a shared job's run. The next scheduled run carries on from the save, or start one now with `crow job run --id <job-id>`. A run that crowd's restart cut off is still saved, once its Manager's turn ends after the restart.
 - Without `$CROW_JOB_STATE_DIR` (a local job, or by hand), skip both. The brief lives in `{devRoot}/.claude/backlog-brief/{slug}/` alone, as before.
 
 ## Lessons from the first runs
