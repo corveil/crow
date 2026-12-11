@@ -181,7 +181,10 @@ function agentBuildMarkdown(markdownit) {
 // HTML), or plain text until markdown-it has loaded.
 function agentFillMarkdown(node, text) {
   const md = agentMarkdown();
-  if (md) { node.innerHTML = md.render(text); return; }
+  // Each code block gets its own Copy (message-copy.js, crow#1739). A
+  // streamed block is filled afresh whenever its source changes and kept
+  // whole otherwise, so its Copy is neither lost nor doubled.
+  if (md) { node.innerHTML = md.render(text); addChatCodeCopy(node); return; }
   node.textContent = '';
   node.appendChild(el('p', 'agent-md-plain', text));
 }
@@ -805,40 +808,56 @@ function agentDetails(className, ctx) {
   return d;
 }
 
-// A message's time (#1738), as Chat shows it (#1537): chat.js formats it
-// (chatMessageTime) and draws it (chatMessageTimeNode, its text CSS content,
-// so a selection or copy never picks it up), in a chip row before the body:
-// floated into the top-right corner on desktop, under the text on touch
-// (agent-view.css .agent-msg-actions). A message with no time, or one that
-// can't be read, gets no row. An existing row is kept while its time reads
-// the same, so a streaming reply's redraws keep a tapped full date open.
-function agentMessageTimeRow(node, body, ts) {
+// A message's chip row: its time (#1738) and its Copy (crow#1739), as Chat's
+// bubbles have them (#1537, CROW-1392). chat.js formats the time
+// (chatMessageTime) and draws it (chatMessageTimeNode); message-copy.js makes
+// the Copy chip and the desktop right-click menu (Copy, Copy as markdown).
+// Labels are CSS content, so a selection or a copy never picks them up. The
+// row comes before the body: floated into the top-right corner on desktop,
+// under the text on touch (agent-view.css .agent-msg-actions).
+//
+// The Copy chip is made once per node and copies `getSource()`, the message as
+// written (its source markdown); null leaves right-click to the browser (a
+// reply still streaming, whose chip CSS also hides). `text` says whether there
+// is anything to copy at all. The time node is kept while it reads the same,
+// so a streaming reply's redraws keep a tapped full date open. With neither a
+// time nor text, the row is hidden.
+function agentMessageActions(node, body, ts, text, getSource) {
   let row = node.querySelector(':scope > .agent-msg-actions');
-  const t = typeof chatMessageTime === 'function' ? chatMessageTime(ts) : null;
-  if (!t) {
-    if (row) row.remove();
-    return;
-  }
-  const held = row && row.querySelector('.chat-msg-time');
-  if (held && held.getAttribute('datetime') === t.iso && held.dataset.time === t.time
-    && (held.dataset.date || '') === t.date) return;
   if (!row) {
     row = el('div', 'agent-msg-actions');
     node.insertBefore(row, body);
   }
-  row.textContent = '';
-  row.appendChild(chatMessageTimeNode(t));
+  if (!node.__agentCopy) {
+    node.__agentCopy = chatCopyButton('chat-chip chat-copy chat-msg-copy', 'Copy message as markdown',
+      () => getSource() || '');
+    row.appendChild(node.__agentCopy);
+    messageCopyMenu(node, getSource);
+  }
+  node.__agentCopy.hidden = !text;
+  const t = typeof chatMessageTime === 'function' ? chatMessageTime(ts) : null;
+  const held = row.querySelector(':scope > .chat-msg-time');
+  if (!t) {
+    if (held) held.remove();
+  } else if (!(held && held.getAttribute('datetime') === t.iso && held.dataset.time === t.time
+    && (held.dataset.date || '') === t.date)) {
+    const fresh = chatMessageTimeNode(t);
+    if (held) row.replaceChild(fresh, held);
+    else row.insertBefore(fresh, row.firstChild);
+  }
+  row.hidden = !t && !text;
 }
 
 agentRowRenderers.user = (row) => {
   const item = row.item;
   const node = el('div', 'agent-msg agent-user');
   node.dataset.itemId = item.item_id;
+  const text = item.text || '';
   const body = el('div', 'agent-msg-body');
-  body.appendChild(el('p', null, item.text || ''));
+  body.appendChild(el('p', null, text));
   node.appendChild(body);
   // When it was sent: `started_at`, also for one still queued (when you sent it).
-  agentMessageTimeRow(node, body, item.started_at);
+  agentMessageActions(node, body, item.started_at, text, () => text || null);
   // Sent by a component's button (crow#1638).
   if (row.from) node.appendChild(el('div', 'agent-msg-meta agent-msg-from', 'from ' + row.from));
   // An image uploaded to the session's artifact folder (crow#1631) names
@@ -874,8 +893,11 @@ agentRowRenderers.user = (row) => {
   return node;
 };
 
-// The reply keeps its node while it streams, so finished blocks keep theirs.
-// Its time is when it finished, or when it began while it streams.
+// The reply keeps its node while it streams, so finished blocks keep theirs,
+// and its chip row is kept too. Its time is when it finished, or when it
+// began while it streams. Its Copy reads the text of the latest render; while
+// it streams the chip is hidden (agent-view.css) and right-click is the
+// browser's own: Copy appears once the reply is whole.
 agentRowRenderers.assistant = (row, ctx) => {
   let node = ctx && ctx.previous;
   if (!node || !node.classList.contains('agent-assistant')) {
@@ -883,10 +905,13 @@ agentRowRenderers.assistant = (row, ctx) => {
     node.appendChild(el('div', 'agent-msg-body agent-md'));
   }
   const body = node.querySelector(':scope > .agent-msg-body');
+  const text = row.item.text || '';
   node.dataset.itemId = row.item.item_id;
+  node.__agentSource = text;
   node.classList.toggle('streaming', !!row.streaming);
-  agentMessageTimeRow(node, body, row.item.completed_at || row.item.started_at);
-  agentRenderMarkdown(body, row.item.text || '', !!row.streaming);
+  agentMessageActions(node, body, row.item.completed_at || row.item.started_at, text,
+    () => (node.classList.contains('streaming') || !node.__agentSource ? null : node.__agentSource));
+  agentRenderMarkdown(body, text, !!row.streaming);
   return node;
 };
 

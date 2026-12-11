@@ -27,6 +27,8 @@ const { loadClientSource, WEB } = require('./load-client');
 //     its group, expanding showing input and output); folds ("Worked for",
 //     "You stopped after", "Continued for"), final reply outside, the active
 //     run never folding; an unknown item type drawing a generic row;
+//   - copy (crow#1739): message and code-block Copy, the right-click menu,
+//     and no doubled or lost buttons across streaming re-renders;
 //   - the composer: sends through `send` with a command id, keeps the text on
 //     failure, keeps a draft per session, and follows Chat's Enter rules for
 //     desktop and touch (its controls: agent-composer.test.js);
@@ -437,6 +439,133 @@ async function openSDK(T, id) {
   }
 
   // -------------------------------------------------------------------------
+  console.log('\nCopy on messages and code blocks (crow#1739):');
+  {
+    const T = load();
+    vm.runInContext(fs.readFileSync(path.join(WEB, 'markdown-it.min.js'), 'utf8'), T.ctx);
+    T.ctx.__copied = [];
+    vm.runInContext('copyToClipboard = (t) => __copied.push(t)', T.ctx);
+    const copied = T.ctx.__copied;
+    const { window, doc } = { window: T.window, doc: T.doc };
+    const rightClick = (node) => {
+      const ev = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+      node.dispatchEvent(ev);
+      return ev;
+    };
+    const menu = () => [...doc.querySelectorAll('.ctx-menu .ctx-item')].map((i) => i.textContent);
+    const SRC = '# Title\n\n- **one**\n- two\n\n```swift\nlet x = 1\nprint(x)\n```\n\nDone.';
+    const stream = await openSDK(T);
+    replay(stream, [started('t1', 0), upsert(user('u1', 't1', 'Use `rg`')), upsert(reply('a1', 't1', SRC))]);
+    T.flushFrames();
+    const uB = log(T).querySelector('.agent-user');
+    const aB = log(T).querySelector('.agent-assistant');
+    check('each message has a message Copy',
+      !!uB.querySelector(':scope > .agent-msg-actions > .chat-msg-copy') && !!aB.querySelector(':scope > .agent-msg-actions > .chat-msg-copy'));
+    check('the chip row is first in the message, then the body',
+      [uB, aB].every((b) => b.firstElementChild.classList.contains('agent-msg-actions')
+        && b.children[1].classList.contains('agent-msg-body')));
+    const aCopy = aB.querySelector('.chat-msg-copy');
+    aCopy.click();
+    eq('the reply\'s Copy puts its source markdown on the clipboard', copied.pop(), SRC);
+    check('and reads Copied', aCopy.classList.contains('copied') && aCopy.getAttribute('aria-label') === 'Copied');
+    uB.querySelector('.chat-msg-copy').click();
+    eq('your message copies its text as written', copied.pop(), 'Use `rg`');
+    const codeCopies = aB.querySelectorAll('.chat-code-block > .chat-code-copy');
+    eq('the fenced block gets one Copy', codeCopies.length, 1);
+    codeCopies[0].click();
+    eq('code Copy copies only the block body (no fences, no lang, no trailing newline)', copied.pop(), 'let x = 1\nprint(x)');
+    check('copy controls add no text to the message', !/Copy/.test(aB.textContent)
+      && aB.querySelector('.agent-msg-body').textContent === aB.textContent
+      && uB.textContent === 'Use `rg`');
+    check('the chip is shown once the reply is whole', window.getComputedStyle(aCopy).display !== 'none');
+
+    // Right-click: Copy as markdown, plus Copy when text is selected inside.
+    const ev = rightClick(aB);
+    eq('right-click offers Copy as markdown (no Copy without a selection)', menu(), ['Copy as markdown']);
+    check('in place of the browser\'s menu', ev.defaultPrevented);
+    doc.querySelector('.ctx-menu .ctx-item').click();
+    eq('Copy as markdown copies the source', copied.pop(), SRC);
+    window.getSelection().selectAllChildren(aB.querySelector('h1'));
+    rightClick(aB);
+    eq('with a selection in the message, right-click also offers Copy', menu(), ['Copy', 'Copy as markdown']);
+    doc.querySelector('.ctx-menu .ctx-item').click();
+    eq('Copy copies the selected text', copied.pop(), 'Title');
+    window.getSelection().removeAllRanges();
+    rightClick(uB);
+    doc.querySelector('.ctx-menu .ctx-item').click();
+    eq('your message\'s Copy as markdown is its text', copied.pop(), 'Use `rg`');
+    T.media.coarse = true;
+    const touch = rightClick(aB);
+    check('no menu on touch (a long press starts a selection)', !doc.querySelector('.ctx-menu') && !touch.defaultPrevented);
+    T.media.coarse = false;
+
+    // Streaming: each block re-renders as it changes; a code block keeps one
+    // Copy throughout, and the message's Copy waits for the whole reply.
+    const parts = ['```sh\nmake', ' test\n```', '\n\nThen this:\n\n```js\nrun()\n```', '\n\nDone.'];
+    let text = '';
+    const counts = [];
+    const firstCopies = [];
+    for (const part of parts) {
+      text += part;
+      live(stream, upsert(reply('a2', 't1', text, 'running')));
+      T.flushFrames();
+      const b = log(T).querySelectorAll('.agent-assistant')[1];
+      counts.push(b.querySelectorAll('.chat-code-copy').length);
+      firstCopies.push(b.querySelector('.chat-code-copy'));
+    }
+    const sB = log(T).querySelectorAll('.agent-assistant')[1];
+    eq('one Copy per code block at every step, never two', counts, [1, 1, 2, 2]);
+    check('a finished code block keeps its Copy across later deltas', firstCopies[2] === firstCopies[3] && firstCopies[3].isConnected);
+    check('the reply is drawn in blocks', sB.querySelectorAll('.agent-md-block').length >= 3);
+    sB.querySelectorAll('.chat-code-copy')[1].click();
+    eq('a streamed code block copies its own body', copied.pop(), 'run()');
+    // The streaming hide is for the message Copy only: a code block's Copy
+    // shows (and works) as soon as the block does.
+    check('code-block Copy stays shown while the reply streams',
+      [...sB.querySelectorAll('.chat-code-copy')].every((b) => window.getComputedStyle(b).display !== 'none'));
+    const sCopy = sB.querySelector(':scope > .agent-msg-actions > .chat-msg-copy');
+    check('the message Copy is hidden while the reply streams', window.getComputedStyle(sCopy).display === 'none');
+    const streamingClick = rightClick(sB);
+    check('and right-click is the browser\'s own until it is done', !doc.querySelector('.ctx-menu') && !streamingClick.defaultPrevented);
+    live(stream, upsert(reply('a2', 't1', text, 'completed')));
+    T.flushFrames();
+    check('the same node, now whole', log(T).querySelectorAll('.agent-assistant')[1] === sB && !sB.classList.contains('streaming'));
+    eq('done: still one Copy per code block', sB.querySelectorAll('.chat-code-copy').length, 2);
+    eq('and one message Copy', sB.querySelectorAll('.chat-msg-copy').length, 1);
+    check('which shows now', window.getComputedStyle(sCopy).display !== 'none');
+    sCopy.click();
+    eq('and copies the whole reply', copied.pop(), text);
+    // A later item redraws the log: the reply's controls aren't doubled.
+    live(stream, upsert(user('u2', 't1', 'Thanks')));
+    T.flushFrames();
+    const again = log(T).querySelectorAll('.agent-assistant')[1];
+    eq('a redraw adds no Copy', [again.querySelectorAll('.chat-code-copy').length, again.querySelectorAll('.chat-msg-copy').length], [2, 1]);
+
+    // The time (#1738) and Copy share one chip row; a redraw that moves the
+    // time from when the reply began to when it finished keeps the same Copy.
+    live(stream, upsert(Object.assign(reply('a4', 't1', 'Timed', 'running'), { started_at: at(1000) })));
+    T.flushFrames();
+    const tB = log(T).querySelectorAll('.agent-assistant')[2];
+    const tCopy = tB.querySelector('.chat-msg-copy');
+    live(stream, upsert(Object.assign(reply('a4', 't1', 'Timed reply'), { started_at: at(1000), completed_at: at(5000) })));
+    T.flushFrames();
+    const tRow = tB.querySelector(':scope > .agent-msg-actions');
+    eq('one row: the time, then Copy', [...tRow.children].map((n) => n.className),
+      ['chat-msg-time', 'chat-chip chat-copy chat-msg-copy']);
+    check('the time is when it finished', tRow.querySelector('.chat-msg-time').getAttribute('datetime') === at(5000));
+    check('and the Copy chip is the one drawn while it streamed', tB.querySelector('.chat-msg-copy') === tCopy);
+    tCopy.click();
+    eq('which copies the finished text', copied.pop(), 'Timed reply');
+
+    // A reply with no text yet has nothing to copy.
+    live(stream, upsert(reply('a3', 't1', '', 'completed')));
+    T.flushFrames();
+    const empty = log(T).querySelectorAll('.agent-assistant')[3];
+    check('an empty reply shows no Copy', empty.querySelector('.agent-msg-actions').hidden
+      && window.getComputedStyle(empty.querySelector('.agent-msg-actions')).display === 'none');
+  }
+
+  // -------------------------------------------------------------------------
   console.log('\nThinking rows and the live Thinking row:');
   {
     const T = load();
@@ -791,17 +920,21 @@ async function openSDK(T, id) {
       && a.querySelectorAll('.chat-msg-time').length === 1);
     eq('its text is only the reply', a.textContent, 'Done thinking.');
 
-    // No time, an unreadable one, or the epoch a clock with none reads: no row.
+    // No time, an unreadable one, or the epoch a clock with none reads: no
+    // time in the row, which holds only Copy (crow#1739).
     live(stream, started('t2', 10000));
     live(stream, upsert(user('u2', 't2', 'No time')));
     live(stream, upsert(Object.assign(user('u3', 't2', 'Epoch', { delivery: 'steer' }), { started_at: new Date(0).toISOString() })));
     live(stream, upsert(Object.assign(reply('a2', 't2', 'Garbled time'), { started_at: 'garbage', completed_at: 'garbage' })));
     T.flushFrames();
     for (const [id, how] of [['u2', 'no time'], ['u3', 'the epoch'], ['a2', 'an unreadable time']]) {
-      check(how + ': no chip row', !!row(id) && !row(id).querySelector('.agent-msg-actions, .chat-msg-time'));
+      check(how + ': no time, the row holds only Copy', !!row(id) && !row(id).querySelector('.chat-msg-time')
+        && [...row(id).querySelector(':scope > .agent-msg-actions').children].every((n) => n.classList.contains('chat-msg-copy')));
     }
     check('no "Invalid Date" anywhere', !/Invalid/.test(log(T).innerHTML));
-    check('a message without a time keeps its body first', row('u2').firstElementChild.classList.contains('agent-msg-body'));
+    check('a message without a time still has its chip row first, then its body',
+      row('u2').firstElementChild.classList.contains('agent-msg-actions')
+      && row('u2').children[1].classList.contains('agent-msg-body'));
 
     // A queued message shows when you sent it, beside "Queued".
     live(stream, upsert(user('u4', 't3', 'Later', { status: 'pending', delivery: 'queue', started_at: at(11000) })));

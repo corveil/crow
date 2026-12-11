@@ -328,7 +328,14 @@ dispatches again; `loadUIConfig` leaves it to this view. A replay or snapshot
 renders once, live events coalesce into one render per frame, and a reset or
 reconnect duplicates and loses no row. Streaming markdown keeps a finished
 block's node and redraws only the last block; a reference definition renders
-whole; raw HTML and `javascript:` links stay inert. Thinking and Thought rows,
+whole; raw HTML and `javascript:` links stay inert. Copy (crow#1739, the
+shared `message-copy.js`): each message's Copy copies its source markdown and
+reads Copied, each code block's Copy copies just its body, the chips add no
+text to the message, and right-click offers Copy as markdown (plus Copy with a
+selection inside) on desktop only; while a reply streams, one Copy per code
+block at every delta (a finished block keeps its button), the message Copy
+hidden and right-click left to the browser, and once whole no Copy doubled by
+a redraw; an empty reply shows none. Thinking and Thought rows,
 the live Thinking row (still while an approval is pending), "Working for" at
 the end of the log moved without a render by the same one-second tick as the
 sidebar's Working pills, and skipped while the page is hidden; the status line shows `doing_now` and empties
