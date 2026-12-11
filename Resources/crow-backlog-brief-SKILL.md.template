@@ -35,7 +35,7 @@ With **auto kick-off** on (off by default), each round also starts up to N ticke
 
 `/crow-triage` is one decision page for a list you already have. This skill adds the rest of the loop: finding the list, a daily cadence, the card format below, acting on the decisions itself, and carrying undecided cards forward.
 
-It is a separate skill on purpose, with the same page contract: the same capabilities, the same `decisions` collection, the same status values. A tool that reads `/crow-triage` decisions reads these too. This skill only adds two fields Claude writes (`result`, plus `ticket` for follow-ups) and a `rounds` collection for the done button (**The decision contract**).
+It is a separate skill on purpose, with the same page contract: the same capabilities, the same `decisions` collection, the same status values, and the same items published as data next to the page. A tool that reads `/crow-triage` decisions reads these too. This skill only adds two fields Claude writes (`result`, plus `ticket` for follow-ups) and a `rounds` collection for the done button (**The decision contract**).
 
 ## Requirements
 
@@ -79,6 +79,7 @@ Flags override `config.json` and are written back into it. Nothing org-specific 
 | `{devRoot}/.claude/backlog-brief/{slug}/artifact-url` | The published URL, one line. |
 | `{devRoot}/.claude/backlog-brief/{slug}/current-round` | The round id on the page right now, one line. |
 | `{devRoot}/.claude/backlog-brief/{slug}/page.html` | The built page. Always this one path, every round. |
+| `{devRoot}/.claude/backlog-brief/{slug}/published/items.json` | The round's cards as data, written by `build`. You publish it next to the page, served as `items.json` (**Phase 4**). Never edit it by hand. |
 | `{devRoot}/.claude/backlog-brief/{slug}/rounds/{round_id}/` | One round: `backlog/`, `scope.json`, `prs.json`, `stats.json`, `litmus.json`, `picks.json`, `autokick.json`, `round.json`, `cards.json`, `brief.json`, `raw/`, `readback.json`. |
 | `{devRoot}/.claude/backlog-brief/auto-kickoff.jsonl` | The auto kick-off log, shared by every brief: one line per ticket labelled (or refused), with its round, reason and litmus. The 24-hour limit counts it. Never edit it by hand. |
 
@@ -281,6 +282,8 @@ B build --brief R/brief.json --out {devRoot}/.claude/backlog-brief/{slug}/page.h
 
 `mark-read` refuses a count that doesn't match the files on disk. `build` takes the read's age from the marker it writes, never from the directory, so creating the directory doesn't count as a read.
 
+On `ok`, `build` has written the page and `published/items.json` next to it (`items_out`): the round's cards as data, with `page_url` from `artifact-url` (**The decision contract**). A `hold` or `stale` build writes neither.
+
 | Exit | `status` | Do |
 |---|---|---|
 | 0 | `ok` | Publish. |
@@ -293,14 +296,15 @@ The first round builds with `--first-publish` instead of `--decisions`. `build` 
 
 **First publish:** before the first publish in a conversation, the `Artifact` tool may need a `quickstart` call (intent `other`), or the `artifact-design` and `artifact-capabilities` skills. Do what it asks, then **publish the built page as it is**. It already meets the page contract. Call `Artifact` with:
 
-- `file_path`: `{devRoot}/.claude/backlog-brief/{slug}/page.html`
+- `file_path`: `{devRoot}/.claude/backlog-brief/{slug}/page.html`, absolute
+- `root`: `{devRoot}/.claude/backlog-brief/{slug}/published`, and `files`: one entry, `items.json`. A `files` path is relative to `root` and is also the path it's served at, so the cards land at `items.json` next to the page.
 - `capabilities`: `{"db": {}, "user": {"scopes": ["profile"]}}`
 - `icon`: `checklist`
 - `description`: one sentence, e.g. "Today's backlog decisions, one card per ticket, with notes Claude acts on."
 
-Write the URL to `artifact-url` and the round id to `current-round`. Then check once: `ArtifactData` `list` on `decisions` shows no documents.
+Write the URL to `artifact-url` and the round id to `current-round`, then run the same `build --first-publish` again so the local `published/items.json` carries `page_url`. Don't publish again for it: the served copy picks it up on the next round. Then check once: `ArtifactData` `list` on `decisions` shows no documents.
 
-**Every later publish goes to the same URL.** In the same conversation, publish the same `file_path` and omit `icon` and `capabilities`. In a later conversation, `Artifact` `read` the URL from `artifact-url` first, then publish with `url` set to it. Update `current-round` after each new round's publish.
+**Every later publish goes to the same URL, with the same `root` and `files`.** A publish without them keeps the old `items.json`, which then lists the previous round's cards. In the same conversation, publish the same `file_path`, `root` and `files`, and omit `icon` and `capabilities`. In a later conversation, `Artifact` `read` the URL from `artifact-url` first, then publish with `url` set to it. Update `current-round` after each new round's publish.
 
 ## Phase 5: Wait
 
@@ -436,7 +440,8 @@ The page and this skill both keep to it. It matches `/crow-triage`'s, with two a
   - `ticket` and `result`: **written only by Claude.** The card shows them under **Claude did**. A `result` that starts with `Pending:` is interim: the card shows **Claude is on it**, and it stays on the to-act list. Only `http(s)` tickets are linked.
 - **`decisions/{round_id}-general`** holds the **Anything else?** note.
 - **Collection `rounds`, doc id = round id:** `{done: true, at, by}` once the operator presses **I'm done with this brief**. Pressing it again writes `done: false`.
-- **Card content lives in the page; decisions live only in the db.** Never put a decision in `brief.json`, and never seed the collection.
+- **Card content lives in the page and in `published/items.json`; decisions live only in the db.** Never put a decision in `brief.json` or `items.json`, and never seed the collection.
+- **The cards are published as data,** per the shared [decision-page contract](https://github.com/corveil/crow/blob/main/docs/decision-pages.md). `build` writes `published/items.json`: an envelope `{contract, surface, title, run_id, run_at, page_url, items}` with `run_id` = the round id and `run_at` = `generated_at`. Each card is one item, in page order, `{id, title, summary, recommend, risk, choices, evidence, url, group}`. `choices` are the card's three buttons with the labels and hints the page shows (custom `buttons` included), `recommend.choice` is the status the card's `rec` matches, and `group` is its section. Only this round's cards are items: `earlier` actions and the **Anything else?** note aren't.
 - The page writes a new doc with `set` and an existing one with `update`, so a viewer's edit never erases what Claude wrote. Notes save after a pause in typing, with one write in flight per doc. Without the db (signed out, read-only access) the page renders read-only.
 
 ## Safety rails
@@ -503,6 +508,8 @@ The job sends the check straight to this Manager's agent terminal and looks the 
 | A publish without `url` made a second page | Tell the operator which URL is current, and write it to `artifact-url`. Decisions stay with the page they were made on. |
 | A pinned `update` fails | `get` the doc, check the decision, write again with the new version. |
 | The `Artifact` tool is missing | Use the chat fallback in **Requirements**. |
+| `build` → `the page URL file holds no http(s) URL` | `artifact-url` is damaged. Write the page's URL on its one line, then build again. |
+| The `Artifact` tool refuses `root` or `files` | Publish the page alone, and tell the operator the cards weren't published as data this round. The local `published/items.json` is still current. |
 
 ## Worked example: one round
 

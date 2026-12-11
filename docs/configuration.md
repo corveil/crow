@@ -26,14 +26,14 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/skills/crow-triage/SKILL.md`                       | Triage decision-page skill invoked via `/crow-triage`         |
 | `{devRoot}/.claude/skills/crow-triage/page.html`                      | Page template that `triage.sh build` fills from `items.json`  |
 | `{devRoot}/.claude/skills/crow-triage/triage.sh`                      | Page builder + decisions readback called by the triage skill  |
-| `{devRoot}/.claude/triage/`                                           | Per-triage `items.json`, built page, URL, and read-back files |
+| `{devRoot}/.claude/triage/`                                           | Per-triage `items.json`, built page, its `published/items.json` ([decision-page contract](decision-pages.md)), URL, and read-back files |
 | `{devRoot}/.claude/skills/crow-ci-queue/SKILL.md`                     | `ci:full` queue skill invoked via `/crow-ci-queue`            |
 | `{devRoot}/.claude/skills/crow-ci-queue/queue.sh`                     | Queue status, normalize/advance, and the background watcher   |
 | `{devRoot}/.claude/ci-queues/`                                        | Optional per-repo queue files (`add` / `order` / `hold`), each running watcher's `.watch-*.pid` lock, and a `.convention-*` marker per repo that a read found following the CI Gate convention |
 | `{devRoot}/.claude/skills/crow-backlog-brief/SKILL.md`                | Backlog brief loop skill invoked via `/crow-backlog-brief`    |
 | `{devRoot}/.claude/skills/crow-backlog-brief/page.html`               | Page template that `brief.sh build` fills from `brief.json`   |
 | `{devRoot}/.claude/skills/crow-backlog-brief/brief.sh`                | Scope, compose, card check, publish guards, readback          |
-| `{devRoot}/.claude/backlog-brief/`                                    | Per-brief config, URL, built page, and each round's files     |
+| `{devRoot}/.claude/backlog-brief/`                                    | Per-brief config, URL, built page, its `published/items.json` ([decision-page contract](decision-pages.md)), and each round's files |
 | `{devRoot}/.claude/skills/crow-release-review/SKILL.md`               | Release review skill invoked via `/crow-release-review`       |
 | `{devRoot}/.claude/skills/crow-release-review/page.html`              | Page template that `release.sh build` fills from `items.json` |
 | `{devRoot}/.claude/skills/crow-release-review/release.sh`             | Scope, ids, item check, build, readback, Markdown report      |

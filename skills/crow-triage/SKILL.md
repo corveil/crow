@@ -45,6 +45,7 @@ This skill activates when:
 | `{devRoot}/.claude/skills/crow-triage/page.html` | The page template. Never edit it or a built page by hand: change `items.json` and build again. |
 | `{devRoot}/.claude/triage/{slug}/items.json` | The items, the page's only content source. You write it. |
 | `{devRoot}/.claude/triage/{slug}/page.html` | The built page. You publish this exact file path. |
+| `{devRoot}/.claude/triage/{slug}/published/items.json` | The page's items as data, written by `build`. You publish it next to the page, served as `items.json` (**Phase 3**). Never edit it by hand. |
 | `{devRoot}/.claude/triage/{slug}/artifact-url` | The published URL, one line. Republishing from a later conversation needs it. |
 | `{devRoot}/.claude/triage/{slug}/raw/decisions/` | `ArtifactData list` output, one `<item-id>.json` per decision. |
 
@@ -54,7 +55,7 @@ This skill activates when:
 
 ## The decisions contract
 
-The read-back relies on this. The page and this skill both keep to it.
+The read-back relies on this. The page and this skill both keep to it. It is the shared [decision-page contract](https://github.com/corveil/crow/blob/main/docs/decision-pages.md), which `/crow-backlog-brief` keeps too.
 
 - **Capabilities:** `{"db": {}, "user": {"scopes": ["profile"]}}`.
 - **Collection `decisions`, one doc per item, doc id = item id.**
@@ -64,7 +65,8 @@ The read-back relies on this. The page and this skill both keep to it.
   - `by` — the **user id** of the last viewer to change the row, never a name. The page resolves names with `user.profiles` at render time.
   - `at` — ISO 8601 time of that change.
   - `ticket` — the filed ticket's URL. **Only the Manager writes it** (Phase 7). Once it is set, the row shows **Filed ticket ↗**. Only `http(s)` URLs are linked.
-- **Item content lives in the page source; decisions live only in the db.** Never put a decision in `items.json`, and never seed the collection on publish.
+- **Item content lives in the page source and in `published/items.json`; decisions live only in the db.** Never put a decision in either file, and never seed the collection on publish.
+- **The items are published as data.** `build` writes `published/items.json`: an envelope `{contract, surface, title, run_id, run_at, page_url, items}`, one item per row in page order, each `{id, title, summary, recommend, risk, choices, evidence, url, group}`. `choices` are the three buttons (`go` Kick off, `later` Later, `drop` Drop), `run_id` is the slug, and `page_url` comes from `artifact-url`. Readers that aren't the page, such as Crow and other agents, read it instead of the page's HTML.
 - The page writes a new doc with `set` and an existing one with `update` (a merge), so a viewer's edit never erases the `ticket` you wrote. Notes save after a pause in typing (debounced), with **one write in flight per doc**.
 - If the db is unavailable (`claude.use("db")` resolves `null`: signed out, an old viewer, outside claude.ai), the page still renders, read-only. Viewers without write access (Viewer or Commenter in the Share menu) also get a read-only page.
 
@@ -117,7 +119,7 @@ Write the verdict you actually believe, including `counterproductive` for a prop
 bash .claude/skills/crow-triage/triage.sh build --items .claude/triage/{slug}/items.json --out .claude/triage/{slug}/page.html
 ```
 
-It validates the items and fails with `"status":"error"` and an `errors` list (duplicate ids, a bad id, an unknown verdict or group, a missing repo…). Fix `items.json` and build again. On success it prints the item, group and verdict counts. Show any `warnings`, such as an empty group.
+It validates the items and fails with `"status":"error"` and an `errors` list (duplicate ids, a bad id, an unknown verdict or group, a missing repo…). Fix `items.json` and build again. On success it writes the page and `published/items.json`, and prints the item, group and verdict counts, `items_out` and `page_url`. Show any `warnings`, such as an empty group.
 
 ### Phase 3: Publish
 
@@ -125,12 +127,13 @@ Before the **first** publish in a conversation, the Artifact tool may require a 
 
 **First publish:** call `Artifact` with:
 
-- `file_path`: `{devRoot}/.claude/triage/{slug}/page.html`
+- `file_path`: `{devRoot}/.claude/triage/{slug}/page.html`, absolute
+- `root`: `{devRoot}/.claude/triage/{slug}/published`, and `files`: one entry, `items.json`. A `files` path is relative to `root` and is also the path it's served at, so the items land at `items.json` next to the page.
 - `capabilities`: `{"db": {}, "user": {"scopes": ["profile"]}}`
 - `icon`: `checklist`
 - `description`: one sentence, e.g. "Kick off, Later or Drop for each proposed CI ticket, with notes Claude reads back."
 
-Write the returned URL to `{devRoot}/.claude/triage/{slug}/artifact-url`.
+Write the returned URL to `{devRoot}/.claude/triage/{slug}/artifact-url`, then run the Phase 2 build again so the local `published/items.json` carries `page_url`. Don't publish again for it: the served copy picks it up on the next publish.
 
 **Verify once:** `ArtifactData` `list` with `url` = the artifact and `collection` = `decisions`. A first publish shows no documents, which is correct. Don't write probe decisions into a real triage page.
 
@@ -224,9 +227,9 @@ Items change mid-conversation, for example when a workflow merges while you're b
 
 1. Edit `items.json`: change the content, add items with **new** ids, or remove items.
 2. Build again (Phase 2).
-3. Publish the same `file_path`:
-   - **In this conversation:** call `Artifact` with the same `file_path`. Omit `icon` and `capabilities` (both carry forward), and the URL stays the same.
-   - **In a later conversation:** first `Artifact` `read` the URL from `artifact-url`, then publish the same file with `url` set to it. Publishing without `url` creates a second, separate page.
+3. Publish the same `file_path`, with the same `root` and `files` every time. A publish without them keeps the old `items.json`, which then disagrees with the page.
+   - **In this conversation:** call `Artifact` with the same `file_path`, `root` and `files`. Omit `icon` and `capabilities` (both carry forward), and the URL stays the same.
+   - **In a later conversation:** first `Artifact` `read` the URL from `artifact-url`, then publish the same files with `url` set to it. Publishing without `url` creates a second, separate page.
 
 Rules:
 
@@ -240,6 +243,8 @@ Rules:
 |---|---|
 | `triage.sh build` → `"status":"error"` with `errors` | Fix `items.json` as each error says, then build again. |
 | `triage.sh` → `jq is required` / `jq 1.6 or newer is required` | Install or upgrade jq (`brew install jq`). |
+| `build` → `the page URL file holds no http(s) URL` | `artifact-url` is damaged. Write the page's URL on its one line, then build again. |
+| The `Artifact` tool refuses `root` or `files` | Publish the page alone, and tell the operator its items weren't published as data this time. The local `published/items.json` is still current. |
 | `template must have exactly one line …` | The installed `page.html` is damaged. Restart Crow, or re-run the scaffold, to reinstall the skill. |
 | The `Artifact` tool is missing | Use the chat fallback in **Requirements**. |
 | A publish without `url` created a second page | Tell the operator which URL is current. Decisions live with the page they were made on, so read back from that one. |
