@@ -959,6 +959,9 @@ for f in "$myfu_left" "$myfu_right"; do
         'bash .claude/skills/my-follow-ups/intake.sh build --followups' \
         "bash .claude/skills/my-follow-ups/intake.sh readback --me '<canonical_name>' --org '<org_name>' --config" \
         '--seen .claude/my-follow-ups/run/raw/seen' \
+        '**Who decided.** Each `to_act` entry'"'"'s `by` is the claude.ai user id of whoever last changed the card.' \
+        'Dropped by <decider> on <canonical_name>'"'"'s follow-up page' \
+        'If it exits 2 because `published/items.json` isn'"'"'t there' \
         '**Collection `seen`, one doc per card you acted on, doc id = the FollowUp'"'"'s id:**' \
         '{"op": "set", "collection": "seen", "doc_id": "<id>", "data": {"at": "<at>"}, "if_version": <seen_version>}' \
         '`root`: `{devRoot}/.claude/my-follow-ups/published`, and `files`: one entry, `items.json`' \
@@ -1000,6 +1003,7 @@ for f in skills/my-follow-ups/intake.sh Resources/my-follow-ups-intake.sh.templa
         'elif $r != "" then (if redecided or reopened then "claude" else "done" end)' \
         'step: "identity"' \
         'org is required: the Corveil org this page belongs to' \
+        'STATE_FILES="config.json artifact-url recs.json published/items.json"' \
         '--slurpfile docs "$tmp"'
 done
 require settings.json 'Bash(bash .claude/skills/my-follow-ups/intake.sh *)'

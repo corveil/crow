@@ -307,6 +307,7 @@ check "counts" '{"items":5,"file":1,"triage":1,"commitment":1,"drop":1,"undecide
 check "to_act: commitments and drops first, then file, then triage" \
   "$ME_B $ME_WAIT $OTHER $ME_A" "$(jq -r '[.to_act[].id] | join(" ")' <<<"$out")"
 check "a changed choice is a re-decision" "true" "$(jq -r ".to_act[] | select(.id == \"$ME_A\") | .redecided" <<<"$out")"
+check "each card says who decided it" "u2" "$(jq -r ".to_act[] | select(.id == \"$ME_B\") | .by" <<<"$out")"
 check "a Pending result stays on the list" "true" "$(jq -r ".to_act[] | select(.id == \"$ME_WAIT\") | .pending" <<<"$out")"
 check "a UUID orphan is acted on, flagged" "true" "$(jq -r ".to_act[] | select(.id == \"$OTHER\") | .orphan" <<<"$out")"
 check "waiting on you" "$ME_PAGE2" "$(jq -r '.waiting_on_you | join(" ")' <<<"$out")"
@@ -421,10 +422,26 @@ SS="$TMP/state/my-follow-ups"
 out=$(intake state pull --page-dir "$TMP/fresh" --state-dir "$SS")
 check "pull with nothing saved copies nothing" "0" "$(jq '.files | length' <<<"$out")"
 out=$(intake state push --page-dir "$PD" --state-dir "$SS")
-check "push saves the config, the URL and the recs" '["config.json","artifact-url","recs.json"]' "$(jq -c .files <<<"$out")"
-check "and nothing else" "artifact-url config.json recs.json" "$(cd "$SS" && echo *)"
+check "push saves the config, the URL, the recs and the published cards" \
+  '["config.json","artifact-url","recs.json","published/items.json"]' "$(jq -c .files <<<"$out")"
+check "and nothing else" "artifact-url config.json published recs.json | items.json" "$(cd "$SS" && echo *) | $(cd "$SS/published" && echo *)"
 out=$(intake state pull --page-dir "$TMP/other" --state-dir "$SS")
 check "pull restores them on another machine" "https://claude.ai/artifact/Ex4mple" "$(cat "$TMP/other/artifact-url")"
+check "with the cards as last published" "same" "$(cmp -s "$I" "$TMP/other/published/items.json" && echo same)"
+# A machine claiming the shared job for the first time has never built the
+# page: the check reads back against the pulled cards, as the local one does.
+here=$(intake readback "${OWN[@]}" --items "$I" --decisions "$D" | jq -c '{counts, to_act: [.to_act[].id]}')
+contains "the local readback has work to compare" "$here" "\"to_act\":[\""
+out=$(intake readback --config "$TMP/other/config.json" "${ID[@]}" --items "$TMP/other/published/items.json" --decisions "$D"); rc=$?
+check "so its readback acts on the same decisions" "0 $here" "$rc $(jq -c '{counts, to_act: [.to_act[].id]}' <<<"$out")"
+mkdir -p "$TMP/wrong/published"
+printf '%s' '{"contract":"decision-page/1","surface":"crow-triage","items":[]}' > "$TMP/wrong/published/items.json"
+out=$(intake state push --page-dir "$TMP/wrong" --state-dir "$TMP/wrong-state"); rc=$?
+check "another page's items are refused" "1" "$rc"
+contains "and named" "$(jq -r '.errors | join(" ")' <<<"$out")" "published/items.json is not this page's items"
+mkdir -p "$TMP/linked"; ln -s "$PD/published" "$TMP/linked/published"
+out=$(intake state push --page-dir "$TMP/linked" --state-dir "$TMP/linked-state"); rc=$?
+check "a symlinked published folder is refused" "1" "$rc"
 ln -s "$PD/config.json" "$TMP/other/recs.json.link"; rm -f "$TMP/other/recs.json"; mv "$TMP/other/recs.json.link" "$TMP/other/recs.json"
 out=$(intake state push --page-dir "$TMP/other" --state-dir "$SS"); rc=$?
 check "a symlink is refused" "1" "$rc"

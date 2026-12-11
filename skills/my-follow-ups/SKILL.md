@@ -191,7 +191,7 @@ Run every command from `{devRoot}`. The helper is `bash .claude/skills/my-follow
 | `.claude/my-follow-ups/recs.json` | Your recommendations, `{lede, recs: {<id>: {choice, why}}}`. Kept between runs. |
 | `.claude/my-follow-ups/artifact-url` | The page's URL, one line. |
 | `.claude/my-follow-ups/page.html` | The built page. Publish this exact file; never edit it by hand. |
-| `.claude/my-follow-ups/published/items.json` | The cards as data, written by `build`, published next to the page. |
+| `.claude/my-follow-ups/published/items.json` | The cards as data, written by `build`, published next to the page. A shared job's state carries it. |
 | `.claude/my-follow-ups/run/` | This run's reads: `followups.json`, `raw/decisions/`, `raw/seen/`, `readback.json`. Rebuilt every run. |
 
 ### 7.1 Set up
@@ -279,7 +279,7 @@ The same URL updates its record in place. Step 7.2 reads the decisions into that
 
 After the first publish, give me the link and these facts:
 
-- It's private to me. I can share it from its **Share** menu, but they're my follow-ups: a teammate with Contributor access can also decide them.
+- It's private to me. I can share it from its **Share** menu, but they're my follow-ups: a teammate with Contributor access can also decide them, and Corveil's history then names that teammate as the one who decided.
 - Each card has **File**, **Triage**, **Commitment** and **Drop**, and a note. A dot marks your suggestion. Picks save as I go.
 - You act on the next check: the daily job (step 7.10), or `/my-follow-ups page check`. Each card then shows what you did, under **Claude did**.
 - File asks before quoting a meeting into a public repo, and Triage shows me each draft before filing. So a check may wait for me in its Manager.
@@ -294,7 +294,9 @@ Read the decisions (step 7.2), then join them to the cards on the page:
 bash .claude/skills/my-follow-ups/intake.sh readback --me '<canonical_name>' --org '<org_name>' --config .claude/my-follow-ups/config.json --items .claude/my-follow-ups/published/items.json --decisions .claude/my-follow-ups/run/raw/decisions --seen .claude/my-follow-ups/run/raw/seen
 ```
 
-`--me` and `--org` are step 1's, as for `collect`. If `readback` exits 1 at step `identity` or `config`, stop before acting on anything, and say whose page it is. Save the output as `run/readback.json`. Its `to_act` list is the work, already in order: commitments and drops, notes with no pick, File, then Triage, each in page order. A card is on it when it has a pick or a note and no final result. A card whose final result was written for a different pick than it holds now is back on it (`redecided`), and so is one whose result starts with `Pending:`. So is a card I changed after you wrote its result (`reopened`): a new note, or the same pick made again. With every result you write the card's `seen` doc, `{at}`: the card's `at` when you acted on it (step 7.8.4). The page writes a new `at` on every change, so a card whose `at` is no longer its seen `at` has something you haven't seen. A decision on a follow-up no longer on the page is on it too, marked `orphan: true`, but only when its id is a FollowUp UUID. Report `invalid` rows and never act on them.
+`--me` and `--org` are step 1's, as for `collect`. If `readback` exits 1 at step `identity` or `config`, stop before acting on anything, and say whose page it is. If it exits 2 because `published/items.json` isn't there (this machine never built the page, and no saved job state had it), refresh first (step 7.9.1), which builds it, then read back again and act. Save the output as `run/readback.json`. Its `to_act` list is the work, already in order: commitments and drops, notes with no pick, File, then Triage, each in page order. A card is on it when it has a pick or a note and no final result. A card whose final result was written for a different pick than it holds now is back on it (`redecided`), and so is one whose result starts with `Pending:`. So is a card I changed after you wrote its result (`reopened`): a new note, or the same pick made again. With every result you write the card's `seen` doc, `{at}`: the card's `at` when you acted on it (step 7.8.4). The page writes a new `at` on every change, so a card whose `at` is no longer its seen `at` has something you haven't seen. A decision on a follow-up no longer on the page is on it too, marked `orphan: true`, but only when its id is a FollowUp UUID. Report `invalid` rows and never act on them.
+
+**Who decided.** Each `to_act` entry's `by` is the claude.ai user id of whoever last changed the card. Look up `readback`'s `people` with `ArtifactData` `profiles` before you act. `<decider>` below is that person's name, or `a page viewer` when `by` is empty or the profile can't be read. Never assume it's me: a teammate I shared the page with can decide cards too.
 
 ### 7.8 Check: act
 
@@ -311,11 +313,13 @@ Work through `to_act` in order. Read each card's note before you act on its pick
 
    | Pick | Do | Result |
    |---|---|---|
-   | **Commitment** | Check it off: `ontology_update_entity` with `{"entity_id": "<id>", "properties": {"status": "done"}, "reason": "Marked a commitment on the follow-up page by <canonical_name>: <the note, or: not a ticket>"}` | `Commitment: checked it off.` |
-   | **Drop** | The same write, with the reason `Dropped on the follow-up page by <canonical_name>: <the note, or: not needed>` | `Drop: checked it off.` |
+   | **Commitment** | Check it off: `ontology_update_entity` with `{"entity_id": "<id>", "properties": {"status": "done"}, "reason": "Marked a commitment by <decider> on <canonical_name>'s follow-up page: <the note, or: not a ticket>"}` | `Commitment: checked it off.` |
+   | **Drop** | The same write, with the reason `Dropped by <decider> on <canonical_name>'s follow-up page: <the note, or: not needed>` | `Drop: checked it off.` |
    | A note, no pick | Answer or act on the note within its card, and change nothing in Corveil. A note that asks for an action ("file it in acme/api") gets the answer that its pick does that. A `reopened` card's note is a new question: answer the note as it reads now. | `Note: <your answer>` |
    | **File** | Step 4 for this item, into `repo`. With no `repo` in `config.json`, it's a card that asks (**Ask last**): ask me once, save my answer as `repo`, and file every File card of the run there. Step 4.1 also reuses the card's `ticket` from an earlier check. If the note names another repo, ask me before filing there. | `File: filed <owner/repo#N> and checked it off.`, with `ticket` = the issue URL |
    | **Triage** | Step 5 for this item. At most 5 a check, as in step 3: give the rest `Pending: waiting for the next check (5 triage items a run).` If the card already has a `ticket` from an earlier check, don't diagnose again: check it off with that link (step 5.2's write). | See below |
+
+   File and Triage check off with step 4's and step 5's writes. In their reasons, write `<decider> on <canonical_name>'s follow-up page` where they say `<canonical_name>`, so Corveil's history names who decided.
 
    Triage results, by `/crow-diagnose`'s outcome:
    - A ticket, filed and checked off: `Triage: filed <owner/repo#N> and checked it off.`, with `ticket` = the report's `Link:`.
@@ -342,7 +346,7 @@ Work through `to_act` in order. Read each card's note before you act on its pick
 ### 7.9 Check: refresh and report
 
 1. **Refresh.** Read the decisions again (step 7.2), then collect, recommend and publish (steps 7.3 to 7.5), so the page drops the follow-ups that are done and outside the window, and adds the day's new ones. Results already on the page's cards show as soon as they're written; they don't wait for the republish.
-2. **Report** a table: card title, pick, result (with the ticket as `owner/repo#N`). Then the counts from `readback`, the `invalid` rows, and the questions still waiting for me.
+2. **Report** a table: card title, pick, who picked it (`<decider>`), result (with the ticket as `owner/repo#N`). Then the counts from `readback`, the `invalid` rows, and the questions still waiting for me.
 3. **A shared job's run:** save the state as the last step of every run, and before the first question:
 
    ```bash
@@ -360,7 +364,7 @@ crow job add --name "Follow-up page" --new-manager --workspace {workspace} --dai
 
 - **The workspace** should be a GitHub workspace whose repos cover the work, because Triage's `/crow-diagnose` shortlists repos from it.
 - **Each run opens a Manager and leaves it open.** That's where File's public-repo question and Triage's drafts wait for me. Close it once it's done. To use a Manager that's already open instead, pass `--manager <manager-session-id>`: the job types the check in once that Manager is idle.
-- **Keep it a local job.** The page is mine, and the check reads Corveil as whoever that machine's `corveil` CLI is signed in as. It stops when that isn't `config.json`'s `me` (step 7.1). A shared job (`--shared`) fits only when every machine that can claim it signs in as me; its runs then carry the page through `$CROW_JOB_STATE_DIR` (steps 7.1 and 7.9).
+- **Keep it a local job.** The page is mine, and the check reads Corveil as whoever that machine's `corveil` CLI is signed in as. It stops when that isn't `config.json`'s `me` (step 7.1). A shared job (`--shared`) fits only when every machine that can claim it signs in as me; its runs then carry the page through `$CROW_JOB_STATE_DIR` (steps 7.1 and 7.9), including the cards as last published, so a machine that claims it for the first time reads back the same decisions.
 - `crow job get --id <job-id>` lists each run.
 
 ### The decision contract

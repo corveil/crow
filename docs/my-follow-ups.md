@@ -144,7 +144,7 @@ crow job add --name "Follow-up page" --new-manager --workspace <workspace> --dai
   --prompt "/my-follow-ups page check"
 ```
 
-The Manager stays open after the run. That's where the repo and public-repo questions and Triage's drafts wait for you. Pick a workspace whose repos cover the work, since Triage shortlists repos from it. Keep the job local (not `--shared`): the page is yours, and the check reads Corveil as whoever that machine's `corveil` CLI is signed in as. A run signed in as someone else stops instead of publishing their follow-ups to your page: `intake.sh collect` compares who `corveil` is signed in as with the page's owner before it reads anything.
+The Manager stays open after the run. That's where the repo and public-repo questions and Triage's drafts wait for you. Pick a workspace whose repos cover the work, since Triage shortlists repos from it. Keep the job local (not `--shared`): the page is yours, and the check reads Corveil as whoever that machine's `corveil` CLI is signed in as. A run signed in as someone else stops instead of publishing their follow-ups to your page: `intake.sh collect` and `readback` compare who `corveil` is signed in as with the page's owner before they read or list anything. A shared job (`--shared`) fits only when every machine that can claim it signs in as you. Its runs carry the page's config, URL, recommendations and published cards in the job's state, so a machine claiming it for the first time reads back the same picks.
 
 **Where it lives.** `{devRoot}/.claude/my-follow-ups/` holds the page's config (`me`, `org`, `repo`, `days`, `title`), Claude's recommendations, the page's URL, the built page, and `published/items.json`. The page keeps Crow's [decision-page contract](decision-pages.md): its cards are published as data next to it, and each pick is a doc in its `decisions` collection, keyed by the FollowUp's id. Each publish registers the page with `crow page register --surface my-follow-ups`, so [`/crow-control-room`](decision-pages.md#the-page-registry) lists it with how many cards still wait on you. The helper `intake.sh` (pre-approved by Crow) reads Corveil with `--no-capture`, builds the page, and joins the picks to the cards. Meeting text only ever passes through `jq` into the page's data, and the page shows it as plain text.
 
@@ -157,7 +157,7 @@ corveil history <followup-id> --no-capture |
   jq '[.items[] | select(.source == "decision")][0].decision | {action, reason, actor, diff, created_at}'
 ```
 
-The newest `decision` item is the check-off. `reason` says why and who (`Filed as owner/repo#N by <name>`), `diff` shows `status` going from `open` to `done` and `ticket_url` being added, and `actor.via` is `ontology_update_entity`.
+The newest `decision` item is the check-off. `reason` says why and who (`Filed as owner/repo#N by <name>`; from the follow-up page, the person who made the pick, such as `Dropped by <name> on <your name>'s follow-up page: …`), `diff` shows `status` going from `open` to `done` and `ticket_url` being added, and `actor.via` is `ontology_update_entity`.
 
 `actor` itself names the MCP OAuth client (`mcp:corveil_…`), not you (corveil/corveil#5272). That's why the skill puts your name in `reason`.
 

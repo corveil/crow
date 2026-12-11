@@ -17,8 +17,8 @@
 #                 join the `decisions` docs to the published items (items.json),
 #                 after the same owner check as collect: Claude acts on what it lists
 #   state    pull|push --page-dir DIR --state-dir DIR
-#                 a shared Crow job's run: copy config.json, artifact-url and recs.json
-#                 from or to $CROW_JOB_STATE_DIR
+#                 a shared Crow job's run: copy config.json, artifact-url, recs.json and
+#                 published/items.json from or to $CROW_JOB_STATE_DIR
 #
 # Each subcommand prints one JSON object. Exit 0 on success, 1 when the input
 # fails validation (or Corveil has no FollowUps), 2 on a usage or environment
@@ -667,7 +667,7 @@ def ORDER: {commitment: 0, drop: 1, "": 2, file: 3, triage: 4};
     | . as $d | row($by_id[$d.id]) | {id: $d.id, title: null, group: null, recommend: null, orphan: true} + . ] as $orphans
 | ([ $rows[], $orphans[] ] | to_entries | map(select(.value.state == "claude"))
    | sort_by([ORDER[.value.status // ""], .key]) | map(.value
-       | {id, title, status, note, at, ticket, result, version, seen, seen_version, pending, redecided, reopened, orphan})) as $to_act
+       | {id, title, status, note, by, at, ticket, result, version, seen, seen_version, pending, redecided, reopened, orphan})) as $to_act
 | {
     status: "ok",
     title: $env.title,
@@ -728,9 +728,11 @@ cmd_readback() {
 # A shared Crow job's run (#1709) gets $CROW_JOB_STATE_DIR. Crow restores it
 # before the run's first prompt and saves it once the run ends. These files
 # carry the page from run to run, on whichever machine claims it: whose page
-# it is and where File files (config.json), the page's URL (artifact-url), and
-# Claude's recommendations (recs.json). Everything else is rebuilt each run.
-STATE_FILES="config.json artifact-url recs.json"
+# it is and where File files (config.json), the page's URL (artifact-url),
+# Claude's recommendations (recs.json), and the cards as last published
+# (published/items.json), which a check reads the decisions back against
+# before it builds anything. Everything else is rebuilt each run.
+STATE_FILES="config.json artifact-url recs.json published/items.json"
 
 cmd_state() {
   local action="$1"
@@ -746,10 +748,15 @@ cmd_state() {
   if [[ "$action" == pull ]]; then from="$STATE_DIR"; to="$PAGE_DIR"; fi
   local errors=() files=() f
   for f in $STATE_FILES; do
+    if [[ "$f" == */* && -L "$from/${f%/*}" ]]; then errors+=("${f%/*} is a symlink: the job state keeps plain files only"); continue; fi
     [[ -e "$from/$f" || -L "$from/$f" ]] || continue
     if [[ -L "$from/$f" ]]; then errors+=("$f is a symlink: the job state keeps plain files only"); continue; fi
     if [[ ! -f "$from/$f" ]]; then errors+=("$f is not a file"); continue; fi
     if [[ "$f" == *.json ]] && ! jq empty "$from/$f" 2>/dev/null; then errors+=("$f is not valid JSON"); continue; fi
+    if [[ "$f" == published/items.json ]] \
+       && ! jq -e '.contract == "decision-page/1" and .surface == "my-follow-ups" and (.items | type) == "array"' "$from/$f" >/dev/null 2>&1; then
+      errors+=("$f is not this page's items (decision-page/1, surface my-follow-ups)"); continue
+    fi
     files+=("$f")
   done
   if [[ ${#errors[@]} -gt 0 ]]; then
@@ -765,6 +772,7 @@ cmd_state() {
   if [[ "$action" == pull ]]; then
     mkdir -p "$to" || die "state" "cannot create $to"
     for f in "${files[@]}"; do
+      mkdir -p "$(dirname "$to/$f")" || die "state" "cannot create $(dirname "$to/$f")"
       cp -f "$from/$f" "$to/$f" || die "state" "cannot write $to/$f"
     done
   else
@@ -772,7 +780,9 @@ cmd_state() {
     mkdir -p "$(dirname "$to")" || die "state" "cannot create $(dirname "$to")"
     tmp=$(mktemp -d "$(dirname "$to")/.intake-state.XXXXXX") || die "state" "cannot create a folder beside $to"
     for f in "${files[@]}"; do
-      cp "$from/$f" "$tmp/$f" || { rm -rf "$tmp"; die "state" "cannot copy $f"; }
+      if ! { mkdir -p "$(dirname "$tmp/$f")" && cp "$from/$f" "$tmp/$f"; }; then
+        rm -rf "$tmp"; die "state" "cannot copy $f"
+      fi
     done
     { rm -rf "$to" && mv "$tmp" "$to"; } || { rm -rf "$tmp"; die "state" "cannot replace $to"; }
   fi
