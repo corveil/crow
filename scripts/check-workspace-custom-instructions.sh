@@ -567,6 +567,7 @@ for f in skills/crow-release-review/SKILL.md Resources/crow-release-review-SKILL
         'Collection `seen`, doc id = item id: `{at}`' \
         '**With every final `result`, write the item'"'"'s `seen` doc in the same batch:**' \
         '**Shipped changes stay until they are verified.**' \
+        '**A failed step after the release is the release'"'"'s worst outcome, so it never leaves the page quietly.**' \
         'wrote `decisions/{item}` as `{value, at}` and kept each note in a collection `notes` as `{text, at}`' \
         '`{contract: "decision-page/1", surface: "crow-release-review", title, run_id, run_at, page_url, items}`' \
         '**Pass `root` and `files` on every publish.**' \

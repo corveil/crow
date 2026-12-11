@@ -26,7 +26,7 @@ Packages the release a Manager prepared and shipped by hand on 25 Oct 2026: thre
 3. **Read back** the operator's notes, decisions and runbook ticks.
 4. **Run the release** with them: baselines before each tag, and each tag only on their explicit go.
 5. **Verify** after each release goes live: run the agent-runnable steps and record pass or fail with evidence on the page.
-6. **Check daily** (#1710). The page is a **dossier**: one folder and one URL per slug, across days and releases. Each check compares each repo's `main` with what the page last studied. Nothing moved: the page's "as of" line moves on. Something moved: only the new commits are studied, what shipped stays apart until its checks have run and is then retired, and the same URL is republished. The operator can look every day and decide whether to release today.
+6. **Check daily** (#1710). The page is a **dossier**: one folder and one URL per slug, across days and releases. Each check compares each repo's `main` with what the page last studied. Nothing moved: the page's "as of" line moves on, and whatever waits on Claude is answered. Something moved: only the new commits are studied, what shipped stays apart until its checks have run and is then retired, and the same URL is republished. The operator can look every day and decide whether to release today.
 
 **In scope:** the study, the page, its storage contract, the read-back, the verify loop and the daily check. **Out of scope:** tagging or deploying on your own. You run a tag command only when the operator says go for that tag, because every tag is a prod deploy. Fixing what the study finds is out of scope too: blockers and findings become tickets through `/crow-create-ticket`.
 
@@ -149,6 +149,7 @@ Add `--since REV` when the last release isn't the newest `v*` tag reachable from
 | `target`, `head`, `head_short` | What this release would ship. Tag this exact commit. |
 | `prs` | Every PR merged in between, oldest first. A PR counts when its merge commit is on the first-parent history of `since..head`. |
 | `studied` | With `--studied SHA` (the daily check): that commit, and each PR and direct commit carries `studied: true` when the page already studied it. |
+| `shipped_unstudied` | With `--studied`: the first-parent commits from the studied commit to `since`, which a release shipped without the page studying them. `null` without `--studied`. |
 | `direct_commits` | First-parent commits whose PR wasn't matched. `pr_hint` is a `(#N)` in the subject; `via_pr` is the merged PR GitHub says the commit belongs to. `covered: true` means that PR is already in `prs`: a rebase-merged PR's earlier commits land here, because only its last commit is its merge commit. Study every commit that isn't `covered`. |
 | `open_prs` | Every open PR, with its review decision, mergeability and labels. |
 | `counts.to_study` | `prs` plus the direct commits that aren't `covered`. |
@@ -326,7 +327,8 @@ When the operator says they're done, asks where things stand, or before any tag:
 | `for_people` | Steps not run yet that need a person (`human`, `agent+staff`). |
 | `baselines_needed` | Steps with a `baseline` and nothing recorded yet. |
 | `time_gated` | Steps not run yet that have a `when`. |
-| `verified` | Shipped changes still on the page (`shipped_in`) whose every step that isn't optional has a result: `R retire` them (**Phase 8**). Their steps, until then, are in `to_run`, `for_people` and `time_gated` with their `shipped_in`. |
+| `verified` | Shipped changes still on the page (`shipped_in`) whose every step that isn't optional has a result, and none failed: `R retire` them (**Phase 8**). Their steps, until then, are in `to_run`, `for_people` and `time_gated` with their `shipped_in`. |
+| `failed_after_release` | Shipped changes with a failed step: `{id, repo, shipped_in, failed, ticket}`. Never retire one on your own (**Phase 8**). |
 | `decisions` | Item ids per value: `ship`, `question`, `hold`, `undecided`. |
 | `notes` | Every change still to ship that has a note: `{id, repo, title, decision, text, at, ticket, result}`. |
 | `runbook` | `done`, `total`, `next` (the first step not done) and every step's state, with the same `owner`, `agent_may_write` and `write` as a check. |
@@ -378,13 +380,15 @@ One repo at a time, in the runbook's order:
 
 A second coding agent can run the same steps from the **Copy agent brief** box on the Test ledger tab. It follows the same write rules.
 
-**Shipped changes stay until they are verified.** When the next check sees the release (**Phase 9**), `advance` marks each shipped change that has test steps `shipped_in` (the release) and keeps it on its tab under **Shipped, still being verified**, so its time-gated steps and the steps for people can still run and be ticked. It drops out of `to_act`, the decision counts and `published/items.json`. Once each of its steps that isn't optional has a result, `readback` lists it in `verified`: retire it, then build and republish.
+**Shipped changes stay until they are verified.** When the next check sees the release (**Phase 9**), `advance` marks each shipped change that has test steps `shipped_in` (the release) and keeps it on its tab under **Shipped, still being verified**, so its time-gated steps and the steps for people can still run and be ticked. It drops out of `to_act`, the decision counts and `published/items.json`. Once each of its steps that isn't optional has a result and none failed, `readback` lists it in `verified`: retire it, then build and republish.
 
 ```bash
 R retire --items D/items.json --id api-51
 ```
 
-A shipped change with no test steps retires at once. One still being verified when its repo releases again retires with that release: its results stay in the db, but off the page.
+**A failed step after the release is the release's worst outcome, so it never leaves the page quietly.** `readback` lists the change in `failed_after_release`, not in `verified`. Tell the operator, with the evidence, and offer a ticket for the regression (`/crow-create-ticket`; its URL goes in the decision's `ticket`). Retire it only when the operator says to, or once a re-run passes and it is in `verified`.
+
+A shipped change with no test steps retires at once. One still on the page when its repo releases again is in the check's `overdue` (**Phase 9**): the check can't see its results, so it retires nothing there.
 
 ## Phase 9: The daily check (`{slug} check`)
 
@@ -411,19 +415,21 @@ One dossier, one URL, every day. Run it by hand, or on a schedule (**Scheduling 
    | `to_study` | The new PRs and direct commits, and their `count`: only these get studied. A PR is new when no item has it and the page hadn't studied it. |
    | `shipped` | Items whose PR left the range when their repo released. |
    | `verify` | The shipped items with test steps. `advance` keeps them, marked `shipped_in`, until they are verified (**Phase 8**). |
-   | `retire` | The ids `advance` retires: shipped items with no test steps, and items still being verified from the repo's release before. |
+   | `retire` | The ids `advance` retires: shipped items with no test steps. |
+   | `overdue` | Changes still being verified from the repo's release before: `{id, shipped_in}`. `advance` leaves them. Read back, retire the ones in `verified`, and ask the operator about the rest, those in `failed_after_release` first. |
+   | `shipped_unstudied` | Commits a release shipped that the dossier never studied: `{repo, sha, subject, pr_hint}`. They merged after the last check, and the tag was cut on or after them before this one, so they are in neither range. Name them to the operator: they went out with no write-up and no post-release steps. |
    | `gone` | Items whose PR left the range without a release (a force-push), or whose open PR closed unmerged. `advance` leaves them: decide with the operator. |
    | `unknown` | Items on a released tab whose shipping the range can't show: no PR and no `sha`, or an open PR that closed or merged before the release. Check each (for a PR: `gh pr view {N} -R {owner/name} --json state,mergedAt`), and `R retire` the ones that shipped. |
    | `check_note` | One line on what moved: the page's "as of" line. |
 
-4. **`unchanged`:** stamp, build, republish, stop.
+4. **`unchanged`:** stamp, build, republish, then answer what is waiting.
 
    ```bash
    R advance --items D/items.json --scope D/scope/{a}.json --scope D/scope/{b}.json
    R build --items D/items.json --out D/page.html --url-file D/artifact-url
    ```
 
-   Publish to the same URL (**Republishing**), push the state, and say the `check_note` in one line. Don't read back or study anything.
+   Publish to the same URL (**Republishing**), push the state, and say the `check_note` in one line. Then read back (**Phase 6**) and act on `to_act`, so a Question, Hold or note left on a quiet day is answered that day, and report `verified` and `failed_after_release` (**Phase 8**). Study nothing. The page itself changes only its "as of" line.
 5. **`moved`:** study only what's new.
    1. Study `to_study` (**Phase 3**), in groups as usual. Every new PR gets an item, even a one-line docs change (`risk_level` low, no test steps). A direct commit's item carries its `sha`.
    2. Read back (**Phase 6**), so you know what the operator decided on the current items.
@@ -442,7 +448,7 @@ One dossier, one URL, every day. Run it by hand, or on a schedule (**Scheduling 
 
       Then add the next release's steps without ids (`R ids` numbers them after `runbook_seq`), reset that repo's `progress` to `waiting`, and confirm `to` with the operator: `advance` guessed the next patch version and set `to_guessed`, so the page shows it as a guess. Once confirmed, set `to` and delete `to_guessed`. When new information flips the risk of a change the operator already decided, point it out.
    5. Act on `to_act` (**Phase 6**). Then `R ids --items D/items.json`, build, publish to the same URL, and push the state.
-   6. Report the `check_note`, the new changes with their risk, what shipped and is still being verified, what was retired, and anything in `gone` or `unknown`.
+   6. Report the `check_note`, the new changes with their risk, what shipped and is still being verified, what was retired, and anything in `gone`, `unknown`, `overdue` or `shipped_unstudied`.
 
 `advance` is the only writer of `checked_at`, `check_note` and `studied_at`, and, after the first build copies them from scope, of each repo's `head` and `since_sha`. `advance` and `retire` are the only writers of `retired`. Never set them by hand: a wrong `head` makes the next check skip commits or study them twice.
 
@@ -585,6 +591,9 @@ A shared job's run (#1709) has `$CROW_JOB_STATE_DIR` set. Crow restores that dir
 | `check` → `runbook id … was retired` | A step reuses a retired id: remove that id and run `R ids`, which numbers it after `runbook_seq`. |
 | `check` warns `which names no repo tab, and no PR url` | Give the item its PR `url`, or a `label` that is a repos[].id. Without either, the daily check can't match the item to its PR, so it can't tell when it merges or ships. |
 | `readback` lists `verified` | Those shipped changes are done: `R retire` them, build, and republish. |
+| `readback` lists `failed_after_release` | A check failed after the release. Tell the operator with the evidence, and offer a ticket. Retire the change only on their word, or once a re-run passes. |
+| `compare` lists `overdue` | Changes from the release before are still being verified. Read back: retire those in `verified`, and ask the operator about the rest. |
+| `compare` lists `shipped_unstudied` | The release shipped commits nobody studied. Name them to the operator; there is no item to verify them. |
 | A pinned repo shipped and the check didn't see it | Move its `since` to the commit that shipped (**Phase 8**), and run the check again. |
 | `state push` → `--state-dir must be` | Pass exactly `"$CROW_JOB_STATE_DIR/release-review/{slug}"`. `push` replaces that folder whole, so it refuses any other. |
 | `state pull` / `state push` exits 1 | Its `errors` say why: the saved state is unreadable, or this run already ended. Stop; never start a new page instead. |

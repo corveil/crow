@@ -538,7 +538,7 @@ __RELEASE_DATA__
     const shipped = SHIPPED.filter(i => i.repo === repo.id);
     if (shipped.length) {
       p.append(h("div", { class: "panel" }, h("h2", { text: "Shipped, still being verified" }),
-        h("p", { class: "lede", text: "These changes are live. Each stays here until every test step that is not optional has a result, so the checks after the release can still be ticked." })));
+        h("p", { class: "lede", text: "These changes are live. Each stays here until every test step that is not optional has a result and none failed, so the checks after the release can still be ticked. A failed check keeps the change here until you decide what happens." })));
       p.append(h("div", { class: "items" }, shipped.map(renderItem)));
     }
   }

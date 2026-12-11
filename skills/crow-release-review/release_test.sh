@@ -770,6 +770,21 @@ SH
   check "a malformed --repo exits 2" "2" "$rc"
   out=$(scope --repo acme/api --path "$TMP" --out "$TMP/scope/n.json"); rc=$?
   check "a path that is not a checkout exits 2" "2" "$rc"
+
+  # A PR merged after the last check, and a tag cut on it before this one:
+  # it shipped, and is in neither range. scope --studied lists it.
+  scope --repo acme/api --path "$G/clone" --studied "$c4" --out "$TMP/scope/u.json" >/dev/null
+  check "with nothing shipped past the studied head, none is listed" '[]' "$(jq -c .shipped_unstudied "$TMP/scope/u.json")"
+  c5=$(commit "Late fix (#53)")
+  git -C "$G/work" tag v2.4.0 "$c5"
+  git -C "$G/work" push -q origin main --tags
+  out=$(scope --repo acme/api --path "$G/clone" --studied "$c4" --out "$TMP/scope/u.json"); rc=$?
+  check "scope sees the release past the studied head" "0 v2.4.0" "$rc $(jq -r .since "$TMP/scope/u.json")"
+  check "and lists what it shipped unstudied" "[{\"sha\":\"$c5\",\"subject\":\"Late fix (#53)\",\"pr_hint\":53}]" "$(jq -c .shipped_unstudied "$TMP/scope/u.json")"
+  scope --repo acme/api --path "$G/clone" --since v2.3.0 --studied "$c4" --out "$TMP/scope/u.json" >/dev/null
+  check "a range that starts before the studied head lists none" '[]' "$(jq -c .shipped_unstudied "$TMP/scope/u.json")"
+  scope --repo acme/api --path "$G/clone" --out "$TMP/scope/u.json" >/dev/null
+  check "without --studied it is unknown" 'null' "$(jq -c .shipped_unstudied "$TMP/scope/u.json")"
 else
   echo "  skip: git not on PATH (scope)"
 fi
@@ -781,12 +796,12 @@ DD="$TMP/daily"
 mkdir -p "$DD"
 A40=$(printf 'a%.0s' {1..40}); B40=$(printf 'b%.0s' {1..40}); S1=$(printf '1%.0s' {1..40}); S2=$(printf '2%.0s' {1..40})
 jq --arg b "${B40:0:12}" '.repos[1].head = $b | .repos[1].repo = "acme/infra" | .studied_at = "2026-12-10T08:30:00Z"' "$ITEMS" > "$DD/items.json"
-# scope_json <repo> <head> <studied> <since> <since_sha> <prs> <open> [direct]
+# scope_json <repo> <head> <studied> <since> <since_sha> <prs> <open> [direct] [shipped_unstudied]
 scope_json() {
   jq -n --arg repo "$1" --arg head "$2" --arg studied "$3" --arg since "$4" --arg since_sha "$5" \
-        --argjson prs "$6" --argjson open "$7" --argjson direct "${8:-[]}" \
+        --argjson prs "$6" --argjson open "$7" --argjson direct "${8:-[]}" --argjson unstudied "${9:-[]}" \
     '{status: "ok", repo: $repo, head: $head, head_short: $head[0:12], since: $since, since_sha: $since_sha,
-      studied_ref: $studied[0:12], studied: $studied,
+      studied_ref: $studied[0:12], studied: $studied, shipped_unstudied: $unstudied,
       prs: [$prs[] | {pr: .[0], title: "PR \(.[0])", url: "https://github.com/\($repo)/pull/\(.[0])", sha: .[1], studied: .[2]}],
       open_prs: [$open[] | {pr: ., title: "open \(.)"}],
       direct_commits: $direct}'
@@ -915,6 +930,17 @@ check "once every step that is not optional has a result, it is verified" '[{"id
 rr retire --items "$DD/items.json" --id api-51 >/dev/null
 out=$(rr readback --items "$DD/items.json" --data "$DD/raw")
 check "retired then, its docs are the release's record" '{"orphans":[],"retired":{"checks":2,"decisions":1,"notes":0,"runbook":0,"seen":0}}' "$(jq -c '{orphans, retired}' <<<"$out")"
+# A failed check after the release is the worst outcome: never verified, and
+# listed apart so it is not retired off the page unseen.
+echo '{"status": "fail", "note": "Index missing.", "by": "agent", "at": "x"}' > "$DD/raw/checks/api-52-1.json"
+out=$(rr readback --items "$DD/items.json" --data "$DD/raw")
+check "a shipped change with a failed step is not verified" '[]' "$(jq -c .verified <<<"$out")"
+check "it is listed apart, with its failed steps" '[{"id":"api-52","repo":"api","shipped_in":"v2.4.0","failed":["api-52-1"],"ticket":null}]' \
+  "$(jq -c .failed_after_release <<<"$out")"
+check "and the failure stays in failed" '["api-52-1"]' "$(jq -c '[.failed[] | select(.item == "api-52") | .id]' <<<"$out")"
+echo '{"status": "pass", "note": "Re-run after the fix: index present.", "by": "agent", "at": "x"}' > "$DD/raw/checks/api-52-1.json"
+out=$(rr readback --items "$DD/items.json" --data "$DD/raw")
+check "a re-run that passes verifies it" '{"verified":["api-52"],"failed_after_release":[]}' "$(jq -c '{verified: [.verified[].id], failed_after_release}' <<<"$out")"
 
 echo "-- the day after the release"
 scope_json acme/api "$A3" "$A3" v2.4.0 "$S3" '[[53, "c53", true], [54, "c54", true]]' '[]' > "$DD/api.json"
@@ -924,10 +950,18 @@ check "a change still verifying is out of range but not gone" '{"status":"unchan
 NOW_DA=2026-12-12T08:30:00Z da >/dev/null
 check "and stays on the page" '["api-52","v2.4.0"]' "$(jq -c '.items[] | select(.id == "api-52") | [.id, .shipped_in]' "$DD/items.json")"
 A4=$(printf '9%.0s' {1..40}); S6=$(printf '6%.0s' {1..40})
-scope_json acme/api "$A4" "$A3" v2.5.0 "$S6" '[]' '[]' > "$DD/api.json"
+scope_json acme/api "$A4" "$A3" v2.5.0 "$S6" '[]' '[]' '[]' \
+  '[{"sha": "7777777777777777777777777777777777777777", "subject": "Late fix (#55)", "pr_hint": 55}]' > "$DD/api.json"
 out=$(dc)
-check "the repo's next release retires it" '{"shipped":["api-53","api-54"],"verify":["api-53"],"retire":["api-54","api-52"]}' \
-  "$(jq -c '{shipped, verify, retire}' <<<"$out")"
+check "a commit the release shipped unstudied is named" '[{"repo":"api","sha":"7777777777777777777777777777777777777777","subject":"Late fix (#55)","pr_hint":55}]' \
+  "$(jq -c .shipped_unstudied <<<"$out")"
+check "and the note says so" "API: v2.5.0 shipped (2 changes), 1 commit shipped that the dossier never studied." "$(jq -r .check_note <<<"$out")"
+check "the repo's next release lists it as overdue, and retires nothing it can't see" '{"shipped":["api-53","api-54"],"verify":["api-53"],"retire":["api-54"],"overdue":[{"id":"api-52","shipped_in":"v2.4.0"}]}' \
+  "$(jq -c '{shipped, verify, retire, overdue}' <<<"$out")"
+out=$(NOW_DA=2026-12-13T08:30:00Z da); rc=$?
+check "advance reports the overdue change and the unstudied commit" '0 [{"id":"api-52","shipped_in":"v2.4.0"}] 1' \
+  "$rc $(jq -c .overdue <<<"$out") $(jq -c '.shipped_unstudied | length' <<<"$out")"
+check "and leaves the overdue change on the page" '["api-52","v2.4.0"]' "$(jq -c '.items[] | select(.id == "api-52") | [.id, .shipped_in]' "$DD/items.json")"
 
 echo "-- a page from before the check: no since_sha, short heads"
 jq --arg b "${B40:0:12}" '.repos[1].head = $b | .repos[1].repo = "acme/infra"' "$ITEMS" > "$DD/legacy.json"

@@ -837,10 +837,16 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
     baselines_needed: [ $rows[] | select(in_repo) | select(.shipped_in == null and .baseline != null and .status == "" and .note == "") | {id, item, repo, step, baseline, needs} ],
     time_gated: [ $rows[] | select(in_repo) | select(.when != null and .status == "") | {id, item, repo, step, when, needs, shipped_in} ],
     # A shipped change stays on the page while its tests run. Once every step
-    # that is not optional has a result, it is verified: retire it.
+    # that is not optional has a result and none failed, it is verified:
+    # retire it. A failed step keeps it on the page, listed apart, until the
+    # operator decides: the worst outcome of a release must not retire quietly.
     verified: [ $irows[] | select(.shipped_in != null) | . as $i | select(in_repo)
-                | [ $rows[] | select(.item == $i.id and (.optional | not)) ] as $ns
-                | select(all($ns[]; .status != "")) | {id, repo, shipped_in} ],
+                | [ $rows[] | select(.item == $i.id) ] as $mine
+                | select(all($mine[]; .optional or .status != "") and all($mine[]; .status != "fail"))
+                | {id, repo, shipped_in} ],
+    failed_after_release: [ $irows[] | select(.shipped_in != null) | . as $i | select(in_repo)
+                | [ $rows[] | select(.item == $i.id and .status == "fail") | .id ] as $f
+                | select(($f | length) > 0) | {id, repo, shipped_in, failed: $f, ticket} ],
     decisions: {
       ship: [$cur[] | select(.decision == "ship") | .id],
       question: [$cur[] | select(.decision == "question") | .id],
@@ -1141,6 +1147,7 @@ def sha_in($fulls): lc as $p | any($fulls[]; startswith($p));
         left_open: [ $its[] | select(._home == $r and .not_merged == true and ._key != null)
                      | select($s.prs_set[._key] != true and $s.open_set[._key] != true) | .id ] }
     | . + { shipped: (if .released then .out else [] end),
+            unstudied: (if .released then ($s.shipped_unstudied // []) else [] end),
             from: (if .released then .since else $t.from end),
             to: (if .released then ((.since | next_version) // "next") else $t.to end),
             to_guessed: .released } ] as $repos
@@ -1153,13 +1160,16 @@ def sha_in($fulls): lc as $p | any($fulls[]; startswith($p));
 | ([ $repos[] | .from as $f | .shipped[] | {key: ., value: $f} ] | from_entries) as $ship_from
 | ([ $repos[] | select(.released) | .repo | lc ] | set_of) as $released_homes
 # A shipped change with tests to run stays on the page, marked shipped_in,
-# until readback lists it verified (then retire it) or its repo releases again.
+# until readback lists it verified and it is retired. One still there when its
+# repo releases again is overdue: listed, never retired here, because this
+# offline check cannot see a failed step.
 | def verify_steps: [ (.test_steps // [])[] | select(type == "object" and .optional != true) ] | length > 0;
   [ $its[] | select($shipped_set[.id] == true) | select(verify_steps) | .id ] as $verify
-| ([ $its[] | select($shipped_set[.id] == true) | select(verify_steps | not) | .id ]
-   + [ $all_its[] | select((.shipped_in // null) != null) | select($released_homes[._home // ""] == true) | .id ]) as $retire
+| [ $its[] | select($shipped_set[.id] == true) | select(verify_steps | not) | .id ] as $retire
+| [ $all_its[] | select((.shipped_in // null) != null) | select($released_homes[._home // ""] == true) | {id, shipped_in} ] as $overdue
 | def repo_line:
     ([ (if .released then "\(.since) shipped" + (if (.shipped | length) > 0 then " (\(plural(.shipped | length; "change")))" else "" end) else empty end),
+       (if (.unstudied | length) > 0 then plural(.unstudied | length; "commit") + " shipped that the dossier never studied" else empty end),
        (((.new_prs | length) + (.new_direct_commits | length)) as $n | if $n > 0 then plural($n; "new change") else empty end),
        (if (.merged | length) > 0 then plural(.merged | length; "open PR") + " merged" else empty end),
        (if .released and (.left_open | length) > 0
@@ -1176,6 +1186,8 @@ def sha_in($fulls): lc as $p | any($fulls[]; startswith($p));
     shipped: [ $repos[] | .shipped[] ],
     verify: $verify,
     retire: $retire,
+    overdue: $overdue,
+    shipped_unstudied: [ $repos[] | .id as $rid | .unstudied[] | {repo: $rid, sha, subject, pr_hint} ],
     gone: ([ $repos[] | select(.released | not) | .out[] ] + $closed),
     unknown: $unknown,
     check_note: (if ($moved | length) == 0
@@ -1286,7 +1298,8 @@ cmd_moved() { # cmd_moved compare|advance
   write_atomic "$ITEMS" < "$WORK/filled.json" || die "advance" "could not write $ITEMS"
   jq -c --arg out "$ITEMS" --argjson added "$added" --argjson assigned "$(jq -c '.assigned' <<<"$filled")" --argjson r "$report" '
     {status: "ok", change: $r.status, out: $out, checked_at: $r.now, check_note: $r.check_note,
-     added: $added, assigned: $assigned, shipped: $r.shipped, verifying: $r.verify, retired: $r.retire, gone: $r.gone, unknown: $r.unknown,
+     added: $added, assigned: $assigned, shipped: $r.shipped, verifying: $r.verify, retired: $r.retire, overdue: $r.overdue,
+     shipped_unstudied: $r.shipped_unstudied, gone: $r.gone, unknown: $r.unknown,
      repos: [$r.repos[] | {id, head_short, head_moved, released, pinned, from, to, to_guessed, merged}]}
     + .summary + {warnings: ($r.warnings + .warnings)}' <<<"$CHECK_RESULT"
 }
@@ -1512,6 +1525,18 @@ cmd_scope() {
     fi
   fi
   jq -Rn '[inputs | select(length > 0)]' "$WORK/studied.txt" > "$WORK/studied.json" || die "scope" "could not read the studied commits"
+  # A release can ship commits the page never studied: they merged after the
+  # studied head, and the tag was cut on or after them before this check.
+  # They are in neither range, so list them: on the release start's
+  # first-parent history, not reachable from the studied commit.
+  : > "$WORK/unstudied.txt"
+  if [[ -n "$studied_sha" ]]; then
+    git -C "$REPO_PATH" log --first-parent --format='%H%x09%s' "$studied_sha..$since_sha" > "$WORK/unstudied.txt" 2>/dev/null \
+      || die "scope" "git log failed for $STUDIED..$since"
+  fi
+  jq -Rn '[inputs | select(length > 0) | split("\t") | {sha: .[0], subject: (.[1:] | join("\t"))}
+           | . + {pr_hint: (.subject | (capture("\\(#(?<n>[0-9]+)\\)$") | .n | tonumber)? // null)}]' \
+    "$WORK/unstudied.txt" > "$WORK/unstudied.json" || die "scope" "could not read the commits the release shipped"
 
   since_epoch=$(git -C "$REPO_PATH" log -1 --format=%ct "$since_sha") || die "scope" "git log failed for $since"
   # A day early, so a timezone can't push a PR merged right after the tag out of the search.
@@ -1555,7 +1580,7 @@ cmd_scope() {
     --arg since "$since" --arg since_sha "$since_sha" --argjson since_epoch "$since_epoch" \
     --argjson limit "$MERGED_LIMIT" --argjson cap "$LOOKUP_CAP" --argjson failed "$failed" --argjson skipped "$skipped" \
     --slurpfile c "$WORK/commits.json" --slurpfile m "$WORK/merged.json" --slurpfile o "$WORK/open.json" \
-    --slurpfile l "$WORK/pulls.jsonl" --slurpfile st "$WORK/studied.json" \
+    --slurpfile l "$WORK/pulls.jsonl" --slurpfile st "$WORK/studied.json" --slurpfile un "$WORK/unstudied.json" \
     --arg studied_ref "$STUDIED" --arg studied "$studied_sha" --arg studied_warn "$studied_warn" '
     $c[0] as $commits | $m[0] as $merged | $o[0] as $open
     | ($st[0] | map({key: ., value: true}) | from_entries) as $sset
@@ -1578,6 +1603,7 @@ cmd_scope() {
         since: $since, since_sha: $since_sha, since_date: ($since_epoch | todate),
         studied_ref: (if $studied_ref == "" then null else $studied_ref end),
         studied: (if $studied == "" then null else $studied end),
+        shipped_unstudied: (if $studied == "" then null else $un[0] end),
         counts: {commits: ($commits | length), prs: ($pr_nums | length),
                  direct_commits: ([$rows[] | select(.pr == null)] | length),
                  to_study: (($pr_nums | length) + ([$rows[] | select(.pr == null and (.covered | not))] | length)),
