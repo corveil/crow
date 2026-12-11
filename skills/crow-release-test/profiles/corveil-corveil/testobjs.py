@@ -99,29 +99,52 @@ def now():
     return datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
+def _gone(st):
+    """A DELETE worked, or the object was already gone. Anything else (a timeout
+    is status 0, a 5xx, a 403) leaves the id tracked so cleanup can run again."""
+    return 200 <= st < 300 or st == 404
+
+
 def cleanup():
+    """Delete every tracked object. An id leaves the state file only once its
+    object is gone, so after a timeout or a 5xx `python3 testobjs.py cleanup
+    <state.json>` retries exactly what is left. Returns the ids still tracked."""
+    rules = []
     for gid in state.get('rules', []):
-        st, h, d = req('DELETE', f'/api/guardrails/{gid}'); print('delete rule', gid[:8], st)
+        st, h, d = req('DELETE', f'/api/guardrails/{gid}'); print('delete rule', gid, st)
+        if not _gone(st):
+            rules.append(gid)
+    state['rules'] = rules; save()
+    other = []
     for m, p in state.get('other', []):
         st, h, d = req(m, p); print('cleanup', m, p, st)
+        if not _gone(st):
+            other.append([m, p])
+    state['other'] = other; save()
     if state.get('key_id'):
         req('PATCH', f"/api/keys/{state['key_id']}", {'is_active': False})
-        st, h, d = req('DELETE', f"/api/keys/{state['key_id']}"); print('delete key', st)
-    state.update({'key_id': None, 'rules': [], 'other': []}); save()
+        st, h, d = req('DELETE', f"/api/keys/{state['key_id']}"); print('delete key', state['key_id'], st)
+        if _gone(st):
+            state['key_id'] = None
+        save()
+    pending = {k: state[k] for k in ('key_id', 'rules', 'other') if state.get(k)}
+    if pending:
+        print('NOT CLEANED UP (still in', STATE, '; run cleanup again):', json.dumps(pending))
     left()
+    return pending
 
 
 def left():
-    """Re-list and print anything still named TEST. Run after every cleanup and after every subagent."""
+    """Re-list and print anything still named TEST, with ids. Run after every cleanup and after every subagent."""
     st, h, b = req('GET', '/api/guardrails')
-    print('TEST rules left:', [g.get('name') for g in items(b, 'guardrails') if str(g.get('name', '')).startswith('TEST')])
+    print('TEST rules left:', [[g.get('id'), g.get('name')] for g in items(b, 'guardrails') if str(g.get('name', '')).startswith('TEST')])
     st, h, b = req('GET', '/api/keys')
-    print('TEST keys left:', [k.get('name') for k in items(b, 'keys') if str(k.get('name', '')).startswith('TEST') and k.get('is_active', True)])
+    print('TEST keys left:', [[k.get('id'), k.get('name')] for k in items(b, 'keys') if str(k.get('name', '')).startswith('TEST') and k.get('is_active', True)])
 
 
 if __name__ == '__main__':
     if len(sys.argv) >= 3 and sys.argv[1] == 'cleanup':
-        init(sys.argv[2]); cleanup()
+        init(sys.argv[2]); sys.exit(1 if cleanup() else 0)
     elif len(sys.argv) >= 2 and sys.argv[1] == 'left':
         left()
     else:

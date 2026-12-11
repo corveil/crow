@@ -1,6 +1,7 @@
 """Drive Corveil worker runs by hand, to test grants, dry runs, documents and write-backs deterministically.
 
-Trigger an action, then claim its run within ~0.2 s, before the worker fleet does. After that you
+Trigger an action, then claim the run that trigger created (found by diffing the action's run
+ids before and after) within ~0.2 s, before the worker fleet does. After that you
 hold the run token and act as the worker. Run tokens are secrets: they are saved to files under the
 state dir and never printed. The `corveil worker-run ...` CLI verbs need this run token; a normal
 API key gets 401.
@@ -8,7 +9,7 @@ API key gets 401.
     import sys; sys.path.insert(0, '.claude/skills/crow-release-test/profiles/corveil-corveil')
     import workers as W
     W.init(state_dir='<D>/state/workers', cli='<D>/cli/corveil-darwin-arm64', worker_id='release-test-1')
-    run = W.run_and_claim(action_id, worker_def_id)
+    run = W.run_and_claim(action_id, worker_def_id)   # claims only the run this trigger creates
     W.mcp(run['id'], 'corveil', 'ontology_search', {...})
     W.complete(run['id'], 'title', 'content')
 
@@ -73,26 +74,53 @@ def tok(run_id):
     return t
 
 
-def run_and_claim(action_id, def_id, kind='action', timeout=60):
+def _action_run_ids(action_id):
+    """The ids of this action's runs, newest first (GET /api/actions/{id}/runs, max 100)."""
+    st, _, b = req('GET', f'/api/actions/{action_id}/runs?limit=100')
+    if st != 200 or not isinstance(b, dict):
+        return None
+    return [r.get('id') for r in b.get('runs') or [] if r.get('id')]
+
+
+def run_and_claim(action_id, def_id, timeout=60):
+    """Trigger the action and claim the run that trigger created, and only that one.
+
+    POST /api/actions/{id}/run answers {"status": "accepted"} with no run id, and
+    the claimable list carries no action id. So the action's run ids are read
+    before the trigger, and the one new id after it is the run to claim. Any
+    other run of the same worker definition (a live action's, a teammate's) is
+    never touched. Returns None, claiming nothing, when the new run can't be
+    told apart (none, or more than one) or the fleet claimed it first."""
+    before = _action_run_ids(action_id)
+    if before is None:
+        print('could not list the action\'s runs; not triggering')
+        return None
     st, _, b = req('POST', f'/api/actions/{action_id}/run')
     print('run ->', st, redact(b)[:200])
     if st >= 300:
         return None
     t0 = time.time()
+    new = []
     while time.time() - t0 < timeout:
-        st, _, b = req('GET', f'/api/worker-runs?claimable=true&kind={kind}&limit=50')
-        rows = b.get('runs') if isinstance(b, dict) else b
-        for r in rows or []:
-            if r.get('worker_def_id') == def_id:
-                st2, _, c = req('POST', f"/api/worker-runs/{r['id']}/claim", {'worker_id': WID, 'lease_seconds': 1800})
-                print('claim', r['id'], st2, round(time.time() - t0, 1), 's')
-                if st2 == 200 and isinstance(c, dict) and c.get('run_token'):
-                    _save_tok(c); c.pop('run_token', None)
-                    return c
-                return None
-        time.sleep(0.3)
-    print('no claimable run seen (the fleet probably claimed it first)')
-    return None
+        now_ids = _action_run_ids(action_id) or []
+        new = [i for i in now_ids if i not in before]
+        if new:
+            break
+        time.sleep(0.1)
+    if len(new) != 1:
+        print('expected one new run of this action, saw', new, '; claiming nothing')
+        return None
+    run_id = new[0]
+    st2, _, c = req('POST', f'/api/worker-runs/{run_id}/claim', {'worker_id': WID, 'lease_seconds': 1800})
+    print('claim', run_id, st2, round(time.time() - t0, 1), 's')
+    if st2 != 200 or not isinstance(c, dict) or not c.get('run_token'):
+        print('could not claim it (the fleet probably claimed it first)')
+        return None
+    _save_tok(c)
+    c.pop('run_token', None)
+    if c.get('id') not in (None, run_id) or c.get('worker_def_id') not in (None, def_id):
+        print('claimed run', c.get('id'), 'is not the run this trigger made; check it by hand')
+    return c
 
 
 def mcp(run_id, server, tool, args, validate=False):

@@ -61,6 +61,7 @@ Helpers live beside this file in `profiles/corveil-corveil/` (below, `P` = `.cla
 Only after the operator's tier-4 OK. Use `testobjs.py`: every id goes to `D/state/`, cleanup deletes in `finally`, and `left()` lists again.
 
 - **Test key:** `POST /api/keys {name: 'TEST … (delete me)', kind: 'gateway', team_id, max_budget: 1, expires_at: +1 day}`. Remove with `PATCH {is_active: false}`, then `DELETE`. The secret comes back once: keep it in memory and register it with `add_secret`.
+- **Cleanup that fails keeps its ids:** `testobjs.cleanup()` drops an id from the state file only once its DELETE succeeds (or 404s), prints what is left with ids, and returns it; `python3 testobjs.py cleanup <state.json>` retries exactly that and exits 1 while anything is left.
 - **Key-scoped guardrail:** `POST /api/guardrails` with `config.scope_type: 'api_key', scope_id: <test key id>`, so only the test key's traffic is affected.
   - Types: `keyword_blocklist`, `regex_filter`, `pii_filter`, `spend_limit`, `mcp_header_match`, `tool_policy`. `apply_to_mcp: true` opts a content rule into connector calls.
   - Updates are **PATCH**; PUT returns 405. The same goes for keys and connectors.
@@ -92,7 +93,7 @@ On the real org, these stay as they are; their cases are `blocked: needs a test 
 
 ## Gotchas
 
-1. **Workers:** to test grants deterministically, trigger the action and claim its run within about 0.2 s (`workers.run_and_claim`), before the fleet does. Action runs are kind `action`, not `run-action`.
+1. **Workers:** to test grants deterministically, trigger the action and claim its run within about 0.2 s (`workers.run_and_claim`), before the fleet does. The trigger answers `{"status": "accepted"}` with no run id, so `run_and_claim` diffs `GET /api/actions/{id}/runs` before and after and claims only the one new run; it never claims by worker definition, which another (live) action may share. Action runs are kind `action`, not `run-action`.
 2. **Local `corveil migrate`:** a trust-auth Postgres needs `require_auth=none` in the DSN; run it from the repo root (it finds `migrations/` relative to the cwd); a killed psql client doesn't release an advisory lock (use `pg_terminate_backend`). `initdb` and the socket need the sandbox off.
 3. **MCP replies:** `/mcp` is stateless, SSE needs `data:` extraction, and the proxy adds an `HTTP/1.1 200 Connection Established` block before the real headers. `api.py` handles all three.
 4. **The claude.ai Corveil connector is a real client**: a decoy Allowed-apps test refuses it too, which is the point, but restore at once.

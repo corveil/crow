@@ -380,6 +380,86 @@ else
   echo "  skip: git not on PATH (scope)"
 fi
 
+echo "== Corveil profile helpers =="
+# testobjs.py and workers.py against a fake `api` module: nothing reaches prod.
+if command -v python3 >/dev/null 2>&1; then
+  PY="$TMP/py"
+  mkdir -p "$PY/state"
+  cat > "$PY/api.py" <<'PYAPI'
+import json
+CALLS = []
+HANDLER = None
+def req(method, path, body=None, headers=None, key=None, auth='bearer', raw=False, timeout=60):
+    CALLS.append((method, path))
+    return HANDLER(method, path, body)
+def redact(s): return s if isinstance(s, str) else json.dumps(s)
+def add_secret(s): pass
+def items(body, *names):
+    if isinstance(body, list): return body
+    for n in names + ('items', 'data'):
+        if isinstance(body, dict) and isinstance(body.get(n), list): return body[n]
+    return []
+PYAPI
+  cat > "$PY/check.py" <<'PYCHECK'
+import json, os, sys
+sys.path.insert(0, sys.argv[1]); sys.path.insert(1, sys.argv[2])
+import api, testobjs as T, workers as W
+out = {}
+
+# cleanup: a 500 and a timeout keep their ids; a 204 and a 404 drop theirs.
+st = {'g-ok': 204, 'g-500': 500, 'g-404': 404, 'k1': 0}
+def h(method, path, body):
+    if method == 'DELETE': return st[path.rsplit('/', 1)[1]], {}, ''
+    if method == 'GET': return 200, {}, []
+    return 200, {}, {}
+api.HANDLER = h
+T.init(os.path.join(sys.argv[3], 'g.json'))
+T.state.update({'key_id': 'k1', 'rules': ['g-ok', 'g-500', 'g-404'], 'other': []}); T.save()
+pending = T.cleanup()
+out['pending'] = pending
+out['file'] = json.load(open(os.path.join(sys.argv[3], 'g.json')))
+st.update({'g-500': 204, 'k1': 204})
+out['retry'] = T.cleanup()
+
+# run_and_claim: claims only the run its own trigger made.
+runs = {'n': 0}
+def hw(method, path, body):
+    if path.startswith('/api/actions/a1/runs'):
+        ids = ['r-old'] if runs['n'] == 0 else runs['after']
+        return 200, {}, {'runs': [{'id': i} for i in ids]}
+    if path == '/api/actions/a1/run':
+        runs['n'] += 1; return 202, {}, {'status': 'accepted'}
+    if path.startswith('/api/worker-runs?'):
+        return 200, {}, {'runs': [{'id': 'r-live', 'worker_def_id': 'def'}]}
+    if path.endswith('/claim'):
+        rid = path.split('/')[3]
+        return 200, {}, {'id': rid, 'worker_def_id': 'def', 'run_token': 'tok-' + rid}
+    return 404, {}, {}
+api.HANDLER = hw
+W.init(os.path.join(sys.argv[3], 'w'))
+runs['after'] = ['r-new', 'r-old']
+api.CALLS.clear()
+c = W.run_and_claim('a1', 'def', timeout=2)
+out['claimed'] = c and c['id']
+out['claims'] = [p for m, p in api.CALLS if p.endswith('/claim')]
+runs.update({'n': 0, 'after': ['r-x', 'r-y', 'r-old']})
+api.CALLS.clear()
+out['ambiguous'] = W.run_and_claim('a1', 'def', timeout=2)
+out['ambiguous_claims'] = [p for m, p in api.CALLS if p.endswith('/claim')]
+print('RESULT ' + json.dumps(out, sort_keys=True))
+PYCHECK
+  res=$(cd "$PY" && python3 -B check.py "$PY" "$SCRIPT_DIR/profiles/corveil-corveil" "$PY/state" 2>&1)
+  res=$(printf '%s\n' "$res" | sed -n 's/^RESULT //p')
+  check "cleanup keeps the ids whose DELETE failed" '{"key_id":"k1","rules":["g-500"]}' "$(jq -cS '.pending' <<<"$res")"
+  check "and leaves them in the state file for a retry" '{"key_id":"k1","other":[],"rules":["g-500"]}' "$(jq -cS '.file' <<<"$res")"
+  check "a retry clears what is left" '{}' "$(jq -c '.retry' <<<"$res")"
+  check "run_and_claim claims the run its trigger made" '"r-new" ["/api/worker-runs/r-new/claim"]' "$(jq -c '.claimed' <<<"$res") $(jq -c '.claims' <<<"$res")"
+  check "never another run of the same worker definition" "false" "$(jq -r '.claims | any(contains("r-live"))' <<<"$res")"
+  check "two new runs: claims nothing" 'null []' "$(jq -c '.ambiguous' <<<"$res") $(jq -c '.ambiguous_claims' <<<"$res")"
+else
+  echo "  skip: python3 not on PATH (Corveil profile helpers)"
+fi
+
 echo "== usage =="
 out=$(rt bogus --dir "$RUN"); rc=$?
 check "an unknown subcommand exits 2" "2" "$rc"
