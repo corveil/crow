@@ -284,10 +284,17 @@ public struct Scaffolder {
         // /crow-diagnose, above) the ones they pick, and checks them off
         // through the Corveil MCP server. Kept unprefixed: crow-diagnose, the
         // ticket standard and the `Filed with /my-follow-ups` issue footer all
-        // name it.
+        // name it. Its page mode (#1711) adds a page template and a helper
+        // script that reads the FollowUps, builds the page and reads the
+        // decisions back.
         let myFollowUpsSkillPath = (myFollowUpsSkillsDir as NSString).appendingPathComponent("SKILL.md")
         try CrowAttribution.expandSkillBody(Self.bundledMyFollowUpsSkill(), agentKind: managerAgentKind)
             .write(toFile: myFollowUpsSkillPath, atomically: true, encoding: .utf8)
+        let myFollowUpsPagePath = (myFollowUpsSkillsDir as NSString).appendingPathComponent("page.html")
+        try Self.bundledMyFollowUpsPage().write(toFile: myFollowUpsPagePath, atomically: true, encoding: .utf8)
+        let myFollowUpsScriptPath = (myFollowUpsSkillsDir as NSString).appendingPathComponent("intake.sh")
+        try Self.bundledMyFollowUpsScript().write(toFile: myFollowUpsScriptPath, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: myFollowUpsScriptPath)
 
         // Always overwrite the show-image skill (surfaces generated images and
         // videos in Crow's Artifacts panel). No attribution expansion — it has no agent
@@ -1377,6 +1384,40 @@ public struct Scaffolder {
         """
     }
 
+    /// The my-follow-ups page template bundled with the app (#1711).
+    static func bundledMyFollowUpsPage() -> String {
+        if let content = loadFromRepo("skills/my-follow-ups/page.html") {
+            return content
+        }
+        if let url = Bundle.main.url(forResource: "my-follow-ups-page.html", withExtension: "template"),
+           let content = try? String(contentsOf: url) {
+            return content
+        }
+        return """
+        <title>__INTAKE_TITLE__</title>
+        <p>my-follow-ups page template not bundled.</p>
+        <script type="application/json" id="intake-data">
+        __INTAKE_DATA__
+        </script>
+        """
+    }
+
+    /// The my-follow-ups intake.sh helper bundled with the app (#1711).
+    static func bundledMyFollowUpsScript() -> String {
+        if let content = loadFromRepo("skills/my-follow-ups/intake.sh") {
+            return content
+        }
+        if let url = Bundle.main.url(forResource: "my-follow-ups-intake.sh", withExtension: "template"),
+           let content = try? String(contentsOf: url) {
+            return content
+        }
+        return """
+        #!/bin/bash
+        echo '{"status":"error","message":"intake.sh not bundled"}'
+        exit 2
+        """
+    }
+
     /// Shared attribution footer instructions (issue #443).
     static func bundledAttributionFooter() -> String {
         if let content = loadFromRepo("skills/crow-attribution/FOOTER.md") {
@@ -1421,6 +1462,8 @@ public struct Scaffolder {
               "Bash(.claude/skills/crow-diagnose/diagnose.sh *)",
               "Bash(bash .claude/skills/crow-release-test/release-test.sh *)",
               "Bash(.claude/skills/crow-release-test/release-test.sh *)",
+              "Bash(bash .claude/skills/my-follow-ups/intake.sh *)",
+              "Bash(.claude/skills/my-follow-ups/intake.sh *)",
               "Bash(gh issue view:*)",
               "Bash(gh issue create:*)",
               "Bash(gh issue edit:*)",

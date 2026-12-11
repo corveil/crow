@@ -1,0 +1,542 @@
+<title>__INTAKE_TITLE__</title>
+<!--
+  /my-follow-ups page template (#1711). `intake.sh build` fills the title and
+  the #intake-data block from Corveil's FollowUps and Claude's
+  recommendations. Never edit a built page by hand: build again. Decisions
+  are not in this file; they live in the artifact's `decisions` db
+  collection, one doc per FollowUp id (docs/decision-pages.md).
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column (max 860px). A header with the counts, then one group per meeting, newest first, each a stack of cards. */
+:root {
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --surface-2: #f9fafc;
+  --ink: #0f141c;
+  --ink-2: #464f60;
+  --muted: #737c8d;
+  --rule: #dde2ea;
+  --rule-strong: #c4cbd6;
+  --accent: #2a5bd7;
+  --accent-wash: #e8eefc;
+  --good: #0f7a0f;
+  --good-wash: #e5f4e5;
+  --ok: #2a6fb0;
+  --ok-wash: #e4effa;
+  --warn: #9a6400;
+  --warn-wash: #fbf1dc;
+  --none: #5d6575;
+  --none-wash: #eceff3;
+  --code-bg: #eef1f6;
+  --f-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1116; --surface: #161a21; --surface-2: #1a1f27; --ink: #eef1f6; --ink-2: #b8c0cd; --muted: #8b94a4;
+    --rule: #262c36; --rule-strong: #343c48; --accent: #7aa2ff; --accent-wash: #1a2440;
+    --good: #4cc14c; --good-wash: #142a16; --ok: #6fb0ee; --ok-wash: #162638; --warn: #e2a634; --warn-wash: #2b2312;
+    --none: #a3abb9; --none-wash: #232831; --code-bg: #1d222b;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1116; --surface: #161a21; --surface-2: #1a1f27; --ink: #eef1f6; --ink-2: #b8c0cd; --muted: #8b94a4;
+  --rule: #262c36; --rule-strong: #343c48; --accent: #7aa2ff; --accent-wash: #1a2440;
+  --good: #4cc14c; --good-wash: #142a16; --ok: #6fb0ee; --ok-wash: #162638; --warn: #e2a634; --warn-wash: #2b2312;
+  --none: #a3abb9; --none-wash: #232831; --code-bg: #1d222b;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 16px; line-height: 1.6; margin: 0; padding-inline: 16px; padding-block: 0 64px; }
+a { color: var(--accent); text-underline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+code { font-family: var(--f-mono); font-size: .86em; background: var(--code-bg); padding: .08em .35em; border-radius: 4px; overflow-wrap: anywhere; }
+h1, h2, h3 { font-family: var(--f-display); text-wrap: balance; letter-spacing: -.01em; margin: 0; }
+h1 { font-size: clamp(2rem, 5vw, 2.8rem); line-height: 1.05; font-weight: 800; font-variation-settings: "wdth" 84; }
+h2 { font-size: 1.35rem; line-height: 1.2; font-weight: 750; font-variation-settings: "wdth" 88; }
+h3 { font-size: 1.05rem; line-height: 1.35; font-weight: 650; }
+p { margin: 0; }
+.wrap { max-width: 860px; margin: 0 auto; display: grid; gap: 32px; }
+.eyebrow { font-family: var(--f-mono); font-size: .76rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.muted { color: var(--muted); }
+.small { font-size: .875rem; }
+.num { font-variant-numeric: tabular-nums; }
+
+header.mast { padding-top: 40px; display: grid; gap: 12px; }
+.lede { font-size: 1.05rem; color: var(--ink-2); max-width: 70ch; }
+.how { font-size: .9rem; color: var(--ink-2); max-width: 75ch; }
+.summary { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 12px 16px; background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; font-size: .9rem; }
+.summary b { font-variant-numeric: tabular-nums; }
+
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; }
+.seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--rule-strong); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.seg button { font: inherit; font-size: .85rem; padding: 6px 11px; border: 0; background: transparent; color: var(--ink-2); cursor: pointer; border-right: 1px solid var(--rule); }
+.seg button:last-child { border-right: 0; }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.status-line { font-size: .85rem; color: var(--muted); }
+
+.group { display: grid; gap: 12px; }
+.group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding-top: 4px; }
+.card { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 16px 18px; display: grid; gap: 10px; }
+.card[data-state="claude"] { box-shadow: inset 3px 0 0 var(--accent); }
+.card[data-state="done"] { box-shadow: inset 3px 0 0 var(--good); }
+.card[data-state="done"] .c-title { color: var(--ink-2); }
+.c-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; justify-content: space-between; }
+.c-meta { font-size: .8rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; font-size: .75rem; font-weight: 600; line-height: 1; padding: 4px 8px; border-radius: 999px; white-space: nowrap; }
+.chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.s-you { color: var(--warn); background: var(--warn-wash); }
+.s-claude { color: var(--ok); background: var(--ok-wash); }
+.s-done { color: var(--good); background: var(--good-wash); }
+blockquote.quote { margin: 0; padding: 8px 12px; border-left: 3px solid var(--rule-strong); background: var(--surface-2); border-radius: 0 8px 8px 0; color: var(--ink-2); font-size: .93rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rec { font-size: .88rem; color: var(--ink-2); }
+.linked { font-size: .85rem; }
+.decide { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.decide .seg button { padding: 6px 10px; font-size: .82rem; position: relative; }
+.decide .seg button.suggested::after { content: "•"; color: var(--accent); margin-left: 4px; }
+.decide .seg button[aria-pressed="true"].suggested::after { color: inherit; }
+.decide .seg button[data-v="file"][aria-pressed="true"] { background: var(--accent); color: var(--surface); }
+.decide .seg button[data-v="triage"][aria-pressed="true"] { background: var(--ok); color: var(--surface); }
+.decide .seg button[data-v="commitment"][aria-pressed="true"] { background: var(--good); color: var(--surface); }
+.decide .seg button[data-v="drop"][aria-pressed="true"] { background: var(--none); color: var(--surface); }
+.decide .seg button:disabled { cursor: default; opacity: .6; }
+.who { font-size: .75rem; color: var(--muted); }
+.did { font-size: .88rem; padding: 8px 12px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--rule); overflow-wrap: anywhere; }
+.did .k { font-family: var(--f-mono); font-size: .7rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-right: 6px; }
+.note { display: grid; gap: 4px; }
+.note label { font-family: var(--f-mono); font-size: .7rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.note textarea { width: 100%; min-height: 38px; font: inherit; font-size: .9rem; line-height: 1.5; padding: 7px 10px; border: 1px solid var(--rule-strong); border-radius: 8px; background: var(--surface-2); color: var(--ink); resize: vertical; }
+.note textarea[readonly] { border-style: dashed; }
+.note:has(textarea[readonly]:placeholder-shown) { display: none; }
+.empty { padding: 20px 4px; }
+footer.foot { display: grid; gap: 6px; font-size: .85rem; color: var(--muted); }
+@media (max-width: 520px) { .card { padding: 14px; } .decide .seg button { padding: 6px 8px; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="wrap" id="app">
+  <header class="mast">
+    <div class="eyebrow" id="context"></div>
+    <h1 id="title">Follow-up intake</h1>
+    <p class="lede" id="lede" hidden></p>
+    <p class="how" id="how"></p>
+    <div class="summary" aria-live="polite" id="summary"><span class="muted">Loading saved decisions…</span></div>
+  </header>
+
+  <section id="cards" aria-label="Follow-ups">
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Show cards" id="filter">
+        <button type="button" data-f="all" aria-pressed="true">All</button>
+        <button type="button" data-f="you" aria-pressed="false">Waiting on you</button>
+        <button type="button" data-f="claude" aria-pressed="false">Waiting on Claude</button>
+        <button type="button" data-f="done" aria-pressed="false">Done</button>
+      </div>
+      <span class="status-line" id="save-status" role="status"></span>
+    </div>
+    <div id="groups" style="display:grid;gap:28px;margin-top:16px"></div>
+    <p class="muted empty" id="empty" hidden>No follow-ups match this filter.</p>
+  </section>
+
+  <footer class="foot" id="foot"></footer>
+</div>
+
+<script type="application/json" id="intake-data">
+__INTAKE_DATA__
+</script>
+
+<script>
+(function () {
+  "use strict";
+
+  var STATE_LABEL = { you: "Waiting on you", claude: "Waiting on Claude", done: "Done" };
+  // A result starts with the label of the choice Claude acted on, or "Note:"
+  // for a note with no choice. Must match DEFS in intake.sh.
+  var RESULT_PREFIX = [["File:", "file"], ["Triage:", "triage"], ["Commitment:", "commitment"], ["Drop:", "drop"], ["Note:", ""]];
+  var NOTE_DEBOUNCE_MS = 800;
+  var NOTE_MAX = 4000;
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]; }); }
+  // Inline markup for Claude's text: `code`, **bold**, [text](https://…). Everything else is escaped.
+  // Meeting text (titles, quotes) is never run through this: it is shown as plain text.
+  function md(s) {
+    var parts = String(s == null ? "" : s).split("`");
+    if (parts.length % 2 === 0) { var tail = parts.pop(); parts[parts.length - 1] += "`" + tail; }
+    return parts.map(function (p, i) {
+      if (i % 2) return "<code>" + esc(p) + "</code>";
+      return esc(p)
+        .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "<a href='$2' target='_blank' rel='noopener'>$1</a>");
+    }).join("");
+  }
+  function safeUrl(u) { return typeof u === "string" && /^https?:\/\/\S+$/.test(u) ? u : null; }
+  function str(v) { return typeof v === "string" ? v : ""; }
+
+  var DATA = null;
+  try { DATA = JSON.parse($("intake-data").textContent); } catch (e) { DATA = null; }
+  if (!DATA || !Array.isArray(DATA.items)) {
+    $("cards").innerHTML = "<p class='muted'>This page has no follow-ups. Build it with <code>intake.sh build</code> from the my-follow-ups skill.</p>";
+    return;
+  }
+
+  var ITEMS = DATA.items;
+  var CHOICES = Array.isArray(DATA.choices) ? DATA.choices : [];
+  var LABEL = {};
+  CHOICES.forEach(function (c) { LABEL[c.value] = c.label; });
+  var byId = {};
+  ITEMS.forEach(function (it) { byId[it.id] = it; });
+  var GROUPS = Array.isArray(DATA.groups) ? DATA.groups : [];
+
+  // ---- Static content (built once) ----
+
+  $("title").textContent = DATA.title || "Follow-up intake";
+  if (str(DATA.context)) $("context").textContent = DATA.context;
+  if (str(DATA.lede)) { $("lede").innerHTML = md(DATA.lede); $("lede").hidden = false; }
+  $("how").innerHTML = "Pick one per card; a dot marks Claude's suggestion. " + CHOICES.map(function (c) { return "<b>" + esc(c.label) + "</b> " + esc(c.hint || ""); }).join(". ") +
+    ". A note tells Claude more about its card. Claude acts on the next check and writes what it did on the card.";
+
+  var foot = [];
+  if (DATA.older > 0 || DATA.undated > 0) {
+    var bits = [];
+    if (DATA.older > 0) bits.push(DATA.older + " older open follow-up" + (DATA.older === 1 ? "" : "s"));
+    if (DATA.undated > 0) bits.push(DATA.undated + " without a meeting date");
+    foot.push("Not on this page: " + esc(bits.join(" and ")) + ". Run <code>/my-follow-ups</code> in a Crow Manager to see every open one.");
+  }
+  if (str(DATA.generated_at)) foot.push("Built " + esc(DATA.generated_at.replace("T", " ").replace("Z", " UTC")) + (DATA.since ? " from meetings since " + esc(DATA.since) : "") + ".");
+  $("foot").innerHTML = foot.map(function (f) { return "<p>" + f + "</p>"; }).join("");
+
+  function cardHTML(it) {
+    var id = esc(it.id);
+    var rec = it.rec && LABEL[it.rec.choice] ? it.rec : null;
+    var h = "<article class='card' id='c-" + id + "' data-state='you' data-decision=''>";
+    h += "<div class='c-head'><h3 class='c-title'>" + esc(it.title) + "</h3><span class='chip s-you' data-chip>Waiting on you</span></div>";
+    var meta = [];
+    if (str(it.owner)) meta.push("Owner: " + esc(it.owner));
+    if (str(it.said_at)) meta.push("Said " + esc(it.said_at.slice(0, 5)) + " UTC");
+    if (str(it.kind)) meta.push(esc(it.kind));
+    if (str(it.due)) meta.push("Due " + esc(it.due));
+    if (meta.length) h += "<div class='c-meta'>" + meta.map(function (m) { return "<span>" + m + "</span>"; }).join("") + "</div>";
+    if (str(it.quote)) h += "<blockquote class='quote'>“" + esc(it.quote) + "”</blockquote>";
+    var linked = safeUrl(it.ticket_url);
+    if (linked) h += "<div class='linked'>Ticket already linked: <a href='" + esc(linked) + "' target='_blank' rel='noopener'>" + esc(linked.replace(/^https?:\/\/(www\.)?/, "")) + "</a>. File checks it off with that ticket.</div>";
+    if (it.status === "done") h += "<div class='linked muted'>Checked off in Corveil.</div>";
+    if (rec) h += "<div class='rec'>Claude suggests <b>" + esc(LABEL[rec.choice]) + "</b>" + (str(rec.why) ? ": " + md(rec.why) : "") + "</div>";
+    h += "<div class='decide'><div class='seg' role='group' aria-label='Decision for " + esc(it.title) + "'>";
+    CHOICES.forEach(function (c) {
+      h += "<button type='button' data-v='" + esc(c.value) + "' title='" + esc(c.hint || "") + "' aria-pressed='false' disabled" +
+        (rec && rec.choice === c.value ? " class='suggested'" : "") + ">" + esc(c.label) + "</button>";
+    });
+    h += "</div><span class='who'></span></div>";
+    h += "<div class='did' hidden><span class='k'>Claude did</span><span class='did-text'></span> <a class='ticket-link' target='_blank' rel='noopener' hidden>Ticket ↗</a></div>";
+    h += "<div class='note'><label for='note-" + id + "'>Note for Claude</label>";
+    h += "<textarea id='note-" + id + "' rows='1' maxlength='" + NOTE_MAX + "' placeholder='Which repo, who owns it, why drop it, a question' readonly></textarea></div>";
+    return h + "</article>";
+  }
+
+  $("groups").innerHTML = GROUPS.map(function (g) {
+    var items = ITEMS.filter(function (it) { return it.group === g.id; });
+    if (!items.length) return "";
+    var h = "<section class='group' data-group='" + esc(g.id) + "'>";
+    h += "<div class='group-head'><h2>" + esc(g.title) + "</h2><span class='muted small'>" + esc(g.sub) + " · " + items.length + " follow-up" + (items.length === 1 ? "" : "s") + "</span></div>";
+    return h + items.map(cardHTML).join("") + "</section>";
+  }).join("") || "<p class='muted'>No follow-ups for you from the last " + esc(DATA.days) + " days.</p>";
+
+  var cards = {};
+  ITEMS.forEach(function (it) {
+    var el = $("c-" + it.id);
+    if (!el) return;
+    cards[it.id] = {
+      el: el,
+      chip: el.querySelector("[data-chip]"),
+      btns: Array.prototype.slice.call(el.querySelectorAll(".decide button[data-v]")),
+      who: el.querySelector(".who"),
+      did: el.querySelector(".did"),
+      didText: el.querySelector(".did-text"),
+      link: el.querySelector(".ticket-link"),
+      ta: $("note-" + it.id)
+    };
+  });
+  var groupEls = Array.prototype.slice.call(document.querySelectorAll("#groups .group"));
+
+  // ---- Decisions (the `decisions` db collection, one doc per FollowUp id) ----
+
+  var server = {}, pending = {}, sent = {}, written = {}, timers = {}, held = {}, retried = {};
+  // The `seen` collection, read only here: Claude writes {at} for a card with
+  // each result, the `at` of the decision it acted on.
+  var seenAt = {};
+  var db = null, user = null, myId = null, canWrite = null, ready = false;
+  var names = {};
+  var filter = "all";
+
+  function writable() { return !!db && ready && canWrite !== false; }
+  function view(id) { return Object.assign({}, server[id] || {}, sent[id] || {}, pending[id] || {}); }
+  function statusOf(id) { var s = view(id).status; return LABEL[s] ? s : ""; }
+  function setStatus(t) { $("save-status").textContent = t || ""; }
+  function busy() { return Object.keys(sent).length > 0 || Object.keys(pending).length > 0; }
+
+  function resultChoice(r) {
+    for (var i = 0; i < RESULT_PREFIX.length; i++) if (r.indexOf(RESULT_PREFIX[i][0]) === 0) return RESULT_PREFIX[i][1];
+    return null;
+  }
+  // Same rules as redecided and reopened in intake.sh. A final result for a
+  // different choice than the one picked now is a re-decision. Every change
+  // here writes a new `at`, so a card whose `at` isn't the one Claude saw (a
+  // new note, or a choice picked again) goes back to Claude too.
+  function redecided(id) {
+    var r = str(view(id).result).trim(), st = statusOf(id), c = resultChoice(r);
+    return !!r && r.indexOf("Pending:") !== 0 && c !== null && !!st && st !== c;
+  }
+  function reopened(id) {
+    var d = view(id), r = str(d.result).trim();
+    if (!r || r.indexOf("Pending:") === 0 || redecided(id) || typeof seenAt[id] !== "string") return false;
+    if (!statusOf(id) && !str(d.note).trim()) return false;
+    return str(d.at) !== seenAt[id];
+  }
+  function stateOf(id) {
+    var d = view(id), st = statusOf(id), r = str(d.result).trim(), note = str(d.note).trim();
+    if (r.indexOf("Pending:") === 0) return "claude";
+    if (r) return (redecided(id) || reopened(id)) ? "claude" : "done";
+    return (st || note) ? "claude" : "you";
+  }
+
+  function whoLine(d, st) {
+    var what = LABEL[st] || (str(d.note).trim() ? "Note" : "");
+    if (!what || !d.by) return what && st ? what : "";
+    var name = names[d.by] || "Someone";
+    var when = "";
+    try { if (d.at) when = new Date(d.at).toLocaleDateString(undefined, { month: "short", day: "numeric" }); } catch (e) {}
+    return what + " · " + name + (when ? ", " + when : "");
+  }
+
+  function grow(ta) {
+    if (!ta.offsetParent) return;
+    ta.style.height = "auto";
+    ta.style.height = Math.min(ta.scrollHeight + 2, 360) + "px";
+  }
+
+  function paintCard(it) {
+    var c = cards[it.id];
+    if (!c) return;
+    var d = view(it.id), st = statusOf(it.id), state = stateOf(it.id), can = writable();
+    c.el.setAttribute("data-decision", st);
+    c.el.setAttribute("data-state", state);
+    c.chip.className = "chip s-" + state;
+    c.chip.textContent = STATE_LABEL[state];
+    c.btns.forEach(function (b) { b.setAttribute("aria-pressed", String(b.getAttribute("data-v") === st)); b.disabled = !can; });
+    c.who.textContent = whoLine(d, st);
+    var r = str(d.result).trim(), t = safeUrl(d.ticket);
+    if (r || t) {
+      c.did.hidden = false;
+      c.didText.textContent = r.indexOf("Pending:") === 0 ? "Claude is on it. " + r.slice(8).trim() : r;
+      if (state === "claude" && r && r.indexOf("Pending:") !== 0) {
+        c.didText.textContent = r + (redecided(it.id)
+          ? " (You changed the choice since, so Claude acts again on the next check.)"
+          : " (You changed this card since, so Claude takes it up again on the next check.)");
+      } else if (state === "done" && /\bleft open\b/i.test(r) && can) {
+        c.didText.textContent = r + " (Still open in Corveil. Add a note or change the choice, and Claude takes it up again on the next check.)";
+      }
+      if (t) { c.link.href = t; c.link.hidden = false; } else { c.link.hidden = true; c.link.removeAttribute("href"); }
+    } else {
+      c.did.hidden = true;
+    }
+    c.ta.readOnly = !can;
+    var typing = document.activeElement === c.ta || (pending[it.id] && "note" in pending[it.id]);
+    if (!typing) { var n = str(d.note); if (c.ta.value !== n) c.ta.value = n; }
+  }
+
+  function paintSummary() {
+    if (!db || !ready) return;
+    var n = { you: 0, claude: 0, done: 0 };
+    ITEMS.forEach(function (it) { n[stateOf(it.id)]++; });
+    $("summary").innerHTML = "<span><b>" + ITEMS.length + "</b> follow-up" + (ITEMS.length === 1 ? "" : "s") + "</span>" +
+      "<span><b>" + n.you + "</b> waiting on you</span><span><b>" + n.claude + "</b> waiting on Claude</span><span><b>" + n.done + "</b> done</span>";
+  }
+
+  function applyFilter() {
+    var any = false;
+    groupEls.forEach(function (g) {
+      var shown = 0;
+      Array.prototype.forEach.call(g.querySelectorAll(".card"), function (el) {
+        var show = filter === "all" || el.getAttribute("data-state") === filter;
+        el.hidden = !show;
+        if (show) shown++;
+      });
+      g.hidden = !shown;
+      if (shown) any = true;
+    });
+    $("empty").hidden = any || !ITEMS.length;
+  }
+
+  function paint() {
+    ITEMS.forEach(paintCard);
+    paintSummary();
+    applyFilter();
+    ITEMS.forEach(function (it) { if (cards[it.id]) grow(cards[it.id].ta); });
+  }
+
+  function queue(id, patch, delay) {
+    if (!writable()) return;
+    held[id] = false;
+    pending[id] = Object.assign(pending[id] || {}, patch);
+    if (timers[id]) { clearTimeout(timers[id]); timers[id] = null; }
+    if (delay > 0) timers[id] = setTimeout(function () { timers[id] = null; flush(id); }, delay);
+    else flush(id);
+  }
+
+  function fullBody(id, patch) {
+    return Object.assign({ status: null, note: "", by: null, at: null, ticket: null, result: null }, server[id] || {}, written[id] || {}, patch);
+  }
+
+  // An existing doc is merged with update(), so the `ticket` and `result`
+  // Claude writes back survive a viewer's edit.
+  function write(id, patch) {
+    var ref = db.collection("decisions").doc(id);
+    if (!server[id]) return ref.set(fullBody(id, patch));
+    return ref.update(patch).catch(function (e) {
+      if (e && e.code === "invalid_argument") return ref.set(fullBody(id, patch));
+      throw e;
+    });
+  }
+
+  function flush(id) {
+    if (timers[id]) { clearTimeout(timers[id]); timers[id] = null; }
+    if (sent[id] || !pending[id] || held[id] || !writable()) return;
+    var patch = pending[id];
+    delete pending[id];
+    patch.at = new Date().toISOString();
+    if (myId) patch.by = myId;
+    sent[id] = patch;
+    setStatus("Saving…");
+    write(id, patch).then(function () {
+      written[id] = Object.assign({}, written[id] || {}, patch);
+      retried[id] = 0;
+      delete sent[id];
+      if (!busy()) setStatus("Saved");
+    }, function (e) {
+      delete sent[id];
+      failed(id, patch, e);
+    }).then(function () {
+      if (pending[id] && !timers[id] && !held[id]) flush(id);
+      paint();
+    });
+  }
+
+  function failed(id, patch, e) {
+    var code = e && e.code;
+    var keep = Object.assign({}, patch, pending[id] || {});
+    delete keep.at; delete keep.by;
+    pending[id] = keep;
+    held[id] = true;
+    if (code === "invalid_argument" || code === "revoked" || code === "not_granted" || code === "capability_disabled") {
+      canWrite = false;
+      pending = {};
+      setStatus(code === "revoked" ? "Saving stopped because access to this page changed. Reload to continue." : "You can view these decisions but not change them.");
+    } else if (code === "unavailable" && !retried[id]) {
+      retried[id] = 1;
+      setStatus("Saving…");
+      setTimeout(function () { held[id] = false; flush(id); }, 800 + Math.random() * 1200);
+    } else if (code === "quota_exceeded") {
+      setStatus("This page's storage is full, so the change wasn't saved.");
+    } else {
+      setStatus("Couldn't save. Your change is still here; edit again or reload to retry.");
+    }
+  }
+
+  function resolveNames() {
+    if (!user) return;
+    var ids = [];
+    Object.keys(server).forEach(function (k) { var b = server[k] && server[k].by; if (typeof b === "string" && ids.indexOf(b) < 0) ids.push(b); });
+    if (!ids.length) return;
+    user.profiles(ids).then(function (ps) {
+      ids.forEach(function (i) { names[i] = (ps && ps[i] && ps[i].name) || ""; });
+      ITEMS.forEach(paintCard);
+    }, function () {});
+  }
+
+  // ---- Events ----
+
+  $("filter").addEventListener("click", function (e) {
+    var b = e.target.closest("button[data-f]");
+    if (!b) return;
+    filter = b.getAttribute("data-f");
+    Array.prototype.forEach.call(this.querySelectorAll("button"), function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+    applyFilter();
+    ITEMS.forEach(function (it) { if (cards[it.id]) grow(cards[it.id].ta); });
+  });
+  $("groups").addEventListener("click", function (e) {
+    var b = e.target.closest(".decide button[data-v]");
+    if (b && !b.disabled) {
+      var id = b.closest(".card").id.slice(2), v = b.getAttribute("data-v");
+      queue(id, { status: statusOf(id) === v ? null : v }, 0);
+      paint();
+    }
+  });
+  $("groups").addEventListener("input", function (e) {
+    var t = e.target;
+    if (!t.matches || !t.matches(".note textarea") || t.readOnly) return;
+    grow(t);
+    queue(t.id.slice(5), { note: t.value.slice(0, NOTE_MAX) }, NOTE_DEBOUNCE_MS);
+  });
+  $("groups").addEventListener("focusout", function (e) {
+    var t = e.target;
+    if (!t.matches || !t.matches(".note textarea")) return;
+    var id = t.id.slice(5);
+    if (pending[id]) flush(id);
+    setTimeout(function () { paintCard(byId[id]); }, 0);
+  });
+
+  paint();
+
+  // ---- Connect to the artifact runtime ----
+
+  (async function connect() {
+    var c = window.claude;
+    var msg = $("summary");
+    if (!c || typeof c.use !== "function") { msg.textContent = "Decisions load when this page is opened on claude.ai."; return; }
+    var got = await Promise.all([
+      c.use("user").catch(function () { return null; }),
+      c.use("db").catch(function () { return null; })
+    ]);
+    user = got[0];
+    if (user) {
+      try { myId = await user.id(); } catch (e) { myId = null; }
+      try { canWrite = await user.can("data.write"); } catch (e) { canWrite = null; }
+    }
+    if (!got[1]) { msg.textContent = "Sign in on claude.ai to see and save decisions."; return; }
+    db = got[1];
+    db.collection("decisions").onSnapshot(function (snap) {
+      var next = {};
+      snap.docs.forEach(function (d) {
+        if (!d.exists) return;
+        var body = d.data();
+        if (body && typeof body === "object") next[d.id] = body;
+      });
+      server = next;
+      ready = true;
+      paint();
+      resolveNames();
+    }, function (e) {
+      if (e && e.code === "revoked") canWrite = false;
+      setStatus("Live updates stopped. Reload to see new decisions.");
+      paint();
+    });
+    db.collection("seen").onSnapshot(function (snap) {
+      var next = {};
+      snap.docs.forEach(function (d) {
+        var body = d.exists ? d.data() : null;
+        if (body && typeof body.at === "string") next[d.id] = body.at;
+      });
+      seenAt = next;
+      if (ready) paint();
+    }, function () {});
+    if (canWrite === false) setStatus("You can view these decisions but not change them.");
+  })();
+})();
+</script>

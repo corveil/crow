@@ -53,6 +53,9 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/skills/crow-release-test/profiles/`                | Bundled product profiles (`corveil-corveil.md` and its scripts) |
 | `{devRoot}/.claude/release-test/`                                     | Per-release run folder: scope, PRs, cases, page, db dumps, test-object state, findings |
 | `{devRoot}/.claude/skills/my-follow-ups/SKILL.md`                     | Corveil follow-ups skill invoked via `/my-follow-ups` ([docs](my-follow-ups.md)) |
+| `{devRoot}/.claude/skills/my-follow-ups/page.html`                    | Page template that `intake.sh build` fills for `/my-follow-ups page` |
+| `{devRoot}/.claude/skills/my-follow-ups/intake.sh`                    | FollowUp collect, page build, decisions readback, job state   |
+| `{devRoot}/.claude/my-follow-ups/`                                    | The follow-up page's config, recommendations, URL, built page, its `published/items.json` ([decision-page contract](decision-pages.md)), and each run's reads |
 | `{devRoot}/.claude/skills/crow-cli/SKILL.md`                          | `crow-cli` skill: tells agents how to look up a verb          |
 | `{devRoot}/.claude/skills/crow-cli/reference.md`                      | The per-verb `crow` reference, read on demand (CROW-1443)     |
 | `{devRoot}/crow-reviews/`                                             | Temporary clones for PR reviews and `/crow-diagnose` (reserved name) |
