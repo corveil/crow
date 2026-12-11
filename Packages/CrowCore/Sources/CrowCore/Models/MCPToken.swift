@@ -19,7 +19,8 @@ import Foundation
 /// public contract and must not be renamed.
 public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Comparable {
     /// Read sessions and their derived state: the board summary, the session
-    /// list, one session, and the stuck-session join.
+    /// list, one session, and the stuck-session join; and the decision pages
+    /// sessions published, with what waits on each (CROW-1716).
     case sessionsRead = "sessions:read"
     /// Read the ticket and review boards.
     case boardRead = "board:read"

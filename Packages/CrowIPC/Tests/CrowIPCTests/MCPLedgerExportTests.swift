@@ -166,6 +166,8 @@ struct MCPLedgerExportTests {
             MCPToolCatalog.exportedMethods == [
                 "list-sessions", "list-sessions-live", "get-session",
                 "list-links", "list-worktrees",
+                // CROW-1716: the decision pages, under sessions:read.
+                "page-list", "page-get",
                 "get-session-transcript",
                 "list-tickets", "list-reviews",
                 "todo-list", "todo-get",

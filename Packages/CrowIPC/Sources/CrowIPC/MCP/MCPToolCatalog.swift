@@ -109,7 +109,10 @@ public enum MCPToolCatalog {
     /// Every tool, in a stable order. The spec asks for deterministic ordering so
     /// clients can cache the list and prompt caches stay warm.
     public static let all: [MCPTool] = [
-        boardSummary, listSessions, getSession, listStuckSessions, listTickets, listReviews,
+        boardSummary, listSessions, getSession, listStuckSessions,
+        // CROW-1716, sessions:read. Defined in MCPDecisionPages.swift.
+        listPages, getPage,
+        listTickets, listReviews,
         listTodos, getTodo, addTodo,
         // CROW-1559, transcripts:read. Defined in MCPSessionActivity.swift.
         getSessionActivity,

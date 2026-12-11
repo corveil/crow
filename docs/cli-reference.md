@@ -2512,7 +2512,7 @@ crow skin default clear
 
 ## Page Commands
 
-The decision-page registry (CROW-1712): which decision pages this machine published, at `{devRoot}/.claude/pages.json`. `/crow-triage`, `/crow-backlog-brief` and `/crow-release-review` register their page on every publish, and `/crow-control-room` publishes one page that lists them. A page's items and decisions follow the [decision-page contract](decision-pages.md); the registry only records where they are, and reads them on every `list`.
+The decision-page registry (CROW-1712): which decision pages this machine published, at `{devRoot}/.claude/pages.json`. `/crow-triage`, `/crow-backlog-brief` and `/crow-release-review` register their page on every publish, and `/crow-control-room` publishes one page that lists them. A page's items and decisions follow the [decision-page contract](decision-pages.md); the registry only records where they are, and reads them on every `list` and `get`. MCP's `list_pages` and `get_page` read the same two verbs ([MCP → Decision pages](mcp.md#decision-pages-list_pages-and-get_page)).
 
 ### `crow page register`
 
@@ -2538,6 +2538,21 @@ crow page list --surface crow-backlog-brief
 ```
 
 Each page has `url`, `surface`, `title` (from its `items.json`, else the registered one), `last_run`, `registered_at`, `session` and `session_name` (while the session exists), the registered `items` and `decisions` paths, `run_id` and `run_at` from its `items.json`, `item_count`, and `waiting` with `waiting_ids`. An item **waits on a person** when its decision doc is missing, or has no `status` the item offers and no note. `decisions_at` is when the last read-back happened; until the first one, every item counts as waiting. A page whose `items.json` can't be read has null counts and says why in `problem`.
+
+### `crow page get`
+
+One page's items, in page order, each with the decision on it (CROW-1716). `page` is the page as `crow page list` shows it, read at the same moment, so `items` agrees with `waiting`.
+
+```bash
+crow page get --url https://claude.ai/artifact/CGuQYfkktKUpf7ZGxFDdxZ
+# {"page":{"url":"https://claude.ai/artifact/CGuQYfkktKUpf7ZGxFDdxZ","surface":"crow-triage","waiting":1,"waiting_ids":["9"],...},
+#  "items":[{"id":"7","waiting":false,"decision":{"status":"go","note":"","by":"u_01HZX4Q7K2M9","at":"2026-12-11T10:41:07Z",
+#             "ticket":"https://github.com/acme/api/issues/622"},"item":{"id":"7","title":"Fix the stale `latest` tag",...}},
+#           {"id":"9","waiting":true,"decision":null,"item":{"id":"9",...}}]}
+crow page get --url https://claude.ai/artifact/CGuQYfkktKUpf7ZGxFDdxZ | jq -r '.items[] | select(.waiting) | .item.title'
+```
+
+Each entry is `{id, waiting, decision, item}`. `item` is the item as the page's `items.json` holds it, every field included. `decision` is its decision doc from the last read-back (`{status, note, by, at}`, plus `ticket`, `result` and `corveil` once Claude acted), or `null` when it has none. `waiting` is true when the item waits on a person, the rule `list` counts by. `items` is `null` when the page registered no `items.json` or its `items.json` can't be read (`page.problem` says why); a page with no items has `[]`. An unregistered URL is an error.
 
 ### `crow page remove`
 
@@ -3214,7 +3229,7 @@ Returns a per-session `results` list (each `uploaded` / `already` / `skipped` / 
 
 ## MCP Commands
 
-Crow serves an MCP surface so agent clients that speak MCP — Cowork, a Grok bot, Claude's connectors — can read the board without a Crow-launched session. Nine read tools over ten read RPCs, plus eleven writes: `add_todo` (scope `todos:write`) adds a Scratch item and nothing else; `set_session_status` (scope `sessions:status`) sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket to In Review, and refuses `completed`, `archived` and Manager sessions; `send_prompt`, `answer_question`, `approve_request` and `interrupt_session` (scope `sessions:prompt`) reach a running session's agent, behind crowd's MCP write guards (a remote marker, an audit line, rate limits, the session's opt-out and an agent-in-pane check, or an attached runner for an SDK session); and `create_manager`, `start_work`, `start_review`, `explore_todo` and `ticket_todo` (scope `sessions:spawn`) start a new agent, behind the same guards. `start_work` and `start_review` also have a URL rule (only issues and pull requests in repositories a workspace tracks, rebuilt from their parts); `explore_todo` and `ticket_todo` take a Scratch item's id and are Explore and Ticket on it. `get_session_activity` reads agent transcripts and needs `transcripts:read`, which no other scope implies. There is no session deletion, no completing or archiving, and no config access. See [MCP](mcp.md) for client setup and the full tool list.
+Crow serves an MCP surface so agent clients that speak MCP — Cowork, a Grok bot, Claude's connectors — can read the board without a Crow-launched session. Eleven read tools over twelve read RPCs, plus eleven writes. `list_pages` and `get_page` (scope `sessions:read`) list the decision pages and what waits on each. The writes: `add_todo` (scope `todos:write`) adds a Scratch item and nothing else; `set_session_status` (scope `sessions:status`) sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket to In Review, and refuses `completed`, `archived` and Manager sessions; `send_prompt`, `answer_question`, `approve_request` and `interrupt_session` (scope `sessions:prompt`) reach a running session's agent, behind crowd's MCP write guards (a remote marker, an audit line, rate limits, the session's opt-out and an agent-in-pane check, or an attached runner for an SDK session); and `create_manager`, `start_work`, `start_review`, `explore_todo` and `ticket_todo` (scope `sessions:spawn`) start a new agent, behind the same guards. `start_work` and `start_review` also have a URL rule (only issues and pull requests in repositories a workspace tracks, rebuilt from their parts); `explore_todo` and `ticket_todo` take a Scratch item's id and are Explore and Ticket on it. `get_session_activity` reads agent transcripts and needs `transcripts:read`, which no other scope implies. There is no session deletion, no completing or archiving, and no config access. See [MCP](mcp.md) for client setup and the full tool list.
 
 Not sure which to use? `crow mcp connect` lists every case with its URL, config snippet and setup prompt.
 

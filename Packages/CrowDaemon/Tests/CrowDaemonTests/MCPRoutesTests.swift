@@ -202,7 +202,10 @@ struct MCPRoutesTests {
                 let object = try decode(response.body)
                 let names = try #require(object["result"]?.objectValue?["tools"]?.arrayValue)
                     .compactMap { $0.objectValue?["name"]?.stringValue }
-                #expect(Set(names) == ["get_board_summary", "list_sessions", "get_session", "list_stuck_sessions"])
+                #expect(Set(names) == [
+                    "get_board_summary", "list_sessions", "get_session", "list_stuck_sessions",
+                    "list_pages", "get_page",
+                ])
                 #expect(!names.contains("list_tickets"))
             }
         }

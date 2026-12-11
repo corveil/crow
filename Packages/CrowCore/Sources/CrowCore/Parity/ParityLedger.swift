@@ -488,9 +488,12 @@ public enum ParityLedger {
         .write("skin-default-clear", cli: "skin default clear"),
         // Decision-page registry (CROW-1712): `{devRoot}/.claude/pages.json`.
         // The skills register on every publish; the control room, the
-        // Artifacts strip and MCP read `page-list`.
+        // Artifacts strip and MCP read `page-list`. MCP's `list_pages` and
+        // `get_page` (CROW-1716) read `page-list` and `page-get` under
+        // sessions:read: which pages exist, what each asks, and what waits.
         .write("page-register", cli: "page register"),
-        .read("page-list", cli: "page list"),
+        .read("page-list", cli: "page list", mcp: .read(scope: .sessionsRead)),
+        .read("page-get", cli: "page get", mcp: .read(scope: .sessionsRead)),
         .write("page-remove", cli: "page remove"),
         .read(
             "get-config",

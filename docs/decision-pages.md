@@ -193,13 +193,16 @@ Each skill keeps its page's URL in its own folder, so Crow also keeps one list o
 crow page register --surface crow-triage --url https://claude.ai/artifact/… \
   --items .claude/triage/{slug}/published/items.json --decisions .claude/triage/{slug}/raw/decisions
 crow page list
+crow page get --url https://claude.ai/artifact/…
 ```
 
 - **The URL is the key.** Registering the same URL again updates its record in place and sets `last_run` to now. Flags you pass replace what was stored; flags you leave out keep it.
 - **The registry holds paths, not data.** `--items` is the page's local `published/items.json`; `--decisions` is where its skill reads the decisions back (the `decisions/` folder `ArtifactData list` writes with `out_dir`, or one JSON file). `list` reads both on every call, so a read-back moves `waiting` without another register.
 - **`waiting`** is **Waiting on a person** above, counted in the last read-back: items with no doc, or a doc with no `status` the item offers and no note. `decisions_at` says when that read-back happened. Until the first one, every item counts as waiting.
 - A page registered without `items.json` is listed with no counts. One whose `items.json` can't be read, or isn't `decision-page/1`, has no counts and a `problem`.
+- **`crow page get`** shows one page's items in page order, each with its decision doc from the last read-back and whether it waits on a person.
 - `/crow-control-room` publishes the list as one page at one stable URL. Each machine keeps its own registry.
+- **Over MCP**, `list_pages` and `get_page` (`sessions:read`) read `list` and `get`, without the local paths. An MCP client acts on a decision by prompting the page's owning session with `send_prompt` ([MCP → Decision pages](mcp.md#decision-pages-list_pages-and-get_page)).
 
 | Surface | Registers with |
 |---|---|

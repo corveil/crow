@@ -126,6 +126,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow open-in-vscode`](#crow-open-in-vscode) | Open the session's worktree in VS Code on the host |
 | [`crow open-terminal`](#crow-open-terminal) | Open a macOS Terminal.app window at the session's worktree (host GUI) |
 | [`crow page`](#crow-page) | Register and list the decision pages this machine published |
+| [`crow page get`](#crow-page-get) | Show one registered page's items and the decision on each |
 | [`crow page list`](#crow-page-list) | List the registered decision pages, newest run first |
 | [`crow page register`](#crow-page-register) | Record a decision page, or update the one at the same URL |
 | [`crow page remove`](#crow-page-remove) | Forget a registered page |
@@ -1915,7 +1916,7 @@ Speaks MCP on stdin/stdout and forwards each tool call to the running `crowd` ov
 
 No token is needed. The socket is 0600 and reachable only from this machine, so a caller that can run this command could already run every other `crow` verb — a token would gate nothing. Remote clients use `POST /mcp` with a token from `crow mcp token mint` instead.
 
-The surface is identical either way: nine read tools over ten read RPCs, plus eleven writes. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. send_prompt, answer_question, approve_request and interrupt_session (sessions:prompt) reach a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check (an attached runner for an SDK session). create_manager, start_work, start_review, explore_todo and ticket_todo (sessions:spawn) start a new agent, behind the same guards. start_work and start_review also have a URL rule: only issues and pull requests in repositories a workspace tracks. explore_todo and ticket_todo take a Scratch item's id and open a Manager on it. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
+The surface is identical either way: eleven read tools over twelve read RPCs, plus eleven writes. list_pages and get_page (sessions:read) list the decision pages and what waits on each. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. send_prompt, answer_question, approve_request and interrupt_session (sessions:prompt) reach a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check (an attached runner for an SDK session). create_manager, start_work, start_review, explore_todo and ticket_todo (sessions:spawn) start a new agent, behind the same guards. start_work and start_review also have a URL rule: only issues and pull requests in repositories a workspace tracks. explore_todo and ticket_todo take a Scratch item's id and open a Manager on it. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
 
 sessions:prompt and sessions:spawn are not served by default: a stdio client is an LLM application that may be reading untrusted mail or web pages when it decides to call a tool. Name them with --scope to serve them.
 
@@ -2168,10 +2169,26 @@ macOS only. Host-app launches are restricted to local callers; the CLI qualifies
 Register and list the decision pages this machine published.
 
 ```
-crow page <register|list|remove>
+crow page <register|list|get|remove>
 ```
 
-Subcommands: [`register`](#crow-page-register), [`list`](#crow-page-list), [`remove`](#crow-page-remove).
+Subcommands: [`register`](#crow-page-register), [`list`](#crow-page-list), [`get`](#crow-page-get), [`remove`](#crow-page-remove).
+
+---
+
+## `crow page get`
+
+Show one registered page's items and the decision on each.
+
+```
+crow page get --url <url>
+```
+
+Prints page (the page as `crow page list` shows it) and items, in page order: each is {id, waiting, decision, item}. item is the item as the page's items.json holds it; decision is its decision doc from the last read-back ({status, note, by, at}, plus ticket, result and corveil once Claude acted), or null when it has none. waiting is true when the item waits on a person, as list counts it. items is null when the page has no readable items.json.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--url` | `<url>` | yes | The page's URL, as `crow page list` shows it |
 
 ---
 
