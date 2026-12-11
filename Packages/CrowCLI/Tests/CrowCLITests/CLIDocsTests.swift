@@ -149,7 +149,7 @@ private func section(_ invocation: String, in markdown: String) -> String? {
     // a failure. The real figure is 149 — the floor leaves room to delete verbs.
     let jobAdd = try longFlagNames(of: JobAdd.self).sorted()
     #expect(jobAdd == [
-        "--daily-at", "--disabled", "--interval-seconds", "--manager", "--name", "--prompt",
+        "--daily-at", "--disabled", "--interval-seconds", "--manager", "--name", "--new-manager", "--prompt",
         "--prompt-file", "--repo", "--runtime", "--shared", "--time-zone", "--weekdays", "--workspace",
     ])
     #expect(asserted > 100, "only \(asserted) flags were checked — the independent dump is failing open")

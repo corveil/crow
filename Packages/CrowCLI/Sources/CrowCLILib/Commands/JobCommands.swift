@@ -70,15 +70,21 @@ public struct JobAdd: ParsableCommand {
         --manager takes a Manager's session id, whose agent terminal gets the \
         prompts once it is idle (a scheduled run waits for a busy Manager, then \
         skips), or a workspace name, which opens a fresh Manager there each run. \
-        Those Managers stay open until you close them, so give such a job a \
-        schedule measured in hours or days.
+        --new-manager --workspace W says the latter outright. Those Managers \
+        stay open until you close them, so give such a job a schedule measured \
+        in hours or days.
 
         Prompts are sent in order: every --prompt first, then the contents of \
         every --prompt-file. Exactly one schedule is required: --interval-seconds \
         or --daily-at HH:MM (optionally restricted with --weekdays). --shared \
         publishes the job to the shared jobs repo (`crow job shared-repo set`) \
         instead of this machine's config: every machine that uses the repo sees \
-        it, and one of them fires it per period.
+        it, and one of them fires it per period. A shared job runs in a repo or \
+        in a fresh Manager, never in an existing Manager, which is one \
+        machine's. A shared fresh-Manager run gets $CROW_JOB_STATE_DIR: Crow \
+        restores it from the shared repo before the first prompt and saves it \
+        back when the run ends, so the next run, on either machine, starts \
+        from it (1 MiB a file, 4 MiB in all; no symlinks).
 
         --runtime terminal|sdk|default picks where a repo job's runs run their \
         agent. sdk runs each prompt as one turn on the Agent SDK runtime, the \
@@ -97,6 +103,8 @@ public struct JobAdd: ParsableCommand {
     var repo: String?
     @Option(name: .long, help: "Run in a Manager instead of a repo: a Manager session id, or a workspace name for a fresh Manager each run")
     var manager: String?
+    @Flag(name: .customLong("new-manager"), help: "Run in a fresh Manager tagged with --workspace each run (no repo)")
+    var newManager: Bool = false
     @Option(name: .long, parsing: .singleValue, help: "Prompt text (repeatable; sent in order)")
     var prompt: [String] = []
     @Option(name: .customLong("prompt-file"), parsing: .singleValue,
@@ -122,11 +130,10 @@ public struct JobAdd: ParsableCommand {
     public func validate() throws {
         try validateJobName(name)
         if let timeZone { try validateTimeZone(timeZone) }
-        try JobTargetArgs.validateAdd(workspace: workspace, repo: repo, manager: manager)
-        try JobRuntimeArg.validate(runtime, manager: manager)
-        if shared, manager != nil {
-            throw ValidationError("--shared can't be combined with --manager: a shared job runs on whichever machine claims its period, and a Manager belongs to one machine.")
-        }
+        try JobTargetArgs.validateAdd(workspace: workspace, repo: repo, manager: manager, newManager: newManager)
+        try JobRuntimeArg.validate(runtime, manager: managerRef)
+        // `--shared --manager <session id>` is refused by the daemon, which
+        // alone can tell a Manager's id from a workspace's (#1709).
         guard try JobScheduleArgs.scheduleJSON(
             intervalSeconds: intervalSeconds, dailyAt: dailyAt, weekdays: weekdays
         ) != nil else {
@@ -151,8 +158,8 @@ public struct JobAdd: ParsableCommand {
             "schedule": schedule,
             "enabled": .bool(!disabled),
         ]
-        if let manager {
-            params["manager"] = .string(manager)
+        if let managerRef {
+            params["manager"] = .string(managerRef)
         } else if let workspace, let repo {
             params["workspace"] = .string(workspace)
             params["repo"] = .string(repo)
@@ -160,6 +167,12 @@ public struct JobAdd: ParsableCommand {
         if let runtime { params["agent_runtime"] = .string(runtime.rawValue) }
         let result = try rpc("job-add", params: params.merging(sharedParams) { $1 }, timeoutSeconds: 90)
         printJSON(result)
+    }
+
+    /// The `manager` param: `--manager`, or `--new-manager`'s workspace,
+    /// which the daemon resolves to a fresh Manager there.
+    private var managerRef: String? {
+        newManager ? workspace : manager
     }
 
     private var sharedParams: [String: JSONValue] {
@@ -366,8 +379,9 @@ public struct JobShare: ParsableCommand {
         jobs repo, so every machine that uses the repo sees it and one of them \
         fires it per period. Its schedule is read in --time-zone, else its own \
         zone, else this machine's. If it already ran here in the current period, \
-        that period counts as run. A Manager job (--manager) can't be shared: \
-        its Manager is on this machine.
+        that period counts as run. A job that opens a fresh Manager each run can \
+        be shared; one that targets an existing Manager can't: that Manager is \
+        on this machine.
         """
     )
 
@@ -506,9 +520,19 @@ enum JobRuntimeArg: String, CaseIterable, ExpressibleByArgument {
 }
 
 /// Where a job runs, as `job add` / `job edit` flags (CROW-1606): a repo
-/// (`--workspace` + `--repo`) or a Manager (`--manager`), never both.
+/// (`--workspace` + `--repo`) or a Manager (`--manager`, or `--new-manager`
+/// with `--workspace`), never both.
 enum JobTargetArgs {
-    static func validateAdd(workspace: String?, repo: String?, manager: String?) throws {
+    static func validateAdd(workspace: String?, repo: String?, manager: String?, newManager: Bool = false) throws {
+        if newManager {
+            guard manager == nil, repo == nil else {
+                throw ValidationError("--new-manager can't be combined with --manager or --repo: it opens a fresh Manager in --workspace each run.")
+            }
+            guard let workspace, !workspace.trimmingCharacters(in: .whitespaces).isEmpty else {
+                throw ValidationError("--new-manager needs --workspace: the workspace each run's fresh Manager is tagged with.")
+            }
+            return
+        }
         if let manager {
             guard workspace == nil, repo == nil else {
                 throw ValidationError("--manager can't be combined with --workspace or --repo: a Manager job has no repo, and --manager names the workspace itself.")

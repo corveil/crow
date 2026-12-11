@@ -1369,12 +1369,12 @@ Subcommands: [`list`](#crow-job-list), [`get`](#crow-job-get), [`add`](#crow-job
 Create a job.
 
 ```
-crow job add --name <name> [--workspace <workspace>] [--repo <repo>] [--manager <manager>] [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--disabled] [--shared] [--time-zone <time-zone>] [--runtime <runtime>]
+crow job add --name <name> [--workspace <workspace>] [--repo <repo>] [--manager <manager>] [--new-manager] [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--disabled] [--shared] [--time-zone <time-zone>] [--runtime <runtime>]
 ```
 
-A job runs in a repo (--workspace and --repo: each run makes a fresh worktree and session) or in a Manager (--manager: no repo, no worktree). --manager takes a Manager's session id, whose agent terminal gets the prompts once it is idle (a scheduled run waits for a busy Manager, then skips), or a workspace name, which opens a fresh Manager there each run. Those Managers stay open until you close them, so give such a job a schedule measured in hours or days.
+A job runs in a repo (--workspace and --repo: each run makes a fresh worktree and session) or in a Manager (--manager: no repo, no worktree). --manager takes a Manager's session id, whose agent terminal gets the prompts once it is idle (a scheduled run waits for a busy Manager, then skips), or a workspace name, which opens a fresh Manager there each run. --new-manager --workspace W says the latter outright. Those Managers stay open until you close them, so give such a job a schedule measured in hours or days.
 
-Prompts are sent in order: every --prompt first, then the contents of every --prompt-file. Exactly one schedule is required: --interval-seconds or --daily-at HH:MM (optionally restricted with --weekdays). --shared publishes the job to the shared jobs repo (`crow job shared-repo set`) instead of this machine's config: every machine that uses the repo sees it, and one of them fires it per period.
+Prompts are sent in order: every --prompt first, then the contents of every --prompt-file. Exactly one schedule is required: --interval-seconds or --daily-at HH:MM (optionally restricted with --weekdays). --shared publishes the job to the shared jobs repo (`crow job shared-repo set`) instead of this machine's config: every machine that uses the repo sees it, and one of them fires it per period. A shared job runs in a repo or in a fresh Manager, never in an existing Manager, which is one machine's. A shared fresh-Manager run gets $CROW_JOB_STATE_DIR: Crow restores it from the shared repo before the first prompt and saves it back when the run ends, so the next run, on either machine, starts from it (1 MiB a file, 4 MiB in all; no symlinks).
 
 --runtime terminal|sdk|default picks where a repo job's runs run their agent. sdk runs each prompt as one turn on the Agent SDK runtime, the next one sent once the last one finished. A run uses it only while the SDK runtime flag is on (`crow agents set --sdk-runtime true`) and the job agent is Claude Code; otherwise it runs in a terminal. default (the default) follows `crow agents set --job-runtime`. A Manager job always types into its Manager's terminal, so it takes no sdk.
 
@@ -1384,6 +1384,7 @@ Prompts are sent in order: every --prompt first, then the contents of every --pr
 | `--workspace` | `<workspace>` | no | Workspace name (folder under the dev root); with --repo |
 | `--repo` | `<repo>` | no | Repository slug (owner/repo); with --workspace |
 | `--manager` | `<manager>` | no | Run in a Manager instead of a repo: a Manager session id, or a workspace name for a fresh Manager each run |
+| `--new-manager` | — | no | Run in a fresh Manager tagged with --workspace each run (no repo) |
 | `--prompt` | `<prompt>` _(repeatable)_ | no | Prompt text (repeatable; sent in order) |
 | `--prompt-file` | `<prompt-file>` _(repeatable)_ | no | Read a prompt from a file; '-' reads stdin (repeatable) |
 | `--interval-seconds` | `<interval-seconds>` | no | Run every N seconds |
@@ -1527,7 +1528,7 @@ Move a local job into the shared jobs repo.
 crow job share --id <id> [--time-zone <time-zone>]
 ```
 
-The job leaves this machine's config and is published to the shared jobs repo, so every machine that uses the repo sees it and one of them fires it per period. Its schedule is read in --time-zone, else its own zone, else this machine's. If it already ran here in the current period, that period counts as run. A Manager job (--manager) can't be shared: its Manager is on this machine.
+The job leaves this machine's config and is published to the shared jobs repo, so every machine that uses the repo sees it and one of them fires it per period. Its schedule is read in --time-zone, else its own zone, else this machine's. If it already ran here in the current period, that period counts as run. A job that opens a fresh Manager each run can be shared; one that targets an existing Manager can't: that Manager is on this machine.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

@@ -295,6 +295,14 @@ public enum JobTarget: Sendable, Equatable, Hashable {
     /// Whether the job runs in a Manager rather than a repo worktree.
     public var isManager: Bool { self != .repo }
 
+    /// Whether a shared job may have this target (ADR 0036, #1709): a repo,
+    /// or a fresh Manager, which any machine can open. Never an existing
+    /// Manager: its session id names a Manager on one machine.
+    public var canBeShared: Bool {
+        if case .manager = self { return false }
+        return true
+    }
+
     /// The `target` string written to JSON.
     public var kind: String {
         switch self {

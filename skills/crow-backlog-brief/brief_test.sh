@@ -3,8 +3,8 @@
 # graph batching, scope's epic grouping and assignment rules (deterministic
 # claims), the PR snapshot, the burndown, compose's carry-forward, the card
 # format check, build's publish guards and escaping, readback's round closing,
-# auto kick-off's litmus, gates and labelling (#1608), and the DEFERRED /
-# memory / corveil safety rails.
+# auto kick-off's litmus, gates and labelling (#1608), the shared job state
+# pull and push (#1709), and the DEFERRED / memory / corveil safety rails.
 #
 # Drives brief.sh as a subprocess against a fake `gh` (answers from fixture
 # files, logs every call), a fake `crow` and a fake `corveil`, so nothing
@@ -1087,6 +1087,68 @@ check "a missing ref is an error, never clear" "false 1" "$(jq -r '"\(.clear) \(
 out=$(brief deferred --issue acme/api#5 --repo-path "$TMP/not-a-repo")
 check "a path that isn't a checkout is an error, never clear" "false" "$(jq -r .clear <<<"$out")"
 check "--issue must be owner/name#N" "2" "$(rc_of brief deferred --issue 12 --repo-path "$TMP/git-api")"
+
+# ─── state (#1709) ───────────────────────────────────────────────────────────
+echo "state"
+SD="$TMP/state-brief"; SS="$TMP/job-state/backlog-brief/acme"
+mkdir -p "$SD/rounds/r20261026/raw" "$SD/rounds/r20261025"
+echo '{"repos": ["acme/api"]}' > "$SD/config.json"
+echo 'https://claude.ai/artifact/abc' > "$SD/artifact-url"
+echo 'r20261026' > "$SD/current-round"
+for f in round cards brief; do echo '{"f": "'"$f"'"}' > "$SD/rounds/r20261026/$f.json"; done
+echo '[]' > "$SD/rounds/r20261026/scope.json"
+echo '{}' > "$SD/rounds/r20261026/raw/doc.json"
+echo '{}' > "$SD/rounds/r20261025/brief.json"
+echo '<html>' > "$SD/page.html"
+out=$(brief state pull --brief-dir "$SD" --state-dir "$SS")
+check "pull with nothing saved yet copies nothing" "ok 0 null" "$(jq -r '"\(.status) \(.files | length) \(.round)"' <<<"$out")"
+check "and keeps the local brief" "r20261026" "$(cat "$SD/current-round")"
+out=$(brief state push --brief-dir "$SD" --state-dir "$SS")
+check "push keeps the config, the URL, the round and its round, cards and brief" \
+  "artifact-url config.json current-round rounds/r20261026/brief.json rounds/r20261026/cards.json rounds/r20261026/round.json" \
+  "$(cd "$SS" && find . -type f | sed 's|^\./||' | sort | tr '\n' ' ' | sed 's/ $//')"
+check "and says which round" "ok r20261026 6" "$(jq -r '"\(.status) \(.round) \(.files | length)"' <<<"$out")"
+OD="$TMP/other-brief"
+out=$(brief state pull --brief-dir "$OD" --state-dir "$SS")
+check "pull on the other machine restores the page's URL" "https://claude.ai/artifact/abc" "$(cat "$OD/artifact-url")"
+check "and the round's brief and cards" '{"f": "brief"} {"f": "cards"}' \
+  "$(cat "$OD/rounds/r20261026/brief.json") $(cat "$OD/rounds/r20261026/cards.json")"
+echo 'r20261027' > "$OD/current-round"
+mkdir -p "$OD/rounds/r20261027"
+for f in round cards brief; do echo '{"n": 2}' > "$OD/rounds/r20261027/$f.json"; done
+brief state push --brief-dir "$OD" --state-dir "$SS" >/dev/null
+check "push keeps only the current round" "r20261027" "$(ls "$SS/rounds")"
+out=$(brief state pull --brief-dir "$SD" --state-dir "$SS")
+check "the saved state wins over an older local round" "r20261027 r20261026" \
+  "$(cat "$SD/current-round") $(jq -r .replaced_round <<<"$out")"
+check "and pull leaves the rest of the brief folder alone" "<html>" "$(cat "$SD/page.html")"
+echo '../../etc' > "$SS/current-round"
+o=$(brief state pull --brief-dir "$SD" --state-dir "$SS"); rc=$?
+check "a saved round id that isn't a plain name is refused" "1" "$rc"
+contains "and says so" "$o" "not a round id"
+check "and nothing was copied" "r20261027" "$(cat "$SD/current-round")"
+echo 'r20261027' > "$SS/current-round"
+echo 'not json' > "$SS/rounds/r20261027/cards.json"
+o=$(brief state pull --brief-dir "$SD" --state-dir "$SS"); rc=$?
+check "a saved JSON file that doesn't parse is refused" "1" "$rc"
+contains "naming it" "$o" "rounds/r20261027/cards.json is not valid JSON"
+echo 'secret' > "$TMP/secret"
+rm "$OD/config.json" && ln -s "$TMP/secret" "$OD/config.json"
+o=$(brief state push --brief-dir "$OD" --state-dir "$SS"); rc=$?
+check "a symlink is never pushed" "1" "$rc"
+contains "and says why" "$o" "config.json is a symlink"
+check "state needs pull or push" "2" "$(rc_of brief state sync --brief-dir "$SD" --state-dir "$SS")"
+check "and both folders" "2" "$(rc_of brief state pull --brief-dir "$SD")"
+JD="$TMP/job-state-ended"
+o=$(CROW_JOB_STATE_DIR="$JD" brief state push --brief-dir "$SD" --state-dir "$JD/backlog-brief/acme"); rc=$?
+check "push after Crow saved the run and removed its folder is refused" "1" "$rc"
+contains "and says the run has ended" "$o" "this shared job run has ended"
+check "and the folder isn't made again" "no" "$([[ -e "$JD" ]] && echo yes || echo no)"
+o=$(CROW_JOB_STATE_DIR="$JD" brief state pull --brief-dir "$SD" --state-dir "$JD/backlog-brief/acme"); rc=$?
+check "so is pull" "1" "$rc"
+mkdir -p "$JD"
+check "while the run's folder is there, push works" "0" \
+  "$(CROW_JOB_STATE_DIR="$JD" rc_of brief state push --brief-dir "$SD" --state-dir "$JD/backlog-brief/acme")"
 
 # ─── memory ──────────────────────────────────────────────────────────────────
 echo "memory"

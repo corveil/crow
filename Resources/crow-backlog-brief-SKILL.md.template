@@ -82,6 +82,7 @@ Flags override `config.json` and are written back into it. Nothing org-specific 
 | `{devRoot}/.claude/backlog-brief/{slug}/published/items.json` | The round's cards as data, written by `build`. You publish it next to the page, served as `items.json` (**Phase 4**). Never edit it by hand. |
 | `{devRoot}/.claude/backlog-brief/{slug}/rounds/{round_id}/` | One round: `backlog/`, `scope.json`, `prs.json`, `stats.json`, `litmus.json`, `picks.json`, `autokick.json`, `round.json`, `cards.json`, `brief.json`, `raw/`, `readback.json`. |
 | `{devRoot}/.claude/backlog-brief/auto-kickoff.jsonl` | The auto kick-off log, shared by every brief: one line per ticket labelled (or refused), with its round, reason and litmus. The 24-hour limit counts it. Never edit it by hand. |
+| `$CROW_JOB_STATE_DIR/backlog-brief/{slug}/` | A shared Crow job's run only: the saved copy of `config.json`, `artifact-url`, `current-round` and the current round's `round.json`, `cards.json` and `brief.json` (**Shared job state**). Written only by `B state push`. |
 
 Below, `B` is `bash .claude/skills/crow-backlog-brief/brief.sh`, `C` is the config path, `R` is the round folder, and `L` is `.claude/backlog-brief/auto-kickoff.jsonl`. Run from `{devRoot}`. `brief.sh` is pre-approved (`Bash(bash .claude/skills/crow-backlog-brief/brief.sh *)`). `fetch`, `prs`, `litmus`, `autokick` and `corveil` call `gh`, `crow` or `corveil`, so they need `dangerouslyDisableSandbox: true`. Every subcommand prints one JSON object; exit 1 lists `errors`.
 
@@ -107,10 +108,17 @@ Auto kick-off isn't in `config.json`. It is a Crow setting, so one switch and on
 ## Phase 0: Set up or resume
 
 1. **Rename the Manager** per the Manager CLAUDE.md, for example `backlog brief`.
-2. **No `config.json` yet:** write it from the arguments, ask for anything missing (repos, operator), and run `B config --config C` until it's clean.
-3. **`current-round` exists:** this is a resume. Read that round's `brief.json` and go to **Phase 6**. The readback says where the loop stands.
-4. **Ontology:** on when `ontology` is `auto` and `B corveil whoami` exits 0. Exit 3 (no CLI) or a failing `whoami` means skip it, and say so in the brief's `method`.
-5. Pick the round id: `r` plus the publish date, `r20261026`. A second round on the same day gets a suffix: `r20261026b`.
+2. **A shared job's run:** run `echo "${CROW_JOB_STATE_DIR:-}"`. When it prints a path, pull the brief's state before anything else (**Shared job state**), so the steps below see the brief the last run left, on whichever machine it ran:
+
+   ```bash
+   B state pull --brief-dir .claude/backlog-brief/{slug} --state-dir "$CROW_JOB_STATE_DIR/backlog-brief/{slug}"
+   ```
+
+   Exit 1 means the saved state is unreadable, or this run has already ended (its `errors` say which): stop and say so. Never start a new page instead.
+3. **No `config.json` yet:** write it from the arguments, ask for anything missing (repos, operator), and run `B config --config C` until it's clean.
+4. **`current-round` exists:** this is a resume. Read that round's `brief.json` and go to **Phase 6**. The readback says where the loop stands.
+5. **Ontology:** on when `ontology` is `auto` and `B corveil whoami` exits 0. Exit 3 (no CLI) or a failing `whoami` means skip it, and say so in the brief's `method`.
+6. Pick the round id: `r` plus the publish date, `r20261026`. A second round on the same day gets a suffix: `r20261026b`.
 
 ## Phase 1: Scope
 
@@ -304,7 +312,7 @@ The first round builds with `--first-publish` instead of `--decisions`. `build` 
 
 Write the URL to `artifact-url` and the round id to `current-round`, then run the same `build --first-publish` again so the local `published/items.json` carries `page_url`. Don't publish again for it: the served copy picks it up on the next round. Then check once: `ArtifactData` `list` on `decisions` shows no documents.
 
-**Every later publish goes to the same URL, with the same `root` and `files`.** A publish without them keeps the old `items.json`, which then lists the previous round's cards. In the same conversation, publish the same `file_path`, `root` and `files`, and omit `icon` and `capabilities`. In a later conversation, `Artifact` `read` the URL from `artifact-url` first, then publish with `url` set to it. Update `current-round` after each new round's publish.
+**Every later publish goes to the same URL, with the same `root` and `files`.** A publish without them keeps the old `items.json`, which then lists the previous round's cards. In the same conversation, publish the same `file_path`, `root` and `files`, and omit `icon` and `capabilities`. In a later conversation, `Artifact` `read` the URL from `artifact-url` first, then publish with `url` set to it. Update `current-round` after each new round's publish. In a shared job's run, a `read` or publish of that URL that is refused stops the run. Never publish without `url` then (**Shared job state**).
 
 ## Phase 5: Wait
 
@@ -471,7 +479,34 @@ crow job add --name "Backlog brief ({slug})" --manager {manager_session_id} --da
 
 The job sends the check straight to this Manager's agent terminal and looks the terminal up on each run, so a Manager restart doesn't break it. It makes no worktree, branch or job session. If the Manager is busy when the job fires, the job waits up to 30 minutes for it to go idle, then skips that day. `crow job get --id <job-id>` lists each run under `runs`: `sent` (with `waited_seconds` if it waited), `skipped` or `failed`. Use both together: the job for the daily round, the cron for the hourly check while a round is open.
 
+**A shared Crow job (both operators).** With a shared jobs repo set (`crow job shared-repo set`), one job fires the check once per period on whichever operator's machine is up, in a fresh Manager:
+
+```bash
+crow job add --name "Backlog brief ({slug})" --shared --new-manager --workspace {workspace} --daily-at {daily_at} \
+  --prompt "/crow-backlog-brief {slug} check --repos {owner/a,owner/b} --operator {login}"
+```
+
+Its runs keep the brief going through **Shared job state**. Give the prompt the flags a first run needs, since no one is there to answer. Each run's Manager stays open until someone closes it.
+
+**Both operators must be able to publish the page.** The page belongs to the account whose run published it first. Every later run, on either machine, reads that page, reads its `decisions` and republishes to it, as whichever operator's account that machine runs. So once the first page is out, its owner shares it in claude.ai with the other operator, with edit rights. If the other account's `Artifact` tool can publish only to artifacts it owns, one page can't serve both operators: keep the job local to one machine (`--manager {manager_session_id}` above) instead.
+
 **Other harnesses** with no cron: ask the operator to run the check, or to say when they're done.
+
+## Shared job state
+
+A shared job's run (#1709) has `$CROW_JOB_STATE_DIR` set. Crow restores that directory from the shared jobs repo before the run's first prompt, and saves it back once the run's turn ends. So the next run, on either machine, publishes to the same URL and reads back the same round.
+
+- **What it keeps:** `config.json`, `artifact-url`, `current-round`, and the current round's `round.json`, `cards.json` and `brief.json`. Nothing else: fetches, raw reads and the built page are rebuilt each run, and the state is capped (1 MiB a file, 4 MiB in all).
+- **Pull** first, in **Phase 0**. With nothing saved yet it copies nothing, and this run starts the brief.
+- **Push** before every turn ends: after a publish (**Phase 4**), after acting (**Phase 7**), and as the last step of every check, even one that did nothing.
+
+  ```bash
+  B state push --brief-dir .claude/backlog-brief/{slug} --state-dir "$CROW_JOB_STATE_DIR/backlog-brief/{slug}"
+  ```
+
+- **A page this account can't use stops the run.** `artifact-url` may name a page another operator's run published. If `Artifact` `read` of it, its `decisions`, or the publish to it is refused (not found, no access, owner-only), stop. Don't publish without `url`: that makes a second page, and the next push would save it for both operators. Push as usual, then tell the operator the URL, and that its owner has to share it with this account, with edit rights. The next run tries again.
+- **The run ends at the save.** Crow saves the directory once, when the run's turn ends, then removes it. After that, `state pull` and `state push` exit 1 and say the run has ended, so this Manager can't run another check: don't arm a Manager cron in a shared job's run. The next scheduled run carries on from the save, or start one now with `crow job run --id <job-id>`. A run that crowd's restart cut off is still saved, once its Manager's turn ends after the restart.
+- Without `$CROW_JOB_STATE_DIR` (a local job, or by hand), skip both. The brief lives in `{devRoot}/.claude/backlog-brief/{slug}/` alone, as before.
 
 ## Lessons from the first runs
 
@@ -506,6 +541,7 @@ The job sends the check straight to this Manager's agent terminal and looks the 
 | `autokick` → "another autokick holds" | Another brief is labelling. Run it again in a minute. |
 | `corveil` → exit 3 | No CLI: skip the ontology and say so in `method`. |
 | A publish without `url` made a second page | Tell the operator which URL is current, and write it to `artifact-url`. Decisions stay with the page they were made on. |
+| A shared job's run can't `read` or publish to the page in `artifact-url` | Stop. Never publish a new page. Push the state, and tell the operator the URL and that its owner has to share it with this account, with edit rights (**Shared job state**). |
 | A pinned `update` fails | `get` the doc, check the decision, write again with the new version. |
 | The `Artifact` tool is missing | Use the chat fallback in **Requirements**. |
 | `build` → `the page URL file holds no http(s) URL` | `artifact-url` is damaged. Write the page's URL on its one line, then build again. |

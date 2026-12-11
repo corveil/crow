@@ -64,8 +64,22 @@ public enum SharedJobStoreError: Error, LocalizedError, Equatable {
     }
 }
 
+/// A shared fresh-Manager job's saved state (#1709): the files of its last
+/// saved `$CROW_JOB_STATE_DIR`, and the version they were saved as. A save
+/// names the version it started from, so it can't overwrite a newer one.
+public struct SharedJobState: Sendable, Equatable {
+    /// Opaque: the state commit's sha in the git store.
+    public var version: String
+    public var files: [String: Data]
+
+    public init(version: String, files: [String: Data]) {
+        self.version = version
+        self.files = files
+    }
+}
+
 /// Where shared definitions and claims live. Every method is safe to call from
-/// two machines at once: `update` and `claim` are compare-and-swap.
+/// two machines at once: `update`, `claim` and `saveState` are compare-and-swap.
 public protocol SharedJobStore: Sendable {
     /// Fetch the latest definitions and claims.
     func load() async throws -> SharedJobsSnapshot
@@ -80,6 +94,12 @@ public protocol SharedJobStore: Sendable {
     /// Where this store lives, for operators to compare across machines (the
     /// git remote's URL without credentials). `nil` when unknown.
     func remoteDescription() async -> String?
+    /// Fetch a job's saved state, or `nil` when it has none yet (#1709).
+    func loadState(jobID: UUID) async throws -> SharedJobState?
+    /// Save `files` as a job's state if its saved version is still
+    /// `expected` (`nil`: nothing saved yet). Never retried over a newer
+    /// version: that throws `.conflict`. Returns the version saved.
+    func saveState(jobID: UUID, jobName: String, files: [String: Data], expected: String?) async throws -> String
 }
 
 // MARK: - In-memory store (tests)
@@ -90,6 +110,8 @@ public protocol SharedJobStore: Sendable {
 public actor InMemorySharedJobStore {
     private var definitions: [JobConfig] = []
     private var runs: [String: SharedJobRun] = [:]
+    private var states: [UUID: SharedJobState] = [:]
+    private var stateSaves = 0
     /// Set to `false` to simulate a machine that can't reach the remote.
     public var reachable = true
 
@@ -100,6 +122,17 @@ public actor InMemorySharedJobStore {
     public func setReachable(_ value: Bool) { reachable = value }
 
     public var claimCount: Int { runs.count }
+
+    /// How many state saves landed.
+    public var stateSaveCount: Int { stateSaves }
+
+    /// A job's saved state, for tests to inspect or seed.
+    public func state(for jobID: UUID) -> SharedJobState? { states[jobID] }
+
+    public func seedState(jobID: UUID, files: [String: Data]) {
+        stateSaves += 1
+        states[jobID] = SharedJobState(version: "v\(stateSaves)", files: files)
+    }
 
     /// A per-machine view of this store.
     public nonisolated func handle(machine: String, operatorName: String = "tester") -> Handle {
@@ -128,6 +161,24 @@ public actor InMemorySharedJobStore {
         return .won(run)
     }
 
+    func loadState(jobID: UUID) throws -> SharedJobState? {
+        guard reachable else { throw SharedJobStoreError.unreachable("in-memory store offline") }
+        return states[jobID]
+    }
+
+    func saveState(jobID: UUID, files: [String: Data], expected: String?) throws -> String {
+        guard reachable else { throw SharedJobStoreError.unreachable("in-memory store offline") }
+        try JobStateFiles.validate(files)
+        guard states[jobID]?.version == expected else {
+            throw SharedJobStoreError.conflict("the job's state was saved by another run since this one restored it")
+        }
+        if let current = states[jobID], current.files == files { return current.version }
+        stateSaves += 1
+        let saved = SharedJobState(version: "v\(stateSaves)", files: files)
+        states[jobID] = saved
+        return saved.version
+    }
+
     public struct Handle: SharedJobStore {
         let store: InMemorySharedJobStore
         let machine: String
@@ -143,6 +194,14 @@ public actor InMemorySharedJobStore {
                 jobID: jobID, period: period, machine: machine, operatorName: operatorName, claimedAt: date))
         }
         public func remoteDescription() async -> String? { "memory" }
+        public func loadState(jobID: UUID) async throws -> SharedJobState? {
+            try await store.loadState(jobID: jobID)
+        }
+        public func saveState(
+            jobID: UUID, jobName: String, files: [String: Data], expected: String?
+        ) async throws -> String {
+            try await store.saveState(jobID: jobID, files: files, expected: expected)
+        }
     }
 }
 
@@ -162,6 +221,10 @@ public actor InMemorySharedJobStore {
 ///   tree; its message carries the `SharedJobRun` trailers.
 /// - `load` fetches `refs/crow/*` into `refs/crow-remote/*` in the local clone,
 ///   which is also the offline cache `loadLocal` reads.
+/// - A shared fresh-Manager job's state (#1709) is the tree of the commit at
+///   `refs/crow/state/<J>`. A save pushes a child commit with
+///   `--force-with-lease=<ref>:<the version the run restored>`, so of two runs
+///   that restored the same version only the first save lands.
 ///
 /// Every push passes `--no-verify` (the clone's pre-push hooks are for code, not
 /// for these refs) and git runs with `GIT_TERMINAL_PROMPT=0`. An `update` or a
@@ -310,6 +373,119 @@ public actor GitSharedJobStore: SharedJobStore {
         } catch {
             return .unreachable(error.localizedDescription)
         }
+    }
+
+    // MARK: Job state (#1709)
+
+    /// The job's state commit at `refs/crow/state/<J>`, fetched first. Its
+    /// tree is the run directory: plain files only, every one within
+    /// `JobStateFiles`' caps, sizes checked before any content is read.
+    public func loadState(jobID: UUID) async throws -> SharedJobState? {
+        try ensureRepo()
+        let deadline = Date().addingTimeInterval(operationBudget)
+        try await fetch(by: deadline)
+        guard let commit = try await resolve(SharedJobRefs.mirror(of: SharedJobRefs.state(jobID: jobID))) else {
+            return nil
+        }
+        return SharedJobState(version: commit, files: try await readStateTree(commit: commit, by: deadline))
+    }
+
+    /// Publish `files` as a child of `expected` with
+    /// `--force-with-lease=refs/crow/state/<J>:<expected>` (empty: the ref
+    /// must not exist yet). A lost lease is a conflict, never retried: the
+    /// newer state, saved by another run, stays. Files identical to
+    /// `expected`'s push nothing.
+    public func saveState(
+        jobID: UUID, jobName: String, files: [String: Data], expected: String?
+    ) async throws -> String {
+        try ensureRepo()
+        try JobStateFiles.validate(files)
+        let deadline = Date().addingTimeInterval(operationBudget)
+        let ref = SharedJobRefs.state(jobID: jobID)
+        let mirror = SharedJobRefs.mirror(of: ref)
+        let tree = try await writeStateTree(files, by: deadline)
+        if let expected, try await gitOK(["rev-parse", expected + "^{tree}"], by: deadline) == tree {
+            return expected
+        }
+        let identity = await operatorIdentity()
+        var args = ["commit-tree", tree, "-m", "crow: \(identity.name) on \(machine) saved the state of \(jobName)"]
+        if let expected { args += ["-p", expected] }
+        let commit = try await gitOK(args, by: deadline)
+        let push = try await git([
+            "push", "--porcelain", "--no-verify", "--force-with-lease=\(ref):\(expected ?? "")",
+            remote, "\(commit):\(ref)",
+        ], by: deadline)
+        if push.ok {
+            _ = try? await git(["update-ref", mirror, commit])
+            return commit
+        }
+        guard let rejection = push.rejection else { throw SharedJobStoreError.unreachable(push.message) }
+        // Moved: another run saved first. Didn't move: the host refused the ref.
+        try await fetch(by: deadline)
+        if try await resolve(mirror) != expected {
+            throw SharedJobStoreError.conflict("the job's state was saved by another run since this one restored it")
+        }
+        throw SharedJobStoreError.refused(Self.refusalMessage(rejection, push))
+    }
+
+    private func readStateTree(commit: String, by deadline: Date) async throws -> [String: Data] {
+        let listing = try await git(["ls-tree", "-r", "-l", "-z", "--full-tree", commit], by: deadline)
+        guard listing.ok else { throw SharedJobStoreError.invalidDocument(listing.message) }
+        var files: [String: Data] = [:]
+        var total = 0
+        for entry in listing.stdoutData.split(separator: 0) {
+            // `<mode> SP <type> SP <sha> SP+ <size> TAB <path>`
+            guard let line = String(data: Data(entry), encoding: .utf8), let tab = line.firstIndex(of: "\t") else {
+                throw SharedJobStoreError.invalidDocument("an unreadable entry in the job state's tree")
+            }
+            let meta = line[..<tab].split(separator: " ")
+            let path = String(line[line.index(after: tab)...])
+            guard meta.count == 4, meta[1] == "blob", meta[0] == "100644" || meta[0] == "100755",
+                  let size = Int(meta[3]) else {
+                throw JobStateError.notAFile(path)
+            }
+            guard JobStateFiles.isSafePath(path) else { throw JobStateError.unsafePath(path) }
+            guard size <= JobStateFiles.maxFileBytes else { throw JobStateError.fileTooLarge(path: path, bytes: size) }
+            guard files.count < JobStateFiles.maxFiles else { throw JobStateError.tooManyFiles(files.count + 1) }
+            total += size
+            guard total <= JobStateFiles.maxTotalBytes else { throw JobStateError.tooLarge(bytes: total) }
+            let blob = try await git(["cat-file", "blob", String(meta[2])], by: deadline)
+            guard blob.ok else { throw SharedJobStoreError.invalidDocument(blob.message) }
+            files[path] = blob.stdoutData
+        }
+        try JobStateFiles.validate(files)
+        return files
+    }
+
+    /// Write `files` as a tree: each blob, then each directory's tree,
+    /// deepest first. Blobs skip clean/smudge filters, so the bytes saved are
+    /// the bytes on disk.
+    private func writeStateTree(_ files: [String: Data], by deadline: Date) async throws -> String {
+        var blobs: [String: String] = [:]
+        for (path, data) in files {
+            blobs[path] = try await gitOK(["hash-object", "-w", "--no-filters", "--stdin"], stdin: data, by: deadline)
+        }
+        return try await writeTree(prefix: "", blobs: blobs, by: deadline)
+    }
+
+    private func writeTree(prefix: String, blobs: [String: String], by deadline: Date) async throws -> String {
+        var input = Data()
+        var directories: Set<String> = []
+        for (path, sha) in blobs where path.hasPrefix(prefix) {
+            let rest = path.dropFirst(prefix.count)
+            if let slash = rest.firstIndex(of: "/") {
+                directories.insert(String(rest[..<slash]))
+            } else {
+                input.append(Data("100644 blob \(sha)\t\(rest)".utf8))
+                input.append(0)
+            }
+        }
+        for directory in directories.sorted() {
+            let sha = try await writeTree(prefix: prefix + directory + "/", blobs: blobs, by: deadline)
+            input.append(Data("040000 tree \(sha)\t\(directory)".utf8))
+            input.append(0)
+        }
+        return try await gitOK(["mktree", "-z"], stdin: input, by: deadline)
     }
 
     // MARK: Helpers

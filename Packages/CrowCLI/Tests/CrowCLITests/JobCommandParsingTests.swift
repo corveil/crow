@@ -194,12 +194,32 @@ private let jobUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
         ["--name", "x", "--manager", "ws", "--repo", "o/r"],
         ["--name", "x", "--manager", "ws", "--workspace", "ws"],
         ["--name", "x", "--manager", "  "],
-        // A shared job runs on whichever machine claims it; a Manager is one machine's.
-        ["--name", "x", "--manager", "ws", "--shared"],
+        ["--name", "x", "--new-manager"],
+        ["--name", "x", "--new-manager", "--workspace", " "],
+        ["--name", "x", "--new-manager", "--workspace", "ws", "--repo", "o/r"],
+        ["--name", "x", "--new-manager", "--workspace", "ws", "--manager", "ws"],
     ] {
         #expect(throws: (any Error).self, "\(args)") { _ = try JobAdd.parse(args + tail) }
     }
     #expect(try JobAdd.parse(["--name", "x", "--workspace", "ws", "--repo", "o/r", "--shared"] + tail).shared)
+}
+
+/// #1709: a shared job may open a fresh Manager each run. `--new-manager
+/// --workspace W` says so outright; `--manager W` (a workspace) still works.
+/// A shared job that names an existing Manager is refused by the daemon,
+/// which alone can tell a session id from a workspace id.
+@Test func jobAddSharesAFreshManagerJob() throws {
+    let tail = ["--prompt", "/crow-backlog-brief crow check", "--daily-at", "08:30"]
+    let cmd = try JobAdd.parse(["--name", "Backlog brief (crow)", "--shared", "--new-manager", "--workspace", "Corveil"] + tail)
+    #expect(cmd.shared)
+    #expect(cmd.newManager)
+    #expect(cmd.workspace == "Corveil")
+    #expect(cmd.manager == nil)
+    #expect(try JobAdd.parse(["--name", "x", "--shared", "--manager", "Corveil"] + tail).shared)
+    // sdk is refused for a fresh Manager too: it types into a terminal.
+    #expect(throws: (any Error).self) {
+        _ = try JobAdd.parse(["--name", "x", "--new-manager", "--workspace", "ws", "--runtime", "sdk"] + tail)
+    }
 }
 
 @Test func jobEditCanRetargetToAManager() throws {

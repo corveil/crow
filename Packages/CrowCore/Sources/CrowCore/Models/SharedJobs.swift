@@ -41,10 +41,19 @@ public enum SharedJobRefs {
     /// The file in the definitions commit's tree.
     public static let definitionsFile = "jobs.json"
 
+    /// Every job state ref lives under this prefix (#1709).
+    public static let statePrefix = "refs/crow/state/"
+
     /// The claim ref for one job's period, e.g.
     /// `refs/crow/runs/5f0c…/d2026-12-08`.
     public static func run(jobID: UUID, period: String) -> String {
         runsPrefix + jobID.uuidString.lowercased() + "/" + period
+    }
+
+    /// A shared fresh-Manager job's saved state (#1709): the commit whose tree
+    /// is the run's `$CROW_JOB_STATE_DIR`, e.g. `refs/crow/state/5f0c…`.
+    public static func state(jobID: UUID) -> String {
+        statePrefix + jobID.uuidString.lowercased()
     }
 
     /// The local mirror of a remote `refs/crow/…` ref.
