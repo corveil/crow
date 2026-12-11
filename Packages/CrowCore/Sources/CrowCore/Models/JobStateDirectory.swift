@@ -17,6 +17,28 @@ public struct JobStateDirectoryIdentity: Codable, Equatable, Sendable {
     }
 }
 
+/// The state directory crowd made for a run, held open from `create` until
+/// the save.
+///
+/// The open descriptor is what makes the identity trustworthy. While it is
+/// held, the directory's inode can't be freed, so no directory made in its
+/// place can get the same device and inode. Without it, a filesystem that
+/// hands a freed inode number out again (ext4 does, often at once) would let
+/// a directory the agent removed and made again pass as crowd's. APFS never
+/// reuses them, so a run resumed after a restart, which has only the
+/// recorded identity, is checked as surely there.
+public final class JobStateDirectoryHandle: Sendable {
+    public let identity: JobStateDirectoryIdentity
+    private let fd: Int32
+
+    init(fd: Int32, identity: JobStateDirectoryIdentity) {
+        self.fd = fd
+        self.identity = identity
+    }
+
+    deinit { close(fd) }
+}
+
 /// A run's state directory as crowd makes, reads and removes it (#1709).
 ///
 /// The directory is in the fresh Manager's own folder, which the agent can
@@ -27,16 +49,18 @@ public struct JobStateDirectoryIdentity: Codable, Equatable, Sendable {
 ///
 /// - From the dev root down, every path component is opened `O_NOFOLLOW`. A
 ///   symlink anywhere below the dev root is refused, never followed.
-/// - The state directory must be the one crowd made (`JobStateDirectoryIdentity`).
+/// - The state directory must be the one crowd made: the same device and
+///   inode, pinned by the handle `create` returns (`JobStateDirectoryHandle`).
 /// - Inside it, entries are looked at with `fstatat(AT_SYMLINK_NOFOLLOW)` and
 ///   opened `O_NOFOLLOW`. Only directories and regular files with one link
 ///   are read, and a file is read from the descriptor that was checked.
 /// - Removal unlinks a link itself, never what it points at.
 public enum JobStateDirectory {
     /// Make the run's state directory, `{devRoot}/.crow/managers/<id>/job-state`,
-    /// holding exactly `files`, and return its identity. Folders that don't
-    /// exist yet are made; the Manager's folder and the state directory are
-    /// private to the operator (0700).
+    /// holding exactly `files`, and return it held open. Keep the handle until
+    /// the save (`read(sessionID:devRoot:made:)`). Folders that don't exist
+    /// yet are made; the Manager's folder and the state directory are private
+    /// to the operator (0700).
     ///
     /// - Throws: `JobStateError` when `files` break a cap or a path is unsafe
     ///   (before anything is made), or a component is a link; otherwise the
@@ -44,25 +68,41 @@ public enum JobStateDirectory {
     @discardableResult
     public static func create(
         sessionID: UUID, devRoot: String, files: [String: Data]
-    ) throws -> JobStateDirectoryIdentity {
+    ) throws -> JobStateDirectoryHandle {
         try JobStateFiles.validate(files)
         let parent = try openManagerFolder(sessionID: sessionID, devRoot: devRoot, create: true)
         defer { close(parent) }
         try removeTree(in: parent, name: stateName, path: stateName)
         guard mkdirat(parent, stateName, 0o700) == 0 else { throw posix("mkdir \(stateName)") }
         let dir = try openDirectory(in: parent, name: stateName, path: stateName)
-        defer { close(dir) }
-        for path in files.keys.sorted() {
-            try writeFile(files[path] ?? Data(), at: path, in: dir)
+        do {
+            for path in files.keys.sorted() {
+                try writeFile(files[path] ?? Data(), at: path, in: dir)
+            }
+            var st = stat()
+            guard fstat(dir, &st) == 0 else { throw posix("stat \(stateName)") }
+            // The handle owns `dir` from here.
+            return JobStateDirectoryHandle(fd: dir, identity: JobStateDirectoryIdentity(st))
+        } catch {
+            close(dir)
+            throw error
         }
-        var st = stat()
-        guard fstat(dir, &st) == 0 else { throw posix("stat \(stateName)") }
-        return JobStateDirectoryIdentity(st)
+    }
+
+    /// Read the run's state directory, which must be the one `handle` holds,
+    /// or nil when it (or a folder above it) is gone. The handle is kept alive
+    /// through the read, so the check can't be fooled by inode reuse.
+    public static func read(
+        sessionID: UUID, devRoot: String, made handle: JobStateDirectoryHandle
+    ) throws -> [String: Data]? {
+        try withExtendedLifetime(handle) {
+            try read(sessionID: sessionID, devRoot: devRoot, expecting: handle.identity)
+        }
     }
 
     /// Read the run's state directory, or nil when it (or a folder above it)
-    /// is gone. `identity`: the directory crowd made; nil reads whichever
-    /// directory is there.
+    /// is gone. `identity`: the directory crowd made, for a run whose handle
+    /// is gone (crowd restarted); nil reads whichever directory is there.
     ///
     /// - Throws: `JobStateError.notAFile` for a link or other non-file on the
     ///   way, `.replaced` for a directory crowd didn't make, `.linked` for a

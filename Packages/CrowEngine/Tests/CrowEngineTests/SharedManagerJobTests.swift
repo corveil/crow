@@ -61,7 +61,8 @@ private struct Machine {
     /// A run record as the restore writes it, for a directory made the way
     /// crowd makes it.
     func leaveRecord(_ sessionID: UUID, job: JobConfig, files: [String: Data]) throws {
-        let identity = try JobStateDirectory.create(sessionID: sessionID, devRoot: devRoot, files: files)
+        // Its handle is dropped at once, as a restart drops it.
+        let identity = try JobStateDirectory.create(sessionID: sessionID, devRoot: devRoot, files: files).identity
         try FileManager.default.createDirectory(at: recordsDir, withIntermediateDirectories: true)
         try JobStateRunRecord(
             jobID: job.id, jobName: job.name, version: nil, restoredAt: Date(), directory: identity
@@ -663,7 +664,7 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         let a = try machine("machine-a", root: root, opened: opened, store: store)
         let managerID = UUID()
         let identity = try JobStateDirectory.create(
-            sessionID: managerID, devRoot: a.devRoot, files: ["keep": data("overwritten")])
+            sessionID: managerID, devRoot: a.devRoot, files: ["keep": data("overwritten")]).identity
         try JobStateRunRecord(
             jobID: victim.id, jobName: victim.name, version: nil, restoredAt: Date(), directory: identity
         ).write(to: a.stateDir(managerID).deletingLastPathComponent().appendingPathComponent("job-state.run.json"))

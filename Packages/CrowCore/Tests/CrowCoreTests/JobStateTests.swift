@@ -234,8 +234,8 @@ struct JobStateTests {
         let devRoot = try tempDir("dir-round-trip")
         defer { try? FileManager.default.removeItem(at: devRoot) }
         let session = UUID()
-        let identity = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
-        #expect(try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: identity) == files)
+        let made = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
+        #expect(try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, made: made) == files)
 
         let dir = JobStatePaths.dir(sessionID: session, devRoot: devRoot.path)
         for url in [dir, dir.deletingLastPathComponent()] {
@@ -245,7 +245,7 @@ struct JobStateTests {
 
         // Making it again empties it first.
         let again = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: ["only": data("1")])
-        #expect(try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: again) == ["only": data("1")])
+        #expect(try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, made: again) == ["only": data("1")])
     }
 
     @Test func aMissingDirectoryReadsAsNil() throws {
@@ -253,9 +253,9 @@ struct JobStateTests {
         defer { try? FileManager.default.removeItem(at: devRoot) }
         let session = UUID()
         #expect(try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: nil) == nil)
-        let identity = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
+        let made = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
         JobStateDirectory.remove(sessionID: session, devRoot: devRoot.path)
-        #expect(try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: identity) == nil)
+        #expect(try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, made: made) == nil)
         #expect(FileManager.default.fileExists(atPath: JobStatePaths.dir(sessionID: session, devRoot: devRoot.path)
             .deletingLastPathComponent().path), "the Manager's own folder stays")
     }
@@ -266,7 +266,7 @@ struct JobStateTests {
         let devRoot = try tempDir("dir-symlink")
         defer { try? FileManager.default.removeItem(at: devRoot) }
         let session = UUID()
-        let identity = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
+        let made = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
         let elsewhere = devRoot.appendingPathComponent("elsewhere")
         try JobStateFiles.write(["secret": data("not the job's")], to: elsewhere)
         let dir = JobStatePaths.dir(sessionID: session, devRoot: devRoot.path)
@@ -274,7 +274,7 @@ struct JobStateTests {
         try FileManager.default.createSymbolicLink(at: dir, withDestinationURL: elsewhere)
 
         #expect(throws: JobStateError.notAFile("job-state")) {
-            try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: identity)
+            try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, made: made)
         }
         // Even with no identity to check, the link isn't followed.
         #expect(throws: JobStateError.notAFile("job-state")) {
@@ -293,13 +293,13 @@ struct JobStateTests {
         let devRoot = try tempDir("dir-symlink-above")
         defer { try? FileManager.default.removeItem(at: devRoot) }
         let session = UUID()
-        let identity = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
+        let made = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
         let managerFolder = JobStatePaths.dir(sessionID: session, devRoot: devRoot.path).deletingLastPathComponent()
         let moved = devRoot.appendingPathComponent("moved")
         try FileManager.default.moveItem(at: managerFolder, to: moved)
         try FileManager.default.createSymbolicLink(at: managerFolder, withDestinationURL: moved)
         #expect(throws: JobStateError.notAFile(".crow/managers/\(session.uuidString)")) {
-            try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: identity)
+            try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, made: made)
         }
         #expect(throws: JobStateError.notAFile(".crow/managers/\(session.uuidString)")) {
             try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
@@ -319,17 +319,19 @@ struct JobStateTests {
     }
 
     /// A directory the agent removed and made again, or moved in from
-    /// elsewhere, isn't the one crowd made.
+    /// elsewhere, isn't the one crowd made. The handle holds crowd's open,
+    /// so the new one can't get its inode, even on a filesystem that hands a
+    /// freed inode number out again at once (ext4, in the Linux CI lane).
     @Test func aRecreatedDirectoryIsRefused() throws {
         let devRoot = try tempDir("dir-replaced")
         defer { try? FileManager.default.removeItem(at: devRoot) }
         let session = UUID()
-        let identity = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
+        let made = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
         let dir = JobStatePaths.dir(sessionID: session, devRoot: devRoot.path)
         try FileManager.default.removeItem(at: dir)
         try JobStateFiles.write(["artifact-url": data("https://claude.ai/artifact/other\n")], to: dir)
         #expect(throws: JobStateError.replaced) {
-            try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: identity)
+            try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, made: made)
         }
     }
 
@@ -338,14 +340,14 @@ struct JobStateTests {
         let devRoot = try tempDir("dir-hard-link")
         defer { try? FileManager.default.removeItem(at: devRoot) }
         let session = UUID()
-        let identity = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
+        let made = try JobStateDirectory.create(sessionID: session, devRoot: devRoot.path, files: files)
         let outside = devRoot.appendingPathComponent("secret")
         try data("not the job's").write(to: outside)
         let dir = JobStatePaths.dir(sessionID: session, devRoot: devRoot.path)
         try FileManager.default.linkItem(
             at: outside, to: dir.appendingPathComponent("backlog-brief/crow/config.json"))
         #expect(throws: JobStateError.linked("backlog-brief/crow/config.json")) {
-            try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, expecting: identity)
+            try JobStateDirectory.read(sessionID: session, devRoot: devRoot.path, made: made)
         }
     }
 

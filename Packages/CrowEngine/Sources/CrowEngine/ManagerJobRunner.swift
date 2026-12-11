@@ -484,6 +484,9 @@ final class ManagerJobRunner {
     struct RestoredState {
         let sessionID: UUID
         let devRoot: String
+        /// The directory crowd made, held open until the save so its
+        /// identity can't be reused; nil for a run resumed after a restart.
+        let handle: JobStateDirectoryHandle?
         /// The directory crowd made. A save refuses any other.
         let identity: JobStateDirectoryIdentity
         /// The saved version restored; nil when the job had no state yet.
@@ -510,13 +513,14 @@ final class ManagerJobRunner {
         pruneStateDirectories(devRoot: devRoot)
         let saved = try await service.loadState(jobID: job.id)
         let files = saved?.files ?? [:]
-        let identity: JobStateDirectoryIdentity
+        let handle: JobStateDirectoryHandle
         do {
-            identity = try JobStateDirectory.create(sessionID: sessionID, devRoot: devRoot, files: files)
+            handle = try JobStateDirectory.create(sessionID: sessionID, devRoot: devRoot, files: files)
             try FileManager.default.createDirectory(
                 at: recordsDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try JobStateRunRecord(
-                jobID: job.id, jobName: job.name, version: saved?.version, restoredAt: Date(), directory: identity
+                jobID: job.id, jobName: job.name, version: saved?.version, restoredAt: Date(),
+                directory: handle.identity
             ).write(to: recordURL(sessionID))
         } catch {
             discardState(sessionID: sessionID, devRoot: devRoot)
@@ -525,7 +529,8 @@ final class ManagerJobRunner {
         CrowLog.info("[JobScheduler] Job '\(job.name)': restored \(files.count) state file(s)"
             + (saved.map { " (version \($0.version.prefix(12)))" } ?? " (none saved yet)"))
         return RestoredState(
-            sessionID: sessionID, devRoot: devRoot, identity: identity, version: saved?.version, files: files)
+            sessionID: sessionID, devRoot: devRoot, handle: handle, identity: handle.identity,
+            version: saved?.version, files: files)
     }
 
     /// The end of a shared fresh-Manager run: wait for the Manager's last
@@ -546,9 +551,16 @@ final class ManagerJobRunner {
         let files: [String: Data]
         do {
             // Read without following a link anywhere below the dev root, and
-            // only from the directory crowd made.
-            guard let read = try JobStateDirectory.read(
-                sessionID: state.sessionID, devRoot: state.devRoot, expecting: state.identity) else {
+            // only from the directory crowd made: the one the handle holds,
+            // or for a resumed run, the one its record names.
+            let found: [String: Data]?
+            if let handle = state.handle {
+                found = try JobStateDirectory.read(sessionID: state.sessionID, devRoot: state.devRoot, made: handle)
+            } else {
+                found = try JobStateDirectory.read(
+                    sessionID: state.sessionID, devRoot: state.devRoot, expecting: state.identity)
+            }
+            guard let read = found else {
                 // A missing directory is not an empty state: saving it would
                 // wipe what the job had.
                 CrowLog.info("\(unsaved): \(state.directory.path) is gone")
@@ -632,7 +644,8 @@ final class ManagerJobRunner {
                 + "was cut off by a restart; its state will be saved when that Manager's turn ends")
             pendingState.insert(sessionID)
             let state = RestoredState(
-                sessionID: sessionID, devRoot: devRoot, identity: record.directory, version: record.version, files: nil)
+                sessionID: sessionID, devRoot: devRoot, handle: nil, identity: record.directory,
+                version: record.version, files: nil)
             Task { @MainActor in
                 await self.finishState(state, jobID: record.jobID, jobName: record.jobName)
                 self.pendingState.remove(sessionID)
