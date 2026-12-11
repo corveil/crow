@@ -895,6 +895,7 @@ for f in skills/crow-record-decisions/SKILL.md Resources/crow-record-decisions-S
     fi
 done
 for skill in crow-backlog-brief crow-triage crow-release-review; do
+    # shellcheck disable=SC2016  # backticks in the needle are literal, not command substitution
     require "skills/${skill}/SKILL.md" '`/crow-record-decisions` (`.claude/skills/crow-record-decisions/SKILL.md`)'
     require "skills/${skill}/page.html" 'Not recorded in Corveil: ' 'Recorded in Corveil'
 done
