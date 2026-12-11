@@ -26,7 +26,7 @@ enum StaticAssets {
         "session.js", "session-header.js", "runtime-switch.js", "session-tabs.js", "grid.js", "boards.js", "scorecard-board.js",
         "tickets-board.js", "reviews-board.js", "scratch-board.js",
         "terminal.js", "message-copy.js", "chat.js", "agent-stream.js", "agent-timeline.js", "agent-view.js", "agent-history.js", "agent-requests.js", "agent-subagents.js", "agent-tools.js", "agent-background.js", "agent-composer.js", "agent-slash.js", "agent-suggestion.js",
-        "agent-components.js", "composer-focus.js",
+        "agent-components.js", "composer-focus.js", "inbox.js",
         "tui-record.js", "setup.js",
         "router.js", "app.js",
         "settings-general.js", "settings-automation.js", "settings-notifications.js",

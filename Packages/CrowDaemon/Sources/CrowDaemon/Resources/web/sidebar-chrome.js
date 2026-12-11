@@ -280,8 +280,8 @@ function sidebarIconColumn() {
 }
 
 // Left sidebar-top stack (CROW-917 / CROW-1237 / CROW-1241): the Tickets card over three
-// nav-pill rows — Grid · Scorecard, Reviews · Scratch, then the full-width
-// Manager pill. Four pills on one row ellipsize at the default sidebar width.
+// nav-pill rows — Grid · Scorecard, Reviews · Scratch, then Inbox · Manager
+// (crow#1714). Four pills on one row ellipsize at the default sidebar width.
 // Equal-size 2×2 is CSS (`.nav-pills-row > .nav-pill`); badges append here without
 // a layout branch.
 function sidebarLeftStack() {
@@ -304,18 +304,20 @@ function sidebarLeftStack() {
   row2.appendChild(scratchPill());
   wrap.appendChild(row2);
 
-  // Row 3: the primary Manager pill, spanning the full left-column width. Only
-  // appended when a primary manager exists — an empty .nav-pills-row still consumes
-  // a flex-gap slot, so appending one would leave a stray 6px gap below row 2. (The
-  // right icon column no longer divides the left column's height — its buttons are a
-  // fixed-size centered stack since CROW-922 — so a Manager-less render can't shrink
-  // them below the WCAG floor.)
+  // Row 3: the Inbox (crow#1714), with its count of open questions and
+  // approvals, beside the primary Manager pill; the Inbox alone spans the row
+  // when there is no primary Manager. (The right icon column no longer divides
+  // the left column's height — its buttons are a fixed-size centered stack
+  // since CROW-922 — so a Manager-less render can't shrink them below the WCAG
+  // floor.)
   // The pill is the primary Manager (`is_primary_manager` / the well-known
   // id), not whichever Manager happens to be first in the array. A sidebar
   // reorder of the extra rows must not move this pill (CROW-1294).
+  const row3 = el('div', 'nav-pills-row');
+  row3.appendChild(inboxPill());
+  wrap.appendChild(row3);
   const primaryManager = sessions.find(isPrimaryManager);
   if (primaryManager) {
-    const row3 = el('div', 'nav-pills-row');
     const mgr = navPill('Manager', selectedId === primaryManager.id, () => selectSession(primaryManager.id));
     mgr.dataset.sessionId = primaryManager.id;
     const ind = activityIndicator(primaryManager);
@@ -328,7 +330,6 @@ function sidebarLeftStack() {
     const recG = recordingGlyphs(primaryManager, { gatewayOnly: true });
     if (recG) mgr.appendChild(recG);
     row3.appendChild(mgr);
-    wrap.appendChild(row3);
   }
 
   return wrap;

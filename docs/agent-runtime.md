@@ -11,6 +11,7 @@ The SDK runtime is **experimental and off by default**. You turn it on for this 
 - [Start a session](#start-a-session)
 - [Reviews](#reviews)
 - [The SDK view](#the-sdk-view)
+- [The Inbox](#the-inbox)
 - [Drive it from the CLI](#drive-it-from-the-cli)
 - [Scheduled jobs](#scheduled-jobs)
 - [Switch back and forth](#switch-back-and-forth)
@@ -189,7 +190,7 @@ Opening an SDK session shows the SDK view instead of a terminal or the Chat view
 - **Approvals.** A tool call that needs your approval is a row in the timeline showing the whole request (a command and its description, a file and the proposed change, a URL), and a bar above the composer repeats the oldest open one ("1 of 3" when there are more). **Approve** or **Decline**; the **…** menu has **Always allow this session** (when the request offers it) and **Cancel**, which also stops the turn. Typing a message while an approval is open declines it, and the agent gets your message as the reason.
 - **Plans.** A plan the agent proposes shows as markdown with **Keep planning** and **Approve**.
 - **Questions.** A question opens a panel above the composer with its options. Pick with a tap or the digits 1–9 (Alt+digit in the composer, Ctrl+digit on macOS), or type your own answer, then **Next** and **Submit answer**.
-- When a request is answered anywhere (another browser, `crow approve`), every browser closes it and shows what happened: Approved, Always allowed, Declined, Cancelled or Answered.
+- When a request is answered anywhere (another browser, the [Inbox](#the-inbox), `crow approve`), every browser closes it and shows what happened: Approved, Always allowed, Declined, Cancelled or Answered.
 
 ### The composer
 
@@ -220,6 +221,17 @@ An SDK session's agent has one Crow tool of its own, `mcp__crow_session_view__sh
 ### On a phone
 
 Every part of the SDK view has a phone layout. Buttons and rows are at least 44 px tall, the message box uses a 16 px font so iOS doesn't zoom, and the composer clears the home indicator. The model, effort and mode pickers sit behind one options button in a bottom sheet, the context meter is the ring alone, a card's buttons wrap under their row's text, image thumbnails scroll sideways, a suggested next message has a **Use suggestion** chip above the box, since a phone has no Tab key, and every state is spelled out in text, since a phone has no hover. Settings → Integrations' Claude Code card works at 360 px, so you can sign in from a phone.
+
+## The Inbox
+
+The **Inbox** lists every open question and approval across this machine's SDK sessions on one board, oldest first, so you can answer them without opening each session (#1714). Open it from the sidebar's **Inbox** pill, or at `#/inbox`.
+
+- **What a card shows.** Its kind (Question, Command approval, File change approval, Plan approval, …), its session (its name and **Open session** go to it), the session's ticket, and how long it has waited. A question shows its text, its options with their descriptions and a field for an answer of your own; a request with several questions shows them all at once. An approval shows the whole request, as its row in the timeline does.
+- **Answer in place.** **Approve**, **Decline** and the **…** menu work as in the session view. A question takes a pick, or an answer you type (Enter submits), then **Submit answer**. A card leaves once its answer is sent; a send that fails stays, with the reason. A question whose agent restarted while it waited goes to the agent as an ordinary message, or **Dismiss** puts it away. A half-answered question carries over to the session view, and back.
+- **The ten-second brief.** The runner's system prompt asks the agent to open every question with a brief for someone who hasn't read the session: what it is working on, what it found that needs your decision, the options and what each costs, and the one it recommends and why, listed first and marked "(Recommended)". A plan opens with a short summary too. How well an agent follows it is up to the model; the question's text shows as the agent wrote it.
+- **What it leaves out.** Terminal sessions, whose questions aren't structured; an agent that exited, whose requests are stale (its sidebar pill says so); completed and archived sessions; and other machines' sessions.
+- **The count.** The Inbox pill counts what waits. On a phone, while a session or board is open, the ☰ that brings the sidebar back carries the same count.
+- **Fresh.** The Inbox follows the session list, which `crowd` pushes as requests open and close, and reads a session again only when its requests change. **Refresh** reads every waiting session again.
 
 ## Drive it from the CLI
 

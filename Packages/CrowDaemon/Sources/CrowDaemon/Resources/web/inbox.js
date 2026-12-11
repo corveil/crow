@@ -1,0 +1,672 @@
+'use strict';
+// Crow web UI — the Inbox (crow#1714): every open question and approval
+// across this machine's SDK sessions on one board, oldest first, each
+// answered in place.
+//
+// Where it reads them:
+//   - `list-sessions` (sidebar.js `sessions`) says which SDK sessions wait on
+//     the operator: `pending_request` (the oldest open request) and
+//     `agent_runner.pending_requests` (the live ids). An exited agent's
+//     requests are stale, as on its sidebar pill (session-row.js), and a
+//     completed or archived session waits on no one.
+//   - For each of those, `get-agent-snapshot` with `limit: 1` gives every
+//     open request in full (`open_requests`: the questions and their options,
+//     the decisions offered) and each one's tool call (`request_items`, or the
+//     page's one item): the command, the file, the plan.
+//   A session is read again when those fields of its row change, when the
+//   Inbox opens and when Refresh is pressed. A session with none is dropped.
+//
+// Answering goes through the RPCs the session view uses (agent-requests.js):
+// `approve`, `answer-question`, or `send` for a question whose runner
+// restarted. It shares that file's in-flight, error, draft and dismissed
+// maps, so a half-answered question carries over to the session view, and a
+// question put away in one is put away in both.
+//
+// The question's text is the agent's ten-second brief: the runner's system
+// prompt asks for one (agent-runtime/question-brief.mjs).
+//
+// The count (`inboxCount`) shows on the sidebar's Inbox pill and, at phone
+// width, on the ☰ button that brings the sidebar back.
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+// session id → { sig, gen, loading, error, requests: [request] | null,
+// items: Map(item_id → item) }. `requests` is null until a read lands.
+const inboxSessions = new Map();
+// request id → session id: answered here, still open in the last read.
+const inboxSettled = new Map();
+// card key → the answer field that had focus when its card was rebuilt
+// with the field off (an answer in flight), to give back once it is on.
+const inboxHeldFocus = new Map();
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+// Whether a `list-sessions` row has requests for the Inbox.
+function inboxSessionWaits(s) {
+  return !!s && s.agent_runtime === 'sdk' && !!s.pending_request
+    && s.status !== 'completed' && s.status !== 'archived'
+    && !(typeof agentExited === 'function' && agentExited(s));
+}
+
+// What, on a row, says its open requests changed.
+function inboxRowSig(s) {
+  const runner = s.agent_runner || {};
+  return JSON.stringify([s.pending_request, runner.runner_id || null,
+    Array.isArray(runner.pending_requests) ? runner.pending_requests : []]);
+}
+
+// After each `list-sessions` (sidebar.js refreshSessions): read the sessions
+// whose requests changed, drop the ones with none left.
+function inboxOnSessions() {
+  const waiting = new Map();
+  for (const s of sessions) if (inboxSessionWaits(s)) waiting.set(s.id, s);
+  let changed = false;
+  for (const id of [...inboxSessions.keys()]) {
+    if (waiting.has(id)) continue;
+    inboxSessions.delete(id);
+    inboxForgetSettled(id, null);
+    changed = true;
+  }
+  for (const [id, s] of waiting) {
+    const sig = inboxRowSig(s);
+    const held = inboxSessions.get(id);
+    if (held && held.sig === sig) continue;
+    loadInboxSession(id, sig);
+    changed = true;
+  }
+  if (changed) inboxChanged();
+}
+
+// Read every waiting session again: the Inbox opened, or Refresh.
+function refreshInbox() {
+  for (const s of sessions) if (inboxSessionWaits(s)) loadInboxSession(s.id, inboxRowSig(s));
+  inboxOnSessions();
+  inboxChanged();
+}
+
+// One session's open requests and their calls. A read that a newer one
+// overtook is dropped.
+async function loadInboxSession(sessionId, sig) {
+  let held = inboxSessions.get(sessionId);
+  if (!held) {
+    held = { sig, gen: 0, loading: false, error: null, requests: null, items: new Map() };
+    inboxSessions.set(sessionId, held);
+  }
+  held.sig = sig;
+  const gen = ++held.gen;
+  held.loading = true;
+  let snap = null;
+  let failure = null;
+  try {
+    snap = await rpc('get-agent-snapshot', { session_id: sessionId, limit: 1 });
+  } catch (e) {
+    failure = (e && e.message) || String(e || 'error');
+  }
+  if (inboxSessions.get(sessionId) !== held || held.gen !== gen) return;
+  held.loading = false;
+  if (failure) {
+    // The last read's requests, if any, stay listed.
+    held.error = failure;
+  } else {
+    held.error = null;
+    const requests = [];
+    for (const r of (snap && snap.open_requests) || []) {
+      const req = r && r.request ? r.request : r;
+      if (req && req.request_id && (req.status || 'pending') === 'pending') requests.push(req);
+    }
+    const items = new Map();
+    for (const row of [].concat((snap && snap.items) || [], (snap && snap.request_items) || [])) {
+      const item = row && row.item ? row.item : null;
+      if (item && item.item_id) items.set(item.item_id, item);
+    }
+    held.requests = requests;
+    held.items = items;
+    inboxForgetSettled(sessionId, new Set(requests.map((r) => r.request_id)));
+  }
+  inboxChanged();
+}
+
+// An answer sent here is done once crowd no longer holds its request open.
+function inboxForgetSettled(sessionId, open) {
+  for (const [id, sid] of [...inboxSettled]) {
+    if (sid === sessionId && !(open && open.has(id))) inboxSettled.delete(id);
+  }
+}
+
+// A question the Inbox can answer: live, or answered by message once its
+// runner restarted (as the session view's question panel).
+function inboxQuestionAnswerable(req) {
+  if (!Array.isArray(req.questions) || !req.questions.length) return false;
+  if (agentRequestLive(req)) return true;
+  return !!req.response_capability && req.response_capability.type === 'message';
+}
+
+// Every entry the Inbox lists, oldest first: `{session, request, item}`, or
+// `{session, summary}` for a session not read yet (or whose read failed),
+// its row's `pending_request` standing in.
+function inboxEntries() {
+  const list = [];
+  for (const s of sessions) {
+    if (!inboxSessionWaits(s)) continue;
+    const held = inboxSessions.get(s.id);
+    if (!held) continue;
+    if (!held.requests) {
+      list.push({ session: s, request: null, summary: s.pending_request, created_at: s.pending_request.since,
+        loading: held.loading, error: held.error });
+      continue;
+    }
+    const gone = agentDismissed.get(s.id);
+    for (const req of held.requests) {
+      if (inboxSettled.has(req.request_id) || (gone && gone.has(req.request_id))) continue;
+      if (agentIsQuestion(req) && !inboxQuestionAnswerable(req)) continue;
+      list.push({ session: s, request: req, item: held.items.get(req.item_id) || null, created_at: req.created_at });
+    }
+  }
+  return list.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))
+    || String(a.request ? a.request.request_id : a.session.id)
+      .localeCompare(String(b.request ? b.request.request_id : b.session.id)));
+}
+
+function inboxCount() { return inboxEntries().length; }
+
+function inboxRequest(sessionId, requestId) {
+  const held = inboxSessions.get(sessionId);
+  return (held && held.requests && held.requests.find((r) => r.request_id === requestId)) || null;
+}
+
+// The sidebar's count, and the board when it is open.
+function inboxChanged() {
+  if (typeof renderSidebar === 'function') renderSidebar();
+  if (selectedBoard === 'inbox' && typeof renderBoard === 'function') renderBoard();
+}
+
+// ---------------------------------------------------------------------------
+// The count: the sidebar pill and the phone's ☰
+// ---------------------------------------------------------------------------
+
+function inboxCountText(n) {
+  return n + (n === 1 ? ' question or approval waits' : ' questions and approvals wait') + ' in the Inbox';
+}
+
+function inboxPill() {
+  const pill = navPill('Inbox', selectedBoard === 'inbox', () => selectBoard('inbox'));
+  pill.classList.add('inbox-pill');
+  const n = inboxCount();
+  if (n) {
+    const badge = el('span', 'pill-badge inbox-badge', String(n));
+    badge.title = inboxCountText(n);
+    pill.appendChild(badge);
+  }
+  pill.title = n ? inboxCountText(n) : 'Inbox: nothing waits on you';
+  return pill;
+}
+
+// At phone width the sidebar hides behind the floating ☰ while a session or
+// board is open: it carries the count, so a question elsewhere still shows.
+function renderInboxBadge() {
+  const btn = document.getElementById('back-to-sidebar');
+  if (!btn) return;
+  const n = inboxCount();
+  let badge = btn.querySelector('.back-inbox-badge');
+  if (!n) {
+    if (badge) badge.remove();
+    btn.setAttribute('aria-label', 'Show sessions');
+    return;
+  }
+  if (!badge) {
+    badge = el('span', 'back-inbox-badge');
+    badge.setAttribute('aria-hidden', 'true');
+    btn.appendChild(badge);
+  }
+  badge.textContent = n > 99 ? '99+' : String(n);
+  btn.setAttribute('aria-label', 'Show sessions. ' + inboxCountText(n));
+}
+
+// ---------------------------------------------------------------------------
+// The board
+// ---------------------------------------------------------------------------
+
+// "just now", "waiting 12m", "waiting 3h".
+function inboxWaited(iso) {
+  const rel = relTime(iso);
+  if (!rel) return '';
+  return rel === 'just now' ? 'just now' : 'waiting ' + rel;
+}
+
+function inboxWaitedNode(iso) {
+  const node = el('span', 'inbox-waited', inboxWaited(iso));
+  if (iso) {
+    node.dataset.since = iso;
+    const at = new Date(iso);
+    if (!isNaN(at.getTime())) node.title = 'Asked ' + at.toLocaleString();
+  }
+  return node;
+}
+
+// The waiting times move on without a redraw (app.js's board poll).
+function tickInboxWaited() {
+  document.querySelectorAll('#board .inbox-waited[data-since]').forEach((node) => {
+    const text = inboxWaited(node.dataset.since);
+    if (node.textContent !== text) node.textContent = text;
+  });
+}
+
+// The first child of `parent` with class `cls`, or null.
+function inboxChild(parent, cls) {
+  for (const node of parent.children) if (node.classList.contains(cls)) return node;
+  return null;
+}
+
+// Kept across renders so a half-typed answer survives a poll: each card is
+// rebuilt only when what it draws changed, and moved when the order did.
+function renderInboxBoard(root) {
+  let board = root.firstElementChild;
+  if (!board || !board.classList.contains('inbox-board')) {
+    root.textContent = '';
+    board = el('div', 'inbox-board');
+    board.__cards = new Map();
+    root.appendChild(board);
+  }
+  const entries = inboxEntries();
+  const loading = [...inboxSessions.values()].some((h) => h.loading);
+
+  const headSig = JSON.stringify([entries.length, loading]);
+  if (board.__headSig !== headSig) {
+    board.__headSig = headSig;
+    const head = el('div', 'board-head');
+    const title = el('div', 'board-title', 'Inbox');
+    if (loading) title.appendChild(el('span', 'action-spinner'));
+    head.appendChild(title);
+    if (entries.length) head.appendChild(el('span', 'done-chip inbox-total', entries.length + ' waiting'));
+    const refresh = el('button', 'action-btn', 'Refresh');
+    refresh.onclick = () => refreshInbox();
+    head.appendChild(refresh);
+    const old = inboxChild(board, 'board-head');
+    if (old) board.replaceChild(head, old); else board.insertBefore(head, board.firstChild);
+  }
+
+  let list = inboxChild(board, 'inbox-list');
+  if (!list) {
+    board.appendChild(el('div', 'inbox-intro',
+      'Every open question and approval from this machine\u2019s SDK sessions, oldest first.'));
+    list = el('div', 'inbox-list');
+    list.setAttribute('role', 'list');
+    board.appendChild(list);
+  }
+  const empty = inboxChild(board, 'inbox-empty');
+  if (!entries.length && !empty) {
+    board.appendChild(el('div', 'board-empty inbox-empty',
+      'Nothing waits on you. When an SDK session asks a question or needs an approval, it shows here.'));
+  } else if (entries.length && empty) {
+    empty.remove();
+  }
+
+  const cards = board.__cards;
+  const keep = new Set();
+  let cursor = list.firstChild;
+  for (const entry of entries) {
+    const key = entry.request ? 'r:' + entry.request.request_id : 's:' + entry.session.id;
+    keep.add(key);
+    const sig = inboxCardSig(entry);
+    let held = cards.get(key);
+    if (!held || held.sig !== sig) {
+      // The field being typed in keeps its focus. One whose answer was in
+      // flight gets it back once it is on again, unless focus moved on.
+      const active = document.activeElement;
+      const idle = !active || active === document.body;
+      const focus = (held && inboxFocusIn(held.node)) || (idle ? inboxHeldFocus.get(key) : null) || null;
+      const node = inboxCard(entry);
+      if (held && held.node.parentNode === list) {
+        if (cursor === held.node) cursor = node;
+        list.replaceChild(node, held.node);
+      }
+      if (focus && !inboxRestoreFocus(node, focus)) inboxHeldFocus.set(key, focus);
+      else inboxHeldFocus.delete(key);
+      held = { sig, node };
+      cards.set(key, held);
+    }
+    if (held.node === cursor) cursor = cursor.nextSibling;
+    else list.insertBefore(held.node, cursor);
+  }
+  for (const [key, held] of [...cards]) {
+    if (keep.has(key)) continue;
+    held.node.remove();
+    cards.delete(key);
+    inboxHeldFocus.delete(key);
+  }
+}
+
+// What a card draws, besides its typed answers and its waiting time. A
+// draft drawing creates reads as one with no picks, so the next render keeps
+// the card.
+function inboxCardSig(entry) {
+  const s = entry.session;
+  const req = entry.request;
+  const base = [s.id, s.name, s.ticket_title || null, s.ticket_badge || null];
+  if (!req) return JSON.stringify(base.concat([entry.summary, entry.loading, entry.error]));
+  const id = req.request_id;
+  const item = entry.item;
+  const draft = agentQuestionDrafts.get(id);
+  return JSON.stringify(base.concat([req, item ? [item.item_id, item.status, item.tool_name] : null,
+    agentResponding.has(id), agentRequestErrors.get(id) || '', (draft && draft.picks) || {}]));
+}
+
+// The answer field that has focus inside `node`, with its caret, or null.
+function inboxFocusIn(node) {
+  const active = document.activeElement;
+  if (!active || !node.contains(active) || !active.classList.contains('inbox-other')) return null;
+  const block = active.closest('.inbox-question');
+  return { question: block && block.dataset.question, start: active.selectionStart, end: active.selectionEnd };
+}
+
+// A rebuilt card gives the field back its focus and caret. False when the
+// field is off (or gone).
+function inboxRestoreFocus(node, focus) {
+  const field = [...node.querySelectorAll('.inbox-question')]
+    .find((b) => b.dataset.question === focus.question);
+  const input = field && field.querySelector('.inbox-other');
+  if (!input || input.disabled) return false;
+  input.focus();
+  try { input.setSelectionRange(focus.start, focus.end); } catch (_) { /* not a text field */ }
+  return true;
+}
+
+function inboxCard(entry) {
+  const s = entry.session;
+  const req = entry.request;
+  const card = el('article', 'inbox-card');
+  card.setAttribute('role', 'listitem');
+  card.dataset.sessionId = s.id;
+  if (req) card.dataset.request = req.request_id;
+  const asks = req ? agentIsQuestion(req) : !!entry.summary && entry.summary.kind === 'user_input';
+  card.classList.add(asks ? 'inbox-card-question' : 'inbox-card-approval');
+  if (!req) card.classList.add('inbox-standin');
+  if (req && !agentRequestLive(req)) card.classList.add('not-live');
+
+  const head = el('div', 'inbox-card-head');
+  const title = req ? agentRequestTitle(req) : asks ? 'Question' : 'Approval';
+  head.appendChild(el('span', 'inbox-kind', title));
+  const name = el('button', 'inbox-session', s.name);
+  name.type = 'button';
+  name.title = 'Open ' + s.name;
+  name.onclick = (e) => { e.preventDefault(); openInboxSession(s.id); };
+  head.appendChild(name);
+  head.appendChild(inboxWaitedNode(entry.created_at));
+  card.appendChild(head);
+  if (s.ticket_title) {
+    const ticket = el('div', 'inbox-ticket');
+    if (s.ticket_badge) ticket.appendChild(el('span', 'inbox-ticket-badge', s.ticket_badge));
+    ticket.appendChild(el('span', 'inbox-ticket-title', s.ticket_title));
+    card.appendChild(ticket);
+  }
+
+  if (!req) {
+    card.appendChild(inboxPendingBody(entry));
+  } else if (agentIsQuestion(req)) {
+    inboxQuestionBody(card, s, req);
+  } else {
+    inboxApprovalBody(card, s, req, entry.item);
+  }
+  return card;
+}
+
+// A session not read yet, or whose read failed: what its row says, and the
+// way to it.
+function inboxPendingBody(entry) {
+  const body = el('div', 'inbox-body');
+  const summary = entry.summary || {};
+  const what = summary.kind === 'user_input' ? 'The agent asked a question.'
+    : 'The agent waits for approval' + (summary.tool_name ? ' to use ' + summary.tool_name : '') + '.';
+  body.appendChild(el('div', 'inbox-note', entry.error
+    ? what + ' Couldn’t load it: ' + entry.error
+    : what + ' Loading…'));
+  body.appendChild(inboxOpenActions(entry.session.id));
+  return body;
+}
+
+// The whole request, as its row in the timeline shows it.
+function inboxApprovalBody(card, s, req, item) {
+  card.appendChild(agentRequestDetails(req, item));
+  if (!agentRequestLive(req)) {
+    card.appendChild(el('div', 'inbox-note',
+      'The agent process is gone. Open the session to stop or restart the run.'));
+  } else if (agentResponding.has(req.request_id)) {
+    card.appendChild(el('div', 'inbox-note', 'Sending…'));
+  }
+  card.appendChild(inboxError(req.request_id));
+  const actions = agentRequestLive(req)
+    ? agentApprovalActions(req, (id, decision) => respondFromInbox(s.id, id, decision))
+    : el('div', 'agent-request-actions');
+  actions.insertBefore(inboxOpenButton(s.id), actions.firstChild);
+  const busy = agentResponding.has(req.request_id);
+  actions.querySelectorAll('button[data-decision]').forEach((b) => { b.disabled = busy; });
+  card.appendChild(actions);
+}
+
+// Every question of the request at once, each with its options and a field
+// for an answer of the operator's own, then one Submit.
+function inboxQuestionBody(card, s, req) {
+  const draft = agentQuestionDraft(req);
+  const busy = agentResponding.has(req.request_id);
+  const many = req.questions.length > 1;
+  req.questions.forEach((q, i) => {
+    const block = el('div', 'inbox-question');
+    block.dataset.question = q.id;
+    if (many || q.header) {
+      const qh = el('div', 'agent-question-head');
+      if (many) qh.appendChild(el('span', 'agent-question-progress', (i + 1) + '/' + req.questions.length));
+      if (q.header) qh.appendChild(el('span', 'agent-question-header', q.header));
+      block.appendChild(qh);
+    }
+    block.appendChild(el('div', 'inbox-question-text', q.question));
+    const picks = draft.picks[q.id] || [];
+    const typed = String(draft.typed[q.id] || '');
+    const list = el('div', 'agent-question-options');
+    list.setAttribute('role', q.multi_select ? 'group' : 'radiogroup');
+    list.setAttribute('aria-label', q.header || q.question);
+    (q.options || []).forEach((o) => {
+      // A typed answer replaces a single-select pick (agentQuestionLabels).
+      const on = picks.includes(o.label) && (q.multi_select || !typed.trim());
+      const b = el('button', 'agent-question-option' + (on ? ' selected' : ''));
+      b.type = 'button';
+      b.setAttribute('role', q.multi_select ? 'checkbox' : 'radio');
+      b.setAttribute('aria-checked', String(on));
+      b.dataset.label = o.label;
+      b.disabled = busy;
+      const text = el('span', 'agent-question-option-text');
+      text.appendChild(el('span', 'agent-question-option-label', o.label));
+      if (o.description) text.appendChild(el('span', 'agent-question-option-desc', o.description));
+      b.appendChild(text);
+      b.onclick = (e) => { e.preventDefault(); pickInboxOption(s.id, req.request_id, q.id, o.label); };
+      list.appendChild(b);
+    });
+    block.appendChild(list);
+    const other = el('input', 'inbox-other');
+    other.type = 'text';
+    other.value = typed;
+    other.disabled = busy;
+    other.placeholder = (q.options || []).length
+      ? (q.multi_select ? 'Add an answer of your own' : 'Or type your own answer') : 'Type your answer';
+    other.setAttribute('aria-label', 'Your own answer to: ' + (q.header || q.question));
+    other.oninput = () => typeInboxAnswer(req, q, other, list);
+    other.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        submitInboxQuestion(s.id, req.request_id);
+      }
+    };
+    block.appendChild(other);
+    if (q.multi_select) block.appendChild(el('div', 'agent-question-note', 'Pick any that apply.'));
+    card.appendChild(block);
+  });
+  if (!agentRequestLive(req)) {
+    card.appendChild(el('div', 'inbox-note',
+      'The agent restarted while it waited: your answer goes to it as a message.'));
+  }
+  card.appendChild(inboxError(req.request_id));
+  const actions = el('div', 'agent-request-actions');
+  actions.appendChild(inboxOpenButton(s.id));
+  if (!agentRequestLive(req)) {
+    const dismiss = el('button', 'agent-request-btn secondary inbox-dismiss', 'Dismiss');
+    dismiss.type = 'button';
+    dismiss.disabled = busy;
+    dismiss.onclick = (e) => { e.preventDefault(); dismissInboxQuestion(s.id, req.request_id); };
+    actions.appendChild(dismiss);
+  }
+  const submit = el('button', 'agent-request-btn primary inbox-submit',
+    busy ? 'Sending…' : many ? 'Submit answers' : 'Submit answer');
+  submit.type = 'button';
+  submit.disabled = busy;
+  submit.onclick = (e) => { e.preventDefault(); submitInboxQuestion(s.id, req.request_id); };
+  actions.appendChild(submit);
+  card.appendChild(actions);
+}
+
+function inboxError(requestId) {
+  const msg = agentRequestErrors.get(requestId) || '';
+  const err = el('div', 'agent-request-error', msg);
+  err.setAttribute('role', 'alert');
+  err.hidden = !msg;
+  return err;
+}
+
+function inboxOpenButton(sessionId) {
+  const b = el('button', 'agent-request-btn inbox-open', 'Open session');
+  b.type = 'button';
+  b.onclick = (e) => { e.preventDefault(); openInboxSession(sessionId); };
+  return b;
+}
+
+function inboxOpenActions(sessionId) {
+  const actions = el('div', 'agent-request-actions');
+  actions.appendChild(inboxOpenButton(sessionId));
+  return actions;
+}
+
+function openInboxSession(sessionId) {
+  if (typeof selectSession === 'function') selectSession(sessionId);
+}
+
+// ---------------------------------------------------------------------------
+// Answering
+// ---------------------------------------------------------------------------
+
+// An option clicked: a single-select pick replaces the last and clears what
+// was typed for it; a multi-select pick toggles.
+function pickInboxOption(sessionId, requestId, questionId, label) {
+  const req = inboxRequest(sessionId, requestId);
+  if (!req || agentResponding.has(requestId) || !Array.isArray(req.questions)) return;
+  const q = req.questions.find((x) => x.id === questionId);
+  if (!q) return;
+  const draft = agentQuestionDraft(req);
+  const picks = draft.picks[q.id] || [];
+  if (q.multi_select) {
+    draft.picks[q.id] = picks.includes(label) ? picks.filter((l) => l !== label) : picks.concat([label]);
+  } else {
+    draft.picks[q.id] = [label];
+    draft.typed[q.id] = '';
+  }
+  agentRequestErrors.delete(requestId);
+  inboxChanged();
+}
+
+// Typing keeps the field (no redraw): it only updates the draft and, for a
+// single-select question, unmarks the pick a typed answer replaces.
+function typeInboxAnswer(req, q, input, list) {
+  const draft = agentQuestionDraft(req);
+  draft.typed[q.id] = input.value;
+  if (q.multi_select) return;
+  const picks = draft.picks[q.id] || [];
+  const typed = !!input.value.trim();
+  list.querySelectorAll('.agent-question-option').forEach((b) => {
+    const on = !typed && picks.includes(b.dataset.label);
+    b.classList.toggle('selected', on);
+    b.setAttribute('aria-checked', String(on));
+  });
+}
+
+// Submit: every question needs an answer. A live question is answered with
+// `answer-question`; one whose runner restarted, with a message.
+async function submitInboxQuestion(sessionId, requestId) {
+  const req = inboxRequest(sessionId, requestId);
+  if (!req || agentResponding.has(requestId) || !inboxQuestionAnswerable(req)) return false;
+  const draft = agentQuestionDraft(req);
+  const missing = req.questions.findIndex((q) => !agentQuestionAnswered(q, draft));
+  if (missing >= 0) {
+    agentRequestErrors.set(requestId, req.questions.length > 1
+      ? 'Answer question ' + (missing + 1) + ' first.' : 'Pick an option or type an answer.');
+    inboxChanged();
+    return false;
+  }
+  const live = agentRequestLive(req);
+  const commandId = agentNewCommandId();
+  agentResponding.set(requestId, { commandId, decision: 'accept' });
+  agentRequestErrors.delete(requestId);
+  inboxChanged();
+  let ok = false;
+  try {
+    if (live) {
+      await rpc('answer-question', {
+        session_id: sessionId, request_id: requestId,
+        answers: agentQuestionAnswers(req, draft), command_id: commandId,
+      });
+    } else {
+      await rpc('send', { session_id: sessionId, text: agentQuestionMessage(req, draft), raw: true });
+    }
+    ok = true;
+  } catch (e) {
+    agentRequestErrors.set(requestId, 'Couldn’t send: ' + ((e && e.message) || String(e)));
+  } finally {
+    agentResponding.delete(requestId);
+  }
+  if (ok) {
+    if (live) inboxSettled.set(requestId, sessionId);
+    else agentDismissedFor(sessionId).set(requestId, 'sent');
+    agentQuestionDrafts.delete(requestId);
+  }
+  inboxChanged();
+  return ok;
+}
+
+// An approval's button: a fresh command id through `approve`, as the session
+// view sends it.
+async function respondFromInbox(sessionId, requestId, decision) {
+  const req = inboxRequest(sessionId, requestId);
+  if (!req || !agentRequestLive(req) || agentResponding.has(requestId)) return false;
+  if (decision !== 'decline' && decision !== 'accept'
+    && !agentOfferedDecisions(req).includes(decision)) return false;
+  const commandId = agentNewCommandId();
+  agentResponding.set(requestId, { commandId, decision });
+  agentRequestErrors.delete(requestId);
+  inboxChanged();
+  let ok = false;
+  try {
+    await rpc('approve', { session_id: sessionId, request_id: requestId, decision, command_id: commandId });
+    ok = true;
+  } catch (e) {
+    agentRequestErrors.set(requestId, 'Couldn’t send: ' + ((e && e.message) || String(e)));
+  } finally {
+    agentResponding.delete(requestId);
+  }
+  if (ok) inboxSettled.set(requestId, sessionId);
+  inboxChanged();
+  return ok;
+}
+
+// markdown-it arrived after a plan was drawn as plain text (agent-view.js
+// onAgentMarkdownReady): draw it again.
+function inboxMarkdownReady() {
+  document.querySelectorAll('#board .inbox-card .agent-request-plan').forEach((plan) => {
+    if (typeof plan.__planText === 'string') agentRenderMarkdown(plan, plan.__planText, false);
+  });
+}
+
+// A question whose runner restarted, put away: the session view hides it too.
+function dismissInboxQuestion(sessionId, requestId) {
+  agentDismissedFor(sessionId).set(requestId, 'dismissed');
+  inboxChanged();
+}

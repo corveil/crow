@@ -646,6 +646,39 @@ screenshot attaches) and keys; after a click on its log, ↑ in an empty box
 scrolls the log instead of recalling the last message, until you click in
 the box. A terminal session with Chat off moves no focus. `index.html` and `StaticAssets.swift` both load the script.
 
+## `inbox.test.js` — the Inbox of open questions and approvals (crow#1714)
+
+Drives the real client against `index.html`'s body with a stubbed rpc that
+serves `get-agent-snapshot` per session. Coverage: only waiting SDK sessions
+are read (not an exited agent's, a completed session's, a terminal session's
+or one with no request), each once with `limit: 1`; an unchanged poll reads
+nothing, a row whose request fields changed is read again, and opening the
+Inbox (`#/inbox`) or Refresh reads them all. Listing: one card per open
+request, oldest first across sessions, each with its kind, its session (which
+opens it, as Open session does), its ticket, how long it has waited and when
+it was asked; a question's text kept as written (the agent's brief), its
+header and options with descriptions, radios or checkboxes, a field for an
+answer of one's own, and every question of a request at once; an approval's
+command and description, Decline, Approve and the "…" menu. Answering:
+`approve` with the session, request and a fresh command id, buttons off and
+"Sending…" while in flight, a repeat click ignored, the card leaving and
+staying gone until crowd drops the request; Always allow this session; a
+failed send keeping the card with its reason. A question: Submit with
+nothing picked asks for an answer, a pick marked and replaced, the draft
+shared with the session view and dropped once sent, `answer-question` with
+the picks, a multi-select's picks and an answer typed in the field (Enter
+submits), a named question left unanswered; a field being typed in survives
+a poll. A restarted runner's question goes through `send` as "Header: answer"
+or is dismissed, and is put away for the session view too. A session whose
+read failed stands in with what its row knows and Open session. The count:
+the sidebar's rows read Grid · Scorecard, Reviews · Scratch, Inbox · Manager
+(Inbox alone without a primary Manager), the Inbox pill's badge and title,
+and the phone's ☰ badge and label, both dropping as requests are answered.
+An empty inbox reads nothing and says nothing waits, with no badge; a
+question that arrives shows "just now", its wait moves on without a redraw,
+and it leaves when answered elsewhere. `index.html` and `StaticAssets.swift`
+both load the script.
+
 ## `version-banner.test.js` — version-update banner (#942)
 
 Drives `renderVersionUpdateBanner` / `refreshVersionUpdateBanner` against

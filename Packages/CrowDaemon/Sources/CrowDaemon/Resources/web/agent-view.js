@@ -558,7 +558,11 @@ function agentPlaceholderText(view) {
 }
 
 // markdown-it arrived (agent-timeline.js): draw the replies again.
-function onAgentMarkdownReady() { scheduleAgentRender(); }
+function onAgentMarkdownReady() {
+  scheduleAgentRender();
+  // A plan on the Inbox board too (inbox.js, crow#1714).
+  if (typeof inboxMarkdownReady === 'function') inboxMarkdownReady();
+}
 
 // ---------------------------------------------------------------------------
 // Rendering

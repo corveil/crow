@@ -17,6 +17,8 @@ import {
 import {
   CONV, SESSION_ID, TRANSCRIPT_FIXTURES, readContractFixture, schemaErrors, scriptedQuery, sdk, uuid,
 } from './fixtures/harness.mjs';
+import { COMPONENT_PROMPT, COMPONENT_SERVER } from './components.mjs';
+import { QUESTION_BRIEF_PROMPT } from './question-brief.mjs';
 import { CONTRACT_VERSION } from './runtime-events.mjs';
 import { groupTurns, readChain, translateHistory } from './runtime-history.mjs';
 import {
@@ -178,6 +180,39 @@ test('query options keep Crow hooks on, use the session permission mode and neve
 test('query options declare the per-task stop affordance', () => {
   assert.equal(runnerQueryOptions({ cwd: '/w', env: {} }).perTaskStopAffordance, true);
   assert.equal(runnerQueryOptions({ cwd: '/r', env: {}, settingSources: ['user'], settings: {} }).perTaskStopAffordance, true);
+});
+
+// crow#1714: the operator answers from the Inbox without reading the
+// session, so every runner query asks the agent to open a question with a
+// ten-second brief.
+test('query options append the ten-second brief to the claude_code prompt, for work and review runners', () => {
+  const want = { type: 'preset', preset: 'claude_code', append: QUESTION_BRIEF_PROMPT };
+  assert.deepEqual(runnerQueryOptions({ cwd: '/w', env: {} }).systemPrompt, want);
+  assert.deepEqual(runnerQueryOptions({ cwd: '/r', env: {}, settingSources: ['user'], settings: {} }).systemPrompt, want);
+  // Each call gets its own object: the components paragraph is added to a copy.
+  assert.notEqual(runnerQueryOptions({ cwd: '/w', env: {} }).systemPrompt, runnerQueryOptions({ cwd: '/w', env: {} }).systemPrompt);
+});
+
+test('the brief asks for context, the options and a recommendation, written for someone who hasn\'t seen the session', () => {
+  assert.match(QUESTION_BRIEF_PROMPT, /^# Questions the operator answers from Crow's Inbox\n\n/);
+  assert.match(QUESTION_BRIEF_PROMPT, /AskUserQuestion/);
+  assert.match(QUESTION_BRIEF_PROMPT, /ten-second brief/);
+  assert.match(QUESTION_BRIEF_PROMPT, /hasn't seen this session/);
+  assert.match(QUESTION_BRIEF_PROMPT, /what you are working on, what you found/);
+  assert.match(QUESTION_BRIEF_PROMPT, /the options and what each one costs, and the option you recommend and why/);
+  assert.match(QUESTION_BRIEF_PROMPT, /"\(Recommended\)"/);
+  // Short enough to ride every query.
+  assert.ok(QUESTION_BRIEF_PROMPT.length < 1500, `${QUESTION_BRIEF_PROMPT.length} characters`);
+});
+
+test('a started query carries the brief, and the components paragraph after it', async () => {
+  const components = { createServer: () => ({ type: 'sdk', name: COMPONENT_SERVER, instance: {} }) };
+  const { runner, fake } = setup({ deps: { components } });
+  const c = await connect(runner);
+  assert.equal((await command(runner, c, { type: 'start', command_id: 'c1', options: { cwd: '/w', claude: '/c' } })).ok, true);
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+  assert.equal(fake.state.options.systemPrompt.preset, 'claude_code');
+  assert.equal(fake.state.options.systemPrompt.append, `${QUESTION_BRIEF_PROMPT}\n\n${COMPONENT_PROMPT}`);
 });
 
 test('start never passes continue, whatever crowd sends, and the query resumes by id', async () => {

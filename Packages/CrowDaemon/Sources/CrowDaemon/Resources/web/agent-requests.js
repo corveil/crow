@@ -356,7 +356,9 @@ function agentRequestDetails(req, item) {
 // Buttons
 // ---------------------------------------------------------------------------
 
-function agentDecisionButton(req, decision, label, className) {
+// `respond(requestId, decision)` sends the click: the open session's
+// `respondToAgentRequest`, or the Inbox's own (inbox.js, crow#1714).
+function agentDecisionButton(req, decision, label, className, respond) {
   const b = el('button', 'agent-request-btn ' + className, label);
   b.type = 'button';
   b.dataset.requestId = req.request_id;
@@ -364,19 +366,19 @@ function agentDecisionButton(req, decision, label, className) {
   b.onclick = (e) => {
     e.preventDefault();
     agentCloseRequestMenus();
-    respondToAgentRequest(req.request_id, decision);
+    (respond || respondToAgentRequest)(req.request_id, decision);
   };
   return b;
 }
 
 // Decline and Approve, Approve filled, and a "…" menu with the rest. A plan
-// gets Keep planning and Approve.
-function agentApprovalActions(req) {
+// gets Keep planning and Approve. `respond` as for agentDecisionButton.
+function agentApprovalActions(req, respond) {
   const actions = el('div', 'agent-request-actions');
   const offered = agentOfferedDecisions(req);
   if (agentIsPlan(req)) {
-    actions.appendChild(agentDecisionButton(req, 'decline', 'Keep planning', 'secondary'));
-    actions.appendChild(agentDecisionButton(req, 'accept', 'Approve', 'primary'));
+    actions.appendChild(agentDecisionButton(req, 'decline', 'Keep planning', 'secondary', respond));
+    actions.appendChild(agentDecisionButton(req, 'accept', 'Approve', 'primary', respond));
     return actions;
   }
   const more = [];
@@ -395,7 +397,7 @@ function agentApprovalActions(req) {
     menu.setAttribute('role', 'menu');
     menu.hidden = true;
     for (const [decision, label] of more) {
-      const item = agentDecisionButton(req, decision, label, 'menu-item');
+      const item = agentDecisionButton(req, decision, label, 'menu-item', respond);
       item.setAttribute('role', 'menuitem');
       menu.appendChild(item);
     }
@@ -411,13 +413,16 @@ function agentApprovalActions(req) {
     wrap.appendChild(menu);
     actions.appendChild(wrap);
   }
-  if (offered.includes('decline')) actions.appendChild(agentDecisionButton(req, 'decline', 'Decline', 'secondary'));
-  if (offered.includes('accept')) actions.appendChild(agentDecisionButton(req, 'accept', 'Approve', 'primary'));
+  if (offered.includes('decline')) actions.appendChild(agentDecisionButton(req, 'decline', 'Decline', 'secondary', respond));
+  if (offered.includes('accept')) actions.appendChild(agentDecisionButton(req, 'accept', 'Approve', 'primary', respond));
   return actions;
 }
 
+// The "…" menus of the open session and of the Inbox board.
+const AGENT_REQUEST_MENUS = '#agent-view .agent-request-menu, #board .agent-request-menu';
+
 function agentCloseRequestMenus(except) {
-  document.querySelectorAll('#agent-view .agent-request-menu').forEach((m) => {
+  document.querySelectorAll(AGENT_REQUEST_MENUS).forEach((m) => {
     if (m === except || m.hidden) return;
     m.hidden = true;
     const toggle = m.parentNode && m.parentNode.querySelector('.agent-request-more-btn');
@@ -1069,7 +1074,7 @@ function agentRequestPointer(e) {
 if (typeof document !== 'undefined' && document.addEventListener) {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      const open = document.querySelector('#agent-view .agent-request-menu:not([hidden])');
+      const open = [...document.querySelectorAll(AGENT_REQUEST_MENUS)].find((m) => !m.hidden);
       if (open) { agentCloseRequestMenus(); e.preventDefault(); return; }
     }
     agentQuestionKey(e);
