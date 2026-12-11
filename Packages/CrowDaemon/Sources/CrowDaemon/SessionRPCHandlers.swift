@@ -750,9 +750,11 @@ func makeSessionHandlers(
                 return ["agents": .array(items)]
             }
         },
-        // Per-session generated images and videos from the scratch dir. Local +
-        // read-only — the browser then GETs each `url` from the sandboxed
-        // /artifacts route (CROW-593, #1592).
+        // Per-session generated images and videos from the scratch dir, and
+        // the decision pages the session published (#1715). Local +
+        // read-only — the browser then GETs each file's `url` from the
+        // sandboxed /artifacts route (CROW-593, #1592); a page's `url` is its
+        // claude.ai address, opened in a new tab and never served here.
         "list-artifacts": { params in
             guard let sessionID = params["session_id"]?.stringValue else {
                 throw DaemonRPCError.invalidParams("session_id required")
@@ -791,6 +793,26 @@ func makeSessionHandlers(
             // an error to preserve the web caller's behavior; the CLI validates
             // the UUID client-side before it ever gets here.
             if let dir { result["dir"] = .string(dir.path) }
+            // The pages this session registered (`crow page register`, whose
+            // --session defaults to $CROW_SESSION_ID), exactly as
+            // `page-list --session` returns them, each tagged `kind: "page"`.
+            // A list of their own, not entries in `files`: a page has no
+            // `path` and no /artifacts url, and an older client would draw a
+            // `files` entry as an <img>. A registry that can't be read lists
+            // none, so a broken pages.json never empties the strip's files;
+            // `crow page list` reports it.
+            var pages: [JSONValue] = []
+            if let session = UUID(uuidString: sessionID)?.uuidString,
+               let listed = try? await listedPageJSON(
+                   registry: PageRegistry(devRoot: devRoot), surface: nil, session: session,
+                   appState: appState) {
+                pages = listed.map { page in
+                    guard var object = page.objectValue else { return page }
+                    object["kind"] = .string("page")
+                    return .object(object)
+                }
+            }
+            result["pages"] = .array(pages)
             return result
         },
         // Best-effort tmux pane tail for the session-switcher preview card

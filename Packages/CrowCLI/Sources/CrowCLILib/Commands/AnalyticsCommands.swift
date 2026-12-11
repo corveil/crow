@@ -77,14 +77,18 @@ public struct GetState: ParsableCommand {
 public struct ListArtifacts: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "list-artifacts",
-        abstract: "List images and videos an agent dropped in a session's artifacts directory",
+        abstract: "List a session's artifacts: the images and videos its agent dropped, and the decision pages it published",
         discussion: """
-        Each artifact reports an absolute on-disk path plus a url that only \
+        Each file reports an absolute on-disk path plus a url that only \
         resolves against the daemon's own web server. `files` lists images and \
         videos (mp4, webm, mov), each with a `kind` of image or video; \
         `images` lists the images alone, as it always has. The directory is \
         the one agents see as $CROW_ARTIFACTS_DIR; it lives under $TMPDIR and \
-        does not survive a reboot.
+        does not survive a reboot. `pages` lists the decision pages the \
+        session registered with `crow page register`, each with `kind` page \
+        and the fields `crow page list` gives it, among them `url` (the \
+        page's claude.ai address), `title`, and `waiting`, the number of \
+        items still waiting on a person.
         """
     )
 

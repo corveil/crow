@@ -9,6 +9,8 @@ const { loadClientSource } = require('./load-client');
 // must not close it.
 // #1594: switching sessions swaps the strips at once (cached artifacts or
 // none, recordings emptied, lightbox closed) and drops late answers.
+// #1715: the session's decision pages (`pages`) lead the strip as link tiles
+// that open the page in a new tab, with a badge while items wait on a person.
 const epilogue = `
 ;globalThis.__t = {
   refreshArtifacts(id){ return refreshArtifacts(id); },
@@ -176,6 +178,102 @@ function esc() {
   T.rpc = async () => { throw new Error('boom'); };
   await T.refreshArtifacts(SID);
   check('a failed list leaves the strip empty', !root.classList.contains('has-artifacts'));
+
+  // --- #1715: the session's decision pages ----------------------------------
+  // `pages` come first, each a link tile that opens the page in a new tab,
+  // with a badge while items wait on a person. Nothing about a page goes
+  // through /artifacts or the lightbox.
+  const brief = {
+    kind: 'page', url: 'https://claude.ai/artifact/Br1ef', title: 'Backlog Brief',
+    surface: 'crow-backlog-brief', item_count: 3, waiting: 2, waiting_ids: ['b', 'c'],
+  };
+  const settled = {
+    kind: 'page', url: 'https://claude.ai/artifact/D0ne', title: 'Triage',
+    surface: 'crow-triage', item_count: 4, waiting: 0, waiting_ids: [],
+  };
+  const untitled = {
+    kind: 'page', url: 'https://claude.ai/artifact/Fl4g', title: null,
+    surface: 'flag-audit', item_count: null, waiting: null, waiting_ids: [],
+  };
+  T.rpc = async (method, params) => {
+    if (method !== 'list-artifacts' || params.session_id !== SID) throw new Error('unexpected ' + method);
+    return {
+      images: [{ name: 'shot.png', url: `/artifacts/${SID}/shot.png` }],
+      files: [{ name: 'shot.png', kind: 'image', url: `/artifacts/${SID}/shot.png` }],
+      pages: [brief, settled, untitled],
+    };
+  };
+  await T.refreshArtifacts(SID);
+  check('strip is shown with pages and files', root.classList.contains('has-artifacts'));
+  check('count covers pages and files', ($('.artifacts-count') || {}).textContent === '4');
+  const withPages = $$('.artifacts-strip > *');
+  check('pages lead the strip, in payload order, then the files',
+    withPages.length === 4
+      && withPages.slice(0, 3).every((t) => t.classList.contains('artifact-page'))
+      && withPages[3].tagName === 'IMG');
+
+  const pt = withPages[0];
+  check('a page tile is a link to the page', pt.tagName === 'A' && pt.getAttribute('href') === brief.url);
+  check('the link opens in a new tab with no opener',
+    pt.getAttribute('target') === '_blank' && /noopener/.test(pt.getAttribute('rel') || ''));
+  check('the tile shows the page title', (pt.querySelector('.artifact-page-name') || {}).textContent === 'Backlog Brief');
+  check('the tile has a waiting badge with the count',
+    (pt.querySelector('.artifact-page-waiting') || {}).textContent === '2');
+  check('the tooltip says what waits', pt.title === 'Backlog Brief · 2 waiting on a decision');
+  check('the tile has an accessible label',
+    pt.getAttribute('aria-label') === 'Open Backlog Brief, 2 waiting on a decision');
+  check('the tile fetches nothing', !pt.querySelector('img, video, iframe'));
+  check('no page url is turned into an /artifacts url',
+    !$$('.artifact-page').some((t) => (t.getAttribute('href') || '').includes('/artifacts/')));
+
+  check('a page with nothing waiting has no badge',
+    !withPages[1].querySelector('.artifact-page-waiting') && withPages[1].title === 'Triage · nothing waiting');
+  check('a page with no items.json has no badge and is named by its surface',
+    !withPages[2].querySelector('.artifact-page-waiting')
+      && (withPages[2].querySelector('.artifact-page-name') || {}).textContent === 'flag-audit'
+      && withPages[2].title === 'flag-audit');
+
+  // The click reaches `window`, where the desktop app opens `_blank` links,
+  // and opens no lightbox.
+  let reachedWindow = null;
+  const onWindowClick = (e) => {
+    if (e.target && e.target.closest && e.target.closest('a.artifact-page')) {
+      reachedWindow = e.target.closest('a.artifact-page').getAttribute('href');
+      e.preventDefault(); // jsdom doesn't open tabs
+    }
+  };
+  window.addEventListener('click', onWindowClick);
+  pt.querySelector('.artifact-page-name').click();
+  window.removeEventListener('click', onWindowClick);
+  check('a click on a page tile reaches the window listener', reachedWindow === brief.url);
+  check('a click on a page tile opens no lightbox', box().hidden === true);
+
+  // Only an http(s) URL becomes a link.
+  T.rpc = async () => ({
+    files: [],
+    pages: [{ kind: 'page', url: 'javascript:alert(1)', title: 'Injected', waiting: 1 }],
+  });
+  await T.refreshArtifacts(SID);
+  const inert = $('.artifact-page');
+  check('a non-http(s) page url renders an inert tile, not a link',
+    !!inert && inert.tagName === 'SPAN' && !inert.hasAttribute('href') && !$('.artifacts-strip a'));
+  check('a strip with only pages is shown', root.classList.contains('has-artifacts')
+    && ($('.artifacts-count') || {}).textContent === '1');
+
+  // An older daemon's `images` still pair with pages; a page always reads as one.
+  const mixed = T.artifactEntries({
+    images: [{ name: 'a.png', url: `/artifacts/${SID}/a.png` }],
+    pages: [{ url: 'https://claude.ai/artifact/X', title: 'X' }],
+  });
+  check('pages lead the older `images` fallback too',
+    mixed.length === 2 && mixed[0].kind === 'page' && mixed[1].kind === 'image');
+  check('a session with no pages has only its files',
+    T.artifactEntries({ files: [{ name: 'a.png', kind: 'image' }], pages: [] }).every((e) => e.kind !== 'page'));
+
+  // No pages and no files: hidden.
+  T.rpc = async () => ({ images: [], files: [], pages: [] });
+  await T.refreshArtifacts(SID);
+  check('strip hides with no pages and no files', !root.classList.contains('has-artifacts'));
 
   // --- #1594: switching sessions swaps the strips before any RPC returns ----
   // The RPCs are held open so the checks see what selectSession paints

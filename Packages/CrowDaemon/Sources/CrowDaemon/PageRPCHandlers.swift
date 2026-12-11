@@ -47,15 +47,13 @@ func makePageHandlers(appState: AppState, devRoot: String) -> [String: CommandRo
             try await mapRPCError {
                 let filters = try PageRPC.filters(params)
                 let registry = PageRegistry(devRoot: devRoot)
-                let pages: [RegisteredPage]
+                let listed: [JSONValue]
                 do {
-                    pages = try registry.pages()
+                    listed = try await listedPageJSON(
+                        registry: registry, surface: filters.surface, session: filters.session,
+                        appState: appState)
                 } catch let error as PageRegistryError {
                     throw PageRPC.rpcError(error)
-                }
-                var listed: [JSONValue] = []
-                for page in PageRPC.listed(pages, surface: filters.surface, session: filters.session) {
-                    listed.append(await pageJSON(page, appState: appState))
                 }
                 return ["pages": .array(listed), "registry": .string(registry.path)]
             }
@@ -100,6 +98,21 @@ func makePageHandlers(appState: AppState, devRoot: String) -> [String: CommandRo
         },
     ]
     return handlers
+}
+
+/// The registered pages, filtered and newest run first, each as `page-list`
+/// returns it. `page-list` (and through it MCP's `list_pages`) and the
+/// Artifacts strip (`list-artifacts`'s `pages`, CROW-1715) all read through
+/// here, so they list the same pages with the same `waiting` count. Throws
+/// when `pages.json` can't be read.
+func listedPageJSON(
+    registry: PageRegistry, surface: String?, session: String?, appState: AppState
+) async throws -> [JSONValue] {
+    var listed: [JSONValue] = []
+    for page in PageRPC.listed(try registry.pages(), surface: surface, session: session) {
+        listed.append(await pageJSON(page, appState: appState))
+    }
+    return listed
 }
 
 /// A page with its counts read now and its session's name, while the session exists.

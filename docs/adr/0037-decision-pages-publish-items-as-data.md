@@ -44,7 +44,7 @@ T6 needs one place that says which pages exist, when each last ran, and how many
 - **Register on every publish.** The skills call `crow page register` after each publish. The URL is the key, so a republish updates in place and moves `last_run`. Flags left out keep what was stored.
 - **Local-only writes.** `page-register` records host paths that `crowd` then reads, so a remote `/rpc` peer is refused, as with `skin-add`.
 - **One machine.** Each machine keeps its own registry. Sharing it between machines is out of scope, so the control room page (`/crow-control-room`) runs as a local job.
-- **Readers.** `crow page list`, `/crow-control-room`, and next the session's Artifacts strip (T9), all through `page-list`, so they agree on the count. MCP (T10, #1716) reads `page-list` as `list_pages`, and one page's items through `page-get` (`crow page get`) as `get_page`, which computes the items and the count from one read so they agree too. Both are reads under `sessions:read`, and drop the registered paths.
+- **Readers.** `crow page list`, `/crow-control-room`, and the session's Artifacts strip (T9, #1715: `list-artifacts`'s `pages`, read through the same code as `page-list`), so they agree on the count. MCP (T10, #1716) reads `page-list` as `list_pages`, and one page's items through `page-get` (`crow page get`) as `get_page`, which computes the items and the count from one read so they agree too. Both are reads under `sessions:read`, and drop the registered paths.
 
 ## Alternatives considered
 
