@@ -51,6 +51,8 @@ test('the options match the terminal agent but run no hooks', () => {
   const bare = sidecarOptions({ cwd: '/w', env: {} });
   assert.equal('pathToClaudeCodeExecutable' in bare, false);
   assert.equal('resume' in bare, false);
+  // The stdio session always asks for a suggested next message (crow#1734).
+  assert.equal(bare.promptSuggestions, true);
 });
 
 // crow#1682: a `claude` the SDK spawns has no Claude in Chrome tools unless it

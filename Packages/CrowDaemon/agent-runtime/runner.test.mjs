@@ -259,9 +259,11 @@ test('a start with a bad chrome is refused before anything starts', async () => 
 
 // crow#1734: Claude Code suggests the operator's next message after a turn
 // unless crowd's setting turns it off. On when unsaid, so a runner started by
-// an older crowd still suggests.
+// an older crowd still suggests. `runnerQueryOptions` is the one place that
+// default lives: `start` passes crowd's value through as sent, null included.
 test('query options ask for prompt suggestions unless told not to', () => {
   assert.equal(runnerQueryOptions({ cwd: '/w', env: {} }).promptSuggestions, true);
+  assert.equal(runnerQueryOptions({ cwd: '/w', env: {}, promptSuggestions: null }).promptSuggestions, true);
   assert.equal(runnerQueryOptions({ cwd: '/w', env: {}, promptSuggestions: true }).promptSuggestions, true);
   assert.equal(runnerQueryOptions({ cwd: '/w', env: {}, promptSuggestions: false }).promptSuggestions, false);
 });

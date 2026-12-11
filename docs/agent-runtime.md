@@ -414,8 +414,8 @@ The checks a release review runs, in the [`/crow-release-review` test-step forma
   - expect: a list of skills, commands and built-ins appears and narrows as you type; picking puts `/name ` in the box; the agent runs the skill rather than replying to the literal text; `/compact` shows "Compacting the conversation." then "Conversation compacted."
 - **The sidecar asks for suggestions**
   - needs: `agent`
-  - how: `gh api "repos/corveil/crow/contents/Packages/CrowDaemon/agent-runtime/bridge.mjs?ref=<tag>" -H "Accept: application/vnd.github.raw" | grep -n promptSuggestions`
-  - expect: the option in the query options, on unless the session's options turn it off
+  - how: `gh api "repos/corveil/crow/contents/Packages/CrowDaemon/agent-runtime/runner-core.mjs?ref=<tag>" -H "Accept: application/vnd.github.raw" | grep -n promptSuggestions`
+  - expect: `promptSuggestions` in `runnerQueryOptions`, on unless crowd's `start` sends `prompt_suggestions: false`
 - **A suggestion shows after a reply**
   - needs: `human`
   - how: in an SDK session, send a message and wait for the reply to finish, leaving the box empty

@@ -10,7 +10,8 @@
 //     as real text to edit or send;
 //   - Option+click (Alt+click elsewhere) on it does the same;
 //   - on a touch screen, a "Use suggestion" chip above the box does;
-//   - typing anything else hides it for good;
+//   - typing anything else hides it for good (that suggestion: a later
+//     turn's still shows, even in the same words);
 //   - Enter sends what is in the box, so a suggestion not taken never goes.
 // A new turn, a sent message or a new conversation (`/clear`) drops it.
 // Settings → General's "Suggest your next message" off
@@ -21,16 +22,25 @@
 // render calls `agentSuggestionRender` last, after agent-requests.js has set
 // the placeholder for the composer's mode.
 
-// Per session: the suggestion text the operator typed over, so it stays
-// hidden when the box is emptied again.
+// Per session: the key (`agentSuggestionKey`) of the suggestion the operator
+// took or typed over, so it stays hidden when the box is emptied again.
 const agentSuggestionDismissed = new Map();
 // The placeholder this file put in the box, or null while it shows none.
 let agentSuggestionShown = null;
+// The key of the suggestion that placeholder is, or null.
+let agentSuggestionShownKey = null;
 
 // `{text, turn_id}` from an event payload or the status row, or null.
 function agentSuggestionOf(p) {
   if (!p || typeof p.text !== 'string' || !p.text.trim()) return null;
   return { text: p.text, turn_id: typeof p.turn_id === 'string' ? p.turn_id : null };
+}
+
+// One suggestion, not its words: the turn it follows and its text. A later
+// turn's suggestion shows even when it says the same thing ("Run the
+// tests"). The status row keeps the turn, so a snapshot gives the same key.
+function agentSuggestionKey(s) {
+  return (s.turn_id || '') + '\n' + s.text;
 }
 
 // The setting, as loadUIConfig (rpc.js) read it: on unless it says off.
@@ -43,7 +53,7 @@ function agentSuggestionVisible(view, input) {
   if (!view || !input || !view.suggestion || !agentSuggestionsOn()) return null;
   const text = view.suggestion.text;
   if (input.value !== '' || view.sending) return null;
-  if (agentSuggestionDismissed.get(view.sessionId) === text) return null;
+  if (agentSuggestionDismissed.get(view.sessionId) === agentSuggestionKey(view.suggestion)) return null;
   // A subagent's thread has no composer (crow#1629).
   if (typeof agentThreadShown === 'function' && agentThreadShown()) return null;
   // An approval or a question owns the box (agent-requests.js).
@@ -73,6 +83,7 @@ function agentSuggestionRender() {
     const hint = agentSuggestionHint();
     if (input.title !== hint) input.title = hint;
     agentSuggestionShown = text;
+    agentSuggestionShownKey = agentSuggestionKey(view.suggestion);
     // Every time: the view's own sizing (a send, a session opening) fits
     // the box to its empty value.
     agentSuggestionFit(input, text);
@@ -82,6 +93,7 @@ function agentSuggestionRender() {
     input.classList.remove('agent-input-suggested');
     input.removeAttribute('title');
     agentSuggestionShown = null;
+    agentSuggestionShownKey = null;
     if (typeof agentAutosize === 'function') agentAutosize(input);
   }
   if (chip) chip.hidden = !(text && typeof agentCoarsePointer === 'function' && agentCoarsePointer());
@@ -103,7 +115,7 @@ function agentSuggestionAccept() {
   const text = agentSuggestionVisible(view, input);
   if (!text) return false;
   // Taken: emptying the box again doesn't bring it back.
-  agentSuggestionDismissed.set(view.sessionId, text);
+  agentSuggestionDismissed.set(view.sessionId, agentSuggestionKey(view.suggestion));
   input.value = text;
   // The box's own listeners save the draft, size it and render the composer.
   input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -150,8 +162,8 @@ function agentSuggestionMount(root, form, input) {
   // box's other input handlers render the composer and hide it.
   input.addEventListener('input', () => {
     const view = typeof agentView !== 'undefined' ? agentView : null;
-    if (view && agentSuggestionShown !== null && input.value !== '') {
-      agentSuggestionDismissed.set(view.sessionId, agentSuggestionShown);
+    if (view && agentSuggestionShownKey !== null && input.value !== '') {
+      agentSuggestionDismissed.set(view.sessionId, agentSuggestionShownKey);
     }
     agentSuggestionRender();
   }, true);

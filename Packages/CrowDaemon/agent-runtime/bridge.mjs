@@ -155,6 +155,9 @@ export function sidecarOptions({
     systemPrompt: { type: 'preset', preset: 'claude_code' },
     settingSources: ['user', 'project', 'local'],
     permissionMode,
+    // A suggested next message after each turn (crow#1734). The stdio
+    // session has no setting for it; the runner's is `runnerQueryOptions`.
+    promptSuggestions: true,
   };
   if (disableSettingsHooks) options.settings = { disableAllHooks: true };
   if (claude) options.pathToClaudeCodeExecutable = claude;
@@ -868,13 +871,8 @@ export function createCanonicalBridge({
   async function run(prompt) {
     // An MCP server connects to one query at a time: each query gets its own.
     const base = queryOptions();
-    // `promptSuggestions` (crow#1734): after a turn Claude Code sends its
-    // guess at the operator's next message, which the translator turns into
-    // `suggestion.updated`. On unless the session's options turn it off
-    // (crowd's `sdkRuntime.promptSuggestions`, through the runner's start).
     const opts = {
       ...base, canUseTool, includePartialMessages: true, forwardSubagentText: true, hooks: hooks(),
-      promptSuggestions: base.promptSuggestions !== false,
     };
     if (resumeId) opts.resume = resumeId;
     translator.queryStarted({ resumed: !!opts.resume });

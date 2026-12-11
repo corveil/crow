@@ -138,13 +138,16 @@ export const SETTING_SOURCES = ['user', 'project', 'local'];
  *
  * `promptSuggestions` (crow#1734) makes Claude Code send a `prompt_suggestion`
  * after a turn, its guess at the operator's next message; the translator turns
- * it into `suggestion.updated`. On unless crowd says otherwise: crowd's setting
- * turns it off, read when the runner starts, so it applies to runners started
+ * it into `suggestion.updated`. It is crowd's `prompt_suggestions`, passed
+ * through by `start` as sent, and on unless that is `false`: an older crowd
+ * that doesn't send it still gets suggestions. This is the one place the
+ * default lives; the bridge passes the option to the query unchanged. crowd's
+ * setting is read when the runner starts, so it applies to runners started
  * after the change.
  */
 export function runnerQueryOptions({
   cwd, claude, resume, permissionMode, model, effort, additionalDirectories, env, spawnClaudeCodeProcess,
-  settingSources, settings, chrome, promptSuggestions = true,
+  settingSources, settings, chrome, promptSuggestions,
 }) {
   const childEnv = stripInheritedSession(env);
   const options = {
@@ -154,7 +157,7 @@ export function runnerQueryOptions({
     settingSources: settingSources || DEFAULT_SETTING_SOURCES,
     permissionMode: permissionMode || 'default',
     perTaskStopAffordance: true,
-    promptSuggestions: !!promptSuggestions,
+    promptSuggestions: promptSuggestions !== false,
   };
   if (settings) options.settings = settings;
   if (claude) options.pathToClaudeCodeExecutable = claude;
@@ -531,9 +534,8 @@ export function createRunner(deps) {
       settingSources: o.setting_sources == null ? null : o.setting_sources,
       settings: o.settings == null ? null : o.settings,
       chrome,
-      // On unless crowd turns it off, so an older crowd that doesn't send it
-      // still gets suggestions (crow#1734).
-      promptSuggestions: o.prompt_suggestions !== false,
+      // As sent (checked above); `runnerQueryOptions` owns the default.
+      promptSuggestions: o.prompt_suggestions,
     });
     reportedMode = queryOptions.permissionMode;
     bridge = createBridge({

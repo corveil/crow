@@ -12,7 +12,7 @@ const { loadClientSource, WEB } = require('./load-client');
 //   - Tab, →, and Option+click put it in the box as real text, which Enter
 //     then sends; a plain click doesn't;
 //   - typing anything else hides it, and emptying the box doesn't bring it
-//     back;
+//     back; a later turn's suggestion still shows, even in the same words;
 //   - a new turn, `session.started`, and a sent message clear it; a running
 //     turn or an open approval hides it;
 //   - a reload's snapshot brings it back from the status row;
@@ -265,6 +265,37 @@ const DEFAULT_PLACEHOLDER = 'Message the agent…';
     check('emptying the box doesn\'t bring it back', !shown(T));
     key(T, 'Tab');
     eq('Tab no longer takes it', input.value, '');
+  }
+
+  // -------------------------------------------------------------------------
+  // The review on PR #1737: a dismissal is for one suggestion, not its words.
+  console.log('A later turn\'s suggestion shows even in the same words:');
+  {
+    const T = load();
+    const stream = await open(T, afterATurn());
+    key(T, 'Tab');
+    key(T, 'Enter');
+    await settle();
+    eq('the taken suggestion is sent', T.called('send').length, 1);
+    await live(T, stream, started('turn:claude:second', 3000));
+    await live(T, stream, completed('turn:claude:second', 4000));
+    await live(T, stream, suggestion(SUGGESTED, 'turn:claude:second'));
+    check('the next turn\'s suggestion, word for word the same, shows', shown(T));
+    key(T, 'Tab');
+    eq('and Tab takes it', T.$('agent-input').value, SUGGESTED);
+  }
+  {
+    const T = load();
+    const stream = await open(T, afterATurn());
+    type(T, 'N');
+    type(T, '');
+    check('typed over, it stays hidden', !shown(T));
+    await live(T, stream, suggestion(SUGGESTED));
+    check('the same suggestion again (same turn) stays hidden', !shown(T));
+    await live(T, stream, started('turn:claude:second', 3000));
+    await live(T, stream, completed('turn:claude:second', 4000));
+    await live(T, stream, suggestion(SUGGESTED, 'turn:claude:second'));
+    check('the next turn\'s, in the same words, shows', shown(T));
   }
 
   // -------------------------------------------------------------------------
