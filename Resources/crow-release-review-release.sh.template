@@ -248,6 +248,9 @@ def page_errors:
   | (if (.repos | type) == "array" then .repos else [] end) as $repos
   | [$repos[] | select(type == "object") | .id | select(type == "string")] as $rids
   | (if (.items | type) == "array" then .items else [] end) as $items
+  # Bound here, not mid-chain: jq 1.8 parses `a + b as $x | c` differently
+  # from 1.6 and 1.7, so every binding sits before the first `+`.
+  | ([(.retired // []) | if type == "array" then .[] else empty end | select(type == "string") | {key: ., value: true}] | from_entries) as $retired
   | reqstr("title"; ": the page name, 2-6 words (\"Acme Release Review\")")
   + strfields(["heading", "context", "slug", "check_note"])
   + (if (.generated // null) == null or ((.generated | type) == "string" and (.generated | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}"))) then []
@@ -259,8 +262,7 @@ def page_errors:
   + (if (.retired // null) == null then []
      elif (.retired | type) == "array" and (.retired | all(bad_id | not)) then []
      else ["retired must be an array of item ids"] end)
-  + ([(.retired // []) | if type == "array" then .[] else empty end | select(type == "string") | {key: ., value: true}] | from_entries) as $retired
-  | [$items[] | select(type == "object") | .id | select(type == "string") | select($retired[.] == true)
+  + [$items[] | select(type == "object") | .id | select(type == "string") | select($retired[.] == true)
      | "item id \(tojson) was retired when it shipped, and its old decision and checks are still in the db: give this change a new id"]
   + urlfield("url")
   + strlists(["top_risks", "user_visible", "cleared", "deploy_order", "ordering_risks", "runbook_intro", "agent_notes", "method"])
