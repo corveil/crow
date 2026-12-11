@@ -962,7 +962,7 @@ final class SessionSurfaceController {
                 agentKind: session?.agentKind,
                 agentSurface: terminal.isAgentSurface(session: session),
                 usesAlternateScreen: AgentRegistry.shared.usesAlternateScreen(for: session?.agentKind),
-                extraEnv: Self.artifactsEnv(sessionID: terminal.sessionID)
+                extraEnv: Self.artifactsEnv(sessionID: terminal.sessionID, devRoot: owner.managerDevRoot())
             )
             var updated = terminal
             updated.tmuxBinding = binding
@@ -988,14 +988,13 @@ final class SessionSurfaceController {
     /// daemon that serves them, so write path == serve path.
     ///
     /// A shared job's fresh Manager (#1709) also gets `CROW_JOB_STATE_DIR`,
-    /// the run's state directory, which exists exactly for those sessions.
-    nonisolated static func artifactsEnv(
-        sessionID: UUID, jobStateRoot: URL = JobStatePaths.root()
-    ) -> [String: String] {
+    /// the run's state directory in that Manager's folder under `devRoot`,
+    /// which exists exactly for those sessions.
+    nonisolated static func artifactsEnv(sessionID: UUID, devRoot: String? = nil) -> [String: String] {
         [
             "CROW_ARTIFACTS_DIR": ArtifactPaths.dir(sessionID: sessionID).path,
             "CROW_SESSION_ID": sessionID.uuidString,
-        ].merging(JobStatePaths.environment(sessionID: sessionID, root: jobStateRoot)) { mine, _ in mine }
+        ].merging(JobStatePaths.environment(sessionID: sessionID, devRoot: devRoot)) { mine, _ in mine }
     }
 
     public func wireTerminalReadiness() {
@@ -1317,7 +1316,7 @@ extension SessionService {
     }
 
     /// Env handed to every session terminal (see `SessionSurfaceController.artifactsEnv`).
-    nonisolated static func artifactsEnv(sessionID: UUID) -> [String: String] {
-        SessionSurfaceController.artifactsEnv(sessionID: sessionID)
+    nonisolated static func artifactsEnv(sessionID: UUID, devRoot: String? = nil) -> [String: String] {
+        SessionSurfaceController.artifactsEnv(sessionID: sessionID, devRoot: devRoot)
     }
 }

@@ -51,7 +51,10 @@ private struct Machine {
     let scheduler: JobScheduler
     let shared: SharedJobsService
     let appState: AppState
-    let stateRoot: URL
+    let devRoot: String
+
+    func stateDir(_ sessionID: UUID) -> URL { JobStatePaths.dir(sessionID: sessionID, devRoot: devRoot) }
+    func record(_ sessionID: UUID) -> URL { JobStatePaths.record(sessionID: sessionID, devRoot: devRoot) }
 }
 
 private func tempRoot(_ label: String) throws -> URL {
@@ -101,15 +104,14 @@ private func machine(
     scheduler.sharedJobs = shared
     scheduler.devRootProvider = { devRoot.path }
     scheduler.onJobRun = { id, _, _ in opened.ranLocally.append(id) }
-    let stateRoot = devRoot.appendingPathComponent("job-state")
-    scheduler.managerJobs.stateRoot = stateRoot
     scheduler.managerJobs.briefWritten = { _ in true }
     scheduler.managerJobs.createManager = { managerName, cwd, prompt, _, sessionID in
-        let directory = JobStatePaths.dir(sessionID: sessionID, root: stateRoot)
+        let directory = JobStatePaths.dir(sessionID: sessionID, devRoot: devRoot.path)
         let files = (try? JobStateFiles.read(directory: directory)) ?? [:]
         opened.managers.append(.init(
             machine: name, id: sessionID, prompt: prompt, files: files,
-            environment: JobStatePaths.environment(sessionID: sessionID, root: stateRoot)))
+            environment: SessionSurfaceController.artifactsEnv(sessionID: sessionID, devRoot: devRoot.path)
+                .filter { $0.key == JobStatePaths.environmentKey }))
         let session = Session(id: sessionID, name: managerName, status: .active, kind: .manager, agentKind: .claudeCode)
         appState.sessions.append(session)
         appState.terminals[sessionID] = [
@@ -123,7 +125,7 @@ private func machine(
         }
         return sessionID
     }
-    return Machine(scheduler: scheduler, shared: shared, appState: appState, stateRoot: stateRoot)
+    return Machine(scheduler: scheduler, shared: shared, appState: appState, devRoot: devRoot.path)
 }
 
 @MainActor
@@ -206,14 +208,23 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         // Restored before the Manager opened, into the directory its
         // terminals are pointed at.
         #expect(manager.files == saved)
-        let directory = JobStatePaths.dir(sessionID: manager.id, root: a.stateRoot)
+        let directory = a.stateDir(manager.id)
         #expect(manager.environment == [JobStatePaths.environmentKey: directory.path])
+        // In the Manager's own folder, its working directory, so a sandboxed
+        // agent can write it.
+        #expect(directory.deletingLastPathComponent().path
+            == ManagerIdentity.directory(devRoot: a.devRoot, sessionID: manager.id))
+        // Crow's record of the restore sits beside it until the save.
+        let record = try JobStateRunRecord.load(from: a.record(manager.id))
+        #expect(record.jobID == job.id)
+        #expect(record.version == restoredVersion)
         // Nothing is saved while the run is still under way.
         #expect(await store.stateSaveCount == 1)
         #expect(a.scheduler.managerJobs.holdsState(manager.id))
 
         gate.release()
         #expect(await eventually { !a.scheduler.managerJobs.holdsState(manager.id) })
+        #expect(!FileManager.default.fileExists(atPath: a.record(manager.id).path))
 
         let state = try #require(await store.state(for: job.id))
         #expect(state.version != restoredVersion)
@@ -311,8 +322,10 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         let opened = Opened()
         let a = try machine("machine-a", root: root, opened: opened, store: store)
         await a.shared.refresh()
-        // A file where the state root should be: the directory can't be made.
-        try data("not a directory").write(to: a.stateRoot)
+        // A file where the Managers' folders go: the directory can't be made.
+        try FileManager.default.createDirectory(
+            atPath: (a.devRoot as NSString).appendingPathComponent(".crow"), withIntermediateDirectories: true)
+        try data("not a directory").write(to: JobStatePaths.managersRoot(devRoot: a.devRoot))
 
         await #expect {
             _ = try await a.scheduler.runNowReporting(job.id)
@@ -369,9 +382,10 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         #expect(opened.ranLocally == [job.id])
     }
 
-    /// A new run clears out the state directories of Managers that are gone,
-    /// and keeps those of live ones.
-    @Test @MainActor func aNewRunPrunesTheDirectoriesOfGoneManagers() async throws {
+    /// A new run clears out the state of Managers that are gone, and keeps
+    /// that of live ones, a Manager's own folder, and a run still waiting to
+    /// be resumed.
+    @Test @MainActor func aNewRunPrunesTheStateOfGoneManagers() async throws {
         let root = try tempRoot("prune")
         defer { try? FileManager.default.removeItem(at: root) }
         let job = sharedManagerJob()
@@ -379,21 +393,126 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
         let opened = Opened()
         let a = try machine("machine-a", root: root, opened: opened, store: store)
         await a.shared.refresh()
-        let gone = JobStatePaths.dir(sessionID: UUID(), root: a.stateRoot)
+        let goneID = UUID()
+        let gone = a.stateDir(goneID)
         let live = Session(name: "Manager 2", status: .active, kind: .manager, agentKind: .claudeCode)
         a.appState.sessions.append(live)
-        let kept = JobStatePaths.dir(sessionID: live.id, root: a.stateRoot)
-        let other = a.stateRoot.appendingPathComponent("not-a-session")
-        for dir in [gone, kept, other] {
+        let kept = a.stateDir(live.id)
+        let unresumedID = UUID()
+        let unresumed = a.stateDir(unresumedID)
+        let other = JobStatePaths.managersRoot(devRoot: a.devRoot).appendingPathComponent("not-a-session/job-state")
+        for dir in [gone, kept, unresumed, other] {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
+        try JobStateRunRecord(jobID: job.id, jobName: job.name, version: nil, restoredAt: Date())
+            .write(to: a.record(unresumedID))
 
         let launch = try await a.scheduler.runNowReporting(job.id)
         #expect(await eventually { !a.scheduler.managerJobs.holdsState(launch.sessionID) })
 
         let fm = FileManager.default
         #expect(!fm.fileExists(atPath: gone.path))
+        #expect(fm.fileExists(atPath: gone.deletingLastPathComponent().path))
         #expect(fm.fileExists(atPath: kept.path))
+        #expect(fm.fileExists(atPath: unresumed.path))
         #expect(fm.fileExists(atPath: other.path))
+    }
+
+    // MARK: - A restart in the middle of a run
+
+    /// crowd stops while a run is under way. On the next start, the first
+    /// tick picks the run up from its record and saves its state once the
+    /// restored Manager's turn ends, over the version the run restored.
+    @Test @MainActor func aRunCutOffByARestartIsSavedOnTheNextStart() async throws {
+        let root = try tempRoot("restart")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let job = sharedManagerJob()
+        let store = InMemorySharedJobStore(definitions: [job])
+        await store.seedState(jobID: job.id, files: ["current-round": data("r1\n")])
+        let restored = try #require(await store.state(for: job.id)?.version)
+        let opened = Opened()
+        opened.writes = ["current-round": data("r2\n")]
+        let gate = Gate()
+        gate.open = false
+        let before = try machine("machine-a", root: root, opened: opened, gate: gate, store: store)
+        await before.shared.refresh()
+        before.scheduler.tick()
+        #expect(await eventually { opened.managers.count == 1 })
+        let manager = try #require(opened.managers.first)
+        #expect(FileManager.default.fileExists(atPath: before.record(manager.id).path))
+
+        // The next crowd: a new scheduler over the same dev root, with the
+        // Manager restored from the store. The old run's task never resumes.
+        let after = try machine("machine-a", root: root, opened: opened, store: store)
+        after.appState.sessions.append(
+            Session(id: manager.id, name: "restored", status: .active, kind: .manager, agentKind: .claudeCode))
+        after.appState.terminals[manager.id] = [
+            SessionTerminal(sessionID: manager.id, cwd: after.devRoot, command: "claude", isManaged: false),
+        ]
+        // Its rebuilt pane still points at the state directory.
+        let rebuilt = SessionSurfaceController.artifactsEnv(sessionID: manager.id, devRoot: after.devRoot)
+        #expect(rebuilt[JobStatePaths.environmentKey] == after.stateDir(manager.id).path)
+        after.scheduler.tick()
+        #expect(after.scheduler.managerJobs.holdsState(manager.id))
+        #expect(await eventually { !after.scheduler.managerJobs.holdsState(manager.id) })
+
+        let state = try #require(await store.state(for: job.id))
+        #expect(state.version != restored)
+        #expect(state.files == ["current-round": data("r2\n")])
+        #expect(!FileManager.default.fileExists(atPath: after.record(manager.id).path))
+        // Once only: a later tick finds nothing left to resume.
+        after.scheduler.tick()
+        #expect(!after.scheduler.managerJobs.holdsState(manager.id))
+        #expect(await store.stateSaveCount == 2)
+        gate.release()
+    }
+
+    /// A record that can't be read is reported unsaved and dropped, and a run
+    /// whose Manager is gone is still saved from its directory.
+    @Test @MainActor func aResumeSavesARunWhoseManagerIsGoneAndDropsABadRecord() async throws {
+        let root = try tempRoot("resume-gone")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let job = sharedManagerJob()
+        let store = InMemorySharedJobStore(definitions: [job])
+        let opened = Opened()
+        let a = try machine("machine-a", root: root, opened: opened, store: store)
+        let goneID = UUID()
+        try JobStateFiles.write(["artifact-url": data("https://claude.ai/artifact/3\n")], to: a.stateDir(goneID))
+        try JobStateRunRecord(jobID: job.id, jobName: job.name, version: nil, restoredAt: Date())
+            .write(to: a.record(goneID))
+        let badID = UUID()
+        try JobStateFiles.write(["x": data("1")], to: a.stateDir(badID))
+        try data("{not json").write(to: a.record(badID))
+
+        a.scheduler.tick()
+        #expect(await eventually { !a.scheduler.managerJobs.holdsState(goneID) })
+
+        #expect(await store.state(for: job.id)?.files == ["artifact-url": data("https://claude.ai/artifact/3\n")])
+        #expect(!FileManager.default.fileExists(atPath: a.record(goneID).path))
+        #expect(!FileManager.default.fileExists(atPath: a.record(badID).path))
+        #expect(!a.scheduler.managerJobs.holdsState(badID))
+        #expect(await store.stateSaveCount == 1)
+    }
+
+    /// A fresh Manager that launched without its first prompt never started
+    /// its run: its restored state and record are dropped, unsaved.
+    @Test @MainActor func anUnseededManagerDropsItsState() async throws {
+        let root = try tempRoot("unseeded")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let job = sharedManagerJob()
+        let store = InMemorySharedJobStore(definitions: [job])
+        await store.seedState(jobID: job.id, files: ["a": data("1")])
+        let opened = Opened()
+        let a = try machine("machine-a", root: root, opened: opened, store: store)
+        a.scheduler.managerJobs.briefWritten = { _ in false }
+        await a.shared.refresh()
+
+        await #expect(throws: JobScheduler.RunNowError.self) {
+            _ = try await a.scheduler.runNowReporting(job.id)
+        }
+        let manager = try #require(opened.managers.first)
+        #expect(!FileManager.default.fileExists(atPath: a.stateDir(manager.id).path))
+        #expect(!FileManager.default.fileExists(atPath: a.record(manager.id).path))
+        #expect(!a.scheduler.managerJobs.holdsState(manager.id))
     }
 }

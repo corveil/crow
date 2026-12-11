@@ -15,22 +15,39 @@ import CrowCore
         #expect(env["CROW_ARTIFACTS_DIR"] == ArtifactPaths.dir(sessionID: id).path)
     }
 
-    /// #1709: a shared job's fresh Manager has a state directory, and every
-    /// terminal of that session (a rebuilt pane too) is told where it is.
-    /// Other sessions have none and get no variable.
+    /// #1709: a shared job's fresh Manager has a state directory in its own
+    /// folder, and every terminal of that session (a rebuilt pane too) is
+    /// told where it is. Other sessions have none and get no variable.
     @Test func aSessionWithAJobStateDirectoryIsToldWhereItIs() throws {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        let devRoot = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("crow-1709-env-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
+        defer { try? FileManager.default.removeItem(at: devRoot) }
         let id = UUID()
-        #expect(SessionSurfaceController.artifactsEnv(sessionID: id, jobStateRoot: root)["CROW_JOB_STATE_DIR"] == nil)
+        #expect(SessionSurfaceController.artifactsEnv(sessionID: id, devRoot: devRoot.path)["CROW_JOB_STATE_DIR"] == nil)
 
-        let dir = JobStatePaths.dir(sessionID: id, root: root)
+        let dir = JobStatePaths.dir(sessionID: id, devRoot: devRoot.path)
         try JobStateFiles.write([:], to: dir)
-        let env = SessionSurfaceController.artifactsEnv(sessionID: id, jobStateRoot: root)
+        let env = SessionSurfaceController.artifactsEnv(sessionID: id, devRoot: devRoot.path)
         #expect(env["CROW_JOB_STATE_DIR"] == dir.path)
         #expect(env["CROW_SESSION_ID"] == id.uuidString)
-        #expect(SessionSurfaceController.artifactsEnv(sessionID: UUID(), jobStateRoot: root)["CROW_JOB_STATE_DIR"] == nil)
+        #expect(SessionSurfaceController.artifactsEnv(sessionID: UUID(), devRoot: devRoot.path)["CROW_JOB_STATE_DIR"] == nil)
+        // No dev root configured, no variable.
+        #expect(SessionSurfaceController.artifactsEnv(sessionID: id)["CROW_JOB_STATE_DIR"] == nil)
+        // The SDK runtime's child gets the same.
+        let sdk = AgentRuntimeEnvironment.build(
+            sessionID: id, base: [:], telemetryPort: nil, gateway: nil, devRoot: devRoot.path, readFile: { _ in nil })
+        #expect(sdk["CROW_JOB_STATE_DIR"] == dir.path)
+    }
+
+    /// The state directory is in the Manager's working directory
+    /// (`ManagerIdentity`), where a sandboxed agent can write.
+    @Test func theJobStateDirectoryIsInTheManagersWorkingDirectory() {
+        let id = UUID()
+        let devRoot = "/dev/root"
+        #expect(JobStatePaths.dir(sessionID: id, devRoot: devRoot).deletingLastPathComponent().path
+            == ManagerIdentity.directory(devRoot: devRoot, sessionID: id))
+        #expect(ManagerIdentity.resolvedCwd(requested: devRoot, sessionID: id, isPrimary: false, devRoot: devRoot)
+            == ManagerIdentity.directory(devRoot: devRoot, sessionID: id))
     }
 
     @Test func showImageSkillIsBundledAndReferencesTheEnv() {

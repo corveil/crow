@@ -105,6 +105,9 @@ public final class JobScheduler {
     /// was unreachable, so an offline machine doesn't push every tick.
     private var claimRetryAfter: [UUID: Date] = [:]
     var claimRetryDelay: TimeInterval = 120
+    /// Whether this process has picked up the saves of shared runs a
+    /// previous crowd left unfinished (#1709). Done once, on the first tick.
+    private var resumedInterruptedSaves = false
 
     /// Runs `.manager` / `.newManager` jobs (CROW-1606).
     let managerJobs: ManagerJobRunner
@@ -189,6 +192,13 @@ public final class JobScheduler {
         sdkJobs?.advanceAll()
 
         guard let devRoot = devRootProvider() else { return [] }
+        // Shared runs that the last crowd was stopped in the middle of still
+        // save their state (#1709). Before any job fires, so no new run's
+        // prune can take their directories.
+        if !resumedInterruptedSaves {
+            resumedInterruptedSaves = true
+            managerJobs.resumeInterruptedSaves(devRoot: devRoot)
+        }
         var started: [Task<Void, Never>] = []
         for job in jobsProvider() where job.enabled {
             guard !inFlight.contains(job.id) else { continue }

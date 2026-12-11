@@ -8,32 +8,79 @@ import Foundation
 // machine claims the period, starts from it.
 
 /// Where a run's state directory lives on this machine.
+///
+/// Inside the fresh Manager's own directory, `{devRoot}/.crow/managers/<id>/`
+/// (`ManagerIdentity`), which is its working directory: a sandboxed agent
+/// (Claude Code's sandbox, Codex's workspace-write) and its file tools can
+/// write there without leave, as they can't under crowd's `$TMPDIR`.
 public enum JobStatePaths {
     /// The environment variable that names a run's state directory.
     public static let environmentKey = "CROW_JOB_STATE_DIR"
 
-    /// Every run directory lives here, beside the artifacts dir under
-    /// `$TMPDIR/crow` (`ArtifactPaths`). The shared repo holds the real copy,
-    /// so a cleared temp dir loses nothing that was saved.
-    public static func root() -> URL {
-        let tmp = ProcessInfo.processInfo.environment["TMPDIR"] ?? "/tmp"
-        return URL(fileURLWithPath: tmp).appendingPathComponent("crow/job-state", isDirectory: true)
+    /// Every extra Manager's directory lives here, one per session id
+    /// (`ManagerIdentity.directory`).
+    public static func managersRoot(devRoot: String) -> URL {
+        URL(fileURLWithPath: devRoot, isDirectory: true)
+            .appendingPathComponent(".crow/managers", isDirectory: true)
     }
 
-    /// One run's directory, named for the Manager session the run opens.
-    public static func dir(sessionID: UUID, root: URL = root()) -> URL {
-        root.appendingPathComponent(sessionID.uuidString, isDirectory: true)
+    /// One run's state directory, in the Manager the run opens.
+    public static func dir(sessionID: UUID, devRoot: String) -> URL {
+        managersRoot(devRoot: devRoot)
+            .appendingPathComponent(sessionID.uuidString, isDirectory: true)
+            .appendingPathComponent("job-state", isDirectory: true)
+    }
+
+    /// Crow's record of a run's restore, beside its state directory: which
+    /// job, and the version restored. It outlives crowd, so a run cut off by
+    /// a restart is still saved (or reported unsaved) on the next start.
+    public static func record(sessionID: UUID, devRoot: String) -> URL {
+        managersRoot(devRoot: devRoot)
+            .appendingPathComponent(sessionID.uuidString, isDirectory: true)
+            .appendingPathComponent("job-state.run.json", isDirectory: false)
     }
 
     /// `CROW_JOB_STATE_DIR` for a session's terminals: set only when the
     /// session is a shared job's run, which is when its directory exists.
-    /// Read at each terminal launch, so a Manager whose pane is rebuilt keeps it.
-    public static func environment(sessionID: UUID, root: URL = root()) -> [String: String] {
-        let dir = dir(sessionID: sessionID, root: root)
+    /// Read at each terminal launch, so a Manager whose pane is rebuilt keeps
+    /// it. Nil `devRoot` (none configured): never set.
+    public static func environment(sessionID: UUID, devRoot: String?) -> [String: String] {
+        guard let devRoot else { return [:] }
+        let dir = dir(sessionID: sessionID, devRoot: devRoot)
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDirectory),
               isDirectory.boolValue else { return [:] }
         return [environmentKey: dir.path]
+    }
+}
+
+/// What Crow keeps beside a run's state directory until the run's state is
+/// saved (`JobStatePaths.record`).
+public struct JobStateRunRecord: Codable, Equatable, Sendable {
+    public var jobID: UUID
+    public var jobName: String
+    /// The version restored; nil when the job had no state yet.
+    public var version: String?
+    public var restoredAt: Date
+
+    public init(jobID: UUID, jobName: String, version: String?, restoredAt: Date) {
+        self.jobID = jobID
+        self.jobName = jobName
+        self.version = version
+        self.restoredAt = restoredAt
+    }
+
+    public static func load(from url: URL) throws -> JobStateRunRecord {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(JobStateRunRecord.self, from: Data(contentsOf: url))
+    }
+
+    public func write(to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(self).write(to: url, options: .atomic)
     }
 }
 

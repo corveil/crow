@@ -73,10 +73,11 @@ public enum AgentRuntimeEnvironment {
         gateway: WorkspaceGateway?,
         account: ClaudeAccount = ClaudeAccounts.account(for: nil, in: []),
         home: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        devRoot: String? = nil,
         readFile: (String) -> Data? = liveReadFile
     ) -> [String: String] {
         var env = claudeProcessEnvironment(account: account, base: base, home: home, readFile: readFile)
-        for (key, value) in SessionSurfaceController.artifactsEnv(sessionID: sessionID) {
+        for (key, value) in SessionSurfaceController.artifactsEnv(sessionID: sessionID, devRoot: devRoot) {
             env[key] = value
         }
         if let port = telemetryPort {
@@ -120,7 +121,7 @@ public enum AgentRuntimeEnvironment {
             ?? []
         return build(
             session: session, match: match, workspaces: known, telemetryPort: telemetryPort, base: base,
-            home: home, readFile: readFile)
+            home: home, devRoot: sessionService?.managerDevRoot(), readFile: readFile)
     }
 
     /// The environment for `session` once the workspace that claims it is
@@ -133,12 +134,13 @@ public enum AgentRuntimeEnvironment {
         telemetryPort: UInt16?,
         base: [String: String],
         home: String,
+        devRoot: String? = nil,
         readFile: (String) -> Data? = liveReadFile
     ) -> [String: String] {
         let account = account(for: session.kind, match: match, workspaces: workspaces, loginEnv: base, home: home)
         return build(
             sessionID: session.id, base: base, telemetryPort: telemetryPort, gateway: match?.gateway,
-            account: account, home: home, readFile: readFile)
+            account: account, home: home, devRoot: devRoot, readFile: readFile)
     }
 
     /// The Claude account a session's runtime child runs as (crow#1616): the

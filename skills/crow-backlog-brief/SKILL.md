@@ -312,7 +312,7 @@ The first round builds with `--first-publish` instead of `--decisions`. `build` 
 
 Write the URL to `artifact-url` and the round id to `current-round`, then run the same `build --first-publish` again so the local `published/items.json` carries `page_url`. Don't publish again for it: the served copy picks it up on the next round. Then check once: `ArtifactData` `list` on `decisions` shows no documents.
 
-**Every later publish goes to the same URL, with the same `root` and `files`.** A publish without them keeps the old `items.json`, which then lists the previous round's cards. In the same conversation, publish the same `file_path`, `root` and `files`, and omit `icon` and `capabilities`. In a later conversation, `Artifact` `read` the URL from `artifact-url` first, then publish with `url` set to it. Update `current-round` after each new round's publish.
+**Every later publish goes to the same URL, with the same `root` and `files`.** A publish without them keeps the old `items.json`, which then lists the previous round's cards. In the same conversation, publish the same `file_path`, `root` and `files`, and omit `icon` and `capabilities`. In a later conversation, `Artifact` `read` the URL from `artifact-url` first, then publish with `url` set to it. Update `current-round` after each new round's publish. In a shared job's run, a `read` or publish of that URL that is refused stops the run. Never publish without `url` then (**Shared job state**).
 
 ## Phase 5: Wait
 
@@ -488,6 +488,8 @@ crow job add --name "Backlog brief ({slug})" --shared --new-manager --workspace 
 
 Its runs keep the brief going through **Shared job state**. Give the prompt the flags a first run needs, since no one is there to answer. Each run's Manager stays open until someone closes it.
 
+**Both operators must be able to publish the page.** The page belongs to the account whose run published it first. Every later run, on either machine, reads that page, reads its `decisions` and republishes to it, as whichever operator's account that machine runs. So once the first page is out, its owner shares it in claude.ai with the other operator, with edit rights. If the other account's `Artifact` tool can publish only to artifacts it owns, one page can't serve both operators: keep the job local to one machine (`--manager {manager_session_id}` above) instead.
+
 **Other harnesses** with no cron: ask the operator to run the check, or to say when they're done.
 
 ## Shared job state
@@ -502,7 +504,8 @@ A shared job's run (#1709) has `$CROW_JOB_STATE_DIR` set. Crow restores that dir
   B state push --brief-dir .claude/backlog-brief/{slug} --state-dir "$CROW_JOB_STATE_DIR/backlog-brief/{slug}"
   ```
 
-- Crow saves the directory once, when the run ends. Don't arm a Manager cron in a shared job's run: what a later tick writes isn't saved.
+- **A page this account can't use stops the run.** `artifact-url` may name a page another operator's run published. If `Artifact` `read` of it, its `decisions`, or the publish to it is refused (not found, no access, owner-only), stop. Don't publish without `url`: that makes a second page, and the next push would save it for both operators. Push as usual, then tell the operator the URL, and that its owner has to share it with this account, with edit rights. The next run tries again.
+- Crow saves the directory once, when the run ends. Don't arm a Manager cron in a shared job's run: what a later tick writes isn't saved. A run that crowd's restart cut off is still saved, once its Manager's turn ends after the restart.
 - Without `$CROW_JOB_STATE_DIR` (a local job, or by hand), skip both. The brief lives in `{devRoot}/.claude/backlog-brief/{slug}/` alone, as before.
 
 ## Lessons from the first runs
@@ -538,6 +541,7 @@ A shared job's run (#1709) has `$CROW_JOB_STATE_DIR` set. Crow restores that dir
 | `autokick` → "another autokick holds" | Another brief is labelling. Run it again in a minute. |
 | `corveil` → exit 3 | No CLI: skip the ontology and say so in `method`. |
 | A publish without `url` made a second page | Tell the operator which URL is current, and write it to `artifact-url`. Decisions stay with the page they were made on. |
+| A shared job's run can't `read` or publish to the page in `artifact-url` | Stop. Never publish a new page. Push the state, and tell the operator the URL and that its owner has to share it with this account, with edit rights (**Shared job state**). |
 | A pinned `update` fails | `get` the doc, check the decision, write again with the new version. |
 | The `Artifact` tool is missing | Use the chat fallback in **Requirements**. |
 | `build` → `the page URL file holds no http(s) URL` | `artifact-url` is damaged. Write the page's URL on its one line, then build again. |

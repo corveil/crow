@@ -34,24 +34,47 @@ struct JobStateTests {
     // MARK: - Paths and environment
 
     @Test func theEnvironmentNamesTheDirectoryOnlyWhileItExists() throws {
-        let root = try tempDir("env")
-        defer { try? FileManager.default.removeItem(at: root) }
+        let devRoot = try tempDir("env")
+        defer { try? FileManager.default.removeItem(at: devRoot) }
         let session = UUID()
-        #expect(JobStatePaths.environment(sessionID: session, root: root).isEmpty)
+        #expect(JobStatePaths.environment(sessionID: session, devRoot: devRoot.path).isEmpty)
 
-        let dir = JobStatePaths.dir(sessionID: session, root: root)
+        let dir = JobStatePaths.dir(sessionID: session, devRoot: devRoot.path)
         try JobStateFiles.write([:], to: dir)
-        #expect(JobStatePaths.environment(sessionID: session, root: root) == ["CROW_JOB_STATE_DIR": dir.path])
-        #expect(dir.lastPathComponent == session.uuidString)
+        #expect(JobStatePaths.environment(sessionID: session, devRoot: devRoot.path)
+            == ["CROW_JOB_STATE_DIR": dir.path])
+        // No dev root configured: never set.
+        #expect(JobStatePaths.environment(sessionID: session, devRoot: nil).isEmpty)
 
         // A file in its place isn't a state directory.
         try FileManager.default.removeItem(at: dir)
         try data("x").write(to: dir)
-        #expect(JobStatePaths.environment(sessionID: session, root: root).isEmpty)
+        #expect(JobStatePaths.environment(sessionID: session, devRoot: devRoot.path).isEmpty)
     }
 
-    @Test func theRootIsUnderTheTempDirectory() {
-        #expect(JobStatePaths.root().path.hasSuffix("/crow/job-state"))
+    /// In the fresh Manager's own folder, `{devRoot}/.crow/managers/<id>/`,
+    /// with the record of the restore beside it.
+    @Test func theDirectoryIsInTheManagersOwnFolder() {
+        let session = UUID()
+        let folder = "/dev/root/.crow/managers/\(session.uuidString)"
+        #expect(JobStatePaths.dir(sessionID: session, devRoot: "/dev/root").path == folder + "/job-state")
+        #expect(JobStatePaths.record(sessionID: session, devRoot: "/dev/root").path == folder + "/job-state.run.json")
+        #expect(JobStatePaths.managersRoot(devRoot: "/dev/root").path == "/dev/root/.crow/managers")
+    }
+
+    @Test func theRunRecordRoundTrips() throws {
+        let dir = try tempDir("record")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("job-state.run.json")
+        let record = JobStateRunRecord(
+            jobID: UUID(), jobName: "Backlog brief", version: "0123abcd",
+            restoredAt: Date(timeIntervalSince1970: 1_765_000_000))
+        try record.write(to: url)
+        #expect(try JobStateRunRecord.load(from: url) == record)
+
+        let first = JobStateRunRecord(jobID: UUID(), jobName: "x", version: nil, restoredAt: record.restoredAt)
+        try first.write(to: url)
+        #expect(try JobStateRunRecord.load(from: url).version == nil)
     }
 
     // MARK: - Reading and writing
