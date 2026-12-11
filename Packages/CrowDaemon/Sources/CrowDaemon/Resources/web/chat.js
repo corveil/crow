@@ -389,9 +389,11 @@ function insertChatText(value, start, end, text) {
 
 // Put the caret in the composer after a session switch (or opening Chat) so
 // typing can start at once. Desktop only: on a phone it would throw the
-// keyboard over the conversation. Never steals focus from another text field,
-// a modal, or the session switcher. Retried from applyChatPage, because the
-// composer stays disabled until the first transcript page names a target.
+// keyboard over the conversation. Never steals focus from another text field
+// or from anything open over the session (composer-focus.js's rule, which also
+// gives the composer focus back after a click, crow#1733). Retried from
+// applyChatPage, because the composer stays disabled until the first
+// transcript page names a target.
 function maybeFocusChatInput(st) {
   if (!st || !st.wantFocus || chatState !== st) return;
   const input = document.getElementById('chat-input');
@@ -401,10 +403,7 @@ function maybeFocusChatInput(st) {
   const ae = document.activeElement;
   if (ae && ae !== input && ae !== document.body
     && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
-  if (document.querySelector('.text-prompt-backdrop, .modal-dialog-backdrop')) return;
-  const sw = document.getElementById('session-switcher');
-  if (sw && !sw.hidden) return;
-  if (window.settingsIsOpen && window.settingsIsOpen()) return;
+  if (typeof composerFocusOverlayOpen === 'function' && composerFocusOverlayOpen()) return;
   try { input.focus({ preventScroll: true }); } catch (_) { input.focus(); }
 }
 
