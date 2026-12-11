@@ -23,6 +23,9 @@
 //     of items: the items only name the one that runs.
 //   - A subagent whose launch is older than the loaded items keeps a row and
 //     a thread through its stand-in (agent-timeline.js `agentWithStandIns`).
+//   - A thread's own items page in on their own (agent-history.js,
+//     crow#1732): opening one fetches its newest page, and scrolling up pages
+//     back to its start, under its prompt.
 //   - Requests. Claude's subagents ask on the main query: a request names its
 //     tool call (`item_id`), and that call's `parent_item_id` is the
 //     subagent. An approval's card (agent-requests.js) is drawn where its call
@@ -350,7 +353,7 @@ function agentThreadRows(model) {
   }));
   rows.unshift(task.stand_in
     ? { type: 'placeholder', key: 'subagent-stand-in',
-      text: 'This subagent started before the loaded history: its prompt and first steps aren’t shown.' }
+      text: 'This subagent started before the loaded history, so its prompt isn’t shown.' }
     : { type: 'subagent-prompt', key: 'subagent-prompt', item: task });
   // A subagent of an earlier turn read back from the transcript (crow#1686):
   // its own steps are in its own transcript, which isn't read.

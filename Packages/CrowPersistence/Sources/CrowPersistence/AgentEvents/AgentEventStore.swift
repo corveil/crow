@@ -478,14 +478,23 @@ public actor AgentEventStore {
     }
 
     /// The session's state from the projections, read in one transaction:
-    /// the status row, the pending requests, and the newest items before
-    /// `beforeOrdinal` (up to `itemLimit`, and `maxBytes` of payload but at
-    /// least one), with the high-water mark they reflect. The newest page
-    /// also carries the current task list, wherever it sits. Every page
-    /// carries the tasks a reader of it needs (crow#1698): the live ones, and
-    /// the ended ones its items launched or its turns woke on.
+    /// the status row, the pending requests, and one thread's newest items
+    /// before `beforeOrdinal` (up to `itemLimit`, and `maxBytes` of payload
+    /// but at least one), with the high-water mark they reflect.
+    ///
+    /// `thread` is the main conversation by default, or a subagent's thread:
+    /// the item id of the task tool call that launched it (crow#1732). Each
+    /// thread pages on its own, so a subagent's items never push the main
+    /// conversation's first prompts out of its page. Nil pages every
+    /// thread's items together, for tests and tools that read them all.
+    ///
+    /// The main conversation's newest page also carries the current task
+    /// list, wherever it sits. Every page carries the tasks a reader of it
+    /// needs (crow#1698): the live ones, and the ended ones its items
+    /// launched or its turns woke on.
     public func snapshot(
-        session: UUID, itemLimit: Int = 200, beforeOrdinal: Int64? = nil, maxBytes: Int = 1_048_576
+        session: UUID, thread: String? = AgentProjection.mainThreadID, itemLimit: Int = 200,
+        beforeOrdinal: Int64? = nil, maxBytes: Int = 1_048_576
     ) throws -> AgentSessionSnapshot {
         try withDB { db in
             try db.transaction(immediate: false) {
@@ -496,10 +505,15 @@ public actor AgentEventStore {
                 var items: [AgentItemProjection] = []
                 var bytes = 0
                 var hasMore = false
+                // `agent_items_thread_ordinal` serves the one-thread read.
+                let threadClause = thread == nil ? "" : " AND thread_id = ?"
+                var values: [SQLiteValue] = [.text(key)]
+                if let thread { values.append(.text(thread)) }
+                values += [.int(beforeOrdinal ?? Int64.max), .int(Int64(max(itemLimit, 0)) + 1)]
                 try db.query("""
                     SELECT \(Self.itemColumns) FROM agent_items
-                    WHERE session_id = ? AND ordinal < ? ORDER BY ordinal DESC LIMIT ?
-                    """, [.text(key), .int(beforeOrdinal ?? Int64.max), .int(Int64(max(itemLimit, 0)) + 1)]) { row in
+                    WHERE session_id = ?\(threadClause) AND ordinal < ? ORDER BY ordinal DESC LIMIT ?
+                    """, values) { row in
                     guard !hasMore else { return }
                     let size = row.byteCount(5)
                     if items.count >= itemLimit || (!items.isEmpty && bytes + size > maxBytes) {
@@ -516,7 +530,7 @@ public actor AgentEventStore {
                 }
                 turns.sort { $0.ordinal < $1.ordinal }
                 var taskList: AgentItemProjection?
-                if beforeOrdinal == nil {
+                if beforeOrdinal == nil, thread == nil || thread == AgentProjection.mainThreadID {
                     try db.query("""
                         SELECT \(Self.itemColumns) FROM agent_items
                         WHERE session_id = ? AND kind = ? AND parent_item_id IS NULL
@@ -532,7 +546,7 @@ public actor AgentEventStore {
                 return AgentSessionSnapshot(
                     sessionID: session, status: status, openRequests: open.map(\.request), items: items,
                     turns: turns, hasMoreBefore: hasMore, snapshotSessionSeq: marks.highWater,
-                    prunedThrough: marks.prunedThrough, taskList: taskList, tasks: tasks)
+                    prunedThrough: marks.prunedThrough, taskList: taskList, tasks: tasks, threadID: thread)
             }
         }
     }

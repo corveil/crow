@@ -166,6 +166,12 @@ enum AgentEventStoreSchema {
             """,
             "CREATE INDEX agent_tasks_status ON agent_tasks(session_id, status)",
         ],
+        // 3: one thread's items by ordinal (crow#1732). A snapshot pages the
+        // main conversation and each subagent's thread on their own, so a
+        // subagent's items never crowd the main thread out of its page.
+        [
+            "CREATE INDEX agent_items_thread_ordinal ON agent_items(session_id, thread_id, ordinal)",
+        ],
     ]
 
     /// Sets the connection's pragmas, then runs the migrations it lacks.

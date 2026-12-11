@@ -174,7 +174,8 @@ public struct AgentSessionSnapshot: Sendable, Equatable {
     public var status: AgentSessionStatus?
     /// Pending requests, the one the status row names first.
     public var openRequests: [AgentRuntimeRequest]
-    /// The newest items before `beforeOrdinal`, oldest first.
+    /// The newest items before `beforeOrdinal`, oldest first: the thread's
+    /// own (`threadID`), or every thread's when it is nil.
     public var items: [AgentItemProjection]
     /// The turns those items belong to, oldest first.
     public var turns: [AgentTurnProjection]
@@ -195,6 +196,10 @@ public struct AgentSessionSnapshot: Sendable, Equatable {
     /// turn in the page names as its `cause` (crow#1698). Their
     /// `task.updated` events may be long gone from the replay window.
     public var tasks: [AgentRuntimeTask] = []
+    /// The thread the page is of (crow#1732): `main` for the main
+    /// conversation, or a subagent's thread, named by the item id of the
+    /// task tool call that launched it. Nil for a page of every thread.
+    public var threadID: String? = AgentProjection.mainThreadID
 }
 
 /// What restart recovery (crow#1625) reads about one session, in one read

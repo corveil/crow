@@ -242,7 +242,7 @@ import Testing
         }
 
         func item(_ id: String) async throws -> AgentRuntimeItem? {
-            try await store.snapshot(session: self.id).items.first { $0.item.itemID == id }?.item
+            try await store.snapshot(session: self.id, thread: nil).items.first { $0.item.itemID == id }?.item
         }
     }
 

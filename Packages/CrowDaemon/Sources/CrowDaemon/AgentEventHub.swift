@@ -34,8 +34,10 @@ struct RPCOutboundFrame: Sendable {
 /// **A snapshot instead of a replay** when the cursor is absent, above `H` or
 /// below `P`, or the replay would be more than `replayEvents` events or
 /// `replayBytes` encoded. A snapshot holds the status row, the open requests
-/// and the newest items, fits in one frame, and pages older items through
-/// `get-agent-snapshot`.
+/// and the main conversation's newest items, fits in one frame, and pages
+/// older items, and each subagent's thread, through `get-agent-snapshot`.
+/// A subagent's items never count against the main conversation's page
+/// (crow#1732).
 ///
 /// **Live frames.** Each event goes out as an `agent-event` frame. Within
 /// `coalesceWindow`, consecutive snapshots of one running item collapse into
@@ -67,7 +69,7 @@ actor AgentEventHub {
         var queueBytes = 8 << 20
         var coalesceWindow: Duration = .milliseconds(50)
         var pendingUpdates = 512
-        /// The newest items a snapshot holds at most.
+        /// The main conversation's newest items a snapshot holds at most.
         var snapshotItems = 200
     }
 
@@ -435,8 +437,10 @@ actor AgentEventHub {
                 if encodedSize(result) <= limits.frameBytes { return (result, page.highWater) }
             }
         }
+        // The main conversation's page: a subagent's thread pages on its own.
         let snapshot = try await store.snapshot(
-            session: session, itemLimit: limits.snapshotItems, beforeOrdinal: nil, maxBytes: limits.frameBytes)
+            session: session, thread: AgentProjection.mainThreadID, itemLimit: limits.snapshotItems,
+            beforeOrdinal: nil, maxBytes: limits.frameBytes)
         let fitted = AgentEventsRPC.fit(snapshot, frameBytes: limits.frameBytes, keepOne: false)
         let result: [String: JSONValue] = [
             "session_id": .string(session.uuidString),

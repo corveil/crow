@@ -531,6 +531,17 @@ function scrollBox(node, height) {
       T2.H.sync();
     } catch (e) { threw = e; }
     check('nothing is thrown', threw === null);
+    // crow#1732: none of its items are loaded, so it asks crowd for the
+    // thread's newest page first, and waits for it.
+    const asked = T2.rpcCalls.filter((c) => c.method === 'get-agent-snapshot');
+    eq('it asks crowd for that thread\'s newest page', asked.map((c) => [c.params.thread_id, c.params.before_ordinal]),
+      [['item:claude:nope', undefined]]);
+    eq('and waits on the thread URL', T2.H.here(), threadHash('item:claude:nope'));
+    check('saying older messages are loading', T2.doc.querySelector('#agent-log .agent-history.loading') !== null);
+    // The page is empty: crowd has no such thread.
+    await settle();
+    T2.flushFrames();
+    T2.H.sync();
     eq('it lands on the session URL', T2.H.here(), '#/sessions/sess-sdk');
     eq('in place of the bad entry', T2.H.entries, ['#/', '#/sessions/sess-sdk']);
     check('showing the main thread', !!T2.doc.querySelector('#agent-log .agent-subagent')

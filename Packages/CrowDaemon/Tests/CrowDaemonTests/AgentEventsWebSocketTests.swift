@@ -77,8 +77,12 @@ struct AgentEventsWebSocketTests {
             configuration: .init(address: .hostname("127.0.0.1", port: 0), serverName: "crowd-test"))
     }
 
-    private static func request(_ id: Int, _ method: String, _ session: UUID) throws -> String {
-        let request = JSONRPCRequest(id: id, method: method, params: ["session_id": .string(session.uuidString)])
+    private static func request(
+        _ id: Int, _ method: String, _ session: UUID, _ params: [String: JSONValue] = [:]
+    ) throws -> String {
+        var all = params
+        all["session_id"] = .string(session.uuidString)
+        let request = JSONRPCRequest(id: id, method: method, params: all)
         return String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
     }
 
@@ -171,6 +175,53 @@ struct AgentEventsWebSocketTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(dropped, "the closed socket's subscription is still registered")
+        await temp.cleanUp()
+        try? FileManager.default.removeItem(atPath: devRoot)
+    }
+
+    @Test("over /rpc: the subscribe answer is the main conversation's page, and get-agent-snapshot pages a subagent's thread (crow#1732)")
+    func threadPagesThroughRPC() async throws {
+        let temp = try AgentEventHubTests.TempStore()
+        let devRoot = Self.tempDevRoot()
+        let session = UUID()
+        try await AgentEventHubTests.subagentHeavy(temp.store, session, subagentItems: 220)
+        let router = await Self.router(
+            store: temp.store, sessions: [Session(id: session, name: "one", kind: .work, agentRuntime: .sdk)],
+            devRoot: devRoot)
+        let hub = AgentEventHub(store: temp.store)
+        let log = Log()
+
+        try await Self.makeApp(router: router, hub: hub, devRoot: devRoot).test(.live) { client in
+            _ = try await client.ws("/rpc", configuration: Self.clientConfig) { inbound, outbound, _ in
+                var frames = inbound.messages(maxSize: CrowDaemon.maxWebSocketFrameSize).makeAsyncIterator()
+                try await outbound.write(.text(Self.request(1, AgentEventHub.subscribeMethod, session)))
+                try await outbound.write(.text(Self.request(2, "get-agent-snapshot", session, ["thread_id": .string("task")])))
+                try await outbound.write(.text(Self.request(
+                    3, "get-agent-snapshot", session, ["thread_id": .string("task"), "before_ordinal": .int(100)])))
+                while await log.responses.count < 3 {
+                    let frame = try await Self.next(&frames)
+                    if let id = frame["id"]?.intValue { await log.response(id, frame) }
+                }
+            }
+        }
+
+        let responses = await log.responses
+        let subscribe = responses[1]?["result"]?.objectValue
+        #expect(subscribe?["mode"]?.stringValue == "snapshot")
+        let main = subscribe?["snapshot"]?.objectValue
+        #expect(main?["thread_id"]?.stringValue == "main")
+        #expect(AgentEventHubTests.itemIDs(main) == ["prompt:context", "prompt:release", "task", "reply"])
+        #expect(main?["has_more_before"]?.boolValue == false)
+
+        let newest = responses[2]?["result"]?.objectValue
+        #expect(newest?["thread_id"]?.stringValue == "task")
+        #expect(AgentEventHubTests.itemIDs(newest) == (21...220).map { "sub:\($0)" }, "the thread's newest 200")
+        #expect(newest?["has_more_before"]?.boolValue == true)
+        let older = responses[3]?["result"]?.objectValue
+        #expect(older?["thread_id"]?.stringValue == "task")
+        // Ordinals: the two prompts and the call take 1–3, so sub:N is N + 3.
+        #expect(AgentEventHubTests.itemIDs(older) == (1...96).map { "sub:\($0)" })
+        #expect(older?["has_more_before"]?.boolValue == false)
         await temp.cleanUp()
         try? FileManager.default.removeItem(atPath: devRoot)
     }

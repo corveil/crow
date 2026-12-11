@@ -321,6 +321,90 @@ struct AgentEventHubTests {
         await temp.cleanUp()
     }
 
+    /// A Manager that fanned out (crow#1732): two prompts and a task tool
+    /// call in the main conversation, `subagentItems` items in that
+    /// subagent's thread, then the main conversation's reply.
+    static func subagentHeavy(_ store: AgentEventStore, _ session: UUID, subagentItems: Int) async throws {
+        func item(_ id: String, parent: String? = nil, _ kind: AgentItemKind, _ text: String? = nil) -> AgentRuntimeEventBody {
+            .itemUpserted(AgentRuntimeItem(
+                itemID: id, turnID: "t1", parentItemID: parent, kind: kind, status: .completed, text: text,
+                toolName: kind == .toolCall ? "Task" : nil, toolKind: kind == .toolCall ? .task : nil))
+        }
+        try await append(store, session, [
+            item("prompt:context", .userMessage, "Workspace context"),
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "t1", status: .running, userItemID: "prompt:context")),
+            item("prompt:release", .userMessage, "/crow-release-review corveil"),
+            item("task", .toolCall),
+        ] + (1...subagentItems).map { item("sub:\($0)", parent: "task", .assistantMessage, "Studying \($0)") }
+            + [item("reply", .assistantMessage, "Ready for release.")])
+    }
+
+    static func itemIDs(_ page: [String: JSONValue]?) -> [String] {
+        (page?["items"]?.arrayValue ?? []).compactMap { $0.objectValue?["item"]?.objectValue?["item_id"]?.stringValue }
+    }
+
+    @Test("the subscribe answer is the main conversation's newest page, however many items its subagents have (crow#1732)")
+    func snapshotIsTheMainConversationsPage() async throws {
+        let temp = try TempStore()
+        let session = UUID()
+        try await Self.subagentHeavy(temp.store, session, subagentItems: 250)
+        let hub = AgentEventHub(store: temp.store)
+        let wire = Wire()
+        await Self.subscribe(hub, wire, connection: UUID(), session: session)
+        let result = try #require(wire.result(id: 1))
+        #expect(result["mode"]?.stringValue == "snapshot")
+        let snapshot = try #require(result["snapshot"]?.objectValue)
+        #expect(snapshot["thread_id"]?.stringValue == AgentProjection.mainThreadID)
+        #expect(Self.itemIDs(snapshot) == ["prompt:context", "prompt:release", "task", "reply"],
+                "the first prompts, not the subagent's newest 200 items")
+        #expect(snapshot["has_more_before"]?.boolValue == false)
+        #expect(snapshot["before_ordinal"] == .null)
+        await temp.cleanUp()
+    }
+
+    @Test("get-agent-snapshot pages one thread by thread_id, names it, and refuses a malformed one (crow#1732)")
+    @MainActor
+    func getAgentSnapshotPagesAThread() async throws {
+        let temp = try TempStore()
+        let session = UUID()
+        let appState = AppState()
+        appState.sessions = [Session(id: session, name: "sdk", kind: .work, agentRuntime: .sdk)]
+        try await Self.subagentHeavy(temp.store, session, subagentItems: 25)
+        let get = try #require(makeAgentEventsHandlers(store: temp.store, appState: appState)["get-agent-snapshot"])
+        let key = JSONValue.string(session.uuidString)
+
+        // No thread_id: the main conversation, as before.
+        let main = try await get(["session_id": key])
+        #expect(main["thread_id"]?.stringValue == "main")
+        #expect(Self.itemIDs(main) == ["prompt:context", "prompt:release", "task", "reply"])
+        #expect(main["task_list"] != nil)
+
+        // The subagent's thread, ten at a time, back to its start.
+        var seen: [String] = []
+        var before: JSONValue = .null
+        var pages = 0
+        repeat {
+            let page = try await get(["session_id": key, "thread_id": .string("task"), "limit": .int(10), "before_ordinal": before])
+            #expect(page["thread_id"]?.stringValue == "task")
+            #expect(page["session_id"]?.stringValue == session.uuidString)
+            #expect(page["task_list"] == .null, "only the main conversation's newest page carries the task list")
+            seen = Self.itemIDs(page) + seen
+            pages += 1
+            before = page["has_more_before"]?.boolValue == true ? page["before_ordinal"] ?? .null : .null
+        } while before != .null && pages < 10
+        #expect(pages == 3)
+        #expect(seen == (1...25).map { "sub:\($0)" })
+
+        for bad: JSONValue in [.string(""), .int(4), .bool(true)] {
+            await #expect(throws: (any Error).self, "thread_id \(bad)") {
+                _ = try await get(["session_id": key, "thread_id": bad])
+            }
+        }
+        // `null` is the default.
+        #expect(try await get(["session_id": key, "thread_id": .null])["thread_id"]?.stringValue == "main")
+        await temp.cleanUp()
+    }
+
     @Test("a snapshot carries the current task list even when its item is older than the page (crow#1628)")
     func snapshotCarriesTheTaskList() async throws {
         let temp = try TempStore()

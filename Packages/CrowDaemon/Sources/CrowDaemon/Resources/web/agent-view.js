@@ -40,6 +40,11 @@
 //     the tasks only add what it doesn't carry (the launching call, a
 //     subagent's progress, how a task ended). With no turn open the status
 //     line says what runs, with Details and Stop (agent-background.js).
+//   - History (crow#1732): the subscribe's snapshot is the main thread's
+//     newest page alone. Older pages, and each subagent's thread, come from
+//     `get-agent-snapshot` (agent-history.js) and go in by ordinal
+//     (`agentMergeRows`). A later snapshot (a reset, a reopened socket) keeps
+//     the pages already loaded when it joins them.
 
 function sessionUsesAgentView(s) {
   return !!s && s.agent_runtime === 'sdk';
@@ -56,9 +61,28 @@ function newAgentViewState(sessionId) {
   return {
     sessionId,
     stream: null,
-    // item_id → the latest item snapshot, and ids in the order first seen.
+    // item_id → the latest item snapshot, and ids in the session's order:
+    // by ordinal where a snapshot or a page gave one, live items after the
+    // item they followed (crow#1732).
     items: new Map(),
     order: [],
+    // item_id → its ordinal, for the items a snapshot or a page brought.
+    // Items first seen live have none: they are newer than every page.
+    ordinals: new Map(),
+    // item_id → the session_seq of the copy held, so a page read before a
+    // live update doesn't put an older copy back.
+    itemSeq: new Map(),
+    // Thread ('main', or a subagent's task call id) → its pager: how far
+    // back it is loaded, and the page on its way (agent-history.js).
+    pages: new Map(),
+    // The page request on its way, if any: one at a time.
+    paging: null,
+    // Bumped when the model starts over, so a page answer for the old one
+    // is dropped.
+    generation: 0,
+    // Set when a page went in above what is on screen: the next render
+    // keeps the reader where they were.
+    anchorTop: false,
     // turn_id → { status, started_at, ended_at, duration_ms, failure, imported,
     // cause }
     turns: new Map(),
@@ -254,6 +278,7 @@ function agentUpsertItem(view, item, seq) {
   if (!item || !item.item_id) return;
   if (!view.items.has(item.item_id)) view.order.push(item.item_id);
   view.items.set(item.item_id, item);
+  if (typeof seq === 'number') view.itemSeq.set(item.item_id, seq);
   if (item.kind === 'todo_list' && !item.parent_item_id) {
     const held = view.todoList;
     const at = typeof seq === 'number' ? seq : (held ? held.seq + 1 : 0);
@@ -274,45 +299,119 @@ function agentSetTask(view, task, seq) {
   view.taskSeq.set(task.task_id, typeof seq === 'number' ? seq : 0);
 }
 
-// A snapshot replaces everything the view held. It renders at sync.
-function agentOnSnapshot(view, snapshot) {
-  const snap = snapshot || {};
+// Empties the model: what a first snapshot starts from, and what a snapshot
+// that can't join the pages held starts over from.
+function agentResetModel(view) {
   view.items = new Map();
   view.order = [];
+  view.ordinals = new Map();
+  view.itemSeq = new Map();
   view.turns = new Map();
-  view.requests = new Map();
-  view.todoList = null;
   view.tasks = new Map();
   view.taskSeq = new Map();
+  view.pages = new Map();
+  view.paging = null;
+  view.generation += 1;
+}
+
+// A snapshot row's turn, as the view keeps it.
+function agentTurnFromRow(t) {
+  return {
+    turn_id: t.turn_id, status: t.status, user_item_id: t.user_item_id || null,
+    started_at: t.started_at || null, ended_at: t.ended_at || null,
+    duration_ms: typeof t.duration_ms === 'number' ? t.duration_ms : null, failure: t.failure || null,
+    imported: t.imported === true, cause: t.cause || null,
+  };
+}
+
+// Puts a snapshot's or a page's rows ({ item, ordinal, updated_session_seq })
+// into the model (crow#1732). An item held takes the row's copy, unless
+// `keepNewer` and the copy held came at a later session_seq (a page read
+// while live events were on their way). An item not held goes in by its
+// ordinal. Returns how many went in that weren't held.
+function agentMergeRows(view, rows, keepNewer) {
+  const fresh = [];
+  for (const row of rows || []) {
+    if (!row || !row.item || !row.item.item_id) continue;
+    const id = row.item.item_id;
+    if (typeof row.ordinal === 'number') view.ordinals.set(id, row.ordinal);
+    const seq = typeof row.updated_session_seq === 'number' ? row.updated_session_seq : null;
+    if (!view.items.has(id)) { fresh.push(row); continue; }
+    const held = view.itemSeq.get(id);
+    if (keepNewer && seq != null && typeof held === 'number' && held > seq) continue;
+    agentUpsertItem(view, row.item, seq != null ? seq : row.ordinal);
+    agentSeedStream(view, view.items.get(id));
+  }
+  fresh.sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0));
+  for (const row of fresh) {
+    agentUpsertItem(view, row.item, typeof row.updated_session_seq === 'number' ? row.updated_session_seq : row.ordinal);
+    agentSeedStream(view, row.item);
+  }
+  if (fresh.length) agentSortOrder(view);
+  return fresh.length;
+}
+
+// Orders the items by ordinal. An item with none (first seen live, or a
+// notice) stays right after the item it followed: it was newer than that
+// one, and every item a page can still bring is older than it.
+function agentSortOrder(view) {
+  let key = -Infinity;
+  const keyed = view.order.map((id, index) => {
+    const ordinal = view.ordinals.get(id);
+    if (typeof ordinal === 'number') key = ordinal;
+    return { id, key, index };
+  });
+  keyed.sort((a, b) => (a.key - b.key) || (a.index - b.index));
+  view.order = keyed.map((k) => k.id);
+}
+
+// A running item a page brought, into the stream's own copies, so a text
+// delta for it appends to its whole text (agent-stream.js).
+function agentSeedStream(view, item) {
+  const stream = view.stream;
+  if (!item || item.status !== 'running' || !stream || !(stream.items instanceof Map)) return;
+  if (!stream.items.has(item.item_id)) stream.items.set(item.item_id, item);
+}
+
+// The subscribe's snapshot: the main thread's newest page (crow#1732), and
+// what is true now (open requests, live tasks, the task list). It renders at
+// sync. A later one (a reset, a reopened socket) keeps the pages already
+// loaded when it joins them: it holds an item the view has, or it is the
+// whole thread. Else a stretch it doesn't hold may lie between, and the view
+// starts over from it.
+function agentOnSnapshot(view, snapshot) {
+  const snap = snapshot || {};
+  const rows = (snap.items || []).filter((r) => r && r.item && r.item.item_id);
+  const joins = !snap.has_more_before || rows.some((r) => view.items.has(r.item.item_id));
+  if (!joins || !view.items.size) agentResetModel(view);
+  view.requests = new Map();
+  view.todoList = null;
   // The live tasks, and the ended ones the page's calls launched or its
-  // turns woke on: what the events before the page said about them.
+  // turns woke on: what the events before the page said about them. A task
+  // held as running that the snapshot doesn't name has ended since.
+  for (const [id, t] of [...view.tasks]) {
+    if (t && t.status === 'running') { view.tasks.delete(id); view.taskSeq.delete(id); }
+  }
   const at = typeof snap.snapshot_session_seq === 'number' ? snap.snapshot_session_seq : 0;
   for (const t of snap.tasks || []) agentSetTask(view, t, at);
-  const rows = (snap.items || []).filter((r) => r && r.item && r.item.item_id)
-    .slice().sort((a, b) => (a.ordinal || 0) - (b.ordinal || 0));
-  for (const row of rows) {
-    agentUpsertItem(view, row.item, typeof row.updated_session_seq === 'number' ? row.updated_session_seq : row.ordinal);
-  }
+  agentMergeRows(view, rows, false);
   // The current task list comes with the snapshot whether or not its item is
   // in the page: a list keeps the ordinal of the call that started it, so a
   // long run pushes it out of the newest items (crow#1628).
   const list = snap.task_list;
-  if (list && list.item && list.item.item_id && !view.items.has(list.item.item_id)) {
-    agentUpsertItem(view, list.item, typeof list.updated_session_seq === 'number' ? list.updated_session_seq : list.ordinal);
+  if (list && list.item && list.item.item_id && !rows.some((r) => r.item.item_id === list.item.item_id)) {
+    agentMergeRows(view, [list], false);
   }
   for (const t of snap.turns || []) {
-    if (!t || !t.turn_id) continue;
-    view.turns.set(t.turn_id, {
-      turn_id: t.turn_id, status: t.status, user_item_id: t.user_item_id || null,
-      started_at: t.started_at || null, ended_at: t.ended_at || null,
-      duration_ms: typeof t.duration_ms === 'number' ? t.duration_ms : null, failure: t.failure || null,
-      imported: t.imported === true, cause: t.cause || null,
-    });
+    if (t && t.turn_id) view.turns.set(t.turn_id, agentTurnFromRow(t));
   }
   for (const r of snap.open_requests || []) {
     const req = r && r.request ? r.request : r;
     if (req && req.request_id) view.requests.set(req.request_id, req);
   }
+  // A running item held from before is the stream's to update again.
+  for (const item of view.items.values()) agentSeedStream(view, item);
+  if (typeof agentPagesOnSnapshot === 'function') agentPagesOnSnapshot(view, snap, joins);
 }
 
 // One event. Catch-up (the stream is still awaiting its subscribe) only
@@ -446,8 +545,10 @@ function renderAgentView() {
   const log = document.getElementById('agent-log');
   if (!view || !log) return;
   // A thread the session doesn't have (a stale or mistyped link): the main
-  // thread, in place of the URL.
-  if (view.synced && view.thread && !agentThreadKnown(view, view.thread)) {
+  // thread, in place of the URL. One whose items aren't loaded yet waits
+  // for its newest page first (crow#1732).
+  if (view.synced && view.thread && !agentThreadKnown(view, view.thread)
+    && !(typeof agentThreadPending === 'function' && agentThreadPending(view, view.thread))) {
     navigate({ view: 'session', sessionId: view.sessionId }, { replace: true });
     syncAgentThread();
     return;
@@ -461,14 +562,23 @@ function renderAgentView() {
     rows = agentThreadRows(agentTimelineModel(view));
   } else {
     rows = agentBuildTimeline(agentTimelineModel(view));
-    if (!rows.length) rows = [{ type: 'placeholder', key: 'empty', text: 'No messages yet. Send one to start.' }];
+  }
+  // The top says where it stands: older messages loading, or the start
+  // (agent-history.js).
+  if (view.synced && typeof agentHistoryRows === 'function') rows = agentHistoryRows(view, rows);
+  if (view.synced && !view.thread && !rows.length) {
+    rows = [{ type: 'placeholder', key: 'empty', text: 'No messages yet. Send one to start.' }];
   }
   const seen = new Set();
   // Tool rows show paths relative to it, so a row redraws when it changes.
   view.root = agentSessionRoot(view);
+  // A page went in above: what is on screen stays where it is.
+  const anchor = view.anchorTop && !view.stuck ? { top: log.scrollTop, height: log.scrollHeight } : null;
+  view.anchorTop = false;
   // Fold, group and call keys are per thread: one turn's folds in the main
   // thread and in a subagent's open on their own.
   agentReconcile(log, rows, view, view.thread ? 'thread:' + view.thread + '/' : '', seen);
+  if (anchor) log.scrollTop = anchor.top + (log.scrollHeight - anchor.height);
   for (const key of [...view.nodes.keys()]) if (!seen.has(key)) view.nodes.delete(key);
   if (typeof renderAgentTasks === 'function') renderAgentTasks(view.synced ? view : null);
   agentTickNow();
@@ -485,6 +595,8 @@ function renderAgentView() {
   if (jump) jump.hidden = view.stuck;
   if (typeof renderAgentThreadChrome === 'function') renderAgentThreadChrome(view);
   renderAgentStatus();
+  // Near the top: the next older page (agent-history.js).
+  if (typeof agentMaybeLoadOlder === 'function') agentMaybeLoadOlder(view);
 }
 
 // ---------------------------------------------------------------------------
@@ -501,7 +613,9 @@ function agentRoutedThread() {
 function agentThreadShown() { return !!(agentView && agentView.thread); }
 
 // A subagent's launch is loaded, or (when it is older than the loaded items)
-// some of its own items are.
+// some of its own items are. One with neither may still have items crowd
+// hasn't sent: agent-history.js fetches its newest page before the view
+// gives up on it (`agentThreadPending`).
 function agentThreadKnown(view, id) {
   if (agentLaunchesSubagent(view.items.get(id))) return true;
   if (view.items.has(id)) return false;
@@ -771,6 +885,8 @@ function ensureAgentDom() {
     agentView.stuck = agentNearBottom(log);
     const jump = document.getElementById('agent-jump');
     if (jump) jump.hidden = agentView.stuck;
+    // Scrolled near the top: the next older page (agent-history.js).
+    if (typeof agentMaybeLoadOlder === 'function') agentMaybeLoadOlder(agentView);
   }, { passive: true });
   root.appendChild(log);
 

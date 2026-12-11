@@ -459,9 +459,11 @@ function agentLaunchesSubagent(item) {
   return !!item && item.kind === 'tool_call' && item.tool_kind === 'task';
 }
 
-// A subagent's launch can be missing while its own items are loaded: a view
-// starts from crowd's newest items (a snapshot holds 200), and a long
-// subagent's launch is older than its work. Each launch that is missing gets
+// A subagent's launch can be missing while its own items are loaded: the view
+// starts from the main thread's newest page and pages back as the reader
+// scrolls (agent-history.js, crow#1732), so a long subagent's launch can be
+// older than what is loaded while its work arrives live, or its thread's own
+// page was fetched by a link to it. Each launch that is missing gets
 // a stand-in, placed just before its first item, so the subagent keeps its row
 // and its thread. A stand-in knows no title, prompt, start or result
 // (`stand_in: true`); it runs while one of its items is open. Stand-ins are
