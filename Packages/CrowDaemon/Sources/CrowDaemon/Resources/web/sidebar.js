@@ -434,8 +434,11 @@ function sidebarSignature() {
     boardData.tickets && boardData.tickets.done_last_24h,
     boardData.reviews && boardData.reviews.unseen,
     boardData.scratch && (boardData.scratch.todos || []).length,
-    // The Inbox's count (crow#1714): its requests aren't in `sessions`.
+    // The Inbox's count (crow#1714): its requests aren't in `sessions`. And
+    // whether its pill shows, which follows the SDK runtime flag: a flag
+    // flipped by `loadUIConfig` must repaint the sidebar.
     typeof inboxCount === 'function' ? inboxCount() : 0,
+    typeof inboxOffered === 'function' ? inboxOffered() : false,
     // The bell's unread badge (CROW-909) — not store-backed, so name it here so
     // an appended notification actually repaints the badge.
     notifUnreadCount(),

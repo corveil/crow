@@ -19,6 +19,8 @@ const { WEB, loadClientSource } = require('./load-client');
 //   - a half-typed answer surviving a poll;
 //   - a session that can't be read, standing in with Open session;
 //   - the count on the sidebar's Inbox pill and on the phone's ☰;
+//   - the pill shown only where the SDK runtime is (its flag on, or a session
+//     still on the SDK), and the board saying why it is empty when it isn't;
 //   - an empty inbox.
 const epilogue = `
 ;globalThis.__t = {
@@ -29,6 +31,7 @@ const epilogue = `
   renderBoard: () => renderBoard(),
   renderSidebar() { lastSidebarSig = null; renderSidebar(); },
   refreshSessions: () => refreshSessions(),
+  loadUIConfig: () => loadUIConfig(),
   inboxOnSessions: () => inboxOnSessions(),
   inboxCount: () => inboxCount(),
   inboxEntries: () => inboxEntries(),
@@ -346,6 +349,54 @@ async function run() {
     T.renderSidebar();
     const rows2 = T.$$('#sidebar .nav-pills-row').map((r) => [...r.querySelectorAll('.pill-label')].map((n) => n.textContent));
     eq('no primary Manager: Inbox alone on row 3', rows2[2], ['Inbox']);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nThe SDK runtime flag: no Inbox pill while every session runs in a terminal');
+  {
+    const T = load();
+    const config = (enabled) => () => ({ config: JSON.stringify({ sdkRuntime: { enabled } }) });
+    const labels = () => T.$$('#sidebar .nav-pills-row')
+      .map((r) => [...r.querySelectorAll('.pill-label')].map((n) => n.textContent));
+    const inboxPillNode = () => T.$$('#sidebar .nav-pill').find((p) => p.querySelector('.pill-label').textContent === 'Inbox');
+    const terminal = { id: 'T', name: 'terminal-one', status: 'active', kind: 'work', agent_runtime: 'terminal',
+      attention: 'question' };
+    T.server['get-config'] = config(false);
+    await T.loadUIConfig();
+    T.sessionsLoaded = true;
+    await T.land([PRIMARY, terminal]);
+    eq('flag off, every session in a terminal: no Inbox pill, the Manager alone on row 3', labels(),
+      [['Grid', 'Scorecard'], ['Reviews', 'Scratch'], ['Manager']]);
+    check('…and no badge on the ☰', !T.backBadge());
+    await T.land([terminal]);
+    eq('…and with no primary Manager either, no third row at all', labels(),
+      [['Grid', 'Scorecard'], ['Reviews', 'Scratch']]);
+
+    T.selectBoard('inbox');
+    await settle();
+    const note = () => T.$('#board .inbox-empty').textContent;
+    check('the board, reached at #/inbox, says it lists SDK sessions and none runs there',
+      /no session runs on the Agent SDK/.test(note()));
+    check('…and where to turn the SDK on', /Settings → General/.test(note()));
+    check('…not that nothing waits', !/Nothing waits on you/.test(note()));
+
+    // A Settings save or a CLI write reloads the config, which repaints the
+    // sidebar through its signature: the flag must be in it.
+    T.server['get-config'] = config(true);
+    await T.loadUIConfig();
+    eq('flag on: the Inbox pill shows', labels()[2], ['Inbox']);
+    check('…saying nothing waits', /nothing waits on you/.test(inboxPillNode().title));
+    T.renderBoard();
+    check('…and the open board says so too, in place', /Nothing waits on you/.test(note()));
+
+    T.server['get-config'] = config(false);
+    await T.loadUIConfig();
+    eq('flag off again: the pill goes', labels().length, 2);
+    await T.land([terminal, sdk('N', 'idle-one', { pending_request: null })]);
+    eq('flag off, but a session still runs on the SDK: the pill shows, as the runtime switch does',
+      labels()[2], ['Inbox']);
+    await T.land([terminal, sdk('N', 'idle-one', { pending_request: null, status: 'archived' })]);
+    eq('…but not for an archived one', labels().length, 2);
   }
 
   // -------------------------------------------------------------------------

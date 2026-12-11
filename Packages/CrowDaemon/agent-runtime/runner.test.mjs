@@ -200,7 +200,10 @@ test('the brief asks for context, the options and a recommendation, written for 
   assert.match(QUESTION_BRIEF_PROMPT, /hasn't seen this session/);
   assert.match(QUESTION_BRIEF_PROMPT, /what you are working on, what you found/);
   assert.match(QUESTION_BRIEF_PROMPT, /the options and what each one costs, and the option you recommend and why/);
-  assert.match(QUESTION_BRIEF_PROMPT, /"\(Recommended\)"/);
+  // Option order and the "(Recommended)" label are Claude Code's own
+  // AskUserQuestion instructions; the brief doesn't repeat them.
+  assert.doesNotMatch(QUESTION_BRIEF_PROMPT, /Recommended\)/);
+  assert.match(QUESTION_BRIEF_PROMPT, /ExitPlanMode/);
   // Short enough to ride every query.
   assert.ok(QUESTION_BRIEF_PROMPT.length < 1500, `${QUESTION_BRIEF_PROMPT.length} characters`);
 });

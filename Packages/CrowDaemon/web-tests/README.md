@@ -674,7 +674,12 @@ read failed stands in with what its row knows and Open session. The count:
 the sidebar's rows read Grid · Scorecard, Reviews · Scratch, Inbox · Manager
 (Inbox alone without a primary Manager), the Inbox pill's badge and title,
 and the phone's ☰ badge and label, both dropping as requests are answered.
-An empty inbox reads nothing and says nothing waits, with no badge; a
+The SDK runtime flag: with it off and every session in a terminal there is no
+Inbox pill (the Manager alone on row 3, or no row 3 at all), and the board,
+reached at `#/inbox`, says it lists SDK sessions rather than that nothing
+waits; a config reload that turns the flag on repaints the sidebar with the
+pill, and a session still on the SDK (not an archived one) keeps it with the
+flag off. An empty inbox reads nothing and says nothing waits, with no badge; a
 question that arrives shows "just now", its wait moves on without a redraw,
 and it leaves when answered elsewhere. `index.html` and `StaticAssets.swift`
 both load the script.

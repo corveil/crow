@@ -192,6 +192,18 @@ function inboxCountText(n) {
   return n + (n === 1 ? ' question or approval waits' : ' questions and approvals wait') + ' in the Inbox';
 }
 
+// Whether the sidebar offers the Inbox. It lists SDK sessions only, so it
+// shows where the SDK runtime is: while its flag is on, or while a session
+// still runs on the SDK (one the flag left there when it was turned off), as
+// the header's runtime switch does (runtimeSwitchOffered). With the flag off
+// and every session in a terminal, an Inbox that says nothing waits would be
+// wrong about every terminal session sitting at a question.
+function inboxOffered() {
+  if (typeof uiConfig !== 'undefined' && !!uiConfig && uiConfig.sdkRuntimeEnabled === true) return true;
+  return sessions.some((s) => s.agent_runtime === 'sdk'
+    && s.status !== 'completed' && s.status !== 'archived');
+}
+
 function inboxPill() {
   const pill = navPill('Inbox', selectedBoard === 'inbox', () => selectBoard('inbox'));
   pill.classList.add('inbox-pill');
@@ -261,6 +273,16 @@ function inboxChild(parent, cls) {
   return null;
 }
 
+// The empty board's note. With the SDK off (the board reached at #/inbox, its
+// pill hidden), it says why it is empty rather than that nothing waits.
+function inboxEmptyText() {
+  return inboxOffered()
+    ? 'Nothing waits on you. When an SDK session asks a question or needs an approval, it shows here.'
+    : 'The Inbox lists questions and approvals from SDK sessions, and no session runs on the Agent SDK: '
+      + 'a terminal session asks in its own terminal. To run sessions on the SDK, turn on '
+      + '“Run sessions on the Agent SDK” in Settings → General.';
+}
+
 // Kept across renders so a half-typed answer survives a poll: each card is
 // rebuilt only when what it draws changed, and moved when the order did.
 function renderInboxBoard(root) {
@@ -298,10 +320,11 @@ function renderInboxBoard(root) {
     board.appendChild(list);
   }
   const empty = inboxChild(board, 'inbox-empty');
-  if (!entries.length && !empty) {
-    board.appendChild(el('div', 'board-empty inbox-empty',
-      'Nothing waits on you. When an SDK session asks a question or needs an approval, it shows here.'));
-  } else if (entries.length && empty) {
+  if (!entries.length) {
+    const text = inboxEmptyText();
+    if (!empty) board.appendChild(el('div', 'board-empty inbox-empty', text));
+    else if (empty.textContent !== text) empty.textContent = text;
+  } else if (empty) {
     empty.remove();
   }
 

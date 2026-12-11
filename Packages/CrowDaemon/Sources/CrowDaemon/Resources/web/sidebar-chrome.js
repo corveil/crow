@@ -281,7 +281,8 @@ function sidebarIconColumn() {
 
 // Left sidebar-top stack (CROW-917 / CROW-1237 / CROW-1241): the Tickets card over three
 // nav-pill rows — Grid · Scorecard, Reviews · Scratch, then Inbox · Manager
-// (crow#1714). Four pills on one row ellipsize at the default sidebar width.
+// (crow#1714), either of which may be absent. Four pills on one row ellipsize
+// at the default sidebar width.
 // Equal-size 2×2 is CSS (`.nav-pills-row > .nav-pill`); badges append here without
 // a layout branch.
 function sidebarLeftStack() {
@@ -305,8 +306,11 @@ function sidebarLeftStack() {
   wrap.appendChild(row2);
 
   // Row 3: the Inbox (crow#1714), with its count of open questions and
-  // approvals, beside the primary Manager pill; the Inbox alone spans the row
-  // when there is no primary Manager. (The right icon column no longer divides
+  // approvals, beside the primary Manager pill. The Inbox shows only where the
+  // SDK runtime is (inboxOffered) and the Manager only when a primary Manager
+  // exists; either alone spans the row. With neither the row is left out — an
+  // empty .nav-pills-row still consumes a flex-gap slot, so appending one would
+  // leave a stray 6px gap below row 2. (The right icon column no longer divides
   // the left column's height — its buttons are a fixed-size centered stack
   // since CROW-922 — so a Manager-less render can't shrink them below the WCAG
   // floor.)
@@ -314,8 +318,7 @@ function sidebarLeftStack() {
   // id), not whichever Manager happens to be first in the array. A sidebar
   // reorder of the extra rows must not move this pill (CROW-1294).
   const row3 = el('div', 'nav-pills-row');
-  row3.appendChild(inboxPill());
-  wrap.appendChild(row3);
+  if (inboxOffered()) row3.appendChild(inboxPill());
   const primaryManager = sessions.find(isPrimaryManager);
   if (primaryManager) {
     const mgr = navPill('Manager', selectedId === primaryManager.id, () => selectSession(primaryManager.id));
@@ -331,6 +334,7 @@ function sidebarLeftStack() {
     if (recG) mgr.appendChild(recG);
     row3.appendChild(mgr);
   }
+  if (row3.firstChild) wrap.appendChild(row3);
 
   return wrap;
 }
