@@ -542,6 +542,62 @@ check "an empty, recorded read (no decisions yet) is fine" "0" "$(rc_of brief bu
 echo '[{"id":"r20261026-api-10","data":{"status":null,"note":"","at":"2026-10-26T09:05:00Z"},"version":2}]' > "$TMP/list.json"
 check "a saved list file proves itself" "0" "$(rc_of brief build --brief "$R1" --out "$PAGE" --decisions "$TMP/list.json" --now 2026-10-26T10:00:00Z)"
 
+# The cards as data (CROW-1708): the envelope in docs/decision-pages.md, in
+# published/items.json next to the page.
+echo "items as data"
+SLUG="$TMP/acme-brief"
+out=$(brief build --brief "$R1" --out "$SLUG/page.html" --first-publish)
+DATA="$SLUG/published/items.json"
+check "build writes the cards next to the page" "yes" "$([[ -f "$DATA" ]] && echo yes || echo no)"
+contains "and reports where" "$(jq -r .items_out <<<"$out")" "acme-brief/published/items.json"
+check "the envelope" \
+  '{"contract":"decision-page/1","surface":"crow-backlog-brief","title":"Acme Backlog Brief","run_id":"r20261026","run_at":"2026-10-26T08:00:00Z","page_url":null}' \
+  "$(jq -c 'del(.items)' "$DATA")"
+check "one item per card, ids are the decision doc ids" "$(jq -c '[.cards[].id]' "$R1")" "$(jq -c '[.items[].id]' "$DATA")"
+check "every item has every field" \
+  '[["choices","evidence","group","id","recommend","risk","summary","title","url"]]' "$(jq -c '[.items[] | keys] | unique' "$DATA")"
+check "choices match the card's buttons: custom labels, then defaults" \
+  '[{"value":"go","label":"I'"'"'ll merge it","hint":"you merge"},{"value":"later","label":"Deprioritize","hint":"relabel, off the brief"},{"value":"drop","label":"Close the PR","hint":null}]' \
+  "$(jq -c '.items[0].choices' "$DATA")"
+check "a card with no custom buttons gets the defaults" \
+  '["Kick off now","Deprioritize","Close ticket"]' "$(jq -c '[.items[1].choices[] | ."label"]' "$DATA")"
+check "the recommendation is the choice it matches, in the card's words" \
+  '{"choice":"go","text":"I'"'"'ll merge it","why":"Approved and green."}' "$(jq -c '.items[0].recommend' "$DATA")"
+check "defer and close map to later and drop" '["go","later","drop"]' "$(jq -c '[.items[1:][] | .recommend.choice]' "$DATA")"
+check "risk keeps its level and reads as text" \
+  '{"level":"low","text":"If it'"'"'s wrong: The old name stays. · Undo: Revert. · We'"'"'d notice: The contract test."}' \
+  "$(jq -c '.items[0].risk' "$DATA")"
+check "url, group and evidence carry over" \
+  '["https://github.com/acme/api/pull/51","waiting",["`gh pr checks 51`: 2 pass (latest runs)"]]' "$(jq -c '.items[0] | [.url, .group, .evidence]' "$DATA")"
+check "a card with no url or evidence" '[null,"watch",[]]' "$(jq -c '.items[2] | [.url, .group, .evidence]' "$DATA")"
+jq '.cards |= reverse' "$R1" > "$TMP/reversed-brief.json"
+brief build --brief "$TMP/reversed-brief.json" --out "$TMP/reversed/page.html" --first-publish >/dev/null
+check "items are in page order: by section, not file order" '["waiting","kickoff","watch","close"]' \
+  "$(jq -c '[.items[].group]' "$TMP/reversed/published/items.json")"
+printf 'https://claude.ai/artifact/Brief01\n' > "$SLUG/artifact-url"
+out=$(brief build --brief "$R1" --out "$SLUG/page.html" --first-publish)
+check "page_url comes from artifact-url next to the page" "https://claude.ai/artifact/Brief01 https://claude.ai/artifact/Brief01" \
+  "$(jq -r .page_url <<<"$out") $(jq -r .page_url "$DATA")"
+printf 'https://claude.ai/artifact/Other\n' > "$TMP/url.txt"
+brief build --brief "$R1" --out "$SLUG/page.html" --first-publish --url-file "$TMP/url.txt" --items-out "$TMP/elsewhere/items.json" >/dev/null
+check "--url-file and --items-out override the defaults" "https://claude.ai/artifact/Other" "$(jq -r .page_url "$TMP/elsewhere/items.json")"
+printf 'nope\n' > "$SLUG/artifact-url"
+cp "$DATA" "$TMP/data-before.json"
+o=$(brief build --brief "$R1" --out "$SLUG/page.html" --first-publish); rc=$?
+check "an artifact-url without a URL exits 2" "2" "$rc"
+contains "and says why" "$o" "holds no http(s) URL"
+check "and leaves the last items in place" "$(cat "$TMP/data-before.json")" "$(cat "$DATA")"
+rm -f "$SLUG/artifact-url"
+cp "$R1" "$TMP/r1-copy.json"
+check "--items-out may never overwrite the brief" "2" \
+  "$(rc_of brief build --brief "$TMP/r1-copy.json" --out "$SLUG/page.html" --first-publish --items-out "$TMP/r1-copy.json")"
+check "which stays as it was" "$(cat "$R1")" "$(cat "$TMP/r1-copy.json")"
+rm -f "$DATA"
+check "a held publish writes no items" "3 no" \
+  "$(rc_of brief build --brief "$R1" --out "$SLUG/page.html" --decisions "$D1" --now 2026-10-26T09:10:00Z) $([[ -e "$DATA" ]] && echo yes || echo no)"
+check "an invalid brief writes no items" "1 no" \
+  "$(rc_of brief build --brief "$TMP/bad-brief.json" --out "$SLUG/page.html" --first-publish) $([[ -e "$DATA" ]] && echo yes || echo no)"
+
 # ─── readback ────────────────────────────────────────────────────────────────
 echo "readback"
 echo '{"status":"maybe","note":5,"ticket":"not a url"}' > "$D1/r20261026-gone.json"

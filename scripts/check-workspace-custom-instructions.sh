@@ -364,7 +364,9 @@ for f in skills/crow-triage/SKILL.md Resources/crow-triage-SKILL.md.template; do
         '`/crow-cascade-epic <epic-url>`' \
         '`Depends on #N`' \
         '`blocked_by`' \
-        'Never renumber or rename an id.'
+        'Never renumber or rename an id.' \
+        '`root`: `{devRoot}/.claude/triage/{slug}/published`, and `files`: one entry, `items.json`.' \
+        'docs/decision-pages.md'
 done
 # shellcheck disable=SC2016
 for f in skills/crow-triage/page.html Resources/crow-triage-page.html.template; do
@@ -493,7 +495,9 @@ for f in skills/crow-backlog-brief/SKILL.md Resources/crow-backlog-brief-SKILL.m
         '**It is one ticket, or a wave-1 sub-ticket**' \
         "**It was written by the repo's own people**" \
         '**Auto kick-off labels only what passes the litmus, re-checked on GitHub.**' \
-        'B autokick --config C --scope R/scope.json --prs R/prs.json --picks R/picks.json --log L'
+        'B autokick --config C --scope R/scope.json --prs R/prs.json --picks R/picks.json --log L' \
+        '`root`: `{devRoot}/.claude/backlog-brief/{slug}/published`, and `files`: one entry, `items.json`.' \
+        'docs/decision-pages.md'
 done
 # shellcheck disable=SC2016
 for f in skills/crow-backlog-brief/page.html Resources/crow-backlog-brief-page.html.template; do

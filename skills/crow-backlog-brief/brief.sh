@@ -16,7 +16,10 @@
 #                                                     + what autokick started) -> brief.json
 #   check    --brief F                                validate brief.json, including the card format
 #   build    --brief F --out F (--decisions PATH | --first-publish) [--active-minutes N] [--now T]
+#            [--items-out F] [--url-file F]
 #                                                     validate, refuse to publish over fresh answers, write the page
+#                                                     and its cards as data (published/items.json next to the page;
+#                                                     page_url from artifact-url next to the page)
 #   mark-read --decisions DIR --count N               record a fresh ArtifactData list of N docs in DIR (build needs it)
 #   readback --brief F --decisions PATH [--rounds PATH] [--round-hours N] [--idle-minutes N] [--now T]
 #                                                     join the decisions to the cards; say whether the round has closed
@@ -65,7 +68,7 @@ CONFIG=""; OUT=""; BACKLOG=""; SCOPE=""; ROUND=""; CARDS=""; STATS=""; PRS=""
 PREV=""; DECISIONS=""; ROUNDS=""; BRIEF=""; TEMPLATE="$SCRIPT_DIR/page.html"
 NOW=""; MERGED_SINCE=""; DAYS=60; ISSUE=""; REF=""; MIN_FREE=""; COUNT=""
 ACTIVE_MINUTES=""; IDLE_MINUTES=""; ROUND_HOURS=""; MAX_READ_AGE=600; FIRST_PUBLISH=0
-PICKS=""; LOG=""; ROUND_ID=""; AUTOKICK=""
+PICKS=""; LOG=""; ROUND_ID=""; AUTOKICK=""; ITEMS_OUT=""; URL_FILE=""
 REPO_PATHS=()
 CONFIG_JSON=""; CHECK_RESULT=""
 TMP_FILES=()
@@ -83,7 +86,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,50p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,53p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -134,7 +137,7 @@ require_jq_16() {
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --config|--out|--backlog|--scope|--round|--cards|--stats|--prs|--prev-brief|--decisions|--rounds|--brief|--template|--now|--merged-since|--days|--issue|--ref|--repo-path|--min-free|--active-minutes|--idle-minutes|--round-hours|--max-read-age|--count|--picks|--log|--round-id|--autokick)
+      --config|--out|--backlog|--scope|--round|--cards|--stats|--prs|--prev-brief|--decisions|--rounds|--brief|--template|--now|--merged-since|--days|--issue|--ref|--repo-path|--min-free|--active-minutes|--idle-minutes|--round-hours|--max-read-age|--count|--picks|--log|--round-id|--autokick|--items-out|--url-file)
         [[ $# -ge 2 ]] || die "parse_args" "$1 needs a value"
         case "$1" in
           --config)         CONFIG="$2" ;;
@@ -166,6 +169,8 @@ parse_args() {
           --log)            LOG="$2" ;;
           --round-id)       ROUND_ID="$2" ;;
           --autokick)       AUTOKICK="$2" ;;
+          --items-out)      ITEMS_OUT="$2" ;;
+          --url-file)       URL_FILE="$2" ;;
         esac
         shift 2 ;;
       --first-publish) FIRST_PUBLISH=1; shift ;;
@@ -1071,6 +1076,69 @@ GUARD='
   }
 '
 
+# The brief's cards as data: the envelope in docs/decision-pages.md, cards in
+# page order (by section). Each card's choices are its three buttons, labelled
+# as the page labels them; recommend.choice is the status its rec matches.
+# shellcheck disable=SC2016  # $vars below are jq's, not the shell's
+ENVELOPE='
+def text: if type == "string" and length > 0 then . else null end;
+def SECTIONS: ["waiting", "kickoff", "watch", "close"];
+def REC_STATUS: {kickoff: "go", defer: "later", close: "drop"};
+def LABELS: {go: "Kick off now", later: "Deprioritize", drop: "Close ticket"};
+def HINTS: {go: "start a workspace", later: "relabel, off the brief", drop: "with a comment"};
+def choices:
+  (if (.buttons | type) == "object" then .buttons else {} end) as $b
+  | [ "go", "later", "drop" ][] as $v
+  | (if ($b[$v] | type) == "object" then $b[$v] else {} end) as $x
+  | if ($x."label" | text) != null then {value: $v, "label": $x."label", hint: ($x.hint | text)}
+    else {value: $v, "label": LABELS[$v], hint: HINTS[$v]} end;
+def risk:
+  if (.risk | type) != "object" then null
+  else .risk as $r
+  | { level: ($r.level as $l | if $l == "low" or $l == "medium" or $l == "high" then $l else null end),
+      text: ([ [ ["if_wrong", "If it'"'"'s wrong"], ["undo", "Undo"], ["notice", "We'"'"'d notice"] ][] as $p
+               | ($r[$p[0]] | text) as $t | select($t != null) | "\($p[1]): \($t)" ]
+             | if length > 0 then join(" · ") else null end) }
+  end;
+{
+  contract: "decision-page/1",
+  surface: "crow-backlog-brief",
+  title: .title,
+  run_id: .round_id,
+  run_at: .generated_at,
+  page_url: (if $url == "" then null else $url end),
+  items: [ SECTIONS[] as $s | .cards[] | select(.section == $s)
+    | [ choices ] as $ch
+    | (REC_STATUS[.rec | if type == "string" then . else "" end] // null) as $c
+    | { id, title,
+        summary: (.summary | text),
+        recommend: (if $c == null then null
+                    else {choice: $c, text: ([ $ch[] | select(.value == $c) | ."label" ] | .[0]), why: (.rec_why | text)} end),
+        risk: risk,
+        choices: $ch,
+        evidence: (.evidence // []),
+        url: (.url | text),
+        group: .section } ]
+}
+'
+
+# abs_path <path>: the path made absolute when its folder exists, else as given.
+abs_path() {
+  local d
+  d=$(cd "$(dirname "$1")" 2>/dev/null && pwd) || { printf '%s' "$1"; return; }
+  printf '%s/%s' "$d" "$(basename "$1")"
+}
+
+# read_page_url <file>: the URL on the file's first line, "" when the file is
+# missing or empty (before the first publish). Anything else is an error.
+read_page_url() {
+  [[ -f "$1" ]] || return 0
+  local url
+  url=$(head -n 1 "$1" | tr -d '[:space:]')
+  [[ -z "$url" || "$url" =~ ^https?://[^[:space:]]+$ ]] || die "build" "the page URL file holds no http(s) URL on its first line: $1"
+  printf '%s' "$url"
+}
+
 cmd_build() {
   require_file --brief "$BRIEF"
   [[ -n "$OUT" ]] || die "parse_args" "--out is required: the page to publish"
@@ -1129,6 +1197,18 @@ cmd_build() {
   title=$(jq -r '.title | @html' "$BRIEF") || die "build" "could not read the title"
   out_dir=$(dirname "$OUT")
   mkdir -p "$out_dir" || die "build" "cannot create $out_dir"
+  out_dir=$(cd "$out_dir" && pwd) || die "build" "cannot read $out_dir"
+
+  # The cards as data, computed before anything is written.
+  [[ -n "$ITEMS_OUT" ]] || ITEMS_OUT="$out_dir/published/items.json"
+  [[ -n "$URL_FILE" ]] || URL_FILE="$out_dir/artifact-url"
+  if [[ "$(abs_path "$ITEMS_OUT")" == "$(abs_path "$BRIEF")" || "$(abs_path "$ITEMS_OUT")" == "$(abs_path "$OUT")" ]]; then
+    die "parse_args" "--items-out must not be the brief or the page: $ITEMS_OUT"
+  fi
+  local page_url envelope
+  page_url=$(read_page_url "$URL_FILE") || { printf '%s\n' "$page_url"; exit 2; }
+  envelope=$(jq --arg url "$page_url" "$ENVELOPE" "$BRIEF" 2>&1) || die "build" "could not write the cards as data: $envelope"
+
   tmp=$(mktemp "$out_dir/.brief-page.XXXXXX") || die "build" "cannot write to $out_dir"
   {
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -1140,9 +1220,12 @@ cmd_build() {
     done < "$TEMPLATE"
   } > "$tmp" || { rm -f "$tmp"; die "build" "could not write the page"; }
   mv -f "$tmp" "$OUT" || { rm -f "$tmp"; die "build" "could not move the page into place at $OUT"; }
+  write_atomic "$ITEMS_OUT" "$envelope" || die "build" "could not write the cards as data to $ITEMS_OUT"
 
   jq -c --arg out "$OUT" --argjson bytes "$(wc -c < "$OUT" | tr -d ' ')" --argjson guard "$guard" \
-    '{status:"ok", out:$out, bytes:$bytes} + .summary + {warnings, guard: $guard}' <<<"$CHECK_RESULT"
+    --arg items_out "$ITEMS_OUT" --arg url "$page_url" \
+    '{status:"ok", out:$out, bytes:$bytes, items_out:$items_out, page_url:(if $url == "" then null else $url end)}
+     + .summary + {warnings, guard: $guard}' <<<"$CHECK_RESULT"
 }
 
 # ─── readback ────────────────────────────────────────────────────────────────

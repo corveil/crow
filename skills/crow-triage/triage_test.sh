@@ -174,6 +174,68 @@ contains "names the missing marker" "$out" "__TRIAGE_DATA__"
 out=$(triage build --items "$ITEMS"); rc=$?
 check "build without --out exits 2" "2" "$rc"
 
+echo "== items as data (CROW-1708) =="
+# build also writes the page's items as data, the envelope in
+# docs/decision-pages.md, to published/items.json next to the page.
+SLUG="$TMP/ci-2026-10-12"
+out=$(triage build --items "$ITEMS" --out "$SLUG/page.html" --now 2026-10-12T09:00:00Z); rc=$?
+check "build with items exits 0" "0" "$rc"
+DATA="$SLUG/published/items.json"
+check "the items land in published/items.json next to the page" "yes" "$([[ -f "$DATA" ]] && echo yes || echo no)"
+contains "build reports where" "$(jq -r .items_out <<<"$out")" "ci-2026-10-12/published/items.json"
+check "build reports no page URL before the first publish" "null" "$(jq -c .page_url <<<"$out")"
+check "the envelope" \
+  '{"contract":"decision-page/1","surface":"crow-triage","title":"CI <Ticket> & Triage","run_id":"ci-2026-10-12","run_at":"2026-10-12T09:00:00Z","page_url":null}' \
+  "$(jq -c 'del(.items)' "$DATA")"
+check "one item per page item, in page order" '["2","4","7","8","8-alt"]' "$(jq -c '[.items[].id]' "$DATA")"
+check "every item has every field" \
+  '[["choices","evidence","group","id","recommend","risk","summary","title","url"]]' \
+  "$(jq -c '[.items[] | keys] | unique' "$DATA")"
+check "choices are the three buttons, as the page labels them" \
+  '[{"value":"go","label":"Kick off","hint":null},{"value":"later","label":"Later","hint":null},{"value":"drop","label":"Drop","hint":null}]' \
+  "$(jq -c '.items[0].choices' "$DATA")"
+check "every item takes the same choices" "1" "$(jq '[.items[].choices] | unique | length' "$DATA")"
+check "a free-text recommendation maps to no choice" \
+  '{"choice":null,"text":"Drop","why":"One prompt sentence instead."}' "$(jq -c '.items[0].recommend' "$DATA")"
+check "risks become risk text, with no level" '{"level":null,"text":"Queue load."}' "$(jq -c '.items[0].risk' "$DATA")"
+check "evidence and group carry over" '[["138 real failures."],"s1",null]' "$(jq -c '[.items[0] | .evidence, .group, .url]' "$DATA")"
+check "an item with no rec, risks or evidence" '{"summary":"Text with </script><script>alert(1)</script> in it.","recommend":null,"risk":null,"evidence":[]}' \
+  "$(jq -c '.items[1] | {summary, recommend, risk, evidence}' "$DATA")"
+check "the page itself is unchanged by the data" "$(cat "$PAGE")" "$(cat "$SLUG/page.html")"
+
+f=$(mutate '.items = [.items[3], .items[0], .items[4], .items[1], .items[2]]')
+triage build --items "$f" --out "$TMP/order/page.html" --now 2026-10-12T09:00:00Z >/dev/null
+check "items follow the page's groups, not the file's order" '["2","4","7","8","8-alt"]' "$(jq -c '[.items[].id]' "$TMP/order/published/items.json")"
+f=$(mutate 'del(.groups) | .items |= map(del(.group))')
+triage build --items "$f" --out "$TMP/flat/page.html" --now 2026-10-12T09:00:00Z >/dev/null
+check "without groups, items keep their order and no group" '[["2",null],["4",null]]' "$(jq -c '[.items[:2][] | [.id, .group]]' "$TMP/flat/published/items.json")"
+
+printf 'https://claude.ai/artifact/AbC123\n' > "$SLUG/artifact-url"
+out=$(triage build --items "$ITEMS" --out "$SLUG/page.html" --now 2026-10-12T10:00:00Z)
+check "page_url comes from artifact-url next to the page" "https://claude.ai/artifact/AbC123 https://claude.ai/artifact/AbC123" \
+  "$(jq -r .page_url <<<"$out") $(jq -r .page_url "$DATA")"
+check "run_at moves with each build" "2026-10-12T10:00:00Z" "$(jq -r .run_at "$DATA")"
+printf 'https://claude.ai/artifact/Other\n' > "$TMP/url.txt"
+triage build --items "$ITEMS" --out "$SLUG/page.html" --url-file "$TMP/url.txt" --items-out "$TMP/elsewhere/items.json" >/dev/null
+check "--url-file and --items-out override the defaults" "https://claude.ai/artifact/Other" "$(jq -r .page_url "$TMP/elsewhere/items.json")"
+check "and run_at defaults to now" "yes" "$(jq -r '.run_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$") | if . then "yes" else "no" end' "$TMP/elsewhere/items.json")"
+printf 'not a url\n' > "$SLUG/artifact-url"
+cp "$DATA" "$TMP/data-before.json"
+out=$(triage build --items "$ITEMS" --out "$SLUG/page.html"); rc=$?
+check "an artifact-url without a URL exits 2" "2" "$rc"
+contains "and says why" "$out" "holds no http(s) URL"
+check "and leaves the last items in place" "$(cat "$TMP/data-before.json")" "$(cat "$DATA")"
+rm -f "$SLUG/artifact-url"
+cp "$ITEMS" "$TMP/items-copy.json"
+out=$(triage build --items "$TMP/items-copy.json" --out "$SLUG/page.html" --items-out "$TMP/items-copy.json"); rc=$?
+check "--items-out may never overwrite the items file" "2" "$rc"
+check "which stays as it was" "$(cat "$ITEMS")" "$(cat "$TMP/items-copy.json")"
+out=$(triage build --items "$ITEMS" --out "$SLUG/page.html" --now yesterday); rc=$?
+check "a bad --now exits 2" "2" "$rc"
+f=$(mutate '.items[1].id = "2"')
+triage build --items "$f" --out "$TMP/bad/page.html" >/dev/null
+check "invalid items write no data either" "no" "$([[ -e "$TMP/bad/published/items.json" ]] && echo yes || echo no)"
+
 echo "== readback =="
 DEC="$TMP/raw/decisions"
 mkdir -p "$DEC"
