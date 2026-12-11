@@ -561,9 +561,12 @@ done
 # shellcheck disable=SC2016  # backticks in the needles are literal, not command substitution
 for f in skills/crow-release-review/SKILL.md Resources/crow-release-review-SKILL.md.template; do
     require "$f" \
-        '`{"db": {}, "user": {}}`' \
-        'Collection `notes`, doc id = item id: `{text, at}`.' \
-        'Collection `decisions`, doc id = item id: `{value, at}`' \
+        '`{"db": {}, "user": {"scopes": ["profile"]}}`' \
+        'Collection `decisions`, doc id = item id: `{status, note, by, at}`' \
+        'Claude adds `ticket` (the URL of a ticket filed for the change) and `result`' \
+        'wrote `decisions/{item}` as `{value, at}` and kept each note in a collection `notes` as `{text, at}`' \
+        '`{contract: "decision-page/1", surface: "crow-release-review", title, run_id, run_at, page_url, items}`' \
+        '**Pass `root` and `files` on every publish.**' \
         'Collection `checks`, doc id = step id: `{status, note, by, at}`' \
         'Collection `runbook`, doc id = runbook id: `{done, at}`' \
         'step id = `{item id}-{n}`' \
@@ -580,7 +583,15 @@ for f in skills/crow-release-review/SKILL.md Resources/crow-release-review-SKILL
         'R report --items D/items.json --out D/report.md' \
         'R extract --transcript' \
         '`reviewDecision`, not just `mergeable`' \
-        '/crow-create-ticket'
+        '/crow-create-ticket' \
+        '## Phase 9: The daily check (`{slug} check`)' \
+        'R compare --items D/items.json --scope' \
+        'R advance --items D/items.json --scope' \
+        'R state pull --dir .claude/release-review/{slug} --state-dir "$CROW_JOB_STATE_DIR/release-review/{slug}"' \
+        'R state push --dir .claude/release-review/{slug} --state-dir "$CROW_JOB_STATE_DIR/release-review/{slug}"' \
+        '--prompt "/crow-release-review {slug} check"' \
+        '**Never write a decision'"'"'s `status` or `note`.**' \
+        '**One dossier, one URL.**'
 done
 # shellcheck disable=SC2016
 for f in skills/crow-release-review/page.html Resources/crow-release-review-page.html.template; do
@@ -589,7 +600,9 @@ for f in skills/crow-release-review/page.html Resources/crow-release-review-page
         '__RELEASE_DATA__' \
         'c.use("db")' \
         'user.can("data.write")' \
-        'const COLS = ["notes", "decisions", "checks", "runbook"];' \
+        'const COLS = ["decisions", "checks", "runbook", "notes"];' \
+        'save("decisions", i.id, { note: text }' \
+        '"status" in v ? v.status : v.value' \
         'return ref.update(patch)' \
         '[hidden] { display: none !important; }' \
         'Copy agent brief'
@@ -603,7 +616,10 @@ require skills/crow-release-review/release.sh \
     'step ids are {item id}-{n}' \
     'is used more than once; each id keys one check' \
     '"$ITEMS" | sed '"'"'s/</' \
-    '| .message.content | .. | strings | select(contains("```json"))]'
+    '| .message.content | .. | strings | select(contains("```json"))]' \
+    'contract: "decision-page/1",' \
+    'STATE_FILES="items.json artifact-url"' \
+    'was retired when it shipped'
 require settings.json 'Bash(bash .claude/skills/crow-release-review/release.sh *)'
 for f in skills/crow-release-review/SKILL.md Resources/crow-release-review-SKILL.md.template; do
     if [ -f "$f" ] && grep -Fq '\|' "$f"; then
@@ -664,7 +680,7 @@ for f in skills/crow-backlog-brief/SKILL.md Resources/crow-backlog-brief-SKILL.m
     require "$f" 'crow page register --surface crow-backlog-brief --url {page_url} --items .claude/backlog-brief/{slug}/published/items.json --decisions R/raw/decisions'
 done
 for f in skills/crow-release-review/SKILL.md Resources/crow-release-review-SKILL.md.template; do
-    require "$f" 'crow page register --surface crow-release-review --url {page_url}'
+    require "$f" 'crow page register --surface crow-release-review --url {page_url} --items .claude/release-review/{slug}/published/items.json --decisions .claude/release-review/{slug}/raw/decisions'
 done
 
 # CROW-1415: /crow-diagnose ships a skill + helper script. Both halves of each

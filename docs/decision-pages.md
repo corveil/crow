@@ -1,6 +1,6 @@
 # Decision pages
 
-A **decision page** is a private claude.ai Artifact where a person decides a set of items, one decision per item, and Claude reads the decisions back and acts on them. `/crow-triage`, `/crow-backlog-brief` and `/my-follow-ups page` publish one. `/crow-release-review` and `/flag-audit` move onto this contract in their own tickets (epic [#1707](https://github.com/corveil/crow/issues/1707)).
+A **decision page** is a private claude.ai Artifact where a person decides a set of items, one decision per item, and Claude reads the decisions back and acts on them. `/crow-triage`, `/crow-backlog-brief`, `/crow-release-review` and `/my-follow-ups page` publish one. `/flag-audit` moves onto this contract in its own ticket (epic [#1707](https://github.com/corveil/crow/issues/1707)).
 
 This is the contract every decision page keeps. A reader that isn't the page can use it to tell what a page asks and what is still waiting, without parsing the page's HTML. Readers include the control room, Crow's MCP server, a Corveil record and any later renderer. [ADR 0037](adr/0037-decision-pages-publish-items-as-data.md) records why.
 
@@ -29,9 +29,9 @@ The local copy sits in `published/` for two reasons. A skill's own input may alr
 | Field | Type | What |
 |---|---|---|
 | `contract` | string | `"decision-page/1"`. Check it before reading the rest. |
-| `surface` | string | The skill that published the page: `crow-triage`, `crow-backlog-brief`, `my-follow-ups`. |
+| `surface` | string | The skill that published the page: `crow-triage`, `crow-backlog-brief`, `crow-release-review`, `my-follow-ups`. |
 | `title` | string | The page's title. |
-| `run_id` | string | The run these items came from: a triage's slug, a brief's round id (`r20261026`), or the follow-up page's build date (`2026-12-11`). |
+| `run_id` | string | The run these items came from: a triage's slug, a brief's round id (`r20261026`), a release dossier's slug, or the follow-up page's build date (`2026-12-11`). |
 | `run_at` | string | When the items were built, ISO 8601 UTC. |
 | `page_url` | string or `null` | The page's claude.ai URL. `null` until the first publish returns one. |
 | `items` | array | The items, in page order. |
@@ -80,7 +80,7 @@ Claude writes these on the item's decision doc, and only Claude: with `ArtifactD
 - `result`: what Claude did, in one line. A `result` that starts with `Pending:` is **interim**: the action isn't finished, and the item stays on Claude's to-act list.
 - `corveil`: what the record step put in Corveil, once the item was acted on (**Recording decisions in Corveil**, below).
 
-A surface writes the ones it uses. `/crow-triage` writes `ticket` and `corveil`; `/crow-backlog-brief` writes all three; `/my-follow-ups page` writes `ticket` and `result`.
+A surface writes the ones it uses. `/crow-triage` writes `ticket` and `corveil`; `/crow-backlog-brief` and `/crow-release-review` write all three; `/my-follow-ups page` writes `ticket` and `result`.
 
 ## What is waiting
 
@@ -89,14 +89,14 @@ Join the decision docs to the current items by id:
 | State | When |
 |---|---|
 | **Waiting on a person** | No doc, or `status: null` and no note. |
-| **Waiting on Claude** | A `status` or a note, and no final `result`: blank, or `Pending: …`. On `/crow-triage`, which writes no `result`: a Kick off item with no `ticket`. On `/my-follow-ups page`, also a final `result` written for a different choice than the `status` holds now, or one the viewer changed since Claude acted on it (its `at` is no longer the one in the surface's `seen` collection). |
-| **Done** | A final `result`. On `/crow-triage`: a Later or Drop decision, or a Kick off item with a `ticket`. |
+| **Waiting on Claude** | A `status` or a note, and no final `result`: blank, or `Pending: …`. On `/crow-triage`, which writes no `result`: a Kick off item with no `ticket`. On `/my-follow-ups page`, also a final `result` written for a different choice than the `status` holds now, or one the viewer changed since Claude acted on it (its `at` is no longer the one in the surface's `seen` collection). On `/crow-release-review`: a Question or a Hold, or a note, with no final `result`. |
+| **Done** | A final `result`. On `/crow-triage`: a Later or Drop decision, or a Kick off item with a `ticket`. On `/crow-release-review`: also an OK to ship with no note. |
 
 ## Recording decisions in Corveil
 
 Once Claude has acted on a decided item, the surface records it as a Corveil `Decision`, through the Corveil MCP server's ontology tools. It is one shared step, the bundled `crow-record-decisions` skill, which `/crow-triage`, `/crow-backlog-brief` and `/crow-release-review` run after they act. `/my-follow-ups page` doesn't run it: acting on a follow-up already writes the outcome to its `FollowUp` in Corveil (`status`, `ticket_url`). [ADR 0038](adr/0038-decisions-recorded-in-corveil.md) records why.
 
-- **When:** an item counts as acted on when it is **Done** (**What is waiting**, above). The release review, which writes no `result`, passes the release's outcome itself.
+- **When:** an item counts as acted on when it is **Done** (**What is waiting**, above). The release review, which writes no `result` for an OK to ship, passes the release's outcome itself.
 - **What:** one `Decision` per item, named with the choice, the item's title and where it was decided. It carries the page, the item, the choice, the note, who decided (a name from `profiles`), when, and the `ticket` or `result`. It links to the item's GitHub issue or PR (`REFERENCES`) and the ticket it filed (`PRODUCED`). It also links from the decider's `Person` (`DECIDED_ON`), when exactly one Person in Corveil has their name.
 - **Idempotent:** `external_id` is `crow:decision:{page id}:{doc id}`, with the page id from the artifact's URL. Recording an item again finds the same entity. Every write goes to the id Corveil returns for that `external_id`.
 - **On the doc:** Claude writes `corveil`, with a pinned `update`:
@@ -124,6 +124,7 @@ A surface may add collections and docs of its own. It never changes the shape of
 |---|---|
 | `/crow-triage` | Nothing. |
 | `/crow-backlog-brief` | Card ids carry the round id (`r20261026-acme-api-123`). Collection `rounds`, doc id = round id: `{done, at, by}` for **I'm done with this brief**. Doc `decisions/{round_id}-general` for the **Anything else?** note. |
+| `/crow-release-review` | One page per dossier, republished each day, so `run_id` is the dossier's slug. Choices `ship` (OK to ship), `question`, `hold`. Collection `checks`, doc id = test step id (`{item id}-{n}`): `{status, note, by, at}`, with `status` `pass`, `fail` or `""`, written by viewers and Claude. Collection `runbook`, doc id = `rb-01`…: `{done, at, by}`. A shipped change's id moves to the page's `retired` list, and its docs stay as that release's record. Pages published before #1710 wrote `decisions/{item}` as `{value, at}` and notes in a collection `notes` as `{text, at}`; they still read back, and `status`/`note` win once the key is there. |
 | `/my-follow-ups page` | Item ids are Corveil FollowUp ids, the same from one day's page to the next. Choices are `file`, `triage`, `commitment` and `drop`. Every `result` starts with the label of the choice it acted on (`File:`, `Triage:`, `Commitment:`, `Drop:`), `Note:` for a note with no choice, or `Closed:` for a follow-up already closed elsewhere. A final `result` for a different choice than the doc's `status` now puts the item back on Claude's list. Collection `seen`, doc id = item id: `{at}`, written only by Claude in the same `batch` as each result, holding the decision's `at` it acted on. The page writes a new `at` on every change, so an item whose `at` is no longer its seen `at` was changed since (a new note, or the same choice made again) and goes back on Claude's list too: a follow-up Claude left open can be sent back from the page. |
 
 ## Publishing
@@ -197,14 +198,14 @@ crow page list
 - **The URL is the key.** Registering the same URL again updates its record in place and sets `last_run` to now. Flags you pass replace what was stored; flags you leave out keep it.
 - **The registry holds paths, not data.** `--items` is the page's local `published/items.json`; `--decisions` is where its skill reads the decisions back (the `decisions/` folder `ArtifactData list` writes with `out_dir`, or one JSON file). `list` reads both on every call, so a read-back moves `waiting` without another register.
 - **`waiting`** is **Waiting on a person** above, counted in the last read-back: items with no doc, or a doc with no `status` the item offers and no note. `decisions_at` says when that read-back happened. Until the first one, every item counts as waiting.
-- A page with no `items.json` (`/crow-release-review` today) is listed with no counts. One whose `items.json` can't be read, or isn't `decision-page/1`, has no counts and a `problem`.
+- A page registered without `items.json` is listed with no counts. One whose `items.json` can't be read, or isn't `decision-page/1`, has no counts and a `problem`.
 - `/crow-control-room` publishes the list as one page at one stable URL. Each machine keeps its own registry.
 
 | Surface | Registers with |
 |---|---|
 | `/crow-triage` | `published/items.json` and `raw/decisions` |
 | `/crow-backlog-brief` | `published/items.json` and the current round's `raw/decisions` |
-| `/crow-release-review` | `--title` only, until it publishes its items as data |
+| `/crow-release-review` | `published/items.json` and `raw/decisions`. A decision a page published before #1710 kept as `{value}` has no `status`, so it counts as waiting until it's decided again. |
 | `/my-follow-ups page` | `published/items.json` and `run/raw/decisions` |
 
 ## Adopting the contract
@@ -218,4 +219,4 @@ A new decision page, or one moving onto this contract:
 5. It adds its row to **Surface extensions**.
 6. It registers the page after every publish with `crow page register --items … --decisions …` (**The page registry**).
 
-`/crow-release-review` doesn't keep this contract yet: it splits a decision across `decisions {value}` and `notes {text}`, and adds `checks` and `runbook`. It moves onto it in its own ticket. It already records its decisions in Corveil through the same step, which reads both shapes, and writes `corveil` on its `decisions` docs.
+`/crow-release-review` moved onto it in #1710. Its older pages, with `decisions {value}` and `notes {text}`, still read back (**Surface extensions**). It records its decisions in Corveil through the same step, which reads both shapes.
