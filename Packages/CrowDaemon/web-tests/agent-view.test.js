@@ -31,7 +31,14 @@ const { loadClientSource, WEB } = require('./load-client');
 //     failure, keeps a draft per session, and follows Chat's Enter rules for
 //     desktop and touch (its controls: agent-composer.test.js);
 //   - the pure helpers: block splitting, durations, tool labels, summaries;
-//   - the spike's UI is gone.
+//   - the spike's UI is gone;
+//   - history (crow#1732, agent-history.js): the main thread pages back
+//     through `get-agent-snapshot` once scrolled near its top, one page at a
+//     time, keeping what is on screen where it was, to a "Start of
+//     conversation" marker, with a Retry row for a failed page; a subagent's
+//     thread whose items aren't loaded fetches its own newest page and pages
+//     back too; a later snapshot keeps the pages it joins, and starts over
+//     from one it doesn't.
 const epilogue = `
 ;globalThis.__t = {
   selectSession: (id, o) => selectSession(id, o),
@@ -41,6 +48,7 @@ const epilogue = `
   applyRoute: (r) => applyRoute(r),
   renderHeader: (s) => renderHeader(s),
   sendAgentMessage: () => sendAgentMessage(),
+  syncAgentThread: () => syncAgentThread(),
   agentBuildTimeline: (m) => agentBuildTimeline(m),
   agentMarkdownBlocks: (t) => agentMarkdownBlocks(t),
   agentFormatDuration: (ms) => agentFormatDuration(ms),
@@ -167,6 +175,8 @@ function load(opts) {
     if (method === 'send') return T.server.send(params);
     if (method === 'get-config') return { config: JSON.stringify({ chatView: { enabled: !!o.chatView } }) };
     if (method === 'get-session-transcript') return { supported: true, events: [], cursor: null };
+    // crow#1732: an older page, or a subagent's thread. A test sets `page`.
+    if (method === 'get-agent-snapshot') return T.server.page ? T.server.page(params) : {};
     return {};
   });
   T.sessions = T.server.sessions.slice();
@@ -896,6 +906,349 @@ async function openSDK(T, id) {
     const phone = CSS.slice(phoneAt, CSS.indexOf('\n}', phoneAt));
     check('phones keep full-width messages with the 12px gutter',
       phone.includes('#agent-log { padding: 12px 12px 8px; }') && !/\.agent-msg \{/.test(phone));
+  }
+
+
+  // -------------------------------------------------------------------------
+  // crow#1732: the subscribe's snapshot is the main thread's newest page. The
+  // view pages back from there, through get-agent-snapshot.
+  const ROW = 50;
+  // A fake scroll box: every top-level row is ROW px, the box 200 px high.
+  function scrollBox(T) {
+    const lg = log(T);
+    let top = 0;
+    const height = () => lg.children.length * ROW;
+    Object.defineProperty(lg, 'scrollTop', { configurable: true, get: () => top,
+      set: (v) => { top = Math.max(0, Math.min(v, Math.max(0, height() - 200))); } });
+    Object.defineProperty(lg, 'scrollHeight', { configurable: true, get: height });
+    Object.defineProperty(lg, 'clientHeight', { configurable: true, get: () => 200 });
+    // Where the log and each row are on screen: rows ROW apart, from the
+    // scroll.
+    const rect = T.window.HTMLElement.prototype.getBoundingClientRect;
+    T.window.HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this === lg) return { top: 0, bottom: 200, height: 200 };
+      if (this.parentNode !== lg) return rect.call(this);
+      const y = [...lg.children].indexOf(this) * ROW - top;
+      return { top: y, bottom: y + ROW, height: ROW };
+    };
+  }
+  function scrollTo(T, top) {
+    log(T).scrollTop = top;
+    log(T).dispatchEvent(new T.window.Event('scroll'));
+  }
+  // A page get-agent-snapshot answers with later: { promise, resolve, reject }.
+  function deferred() {
+    const d = {};
+    d.promise = new Promise((resolve, reject) => { d.resolve = resolve; d.reject = reject; });
+    return d;
+  }
+  // Turn n: a prompt and its reply, at ordinals 2n - 1 and 2n.
+  const exchange = (n) => [
+    { item: user('u' + n, 't' + n, n === 1 ? 'Workspace context' : 'Prompt ' + n), ordinal: 2 * n - 1, updated_session_seq: 10 * n },
+    { item: reply('a' + n, 't' + n, 'Reply ' + n), ordinal: 2 * n, updated_session_seq: 10 * n + 1 },
+  ];
+  const turnRow = (n) => ({ turn_id: 't' + n, status: 'completed', started_at: at(n * 1000), ended_at: at(n * 1000 + 500), duration_ms: 500 });
+  const turnsOf = (from, to) => { const out = []; for (let n = from; n <= to; n++) out.push(n); return out; };
+  const pageOf = (from, to, more) => ({
+    items: turnsOf(from, to).flatMap(exchange), turns: turnsOf(from, to).map(turnRow), open_requests: [], tasks: [],
+    has_more_before: more, before_ordinal: more ? 2 * from - 1 : null, thread_id: 'main', snapshot_session_seq: 500,
+  });
+  const messages = (T) => texts(T, '.agent-msg');
+  const expected = (from, to) => turnsOf(from, to).flatMap((n) => [n === 1 ? 'Workspace context' : 'Prompt ' + n, 'Reply ' + n]);
+
+  console.log('\nThe main thread pages back to its start, keeping what is on screen (crow#1732):');
+  {
+    const T = load();
+    const asked = [];
+    let next = null;
+    T.server.page = (params) => { asked.push(params); next = deferred(); return next.promise; };
+    const stream = await openSDK(T);
+    scrollBox(T);
+    snapshot(stream, pageOf(5, 10, true));
+    T.flushFrames();
+    eq('the newest page draws', messages(T), expected(5, 10));
+    const top = () => rows(T)[0];
+    check('its top says older messages are loading', top().classList.contains('agent-history')
+      && top().textContent === 'Loading earlier messages…');
+    eq('scrolled to the bottom, nothing more is asked for', asked.length, 0);
+
+    // The reader scrolls up to within a screen of the top.
+    scrollTo(T, 150);
+    eq('one page is asked for, before the oldest loaded', asked.map((p) => [p.thread_id, p.before_ordinal]), [['main', 9]]);
+    scrollTo(T, 140);
+    scrollTo(T, 120);
+    eq('only one page request at a time', asked.length, 1);
+    const shown = rows(T)[Math.floor(log(T).scrollTop / ROW)];
+    const shownTop = log(T).scrollTop - Math.floor(log(T).scrollTop / ROW) * ROW;
+    next.resolve(pageOf(3, 4, true));
+    await settle();
+    T.flushFrames();
+    eq('the older page goes in above', messages(T), expected(3, 10));
+    const at2 = Math.floor(log(T).scrollTop / ROW);
+    check('what was on screen stays where it was', rows(T)[at2] === shown
+      && log(T).scrollTop - at2 * ROW === shownTop);
+    eq('the reader is four rows further down', log(T).scrollTop, 120 + 4 * ROW);
+    eq('not near the top any more: nothing more asked for', asked.length, 1);
+
+    // The next page fails: a Retry row, and no retry on its own.
+    scrollTo(T, 0);
+    eq('at the top, the next page is asked for', asked.map((p) => p.before_ordinal), [9, 5]);
+    next.reject(new Error('crowd is restarting'));
+    await settle();
+    T.flushFrames();
+    check('a failed page shows a Retry row', top().classList.contains('error')
+      && top().textContent.includes('crowd is restarting') && !!top().querySelector('button.agent-history-retry'));
+    scrollTo(T, 0);
+    eq('scrolling doesn\'t ask again', asked.length, 2);
+    top().querySelector('button.agent-history-retry').click();
+    eq('Retry asks for the same page', asked.map((p) => p.before_ordinal), [9, 5, 5]);
+    T.flushFrames();
+    check('saying it is loading again', top().classList.contains('loading'));
+    next.resolve(pageOf(1, 2, false));
+    await settle();
+    T.flushFrames();
+    eq('the whole conversation, in order', messages(T), expected(1, 10));
+    check('the top marks the start', top().classList.contains('start') && top().textContent === 'Start of conversation');
+    check('with the first prompt right under it', rows(T)[1].classList.contains('agent-user')
+      && rows(T)[1].textContent === 'Workspace context');
+    eq('the first prompt draws as your message', log(T).querySelectorAll('.agent-user').length, 10);
+    eq('kept on screen: four rows further down', log(T).scrollTop, 4 * ROW);
+    scrollTo(T, 0);
+    T.flushFrames();
+    eq('at the start, nothing more is asked for', asked.length, 3);
+
+    // A resubscribe (a reset, a reopened socket): crowd's newest page again,
+    // with a turn more. It holds items the view has, so the pages stay.
+    const base = T.agentRenderCount;
+    stream.handlers.onReset && stream.handlers.onReset('too_large', stream);
+    snapshot(stream, pageOf(6, 11, true));
+    T.flushFrames();
+    eq('a resubscribe keeps the pages loaded and adds what is new', messages(T), expected(1, 11));
+    check('the start stays marked', top().classList.contains('start'));
+    eq('it renders once', T.agentRenderCount, base + 1);
+    eq('and asks for nothing', asked.length, 3);
+    const ids = [...log(T).querySelectorAll('[data-item-id]')].map((n) => n.dataset.itemId);
+    eq('every item drawn once', ids.length, new Set(ids).size);
+
+    // Turn 12 goes on live. Its reply alone is over a frame, so crowd drops
+    // the subscription (`too_large`), and the resubscribe's snapshot is the
+    // empty page crowd sends then: no item fits, and the next older page
+    // starts past the reply.
+    live(stream, Object.assign(upsert(user('u12', 't12', 'Prompt 12')), { session_seq: 501 }));
+    T.flushFrames();
+    stream.handlers.onReset && stream.handlers.onReset('too_large', stream);
+    snapshot(stream, { items: [], turns: [], open_requests: [], tasks: [], has_more_before: true,
+      before_ordinal: 25, thread_id: 'main', snapshot_session_seq: 502 });
+    T.flushFrames();
+    eq('a too_large reset\'s empty page keeps the pages loaded', messages(T), expected(1, 11).concat(['Prompt 12']));
+    check('the start stays marked', top().classList.contains('start'));
+    eq('and fetches what it missed at once, from the page\'s cursor down',
+      asked.slice(3).map((p) => [p.thread_id, p.before_ordinal]), [['main', 25]]);
+    // get-agent-snapshot keeps one item, however large.
+    next.resolve({ items: [{ item: reply('a12', 't12', 'Reply 12'), ordinal: 24, updated_session_seq: 502 }],
+      turns: [turnRow(12)], open_requests: [], tasks: [], has_more_before: true, before_ordinal: 24,
+      thread_id: 'main', snapshot_session_seq: 502 });
+    await settle();
+    T.flushFrames();
+    eq('the reply goes in at the bottom', messages(T), expected(1, 12));
+    eq('under what is on screen, which stays', log(T).scrollTop, 0);
+    eq('the page didn\'t meet what the view holds: the next one down', asked.slice(3).map((p) => p.before_ordinal), [25, 24]);
+    next.resolve(Object.assign(pageOf(10, 11, true), {
+      items: pageOf(10, 11, true).items.concat([{ item: user('u12', 't12', 'Prompt 12'), ordinal: 23, updated_session_seq: 501 }]),
+    }));
+    await settle();
+    T.flushFrames();
+    eq('it does: nothing is missing', messages(T), expected(1, 12));
+    eq('and nothing more is asked for', asked.length, 5);
+    check('the start stays marked', top().classList.contains('start'));
+
+    // One that doesn't reach what the view holds, from far behind (crowd
+    // couldn't replay a long outage): more may be missing between them than
+    // a few pages, so the view starts over from it.
+    snapshot(stream, Object.assign(pageOf(40, 45, true), { snapshot_session_seq: 502 + 1001 }));
+    T.flushFrames();
+    eq('a snapshot far behind that doesn\'t join starts over', messages(T), expected(40, 45));
+    check('and pages back from there', top().classList.contains('loading'));
+    scrollTo(T, 0);
+    eq('from its own oldest item', asked.slice(5).map((p) => p.before_ordinal), [79]);
+  }
+
+  console.log('\nA page and a live update of the same item: the newer one stays (crow#1732):');
+  {
+    const T = load();
+    let next = null;
+    T.server.page = () => { next = deferred(); return next.promise; };
+    const stream = await openSDK(T);
+    snapshot(stream, pageOf(5, 6, true));
+    T.flushFrames();
+    // jsdom lays nothing out: the log is "within a screen" of its top.
+    check('a short page asks for the next at once', !!next);
+    // An old item changes live while the page is on its way.
+    live(stream, Object.assign(upsert(reply('a4', 't4', 'Reply 4, edited')), { session_seq: 900 }));
+    next.resolve(pageOf(3, 4, false));
+    await settle();
+    T.flushFrames();
+    check('the page doesn\'t put the older copy back', messages(T).includes('Reply 4, edited') && !messages(T).includes('Reply 4'));
+    eq('and the item sits at its ordinal', messages(T), ['Prompt 3', 'Reply 3', 'Prompt 4', 'Reply 4, edited',
+      'Prompt 5', 'Reply 5', 'Prompt 6', 'Reply 6']);
+  }
+
+  console.log('\nA subagent\'s thread fetches its own pages (crow#1732):');
+  {
+    const T = load();
+    const asked = [];
+    const queue = [];
+    T.server.page = (params) => { asked.push(params); const d = deferred(); queue.push(d); return d.promise; };
+    const stream = await openSDK(T);
+    const launch = { item_id: 'task1', turn_id: 't1', kind: 'tool_call', status: 'running', tool_name: 'Task', tool_kind: 'task',
+      started_at: at(1000), input: { description: 'Study the release notes', prompt: 'Read CHANGELOG.md', subagent_type: 'Explore' } };
+    // The main thread's page: no item of the subagent's own.
+    snapshot(stream, {
+      items: [
+        { item: user('u1', 't1', 'Workspace context'), ordinal: 1 },
+        { item: launch, ordinal: 2 },
+        { item: reply('a1', 't1', 'Waiting on the study.', 'running'), ordinal: 300 },
+      ],
+      turns: [{ turn_id: 't1', status: 'running', started_at: at(0) }], open_requests: [],
+      tasks: [{ task_id: 'k1', kind: 'subagent', status: 'running', description: 'Reading CHANGELOG.md', item_id: 'task1',
+        started_at: at(1000), is_backgrounded: false }],
+      has_more_before: false, before_ordinal: null, thread_id: 'main', snapshot_session_seq: 700,
+    });
+    T.flushFrames();
+    const row = log(T).querySelector('.agent-subagent[data-item-id="task1"]');
+    check('the subagent keeps its row in the main thread', !!row);
+    eq('with its status', row.querySelector('.agent-subagent-label').textContent, 'Running');
+    eq('and its latest progress, from its task', row.querySelector('.agent-subagent-detail').textContent, 'Reading CHANGELOG.md');
+    eq('nothing asked for yet', asked.length, 0);
+
+    row.click();
+    T.flushFrames();
+    eq('opening it asks for the thread\'s newest page', asked.map((p) => [p.thread_id, p.before_ordinal]), [['task1', undefined]]);
+    const lg = log(T);
+    check('its prompt shows at the top', lg.firstElementChild.classList.contains('agent-subagent-prompt'));
+    check('with older messages loading under it', lg.children[1].classList.contains('agent-history')
+      && lg.children[1].classList.contains('loading'));
+    const kid = (n) => ({ item: { item_id: 'c' + n, turn_id: 't1', parent_item_id: 'task1', kind: 'assistant_message',
+      status: 'completed', text: 'Step ' + n }, ordinal: 100 + n, updated_session_seq: 300 + n });
+    const kids = (from, to) => turnsOf(from, to).map(kid);
+    queue.shift().resolve({ items: kids(41, 60), turns: [], open_requests: [], tasks: [], has_more_before: true,
+      before_ordinal: 141, thread_id: 'task1', snapshot_session_seq: 700 });
+    await settle();
+    T.flushFrames();
+    eq('its newest items show', texts(T, '.agent-assistant').slice(0, 2), ['Step 41', 'Step 42']);
+    eq('then it pages back from its oldest', asked.map((p) => [p.thread_id, p.before_ordinal]),
+      [['task1', undefined], ['task1', 141]]);
+    queue.shift().resolve({ items: kids(1, 40), turns: [], open_requests: [], tasks: [], has_more_before: false,
+      before_ordinal: null, thread_id: 'task1', snapshot_session_seq: 700 });
+    await settle();
+    T.flushFrames();
+    eq('to its start, in order', texts(T, '.agent-assistant'), turnsOf(1, 60).map((n) => 'Step ' + n));
+    check('under its prompt, with no loading row left', lg.firstElementChild.classList.contains('agent-subagent-prompt')
+      && !lg.querySelector('.agent-history'));
+    eq('and asks for nothing more', asked.length, 2);
+
+    // Back in the main thread: the subagent's items stay in its thread.
+    T.window.location.hash = '#/sessions/' + SDK.id;
+    T.syncAgentThread();
+    T.flushFrames();
+    eq('the main thread shows none of them', messages(T), ['Workspace context', 'Waiting on the study.']);
+    check('and starts at its start', rows(T)[0].classList.contains('start'));
+
+    // A resubscribe: the thread may have moved on while the stream was down,
+    // so it asks again for its newest page when it next opens.
+    snapshot(stream, {
+      items: [{ item: launch, ordinal: 2 }, { item: reply('a1', 't1', 'Waiting on the study.', 'running'), ordinal: 300 }],
+      turns: [{ turn_id: 't1', status: 'running', started_at: at(0) }], open_requests: [], tasks: [],
+      has_more_before: true, before_ordinal: 2, thread_id: 'main', snapshot_session_seq: 800,
+    });
+    T.flushFrames();
+    eq('the main thread keeps its first prompt', messages(T)[0], 'Workspace context');
+    log(T).querySelector('.agent-subagent[data-item-id="task1"]').click();
+    T.flushFrames();
+    eq('reopened, the thread asks for its newest page again', asked.slice(2).map((p) => [p.thread_id, p.before_ordinal]),
+      [['task1', undefined]]);
+    queue.shift().resolve({ items: kids(55, 61), turns: [], open_requests: [], tasks: [], has_more_before: true,
+      before_ordinal: 155, thread_id: 'task1', snapshot_session_seq: 800 });
+    await settle();
+    T.flushFrames();
+    eq('it keeps the pages it had, and adds what is new', texts(T, '.agent-assistant'), turnsOf(1, 61).map((n) => 'Step ' + n));
+    eq('and needs no older page', asked.map((p) => [p.thread_id, p.before_ordinal]), [['task1', undefined], ['task1', 141], ['task1', undefined]]);
+
+    // A resubscribe from far behind: the main page still meets what the view
+    // holds, but the thread's newest page, when it next opens, doesn't. Too
+    // much may be missing between: the thread starts over from it.
+    T.window.location.hash = '#/sessions/' + SDK.id;
+    T.syncAgentThread();
+    snapshot(stream, {
+      items: [{ item: launch, ordinal: 2 }, { item: reply('a1', 't1', 'Waiting on the study.', 'running'), ordinal: 300 }],
+      turns: [{ turn_id: 't1', status: 'running', started_at: at(0) }], open_requests: [], tasks: [],
+      has_more_before: true, before_ordinal: 2, thread_id: 'main', snapshot_session_seq: 800 + 2000,
+    });
+    T.flushFrames();
+    log(T).querySelector('.agent-subagent[data-item-id="task1"]').click();
+    T.flushFrames();
+    queue.shift().resolve({ items: kids(90, 95), turns: [], open_requests: [], tasks: [], has_more_before: true,
+      before_ordinal: 190, thread_id: 'task1', snapshot_session_seq: 2800 });
+    await settle();
+    T.flushFrames();
+    eq('the thread starts over from its newest page', texts(T, '.agent-assistant'), turnsOf(90, 95).map((n) => 'Step ' + n));
+    eq('and pages back from there', asked.slice(3).map((p) => [p.thread_id, p.before_ordinal]),
+      [['task1', undefined], ['task1', 190]]);
+  }
+
+  console.log('\nA subagent\'s open approval, after a reload, shows its command and its subagent (crow#1732):');
+  {
+    const launch = { item_id: 'task1', turn_id: 't1', kind: 'tool_call', status: 'running', tool_name: 'Task', tool_kind: 'task',
+      started_at: at(1000), input: { description: 'Study the release notes', prompt: 'Read CHANGELOG.md', subagent_type: 'Explore' } };
+    const call = bash('k1-b', 't1', 'rm -rf build/', 'waiting', null, { parent_item_id: 'task1' });
+    const request = { request_id: 'req-1', item_id: 'k1-b', turn_id: 't1', kind: 'command', status: 'pending',
+      tool_name: 'Bash', created_at: at(2000), response_capability: { type: 'live' } };
+    const base = {
+      turns: [{ turn_id: 't1', status: 'running', started_at: at(0) }], open_requests: [request],
+      tasks: [{ task_id: 'k1', kind: 'subagent', status: 'running', description: 'Reading CHANGELOG.md', item_id: 'task1',
+        started_at: at(1000), is_backgrounded: false }],
+      thread_id: 'main', snapshot_session_seq: 700,
+    };
+    const shows = async (label, snap) => {
+      const T = load();
+      T.server.page = () => new Promise(() => {});
+      const stream = await openSDK(T);
+      snapshot(stream, Object.assign({}, base, snap));
+      T.flushFrames();
+      const bar = T.doc.getElementById('agent-request-bar');
+      eq(label + ': the bar shows the command', bar.querySelector('.agent-request-summary').textContent, 'rm -rf build/');
+      eq(label + ': and the subagent that asks', bar.querySelector('.agent-request-from').textContent, 'from Study the release notes');
+      const row = log(T).querySelector('.agent-subagent[data-item-id="task1"]');
+      eq(label + ': the subagent\'s row waits', row && row.querySelector('.agent-subagent-label').textContent, 'Waiting');
+      check(label + ': the call stays in its thread', !log(T).querySelector('[data-item-id="k1-b"]'));
+      return T;
+    };
+    // The call is the subagent's: it comes beside the main thread's page.
+    await shows('its launch in the page', {
+      items: [
+        { item: user('u1', 't1', 'Workspace context'), ordinal: 1 },
+        { item: launch, ordinal: 2 },
+        { item: reply('a1', 't1', 'Waiting on the study.', 'running'), ordinal: 300 },
+      ],
+      request_items: [{ item: call, ordinal: 250, updated_session_seq: 690 }],
+      has_more_before: false, before_ordinal: null,
+    });
+    // A long run pushed the launch out of the page too: it comes beside it.
+    const T = await shows('its launch before the page', {
+      items: [{ item: reply('a1', 't1', 'Waiting on the study.', 'running'), ordinal: 300 }],
+      request_items: [{ item: launch, ordinal: 2, updated_session_seq: 680 }, { item: call, ordinal: 250, updated_session_seq: 690 }],
+      has_more_before: true, before_ordinal: 300,
+    });
+    eq('the main thread pages back from its page, not the launch', T.called('get-agent-snapshot').map((c) => c.params.before_ordinal), [300]);
+    // A resubscribe carries them again. Held only beside a page, they prove
+    // nothing about where a later page meets the ones loaded.
+    snapshot(T.stream(), Object.assign({}, base, {
+      items: [{ item: reply('a1', 't1', 'Waiting on the study.', 'running'), ordinal: 300 }],
+      request_items: [{ item: launch, ordinal: 2, updated_session_seq: 680 }, { item: call, ordinal: 250, updated_session_seq: 690 }],
+      has_more_before: true, before_ordinal: 300,
+    }));
+    check('carried again, they stay carried', T.agentView.carried.has('task1') && T.agentView.carried.has('k1-b'));
+    eq('the bar still shows the command', T.doc.querySelector('#agent-request-bar .agent-request-summary').textContent, 'rm -rf build/');
   }
 
   if (failed) { console.log('\n' + failed + ' failed'); process.exit(1); }

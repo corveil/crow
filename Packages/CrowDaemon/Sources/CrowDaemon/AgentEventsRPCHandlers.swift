@@ -9,9 +9,12 @@ import Foundation
 ///   up to `limit` (default 100, at most 1,000) and about 1 MiB, with
 ///   `high_water` and `pruned_through`. A cursor older than `pruned_through`
 ///   gets `snapshot_required: true` and no events. `crow agent-events`.
-/// - `get-agent-snapshot` — read. The status row, the open requests and the
-///   newest items before `before_ordinal` (up to `limit`, default 200), with
-///   `has_more_before` and the `before_ordinal` to page from next.
+/// - `get-agent-snapshot` — read. The status row, the open requests and one
+///   thread's newest items before `before_ordinal` (up to `limit`, default
+///   200), with `has_more_before` and the `before_ordinal` to page from next.
+///   `thread_id` is `main` (the default) or a subagent's thread, named by
+///   the item id of its task tool call; the answer names the thread it paged
+///   (crow#1732).
 /// - `agent-events-subscribe` / `agent-events-unsubscribe` — the browser's
 ///   live stream. Handled by `RPCWebSocketHandler` before the dispatcher,
 ///   because they bind to the calling connection; over the Unix socket and
@@ -40,6 +43,7 @@ func makeAgentEventsHandlers(
             try await mapRPCError {
                 let (store, session) = try await AgentEventsRPC.open(params, store: store, appState: appState)
                 let limit = try AgentEventsRPC.int(params, "limit", default: 200, range: 1...1_000)
+                let thread = try AgentEventsRPC.thread(params)
                 var before: Int64?
                 if let raw = params["before_ordinal"], raw != .null {
                     guard let value = raw.intValue, value > 0 else {
@@ -48,7 +52,8 @@ func makeAgentEventsHandlers(
                     before = Int64(value)
                 }
                 let snapshot = try await store.snapshot(
-                    session: session, itemLimit: limit, beforeOrdinal: before, maxBytes: AgentEventsRPC.frameBytes)
+                    session: session, thread: thread, itemLimit: limit, beforeOrdinal: before,
+                    maxBytes: AgentEventsRPC.frameBytes)
                 var result = AgentEventsRPC.fit(snapshot, frameBytes: AgentEventsRPC.frameBytes, keepOne: true)
                 result["session_id"] = .string(session.uuidString)
                 result["high_water"] = .int(Int(snapshot.snapshotSessionSeq))
@@ -95,6 +100,17 @@ enum AgentEventsRPC {
             "Session \(name) has never run on the SDK runtime, so it has no agent events.")
     }
 
+    /// `thread_id`: `main` when absent, else a subagent's thread, the item id
+    /// of the task tool call that launched it.
+    static func thread(_ params: [String: JSONValue]) throws -> String {
+        guard let raw = params["thread_id"], raw != .null else { return AgentProjection.mainThreadID }
+        guard let thread = raw.stringValue, !thread.isEmpty, thread.utf8.count <= 1_024 else {
+            throw DaemonRPCError.invalidParams(
+                "thread_id must be \"\(AgentProjection.mainThreadID)\" or the item id of a subagent's task tool call")
+        }
+        return thread
+    }
+
     static func int(_ params: [String: JSONValue], _ key: String, default value: Int, range: ClosedRange<Int>) throws -> Int {
         guard let raw = params[key], raw != .null else { return value }
         guard let int = raw.intValue, range.contains(int) else {
@@ -118,7 +134,8 @@ enum AgentEventsRPC {
     }
 
     /// A snapshot as JSON, its oldest items dropped until it encodes within
-    /// `frameBytes` (`has_more_before` then says older items exist). With
+    /// `frameBytes` (`has_more_before` then says older items exist).
+    /// `thread_id` names the thread the page is of (crow#1732). With
     /// `keepOne` the newest item stays even when it alone is larger, so a
     /// page always moves on. `before_ordinal` is where the next older page
     /// starts. `task_list` is the current task list, whether or not its item
@@ -129,6 +146,12 @@ enum AgentEventsRPC {
     /// An ended task leaves out its `summary` and `usage`: its call's output
     /// already holds the summary, and a page of them would crowd out items.
     /// An ended task whose item or turn is dropped to fit goes with it.
+    /// `request_items` are each open request's tool call and the calls
+    /// above it that the page doesn't hold (crow#1732): a subagent's call is
+    /// never in the main thread's page, and the view reads the call's input
+    /// and its subagent from them. Room for them is kept whether or not the
+    /// page holds them, up to a quarter of the frame, a request's own call
+    /// before the calls above it.
     static func fit(_ snapshot: AgentSessionSnapshot, frameBytes: Int, keepOne: Bool) -> [String: JSONValue] {
         let items = snapshot.items.map(json)
         let sizes = items.map { encodedSize($0) + 1 }
@@ -150,14 +173,25 @@ enum AgentEventsRPC {
             "pruned_through": .int(Int(snapshot.prunedThrough)),
             "task_list": .null,
             "tasks": .array(snapshot.tasks.map(taskJSON)),
+            "thread_id": snapshot.threadID.map { .string($0) } ?? .null,
+            "request_items": .array([]),
         ]
         // Counted in the envelope below, unless it alone would crowd out the
         // items.
         if let list = snapshot.taskList.map(json), encodedSize(list) <= frameBytes / 4 {
             shape["task_list"] = list
         }
+        // The newest first: a request's own call outranks its subagent's.
+        var carried: [AgentItemProjection] = []
+        var carriedBytes = 0
+        for item in snapshot.requestItems.reversed() {
+            let size = encodedSize(json(item)) + 1
+            guard carriedBytes + size <= frameBytes / 4 else { continue }
+            carriedBytes += size
+            carried.insert(item, at: 0)
+        }
         // The envelope around the snapshot: the response and subscribe fields.
-        let overhead = encodedSize(.object(shape)) + 512
+        let overhead = encodedSize(.object(shape)) + carriedBytes + 512
         var first = 0
         var total = overhead + sizes.reduce(0, +)
         while first < items.count, total > frameBytes, !(keepOne && first == items.count - 1) {
@@ -165,12 +199,14 @@ enum AgentEventsRPC {
             first += 1
         }
         let kept = Array(snapshot.items[first...])
-        let keptIDs = Set(kept.map(\.item.turnID))
+        let keptItemIDs = Set(kept.map(\.item.itemID))
+        let keptIDs = Set((kept + carried).map(\.item.turnID))
         let keptTurns = snapshot.turns.filter { keptIDs.contains($0.turnID) }
         shape["items"] = .array(Array(items[first...]))
         shape["turns"] = .array(keptTurns.map(json))
+        shape["request_items"] = .array(carried.filter { !keptItemIDs.contains($0.item.itemID) }.map(json))
         if first > 0 {
-            let launched = Set(kept.map(\.item.itemID))
+            let launched = keptItemIDs.union(carried.map(\.item.itemID))
             let woke = Set(keptTurns.compactMap { $0.cause?.taskID })
             shape["tasks"] = .array(snapshot.tasks.filter { task in
                 task.status.isLive || woke.contains(task.taskID) || task.itemID.map(launched.contains) == true

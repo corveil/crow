@@ -343,6 +343,28 @@ through `send`, keeps the text on failure, keeps a draft per session, and
 follows Chat's Enter rules on desktop and touch. Closing the view or opening
 another session unsubscribes. Plus the pure helpers (block splitting,
 durations, tool labels, group summaries) and the removal of the spike's UI.
+History (crow#1732, `agent-history.js`), against a stubbed `get-agent-snapshot`
+and a fake scroll box: the snapshot's page draws under "Loading earlier
+messages…"; scrolled to within a screen of the top, the main thread asks for
+the page before its oldest item, one request at a time, and the rows go in
+above without moving what was on screen; a failed page shows a Retry row that
+scrolling doesn't retry and the button does; the last page puts "Start of
+conversation" above the first prompt, drawn as your message. A resubscribe's
+snapshot that holds a loaded item keeps the pages, adds what is new and
+renders once. The empty page crowd sends after a `too_large` reset keeps the
+pages too, and the view fetches the item that didn't fit, then the page under
+it, which meets what it holds, without moving what is on screen. One from
+more than 1,000 events behind that doesn't meet them starts over and pages
+back from its own oldest item. A page read before a live update doesn't put
+the older copy back. A subagent whose items aren't in the page keeps its row,
+status and its task's progress; opening it asks for its thread's newest page,
+shows "Loading earlier messages…" under its prompt, pages back to its start,
+and keeps its items out of the main thread; after a resubscribe it asks for
+its newest page again and keeps the pages it had, or starts over from it when
+the view was far behind. A subagent's open approval, after a reload, shows
+its command and "from {subagent}" in the bar and Waiting on its row, from the
+calls the snapshot carries beside the page, whether or not the launch is in
+the page.
 
 ## `agent-tools.test.js` — typed tool rows and the Tasks panel (crow#1628)
 
@@ -428,9 +450,10 @@ bar and no composer, streaming live and settling in place, and Back stepping
 back through history to the main thread with its nodes and scroll position;
 nested subagents (a thread shows its own launches; the breadcrumb names the
 chain; Back and the session crumb); a cold thread URL waiting for the stream,
-and an unknown or non-subagent id falling back to the session URL in place
-without throwing; a subagent whose launch is older than the loaded items (cut
-from crowd's 200-item snapshot) keeping a stand-in row and a thread that a link
+and an unknown id falling back to the session URL in place without throwing,
+once the thread's newest page (`get-agent-snapshot {thread_id}`, crow#1732)
+comes back empty, while a loaded non-subagent id falls back at once; a
+subagent whose launch is older than the loaded items keeping a stand-in row and a thread that a link
 reaches; the status line ("Running · {title}", "Running N subagents",
 "Waiting on N subagents" with N from `running_subagents` alone, so an item left
 running that crowd doesn't count makes no line, and crowd's line kept for a

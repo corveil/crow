@@ -286,7 +286,7 @@ import Testing
         await batcher.flush()
         let acked = await harness.reports.flatMap(\.acknowledgedEventIDs)
         #expect(acked == inputs.map(\.eventID))
-        let snapshot = try await store.snapshot(session: Self.session)
+        let snapshot = try await store.snapshot(session: Self.session, thread: nil)
         #expect(snapshot.status?.runStatus == .completed)
         #expect(snapshot.items.count == 5)
         await harness.wakeSleepers()

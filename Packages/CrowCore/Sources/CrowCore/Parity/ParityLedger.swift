@@ -427,9 +427,12 @@ public enum ParityLedger {
         .read(
             "get-agent-snapshot",
             noCLI: """
-            Pages the browser's SDK session view back through older items, from \
-            the snapshot `agent-events-subscribe` answers with. The CLI reads the \
-            same session by cursor with `crow agent-events`.
+            Pages the browser's SDK session view back through older items, one \
+            thread at a time (`thread_id`: `main`, the default, or a subagent's \
+            task call), from the main thread's snapshot `agent-events-subscribe` \
+            answers with; a subagent's thread opens on its newest page from here \
+            (crow#1732). The CLI reads the same session by cursor with \
+            `crow agent-events`.
             """),
         .read("agent-events-subscribe", noCLI: agentEventsStreamNoCLI),
         .read("agent-events-unsubscribe", noCLI: agentEventsStreamNoCLI),

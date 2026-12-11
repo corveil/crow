@@ -99,7 +99,7 @@ import Testing
 
         let db = try SQLiteConnection(path: store.path)
         defer { db.close() }
-        #expect(try db.first("PRAGMA user_version") { $0.int(0) } == 2)
+        #expect(try db.first("PRAGMA user_version") { $0.int(0) } == 3)
         #expect(try db.first("PRAGMA journal_mode") { $0.text(0) } == "wal")
         #expect(try db.first("PRAGMA auto_vacuum") { $0.int(0) } == 2)  // incremental
         var tables: [String] = []
@@ -113,7 +113,7 @@ import Testing
 
         // Reopening runs nothing again and keeps the data.
         let reopened = try AgentEventStore(directory: dir)
-        #expect(try await reopened.schemaVersion() == 2)
+        #expect(try await reopened.schemaVersion() == 3)
         await reopened.close()
     }
 
@@ -135,9 +135,41 @@ import Testing
         db.close()
 
         let store = try AgentEventStore(directory: dir)
-        #expect(try await store.schemaVersion() == 2)
+        #expect(try await store.schemaVersion() == AgentEventStoreSchema.version)
         #expect(try await store.streamMarks(session: Self.session).highWater == 7)
         #expect(try await store.tasks(session: Self.session, includeEnded: true).isEmpty)
+        await store.close()
+    }
+
+    /// A file from a build before thread paging (crow#1732) gains the index
+    /// one thread's page reads by, and keeps its items.
+    @Test func aVersionTwoFileGainsTheThreadIndex() async throws {
+        let dir = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let db = try SQLiteConnection(path: dir.appendingPathComponent(AgentEventStore.fileName).path)
+        try db.transaction(immediate: true) {
+            for statement in AgentEventStoreSchema.migrations[0] + AgentEventStoreSchema.migrations[1] {
+                try db.run(statement)
+            }
+            try db.run("PRAGMA user_version = 2")
+        }
+        db.close()
+
+        let store = try AgentEventStore(directory: dir)
+        try await store.append(session: Self.session, events: try Self.inputs("subagent"))
+        #expect(try await store.schemaVersion() == 3)
+        let indexes = try await Self.rawRows(store, """
+            SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'agent_items' ORDER BY name
+            """)
+        #expect(indexes.contains(["agent_items_thread_ordinal"]))
+        let plan = try await Self.rawRows(store, """
+            EXPLAIN QUERY PLAN SELECT item_id FROM agent_items
+            WHERE session_id = 'x' AND thread_id = 'main' AND ordinal < 9 ORDER BY ordinal DESC LIMIT 3
+            """)
+        #expect(plan.contains { $0.joined(separator: " ").contains("agent_items_thread_ordinal") },
+                "a thread's page reads by the index: \(plan)")
+        #expect(!(try await store.snapshot(session: Self.session).items.isEmpty))
         await store.close()
     }
 
@@ -531,7 +563,7 @@ import Testing
             start += size
         }
 
-        let snapshot = try await store.snapshot(session: session, itemLimit: 10_000)
+        let snapshot = try await store.snapshot(session: session, thread: nil, itemLimit: 10_000)
         #expect(snapshot.status == expected.status)
         #expect(snapshot.items == expected.orderedItems)
         #expect(snapshot.turns == expected.turns.values.sorted { $0.ordinal < $1.ordinal })
@@ -665,7 +697,7 @@ import Testing
         // As the reducer has it with every event in memory.
         var expected = AgentProjectionState(sessionID: Self.session)
         AgentProjection.apply(Array(inputs[..<20]).map(\.event) + [ended.event], to: &expected)
-        let snapshot = try await store.snapshot(session: Self.session, itemLimit: 1_000)
+        let snapshot = try await store.snapshot(session: Self.session, thread: nil, itemLimit: 1_000)
         #expect(snapshot.items == expected.orderedItems)
         #expect(snapshot.status == expected.status)
     }
@@ -720,6 +752,142 @@ import Testing
         #expect(empty.status == nil)
         #expect(empty.items.isEmpty)
         #expect(empty.snapshotSessionSeq == 0)
+    }
+
+    /// A long session that ran subagents: a prompt, a reply and a task tool
+    /// call in the main conversation, `subagentItems` items in the subagent's
+    /// thread, then the main conversation's last reply.
+    static func subagentHeavy(_ session: UUID, subagentItems: Int) -> [AgentEventInput] {
+        let at = "2026-12-11T18:00:00.000Z"
+        let turn = "turn:main"
+        func item(_ id: String, parent: String? = nil, _ kind: AgentItemKind, _ text: String? = nil) -> AgentRuntimeEvent {
+            AgentRuntimeEvent(sessionID: session, at: at, body: .itemUpserted(AgentRuntimeItem(
+                itemID: id, turnID: turn, parentItemID: parent, kind: kind, status: .completed, text: text,
+                toolName: kind == .toolCall ? "Task" : nil, toolKind: kind == .toolCall ? .task : nil)))
+        }
+        var events = [
+            item("prompt:context", .userMessage, "Workspace context"),
+            AgentRuntimeEvent(sessionID: session, at: at, body: .turnStarted(
+                AgentRuntimeTurnStarted(turnID: turn, status: .running, userItemID: "prompt:context"))),
+            item("prompt:release", .userMessage, "/crow-release-review corveil"),
+            item("reply:first", .assistantMessage, "Starting the review."),
+            item("task", .toolCall),
+        ]
+        for index in 1...subagentItems {
+            events.append(item("sub:\(index)", parent: "task", .assistantMessage, "Studying \(index)"))
+        }
+        events.append(item("reply:last", .assistantMessage, "Ready for release."))
+        return events.enumerated().map { AgentEventInput(eventID: "crowd:heavy:\($0.offset)", event: $0.element) }
+    }
+
+    /// crow#1732: a subagent's items don't count against the main
+    /// conversation's page, so a fresh view still starts at the first prompt.
+    @Test func aSubagentsItemsNeverCrowdTheMainConversationOutOfItsPage() async throws {
+        let store = try AgentEventStore.inMemory()
+        try await store.append(session: Self.session, events: Self.subagentHeavy(Self.session, subagentItems: 300))
+
+        // Every thread's newest 200: the subagent's items fill it, and the
+        // main conversation's opening is cut off. The bug, kept for contrast.
+        let mixed = try await store.snapshot(session: Self.session, thread: nil, itemLimit: 200)
+        #expect(!mixed.items.contains { $0.item.itemID == "prompt:context" })
+        #expect(mixed.hasMoreBefore)
+        #expect(mixed.threadID == nil)
+
+        let main = try await store.snapshot(session: Self.session, itemLimit: 200)
+        #expect(main.threadID == AgentProjection.mainThreadID)
+        #expect(main.items.map(\.item.itemID)
+            == ["prompt:context", "prompt:release", "reply:first", "task", "reply:last"])
+        #expect(main.items.allSatisfy { $0.threadID == AgentProjection.mainThreadID })
+        #expect(!main.hasMoreBefore, "the whole main conversation fits")
+        #expect(main.turns.map(\.turnID) == ["turn:main"])
+        // Its byte budget is the main conversation's too.
+        let tight = try await store.snapshot(session: Self.session, itemLimit: 2)
+        #expect(tight.items.map(\.item.itemID) == ["task", "reply:last"])
+        #expect(tight.hasMoreBefore)
+        let rest = try await store.snapshot(session: Self.session, itemLimit: 200, beforeOrdinal: tight.items[0].ordinal)
+        #expect(rest.items.map(\.item.itemID) == ["prompt:context", "prompt:release", "reply:first"])
+        #expect(!rest.hasMoreBefore)
+    }
+
+    /// crow#1732: a subagent's thread pages back on its own, newest first,
+    /// until its start.
+    @Test func aSubagentsThreadPagesBackUntilItsStart() async throws {
+        let store = try AgentEventStore.inMemory()
+        try await store.append(session: Self.session, events: Self.subagentHeavy(Self.session, subagentItems: 130))
+        var seen: [String] = []
+        var before: Int64?
+        var pages = 0
+        repeat {
+            let page = try await store.snapshot(session: Self.session, thread: "task", itemLimit: 50, beforeOrdinal: before)
+            #expect(page.threadID == "task")
+            #expect(page.items.allSatisfy { $0.threadID == "task" && $0.item.parentItemID == "task" })
+            #expect(page.taskList == nil, "the task list is the main conversation's")
+            #expect(!page.items.isEmpty)
+            seen = page.items.map(\.item.itemID) + seen
+            pages += 1
+            before = page.hasMoreBefore ? page.items.first?.ordinal : nil
+        } while before != nil && pages < 10
+        #expect(pages == 3)
+        #expect(seen == (1...130).map { "sub:\($0)" })
+        // A thread with no items, or one the session doesn't have, is an empty last page.
+        let none = try await store.snapshot(session: Self.session, thread: "no-such-call")
+        #expect(none.items.isEmpty)
+        #expect(!none.hasMoreBefore)
+    }
+
+    /// crow#1732: a subagent's request asks about a call in its thread, never
+    /// in the main conversation's page. The newest page carries that call
+    /// and the calls above it, wherever they sit, so a reader shows the
+    /// command and the subagent that asks.
+    @Test func theNewestPageCarriesEachOpenRequestsCallAndTheCallsAboveIt() async throws {
+        let store = try AgentEventStore.inMemory()
+        let at = "2026-12-11T18:00:00.000Z"
+        func item(_ id: String, parent: String? = nil, _ kind: AgentItemKind, tool: String? = nil, _ text: String? = nil) -> AgentRuntimeEvent {
+            AgentRuntimeEvent(sessionID: Self.session, at: at, body: .itemUpserted(AgentRuntimeItem(
+                itemID: id, turnID: "t1", parentItemID: parent, kind: kind, status: .running, text: text,
+                toolName: tool, input: tool == "Bash" ? .object(["command": .string("rm -rf build/")]) : nil)))
+        }
+        func request(_ status: AgentRequestStatus) -> AgentRuntimeEvent {
+            let request = AgentRuntimeRequest(
+                requestID: "req-1", itemID: "sub:bash", turnID: "t1", kind: .command, status: status,
+                responseCapability: .live(supportsFeedback: true), createdAt: at, toolName: "Bash")
+            return AgentRuntimeEvent(sessionID: Self.session, at: at,
+                                     body: status == .pending ? .requestOpened(request) : .requestResolved(request))
+        }
+        var events = [
+            item("prompt", .userMessage, "Workspace context"),
+            AgentRuntimeEvent(sessionID: Self.session, at: at, body: .turnStarted(
+                AgentRuntimeTurnStarted(turnID: "t1", status: .running, userItemID: "prompt"))),
+            item("task", .toolCall, tool: "Task"),
+            item("study", parent: "task", .assistantMessage, "Studying"),
+            // The subagent's own subagent, and the command it asks to run.
+            item("task:inner", parent: "task", .toolCall, tool: "Task"),
+            item("sub:bash", parent: "task:inner", .toolCall, tool: "Bash"),
+            request(.pending),
+        ]
+        events += (1...3).map { item("reply:\($0)", .assistantMessage, "Still waiting \($0)") }
+        try await store.append(session: Self.session, events: Self.inputs(events, prefix: "requests"))
+
+        let chain = ["task", "task:inner", "sub:bash"]
+        let newest = try await store.snapshot(session: Self.session, itemLimit: 2)
+        #expect(newest.items.map(\.item.itemID) == ["reply:2", "reply:3"])
+        #expect(newest.requestItems.map(\.item.itemID) == chain, "the call, then each call above it, oldest first")
+        #expect(newest.requestItems.last?.item.input?["command"]?.stringValue == "rm -rf build/")
+        #expect(newest.requestItems.map(\.threadID) == ["main", "task", "task:inner"])
+        #expect(newest.turns.map(\.turnID) == ["t1"])
+        // Read whether or not the page holds them: what fits the frame is
+        // crowd's to say.
+        let whole = try await store.snapshot(session: Self.session, itemLimit: 200)
+        #expect(whole.items.contains { $0.item.itemID == "task" })
+        #expect(whole.requestItems.map(\.item.itemID) == chain)
+        // A subagent's newest page too; an older page doesn't repeat them.
+        #expect(try await store.snapshot(session: Self.session, thread: "task").requestItems.map(\.item.itemID) == chain)
+        let older = try await store.snapshot(session: Self.session, itemLimit: 2, beforeOrdinal: newest.items[0].ordinal)
+        #expect(older.requestItems.isEmpty)
+
+        try await store.append(session: Self.session, events: Self.inputs([request(.resolved)], prefix: "resolved"))
+        #expect(try await store.snapshot(session: Self.session, itemLimit: 2).requestItems.isEmpty,
+                "a settled request carries nothing")
     }
 
     /// The newest page carries the main conversation's most recently updated
