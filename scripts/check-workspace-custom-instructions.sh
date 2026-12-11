@@ -563,7 +563,9 @@ for f in skills/crow-release-review/SKILL.md Resources/crow-release-review-SKILL
     require "$f" \
         '`{"db": {}, "user": {"scopes": ["profile"]}}`' \
         'Collection `decisions`, doc id = item id: `{status, note, by, at}`' \
-        'Claude adds `ticket` (the URL of a ticket filed for the change) and `result`' \
+        'Claude adds `ticket` (the URL of a ticket filed for the change), `result`' \
+        'and `result_at` (when it wrote that `result`), and **only those three**.' \
+        '**Shipped changes stay until they are verified.**' \
         'wrote `decisions/{item}` as `{value, at}` and kept each note in a collection `notes` as `{text, at}`' \
         '`{contract: "decision-page/1", surface: "crow-release-review", title, run_id, run_at, page_url, items}`' \
         '**Pass `root` and `files` on every publish.**' \

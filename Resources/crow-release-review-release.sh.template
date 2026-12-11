@@ -220,6 +220,9 @@ def item_errors($rids; $strict):
   + urlfield("url")
   + boolfield("not_merged")
   + (if (.added // null) == null or (.added | is_date) then [] else ["added must be a date, YYYY-MM-DD"] end)
+  + (if (.shipped_in // null) == null or (.shipped_in | type) == "string" and (.shipped_in | length) > 0 then []
+     else ["shipped_in must be the release it shipped in, such as v2.4.0"] end)
+  + (if (.shipped_at // null) == null or (.shipped_at | is_date) then [] else ["shipped_at must be a date, YYYY-MM-DD"] end)
   + (if (.sha // null) == null or (.sha | is_sha) then [] else ["sha must be a commit hash, 7 to 40 hex digits"] end)
   + (.id as $iid
      | if (.test_steps // null) == null then []
@@ -338,7 +341,14 @@ def warnings:
      | "repo \($r | tojson) has no changes and its tab will be empty"]
   + (if (list_of("runbook") | length) == 0 then ["the page has no runbook"] else [] end)
   + [$items[] | select(.risk_level == "high" and (list_of("test_steps") | length) == 0)
-     | "item \(.id // .title | tojson) is high risk but has no test steps"];
+     | "item \(.id // .title | tojson) is high risk but has no test steps"]
+  # A label that names no tab keys nothing: without its PR url the daily check
+  # cannot tell which repo the PR is in.
+  + ([(.repos // [])[] | select(type == "object") | .id] as $tabs
+     | [$items[] | select((."label" | type) == "string" and (."label" | length) > 0)
+        | select(."label" as $l | $tabs | index([$l]) | not)
+        | select((.url | type) != "string" or (.url | test("/pull/[0-9]+") | not))
+        | "item \(.id // .title | tojson) has label \(."label" | tojson), which names no repo tab, and no PR url: give it its url, or the daily check cannot match it to its PR"]);
 
 if type != "object" then {errors: ["items file must be a JSON object"], warnings: [], summary: {}}
 else {errors: page_errors, warnings: warnings, summary: summary} end
@@ -515,7 +525,7 @@ def CHOICES: [ {value: "ship", "label": "OK to ship", hint: null},
     run_id: $run_id,
     run_at: $run_at,
     page_url: (if $url == "" then null else $url end),
-    items: [ .repos[] | .id as $r | $all[] | select(.repo == $r)
+    items: [ .repos[] | .id as $r | $all[] | select(.repo == $r) | select((.shipped_in // null) == null)
       | { id, title,
           summary: (.fixes | text),
           recommend: (if (.blocker | text) != null then {choice: "hold", text: "Hold", why: .blocker} else null end),
@@ -665,7 +675,8 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
 | [$page.repos[] | .id] as $repo_ids
 | [ $page.items[] | . as $it | list_of("test_steps")[]
     | { id, item: $it.id, repo: $it.repo, step, how, expect, needs,
-        when: (.when // null), baseline: (.baseline // null), optional: (.optional == true) } ] as $steps
+        when: (.when // null), baseline: (.baseline // null), optional: (.optional == true),
+        shipped_in: ($it.shipped_in // null) } ] as $steps
 | ($steps | map(.id)) as $sids
 | ($page.items | map(.id)) as $iids
 | ($page | list_of("runbook") | map(.id)) as $rbids
@@ -685,6 +696,7 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
         by: (.b.by | str_or(null)), at: (.b.at | str_or(null)),
         ticket: (.b.ticket | if is_url then . else null end),
         result: (.b.result | str_or(null)),
+        result_at: (.b.result_at | if is_iso then . else null end),
         legacy: ($new | not), version };
   def clean_note: { text: (.b.text | str_or("")), at: (.b.at | str_or(null)), version };
   def clean_runbook: { done: (.b.done == true), at: (.b.at | str_or(null)), by: (.b.by | str_or(null)), version };
@@ -712,6 +724,7 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
     ($dec[] | select(.ok) | select(.b.note != null and (.b.note | type) != "string") | bad("decisions"; "note"; .b.note; "not a string; ignored")),
     ($dec[] | select(.ok) | select(.b.ticket != null and (.b.ticket | is_url | not)) | bad("decisions"; "ticket"; .b.ticket; "not an http(s) URL; ignored")),
     ($dec[] | select(.ok) | select(.b.result != null and (.b.result | type) != "string") | bad("decisions"; "result"; .b.result; "not a string; ignored")),
+    ($dec[] | select(.ok) | select(.b.result_at != null and (.b.result_at | is_iso | not)) | bad("decisions"; "result_at"; .b.result_at; "not an ISO 8601 time; ignored")),
     ($nts[] | shape("notes")),
     ($nts[] | select(.ok) | select(.b.text != null and (.b.text | type) != "string") | bad("notes"; "text"; .b.text; "not a string; ignored")),
     ($rbk[] | shape("runbook")),
@@ -735,24 +748,31 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
     | (if $n != null and $n.ok then ($n | clean_note) else null end) as $nc
     | [$rows[] | select(.item == $it.id)] as $mine
     | { id: $it.id, repo: $it.repo, pr: ($it.pr // null), title: $it.title, risk_level: $it.risk_level,
-        added: ($it.added // null),
+        added: ($it.added // null), shipped_in: ($it.shipped_in // null),
         decision: ($dc.status // ""),
         decision_version: ($d.version // null),
         decision_exists: ($d != null),
         note: (if $dc != null and $dc.has_note then $dc.note elif $nc != null then $nc.text else "" end),
         note_at: (if $dc != null and $dc.has_note then $dc.at elif $nc != null then $nc.at else null end),
         by: ($dc.by // null), at: ($dc.at // null),
-        ticket: ($dc.ticket // null), result: ($dc.result // null),
+        ticket: ($dc.ticket // null), result: ($dc.result // null), result_at: ($dc.result_at // null),
         legacy: (($dc != null and $dc.legacy) or ($nc != null and ($dc == null or ($dc.has_note | not)))),
         pass: ([$mine[] | select(.status == "pass")] | length),
         fail: ([$mine[] | select(.status == "fail")] | length),
         pending: ([$mine[] | select(.status == "")] | length) } ] as $irows
-# Waiting on Claude: a Question, a Hold or a note, with no final result. An OK
-# to ship with no note needs nothing. Claude writes only ticket and result on
-# the decision doc: an update pinned to its version, or, for a note an older
-# page kept in `notes` with no decision doc yet, a set that carries that note.
-| [ $irows[] | select(.decision == "question" or .decision == "hold" or .note != "") | select(.result | final_result | not)
-    | {id, repo, title, decision, note, ticket, result, version: .decision_version,
+# Waiting on Claude: a Question, a Hold or a note, with no final result, or
+# with one the operator has followed up on since (the doc at is later than the
+# result_at Claude wrote; the page lives for days). An OK to ship with no note
+# needs nothing, and the decision on a shipped change is the record of its
+# release. Claude writes only ticket, result and result_at on the decision
+# doc: an update pinned to its version, or, for a note an older page kept in
+# `notes` with no decision doc yet, a set that carries that note.
+| def after($a; $b): ($a | is_iso) and ($b | is_iso) and $a[0:19] > $b[0:19];
+  [ $irows[] | select(.shipped_in == null) ] as $cur
+| [ $cur[] | select(.decision == "question" or .decision == "hold" or .note != "")
+    | ((.result | final_result) and after(.at; .result_at)) as $follow_up
+    | select((.result | final_result | not) or $follow_up)
+    | {id, repo, title, decision, note, ticket, result, result_at, follow_up: $follow_up, version: .decision_version,
        write: (if .decision_exists then "update" else "set" end),
        base: (if .decision_exists then null else {status: null, note: .note, by: null, at: .note_at} end)} ] as $to_act
 | [ $page | list_of("runbook")[] | . as $r | ($rmap[$r.id] // null) as $d
@@ -771,23 +791,24 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
     checked_at: ($page.checked_at // null),
     repo: (if $repo == "" then null else $repo end),
     counts: {
-      items: ($irows | length),
+      items: ($cur | length),
+      shipped: ([$irows[] | select(.shipped_in != null)] | length),
       steps: ($rows | length),
       pass: ([$rows[] | select(.status == "pass")] | length),
       fail: ([$rows[] | select(.status == "fail")] | length),
       pending: ([$rows[] | select(.status == "")] | length),
       noted: ([$rows[] | select(.status == "" and .note != "")] | length),
       set_by_people: ([$rows[] | select(.owner == "viewer" and .status != "")] | length),
-      ship: ([$irows[] | select(.decision == "ship")] | length),
-      question: ([$irows[] | select(.decision == "question")] | length),
-      hold: ([$irows[] | select(.decision == "hold")] | length),
-      undecided: ([$irows[] | select(.decision == "")] | length),
-      notes: ([$irows[] | select(.note != "")] | length),
+      ship: ([$cur[] | select(.decision == "ship")] | length),
+      question: ([$cur[] | select(.decision == "question")] | length),
+      hold: ([$cur[] | select(.decision == "hold")] | length),
+      undecided: ([$cur[] | select(.decision == "")] | length),
+      notes: ([$cur[] | select(.note != "")] | length),
       to_act: ($to_act | length),
       runbook_done: ([$rb[] | select(.done)] | length),
       runbook_total: ($rb | length)
     },
-    repos: [ $page.repos[] | .id as $r | [$rows[] | select(.repo == $r)] as $rs | [$irows[] | select(.repo == $r)] as $is
+    repos: [ $page.repos[] | .id as $r | [$rows[] | select(.repo == $r)] as $rs | [$cur[] | select(.repo == $r)] as $is
              | {id: $r, name, items: ($is | length), steps: ($rs | length),
                 pass: ([$rs[] | select(.status == "pass")] | length),
                 fail: ([$rs[] | select(.status == "fail")] | length),
@@ -796,21 +817,26 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
     failed: [ $rows[] | select(.status == "fail") | brief ],
     passed: [ $rows[] | select(.status == "pass") | brief ],
     to_run: [ $rows[] | select(in_repo) | select(.status == "" and (.needs == "agent" or .needs == "agent+aws") and (.optional | not))
-              | {id, item, repo, step, how, expect, needs, when, baseline, note, exists, version, agent_may_write, write} ],
+              | {id, item, repo, step, how, expect, needs, when, baseline, note, shipped_in, exists, version, agent_may_write, write} ],
     to_act: $to_act,
     pins_needed: ([ $rows[] | select(in_repo) | select(.write == "update" and .version == null) | {collection: "checks", id} ]
                   + [ $rb[] | select(.write == "update" and .version == null) | {collection: "runbook", id} ]
                   + [ $to_act[] | select(.write == "update" and .version == null) | {collection: "decisions", id} ]),
-    for_people: [ $rows[] | select(in_repo) | select(.status == "" and (.needs == "human" or .needs == "agent+staff")) | {id, item, repo, step, needs, when} ],
-    baselines_needed: [ $rows[] | select(in_repo) | select(.baseline != null and .status == "" and .note == "") | {id, item, repo, step, baseline, needs} ],
-    time_gated: [ $rows[] | select(in_repo) | select(.when != null and .status == "") | {id, item, repo, step, when, needs} ],
+    for_people: [ $rows[] | select(in_repo) | select(.status == "" and (.needs == "human" or .needs == "agent+staff")) | {id, item, repo, step, needs, when, shipped_in} ],
+    baselines_needed: [ $rows[] | select(in_repo) | select(.shipped_in == null and .baseline != null and .status == "" and .note == "") | {id, item, repo, step, baseline, needs} ],
+    time_gated: [ $rows[] | select(in_repo) | select(.when != null and .status == "") | {id, item, repo, step, when, needs, shipped_in} ],
+    # A shipped change stays on the page while its tests run. Once every step
+    # that is not optional has a result, it is verified: retire it.
+    verified: [ $irows[] | select(.shipped_in != null) | . as $i | select(in_repo)
+                | [ $rows[] | select(.item == $i.id and (.optional | not)) ] as $ns
+                | select(all($ns[]; .status != "")) | {id, repo, shipped_in} ],
     decisions: {
-      ship: [$irows[] | select(.decision == "ship") | .id],
-      question: [$irows[] | select(.decision == "question") | .id],
-      hold: [$irows[] | select(.decision == "hold") | .id],
-      undecided: [$irows[] | select(.decision == "") | .id]
+      ship: [$cur[] | select(.decision == "ship") | .id],
+      question: [$cur[] | select(.decision == "question") | .id],
+      hold: [$cur[] | select(.decision == "hold") | .id],
+      undecided: [$cur[] | select(.decision == "") | .id]
     },
-    notes: [ $irows[] | select(.note != "") | {id, repo, title, decision, text: .note, at: .note_at, ticket, result} ],
+    notes: [ $cur[] | select(.note != "") | {id, repo, title, decision, text: .note, at: .note_at, ticket, result} ],
     runbook: {
       done: ([$rb[] | select(.done)] | length),
       total: ($rb | length),
@@ -1035,9 +1061,12 @@ def sha_in($fulls): lc as $p | any($fulls[]; startswith($p));
 | ($now[0:10]) as $today
 | ($page.repos | map({key: .id, value: .}) | from_entries) as $tabs
 | def tab_repo($id): ($tabs[$id].repo // null) | if type == "string" then lc else null end;
+  # A label names the tab of the repo the PR is in. One that names no tab keys
+  # nothing (check warns): the PR is in a repo off the page, not the tab repo.
   def item_key:
     (.url | pr_url_key) // (if (.pr | type) == "number"
-      then ((tab_repo(."label" // .repo) // tab_repo(.repo)) as $r | if $r == null then null else "\($r)#\(.pr)" end)
+      then ((if (."label" | nonempty_str) then tab_repo(."label") else tab_repo(.repo) end) as $r
+            | if $r == null then null else "\($r)#\(.pr)" end)
       else null end);
   def item_home: if ._key != null then (._key | split("#") | .[0]) elif (.sha | nonempty_str) then tab_repo(.repo) else null end;
   [ $scopes[] | (.repo | lc) as $r
@@ -1047,7 +1076,9 @@ def sha_in($fulls): lc as $p | any($fulls[]; startswith($p));
             shas: [(.prs[], .direct_commits[]) | .sha | lc] } ] as $sc
 | ($sc | map({key: .key, value: .}) | from_entries) as $scope_of
 | [ $page.repos[] | (.repo // "") | lc ] as $page_repos
-| [ $page.items[] | . + {_key: item_key} | . + {_home: item_home} ] as $its
+| [ $page.items[] | . + {_key: item_key} | . + {_home: item_home} ] as $all_its
+# A shipped change still being verified is out of every range: leave it out.
+| [ $all_its[] | select((.shipped_in // null) == null) ] as $its
 | ($its | map(select(._key != null) | {key: ._key, value: .id}) | from_entries) as $covered
 | [ $its[] | .sha | select(nonempty_str) | lc ] as $item_shas
 | def scope_for: if (.repo | nonempty_str) then ($scope_of[.repo | lc] // null) else null end;
@@ -1103,8 +1134,17 @@ def sha_in($fulls): lc as $p | any($fulls[]; startswith($p));
 | ([ $its[] | select($released_tabs[.repo] == true)
      | select(if ._home == null then true else ($scope_of[._home] // null) == null end) | .id ]
    + [ $repos[] | select(.released) | .left_open[] ]) as $unknown
+| ([ $repos[] | .shipped[] ] | set_of) as $shipped_set
+| ([ $repos[] | .from as $f | .shipped[] | {key: ., value: $f} ] | from_entries) as $ship_from
+| ([ $repos[] | select(.released) | .repo | lc ] | set_of) as $released_homes
+# A shipped change with tests to run stays on the page, marked shipped_in,
+# until readback lists it verified (then retire it) or its repo releases again.
+| def verify_steps: [ (.test_steps // [])[] | select(type == "object" and .optional != true) ] | length > 0;
+  [ $its[] | select($shipped_set[.id] == true) | select(verify_steps) | .id ] as $verify
+| ([ $its[] | select($shipped_set[.id] == true) | select(verify_steps | not) | .id ]
+   + [ $all_its[] | select((.shipped_in // null) != null) | select($released_homes[._home // ""] == true) | .id ]) as $retire
 | def repo_line:
-    ([ (if .released then "\(.since) shipped" + (if (.shipped | length) > 0 then " (\(plural(.shipped | length; "change")) retired)" else "" end) else empty end),
+    ([ (if .released then "\(.since) shipped" + (if (.shipped | length) > 0 then " (\(plural(.shipped | length; "change")))" else "" end) else empty end),
        (((.new_prs | length) + (.new_direct_commits | length)) as $n | if $n > 0 then plural($n; "new change") else empty end),
        (if (.merged | length) > 0 then plural(.merged | length; "open PR") + " merged" else empty end),
        (if .released and (.left_open | length) > 0
@@ -1119,6 +1159,8 @@ def sha_in($fulls): lc as $p | any($fulls[]; startswith($p));
                 prs: [ $repos[] | .new_prs[] | {key, pr, title, url} ],
                 direct_commits: [ $repos[] | .repo as $rr | .new_direct_commits[] | {repo: $rr, sha, subject} ] },
     shipped: [ $repos[] | .shipped[] ],
+    verify: $verify,
+    retire: $retire,
     gone: ([ $repos[] | select(.released | not) | .out[] ] + $closed),
     unknown: $unknown,
     check_note: (if ($moved | length) == 0
@@ -1131,7 +1173,8 @@ def sha_in($fulls): lc as $p | any($fulls[]; startswith($p));
     | [ $new[] | select(type == "object") | . + {_key: item_key} ] as $newk
     | ($newk | map(select(._key != null) | ._key) | set_of) as $newcov
     | [ $newk[] | .sha | select(nonempty_str) | lc ] as $new_shas
-    | ($report.shipped | set_of) as $shipset
+    | ($report.verify | set_of) as $verify_set
+    | ($report.retire | set_of) as $retire_set
     | ([ $report.repos[] | .merged[] ] | set_of) as $mergedset
     | ($report.repos | map({key: .id, value: .}) | from_entries) as $rep
     | { report: ($report + {
@@ -1142,8 +1185,11 @@ def sha_in($fulls): lc as $p | any($fulls[]; startswith($p));
           warnings: [ $report.to_study.direct_commits[] | select(.sha | sha_known($new_shas) | not)
                       | "direct commit \(.repo)@\(.sha[0:12]) has no item with its sha: if the study covered it, give that item its sha" ] }),
         doc: ($page
-          | .items = ([ .items[] | select($shipset[.id] != true) | if $mergedset[.id] == true then del(.not_merged) else . end ] + $new)
-          | (if ($report.shipped | length) > 0 then .retired = ((.retired // []) + $report.shipped) else . end)
+          | .items = ([ .items[]
+                        | if $verify_set[.id] == true then . + {shipped_in: $ship_from[.id], shipped_at: $today}
+                          elif $retire_set[.id] == true then empty
+                          elif $mergedset[.id] == true then del(.not_merged) else . end ] + $new)
+          | (if ($report.retire | length) > 0 then .retired = ((.retired // []) + $report.retire) else . end)
           | .repos = [ .repos[] | ($rep[.id] // null) as $x
               | if $x == null then .
                 else .head = $x.head | .since_sha = $x.since_sha
@@ -1225,7 +1271,7 @@ cmd_moved() { # cmd_moved compare|advance
   write_atomic "$ITEMS" < "$WORK/filled.json" || die "advance" "could not write $ITEMS"
   jq -c --arg out "$ITEMS" --argjson added "$added" --argjson assigned "$(jq -c '.assigned' <<<"$filled")" --argjson r "$report" '
     {status: "ok", change: $r.status, out: $out, checked_at: $r.now, check_note: $r.check_note,
-     added: $added, assigned: $assigned, retired: $r.shipped, gone: $r.gone, unknown: $r.unknown,
+     added: $added, assigned: $assigned, shipped: $r.shipped, verifying: $r.verify, retired: $r.retire, gone: $r.gone, unknown: $r.unknown,
      repos: [$r.repos[] | {id, head_short, head_moved, released, pinned, from, to, to_guessed, merged}]}
     + .summary + {warnings: ($r.warnings + .warnings)}' <<<"$CHECK_RESULT"
 }

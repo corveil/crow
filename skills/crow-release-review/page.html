@@ -237,10 +237,14 @@ __RELEASE_DATA__
   const arr = (v) => Array.isArray(v) ? v : [];
   const str = (v) => typeof v === "string" ? v : "";
   const safeUrl = (u) => typeof u === "string" && /^https?:\/\/\S+$/.test(u) ? u : null;
-  const ITEMS = DATA.items.map(i => Object.assign({}, i, { test_steps: arr(i.test_steps) }));
+  // A change that shipped and is still being verified (shipped_in) keeps its
+  // steps on the ledger and its card in its tab, apart from what is to ship.
+  const ALL_ITEMS = DATA.items.map(i => Object.assign({}, i, { test_steps: arr(i.test_steps) }));
+  const ITEMS = ALL_ITEMS.filter(i => !str(i.shipped_in));
+  const SHIPPED = ALL_ITEMS.filter(i => str(i.shipped_in));
   const REPOS = DATA.repos;
   const RUNBOOK = arr(DATA.runbook);
-  const allSteps = ITEMS.flatMap(i => i.test_steps.map(s => Object.assign({}, s, { item: i })));
+  const allSteps = ALL_ITEMS.flatMap(i => i.test_steps.map(s => Object.assign({}, s, { item: i })));
   const DECISION_LABEL = { ship: "OK to ship", question: "Question", hold: "Hold" };
   const AGENT_NEEDS = ["agent", "agent+aws"];
   const RISK_RANK = { high: 0, medium: 1, low: 2 };
@@ -530,6 +534,12 @@ __RELEASE_DATA__
     const box = h("div", { class: "items" });
     p.append(box);
     fillItems(repo, box);
+    const shipped = SHIPPED.filter(i => i.repo === repo.id);
+    if (shipped.length) {
+      p.append(h("div", { class: "panel" }, h("h2", { text: "Shipped, still being verified" }),
+        h("p", { class: "lede", text: "These changes are live. Each stays here until every test step that is not optional has a result, so the checks after the release can still be ticked." })));
+      p.append(h("div", { class: "items" }, shipped.map(renderItem)));
+    }
   }
   function fillItems(repo, box) {
     box.textContent = "";
@@ -555,7 +565,8 @@ __RELEASE_DATA__
           h("span", { class: "pill cat", text: i.category }),
           i.blocker ? h("span", { class: "pill blk", text: "blocker" }) : null,
           i.not_merged ? h("span", { class: "pill open", text: "not merged" }) : null,
-          isNew(i) ? h("span", { class: "pill open", text: "new " + day(i.added) }) : null),
+          isNew(i) ? h("span", { class: "pill open", text: "new " + day(i.added) }) : null,
+          str(i.shipped_in) ? h("span", { class: "pill cat", text: "shipped in " + i.shipped_in }) : null),
         h("h3", { text: i.title }),
         h("p", { class: "fixes", text: i.fixes })),
       h("div", { class: "sum-side" },
@@ -580,6 +591,24 @@ __RELEASE_DATA__
     else b.append(h("p", { class: "empty", text: "No production test needed for this change." }));
 
     const can = writable();
+    const did = view("decisions", i.id), ticket = safeUrl(did.ticket);
+    // An answer the operator has changed something since: it was about the earlier decision or note.
+    const stale = str(did.result_at) && str(did.at) && did.at.slice(0, 19) > did.result_at.slice(0, 19);
+    const didBox = (str(did.result) || ticket) ? h("div", { class: "did" },
+      h("span", { class: "lbl", text: stale ? "Claude, before your last change" : str(did.result).startsWith("Pending:") ? "Claude is on it" : "Claude did" }),
+      str(did.result) ? h("p", { text: str(did.result) }) : null,
+      ticket ? h("p", null, "Ticket: ", link(ticket)) : null) : null;
+    if (str(i.shipped_in)) {
+      // Shipped: its decision is the record of the release, so it is not asked again.
+      const who = whoLine(i.id);
+      if (dec || who) b.append(h("p", { class: "who", text: (dec ? "Decided: " + DECISION_LABEL[dec] : "") + (who ? " " + who : "") }));
+      if (noteOf(i.id)) b.append(h("div", null, h("span", { class: "lbl", text: "Notes" }), h("p", { text: noteOf(i.id) })));
+      if (didBox) b.append(didBox);
+      const cvs = corveilLine(view("decisions", i.id).corveil);
+      if (cvs) b.append(h("p", { class: "corveil", text: cvs }));
+      d.append(b);
+      return d;
+    }
     const decide = h("div", { class: "decide", role: "group", "aria-label": "Decision for " + ref(i) }, h("span", { class: "lbl", text: "Decision  " }));
     for (const val of ["ship", "question", "hold"]) {
       decide.append(h("button", { type: "button", class: "btn " + val, "aria-pressed": String(dec === val), disabled: !can,
@@ -588,12 +617,7 @@ __RELEASE_DATA__
     const who = whoLine(i.id);
     if (who) decide.append(h("span", { class: "who", text: who }));
     b.append(decide);
-    const did = view("decisions", i.id), ticket = safeUrl(did.ticket);
-    if (str(did.result) || ticket) {
-      b.append(h("div", { class: "did" }, h("span", { class: "lbl", text: str(did.result).startsWith("Pending:") ? "Claude is on it" : "Claude did" }),
-        str(did.result) ? h("p", { text: str(did.result) }) : null,
-        ticket ? h("p", null, "Ticket: ", link(ticket)) : null));
-    }
+    if (didBox) b.append(didBox);
     const cv = corveilLine(view("decisions", i.id).corveil);
     if (cv) b.append(h("p", { class: "corveil", text: cv }));
 
@@ -639,7 +663,7 @@ __RELEASE_DATA__
     cb.checked = st.status === "pass";
     cb.addEventListener("change", () => { save("checks", s.id, { status: cb.checked ? "pass" : "" }); render(); });
     row.append(cb, h("div", { class: "st" },
-      inLedger ? h("span", { class: "prn", text: ref(s.item) + " · " + s.item.title }) : null,
+      inLedger ? h("span", { class: "prn", text: ref(s.item) + " · " + s.item.title + (str(s.item.shipped_in) ? " · shipped in " + s.item.shipped_in : "") }) : null,
       h("b", { text: s.step }),
       h("div", { class: "how", text: s.how }),
       h("div", { class: "exp", text: "Expect: " + s.expect }),
