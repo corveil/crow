@@ -1531,9 +1531,17 @@ test('the bridge takes the query options as parameters; the spike\'s defaults st
   const used = runner.fake.state.options;
   assert.equal(used.includePartialMessages, true);
   assert.equal(used.forwardSubagentText, true);
+  // A suggested next message after each turn (crow#1734), on by default.
+  assert.equal(used.promptSuggestions, true);
   assert.equal(typeof used.canUseTool, 'function');
   assert.equal(used.resume, 'sdk-9');
   assert.equal(used.permissionMode, 'acceptEdits');
+});
+
+test('a session whose options turn prompt suggestions off asks for none (crow#1734)', async () => {
+  const runner = createRunner({ options: { ...sidecarOptions({ cwd: '/w', claude: '/bin/claude', env: {} }), promptSuggestions: false } });
+  await startTurn(runner);
+  assert.equal(runner.fake.state.options.promptSuggestions, false);
 });
 
 test('shutdown closes the query, ends the open turn as interrupted and says the session ended', async () => {

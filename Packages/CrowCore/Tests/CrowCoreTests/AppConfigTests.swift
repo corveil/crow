@@ -1622,6 +1622,30 @@ import Testing
     #expect(block["continueAfterRestart"] as? Bool == false)
 }
 
+/// `promptSuggestions` (#1734) is on by default, for old configs, and for a
+/// wrong-typed value; an explicit false survives a round trip.
+@Test func sdkRuntimePromptSuggestionsDefaultsOnAndRoundTrips() throws {
+    #expect(SDKRuntimeSettings().promptSuggestions == true)
+    for block in [
+        #"{"sdkRuntime": {"enabled": true}}"#,
+        #"{"sdkRuntime": {"promptSuggestions": "no"}}"#,
+        #"{"sdkRuntime": {"promptSuggestions": null}}"#,
+    ] {
+        let decoded = try JSONDecoder().decode(AppConfig.self, from: Data(block.utf8))
+        #expect(decoded.sdkRuntime.promptSuggestions == true, "\(block)")
+    }
+    var config = AppConfig()
+    config.sdkRuntime.promptSuggestions = false
+    let data = try JSONEncoder().encode(config)
+    let decoded = try JSONDecoder().decode(AppConfig.self, from: data)
+    #expect(decoded.sdkRuntime.promptSuggestions == false)
+    // Independent of `continueAfterRestart`.
+    #expect(decoded.sdkRuntime.continueAfterRestart == true)
+    let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let block = try #require(object["sdkRuntime"] as? [String: Any])
+    #expect(block["promptSuggestions"] as? Bool == false)
+}
+
 /// Layer one gates layer two: while the flag is off every kind is a terminal,
 /// whatever `byKind` says, and `work`, `review` (#1635), `job` (#1633) and
 /// `manager` (crow#1634) can resolve to the SDK in this release.

@@ -8,11 +8,11 @@ import {
   CONTRACT_VERSION, CLAUDE_CAPABILITIES, COALESCE_MS, MAX_BUFFERED_FRAMES, MAX_BUFFERED_PARENTS,
   capToolInput, capOutputText, classifyResult, normalizeTurnUsage, toolKind, requestKind, ids, utf8Prefix, oneLine,
   structuredToolResult, commandResultRepeats, wireBytes, MAX_TOOL_RESULT_BYTES, MAX_TOOL_ITEM_BYTES,
-  TASK_END_GRACE_MS, WAKE_WINDOW_MS, taskKind, commandProgram,
+  TASK_END_GRACE_MS, WAKE_WINDOW_MS, taskKind, commandProgram, MAX_SUGGESTION_CHARS,
 } from './runtime-events.mjs';
 import { PROTOCOL_VERSION } from './bridge.mjs';
 import {
-  SDK_FIXTURES, TRANSCRIPT_FIXTURES, createRunner, fakeClock, fixtureImage, goldenRunners, ofType, payloads, playFixture,
+  CONV, SDK_FIXTURES, TRANSCRIPT_FIXTURES, createRunner, fakeClock, fixtureImage, goldenRunners, ofType, payloads, playFixture,
   readContractFixture, readSdkFixture, schemaErrors, sdk, settle, startTurn, uuid, withoutTimes,
 } from './fixtures/harness.mjs';
 
@@ -1035,4 +1035,44 @@ test('a rate-limit burst is one update; a blocking limit is announced once', asy
   await other.fake.push(sdk.result());
   assert.equal(payloads(other.events, 'notice').length, 0);
   assert.equal(payloads(other.events, 'turn.completed')[0].status, 'completed');
+});
+
+// --- suggested next message (crow#1734) ---
+
+const suggestion = (text, n = 40) => ({ type: 'prompt_suggestion', suggestion: text, uuid: uuid(n), session_id: CONV });
+
+test('a suggestion after a turn names that turn; an empty one goes nowhere', async () => {
+  const runner = createRunner();
+  const id = await startTurn(runner);
+  await runner.fake.push(sdk.result());
+  await runner.fake.push(suggestion('   '));
+  await runner.fake.push(suggestion('  Run the tests  '));
+  assertValid(runner.events);
+  assert.deepEqual(payloads(runner.events, 'suggestion.updated'), [{ text: 'Run the tests', turn_id: `turn:claude:${id}` }]);
+  // It comes after the turn it follows.
+  const types = runner.events.map((e) => e.type);
+  assert.ok(types.indexOf('suggestion.updated') > types.indexOf('turn.completed'));
+});
+
+test('a suggestion that comes once the next turn is open is stale and goes nowhere', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await runner.fake.push(sdk.result());
+  // The operator sent the next message before Claude Code's guess arrived.
+  assert.equal(runner.bridge.handle({ op: 'message', command_id: uuid(2), content: 'next' }), null);
+  await settle();
+  assert.equal(ofType(runner.events, 'turn.started').length, 2);
+  await runner.fake.push(suggestion('Run the tests'));
+  assert.deepEqual(payloads(runner.events, 'suggestion.updated'), []);
+});
+
+test('a long suggestion is cut to its most characters, never inside a character', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await runner.fake.push(sdk.result());
+  await runner.fake.push(suggestion('🐦'.repeat(MAX_SUGGESTION_CHARS + 10)));
+  assertValid(runner.events);
+  const [p] = payloads(runner.events, 'suggestion.updated');
+  assert.equal(Array.from(p.text).length, MAX_SUGGESTION_CHARS);
+  assert.equal(p.text, '🐦'.repeat(MAX_SUGGESTION_CHARS));
 });

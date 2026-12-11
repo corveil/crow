@@ -1197,6 +1197,7 @@ public actor AgentEventStore {
         case .usageUpdated(let payload): try encode(payload)
         case .notice(let payload): try encode(payload)
         case .taskUpdated(let payload): try encode(payload)
+        case .suggestionUpdated(let payload): try encode(payload)
         case .unknown(_, let raw): try encode(raw)
         }
     }
@@ -1223,6 +1224,7 @@ public actor AgentEventStore {
         case .usageUpdated(let p): (p.turnID, nil)
         case .notice(let p): (p.turnID, nil)
         case .taskUpdated(let p): (nil, p.itemID)
+        case .suggestionUpdated(let p): (p.turnID, nil)
         case .sessionStarted, .sessionEnded, .unknown: (nil, nil)
         }
     }

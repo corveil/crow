@@ -12,7 +12,10 @@
 //   crowd → runner
 //     hello      {protocol, crowd_version, ack_through}   first, on every connection
 //     start      {command_id, options:{cwd, claude, resume?, permission_mode?, model?, effort?,
-//                 setting_sources?, settings?, additional_directories?, chrome?, import_history?}}
+//                 setting_sources?, settings?, additional_directories?, chrome?, import_history?,
+//                 prompt_suggestions?}}
+//                (prompt_suggestions: false turns off the suggested next message,
+//                on when absent; crow#1734)
 //                (import_history with resume: the conversation's earlier turns, read
 //                from its transcript, go out as events before the result; crow#1686)
 //     message    {command_id (a UUID), content:[blocks] | text, mode: start|steer|queue,
@@ -132,10 +135,16 @@ export const SETTING_SOURCES = ['user', 'project', 'local'];
  * stops every background subagent and workflow. Background commands and
  * Monitors outlive an interrupt either way: checked live on Agent SDK 0.3.332
  * with Claude Code 2.1.341.
+ *
+ * `promptSuggestions` (crow#1734) makes Claude Code send a `prompt_suggestion`
+ * after a turn, its guess at the operator's next message; the translator turns
+ * it into `suggestion.updated`. On unless crowd says otherwise: crowd's setting
+ * turns it off, read when the runner starts, so it applies to runners started
+ * after the change.
  */
 export function runnerQueryOptions({
   cwd, claude, resume, permissionMode, model, effort, additionalDirectories, env, spawnClaudeCodeProcess,
-  settingSources, settings, chrome,
+  settingSources, settings, chrome, promptSuggestions = true,
 }) {
   const childEnv = stripInheritedSession(env);
   const options = {
@@ -145,6 +154,7 @@ export function runnerQueryOptions({
     settingSources: settingSources || DEFAULT_SETTING_SOURCES,
     permissionMode: permissionMode || 'default',
     perTaskStopAffordance: true,
+    promptSuggestions: !!promptSuggestions,
   };
   if (settings) options.settings = settings;
   if (claude) options.pathToClaudeCodeExecutable = claude;
@@ -507,6 +517,9 @@ export function createRunner(deps) {
     if (o.import_history != null && typeof o.import_history !== 'boolean') {
       return fail('options.import_history must be true or false');
     }
+    if (o.prompt_suggestions != null && typeof o.prompt_suggestions !== 'boolean') {
+      return fail('options.prompt_suggestions must be true or false');
+    }
     // Claude in Chrome: crowd's choice when it makes one (a review is always
     // off), else what the operator's terminal `claude` does, the global
     // config's "Enabled by default".
@@ -518,6 +531,9 @@ export function createRunner(deps) {
       settingSources: o.setting_sources == null ? null : o.setting_sources,
       settings: o.settings == null ? null : o.settings,
       chrome,
+      // On unless crowd turns it off, so an older crowd that doesn't send it
+      // still gets suggestions (crow#1734).
+      promptSuggestions: o.prompt_suggestions !== false,
     });
     reportedMode = queryOptions.permissionMode;
     bridge = createBridge({

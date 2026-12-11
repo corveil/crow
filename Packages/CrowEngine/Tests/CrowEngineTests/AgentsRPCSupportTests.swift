@@ -416,6 +416,7 @@ struct AgentsRPCSupportTests {
                 "manager": .string("terminal"),
             ]),
             "continue_after_restart": .bool(true),
+            "prompt_suggestions": .bool(true),
         ]))
     }
 
@@ -488,6 +489,41 @@ struct AgentsRPCSupportTests {
         AgentsRPC.applySDKRuntime(&stored, enabled: nil, byKind: [:], continueAfterRestart: false)
         #expect(stored == SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk], continueAfterRestart: false))
         AgentsRPC.applySDKRuntime(&stored, enabled: false, byKind: [:])
+        #expect(stored.continueAfterRestart == false)
+        #expect(stored.enabled == false)
+    }
+
+    // MARK: - Prompt suggestions (#1734)
+
+    @Test func agentsJSONReportsPromptSuggestions() {
+        var config = AppConfig()
+        config.sdkRuntime.promptSuggestions = false
+        let block = AgentsRPC.agentsJSON(config, available: available).objectValue?["sdk_runtime"]?.objectValue
+        #expect(block?["prompt_suggestions"] == .bool(false))
+        #expect(block?["continue_after_restart"] == .bool(true))
+    }
+
+    @Test func decodeSDKPromptSuggestions() throws {
+        #expect(try AgentsRPC.decodeSDKPromptSuggestions([:]) == nil)
+        #expect(try AgentsRPC.decodeSDKPromptSuggestions(["sdk_prompt_suggestions": .null]) == nil)
+        #expect(try AgentsRPC.decodeSDKPromptSuggestions(["sdk_prompt_suggestions": .bool(false)]) == false)
+        #expect(try AgentsRPC.decodeSDKPromptSuggestions(["sdk_prompt_suggestions": .bool(true)]) == true)
+        for value: JSONValue in [.string("true"), .int(0), .object([:])] {
+            #expect(throws: RPCError.self, "\(value)") {
+                _ = try AgentsRPC.decodeSDKPromptSuggestions(["sdk_prompt_suggestions": value])
+            }
+        }
+    }
+
+    /// Only what was passed changes: the setting alone leaves the flag,
+    /// `byKind` and `continueAfterRestart` as they were, and nil leaves the
+    /// setting.
+    @Test func applySDKRuntimePatchesPromptSuggestions() {
+        var stored = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
+        AgentsRPC.applySDKRuntime(&stored, enabled: nil, byKind: [:], promptSuggestions: false)
+        #expect(stored == SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk], promptSuggestions: false))
+        AgentsRPC.applySDKRuntime(&stored, enabled: false, byKind: [:], continueAfterRestart: false)
+        #expect(stored.promptSuggestions == false)
         #expect(stored.continueAfterRestart == false)
         #expect(stored.enabled == false)
     }

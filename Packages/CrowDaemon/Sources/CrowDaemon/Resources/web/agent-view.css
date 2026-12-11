@@ -357,6 +357,18 @@
 }
 .agent-send:disabled { opacity: 0.5; cursor: default; }
 
+/* ---- Suggested next message (crow#1734, agent-suggestion.js) ----
+   Grayed out in the empty box, in place of its placeholder; a touch screen
+   also gets a chip above the box that puts it in. */
+#agent-input.agent-input-suggested::placeholder { color: var(--text-muted); opacity: 1; }
+.agent-suggestion-chip {
+  align-self: flex-start; margin: 6px 12px 0;
+  font: inherit; font-size: 13px; color: var(--accent);
+  background: var(--bg-elev); border: 1px solid var(--accent-line); border-radius: 16px;
+  padding: 6px 14px; min-height: 36px; cursor: pointer;
+}
+.agent-suggestion-chip[hidden] { display: none; }
+
 /* ---- The `/` menu (crow#1684, agent-slash.js) ----
    Opens upward from the composer, so a phone's keyboard never covers it;
    every row is a full-width target. */

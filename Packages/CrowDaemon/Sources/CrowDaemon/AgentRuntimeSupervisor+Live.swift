@@ -26,6 +26,11 @@ extension AgentRuntimeSupervisor.Sessions {
             coderViewAutoPermissionMode: { await MainActor.run { appState.coderViewAutoPermissionMode } },
             reviewAutoPermissionMode: { await MainActor.run { appState.reviewAutoPermissionMode } },
             managerAutoPermissionMode: { await MainActor.run { appState.managerAutoPermissionMode } },
+            promptSuggestions: {
+                // Read afresh per start, like the flag (#1734).
+                let root = ConfigStore.loadDevRoot() ?? devRoot
+                return ConfigStore.loadConfig(devRoot: root)?.sdkRuntime.promptSuggestions ?? true
+            },
             terminalAgent: { id in
                 // A work session's agent runs in its managed terminal; a
                 // Manager's in the terminal whose command is the agent

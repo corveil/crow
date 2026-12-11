@@ -275,6 +275,10 @@ public enum AgentProjection {
         case .itemDelta(let delta):
             applyDelta(delta, at: event.at, seq: seq, in: &state)
         case .turnStarted(let started):
+            // A suggestion is for the message that opens the next turn: any
+            // turn that starts makes it stale (crow#1734). One read back from
+            // the transcript is older than it, so it stays.
+            if started.imported != true { setSuggestion(nil, in: &state) }
             startTurn(started, at: event.at, seq: seq, in: &state)
         case .turnCompleted(let completed):
             completeTurn(completed, at: event.at, seq: seq, in: &state)
@@ -282,6 +286,14 @@ public enum AgentProjection {
             upsertRequest(request, seq: seq, in: &state)
         case .taskUpdated(let task):
             upsertTask(task, seq: seq, in: &state)
+        case .suggestionUpdated(let suggestion):
+            // The latest wins. One that comes while a turn is open is already
+            // stale: the operator sent something after it was made.
+            if state.status.activeTurnID == nil { setSuggestion(suggestion, in: &state) }
+        case .sessionStarted:
+            // A runner (re)starting the conversation, or a new conversation
+            // (`/clear`): what came before may not be the latest any more.
+            setSuggestion(nil, in: &state)
         case .sessionEnded:
             // Its tasks ran in the harness process that ended with it. A
             // runner that stops cleanly ends them itself first; this covers
@@ -295,7 +307,7 @@ public enum AgentProjection {
                 state.turns[turnID] = turn
                 state.changes.turnIDs.insert(turnID)
             }
-        case .sessionStarted, .notice, .unknown:
+        case .notice, .unknown:
             // Nothing to project. crowd closes a turn a dead runner left
             // open with explicit events of its own.
             break
@@ -333,7 +345,7 @@ public enum AgentProjection {
                 rows.taskIDs.insert(task.taskID)
                 // A runner's end in the same batch ends its launching call.
                 if let item = task.itemID { rows.itemIDs.insert(item) }
-            case .sessionStarted, .sessionEnded, .notice, .unknown:
+            case .sessionStarted, .sessionEnded, .notice, .suggestionUpdated, .unknown:
                 break
             }
         }
@@ -556,6 +568,14 @@ public enum AgentProjection {
     }
 
     // MARK: - Status row
+
+    /// The status row's suggestion (crow#1734). `refreshStatus` compares the
+    /// row with itself after the switch, so a change made in it says so here.
+    private static func setSuggestion(_ suggestion: AgentRuntimeSuggestion?, in state: inout AgentProjectionState) {
+        guard state.status.promptSuggestion != suggestion else { return }
+        state.status.promptSuggestion = suggestion
+        state.changes.status = true
+    }
 
     private static func refreshStatus(_ state: inout AgentProjectionState) {
         let before = state.status

@@ -186,6 +186,7 @@ extension AgentRuntimeContractTests {
             ("context_usage", try Self.encoded(context)),
             ("rate_limit", try Self.encoded(rateLimit)),
             ("notice", try Self.encoded(notice)),
+            ("suggestion", try Self.encoded(AgentRuntimeSuggestion(text: "Run the tests", turnID: turn))),
             ("capabilities", try Self.encoded(AgentRuntimeCapabilities.claude)),
             ("session_status", try Self.encoded(AgentSessionStatus(
                 sessionID: session, runStatus: .waiting, activeTurnID: turn, activityStartedAt: at,
@@ -196,7 +197,8 @@ extension AgentRuntimeContractTests {
                         taskID: "b1", kind: .shell, description: "make", startedAt: at, parentTaskID: "a1"),
                 ],
                 lastErrorClass: .usageLimit, lastError: "e", lastErrorResetAt: at,
-                latestTurnCompletedAt: at, lastVisitedAt: at
+                latestTurnCompletedAt: at, promptSuggestion: AgentRuntimeSuggestion(text: "Run the tests", turnID: turn),
+                lastVisitedAt: at
             ))),
             ("pending_request_summary", try Self.encoded(pending)),
         ]

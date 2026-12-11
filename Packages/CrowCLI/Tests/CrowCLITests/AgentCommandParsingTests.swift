@@ -202,6 +202,23 @@ import CrowCore
     #expect(setParseMessage(["--sdk-continue-after-restart", "maybe"]).contains("maybe"))
 }
 
+/// `--sdk-prompt-suggestions` (#1734) is something to set on its own, and the
+/// "nothing to set" error names it.
+@Test func agentsSetParsesPromptSuggestions() throws {
+    let off = try AgentsSet.parse(["--sdk-prompt-suggestions", "false"])
+    try off.validate()
+    #expect(off.sentParams() == ["sdk_prompt_suggestions": .bool(false)])
+    let on = try AgentsSet.parse(["--sdk-prompt-suggestions", "true"])
+    #expect(on.sentParams() == ["sdk_prompt_suggestions": .bool(true)])
+    let both = try AgentsSet.parse(["--sdk-prompt-suggestions", "false", "--sdk-continue-after-restart", "false"])
+    #expect(both.sentParams() == [
+        "sdk_prompt_suggestions": .bool(false), "sdk_continue_after_restart": .bool(false),
+    ])
+    #expect(try AgentsSet.parse(["--work", "codex"]).sentParams()["sdk_prompt_suggestions"] == nil)
+    #expect(setParseMessage(["--sdk-prompt-suggestions", "maybe"]).contains("maybe"))
+    #expect(setParseError([]).contains("--sdk-prompt-suggestions"))
+}
+
 /// An omitted runtime flag sends nothing, so the stored value is left alone.
 @Test func agentsSetLeavesTheRuntimeOutWhenNotGiven() throws {
     let cmd = try AgentsSet.parse(["--work", "codex"])

@@ -69,7 +69,9 @@ public struct AgentsList: ParsableCommand {
         role would get. Every role is `terminal` while the flag is off. \
         `continue_after_restart` says whether Crow asks an SDK session's agent to \
         continue a turn its runner's exit cut short, once it resumes the \
-        conversation (on unless you turned it off).
+        conversation (on unless you turned it off). `prompt_suggestions` says \
+        whether an SDK session suggests your next message after each reply (on \
+        unless you turned it off).
         """
     )
 
@@ -168,7 +170,10 @@ public struct AgentsSet: ParsableCommand {
         after an SDK session's runner exits mid-turn and Crow resumes the \
         conversation, Crow asks the agent to continue the cut turn (on by \
         default; at most 3 times in 5 minutes). Off, the session waits for your \
-        next message.
+        next message. --sdk-prompt-suggestions true|false decides whether an SDK \
+        session suggests your next message after each reply, shown grayed out in \
+        its message box (on by default; each suggestion is a small extra model \
+        call). It applies to runners started after the change.
 
         --clear <role> removes that role's override so the role falls back to the \
         default; repeat the flag per role. Setting and clearing the same role in \
@@ -229,6 +234,11 @@ public struct AgentsSet: ParsableCommand {
         help: "Continue an SDK session's turn after its runner exits mid-turn (true|false)")
     var sdkContinueAfterRestart: Bool?
 
+    @Option(
+        name: .customLong("sdk-prompt-suggestions"),
+        help: "Suggest your next message after each reply in an SDK session (true|false)")
+    var sdkPromptSuggestions: Bool?
+
     public init() {}
 
     /// The four role flags as (role, kind) pairs, in `SessionKind` declaration
@@ -267,13 +277,13 @@ public struct AgentsSet: ParsableCommand {
         guard defaultAgent != nil || !overrides.isEmpty || !clear.isEmpty
             || sdkRuntime != nil || workRuntime != nil || reviewRuntime != nil || jobRuntime != nil
             || managerRuntime != nil
-            || sdkContinueAfterRestart != nil
+            || sdkContinueAfterRestart != nil || sdkPromptSuggestions != nil
         else {
             throw ValidationError(
                 "Nothing to set — provide --default, one of --work/--review/--job/--manager, "
                     + "--clear <role>, --sdk-runtime, --work-runtime, --review-runtime, --job-runtime, "
-                    + "--manager-runtime or "
-                    + "--sdk-continue-after-restart.")
+                    + "--manager-runtime, --sdk-continue-after-restart or "
+                    + "--sdk-prompt-suggestions.")
         }
         // A blank kind would reach the daemon as "" and come back as "'' is not an
         // available agent", which points at the wrong thing. Deliberately NOT
@@ -316,6 +326,7 @@ public struct AgentsSet: ParsableCommand {
         if let managerRuntime { runtimeByKind[SessionKind.manager.rawValue] = .string(managerRuntime.rawValue) }
         if !runtimeByKind.isEmpty { params["sdk_runtime_by_kind"] = .object(runtimeByKind) }
         if let sdkContinueAfterRestart { params["sdk_continue_after_restart"] = .bool(sdkContinueAfterRestart) }
+        if let sdkPromptSuggestions { params["sdk_prompt_suggestions"] = .bool(sdkPromptSuggestions) }
         return params
     }
 

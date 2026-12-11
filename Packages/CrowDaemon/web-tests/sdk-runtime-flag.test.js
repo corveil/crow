@@ -11,7 +11,11 @@ const { loadClientSource, loadSettingsSource } = require('./load-client');
 //   - Settings → General renders the toggle and the coding-session runtime
 //     select in the Agent group, the select is disabled while the toggle is off,
 //     and both save through set-config;
-//   - an open Settings modal follows a CLI write, unless it has unsaved edits.
+//   - an open Settings modal follows a CLI write, unless it has unsaved edits;
+//   - #1734: uiConfig.sdkPromptSuggestions (on unless the config says false)
+//     re-renders the composer's suggestion, and the "Suggest your next
+//     message" checkbox below the selects is checked by default, saves
+//     promptSuggestions: false when unchecked, and follows a CLI write.
 
 const epilogue = `
 ;globalThis.__t = {
@@ -90,6 +94,8 @@ const toggle = (doc) => doc.querySelector('.settings-body input.st-sdk-runtime-t
 const workSelect = (doc) => doc.querySelector('.settings-body select.st-sdk-runtime-work');
 const reviewSelect = (doc) => doc.querySelector('.settings-body select.st-sdk-runtime-review');
 const managerSelect = (doc) => doc.querySelector('.settings-body select.st-sdk-runtime-manager');
+const suggestionsToggle = (doc) => doc.querySelector('.settings-body input.st-sdk-prompt-suggestions');
+const reload = (T) => T.notify({ event: 'configReloaded', key: 'config', title: '', body: '' });
 
 (async () => {
   console.log('loadUIConfig sets uiConfig.sdkRuntimeEnabled:');
@@ -277,6 +283,91 @@ const managerSelect = (doc) => doc.querySelector('.settings-body select.st-sdk-r
     check('toggle off', toggle(doc).checked === false);
     check('select on Terminal and disabled',
       workSelect(doc).value === 'terminal' && workSelect(doc).disabled === true);
+  }
+
+  console.log('\nuiConfig.sdkPromptSuggestions (#1734):');
+  {
+    const { T, window, state } = load();
+    let synced = 0;
+    // The composer's re-render (agent-suggestion.js); a spy here.
+    window.agentSuggestionSync = () => { synced++; };
+    check('null before the config loads', T.uiConfig.sdkPromptSuggestions === null);
+    state.config = {};
+    await T.loadUIConfig();
+    check('a config without sdkRuntime reads as on', T.uiConfig.sdkPromptSuggestions === true);
+    check('the composer re-renders on load', synced === 1);
+    state.config = { sdkRuntime: { enabled: true, promptSuggestions: false } };
+    await reload(T);
+    check('promptSuggestions: false reads as off after a push', T.uiConfig.sdkPromptSuggestions === false);
+    check('and the composer re-renders again', synced === 2);
+    state.config = { sdkRuntime: { promptSuggestions: 'no' } };
+    await T.loadUIConfig();
+    check('a non-boolean reads as on, its default', T.uiConfig.sdkPromptSuggestions === true);
+    check('the SDK runtime flag is not touched by it', T.uiConfig.sdkRuntimeEnabled === false);
+  }
+
+  console.log('\nSettings → General: Suggest your next message (#1734):');
+  {
+    const { T, doc, state } = load();
+    state.config = { sdkRuntime: { enabled: true, byKind: { work: 'sdk' }, continueAfterRestart: false } };
+    await T.openSettings('general');
+    const p = suggestionsToggle(doc);
+    check('the checkbox renders', !!p);
+    check('labelled, with its cost and the CLI flag in the help',
+      !!p && p.closest('.st-field').textContent.includes('Suggest your next message')
+        && p.closest('.st-field').textContent.includes('small extra model call')
+        && p.closest('.st-field').textContent.includes('crow agents set --sdk-prompt-suggestions'));
+    check('below the runtime selects',
+      !!p && managerSelect(doc).closest('.st-field').nextElementSibling === p.closest('.st-field'));
+    check('checked by default (nothing stored)', !!p && p.checked === true);
+    check('enabled while the SDK runtime is on', !!p && p.disabled === false);
+    const t = toggle(doc);
+    t.checked = false;
+    t.onchange();
+    check('disabled while the SDK runtime is off', p.disabled === true);
+    t.checked = true;
+    t.onchange();
+    p.checked = false;
+    p.onchange();
+    doc.querySelector('.settings-foot .action-primary').click();
+    await new Promise((r) => setImmediate(r));
+    const saved = state.saved[state.saved.length - 1];
+    check('unchecking saves promptSuggestions: false',
+      !!saved && saved.sdkRuntime && saved.sdkRuntime.promptSuggestions === false);
+    check('and keeps the rest of the block',
+      !!saved && saved.sdkRuntime.enabled === true && saved.sdkRuntime.byKind.work === 'sdk'
+        && saved.sdkRuntime.continueAfterRestart === false);
+  }
+  {
+    const { T, doc, state } = load();
+    state.config = { sdkRuntime: { enabled: false, promptSuggestions: false } };
+    await T.openSettings('general');
+    check('a stored false shows unchecked, and disabled while the runtime is off',
+      suggestionsToggle(doc).checked === false && suggestionsToggle(doc).disabled === true);
+    // `crow agents set --sdk-runtime true --sdk-prompt-suggestions true`, then the push.
+    state.config = { sdkRuntime: { enabled: true, promptSuggestions: true } };
+    await reload(T);
+    check('a CLI write checks and enables it on the open modal',
+      suggestionsToggle(doc).checked === true && suggestionsToggle(doc).disabled === false);
+    // `crow agents set --sdk-prompt-suggestions false`.
+    state.config = { sdkRuntime: { enabled: true, promptSuggestions: false, continueAfterRestart: false } };
+    await reload(T);
+    check('and unchecks it again', suggestionsToggle(doc).checked === false);
+    check('Save stays disabled: a CLI write is not an unsaved edit',
+      doc.querySelector('.settings-foot .action-primary').disabled === true);
+    // A later Save (of another edit) writes the synced values back.
+    workSelect(doc).value = 'sdk';
+    workSelect(doc).onchange();
+    doc.querySelector('.settings-foot .action-primary').click();
+    await new Promise((r) => setImmediate(r));
+    const saved = state.saved[state.saved.length - 1];
+    check('a later Save keeps the stored promptSuggestions and continueAfterRestart',
+      !!saved && saved.sdkRuntime.promptSuggestions === false
+        && saved.sdkRuntime.continueAfterRestart === false && saved.sdkRuntime.byKind.work === 'sdk');
+    // A block that no longer names it reads as on.
+    state.config = { sdkRuntime: { enabled: true } };
+    await reload(T);
+    check('a block without it shows checked', suggestionsToggle(doc).checked === true);
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);

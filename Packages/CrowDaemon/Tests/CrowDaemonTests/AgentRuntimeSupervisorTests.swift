@@ -448,6 +448,8 @@ struct AgentRuntimeSupervisorTests {
         var flag = true
         var coderAuto = false
         var reviewAuto = true
+        /// `AppConfig.sdkRuntime.promptSuggestions` (#1734).
+        var promptSuggestions = true
         /// What crowd adds to a session's `start` options (a review's
         /// settings sources and settings, crow#1635).
         var startOptions: [UUID: [String: JSONValue]] = [:]
@@ -499,6 +501,7 @@ struct AgentRuntimeSupervisorTests {
                 flagEnabled: { self.read { $0.flag } },
                 coderViewAutoPermissionMode: { self.read { $0.coderAuto } },
                 reviewAutoPermissionMode: { self.read { $0.reviewAuto } },
+                promptSuggestions: { self.read { $0.promptSuggestions } },
                 terminalAgent: { id in
                     self.read { $0.terminalLive.contains(id) ? .live : $0.terminalUnreadable.contains(id) ? .unknown : .none }
                 },
@@ -811,6 +814,25 @@ struct AgentRuntimeSupervisorTests {
         }
         #expect(starts.map { $0["permission_mode"]?.stringValue } == ["auto", "default"])
         #expect(f.sessions.read { $0.modes[review.id] } == "auto")
+    }
+
+    /// #1734: every `start` carries `prompt_suggestions`, read from the
+    /// setting at that start: true by default, false once it is turned off,
+    /// and a port's own option never overrides it.
+    @Test("start sends prompt_suggestions from the setting, read per start")
+    func startSendsPromptSuggestions() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let on = f.sessions.add()
+        let off = f.sessions.add()
+        f.sessions.update { $0.startOptions[off.id] = ["prompt_suggestions": .bool(true)] }
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: on.id)
+        f.sessions.update { $0.promptSuggestions = false }
+        _ = try await supervisor.start(session: off.id)
+
+        let starts = f.world.read { $0.runners }.compactMap { $0.frames("start").first?["options"]?.objectValue }
+        #expect(starts.map { $0["prompt_suggestions"] } == [.bool(true), .bool(false)])
     }
 
     /// A runner that doesn't report the review's settings sources back is an

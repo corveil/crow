@@ -257,6 +257,45 @@ test('a start with a bad chrome is refused before anything starts', async () => 
   assert.equal(bridges.length, 0);
 });
 
+// crow#1734: Claude Code suggests the operator's next message after a turn
+// unless crowd's setting turns it off. On when unsaid, so a runner started by
+// an older crowd still suggests.
+test('query options ask for prompt suggestions unless told not to', () => {
+  assert.equal(runnerQueryOptions({ cwd: '/w', env: {} }).promptSuggestions, true);
+  assert.equal(runnerQueryOptions({ cwd: '/w', env: {}, promptSuggestions: true }).promptSuggestions, true);
+  assert.equal(runnerQueryOptions({ cwd: '/w', env: {}, promptSuggestions: false }).promptSuggestions, false);
+});
+
+test("a start passes crowd's prompt_suggestions to the query, on when unsaid", async () => {
+  const startWith = async (extra) => {
+    const { runner, fake } = setup();
+    const c = await connect(runner);
+    const r = await command(runner, c, {
+      type: 'start', command_id: 'c1', options: { cwd: '/w', claude: '/c', ...extra },
+    });
+    assert.equal(r.ok, true, r.error);
+    await command(runner, c, { type: 'message', command_id: uuid(1), text: 'hi' });
+    return fake.state.options.promptSuggestions;
+  };
+  assert.equal(await startWith({}), true);
+  assert.equal(await startWith({ prompt_suggestions: null }), true);
+  assert.equal(await startWith({ prompt_suggestions: true }), true);
+  assert.equal(await startWith({ prompt_suggestions: false }), false);
+});
+
+test('a start with a bad prompt_suggestions is refused before anything starts', async () => {
+  const { runner, bridges } = setup();
+  const c = await connect(runner);
+  for (const [i, value] of ['false', 0, {}].entries()) {
+    const r = await command(runner, c, {
+      type: 'start', command_id: 'bad' + i, options: { cwd: '/w', claude: '/c', prompt_suggestions: value },
+    });
+    assert.equal(r.ok, false, JSON.stringify(value));
+    assert.match(r.error, /options\.prompt_suggestions must be true or false/);
+  }
+  assert.equal(bridges.length, 0);
+});
+
 test('a start with a bad setting_sources or settings is refused before anything starts', async () => {
   const { runner, bridges } = setup();
   const c = await connect(runner);

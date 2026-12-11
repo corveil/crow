@@ -356,6 +356,58 @@ import Testing
         #expect(state.turns["turn:claude:6b1f2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"]?.imported == nil)
     }
 
+    /// The suggested next message (crow#1734): the status row keeps the
+    /// latest, until a turn starts or a runner starts the conversation again.
+    @Test func theStatusRowKeepsTheLatestSuggestionUntilTheNextTurn() throws {
+        let first = AgentRuntimeSuggestion(
+            text: "Show me where the tmux window gets its name",
+            turnID: "turn:claude:5a6b7c8d-1734-4a6b-8c7d-000000000001")
+        #expect(try Self.replay("prompt-suggestion", first: 7).status.promptSuggestion == nil)
+        let suggested = try Self.replay("prompt-suggestion", first: 8)
+        #expect(suggested.status.promptSuggestion == first)
+        #expect(suggested.status.runStatus == .completed)
+        // The operator's message is recorded first; its turn makes it stale.
+        #expect(try Self.replay("prompt-suggestion", first: 9).status.promptSuggestion == first)
+        #expect(try Self.replay("prompt-suggestion", first: 10).status.promptSuggestion == nil)
+        // The next turn's replaces it.
+        var state = try Self.replay("prompt-suggestion")
+        let second = AgentRuntimeSuggestion(
+            text: "Add a test for a session name with spaces",
+            turnID: "turn:claude:5a6b7c8d-1734-4a6b-8c7d-000000000002")
+        #expect(state.status.promptSuggestion == second)
+
+        // Setting or clearing it is a change to the status row.
+        state.changes = AgentProjectionChanges()
+        AgentProjection.apply(Self.event(.sessionStarted(AgentRuntimeSessionStarted(
+            conversationID: "d4b2e8f1-1734-4c5a-9e0b-6a7c8d9e0f12", harness: .claude, capabilities: .claude))), to: &state)
+        #expect(state.status.promptSuggestion == nil)
+        #expect(state.changes.status)
+        state.changes = AgentProjectionChanges()
+        AgentProjection.apply(Self.event(.suggestionUpdated(second)), to: &state)
+        #expect(state.status.promptSuggestion == second)
+        #expect(state.changes.status)
+
+        // An earlier turn read back from the transcript is older than it.
+        AgentProjection.apply(Self.event(.turnStarted(AgentRuntimeTurnStarted(
+            turnID: "turn:claude:old", status: .completed, imported: true))), to: &state)
+        #expect(state.status.promptSuggestion == second)
+
+        // One that comes while a turn runs is already stale.
+        var running = AgentProjectionState(sessionID: Self.session)
+        AgentProjection.apply([
+            Self.event(.turnStarted(AgentRuntimeTurnStarted(turnID: "turn:claude:t", status: .running))),
+            Self.event(.suggestionUpdated(first)),
+        ], to: &running)
+        #expect(running.status.promptSuggestion == nil)
+
+        // The row stores it, and a row stored before it reads without one.
+        let data = try JSONEncoder().encode(state.status)
+        #expect(try JSONDecoder().decode(AgentSessionStatus.self, from: data) == state.status)
+        let old = try JSONDecoder().decode(
+            AgentSessionStatus.self, from: Data(#"{"session_id":"\#(Self.session.uuidString)","running_subagents":0}"#.utf8))
+        #expect(old.promptSuggestion == nil)
+    }
+
     @Test func unknownEventsChangeNothingButTheSequence() throws {
         let state = try Self.replay("unknown-event")
         #expect(state.highWater == 43)  // the fixture's events carry a store's sequences
