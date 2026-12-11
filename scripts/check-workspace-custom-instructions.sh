@@ -106,6 +106,7 @@ for skill in \
     crow-ci-queue \
     crow-backlog-brief \
     crow-release-review \
+    crow-control-room \
     crow-diagnose \
     crow-release-test \
     my-follow-ups \
@@ -609,6 +610,60 @@ for f in skills/crow-release-review/SKILL.md Resources/crow-release-review-SKILL
         grep -Fn '\|' "$f" | head -5 >&2
         fail=1
     fi
+done
+
+# CROW-1712: /crow-control-room ships a skill, a page template, and a helper
+# script, all byte-identical with their Resources/ twins. The skill must keep
+# one stable URL, never register itself, and stay on one machine; the page must
+# keep its data line. The three decision-page skills must register their page
+# with Crow on every publish, so the control room can list it.
+for pair in \
+    "skills/crow-control-room/SKILL.md:Resources/crow-control-room-SKILL.md.template" \
+    "skills/crow-control-room/page.html:Resources/crow-control-room-page.html.template" \
+    "skills/crow-control-room/control-room.sh:Resources/crow-control-room-control-room.sh.template"; do
+    left="${pair%%:*}"
+    right="${pair#*:}"
+    if [ ! -f "$right" ]; then
+        echo "MISSING FILE: $right" >&2
+        fail=1
+    elif [ -f "$left" ] && ! diff -q "$left" "$right" >/dev/null; then
+        echo "DRIFT: $left and $right differ — an edit must land in both halves" >&2
+        diff -u "$right" "$left" | head -40 >&2 || true
+        fail=1
+    fi
+done
+# shellcheck disable=SC2016  # backticks in the needles are literal, not command substitution
+for f in skills/crow-control-room/SKILL.md Resources/crow-control-room-SKILL.md.template; do
+    require "$f" \
+        'bash .claude/skills/crow-control-room/control-room.sh build' \
+        '**Every later publish goes to the same URL.**' \
+        '**Never register the control room itself**' \
+        '**Not a shared job.**' \
+        '`crow page list`'
+done
+# shellcheck disable=SC2016
+for f in skills/crow-control-room/page.html Resources/crow-control-room-page.html.template; do
+    require "$f" \
+        '<title>Control room</title>' \
+        '__CONTROL_ROOM_DATA__' \
+        'id="room-data"'
+done
+require settings.json 'Bash(bash .claude/skills/crow-control-room/control-room.sh *)'
+for f in skills/crow-control-room/SKILL.md Resources/crow-control-room-SKILL.md.template; do
+    if [ -f "$f" ] && grep -Fq '\|' "$f"; then
+        echo "DRIFT: $f has a table-escaped pipe (\\|) — move that command into a fenced block" >&2
+        grep -Fn '\|' "$f" | head -5 >&2
+        fail=1
+    fi
+done
+for f in skills/crow-triage/SKILL.md Resources/crow-triage-SKILL.md.template; do
+    require "$f" 'crow page register --surface crow-triage --url {page_url} --items .claude/triage/{slug}/published/items.json --decisions .claude/triage/{slug}/raw/decisions'
+done
+for f in skills/crow-backlog-brief/SKILL.md Resources/crow-backlog-brief-SKILL.md.template; do
+    require "$f" 'crow page register --surface crow-backlog-brief --url {page_url} --items .claude/backlog-brief/{slug}/published/items.json --decisions R/raw/decisions'
+done
+for f in skills/crow-release-review/SKILL.md Resources/crow-release-review-SKILL.md.template; do
+    require "$f" 'crow page register --surface crow-release-review --url {page_url}'
 done
 
 # CROW-1415: /crow-diagnose ships a skill + helper script. Both halves of each

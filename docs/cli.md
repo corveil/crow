@@ -125,6 +125,10 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow notifications set`](#crow-notifications-set) | Change notification settings |
 | [`crow open-in-vscode`](#crow-open-in-vscode) | Open the session's worktree in VS Code on the host |
 | [`crow open-terminal`](#crow-open-terminal) | Open a macOS Terminal.app window at the session's worktree (host GUI) |
+| [`crow page`](#crow-page) | Register and list the decision pages this machine published |
+| [`crow page list`](#crow-page-list) | List the registered decision pages, newest run first |
+| [`crow page register`](#crow-page-register) | Record a decision page, or update the one at the same URL |
+| [`crow page remove`](#crow-page-remove) | Forget a registered page |
 | [`crow queue`](#crow-queue) | List, remove or send an SDK session's queued messages |
 | [`crow queue list`](#crow-queue-list) | List an SDK session's queued messages, in the order they go |
 | [`crow queue remove`](#crow-queue-remove) | Take a message out of an SDK session's queue |
@@ -2155,6 +2159,72 @@ macOS only. Host-app launches are restricted to local callers; the CLI qualifies
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
+
+---
+
+## `crow page`
+
+Register and list the decision pages this machine published.
+
+```
+crow page <register|list|remove>
+```
+
+Subcommands: [`register`](#crow-page-register), [`list`](#crow-page-list), [`remove`](#crow-page-remove).
+
+---
+
+## `crow page list`
+
+List the registered decision pages, newest run first.
+
+```
+crow page list [--surface <surface>] [--session <session>]
+```
+
+Each page has surface, url, title, last_run, session (and session_name while it exists), run_id and run_at from its items.json, item_count, and waiting: the items with no decision in the last decisions read (no doc, or no status and no note), with waiting_ids. decisions_at is when that read happened; until one has, every item counts as waiting. A page with no items.json has null counts; one whose items.json can't be read says why in problem.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--surface` | `<surface>` | no | Only pages from this skill, e.g. crow-backlog-brief |
+| `--session` | `<session>` | no | Only pages this session registered |
+
+---
+
+## `crow page register`
+
+Record a decision page, or update the one at the same URL.
+
+```
+crow page register --surface <surface> --url <url> [--items <items>] [--decisions <decisions>] [--session <session>] [--title <title>]
+```
+
+Run it on every publish. The URL is the key: registering it again updates the page in place, sets last_run to now, and replaces each field whose flag you pass; a flag you leave out keeps what was stored. --items is the page's local published/items.json (docs/decision-pages.md), checked now. --decisions is where the skill reads the page's decisions back (the ArtifactData out_dir's decisions/ folder, or one JSON file); it may not exist yet. --session defaults to $CROW_SESSION_ID. Relative paths resolve against this directory. Local only: the daemon reads the paths, so it is refused over remote /rpc.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--surface` | `<surface>` | yes | The skill that publishes the page, e.g. crow-triage |
+| `--url` | `<url>` | yes | The page's claude.ai URL |
+| `--items` | `<items>` | no | The page's local published/items.json |
+| `--decisions` | `<decisions>` | no | The page's last decisions read: a directory of <id>.json docs, or one JSON file |
+| `--session` | `<session>` | no | The session that publishes it (default: $CROW_SESSION_ID) |
+| `--title` | `<title>` | no | A title, for a page with no items.json |
+
+---
+
+## `crow page remove`
+
+Forget a registered page.
+
+```
+crow page remove --url <url>
+```
+
+Removes the page from the registry only. The claude.ai page, its decisions and the skill's folder are untouched; a later publish that registers it again brings it back.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--url` | `<url>` | yes | The page's URL, as `crow page list` shows it |
 
 ---
 

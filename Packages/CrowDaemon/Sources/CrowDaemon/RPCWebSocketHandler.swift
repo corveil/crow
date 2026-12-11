@@ -448,6 +448,12 @@ enum RPCWebSocketHandler {
             // the same reason as `notifications-add-sound`. `skin-create` and the
             // other skin verbs carry values, not paths, and stay un-gated.
             return "skin-add is local-only"
+        case "page-register":
+            // Records host paths (a page's `items.json` and decisions read) that
+            // `page-list` then reads (CROW-1712), so a remote peer could point the
+            // daemon at any file. The skills that register run on this machine.
+            // `page-list` and `page-remove` carry no path and stay un-gated.
+            return "page-register is local-only"
         case "backfill-scan":
             // `output_path` makes the daemon write the scan's rows to a host path
             // (CROW-1462), so a remote peer must not pass it. Gated on presence,

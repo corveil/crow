@@ -1,6 +1,6 @@
 ---
 name: crow-cli
-description: Look up a crow CLI verb's exact flags, JSON output and gotchas before running it. Use for any crow command not listed in the Manager context — sessions and lifecycle, links and tickets, terminals, worktrees, ticket board and reviews, jobs, Scratch todos, workspaces, agents, automation, defaults, settings (telemetry, cleanup, ui, terminal, version), notifications, skins, gateways and web password, Corveil CLI and connection, session-log sync, backfill, MCP tokens, TUI recordings, autostart, maintenance, analytics.
+description: Look up a crow CLI verb's exact flags, JSON output and gotchas before running it. Use for any crow command not listed in the Manager context — sessions and lifecycle, links and tickets, terminals, worktrees, ticket board and reviews, jobs, Scratch todos, workspaces, agents, automation, defaults, settings (telemetry, cleanup, ui, terminal, version), notifications, skins, decision-page registry, gateways and web password, Corveil CLI and connection, session-log sync, backfill, MCP tokens, TUI recordings, autostart, maintenance, analytics.
 ---
 
 # crow CLI reference

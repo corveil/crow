@@ -38,6 +38,11 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/skills/crow-release-review/page.html`              | Page template that `release.sh build` fills from `items.json` |
 | `{devRoot}/.claude/skills/crow-release-review/release.sh`             | Scope, ids, item check, build, readback, Markdown report      |
 | `{devRoot}/.claude/release-review/`                                   | Per-release scope, study, items, built page, URL, read-back   |
+| `{devRoot}/.claude/pages.json`                                        | Decision-page registry: every page this machine published, written by `crow page register` ([docs](decision-pages.md#the-page-registry)) |
+| `{devRoot}/.claude/skills/crow-control-room/SKILL.md`                 | Control room skill invoked via `/crow-control-room`           |
+| `{devRoot}/.claude/skills/crow-control-room/page.html`                | Page template that `control-room.sh build` fills from `crow page list` |
+| `{devRoot}/.claude/skills/crow-control-room/control-room.sh`          | Reads the registry and builds the control room page          |
+| `{devRoot}/.claude/control-room/`                                     | The control room's built page, last `crow page list` snapshot, and URL |
 | `{devRoot}/.claude/skills/crow-diagnose/SKILL.md`                     | Diagnose skill invoked via `/crow-diagnose`                   |
 | `{devRoot}/.claude/skills/crow-diagnose/diagnose.sh`                  | Source, repos, scratch clones, duplicates, standard check, file |
 | `{devRoot}/.claude/diagnose/`                                         | Per-observation source, plan, bodies, and `filed.json`        |

@@ -434,6 +434,23 @@ crow skin default clear                          → {"default":"corveil","saved
 - **Warns, doesn't block:** text on a background below 4.5:1, or the terminal scroll thumb below 3:1. Each warning reports the measured ratio; the CLI also echoes them to stderr.
 - The default applies to browsers that haven't picked a skin in Settings → General; a per-browser choice wins. Removing the default skin clears the default.
 
+## Page Commands
+
+The decision-page registry (CROW-1712): every decision page this machine published, in `{devRoot}/.claude/pages.json`. `/crow-triage`, `/crow-backlog-brief` and `/crow-release-review` register on every publish; `/crow-control-room` publishes the list as one page.
+
+```
+crow page register --surface SKILL --url URL [--items published/items.json] [--decisions raw/decisions] [--session UUID] [--title "..."]
+                                                 → {"page":{...},"created":bool,"registry":"…/.claude/pages.json"}
+crow page list [--surface SKILL] [--session UUID] → {"pages":[{url,surface,title,last_run,session,session_name,items,decisions,
+                                                     run_id,run_at,item_count,waiting,waiting_ids,decisions_at,problem}],"registry":"…"}
+crow page remove --url URL                       → {"removed":true,"url":"…"}   registry only; the page itself is untouched
+```
+
+- **The URL is the key.** Registering it again updates in place: `last_run` = now, passed flags replace, omitted flags keep. Run it after every publish.
+- `--items` must be a `decision-page/1` `items.json` (docs/decision-pages.md); anything else is refused. `--decisions` is where the skill reads decisions back and may not exist yet. Relative paths resolve against the current directory. `--session` defaults to `$CROW_SESSION_ID`.
+- `waiting` counts items whose decision doc is missing, or has no `status` the item offers and no note, in the last read-back (`decisions_at`). It is read on every `list`, so a read-back moves it with no new register. No `--items`: null counts. An unreadable `items.json`: null counts and a `problem`.
+- `register` is local-only (it records host paths the daemon reads).
+
 ## Workspace Commands
 
 Manage `AppConfig.workspaces` — the Settings → Workspaces tab as CLI verbs. `--workspace` takes a name (case-insensitive) or a workspace UUID.

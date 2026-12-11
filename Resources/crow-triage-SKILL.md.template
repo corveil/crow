@@ -135,6 +135,14 @@ Before the **first** publish in a conversation, the Artifact tool may require a 
 
 Write the returned URL to `{devRoot}/.claude/triage/{slug}/artifact-url`, then run the Phase 2 build again so the local `published/items.json` carries `page_url`. Don't publish again for it: the served copy picks it up on the next publish.
 
+**Register the page with Crow after every publish,** the first and every republish, so `/crow-control-room` lists it with what still waits on a person. Pass the URL from `artifact-url`:
+
+```bash
+crow page register --surface crow-triage --url {page_url} --items .claude/triage/{slug}/published/items.json --decisions .claude/triage/{slug}/raw/decisions
+```
+
+The same URL updates its record in place. `--decisions` is where **Phase 5** reads the decisions back, so the page's waiting count follows each read-back without another register. If `crow page register` fails (`crowd` isn't running), say so and carry on: the page is published either way.
+
 **Verify once:** `ArtifactData` `list` with `url` = the artifact and `collection` = `decisions`. A first publish shows no documents, which is correct. Don't write probe decisions into a real triage page.
 
 ### Phase 4: Hand the page to the operator
@@ -230,6 +238,7 @@ Items change mid-conversation, for example when a workflow merges while you're b
 3. Publish the same `file_path`, with the same `root` and `files` every time. A publish without them keeps the old `items.json`, which then disagrees with the page.
    - **In this conversation:** call `Artifact` with the same `file_path`, `root` and `files`. Omit `icon` and `capabilities` (both carry forward), and the URL stays the same.
    - **In a later conversation:** first `Artifact` `read` the URL from `artifact-url`, then publish the same files with `url` set to it. Publishing without `url` creates a second, separate page.
+4. Register the page again (**Phase 3**), so its last run moves.
 
 Rules:
 

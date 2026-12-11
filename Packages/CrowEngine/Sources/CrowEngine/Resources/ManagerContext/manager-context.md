@@ -22,7 +22,7 @@ Do this **once**. After step 4 the name is no longer `Manager <N>`, so step 2 ke
 
 The `crow` CLI talks to the Crow daemon (`crowd`) over the Unix socket `~/.local/share/crow/crow.sock`; the daemon must be running. When the socket is unreachable (Cursor sandbox), `crow` retries over loopback `POST /rpc` (`http://127.0.0.1:8787/rpc`; `CROW_HTTP_URL` / `CROW_HTTP_PORT`). Every verb prints JSON. **All `crow`, `gh`, `glab`, and `git worktree` commands require `dangerouslyDisableSandbox: true`.**
 
-**For any verb or flag not listed here, use the `crow-cli` skill**, which reads `.claude/skills/crow-cli/reference.md` under the development root: flags, JSON output and gotchas for every group (sessions and lifecycle, links, terminals, worktrees, board and reviews, jobs, Scratch todos, workspaces, agents, automation, defaults, settings, notifications, skins, gateways, Corveil, session-log sync, backfill, MCP, TUI recordings, maintenance). An agent without skills reads that file directly. `crow <verb> --help` prints any verb's exact flags. Never guess a flag.
+**For any verb or flag not listed here, use the `crow-cli` skill**, which reads `.claude/skills/crow-cli/reference.md` under the development root: flags, JSON output and gotchas for every group (sessions and lifecycle, links, terminals, worktrees, board and reviews, jobs, Scratch todos, workspaces, agents, automation, defaults, settings, notifications, skins, decision pages, gateways, Corveil, session-log sync, backfill, MCP, TUI recordings, maintenance). An agent without skills reads that file directly. `crow <verb> --help` prints any verb's exact flags. Never guess a flag.
 
 The verbs most sessions need:
 
@@ -105,6 +105,7 @@ Each one documents itself; use it by name.
 - `/crow-ci-queue` serializes the label-gated `ci:full` suite across live session PRs, one per repo at a time.
 - `/crow-backlog-brief` drains the backlog in rounds of decision pages.
 - `/crow-release-review` publishes a release review page and runs each tag only on the operator's go.
+- `/crow-control-room` publishes one page listing every decision page (`crow page list`), its last run and what waits on a person.
 - `/crow-release-test owner/repo` runs a shipped release's test pass on prod: a checklist page, tiered checks (one OK per tier), a Chrome Manager, an operator survey, findings filed on their go.
 - `/crow-diagnose <observation>` turns one observation into a diagnosed ticket or epic (or a non-ticket outcome).
 - `/my-follow-ups [owner/repo]` lists your open Corveil follow-ups and files, triages or closes the ones you pick.

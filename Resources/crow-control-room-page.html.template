@@ -1,0 +1,276 @@
+<title>Control room</title>
+<!--
+  /crow-control-room page template (CROW-1712). `control-room.sh build` fills
+  the #room-data block from `crow page list`. Never edit a built page by hand:
+  build again. The page holds no decisions and needs no capabilities: it only
+  lists the decision pages this machine registered and links to each.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one column (max 960px). A summary bar, then one card per page in three groups: waiting on you, nothing waiting, not counted. */
+:root {
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --surface-2: #f9fafc;
+  --ink: #0f141c;
+  --ink-2: #464f60;
+  --muted: #737c8d;
+  --rule: #dde2ea;
+  --rule-strong: #c4cbd6;
+  --accent: #2a5bd7;
+  --accent-wash: #e8eefc;
+  --good: #0f7a0f;
+  --good-wash: #e5f4e5;
+  --warn: #9a6400;
+  --warn-wash: #fbf1dc;
+  --crit: #b8302f;
+  --crit-wash: #fbe7e6;
+  --none: #5d6575;
+  --none-wash: #eceff3;
+  --code-bg: #eef1f6;
+  --f-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1116; --surface: #161a21; --surface-2: #1a1f27; --ink: #eef1f6; --ink-2: #b8c0cd; --muted: #8b94a4;
+    --rule: #262c36; --rule-strong: #343c48; --accent: #7aa2ff; --accent-wash: #1a2440;
+    --good: #4cc14c; --good-wash: #142a16; --warn: #e2a634; --warn-wash: #2b2312;
+    --crit: #ef6b69; --crit-wash: #331718; --none: #a3abb9; --none-wash: #232831; --code-bg: #1d222b;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1116; --surface: #161a21; --surface-2: #1a1f27; --ink: #eef1f6; --ink-2: #b8c0cd; --muted: #8b94a4;
+  --rule: #262c36; --rule-strong: #343c48; --accent: #7aa2ff; --accent-wash: #1a2440;
+  --good: #4cc14c; --good-wash: #142a16; --warn: #e2a634; --warn-wash: #2b2312;
+  --crit: #ef6b69; --crit-wash: #331718; --none: #a3abb9; --none-wash: #232831; --code-bg: #1d222b;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 16px; line-height: 1.55; margin: 0; padding-inline: 16px; padding-block: 0 64px; }
+a { color: var(--accent); text-underline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+code { font-family: var(--f-mono); font-size: .86em; background: var(--code-bg); padding: .08em .35em; border-radius: 4px; overflow-wrap: anywhere; }
+h1, h2 { font-family: var(--f-display); text-wrap: balance; letter-spacing: -.01em; margin: 0; }
+h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.05; font-weight: 800; font-variation-settings: "wdth" 84; }
+h2 { font-size: 1.25rem; line-height: 1.2; font-weight: 750; font-variation-settings: "wdth" 88; }
+p { margin: 0; }
+.wrap { max-width: 960px; margin: 0 auto; display: grid; gap: 32px; }
+.eyebrow { font-family: var(--f-mono); font-size: .76rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.muted { color: var(--muted); }
+.num { font-variant-numeric: tabular-nums; }
+
+header.mast { padding-top: 40px; display: grid; gap: 12px; }
+.lede { font-size: 1.05rem; color: var(--ink-2); max-width: 66ch; }
+.figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.fig { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; display: grid; gap: 2px; min-width: 0; }
+.fig b { font-family: var(--f-display); font-size: 1.7rem; line-height: 1.1; font-variation-settings: "wdth" 90; font-variant-numeric: tabular-nums; }
+.fig span { font-size: .82rem; color: var(--ink-2); }
+.fig.hot b { color: var(--warn); }
+
+.groups { display: grid; gap: 28px; min-width: 0; }
+.group { display: grid; gap: 10px; }
+.group-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.cards { display: grid; gap: 10px; }
+.card { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 16px 18px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; align-items: start; }
+.card.hot { border-left: 4px solid var(--warn); }
+.card .title { font-family: var(--f-display); font-weight: 700; font-size: 1.12rem; line-height: 1.3; overflow-wrap: anywhere; margin: 0; }
+.card > .chip { justify-self: end; }
+.card .title a { color: var(--ink); text-decoration: none; }
+.card .title a:hover { color: var(--accent); text-decoration: underline; }
+.card .open { font-size: .85rem; white-space: nowrap; }
+.meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: .86rem; color: var(--ink-2); }
+.meta .k { font-family: var(--f-mono); font-size: .7rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-right: 6px; }
+.problem { grid-column: 1 / -1; font-size: .86rem; color: var(--crit); background: var(--crit-wash); border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere; }
+
+.chip { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; font-weight: 600; line-height: 1; padding: 5px 9px; border-radius: 999px; white-space: nowrap; }
+.chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.w-hot { color: var(--warn); background: var(--warn-wash); }
+.w-clear { color: var(--good); background: var(--good-wash); }
+.w-none { color: var(--none); background: var(--none-wash); }
+.surface { font-family: var(--f-mono); font-size: .76rem; color: var(--ink-2); background: var(--code-bg); border-radius: 4px; padding: 2px 6px; }
+
+.empty { background: var(--surface); border: 1px dashed var(--rule-strong); border-radius: 12px; padding: 20px; color: var(--ink-2); display: grid; gap: 8px; }
+footer { font-size: .82rem; color: var(--muted); display: grid; gap: 6px; max-width: 70ch; }
+
+@media (max-width: 560px) {
+  .card { grid-template-columns: minmax(0, 1fr); }
+  .card > .chip { justify-self: start; }
+}
+</style>
+
+<main class="wrap" id="app" aria-live="polite">
+  <header class="mast">
+    <p class="eyebrow" id="as-of">Crow · decision pages</p>
+    <h1>Control room</h1>
+    <p class="lede">Every decision page this machine published, its last run, and how many items wait on a person. Open a page to decide; its loop reads the decisions back on its next run.</p>
+  </header>
+  <section class="figs" id="figs" aria-label="Totals"></section>
+  <div id="groups" class="groups"></div>
+  <footer>
+    <p>Built from <code>crow page list</code>: each skill registers its page on every publish. A page's waiting count is as of its skill's last read-back of its decisions; until the first one, every item counts as waiting.</p>
+    <p>Pages without published items (no <code>items.json</code> yet) are listed under <b>Not counted</b>.</p>
+  </footer>
+</main>
+
+<script type="application/json" id="room-data">
+__CONTROL_ROOM_DATA__
+</script>
+<script>
+(function () {
+  "use strict";
+  var data;
+  try {
+    data = JSON.parse(document.getElementById("room-data").textContent);
+  } catch (e) {
+    data = { generated_at: null, pages: [] };
+  }
+  var pages = Array.isArray(data.pages) ? data.pages : [];
+
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function isURL(value) {
+    return typeof value === "string" && /^https?:\/\/\S+$/.test(value);
+  }
+  function parseTime(value) {
+    if (typeof value !== "string") return null;
+    var t = Date.parse(value);
+    return isNaN(t) ? null : new Date(t);
+  }
+  function ago(date) {
+    if (!date) return null;
+    var s = Math.round((Date.now() - date.getTime()) / 1000);
+    if (s < 0) s = 0;
+    if (s < 90) return "just now";
+    var m = Math.round(s / 60);
+    if (m < 90) return m + " min ago";
+    var h = Math.round(m / 60);
+    if (h < 36) return h + " h ago";
+    var d = Math.round(h / 24);
+    return d + (d === 1 ? " day ago" : " days ago");
+  }
+  function when(value) {
+    var date = parseTime(value);
+    if (!date) return null;
+    var node = el("time", null, ago(date));
+    node.dateTime = date.toISOString();
+    node.title = date.toLocaleString();
+    return node;
+  }
+  function meta(label, valueNode) {
+    var span = el("span");
+    span.appendChild(el("span", "k", label));
+    span.appendChild(typeof valueNode === "string" ? document.createTextNode(valueNode) : valueNode);
+    return span;
+  }
+
+  // As-of line: when this page was built.
+  var built = parseTime(data.generated_at);
+  var asOf = document.getElementById("as-of");
+  if (built) {
+    asOf.textContent = "Crow · decision pages · built ";
+    asOf.appendChild(when(data.generated_at));
+  }
+
+  var hot = pages.filter(function (p) { return typeof p.waiting === "number" && p.waiting > 0; });
+  var clear = pages.filter(function (p) { return p.waiting === 0; });
+  var none = pages.filter(function (p) { return typeof p.waiting !== "number"; });
+  var totalWaiting = hot.reduce(function (n, p) { return n + p.waiting; }, 0);
+
+  var figs = document.getElementById("figs");
+  [
+    { value: pages.length, label: pages.length === 1 ? "page" : "pages" },
+    { value: totalWaiting, label: totalWaiting === 1 ? "item waits on a person" : "items wait on a person", hot: totalWaiting > 0 },
+    { value: hot.length, label: hot.length === 1 ? "page needs you" : "pages need you", hot: hot.length > 0 },
+  ].forEach(function (f) {
+    var box = el("div", "fig" + (f.hot ? " hot" : ""));
+    box.appendChild(el("b", "num", f.value));
+    box.appendChild(el("span", null, f.label));
+    figs.appendChild(box);
+  });
+
+  function card(p) {
+    var waiting = typeof p.waiting === "number" ? p.waiting : null;
+    var node = el("article", "card" + (waiting > 0 ? " hot" : ""));
+    var head = el("div");
+    var title = el("h3", "title");
+    var name = p.title || p.run_id || p.surface || "Untitled page";
+    if (isURL(p.url)) {
+      var link = el("a", null, name);
+      link.href = p.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      title.appendChild(link);
+    } else {
+      title.textContent = name;
+    }
+    head.appendChild(title);
+    node.appendChild(head);
+
+    var chip;
+    if (waiting === null) chip = el("span", "chip w-none", "Not counted");
+    else if (waiting === 0) chip = el("span", "chip w-clear", "Nothing waiting");
+    else chip = el("span", "chip w-hot", waiting + " waiting");
+    if (waiting !== null && typeof p.item_count === "number") chip.title = waiting + " of " + p.item_count + " items wait on a person";
+    node.appendChild(chip);
+
+    var row = el("div", "meta");
+    row.appendChild(meta("Surface", el("span", "surface", p.surface || "unknown")));
+    var last = when(p.last_run);
+    if (last) row.appendChild(meta("Last run", last));
+    if (typeof p.item_count === "number") row.appendChild(meta("Items", String(p.item_count)));
+    if (p.run_id) row.appendChild(meta("Run", p.run_id));
+    if (typeof p.item_count === "number") {
+      var read = when(p.decisions_at);
+      row.appendChild(meta("Decisions read", read || "not yet"));
+    }
+    if (p.session_name) row.appendChild(meta("Session", p.session_name));
+    node.appendChild(row);
+
+    if (p.problem) node.appendChild(el("p", "problem", p.problem));
+    if (isURL(p.url)) {
+      var open = el("a", "open", "Open page ↗");
+      open.href = p.url;
+      open.target = "_blank";
+      open.rel = "noopener noreferrer";
+      row.appendChild(open);
+    }
+    return node;
+  }
+
+  var groups = document.getElementById("groups");
+  if (pages.length === 0) {
+    var empty = el("div", "empty");
+    empty.appendChild(el("h2", null, "No pages registered yet"));
+    empty.appendChild(el("p", null, "Decision pages appear here once /crow-triage, /crow-backlog-brief or /crow-release-review publishes one on this machine."));
+    groups.appendChild(empty);
+    return;
+  }
+  [
+    { title: "Waiting on you", note: "Most waiting first.", list: hot },
+    { title: "Nothing waiting", note: "Every item has a decision in the last read-back.", list: clear },
+    { title: "Not counted", note: "No published items to count, or a problem reading them.", list: none },
+  ].forEach(function (g) {
+    if (!g.list.length) return;
+    var section = el("section", "group");
+    var head = el("div", "group-head");
+    head.appendChild(el("h2", null, g.title + " (" + g.list.length + ")"));
+    head.appendChild(el("span", "muted", g.note));
+    section.appendChild(head);
+    var cards = el("div", "cards");
+    g.list.forEach(function (p) { cards.appendChild(card(p)); });
+    section.appendChild(cards);
+    groups.appendChild(section);
+  });
+})();
+</script>

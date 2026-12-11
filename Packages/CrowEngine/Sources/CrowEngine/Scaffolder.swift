@@ -87,6 +87,9 @@ public struct Scaffolder {
         let releaseReviewSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-release-review")
         try fm.createDirectory(atPath: releaseReviewSkillsDir, withIntermediateDirectories: true)
 
+        let controlRoomSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-control-room")
+        try fm.createDirectory(atPath: controlRoomSkillsDir, withIntermediateDirectories: true)
+
         let diagnoseSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-diagnose")
         try fm.createDirectory(atPath: diagnoseSkillsDir, withIntermediateDirectories: true)
 
@@ -234,6 +237,18 @@ public struct Scaffolder {
         let releaseReviewScriptPath = (releaseReviewSkillsDir as NSString).appendingPathComponent("release.sh")
         try Self.bundledReleaseReviewScript().write(toFile: releaseReviewScriptPath, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: releaseReviewScriptPath)
+
+        // Always overwrite the control-room skill, its page template, and its
+        // helper script (CROW-1712). The script reads `crow page list` (the
+        // decision-page registry) and builds the one page that lists them.
+        let controlRoomSkillPath = (controlRoomSkillsDir as NSString).appendingPathComponent("SKILL.md")
+        try CrowAttribution.expandSkillBody(Self.bundledControlRoomSkill(), agentKind: managerAgentKind)
+            .write(toFile: controlRoomSkillPath, atomically: true, encoding: .utf8)
+        let controlRoomPagePath = (controlRoomSkillsDir as NSString).appendingPathComponent("page.html")
+        try Self.bundledControlRoomPage().write(toFile: controlRoomPagePath, atomically: true, encoding: .utf8)
+        let controlRoomScriptPath = (controlRoomSkillsDir as NSString).appendingPathComponent("control-room.sh")
+        try Self.bundledControlRoomScript().write(toFile: controlRoomScriptPath, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: controlRoomScriptPath)
 
         // Always overwrite the diagnose skill and its helper script
         // (CROW-1415). The script resolves the observation, lists and clones
@@ -987,6 +1002,67 @@ public struct Scaffolder {
         """
     }
 
+    /// The crow-control-room SKILL.md template bundled with the app (CROW-1712).
+    static func bundledControlRoomSkill() -> String {
+        if let content = loadFromRepo("skills/crow-control-room/SKILL.md") {
+            return content
+        }
+        if let url = Bundle.main.url(forResource: "crow-control-room-SKILL.md", withExtension: "template"),
+           let content = try? String(contentsOf: url) {
+            return content
+        }
+        return """
+        ---
+        name: crow-control-room
+        description: Publish one page that lists every registered decision page, its last run and what waits on a person.
+        ---
+
+        # Crow Control Room
+
+        ## Activation
+        This skill activates when user invokes `/crow-control-room` command.
+
+        ## Important
+        The full skill was not bundled with this build. It needs `control-room.sh`
+        and `page.html` beside this file, and the Artifact tool. Meanwhile,
+        `crow page list` prints the same list.
+        """
+    }
+
+    /// The crow-control-room page template bundled with the app (CROW-1712).
+    static func bundledControlRoomPage() -> String {
+        if let content = loadFromRepo("skills/crow-control-room/page.html") {
+            return content
+        }
+        if let url = Bundle.main.url(forResource: "crow-control-room-page.html", withExtension: "template"),
+           let content = try? String(contentsOf: url) {
+            return content
+        }
+        return """
+        <title>Control room</title>
+        <p>crow-control-room page template not bundled.</p>
+        <script type="application/json" id="room-data">
+        __CONTROL_ROOM_DATA__
+        </script>
+        """
+    }
+
+    /// The crow-control-room control-room.sh helper bundled with the app (CROW-1712).
+    static func bundledControlRoomScript() -> String {
+        if let content = loadFromRepo("skills/crow-control-room/control-room.sh") {
+            return content
+        }
+        if let url = Bundle.main.url(forResource: "crow-control-room-control-room.sh", withExtension: "template"),
+           let content = try? String(contentsOf: url) {
+            return content
+        }
+        return """
+        #!/bin/bash
+        echo '{"status":"error","message":"control-room.sh not bundled"}'
+        exit 2
+        """
+    }
+
     /// The crow-ci-queue SKILL.md template bundled with the app (CROW-1365).
     static func bundledCIQueueSkill() -> String {
         if let content = loadFromRepo("skills/crow-ci-queue/SKILL.md") {
@@ -1339,6 +1415,8 @@ public struct Scaffolder {
               "Bash(.claude/skills/crow-backlog-brief/brief.sh *)",
               "Bash(bash .claude/skills/crow-release-review/release.sh *)",
               "Bash(.claude/skills/crow-release-review/release.sh *)",
+              "Bash(bash .claude/skills/crow-control-room/control-room.sh *)",
+              "Bash(.claude/skills/crow-control-room/control-room.sh *)",
               "Bash(bash .claude/skills/crow-diagnose/diagnose.sh *)",
               "Bash(.claude/skills/crow-diagnose/diagnose.sh *)",
               "Bash(bash .claude/skills/crow-release-test/release-test.sh *)",

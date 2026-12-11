@@ -125,6 +125,7 @@ func makeCommandRouter(
     ) { existing, _ in existing }
     handlers.merge(makeWorkspaceHandlers(appState: appState, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeSkinHandlers(sources: skinSources, devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makePageHandlers(appState: appState, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeMCPTokenHandlers(devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(
         makeMCPConnectHandlers(
