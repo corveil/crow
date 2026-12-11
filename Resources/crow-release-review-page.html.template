@@ -165,6 +165,7 @@ textarea { font: inherit; font-size: 0.93rem; width: 100%; min-height: 76px; res
 textarea:disabled { border-style: dashed; }
 .save { font-size: 0.78rem; color: var(--muted); min-height: 1.2em; }
 .notes { display: grid; gap: 6px; }
+.corveil { margin: 0; font-size: 12px; color: var(--muted); }
 
 ol.runbook { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; counter-reset: rb; }
 ol.runbook li { counter-increment: rb; display: grid; grid-template-columns: 2.2em auto minmax(0, 1fr); gap: 10px; align-items: start; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 11px 12px; min-width: 0; }
@@ -279,6 +280,10 @@ __RELEASE_DATA__
   };
   const decisionOf = (id) => { const v = view("decisions", id).value; return DECISION_LABEL[v] ? v : ""; };
   const noteOf = (id) => str(view("notes", id).text);
+  // `corveil` is what Claude's record step put in Corveil (/crow-record-decisions).
+  const corveilLine = (c) => !c || typeof c !== "object" ? ""
+    : str(c.skipped) ? "Not recorded in Corveil: " + str(c.skipped)
+    : str(c.id) ? "Recorded in Corveil" : "";
   const doneOf = (id) => view("runbook", id).done === true;
   function setStatus(t) { const el = $("#db-status"); if (el) el.textContent = t; }
 
@@ -538,6 +543,8 @@ __RELEASE_DATA__
         onclick: (e) => { e.preventDefault(); save("decisions", i.id, { value: dec === val ? "" : val }); render(); } }, DECISION_LABEL[val]));
     }
     b.append(decide);
+    const cv = corveilLine(view("decisions", i.id).corveil);
+    if (cv) b.append(h("p", { class: "corveil", text: cv }));
 
     const saveEl = h("span", { class: "save", role: "status" });
     const ta = h("textarea", { id: "note-" + i.id, maxlength: String(NOTE_MAX), disabled: !can,

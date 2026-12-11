@@ -161,7 +161,7 @@ Working on the desktop shell or the web UI? See [docs/development.md](docs/devel
 - [**Automation**](docs/automation.md) — Auto-create, auto-respond, auto-complete, and the Settings → Automation tab
 - [**Ticket standard**](docs/ticket-standard.md) — What a diagnosed ticket contains, and the outcomes that aren't tickets
 - [**My follow-ups**](docs/my-follow-ups.md) — `/my-follow-ups`: file, triage or check off your Corveil follow-ups from a Manager, or decide them on a daily page
-- [**Decision pages**](docs/decision-pages.md) — The contract `/crow-triage`, `/crow-backlog-brief` and `/my-follow-ups page` pages share: items published as data, decisions, and Claude's actions; the page registry (`crow page`) and the `/crow-control-room` page that lists them
+- [**Decision pages**](docs/decision-pages.md) — The contract `/crow-triage`, `/crow-backlog-brief` and `/my-follow-ups page` pages share: items published as data, decisions, Claude's actions, and how each acted decision is recorded in Corveil; the page registry (`crow page`) and the `/crow-control-room` page that lists them
 - [**Web UI skins**](docs/web-skins.md) — The built-in color skins and how to make your own
 - [**Web Chat view**](docs/web-chat-view.md) — Read and drive an agent session as chat messages instead of a terminal
 - [**Agent runtime (SDK)**](docs/agent-runtime.md) — Run Claude Code work sessions on the Agent SDK instead of a tmux terminal (experimental, opt-in)

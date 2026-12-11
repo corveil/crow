@@ -140,6 +140,7 @@ header.mast { padding-top: 40px; display: grid; gap: 12px; }
 .decide .seg button:disabled { cursor: default; opacity: .6; }
 .who { font-size: .75rem; color: var(--muted); min-height: 1em; }
 .ticket-link { font-size: .85rem; font-weight: 600; }
+.cv { font-size: .75rem; color: var(--muted); }
 .more { font: inherit; font-size: .82rem; color: var(--accent); background: none; border: 0; padding: 0; margin-top: 6px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .detail { padding: 4px 16px 14px 86px; display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
 .detail section { display: grid; gap: 4px; min-width: 0; align-content: start; }
@@ -330,7 +331,7 @@ __TRIAGE_DATA__
     h += "<div class='rec'><span class='lbl'>Recommendation · effort</span>" + (str(it.rec) ? "<b class='rec-k'>" + md(it.rec) + "</b>" : "") + md(it.rec_why) + (str(it.effort) ? " <span class='muted'>· " + md(it.effort) + "</span>" : "") + "</div>";
     h += "<div class='decide'><span class='lbl'>Decision</span><div class='seg' role='group' aria-label='Decision for item " + id + "'>";
     ["go", "later", "drop"].forEach(function (k) { h += "<button type='button' data-v='" + k + "' aria-pressed='false' disabled>" + DECISION_LABEL[k] + "</button>"; });
-    h += "</div><div class='who'></div><a class='ticket-link' target='_blank' rel='noopener' hidden>Filed ticket ↗</a></div>";
+    h += "</div><div class='who'></div><a class='ticket-link' target='_blank' rel='noopener' hidden>Filed ticket ↗</a><div class='cv' hidden></div></div>";
     h += "</div>";
     if (hasDetail) {
       h += "<div class='detail' id='d-" + id + "' hidden>";
@@ -365,6 +366,7 @@ __TRIAGE_DATA__
       btns: Array.prototype.slice.call(row.querySelectorAll(".decide button[data-v]")),
       who: row.querySelector(".who"),
       link: row.querySelector(".ticket-link"),
+      cv: row.querySelector(".cv"),
       ta: $("note-" + it.id),
       more: row.querySelector(".more"),
       detail: $("d-" + it.id)
@@ -415,9 +417,18 @@ __TRIAGE_DATA__
     r.who.textContent = whoLine(d);
     var t = safeUrl(d.ticket);
     if (t) { r.link.href = t; r.link.hidden = false; } else { r.link.hidden = true; r.link.removeAttribute("href"); }
+    var cv = corveilLine(d.corveil);
+    r.cv.textContent = cv; r.cv.hidden = !cv;
     r.ta.readOnly = !can;
     var typing = document.activeElement === r.ta || (pending[it.id] && "note" in pending[it.id]);
     if (!typing) { var n = str(d.note); if (r.ta.value !== n) r.ta.value = n; }
+  }
+
+  // `corveil` is what Claude's record step put in Corveil (/crow-record-decisions).
+  function corveilLine(c) {
+    if (!c || typeof c !== "object") return "";
+    if (str(c.skipped)) return "Not recorded in Corveil: " + str(c.skipped);
+    return str(c.id) ? "Recorded in Corveil" : "";
   }
 
   function paintSummary() {

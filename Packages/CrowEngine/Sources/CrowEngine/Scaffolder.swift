@@ -96,6 +96,9 @@ public struct Scaffolder {
         let releaseTestSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-release-test")
         try fm.createDirectory(atPath: releaseTestSkillsDir, withIntermediateDirectories: true)
 
+        let recordDecisionsSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-record-decisions")
+        try fm.createDirectory(atPath: recordDecisionsSkillsDir, withIntermediateDirectories: true)
+
         let myFollowUpsSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/my-follow-ups")
         try fm.createDirectory(atPath: myFollowUpsSkillsDir, withIntermediateDirectories: true)
 
@@ -270,6 +273,21 @@ public struct Scaffolder {
             try fm.createDirectory(
                 atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
             var content = Self.bundledReleaseTestFile(file.path)
+            if file.path == "SKILL.md" {
+                content = CrowAttribution.expandSkillBody(content, agentKind: managerAgentKind)
+            }
+            try content.write(toFile: path, atomically: true, encoding: .utf8)
+            if file.executable {
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+            }
+        }
+
+        // Always overwrite the record-decisions skill and its helper (#1713).
+        // The decision-page skills (brief, triage, release review) run it after
+        // they act, to record each decision in Corveil.
+        for file in Self.recordDecisionsSkillFiles {
+            let path = (recordDecisionsSkillsDir as NSString).appendingPathComponent(file.path)
+            var content = Self.bundledRecordDecisionsFile(file.path)
             if file.path == "SKILL.md" {
                 content = CrowAttribution.expandSkillBody(content, agentKind: managerAgentKind)
             }
@@ -1299,6 +1317,46 @@ public struct Scaffolder {
         ("profiles/corveil-corveil/workers.py", false),
     ]
 
+    /// The files `crow-record-decisions` installs under
+    /// `skills/crow-record-decisions/` (#1713). Each has a byte-identical
+    /// `Resources/crow-record-decisions-<file>.template` twin (`make parity`
+    /// checks the pairs). The test script, `record_test.sh`, is not installed.
+    static let recordDecisionsSkillFiles: [(path: String, executable: Bool)] = [
+        ("SKILL.md", false),
+        ("record.sh", true),
+    ]
+
+    /// One `crow-record-decisions` file (#1713): the repo copy in dev builds,
+    /// else the bundled template, else a stub that says it wasn't bundled.
+    static func bundledRecordDecisionsFile(_ path: String) -> String {
+        if let content = loadFromRepo("skills/crow-record-decisions/\(path)") {
+            return content
+        }
+        if let url = Bundle.main.url(forResource: "crow-record-decisions-\(path)", withExtension: "template"),
+           let content = try? String(contentsOf: url) {
+            return content
+        }
+        if path == "SKILL.md" {
+            return """
+            ---
+            name: crow-record-decisions
+            description: Record a decision page's decisions in Corveil after Claude acts on them.
+            ---
+
+            # Crow Record Decisions
+
+            ## Important
+            The full skill was not bundled with this build. It needs `record.sh`
+            beside this file. Skip recording: it never holds an action.
+            """
+        }
+        return """
+        #!/bin/bash
+        echo '{"status":"error","message":"\(path) not bundled"}'
+        exit 2
+        """
+    }
+
     /// One `/crow-release-test` file (CROW-1724): the repo copy in dev builds,
     /// else the bundled template, else a stub that says it wasn't bundled.
     static func bundledReleaseTestFile(_ path: String) -> String {
@@ -1464,6 +1522,8 @@ public struct Scaffolder {
               "Bash(.claude/skills/crow-release-test/release-test.sh *)",
               "Bash(bash .claude/skills/my-follow-ups/intake.sh *)",
               "Bash(.claude/skills/my-follow-ups/intake.sh *)",
+              "Bash(bash .claude/skills/crow-record-decisions/record.sh *)",
+              "Bash(.claude/skills/crow-record-decisions/record.sh *)",
               "Bash(gh issue view:*)",
               "Bash(gh issue create:*)",
               "Bash(gh issue edit:*)",

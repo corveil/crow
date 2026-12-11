@@ -48,6 +48,7 @@ This skill activates when:
 | `{devRoot}/.claude/triage/{slug}/published/items.json` | The page's items as data, written by `build`. You publish it next to the page, served as `items.json` (**Phase 3**). Never edit it by hand. |
 | `{devRoot}/.claude/triage/{slug}/artifact-url` | The published URL, one line. Republishing from a later conversation needs it. |
 | `{devRoot}/.claude/triage/{slug}/raw/decisions/` | `ArtifactData list` output, one `<item-id>.json` per decision. |
+| `{devRoot}/.claude/triage/{slug}/record/` | The Corveil record step's fresh read of the decisions (**Phase 7**). |
 
 `{slug}` is a short kebab-case name for the triage, such as `corveil-ci-2026-10-12`. Re-running on the same slug **republishes the same page**.
 
@@ -65,6 +66,7 @@ The read-back relies on this. The page and this skill both keep to it. It is the
   - `by` — the **user id** of the last viewer to change the row, never a name. The page resolves names with `user.profiles` at render time.
   - `at` — ISO 8601 time of that change.
   - `ticket` — the filed ticket's URL. **Only the Manager writes it** (Phase 7). Once it is set, the row shows **Filed ticket ↗**. Only `http(s)` URLs are linked.
+  - `corveil` — what the Corveil record step (`/crow-record-decisions`) recorded, or why it didn't. **Only the Manager writes it** (Phase 7). The row shows **Recorded in Corveil** or **Not recorded in Corveil**.
 - **Item content lives in the page source and in `published/items.json`; decisions live only in the db.** Never put a decision in either file, and never seed the collection on publish.
 - **The items are published as data.** `build` writes `published/items.json`: an envelope `{contract, surface, title, run_id, run_at, page_url, items}`, one item per row in page order, each `{id, title, summary, recommend, risk, choices, evidence, url, group}`. `choices` are the three buttons (`go` Kick off, `later` Later, `drop` Drop), `run_id` is the slug, and `page_url` comes from `artifact-url`. Readers that aren't the page, such as Crow and other agents, read it instead of the page's HTML.
 - The page writes a new doc with `set` and an existing one with `update` (a merge), so a viewer's edit never erases the `ticket` you wrote. Notes save after a pause in typing (debounced), with **one write in flight per doc**.
@@ -209,6 +211,8 @@ After each ticket exists, write its URL to the item's doc, so the page shows **F
 - Several items: one `ArtifactData` `batch` of `update` entries, each pinned with its own `if_version`.
 
 Write **only** `ticket`; `update` merges, so the viewer's `status`, `note`, `by` and `at` stay as they are. If a pinned write fails because the doc changed (someone edited it meanwhile), `get` that doc, check that it is still Kick off, and write again with the new version.
+
+**Then record the decisions in Corveil.** Follow `/crow-record-decisions` (`.claude/skills/crow-record-decisions/SKILL.md`) with `K` = `.claude/triage/{slug}/record` and `--items .claude/triage/{slug}/published/items.json`. It writes one Corveil `Decision` per acted item: **Later** and **Drop** at once, **Kick off** once its ticket is written back, linked to that ticket. A decision already recorded isn't written again, so run it after every filing and every later read back. Without a Corveil MCP server it marks each item **Not recorded in Corveil** instead. It never holds a filing.
 
 ### Phase 8: Hand off to `/crow-cascade-epic`
 

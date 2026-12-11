@@ -105,6 +105,7 @@ Each one documents itself; use it by name.
 - `/crow-ci-queue` serializes the label-gated `ci:full` suite across live session PRs, one per repo at a time.
 - `/crow-backlog-brief` drains the backlog in rounds of decision pages.
 - `/crow-release-review` publishes a release review page and runs each tag only on the operator's go.
+- `crow-record-decisions` records a decision page's acted decisions in Corveil; those three skills run it after they act.
 - `/crow-control-room` publishes one page listing every decision page (`crow page list`), its last run and what waits on a person.
 - `/crow-release-test owner/repo` runs a shipped release's test pass on prod: a checklist page, tiered checks (one OK per tier), a Chrome Manager, an operator survey, findings filed on their go.
 - `/crow-diagnose <observation>` turns one observation into a diagnosed ticket or epic (or a non-ticket outcome).

@@ -141,6 +141,7 @@ Crow scaffolds the following under the dev root (see `Packages/CrowEngine/Source
         ├── crow-control-room/        # /crow-control-room skill + page.html + control-room.sh
         ├── crow-diagnose/            # /crow-diagnose skill + diagnose.sh
         ├── crow-release-test/        # /crow-release-test skill + release-test.sh + page.html + briefs + profiles/
+        ├── crow-record-decisions/    # records decision-page decisions in Corveil + record.sh
         ├── my-follow-ups/            # /my-follow-ups skill (Corveil follow-ups)
         └── crow-cli/                 # crow-cli skill: the per-verb CLI reference, read on demand
 ```
