@@ -90,6 +90,9 @@ public struct Scaffolder {
         let diagnoseSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-diagnose")
         try fm.createDirectory(atPath: diagnoseSkillsDir, withIntermediateDirectories: true)
 
+        let releaseTestSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-release-test")
+        try fm.createDirectory(atPath: releaseTestSkillsDir, withIntermediateDirectories: true)
+
         let myFollowUpsSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/my-follow-ups")
         try fm.createDirectory(atPath: myFollowUpsSkillsDir, withIntermediateDirectories: true)
 
@@ -242,6 +245,24 @@ public struct Scaffolder {
         let diagnoseScriptPath = (diagnoseSkillsDir as NSString).appendingPathComponent("diagnose.sh")
         try Self.bundledDiagnoseScript().write(toFile: diagnoseScriptPath, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: diagnoseScriptPath)
+
+        // Always overwrite the release-test skill and every file it ships
+        // (CROW-1724): the helper script, the page template, the three briefs,
+        // the generic gotchas and scripts, and the bundled product profiles.
+        // Only SKILL.md carries agent placeholders.
+        for file in Self.releaseTestSkillFiles {
+            let path = (releaseTestSkillsDir as NSString).appendingPathComponent(file.path)
+            try fm.createDirectory(
+                atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            var content = Self.bundledReleaseTestFile(file.path)
+            if file.path == "SKILL.md" {
+                content = CrowAttribution.expandSkillBody(content, agentKind: managerAgentKind)
+            }
+            try content.write(toFile: path, atomically: true, encoding: .utf8)
+            if file.executable {
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+            }
+        }
 
         // Always overwrite the my-follow-ups skill (CROW-1429). It lists the
         // operator's open Corveil FollowUps, files or triages (through
@@ -1171,6 +1192,85 @@ public struct Scaffolder {
         """
     }
 
+    /// The files `/crow-release-test` installs under `skills/crow-release-test/`
+    /// (CROW-1724), relative to that directory. Each has a byte-identical
+    /// `Resources/crow-release-test-<path, with / as ->.template` twin that
+    /// release builds scaffold from (`make parity` checks the pairs). The test
+    /// script, `release_test_test.sh`, is not installed.
+    static let releaseTestSkillFiles: [(path: String, executable: Bool)] = [
+        ("SKILL.md", false),
+        ("release-test.sh", true),
+        ("page.html", false),
+        ("case-brief.md", false),
+        ("chrome-brief.md", false),
+        ("ticket-brief.md", false),
+        ("release.example.json", false),
+        ("references/gotchas.md", false),
+        ("scripts/public_checks.py", false),
+        ("scripts/pw_harness.cjs", false),
+        ("scripts/bin/mktemp", true),
+        ("profiles/corveil-corveil.md", false),
+        ("profiles/corveil-corveil/api.py", false),
+        ("profiles/corveil-corveil/testobjs.py", false),
+        ("profiles/corveil-corveil/mcp_client.py", false),
+        ("profiles/corveil-corveil/workers.py", false),
+    ]
+
+    /// One `/crow-release-test` file (CROW-1724): the repo copy in dev builds,
+    /// else the bundled template, else a stub that says it wasn't bundled.
+    static func bundledReleaseTestFile(_ path: String) -> String {
+        if let content = loadFromRepo("skills/crow-release-test/\(path)") {
+            return content
+        }
+        let resource = "crow-release-test-" + path.replacingOccurrences(of: "/", with: "-")
+        if let url = Bundle.main.url(forResource: resource, withExtension: "template"),
+           let content = try? String(contentsOf: url) {
+            return content
+        }
+        switch path {
+        case "SKILL.md":
+            return """
+            ---
+            name: crow-release-test
+            description: Run a shipped release's manual test pass on production, automate what an agent can, and survey the operator for the rest.
+            ---
+
+            # Crow Release Test
+
+            ## Activation
+            This skill activates when user invokes `/crow-release-test owner/repo` command.
+
+            ## Important
+            The full skill was not bundled with this build. It needs
+            `release-test.sh`, `page.html` and the briefs beside this file, and
+            the Artifact and ArtifactData tools. Never file a finding without the
+            operator's go, and never label one `crow:auto`.
+            """
+        case "page.html":
+            return """
+            <title>__RELEASE_TEST_TITLE__</title>
+            <p>crow-release-test page template not bundled.</p>
+            <script type="application/json" id="data">
+            __RELEASE_TEST_DATA__
+            </script>
+            """
+        case "scripts/bin/mktemp":
+            return "#!/bin/bash\nexec /usr/bin/mktemp \"$@\"\n"
+        default:
+            if path.hasSuffix(".sh") {
+                return """
+                #!/bin/bash
+                echo '{"status":"error","message":"\(path) not bundled"}'
+                exit 2
+                """
+            }
+            if path.hasSuffix(".py") { return "raise SystemExit('\(path) was not bundled with this build')\n" }
+            if path.hasSuffix(".cjs") { return "throw new Error('\(path) was not bundled with this build');\n" }
+            if path.hasSuffix(".json") { return "{}\n" }
+            return "\(path) was not bundled with this build.\n"
+        }
+    }
+
     /// The my-follow-ups SKILL.md template bundled with the app (CROW-1429).
     static func bundledMyFollowUpsSkill() -> String {
         if let content = loadFromRepo("skills/my-follow-ups/SKILL.md") {
@@ -1241,6 +1341,8 @@ public struct Scaffolder {
               "Bash(.claude/skills/crow-release-review/release.sh *)",
               "Bash(bash .claude/skills/crow-diagnose/diagnose.sh *)",
               "Bash(.claude/skills/crow-diagnose/diagnose.sh *)",
+              "Bash(bash .claude/skills/crow-release-test/release-test.sh *)",
+              "Bash(.claude/skills/crow-release-test/release-test.sh *)",
               "Bash(gh issue view:*)",
               "Bash(gh issue create:*)",
               "Bash(gh issue edit:*)",

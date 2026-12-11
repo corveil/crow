@@ -41,6 +41,12 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/skills/crow-diagnose/SKILL.md`                     | Diagnose skill invoked via `/crow-diagnose`                   |
 | `{devRoot}/.claude/skills/crow-diagnose/diagnose.sh`                  | Source, repos, scratch clones, duplicates, standard check, file |
 | `{devRoot}/.claude/diagnose/`                                         | Per-observation source, plan, bodies, and `filed.json`        |
+| `{devRoot}/.claude/skills/crow-release-test/SKILL.md`                 | Release test pass skill invoked via `/crow-release-test`      |
+| `{devRoot}/.claude/skills/crow-release-test/release-test.sh`          | Scope, case check, page build, results tally                  |
+| `{devRoot}/.claude/skills/crow-release-test/page.html`                | Page template that `release-test.sh build` fills from the cases |
+| `{devRoot}/.claude/skills/crow-release-test/*-brief.md`               | Briefs for the case writers, the Chrome Manager and the ticket drafters |
+| `{devRoot}/.claude/skills/crow-release-test/profiles/`                | Bundled product profiles (`corveil-corveil.md` and its scripts) |
+| `{devRoot}/.claude/release-test/`                                     | Per-release run folder: scope, PRs, cases, page, db dumps, test-object state, findings |
 | `{devRoot}/.claude/skills/my-follow-ups/SKILL.md`                     | Corveil follow-ups skill invoked via `/my-follow-ups` ([docs](my-follow-ups.md)) |
 | `{devRoot}/.claude/skills/crow-cli/SKILL.md`                          | `crow-cli` skill: tells agents how to look up a verb          |
 | `{devRoot}/.claude/skills/crow-cli/reference.md`                      | The per-verb `crow` reference, read on demand (CROW-1443)     |

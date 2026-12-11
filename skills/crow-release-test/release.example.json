@@ -1,0 +1,55 @@
+{
+  "product": "Acme",
+  "repo": "acme/api",
+  "clone": "/path/to/devroot/acme/api",
+  "tag": "v2.4.0",
+  "prev_tag": "v2.3.0",
+  "published": "YYYY-MM-DD",
+  "title": "Acme v2.4.0 test plan",
+  "profile": "profiles/acme-api.md",
+  "app_url": "https://app.example.com",
+  "site_url": "https://www.example.com",
+  "chrome_workspace": "",
+  "plan_url": "",
+  "access": {
+    "member_account": "",
+    "test_org": "",
+    "ops": "",
+    "notes": "Survey answers from Phase 0, verbatim."
+  },
+  "env": {
+    "missing": [],
+    "notes": "What Phase 0 found absent: staging DNS, an old CLI, no Chrome tools here."
+  },
+  "section_order": [
+    "Release & CI",
+    "Accounts & sign-in",
+    "API",
+    "Docs"
+  ],
+  "area_aliases": {
+    "release": "Release & CI",
+    "ci": "Release & CI",
+    "sign-in": "Accounts & sign-in",
+    "auth": "Accounts & sign-in",
+    "doc": "Docs"
+  },
+  "customer": {
+    "name": "",
+    "label": "",
+    "prs": [],
+    "section_order": [],
+    "blurb": ""
+  },
+  "smoke": [
+    {"id": "smoke-version", "title": "Production runs the release",
+     "steps": ["Open the version endpoint named in the profile."],
+     "expected": ["The version is the tag and the commit matches the tag's commit."]},
+    {"id": "smoke-signin", "title": "Sign in and the main pages load",
+     "steps": ["Sign in as an admin.", "Open the main pages."],
+     "expected": ["Each page loads with data and no error."]},
+    {"id": "smoke-public", "title": "Public site and docs load",
+     "steps": ["Open the public site and the docs."],
+     "expected": ["Pages render with no console errors or broken images."]}
+  ]
+}

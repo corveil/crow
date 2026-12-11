@@ -1,0 +1,395 @@
+#!/usr/bin/env bash
+# Unit tests for release-test.sh (CROW-1724): case validation and checks
+# routing, the page build (coverage, sections, the customer split, escaping,
+# the data round-trip), the tally of a results dump (operator-set statuses,
+# bad docs, every dump shape), and scope against a real git repo with a fake gh.
+#
+# Nothing touches claude.ai or GitHub. When node is on PATH the built page's
+# data block is parsed back and its inline script syntax-checked.
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RT_SH="$SCRIPT_DIR/release-test.sh"
+
+pass=0; fail=0
+check() { # check <description> <expected> <actual>
+  if [[ "$2" == "$3" ]]; then
+    pass=$((pass+1)); echo "  ok: $1"
+  else
+    fail=$((fail+1)); echo "  FAIL: $1"; echo "    expected: [$2]"; echo "    actual:   [$3]"
+  fi
+}
+contains() { # contains <description> <haystack> <needle>
+  if [[ "$2" == *"$3"* ]]; then
+    pass=$((pass+1)); echo "  ok: $1"
+  else
+    fail=$((fail+1)); echo "  FAIL: $1"; echo "    [$2] does not contain [$3]"
+  fi
+}
+lacks() { # lacks <description> <haystack> <needle>
+  if [[ "$2" != *"$3"* ]]; then
+    pass=$((pass+1)); echo "  ok: $1"
+  else
+    fail=$((fail+1)); echo "  FAIL: $1"; echo "    [$2] should not contain [$3]"
+  fi
+}
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/crow-1724-release-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+rt() { bash "$RT_SH" "$@"; }
+
+# A synthetic release: acme/api v2.4.0, PRs 51-55, with a customer label
+# "globex" on 54 and 55 and two customer sections.
+RUN="$TMP/run"
+mkdir -p "$RUN/cases" "$RUN/prs"
+printf '51\n52 53\n54\n55\n' > "$RUN/prs/list.txt"
+cat > "$RUN/release.json" <<'JSON'
+{
+  "product": "Acme <API>",
+  "repo": "acme/api", "tag": "v2.4.0", "prev_tag": "v2.3.0", "published": "2026-12-01",
+  "section_order": ["Gateway", "Docs"],
+  "area_aliases": {"doc": "Docs", "proxy": "Gateway"},
+  "customer": {"name": "Globex", "label": "globex", "prs": [54, 55], "section_order": ["Globex: billing", "Globex: SSO"],
+               "blurb": "Globex asked for these; send them the results."},
+  "smoke": [
+    {"id": "smoke-version", "title": "Prod runs the tag", "steps": ["Open /version."], "expected": ["version is v2.4.0"]}
+  ]
+}
+JSON
+cat > "$RUN/cases/a-gateway.json" <<'JSON'
+[
+  {"id": "retry-after", "area": "Proxy / rate limits", "title": "Retry-After on 429s </script><!-- x", "prs": [51], "issues": [40],
+   "what_changed": "429s carry Retry-After.", "where": "GET /limited", "setup": ["a key"],
+   "steps": ["curl -sI https://api.example.com/limited"], "expected": ["Retry-After is set", "No body change"],
+   "testability": "api", "risk": "low",
+   "checks": [{"expect": 0, "how": "public", "needs": "none"}, {"expect": 1, "how": "api", "needs": "auth-read", "note": "diff the body"}]},
+  {"id": "staff-sessions", "area": "gateway", "title": "Staff sessions", "prs": [52, 53],
+   "what_changed": "12-hour sessions.", "steps": ["Sign in as staff."], "expected": ["Signed out after 12 h"],
+   "checks": [{"expect": 0, "how": "human", "needs": "member"}]}
+]
+JSON
+cat > "$RUN/cases/b-customer.json" <<'JSON'
+{"cases": [
+  {"id": "globex-invoice", "area": "Billing", "title": "Invoice export", "prs": [54],
+   "what_changed": "CSV export.", "steps": ["Export."], "expected": ["A CSV"],
+   "checks": [{"expect": 0, "how": "browser-auth", "needs": "auth-read"}]},
+  {"id": "globex-sso", "area": "Globex: SSO", "title": "SSO for Globex", "prs": [55],
+   "what_changed": "SAML.", "steps": ["Sign in."], "expected": ["Signed in", "Audit row"]},
+  {"id": "docs-page", "area": "Documentation", "title": "Docs page", "prs": [],
+   "what_changed": "New page.", "steps": ["Open it."], "expected": ["It renders"],
+   "checks": [{"expect": 0, "how": "browser-public", "needs": "none"}]}
+]}
+JSON
+
+# mutate <case file> <jq filter> → a copy of $RUN with the filter applied to
+# that file. It runs in $(...), so each copy gets its own mktemp directory.
+mutate() {
+  local d
+  d=$(mktemp -d "$TMP/mut.XXXXXX")
+  cp -R "$RUN/." "$d/"
+  jq "$2" "$RUN/cases/$1" > "$d/cases/$1"
+  printf '%s' "$d"
+}
+
+echo "== check-cases =="
+out=$(rt check-cases --dir "$RUN"); rc=$?
+check "valid cases exit 0" "0" "$rc"
+check "counts cases, files and smoke" '{"cases":5,"files":2,"smoke":1}' "$(jq -c '{cases, files, smoke}' <<<"$out")"
+check "counts routing by how" '{"api":1,"browser-auth":1,"browser-public":1,"human":1,"public":1}' "$(jq -cS '.routing.how' <<<"$out")"
+check "counts routing by needs" '{"auth-read":2,"member":1,"none":2}' "$(jq -cS '.routing.needs' <<<"$out")"
+check "counts unrouted cases" "1" "$(jq -r '.unrouted' <<<"$out")"
+warns=$(jq -r '.warnings | join(" | ")' <<<"$out")
+contains "warns about a case with no checks" "$warns" "b-customer.json case 2 (globex-sso): no checks"
+lacks "a fully routed case gets no warning" "$warns" "retry-after"
+
+d=$(mutate a-gateway.json '.[0].checks[1].needs = "root" | .[0].checks[0].how = "telepathy" | .[1].checks[0].expect = 3')
+out=$(rt check-cases --dir "$d"); rc=$?
+check "an invalid checks.needs exits 1" "1" "$rc"
+errs=$(jq -r '.errors | join(" | ")' <<<"$out")
+contains "names the bad needs" "$errs" "a-gateway.json case 1 (retry-after): check 2: needs must be one of none, auth-read, prod-write"
+contains "names the bad how" "$errs" "check 1: how must be one of public, browser-public, api, cli, ci, local, browser-auth, human, env"
+contains "names an expect out of range" "$errs" "case 2 (staff-sessions): check 1: expect must be the 0-based index of an expected result (0 to 0)"
+
+d=$(mutate a-gateway.json '.[0].checks = [{"expect": 0, "how": "public", "needs": "none"}]')
+out=$(rt check-cases --dir "$d"); rc=$?
+check "an expected result with no check is a warning, not an error" "0" "$rc"
+contains "names the unrouted expected result" "$(jq -r '.warnings | join(" | ")' <<<"$out")" "retry-after): expected[1] has no check (add one with expect: 1)"
+
+d=$(mutate a-gateway.json '.[1].id = "retry-after" | del(.[0].title) | .[0].steps = [] | .[0].prs = ["51"] | .[0].risk = "huge" | .[0].testability = "vibes"')
+out=$(rt check-cases --dir "$d"); rc=$?
+check "schema errors exit 1" "1" "$rc"
+errs=$(jq -r '.errors | join(" | ")' <<<"$out")
+contains "a duplicate id fails" "$errs" 'id "retry-after" is used more than once'
+contains "a missing title fails" "$errs" "case 1 (retry-after): title is required"
+contains "empty steps fail" "$errs" "steps must be a non-empty list of strings"
+contains "string PR numbers fail" "$errs" "prs is required: a list of the release PR numbers"
+contains "a bad risk fails" "$errs" "risk must be one of high, medium, low"
+contains "a bad testability fails" "$errs" "testability must be one of ui, cli, api"
+
+d=$(mutate a-gateway.json '.[0].id = "has space/slash"')
+out=$(rt check-cases --dir "$d"); rc=$?
+check "an id the db can't key fails" "1" "$rc"
+contains "says why" "$(jq -r '.errors[0]' <<<"$out")" "it is the case's doc id in the page db"
+
+d=$(mutate a-gateway.json '.')
+echo '{"x": 1}' > "$d/cases/c-bad.json"
+printf '[{"id": ' > "$d/cases/d-broken.json"
+jq '.smoke[0].id = "retry-after"' "$RUN/release.json" > "$d/release.json"
+out=$(rt check-cases --dir "$d"); rc=$?
+check "bad files exit 1" "1" "$rc"
+errs=$(jq -r '.errors | join(" | ")' <<<"$out")
+contains "a file that is not a case list fails" "$errs" 'c-bad.json: must be an array of cases, or {"cases": [...]}'
+contains "a file that is not JSON fails" "$errs" "d-broken.json: not valid JSON"
+contains "a smoke id that collides with a case fails" "$errs" 'id "retry-after" is used more than once'
+
+mkdir -p "$TMP/empty/cases"
+out=$(rt check-cases --dir "$TMP/empty"); rc=$?
+check "no case files exits 1" "1" "$rc"
+contains "says to write cases" "$out" "no case files"
+
+echo "== build =="
+OUTPAGE="$TMP/page.html"
+out=$(rt build --dir "$RUN" --out "$OUTPAGE"); rc=$?
+check "build exits 0" "0" "$rc"
+check "covers every PR" '{"cases":5,"smoke":1,"release_prs":5,"missing":[]}' "$(jq -c '{cases, smoke, release_prs, missing}' <<<"$out")"
+check "sections follow section_order, then extra areas, then the customer" \
+  '["general:Gateway:2","general:Docs:1","customer:Globex: billing:1","customer:Globex: SSO:1"]' \
+  "$(jq -c '[.sections[] | "\(.kind):\(.area):\(.cases)"]' <<<"$out")"
+check "the customer split counts its cases" "2" "$(jq -r '.customer_cases' <<<"$out")"
+check "writes the page" "1" "$(grep -c '__RELEASE_TEST' "$OUTPAGE" | sed 's/^0$/1/')"
+lacks "fills both placeholders" "$(cat "$OUTPAGE")" "__RELEASE_TEST_"
+contains "escapes the title" "$(grep -m1 '<title>' "$OUTPAGE")" "<title>Acme &lt;API&gt; v2.4.0 test plan</title>"
+lacks "no case text can close the data block" "$(sed -n '/id="data"/,/<\/script>/p' "$OUTPAGE")" "</script><!--"
+out=$(rt build --dir "$RUN"); rc=$?
+check "the default output is RUN/test-plan.html" "$RUN/test-plan.html" "$(jq -r '.out' <<<"$out")"
+
+if command -v node >/dev/null 2>&1; then
+  rt_js=$(node -e '
+    const fs = require("fs");
+    const html = fs.readFileSync(process.argv[1], "utf8");
+    const m = html.match(/<script type="application\/json" id="data">\n([\s\S]*?)\n<\/script>/);
+    const data = JSON.parse(m[1]);
+    const code = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(x => x[1]);
+    new Function(code[0]);
+    const ids = data.sections.flatMap(s => s.cases.map(c => c.id));
+    console.log([data.meta.title, data.sections[0].cases[0].title, ids.join(","), data.meta.customer.name, code.length].join(" | "));
+  ' "$OUTPAGE" 2>&1)
+  check "data round-trips and the page script parses (node)" \
+    "Acme <API> v2.4.0 test plan | Retry-After on 429s </script><!-- x | retry-after,staff-sessions,docs-page,globex-invoice,globex-sso | Globex | 1" "$rt_js"
+else
+  echo "  skip: node not on PATH (data round-trip + script parse)"
+fi
+
+d=$(mutate a-gateway.json '.[1].prs = [52]')
+rm -f "$d/test-plan.html"
+out=$(rt build --dir "$d"); rc=$?
+check "a release PR missing from the cases fails the build" "1" "$rc"
+check "names the missing PR" '[53]' "$(jq -c '.missing' <<<"$out")"
+check "writes no page" "no" "$([[ -f "$d/test-plan.html" ]] && echo yes || echo no)"
+
+d=$(mutate a-gateway.json '.[0].prs = [51, 99]')
+out=$(rt build --dir "$d" --out "$TMP/extra.html"); rc=$?
+check "a case PR outside the release is reported, not fatal" "0 [99]" "$rc $(jq -c '.extra_prs' <<<"$out")"
+
+d=$(mutate a-gateway.json '.[0].checks[0].needs = "nope"')
+out=$(rt build --dir "$d" --out "$TMP/never.html"); rc=$?
+check "invalid cases fail the build" "1" "$rc"
+
+d=$(mutate a-gateway.json '.')
+jq 'del(.customer.section_order)' "$RUN/release.json" > "$d/release.json"
+out=$(rt build --dir "$d" --out "$TMP/nocustorder.html"); rc=$?
+check "without a customer section_order, customer cases keep their areas" \
+  '["general:Gateway:2","general:Docs:1","customer:Billing:1","customer:Globex: SSO:1"]' \
+  "$(jq -c '[.sections[] | "\(.kind):\(.area):\(.cases)"]' <<<"$out")"
+
+d=$(mutate a-gateway.json '.')
+jq '.customer.blurb_html = "<b>x</b>"' "$RUN/release.json" > "$d/release.json"
+out=$(rt build --dir "$d" --out "$TMP/blurb.html"); rc=$?
+contains "warns that blurb_html is not rendered" "$(jq -r '.warnings | join(" | ")' <<<"$out")" "customer.blurb_html is not rendered"
+
+d=$(mutate a-gateway.json '.')
+rm "$d/prs/list.txt"
+out=$(rt build --dir "$d"); rc=$?
+check "no prs/list.txt exits 2" "2" "$rc"
+d=$(mutate a-gateway.json '.')
+jq 'del(.prev_tag)' "$RUN/release.json" > "$d/release.json"
+out=$(rt build --dir "$d"); rc=$?
+check "a release.json without prev_tag exits 2" "2" "$rc"
+out=$(rt build --dir "$RUN" --template "$TMP/nope.html"); rc=$?
+check "a missing template exits 2" "2" "$rc"
+echo '<title>__RELEASE_TEST_TITLE__</title>' > "$TMP/half.html"
+out=$(rt build --dir "$RUN" --template "$TMP/half.html"); rc=$?
+check "a template without the data line exits 2" "2" "$rc"
+
+echo "== tally =="
+# Every way a result doc arrives: the agent's (status_by agent, or an older
+# page's "(auto)"/"(Chrome)" at), the operator's (status_by a user id or
+# viewer, or an older page's plain date), a bad status, a doc for no case,
+# and a file that is not JSON.
+DUMP="$RUN/dbdump/results"
+mkdir -p "$DUMP"
+echo '{"id":"smoke-version","status":"pass","note":"Ok.","at":"12/1/2026, 9:30:00 AM"}' > "$DUMP/smoke-version.json"
+echo '{"id":"retry-after","status":"pass","note":"Auto-checked 2026-12-02: header set.","at":"2026-12-02","status_by":"agent"}' > "$DUMP/retry-after.json"
+echo '{"id":"staff-sessions","status":"fail","note":"Signed out after 1 h.","at":"2026-12-02T10:00:00Z","status_by":"user_abc"}' > "$DUMP/staff-sessions.json"
+# shellcheck disable=SC2028  # the \n is a JSON escape, written as is
+echo '{"data":{"id":"globex-invoice","status":"","note":"Runs (12/2/2026, API/CLI): CSV ok.\n\nStill manual: open the CSV in Excel.","at":"12/2/2026 (auto)"}}' > "$DUMP/globex-invoice.json"
+echo '{"id":"globex-sso","status":"blocked","note":"Needs a test org.","at":"12/2/2026 (Chrome)"}' > "$DUMP/globex-sso.json"
+echo '{"id":"docs-page","status":"PASS","note":"","at":"x"}' > "$DUMP/docs-page.json"
+echo '{"id":"old-case","status":"pass"}' > "$DUMP/old-case.json"
+printf 'not json' > "$DUMP/broken.json"
+
+out=$(rt tally --dir "$RUN"); rc=$?
+check "tally exits 0" "0" "$rc"
+check "counts by status" '{"pass":2,"fail":1,"blocked":1,"skip":0,"open":2}' "$(jq -c '.counts' <<<"$out")"
+check "the one-line tally" "6 cases: 2 pass, 1 fail, 1 blocked, 2 open" "$(jq -r '.line' <<<"$out")"
+check "operator-set statuses: a user id, and an older page's plain date" '["smoke-version","staff-sessions"]' "$(jq -c '[.operator_set[].id]' <<<"$out")"
+check "open cases carry their Still manual text" "Still manual: open the CSV in Excel." "$(jq -r '.open[] | select(.id == "globex-invoice") | .still' <<<"$out")"
+check "a bad status counts as open and is reported" '[{"id":"docs-page","status":"PASS"}]' "$(jq -c '[.bad[] | {id, status}]' <<<"$out")"
+check "reports docs that match no case" '["broken","old-case"]' "$(jq -c '.unknown_docs' <<<"$out")"
+check "reports unreadable docs" '["broken"]' "$(jq -c '.unreadable' <<<"$out")"
+check "by area, in page order, customer sections included" '["Smoke test:pass","Gateway:pass","Gateway:fail","Docs:open","Globex: billing:open","Globex: SSO:blocked"]' \
+  "$(jq -c '[.by_area[] | . as $a | ("pass","fail","blocked","open") as $k | select($a[$k] > 0) | "\($a.area):\($k)"]' <<<"$out")"
+
+# The inline `ArtifactData list` output: one {id, data, version} per line.
+jq -c '{id: "retry-after", data: ., version: 3}' "$DUMP/retry-after.json" > "$TMP/list.jsonl"
+echo '{"id":"staff-sessions","data":{"status":"skip","status_by":"agent"},"version":1}' >> "$TMP/list.jsonl"
+out=$(rt tally --dir "$RUN" --data "$TMP/list.jsonl"); rc=$?
+check "reads the inline list output" "0 6 cases: 1 pass, 1 skip, 4 open" "$rc $(jq -r '.line' <<<"$out")"
+echo '{"retry-after": {"status": "fail", "status_by": "user_x"}}' > "$TMP/map.json"
+out=$(rt tally --dir "$RUN" --data "$TMP/map.json"); rc=$?
+check "reads an {id: doc} map" "0 retry-after" "$rc $(jq -r '.operator_set[0].id' <<<"$out")"
+out=$(rt tally --dir "$RUN" --data "$TMP/nothing-here"); rc=$?
+check "a missing dump exits 2" "2" "$rc"
+d=$(mutate a-gateway.json '.[0].checks[0].how = "nope"')
+out=$(rt tally --dir "$d"); rc=$?
+check "invalid cases stop the tally" "2" "$rc"
+
+echo "== scope =="
+if command -v git >/dev/null 2>&1; then
+  G="$TMP/git"
+  mkdir -p "$G"
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+  # The operator's own git config (commit or tag signing, hooks) stays out.
+  : > "$TMP/gitconfig"
+  export GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  git init -q --bare "$G/origin.git"
+  git -C "$G/origin.git" symbolic-ref HEAD refs/heads/main
+  git init -q -b main "$G/work" 2>/dev/null || { git init -q "$G/work"; git -C "$G/work" checkout -q -b main; }
+  commit() { echo "$1" >> "$G/work/f.txt"; git -C "$G/work" add f.txt; git -C "$G/work" commit -q -m "$1"; }
+  commit "Initial"
+  commit "Old change (#10)"
+  git -C "$G/work" tag -a v2.3.0 -m v2.3.0
+  commit "Retry-After on 429s (#51)"
+  commit "Staff sessions (#52)"
+  commit "Globex invoices (#54)"
+  commit "$(printf 'Billing fix (#55)\n\nAsked for by Globex.')"
+  commit "Fix a typo"
+  git -C "$G/work" tag -a v2.4.0 -m v2.4.0
+  git -C "$G/work" remote add origin "$G/origin.git"
+  git -C "$G/work" push -q origin main --tags
+  git clone -q "$G/origin.git" "$G/clone"
+
+  GHD="$TMP/gh"
+  mkdir -p "$GHD"
+  cat > "$TMP/fake-gh" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE_GH_DIR/calls"
+[[ -f "$FAKE_GH_DIR/fail" ]] && { echo "HTTP 401: Bad credentials" >&2; exit 1; }
+case "$1 $2" in
+  "release list") cat "$FAKE_GH_DIR/releases.json" ;;
+  "release view") cat "$FAKE_GH_DIR/release-$3.json" ;;
+  "pr view")      [[ -f "$FAKE_GH_DIR/pr-$3.json" ]] && cat "$FAKE_GH_DIR/pr-$3.json" || { echo "not found" >&2; exit 1; } ;;
+  "issue view")   [[ -f "$FAKE_GH_DIR/issue-$3.json" ]] && cat "$FAKE_GH_DIR/issue-$3.json" || { echo "not found" >&2; exit 1; } ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+SH
+  chmod +x "$TMP/fake-gh"
+  cat > "$GHD/releases.json" <<'JSON'
+[{"tagName": "v2.5.0-draft", "publishedAt": null, "isDraft": true, "isPrerelease": false},
+ {"tagName": "v2.4.0", "publishedAt": "2026-12-01T10:00:00Z", "isDraft": false, "isPrerelease": false},
+ {"tagName": "v2.3.0", "publishedAt": "2026-11-20T10:00:00Z", "isDraft": false, "isPrerelease": false}]
+JSON
+  # The notes list 51, 52 and 54 (and a PR in another repo), but not 55.
+  jq -n '{tagName: "v2.4.0", publishedAt: "2026-12-01T10:00:00Z", url: "https://github.com/acme/api/releases/tag/v2.4.0",
+          body: "## Changes\n* Retry-After by @sam in https://github.com/acme/api/pull/51\n* Staff sessions in https://github.com/acme/api/pull/52\n* Invoices in https://github.com/acme/api/pull/54\n* Bump in https://github.com/acme/api-docs/pull/7\n"}' > "$GHD/release-v2.4.0.json"
+  for n in 51 52 54 55; do
+    jq -n --argjson n "$n" '{number: $n, title: "PR \($n)", body: "Body of \($n)", url: "https://github.com/acme/api/pull/\($n)",
+            labels: (if $n == 54 then [{name: "Globex"}] else [] end), files: [{path: "src/\($n).go"}],
+            author: {login: "sam"}, mergedAt: "2026-11-30T10:00:00Z",
+            closingIssuesReferences: (if $n == 52 then [{number: 40, repository: {name: "api", owner: {login: "acme"}}}]
+                                      elif $n == 51 then [{number: 8, repository: {name: "tracker", owner: {login: "acme"}}}] else [] end)}' > "$GHD/pr-$n.json"
+  done
+  echo '{"number": 40, "title": "Sessions never expire", "body": "Seen by Globex.", "url": "https://github.com/acme/api/issues/40", "labels": [{"name": "globex"}]}' > "$GHD/issue-40.json"
+  echo '{"number": 8, "title": "Tracker issue", "body": "", "url": "https://github.com/acme/tracker/issues/8", "labels": []}' > "$GHD/issue-8.json"
+
+  scope() { GH_BIN="$TMP/fake-gh" FAKE_GH_DIR="$GHD" bash "$RT_SH" scope "$@"; }
+  SRUN="$TMP/srun"
+  mkdir -p "$SRUN"
+  echo '{"title": "Keep me", "smoke": [{"id": "s1"}], "customer": {"name": "Globex", "section_order": ["G"]}}' > "$SRUN/release.json"
+  out=$(scope --repo acme/api --path "$G/clone" --dir "$SRUN" --customer-label globex); rc=$?
+  check "scope exits 0" "0" "$rc"
+  check "picks the newest published release and the one before it" "v2.4.0 v2.3.0 2026-12-01" "$(jq -r '"\(.tag) \(.prev_tag) \(.published)"' <<<"$out")"
+  check "the PR set comes from the notes, this repo only" "51 52 54" "$(tr '\n' ' ' < "$SRUN/prs/list.txt" | sed 's/ $//')"
+  check "cross-checks git log" '{"prs":3,"commits":5,"in_notes_not_log":[],"in_log_not_notes":[55]}' \
+    "$(jq -c '{prs, commits, in_notes_not_log, in_log_not_notes}' <<<"$out")"
+  contains "warns when the notes and the log disagree" "$(jq -r '.warnings | join(" | ")' <<<"$out")" "the notes list 3 PRs but git log v2.3.0..v2.4.0 has 5 first-parent commits"
+  check "splits out the customer PRs by label, issue label and commit" '[52,54]' "$(jq -c '.customer_prs' <<<"$out")"
+  check "says why each is a customer PR" '[{"pr":52,"why":["issue-label"]},{"pr":54,"why":["label","commit"]}]' "$(jq -c '.customer.why' "$SRUN/scope.json")"
+  check "saves each PR as JSON and Markdown" "yes yes" "$([[ -s "$SRUN/prs/51.json" ]] && echo yes) $([[ -s "$SRUN/prs/54.md" ]] && echo yes)"
+  check "the PR Markdown has closes on line 3" "closes: #40" "$(sed -n 3p "$SRUN/prs/52.md")"
+  check "saves closing issues, cross-repo ones by repo" "yes yes" "$([[ -s "$SRUN/issues/40.md" ]] && echo yes) $([[ -s "$SRUN/issues/acme-tracker-8.md" ]] && echo yes)"
+  check "fills release.json and keeps what was there" \
+    '{"title":"Keep me","smoke":1,"repo":"acme/api","tag":"v2.4.0","prev_tag":"v2.3.0","customer":{"name":"Globex","section_order":["G"],"label":"globex","prs":[52,54]}}' \
+    "$(jq -c '{title, smoke: (.smoke | length), repo, tag, prev_tag, customer}' "$SRUN/release.json")"
+
+  calls_before=$(grep -c '^pr view' "$GHD/calls")
+  out=$(scope --repo acme/api --path "$G/clone" --dir "$SRUN"); rc=$?
+  check "a rerun fetches no PR again" "0 $calls_before 0" "$rc $(grep -c '^pr view' "$GHD/calls") $(jq -r '.fetched' <<<"$out")"
+  check "without --customer-label the customer is left alone" '[52,54]' "$(jq -c '.customer.prs' "$SRUN/release.json")"
+  out=$(scope --repo acme/api --path "$G/clone" --dir "$SRUN" --refresh); rc=$?
+  check "--refresh fetches again" "0 3" "$rc $(jq -r '.fetched' <<<"$out")"
+
+  out=$(scope --repo acme/api --path "$G/clone" --dir "$TMP/srun2" --tag v2.4.0 --prev v2.3.0); rc=$?
+  check "explicit --tag and --prev" "0 v2.4.0 v2.3.0" "$rc $(jq -r '"\(.tag) \(.prev_tag)"' <<<"$out")"
+
+  jq '.body = "No links here."' "$GHD/release-v2.4.0.json" > "$GHD/r.json" && mv "$GHD/r.json" "$GHD/release-v2.4.0.json"
+  out=$(scope --repo acme/api --path "$G/clone" --dir "$TMP/srun3"); rc=$?
+  check "notes without PR links fall back to git log" "0 git-log 51 52 54 55" "$rc $(jq -r '.source' <<<"$out") $(tr '\n' ' ' < "$TMP/srun3/prs/list.txt" | sed 's/ $//')"
+  contains "and say so" "$(jq -r '.warnings | join(" | ")' <<<"$out")" "the list comes from git log"
+
+  rm "$GHD/pr-55.json"
+  out=$(scope --repo acme/api --path "$G/clone" --dir "$TMP/srun4"); rc=$?
+  check "a PR that can't be fetched is reported, not fatal" "0 [55]" "$rc $(jq -c '.fetch_failed' <<<"$out")"
+
+  out=$(scope --repo acme/api --path "$G/clone" --dir "$TMP/srun5" --tag v9.9.9 --prev v2.3.0); rc=$?
+  check "a tag the clone lacks exits 2" "2" "$rc"
+  out=$(scope --repo acme/api --path "$G/clone" --dir "$TMP/srun5" --tag v2.3.0 --prev v2.4.0); rc=$?
+  check "prev after tag exits 2" "2" "$rc"
+  touch "$GHD/fail"
+  out=$(scope --repo acme/api --path "$G/clone" --dir "$TMP/srun5"); rc=$?
+  check "a gh failure exits 2" "2" "$rc"
+  contains "and names it" "$out" "gh release list failed"
+  rm "$GHD/fail"
+  out=$(scope --repo not-a-repo --path "$G/clone" --dir "$TMP/srun5"); rc=$?
+  check "a malformed --repo exits 2" "2" "$rc"
+  out=$(scope --repo acme/api --path "$TMP" --dir "$TMP/srun5"); rc=$?
+  check "a path that is not a checkout exits 2" "2" "$rc"
+else
+  echo "  skip: git not on PATH (scope)"
+fi
+
+echo "== usage =="
+out=$(rt bogus --dir "$RUN"); rc=$?
+check "an unknown subcommand exits 2" "2" "$rc"
+out=$(rt check-cases --dir "$RUN" --nope); rc=$?
+check "an unknown flag exits 2" "2" "$rc"
+out=$(rt check-cases); rc=$?
+check "no --dir exits 2" "2" "$rc"
+out=$(rt); rc=$?
+check "no subcommand prints usage and exits 2" "2" "$rc"
+
+echo
+echo "release_test_test: $pass passed, $fail failed"
+[[ "$fail" -eq 0 ]]

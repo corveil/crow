@@ -40,6 +40,22 @@ struct LaunchScaffoldTests {
         "skills/crow-release-review/release.sh",
         "skills/crow-diagnose/SKILL.md",
         "skills/crow-diagnose/diagnose.sh",
+        "skills/crow-release-test/SKILL.md",
+        "skills/crow-release-test/release-test.sh",
+        "skills/crow-release-test/page.html",
+        "skills/crow-release-test/case-brief.md",
+        "skills/crow-release-test/chrome-brief.md",
+        "skills/crow-release-test/ticket-brief.md",
+        "skills/crow-release-test/release.example.json",
+        "skills/crow-release-test/references/gotchas.md",
+        "skills/crow-release-test/scripts/public_checks.py",
+        "skills/crow-release-test/scripts/pw_harness.cjs",
+        "skills/crow-release-test/scripts/bin/mktemp",
+        "skills/crow-release-test/profiles/corveil-corveil.md",
+        "skills/crow-release-test/profiles/corveil-corveil/api.py",
+        "skills/crow-release-test/profiles/corveil-corveil/testobjs.py",
+        "skills/crow-release-test/profiles/corveil-corveil/mcp_client.py",
+        "skills/crow-release-test/profiles/corveil-corveil/workers.py",
         "skills/my-follow-ups/SKILL.md",
         "skills/crow-show-image/SKILL.md",
         "skills/crow-attribution/FOOTER.md",
@@ -142,8 +158,9 @@ struct LaunchScaffoldTests {
     /// `triage.sh`, the `/crow-triage` helper (CROW-1325), `queue.sh`, the
     /// `/crow-ci-queue` helper (CROW-1365), `brief.sh`, the
     /// `/crow-backlog-brief` helper (CROW-1367), `release.sh`, the
-    /// `/crow-release-review` helper (CROW-1371), and `diagnose.sh`, the
-    /// `/crow-diagnose` helper (CROW-1415).
+    /// `/crow-release-review` helper (CROW-1371), `diagnose.sh`, the
+    /// `/crow-diagnose` helper (CROW-1415), and `release-test.sh` plus its
+    /// `mktemp` shim, the `/crow-release-test` helpers (CROW-1724).
     @Test func skillScriptsAreExecutable() throws {
         let devRoot = try Self.makeTempDevRoot()
         defer { try? FileManager.default.removeItem(atPath: devRoot) }
@@ -159,6 +176,8 @@ struct LaunchScaffoldTests {
             "skills/crow-backlog-brief/brief.sh",
             "skills/crow-release-review/release.sh",
             "skills/crow-diagnose/diagnose.sh",
+            "skills/crow-release-test/release-test.sh",
+            "skills/crow-release-test/scripts/bin/mktemp",
         ] {
             let path = (claudeDir as NSString).appendingPathComponent(relative)
             #expect(FileManager.default.isExecutableFile(atPath: path), "not executable: \(relative)")
