@@ -85,7 +85,7 @@ check "properties: choice, note, who, when, ticket" \
 check "description reads as one record" \
   'Kick off: "Fix the stale latest tag", decided on the decision page "CI Ticket Triage" (crow-triage, acme-ci-2026-10-12) by Dana Smith. Note: "Also notify someone." Ticket: https://github.com/acme/api/issues/622' \
   "$(jq -r .create.properties.description <<<"$r7")"
-check "a recommendation that names no choice records none" "null" "$(jq -c '.create.properties.against_recommendation' <<<"$r7")"
+check "a recommendation that names no choice records none, sent empty" '""' "$(jq -c '.create.properties.against_recommendation' <<<"$r7")"
 check "no null properties are sent" "0" "$(jq '[.create.properties[] | select(. == null)] | length' <<<"$r7")"
 contains "reason is a sentence grounded in the page" "$(jq -r .create.reason <<<"$r7")" 'decision page "CI Ticket Triage" for item 7'
 check "the ticket is PRODUCED and the decider DECIDED_ON it" \
@@ -100,6 +100,11 @@ check "markup is stripped from the name" "Later: Drop the branch rule, see the P
 check "against the recommendation" "true" "$(jq -r .create.properties.against_recommendation <<<"$r8")"
 check "a decider with no profile name is kept as their id, with no Person link" "u_2" "$(jq -r .create.properties.decided_by <<<"$r8")"
 check "the item's PR is REFERENCES" '["REFERENCES PullRequest acme/api#51"]' "$(jq -c '[.links[].key]' <<<"$r8")"
+check "a decision's empty fields are sent as empty, so a merge clears them" '{"note":"","ticket_url":"","result":""}' \
+  "$(jq -c '.create.properties | {note, ticket_url, result}' <<<"$r8")"
+check "an item field with no value is still left out" "false" "$(jq -c '.create.properties | has("item_url")' <<<"$r7")"
+check "a record prunes the edges an earlier version may have left" '[{"link_type":"PRODUCED","decision_end":"source"},{"link_type":"DECIDED_ON","decision_end":"target"}]' \
+  "$(jq -c .prune <<<"$r7")"
 
 # The same read again: the external_id never changes.
 again=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --profiles "$T/profiles.json" --corveil yes)
@@ -115,12 +120,23 @@ check "a decision changed since it was recorded is recorded again" '[{"doc_id":"
   "$(jq -c '[.record[] | {doc_id, why}]' <<<"$out")"
 check "the changed decision's new choice is in the name" "Drop: Drop the branch rule, see the PR (acme-ci-2026-10-12 · 8)" "$(jq -r '.record[0].create.name' <<<"$out")"
 check "the mark takes the new of, and its id is left for Corveil's answer" '{"id":null,"of":"2026-10-12T12:00:00Z","at":"2026-10-12T13:00:00Z","since":"2026-10-12T13:00:00Z","pending":[]}' "$(jq -c '.record[0].mark.data.corveil' <<<"$out")"
+# PR #1728 review: a Kick off recorded with a note and a ticket, then changed
+# to Drop with no note. The merge must not keep the old note, ticket or result.
+echo '{"status":"drop","note":"","by":"u_1","at":"2026-10-12T12:30:00Z","ticket":null,"corveil":{"id":"e-7","of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z","since":"2026-10-12T11:00:00Z","pending":[]}}' > "$TR/raw/decisions/7.json"
+out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --profiles "$T/profiles.json" --corveil yes --now 2026-10-12T13:00:00Z)
+r7=$(jq -c '.record[] | select(.doc_id == "7")' <<<"$out")
+check "Kick off changed to Drop is recorded again" "changed" "$(jq -r .why <<<"$r7")"
+check "the change clears the old note, ticket and result" '{"choice":"drop","note":"","ticket_url":"","result":""}' \
+  "$(jq -c '.create.properties | {choice, note, ticket_url, result}' <<<"$r7")"
+check "the change links no ticket, and prunes the old PRODUCED edge" '[[],["PRODUCED","DECIDED_ON"]]' \
+  "$(jq -c '[[.links[] | select(.link_type == "PRODUCED")], [.prune[].link_type]]' <<<"$r7")"
 
 echo '{"status":"go","note":"","by":"u_1","at":"2026-10-12T10:41:07Z","ticket":"https://github.com/acme/api/issues/622","corveil":{"id":"e-7","of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z","pending":["PRODUCED Issue acme/api#622"]}}' > "$TR/raw/decisions/7.json"
 rm "$TR/raw/decisions/8.json"
 out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --profiles "$T/profiles.json" --corveil yes --now 2026-10-13T11:00:00Z)
 check "a link whose target wasn't in the graph is retried" '[{"doc_id":"7","why":"pending"}]' "$(jq -c '[.record[] | {doc_id, why}]' <<<"$out")"
 check "only the pending link is retried" '["PRODUCED Issue acme/api#622"]' "$(jq -c '[.record[0].links[].key]' <<<"$out")"
+check "a pending retry re-sends the recorded version, so it prunes nothing" '[]' "$(jq -c '.record[0].prune' <<<"$out")"
 out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --corveil yes --now 2026-10-20T11:00:00Z)
 check "after 7 days a pending link is left alone" '0' "$(jq -r .counts.to_record <<<"$out")"
 
@@ -211,7 +227,7 @@ check "decided and noted cards with a final result, and an earlier action, are r
 check "the card's own button label names the choice" "I'll merge it: Merge the rate-limit header fix (r20261027-pr-acme-api-51)" \
   "$(jq -r '.record[] | select(.doc_id == "r20261027-pr-acme-api-51") | .create.name' <<<"$out")"
 check "a note with no button is recorded as a note" "Note" "$(jq -r '.record[] | select(.doc_id == "r20261027-acme-api-10") | .create.properties.choice_label' <<<"$out")"
-check "a note-only record has no choice" "null" "$(jq -c '.record[] | select(.doc_id == "r20261027-acme-api-10") | .create.properties.choice' <<<"$out")"
+check "a note-only record has no choice, sent empty" '""' "$(jq -c '.record[] | select(.doc_id == "r20261027-acme-api-10") | .create.properties.choice' <<<"$out")"
 check "the result is recorded" "Labelled P3 with a comment." "$(jq -r '.record[] | select(.doc_id == "r20261027-acme-web-9") | .create.properties.result' <<<"$out")"
 check "Deprioritize against a close recommendation" "true" "$(jq -r '.record[] | select(.doc_id == "r20261027-acme-web-9") | .create.properties.against_recommendation' <<<"$out")"
 check "an earlier action keeps its own round" "r20261026" "$(jq -r '.record[] | select(.doc_id == "r20261026-acme-api-40") | .create.properties.run_id' <<<"$out")"

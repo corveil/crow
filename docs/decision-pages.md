@@ -103,6 +103,7 @@ Once Claude has acted on a decided item, the surface records it as a Corveil `De
   - `{id, of, at, since, pending}` once recorded. `id` is the entity and `of` the doc's `at` that was recorded. `since` is when that version was first recorded, and `pending` the links whose target wasn't in the graph yet.
   - `{skipped, of, at}` when it wasn't (no Corveil MCP server, or Corveil refused).
 - **Re-reads:** a doc whose `at` is still `of` is up to date. A changed decision is written again to the same entity. A skipped one is recorded once Corveil is there. Pending links are retried for 7 days from `since`.
+- **A change replaces the record:** the fields that describe the decision (`choice`, `note`, `decided_by`, `decided_at`, `ticket_url`, `result` and the like) are always sent, `""` when empty, so a changed decision clears the old one's facts. Edges an earlier version made (`PRODUCED`, `DECIDED_ON`) that the current one doesn't are removed from the Decision.
 - **The marker is not trusted:** viewers can write a decision doc, `corveil` included. So the step reads `corveil` only to decide whether to write, and never as the entity to write to.
 - **On the card:** the page shows **Recorded in Corveil**, or **Not recorded in Corveil:** and why.
 - **Never blocking:** the step runs after the action. A missing server or a failed write never holds, undoes or repeats one.

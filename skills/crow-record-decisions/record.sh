@@ -302,6 +302,10 @@ def page_of($f):
     + ( (if .by != null then ($P[.by] // null) else null end) as $who
         | if $who then [ {link_type: "DECIDED_ON", source_entity_type: "Person", source_name: $who, target: "decision", retry: false,
                           key: "DECIDED_ON Person \($who)"} ] else [] end );
+  # The fields that describe the decision itself. Corveil merges properties,
+  # so one left out keeps what an earlier version of the decision set: each is
+  # always sent, "" when empty, and a changed decision clears it (PR #1728).
+  def CLEARABLE: ["choice", "against_recommendation", "note", "decided_by", "decided_by_id", "decided_at", "ticket_url", "result"];
   def entry:
     (.it.title | tostring | plain) as $title
     | decided_by as $who
@@ -333,7 +337,7 @@ def page_of($f):
           ticket_url: .ticket,
           result: .result,
           recorded_by: "crow-record-decisions"
-        } | with_entries(select(.value != null))),
+        } | with_entries(if .value != null then . elif (.key | member(CLEARABLE)) then .value = "" else empty end)),
         reason: "Records the decision a person made on the decision page \"\($first.title // "" | tostring | plain | clip(80))\" for item \(.it.id), after Crow acted on it."
       };
   def mark($data): {op: "update", collection: "decisions", doc_id: .it.id, data: {corveil: $data}, if_version: .version};
@@ -341,6 +345,10 @@ def page_of($f):
   # the marker is ever a write target: it only says whether to write. The
   # Decision is found by `external_id` (ontology_create_entity dedups on it),
   # and its id comes back from Corveil, never from the page (PR #1728 review).
+  # `prune` names the edge types an earlier version may have left on that
+  # Decision; any not in `links` comes off. Even a `new` record may follow an
+  # earlier version (a mark lost to an edit by a viewer), so only a `pending`
+  # retry, which re-sends the version already recorded, skips it.
   (if $corveil == "yes" then
      [ $done[] | select(.need != null)
        | (.marker // {}) as $m
@@ -348,6 +356,8 @@ def page_of($f):
        | { doc_id: .it.id, version, why: .need,
            create: entry,
            links: (if .need == "pending" then [ $ls[] | select(.key | member($m.pending // [])) ] else $ls end),
+           prune: (if .need == "pending" then []
+                   else [ {link_type: "PRODUCED", decision_end: "source"}, {link_type: "DECIDED_ON", decision_end: "target"} ] end),
            mark: mark({id: null, of, at: $now,
                        since: (if .need == "pending" then ($m.since | if epoch != null then . else $m.at end) else $now end),
                        pending: []}) } ]
