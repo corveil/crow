@@ -17,18 +17,34 @@ import Foundation
 ///
 /// What leaves the machine: the registered `items` and `decisions` paths and
 /// the registry's own path are dropped, and a path inside a `problem` is
-/// replaced with `<path>`, as `get_session` does. Item text is not redacted:
-/// it is what the page itself shows. Each string is cut at
-/// ``maxPageTextChars`` and each list at ``maxPageListEntries``.
+/// replaced with `<path>`, keeping the reason. Item text is not path-redacted:
+/// it is what the page itself shows. Every string is capped (an id at
+/// ``maxPageIDChars``, a title at ``maxPageTitleChars``, anything else at
+/// ``maxPageTextChars``), each list at ``maxPageListEntries``, and one
+/// `get_page` answer's items at about ``maxPageItemsBytes``.
+///
+/// The content is under `sessions:read` (#1716). That scope's consent text says
+/// so: it reads the pages' items and viewers' notes, not only session metadata.
 extension MCPToolCatalog {
 
     /// The longest string an item or decision passes on: a decision note's own
     /// limit (docs/decision-pages.md).
     static let maxPageTextChars = 4_000
+    /// The longest item id passed on: the contract's own limit
+    /// (docs/decision-pages.md, "An item").
+    static let maxPageIDChars = 200
+    /// The longest page title passed on: the registry's limit for one.
+    static let maxPageTitleChars = PageRegistry.maxTitleLength
     /// The most entries any list in an item or decision passes on.
     static let maxPageListEntries = 50
     /// The most ids a `list_pages` row lists in `waiting_ids`.
     static let maxWaitingIDs = 50
+    /// About how many bytes of items (compact JSON) one `get_page` answer
+    /// carries. The result goes out twice, as text and as structured content,
+    /// so this keeps a full answer well under the 25,000 tokens Claude Code
+    /// accepts from one MCP tool by default. Past it, the answer stops early
+    /// and `next_offset` says where to go on.
+    static let maxPageItemsBytes = 24_000
 
     static let listPages = MCPTool(
         name: "list_pages",
@@ -101,7 +117,8 @@ extension MCPToolCatalog {
             Crow can't decide an item or write to the page; to act on a decision, or \
             to read the page back again, ask the owning session (page.session_id) \
             with send_prompt, which needs sessions:prompt. Takes the url from \
-            list_pages.
+            list_pages. A long page comes back in parts: when next_offset is not \
+            null, call again with that offset for the rest.
             """,
         inputSchema: .object([
             "type": .string("object"),
@@ -113,6 +130,12 @@ extension MCPToolCatalog {
                 "waiting_only": .object([
                     "type": .string("boolean"),
                     "description": .string("Only the items that wait on a person. Defaults to false."),
+                ]),
+                "offset": .object([
+                    "type": .string("integer"),
+                    "minimum": .int(0),
+                    "description": .string(
+                        "Skip this many matching items: the next_offset of the previous call. Defaults to 0."),
                 ]),
                 "limit": limitSchema(default: 50),
             ]),
@@ -132,10 +155,11 @@ extension MCPToolCatalog {
                     "url must be a page's http(s) URL (got \"\(text)\") — use the url from list_pages")
             }
             let waitingOnly = arguments["waiting_only"]?.boolValue ?? false
+            let offset = try nonNegativeInt(arguments, "offset", default: 0)
             let limit = try limit(from: arguments, default: 50)
 
             let result = try await invoke("page-get", ["url": .string(url)])
-            return .object(pageDetail(result, waitingOnly: waitingOnly, limit: limit))
+            return .object(pageDetail(result, waitingOnly: waitingOnly, offset: offset, limit: limit))
         })
 
     // MARK: - Shaping
@@ -149,16 +173,43 @@ extension MCPToolCatalog {
     ]
 
     /// One `page-list` row (or `page-get`'s `page`) as `list_pages` and
-    /// `get_page` show it.
+    /// `get_page` show it. A row with a string cut has `truncated: true`; one
+    /// with ids left off `waiting_ids` has `waiting_ids_truncated: true`.
     static func pageRow(_ page: [String: JSONValue]) -> [String: JSONValue] {
         var row = pick(page, pageRowFields)
         row["session_id"] = page["session"] ?? .null
+        // A problem names the file it couldn't read: the registered items path.
+        let registered = ["items", "decisions"].compactMap { page[$0]?.stringValue }
+        row["problem"] = page["problem"].map { redactedProblem($0, registeredPaths: registered) } ?? .null
+
+        var cut = false
+        for (key, value) in row {
+            let (out, wasCut) = cappedPageValue(value, chars: key == "title" ? maxPageTitleChars : maxPageTextChars)
+            row[key] = out
+            cut = cut || wasCut
+        }
         let ids = page["waiting_ids"]?.arrayValue ?? []
-        row["waiting_ids"] = .array(Array(ids.prefix(maxWaitingIDs)))
+        row["waiting_ids"] = .array(ids.prefix(maxWaitingIDs).map { id in
+            let (out, wasCut) = cappedPageValue(id, chars: maxPageIDChars)
+            cut = cut || wasCut
+            return out
+        })
         if ids.count > maxWaitingIDs { row["waiting_ids_truncated"] = .bool(true) }
-        // A problem names the file it couldn't read.
-        row["problem"] = page["problem"].map(redactingPaths) ?? .null
+        if cut { row["truncated"] = .bool(true) }
         return row
+    }
+
+    /// A page's `problem` with its paths replaced by `<path>` and its reason
+    /// kept. The registered paths go first, by exact match: most of
+    /// `DecisionPageStatus`' messages start with the path, and the generic pass
+    /// alone takes an unquoted path through the end of its line, which would
+    /// leave only `<path>`. ``redactingPaths(_:)`` then catches any other.
+    static func redactedProblem(_ problem: JSONValue, registeredPaths: [String]) -> JSONValue {
+        guard case .string(var text) = problem else { return redactingPaths(problem) }
+        for path in registeredPaths.filter({ !$0.isEmpty }).sorted(by: { $0.count > $1.count }) {
+            text = text.replacingOccurrences(of: path, with: "<path>")
+        }
+        return redactingPaths(.string(text))
     }
 
     /// The item fields of the decision-page contract (docs/decision-pages.md).
@@ -171,9 +222,11 @@ extension MCPToolCatalog {
     /// who and when, and what Claude did. `corveil` is Claude's bookkeeping.
     static let pageDecisionFields = ["status", "note", "by", "at", "ticket", "result"]
 
-    /// `page-get`'s answer as `get_page` returns it.
+    /// `page-get`'s answer as `get_page` returns it: the matching items from
+    /// `offset`, at most `limit` of them and about ``maxPageItemsBytes`` (always
+    /// at least one), with `next_offset` when more match.
     static func pageDetail(
-        _ result: [String: JSONValue], waitingOnly: Bool, limit: Int
+        _ result: [String: JSONValue], waitingOnly: Bool, offset: Int = 0, limit: Int
     ) -> [String: JSONValue] {
         let page = pageRow(result["page"]?.objectValue ?? [:])
         guard let states = result["items"]?.arrayValue else {
@@ -184,6 +237,7 @@ extension MCPToolCatalog {
                 "items": .null,
                 "returned": .int(0),
                 "total_matching": .int(0),
+                "next_offset": .null,
                 "note": .string(
                     page["problem"].flatMap(\.stringValue) == nil
                         ? "This page registered no items.json, so Crow can't list its items. Open its url."
@@ -192,13 +246,33 @@ extension MCPToolCatalog {
         }
         let matching = states.compactMap(\.objectValue)
             .filter { !waitingOnly || $0["waiting"]?.boolValue == true }
-        let items = matching.prefix(limit).map { JSONValue.object(pageItem($0)) }
-        return [
+        let start = min(offset, matching.count)
+        var items: [JSONValue] = []
+        var bytes = 0
+        var overBudget = false
+        for state in matching[start...].prefix(limit) {
+            let item = JSONValue.object(pageItem(state))
+            let size = (try? JSONEncoder().encode(item))?.count ?? 0
+            if !items.isEmpty, bytes + size > maxPageItemsBytes {
+                overBudget = true
+                break
+            }
+            items.append(item)
+            bytes += size
+        }
+        let end = start + items.count
+        var out: [String: JSONValue] = [
             "page": .object(page),
-            "items": .array(Array(items)),
+            "items": .array(items),
             "returned": .int(items.count),
             "total_matching": .int(matching.count),
+            "next_offset": end < matching.count ? .int(end) : .null,
         ]
+        if overBudget {
+            out["note"] = .string(
+                "Stopped after \(items.count) items to keep the answer small. Call again with offset \(end) for the rest.")
+        }
+        return out
     }
 
     /// One `page-get` item: its contract fields, `waiting`, and its decision.
@@ -213,7 +287,9 @@ extension MCPToolCatalog {
             return out
         }
         var out = pick(state["item"]?.objectValue ?? [:], pageItemFields).mapValues(bounded)
-        out["id"] = state["id"] ?? out["id"] ?? .null
+        let (id, idCut) = cappedPageValue(state["id"] ?? out["id"] ?? .null, chars: maxPageIDChars)
+        out["id"] = id
+        cut = cut || idCut
         out["waiting"] = .bool(state["waiting"]?.boolValue ?? true)
         if let decision = state["decision"]?.objectValue {
             out["decision"] = .object(pick(decision, pageDecisionFields).mapValues(bounded))
@@ -224,17 +300,17 @@ extension MCPToolCatalog {
         return out
     }
 
-    /// `value` with each string cut at ``maxPageTextChars`` and each list at
+    /// `value` with each string cut at `chars` and each list at
     /// ``maxPageListEntries``, all the way down, and whether anything was cut.
-    static func cappedPageValue(_ value: JSONValue) -> (JSONValue, Bool) {
+    static func cappedPageValue(_ value: JSONValue, chars: Int = maxPageTextChars) -> (JSONValue, Bool) {
         switch value {
         case .string(let text):
-            let (out, cut) = cap(text, maxPageTextChars)
+            let (out, cut) = cap(text, chars)
             return (.string(out), cut)
         case .array(let entries):
             var cut = entries.count > maxPageListEntries
             let kept = entries.prefix(maxPageListEntries).map { entry -> JSONValue in
-                let (out, wasCut) = cappedPageValue(entry)
+                let (out, wasCut) = cappedPageValue(entry, chars: chars)
                 cut = cut || wasCut
                 return out
             }
@@ -242,7 +318,7 @@ extension MCPToolCatalog {
         case .object(let fields):
             var cut = false
             let kept = fields.mapValues { field -> JSONValue in
-                let (out, wasCut) = cappedPageValue(field)
+                let (out, wasCut) = cappedPageValue(field, chars: chars)
                 cut = cut || wasCut
                 return out
             }

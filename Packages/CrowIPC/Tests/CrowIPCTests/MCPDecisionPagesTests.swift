@@ -225,6 +225,56 @@ struct MCPDecisionPagesTests {
         #expect(row["problem"] == .string("items file not found: <path>"))
     }
 
+    /// Each problem `DecisionPageStatus` reports for an `items.json` it can't
+    /// use, made from a real file in a temp dev root (ADR 0012), and the reason
+    /// that must survive the redaction. Most of them start with the path.
+    @Test("Every items.json problem keeps its reason once its path is redacted")
+    func everyProblemKeepsItsReason() throws {
+        let devRoot = (NSTemporaryDirectory() as NSString)
+            .appendingPathComponent("crow-1716-problems-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(atPath: devRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+
+        let cases: [(name: String, contents: String?, reason: String)] = [
+            ("gone", nil, "items file not found"),
+            ("array", "[]", "is not a JSON object"),
+            ("no-contract", #"{"items": []}"#, "has no `contract`; it isn't a decision page's items.json"),
+            ("future", #"{"contract": "decision-page/2", "items": []}"#,
+             "is contract decision-page/2; this Crow reads decision-page/1"),
+            ("no-items", #"{"contract": "decision-page/1"}"#, "has no `items` array"),
+            ("no-id", #"{"contract": "decision-page/1", "items": [{"title": "x"}]}"#, "item 0 has no string `id`"),
+        ]
+        for entry in cases {
+            let path = "\(devRoot)/.claude/triage/\(entry.name)/published/items.json"
+            if let contents = entry.contents {
+                try FileManager.default.createDirectory(
+                    atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+                try Data(contents.utf8).write(to: URL(fileURLWithPath: path))
+            }
+            try checkProblem(path: path, devRoot: devRoot, reason: entry.reason)
+        }
+
+        // Not a regular file: read as unreadable, never opened.
+        let device = "\(devRoot)/device-items.json"
+        try FileManager.default.createSymbolicLink(atPath: device, withDestinationPath: "/dev/null")
+        try checkProblem(path: device, devRoot: devRoot, reason: "items file is unreadable or larger than 8 MiB")
+    }
+
+    private func checkProblem(path: String, devRoot: String, reason: String) throws {
+        let page = RegisteredPage(
+            url: Self.triageURL, surface: "crow-triage", items: path, decisions: "\(devRoot)/raw/decisions",
+            registeredAt: Date(), lastRun: Date())
+        let problem = try #require(DecisionPageStatus.summarize(page).problem, "\(path) has a problem")
+        #expect(problem.contains(path), "the message names the file: \(problem)")
+        var listed = Self.pageRow(itemCount: .null, waitingIDs: [], problem: .string(problem)).objectValue ?? [:]
+        listed["items"] = .string(path)
+        listed["decisions"] = .string("\(devRoot)/raw/decisions")
+        let redacted = try #require(MCPToolCatalog.pageRow(listed)["problem"]?.stringValue)
+        #expect(redacted.contains(reason), "\(redacted) keeps \"\(reason)\"")
+        #expect(redacted.contains("<path>"))
+        #expect(!redacted.contains(devRoot), "\(redacted) still names the dev root")
+    }
+
     @Test("A long waiting list is cut and marked")
     func waitingIDsAreCapped() {
         let ids = (1...80).map { "item-\($0)" }
@@ -232,7 +282,31 @@ struct MCPDecisionPagesTests {
         #expect(row["waiting"] == .int(80))
         #expect(row["waiting_ids"]?.arrayValue?.count == MCPToolCatalog.maxWaitingIDs)
         #expect(row["waiting_ids_truncated"] == .bool(true))
+        #expect(row["truncated"] == nil, "no string was cut")
         #expect(MCPToolCatalog.pageRow(Self.pageRow().objectValue ?? [:])["waiting_ids_truncated"] == nil)
+    }
+
+    @Test("A row's ids, title and other strings are capped, and the row says so")
+    func rowStringsAreCapped() {
+        let longID = String(repeating: "x", count: 500)
+        let longTitle = String(repeating: "t", count: 1_000)
+        var page = Self.pageRow(title: longTitle, waitingIDs: [longID, "8"]).objectValue ?? [:]
+        page["run_id"] = .string(String(repeating: "r", count: 9_000))
+        let row = MCPToolCatalog.pageRow(page)
+        #expect(row["waiting_ids"]?.arrayValue?.first?.stringValue?.count == MCPToolCatalog.maxPageIDChars)
+        #expect(row["waiting_ids"]?.arrayValue?.last == .string("8"))
+        #expect(row["title"]?.stringValue?.count == MCPToolCatalog.maxPageTitleChars)
+        #expect(row["run_id"]?.stringValue?.count == MCPToolCatalog.maxPageTextChars)
+        #expect(row["url"] == .string(Self.triageURL))
+        #expect(row["truncated"] == .bool(true))
+        #expect(MCPToolCatalog.pageRow(Self.pageRow().objectValue ?? [:])["truncated"] == nil)
+    }
+
+    @Test("sessions:read says on the consent page that it reads decision pages")
+    func consentTextNamesDecisionPages() {
+        let text = MCPOAuthConsentPage.describe(.sessionsRead)
+        #expect(text.contains("decision pages"))
+        #expect(text.contains("note"))
     }
 
     // MARK: - get_page
@@ -273,6 +347,7 @@ struct MCPDecisionPagesTests {
         #expect(items[2]["decision"] == .null)
         #expect(result["returned"] == .int(3))
         #expect(result["total_matching"] == .int(3))
+        #expect(result["next_offset"] == .null)
         #expect(!strings(in: .object(result)).contains { $0.contains("/Users/") })
     }
 
@@ -321,6 +396,85 @@ struct MCPDecisionPagesTests {
         #expect(result["note"] == nil)
     }
 
+    @Test("An item's id is capped at the contract's 200 characters")
+    func getPageCapsIDs() {
+        let longID = String(repeating: "i", count: 300)
+        let item = MCPToolCatalog.pageItem([
+            "id": .string(longID), "waiting": .bool(true), "item": Self.item(longID, title: "T"), "decision": .null,
+        ])
+        #expect(item["id"]?.stringValue?.count == MCPToolCatalog.maxPageIDChars)
+        #expect(item["truncated"] == .bool(true))
+    }
+
+    /// `page-get`'s answer for a page of `count` items, each about `size`
+    /// bytes, all waiting.
+    private func bigPage(count: Int, size: Int) -> [String: JSONValue] {
+        let summary = String(repeating: "s", count: size)
+        return [
+            "page": Self.pageRow(itemCount: .int(count), waitingIDs: (0..<count).map { "i\($0)" }),
+            "items": .array((0..<count).map { n in
+                .object([
+                    "id": .string("i\(n)"), "waiting": .bool(true), "decision": .null,
+                    "item": Self.item("i\(n)", title: "Item \(n)", extra: ["summary": .string(summary)]),
+                ])
+            }),
+        ]
+    }
+
+    @Test("A long page comes back in parts under the size budget, and offset walks it")
+    func getPagePagesBySize() throws {
+        // 40 items of ~2 KB: past the budget well before the limit.
+        let detail = bigPage(count: 40, size: 2_000)
+        let first = MCPToolCatalog.pageDetail(detail, waitingOnly: false, limit: 50)
+        let firstItems = try #require(first["items"]?.arrayValue)
+        #expect(firstItems.count > 1 && firstItems.count < 40)
+        let bytes = try JSONEncoder().encode(JSONValue.array(firstItems)).count
+        #expect(bytes <= MCPToolCatalog.maxPageItemsBytes + 100)
+        #expect(first["total_matching"] == .int(40))
+        #expect(first["next_offset"] == .int(firstItems.count))
+        #expect(first["note"]?.stringValue?.contains("offset \(firstItems.count)") == true)
+
+        // Walking next_offset returns every item once, in page order.
+        var seen: [JSONValue] = firstItems.compactMap { $0.objectValue?["id"] }
+        var next = first["next_offset"]?.intValue
+        while let offset = next {
+            let part = MCPToolCatalog.pageDetail(detail, waitingOnly: false, offset: offset, limit: 50)
+            let ids = (part["items"]?.arrayValue ?? []).compactMap { $0.objectValue?["id"] }
+            #expect(!ids.isEmpty)
+            seen += ids
+            next = part["next_offset"]?.intValue
+        }
+        #expect(seen == (0..<40).map { .string("i\($0)") })
+    }
+
+    @Test("limit ends a part too, an oversized item still comes back alone, and a late offset is empty")
+    func getPageLimitAndEdges() throws {
+        let small = bigPage(count: 5, size: 10)
+        let limited = MCPToolCatalog.pageDetail(small, waitingOnly: false, offset: 1, limit: 2)
+        #expect((limited["items"]?.arrayValue ?? []).compactMap { $0.objectValue?["id"] } == [.string("i1"), .string("i2")])
+        #expect(limited["next_offset"] == .int(3))
+        #expect(limited["note"] == nil, "cut by limit, not by size")
+        let last = MCPToolCatalog.pageDetail(small, waitingOnly: false, offset: 3, limit: 50)
+        #expect(last["returned"] == .int(2))
+        #expect(last["next_offset"] == .null)
+        let past = MCPToolCatalog.pageDetail(small, waitingOnly: false, offset: 99, limit: 50)
+        #expect(past["items"] == .array([]))
+        #expect(past["next_offset"] == .null)
+
+        // One item over the budget on its own (capped strings, but many of them).
+        let huge = bigPage(count: 2, size: 3_900)
+        var states = huge["items"]?.arrayValue ?? []
+        if case .object(var first) = states[0], case .object(var item) = first["item"] {
+            item["evidence"] = .array((0..<10).map { _ in .string(String(repeating: "e", count: 3_900)) })
+            first["item"] = .object(item)
+            states[0] = .object(first)
+        }
+        let alone = MCPToolCatalog.pageDetail(
+            ["page": huge["page"] ?? .null, "items": .array(states)], waitingOnly: false, limit: 50)
+        #expect(alone["returned"] == .int(1))
+        #expect(alone["next_offset"] == .int(1))
+    }
+
     @Test("Long text and long lists are cut, and the item says so")
     func getPageCapsText() {
         let note = String(repeating: "é", count: MCPToolCatalog.maxPageTextChars + 10)
@@ -353,6 +507,7 @@ struct MCPDecisionPagesTests {
             ["url": .int(3)],
             ["url": .string("Ex4mpleTr1age")],
             ["url": .string(Self.triageURL), "limit": .string("all")],
+            ["url": .string(Self.triageURL), "offset": .int(-1)],
         ] {
             let table = PageInvoke([:])
             await #expect(throws: MCPToolInputError.self) {

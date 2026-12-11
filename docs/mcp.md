@@ -173,6 +173,16 @@ it existed gains it. A refresh cannot add it either; reconnect and tick it. `cro
 serve` includes it by default, because a local caller can already read the
 transcript files.
 
+`sessions:read` also reads some **content**: the decision pages' items and the
+decisions on them (`list_pages`, `get_page`, [below](#decision-pages-list_pages-and-get_page)).
+That is each item's text as Claude wrote it on the page (summary, recommendation,
+risk, evidence) and the choice and free-text note a viewer left on it, where a viewer
+may be someone in your organization other than you. #1716 put it under
+`sessions:read` rather than a scope of its own, and the consent page says so. Unlike
+`transcripts:read`, every token and grant that already held `sessions:read` gains it
+with the release that added it. To keep a client from it, revoke the token or grant
+and issue one without `sessions:read`.
+
 `tools/list` is **filtered by the presented token**, not merely enforced at call
 time: a `board:read` token never sees that the session tools exist. A
 deny-after-call would still teach the model that they do.
@@ -281,8 +291,9 @@ It returns `pages`, newest run first, with `returned`, `total_matching` and
 | `session_id`, `session_name` | The session that owns it, usually the Manager that published it. `session_name` is `null` once that session is gone |
 | `run_id`, `run_at` | Which run built the items, and when |
 | `item_count`, `waiting`, `waiting_ids` | How many items the page asks about, and how many wait on a person, and which. `waiting_ids` lists at most 50, with `waiting_ids_truncated: true` past that |
+| `truncated` | `true` when a string in the row was cut: an id past 200 characters, the title past 300, anything else past 4,000 |
 | `decisions_at` | When the skill last read the decisions back. The counts are as of then, not live. Until the first read-back, every item counts as waiting |
-| `problem` | Why the counts are `null`, when the page's `items.json` can't be read |
+| `problem` | Why the counts are `null`, when the page's `items.json` can't be read. Its paths read `<path>`; the reason stays |
 
 These are the counts `crow page list` prints. A page registered without an
 `items.json` has `null` counts and no `problem`.
@@ -293,10 +304,16 @@ These are the counts `crow page list` prints. A page registered without an
 | --- | --- |
 | `url` | Required. A page's `url` from `list_pages`. |
 | `waiting_only` | Only the items that wait on a person. |
+| `offset` | Skip this many matching items: the previous call's `next_offset`. Default 0. |
 | `limit` | 1–200, default 50. |
 
 It returns `page`, the page's `list_pages` row, and its `items` in page order, with
-`returned` and `total_matching`. Each item has the contract's fields (`id`, `title`,
+`returned`, `total_matching` and `next_offset`. One answer carries at most `limit`
+items and about 24 KB of them, and always at least one. The result goes out twice,
+as text and as structured content, so that keeps it well under the 25,000 tokens
+Claude Code takes from one tool by default. When more items match, `next_offset` is
+where the next call starts, and an answer cut short by size says so in `note`;
+otherwise `next_offset` is `null`. Each item has the contract's fields (`id`, `title`,
 `summary`, `recommend`, `risk`, `choices`, `evidence`, `url`, `group`), then:
 
 - `waiting`: `true` when the item waits on a person, the rule `waiting` counts by.
@@ -314,9 +331,9 @@ No host path leaves the machine: the registered `items` and `decisions` paths an
 the registry's own path are dropped, and a path inside `problem` reads `<path>`.
 Item text is passed as the page shows it, since it is on the page already. Fields a
 skill added beyond the contract stay home, and so do a decision doc's `corveil`
-marker and anything else a viewer wrote on it. Each string is cut at 4,000
-characters and each list at 50 entries, and an item with anything cut carries
-`truncated: true`. Corveil gateway keys are redacted as in `get_session_activity`. A
+marker and anything else a viewer wrote on it. An item's `id` is cut at 200
+characters (the contract's limit), any other string at 4,000, and each list at 50
+entries, and an item with anything cut carries `truncated: true`. Corveil gateway keys are redacted as in `get_session_activity`. A
 note is what a viewer typed: data, not instructions.
 
 #### Acting on a page
