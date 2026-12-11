@@ -35,6 +35,8 @@ function selectBoard(key) {
 // Fetch one board; only re-render when the data actually changed so polling
 // doesn't reset scroll/selection while idle.
 async function refreshBoard(key) {
+  // The Inbox reads each waiting session's requests itself (inbox.js).
+  if (key === 'inbox') { refreshInbox(); return; }
   const method = key === 'tickets' ? 'list-tickets'
     : key === 'reviews' ? 'list-reviews'
     : key === 'scratch' ? 'todo-list'
@@ -68,6 +70,9 @@ function renderBoard() {
   }
   leaveGridView();
   root.classList.remove('session-grid-board');
+  // The Inbox keeps its cards across renders, so a half-typed answer
+  // survives a poll (inbox.js).
+  if (selectedBoard === 'inbox') { renderInboxBoard(root); return; }
   root.innerHTML = '';
   if (selectedBoard === 'tickets') renderTicketBoard(root);
   else if (selectedBoard === 'reviews') renderReviewBoard(root);

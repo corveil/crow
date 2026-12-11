@@ -19,13 +19,13 @@
 //   #/sessions/:sessionId/thread/:itemId  (an SDK session's subagent thread,
 //                                          crow#1629: the item id of the
 //                                          subagent's task tool call)
-//   #/tickets  #/reviews  #/scorecard  #/grid
+//   #/tickets  #/reviews  #/scorecard  #/grid  #/scratch  #/inbox
 //   #/settings/:tab
 //
 // Only the addressable view lives in the URL — scroll position, open menus,
 // selection mode and board filters stay out of it on purpose.
 // ---------------------------------------------------------------------------
-const ROUTE_BOARDS = ['tickets', 'reviews', 'scorecard', 'grid', 'scratch'];
+const ROUTE_BOARDS = ['tickets', 'reviews', 'scorecard', 'grid', 'scratch', 'inbox'];
 // Mirrors TABS in settings.js. An unknown tab degrades to 'general' rather than
 // 404ing, so a link from an older/newer build still opens Settings.
 const ROUTE_SETTINGS_TABS = [

@@ -55,6 +55,7 @@
 import {
   EFFORT_LEVELS, chromeEnabledByDefault, chromeExtraArgs, modelCatalog, stripInheritedSession,
 } from './bridge.mjs';
+import { briefedSystemPrompt } from './question-brief.mjs';
 import { CONTRACT_VERSION, oneLine } from './runtime-events.mjs';
 import { TRANSCRIPT_FORMAT_CODE, importHistory } from './runtime-history.mjs';
 
@@ -136,6 +137,10 @@ export const SETTING_SOURCES = ['user', 'project', 'local'];
  * Monitors outlive an interrupt either way: checked live on Agent SDK 0.3.332
  * with Claude Code 2.1.341.
  *
+ * The system prompt is the `claude_code` preset with the ten-second brief
+ * appended (crow#1714, question-brief.mjs): a question opens with what the
+ * operator needs to answer it from the Inbox without reading the session.
+ *
  * `promptSuggestions` (crow#1734) makes Claude Code send a `prompt_suggestion`
  * after a turn, its guess at the operator's next message; the translator turns
  * it into `suggestion.updated`. It is crowd's `prompt_suggestions`, passed
@@ -153,7 +158,7 @@ export function runnerQueryOptions({
   const options = {
     cwd,
     env: childEnv,
-    systemPrompt: { type: 'preset', preset: 'claude_code' },
+    systemPrompt: briefedSystemPrompt(),
     settingSources: settingSources || DEFAULT_SETTING_SOURCES,
     permissionMode: permissionMode || 'default',
     perTaskStopAffordance: true,

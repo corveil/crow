@@ -698,6 +698,69 @@ div.agent-row.agent-row-flat { padding: 0; }
 .agent-prev[hidden] { display: none; }
 .agent-prev:disabled { opacity: 0.5; cursor: default; }
 
+/* ---- The Inbox (crow#1714, inbox.js) ----
+   Every open question and approval across SDK sessions, one card each. The
+   cards reuse the request and question classes above; an approval's left
+   edge is the "needs you" orange of its session's row, a question's the
+   blue of its "Awaiting input" pill. */
+.inbox-board { max-width: 860px; margin: 0 auto; }
+.inbox-intro { color: var(--text-muted); font-size: 12px; margin: -6px 0 12px; }
+.inbox-list { display: flex; flex-direction: column; gap: 12px; }
+.inbox-card {
+  border: 1px solid var(--accent-line); border-left: 3px solid var(--orange);
+  border-radius: 10px; background: var(--bg-card); padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 10px;
+  font-size: 13px; color: var(--text-primary); min-width: 0;
+}
+.inbox-card.inbox-card-question { border-left-color: var(--blue); }
+.inbox-card.not-live { border-left-color: var(--border-strong); }
+.inbox-card-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.inbox-kind {
+  font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--orange); white-space: nowrap;
+}
+.inbox-card-question .inbox-kind { color: var(--blue); }
+.inbox-session {
+  font: inherit; font-weight: 700; color: var(--accent); cursor: pointer;
+  background: none; border: 0; padding: 0; text-align: left; overflow-wrap: anywhere; min-width: 0;
+}
+.inbox-session:hover { text-decoration: underline; }
+.inbox-waited {
+  margin-left: auto; font-size: 12px; color: var(--text-muted); white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.inbox-ticket { display: flex; gap: 6px; align-items: baseline; font-size: 12px; color: var(--text-secondary); min-width: 0; }
+.inbox-ticket-badge { font-weight: 600; color: var(--text-muted); white-space: nowrap; }
+.inbox-ticket-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.inbox-question { display: flex; flex-direction: column; gap: 8px; }
+.inbox-question + .inbox-question { border-top: 1px solid var(--border-subtle); padding-top: 10px; }
+/* The agent's ten-second brief, then the question: kept as written. */
+.inbox-question-text { font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.inbox-other {
+  font: inherit; font-size: 13px; padding: 7px 10px; min-width: 0;
+  border: 1px solid var(--border-subtle); border-radius: 8px;
+  background: var(--bg-deep); color: var(--text-primary);
+}
+.inbox-other:focus { outline: none; border-color: var(--accent); }
+.inbox-note { font-size: 12px; color: var(--orange); }
+/* Open session on the left; the "…" menu joins Decline and Approve. */
+.inbox-card .agent-request-actions .inbox-open { margin-right: auto; }
+.inbox-card .agent-request-more { margin-right: 0; }
+/* On the board a request's "…" menu opens downward, where the board scrolls. */
+#board .agent-request-menu { top: calc(100% + 4px); bottom: auto; }
+/* The count on the sidebar's Inbox pill: the "needs you" orange. */
+.pill-badge.inbox-badge { background: var(--attention-wash); color: var(--orange); }
+/* …and on the phone's ☰, while the sidebar is hidden. */
+.back-inbox-badge {
+  position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px;
+  padding: 0 4px; box-sizing: border-box;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 9px; font-size: 10px; font-weight: 700; line-height: 1;
+  font-variant-numeric: tabular-nums;
+  background: var(--orange); color: var(--bg-deep);
+  border: 1px solid var(--bg-card);
+}
+
 /* ---- Subagents (crow#1629, agent-subagents.js) ---- */
 /* A launch: one button that opens its thread. The label says the status;
    the dot only repeats it. */
@@ -1034,6 +1097,10 @@ div.agent-row.agent-row-flat { padding: 0; }
   .agent-request-actions .agent-request-btn.secondary { flex: 1 1 0; }
   .agent-request-menu { min-width: min(260px, 80vw); }
   .agent-question-option { padding: 10px 12px; }
+  /* The Inbox's own controls (crow#1714): its answer field and session name. */
+  .inbox-other { min-height: 44px; font-size: 16px; }
+  .inbox-session { min-height: 32px; }
+  .inbox-card { padding: 12px; }
   /* Stop and Force stop stay in reach and finger-sized (crow#1631). */
   .agent-stop, .agent-force-stop { min-height: 44px; min-width: 44px; padding: 10px 16px; }
   /* Background work's Details, Stop and links (crow#1698). */

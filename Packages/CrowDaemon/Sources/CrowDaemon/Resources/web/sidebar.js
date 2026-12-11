@@ -20,7 +20,7 @@ let liveById = {};
 // Boards (Ticket Board / Reviews), mirroring the desktop's full-pane boards.
 // Served by `crowd` off its own IssueTracker (CROW-581 M-C), so they populate
 // whether or not the desktop app is running.
-let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'grid' | 'scratch' | null
+let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'grid' | 'scratch' | 'inbox' | null
 const boardData = { tickets: null, reviews: null, scorecard: null, scratch: null };
 
 // Session grid (CROW-1153): an ordered per-browser pin list. Pinned ids lead
@@ -335,6 +335,9 @@ async function refreshSessions() {
     if (changed) persistSidebarCache();
     detectSessionSounds();
     markOpenSessionSeen();
+    // The Inbox reads the sessions whose open requests changed (inbox.js,
+    // crow#1714), whichever way this refresh ends.
+    if (typeof inboxOnSessions === 'function') inboxOnSessions();
     // A deep link held back until the id could actually be judged (CROW-936).
     if (pendingRoute) {
       const route = pendingRoute;
@@ -431,6 +434,11 @@ function sidebarSignature() {
     boardData.tickets && boardData.tickets.done_last_24h,
     boardData.reviews && boardData.reviews.unseen,
     boardData.scratch && (boardData.scratch.todos || []).length,
+    // The Inbox's count (crow#1714): its requests aren't in `sessions`. And
+    // whether its pill shows, which follows the SDK runtime flag: a flag
+    // flipped by `loadUIConfig` must repaint the sidebar.
+    typeof inboxCount === 'function' ? inboxCount() : 0,
+    typeof inboxOffered === 'function' ? inboxOffered() : false,
     // The bell's unread badge (CROW-909) — not store-backed, so name it here so
     // an appended notification actually repaints the badge.
     notifUnreadCount(),
@@ -449,6 +457,8 @@ function renderSidebar() {
   const sig = sidebarSignature();
   if (sig === lastSidebarSig) return; // nothing changed — don't repaint
   lastSidebarSig = sig;
+  // The phone's ☰ carries the Inbox's count while the sidebar is hidden.
+  if (typeof renderInboxBadge === 'function') renderInboxBadge();
   const root = document.getElementById('sidebar');
   root.innerHTML = '';
 
