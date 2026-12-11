@@ -5,6 +5,7 @@ Corveil's Follow-up Ledger turns what people commit to in meetings ("I'll do tha
 - It lists the open FollowUps assigned to you, with each one's title, quote, meeting date and the time it was said.
 - It files a GitHub issue with `gh` for each one you pick, or [triages](#triage) it into a diagnosed ticket with [`/crow-diagnose`](../skills/crow-diagnose/SKILL.md) first.
 - It checks each picked FollowUp off in Corveil (`status=done`, `ticket_url`) through the Corveil MCP tool `ontology_update_entity`.
+- With `page`, it puts the same follow-ups on a [daily decision page](#page-mode) instead, one card each, and a daily job acts on what you pick there.
 
 Crow writes the skill to `{devRoot}/.claude/skills/my-follow-ups/SKILL.md`, next to `/crow-diagnose`, and overwrites it on every launch. The source is [`skills/my-follow-ups/SKILL.md`](../skills/my-follow-ups/SKILL.md).
 
@@ -13,6 +14,7 @@ Crow writes the skill to `{devRoot}/.claude/skills/my-follow-ups/SKILL.md`, next
 - [Use](#use)
 - [How it works](#how-it-works)
 - [Triage](#triage)
+- [Page mode](#page-mode)
 - [Check who closed one](#check-who-closed-one)
 - [Reopen one checked off by mistake](#reopen-one-checked-off-by-mistake)
 
@@ -50,6 +52,8 @@ Run it in a Crow Manager:
 ```
 /my-follow-ups                     # list, then it asks which to file and where
 /my-follow-ups owner/repo          # file into this repo
+/my-follow-ups page --repo owner/repo   # publish the follow-up page (see Page mode)
+/my-follow-ups page check          # act on the page's picks, then refresh it
 ```
 
 Asking for your follow-ups also runs it. Reply with:
@@ -108,6 +112,43 @@ How a run goes:
 - **Items that already have a ticket.** If an item's `ticket_url` is a raw issue that File filed earlier, `/crow-diagnose` re-diagnoses it: it files a diagnosed ticket, comments on the raw issue and offers to close it (each with your go), and the FollowUp is checked off with the new ticket. If the ticket is already diagnosed, the item comes back as a duplicate and stays open.
 - **The rules carry over.** Every Corveil read passes `--no-capture`. Triage hands `/crow-diagnose` the FollowUp's id, never its text. Every FollowUp write goes through `ontology_update_entity`, and only `status` and `ticket_url` change.
 - **If a check-off fails after a ticket is filed,** the skill stops and lists what it filed. Once the write works, rerun `/my-follow-ups` with the ticket's repo and reply with the item's number (File). The reuse check finds the ticket by the FollowUp id in its Provenance footer, so nothing is filed twice.
+
+## Page mode
+
+One meeting can leave a dozen follow-ups. Page mode puts them on one private claude.ai page, a card per follow-up, so you can decide them in a minute and let a job act on them.
+
+```
+/my-follow-ups page --repo owner/repo [--days 7]   # publish (or refresh) the page
+/my-follow-ups page check                          # act on the picks, then refresh
+```
+
+**The page.** It has one card for each open follow-up assigned to you from meetings in the last `--days` days (7 by default), grouped by meeting, newest first. A card shows the follow-up's title, the quote, when it was said and in which meeting, its owner, kind and due date, and Claude's recommendation with a one-line reason. You pick one of four choices and can add a note:
+
+| Pick | What the check does |
+|---|---|
+| **File** | Files the quote as an issue in the page's repo, as [How it works](#how-it-works) does, then checks the FollowUp off with `ticket_url`. A FollowUp that already has a `ticket_url` is checked off with that ticket. |
+| **Triage** | Runs [`/crow-diagnose`](../skills/crow-diagnose/SKILL.md) on it, as [Triage](#triage) does. It still shows you the draft and files only on your yes. At most 5 a check; the rest wait for the next one. |
+| **Commitment** | Checks it off without a ticket: it's yours to keep, not a code change. |
+| **Drop** | Checks it off without a ticket: it isn't needed. |
+
+A note shapes its own card, such as "file it in acme/web" or "already sent it". A note with no pick gets an answer on the card.
+
+**The check.** `/my-follow-ups page check` reads the picks back, re-reads each FollowUp (one that is already done, or no longer yours, is left alone), and acts. It writes what it did on the card under **Claude did**, such as `File: filed acme/api#812 and checked it off.`, with a link to the ticket. Then it refreshes the page: cards that are done drop off once their meeting leaves the window, and the day's new follow-ups appear. A check does everything that needs no question first and republishes the page, then asks: before quoting a meeting into a public repo, and for each Triage draft.
+
+**Changing your mind.** Pick another choice on a card that Claude already acted on, and the next check acts on the new pick. A follow-up already checked off is never reopened; its card says so.
+
+**Daily job.** Publish the page by hand once, so it knows the repo, then let a Crow job run the check each morning in a fresh Manager:
+
+```bash
+crow job add --name "Follow-up page" --new-manager --workspace <workspace> --daily-at 08:00 --weekdays mon,tue,wed,thu,fri \
+  --prompt "/my-follow-ups page check"
+```
+
+The Manager stays open after the run. That's where the public-repo question and Triage's drafts wait for you. Pick a workspace whose repos cover the work, since Triage shortlists repos from it. Keep the job local (not `--shared`): the page is yours, and the check reads Corveil as whoever that machine's `corveil` CLI is signed in as. A run signed in as someone else stops instead of publishing their follow-ups to your page.
+
+**Where it lives.** `{devRoot}/.claude/my-follow-ups/` holds the page's config (`me`, `org`, `repo`, `days`, `title`), Claude's recommendations, the page's URL, the built page, and `published/items.json`. The page keeps Crow's [decision-page contract](decision-pages.md): its cards are published as data next to it, and each pick is a doc in its `decisions` collection, keyed by the FollowUp's id. Each publish registers the page with `crow page register --surface my-follow-ups`, so [`/crow-control-room`](decision-pages.md#the-page-registry) lists it with how many cards still wait on you. The helper `intake.sh` (pre-approved by Crow) reads Corveil with `--no-capture`, builds the page, and joins the picks to the cards. Meeting text only ever passes through `jq` into the page's data, and the page shows it as plain text.
+
+Page mode needs everything File and Triage need, plus Claude Code signed in to claude.ai with the `Artifact` and `ArtifactData` tools.
 
 ## Check who closed one
 

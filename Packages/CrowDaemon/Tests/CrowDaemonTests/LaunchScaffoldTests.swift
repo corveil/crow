@@ -60,6 +60,8 @@ struct LaunchScaffoldTests {
         "skills/crow-release-test/profiles/corveil-corveil/mcp_client.py",
         "skills/crow-release-test/profiles/corveil-corveil/workers.py",
         "skills/my-follow-ups/SKILL.md",
+        "skills/my-follow-ups/page.html",
+        "skills/my-follow-ups/intake.sh",
         "skills/crow-show-image/SKILL.md",
         "skills/crow-attribution/FOOTER.md",
     ]
@@ -163,8 +165,9 @@ struct LaunchScaffoldTests {
     /// `/crow-backlog-brief` helper (CROW-1367), `release.sh`, the
     /// `/crow-release-review` helper (CROW-1371), `control-room.sh`, the
     /// `/crow-control-room` helper (CROW-1712), `diagnose.sh`, the
-    /// `/crow-diagnose` helper (CROW-1415), and `release-test.sh` plus its
-    /// `mktemp` shim, the `/crow-release-test` helpers (CROW-1724).
+    /// `/crow-diagnose` helper (CROW-1415), `release-test.sh` plus its
+    /// `mktemp` shim, the `/crow-release-test` helpers (CROW-1724), and
+    /// `intake.sh`, the `/my-follow-ups` page helper (#1711).
     @Test func skillScriptsAreExecutable() throws {
         let devRoot = try Self.makeTempDevRoot()
         defer { try? FileManager.default.removeItem(atPath: devRoot) }
@@ -183,6 +186,7 @@ struct LaunchScaffoldTests {
             "skills/crow-diagnose/diagnose.sh",
             "skills/crow-release-test/release-test.sh",
             "skills/crow-release-test/scripts/bin/mktemp",
+            "skills/my-follow-ups/intake.sh",
         ] {
             let path = (claudeDir as NSString).appendingPathComponent(relative)
             #expect(FileManager.default.isExecutableFile(atPath: path), "not executable: \(relative)")

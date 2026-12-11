@@ -1,6 +1,6 @@
 # Decision pages
 
-A **decision page** is a private claude.ai Artifact where a person decides a set of items, one decision per item, and Claude reads the decisions back and acts on them. `/crow-triage` and `/crow-backlog-brief` publish one. `/crow-release-review` and `/flag-audit` move onto this contract in their own tickets (epic [#1707](https://github.com/corveil/crow/issues/1707)).
+A **decision page** is a private claude.ai Artifact where a person decides a set of items, one decision per item, and Claude reads the decisions back and acts on them. `/crow-triage`, `/crow-backlog-brief` and `/my-follow-ups page` publish one. `/crow-release-review` and `/flag-audit` move onto this contract in their own tickets (epic [#1707](https://github.com/corveil/crow/issues/1707)).
 
 This is the contract every decision page keeps. A reader that isn't the page can use it to tell what a page asks and what is still waiting, without parsing the page's HTML. Readers include the control room, Crow's MCP server, a Corveil record and any later renderer. [ADR 0037](adr/0037-decision-pages-publish-items-as-data.md) records why.
 
@@ -29,9 +29,9 @@ The local copy sits in `published/` for two reasons. A skill's own input may alr
 | Field | Type | What |
 |---|---|---|
 | `contract` | string | `"decision-page/1"`. Check it before reading the rest. |
-| `surface` | string | The skill that published the page: `crow-triage`, `crow-backlog-brief`. |
+| `surface` | string | The skill that published the page: `crow-triage`, `crow-backlog-brief`, `my-follow-ups`. |
 | `title` | string | The page's title. |
-| `run_id` | string | The run these items came from: a triage's slug, or a brief's round id (`r20261026`). |
+| `run_id` | string | The run these items came from: a triage's slug, a brief's round id (`r20261026`), or the follow-up page's build date (`2026-12-11`). |
 | `run_at` | string | When the items were built, ISO 8601 UTC. |
 | `page_url` | string or `null` | The page's claude.ai URL. `null` until the first publish returns one. |
 | `items` | array | The items, in page order. |
@@ -79,7 +79,7 @@ Claude writes these on the item's decision doc, and only Claude: with `ArtifactD
 - `ticket`: the URL of a ticket filed for the item. Only `http(s)` URLs are linked.
 - `result`: what Claude did, in one line. A `result` that starts with `Pending:` is **interim**: the action isn't finished, and the item stays on Claude's to-act list.
 
-A surface writes the ones it uses. `/crow-triage` writes only `ticket`; `/crow-backlog-brief` writes both.
+A surface writes the ones it uses. `/crow-triage` writes only `ticket`; `/crow-backlog-brief` and `/my-follow-ups page` write both.
 
 ## What is waiting
 
@@ -88,7 +88,7 @@ Join the decision docs to the current items by id:
 | State | When |
 |---|---|
 | **Waiting on a person** | No doc, or `status: null` and no note. |
-| **Waiting on Claude** | A `status` or a note, and no final `result`: blank, or `Pending: …`. On `/crow-triage`, which writes no `result`: a Kick off item with no `ticket`. |
+| **Waiting on Claude** | A `status` or a note, and no final `result`: blank, or `Pending: …`. On `/crow-triage`, which writes no `result`: a Kick off item with no `ticket`. On `/my-follow-ups page`, also a final `result` written for a different choice than the `status` holds now. |
 | **Done** | A final `result`. On `/crow-triage`: a Later or Drop decision, or a Kick off item with a `ticket`. |
 
 ## Surface extensions
@@ -99,6 +99,7 @@ A surface may add collections and docs of its own. It never changes the shape of
 |---|---|
 | `/crow-triage` | Nothing. |
 | `/crow-backlog-brief` | Card ids carry the round id (`r20261026-acme-api-123`). Collection `rounds`, doc id = round id: `{done, at, by}` for **I'm done with this brief**. Doc `decisions/{round_id}-general` for the **Anything else?** note. |
+| `/my-follow-ups page` | Item ids are Corveil FollowUp ids, the same from one day's page to the next. Choices are `file`, `triage`, `commitment` and `drop`. Every `result` starts with the label of the choice it acted on (`File:`, `Triage:`, `Commitment:`, `Drop:`), `Note:` for a note with no choice, or `Closed:` for a follow-up already closed elsewhere. A final `result` for a different choice than the doc's `status` now puts the item back on Claude's list. |
 
 ## Publishing
 
@@ -173,6 +174,7 @@ crow page list
 | `/crow-triage` | `published/items.json` and `raw/decisions` |
 | `/crow-backlog-brief` | `published/items.json` and the current round's `raw/decisions` |
 | `/crow-release-review` | `--title` only, until it publishes its items as data |
+| `/my-follow-ups page` | `published/items.json` and `run/raw/decisions` |
 
 ## Adopting the contract
 

@@ -221,6 +221,8 @@ parity:
 	@bash skills/crow-diagnose/diagnose_test.sh
 	@echo "==> crow-release-test scope / check-cases / build / tally (CROW-1724)..."
 	@bash skills/crow-release-test/release_test_test.sh
+	@echo "==> my-follow-ups page: collect / build / readback / state (#1711)..."
+	@bash skills/my-follow-ups/intake_test.sh
 	@echo "==> macos-sign-notarize helpers (CROW-1150)..."
 	@./scripts/macos-sign-notarize_test.sh
 	@echo "==> desktop sidecar helpers (CROW-1189)..."
