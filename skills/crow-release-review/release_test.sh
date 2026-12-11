@@ -285,7 +285,7 @@ lacks "item text cannot open a comment in the data block" "$data_line" "<!--"
 bs=$(printf "%s" "\\")
 check "the escaped text is still in the data" "1" "$(grep -cF "Staff sessions ${bs}u003c/script>" "$OUTPAGE")"
 check "exactly one data block" "1" "$(grep -c 'id="release-data"' "$OUTPAGE")"
-contains "the page subscribes to checks" "$html" 'const COLS = ["decisions", "checks", "runbook", "notes"]'
+contains "the page subscribes to checks, and reads seen" "$html" 'const COLS = ["decisions", "checks", "runbook", "notes", "seen"]'
 contains "the page reads the db through claude.use" "$html" 'c.use("db")'
 contains "the page asks whether the viewer may write" "$html" 'user.can("data.write")'
 # The tab panels are display: grid, which beats the browser's own [hidden]
@@ -505,21 +505,33 @@ jq -s '.[0] + .[1]' "$NEW/decisions/api-52.json" "$TMP/result.json" > "$TMP/r.js
 out=$(rr readback --items "$ITEMS" --data "$NEW")
 check "a final result takes it off the list" '["infra-7","infra-9"]' "$(jq -c '[.to_act[].id]' <<<"$out")"
 # The page lives for days: a follow-up after Claude's answer waits on Claude
-# again. result_at is when Claude wrote the result; at, the operator's last change.
+# again. With each result Claude writes the item's seen doc, {at}: the
+# decision's at it acted on. The page writes a new at on every change.
 cp "$NEW/decisions/api-52.json" "$TMP/api-52-saved.json"
-jq '. + {status: "hold", note: "New concern next day: EU staff too?", at: "2026-12-12T09:00:00.000Z", result_at: "2026-12-11T16:08:00Z"}' \
+mkdir -p "$NEW/seen"
+echo '{"at": "2026-12-11T09:00:00Z"}' > "$NEW/seen/api-52.json"
+out=$(rr readback --items "$ITEMS" --data "$NEW")
+check "a result for the at Claude saw stays off the list" '["infra-7","infra-9"]' "$(jq -c '[.to_act[].id]' <<<"$out")"
+check "with no seen doc yet, Claude sets one with its result" '{"at":"x","seen":null,"seen_write":"set"}' \
+  "$(jq -c '.to_act[] | select(.id == "infra-9") | {at, seen, seen_write}' <<<"$out")"
+jq '. + {status: "hold", note: "New concern next day: EU staff too?", at: "2026-12-12T09:00:00.000Z"}' \
   "$TMP/api-52-saved.json" > "$NEW/decisions/api-52.json"
 out=$(rr readback --items "$ITEMS" --data "$NEW")
 check "a change after Claude's result is back on the list, as a follow-up" '[["api-52",true,"hold"],["infra-7",false,""],["infra-9",false,"hold"]]' \
   "$(jq -c '[.to_act[] | [.id, .follow_up, .decision]]' <<<"$out")"
-check "with the earlier result to read" "Answered on the page: a heads-up goes out at 09:00." "$(jq -r '.to_act[0].result' <<<"$out")"
-jq '. + {result_at: "2026-12-12T09:30:00Z"}' "$NEW/decisions/api-52.json" > "$TMP/r.json" && mv "$TMP/r.json" "$NEW/decisions/api-52.json"
+check "with the earlier result to read, and the at to write to its seen doc" \
+  '{"result":"Answered on the page: a heads-up goes out at 09:00.","at":"2026-12-12T09:00:00.000Z","seen":"2026-12-11T09:00:00Z","seen_write":"update"}' \
+  "$(jq -c '.to_act[0] | {result, at, seen, seen_write}' <<<"$out")"
+check "an out_dir seen doc needs a pin, like its decision" '["decisions:api-52","seen:api-52"]' \
+  "$(jq -c '[.pins_needed[] | select(.id == "api-52") | "\(.collection):\(.id)"]' <<<"$out")"
+echo '{"at": "2026-12-12T09:00:00.000Z"}' > "$NEW/seen/api-52.json"
 out=$(rr readback --items "$ITEMS" --data "$NEW")
 check "answered again, it leaves the list" '["infra-7","infra-9"]' "$(jq -c '[.to_act[].id]' <<<"$out")"
-jq '. + {result_at: "yesterday"}' "$NEW/decisions/api-52.json" > "$TMP/r.json" && mv "$TMP/r.json" "$NEW/decisions/api-52.json"
+echo '{"at": 5}' > "$NEW/seen/api-52.json"
 out=$(rr readback --items "$ITEMS" --data "$NEW")
-check "a result_at that isn't a time is reported, and the result read as final" '["decisions:api-52:result_at"] ["infra-7","infra-9"]' \
-  "$(jq -c '[.invalid[] | select(.field == "result_at") | "\(.collection):\(.id):\(.field)"]' <<<"$out") $(jq -c '[.to_act[].id]' <<<"$out")"
+check "a seen at that isn't a string is reported, and the result read as final" '["seen:api-52:at"] ["infra-7","infra-9"]' \
+  "$(jq -c '[.invalid[] | select(.collection == "seen") | "\(.collection):\(.id):\(.field)"]' <<<"$out") $(jq -c '[.to_act[].id]' <<<"$out")"
+rm -r "$NEW/seen"
 cp "$TMP/api-52-saved.json" "$NEW/decisions/api-52.json"
 rm "$NEW/decisions/infra-7.json"
 out=$(rr readback --items "$ITEMS" --data "$NEW")
@@ -537,14 +549,17 @@ echo '{"status": "pass", "note": "ok", "by": "agent"}' > "$NEW/checks/api-40-1.j
 echo '{"done": true}' > "$NEW/runbook/rb-01.json"
 echo '{"done": true}' > "$NEW/runbook/rb-07.json"
 echo '{"text": "stray"}' > "$NEW/notes/api-41.json"
+mkdir -p "$NEW/seen"
+echo '{"at": "x"}' > "$NEW/seen/api-40.json"
+echo '{"at": "x"}' > "$NEW/seen/api-41.json"
 f=$(mutate '.retired = ["api-40"] | .runbook = [.runbook[1]] | .runbook_seq = 2')
 out=$(rr readback --items "$f" --data "$NEW")
-check "a runbook step removed by hand is an orphan, even below runbook_seq" '["notes:api-41","runbook:rb-01","runbook:rb-07"]' \
+check "a runbook step removed by hand is an orphan, even below runbook_seq" '["notes:api-41","runbook:rb-01","runbook:rb-07","seen:api-41"]' \
   "$(jq -c '[.orphans[] | "\(.collection):\(.id)"]' <<<"$out")"
 f=$(mutate '.retired = ["api-40", "rb-01"] | .runbook = [.runbook[1]] | .runbook_seq = 2')
 out=$(rr readback --items "$f" --data "$NEW")
-check "retired docs are not orphans" '["notes:api-41","runbook:rb-07"]' "$(jq -c '[.orphans[] | "\(.collection):\(.id)"]' <<<"$out")"
-check "they are counted as retired" '{"checks":1,"decisions":1,"notes":0,"runbook":1}' "$(jq -c .retired <<<"$out")"
+check "retired docs are not orphans" '["notes:api-41","runbook:rb-07","seen:api-41"]' "$(jq -c '[.orphans[] | "\(.collection):\(.id)"]' <<<"$out")"
+check "they are counted as retired" '{"checks":1,"decisions":1,"notes":0,"runbook":1,"seen":1}' "$(jq -c .retired <<<"$out")"
 
 echo "== report =="
 md=$(rr report --items "$ITEMS" --data "$RAW"); rc=$?
@@ -899,7 +914,7 @@ out=$(rr readback --items "$DD/items.json" --data "$DD/raw")
 check "once every step that is not optional has a result, it is verified" '[{"id":"api-51","repo":"api","shipped_in":"v2.4.0"}]' "$(jq -c .verified <<<"$out")"
 rr retire --items "$DD/items.json" --id api-51 >/dev/null
 out=$(rr readback --items "$DD/items.json" --data "$DD/raw")
-check "retired then, its docs are the release's record" '{"orphans":[],"retired":{"checks":2,"decisions":1,"notes":0,"runbook":0}}' "$(jq -c '{orphans, retired}' <<<"$out")"
+check "retired then, its docs are the release's record" '{"orphans":[],"retired":{"checks":2,"decisions":1,"notes":0,"runbook":0,"seen":0}}' "$(jq -c '{orphans, retired}' <<<"$out")"
 
 echo "-- the day after the release"
 scope_json acme/api "$A3" "$A3" v2.4.0 "$S3" '[[53, "c53", true], [54, "c54", true]]' '[]' > "$DD/api.json"
@@ -1015,7 +1030,7 @@ mkdir -p "$DD/rraw/runbook" "$DD/rraw/decisions"
 echo '{"done": true, "by": "u_op"}' > "$DD/rraw/runbook/rb-01.json"
 echo '{"status": "hold"}' > "$DD/rraw/decisions/infra-9.json"
 out=$(rr readback --items "$DD/ret.json" --data "$DD/rraw")
-check "their docs read back as retired" '{"orphans":[],"retired":{"checks":0,"decisions":1,"notes":0,"runbook":1}}' "$(jq -c '{orphans, retired}' <<<"$out")"
+check "their docs read back as retired" '{"orphans":[],"retired":{"checks":0,"decisions":1,"notes":0,"runbook":1,"seen":0}}' "$(jq -c '{orphans, retired}' <<<"$out")"
 out=$(rr retire --items "$DD/ret.json" --id rb-01); rc=$?
 check "retiring it again changes nothing" '0 [] ["rb-01"]' "$rc $(jq -c .retired <<<"$out") $(jq -c .already <<<"$out")"
 cp "$DD/ret.json" "$DD/ret-before.json"

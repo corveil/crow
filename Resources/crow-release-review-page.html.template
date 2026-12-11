@@ -282,16 +282,17 @@ __RELEASE_DATA__
   // ---------- saved state: the decisions, checks and runbook collections ----------
 
   // notes is read only: a page published before #1710 kept each change's note
-  // there. A decision doc's own note wins as soon as it has one.
-  const COLS = ["decisions", "checks", "runbook", "notes"];
+  // there. A decision doc's own note wins as soon as it has one. seen is read
+  // only too: Claude writes {at}, the decision's at it answered, with each result.
+  const COLS = ["decisions", "checks", "runbook", "notes", "seen"];
   const DEFAULTS = {
     decisions: { status: null, note: "", by: null, at: null },
     checks: { status: "", note: "", by: "", at: "" },
     runbook: { done: false, at: "" },
   };
-  const server = { notes: {}, decisions: {}, checks: {}, runbook: {} };   // from the live snapshots
-  const overlay = { notes: {}, decisions: {}, checks: {}, runbook: {} };  // this view's unconfirmed writes
-  const loaded = { notes: false, decisions: false, checks: false, runbook: false };
+  const server = { notes: {}, decisions: {}, checks: {}, runbook: {}, seen: {} };   // from the live snapshots
+  const overlay = { notes: {}, decisions: {}, checks: {}, runbook: {}, seen: {} };  // this view's unconfirmed writes
+  const loaded = { notes: false, decisions: false, checks: false, runbook: false, seen: false };
   let db = null, user = null, myId = null, canWrite = null;
   const names = {};
 
@@ -592,8 +593,10 @@ __RELEASE_DATA__
 
     const can = writable();
     const did = view("decisions", i.id), ticket = safeUrl(did.ticket);
-    // An answer the operator has changed something since: it was about the earlier decision or note.
-    const stale = str(did.result_at) && str(did.at) && did.at.slice(0, 19) > did.result_at.slice(0, 19);
+    // An answer the operator has changed something since: the decision's at is
+    // no longer the one Claude answered (its seen doc), so it was about the earlier one.
+    const seenAt = (server.seen[i.id] || {}).at;
+    const stale = str(did.result) && !str(did.result).startsWith("Pending:") && typeof seenAt === "string" && str(did.at) !== seenAt;
     const didBox = (str(did.result) || ticket) ? h("div", { class: "did" },
       h("span", { class: "lbl", text: stale ? "Claude, before your last change" : str(did.result).startsWith("Pending:") ? "Claude is on it" : "Claude did" }),
       str(did.result) ? h("p", { text: str(did.result) }) : null,

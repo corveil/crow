@@ -563,8 +563,9 @@ for f in skills/crow-release-review/SKILL.md Resources/crow-release-review-SKILL
     require "$f" \
         '`{"db": {}, "user": {"scopes": ["profile"]}}`' \
         'Collection `decisions`, doc id = item id: `{status, note, by, at}`' \
-        'Claude adds `ticket` (the URL of a ticket filed for the change), `result`' \
-        'and `result_at` (when it wrote that `result`), and **only those three**.' \
+        'Claude adds `ticket` (the URL of a ticket filed for the change) and `result`' \
+        'Collection `seen`, doc id = item id: `{at}`' \
+        '**With every final `result`, write the item'"'"'s `seen` doc in the same batch:**' \
         '**Shipped changes stay until they are verified.**' \
         'wrote `decisions/{item}` as `{value, at}` and kept each note in a collection `notes` as `{text, at}`' \
         '`{contract: "decision-page/1", surface: "crow-release-review", title, run_id, run_at, page_url, items}`' \
@@ -604,7 +605,7 @@ for f in skills/crow-release-review/page.html Resources/crow-release-review-page
         '__RELEASE_DATA__' \
         'c.use("db")' \
         'user.can("data.write")' \
-        'const COLS = ["decisions", "checks", "runbook", "notes"];' \
+        'const COLS = ["decisions", "checks", "runbook", "notes", "seen"];' \
         'save("decisions", i.id, { note: text }' \
         '"status" in v ? v.status : v.value' \
         'return ref.update(patch)' \

@@ -615,7 +615,9 @@ cmd_build() {
 # output: one {id, data, version} per line).
 #
 # A decision doc has the decision-page shape {status, note, by, at, ticket,
-# result} (docs/decision-pages.md). A page published before #1710 wrote
+# result} (docs/decision-pages.md). The `seen` collection, written only by
+# Claude with each result, holds {at}: the decision's `at` it acted on, as
+# /my-follow-ups does. A page published before #1710 wrote
 # {value, at} there and kept the note in a `notes` collection as {text, at};
 # both still read back. A doc's `status` wins over its `value`, and its `note`
 # over a `notes` doc, as soon as the key is there (a viewer who cleared one
@@ -685,6 +687,7 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
 | (norm("decisions")) as $dec
 | (norm("notes")) as $nts
 | (norm("runbook")) as $rbk
+| (norm("seen")) as $sen
 | def clean_check:
     { status: (.b.status | if type == "string" and member(CHECK_STATUSES) then . else "" end),
       note: (.b.note | str_or("")), by: (.b.by | str_or(null)), at: (.b.at | str_or(null)), version };
@@ -696,10 +699,10 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
         by: (.b.by | str_or(null)), at: (.b.at | str_or(null)),
         ticket: (.b.ticket | if is_url then . else null end),
         result: (.b.result | str_or(null)),
-        result_at: (.b.result_at | if is_iso then . else null end),
         legacy: ($new | not), version };
   def clean_note: { text: (.b.text | str_or("")), at: (.b.at | str_or(null)), version };
   def clean_runbook: { done: (.b.done == true), at: (.b.at | str_or(null)), by: (.b.by | str_or(null)), version };
+  def clean_seen: { at: (.b.at | str_or(null)), version };
   # A doc on an id the page retired (advance, for a change that shipped;
   # retire, for one the operator says shipped or a runbook step that is done):
   # the record of that release, not an orphan. A step id is {item id}-{n}.
@@ -711,6 +714,7 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
 | ($dec | by_id) as $dmap
 | ($nts | by_id) as $nmap
 | ($rbk | by_id) as $rmap
+| ($sen | by_id) as $smap
 | [ ($chk[] | shape("checks")),
     ($chk[] | select(.ok) | select(.b.status != null and ((.b.status | type) != "string" or (.b.status | member(CHECK_STATUSES) | not)))
      | bad("checks"; "status"; .b.status; "not pass, fail or empty; read as not run")),
@@ -724,11 +728,12 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
     ($dec[] | select(.ok) | select(.b.note != null and (.b.note | type) != "string") | bad("decisions"; "note"; .b.note; "not a string; ignored")),
     ($dec[] | select(.ok) | select(.b.ticket != null and (.b.ticket | is_url | not)) | bad("decisions"; "ticket"; .b.ticket; "not an http(s) URL; ignored")),
     ($dec[] | select(.ok) | select(.b.result != null and (.b.result | type) != "string") | bad("decisions"; "result"; .b.result; "not a string; ignored")),
-    ($dec[] | select(.ok) | select(.b.result_at != null and (.b.result_at | is_iso | not)) | bad("decisions"; "result_at"; .b.result_at; "not an ISO 8601 time; ignored")),
     ($nts[] | shape("notes")),
     ($nts[] | select(.ok) | select(.b.text != null and (.b.text | type) != "string") | bad("notes"; "text"; .b.text; "not a string; ignored")),
     ($rbk[] | shape("runbook")),
-    ($rbk[] | select(.ok) | select(.b.done != null and (.b.done | type) != "boolean") | bad("runbook"; "done"; .b.done; "not true or false; read as not done"))
+    ($rbk[] | select(.ok) | select(.b.done != null and (.b.done | type) != "boolean") | bad("runbook"; "done"; .b.done; "not true or false; read as not done")),
+    ($sen[] | shape("seen")),
+    ($sen[] | select(.ok) | select(.b.at != null and (.b.at | type) != "string") | bad("seen"; "at"; .b.at; "not a string; ignored"))
   ] as $invalid
 | [ $steps[] | . as $s
     | ($cmap[$s.id] // null) as $d
@@ -743,7 +748,7 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
 | def in_repo: if $repo == "" then true else .repo == $repo end;
   def brief: {id, item, repo, step, needs, status, note, by, at, version, owner, write};
   [ $page.items[] | . as $it
-    | ($dmap[$it.id] // null) as $d | ($nmap[$it.id] // null) as $n
+    | ($dmap[$it.id] // null) as $d | ($nmap[$it.id] // null) as $n | ($smap[$it.id] // null) as $sn
     | (if $d != null and $d.ok then ($d | clean_decision) else null end) as $dc
     | (if $n != null and $n.ok then ($n | clean_note) else null end) as $nc
     | [$rows[] | select(.item == $it.id)] as $mine
@@ -755,26 +760,31 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
         note: (if $dc != null and $dc.has_note then $dc.note elif $nc != null then $nc.text else "" end),
         note_at: (if $dc != null and $dc.has_note then $dc.at elif $nc != null then $nc.at else null end),
         by: ($dc.by // null), at: ($dc.at // null),
-        ticket: ($dc.ticket // null), result: ($dc.result // null), result_at: ($dc.result_at // null),
+        ticket: ($dc.ticket // null), result: ($dc.result // null),
+        seen: (if $sn != null and $sn.ok then ($sn | clean_seen).at else null end),
+        seen_exists: ($sn != null), seen_version: ($sn.version // null),
         legacy: (($dc != null and $dc.legacy) or ($nc != null and ($dc == null or ($dc.has_note | not)))),
         pass: ([$mine[] | select(.status == "pass")] | length),
         fail: ([$mine[] | select(.status == "fail")] | length),
         pending: ([$mine[] | select(.status == "")] | length) } ] as $irows
 # Waiting on Claude: a Question, a Hold or a note, with no final result, or
-# with one the operator has followed up on since (the doc at is later than the
-# result_at Claude wrote; the page lives for days). An OK to ship with no note
-# needs nothing, and the decision on a shipped change is the record of its
-# release. Claude writes only ticket, result and result_at on the decision
-# doc: an update pinned to its version, or, for a note an older page kept in
-# `notes` with no decision doc yet, a set that carries that note.
-| def after($a; $b): ($a | is_iso) and ($b | is_iso) and $a[0:19] > $b[0:19];
-  [ $irows[] | select(.shipped_in == null) ] as $cur
+# with one the operator has changed since (the page lives for days). The page
+# writes a new `at` on every change, and Claude writes the `at` it acted on to
+# the seen doc of the item with each result, so a decision whose `at` is no
+# longer its seen `at` is a follow-up. No seen doc reads as nothing new. An
+# OK to ship with no note needs nothing, and the decision on a shipped change
+# is the record of its release. Claude writes only ticket and result on the
+# decision doc: an update pinned to its version, or, for a note an older page
+# kept in `notes` with no decision doc yet, a set that carries that note.
+| [ $irows[] | select(.shipped_in == null) ] as $cur
 | [ $cur[] | select(.decision == "question" or .decision == "hold" or .note != "")
-    | ((.result | final_result) and after(.at; .result_at)) as $follow_up
+    | (if .decision_exists then .at else .note_at end) as $acted
+    | ((.result | final_result) and (.seen | type) == "string" and $acted != .seen) as $follow_up
     | select((.result | final_result | not) or $follow_up)
-    | {id, repo, title, decision, note, ticket, result, result_at, follow_up: $follow_up, version: .decision_version,
+    | {id, repo, title, decision, note, ticket, result, at: $acted, follow_up: $follow_up, version: .decision_version,
        write: (if .decision_exists then "update" else "set" end),
-       base: (if .decision_exists then null else {status: null, note: .note, by: null, at: .note_at} end)} ] as $to_act
+       base: (if .decision_exists then null else {status: null, note: .note, by: null, at: .note_at} end),
+       seen, seen_version, seen_write: (if .seen_exists then "update" else "set" end)} ] as $to_act
 | [ $page | list_of("runbook")[] | . as $r | ($rmap[$r.id] // null) as $d
     | {id: $r.id, phase: $r.phase, action: $r.action}
       + (if $d != null and $d.ok then ($d | clean_runbook) else {done: false, at: null, by: null, version: ($d.version // null)} end)
@@ -821,7 +831,8 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
     to_act: $to_act,
     pins_needed: ([ $rows[] | select(in_repo) | select(.write == "update" and .version == null) | {collection: "checks", id} ]
                   + [ $rb[] | select(.write == "update" and .version == null) | {collection: "runbook", id} ]
-                  + [ $to_act[] | select(.write == "update" and .version == null) | {collection: "decisions", id} ]),
+                  + [ $to_act[] | select(.write == "update" and .version == null) | {collection: "decisions", id} ]
+                  + [ $to_act[] | select(.seen_write == "update" and .seen_version == null) | {collection: "seen", id} ]),
     for_people: [ $rows[] | select(in_repo) | select(.status == "" and (.needs == "human" or .needs == "agent+staff")) | {id, item, repo, step, needs, when, shipped_in} ],
     baselines_needed: [ $rows[] | select(in_repo) | select(.shipped_in == null and .baseline != null and .status == "" and .note == "") | {id, item, repo, step, baseline, needs} ],
     time_gated: [ $rows[] | select(in_repo) | select(.when != null and .status == "") | {id, item, repo, step, when, needs, shipped_in} ],
@@ -849,12 +860,14 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
           | {collection: "decisions", id} + (clean_decision | del(.version, .has_note)) ]
       + [ $nts[] | select(.ok) | select(.id | member($iids) | not) | select(.id | is_retired("notes") | not) | {collection: "notes", id} + (clean_note | del(.version)) ]
       + [ $rbk[] | select(.ok) | select(.id | member($rbids) | not) | select(.id | is_retired("runbook") | not) | {collection: "runbook", id} + (clean_runbook | del(.version)) ]
+      + [ $sen[] | select(.ok) | select(.id | member($iids) | not) | select(.id | is_retired("seen") | not) | {collection: "seen", id} + (clean_seen | del(.version)) ]
     ),
     retired: {
       checks: ([ $chk[] | select(.id | member($sids) | not) | select(.id | is_retired("checks")) ] | length),
       decisions: ([ $dec[] | select(.id | member($iids) | not) | select(.id | is_retired("decisions")) ] | length),
       notes: ([ $nts[] | select(.id | member($iids) | not) | select(.id | is_retired("notes")) ] | length),
-      runbook: ([ $rbk[] | select(.id | member($rbids) | not) | select(.id | is_retired("runbook")) ] | length)
+      runbook: ([ $rbk[] | select(.id | member($rbids) | not) | select(.id | is_retired("runbook")) ] | length),
+      seen: ([ $sen[] | select(.id | member($iids) | not) | select(.id | is_retired("seen")) ] | length)
     },
     legacy: ([ $irows[] | select(.legacy) ] | length),
     invalid: $invalid,
@@ -865,21 +878,23 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
 
 # Runs READBACK over $DATA_DIR (or an empty set) and prints the result.
 readback_json() {
-  local d chk dec nts rbk
+  local d chk dec nts rbk sen
   d="$DATA_DIR"
   chk=$(load_docs "${d:+$d/checks}") || { printf '%s\n' "$chk"; exit 2; }
   dec=$(load_docs "${d:+$d/decisions}") || { printf '%s\n' "$dec"; exit 2; }
   nts=$(load_docs "${d:+$d/notes}") || { printf '%s\n' "$nts"; exit 2; }
   rbk=$(load_docs "${d:+$d/runbook}") || { printf '%s\n' "$rbk"; exit 2; }
+  sen=$(load_docs "${d:+$d/seen}") || { printf '%s\n' "$sen"; exit 2; }
   local out
   work_dir
   printf '%s\n' "$chk" > "$WORK/checks.json"
   printf '%s\n' "$dec" > "$WORK/decisions.json"
   printf '%s\n' "$nts" > "$WORK/notes.json"
   printf '%s\n' "$rbk" > "$WORK/runbook.json"
+  printf '%s\n' "$sen" > "$WORK/seen.json"
   if ! jq -cn --slurpfile c "$WORK/checks.json" --slurpfile d "$WORK/decisions.json" \
-         --slurpfile n "$WORK/notes.json" --slurpfile r "$WORK/runbook.json" \
-         '{checks: $c[0], decisions: $d[0], notes: $n[0], runbook: $r[0]}' > "$WORK/docs.json" 2>/dev/null; then
+         --slurpfile n "$WORK/notes.json" --slurpfile r "$WORK/runbook.json" --slurpfile s "$WORK/seen.json" \
+         '{checks: $c[0], decisions: $d[0], notes: $n[0], runbook: $r[0], seen: $s[0]}' > "$WORK/docs.json" 2>/dev/null; then
     die "readback" "could not read the docs in $DATA_DIR"
   fi
   out=$(jq -cn --slurpfile items "$ITEMS" --slurpfile docs_ "$WORK/docs.json" --arg repo "$FILTER_REPO" \
@@ -892,9 +907,9 @@ check_data_dir() {
   [[ -n "$DATA_DIR" ]] || return 0
   [[ -d "$DATA_DIR" ]] || die "parse_args" "data directory not found: $DATA_DIR"
   local c found=0
-  for c in checks decisions notes runbook; do [[ -e "$DATA_DIR/$c" ]] && found=1; done
+  for c in checks decisions notes runbook seen; do [[ -e "$DATA_DIR/$c" ]] && found=1; done
   # An empty directory is a fresh page with nothing saved yet; anything else
-  # that has none of the four collections is probably the wrong directory.
+  # that has none of the collections is probably the wrong directory.
   if [[ $found -eq 0 && -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]]; then
     die "parse_args" "$DATA_DIR has none of checks/, decisions/, notes/ or runbook/: pass the out_dir you gave ArtifactData list"
   fi
