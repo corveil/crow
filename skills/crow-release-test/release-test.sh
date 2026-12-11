@@ -1,0 +1,657 @@
+#!/usr/bin/env bash
+# crow-release-test helper (CROW-1724) — the deterministic half of
+# /crow-release-test. The LLM half (writing cases, running checks, recording
+# results, the survey, filing) lives in SKILL.md.
+#
+#   scope       --repo OWNER/NAME --path CLONE --dir RUN [--tag vX] [--prev vY]
+#               [--customer-label L] [--refresh]
+#                       the release's PRs from its notes, cross-checked against
+#                       git log prev..tag; saves prs/ and issues/, splits out
+#                       the customer-label PRs, and fills release.json
+#   check-cases --dir RUN
+#                       validate cases/*.json: schema, ids, checks routing
+#   build       --dir RUN [--out F] [--template F]
+#                       validate, then write the checklist page; fails when a
+#                       release PR has no case
+#   tally       --dir RUN [--data DIR]
+#                       counts from an `ArtifactData list` dump of `results`,
+#                       the open cases with their "Still manual" text, and the
+#                       statuses the operator set
+#
+# Each subcommand prints one JSON object and exits 0 on success, 1 when the
+# cases fail validation (or a release PR has no case), 2 on a usage or
+# environment error. Result docs read back from the page never fail tally:
+# viewers wrote them, so they are reported, not trusted. Requires jq 1.6 or
+# newer; scope also needs git and gh (override gh with GH_BIN; the tests do).
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUN_DIR=""
+OUT=""
+TEMPLATE="$SCRIPT_DIR/page.html"
+DATA_DIR=""
+REPO=""
+REPO_PATH=""
+TAG=""
+PREV=""
+CUSTOMER_LABEL=""
+REFRESH=0
+GH_BIN="${GH_BIN:-gh}"
+
+die() { # die <step> <message>
+  jq -cn --arg step "$1" --arg msg "$2" '{status:"error", step:$step, message:$msg}'
+  exit 2
+}
+
+usage() {
+  sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  exit 2
+}
+
+# Same floor as the other bundled helpers: the filters below are written for jq 1.6.
+require_jq_16() {
+  command -v jq >/dev/null 2>&1 || { echo '{"status":"error","step":"preflight","message":"jq is required"}'; exit 2; }
+  local v
+  v=$(jq --version 2>/dev/null)
+  if [[ "$v" =~ ^jq-([0-9]+)\.([0-9]+) ]]; then
+    local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
+    if (( major < 1 || (major == 1 && minor < 6) )); then
+      die "preflight" "jq 1.6 or newer is required (found $v at $(command -v jq))"
+    fi
+  fi
+}
+
+parse_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dir)            RUN_DIR="${2:-}"; shift 2 ;;
+      --out)            OUT="${2:-}"; shift 2 ;;
+      --template)       TEMPLATE="${2:-}"; shift 2 ;;
+      --data)           DATA_DIR="${2:-}"; shift 2 ;;
+      --repo)           REPO="${2:-}"; shift 2 ;;
+      --path)           REPO_PATH="${2:-}"; shift 2 ;;
+      --tag)            TAG="${2:-}"; shift 2 ;;
+      --prev)           PREV="${2:-}"; shift 2 ;;
+      --customer-label) CUSTOMER_LABEL="${2:-}"; shift 2 ;;
+      --refresh)        REFRESH=1; shift ;;
+      --help|-h)        usage ;;
+      *) die "parse_args" "unknown argument: $1" ;;
+    esac
+  done
+  require_jq_16
+  [[ -n "$RUN_DIR" ]] || die "parse_args" "--dir is required: the run folder, {devRoot}/.claude/release-test/{slug}"
+}
+
+# Large JSON goes to jq through files, not --argjson: a big release's cases
+# or db dump could pass the argument-length limit.
+WORK=""
+work_dir() {
+  if [[ -z "$WORK" ]]; then
+    WORK=$(mktemp -d "${TMPDIR:-/tmp}/release-test.XXXXXX") || die "preflight" "cannot create a temp directory"
+    trap 'rm -rf "$WORK"' EXIT
+  fi
+}
+
+# Writes stdin to $1 through a temp file in the same directory, so a failed
+# write never leaves a half-written file behind.
+write_atomic() {
+  local dest="$1" dir tmp
+  dir=$(dirname "$dest")
+  mkdir -p "$dir" || return 1
+  tmp=$(mktemp "$dir/.release-test.XXXXXX") || return 1
+  if cat > "$tmp" && mv -f "$tmp" "$dest"; then return 0; fi
+  rm -f "$tmp"
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# Shared jq. Case ids are the page db's doc ids, so they must satisfy its
+# doc-id grammar. Keyword field names (label) are quoted for jq 1.6.
+# shellcheck disable=SC2016  # $vars below are jq's, not the shell's
+COMMON='
+def HOWS: ["public","browser-public","api","cli","ci","local","browser-auth","human","env"];
+def NEEDS: ["none","auth-read","prod-write","cost","org-wide","external","member","test-org","staging","ops","next-release"];
+def TESTABILITY: ["ui","cli","api","public-page","ops-only","not-manually-testable"];
+def RISKS: ["high","medium","low"];
+def STATUSES: ["pass","fail","blocked","skip"];
+def nonempty: type == "string" and length > 0;
+def member($xs): . as $v | $xs | map(. == $v) | any;
+def bad_id: (type != "string") or (test("^[A-Za-z0-9_.~:@+-]{1,200}$") | not) or . == "." or . == "..";
+def id_msg: "id \(tojson) may use only letters, digits and _ - . ~ : @ + (1-200 characters): it is the case'"'"'s doc id in the page db";
+def strlist: type == "array" and (map(type == "string") | all);
+def numlist: type == "array" and (map(type == "number" and . >= 1 and . == floor) | all);
+def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
+def arr: if type == "array" then . else [] end;
+def obj: if type == "object" then . else {} end;
+'
+
+# shellcheck disable=SC2016
+VALIDATE="$COMMON"'
+def check_errors($n):
+  if (. // null) == null then empty
+  elif type != "array" then "checks must be an array of {expect, how, needs, note}"
+  else to_entries[] | .key as $j | .value
+    | if type != "object" then "check \($j + 1) must be an object"
+      else
+        (if (.expect | type) == "number" and .expect == (.expect | floor) and .expect >= 0 and .expect < $n then empty
+         else "check \($j + 1): expect must be the 0-based index of an expected result (0 to \($n - 1))" end),
+        (if (.how | type) == "string" and (.how | member(HOWS)) then empty
+         else "check \($j + 1): how must be one of \(HOWS | join(", "))" end),
+        (if (.needs | type) == "string" and (.needs | member(NEEDS)) then empty
+         else "check \($j + 1): needs must be one of \(NEEDS | join(", "))" end),
+        (if (.note // null) == null or (.note | type) == "string" then empty
+         else "check \($j + 1): note must be a string" end)
+      end
+  end;
+
+def case_errors:
+  . as $c
+  | (if (.id | bad_id) then (.id | id_msg) else empty end),
+    (("title", "area", "what_changed") as $k | select(($c | .[$k] | nonempty) | not) | "\($k) is required"),
+    (("steps", "expected") as $k
+      | select((($c | .[$k] | type) == "array" and ($c | .[$k] | length) > 0 and ($c | .[$k] | map(nonempty) | all)) | not)
+      | "\($k) must be a non-empty list of strings"),
+    (if (.setup // null) == null or (.setup | strlist) then empty else "setup must be a list of strings" end),
+    (("where", "notes") as $k | select(($c | .[$k] // null) != null and ($c | .[$k] | type) != "string") | "\($k) must be a string"),
+    (if (.prs | numlist) then empty else "prs is required: a list of the release PR numbers this case covers ([] when none)" end),
+    (if (.issues // null) == null or (.issues | numlist) then empty else "issues must be a list of issue numbers" end),
+    (if (.testability // null) == null or (.testability | member(TESTABILITY)) then empty
+     else "testability must be one of \(TESTABILITY | join(", "))" end),
+    (if (.risk // null) == null or (.risk | member(RISKS)) then empty else "risk must be one of \(RISKS | join(", "))" end),
+    (.checks | check_errors($c.expected | arr | length));
+
+def case_warnings:
+  if (.checks | type) != "array" or (.checks | length) == 0 then
+    "no checks: add one {expect, how, needs} per expected result, so Phase 4 can route it without triaging again"
+  else
+    ([.checks[] | select(type == "object") | .expect] as $covered
+     | [range(0; (.expected | arr | length))] - $covered | .[]
+     | "expected[\(.)] has no check (add one with expect: \(.))")
+  end;
+
+def smoke_errors:
+  . as $s
+  | (if (.id | bad_id) then (.id | id_msg) else empty end),
+    (if (.title | nonempty) then empty else "title is required" end),
+    (("steps", "expected") as $k
+      | select((($s | .[$k] | type) == "array" and ($s | .[$k] | length) > 0 and ($s | .[$k] | map(nonempty) | all)) | not)
+      | "\($k) must be a non-empty list of strings");
+
+def where_($what; $i): "\($what) \($i + 1)" + (if (.id | type) == "string" then " (\(.id))" else "" end);
+
+# Input: {files: [{file, data} | {file, unreadable}], release: {...} | null}
+def validate:
+  (.release | obj) as $rel
+  | [ .files[] | . as $f
+      | if .unreadable then
+          {errors: ["\($f.file): not valid JSON (one array of cases, or {\"cases\": [...]})"], warnings: [], cases: []}
+        else
+          (.data | if type == "array" then . elif type == "object" and (.cases | type) == "array" then .cases else null end) as $arr
+          | if $arr == null then
+              {errors: ["\($f.file): must be an array of cases, or {\"cases\": [...]}"], warnings: [], cases: []}
+            else
+              {errors: [$arr | to_entries[] | .key as $i | .value
+                        | if type != "object" then "\($f.file) case \($i + 1) must be an object"
+                          else ("\($f.file) " + where_("case"; $i)) as $w | case_errors | "\($w): \(.)" end],
+               warnings: [$arr | to_entries[] | .key as $i | .value | select(type == "object")
+                          | ("\($f.file) " + where_("case"; $i)) as $w | case_warnings | "\($w): \(.)"],
+               cases: [$arr[] | select(type == "object") | . + {_file: $f.file}]}
+            end
+        end ] as $per
+  | ($rel.smoke // []) as $smoke0
+  | (if ($smoke0 | type) == "array" then $smoke0 else [] end) as $smoke
+  | [$per[].cases[]] as $cases
+  | { errors: (
+        [$per[].errors[]]
+        + (if (.files | length) == 0 then ["no case files: write cases/<slice>.json first (Phase 2)"] else [] end)
+        + (if ($smoke0 | type) == "array" then [] else ["release.json smoke must be a list"] end)
+        + [$smoke | to_entries[] | .key as $i | .value
+           | if type != "object" then "release.json smoke \($i + 1) must be an object"
+             else ("release.json " + where_("smoke"; $i)) as $w | smoke_errors | "\($w): \(.)" end]
+        + [ ([$smoke[] | select(type == "object") | .id] + [$cases[] | .id]) | map(select(type == "string"))
+            | group_by(.) | .[] | select(length > 1)
+            | "id \(.[0] | tojson) is used more than once: each id keys one result in the page db" ]),
+      warnings: [$per[].warnings[]],
+      cases: $cases,
+      smoke: [$smoke[] | select(type == "object")],
+      routing: (reduce ($cases[] | .checks | arr | .[] | select(type == "object")) as $k
+                  ({how: {}, needs: {}}; .how[$k.how | tostring] += 1 | .needs[$k.needs | tostring] += 1)),
+      unrouted: ([$cases[] | select((.checks | type) != "array" or (.checks | length) == 0)] | length) };
+'
+
+# Sections: the same area rules build and tally use. Input: the validate
+# output plus {release, list}.
+# shellcheck disable=SC2016
+SECTIONS='
+def norm_area($order; $aliases):
+  ((. // "") | tostring | split(" / ")[0] | trim) as $a
+  | ($a | ascii_downcase) as $al
+  | ([$order[] | select(ascii_downcase == $al)] | first)
+    // ([$aliases | to_entries[] | (.key | ascii_downcase) as $k | select(($k | length) > 0 and ($al | contains($k))) | .value] | first)
+    // $a;
+
+# → {sections: [{kind, area, cases}], customer_prs, cust_name}
+def sections($rel):
+  ($rel.section_order | arr | map(select(type == "string"))) as $general
+  | ($rel.customer | obj) as $cust
+  | ($cust.section_order | arr | map(select(type == "string"))) as $cust_order
+  | ($cust.prs | arr | map(select(type == "number"))) as $cust_prs
+  | ($rel.area_aliases | obj | with_entries(select(.value | type == "string"))) as $aliases
+  | [ .cases[]
+      | . as $c
+      | ($c.area | norm_area($general + $cust_order; $aliases)) as $area
+      | ((([$c.prs | arr | .[] | . as $p | $cust_prs | map(. == $p) | any] | any)) or ($area | member($cust_order))) as $is_cust
+      | . + {area: (if $is_cust and ($cust_order | length) > 0 and (($area | member($cust_order)) | not) then $cust_order[0] else $area end),
+             _kind: (if $is_cust then "customer" else "general" end)} ] as $cases
+  | { sections: [
+        ("general", "customer") as $kind
+        | (if $kind == "general" then $general else $cust_order end) as $order
+        | [$cases[] | select(._kind == $kind)] as $mine
+        | ($order + ([$mine[].area | select(member($order) | not)] | unique)) as $names
+        | $names[] as $name
+        | [$mine[] | select(.area == $name) | del(._kind)] as $in
+        | select(($in | length) > 0)
+        | {kind: $kind, area: $name, cases: $in} ],
+      customer_prs: $cust_prs };
+'
+
+# Loads $RUN_DIR/cases/*.json and release.json into $WORK/input.json.
+load_input() {
+  work_dir
+  local dir="$RUN_DIR/cases" f b
+  : > "$WORK/files.jsonl"
+  if [[ -d "$dir" ]]; then
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      b=$(basename "$f")
+      jq -cs --arg f "$b" 'if length == 1 then {file: $f, data: .[0]} else {file: $f, unreadable: true} end' "$f" 2>/dev/null \
+        >> "$WORK/files.jsonl" \
+        || jq -cn --arg f "$b" '{file: $f, unreadable: true}' >> "$WORK/files.jsonl"
+    done < <(find "$dir" -maxdepth 1 -type f -name '*.json' | LC_ALL=C sort)
+  fi
+  local rel="$RUN_DIR/release.json"
+  if [[ -f "$rel" ]]; then
+    jq -e 'type == "object"' "$rel" >/dev/null 2>&1 || die "load" "release.json is not a JSON object: $rel"
+    cp "$rel" "$WORK/release.json"
+  else
+    echo 'null' > "$WORK/release.json"
+  fi
+  jq -n --slurpfile files "$WORK/files.jsonl" --slurpfile rel "$WORK/release.json" \
+    '{files: $files, release: $rel[0]}' > "$WORK/input.json" || die "load" "could not read the case files in $dir"
+}
+
+# Runs validation into $WORK/valid.json; returns 1 (after printing the
+# errors) when the cases fail.
+validate_cases() {
+  local out
+  out=$(jq -c "$VALIDATE"' validate' "$WORK/input.json" 2>&1) || die "validate" "validation filter failed: $out"
+  printf '%s\n' "$out" > "$WORK/valid.json"
+  if [[ "$(jq -r '.errors | length' "$WORK/valid.json")" != "0" ]]; then
+    jq -c '{status:"error", step:"validate", errors, warnings}' "$WORK/valid.json"
+    return 1
+  fi
+  return 0
+}
+
+cmd_check_cases() {
+  load_input
+  validate_cases || exit 1
+  jq -c '{status:"ok", cases: (.cases | length), files: ([.cases[]._file] | unique | length), smoke: (.smoke | length),
+          routing, unrouted, warnings}' "$WORK/valid.json"
+}
+
+# ---------------------------------------------------------------------------
+
+release_prs() { # → $WORK/list.json: the PR numbers in prs/list.txt as a JSON array
+  local list="$RUN_DIR/prs/list.txt"
+  [[ -f "$list" ]] || die "build" "prs/list.txt not found: run scope first (Phase 1)"
+  tr -s '[:space:],' '\n' < "$list" | { grep -E '^[0-9]+$' || true; } | jq -sc 'map(tonumber) | unique' > "$WORK/list.json"
+  [[ "$(jq 'length' "$WORK/list.json" 2>/dev/null)" =~ ^[1-9] ]] || die "build" "prs/list.txt holds no PR numbers: $list"
+}
+
+cmd_build() {
+  [[ -f "$RUN_DIR/release.json" ]] || die "build" "release.json not found in $RUN_DIR: run scope first (Phase 1)"
+  [[ -n "$OUT" ]] || OUT="$RUN_DIR/test-plan.html"
+  [[ -f "$TEMPLATE" ]] || die "build" "page template not found: $TEMPLATE"
+  local n marker
+  for marker in "__RELEASE_TEST_DATA__" "<title>__RELEASE_TEST_TITLE__</title>"; do
+    n=$(grep -cxF -- "$marker" "$TEMPLATE")
+    [[ "$n" == "1" ]] || die "build" "template must have exactly one line \"$marker\" (found $n): $TEMPLATE"
+  done
+  load_input
+  jq -e '(.repo | type) == "string" and (.tag | type) == "string" and (.prev_tag | type) == "string"' \
+    "$WORK/release.json" >/dev/null 2>&1 || die "build" "release.json needs repo, tag and prev_tag: run scope first (Phase 1)"
+  release_prs
+  validate_cases || exit 1
+
+  # shellcheck disable=SC2016
+  jq -c --slurpfile rel "$WORK/release.json" --slurpfile list "$WORK/list.json" "$COMMON$SECTIONS"'
+    $rel[0] as $r | $list[0] as $release
+    | sections($r) as $s
+    | ([.cases[] | .prs | arr | .[]] | unique) as $covered
+    | ($r.customer | obj) as $cust
+    | { meta: { title: (if ($r.title | nonempty) then $r.title else "\($r.product // ($r.repo | split("/") | last)) \($r.tag) test plan" end),
+                repo: $r.repo, tag: $r.tag, prev_tag: $r.prev_tag, published: ($r.published // ""),
+                customer: {name: (if ($cust.name | nonempty) then $cust.name else ($cust["label"] // "") end),
+                           blurb: (if ($cust.blurb | type) == "string" then $cust.blurb else "" end)} },
+        smoke: .smoke,
+        sections: [$s.sections[] | .cases |= map(del(._file))],
+        release_prs: ($release | length),
+        missing: [$release[] | select(member($covered) | not)],
+        extra_prs: [$covered[] | select(member($release) | not)],
+        warnings: (.warnings
+          + (if ($cust.blurb_html // null) != null then ["release.json customer.blurb_html is not rendered; put plain text in customer.blurb"] else [] end)) }
+  ' "$WORK/valid.json" > "$WORK/page.json" 2>&1 || die "build" "could not assemble the page data: $(cat "$WORK/page.json")"
+
+  if [[ "$(jq -r '.missing | length' "$WORK/page.json")" != "0" ]]; then
+    jq -c '{status:"error", step:"coverage",
+            message:"release PRs with no case: give each one a case (a trivial PR can share a \"nothing regressed\" case)",
+            missing, release_prs}' "$WORK/page.json"
+    exit 1
+  fi
+
+  # Every `<` in the JSON becomes <, so no text can close the data
+  # <script> block (`</script>`) or open a comment (`<!--`); JSON.parse turns
+  # it back into `<`.
+  local data title
+  data=$(jq -c 'del(.warnings, .extra_prs)' "$WORK/page.json" | sed 's/</\\u003c/g') || die "build" "could not serialize the page data"
+  title=$(jq -r '.meta.title | @html' "$WORK/page.json") || die "build" "could not read the title"
+  {
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      case "$line" in
+        "__RELEASE_TEST_DATA__") printf '%s\n' "$data" ;;
+        "<title>__RELEASE_TEST_TITLE__</title>") printf '<title>%s</title>\n' "$title" ;;
+        *) printf '%s\n' "$line" ;;
+      esac
+    done < "$TEMPLATE"
+  } | write_atomic "$OUT" || die "build" "could not write the page to $OUT"
+
+  jq -c --arg out "$OUT" --argjson bytes "$(wc -c < "$OUT" | tr -d ' ')" '
+    {status: "ok", out: $out, bytes: $bytes, title: .meta.title,
+     cases: ([.sections[].cases[]] | length), smoke: (.smoke | length),
+     sections: [.sections[] | {kind, area, cases: (.cases | length)}],
+     customer_cases: ([.sections[] | select(.kind == "customer") | .cases[]] | length),
+     release_prs: .release_prs, missing: .missing, extra_prs: .extra_prs, warnings: .warnings}' "$WORK/page.json"
+}
+
+# ---------------------------------------------------------------------------
+# Tally. The dump arrives as `ArtifactData list` wrote it with out_dir
+# (<dir>/<doc_id>.json, bare bodies or {data}), or as one JSON file (an array
+# of docs, an {id: doc} map, or one {id, data, version} per line).
+
+load_docs() { # load_docs <path> → [{id, raw, unreadable?}]
+  local path="$1"
+  if [[ ! -e "$path" ]]; then
+    printf '[]'
+  elif [[ -d "$path" ]]; then
+    local f id first=1
+    printf '['
+    for f in "$path"/*.json; do
+      [[ -e "$f" ]] || continue
+      id=$(basename "$f" .json)
+      [[ $first -eq 1 ]] || printf ','
+      first=0
+      jq -c --arg id "$id" '{id: $id, raw: .}' "$f" 2>/dev/null \
+        || jq -cn --arg id "$id" '{id: $id, raw: null, unreadable: true}'
+    done
+    printf ']'
+  else
+    jq -cs '
+      def doc: if type == "object" then {id: ((.id // .doc_id // .docId) | if type == "string" then . else null end), raw: .}
+               else {id: null, raw: .} end;
+      if length == 1 and (.[0] | type) == "array" then .[0] | map(doc)
+      elif length == 1 and (.[0] | type) == "object" and ((.[0] | has("id") and has("data")) | not) then
+        .[0] | to_entries | map({id: .key, raw: .value})
+      else map(doc) end' "$path" 2>/dev/null \
+      || die "tally" "not JSON (an array, an {id: doc} map, or one doc per line): $path"
+  fi
+}
+
+cmd_tally() {
+  [[ -n "$DATA_DIR" ]] || DATA_DIR="$RUN_DIR/dbdump/results"
+  [[ -e "$DATA_DIR" ]] || die "parse_args" "no db dump at $DATA_DIR: run ArtifactData list on results with out_dir $RUN_DIR/dbdump first"
+  load_input
+  validate_cases > "$WORK/verrors.json" || die "tally" "the cases fail validation: run check-cases and fix them first"
+  # A subshell, so a die inside load_docs reaches stdout instead of the file.
+  ( load_docs "$DATA_DIR" ) > "$WORK/docs.json" || { cat "$WORK/docs.json"; exit 2; }
+
+  # A status counts as the agent's only when the doc says so: status_by
+  # "agent…", or (pages from before status_by) an `at` ending "(auto…)" or
+  # "(Chrome…)". Anything else the operator (or another viewer) set, and the
+  # agent must never overwrite it.
+  # shellcheck disable=SC2016
+  jq -c --slurpfile docs "$WORK/docs.json" --slurpfile rel "$WORK/release.json" "$COMMON$SECTIONS"'
+    def body: if type == "object" and (.data | type) == "object" then .data else . end;
+    def still: (.note // "") | tostring
+      | ([scan("Still (?:manual|open)[^\n]*")] | last)
+        // (if length > 0 then (if length > 160 then "…" + .[length - 160:] else . end) else null end);
+    def agent_set:
+      ((.status_by // null) | type == "string" and startswith("agent"))
+      or (((.status_by // null) == null) and (((.at // "") | tostring) | test("\\((auto|Chrome|agent)[^)]*\\)\\s*$")));
+    ($rel[0] | obj) as $rel
+    | (reduce ($docs[0][] | select(.id != null)) as $d ({}; .[$d.id] = ($d.raw | body))) as $db
+    | sections($rel) as $s
+    | ([.smoke[] | {id, title, area: "Smoke test", kind: "smoke"}]
+       + [$s.sections[] | .kind as $k | .area as $a | .cases[] | {id, title, area: $a, kind: $k}]) as $rows0
+    | [ $rows0[] | . as $c | ($db[$c.id] // null) as $doc
+        | ($doc | obj) as $b
+        | ($b.status // "") as $st
+        | $c + { status: (if ($st | type) == "string" and ($st | member(STATUSES)) then $st else "open" end),
+                 bad_status: (if ($st | type) == "string" and ($st == "" or ($st | member(STATUSES))) then null else $st end),
+                 note: ($b.note // ""), at: ($b.at // null),
+                 by_operator: (($st | type) == "string" and ($st | member(STATUSES)) and (($b | agent_set) | not)),
+                 doc: ($doc != null) } ] as $rows
+    | ([$rows[].status] | reduce .[] as $x ({pass: 0, fail: 0, blocked: 0, skip: 0, open: 0}; .[$x] += 1)) as $counts
+    | { status: "ok",
+        total: ($rows | length),
+        counts: $counts,
+        line: ("\($rows | length) cases: " + ([("pass", "fail", "blocked", "skip", "open") as $k | select($counts[$k] > 0) | "\($counts[$k]) \($k)"] | join(", "))),
+        by_area: [ ($rows | reduce .[].area as $a ([]; . as $acc | if ($a | member($acc)) then . else . + [$a] end)) as $order
+                   | $order[] as $a | [$rows[] | select(.area == $a)]
+                   | {area: $a, kind: .[0].kind, total: length,
+                   pass: (map(select(.status == "pass")) | length), fail: (map(select(.status == "fail")) | length),
+                   blocked: (map(select(.status == "blocked")) | length), skip: (map(select(.status == "skip")) | length),
+                   open: (map(select(.status == "open")) | length)} ],
+        open: [ $rows[] | select(.status == "open") | {id, area, title, still: (if .doc then still else null end)} ],
+        fail: [ $rows[] | select(.status == "fail") | {id, title, still: still} ],
+        blocked: [ $rows[] | select(.status == "blocked") | {id, title, still: still} ],
+        operator_set: [ $rows[] | select(.by_operator) | {id, status, at} ],
+        unknown_docs: ([$db | keys[] | select(. as $k | $rows | map(.id == $k) | any | not)]),
+        bad: [ $rows[] | select(.bad_status != null) | {id, status: .bad_status, problem: "status must be one of pass, fail, blocked, skip or empty"} ],
+        unreadable: [ $docs[0][] | select(.unreadable) | .id ] }
+  ' "$WORK/valid.json" 2>&1 || die "tally" "tally filter failed"
+}
+
+# ---------------------------------------------------------------------------
+# Scope: the release's PRs, from its notes, checked against git.
+
+cmd_scope() {
+  [[ -n "$REPO" ]] || die "parse_args" "--repo is required: owner/name"
+  [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "parse_args" "--repo must be owner/name: $REPO"
+  [[ -n "$REPO_PATH" ]] || die "parse_args" "--path is required: a local clone of $REPO (it is only read, never checked out)"
+  command -v git >/dev/null 2>&1 || die "preflight" "git is required"
+  command -v "$GH_BIN" >/dev/null 2>&1 || die "preflight" "gh is required"
+  git -C "$REPO_PATH" rev-parse --git-dir >/dev/null 2>&1 || die "scope" "not a git checkout: $REPO_PATH"
+  work_dir
+  mkdir -p "$RUN_DIR/prs" "$RUN_DIR/issues" || die "scope" "cannot create $RUN_DIR"
+
+  local releases err
+  releases=$("$GH_BIN" release list -R "$REPO" --limit 50 --json tagName,publishedAt,isDraft,isPrerelease 2>&1) \
+    || die "scope" "gh release list failed for $REPO: $releases"
+  jq -e 'type == "array"' <<<"$releases" >/dev/null 2>&1 || die "scope" "gh release list returned something other than a list"
+  # shellcheck disable=SC2016
+  if [[ -z "$TAG" ]]; then
+    TAG=$(jq -r '[.[] | select(.isDraft | not)] | sort_by(.publishedAt) | reverse | .[0].tagName // empty' <<<"$releases")
+    [[ -n "$TAG" ]] || die "scope" "$REPO has no published release; pass --tag"
+  fi
+  if [[ -z "$PREV" ]]; then
+    # shellcheck disable=SC2016
+    PREV=$(jq -r --arg t "$TAG" '[.[] | select(.isDraft | not)] | sort_by(.publishedAt) | reverse
+      | (map(.tagName) | index($t)) as $i | if $i == null then empty else (.[$i + 1].tagName // empty) end' <<<"$releases")
+    [[ -n "$PREV" ]] || die "scope" "cannot tell the release before $TAG; pass --prev"
+  fi
+
+  local rel
+  rel=$("$GH_BIN" release view "$TAG" -R "$REPO" --json tagName,body,publishedAt,url 2>&1) \
+    || die "scope" "gh release view $TAG failed for $REPO: $rel"
+  jq -e 'type == "object" and (.body | type) == "string"' <<<"$rel" >/dev/null 2>&1 \
+    || die "scope" "gh release view $TAG returned no notes body"
+  printf '%s\n' "$rel" > "$WORK/release.json"
+
+  err=$(git -C "$REPO_PATH" fetch origin --tags --quiet 2>&1) || die "scope" "git fetch --tags failed in $REPO_PATH: $err"
+  local tag_sha prev_sha
+  tag_sha=$(git -C "$REPO_PATH" rev-parse --verify --quiet "$TAG^{commit}") || die "scope" "the clone has no tag $TAG"
+  prev_sha=$(git -C "$REPO_PATH" rev-parse --verify --quiet "$PREV^{commit}") || die "scope" "the clone has no tag $PREV"
+  git -C "$REPO_PATH" merge-base --is-ancestor "$prev_sha" "$tag_sha" \
+    || die "scope" "$PREV is not an ancestor of $TAG: the range would be wrong; pass --prev"
+  git -C "$REPO_PATH" log --first-parent --format='%s' "$prev_sha..$tag_sha" > "$WORK/subjects.txt" \
+    || die "scope" "git log failed for $PREV..$TAG"
+  local label_log=""
+  if [[ -n "$CUSTOMER_LABEL" ]]; then
+    label_log=$(git -C "$REPO_PATH" log --first-parent -i -F --grep="$CUSTOMER_LABEL" --format='%s' "$prev_sha..$tag_sha") \
+      || die "scope" "git log --grep failed for $PREV..$TAG"
+  fi
+  printf '%s\n' "$label_log" > "$WORK/label-subjects.txt"
+
+  # The PR set comes from the release notes: PR links in this repo. Squash
+  # subjects end "(#N)"; merge commits start "Merge pull request #N".
+  # shellcheck disable=SC2016
+  jq -c --arg repo "$REPO" --rawfile subj "$WORK/subjects.txt" '
+    def pr_of: (capture("\\(#(?<n>[0-9]+)\\)\\s*$") // capture("^Merge pull request #(?<n>[0-9]+)") // null) | if . == null then null else (.n | tonumber) end;
+    ($repo | gsub("\\."; "\\.")) as $re
+    | ([.body | scan("github\\.com/" + $re + "/pull/([0-9]+)") | .[0] | tonumber] | unique) as $notes
+    | ($subj | split("\n") | map(select(length > 0))) as $lines
+    | ([$lines[] | pr_of | select(. != null)] | unique) as $log
+    | {notes: $notes, log: $log, commits: ($lines | length),
+       log_unmatched: [$lines[] | select(pr_of == null)]}' "$WORK/release.json" > "$WORK/prs.json" \
+    || die "scope" "could not read PR numbers from the release notes"
+
+  local nums
+  nums=$(jq -r '(if (.notes | length) > 0 then .notes else .log end)[]' "$WORK/prs.json")
+  [[ -n "$nums" ]] || die "scope" "no PRs in the $TAG notes or in git log $PREV..$TAG"
+  printf '%s\n' "$nums" | write_atomic "$RUN_DIR/prs/list.txt" || die "scope" "could not write prs/list.txt"
+
+  # Each PR and closing issue, saved once (--refresh fetches again): JSON for
+  # the helper, Markdown for the case-writing agents.
+  local pr f fetched=0 failed=() issue_failed=() pr_json
+  : > "$WORK/pr-meta.jsonl"
+  for pr in $nums; do
+    f="$RUN_DIR/prs/$pr.json"
+    if [[ $REFRESH -eq 1 || ! -s "$f" ]]; then
+      if pr_json=$("$GH_BIN" pr view "$pr" -R "$REPO" \
+            --json number,title,body,labels,closingIssuesReferences,files,url,author,mergedAt 2>/dev/null) \
+         && jq -e 'type == "object" and (.number | type) == "number"' <<<"$pr_json" >/dev/null 2>&1; then
+        printf '%s\n' "$pr_json" | write_atomic "$f" || die "scope" "could not write $f"
+        fetched=$((fetched+1))
+      else
+        failed+=("$pr"); continue
+      fi
+    fi
+    # shellcheck disable=SC2016
+    jq -r '"# PR \(.number): \(.title)",
+           "labels: \([(.labels // [])[] | .name] | join(","))",
+           "closes: \([(.closingIssuesReferences // [])[] | "#\(.number)"] | join(" "))",
+           "files: \([(.files // [])[] | .path] | join(" "))",
+           "url: \(.url // "")",
+           "",
+           (.body // "")' "$f" | write_atomic "$RUN_DIR/prs/$pr.md" || die "scope" "could not write prs/$pr.md"
+    jq -c '{pr: .number, labels: [(.labels // [])[] | .name],
+            issues: [(.closingIssuesReferences // [])[]
+                     | {n: .number, repo: (if (.repository | type) == "object" then "\(.repository.owner.login)/\(.repository.name)" else null end)}]}' \
+      "$f" >> "$WORK/pr-meta.jsonl"
+  done
+
+  local n irepo iname ijson
+  : > "$WORK/issue-meta.jsonl"
+  while IFS=$'\t' read -r n irepo; do
+    [[ -n "$n" ]] || continue
+    [[ -n "$irepo" && "$irepo" != "null" ]] || irepo="$REPO"
+    if [[ "$irepo" == "$REPO" ]]; then iname="$n"; else iname="${irepo//\//-}-$n"; fi
+    f="$RUN_DIR/issues/$iname.json"
+    if [[ $REFRESH -eq 1 || ! -s "$f" ]]; then
+      if ijson=$("$GH_BIN" issue view "$n" -R "$irepo" --json number,title,body,labels,url 2>/dev/null) \
+         && jq -e 'type == "object"' <<<"$ijson" >/dev/null 2>&1; then
+        printf '%s\n' "$ijson" | write_atomic "$f" || die "scope" "could not write $f"
+      else
+        issue_failed+=("$irepo#$n"); continue
+      fi
+    fi
+    jq -r '"# Issue \(.number): \(.title)", "labels: \([(.labels // [])[] | .name] | join(","))", "url: \(.url // "")", "", (.body // "")' \
+      "$f" | write_atomic "$RUN_DIR/issues/$iname.md" || die "scope" "could not write issues/$iname.md"
+    jq -c --arg repo "$irepo" '{n: .number, repo: $repo, labels: [(.labels // [])[] | .name]}' "$f" >> "$WORK/issue-meta.jsonl"
+  done < <(jq -rs '[.[].issues[]] | unique_by([.n, .repo])[] | "\(.n)\t\(.repo)"' "$WORK/pr-meta.jsonl")
+
+  local failed_json issue_failed_json
+  failed_json=$(printf '%s\n' "${failed[@]+"${failed[@]}"}" | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)')
+  issue_failed_json=$(printf '%s\n' "${issue_failed[@]+"${issue_failed[@]}"}" | jq -Rsc 'split("\n") | map(select(length > 0))')
+
+  # shellcheck disable=SC2016
+  jq -n --arg repo "$REPO" --arg tag "$TAG" --arg prev "$PREV" --arg tag_sha "$tag_sha" --arg prev_sha "$prev_sha" \
+    --arg clabel "$CUSTOMER_LABEL" --argjson fetched "$fetched" --argjson failed "$failed_json" --argjson ifailed "$issue_failed_json" \
+    --slurpfile rel "$WORK/release.json" --slurpfile p "$WORK/prs.json" \
+    --slurpfile pm "$WORK/pr-meta.jsonl" --slurpfile im "$WORK/issue-meta.jsonl" --rawfile ls "$WORK/label-subjects.txt" '
+    def member($xs): . as $v | $xs | map(. == $v) | any;
+    def lc: ascii_downcase;
+    $rel[0] as $r | $p[0] as $x
+    | (if ($x.notes | length) > 0 then $x.notes else $x.log end) as $list
+    | ($clabel | lc) as $l
+    | (reduce $im[] as $i ({}; .["\($i.repo)#\($i.n)"] = $i.labels)) as $ilabels
+    | ([$ls | split("\n")[] | (capture("\\(#(?<n>[0-9]+)\\)\\s*$") // capture("^Merge pull request #(?<n>[0-9]+)") // empty) | .n | tonumber] | unique) as $by_log
+    | (if $clabel == "" then [] else
+        [ $pm[] | . as $m
+          | ([ (if ($l | member($m.labels | map(lc))) then "label" else empty end),
+               (if ([$m.issues[] | ($ilabels["\(.repo // $repo)#\(.n)"] // []) | map(lc) | . as $ls | $l | member($ls)] | any) then "issue-label" else empty end),
+               (if ($m.pr | member($by_log)) then "commit" else empty end) ]) as $why
+          | select(($why | length) > 0) | {pr: $m.pr, why: $why} ] end) as $cust
+    | { status: "ok", repo: $repo, tag: $tag, prev_tag: $prev, tag_sha: $tag_sha, prev_sha: $prev_sha,
+        published: (($r.publishedAt // "") | .[0:10]), release_url: ($r.url // null),
+        source: (if ($x.notes | length) > 0 then "release-notes" else "git-log" end),
+        prs: $list, commits: $x.commits,
+        in_notes_not_log: [$x.notes[] | select(member($x.log) | not)],
+        in_log_not_notes: [$x.log[] | select(member($x.notes) | not)],
+        log_without_pr: $x.log_unmatched,
+        customer: (if $clabel == "" then null else {"label": $clabel, prs: [$cust[].pr], why: $cust} end),
+        fetched: $fetched, fetch_failed: $failed, issue_fetch_failed: $ifailed,
+        warnings: (
+          (if ($x.notes | length) == 0 then ["the \($tag) notes link no PRs of \($repo); the list comes from git log \($prev)..\($tag) instead"] else [] end)
+          + (if ($x.notes | length) > 0 and ($x.notes | length) != $x.commits then
+               ["the notes list \($x.notes | length) PRs but git log \($prev)..\($tag) has \($x.commits) first-parent commits: check in_log_not_notes and log_without_pr"]
+             else [] end)
+          + (if ($failed | length) > 0 then ["could not fetch PRs \($failed | map(tostring) | join(", ")): rerun scope"] else [] end)
+          + (if ($ifailed | length) > 0 then ["could not fetch issues \($ifailed | join(", ")): rerun scope"] else [] end)) }
+  ' > "$WORK/scope.json" 2>&1 || die "scope" "could not assemble scope.json: $(cat "$WORK/scope.json")"
+  write_atomic "$RUN_DIR/scope.json" < "$WORK/scope.json" || die "scope" "could not write scope.json"
+
+  # Merge the release facts into release.json, keeping everything else the
+  # skill wrote there (title, URLs, smoke, sections, survey answers).
+  local existing="$RUN_DIR/release.json"
+  if [[ -f "$existing" ]]; then
+    jq -e 'type == "object"' "$existing" >/dev/null 2>&1 || die "scope" "release.json is not a JSON object: $existing"
+    cp "$existing" "$WORK/release-old.json"
+  else
+    echo '{}' > "$WORK/release-old.json"
+  fi
+  # shellcheck disable=SC2016
+  jq --slurpfile s "$WORK/scope.json" '
+    $s[0] as $x
+    | . + {repo: $x.repo, tag: $x.tag, prev_tag: $x.prev_tag, published: $x.published, release_url: $x.release_url}
+    | if $x.customer == null then .
+      else .customer = ((.customer // {}) + {"label": $x.customer["label"], prs: $x.customer.prs}) end' \
+    "$WORK/release-old.json" | write_atomic "$existing" || die "scope" "could not write release.json"
+
+  jq -c --arg dir "$RUN_DIR" '{status, dir: $dir, tag, prev_tag, published, source, prs: (.prs | length), commits,
+          in_notes_not_log, in_log_not_notes, customer_prs: (if .customer == null then null else .customer.prs end),
+          fetched, fetch_failed, issue_fetch_failed, warnings}' "$WORK/scope.json"
+}
+
+sub="${1:-}"
+[[ $# -gt 0 ]] && shift
+case "$sub" in
+  scope)       parse_args "$@"; cmd_scope ;;
+  check-cases) parse_args "$@"; cmd_check_cases ;;
+  build)       parse_args "$@"; cmd_build ;;
+  tally)       parse_args "$@"; cmd_tally ;;
+  --help|-h|"") usage ;;
+  *) die "parse_args" "unknown subcommand: $sub (expected scope, check-cases, build or tally)" ;;
+esac

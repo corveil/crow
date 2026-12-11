@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__RELEASE_TEST_TITLE__</title>
+<!--
+  /crow-release-test page template (CROW-1724). `release-test.sh build` fills the
+  title and the #data block from release.json and cases/*.json. Never edit a
+  built page by hand: change the cases and build again. Results are not in this
+  file; they live in the artifact's db collection `results`, one doc per case
+  id: {id, status, note, at, status_by}.
+-->
+<meta name="claude:search" content="A manual test plan for a software release, laid out as a checklist. Each case lists what changed, where to find it, setup, steps and expected results, and the tester marks it Pass, Fail, Blocked or Skip and adds notes. A cobalt header shows progress per area, with a smoke test at the top and customer-specific items in a separate section at the end. Also called a QA checklist, release test script or test run sheet.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a QA run sheet someone works through for an evening
+   IDEA an engineering test datasheet: numbered cases, exact panels, a tally strip
+   PICTURE the live progress board: one bar per area, filling as cases pass or fail
+   COLOUR cobalt title strip, white ground, black ink, pale cobalt zones; green pass, red fail, amber blocked
+   TYPE Space Grotesk 600 for headings and figures + Inter for text
+   LAYOUT strip with title and tally, progress board under it; cases in one column, two inner columns on wide screens */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0d12,#e8ebf5);--mute:light-dark(#4a5162,#a3abc2);--zone:light-dark(#eef2ff,#131a33);--line:light-dark(#d5dbef,#262f52);--co:#1240e0;--co-ink:light-dark(#1240e0,#8aa4ff);--pass:light-dark(#0f7a3d,#4cc985);--fail:light-dark(#c41d2b,#ff6b74);--block:light-dark(#a35c00,#f0a83a);--skip:light-dark(#6b7280,#9aa1b1);--pv:light-dark(#5b2bb5,#b69bff);--pvzone:light-dark(#f4efff,#1b1430)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,.fig-n{font-family:"Space Grotesk",Inter,system-ui,sans-serif;letter-spacing:-.02em}
+a{color:var(--co-ink)}
+code{font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere;background:var(--zone);padding:1px 4px;border-radius:3px}
+.band{padding:clamp(24px,3.5vw,48px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.strip{background:var(--co);color:#fff}
+.strip a{color:#fff}
+.top{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:32px;align-items:end}
+.strip h1{font-size:clamp(32px,4.4vw,48px);line-height:1.05;margin:0 0 12px;text-wrap:balance}
+.strip p{margin:0;max-width:62ch;color:#dfe6ff}
+.tally{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;background:rgba(255,255,255,.25);border:2px solid rgba(255,255,255,.25)}
+.tally div{background:var(--co);padding:10px 12px}
+.fig-n{display:block;font-size:clamp(28px,3.4vw,40px);font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.tally span{font-size:13px;color:#dfe6ff}
+.overall{grid-column:1/-1;height:10px;background:rgba(255,255,255,.2);display:flex;margin-top:18px}
+.overall i{display:block;height:100%}
+.board{background:var(--zone);border-bottom:1px solid var(--line)}
+.board h2{font-size:20px;margin:0 0 12px}
+.rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 40px}
+.row{display:grid;grid-template-columns:minmax(0,12em) minmax(0,1fr) 4.5em;gap:12px;align-items:center;text-decoration:none;color:var(--ink);padding:4px 0;font-size:14px}
+.row:hover b{text-decoration:underline}
+.row b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar{height:12px;background:var(--bg);border:1px solid var(--line);display:flex;overflow:hidden}
+.bar i{display:block;height:100%}
+.row em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums;color:var(--mute);white-space:nowrap}
+.row.pv b{color:var(--pv)}
+.tools{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:10px max(5vw,16px)}
+.tools .wrap{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.tools input{font:16px Inter,sans-serif;padding:8px 12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:6px;flex:1 1 220px;min-height:44px}
+.seg{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg button,.btn{font:500 14px Inter,sans-serif;border:0;background:var(--bg);color:var(--ink);padding:0 14px;min-height:44px;cursor:pointer}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed=true]{background:var(--co);color:#fff}
+.btn{border:1px solid var(--line);border-radius:6px}
+button:focus-visible,input:focus-visible,textarea:focus-visible,a:focus-visible{outline:3px solid var(--co-ink);outline-offset:2px}
+.save{font-size:13px;color:var(--mute);margin-left:auto}
+.jump{display:flex;gap:4px 16px;overflow-x:auto;padding:8px 0 0;font-size:14px;white-space:nowrap}
+.jump a{flex:none;text-decoration:none}
+section.area{padding-top:28px}
+section.area>h2{font-size:clamp(24px,2.6vw,30px);line-height:1.1;margin:0 0 4px}
+.lede{color:var(--mute);margin:0 0 16px;font-size:15px}
+.pvband{margin-top:48px;background:var(--pvzone);border-top:4px solid var(--pv)}
+.pvband h2{color:var(--pv);font-size:clamp(28px,3.2vw,38px);margin:0 0 8px;line-height:1.05}
+.pvband p{max-width:75ch;margin:0 0 6px}
+.case{border:1px solid var(--line);border-left:5px solid var(--line);background:var(--bg);margin:0 0 14px;padding:16px 18px}
+.case[data-s=pass]{border-left-color:var(--pass)}
+.case[data-s=fail]{border-left-color:var(--fail)}
+.case[data-s=blocked]{border-left-color:var(--block)}
+.case[data-s=skip]{border-left-color:var(--skip)}
+.case.pvcase{border-top-color:color-mix(in srgb,var(--pv) 35%,var(--line))}
+.ch{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline;margin-bottom:6px}
+.ch h3{font-size:19px;line-height:1.25;margin:0;flex:1 1 320px}
+.num{font:600 14px "Space Grotesk",sans-serif;color:var(--mute);white-space:nowrap}
+.tags{display:flex;flex-wrap:wrap;gap:6px;font-size:13px}
+.tag{border:1px solid var(--line);border-radius:999px;padding:1px 9px;white-space:nowrap;color:var(--mute)}
+.tag.high{border-color:var(--fail);color:var(--fail)}
+.tag.ops{border-color:var(--block);color:var(--block)}
+.what{margin:4px 0 10px;max-width:90ch}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:8px 28px}
+.k{font:600 13px Inter,sans-serif;color:var(--co-ink);margin:10px 0 2px}
+.cols ol,.cols ul{margin:0;padding-left:1.3em}
+.cols li{margin:2px 0}
+.cols p{margin:0}
+.note-i{font-size:14px;color:var(--mute);margin:10px 0 0;padding:8px 10px;background:var(--zone)}
+.res{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;margin-top:14px;padding-top:12px;border-top:1px dashed var(--line)}
+.res .seg button{min-width:70px}
+.res .seg button[data-v=pass][aria-pressed=true]{background:var(--pass)}
+.res .seg button[data-v=fail][aria-pressed=true]{background:var(--fail)}
+.res .seg button[data-v=blocked][aria-pressed=true]{background:var(--block)}
+.res .seg button[data-v=skip][aria-pressed=true]{background:var(--skip)}
+.res textarea{flex:1 1 260px;font:16px/1.4 Inter,sans-serif;min-height:44px;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);resize:vertical}
+.route{display:inline-block;font:500 12px/1.4 Inter,sans-serif;border:1px solid var(--line);border-radius:4px;padding:0 6px;margin-left:4px;color:var(--mute);white-space:nowrap;vertical-align:1px}
+.route.hum{border-color:var(--pv);color:var(--pv)}
+.res[aria-disabled=true] button,.res[aria-disabled=true] textarea{opacity:.6;cursor:not-allowed}
+.smoke{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:14px}
+.smoke .case{margin:0}
+.hide{display:none!important}
+.empty{color:var(--mute);padding:24px 0}
+footer{color:var(--mute);font-size:14px}
+@media(prefers-reduced-motion:no-preference){.bar i,.overall i{transition:width .4s ease}}
+@media(max-width:900px){.top{grid-template-columns:minmax(0,1fr)}.rows{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.cols{grid-template-columns:minmax(0,1fr)}.row{grid-template-columns:minmax(0,9em) minmax(0,1fr) 4em}.tally span{font-size:13px}.case{padding:14px}.save{margin-left:0;width:100%}}
+</style>
+</head>
+<body>
+<header class="strip band">
+  <div class="wrap top">
+    <div>
+      <h1 id="h1"></h1>
+      <p id="sub">Covers every PR in the release.</p>
+    </div>
+    <div>
+      <div class="tally" id="tally"></div>
+    </div>
+    <div class="overall" id="overall"></div>
+  </div>
+</header>
+<div class="board band" style="padding-block:24px">
+  <div class="wrap">
+    <h2>Progress by area</h2>
+    <div class="rows" id="rows"></div>
+  </div>
+</div>
+<div class="tools">
+  <div class="wrap">
+    <input id="q" type="search" placeholder="Search cases, PR numbers, routes" aria-label="Search cases">
+    <div class="seg" role="group" aria-label="Filter" id="filt">
+      <button data-f="all" aria-pressed="true">All</button><button data-f="todo" aria-pressed="false">To do</button><button data-f="fail" aria-pressed="false">Failed</button><button data-f="blocked" aria-pressed="false">Blocked</button>
+    </div>
+    <button class="btn" id="copy">Copy results</button>
+    <span class="save" id="save">Loading saved results…</span>
+  </div>
+  <div class="wrap jump" id="jump"></div>
+</div>
+<main class="band" style="padding-top:8px">
+  <div class="wrap" id="main"></div>
+</main>
+<footer class="band"><div class="wrap" id="foot"></div></footer>
+<script type="application/json" id="data">
+__RELEASE_TEST_DATA__
+</script>
+<script>
+{
+const D = JSON.parse(document.getElementById('data').textContent);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const md = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/(https:\/\/[^\s)<]+)/g, u => '<a href="' + u + '">' + u + '</a>');
+const gh = n => 'https://github.com/' + D.meta.repo + '/pull/' + n;
+const ghi = n => 'https://github.com/' + D.meta.repo + '/issues/' + n;
+const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const STATUSES = ['pass', 'fail', 'blocked', 'skip'];
+document.getElementById('h1').textContent = D.meta.title;
+
+// Results live in the artifact db: collection `results`, doc id = case id,
+// {id, status, note, at, status_by}. Outside claude.ai they fall back to this
+// browser's localStorage. `status_by` records who set the status (a user id,
+// or "viewer"); the agent writes "agent", so it can tell an operator's call
+// from its own and never overwrite it.
+const KEY = 'release-test-' + D.meta.repo + '-' + D.meta.tag;
+let local = {};
+try { local = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { local = {}; }
+let server = {};
+const overlay = {};             // this view's writes the db hasn't confirmed yet
+const known = new Set();        // ids with a doc in the db (update, not set)
+const queued = new Map(), inflight = new Set();
+let db = null, myId = null, canWrite = null, loaded = false, filter = 'all', q = '';
+const R = id => Object.assign({}, db ? {} : (local[id] || {}), server[id] || {}, overlay[id] || {});
+const statusOf = id => { const s = R(id).status; return STATUSES.includes(s) ? s : ''; };
+const writable = () => !db || (canWrite !== false && loaded);
+
+const all = [];
+D.smoke.forEach(c => all.push({...c, _area: 'Smoke test', _kind: 'smoke'}));
+D.sections.forEach(s => s.cases.forEach(c => all.push({...c, _area: s.area, _kind: s.kind})));
+let n = 0; all.forEach(c => { if (c._kind !== 'smoke') c._n = ++n; });
+
+const list = (a, tag) => (a && a.length) ? '<' + tag + '>' + a.map(x => '<li>' + md(x) + '</li>').join('') + '</' + tag + '>' : '<p>None.</p>';
+const routes = (c, i) => (c.checks || []).filter(k => k && k.expect === i).map(k =>
+  '<span class="route' + (k.how === 'human' ? ' hum' : '') + '" title="' + esc(k.note || '') + '">' + esc(k.how) + (k.needs && k.needs !== 'none' ? ' · ' + esc(k.needs) : '') + '</span>').join('');
+const expected = c => (c.expected && c.expected.length) ? '<ul>' + c.expected.map((x, i) => '<li>' + md(x) + routes(c, i) + '</li>').join('') + '</ul>' : '<p>None.</p>';
+const resBar = id => '<div class="res"><div class="seg" role="group" aria-label="Result">' +
+  STATUSES.map(v => '<button data-id="' + esc(id) + '" data-v="' + v + '" aria-pressed="false">' + v[0].toUpperCase() + v.slice(1) + '</button>').join('') +
+  '</div><textarea data-id="' + esc(id) + '" id="note-' + esc(id) + '" rows="1" placeholder="Notes: what you saw, links, bug numbers" aria-label="Notes"></textarea></div>';
+
+function caseHtml(c) {
+  if (c._kind === 'smoke') {
+    return '<article class="case" id="c-' + esc(c.id) + '" data-id="' + esc(c.id) + '"><div class="ch"><h3>' + esc(c.title) + '</h3></div>' +
+      '<div class="k">Steps</div>' + list(c.steps, 'ol') + '<div class="k">Expected</div>' + list(c.expected, 'ul') + resBar(c.id) + '</article>';
+  }
+  const prs = (c.prs || []).map(p => '<a href="' + gh(p) + '">PR ' + esc(p) + '</a>').join(', ');
+  const iss = (c.issues || []).map(p => '<a href="' + ghi(p) + '">#' + esc(p) + '</a>').join(', ');
+  const t = c.testability || '';
+  return '<article class="case' + (c._kind === 'customer' ? ' pvcase' : '') + '" id="c-' + esc(c.id) + '" data-id="' + esc(c.id) + '">' +
+    '<div class="ch"><span class="num">' + c._n + '</span><h3>' + esc(c.title) + '</h3><div class="tags">' +
+    (c.risk ? '<span class="tag ' + (c.risk === 'high' ? 'high' : '') + '">' + esc(c.risk) + ' risk</span>' : '') +
+    (t ? '<span class="tag ' + (/ops|not-man/.test(t) ? 'ops' : '') + '">' + esc(t) + '</span>' : '') + '</div></div>' +
+    '<div class="tags" style="margin-bottom:6px">' + prs + (iss ? ' · closes ' + iss : '') + '</div>' +
+    '<p class="what">' + md(c.what_changed) + '</p>' +
+    '<div class="cols"><div><div class="k">Where</div><p>' + md(c.where) + '</p><div class="k">Setup</div>' + list(c.setup, 'ul') + '</div>' +
+    '<div><div class="k">Steps</div>' + list(c.steps, 'ol') + '<div class="k">Expected</div>' + expected(c) + '</div></div>' +
+    (c.notes ? '<p class="note-i"><b>Note.</b> ' + md(c.notes) + '</p>' : '') + resBar(c.id) + '</article>';
+}
+
+const counts = D.sections.reduce((a, s) => a + s.cases.length, 0);
+const pvCount = D.sections.filter(s => s.kind === 'customer').reduce((a, s) => a + s.cases.length, 0);
+document.getElementById('sub').textContent = 'Covers all ' + D.release_prs + ' PRs in ' + D.meta.tag + (D.meta.published ? ' (published ' + D.meta.published + ')' : '') + ', since ' + D.meta.prev_tag + ', in ' + counts + ' cases plus a ' + D.smoke.length + '-step smoke test. Run the smoke test first, then the areas in order.' + (pvCount ? ' The ' + pvCount + ' ' + D.meta.customer.name + ' cases are set aside at the end.' : '');
+
+let h = D.smoke.length ? '<section class="area" id="smoke"><h2>Smoke test</h2><p class="lede">A few minutes on production right after the deploy. If any of these fails, stop and look before running the rest.</p><div class="smoke">' + all.filter(c => c._kind === 'smoke').map(caseHtml).join('') + '</div></section>' : '';
+let pvOpened = false;
+D.sections.forEach(s => {
+  if (s.kind === 'customer' && !pvOpened) {
+    pvOpened = true;
+    h += '<div class="pvband band" id="customer" style="margin-inline:calc(-1*max(5vw,16px))"><div class="wrap"><h2>' + esc(D.meta.customer.name) + ' work, set aside</h2>' + (D.meta.customer.blurb ? '<p>' + md(D.meta.customer.blurb) + '</p>' : '') + '</div></div>';
+  }
+  const items = s.cases.map(c => all.find(x => x.id === c.id && x._area === s.area));
+  h += '<section class="area" id="a-' + slug(s.area) + '"><h2>' + esc(s.area) + '</h2><p class="lede">' + items.length + ' case' + (items.length > 1 ? 's' : '') + ' · PRs ' + [...new Set(items.flatMap(c => c.prs || []))].sort((a, b) => a - b).join(', ') + '</p>' + items.map(caseHtml).join('') + '</section>';
+});
+h += '<p class="empty hide" id="none">No cases match.</p>';
+document.getElementById('main').innerHTML = h;
+document.getElementById('jump').innerHTML = (D.smoke.length ? '<a href="#smoke">Smoke</a>' : '') + D.sections.map(s => '<a href="#a-' + slug(s.area) + '"' + (s.kind === 'customer' ? ' style="color:var(--pv)"' : '') + '>' + esc(s.area) + '</a>').join('');
+document.getElementById('foot').innerHTML = 'Release notes: <a href="https://github.com/' + esc(D.meta.repo) + '/releases/tag/' + esc(D.meta.tag) + '">' + esc(D.meta.tag) + '</a> · <a href="https://github.com/' + esc(D.meta.repo) + '/compare/' + esc(D.meta.prev_tag) + '...' + esc(D.meta.tag) + '">full diff</a>. Steps were drafted from the PR descriptions and the code at the ' + esc(D.meta.tag) + ' tag; labels marked unconfirmed weren&rsquo;t found in the code. The chips after an expected result say how it can be checked and what that needs. Notes starting &ldquo;Auto-checked&rdquo;, &ldquo;Runs&rdquo; or &ldquo;UI&rdquo; were written by agents; a case is marked Pass only when every expected result was checked.' + (D.missing.length ? ' Not covered: PRs ' + D.missing.join(', ') + '.' : '');
+
+const COL = {pass: 'var(--pass)', fail: 'var(--fail)', blocked: 'var(--block)', skip: 'var(--skip)'};
+function bars(cs) {
+  const t = cs.length || 1;
+  return STATUSES.map(v => { const k = cs.filter(c => statusOf(c.id) === v).length; return k ? '<i style="width:' + (100 * k / t) + '%;background:' + COL[v] + '"></i>' : ''; }).join('');
+}
+function paint() {
+  const ro = !writable();
+  document.querySelectorAll('.case').forEach(el => {
+    const r = R(el.dataset.id), s = statusOf(el.dataset.id);
+    el.dataset.s = s;
+    el.querySelector('.res').setAttribute('aria-disabled', String(ro));
+    el.querySelectorAll('.res .seg button').forEach(b => { b.setAttribute('aria-pressed', String(b.dataset.v === s)); b.disabled = ro; });
+    const ta = el.querySelector('textarea');
+    if (ta && document.activeElement !== ta) { ta.value = typeof r.note === 'string' ? r.note : ''; ta.rows = Math.min(8, Math.max(1, Math.ceil(ta.value.length / 90))); }
+    if (ta) ta.readOnly = ro;
+  });
+  const st = v => all.filter(c => statusOf(c.id) === v).length;
+  const done = STATUSES.reduce((a, v) => a + st(v), 0);
+  document.getElementById('tally').innerHTML = [['Passed', st('pass')], ['Failed', st('fail')], ['Blocked', st('blocked')], ['Left', all.length - done]].map(([l, v]) => '<div><span class="fig-n">' + v + '</span><span>' + l + '</span></div>').join('');
+  document.getElementById('overall').innerHTML = bars(all).replace(/var\(--pass\)/g, '#7ee2a8').replace(/var\(--fail\)/g, '#ff8a92').replace(/var\(--block\)/g, '#ffc766').replace(/var\(--skip\)/g, '#c3c8d4');
+  const groups = (D.smoke.length ? [['Smoke test', 'smoke', all.filter(c => c._kind === 'smoke'), false]] : []).concat(D.sections.map(s => [s.area, 'a-' + slug(s.area), all.filter(c => c._area === s.area && c._kind === s.kind), s.kind === 'customer']));
+  document.getElementById('rows').innerHTML = groups.map(([name, id, cs, pv]) => {
+    const d = cs.filter(c => statusOf(c.id)).length;
+    return '<a class="row' + (pv ? ' pv' : '') + '" href="#' + id + '"><b title="' + esc(name) + '">' + (pv ? esc(D.meta.customer.name) + ' · ' : '') + esc(name) + '</b><span class="bar">' + bars(cs) + '</span><em>' + d + '/' + cs.length + '</em></a>';
+  }).join('');
+  applyFilter();
+}
+function applyFilter() {
+  let shown = 0;
+  document.querySelectorAll('.case').forEach(el => {
+    const s = statusOf(el.dataset.id);
+    const okF = filter === 'all' || (filter === 'todo' ? !s : s === filter);
+    const okQ = !q || el.textContent.toLowerCase().includes(q);
+    el.classList.toggle('hide', !(okF && okQ));
+    if (okF && okQ) shown++;
+  });
+  document.querySelectorAll('section.area').forEach(sec => sec.classList.toggle('hide', !sec.querySelector('.case:not(.hide)')));
+  document.getElementById('none').classList.toggle('hide', shown > 0);
+}
+function setSave(t) { document.getElementById('save').textContent = t; }
+
+// One write in flight per case. A newer change waits and merges into the next
+// write. A new doc is created with set; an existing one is merged with update,
+// so a viewer's click never erases the evidence note an agent wrote.
+function save(id, patch) {
+  if (!db) {
+    local[id] = Object.assign({}, local[id] || {}, patch, {at: new Date().toISOString()});
+    try { localStorage.setItem(KEY, JSON.stringify(local)); } catch (e) {}
+    setSave('Saved in this browser only'); paint(); return;
+  }
+  if (!writable()) { setSave('Read-only: you can see results but not change them.'); paint(); return; }
+  overlay[id] = Object.assign({}, overlay[id] || {}, patch);
+  queued.set(id, Object.assign({}, queued.get(id) || {}, patch));
+  paint(); pump(id);
+}
+async function pump(id) {
+  if (inflight.has(id) || !queued.has(id)) return;
+  const patch = Object.assign({}, queued.get(id), {at: new Date().toISOString()});
+  queued.delete(id); inflight.add(id);
+  const ref = db.collection('results').doc(id);
+  const full = () => Object.assign({id: id, status: '', note: '', at: ''}, server[id] || {}, patch);
+  try {
+    if (!known.has(id)) await ref.set(full());
+    else await ref.update(patch).catch(e => { if (e && e.code === 'invalid_argument') return ref.set(full()); throw e; });
+    known.add(id);
+    setSave('Saved to this page');
+  } catch (e) {
+    delete overlay[id];
+    setSave('Could not save (' + ((e && (e.code || e.message)) || 'error') + '). Reload and try again.');
+    paint();
+  } finally {
+    inflight.delete(id);
+    if (queued.has(id)) pump(id);
+  }
+}
+document.getElementById('main').addEventListener('click', e => {
+  const b = e.target.closest('.res .seg button'); if (!b || b.disabled) return;
+  const id = b.dataset.id;
+  save(id, {status: statusOf(id) === b.dataset.v ? '' : b.dataset.v, status_by: myId || 'viewer'});
+});
+const timers = {};
+document.getElementById('main').addEventListener('input', e => {
+  const ta = e.target.closest('textarea'); if (!ta || ta.readOnly) return;
+  const id = ta.dataset.id, v = ta.value;
+  clearTimeout(timers[id]); timers[id] = setTimeout(() => save(id, {note: v}), 700);
+});
+document.getElementById('q').addEventListener('input', e => { q = e.target.value.trim().toLowerCase(); applyFilter(); });
+document.getElementById('filt').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  filter = b.dataset.f;
+  document.querySelectorAll('#filt button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  applyFilter();
+});
+document.getElementById('copy').addEventListener('click', () => {
+  const lines = [D.meta.title + ' results', ''];
+  all.forEach(c => { const r = R(c.id), s = statusOf(c.id); lines.push('- [' + (s || 'todo') + '] ' + (c._n ? c._n + '. ' : 'Smoke: ') + c.title + (c.prs ? ' (PR ' + c.prs.join(', ') + ')' : '') + (r.note ? ' — ' + r.note : '')); });
+  navigator.clipboard.writeText(lines.join('\n')).then(() => setSave('Results copied'), () => setSave('Copy was blocked by the browser'));
+});
+paint();
+setSave('Saved in this browser only');
+
+(async function connect() {
+  const c = window.claude;
+  if (!c || typeof c.use !== 'function') return;
+  setSave('Loading saved results…');
+  const got = await Promise.all([c.use('user').catch(() => null), c.use('db').catch(() => null)]);
+  const user = got[0];
+  if (user) {
+    try { myId = await user.id(); } catch (_) { myId = null; }
+    try { canWrite = await user.can('data.write'); } catch (_) { canWrite = null; }
+  }
+  if (!got[1]) { setSave('Saving to the page is unavailable here; results stay in this browser.'); return; }
+  db = got[1];
+  paint();
+  db.collection('results').limit(1000).onSnapshot(snap => {
+    const next = {};
+    snap.docs.forEach(d => { if (d.exists) { const b = d.data(); if (b && typeof b === 'object') { next[d.id] = b; known.add(d.id); } } });
+    server = next;
+    loaded = true;
+    Object.keys(overlay).forEach(id => { if (!queued.has(id) && !inflight.has(id)) delete overlay[id]; });
+    setSave(canWrite === false ? 'Read-only: you can see results but not change them.' : 'Results save to this page and are shared with everyone who can open it.');
+    paint();
+  }, err => {
+    if (err && err.code === 'revoked') canWrite = false;
+    setSave('Live updates stopped. Reload to see new results.');
+    paint();
+  });
+})();
+}
+</script>
+</body>
+</html>

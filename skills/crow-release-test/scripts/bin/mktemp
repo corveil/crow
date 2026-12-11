@@ -1,0 +1,5 @@
+#!/bin/bash
+# /crow-release-test (CROW-1724): put this dir first on PATH for tools that call `mktemp -d`
+# (denied under /var/folders in the sandbox). Set RT_TMP to a writable dir (e.g. <D>/tmp).
+if [ "$1" = "-d" ] && [ $# -eq 1 ]; then mkdir -p "${RT_TMP:?set RT_TMP}"; exec /usr/bin/mktemp -d "$RT_TMP/t.XXXXXX"; fi
+exec /usr/bin/mktemp "$@"

@@ -1,0 +1,90 @@
+# Brief: manual test cases for {PRODUCT} {TAG}
+
+You write test cases for one slice of the {PRODUCT} release **{TAG}** ({REPO}, published {PUBLISHED}, previous release {PREV_TAG}). The lead tests the plan against production. It automates everything it can and asks the operator to do the rest, so how each expected result can be checked matters as much as the steps.
+
+## Inputs (already downloaded; read them, don't fetch them again)
+
+- PRs: `{RUN}/prs/<N>.md` (title, labels, `closes:` on line 3, changed files, body), and `<N>.json` for the same data as JSON.
+- Closing issues: `{RUN}/issues/<N>.md`.
+- The product profile: `{RUN}/profile.md`. It says which host serves what, how the API authenticates, and what must never change on the real org.
+- Code **at the tag only**, from the local clone `{CLONE}`:
+  - `git -C {CLONE} show {TAG}:<path>`
+  - `git -C {CLONE} grep -n <pattern> {TAG} -- <path>`
+
+  Don't check out, edit, or create branches or worktrees. The clone may have local changes.
+
+Use the code to find the *real* UI route, button labels, setting names, CLI verbs and flags, env vars and API paths. Don't invent labels. If you can't confirm one, write "(label unconfirmed)".
+
+**Which host serves what:**
+
+{DOMAINS}
+
+Check numbers against the tag rather than copying them from PR text: migration counts, limits, version strings. An earlier pass copied a migration count from a PR (434) when the tag had 435, and left out that a command had to run from the repo root. Say where to run commands from.
+
+## Output
+
+Write ONE JSON file at `{RUN}/cases/{SLICE}.json`. It is an array of cases. One PR can give 1–3 cases if it has distinct behaviours; trivial PRs can share one case. **Every PR in your slice must be in some case's `prs`**, or the page won't build.
+
+```json
+{
+  "id": "short-kebab-id",
+  "area": "{AREA}",
+  "title": "short title of what is tested",
+  "prs": [5861], "issues": [5799],
+  "what_changed": "1–3 plain sentences: what users or admins get now, or what bug is fixed.",
+  "where": "UI route + nav path, CLI command, API endpoint, or public URL.",
+  "setup": ["preconditions, incl. role (org admin, member, staff), flags, env vars, test data"],
+  "steps": ["concrete steps"],
+  "expected": ["observable results, incl. negative checks"],
+  "testability": "ui | cli | api | public-page | ops-only | not-manually-testable",
+  "risk": "high | medium | low",
+  "checks": [
+    {"expect": 0, "how": "public", "needs": "none", "note": "curl the page, grep the JSON-LD"},
+    {"expect": 1, "how": "api", "needs": "prod-write", "note": "create a scoped TEST object, send one request, delete it"}
+  ],
+  "notes": "gotchas, cleanup, what NOT to do in prod"
+}
+```
+
+`id` is the result's key in the page db: letters, digits and `_ - . ~ : @ +` only, unique, and never renamed later.
+
+**`checks` routing.** Write one entry per `expected` item (`expect` is its 0-based index). It tells the lead how that item can be verified, so nothing has to be triaged again.
+
+`how` is one of:
+- `public`: no auth: curl or a public page
+- `browser-public`: headless Playwright on a public page
+- `api`: the product API with the operator's key
+- `cli`: the release's own CLI
+- `ci`: CI runs, logs, repo variables, or a script run on a `git archive` of the tag
+- `local`: a throwaway local instance or database
+- `browser-auth`: a logged-in browser (Claude in Chrome)
+- `human`: the operator's own eyes, inbox, chat, phone or sign-in
+- `env`: only in an environment we may not have
+
+`needs` is one of:
+- `none`
+- `auth-read`: read-only, or a request that is only refused (4xx, nothing written)
+- `prod-write`: a temporary scoped object we create and delete
+- `cost`: model tokens or other spend, or enabling a paid feature
+- `org-wide`: changes a setting every user in the org feels
+- `external`: sends email or chat messages, or posts something
+- `member`: needs a non-admin account
+- `test-org`: needs a second org we may break
+- `staging`
+- `ops`: database, logs, cloud console or cluster access
+- `next-release`
+
+Pick the cheapest route that really proves the item: if the API shows what the UI shows, route it `api`, and keep `browser-auth` for what only the screen shows.
+
+## Rules
+
+- Steps must be concrete enough to follow without reading the PR. Use `$API_KEY`-style placeholders in examples, never real secrets.
+- At least one negative or edge check per feature where the PR describes one: refusals, error messages, limits.
+- For things only logs, the database or CI can show, use testability `ops-only` and say exactly what to look for. Purely internal or test-only PRs are `not-manually-testable`, with a one-line "nothing regressed" step.
+- Flag anything destructive or risky on prod in `notes`. Prefer a `TEST … (delete me)` object scoped as narrowly as the profile allows over changing real objects or org-wide settings. Anything the profile lists under "Never change" needs `test-org`.
+- Plain, short wording.
+- Final reply: the output path, the number of cases, and any PR you couldn't cover and why (≤10 lines). Don't paste the JSON.
+
+## Your slice: {SLICE}
+
+{SLICE_DETAILS}

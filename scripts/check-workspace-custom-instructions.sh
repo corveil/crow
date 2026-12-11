@@ -107,6 +107,7 @@ for skill in \
     crow-backlog-brief \
     crow-release-review \
     crow-diagnose \
+    crow-release-test \
     my-follow-ups \
     crow-show-image; do
     require_frontmatter "skills/${skill}/SKILL.md" "$skill"
@@ -679,6 +680,111 @@ for f in skills/crow-diagnose/SKILL.md Resources/crow-diagnose-SKILL.md.template
         fail=1
     fi
 done
+
+# CROW-1724: /crow-release-test ships a skill, a helper, a page template, three
+# briefs, generic scripts and the bundled product profiles. Every file the
+# Scaffolder installs (Scaffolder.releaseTestSkillFiles) must exist and match
+# its Resources/ twin byte for byte, and every file in the skill directory
+# except the test must be in that list, so a new file can't be left out of
+# release builds. The skill must keep its rails, stay free of product
+# specifics (those live in profiles/), and agree with the helper and the case
+# brief on the routing vocabulary.
+rt_dir="skills/crow-release-test"
+rt_files="$(sed -n '/static let releaseTestSkillFiles/,/^    \]/p' Packages/CrowEngine/Sources/CrowEngine/Scaffolder.swift \
+    | grep -o '("[^"]*"' | tr -d '("' || true)"
+if [ -z "$rt_files" ]; then
+    echo "DRIFT: could not read Scaffolder.releaseTestSkillFiles" >&2
+    fail=1
+fi
+for rel in $rt_files; do
+    left="$rt_dir/$rel"
+    right="Resources/crow-release-test-${rel//\//-}.template"
+    if [ ! -f "$left" ]; then
+        echo "MISSING FILE: $left (listed in Scaffolder.releaseTestSkillFiles)" >&2
+        fail=1
+    elif [ ! -f "$right" ]; then
+        echo "MISSING FILE: $right" >&2
+        fail=1
+    elif ! diff -q "$left" "$right" >/dev/null; then
+        echo "DRIFT: $left and $right differ — an edit must land in both halves" >&2
+        diff -u "$right" "$left" | head -40 >&2 || true
+        fail=1
+    fi
+done
+if [ -d "$rt_dir" ]; then
+    while IFS= read -r f; do
+        rel="${f#"$rt_dir"/}"
+        [ "$rel" = "release_test_test.sh" ] && continue
+        if ! printf '%s\n' "$rt_files" | grep -Fxq -- "$rel"; then
+            echo "DRIFT: $f is not in Scaffolder.releaseTestSkillFiles, so release builds won't install it" >&2
+            fail=1
+        fi
+    done < <(find "$rt_dir" -type f ! -name '.*' | LC_ALL=C sort)
+fi
+# shellcheck disable=SC2016  # backticks in the needles are literal, not command substitution
+for f in "$rt_dir/SKILL.md" Resources/crow-release-test-SKILL.md.template; do
+    require "$f" \
+        '**How this differs from `/crow-release-review`:**' \
+        '`{"db": {}, "user": {}}`' \
+        '**One collection, `results`, one doc per case, doc id = case id:** `{id, status, note, at, status_by}`.' \
+        '**Never overwrite those.**' \
+        '**No tickets, worktrees or work sessions unless the operator asks.**' \
+        '**Read-only until OK'"'"'d, one approval per class.**' \
+        '**Clean up only after the result is recorded, then list prod again**' \
+        '**Never overwrite a status the operator set**' \
+        '**Filing is on the operator'"'"'s go only**, assigned to the operator, labelled `triaged`, and **never `crow:auto`**.' \
+        'send its report back to this session on its own' \
+        'a workspace **without** a gateway' \
+        '**It fails while any release PR has no case**' \
+        'R scope --repo {owner/repo} --path {clone} --dir D' \
+        'R check-cases --dir D' \
+        'R build --dir D' \
+        'R tally --dir D' \
+        'gh issue edit {url} --add-assignee @me' \
+        '[🐦‍⬛ Created with Crow via {{CROW_AGENT_DISPLAY_NAME}}](https://github.com/corveil/crow)'
+    # Product knowledge lives in profiles/, never in the skill itself.
+    for banned in 'corveil.io' 'corveil.com' 'X-Corveil' 'Authorization:' '/api/' 'guardrail'; do
+        if [ -f "$f" ] && grep -Fiq -- "$banned" "$f"; then
+            echo "DRIFT: $f names a product specific ($banned); move it to a profile under profiles/" >&2
+            fail=1
+        fi
+    done
+    if [ -f "$f" ] && grep -Fq '\|' "$f"; then
+        echo "DRIFT: $f has a table-escaped pipe (\\|) — move that command into a fenced block" >&2
+        fail=1
+    fi
+done
+# shellcheck disable=SC2016
+require "$rt_dir/page.html" \
+    '<title>__RELEASE_TEST_TITLE__</title>' \
+    '__RELEASE_TEST_DATA__' \
+    "c.use('db')" \
+    "user.can('data.write')" \
+    "db.collection('results').limit(1000).onSnapshot" \
+    'ref.update(patch)' \
+    "status_by: myId || 'viewer'"
+# shellcheck disable=SC2016
+require "$rt_dir/chrome-brief.md" \
+    '`SendMessage` to session `{LEAD_SESSION_ID}`' \
+    'status_by: "agent:chrome"' \
+    'Never type credentials.'
+# shellcheck disable=SC2016
+require "$rt_dir/ticket-brief.md" 'Never `crow:auto`.' 'read-only work'
+# The routing vocabulary: release-test.sh enforces it, the case brief teaches
+# it, and the skill routes tiers by it. A value added in one place must land
+# in all three.
+for kind in HOWS NEEDS; do
+    values="$(grep -E "^def $kind: \[" "$rt_dir/release-test.sh" | grep -o '"[a-z-]*"' | tr -d '"' || true)"
+    if [ -z "$values" ]; then
+        echo "DRIFT: $rt_dir/release-test.sh has no \`def $kind\`" >&2
+        fail=1
+    fi
+    for v in $values; do
+        require "$rt_dir/case-brief.md" "- \`$v\`"
+        require "$rt_dir/SKILL.md" "\`$v\`"
+    done
+done
+require settings.json 'Bash(bash .claude/skills/crow-release-test/release-test.sh *)'
 
 # CROW-1429: /my-follow-ups is one SKILL.md, ported from a Claude Code command,
 # and its two halves stay byte-identical. It runs on meeting text that anyone in
