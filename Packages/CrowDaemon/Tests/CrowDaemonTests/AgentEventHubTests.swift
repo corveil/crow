@@ -432,6 +432,62 @@ struct AgentEventHubTests {
         await temp.cleanUp()
     }
 
+    @Test("a snapshot carries each open request's call and the calls above it, wherever they sit (crow#1732)")
+    @MainActor
+    func snapshotCarriesTheOpenRequestsCalls() async throws {
+        let temp = try TempStore()
+        let session = UUID()
+        let big = String(repeating: "y", count: 3_000)
+        let launch = AgentRuntimeItem(
+            itemID: "task", turnID: "t1", kind: .toolCall, status: .running, toolName: "Task", toolKind: .task,
+            input: .object(["description": .string("Study the release notes")]))
+        let call = AgentRuntimeItem(
+            itemID: "sub:bash", turnID: "t1", parentItemID: "task", kind: .toolCall, status: .running,
+            toolName: "Bash", toolKind: .command, input: .object(["command": .string("rm -rf build/")]))
+        let request = AgentRuntimeRequest(
+            requestID: "req-1", itemID: "sub:bash", turnID: "t1", kind: .command, status: .pending,
+            responseCapability: .live(supportsFeedback: true), createdAt: "2026-12-11T18:00:00.000Z", toolName: "Bash")
+        try await Self.append(temp.store, session, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "t1", status: .running)),
+            .itemUpserted(launch), .itemUpserted(call), .requestOpened(request),
+        ] + (1...6).map { Self.running("i\($0)", big, status: .completed) })
+        func carried(_ page: [String: JSONValue]?) -> [String] {
+            (page?["request_items"]?.arrayValue ?? []).compactMap { $0.objectValue?["item"]?.objectValue?["item_id"]?.stringValue }
+        }
+
+        // A tight frame: the launch falls out of the page, and comes beside it.
+        var limits = AgentEventHub.Limits()
+        limits.frameBytes = 10_000
+        let tight = Wire()
+        await Self.subscribe(AgentEventHub(store: temp.store, limits: limits), tight, connection: UUID(), session: session)
+        let snapshot = try #require(tight.result(id: 1)?["snapshot"]?.objectValue)
+        #expect(!Self.itemIDs(snapshot).contains("task"), "the page is the newest items")
+        #expect(carried(snapshot) == ["task", "sub:bash"])
+        let bash = snapshot["request_items"]?.arrayValue?.last?.objectValue
+        #expect(bash?["item"]?.objectValue?["input"]?.objectValue?["command"]?.stringValue == "rm -rf build/")
+        #expect(bash?["item"]?.objectValue?["parent_item_id"]?.stringValue == "task")
+        #expect(bash?["ordinal"]?.intValue != nil, "it goes in by its ordinal")
+        #expect((snapshot["turns"]?.arrayValue ?? []).compactMap { $0.objectValue?["turn_id"]?.stringValue } == ["t1"])
+        #expect(try JSONEncoder().encode(tight.all.first ?? [:]).count <= limits.frameBytes)
+
+        // Room enough: the launch is in the page, so only the call comes beside it.
+        let roomy = Wire()
+        await Self.subscribe(AgentEventHub(store: temp.store), roomy, connection: UUID(), session: session)
+        let whole = try #require(roomy.result(id: 1)?["snapshot"]?.objectValue)
+        #expect(Self.itemIDs(whole).contains("task"))
+        #expect(carried(whole) == ["sub:bash"])
+
+        // get-agent-snapshot: on the newest page, not an older one.
+        let appState = AppState()
+        appState.sessions = [Session(id: session, name: "sdk", kind: .work, agentRuntime: .sdk)]
+        let get = try #require(makeAgentEventsHandlers(store: temp.store, appState: appState)["get-agent-snapshot"])
+        let key = JSONValue.string(session.uuidString)
+        #expect(carried(try await get(["session_id": key])) == ["sub:bash"])
+        let older = try await get(["session_id": key, "limit": .int(2), "before_ordinal": .int(6)])
+        #expect(carried(older).isEmpty)
+        await temp.cleanUp()
+    }
+
     @Test("a snapshot carries the live tasks and the ended ones its items launched, an ended one without its summary (crow#1698)")
     func snapshotCarriesTasks() async throws {
         let temp = try TempStore()

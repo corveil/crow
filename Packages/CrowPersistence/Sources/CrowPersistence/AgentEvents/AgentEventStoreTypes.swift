@@ -200,6 +200,14 @@ public struct AgentSessionSnapshot: Sendable, Equatable {
     /// conversation, or a subagent's thread, named by the item id of the
     /// task tool call that launched it. Nil for a page of every thread.
     public var threadID: String? = AgentProjection.mainThreadID
+    /// Each open request's tool call and the calls above it, up to the main
+    /// conversation, oldest first (crow#1732): what a subagent asks to run,
+    /// and which subagent asks, wherever they sit. A thread's page holds its
+    /// own items only, so a subagent's call is never in the main one. Read
+    /// whether or not `items` holds them; only on the newest page (no
+    /// `beforeOrdinal`). Their turns are in `turns`, and the tasks they
+    /// launched in `tasks`.
+    public var requestItems: [AgentItemProjection] = []
 }
 
 /// What restart recovery (crow#1625) reads about one session, in one read

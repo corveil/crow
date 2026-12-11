@@ -835,6 +835,61 @@ import Testing
         #expect(!none.hasMoreBefore)
     }
 
+    /// crow#1732: a subagent's request asks about a call in its thread, never
+    /// in the main conversation's page. The newest page carries that call
+    /// and the calls above it, wherever they sit, so a reader shows the
+    /// command and the subagent that asks.
+    @Test func theNewestPageCarriesEachOpenRequestsCallAndTheCallsAboveIt() async throws {
+        let store = try AgentEventStore.inMemory()
+        let at = "2026-12-11T18:00:00.000Z"
+        func item(_ id: String, parent: String? = nil, _ kind: AgentItemKind, tool: String? = nil, _ text: String? = nil) -> AgentRuntimeEvent {
+            AgentRuntimeEvent(sessionID: Self.session, at: at, body: .itemUpserted(AgentRuntimeItem(
+                itemID: id, turnID: "t1", parentItemID: parent, kind: kind, status: .running, text: text,
+                toolName: tool, input: tool == "Bash" ? .object(["command": .string("rm -rf build/")]) : nil)))
+        }
+        func request(_ status: AgentRequestStatus) -> AgentRuntimeEvent {
+            let request = AgentRuntimeRequest(
+                requestID: "req-1", itemID: "sub:bash", turnID: "t1", kind: .command, status: status,
+                responseCapability: .live(supportsFeedback: true), createdAt: at, toolName: "Bash")
+            return AgentRuntimeEvent(sessionID: Self.session, at: at,
+                                     body: status == .pending ? .requestOpened(request) : .requestResolved(request))
+        }
+        var events = [
+            item("prompt", .userMessage, "Workspace context"),
+            AgentRuntimeEvent(sessionID: Self.session, at: at, body: .turnStarted(
+                AgentRuntimeTurnStarted(turnID: "t1", status: .running, userItemID: "prompt"))),
+            item("task", .toolCall, tool: "Task"),
+            item("study", parent: "task", .assistantMessage, "Studying"),
+            // The subagent's own subagent, and the command it asks to run.
+            item("task:inner", parent: "task", .toolCall, tool: "Task"),
+            item("sub:bash", parent: "task:inner", .toolCall, tool: "Bash"),
+            request(.pending),
+        ]
+        events += (1...3).map { item("reply:\($0)", .assistantMessage, "Still waiting \($0)") }
+        try await store.append(session: Self.session, events: Self.inputs(events, prefix: "requests"))
+
+        let chain = ["task", "task:inner", "sub:bash"]
+        let newest = try await store.snapshot(session: Self.session, itemLimit: 2)
+        #expect(newest.items.map(\.item.itemID) == ["reply:2", "reply:3"])
+        #expect(newest.requestItems.map(\.item.itemID) == chain, "the call, then each call above it, oldest first")
+        #expect(newest.requestItems.last?.item.input?["command"]?.stringValue == "rm -rf build/")
+        #expect(newest.requestItems.map(\.threadID) == ["main", "task", "task:inner"])
+        #expect(newest.turns.map(\.turnID) == ["t1"])
+        // Read whether or not the page holds them: what fits the frame is
+        // crowd's to say.
+        let whole = try await store.snapshot(session: Self.session, itemLimit: 200)
+        #expect(whole.items.contains { $0.item.itemID == "task" })
+        #expect(whole.requestItems.map(\.item.itemID) == chain)
+        // A subagent's newest page too; an older page doesn't repeat them.
+        #expect(try await store.snapshot(session: Self.session, thread: "task").requestItems.map(\.item.itemID) == chain)
+        let older = try await store.snapshot(session: Self.session, itemLimit: 2, beforeOrdinal: newest.items[0].ordinal)
+        #expect(older.requestItems.isEmpty)
+
+        try await store.append(session: Self.session, events: Self.inputs([request(.resolved)], prefix: "resolved"))
+        #expect(try await store.snapshot(session: Self.session, itemLimit: 2).requestItems.isEmpty,
+                "a settled request carries nothing")
+    }
+
     /// The newest page carries the main conversation's most recently updated
     /// task list, wherever its item sits (crow#1628).
     @Test func snapshotsCarryTheCurrentTaskListWhereverItSits() async throws {

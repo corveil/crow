@@ -44,7 +44,11 @@
 //     newest page alone. Older pages, and each subagent's thread, come from
 //     `get-agent-snapshot` (agent-history.js) and go in by ordinal
 //     (`agentMergeRows`). A later snapshot (a reset, a reopened socket) keeps
-//     the pages already loaded when it joins them.
+//     the pages already loaded, and the view fetches what it missed between
+//     them; it starts over only when it missed more than that can cover.
+//     Each open request's call and the calls above it come beside the page
+//     (`request_items`), so an approval a subagent asks for shows its command
+//     and its subagent before that subagent's thread is loaded.
 
 function sessionUsesAgentView(s) {
   return !!s && s.agent_runtime === 'sdk';
@@ -69,6 +73,14 @@ function newAgentViewState(sessionId) {
     // item_id → its ordinal, for the items a snapshot or a page brought.
     // Items first seen live have none: they are newer than every page.
     ordinals: new Map(),
+    // Items held only because they came beside a page (the task list, an
+    // open request's call and the calls above it), not in one: they may sit
+    // anywhere in the history, so holding one says nothing about whether a
+    // page meets what the view holds.
+    carried: new Set(),
+    // The session_seq of the newest event or snapshot taken: how far behind
+    // a later snapshot finds the view.
+    seenSeq: null,
     // item_id → the session_seq of the copy held, so a page read before a
     // live update doesn't put an older copy back.
     itemSeq: new Map(),
@@ -306,6 +318,7 @@ function agentResetModel(view) {
   view.order = [];
   view.ordinals = new Map();
   view.itemSeq = new Map();
+  view.carried = new Set();
   view.turns = new Map();
   view.tasks = new Map();
   view.taskSeq = new Map();
@@ -335,6 +348,7 @@ function agentMergeRows(view, rows, keepNewer) {
     if (!row || !row.item || !row.item.item_id) continue;
     const id = row.item.item_id;
     if (typeof row.ordinal === 'number') view.ordinals.set(id, row.ordinal);
+    view.carried.delete(id);
     const seq = typeof row.updated_session_seq === 'number' ? row.updated_session_seq : null;
     if (!view.items.has(id)) { fresh.push(row); continue; }
     const held = view.itemSeq.get(id);
@@ -351,9 +365,24 @@ function agentMergeRows(view, rows, keepNewer) {
   return fresh.length;
 }
 
+// Items that come beside a page rather than in it (the task list, an open
+// request's call and the calls above it): merged like a page's, and marked
+// carried until a page brings them. One held from a page or live stays
+// unmarked.
+function agentMergeCarried(view, rows) {
+  const carried = (rows || []).filter((r) => r && r.item && r.item.item_id)
+    .map((r) => r.item.item_id).filter((id) => !view.items.has(id) || view.carried.has(id));
+  agentMergeRows(view, rows, false);
+  for (const id of carried) view.carried.add(id);
+}
+
 // Orders the items by ordinal. An item with none (first seen live, or a
 // notice) stays right after the item it followed: it was newer than that
-// one, and every item a page can still bring is older than it.
+// one. Ordinals are the session's, across threads, and a thread's rows draw
+// on their own, so only the order within one thread counts: there, every
+// item a page of that thread can still bring that the view doesn't hold is
+// older than the items seen live (a thread's newest page holds every item
+// of it from its oldest on). Across threads the order is only approximate.
 function agentSortOrder(view) {
   let key = -Infinity;
   const keyed = view.order.map((id, index) => {
@@ -374,16 +403,20 @@ function agentSeedStream(view, item) {
 }
 
 // The subscribe's snapshot: the main thread's newest page (crow#1732), and
-// what is true now (open requests, live tasks, the task list). It renders at
-// sync. A later one (a reset, a reopened socket) keeps the pages already
-// loaded when it joins them: it holds an item the view has, or it is the
-// whole thread. Else a stretch it doesn't hold may lie between, and the view
-// starts over from it.
+// what is true now (open requests and their calls, live tasks, the task
+// list). It renders at sync. A later one (a reset, a reopened socket) keeps
+// the pages already loaded: when it holds an item the view has, or is the
+// whole thread, it joins them; else it lies above them all, and when the
+// view is only a little behind it fetches the stretch between
+// (agent-history.js `agentSnapshotKeeps`). Else the view starts over from it.
 function agentOnSnapshot(view, snapshot) {
   const snap = snapshot || {};
   const rows = (snap.items || []).filter((r) => r && r.item && r.item.item_id);
-  const joins = !snap.has_more_before || rows.some((r) => view.items.has(r.item.item_id));
-  if (!joins || !view.items.size) agentResetModel(view);
+  const at = typeof snap.snapshot_session_seq === 'number' ? snap.snapshot_session_seq : 0;
+  const keeps = typeof agentSnapshotKeeps === 'function'
+    ? agentSnapshotKeeps(view, rows, snap)
+    : { meets: !snap.has_more_before, gap: false };
+  if (!(keeps.meets || keeps.gap) || !view.items.size) agentResetModel(view);
   view.requests = new Map();
   view.todoList = null;
   // The live tasks, and the ended ones the page's calls launched or its
@@ -392,16 +425,18 @@ function agentOnSnapshot(view, snapshot) {
   for (const [id, t] of [...view.tasks]) {
     if (t && t.status === 'running') { view.tasks.delete(id); view.taskSeq.delete(id); }
   }
-  const at = typeof snap.snapshot_session_seq === 'number' ? snap.snapshot_session_seq : 0;
   for (const t of snap.tasks || []) agentSetTask(view, t, at);
   agentMergeRows(view, rows, false);
   // The current task list comes with the snapshot whether or not its item is
   // in the page: a list keeps the ordinal of the call that started it, so a
-  // long run pushes it out of the newest items (crow#1628).
-  const list = snap.task_list;
-  if (list && list.item && list.item.item_id && !rows.some((r) => r.item.item_id === list.item.item_id)) {
-    agentMergeRows(view, [list], false);
-  }
+  // long run pushes it out of the newest items (crow#1628). So does each
+  // open request's call, and the calls above it: a subagent's call is never
+  // in the main thread's page, and the request bar reads its command and
+  // its subagent from them.
+  const held = new Set(rows.map((r) => r.item.item_id));
+  const beside = [snap.task_list].concat(snap.request_items || [])
+    .filter((r) => r && r.item && r.item.item_id && !held.has(r.item.item_id));
+  agentMergeCarried(view, beside);
   for (const t of snap.turns || []) {
     if (t && t.turn_id) view.turns.set(t.turn_id, agentTurnFromRow(t));
   }
@@ -411,13 +446,16 @@ function agentOnSnapshot(view, snapshot) {
   }
   // A running item held from before is the stream's to update again.
   for (const item of view.items.values()) agentSeedStream(view, item);
-  if (typeof agentPagesOnSnapshot === 'function') agentPagesOnSnapshot(view, snap, joins);
+  if (typeof agentPagesOnSnapshot === 'function') agentPagesOnSnapshot(view, snap, keeps);
+  view.seenSeq = at;
 }
 
 // One event. Catch-up (the stream is still awaiting its subscribe) only
 // updates the model; the stream's sync renders it all at once.
 function agentOnEvent(view, event, stream) {
   if (!event) return;
+  const seq = event.session_seq;
+  if (typeof seq === 'number' && (view.seenSeq == null || seq > view.seenSeq)) view.seenSeq = seq;
   const p = event.payload || {};
   switch (event.type) {
     case 'item.upserted':
@@ -572,13 +610,14 @@ function renderAgentView() {
   const seen = new Set();
   // Tool rows show paths relative to it, so a row redraws when it changes.
   view.root = agentSessionRoot(view);
-  // A page went in above: what is on screen stays where it is.
-  const anchor = view.anchorTop && !view.stuck ? { top: log.scrollTop, height: log.scrollHeight } : null;
-  view.anchorTop = false;
   // Fold, group and call keys are per thread: one turn's folds in the main
   // thread and in a subagent's open on their own.
-  agentReconcile(log, rows, view, view.thread ? 'thread:' + view.thread + '/' : '', seen);
-  if (anchor) log.scrollTop = anchor.top + (log.scrollHeight - anchor.height);
+  const prefix = view.thread ? 'thread:' + view.thread + '/' : '';
+  // A page went in: what is on screen stays where it is.
+  const anchor = view.anchorTop && !view.stuck ? agentScrollAnchor(view, log, prefix) : null;
+  view.anchorTop = false;
+  agentReconcile(log, rows, view, prefix, seen);
+  if (anchor) agentKeepScroll(log, anchor);
   for (const key of [...view.nodes.keys()]) if (!seen.has(key)) view.nodes.delete(key);
   if (typeof renderAgentTasks === 'function') renderAgentTasks(view.synced ? view : null);
   agentTickNow();
@@ -597,6 +636,35 @@ function renderAgentView() {
   renderAgentStatus();
   // Near the top: the next older page (agent-history.js).
   if (typeof agentMaybeLoadOlder === 'function') agentMaybeLoadOlder(view);
+}
+
+// Where the reader is before a page goes in: the first row on screen below
+// the history row (older pages go in right under it, so it and any prompt
+// above it move off), and the scroll. A page that filled a stretch the view
+// missed goes in further down: above what is on screen, or below it.
+function agentScrollAnchor(view, log, prefix) {
+  const at = { scrollTop: log.scrollTop, height: log.scrollHeight, node: null, top: 0 };
+  const kids = Array.from(log.children);
+  const history = view.nodes.get(prefix + 'history');
+  const from = history ? kids.indexOf(history.node) + 1 : 0;
+  const viewTop = log.getBoundingClientRect().top;
+  for (let i = from; i < kids.length; i++) {
+    const rect = kids[i].getBoundingClientRect();
+    if (rect.bottom > viewTop) { at.node = kids[i]; at.top = rect.top; break; }
+  }
+  return at;
+}
+
+// That row back where it was. The browser's own scroll anchoring may have
+// moved the scroll already: only what is left of the shift is added. Without
+// the row (it went), the distance from the bottom stays.
+function agentKeepScroll(log, anchor) {
+  if (anchor.node && anchor.node.parentNode === log) {
+    const shift = anchor.node.getBoundingClientRect().top - anchor.top;
+    if (shift) log.scrollTop += shift;
+  } else {
+    log.scrollTop = anchor.scrollTop + (log.scrollHeight - anchor.height);
+  }
 }
 
 // ---------------------------------------------------------------------------

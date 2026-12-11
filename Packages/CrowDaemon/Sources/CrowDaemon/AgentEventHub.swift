@@ -37,7 +37,9 @@ struct RPCOutboundFrame: Sendable {
 /// and the main conversation's newest items, fits in one frame, and pages
 /// older items, and each subagent's thread, through `get-agent-snapshot`.
 /// A subagent's items never count against the main conversation's page
-/// (crow#1732).
+/// (crow#1732); each open request's call, and the calls above it, come
+/// beside the page wherever they sit, so a subagent's approval shows its
+/// command and its subagent.
 ///
 /// **Live frames.** Each event goes out as an `agent-event` frame. Within
 /// `coalesceWindow`, consecutive snapshots of one running item collapse into

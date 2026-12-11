@@ -19,15 +19,31 @@
 //     messages…" while older items remain, and "Start of conversation" once
 //     a page says there are none. A subagent's thread starts with its
 //     prompt, so only the main thread gets the start marker.
-//   - A later snapshot (a reset, a reopened socket) keeps the pages loaded
-//     when it joins them (agent-view.js `agentOnSnapshot`); a subagent's
-//     thread then fetches its newest page again the next time it shows, for
-//     what changed while the stream was down.
+//   - A later snapshot (a `too_large` reset, a reopened socket) keeps the
+//     pages loaded (agent-view.js `agentOnSnapshot`). It joins them when it
+//     holds an item the view has, or is the whole thread. Else it lies above
+//     them all, and what the view missed lies between: when the view was at
+//     most AGENT_GAP_EVENTS behind, it fetches that stretch at once, page by
+//     page down from the snapshot until one meets what it holds. (After a
+//     `too_large` reset the snapshot can be empty: the one newest item that
+//     didn't fit is the stretch.) Further behind, the view starts over from
+//     the snapshot. A subagent's thread fetches its newest page again the
+//     next time it shows, for what changed while the stream was down, and
+//     keeps or starts over the same way.
 //
 // Each thread's pager, in `view.pages`, keyed 'main' or by the task call's
-// item id: { fetched, more, before, loading, error, stale }.
+// item id: { fetched, more, before, gap, loading, error, stale, behind }.
+// `before` is where the pages loaded end, `gap` where the stretch missed
+// above them starts (null: none), `loading` the kind of page on its way
+// ('newest', 'older' or 'gap'), and `behind` how far behind the snapshot
+// that made the thread stale found the view.
 
 const AGENT_MAIN_THREAD = 'main';
+
+// How many events behind a later snapshot may find the view and still keep
+// the pages loaded: the stretch missed holds at most that many items, a few
+// pages.
+const AGENT_GAP_EVENTS = 1000;
 
 AGENT_LAYOUT_ROWS.add('history');
 
@@ -36,7 +52,9 @@ function agentPager(view, thread) {
   let pager = view.pages.get(key);
   if (!pager) {
     // Until a page answers, older items may exist.
-    pager = { fetched: false, more: true, before: null, loading: false, error: null, stale: false };
+    pager = {
+      fetched: false, more: true, before: null, gap: null, loading: false, error: null, stale: false, behind: null,
+    };
     view.pages.set(key, pager);
   }
   return pager;
@@ -50,13 +68,60 @@ function agentPageCursor(page) {
   return { more, before: more ? before : null };
 }
 
-// A thread's newest page came: it starts the pager, or, when it joins the
-// pages already loaded, leaves the cursor where they reached.
-function agentPagerTakeNewest(pager, page, joins) {
+// Whether a page meets what the view holds of its thread: it is the whole
+// thread, or holds an item the view has. One that only came beside a page
+// (`view.carried`) may sit anywhere, so it doesn't count.
+function agentPageMeets(view, rows, page) {
+  if (!page.has_more_before) return true;
+  return rows.some((r) => view.items.has(r.item.item_id) && !view.carried.has(r.item.item_id));
+}
+
+// Whether the view holds items of the thread from a page or live.
+function agentThreadHolds(view, thread) {
+  const want = thread || null;
+  for (const item of view.items.values()) {
+    if ((item.parent_item_id || null) === want && !view.carried.has(item.item_id)) return true;
+  }
+  return false;
+}
+
+// What a thread's newest page does with what the view holds of the thread:
+// { meets, gap }. A page that doesn't meet it lies above it all (a thread's
+// newest page holds every item of the thread from its oldest on), and the
+// stretch between is missing. The view keeps its pages and fetches that
+// stretch (`gap`) when it had pages of the thread, with no stretch already
+// missing, and is at most AGENT_GAP_EVENTS behind (`behind`, in
+// session_seq); else it starts the thread over from the page.
+function agentNewestKeeps(view, thread, rows, page, behind) {
+  if (agentPageMeets(view, rows, page)) return { meets: true, gap: false };
+  const pager = view.pages.get(thread || AGENT_MAIN_THREAD);
+  const gap = !!pager && pager.fetched && pager.gap == null && agentPageCursor(page).more
+    && typeof behind === 'number' && behind <= AGENT_GAP_EVENTS && agentThreadHolds(view, thread);
+  return { meets: false, gap };
+}
+
+// The subscribe's snapshot, as the main thread's newest page: how far behind
+// it finds the view is how far past the last event the view took it reads.
+function agentSnapshotKeeps(view, rows, snap) {
+  const at = typeof snap.snapshot_session_seq === 'number' ? snap.snapshot_session_seq : null;
+  const behind = at != null && typeof view.seenSeq === 'number' ? at - view.seenSeq : null;
+  return agentNewestKeeps(view, null, rows, snap, behind);
+}
+
+// A thread's newest page came: it starts the pager; or it joins the pages
+// loaded, and the cursor stays where they reached; or it lies above them,
+// and the stretch between is fetched next, from its cursor down.
+function agentPagerTakeNewest(pager, page, keeps) {
   const next = agentPageCursor(page);
-  if (pager.fetched && joins) {
-    if (!pager.more || !next.more) {
+  if (pager.fetched && keeps.gap) {
+    pager.gap = next.before;
+  } else if (pager.fetched && keeps.meets) {
+    if (!next.more) {
+      // The whole thread: nothing is missing or older.
       pager.more = false;
+      pager.before = null;
+      pager.gap = null;
+    } else if (!pager.more) {
       pager.before = null;
     } else if (pager.before == null || next.before < pager.before) {
       pager.before = next.before;
@@ -64,25 +129,63 @@ function agentPagerTakeNewest(pager, page, joins) {
   } else {
     pager.more = next.more;
     pager.before = next.before;
+    pager.gap = null;
   }
   pager.fetched = true;
   pager.stale = false;
+  pager.behind = null;
 }
 
 // The subscribe's snapshot is the main thread's newest page (agent-view.js
 // `agentOnSnapshot`, after it merged the rows). A subagent's thread loaded
 // before it may have changed while the stream was down: it fetches its
-// newest page again when it next shows.
-function agentPagesOnSnapshot(view, snap, joins) {
-  agentPagerTakeNewest(agentPager(view, AGENT_MAIN_THREAD), snap, joins);
-  for (const [key, pager] of view.pages) if (key !== AGENT_MAIN_THREAD && pager.fetched) pager.stale = true;
+// newest page again when it next shows, and remembers how far behind the
+// view was (a second snapshot before then adds to it).
+function agentPagesOnSnapshot(view, snap, keeps) {
+  agentPagerTakeNewest(agentPager(view, AGENT_MAIN_THREAD), snap, keeps);
+  const at = typeof snap.snapshot_session_seq === 'number' ? snap.snapshot_session_seq : null;
+  const behind = at != null && typeof view.seenSeq === 'number' ? at - view.seenSeq : null;
+  for (const [key, pager] of view.pages) {
+    if (key === AGENT_MAIN_THREAD || !pager.fetched) continue;
+    pager.behind = behind == null || (pager.stale && pager.behind == null) ? null
+      : behind + (pager.stale ? pager.behind : 0);
+    pager.stale = true;
+  }
+}
+
+// Drops what the view holds of a thread from pages and live events, before
+// it starts over from its newest page. Items that came beside a page stay.
+function agentDropThread(view, thread) {
+  const want = thread || null;
+  const drop = new Set();
+  for (const [id, item] of view.items) {
+    if ((item.parent_item_id || null) === want && !view.carried.has(id)) drop.add(id);
+  }
+  if (!drop.size) return;
+  for (const id of drop) {
+    view.items.delete(id);
+    view.ordinals.delete(id);
+    view.itemSeq.delete(id);
+  }
+  view.order = view.order.filter((id) => !drop.has(id));
 }
 
 // A page `get-agent-snapshot` answered, into the model and its pager. The
 // items go in by ordinal; a copy held from a later live event stays.
-function agentTakePage(view, thread, page, newest) {
+// `kind` is the page asked for: 'newest', 'older' or 'gap'.
+function agentTakePage(view, thread, page, kind) {
   const rows = (page.items || []).filter((r) => r && r.item && r.item.item_id);
-  const joins = !page.has_more_before || rows.some((r) => view.items.has(r.item.item_id));
+  const pager = agentPager(view, thread);
+  const meets = agentPageMeets(view, rows, page);
+  let keeps = null;
+  if (kind === 'newest') {
+    keeps = agentNewestKeeps(view, thread, rows, page, pager.stale ? pager.behind : null);
+    // Too far behind to fetch what it missed: the thread starts over.
+    if (pager.fetched && !keeps.meets && !keeps.gap) {
+      agentDropThread(view, thread);
+      pager.fetched = false;
+    }
+  }
   agentMergeRows(view, rows, true);
   // Turns and tasks the page needs and the view doesn't hold. Those it holds
   // came from the subscribe or live events, which are as new: an ended task
@@ -94,31 +197,40 @@ function agentTakePage(view, thread, page, newest) {
   for (const t of page.tasks || []) {
     if (t && t.task_id && !view.tasks.has(t.task_id)) agentSetTask(view, t, at);
   }
-  const pager = agentPager(view, thread);
-  if (newest) {
-    agentPagerTakeNewest(pager, page, joins);
+  const next = agentPageCursor(page);
+  if (kind === 'newest') {
+    agentPagerTakeNewest(pager, page, keeps);
+  } else if (kind === 'gap') {
+    // Filled once a page meets what is held, or reaches where the pages
+    // loaded end.
+    const reached = pager.more && pager.before != null && next.before != null && next.before <= pager.before;
+    pager.gap = meets || !next.more || reached ? null : next.before;
   } else {
-    const next = agentPageCursor(page);
     pager.more = next.more;
     pager.before = next.before;
   }
 }
 
-// Fetches one page of `thread` (null: the main one): its newest, or the one
-// before the oldest loaded. The answer renders with the scroll kept.
-async function agentLoadPage(view, thread, newest) {
+// Fetches one page of `thread` (null: the main one): its newest ('newest'),
+// the one before the oldest loaded ('older'), or the next of a stretch a
+// later snapshot found missing ('gap'). The answer renders with the scroll
+// kept.
+async function agentLoadPage(view, thread, kind) {
   if (!view || view.paging) return;
   const pager = agentPager(view, thread);
   if (pager.loading) return;
   const params = { session_id: view.sessionId, thread_id: thread || AGENT_MAIN_THREAD };
-  if (!newest) {
+  if (kind === 'older') {
     if (!pager.more || pager.before == null) return;
     params.before_ordinal = pager.before;
+  } else if (kind === 'gap') {
+    if (pager.gap == null) return;
+    params.before_ordinal = pager.gap;
   }
   const generation = view.generation;
   const request = { thread: thread || AGENT_MAIN_THREAD };
   view.paging = request;
-  pager.loading = true;
+  pager.loading = kind;
   pager.error = null;
   scheduleAgentRender();
   let page = null;
@@ -133,14 +245,15 @@ async function agentLoadPage(view, thread, newest) {
   view.paging = null;
   pager.loading = false;
   if (failure) pager.error = failure;
-  else agentTakePage(view, thread, page || {}, newest);
+  else agentTakePage(view, thread, page || {}, kind);
   view.anchorTop = true;
   scheduleAgentRender();
 }
 
 // Called after every render and on every scroll: the shown thread's newest
-// page if it has none (or what it holds may be stale), else its next older
-// one once the reader is within a screen of the top.
+// page if it has none (or what it holds may be stale), else the next page of
+// a stretch a later snapshot found missing, else its next older one once
+// the reader is within a screen of the top.
 function agentMaybeLoadOlder(view) {
   if (!view || agentView !== view || !view.synced || view.paging) return;
   const log = document.getElementById('agent-log');
@@ -151,10 +264,13 @@ function agentMaybeLoadOlder(view) {
   if (!thread && !view.pages.has(AGENT_MAIN_THREAD)) return;
   const pager = agentPager(view, thread);
   if (pager.loading || pager.error) return;
-  if (thread && (!pager.fetched || pager.stale)) { agentLoadPage(view, thread, true); return; }
+  if (thread && (!pager.fetched || pager.stale)) { agentLoadPage(view, thread, 'newest'); return; }
+  // The stretch missed lies under the newest items, where the reader reads:
+  // at once, wherever the scroll is.
+  if (pager.gap != null) { agentLoadPage(view, thread, 'gap'); return; }
   if (!pager.more) return;
   if (log.scrollTop > log.clientHeight) return;
-  agentLoadPage(view, thread, false);
+  agentLoadPage(view, thread, 'older');
 }
 
 // Retry after a failed page: the same page again.
@@ -163,7 +279,8 @@ function agentRetryPage(thread) {
   if (!view) return;
   const pager = agentPager(view, thread);
   pager.error = null;
-  agentLoadPage(view, thread, !!thread && (!pager.fetched || pager.stale));
+  const kind = thread && (!pager.fetched || pager.stale) ? 'newest' : pager.gap != null ? 'gap' : 'older';
+  agentLoadPage(view, thread, kind);
 }
 
 // True while a thread none of whose items are loaded may still have some:
@@ -182,7 +299,8 @@ function agentHistoryState(view, thread) {
   const pager = view.pages.get(key);
   if (!pager) return thread ? 'loading' : null;
   if (pager.error) return 'error';
-  if (pager.loading || !pager.fetched || pager.more) return 'loading';
+  // A stretch missed further down loads under the newest items, not here.
+  if ((pager.loading && pager.loading !== 'gap') || !pager.fetched || pager.more) return 'loading';
   return 'start';
 }
 

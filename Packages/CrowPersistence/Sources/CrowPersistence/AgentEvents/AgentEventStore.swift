@@ -489,9 +489,13 @@ public actor AgentEventStore {
     /// thread's items together, for tests and tools that read them all.
     ///
     /// The main conversation's newest page also carries the current task
-    /// list, wherever it sits. Every page carries the tasks a reader of it
-    /// needs (crow#1698): the live ones, and the ended ones its items
-    /// launched or its turns woke on.
+    /// list, wherever it sits. Any thread's newest page carries each open
+    /// request's tool call and the calls above it, wherever they sit, with
+    /// their turns: a reader of the page shows what a subagent asks to run,
+    /// and which subagent asks, without loading its thread. Every page
+    /// carries the tasks a reader of it needs (crow#1698): the live ones, and
+    /// the ended ones its items, or those calls, launched or its turns woke
+    /// on.
     public func snapshot(
         session: UUID, thread: String? = AgentProjection.mainThreadID, itemLimit: Int = 200,
         beforeOrdinal: Int64? = nil, maxBytes: Int = 1_048_576
@@ -524,8 +528,10 @@ public actor AgentEventStore {
                     items.append(try decodeItem(row))
                 }
                 items.reverse()
+                let requestItems = beforeOrdinal == nil
+                    ? try readRequestChains(db, session, open.map(\.request), held: items) : []
                 var turns: [AgentTurnProjection] = []
-                for turnID in Set(items.map(\.item.turnID)) {
+                for turnID in Set((items + requestItems).map(\.item.turnID)) {
                     if let turn = try readTurn(db, session, turnID) { turns.append(turn) }
                 }
                 turns.sort { $0.ordinal < $1.ordinal }
@@ -541,12 +547,13 @@ public actor AgentEventStore {
                 }
                 let tasks = try readPageTasks(
                     db, session,
-                    launchedBy: Set(items.map(\.item.itemID)),
+                    launchedBy: Set((items + requestItems).map(\.item.itemID)),
                     wokeFor: Set(turns.compactMap { $0.cause?.taskID })).map(\.task)
                 return AgentSessionSnapshot(
                     sessionID: session, status: status, openRequests: open.map(\.request), items: items,
                     turns: turns, hasMoreBefore: hasMore, snapshotSessionSeq: marks.highWater,
-                    prunedThrough: marks.prunedThrough, taskList: taskList, tasks: tasks, threadID: thread)
+                    prunedThrough: marks.prunedThrough, taskList: taskList, tasks: tasks, threadID: thread,
+                    requestItems: requestItems)
             }
         }
     }
@@ -1005,6 +1012,39 @@ public actor AgentEventStore {
             tasks.append(try decodeTask(row))
         }
         return AgentProjection.ordered(tasks)
+    }
+
+    /// How far up a request's call the chain is read: a subagent's
+    /// subagent's call is two calls below the main conversation.
+    static let requestChainDepth = 16
+
+    /// Each request's tool call and the calls above it (crow#1732), each
+    /// once, oldest first. Those in `held` (the page) come from it.
+    private func readRequestChains(
+        _ db: SQLiteConnection, _ session: UUID, _ requests: [AgentRuntimeRequest], held: [AgentItemProjection]
+    ) throws -> [AgentItemProjection] {
+        var known = Dictionary(held.map { ($0.item.itemID, $0) }, uniquingKeysWith: { first, _ in first })
+        var chains: [String: AgentItemProjection] = [:]
+        for request in requests {
+            var next = request.itemID
+            var depth = 0
+            while let id = next, depth < Self.requestChainDepth, chains[id] == nil {
+                depth += 1
+                let item: AgentItemProjection?
+                if let page = known[id] {
+                    item = page
+                } else {
+                    item = try db.first(
+                        "SELECT \(Self.itemColumns) FROM agent_items WHERE session_id = ? AND item_id = ?",
+                        [.text(session.uuidString), .text(id)]) { try decodeItem($0) }
+                }
+                guard let item else { break }
+                known[id] = item
+                chains[id] = item
+                next = item.item.parentItemID
+            }
+        }
+        return chains.values.sorted { $0.ordinal < $1.ordinal }
     }
 
     private func readTurn(_ db: SQLiteConnection, _ session: UUID, _ turnID: String) throws -> AgentTurnProjection? {

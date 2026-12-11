@@ -922,6 +922,15 @@ async function openSDK(T, id) {
       set: (v) => { top = Math.max(0, Math.min(v, Math.max(0, height() - 200))); } });
     Object.defineProperty(lg, 'scrollHeight', { configurable: true, get: height });
     Object.defineProperty(lg, 'clientHeight', { configurable: true, get: () => 200 });
+    // Where the log and each row are on screen: rows ROW apart, from the
+    // scroll.
+    const rect = T.window.HTMLElement.prototype.getBoundingClientRect;
+    T.window.HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this === lg) return { top: 0, bottom: 200, height: 200 };
+      if (this.parentNode !== lg) return rect.call(this);
+      const y = [...lg.children].indexOf(this) * ROW - top;
+      return { top: y, bottom: y + ROW, height: ROW };
+    };
   }
   function scrollTo(T, top) {
     log(T).scrollTop = top;
@@ -1021,14 +1030,47 @@ async function openSDK(T, id) {
     const ids = [...log(T).querySelectorAll('[data-item-id]')].map((n) => n.dataset.itemId);
     eq('every item drawn once', ids.length, new Set(ids).size);
 
-    // One that doesn't reach what the view holds: a stretch may be missing
-    // between them, so the view starts over from it.
-    snapshot(stream, pageOf(40, 45, true));
+    // Turn 12 goes on live. Its reply alone is over a frame, so crowd drops
+    // the subscription (`too_large`), and the resubscribe's snapshot is the
+    // empty page crowd sends then: no item fits, and the next older page
+    // starts past the reply.
+    live(stream, Object.assign(upsert(user('u12', 't12', 'Prompt 12')), { session_seq: 501 }));
     T.flushFrames();
-    eq('a snapshot that doesn\'t join starts over', messages(T), expected(40, 45));
+    stream.handlers.onReset && stream.handlers.onReset('too_large', stream);
+    snapshot(stream, { items: [], turns: [], open_requests: [], tasks: [], has_more_before: true,
+      before_ordinal: 25, thread_id: 'main', snapshot_session_seq: 502 });
+    T.flushFrames();
+    eq('a too_large reset\'s empty page keeps the pages loaded', messages(T), expected(1, 11).concat(['Prompt 12']));
+    check('the start stays marked', top().classList.contains('start'));
+    eq('and fetches what it missed at once, from the page\'s cursor down',
+      asked.slice(3).map((p) => [p.thread_id, p.before_ordinal]), [['main', 25]]);
+    // get-agent-snapshot keeps one item, however large.
+    next.resolve({ items: [{ item: reply('a12', 't12', 'Reply 12'), ordinal: 24, updated_session_seq: 502 }],
+      turns: [turnRow(12)], open_requests: [], tasks: [], has_more_before: true, before_ordinal: 24,
+      thread_id: 'main', snapshot_session_seq: 502 });
+    await settle();
+    T.flushFrames();
+    eq('the reply goes in at the bottom', messages(T), expected(1, 12));
+    eq('under what is on screen, which stays', log(T).scrollTop, 0);
+    eq('the page didn\'t meet what the view holds: the next one down', asked.slice(3).map((p) => p.before_ordinal), [25, 24]);
+    next.resolve(Object.assign(pageOf(10, 11, true), {
+      items: pageOf(10, 11, true).items.concat([{ item: user('u12', 't12', 'Prompt 12'), ordinal: 23, updated_session_seq: 501 }]),
+    }));
+    await settle();
+    T.flushFrames();
+    eq('it does: nothing is missing', messages(T), expected(1, 12));
+    eq('and nothing more is asked for', asked.length, 5);
+    check('the start stays marked', top().classList.contains('start'));
+
+    // One that doesn't reach what the view holds, from far behind (crowd
+    // couldn't replay a long outage): more may be missing between them than
+    // a few pages, so the view starts over from it.
+    snapshot(stream, Object.assign(pageOf(40, 45, true), { snapshot_session_seq: 502 + 1001 }));
+    T.flushFrames();
+    eq('a snapshot far behind that doesn\'t join starts over', messages(T), expected(40, 45));
     check('and pages back from there', top().classList.contains('loading'));
     scrollTo(T, 0);
-    eq('from its own oldest item', asked.map((p) => p.before_ordinal).slice(3), [79]);
+    eq('from its own oldest item', asked.slice(5).map((p) => p.before_ordinal), [79]);
   }
 
   console.log('\nA page and a live update of the same item: the newer one stays (crow#1732):');
@@ -1131,6 +1173,82 @@ async function openSDK(T, id) {
     T.flushFrames();
     eq('it keeps the pages it had, and adds what is new', texts(T, '.agent-assistant'), turnsOf(1, 61).map((n) => 'Step ' + n));
     eq('and needs no older page', asked.map((p) => [p.thread_id, p.before_ordinal]), [['task1', undefined], ['task1', 141], ['task1', undefined]]);
+
+    // A resubscribe from far behind: the main page still meets what the view
+    // holds, but the thread's newest page, when it next opens, doesn't. Too
+    // much may be missing between: the thread starts over from it.
+    T.window.location.hash = '#/sessions/' + SDK.id;
+    T.syncAgentThread();
+    snapshot(stream, {
+      items: [{ item: launch, ordinal: 2 }, { item: reply('a1', 't1', 'Waiting on the study.', 'running'), ordinal: 300 }],
+      turns: [{ turn_id: 't1', status: 'running', started_at: at(0) }], open_requests: [], tasks: [],
+      has_more_before: true, before_ordinal: 2, thread_id: 'main', snapshot_session_seq: 800 + 2000,
+    });
+    T.flushFrames();
+    log(T).querySelector('.agent-subagent[data-item-id="task1"]').click();
+    T.flushFrames();
+    queue.shift().resolve({ items: kids(90, 95), turns: [], open_requests: [], tasks: [], has_more_before: true,
+      before_ordinal: 190, thread_id: 'task1', snapshot_session_seq: 2800 });
+    await settle();
+    T.flushFrames();
+    eq('the thread starts over from its newest page', texts(T, '.agent-assistant'), turnsOf(90, 95).map((n) => 'Step ' + n));
+    eq('and pages back from there', asked.slice(3).map((p) => [p.thread_id, p.before_ordinal]),
+      [['task1', undefined], ['task1', 190]]);
+  }
+
+  console.log('\nA subagent\'s open approval, after a reload, shows its command and its subagent (crow#1732):');
+  {
+    const launch = { item_id: 'task1', turn_id: 't1', kind: 'tool_call', status: 'running', tool_name: 'Task', tool_kind: 'task',
+      started_at: at(1000), input: { description: 'Study the release notes', prompt: 'Read CHANGELOG.md', subagent_type: 'Explore' } };
+    const call = bash('k1-b', 't1', 'rm -rf build/', 'waiting', null, { parent_item_id: 'task1' });
+    const request = { request_id: 'req-1', item_id: 'k1-b', turn_id: 't1', kind: 'command', status: 'pending',
+      tool_name: 'Bash', created_at: at(2000), response_capability: { type: 'live' } };
+    const base = {
+      turns: [{ turn_id: 't1', status: 'running', started_at: at(0) }], open_requests: [request],
+      tasks: [{ task_id: 'k1', kind: 'subagent', status: 'running', description: 'Reading CHANGELOG.md', item_id: 'task1',
+        started_at: at(1000), is_backgrounded: false }],
+      thread_id: 'main', snapshot_session_seq: 700,
+    };
+    const shows = async (label, snap) => {
+      const T = load();
+      T.server.page = () => new Promise(() => {});
+      const stream = await openSDK(T);
+      snapshot(stream, Object.assign({}, base, snap));
+      T.flushFrames();
+      const bar = T.doc.getElementById('agent-request-bar');
+      eq(label + ': the bar shows the command', bar.querySelector('.agent-request-summary').textContent, 'rm -rf build/');
+      eq(label + ': and the subagent that asks', bar.querySelector('.agent-request-from').textContent, 'from Study the release notes');
+      const row = log(T).querySelector('.agent-subagent[data-item-id="task1"]');
+      eq(label + ': the subagent\'s row waits', row && row.querySelector('.agent-subagent-label').textContent, 'Waiting');
+      check(label + ': the call stays in its thread', !log(T).querySelector('[data-item-id="k1-b"]'));
+      return T;
+    };
+    // The call is the subagent's: it comes beside the main thread's page.
+    await shows('its launch in the page', {
+      items: [
+        { item: user('u1', 't1', 'Workspace context'), ordinal: 1 },
+        { item: launch, ordinal: 2 },
+        { item: reply('a1', 't1', 'Waiting on the study.', 'running'), ordinal: 300 },
+      ],
+      request_items: [{ item: call, ordinal: 250, updated_session_seq: 690 }],
+      has_more_before: false, before_ordinal: null,
+    });
+    // A long run pushed the launch out of the page too: it comes beside it.
+    const T = await shows('its launch before the page', {
+      items: [{ item: reply('a1', 't1', 'Waiting on the study.', 'running'), ordinal: 300 }],
+      request_items: [{ item: launch, ordinal: 2, updated_session_seq: 680 }, { item: call, ordinal: 250, updated_session_seq: 690 }],
+      has_more_before: true, before_ordinal: 300,
+    });
+    eq('the main thread pages back from its page, not the launch', T.called('get-agent-snapshot').map((c) => c.params.before_ordinal), [300]);
+    // A resubscribe carries them again. Held only beside a page, they prove
+    // nothing about where a later page meets the ones loaded.
+    snapshot(T.stream(), Object.assign({}, base, {
+      items: [{ item: reply('a1', 't1', 'Waiting on the study.', 'running'), ordinal: 300 }],
+      request_items: [{ item: launch, ordinal: 2, updated_session_seq: 680 }, { item: call, ordinal: 250, updated_session_seq: 690 }],
+      has_more_before: true, before_ordinal: 300,
+    }));
+    check('carried again, they stay carried', T.agentView.carried.has('task1') && T.agentView.carried.has('k1-b'));
+    eq('the bar still shows the command', T.doc.querySelector('#agent-request-bar .agent-request-summary').textContent, 'rm -rf build/');
   }
 
   if (failed) { console.log('\n' + failed + ' failed'); process.exit(1); }
