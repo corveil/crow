@@ -519,6 +519,10 @@ async function openSDK(T, id) {
     check('the reply is drawn in blocks', sB.querySelectorAll('.agent-md-block').length >= 3);
     sB.querySelectorAll('.chat-code-copy')[1].click();
     eq('a streamed code block copies its own body', copied.pop(), 'run()');
+    // The streaming hide is for the message Copy only: a code block's Copy
+    // shows (and works) as soon as the block does.
+    check('code-block Copy stays shown while the reply streams',
+      [...sB.querySelectorAll('.chat-code-copy')].every((b) => window.getComputedStyle(b).display !== 'none'));
     const sCopy = sB.querySelector(':scope > .agent-msg-actions > .chat-msg-copy');
     check('the message Copy is hidden while the reply streams', window.getComputedStyle(sCopy).display === 'none');
     const streamingClick = rightClick(sB);
