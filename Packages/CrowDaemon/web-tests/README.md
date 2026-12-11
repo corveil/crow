@@ -606,9 +606,16 @@ composer's caret and updates the draft, a pasted file attaches, a paste in
 another text field is left alone, ⌘V, Ctrl+V and a printable key move focus
 to the composer without being swallowed, and a modifier, a key that types
 nothing, Space on a button, typing in another field and an open switcher do
-not. The Chat view's composer follows the same rule for clicks, pastes (a
-screenshot attaches) and keys; a terminal session with Chat off moves no
-focus. `index.html` and `StaticAssets.swift` both load the script.
+not, nor does Space on the page. After a click gives the composer focus,
+↑/↓, PageUp/PageDown, Space, Shift+Space, Home and End scroll the log (by a
+line, a page less a line, or to an end, stopping at the top) and leave the
+draft and caret alone, until a non-modifier key, Shift+↓, a press in the box,
+text arriving or focus leaving ends it; the `/` menu's ↓ stays its own. An
+SDK session or a Chat session opened under a context menu leaves focus alone.
+The Chat view's composer follows the same rule for clicks, pastes (a
+screenshot attaches) and keys; after a click on its log, ↑ in an empty box
+scrolls the log instead of recalling the last message, until you click in
+the box. A terminal session with Chat off moves no focus. `index.html` and `StaticAssets.swift` both load the script.
 
 ## `version-banner.test.js` — version-update banner (#942)
 

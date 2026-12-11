@@ -22,10 +22,20 @@
 //   - the pointer is coarse or a finger, so a tap never raises a phone's
 //     keyboard; or the view is a subagent's thread, which has no composer.
 //
+// The composer only borrows focus for the keys that read the log. A click on
+// the log used to leave focus on the page, where ↑/↓, PageUp/PageDown,
+// Home/End and Space scrolled it. Until the reader types, pastes or clicks in
+// the box, those keys still scroll the session's log, so they neither move the
+// caret nor recall an old message (Chat's ↑ in an empty box).
+//
 // Two safety nets catch what a click didn't. While focus sits on something in
 // the session that isn't editable, ⌘V or Ctrl+V pastes into the composer at
 // its caret (files still attach), and a printable key with no modifier types
-// there. A bare digit while a question is open still picks an option.
+// there. Space doesn't: it scrolls the page or presses the focused control. A
+// bare digit while a question is open still picks an option.
+//
+// agent-view.js and chat.js ask `composerFocusOverlayOpen` before they focus
+// their composer when a session opens, so both rules agree on what is open.
 //
 // The check runs one tick after the click, from a capture listener: several
 // header controls stop their click from bubbling, and what a click opened or
@@ -33,6 +43,12 @@
 
 // The pointer that pressed last: 'mouse', 'pen' or 'touch'.
 let composerFocusPointer = 'mouse';
+// The composer a click gave focus back to, until the reader types, pastes or
+// clicks in it, or focus leaves it: the log's scroll keys still scroll the log.
+let composerFocusLent = null;
+const COMPOSER_FOCUS_SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'];
+// Keys held for a chord or a capital: they don't end the loan.
+const COMPOSER_FOCUS_MODIFIERS = ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Fn'];
 
 const COMPOSER_FOCUS_OVERLAYS = [
   '.text-prompt-backdrop', '.modal-dialog-backdrop', '.settings-backdrop', '.settings-overlay', '.ctx-menu',
@@ -80,14 +96,16 @@ function composerFocusShown(node) {
 }
 
 // A modal, Settings, a context menu, the session switcher, the image viewer,
-// or a menu or dialog drawn in the page is open.
+// or a menu or dialog drawn in the page is open. The composers' open-time
+// focus asks this too (agent-view.js agentMaybeFocus, chat.js
+// maybeFocusChatInput).
 function composerFocusOverlayOpen() {
   if (document.querySelector(COMPOSER_FOCUS_OVERLAYS)) return true;
   if (window.settingsIsOpen && window.settingsIsOpen()) return true;
   const sw = document.getElementById('session-switcher');
-  if (sw && !sw.hidden) return true;
+  if (sw && sw.isConnected && !sw.hidden) return true;
   const box = document.getElementById('lightbox');
-  if (box && !box.hidden) return true;
+  if (box && box.isConnected && !box.hidden) return true;
   for (const n of document.querySelectorAll('[role="menu"], [role="dialog"], [role="alertdialog"], [aria-modal="true"]')) {
     if (composerFocusShown(n)) return true;
   }
@@ -128,6 +146,8 @@ function composerFocusInput(input) {
 
 function composerFocusOnPointerDown(e) {
   composerFocusPointer = e.pointerType || 'mouse';
+  // A press in the box makes the box the reader's again.
+  if (composerFocusLent && e.target === composerFocusLent) composerFocusLent = null;
 }
 
 function composerFocusOnClick(e) {
@@ -162,11 +182,67 @@ function composerFocusAfterClick(target) {
   // the click took focus away (agent-slash.js closes only on a lasting blur).
   if (!(c.input.form && c.input.form.contains(target))) composerFocusCloseMenu(c);
   composerFocusInput(c.input);
+  composerFocusLent = document.activeElement === c.input ? c.input : null;
 }
 
 function composerFocusCloseMenu(c) {
   if (c.kind === 'agent' && typeof agentSlashClose === 'function') agentSlashClose();
   else if (c.kind === 'chat' && typeof closeChatMenu === 'function') closeChatMenu();
+}
+
+// ---------------------------------------------------------------------------
+// The log's scroll keys, while a click lent the composer focus
+// ---------------------------------------------------------------------------
+
+function composerFocusScrollKey(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return false;
+  // Space pages down, Shift+Space up, as on the page.
+  if (e.key === ' ') return true;
+  return !e.shiftKey && COMPOSER_FOCUS_SCROLL_KEYS.includes(e.key);
+}
+
+// Ahead of the composer's own keys (capture, on the document): a scroll key
+// scrolls the log; any other key ends the loan and goes to the box as usual.
+function composerFocusOnLentKeyDown(e) {
+  const input = composerFocusLent;
+  if (!input) return;
+  if (e.target !== input || document.activeElement !== input || e.isComposing || e.keyCode === 229) {
+    composerFocusLent = null;
+    return;
+  }
+  if (!composerFocusScrollKey(e)) {
+    if (!COMPOSER_FOCUS_MODIFIERS.includes(e.key)) composerFocusLent = null;
+    return;
+  }
+  const c = sessionComposer();
+  const log = c && c.input === input ? document.getElementById(c.kind === 'agent' ? 'agent-log' : 'chat-log') : null;
+  if (!log) { composerFocusLent = null; return; }
+  e.preventDefault();
+  e.stopPropagation();
+  composerFocusScrollLog(log, e);
+}
+
+// Scroll the log the way the browser does for a focused scroller: a line for
+// an arrow, a page less a line for PageUp/PageDown and Space, the ends for
+// Home and End.
+function composerFocusScrollLog(log, e) {
+  const line = 40;
+  const page = Math.max(line, log.clientHeight - line);
+  const max = Math.max(0, log.scrollHeight - log.clientHeight);
+  let top = log.scrollTop;
+  if (e.key === 'ArrowUp') top -= line;
+  else if (e.key === 'ArrowDown') top += line;
+  else if (e.key === 'PageUp' || (e.key === ' ' && e.shiftKey)) top -= page;
+  else if (e.key === 'PageDown' || e.key === ' ') top += page;
+  else if (e.key === 'Home') top = 0;
+  else if (e.key === 'End') top = max;
+  log.scrollTop = Math.min(max, Math.max(0, top));
+}
+
+// Focus left the box, or something went into it (dictation, a paste, a pick):
+// the loan is over.
+function composerFocusEndLoan(e) {
+  if (composerFocusLent && e.target === composerFocusLent) composerFocusLent = null;
 }
 
 // ---------------------------------------------------------------------------
@@ -202,12 +278,11 @@ function composerFocusOnKeyDown(e) {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (typeof e.key !== 'string' || [...e.key].length !== 1) return;
   }
+  // Space scrolls the page or presses the focused button or fold, and no
+  // message starts with one.
+  if (e.key === ' ') return;
   const c = composerFocusStrayTarget();
   if (!c) return;
-  const ae = document.activeElement;
-  const onControl = ae && ae !== document.body && ae !== document.documentElement;
-  // Space activates the focused button or fold.
-  if (e.key === ' ' && onControl) return;
   // A bare digit picks an option of the open question (agent-requests.js).
   if (!paste && /^[1-9]$/.test(e.key) && c.kind === 'agent') {
     const panel = document.getElementById('agent-question');
@@ -269,6 +344,10 @@ function composerInsertText(input, text) {
 if (typeof document !== 'undefined' && document.addEventListener) {
   document.addEventListener('pointerdown', composerFocusOnPointerDown, true);
   document.addEventListener('click', composerFocusOnClick, true);
+  document.addEventListener('keydown', composerFocusOnLentKeyDown, true);
+  document.addEventListener('focusout', composerFocusEndLoan, true);
+  document.addEventListener('input', composerFocusEndLoan, true);
+  document.addEventListener('paste', composerFocusEndLoan, true);
   // Bubble phase, after the question keys, the switcher's chord and the
   // composers' own handlers had their say.
   document.addEventListener('keydown', composerFocusOnKeyDown);

@@ -514,6 +514,101 @@ function away(T, input, value, caret) {
     key(T, T.doc.body, 'a');
     check('nothing while the session switcher is open', T.doc.activeElement !== input);
     sw.hidden = true;
+    away(T, input);
+    const bodySpace = key(T, T.doc.body, ' ');
+    check('Space on the page stays the page\'s: no focus move', T.doc.activeElement !== input && !bodySpace.defaultPrevented);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nAfter a click, the log\'s scroll keys still scroll the log:');
+  {
+    const T = load();
+    const input = await openSDK(T);
+    const log = T.doc.getElementById('agent-log');
+    // jsdom does no layout: a log 200px tall holding 1000px.
+    Object.defineProperty(log, 'clientHeight', { value: 200, configurable: true });
+    Object.defineProperty(log, 'scrollHeight', { value: 1000, configurable: true });
+    const lend = (top) => { away(T, input, 'line one\nline two', 3); log.scrollTop = top; click(T, log); };
+    lend(400);
+    check('a click on the log gives the composer focus', T.doc.activeElement === input);
+    const down = key(T, input, 'ArrowDown');
+    eq('↓ scrolls the log a line', log.scrollTop, 440);
+    check('and is not the box\'s: no caret move', down.defaultPrevented && input.selectionStart === 3);
+    check('focus stays in the box for dictation', T.doc.activeElement === input);
+    key(T, input, 'ArrowUp');
+    eq('↑ scrolls back', log.scrollTop, 400);
+    key(T, input, 'PageDown');
+    eq('PageDown a page less a line', log.scrollTop, 560);
+    key(T, input, 'PageUp');
+    eq('PageUp back', log.scrollTop, 400);
+    key(T, input, ' ');
+    eq('Space pages down', log.scrollTop, 560);
+    key(T, input, ' ', { shiftKey: true });
+    eq('Shift+Space pages up', log.scrollTop, 400);
+    key(T, input, 'End');
+    eq('End goes to the bottom', log.scrollTop, 800);
+    key(T, input, 'Home');
+    eq('Home to the top', log.scrollTop, 0);
+    key(T, input, 'ArrowUp');
+    eq('and stops there', log.scrollTop, 0);
+    eq('the draft is untouched', input.value, 'line one\nline two');
+
+    key(T, input, 'Shift');
+    key(T, input, 'ArrowDown');
+    eq('a modifier alone keeps the loan', log.scrollTop, 40);
+    const typed = key(T, input, 'x');
+    check('a letter is the box\'s', !typed.defaultPrevented);
+    const after = key(T, input, 'ArrowDown');
+    check('and from then on the arrows are too', !after.defaultPrevented && log.scrollTop === 40);
+
+    lend(400);
+    const select = key(T, input, 'ArrowDown', { shiftKey: true });
+    check('Shift+↓ selects in the box, and ends the loan', !select.defaultPrevented && log.scrollTop === 400
+      && !key(T, input, 'ArrowDown').defaultPrevented);
+
+    lend(400);
+    const press = new T.window.Event('pointerdown', { bubbles: true });
+    input.dispatchEvent(press);
+    check('a press in the box ends it', !key(T, input, 'ArrowDown').defaultPrevented && log.scrollTop === 400);
+
+    lend(400);
+    input.dispatchEvent(new T.window.Event('input', { bubbles: true }));
+    check('so does text arriving (dictation, a paste)', !key(T, input, 'ArrowDown').defaultPrevented);
+
+    lend(400);
+    input.blur();
+    input.focus();
+    check('and focus leaving the box', !key(T, input, 'ArrowDown').defaultPrevented && log.scrollTop === 400);
+
+    // The slash menu's arrows stay its own: typing `/` ends the loan first.
+    lend(400);
+    away(T, input, '');
+    click(T, log);
+    input.value = '/de';
+    input.setSelectionRange(3, 3);
+    input.dispatchEvent(new T.window.Event('input', { bubbles: true }));
+    await settle();
+    check('the / menu opens', !T.doc.getElementById('agent-slash-menu').hidden);
+    const menuKey = key(T, input, 'ArrowDown');
+    check('and ↓ moves in it, not the log', menuKey.defaultPrevented && log.scrollTop === 400);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nWhen a session opens, the same rule says what is open over it:');
+  {
+    const T = load();
+    const menu = T.doc.createElement('div');
+    menu.className = 'ctx-menu';
+    T.doc.body.appendChild(menu);
+    const input = await openSDK(T);
+    check('an SDK session opened under a context menu leaves focus alone', T.doc.activeElement !== input);
+    const C = load({ chatView: true });
+    const menu2 = C.doc.createElement('div');
+    menu2.className = 'ctx-menu';
+    C.doc.body.appendChild(menu2);
+    await C.selectSession(TERM.id);
+    await settle();
+    check('so does Chat', C.doc.activeElement !== C.doc.getElementById('chat-input'));
   }
 
   // -------------------------------------------------------------------------
@@ -545,6 +640,23 @@ function away(T, input, value, caret) {
     away(T, input);
     key(T, T.doc.body, 'k');
     check('a printable key moves focus there', T.doc.activeElement === input);
+
+    // ↑ in an empty box recalls the last message; after a click on the log it
+    // scrolls the log, as it did when the click left focus on the page.
+    T.run('chatState.history.push("earlier message")');
+    const chatLog = T.doc.getElementById('chat-log');
+    Object.defineProperty(chatLog, 'clientHeight', { value: 200, configurable: true });
+    Object.defineProperty(chatLog, 'scrollHeight', { value: 1000, configurable: true });
+    away(T, input, '');
+    chatLog.scrollTop = 400;
+    click(T, chatLog);
+    const up = key(T, input, 'ArrowUp');
+    check('after a click on the log, ↑ scrolls it', up.defaultPrevented && chatLog.scrollTop === 360);
+    eq('and recalls nothing', input.value, '');
+    input.dispatchEvent(new T.window.Event('pointerdown', { bubbles: true }));
+    key(T, input, 'ArrowUp');
+    eq('once you click in the box, ↑ recalls the last message', input.value, 'earlier message');
+    check('and the log stays put', chatLog.scrollTop === 360);
     T.media.coarse = true;
     away(T, input);
     click(T, T.doc.getElementById('chat-log'));

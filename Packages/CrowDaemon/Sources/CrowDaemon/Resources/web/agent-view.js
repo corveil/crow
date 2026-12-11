@@ -915,16 +915,15 @@ function agentAutosize(input) {
 }
 
 // Focus the composer on desktop when a session opens, unless something else
-// holds the keyboard. A phone keeps its keyboard down until a tap.
+// holds the keyboard. A phone keeps its keyboard down until a tap. What counts
+// as open over the session is composer-focus.js's rule, which also gives the
+// composer focus back after a click (crow#1733).
 function agentMaybeFocus(input) {
   if (agentCoarsePointer()) return;
   const ae = document.activeElement;
   if (ae && ae !== input && ae !== document.body
     && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return;
-  if (document.querySelector('.text-prompt-backdrop, .modal-dialog-backdrop')) return;
-  const sw = document.getElementById('session-switcher');
-  if (sw && !sw.hidden) return;
-  if (window.settingsIsOpen && window.settingsIsOpen()) return;
+  if (typeof composerFocusOverlayOpen === 'function' && composerFocusOverlayOpen()) return;
   try { input.focus({ preventScroll: true }); } catch (_) { input.focus(); }
 }
 
