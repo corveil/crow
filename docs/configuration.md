@@ -36,7 +36,8 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/backlog-brief/`                                    | Per-brief config, URL, built page, its `published/items.json` ([decision-page contract](decision-pages.md)), and each round's files |
 | `{devRoot}/.claude/skills/crow-release-review/SKILL.md`               | Release review skill invoked via `/crow-release-review`       |
 | `{devRoot}/.claude/skills/crow-release-review/page.html`              | Page template that `release.sh build` fills from `items.json` |
-| `{devRoot}/.claude/skills/crow-release-review/release.sh`             | Scope, ids, item check, build, readback, Markdown report, the daily check's `compare` / `advance`, and shared-job `state` |
+| `{devRoot}/.claude/skills/crow-release-review/release.sh`             | Scope, ids, item check, build, readback, Markdown report, the daily check's `compare` / `advance` / `retire`, and shared-job `state` |
+
 | `{devRoot}/.claude/release-review/`                                   | One dossier folder per slug: scope, study, items, built page, its `published/items.json` ([decision-page contract](decision-pages.md)), URL, read-back |
 | `{devRoot}/.claude/pages.json`                                        | Decision-page registry: every page this machine published, written by `crow page register` ([docs](decision-pages.md#the-page-registry)) |
 | `{devRoot}/.claude/skills/crow-control-room/SKILL.md`                 | Control room skill invoked via `/crow-control-room`           |

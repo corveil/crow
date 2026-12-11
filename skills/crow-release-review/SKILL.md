@@ -103,8 +103,8 @@ The decisions keep the shared [decision-page contract](https://github.com/corvei
   - item id = `{repo label}-{pr}`, such as `api-4995`. The label is the item's `label`, or its `repo` (the repos[].id of its tab).
   - step id = `{item id}-{n}`, such as `api-4995-3`.
   - runbook id = `rb-01`, `rb-02`, …, numbered after `runbook_seq`, the highest number ever used, so a step removed after its release never hands its id (and its tick) to a new one.
-  - Every id uses only letters, digits and `_ - . ~ : @ +`. `R ids` fills missing ids and never changes one that is already there. `check` refuses duplicates, a step id that doesn't start with its item id, a runbook id that isn't `rb-NN`, and an item id in `retired`.
-- **Retired ids.** When a change ships, the daily check moves its item id to `retired`. Its decision and checks stay in the db as that release's record: `readback` counts them under `retired`, not as orphans.
+  - Every id uses only letters, digits and `_ - . ~ : @ +`. `R ids` fills missing ids and never changes one that is already there. `check` refuses duplicates, a step id that doesn't start with its item id, a runbook id that isn't `rb-NN`, and an item or runbook id in `retired`.
+- **Retired ids.** When a change ships, the daily check moves its item id to `retired`. `R retire` does the same for a runbook step that is done with its release, and for a change the operator says shipped. Their decisions, checks and ticks stay in the db as that release's record: `readback` counts them under `retired`, not as orphans. Anything removed from the page any other way is an orphan.
 - **`checks.note` carries evidence**, and the page shows it under the step. A note with an empty `status` records a baseline, or why a step couldn't run yet.
 - **`checks.by`** is `"agent"` for Claude's writes, and the viewer's user id for a tick on the page (`"viewer"` when the page can't tell who). `readback` turns it into `owner`: `agent`, `viewer`, or `null`.
 - **Item content lives in the page source and in `published/items.json`; state lives only in the db.** Never put a result or decision in `items.json`, and never seed the db on publish.
@@ -138,7 +138,7 @@ For each repo:
 R scope --repo owner/name --path {clone} --out D/scope/{id}.json
 ```
 
-Add `--since REV` when the last release isn't the newest `v*` tag reachable from the target, and `--target REF` when the release isn't the default branch's head. Record a `--since` you passed in the repo's `since` (**Phase 4**): every check passes it again.
+Add `--since REV` when the last release isn't the newest `v*` tag reachable from the target, and `--target REF` when the release isn't the default branch's head. Record a `--since` you passed in the repo's `since` (**Phase 4**): every check passes it again. Such a repo is **pinned**: git can't show when it ships, so after each of its releases you move `since` (**Phase 8**).
 
 `scope` fetches, then writes:
 
@@ -237,7 +237,7 @@ Write `D/page.json`: the page without its items. Across all repos:
 | `title` | yes | The page name, 2–6 words: `Acme Release Review`. It becomes the `<title>`. |
 | `heading` | | The longer heading: "Acme release review: api v2.4.0 and infra v0.9.0". |
 | `generated` | | `YYYY-MM-DD`. |
-| `repos` | yes | One per repo: `{id, name, repo, from, to, head, since, count_label, how, live}`. `repo` is `owner/name` and `head` is scope's full `head`, the commit the study covered: the daily check needs both. `since` is the `--since` you passed to scope, if any. `how` is the release mechanics from **Phase 2**, one paragraph per string; `live` is the read-only command that shows what is deployed. `R advance` adds `since_sha` and keeps `head` current. |
+| `repos` | yes | One per repo: `{id, name, repo, from, to, head, since, count_label, how, live}`. `repo` is `owner/name` and `head` is scope's full `head`, the commit the study covered: the daily check needs both. `since` is the `--since` you passed to scope, if any. `how` is the release mechanics from **Phase 2**, one paragraph per string; `live` is the read-only command that shows what is deployed. `R advance` adds `since_sha` and keeps `head` current, and after a release sets `to_guessed` (the page marks `to` as a guess). |
 | `verdict` | yes | `{level, headline, paragraphs}`: `high`/`medium`/`low`, one line on what to ship and what to hold, then the reasoning. |
 | `blockers` | | `[{title, why, action, url, soft}]`. A hard blocker stops a tag; `soft: true` is a "do first". |
 | `top_risks`, `user_visible` | | The biggest risks, and what users will notice. |
@@ -250,7 +250,8 @@ Write `D/page.json`: the page without its items. Across all repos:
 | `agent_notes` | | Release-specific rules for the agent that runs the test steps: which cloud profile and region, what is off limits. |
 | `method` | | How the review was made, one string per step. |
 
-The daily check writes four more, through `R advance`; don't write them by hand: `checked_at` and `check_note` (the page's "as of" line), `studied_at` (when the items last changed from a study; changes added then show as **new**), and `retired`. `R ids` keeps `runbook_seq`.
+The daily check writes four more, through `R advance`; don't write them by hand: `checked_at` and `check_note` (the page's "as of" line), `studied_at` (when the items last changed from a study; changes added then show as **new**), and `retired` (which `R retire` also writes). `R ids` keeps `runbook_seq`.
+
 
 Then put the page and the items together:
 
@@ -368,6 +369,7 @@ One repo at a time, in the runbook's order:
 4. **A stale expectation is not a failure.** An RDS instance renamed since the study, an image tag one hex digit longer: record the actual value and the discrepancy in the note, and judge the step on what it was checking.
 5. **A pre-existing problem is not the release's risk.** When a check surfaces something the release didn't cause (in the reference run, a stray prod DB-dump bucket), add it to `findings`, not to the item's risk, and offer a ticket.
 6. **Update the page.** Set the stage's `progress` to `done` (or `held`, with why), add any findings, rebuild with `--url-file`, and republish.
+   - **A pinned repo** (one with a `since`: no `v*` tag marks its releases) can't show this release to the daily check. Once it is live, set the repo's `since` in `D/items.json` to the commit that shipped (an image tag `sha-abc1234` means `abc1234`), and tell the operator. The next check scopes from there with `--since`, sees the release, and retires what shipped.
 7. **Record the repo's decisions in Corveil.** Write `D/results-{repo id}.json` with your file writer: `{"{item id}": "{what happened}"}` for each of the repo's changes marked **Hold**, such as `"Held out of api v2.4.0: reverted in #60"`. Then follow `/crow-record-decisions` (`.claude/skills/crow-record-decisions/SKILL.md`) with `K` = `D/record`, `--items D/items.json`, `--url-file D/artifact-url`, `--notes D/record/notes`, `--repo {repo id}`, `--result "Shipped in {repo name} {version}"` and `--results D/results-{repo id}.json`. It writes one Corveil `Decision` per decided change of that repo, linked to its PR, and marks the change **Recorded in Corveil**. A hold without its own line waits. Without a Corveil MCP server it marks each change **Not recorded in Corveil** instead. It never holds the release.
 8. **Report**: passed, failed with evidence, steps left for people (`for_people`), and the time-gated ones (`time_gated`). Offer to come back for the time-gated steps: a one-off `CronCreate` at that time in Claude Code (session-only), or the operator asks again.
 
@@ -396,11 +398,11 @@ One dossier, one URL, every day. Run it by hand, or on a schedule (**Scheduling 
    | Key | What |
    |---|---|
    | `status` | `unchanged` (no repo's `main` moved and none released) or `moved`. |
-   | `repos` | Per repo: `head_moved`, `released` (its range now starts at a new release), `new_prs`, `new_direct_commits`, `merged` (items whose open PR merged) and `shipped`. A release also has the new `from`, and a `to` that is a guess (`to_guessed`). |
+   | `repos` | Per repo: `head_moved`, `released` (its range now starts at a new release), `pinned` (its range starts at a `since`: `released` only after someone moves it, **Phase 8**), `new_prs`, `new_direct_commits`, `merged` (items whose open PR merged) and `shipped`. A release also has the new `from`, and a `to` that is a guess (`to_guessed`). |
    | `to_study` | The new PRs and direct commits, and their `count`: only these get studied. A PR is new when no item has it and the page hadn't studied it. |
    | `shipped` | Items whose PR left the range when their repo released. `advance` retires them. |
    | `gone` | Items whose PR left the range without a release (a PR closed unmerged, a force-push). `advance` leaves them: decide with the operator. |
-   | `unknown` | Items on a released tab that can't be matched to a commit (no PR, no `sha`). Decide whether they shipped. |
+   | `unknown` | Items on a released tab that can't be matched to a commit (no PR, no `sha`). Decide whether they shipped: `R retire` the ones that did. |
    | `check_note` | One line on what moved: the page's "as of" line. |
 
 4. **`unchanged`:** stamp, build, republish, stop.
@@ -421,11 +423,17 @@ One dossier, one URL, every day. Run it by hand, or on a schedule (**Scheduling 
       ```
 
       It adds the new items (dated, so the page marks them **new**), retires the `shipped` ones, clears `not_merged` on `merged` ones, moves each repo to its new `head`, and stamps the "as of" line. It refuses (exit 1) while a new PR has no item, and leaves `items.json` as it was when the result wouldn't validate.
-   4. Revisit the synthesis for what changed: `verdict`, `blockers`, `top_risks`, `user_visible`, `deploy_order`, `cleared`. When a repo `released`, its runbook steps for that release are done: remove them, add the next release's steps without ids (`R ids` numbers them after `runbook_seq`), reset that repo's `progress` to `waiting`, and confirm `to` with the operator (`advance` guessed the next patch version). When new information flips the risk of a change the operator already decided, point it out.
+   4. Revisit the synthesis for what changed: `verdict`, `blockers`, `top_risks`, `user_visible`, `deploy_order`, `cleared`. When a repo `released`, its runbook steps for that release are done: retire them, so their ticks stay as the release's record, not as orphans:
+
+      ```bash
+      R retire --items D/items.json --id rb-03 --id rb-04
+      ```
+
+      Then add the next release's steps without ids (`R ids` numbers them after `runbook_seq`), reset that repo's `progress` to `waiting`, and confirm `to` with the operator: `advance` guessed the next patch version and set `to_guessed`, so the page shows it as a guess. Once confirmed, set `to` and delete `to_guessed`. When new information flips the risk of a change the operator already decided, point it out.
    5. Act on `to_act` (**Phase 6**). Then `R ids --items D/items.json`, build, publish to the same URL, and push the state.
    6. Report the `check_note`, the new changes with their risk, what was retired, and anything in `gone` or `unknown`.
 
-`advance` is the only writer of `checked_at`, `check_note`, `studied_at`, `retired` and each repo's `head` and `since_sha`. Never set them by hand: a wrong `head` makes the next check skip commits or study them twice.
+`advance` is the only writer of `checked_at`, `check_note`, `studied_at` and each repo's `head` and `since_sha`, and `advance` and `retire` the only writers of `retired`. Never set them by hand: a wrong `head` makes the next check skip commits or study them twice.
 
 ## Write discipline
 
@@ -469,7 +477,7 @@ Rules:
 
 - **Never renumber or rename an id.** Its notes, decisions, results or ticks would detach and show up as orphans. Change an item's text instead.
 - When new information flips an item's risk after the operator decided it, point it out: they decided on the old text.
-- A removed item's or step's docs stay as orphans. Mention them in the next read-back; don't delete them unless the operator asks. A retired item's docs are its release's record, not orphans.
+- A removed item's or step's docs stay as orphans. Mention them in the next read-back; don't delete them unless the operator asks. A retired id's docs are its release's record, not orphans: take a shipped change or a done runbook step off the page with `R retire`, not by hand.
 - **The db keeps every release's docs.** The page loads the first 1,000 docs of each collection, so a dossier that runs for many releases can outgrow it: when `retired` counts approach that, tell the operator. Deleting retired docs is theirs to decide.
 
 ## Safety rails
@@ -522,7 +530,9 @@ A shared job's run (#1709) has `$CROW_JOB_STATE_DIR` set. Crow restores that dir
   R state push --dir .claude/release-review/{slug} --state-dir "$CROW_JOB_STATE_DIR/release-review/{slug}"
   ```
 
-- **A page this account can't use stops the run.** `artifact-url` may name a page another operator's run published. If `Artifact` `read` of it, its `ArtifactData`, or the publish to it is refused (not found, no access, owner-only), stop. Don't publish without `url`: that makes a second page, and the next push would save it for both operators. Push as usual, then tell the operator the URL, and that its owner has to share it with this account, with edit rights. The next run tries again.
+  `push` replaces the `--state-dir` folder whole, so it takes only `{job state}/release-review/{slug}`, under `$CROW_JOB_STATE_DIR` in a shared job's run: never the job state itself, where other skills keep theirs.
+- **A page this account can't use stops the run.**
+ `artifact-url` may name a page another operator's run published. If `Artifact` `read` of it, its `ArtifactData`, or the publish to it is refused (not found, no access, owner-only), stop. Don't publish without `url`: that makes a second page, and the next push would save it for both operators. Push as usual, then tell the operator the URL, and that its owner has to share it with this account, with edit rights. The next run tries again.
 - **The run ends at the save.** Crow saves the directory once, when the run's turn ends, then removes it. After that, `state pull` and `state push` exit 1 and say the run has ended, so this Manager can't run another check. The next scheduled run carries on from the save, or start one now with `crow job run --id <job-id>`.
 - **Tags never run in a job.** A check publishes and reports. Every tag still needs the operator's go in chat (**Phase 7**).
 - Without `$CROW_JOB_STATE_DIR` (a local job, or by hand), skip both. The dossier lives in `D` alone.
@@ -557,7 +567,12 @@ A shared job's run (#1709) has `$CROW_JOB_STATE_DIR` set. Crow restores that dir
 | `scope` warns `the studied commit … is not in this clone` | A force-push, or a clone that never fetched it. Every PR without an item counts as new: check `to_study` before studying it all. |
 | `advance` → `is new on main and has no item` | Study that PR too, and pass its file to the same `advance`. Nothing was written. |
 | `advance` → `nothing moved on main` | A `--study` on an unchanged check. Run it without, and add any other change by editing `items.json` and running `ids`. |
-| `compare` lists `gone` or `unknown` items | `advance` leaves them on the page. Decide with the operator, then edit `items.json` (remove, or keep), and say so in the next report. |
+| `compare` lists `gone` or `unknown` items | `advance` leaves them on the page. Decide with the operator: `R retire` the ones that shipped, remove a closed PR's item from `items.json`, or keep it, and say so in the next report. |
+| `retire` → `is not an item or runbook id on the page` | Check the id against `items.json`. Nothing was written. |
+| `check` → `runbook id … was retired` | A step reuses a retired id: remove that id and run `R ids`, which numbers it after `runbook_seq`. |
+| A pinned repo shipped and the check didn't see it | Move its `since` to the commit that shipped (**Phase 8**), and run the check again. |
+| `state push` → `--state-dir must be` | Pass exactly `"$CROW_JOB_STATE_DIR/release-review/{slug}"`. `push` replaces that folder whole, so it refuses any other. |
+
 | `state pull` / `state push` exits 1 | Its `errors` say why: the saved state is unreadable, or this run already ended. Stop; never start a new page instead. |
 | A shared job's run can't `read` or publish to the page in `artifact-url` | Stop. Never publish a new page. Push the state, and tell the operator the URL and that its owner has to share it with this account, with edit rights (**Shared job state**). |
 | The `Artifact` tool refuses `root` or `files` | Publish the page alone, and tell the operator the items weren't published as data this time. `D/published/items.json` is still current. |

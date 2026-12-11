@@ -68,6 +68,7 @@ header.top .wrap { padding-block: 22px 14px; display: grid; gap: 14px; }
 .ver b { font-family: var(--font-display); font-weight: 600; font-size: 0.95rem; }
 .ver span { font-family: var(--font-mono); font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
 .ver .arrow { color: var(--accent); }
+.guess { font-style: italic; }
 
 nav.tabs { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); }
 nav.tabs .wrap { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
@@ -383,7 +384,8 @@ __RELEASE_DATA__
   $("#hdr-title").textContent = str(DATA.heading) || str(DATA.title) || "Release review";
   for (const r of REPOS) {
     $("#versions").append(h("div", { class: "ver" }, h("b", { text: r.name }),
-      h("span", null, r.from, h("span", { class: "arrow" }, "  →  "), r.to),
+      h("span", null, r.from, h("span", { class: "arrow" }, "  →  "), r.to,
+        r.to_guessed === true ? h("span", { class: "guess", title: "Guessed by the daily check after a release: Claude confirms it with you", text: " (a guess)" }) : null),
       h("span", { text: (str(r.count_label) || itemsOf(r.id).length + " changes") + (str(r.head) ? " · main @ " + r.head.slice(0, 7) : "") })));
   }
   if (str(DATA.checked_at)) {
@@ -511,7 +513,7 @@ __RELEASE_DATA__
   function renderRepo(repo) {
     const p = $("#panel-" + repoTab(repo.id)); p.textContent = "";
     const head = h("div", { class: "panel" },
-      h("div", { class: "sum-meta" }, h("h2", { text: repo.name + "  " + repo.from + " → " + repo.to }),
+      h("div", { class: "sum-meta" }, h("h2", { text: repo.name + "  " + repo.from + " → " + repo.to + (repo.to_guessed === true ? " (a guess)" : "") }),
         str(repo.repo) ? h("span", { class: "prn", text: repo.repo + (str(repo.head) ? " @ " + repo.head.slice(0, 12) : "") }) : null),
       ...arr(repo.how).map(t => h("p", { class: "lede", text: t })));
     if (str(repo.live)) head.append(h("div", { class: "cmd" }, h("span", { class: "lbl", text: "What is live" }), copyBlock(repo.live)));

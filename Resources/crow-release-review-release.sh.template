@@ -10,6 +10,9 @@
 #                                    the daily check (#1710): what moved on main since the study
 #   advance  --items F --scope F [--scope F ...] [--study F ...] [--now T]
 #                                    apply it: add the new items, retire what shipped, stamp "as of"
+#   retire   --items F --id ID [--id ID ...]
+#                                    take shipped items or done runbook steps off the page, keeping their
+#                                    docs as the release's record
 #   extract  --transcript F --out F  the last ```json block in a subagent transcript
 #   assemble --page F --study F [--study F ...] --out F [--force]
 #                                    page.json + study arrays → items.json, with ids filled in
@@ -59,6 +62,7 @@ NOW=""
 ITEMS_OUT=""
 REVIEW_DIR=""
 STATE_DIR=""
+IDS=()
 GH_BIN="${GH_BIN:-gh}"
 MERGED_LIMIT=1000   # scope: gh pr list --limit for merged PRs
 LOOKUP_CAP=200      # scope: at most this many per-commit PR lookups
@@ -69,7 +73,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -109,6 +113,7 @@ parse_args() {
       --items-out)  ITEMS_OUT="${2:-}"; shift 2 ;;
       --dir)        REVIEW_DIR="${2:-}"; shift 2 ;;
       --state-dir)  STATE_DIR="${2:-}"; shift 2 ;;
+      --id)         IDS+=("${2:-}"); shift 2 ;;
       --help|-h)    usage ;;
       *) die "parse_args" "unknown argument: $1" ;;
     esac
@@ -261,7 +266,7 @@ def page_errors:
      else ["runbook_seq must be a whole number: the highest runbook number ever used"] end)
   + (if (.retired // null) == null then []
      elif (.retired | type) == "array" and (.retired | all(bad_id | not)) then []
-     else ["retired must be an array of item ids"] end)
+     else ["retired must be an array of item and runbook ids"] end)
   + [$items[] | select(type == "object") | .id | select(type == "string") | select($retired[.] == true)
      | "item id \(tojson) was retired when it shipped, and its old decision and checks are still in the db: give this change a new id"]
   + urlfield("url")
@@ -276,6 +281,7 @@ def page_errors:
                + reqstr("from"; ": the last release, such as v1.4.0")
                + reqstr("to"; ": what this release ships, such as v1.5.0")
                + strfields(["repo", "head", "count_label", "live", "since", "since_sha"])
+               + (if (.to_guessed // null) == null or (.to_guessed | type) == "boolean" then [] else ["to_guessed must be true or false"] end)
                + strlists(["how"]))[]
             | "\($w): \(.)" end]
   + [$rids | group_by(.) | .[] | select(length > 1) | "repo id \(.[0] | tojson) is used more than once"]
@@ -305,8 +311,11 @@ def page_errors:
                  "runbook step \($i + 1): id \(.id | tojson) must look like rb-01 (rb- and at least two digits)"
                else empty end]
           + [[.runbook[] | select(type == "object") | .id | select(type == "string")] | group_by(.) | .[] | select(length > 1)
-             | "runbook id \(.[0] | tojson) is used more than once; each id keys one tick"] end)
-  + (if (.items | type) == "array" and (.items | length) > 0 then [] else ["items must be a non-empty array"] end)
+             | "runbook id \(.[0] | tojson) is used more than once; each id keys one tick"]
+          + [.runbook[] | select(type == "object") | .id | select(type == "string") | select($retired[.] == true)
+             | "runbook id \(tojson) was retired, and its old tick is still in the db: remove the id and run release.sh ids for a new one"] end)
+  # A dossier whose changes have all shipped has none left; a first build has some.
+  + (if (.items | type) == "array" and ((.items | length) > 0 or ($retired | length) > 0) then [] else ["items must be a non-empty array"] end)
   + items_errors($items; $rids; true);
 
 def summary:
@@ -661,7 +670,6 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
 | ($page.items | map(.id)) as $iids
 | ($page | list_of("runbook") | map(.id)) as $rbids
 | ([($page.retired // [])[] | select(type == "string") | {key: ., value: true}] | from_entries) as $retired
-| ($page.runbook_seq | if type == "number" then . else 0 end) as $rb_seq
 | (norm("checks")) as $chk
 | (norm("decisions")) as $dec
 | (norm("notes")) as $nts
@@ -680,12 +688,12 @@ def final_result: type == "string" and length > 0 and (startswith("Pending:") | 
         legacy: ($new | not), version };
   def clean_note: { text: (.b.text | str_or("")), at: (.b.at | str_or(null)), version };
   def clean_runbook: { done: (.b.done == true), at: (.b.at | str_or(null)), by: (.b.by | str_or(null)), version };
-  # A doc on an id this page retired when its change shipped: the record of
-  # that release, not an orphan. A step id is {item id}-{n}; a runbook id at or
-  # below runbook_seq was on an earlier version of the runbook.
+  # A doc on an id the page retired (advance, for a change that shipped;
+  # retire, for one the operator says shipped or a runbook step that is done):
+  # the record of that release, not an orphan. A step id is {item id}-{n}.
+  # Anything else that left the page is an orphan, to be mentioned.
   def is_retired($c):
     if $c == "checks" then (sub("-[0-9]+$"; "") as $iid | $retired[$iid] == true)
-    elif $c == "runbook" then (startswith("rb-") and (ltrimstr("rb-") | test("^[0-9]+$")) and (ltrimstr("rb-") | tonumber) <= $rb_seq)
     else $retired[.] == true end;
   ($chk | by_id) as $cmap
 | ($dec | by_id) as $dmap
@@ -1016,7 +1024,12 @@ def next_version:
   else null end;
 def flagged: (.studied // false) == true;
 def set_of: map({key: ., value: true}) | from_entries;
-def sha_known($shas): lc as $s | any($shas[]; . as $p | $s | startswith($p));
+# A full commit sha (the input) is known when an item sha, which may be short,
+# is a prefix of it.
+def sha_known($prefixes): lc as $s | any($prefixes[]; . as $p | $s | startswith($p));
+# An item sha (the input, 7 to 40 hex digits) is in a range when one of the
+# full shas of the range starts with it.
+def sha_in($fulls): lc as $p | any($fulls[]; startswith($p));
 
 ($items[0]) as $page
 | ($now[0:10]) as $today
@@ -1055,11 +1068,12 @@ def sha_known($shas): lc as $s | any($shas[]; . as $p | $s | startswith($p));
     | ($t.head | if nonempty_str then lc else null end) as $h
     | [ $its[] | select(._home == $r) | select(.not_merged != true)
         | select(if ._key != null then ($s.prs_set[._key] != true and $s.open_set[._key] != true)
-                 else (.sha | sha_known($s.shas) | not) end) | .id ] as $out
+                 else (.sha | sha_in($s.shas) | not) end) | .id ] as $out
     | { id: $t.id, name: ($t.name // $t.id), repo: $t.repo,
         studied_head: ($t.head // null), head: $s.head, head_short: $s.head_short,
         head_moved: ($h == null or (($s.head | lc | startswith($h)) | not)),
         since: $s.since, since_sha: $s.since_sha, studied_since: ($t.since_sha // null),
+        pinned: ($t.since | nonempty_str),
         released: (if ($t.since_sha | nonempty_str) then ($s.since_sha | lc) != ($t.since_sha | lc)
                    else ($s.since != $t.from and ($out | length) > 0) end),
         out: $out,
@@ -1121,7 +1135,7 @@ def sha_known($shas): lc as $s | any($shas[]; . as $p | $s | startswith($p));
           | .repos = [ .repos[] | ($rep[.id] // null) as $x
               | if $x == null then .
                 else .head = $x.head | .since_sha = $x.since_sha
-                  | (if $x.released then .from = $x.from | .to = $x.to else . end)
+                  | (if $x.released then .from = $x.from | .to = $x.to | .to_guessed = true else . end)
                   | (if $x.head_moved or $x.released then del(.count_label) else . end) end ]
           | .checked_at = $now
           | (if $report.status == "moved" then .studied_at = $now else . end)
@@ -1200,8 +1214,53 @@ cmd_moved() { # cmd_moved compare|advance
   jq -c --arg out "$ITEMS" --argjson added "$added" --argjson assigned "$(jq -c '.assigned' <<<"$filled")" --argjson r "$report" '
     {status: "ok", change: $r.status, out: $out, checked_at: $r.now, check_note: $r.check_note,
      added: $added, assigned: $assigned, retired: $r.shipped, gone: $r.gone, unknown: $r.unknown,
-     repos: [$r.repos[] | {id, head_short, head_moved, released, from, to, to_guessed, merged}]}
+     repos: [$r.repos[] | {id, head_short, head_moved, released, pinned, from, to, to_guessed, merged}]}
     + .summary + {warnings: ($r.warnings + .warnings)}' <<<"$CHECK_RESULT"
+}
+
+# ---------------------------------------------------------------------------
+# retire: take ids off the page and record them in `retired`, so their docs
+# read back as a release's record instead of orphans. advance retires what a
+# release shipped; this is for the rest: a runbook step that is done with its
+# release, or an item the operator says shipped (compare's gone or unknown).
+# shellcheck disable=SC2016
+RETIRE='
+. as $page
+| [ $page.items[] | .id ] as $iids
+| [ ($page.runbook // [])[] | .id ] as $rbids
+| ($page.retired // []) as $was
+| (reduce $want[] as $x ([]; if member_of($x) then . else . + [$x] end)) as $ids
+| [ $ids[] | select(member($iids) or member($rbids)) ] as $take
+| { errors: [ $ids[] | select((member($iids) or member($rbids) or member($was)) | not)
+              | "\(tojson) is not an item or runbook id on the page" ],
+    retired: $take,
+    already: [ $ids[] | select(member($was)) | select((member($iids) or member($rbids)) | not) ],
+    doc: ($page
+      | .items = [ .items[] | select(.id | member($take) | not) ]
+      | (if has("runbook") then .runbook = [ .runbook[] | select((.id // null) | member($take) | not) ] else . end)
+      | .retired = ((.retired // []) + [ $take[] | select(member($was) | not) ])) }
+'
+
+cmd_retire() {
+  require_items
+  [[ ${#IDS[@]} -gt 0 ]] || die "parse_args" "--id is required: an item id or a runbook id (rb-01), once per id"
+  validate "$ITEMS" >/dev/null || die "retire" "items file fails validation; run check and fix it first"
+  work_dir
+  local res
+  res=$(jq -c --argjson want "$(jq -cn '$ARGS.positional' --args "${IDS[@]}")" \
+          'def member_of($x): any(.[]; . == $x); '"$COMMON$RETIRE" "$ITEMS" 2>&1) \
+    || die "retire" "retire filter failed: $res"
+  if [[ "$(jq -r '.errors | length' <<<"$res")" != "0" ]]; then
+    jq -c '{status:"error", step:"retire", message:"items.json is unchanged", errors}' <<<"$res"
+    exit 1
+  fi
+  jq '.doc' <<<"$res" > "$WORK/retired.json" || die "retire" "could not write the new items"
+  if ! validate "$WORK/retired.json" >/dev/null; then
+    jq -c '{status:"error", step:"validate", message:"items.json is unchanged", errors}' <<<"$(jq -c "$VALIDATE" "$WORK/retired.json")"
+    exit 1
+  fi
+  write_atomic "$ITEMS" < "$WORK/retired.json" || die "retire" "could not write $ITEMS"
+  jq -c --arg out "$ITEMS" '{status:"ok", out:$out, retired, already}' <<<"$res"
 }
 
 # ---------------------------------------------------------------------------
@@ -1223,6 +1282,18 @@ cmd_state() {
   [[ "$action" == pull || "$action" == push ]] || die "parse_args" "state needs pull or push"
   [[ -n "$REVIEW_DIR" ]] || die "parse_args" "--dir is required: the review's folder, .claude/release-review/{slug}"
   [[ -n "$STATE_DIR" ]] || die "parse_args" "--state-dir is required: \$CROW_JOB_STATE_DIR/release-review/{slug}"
+  # push replaces --state-dir whole, so it must be one dossier's own folder,
+  # {job state}/release-review/{slug}: never the job state itself, or another
+  # skill's. In a shared job's run it must sit under $CROW_JOB_STATE_DIR.
+  local sd="${STATE_DIR%/}" slug parent
+  slug=$(basename "$sd"); parent=$(dirname "$sd")
+  if [[ "$(basename "$parent")" != release-review || ! "$slug" =~ ^[A-Za-z0-9._~:@+-]+$ || "$slug" == . || "$slug" == .. \
+        || "/$sd/" == */../* || "/$sd/" == */./* ]]; then
+    die "parse_args" "--state-dir must be {job state}/release-review/{slug}, such as \$CROW_JOB_STATE_DIR/release-review/acme (push replaces that folder whole): $STATE_DIR"
+  fi
+  if [[ -n "${CROW_JOB_STATE_DIR:-}" && "$(dirname "$parent")" != "${CROW_JOB_STATE_DIR%/}" ]]; then
+    die "parse_args" "--state-dir must be \$CROW_JOB_STATE_DIR/release-review/{slug} in a shared job's run: $STATE_DIR is not under $CROW_JOB_STATE_DIR"
+  fi
   # Crow saves the run's state once, when the run ends, and then removes
   # $CROW_JOB_STATE_DIR. A later check in the same Manager would write state
   # nobody saves, so it stops here instead of recreating the folder.
@@ -1467,7 +1538,8 @@ case "$sub" in
   scope)    parse_args "$@"; cmd_scope ;;
   compare)  parse_args "$@"; cmd_moved compare ;;
   advance)  parse_args "$@"; cmd_moved advance ;;
+  retire)   parse_args "$@"; cmd_retire ;;
   state)    action="${1:-}"; [[ $# -gt 0 ]] && shift; parse_args "$@"; cmd_state "$action" ;;
   --help|-h|"") usage ;;
-  *) die "parse_args" "unknown subcommand: $sub (expected scope, compare, advance, extract, assemble, ids, check, build, readback, report or state)" ;;
+  *) die "parse_args" "unknown subcommand: $sub (expected scope, compare, advance, retire, extract, assemble, ids, check, build, readback, report or state)" ;;
 esac

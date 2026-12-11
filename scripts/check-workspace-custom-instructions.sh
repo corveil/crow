@@ -591,7 +591,9 @@ for f in skills/crow-release-review/SKILL.md Resources/crow-release-review-SKILL
         'R state push --dir .claude/release-review/{slug} --state-dir "$CROW_JOB_STATE_DIR/release-review/{slug}"' \
         '--prompt "/crow-release-review {slug} check"' \
         '**Never write a decision'"'"'s `status` or `note`.**' \
-        '**One dossier, one URL.**'
+        '**One dossier, one URL.**' \
+        'R retire --items D/items.json --id' \
+        'set the repo'"'"'s `since` in `D/items.json` to the commit that shipped'
 done
 # shellcheck disable=SC2016
 for f in skills/crow-release-review/page.html Resources/crow-release-review-page.html.template; do
@@ -619,7 +621,9 @@ require skills/crow-release-review/release.sh \
     '| .message.content | .. | strings | select(contains("```json"))]' \
     'contract: "decision-page/1",' \
     'STATE_FILES="items.json artifact-url"' \
-    'was retired when it shipped'
+    'was retired when it shipped' \
+    'def sha_in($fulls): lc as $p | any($fulls[]; startswith($p));' \
+    '--state-dir must be {job state}/release-review/{slug}'
 require settings.json 'Bash(bash .claude/skills/crow-release-review/release.sh *)'
 for f in skills/crow-release-review/SKILL.md Resources/crow-release-review-SKILL.md.template; do
     if [ -f "$f" ] && grep -Fq '\|' "$f"; then
