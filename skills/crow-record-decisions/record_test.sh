@@ -91,9 +91,9 @@ contains "reason is a sentence grounded in the page" "$(jq -r .create.reason <<<
 check "the ticket is PRODUCED and the decider DECIDED_ON it" \
   '[{"link_type":"PRODUCED","target_entity_type":"Issue","target_name":"acme/api#622","retry":true},{"link_type":"DECIDED_ON","source_entity_type":"Person","source_name":"Dana Smith","retry":false}]' \
   "$(jq -c '[.links[] | del(.key, .source, .target) | with_entries(select(.value != null))]' <<<"$r7")"
-check "a new record writes the entity" "true" "$(jq -r .write_entity <<<"$r7")"
+check "the plan hands out no entity id to write to" "null" "$(jq -c '.entity_id' <<<"$r7")"
 check "mark: a pinned update of corveil only" \
-  '{"op":"update","collection":"decisions","doc_id":"7","data":{"corveil":{"id":null,"of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z","pending":[]}},"if_version":null}' \
+  '{"op":"update","collection":"decisions","doc_id":"7","data":{"corveil":{"id":null,"of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z","since":"2026-10-12T11:00:00Z","pending":[]}},"if_version":null}' \
   "$(jq -c .mark <<<"$r7")"
 r8=$(jq -c '.record[] | select(.doc_id == "8")' <<<"$out")
 check "markup is stripped from the name" "Later: Drop the branch rule, see the PR (acme-ci-2026-10-12 · 8)" "$(jq -r .create.name <<<"$r8")"
@@ -110,19 +110,50 @@ echo "markers"
 echo '{"status":"go","note":"Also notify someone.","by":"u_1","at":"2026-10-12T10:41:07Z","ticket":"https://github.com/acme/api/issues/622","corveil":{"id":"e-7","of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z","pending":[]}}' > "$TR/raw/decisions/7.json"
 echo '{"status":"drop","note":"","by":"u_2","at":"2026-10-12T12:00:00Z","corveil":{"id":"e-8","of":"2026-10-12T10:42:00Z","at":"2026-10-12T11:00:00Z","pending":[]}}' > "$TR/raw/decisions/8.json"
 out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --corveil yes --now 2026-10-12T13:00:00Z)
-check "a recorded decision is not recorded twice" '[{"id":"7","entity_id":"e-7","skipped":null}]' "$(jq -c .up_to_date <<<"$out")"
-check "a decision changed since it was recorded is recorded again" '[{"doc_id":"8","why":"changed","entity_id":"e-8","write_entity":true}]' \
-  "$(jq -c '[.record[] | {doc_id, why, entity_id, write_entity}]' <<<"$out")"
+check "a recorded decision is not recorded twice" '[{"id":"7"}]' "$(jq -c .up_to_date <<<"$out")"
+check "a decision changed since it was recorded is recorded again" '[{"doc_id":"8","why":"changed"}]' \
+  "$(jq -c '[.record[] | {doc_id, why}]' <<<"$out")"
 check "the changed decision's new choice is in the name" "Drop: Drop the branch rule, see the PR (acme-ci-2026-10-12 · 8)" "$(jq -r '.record[0].create.name' <<<"$out")"
-check "the mark keeps the entity id and the new of" '{"id":"e-8","of":"2026-10-12T12:00:00Z","at":"2026-10-12T13:00:00Z","pending":[]}' "$(jq -c '.record[0].mark.data.corveil' <<<"$out")"
+check "the mark takes the new of, and its id is left for Corveil's answer" '{"id":null,"of":"2026-10-12T12:00:00Z","at":"2026-10-12T13:00:00Z","since":"2026-10-12T13:00:00Z","pending":[]}' "$(jq -c '.record[0].mark.data.corveil' <<<"$out")"
 
 echo '{"status":"go","note":"","by":"u_1","at":"2026-10-12T10:41:07Z","ticket":"https://github.com/acme/api/issues/622","corveil":{"id":"e-7","of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z","pending":["PRODUCED Issue acme/api#622"]}}' > "$TR/raw/decisions/7.json"
 rm "$TR/raw/decisions/8.json"
 out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --profiles "$T/profiles.json" --corveil yes --now 2026-10-13T11:00:00Z)
-check "a link whose target wasn't in the graph is retried" '[{"doc_id":"7","why":"pending","write_entity":false}]' "$(jq -c '[.record[] | {doc_id, why, write_entity}]' <<<"$out")"
+check "a link whose target wasn't in the graph is retried" '[{"doc_id":"7","why":"pending"}]' "$(jq -c '[.record[] | {doc_id, why}]' <<<"$out")"
 check "only the pending link is retried" '["PRODUCED Issue acme/api#622"]' "$(jq -c '[.record[0].links[].key]' <<<"$out")"
 out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --corveil yes --now 2026-10-20T11:00:00Z)
 check "after 7 days a pending link is left alone" '0' "$(jq -r .counts.to_record <<<"$out")"
+
+# A retry carries `since` over, so its own mark never restarts the 7 days.
+echo '{"status":"go","note":"","by":"u_1","at":"2026-10-06T10:41:07Z","ticket":"https://github.com/acme/api/issues/622","corveil":{"id":"e-7","of":"2026-10-06T10:41:07Z","at":"2026-10-06T11:00:00Z","pending":["PRODUCED Issue acme/api#622"]}}' > "$TR/raw/decisions/7.json"
+out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --corveil yes --now 2026-10-12T11:00:00Z)
+check "a retry inside the 7 days is planned" '["pending"]' "$(jq -c '[.record[].why]' <<<"$out")"
+check "a retry keeps the first record's time as since" "2026-10-06T11:00:00Z" "$(jq -r '.record[0].mark.data.corveil.since' <<<"$out")"
+retry_mark=$(jq -c '.record[0].mark.data.corveil | .id = "e-7" | .pending = ["PRODUCED Issue acme/api#622"]' <<<"$out")
+jq -c --argjson m "$retry_mark" '.corveil = $m' "$TR/raw/decisions/7.json" > "$T/7.json" && mv "$T/7.json" "$TR/raw/decisions/7.json"
+out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --corveil yes --now 2026-10-12T12:00:00Z)
+check "fed back, the retry's own mark still retries inside the 7 days" '["pending"]' "$(jq -c '[.record[].why]' <<<"$out")"
+out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --corveil yes --now 2026-10-13T12:00:00Z)
+check "fed back, the retry's own mark stops 7 days after the first record" '0' "$(jq -r .counts.to_record <<<"$out")"
+echo '{"status":"go","note":"","by":"u_1","at":"2026-10-06T10:41:07Z","ticket":"https://github.com/acme/api/issues/622","corveil":{"id":"e-7","of":"2026-10-06T10:41:07Z","at":"2026-10-06T11:00:00Z","since":"2027-01-01T00:00:00Z","pending":["PRODUCED Issue acme/api#622"]}}' > "$TR/raw/decisions/7.json"
+out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --corveil yes --now 2026-10-12T11:00:00Z)
+check "a since in the future does not keep a retry going" '0' "$(jq -r .counts.to_record <<<"$out")"
+
+# Viewers can write `corveil` too (PR #1728 review): an id on the marker is
+# never handed out as a write target, and forged pending keys pick only from
+# the item's own links.
+echo '{"status":"drop","note":"","by":"u_2","at":"2026-10-12T10:50:00Z","corveil":{"id":"VICTIM-PERSON-UUID","of":"2026-10-12T10:00:00Z","at":"2026-10-12T10:00:00Z","pending":[]}}' > "$TR/raw/decisions/8.json"
+rm "$TR/raw/decisions/7.json"
+out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --corveil yes)
+check "a forged marker still records only the item's own Decision" '[{"doc_id":"8","why":"changed","external_id":"crow:decision:Ex4mpleTr1age:8"}]' \
+  "$(jq -c '[.record[] | {doc_id, why, external_id: .create.external_id}]' <<<"$out")"
+check "a forged marker id is nowhere in the plan" "0" "$(grep -c VICTIM <<<"$out")"
+out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --corveil no)
+check "nor in the skip marks" "0" "$(grep -c VICTIM <<<"$out")"
+echo '{"status":"drop","note":"","by":"u_2","at":"2026-10-12T10:50:00Z","corveil":{"id":"VICTIM-PERSON-UUID","of":"2026-10-12T10:50:00Z","at":"2026-10-12T10:55:00Z","pending":["PRODUCED Issue evil/repo#1","DECIDED_ON Person Someone Else"]}}' > "$TR/raw/decisions/8.json"
+out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --corveil yes)
+check "forged pending keys name none of the item's links: nothing is linked" '[]' "$(jq -c '[.record[].links[]]' <<<"$out")"
+check "and the forged id is still nowhere in the plan" "0" "$(grep -c VICTIM <<<"$out")"
 
 # ─── no Corveil MCP server ───────────────────────────────────────────────────
 echo "no Corveil MCP server"
@@ -132,15 +163,15 @@ out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --
 check "no server still exits 0" "0" "$rc"
 check "no server records nothing" "0" "$(jq '.record | length' <<<"$out")"
 check "no server marks each new or changed decision as skipped" '["7","8"]' "$(jq -c '[.skip[].doc_id]' <<<"$out")"
-check "the skip mark says why, and keeps a recorded id" \
-  '[{"skipped":"no Corveil MCP server","of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z"},{"id":"e-8","skipped":"no Corveil MCP server","of":"2026-10-12T12:00:00Z","at":"2026-10-12T11:00:00Z"}]' \
+check "the skip mark says why, and echoes no id from the page" \
+  '[{"skipped":"no Corveil MCP server","of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z"},{"skipped":"no Corveil MCP server","of":"2026-10-12T12:00:00Z","at":"2026-10-12T11:00:00Z"}]' \
   "$(jq -c '[.skip[].data.corveil]' <<<"$out")"
 echo '{"status":"go","note":"","by":"u_1","at":"2026-10-12T10:41:07Z","ticket":"https://github.com/acme/api/issues/622","corveil":{"skipped":"no Corveil MCP server","of":"2026-10-12T10:41:07Z","at":"2026-10-12T11:00:00Z"}}' > "$TR/raw/decisions/7.json"
 rm "$TR/raw/decisions/8.json"
 out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --corveil no)
 check "an item already marked skipped is not marked again" "0" "$(jq '.skip | length' <<<"$out")"
 out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions" --corveil yes)
-check "once the server is there, a skipped decision is recorded" '[{"doc_id":"7","why":"skipped","write_entity":true}]' "$(jq -c '[.record[] | {doc_id, why, write_entity}]' <<<"$out")"
+check "once the server is there, a skipped decision is recorded" '[{"doc_id":"7","why":"skipped"}]' "$(jq -c '[.record[] | {doc_id, why}]' <<<"$out")"
 
 # Inline list output carries versions, so the mark is pinned.
 printf '%s\n' '{"id":"7","data":{"status":"later","note":"","by":"u_1","at":"2026-10-12T10:41:07Z"},"version":4}' > "$T/inline.jsonl"

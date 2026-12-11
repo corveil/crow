@@ -17,7 +17,10 @@ After a decision-page skill acts on a decided item, one shared step records it a
 - **What is recorded:** the page, the item, the choice, the note, who decided, and what Claude did (`result` or `ticket`). The Decision links to the item's GitHub issue or PR (`REFERENCES`), to the ticket it filed (`PRODUCED`), and from the decider's `Person` (`DECIDED_ON`).
 - **When:** only once the item is acted on. That means a final `result` on the brief, a filed ticket or a Later/Drop on triage, and the shipped release (or an agreed hold) on the release review.
 - **Idempotent:** `external_id` = `crow:decision:{page id}:{doc id}`. Recording the same item again finds the same entity.
-- **On the card:** Claude writes a `corveil` field on the item's decision doc, `{id, of, at, pending}` or `{skipped, of, at}`, and each page shows **Recorded in Corveil** or **Not recorded in Corveil**. `of` is the decision's `at` when it was recorded. A changed decision is written again to the same entity, and a link whose target the GitHub sensor hasn't read yet is retried for 7 days.
+- **Every write goes to the id Corveil returns.** The step calls `ontology_create_entity` with the `external_id` each time, and that call dedups on it. The step then updates and links only the id that call returned. It never writes to an id read from the page (PR #1728 review).
+- **On the card:** Claude writes a `corveil` field on the item's decision doc, `{id, of, at, since, pending}` or `{skipped, of, at}`, and each page shows **Recorded in Corveil** or **Not recorded in Corveil**.
+  - `of` is the decision's `at` when it was recorded. A changed decision is written again to the same entity.
+  - A link whose target the GitHub sensor hasn't read yet is retried for 7 days from `since`, the first record of that version. A retry keeps `since`, so the window doesn't restart.
 - **Never blocking:** without the Corveil MCP server, the step writes a `skipped` marker and records the item on a later run. It runs after the action, so it can't hold one.
 
 ## Consequences
@@ -27,7 +30,9 @@ After a decision-page skill acts on a decided item, one shared step records it a
 - **One more Claude-written field on a decision doc.** `corveil` joins `ticket` and `result`. The pages merge viewer writes with `update`, so it survives a viewer's edit. Readers that don't know it ignore it, as the contract says.
 - **The release review's decision docs now carry one Claude-written field.** Its rule "never write `decisions`" gains that one exception. The step reads both the current `{value}` + `notes` shape and the contract's `{status, note, by}` shape, so the release review's move onto the contract (#1710) needs no change here.
 - **Links can lag.** A ticket filed seconds ago usually isn't in the graph yet, since the GitHub sensor runs behind. The brief's hourly check retries such links. Triage retries them on its next read back.
-- **The record costs MCP calls.** A brief round of 20 cards makes about 20 entity writes and up to 60 links, once. Later checks write only what changed.
+- **The marker is a hint, not a key.** Viewers can write a decision doc, `corveil` included, because the pages declare no row rules. So `record.sh` reads the marker only to decide *whether* to write, never *what* or *where*. A forged marker can make an item record again, onto the same Decision. It can also stop an item from being recorded, and nothing else. The attributions are only as trustworthy as the page itself: `by` names the decider, and `ticket` is the `PRODUCED` target. A viewer who can forge them could already change the decision on the page.
+- **`DECIDED_ON` needs one exact name match.** `profiles` gives a teammate's display name and nothing steadier. An email comes only for the viewing user's own entry. So the step links the Person only when exactly one Person in Corveil has that exact name, and otherwise leaves the link out.
+- **The record costs MCP calls.** A brief round of 20 cards makes about 20 entity writes, 20 Person searches and up to 60 links, once. Later checks write only what changed. A pending-link retry makes one deduplicated create to find its Decision.
 
 ## Alternatives considered
 

@@ -97,12 +97,13 @@ Join the decision docs to the current items by id:
 Once Claude has acted on a decided item, the surface records it as a Corveil `Decision`, through the Corveil MCP server's ontology tools. It is one shared step, the bundled `crow-record-decisions` skill, which each surface runs after it acts. [ADR 0038](adr/0038-decisions-recorded-in-corveil.md) records why.
 
 - **When:** an item counts as acted on when it is **Done** (**What is waiting**, above). The release review, which writes no `result`, passes the release's outcome itself.
-- **What:** one `Decision` per item, named with the choice, the item's title and where it was decided. It carries the page, the item, the choice, the note, who decided (a name from `profiles`), when, and the `ticket` or `result`. It links to the item's GitHub issue or PR (`REFERENCES`) and the ticket it filed (`PRODUCED`), and from the decider's `Person` (`DECIDED_ON`).
-- **Idempotent:** `external_id` is `crow:decision:{page id}:{doc id}`, with the page id from the artifact's URL. Recording an item again finds the same entity.
+- **What:** one `Decision` per item, named with the choice, the item's title and where it was decided. It carries the page, the item, the choice, the note, who decided (a name from `profiles`), when, and the `ticket` or `result`. It links to the item's GitHub issue or PR (`REFERENCES`) and the ticket it filed (`PRODUCED`). It also links from the decider's `Person` (`DECIDED_ON`), when exactly one Person in Corveil has their name.
+- **Idempotent:** `external_id` is `crow:decision:{page id}:{doc id}`, with the page id from the artifact's URL. Recording an item again finds the same entity. Every write goes to the id Corveil returns for that `external_id`.
 - **On the doc:** Claude writes `corveil`, with a pinned `update`:
-  - `{id, of, at, pending}` once recorded. `id` is the entity, `of` the doc's `at` that was recorded, and `pending` the links whose target wasn't in the graph yet.
-  - `{skipped, of, at}` when it wasn't (no Corveil MCP server, or Corveil refused), plus `id` when it was recorded before.
-- **Re-reads:** a doc whose `at` is still `of` is up to date. A changed decision is written again to the same entity. A skipped one is recorded once Corveil is there. Pending links are retried for 7 days.
+  - `{id, of, at, since, pending}` once recorded. `id` is the entity and `of` the doc's `at` that was recorded. `since` is when that version was first recorded, and `pending` the links whose target wasn't in the graph yet.
+  - `{skipped, of, at}` when it wasn't (no Corveil MCP server, or Corveil refused).
+- **Re-reads:** a doc whose `at` is still `of` is up to date. A changed decision is written again to the same entity. A skipped one is recorded once Corveil is there. Pending links are retried for 7 days from `since`.
+- **The marker is not trusted:** viewers can write a decision doc, `corveil` included. So the step reads `corveil` only to decide whether to write, and never as the entity to write to.
 - **On the card:** the page shows **Recorded in Corveil**, or **Not recorded in Corveil:** and why.
 - **Never blocking:** the step runs after the action. A missing server or a failed write never holds, undoes or repeats one.
 
@@ -173,7 +174,7 @@ A brief's card adds `result`, such as `"result": "Started session api-622-stale-
 Once the ticket was filed, the record step wrote the Decision `Kick off: Fix the stale latest tag (acme-ci-2026-10-12 · 7)`, with `external_id` `crow:decision:Ex4mpleTr1age:7`, linked `PRODUCED` to `acme/api#622`. It then added to the doc:
 
 ```json
-{"corveil": {"id": "9b2f6c1e-4d0a-4f7e-8a51-2c3d4e5f6a7b", "of": "2026-10-12T10:41:07Z", "at": "2026-10-12T10:45:00Z", "pending": []}}
+{"corveil": {"id": "9b2f6c1e-4d0a-4f7e-8a51-2c3d4e5f6a7b", "of": "2026-10-12T10:41:07Z", "at": "2026-10-12T10:45:00Z", "since": "2026-10-12T10:45:00Z", "pending": []}}
 ```
 
 ## The page registry

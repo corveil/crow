@@ -142,9 +142,12 @@ load_docs() {
 # The plan. One Decision per decided item whose action is done, keyed by the
 # page and the item's doc id, so recording it again merges into the same
 # entity. `corveil` on the item's decision doc says what was recorded:
-#   {id, of, at, pending}   recorded; `of` is the doc's `at` it recorded, and
-#                           `pending` the links whose target wasn't in the graph
-#   {id?, skipped, of, at}  not recorded, and why
+#   {id, of, at, since, pending}  recorded; `of` is the doc's `at` it recorded,
+#                                 `since` when that version was first recorded,
+#                                 and `pending` the links whose target wasn't
+#                                 in the graph, retried for 7 days from `since`
+#   {skipped, of, at}             not recorded, and why
+# The page shows the marker; the plan reads it only to decide whether to write.
 # shellcheck disable=SC2016  # $vars below are jq's, not the shell's
 PLAN='
 def text: if type == "string" and (gsub("\\s"; "") | length) > 0 then . else null end;
@@ -267,14 +270,18 @@ def page_of($f):
     else "no final result yet" end;
   [ $rows[] | select(decided and (acted | not)) | {id: .it.id, status, why: waiting_why} ] as $waiting
 | [ $rows[] | select(acted) ] as $done
-| def need:
+| # The 7 days run from `since`, the first record of this version of the
+  # decision. A retry carries `since` over, so the window never restarts; a
+  # marker with no `since` (or one in the future) counts from `at`.
+  def first_recorded($m): (($m.since | epoch) // ($m.at | epoch)) as $s | if $s != null and $s <= $t then $s else null end;
+  def need:
     .marker as $m
     | if $m == null then "new"
       elif ($m.of // null) != .of then "changed"
       elif ($m.skipped | text) != null then "skipped"
       elif ($m.id | text) == null then "new"
       elif ($m.pending | type) == "array" and ($m.pending | length) > 0
-           and ((($m.at | epoch) // 0) + 7 * 86400) > $t then "pending"
+           and (first_recorded($m) | . != null and . + 7 * 86400 > $t) then "pending"
       else null end;
   [ $done[] | . + {need: need} ] as $done
 | ($profiles) as $P
@@ -330,22 +337,24 @@ def page_of($f):
         reason: "Records the decision a person made on the decision page \"\($first.title // "" | tostring | plain | clip(80))\" for item \(.it.id), after Crow acted on it."
       };
   def mark($data): {op: "update", collection: "decisions", doc_id: .it.id, data: {corveil: $data}, if_version: .version};
+  # Viewers can write a decision doc, `corveil` included, so nothing read from
+  # the marker is ever a write target: it only says whether to write. The
+  # Decision is found by `external_id` (ontology_create_entity dedups on it),
+  # and its id comes back from Corveil, never from the page (PR #1728 review).
   (if $corveil == "yes" then
      [ $done[] | select(.need != null)
        | (.marker // {}) as $m
-       | ($m.id | text) as $eid
        | links as $ls
        | { doc_id: .it.id, version, why: .need,
-           entity_id: $eid,
-           write_entity: (.need != "pending"),
            create: entry,
            links: (if .need == "pending" then [ $ls[] | select(.key | member($m.pending // [])) ] else $ls end),
-           mark: mark({id: $eid, of, at: $now, pending: []}) } ]
+           mark: mark({id: null, of, at: $now,
+                       since: (if .need == "pending" then ($m.since | if epoch != null then . else $m.at end) else $now end),
+                       pending: []}) } ]
    else [] end) as $record
 | (if $corveil == "no" then
      [ $done[] | select(.need == "new" or .need == "changed")
-       | (.marker // {}) as $m
-       | mark({id: ($m.id | text), skipped: "no Corveil MCP server", of, at: $now} | with_entries(select(.value != null))) ]
+       | mark({skipped: "no Corveil MCP server", of, at: $now}) ]
    else [] end) as $skip
 | ($file_errors + $surface_errors
    + (if $page_url == null then ["no page URL: pass --url-file (artifact-url) once the page is published"] else [] end)) as $errors
@@ -367,7 +376,7 @@ def page_of($f):
     },
     record: $record,
     skip: $skip,
-    up_to_date: [ $done[] | select(.need == null) | {id: .it.id, entity_id: (.marker.id // null), skipped: (.marker.skipped // null)} ],
+    up_to_date: [ $done[] | select(.need == null) | {id: .it.id} ],
     waiting: $waiting,
     invalid: [ $rows[] | select(.bad_status != null) | {id: .it.id, field: "status", value: .bad_status, problem: "not one of the item'"'"'s choices; read as undecided"} ]
   }
