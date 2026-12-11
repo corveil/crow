@@ -56,6 +56,36 @@
    primary and secondary text bound how far --msg-user-bg may move from the
    reply's color (WebSkinContrast.userMessageTextTokens). */
 .agent-user .agent-msg-meta { color: var(--text-secondary); }
+/* A message's time (#1738), Chat's (app.css .chat-msg-time, #1537) in a chip
+   row like Chat's bubbles have (agent-timeline.js agentMessageTimeRow). The
+   row comes before the body: on desktop it floats into the top-right corner,
+   the text wrapping beside it, shown on hover; on touch and narrow it sits
+   under the text, always shown, a tap swapping in the full date. The message
+   is a flex item of the log, a formatting context of its own, so the float
+   never leaks past its bottom. Your message's time is secondary text, like
+   its meta line. */
+.agent-msg-actions {
+  float: right; margin: -2px -4px 0 12px;
+  display: flex; align-items: center; gap: 4px;
+}
+/* A code block or table opening the reply would be narrowed for its whole
+   height by the float: it clears the row instead (as in Chat). */
+.agent-msg-actions + .agent-msg-body > :first-child:is(pre, table),
+.agent-msg-actions + .agent-msg-body > .agent-md-block:first-child > :first-child:is(pre, table) { clear: right; }
+.agent-user .chat-msg-time { color: var(--text-secondary); }
+@media (pointer: fine) {
+  .agent-msg:hover > .agent-msg-actions > .chat-msg-time,
+  .agent-msg-actions:focus-within > .chat-msg-time { opacity: 1; }
+}
+@media (pointer: coarse), (max-width: 720px) {
+  .agent-msg:has(> .agent-msg-actions) { display: flex; flex-direction: column; }
+  .agent-msg > .agent-msg-actions {
+    float: none; order: 1; justify-content: flex-end; margin: 4px 0 0;
+  }
+}
+@media (pointer: fine) and (max-width: 720px) {
+  .agent-msg-actions > .chat-msg-time { opacity: 1; }
+}
 .agent-assistant {
   background: var(--msg-assistant-bg);
   border: 1px solid var(--msg-assistant-border);

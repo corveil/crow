@@ -403,6 +403,9 @@ console.log('timestamps (#1537)');
   check('an older year: the date carries the year', /2025/.test(t3.date) && !/2026/.test(t3.date));
   check('missing / empty / unparsable ts → null', T.chatMessageTime(undefined, NOW) === null
     && T.chatMessageTime('', NOW) === null && T.chatMessageTime('not a date', NOW) === null);
+  // crow#1738: a clock that never got a time reads the epoch. No time beats a wrong one.
+  check('the Unix epoch (or before) → null', T.chatMessageTime('1970-01-01T00:00:00.000Z', NOW) === null
+    && T.chatMessageTime(new Date(0).toISOString(), NOW) === null && T.chatMessageTime('1969-12-31T23:00:00Z', NOW) === null);
 
   const now = new Date();
   const old = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 3, 15, 42);

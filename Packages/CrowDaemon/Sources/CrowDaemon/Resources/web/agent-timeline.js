@@ -805,6 +805,31 @@ function agentDetails(className, ctx) {
   return d;
 }
 
+// A message's time (#1738), as Chat shows it (#1537): chat.js formats it
+// (chatMessageTime) and draws it (chatMessageTimeNode, its text CSS content,
+// so a selection or copy never picks it up), in a chip row before the body:
+// floated into the top-right corner on desktop, under the text on touch
+// (agent-view.css .agent-msg-actions). A message with no time, or one that
+// can't be read, gets no row. An existing row is kept while its time reads
+// the same, so a streaming reply's redraws keep a tapped full date open.
+function agentMessageTimeRow(node, body, ts) {
+  let row = node.querySelector(':scope > .agent-msg-actions');
+  const t = typeof chatMessageTime === 'function' ? chatMessageTime(ts) : null;
+  if (!t) {
+    if (row) row.remove();
+    return;
+  }
+  const held = row && row.querySelector('.chat-msg-time');
+  if (held && held.getAttribute('datetime') === t.iso && held.dataset.time === t.time
+    && (held.dataset.date || '') === t.date) return;
+  if (!row) {
+    row = el('div', 'agent-msg-actions');
+    node.insertBefore(row, body);
+  }
+  row.textContent = '';
+  row.appendChild(chatMessageTimeNode(t));
+}
+
 agentRowRenderers.user = (row) => {
   const item = row.item;
   const node = el('div', 'agent-msg agent-user');
@@ -812,6 +837,8 @@ agentRowRenderers.user = (row) => {
   const body = el('div', 'agent-msg-body');
   body.appendChild(el('p', null, item.text || ''));
   node.appendChild(body);
+  // When it was sent: `started_at`, also for one still queued (when you sent it).
+  agentMessageTimeRow(node, body, item.started_at);
   // Sent by a component's button (crow#1638).
   if (row.from) node.appendChild(el('div', 'agent-msg-meta agent-msg-from', 'from ' + row.from));
   // An image uploaded to the session's artifact folder (crow#1631) names
@@ -848,15 +875,18 @@ agentRowRenderers.user = (row) => {
 };
 
 // The reply keeps its node while it streams, so finished blocks keep theirs.
+// Its time is when it finished, or when it began while it streams.
 agentRowRenderers.assistant = (row, ctx) => {
   let node = ctx && ctx.previous;
   if (!node || !node.classList.contains('agent-assistant')) {
     node = el('div', 'agent-msg agent-assistant');
     node.appendChild(el('div', 'agent-msg-body agent-md'));
   }
+  const body = node.querySelector(':scope > .agent-msg-body');
   node.dataset.itemId = row.item.item_id;
   node.classList.toggle('streaming', !!row.streaming);
-  agentRenderMarkdown(node.firstChild, row.item.text || '', !!row.streaming);
+  agentMessageTimeRow(node, body, row.item.completed_at || row.item.started_at);
+  agentRenderMarkdown(body, row.item.text || '', !!row.streaming);
   return node;
 };
 
