@@ -2284,7 +2284,7 @@ This is deliberately everything at once, and it is large — the snapshot carrie
 
 ### `crow list-artifacts`
 
-List the images and videos an agent dropped in a session's artifacts directory.
+List a session's artifacts: the images and videos its agent dropped in its artifacts directory, and the decision pages it published.
 
 ```bash
 crow list-artifacts --session <uuid>
@@ -2325,11 +2325,35 @@ Returns, newest first:
       "url": "/artifacts/<session-uuid>/shot.png",
       "path": "/var/folders/.../crow/artifacts/<session-uuid>/shot.png"
     }
+  ],
+  "pages": [
+    {
+      "kind": "page",
+      "url": "https://claude.ai/artifact/…",
+      "surface": "crow-backlog-brief",
+      "title": "Backlog Brief",
+      "last_run": "2026-12-11T09:02:11Z",
+      "registered_at": "2026-12-04T09:01:40Z",
+      "session": "<session-uuid>",
+      "session_name": "backlog brief",
+      "items": "/Users/me/Dev/.claude/backlog-brief/acme/published/items.json",
+      "decisions": "/Users/me/Dev/.claude/backlog-brief/acme/rounds/r20261211/raw/decisions",
+      "run_id": "r20261211",
+      "run_at": "2026-12-11T09:00:00Z",
+      "item_count": 3,
+      "waiting": 2,
+      "waiting_ids": ["r20261211-acme-web-9", "r20261211-acme-web-12"],
+      "decisions_at": "2026-12-11T10:00:04Z",
+      "problem": null
+    }
   ]
 }
 ```
 
 `files` lists every artifact the web UI can show, each with a `kind` of `image` (PNG, JPG, GIF, WEBP, SVG) or `video` (MP4, WEBM, MOV). `images` is the images alone, in the shape it had before videos were served, so older clients see no change. `path` and `dir` are absolute on-disk locations — use these from a shell. `url` only resolves against the daemon's own web server and is there for the web UI, which streams videos from it with byte ranges so they seek. The directory is the one agents see as `$CROW_ARTIFACTS_DIR`; it lives under `$TMPDIR` and does not survive a reboot.
+
+`pages` lists the decision pages the session registered with `crow page register` (whose `--session` defaults to `$CROW_SESSION_ID`), newest run first, with `kind: "page"` and the fields `crow page list --session <uuid>` gives each one. `url` is the page's claude.ai address, which the web UI opens in a new tab; it's never served from the daemon. `waiting` is the number of items still waiting on a person (null when the page has no `items.json`). If the registry can't be read, `pages` is empty and `crow page list` says why.
+
 ---
 
 ## Notification Commands

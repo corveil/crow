@@ -65,7 +65,7 @@ the work-session chips plus a leading `This week` label (from
 Duration chip; an empty Manager week renders nothing; and a work session's
 strip is unchanged (no window label, same chip order).
 
-## `artifacts-strip.test.js` — session Artifacts strip (#1592)
+## `artifacts-strip.test.js` — session Artifacts strip (#1592, #1715)
 
 Drives the real `refreshArtifacts` / `renderArtifactsStrip` and the lightbox
 against mock `list-artifacts` payloads. Coverage: the strip reads `files`
@@ -74,7 +74,14 @@ daemon; the label is "Artifacts" and the count covers both kinds; a video is a
 play-glyph button tile that fetches nothing until opened; clicking it shows the
 lightbox `<video controls playsinline preload="metadata">`; a click on the
 player doesn't close it; Esc and a backdrop click close it, pause the video and
-drop its `src`; and an image click after a video stops the video.
+drop its `src`; and an image click after a video stops the video. #1715: the
+session's decision pages (`pages`) lead the strip and count toward it; each is
+an `<a target="_blank" rel="noopener noreferrer">` to its claude.ai URL with
+its title (or surface), an orange badge with `waiting` when it's above zero and
+a tooltip saying what waits; it fetches nothing, never points at `/artifacts`,
+opens no lightbox, and its click reaches a `window` listener (the desktop
+app's opener path). A non-http(s) URL is an inert tile; a strip with only
+pages shows; pages lead the older `images` fallback too.
 
 ## `touch-scroll.test.js` — mobile terminal scroll (#777)
 

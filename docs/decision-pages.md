@@ -202,6 +202,7 @@ crow page get --url https://claude.ai/artifact/…
 - A page registered without `items.json` is listed with no counts. One whose `items.json` can't be read, or isn't `decision-page/1`, has no counts and a `problem`.
 - **`crow page get`** shows one page's items in page order, each with its decision doc from the last read-back and whether it waits on a person.
 - `/crow-control-room` publishes the list as one page at one stable URL. Each machine keeps its own registry.
+- **A page shows in its session's Artifacts strip.** `--session` defaults to `$CROW_SESSION_ID`, so the Manager that publishes a page is its session. That session's Artifacts strip in the web UI shows the page as a tile that opens it in a new tab, with an orange badge while items wait on a person. `crow list-artifacts --session <uuid>` returns these pages as `pages`, each with `kind: "page"` and the fields `crow page list` gives it, so both report the same `waiting`. Crow never draws the page itself, and the `/artifacts` route still serves no HTML.
 - **Over MCP**, `list_pages` and `get_page` (`sessions:read`) read `list` and `get`, without the local paths. An MCP client acts on a decision by prompting the page's owning session with `send_prompt` ([MCP → Decision pages](mcp.md#decision-pages-list_pages-and-get_page)).
 
 | Surface | Registers with |

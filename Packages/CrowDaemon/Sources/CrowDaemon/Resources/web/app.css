@@ -1442,6 +1442,35 @@ button.scratch-link:hover { border-color: var(--blue); }
 }
 .artifact-video-glyph { font-size: 16px; color: var(--accent); line-height: 1; }
 .artifact-video-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A decision page (#1715) is a link tile with its title and, while items wait
+   on a person, an orange count badge. The page opens in a new tab. */
+.artifact-page {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 0 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  text-decoration: none;
+  cursor: pointer;
+}
+span.artifact-page { cursor: default; }
+.artifact-page-glyph { font-size: 16px; color: var(--accent); line-height: 1; }
+.artifact-page-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-page-waiting {
+  flex: 0 0 auto;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  color: var(--orange);
+  background: var(--attention-wash);
+  border: 1px solid color-mix(in srgb, var(--orange) 45%, transparent);
+}
 
 /* Full-app covers (CROW-1460): #conn-cover while /rpc is down past its grace,
    #session-scrim (#679) once the web session is confirmed dead. Both are opaque

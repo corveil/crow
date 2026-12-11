@@ -4,10 +4,11 @@
 
 // ---------------------------------------------------------------------------
 // Artifacts — per-session generated images (diagrams/screenshots) and videos
-// (#1592) the agent dropped in the scratch dir. crowd lists them; the browser
-// GETs each from the sandboxed /artifacts route (videos with byte ranges, so
-// they seek). A compact strip under the header; click an image to zoom, a
-// video tile to play it.
+// (#1592) the agent dropped in the scratch dir, and the decision pages the
+// session published (#1715). crowd lists them; the browser GETs each file from
+// the sandboxed /artifacts route (videos with byte ranges, so they seek). A
+// compact strip under the header; click an image to zoom, a video tile to play
+// it, a page tile to open the page in a new tab.
 // ---------------------------------------------------------------------------
 const artifactsBySession = {};
 let artifactsCollapsed = localStorage.getItem('crow.artifacts.collapsed') === '1';
@@ -37,19 +38,23 @@ function showSelectedSessionStrips(previousId) {
 }
 
 // `files` (#1592) lists images and videos, each with a `kind`. A daemon from
-// before #1592 sends only `images`, so fall back to those as images.
+// before #1592 sends only `images`, so fall back to those as images. `pages`
+// (#1715) are the session's decision pages; they lead the strip, since they
+// are what waits on a person. A daemon from before #1715 sends none.
 function artifactEntries(res) {
-  if (res && Array.isArray(res.files)) return res.files;
+  const pages = (res && Array.isArray(res.pages)) ? res.pages : [];
+  const entries = pages.map((page) => Object.assign({}, page, { kind: 'page' }));
+  if (res && Array.isArray(res.files)) return entries.concat(res.files);
   const images = (res && Array.isArray(res.images)) ? res.images : [];
-  return images.map((img) => Object.assign({ kind: 'image' }, img));
+  return entries.concat(images.map((img) => Object.assign({ kind: 'image' }, img)));
 }
 
 function renderArtifactsStrip() {
   const root = document.getElementById('detail-artifacts');
   if (!root) return;
   root.innerHTML = '';
-  const files = artifactsBySession[selectedId] || [];
-  if (!files.length) { root.classList.remove('has-artifacts'); return; }
+  const entries = artifactsBySession[selectedId] || [];
+  if (!entries.length) { root.classList.remove('has-artifacts'); return; }
   root.classList.add('has-artifacts');
   root.classList.toggle('collapsed', artifactsCollapsed);
 
@@ -57,7 +62,7 @@ function renderArtifactsStrip() {
   const header = el('div', 'artifacts-header');
   header.appendChild(el('span', 'artifacts-chevron', '▸')); // ▸ (CSS rotates when open)
   header.appendChild(el('span', 'artifacts-label', 'Artifacts'));
-  header.appendChild(el('span', 'artifacts-count', String(files.length)));
+  header.appendChild(el('span', 'artifacts-count', String(entries.length)));
   header.onclick = () => {
     artifactsCollapsed = !artifactsCollapsed;
     localStorage.setItem('crow.artifacts.collapsed', artifactsCollapsed ? '1' : '0');
@@ -66,8 +71,10 @@ function renderArtifactsStrip() {
   root.appendChild(header);
 
   const strip = el('div', 'artifacts-strip');
-  for (const file of files) {
-    strip.appendChild(file.kind === 'video' ? videoTile(file) : imageThumb(file));
+  for (const entry of entries) {
+    if (entry.kind === 'page') strip.appendChild(pageTile(entry));
+    else if (entry.kind === 'video') strip.appendChild(videoTile(entry));
+    else strip.appendChild(imageThumb(entry));
   }
   root.appendChild(strip);
 }
@@ -92,6 +99,35 @@ function videoTile(video) {
   tile.appendChild(el('span', 'artifact-video-glyph', '▶'));
   tile.appendChild(el('span', 'artifact-video-name', video.name));
   tile.onclick = () => openLightbox(video.url, video.name, 'video');
+  return tile;
+}
+
+// A decision page the session published (#1715): a tile with its title that
+// opens the page's claude.ai URL in a new tab, and a badge with the number of
+// items waiting on a person. Nothing is fetched to draw it. It's a plain
+// `_blank` link whose click is never stopped, because the desktop app opens
+// such links from a click listener on `window`. Only an http(s) URL becomes a
+// link; anything else is an inert tile.
+function pageTile(page) {
+  const url = typeof page.url === 'string' ? page.url : '';
+  const safe = /^https?:\/\//i.test(url);
+  const tile = el(safe ? 'a' : 'span', 'artifact-thumb artifact-page');
+  const name = page.title || page.surface || 'Decision page';
+  const waiting = Number.isInteger(page.waiting) && page.waiting > 0 ? page.waiting : 0;
+  const status = page.problem ? page.problem
+    : waiting ? waiting + ' waiting on a decision'
+    : Number.isInteger(page.waiting) ? 'nothing waiting'
+    : '';
+  if (safe) {
+    tile.href = url;
+    tile.target = '_blank';
+    tile.rel = 'noopener noreferrer';
+  }
+  tile.title = status ? name + ' · ' + status : name;
+  tile.setAttribute('aria-label', (safe ? 'Open ' : '') + name + (status ? ', ' + status : ''));
+  tile.appendChild(el('span', 'artifact-page-glyph', '▤'));
+  tile.appendChild(el('span', 'artifact-page-name', name));
+  if (waiting) tile.appendChild(el('span', 'artifact-page-waiting', String(waiting)));
   return tile;
 }
 
