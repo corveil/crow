@@ -585,6 +585,31 @@ text) are checked in the stylesheet, a plain tap sends, and
 `agent-components.js` writes no markup and calls none of `chat.js`'s
 functions.
 
+## `composer-focus.test.js` — the session composer keeps focus (crow#1733)
+
+Drives the real `composer-focus.js` with the SDK view and the Chat view, a fake
+`subscribeAgentEvents`, a stubbed rpc and zero-delay timers the test flushes.
+Coverage: a mouse click on a reply, the log's empty space, the status line,
+the session header (a button in it too), the Artifacts strip's header, Send,
+or the image viewer as it closes gives focus back to the composer, with its
+caret and text as they were; a click on the log still closes the composer's
+open `/` menu. Focus stays put when the click ends with text selected (the
+selection survives), lands in a text field or a select, has a
+handler that focuses a field, comes from a key (`detail` 0), presses a menu
+button, opens a context menu, a dialog, a toggle, the image viewer or the
+session switcher, comes from a finger, lands in the sidebar, or lands in a
+subagent's thread; on a coarse pointer neither clicks nor keys move it. With
+a question open, a click in its panel keeps focus off the composer, a bare
+digit still picks and moves nothing, a letter goes to the composer, and from
+there Ctrl/Alt+digit picks. The safety nets: a paste on the page lands at the
+composer's caret and updates the draft, a pasted file attaches, a paste in
+another text field is left alone, ⌘V, Ctrl+V and a printable key move focus
+to the composer without being swallowed, and a modifier, a key that types
+nothing, Space on a button, typing in another field and an open switcher do
+not. The Chat view's composer follows the same rule for clicks, pastes (a
+screenshot attaches) and keys; a terminal session with Chat off moves no
+focus. `index.html` and `StaticAssets.swift` both load the script.
+
 ## `version-banner.test.js` — version-update banner (#942)
 
 Drives `renderVersionUpdateBanner` / `refreshVersionUpdateBanner` against
