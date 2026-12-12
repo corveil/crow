@@ -81,6 +81,9 @@ Pick the cheapest route that really proves the item: if the API shows what the U
 - Steps must be concrete enough to follow without reading the PR. Use `$API_KEY`-style placeholders in examples, never real secrets.
 - At least one negative or edge check per feature where the PR describes one: refusals, error messages, limits.
 - For things only logs, the database or CI can show, use testability `ops-only` and say exactly what to look for. Purely internal or test-only PRs are `not-manually-testable`, with a one-line "nothing regressed" step.
+- **One fresh object per deduplicated expectation.** When an effect fires once per object (a notice per server, an email per key), a later step on the same object shows nothing new. Have the steps create a new test object for each expectation that rides on such an effect.
+- **Cases the real org can't host** (a second org, a member, an empty org, anything under the profile's "Never change") get `needs: test-org`. When the profile has a local stack, the lead runs them there: write the steps so they work on a fresh local org too.
+- **Exports:** have the steps fetch a file through the API, never by clicking a file name or a Download control.
 - Flag anything destructive or risky on prod in `notes`. Prefer a `TEST … (delete me)` object scoped as narrowly as the profile allows over changing real objects or org-wide settings. Anything the profile lists under "Never change" needs `test-org`.
 - Plain, short wording.
 - Final reply: the output path, the number of cases, and any PR you couldn't cover and why (≤10 lines). Don't paste the JSON.

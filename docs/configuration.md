@@ -47,10 +47,10 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/skills/crow-diagnose/diagnose.sh`                  | Source, repos, scratch clones, duplicates, standard check, file |
 | `{devRoot}/.claude/diagnose/`                                         | Per-observation source, plan, bodies, and `filed.json`        |
 | `{devRoot}/.claude/skills/crow-release-test/SKILL.md`                 | Release test pass skill invoked via `/crow-release-test`      |
-| `{devRoot}/.claude/skills/crow-release-test/release-test.sh`          | Scope, case check, page build, results tally                  |
+| `{devRoot}/.claude/skills/crow-release-test/release-test.sh`          | Scope, case check, page build, results tally, carry-over (`gaps`) |
 | `{devRoot}/.claude/skills/crow-release-test/page.html`                | Page template that `release-test.sh build` fills from the cases |
 | `{devRoot}/.claude/skills/crow-release-test/*-brief.md`               | Briefs for the case writers, the Chrome Manager and the ticket drafters |
-| `{devRoot}/.claude/skills/crow-release-test/profiles/`                | Bundled product profiles (`corveil-corveil.md` and its scripts) |
+| `{devRoot}/.claude/skills/crow-release-test/profiles/`                | Bundled product profiles (`corveil-corveil.md` and its scripts, including `local_stack.sh`, a local build of the tag for test-org cases) |
 | `{devRoot}/.claude/release-test/`                                     | Per-release run folder: scope, PRs, cases, page, db dumps, test-object state, findings |
 | `{devRoot}/.claude/skills/crow-record-decisions/SKILL.md`             | Records a decision page's acted decisions in Corveil; the brief, triage and release review run it after they act ([decision-page contract](decision-pages.md#recording-decisions-in-corveil)) |
 | `{devRoot}/.claude/skills/crow-record-decisions/record.sh`            | Plans each Corveil Decision, its links and the card's `corveil` write-back |

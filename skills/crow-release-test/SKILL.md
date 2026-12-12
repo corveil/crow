@@ -8,11 +8,15 @@ description: >-
   one approval list asked once (public HTTP, headless browser, authenticated reads,
   temporary scoped prod writes, a Claude in Chrome Manager for logged-in UI),
   survey the operator for the rest, clean up, keep a findings list, and file
-  the findings as an epic plus sub-tickets only on the operator's go. Product
+  the findings as an epic plus sub-tickets only on the operator's go. Cases
+  that need a test org run on a throwaway local build of the tag when the
+  profile has a local stack, and a carry-over pass ({slug} gaps) re-runs a
+  previous pass's open, blocked and failed cases on a newer release. Product
   knowledge (domains, auth, test-object recipes) comes from a product profile.
   Use when the user invokes /crow-release-test, or asks to test, QA, verify or
   smoke-test a release or tag that has already shipped ("test v0.5.26", "run
-  the release tests again"), or to resume or finish such a pass.
+  the release tests again"), to resume or finish such a pass, or to pick up
+  what an earlier pass left open ("run the v0.5.25 gaps on v0.5.26").
 ---
 
 # Crow Release Test Skill
@@ -48,6 +52,7 @@ This skill activates when:
 - The user invokes `/crow-release-test owner/repo [flags]`
 - The user asks to test, QA, verify or smoke-test a release that has shipped, or to build a test plan for one
 - The user asks to resume or finish a pass (`/crow-release-test {slug}`, "pick the v0.5.26 tests back up")
+- The user asks for a carry-over pass over an earlier pass's leftovers (`/crow-release-test {prev slug} gaps`)
 
 | Argument | Default | What |
 |---|---|---|
@@ -57,18 +62,19 @@ This skill activates when:
 | `--customer-label L` | ask in the survey | A label whose PRs get their own section at the end of the page. |
 | `--clone PATH` | `{devRoot}/{workspace}/{repo name}` if it exists | The local clone. |
 | `{slug}` alone | | Resume: read `D`, dump the db, tally, and continue from the first unfinished phase. |
+| `{prev slug} gaps` | | Carry-over: re-run what that pass left open, blocked or failed, on the newest release (**Carry-over passes**). |
 
 ## Files
 
 | Path | What |
 |---|---|
-| `S/release-test.sh` | The deterministic helper: `scope`, `check-cases`, `build`, `tally`. |
+| `S/release-test.sh` | The deterministic helper: `scope`, `check-cases`, `build`, `tally`, `gaps`. |
 | `S/page.html` | The page template. Never edit it or a built page by hand: change the cases and build again. |
 | `S/case-brief.md`, `S/chrome-brief.md`, `S/ticket-brief.md` | Briefs for the case writers, the Chrome Manager and the ticket drafters. |
 | `S/release.example.json` | The run config's shape. |
 | `S/references/gotchas.md` | Lessons that cost hours last time. Read it before Phase 4. |
 | `S/scripts/` | Generic helpers: `public_checks.py` (no-auth curl checks), `pw_harness.cjs` (Playwright, every non-GET intercepted), `bin/mktemp` (sandbox shim). |
-| `S/profiles/{owner}-{repo}.md` | Bundled product profiles, with helper scripts in `S/profiles/{owner}-{repo}/`. |
+| `S/profiles/{owner}-{repo}.md` | Bundled product profiles, with helper scripts in `S/profiles/{owner}-{repo}/`, including the local stack script when the profile has one (Corveil: `local_stack.sh`). |
 | `D/release.json` | The run config: tag, range, URLs, sections, smoke test, survey answers, `identities`, `plan_url`. |
 | `D/approvals.md` | The Phase 0 approval list, word for word as the operator answered it. Pasted at the top of every subagent prompt and into the Chrome brief. |
 | `D/scope.json`, `D/prs/`, `D/issues/` | `R scope` output: the PR list (`prs/list.txt`), each PR and closing issue as JSON and Markdown. |
@@ -79,6 +85,7 @@ This skill activates when:
 | `D/state/` | Ids of every test object you created, for cleanup. |
 | `D/findings.md` | Numbered findings, from the first one. |
 | `D/chrome/`, `D/file/` | The Chrome Manager's brief and cases; ticket drafts. |
+| `D/local/` | The local stack, when one runs: the tag's build, logs, generated secrets (mode 600, never printed), sessions, `stack.json`. |
 
 Below, `S` is `.claude/skills/crow-release-test`, `D` is `{devRoot}/.claude/release-test/{slug}` with `slug` = `{repo name}-{tag}` (for example `corveil-v0.5.26`), and `R` is `bash .claude/skills/crow-release-test/release-test.sh`. Run from `{devRoot}`. `D` outlasts the session; never use the scratchpad for it. `release-test.sh` is pre-approved (`Bash(bash .claude/skills/crow-release-test/release-test.sh *)`). Every subcommand prints one JSON object and exits 0 on success, 1 with an `errors` list (or `missing` PRs), or 2 on a usage error. `scope` calls `git fetch` and `gh`, so it needs `dangerouslyDisableSandbox: true`; the rest only read and write files under `D`. If the sandbox refuses a write under `.claude/`, re-run the same command with `dangerouslyDisableSandbox: true`.
 
@@ -94,7 +101,7 @@ Find it in this order, and copy what you use to `D/profile.md`:
 
    ```
    # {Product} release-test profile
-   ## Domains            app / API / docs / staging hosts, and which serves what
+   ## Domains            app / API / docs hosts, and which serves what; a staging host only if it still exists
    ## Release facts      how to prove prod runs the tag; release assets (CLI binaries, checksums)
    ## Auth               where the operator's key comes from; never on argv, never printed
    ## Surfaces           headers per API surface
@@ -102,6 +109,7 @@ Find it in this order, and copy what you use to `D/profile.md`:
    ## Test objects       prod-write recipes: name, scope, budget, expiry, cleanup, re-list
    ## Waits              propagation delays to wait out before asserting
    ## Never change       real-org settings that need a test org instead
+   ## Local stack        a script that builds the tag and runs it locally (up, identity, down); what it can test, what it needs
    ## Identities         admin / member / staff accounts, the URL that says who a session is (e.g. /auth/me), the standing test member
    ## Gotchas            product traps from earlier passes
    ## Release config seed  a JSON block: section_order, area_aliases, smoke, app_url, site_url
@@ -117,7 +125,7 @@ The page, the Chrome Manager and this skill all keep to it.
 
 - **Capabilities:** `{"db": {}, "user": {}}`. The page calls `user.can("data.write")`: `false` renders a read-only page.
 - **One collection, `results`, one doc per case, doc id = case id:** `{id, status, note, at, status_by}`.
-  - `status` is `"pass"`, `"fail"`, `"blocked"`, `"skip"` or `""` (open).
+  - `status` is `"pass"`, `"fail"`, `"blocked"`, `"skip"`, `"superseded"` or `""` (open). `superseded` means a later decision made the case moot; its note names and links that decision.
   - `note` is appended paragraphs, each with a source prefix (**Phase 5**).
   - `status_by` says who set the status: `"agent"` for this skill and its subagents, `"agent:chrome"` for the Chrome Manager, a user id (or `"viewer"`) when someone clicked on the page. `R tally` lists every status not set by an agent under `operator_set`. **Never overwrite those.**
 - **Case ids are db keys.** They use only letters, digits and `_ - . ~ : @ +`, are unique across the page (smoke ids included), and never change once the page is published. `R check-cases` enforces this.
@@ -135,7 +143,9 @@ These came from the operator or from mistakes in the reference run. Keep them ev
   - anything org-wide;
   - anything that sends email, posts, or reaches people;
   - other orgs' or other people's credentials and CLI profiles.
-- **Never weaken the real org's settings.** Whatever the profile lists under "Never change" stays as it is; those cases are `blocked: needs a test org`.
+- **Never weaken the real org's settings.** Whatever the profile lists under "Never change" stays as it is. Those cases run on the profile's **local stack** (tier 7) when it has one, and are `blocked: needs a test org` only when it doesn't.
+- **A local pass proves the tag, not the deploy.** Every note from the local stack starts `Local {tag} (YYYY-MM-DD, …; not prod):`, and the final report says which results came from it.
+- **Third-party credentials are the operator's.** When the profile says a local case needs one (an identity provider's staging keys, say), ask once in Phase 0 and let the operator put it where the profile says. Never write, copy or print it yourself.
 - **Test objects** are named `TEST … (delete me)`, scoped as narrowly as the product allows, budget-capped and expiring where it can, and their ids go to a state file under `D/state/` the moment they exist. **Clean up only after the result is recorded, then list prod again** to prove nothing is left.
 - **Don't touch objects the operator owns** unless they name the exact one. Match its id and name first.
 - **Never print secrets:** API keys, test keys, run tokens, webhook URLs, the gateway key (never run `env`). Keys never go on argv. Inspect config files by shape only.
@@ -154,7 +164,7 @@ Missing environments were found on day 2 last time. Find them in the first ten m
 3. **Prod runs the tag:** the profile's "Release facts" check (a version endpoint, a status page). Compare with `git -C {clone} rev-parse {tag}^{commit}`.
 4. **Probe the tools** the profile and the cases will need, and record what's missing in `release.json` under `env`:
    - the release's own CLI binary, downloaded and checksum-verified, if the product ships one;
-   - staging DNS and health, if the profile names a staging host;
+   - the profile's local stack prerequisites (Docker, a compiler, a recent Node), if it has one. A staging host is probed only if the profile still lists one; a profile without one routes `staging` to the local stack;
    - Node (Playwright needs a recent one; check `ls ~/.nvm/versions/node`) and Playwright where the profile says it lives;
    - whether this session has `mcp__claude-in-chrome__*` tools, and `crow gateway get --workspace {ws}` for the workspace a Chrome Manager would use (a gateway workspace gets no Chrome tools).
    - ops access, by probing rather than asking: the profile's ops checks (for example `aws sts get-caller-identity --profile {p}`). Start any expired device sign-in now, so it is approved during kickoff, not at the end.
@@ -167,14 +177,16 @@ Missing environments were found on day 2 last time. Find them in the first ten m
    - check each window is not fullscreen and that no password-manager overlay is attached (a test click in a blank form field);
    - gather everything the operator must do by hand into **one sign-in block**, in one message, numbered: windows signed out, a staff or SSO sign-in, connectors to reconnect, autofill to pause, fullscreen to exit. Wait for one "done", then read `/auth/me` again in each window and record the result;
    - **the member's ids, on both paths, done by this session** (it has the API key; the Chrome Manager only reports an email): look up the member's `org_id` and `user_id` in the product's member list by the email `/auth/me` showed, and record `identities.member` as `{browser id, window/profile name, email, role, org, org_id, user_id}`. The profile's role helper reads only `identities.member.org_id` and `.user_id` from `release.json`, and refuses to run if either is empty.
-6. **One AskUserQuestion survey** (at most 4 questions, real arrays) about what only the operator knows and the probes couldn't answer: a test org; a customer label to split out; which workspace has Chrome. Record the answers in `release.json` under `access`. Anything missing turns the cases that depend on it into `blocked` with a reason, not a surprise later.
+6. **One AskUserQuestion survey** (at most 4 questions, real arrays) about what only the operator knows and the probes couldn't answer: a test org (skip it when the profile has a local stack); a customer label to split out; which workspace has Chrome; the third-party staging credentials the profile's local cases need, put in place by the operator. Record the answers in `release.json` under `access`. Anything missing turns the cases that depend on it into `blocked` with a reason, not a surprise later.
 7. **One approval list.** Once `R check-cases` has printed the `needs` counts (end of Phase 2), ask for every class the cases need in one AskUserQuestion call (two if more than 4), each option naming the objects, the limit and the cleanup:
    - **prod writes** (tier 4): the profile's test-object kinds, including the `TEST` custom role and moving the standing test member onto it;
    - **deletion** of those `TEST` objects once each result is recorded;
-   - **spend** (tier 5): a model and a cap, plus a **chat-turn budget** for in-app assistant cases (for example "up to 12 Ask Corveil turns; 3-run cases allowed; proposals always cancelled");
+   - **spend** (tier 5): a model and a cap, plus a **chat-turn budget** for in-app assistant cases (for example "up to 12 Ask Corveil turns; 3-run cases allowed; proposals always cancelled"). Ask only for cases that need real model output: where the profile has a claimed-run recipe for background work, that is the default and spends nothing;
    - **external** (tier 5): test emails to the operator, and posts only to a test channel the profile allows. A profile that says never post (Corveil does) gets no posts option at all;
    - **Chrome Manager** (tier 6): start one in workspace {ws}, admin cases in the admin window and `member` cases in the member window, read-only except `TEST` objects;
    - **ops reads**: the cloud or log account the probes found, read-only;
+   - **local stack** (tier 7): build the tag and run it on this machine, with its own database, for the `test-org` and `staging` cases (name the count). It uses local resources only and touches nothing on prod;
+   - **third-party staging credentials**: the operator puts them where the profile says, for the cases that need them (name them, such as sign-up). Route those cases from the start, not when the gap shows up mid-pass;
    - **filing**: asked now as "file at the end without asking again?" (default no).
 
    Write the answers word for word to `D/approvals.md`, one line per class, as `{class}: {answer} ({date} {time})`. **Paste `D/approvals.md` at the top of every subagent prompt** (case writers excepted) and into the Chrome brief, so a permission classifier sees the operator's OK in that session too.
@@ -212,7 +224,7 @@ The routing vocabulary, one `checks` entry per expected result:
 | `api` | The product API with the operator's key. |
 | `cli` | The release's own CLI. |
 | `ci` | CI runs and logs, repo variables, or a script run on a `git archive` of the tag. |
-| `local` | A throwaway local instance or database. |
+| `local` | A throwaway local instance or database: the profile's local stack, built from the tag. |
 | `browser-auth` | A logged-in browser (the Chrome Manager). |
 | `human` | The operator's own eyes, inbox, phone, or sign-in. |
 | `env` | Only in an environment we may not have. |
@@ -251,8 +263,9 @@ R tally --dir D
 | 4 | `prod-write`: the profile's test-object recipes, including the `TEST` custom role with the standing test member on it, for `member` cases. | the prod-write line of `D/approvals.md` |
 | 5 | `cost`, `org-wide`, `external`, including in-app assistant turns within the chat-turn budget. | the matching lines of `D/approvals.md` |
 | 6 | `browser-auth`, and `member` cases read in the member window: the Chrome Manager. **Start it early**, in parallel with tiers 3–5. | the Chrome line of `D/approvals.md` |
-| 7 | `human`: inboxes, link previews, a real sign-in that would replace the operator's own credentials. | the survey (**Phase 8**) |
-| 8 | `env`, `test-org`, `staging`, `ops`, `next-release` that you don't have: mark `blocked` with the reason. | none |
+| 7 | `local`, and `test-org` or `staging` when the profile has a local stack: the tag built and run on this machine, with extra identities (a member, a second org, an empty org). **Start the build early**, in the background. | the local-stack line of `D/approvals.md` |
+| 8 | `human`: inboxes, link previews, a real sign-in that would replace the operator's own credentials. | the survey (**Phase 8**) |
+| 9 | `env`, `ops`, `next-release` that you don't have, and `test-org` or `staging` with no local stack: mark `blocked` with the reason. | none |
 
 **Tier 6, the Chrome Manager.** This session often can't drive Chrome: sessions behind an AI gateway get no Chrome tools. After the operator OKs it:
 
@@ -267,11 +280,19 @@ R tally --dir D
    Check `seeded: true`. The brief makes it write `UI (date, Chrome): …` notes to the same db with `status_by: "agent:chrome"`, and **send its report back to this session on its own** with `SendMessage`. Send it follow-ups ("the member window is the second one") with `SendMessage` too. When it reports, **list prod yourself**: never trust a report that cleanup happened.
 4. **Member cases:** the Chrome Manager holds them until you say so. Create the `TEST` role and move the standing test member onto it (tier 4, the profile's helper). Once the PATCH has succeeded, send the Chrome Manager one `SendMessage` naming the role and its key. When it reports the member cases recorded, run the helper's cleanup, which puts the member back before the role is archived.
 
+**Tier 7, the local stack.** Cases that need a second org, a member, an empty org or a risky org setting run on a throwaway build of the tag, never on the real org. The profile's "Local stack" section names the script and its commands; for Corveil it is `S/profiles/corveil-corveil/local_stack.sh`:
+
+1. As soon as `check-cases` shows `test-org` or `staging` counts and the local-stack line is approved, start `up` with `run_in_background` and `dangerouslyDisableSandbox: true` (the build takes minutes). It builds from `git archive` of the tag, never the clone, and prints the local URL and the owner identity.
+2. Make the identities the cases need (`identity member`, `org`, `empty`) and check each one's `/auth/me` line in the output. Set per-org features the way the profile says.
+3. Read and write freely there: it is a throwaway. Routes, recipes and gotchas are the profile's, as on prod. Logged-in screens on the local stack are read headless (`S/scripts/pw_harness.cjs`, with the identity's session cookie added to the context; the profile says where it is) or by the operator; don't hand them to the Chrome Manager, whose browser may not reach this machine.
+4. Record each result with the `Local {tag} (…; not prod):` prefix. A case whose other checks ran on prod stays open until both halves are covered.
+5. Run `down` when the local cases are recorded, and say so in the report.
+
 ## Phase 5: Record results
 
 - **Dump or `get` before every write.** Write with `if_version` pinned to the version you read. Use `update` (or `str_replace` on `note`) so existing text is kept; several docs go in one `batch`, with `writes` as a real array and a `doc_id` on every entry. A doc that doesn't exist yet is created with `set` and `{id, status, note, at, status_by}`.
-- **Notes are appended paragraphs with a source prefix:** `Auto-checked YYYY-MM-DD: …`, `Runs (YYYY-MM-DD, API/CLI): …`, `UI (YYYY-MM-DD, Chrome): …`, `{Operator} (YYYY-MM-DD): …` for what they told you. End with `Still manual: …` when something is left; `R tally` shows that line for open cases. `at` is the date plus the source, like `2026-12-10 (auto)`.
-- **Set `pass` or `fail` only when every expected result is covered**, with `status_by: "agent"`. Otherwise leave `status: ""` and say what's left. `blocked` always carries its reason.
+- **Notes are appended paragraphs with a source prefix:** `Auto-checked YYYY-MM-DD: …`, `Runs (YYYY-MM-DD, API/CLI): …`, `UI (YYYY-MM-DD, Chrome): …`, `Local {tag} (YYYY-MM-DD, …; not prod): …`, `{Operator} (YYYY-MM-DD): …` for what they told you. End with `Still manual: …` when something is left; `R tally` shows that line for open cases. `at` is the date plus the source, like `2026-12-10 (auto)`.
+- **Set `pass` or `fail` only when every expected result is covered**, with `status_by: "agent"`. Otherwise leave `status: ""` and say what's left. `blocked` always carries its reason, and `superseded` the decision that made the case moot, linked (a ticket, a PR or an ADR). For example, a check that sign-up stays closed on prod is superseded once self-serve trials were turned on on purpose.
 - **Never overwrite a status in `operator_set`.** Merge your note under it, and if your evidence disagrees, say so in chat.
 - **Re-check every FAIL before recording it** (a screenshot, a raw fetch, one rerun).
 
@@ -287,7 +308,11 @@ Clean up only after the result is written down.
 
 ## Phase 7: Findings
 
-Keep `D/findings.md` from the **first** finding: an API quirk, a UI bug, a docs gap, a mistake in a case's text. Number each one and record:
+Keep `D/findings.md` from the **first** finding: an API quirk, a UI bug, a docs gap, a mistake in a case's text.
+
+**Before you record one, check the previous release's rulings.** Read the previous pass's `findings.md` if its run folder exists, and its findings epic (`gh issue list -R {owner/repo} --state all --search "{prev tag} test pass findings in:title"`, then the epic and its sub-tickets). If the item was already ruled "by design" or "already tracked" there, link that ruling in the case's note instead of raising it again. In v0.5.26 a finding the v0.5.25 epic had already ruled by design was raised again.
+
+Number each finding and record:
 
 - the case id;
 - the evidence: request, status, timing, what the screen showed (secrets redacted);
@@ -326,7 +351,23 @@ For "what do you need from me?", list things quickest first: 5-minute tasks, one
 
 ## Resuming
 
-`/crow-release-test {slug}` (or "pick the release tests back up"): read `D/release.json` and `D/findings.md`, dump `results`, run `R tally --dir D`, and pick up from the first unfinished phase. Report the tally and what's next before doing anything that writes.
+`/crow-release-test {slug}` (or "pick the release tests back up"): read `D/release.json` and `D/findings.md`, dump `results`, run `R tally --dir D`, and pick up from the first unfinished phase. Report the tally and what's next before doing anything that writes. A carry-over run resumes the same way; its `release.json` says `mode: gaps`. If `D/local/stack.json` exists, run the profile's local stack `status` before using it.
+
+## Carry-over passes
+
+`/crow-release-test {prev slug} gaps` re-runs what an earlier pass left open, blocked or failed, on the release now in production. The v0.5.25 gaps were run that way on v0.5.26, by hand: 30 cases, a local build for the test-org ones, and each old fail checked again.
+
+1. `P` is the earlier run folder (`{devRoot}/.claude/release-test/{prev slug}`), and `D` is `{devRoot}/.claude/release-test/{prev slug}-gaps-{tag}`, with `{tag}` the newest release. Dump `P`'s results first: `ArtifactData` `list` on `results` with `P`'s `plan_url` and `out_dir` = `P/dbdump`.
+2. Phase 0 steps 3–5 for the new tag: prod runs it, the tools (the local stack's included), the identities.
+3. Carry the cases over, naming what you have now (`local` when the profile has a local stack and its prerequisites passed, `ops` when the ops probe passed, `member` when the standing test member is mapped):
+
+   ```bash
+   R gaps --dir D --from P --tag {tag} --have local,ops,member
+   ```
+
+   It writes `D/cases/carry-over.json`: every open, blocked and failed case of `P`, with ids `{prev tag}:{id}`, `test-org` and `staging` checks rerouted to `local`, a failed case retitled `Re-check {prev tag} fail: …`, and `P`'s last note in `notes`. It writes `D/release.json` in gaps mode (no PR list, no coverage check), and prints `still_blocked` (cases whose checks need something you don't have) and `fails`. Passed, skipped and superseded cases stay behind.
+4. Then as usual: `R check-cases`, the one approval list (Phase 0 step 7), `R build`, publish a **new** page, and Phases 4–9.
+5. **Each old fail is checked against the new release.** Record it `pass` when it is fixed and verified, `fail` when it is still open (link the old finding), and `superseded` when a later decision made it moot. After dumping `D`'s results, `R gaps --dir D --from P --tag {tag} --report` prints each fail as `fixed and verified`, `still open`, `superseded` or `not checked` without rewriting anything. Don't run `gaps` again without `--report` once you've edited `carry-over.json`: it writes the file again from `P`.
 
 ## Reporting
 
@@ -334,7 +375,8 @@ For "what do you need from me?", list things quickest first: 5-minute tasks, one
 - At the end:
   - the plan URL, on its own line;
   - the final tally (pass, fail, blocked, skip, open);
-  - the fails, one line each;
+  - the fails, one line each (in a carry-over pass, each old fail with its `--report` result);
+  - which results came from the local stack (not prod);
   - what's blocked on what;
   - the findings count, and the epic if filed;
   - the cleanup proof ("TEST objects left: none");
@@ -353,4 +395,9 @@ For "what do you need from me?", list things quickest first: 5-minute tasks, one
 | `ArtifactData` write → version conflict | Dump again, merge, write with the new version. Never drop `if_version`. |
 | The Chrome Manager has no Chrome tools | Its workspace has a gateway. Start it in one without (`crow gateway get`). |
 | A write was denied by the permission classifier | If `D/approvals.md` covers it, retry once with that line quoted in your message. If not, ask the operator for an explicit OK that names the action and the cleanup, append it to `D/approvals.md`, then retry once. |
+| `gaps` → `no db dump` | Dump the earlier page's results to `P/dbdump` first (Carry-over passes, step 1). |
+| `gaps` → `still_blocked` | Those cases need something `--have` didn't name. Get it (the local stack, ops, the member window) and run `gaps` again, or mark them `blocked` with the reason. |
+| The local stack's build finishes with no UI output | The sandbox: a front-end build can exit 0 and write nothing inside it. Run `up` with `dangerouslyDisableSandbox: true`. |
+| The local stack refuses to start (remote Docker, a live provider key, a port in use) | It runs only on local resources. Fix what it names; never point it anywhere else. |
+| A local identity landed with the wrong role or org | Run the profile's local stack `down` (the database and its sessions go with it), then `up` and make the identities again, in order. |
 | The Chrome Manager is in the wrong window or role | Compare `/auth/me` with `identities` in `release.json`. Re-run Phase 0 step 5 for that window instead of asking the operator which window to use. |

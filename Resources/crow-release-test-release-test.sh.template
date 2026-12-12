@@ -17,6 +17,15 @@
 #                       counts from an `ArtifactData list` dump of `results`,
 #                       the open cases with their "Still manual" text, and the
 #                       statuses the operator set
+#   gaps        --dir RUN --from PREV_RUN --tag vX [--have local,ops,member]
+#               [--report]
+#                       carry-over: the previous pass's open, blocked and failed
+#                       cases as RUN/cases/carry-over.json (ids "{prev tag}:{id}",
+#                       test-org/staging checks rerouted to local when --have
+#                       local), RUN/release.json in gaps mode, and each old fail
+#                       with its status in this run (fixed and verified, still
+#                       open, superseded or not checked). --report writes
+#                       nothing: it only prints that summary again
 #
 # Each subcommand prints one JSON object and exits 0 on success, 1 when the
 # cases fail validation (or a release PR has no case), 2 on a usage or
@@ -37,6 +46,9 @@ TAG=""
 PREV=""
 CUSTOMER_LABEL=""
 REFRESH=0
+FROM_DIR=""
+HAVE=""
+REPORT=0
 GH_BIN="${GH_BIN:-gh}"
 
 die() { # die <step> <message>
@@ -45,7 +57,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -75,6 +87,9 @@ parse_args() {
       --prev)           PREV="${2:-}"; shift 2 ;;
       --customer-label) CUSTOMER_LABEL="${2:-}"; shift 2 ;;
       --refresh)        REFRESH=1; shift ;;
+      --report)         REPORT=1; shift ;;
+      --from)           FROM_DIR="${2:-}"; shift 2 ;;
+      --have)           HAVE="${2:-}"; shift 2 ;;
       --help|-h)        usage ;;
       *) die "parse_args" "unknown argument: $1" ;;
     esac
@@ -114,7 +129,7 @@ def HOWS: ["public","browser-public","api","cli","ci","local","browser-auth","hu
 def NEEDS: ["none","auth-read","prod-write","cost","org-wide","external","member","test-org","staging","ops","next-release"];
 def TESTABILITY: ["ui","cli","api","public-page","ops-only","not-manually-testable"];
 def RISKS: ["high","medium","low"];
-def STATUSES: ["pass","fail","blocked","skip"];
+def STATUSES: ["pass","fail","blocked","skip","superseded"];
 def nonempty: type == "string" and length > 0;
 def member($xs): . as $v | $xs | map(. == $v) | any;
 def bad_id: (type != "string") or (test("^[A-Za-z0-9_.~:@+-]{1,200}$") | not) or . == "." or . == "..";
@@ -159,6 +174,10 @@ def case_errors:
     (if (.testability // null) == null or (.testability | member(TESTABILITY)) then empty
      else "testability must be one of \(TESTABILITY | join(", "))" end),
     (if (.risk // null) == null or (.risk | member(RISKS)) then empty else "risk must be one of \(RISKS | join(", "))" end),
+    (if (.carried // null) == null then empty
+     elif (.carried | type) != "object" or ((.carried.from // null) | nonempty | not) then "carried must be {from, status, note}: written by gaps"
+     elif (.carried.status | type) != "string" or ((.carried.status | member(STATUSES + ["open"])) | not) then "carried.status must be one of \(STATUSES + ["open"] | join(", "))"
+     else empty end),
     (.checks | check_errors($c.expected | arr | length));
 
 def case_warnings:
@@ -322,24 +341,32 @@ cmd_build() {
   load_input
   jq -e '(.repo | type) == "string" and (.tag | type) == "string" and (.prev_tag | type) == "string"' \
     "$WORK/release.json" >/dev/null 2>&1 || die "build" "release.json needs repo, tag and prev_tag: run scope first (Phase 1)"
-  release_prs
+  # A carry-over run (gaps) covers the previous pass's leftovers, not a PR
+  # list: it has no prs/list.txt and no coverage check.
+  local gaps=false
+  if jq -e '.mode == "gaps"' "$WORK/release.json" >/dev/null 2>&1; then
+    gaps=true; echo '[]' > "$WORK/list.json"
+  else
+    release_prs
+  fi
   validate_cases || exit 1
 
   # shellcheck disable=SC2016
-  jq -c --slurpfile rel "$WORK/release.json" --slurpfile list "$WORK/list.json" "$COMMON$SECTIONS"'
+  jq -c --argjson gaps "$gaps" --slurpfile rel "$WORK/release.json" --slurpfile list "$WORK/list.json" "$COMMON$SECTIONS"'
     $rel[0] as $r | $list[0] as $release
     | sections($r) as $s
     | ([.cases[] | .prs | arr | .[]] | unique) as $covered
     | ($r.customer | obj) as $cust
     | { meta: { title: (if ($r.title | nonempty) then $r.title else "\($r.product // ($r.repo | split("/") | last)) \($r.tag) test plan" end),
                 repo: $r.repo, tag: $r.tag, prev_tag: $r.prev_tag, published: ($r.published // ""),
+                mode: (if $gaps then "gaps" else "release" end),
                 customer: {name: (if ($cust.name | nonempty) then $cust.name else ($cust["label"] // "") end),
                            blurb: (if ($cust.blurb | type) == "string" then $cust.blurb else "" end)} },
         smoke: .smoke,
         sections: [$s.sections[] | .cases |= map(del(._file))],
         release_prs: ($release | length),
         missing: [$release[] | select(member($covered) | not)],
-        extra_prs: [$covered[] | select(member($release) | not)],
+        extra_prs: (if $gaps then [] else [$covered[] | select(member($release) | not)] end),
         warnings: (.warnings
           + (if ($cust.blurb_html // null) != null then ["release.json customer.blurb_html is not rendered; put plain text in customer.blurb"] else [] end)) }
   ' "$WORK/valid.json" > "$WORK/page.json" 2>&1 || die "build" "could not assemble the page data: $(cat "$WORK/page.json")"
@@ -442,23 +469,26 @@ cmd_tally() {
                  note: ($b.note // ""), at: ($b.at // null),
                  by_operator: (($st | type) == "string" and ($st | member(STATUSES)) and (($b | agent_set) | not)),
                  doc: ($doc != null) } ] as $rows
-    | ([$rows[].status] | reduce .[] as $x ({pass: 0, fail: 0, blocked: 0, skip: 0, open: 0}; .[$x] += 1)) as $counts
+    | ([$rows[].status] | reduce .[] as $x ({pass: 0, fail: 0, blocked: 0, skip: 0, superseded: 0, open: 0}; .[$x] += 1)) as $counts
     | { status: "ok",
         total: ($rows | length),
         counts: $counts,
-        line: ("\($rows | length) cases: " + ([("pass", "fail", "blocked", "skip", "open") as $k | select($counts[$k] > 0) | "\($counts[$k]) \($k)"] | join(", "))),
+        line: ("\($rows | length) cases: " + ([("pass", "fail", "blocked", "skip", "superseded", "open") as $k | select($counts[$k] > 0) | "\($counts[$k]) \($k)"] | join(", "))),
         by_area: [ ($rows | reduce .[].area as $a ([]; . as $acc | if ($a | member($acc)) then . else . + [$a] end)) as $order
                    | $order[] as $a | [$rows[] | select(.area == $a)]
                    | {area: $a, kind: .[0].kind, total: length,
                    pass: (map(select(.status == "pass")) | length), fail: (map(select(.status == "fail")) | length),
                    blocked: (map(select(.status == "blocked")) | length), skip: (map(select(.status == "skip")) | length),
+                   superseded: (map(select(.status == "superseded")) | length),
                    open: (map(select(.status == "open")) | length)} ],
         open: [ $rows[] | select(.status == "open") | {id, area, title, still: (if .doc then still else null end)} ],
         fail: [ $rows[] | select(.status == "fail") | {id, title, still: still} ],
         blocked: [ $rows[] | select(.status == "blocked") | {id, title, still: still} ],
+        superseded: [ $rows[] | select(.status == "superseded") | {id, title, why: still} ],
         operator_set: [ $rows[] | select(.by_operator) | {id, status, at} ],
         unknown_docs: ([$db | keys[] | select(. as $k | $rows | map(.id == $k) | any | not)]),
-        bad: [ $rows[] | select(.bad_status != null) | {id, status: .bad_status, problem: "status must be one of pass, fail, blocked, skip or empty"} ],
+        bad: ([ $rows[] | select(.bad_status != null) | {id, status: .bad_status, problem: "status must be one of pass, fail, blocked, skip, superseded or empty"} ]
+              + [ $rows[] | select(.status == "superseded" and ((.note | tostring | trim) == "")) | {id, status, problem: "superseded needs a reason in its note: the decision that made the case moot, linked"} ]),
         unreadable: [ $docs[0][] | select(.unreadable) | .id ] }
   ' "$WORK/valid.json" 2>&1 || die "tally" "tally filter failed"
 }
@@ -645,6 +675,101 @@ cmd_scope() {
           fetched, fetch_failed, issue_fetch_failed, warnings}' "$WORK/scope.json"
 }
 
+# ---------------------------------------------------------------------------
+# Gaps: a carry-over pass over a previous run's leftovers, on a newer release.
+
+cmd_gaps() {
+  [[ -n "$FROM_DIR" ]] || die "parse_args" "--from is required: the previous pass's run folder"
+  [[ -n "$TAG" ]] || die "parse_args" "--tag is required: the release now under test"
+  [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]] || die "parse_args" "--tag may use only letters, digits and . _ -: $TAG"
+  [[ "$(cd "$FROM_DIR" 2>/dev/null && pwd)" != "$( (mkdir -p "$RUN_DIR" && cd "$RUN_DIR" && pwd) 2>/dev/null)" ]] \
+    || die "parse_args" "--from and --dir must be different runs"
+  [[ -f "$FROM_DIR/release.json" ]] || die "gaps" "no release.json in $FROM_DIR"
+  local data="${DATA_DIR:-$FROM_DIR/dbdump/results}"
+  [[ -e "$data" ]] || die "gaps" "no db dump at $data: dump the previous page's results (ArtifactData list, out_dir $FROM_DIR/dbdump) first"
+  local have_json
+  have_json=$(printf '%s' "$HAVE" | tr ',' '\n' | jq -Rsc 'split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))')
+  # shellcheck disable=SC2016
+  jq -e 'all(.[]; . == "local" or . == "ops" or . == "member")' <<<"$have_json" >/dev/null \
+    || die "parse_args" "--have takes a comma list of local, ops and member"
+
+  # The previous pass: its cases (validated) and its results.
+  local run="$RUN_DIR"
+  RUN_DIR="$FROM_DIR"; load_input
+  validate_cases > "$WORK/verrors.json" || die "gaps" "the previous pass's cases fail validation: run check-cases --dir $FROM_DIR"
+  cp "$WORK/valid.json" "$WORK/prev-valid.json"; cp "$WORK/release.json" "$WORK/prev-release.json"
+  ( load_docs "$data" ) > "$WORK/prev-docs.json" || { cat "$WORK/prev-docs.json"; exit 2; }
+  RUN_DIR="$run"
+  local cur="$RUN_DIR/dbdump/results"
+  if [[ -e "$cur" ]]; then ( load_docs "$cur" ) > "$WORK/cur-docs.json" || { cat "$WORK/cur-docs.json"; exit 2; }
+  else echo '[]' > "$WORK/cur-docs.json"; fi
+  [[ -f "$RUN_DIR/release.json" ]] && cp "$RUN_DIR/release.json" "$WORK/cur-release.json" || echo '{}' > "$WORK/cur-release.json"
+  jq -e 'type == "object"' "$WORK/cur-release.json" >/dev/null 2>&1 || die "gaps" "release.json is not a JSON object: $RUN_DIR/release.json"
+
+  # shellcheck disable=SC2016
+  jq -c --slurpfile pdocs "$WORK/prev-docs.json" --slurpfile cdocs "$WORK/cur-docs.json" \
+    --slurpfile prel "$WORK/prev-release.json" --slurpfile crel "$WORK/cur-release.json" \
+    --arg tag "$TAG" --arg from "$FROM_DIR" --argjson have "$have_json" "$COMMON"'
+    def body: if type == "object" and (.data | type) == "object" then .data else . end;
+    def dbmap($d): reduce ($d[] | select(.id != null)) as $x ({}; .[$x.id] = ($x.raw | body));
+    def tail($n): if length > $n then "…" + .[length - $n:] else . end;
+    def still: (.note // "") | tostring
+      | ([scan("Still (?:manual|open)[^\n]*")] | last) // (if length > 0 then tail(240) else "" end);
+    ($prel[0] | obj) as $p | ($crel[0] | obj) as $c
+    | ($p.tag // "prev") as $ptag
+    | dbmap($pdocs[0]) as $pdb | dbmap($cdocs[0]) as $cdb
+    | ("local" | member($have)) as $local
+    | def avail($n): if $n == "test-org" or $n == "staging" then $local
+                     elif $n == "ops" then ("ops" | member($have))
+                     elif $n == "member" then ("member" | member($have))
+                     elif $n == "env" then false
+                     else true end;
+    # A previous gaps run already prefixed its ids; carry the bare id.
+    def bare: if ($p.mode // "") == "gaps" then sub("^[^:]+:"; "") else . end;
+    [ .cases[] | del(._file) | . as $k
+      | ($pdb[$k.id] // {}) as $doc
+      | (($doc.status // "") | if member(STATUSES) then . else "open" end) as $was
+      | select($was == "open" or $was == "blocked" or $was == "fail")
+      | ($k.checks | arr) as $checks
+      | ($k + {
+          id: ("\($ptag):\($k.id | bare)"),
+          title: (if $was == "fail" then "Re-check \($ptag) fail: \($k.title)" else $k.title end),
+          checks: [ $checks[] | if type == "object" and ((.needs == "test-org" or .needs == "staging") and $local)
+                                then . + {how: "local", note: ((.note // "") + (if (.note // "") == "" then "" else "; " end) + "rerouted to the local stack (gaps)")}
+                                else . end ],
+          notes: ((($k.notes // "") | if . == "" then "" else . + " " end)
+                  + "Carried from \($ptag) (\($was))" + (($doc | still) | if . == "" then "." else ": " + . end)),
+          carried: {from: $ptag, status: $was, note: (($doc.note // "") | tostring | tail(600))} })
+      | . + {_missing: [ .checks[] | select(type == "object") | .needs | select(avail(.) | not) ] | unique} ] as $carry
+    | { status: "ok", from: $from, from_tag: $ptag, tag: $tag,
+        cases: [ $carry[] | del(._missing) ],
+        release: ( ($p | del(.plan_url, .smoke, .published, .release_url, .title, .identities, .access, .env, .mode, .from))
+                   + ($c | del(.tag, .prev_tag, .mode, .from))
+                   + {tag: $tag, prev_tag: $ptag, mode: "gaps", from: $from,
+                      title: ($c.title // "\($p.product // ($p.repo // "" | split("/") | last)) \($ptag) carry-over on \($tag)"),
+                      smoke: ($c.smoke // [])} ),
+        summary: {
+          carried: ($carry | length),
+          open: [ $carry[] | select(.carried.status == "open") | .id ],
+          blocked: [ $carry[] | select(.carried.status == "blocked") | .id ],
+          rerouted_local: ([ $carry[] | .checks[] | select(type == "object" and .how == "local" and (.note // "" | contains("rerouted to the local stack"))) ] | length),
+          still_blocked: [ $carry[] | select((._missing | length) > 0) | {id, needs: ._missing} ],
+          fails: [ $carry[] | select(.carried.status == "fail")
+                   | (($cdb[.id] // {}).status // "") as $now
+                   | {id, title, result: (if $now == "pass" then "fixed and verified"
+                                          elif $now == "fail" then "still open"
+                                          elif $now == "superseded" then "superseded"
+                                          else "not checked" end)} ] } }
+  ' "$WORK/prev-valid.json" > "$WORK/gaps.json" 2>&1 || die "gaps" "could not assemble the carry-over: $(cat "$WORK/gaps.json")"
+
+  if [[ $REPORT -eq 0 ]]; then
+    jq '.cases' "$WORK/gaps.json" | write_atomic "$RUN_DIR/cases/carry-over.json" || die "gaps" "could not write cases/carry-over.json"
+    jq '.release' "$WORK/gaps.json" | write_atomic "$RUN_DIR/release.json" || die "gaps" "could not write release.json"
+  fi
+  jq -c --arg out "$RUN_DIR/cases/carry-over.json" --argjson written "$([[ $REPORT -eq 0 ]] && echo true || echo false)" \
+    '{status, from, from_tag, tag, out: $out, written: $written} + .summary' "$WORK/gaps.json"
+}
+
 sub="${1:-}"
 [[ $# -gt 0 ]] && shift
 case "$sub" in
@@ -652,6 +777,7 @@ case "$sub" in
   check-cases) parse_args "$@"; cmd_check_cases ;;
   build)       parse_args "$@"; cmd_build ;;
   tally)       parse_args "$@"; cmd_tally ;;
+  gaps)        parse_args "$@"; cmd_gaps ;;
   --help|-h|"") usage ;;
-  *) die "parse_args" "unknown subcommand: $sub (expected scope, check-cases, build or tally)" ;;
+  *) die "parse_args" "unknown subcommand: $sub (expected scope, check-cases, build, tally or gaps)" ;;
 esac

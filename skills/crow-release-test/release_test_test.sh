@@ -2,7 +2,9 @@
 # Unit tests for release-test.sh (CROW-1724): case validation and checks
 # routing, the page build (coverage, sections, the customer split, escaping,
 # the data round-trip), the tally of a results dump (operator-set statuses,
-# bad docs, every dump shape), and scope against a real git repo with a fake gh.
+# bad docs, every dump shape, superseded), the gaps carry-over (CROW-1747),
+# scope against a real git repo with a fake gh, and the Corveil profile's
+# helpers, local_stack.sh's guards included (fake docker and curl).
 #
 # Nothing touches claude.ai or GitHub. When node is on PATH the built page's
 # data block is parsed back and its inline script syntax-checked.
@@ -242,7 +244,7 @@ printf 'not json' > "$DUMP/broken.json"
 
 out=$(rt tally --dir "$RUN"); rc=$?
 check "tally exits 0" "0" "$rc"
-check "counts by status" '{"pass":2,"fail":1,"blocked":1,"skip":0,"open":2}' "$(jq -c '.counts' <<<"$out")"
+check "counts by status" '{"pass":2,"fail":1,"blocked":1,"skip":0,"superseded":0,"open":2}' "$(jq -c '.counts' <<<"$out")"
 check "the one-line tally" "6 cases: 2 pass, 1 fail, 1 blocked, 2 open" "$(jq -r '.line' <<<"$out")"
 check "operator-set statuses: a user id, and an older page's plain date" '["smoke-version","staff-sessions"]' "$(jq -c '[.operator_set[].id]' <<<"$out")"
 check "open cases carry their Still manual text" "Still manual: open the CSV in Excel." "$(jq -r '.open[] | select(.id == "globex-invoice") | .still' <<<"$out")"
@@ -265,6 +267,79 @@ check "a missing dump exits 2" "2" "$rc"
 d=$(mutate a-gateway.json '.[0].checks[0].how = "nope"')
 out=$(rt tally --dir "$d"); rc=$?
 check "invalid cases stop the tally" "2" "$rc"
+
+echo "== superseded =="
+# A later decision can make a case moot: superseded, with the reason in the note.
+d=$(mutate a-gateway.json '.')
+echo '{"id":"docs-page","status":"superseded","note":"Moot: self-serve trials were turned on (#5961).","at":"2026-12-12 (auto)","status_by":"agent"}' > "$d/dbdump/results/docs-page.json"
+out=$(rt tally --dir "$d"); rc=$?
+check "superseded counts in the tally" "0 6 cases: 2 pass, 1 fail, 1 blocked, 1 superseded, 1 open" "$rc $(jq -r '.line' <<<"$out")"
+check "superseded lists its reason" "docs-page Moot: self-serve trials were turned on (#5961)." "$(jq -r '.superseded[0] | "\(.id) \(.why)"' <<<"$out")"
+check "a superseded doc with a reason is not bad" '[]' "$(jq -c '[.bad[] | select(.id == "docs-page")]' <<<"$out")"
+check "by area counts superseded" '1' "$(jq -c '.by_area[] | select(.area == "Docs") | .superseded' <<<"$out")"
+echo '{"id":"docs-page","status":"superseded","note":" ","status_by":"agent"}' > "$d/dbdump/results/docs-page.json"
+out=$(rt tally --dir "$d")
+contains "superseded without a reason is reported" "$(jq -r '.bad[] | select(.id == "docs-page") | .problem' <<<"$out")" "superseded needs a reason"
+rt build --dir "$RUN" --out "$TMP/sup.html" >/dev/null
+contains "the page offers a Superseded button" "$(cat "$TMP/sup.html")" "'superseded'"
+d=$(mutate a-gateway.json '.[0].carried = {"from": "v2.3.0", "status": "done"}')
+out=$(rt check-cases --dir "$d"); rc=$?
+check "carried.status outside the vocabulary fails check-cases" "1" "$rc"
+contains "names the carried vocabulary" "$(jq -r '.errors | join(" | ")' <<<"$out")" "carried.status must be one of pass, fail, blocked, skip, superseded, open"
+d=$(mutate a-gateway.json '.[0].carried = {"from": "v2.3.0", "status": "superseded", "note": "x"}')
+out=$(rt check-cases --dir "$d"); rc=$?
+check "a well-formed carried passes check-cases" "0" "$rc"
+d=$(mutate a-gateway.json '.[0].carried = "v2.3.0"')
+out=$(rt check-cases --dir "$d"); rc=$?
+check "carried must be an object" "1" "$rc"
+
+echo "== gaps =="
+# The previous pass ($P, v2.4.0): retry-after passed, staff-sessions failed,
+# globex-invoice and docs-page open, globex-sso blocked on a test org and ops.
+P=$(mutate b-customer.json '.cases[1].checks = [{"expect": 0, "how": "env", "needs": "test-org"}, {"expect": 1, "how": "human", "needs": "ops"}]')
+G="$TMP/gaps-run"
+out=$(rt gaps --dir "$G" --from "$P" --tag v2.5.0 --have local); rc=$?
+check "gaps exits 0" "0" "$rc"
+check "carries open, blocked and failed cases, not passes" '4' "$(jq -c '.carried' <<<"$out")"
+check "open, prefixed with the previous tag" '["v2.4.0:globex-invoice","v2.4.0:docs-page"]' "$(jq -c '.open' <<<"$out")"
+check "blocked" '["v2.4.0:globex-sso"]' "$(jq -c '.blocked' <<<"$out")"
+check "the old fail, not checked yet" '[{"id":"v2.4.0:staff-sessions","result":"not checked"}]' "$(jq -c '[.fails[] | {id, result}]' <<<"$out")"
+check "test-org rerouted to the local stack" '1' "$(jq -c '.rerouted_local' <<<"$out")"
+check "still blocked on what --have lacks" '[{"id":"v2.4.0:staff-sessions","needs":["member"]},{"id":"v2.4.0:globex-sso","needs":["ops"]}]' "$(jq -c '.still_blocked' <<<"$out")"
+check "the rerouted check is how local" 'local' "$(jq -r '.[] | select(.id == "v2.4.0:globex-sso") | .checks[0].how' "$G/cases/carry-over.json")"
+check "a fail is titled as a re-check" 'Re-check v2.4.0 fail: Staff sessions' "$(jq -r '.[] | select(.id == "v2.4.0:staff-sessions") | .title' "$G/cases/carry-over.json")"
+contains "the previous note rides along" "$(jq -r '.[] | select(.id == "v2.4.0:globex-invoice") | .notes' "$G/cases/carry-over.json")" "Carried from v2.4.0 (open): Still manual: open the CSV in Excel."
+check "release.json in gaps mode" '{"mode":"gaps","prev_tag":"v2.4.0","smoke":[],"tag":"v2.5.0"}' "$(jq -cS '{mode, tag, prev_tag, smoke}' "$G/release.json")"
+check "keeps the sections, drops the old plan" 'true false' "$(jq -c '(.section_order | length > 0), has("plan_url")' "$G/release.json" | tr '\n' ' ' | sed 's/ $//')"
+out=$(rt check-cases --dir "$G"); rc=$?
+check "the carry-over passes check-cases" "0" "$rc"
+out=$(rt build --dir "$G" --out "$TMP/gaps.html"); rc=$?
+check "a gaps run builds with no prs/list.txt" "0 []" "$rc $(jq -c '.missing' <<<"$out")"
+contains "the page knows it is a carry-over" "$(cat "$TMP/gaps.html")" '"mode":"gaps"'
+mkdir -p "$G/dbdump/results"
+echo '{"id":"v2.4.0:staff-sessions","status":"pass","note":"Runs (2026-12-12, API/CLI): fixed.","status_by":"agent"}' > "$G/dbdump/results/v2.4.0:staff-sessions.json"
+echo '{"id":"v2.4.0:globex-sso","status":"pass","note":"Local v2.5.0 (DEV_AUTH; not prod): ok.","status_by":"agent"}' > "$G/dbdump/results/v2.4.0:globex-sso.json"
+cp "$G/cases/carry-over.json" "$TMP/carry-before.json"
+out=$(rt gaps --dir "$G" --from "$P" --tag v2.5.0 --report); rc=$?
+check "--report reads this run's results: the fail is fixed and verified" "0 fixed and verified false" "$rc $(jq -r '.fails[0].result' <<<"$out") $(jq -r '.written' <<<"$out")"
+check "--report leaves the carried cases alone" "" "$(diff "$TMP/carry-before.json" "$G/cases/carry-over.json")"
+out=$(rt gaps --dir "$G" --from "$P" --tag v2.5.0 --have local,ops,member); rc=$?
+check "a rerun writes again" "0 true" "$rc $(jq -r '.written' <<<"$out")"
+check "nothing still blocked with local, ops and member" '[]' "$(jq -c '.still_blocked' <<<"$out")"
+out=$(rt tally --dir "$G"); rc=$?
+check "the gaps run tallies" "0 4 cases: 2 pass, 2 open" "$rc $(jq -r '.line' <<<"$out")"
+# A carry-over of a carry-over carries the bare ids, not v2.5.0:v2.4.0:…
+G2="$TMP/gaps-run-2"
+out=$(rt gaps --dir "$G2" --from "$G" --tag v2.6.0); rc=$?
+check "a second carry-over re-prefixes the bare id" '0 ["v2.5.0:globex-invoice","v2.5.0:docs-page"]' "$rc $(jq -c '.open' <<<"$out")"
+out=$(rt gaps --dir "$TMP/g3" --from "$P" --tag v2.5.0 --have staging); rc=$?
+check "--have outside local, ops, member exits 2" "2" "$rc"
+out=$(rt gaps --dir "$TMP/g3" --tag v2.5.0); rc=$?
+check "gaps without --from exits 2" "2" "$rc"
+out=$(rt gaps --dir "$P" --from "$P" --tag v2.5.0); rc=$?
+check "gaps into its own --from exits 2" "2" "$rc"
+out=$(rt gaps --dir "$TMP/g3" --from "$P" --tag v2.5.0 --data "$TMP/no-dump"); rc=$?
+check "gaps without the previous dump exits 2" "2" "$rc"
 
 echo "== scope =="
 if command -v git >/dev/null 2>&1; then
@@ -549,6 +624,108 @@ PYCHECK
 else
   echo "  skip: python3 not on PATH (Corveil profile helpers)"
 fi
+
+echo "== local stack (Corveil profile) =="
+LS="$SCRIPT_DIR/profiles/corveil-corveil/local_stack.sh"
+LSD="$TMP/ls-run"
+FB="$TMP/fakebin"
+mkdir -p "$FB"
+# A fake docker that answers only `context inspect` and `version`, and a fake curl that
+# prints the config it got on stdin and logs its argv.
+cat > "$FB/docker" <<'SH'
+#!/usr/bin/env bash
+echo "docker $*" >> "$FAKE_LOG"
+[[ "$1 $2" == "context inspect" ]] && { echo "${FAKE_DOCKER_EP:-unix:///var/run/docker.sock}"; exit 0; }
+[[ "$1" == "version" ]] && { echo arm64; exit 0; }
+exit 1
+SH
+cat > "$FB/curl" <<'SH'
+#!/usr/bin/env bash
+echo "curl $*" >> "$FAKE_LOG"
+cat
+SH
+chmod +x "$FB/docker" "$FB/curl"
+export FAKE_LOG="$TMP/fake.log"
+: > "$FAKE_LOG"
+out=$(bash "$LS" identity --dir "$LSD" bogus); rc=$?
+check "an unknown identity exits 2" "2" "$rc"
+out=$(bash "$LS" status --dir "$LSD"); rc=$?
+check "no stack yet exits 1" "1" "$rc"
+mkdir -p "$LSD/local"
+echo '{"url":"https://corveil.io","container":"crow-rt-pg-x"}' > "$LSD/local/stack.json"
+out=$(bash "$LS" status --dir "$LSD"); rc=$?
+check "a stack.json pointing anywhere but localhost is refused" "1" "$rc"
+contains "says why" "$(jq -r '.message' <<<"$out")" "not http://localhost:PORT"
+echo '{"url":"http://localhost:18001","container":"corveil-test-pg"}' > "$LSD/local/stack.json"
+out=$(bash "$LS" status --dir "$LSD"); rc=$?
+check "a container that isn't crow-rt-pg-* is refused" "1" "$rc"
+# Another run folder's stack (same slug, different path) is never this one's.
+echo '{"url":"http://localhost:18001","container":"crow-rt-pg-x-0123456789"}' > "$LSD/local/stack.json"
+out=$(bash "$LS" status --dir "$LSD"); rc=$?
+check "a stack.json naming another run folder's containers is refused" "1" "$rc"
+contains "says why" "$(jq -r '.message' <<<"$out")" "another run folder"
+RUNID=$(printf '%s' "$(cd "$LSD/local" && pwd)" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-10)
+echo "{\"url\":\"http://localhost:18001\",\"container\":\"crow-rt-pg-x-$RUNID\"}" > "$LSD/local/stack.json"
+mkdir -p "$LSD/local/jars"
+printf '# Netscape HTTP Cookie File\n#HttpOnly_localhost\tFALSE\t/\tFALSE\t0\tcorveil_session\tTESTSESSIONVALUE\n' > "$LSD/local/jars/owner.txt"
+out=$(PATH="$FB:$PATH" bash "$LS" curl --dir "$LSD" owner /api/keys -- -X GET); rc=$?
+check "curl sends the session from an #HttpOnly_ jar line on stdin" '0 header = "Cookie: corveil_session=TESTSESSIONVALUE"' "$rc $out"
+lacks "the session never reaches curl's argv" "$(cat "$FAKE_LOG")" "TESTSESSIONVALUE"
+contains "the request goes to the local stack" "$(cat "$FAKE_LOG")" "-X GET http://localhost:18001/api/keys"
+out=$(PATH="$FB:$PATH" bash "$LS" curl --dir "$LSD" member /api/keys); rc=$?
+check "curl as an identity with no session exits 1" "1" "$rc"
+out=$(bash "$LS" flag --dir "$LSD" owner "bad flag" on); rc=$?
+check "a malformed flag name exits 2" "2" "$rc"
+# up refuses a remote Docker before it builds anything.
+if command -v git >/dev/null 2>&1; then
+  LR="$TMP/ls-repo"
+  git init -q "$LR" && echo x > "$LR/f" && git -C "$LR" add f && git -C "$LR" commit -q -m init && git -C "$LR" tag v9.9.9
+  rm -f "$LSD/local/stack.json"
+  out=$(PATH="$FB:$PATH" DOCKER_HOST=tcp://10.0.0.5:2375 bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR"); rc=$?
+  check "up refuses a remote DOCKER_HOST" "1" "$rc"
+  out=$(PATH="$FB:$PATH" FAKE_DOCKER_EP=ssh://ops@example.com bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR"); rc=$?
+  check "up refuses a remote Docker context" "1 the current Docker context is not local (ssh://ops@example.com); switch to a local context" "$rc $(jq -r '.message' <<<"$out")"
+  printf 'CORVEIL_WORKOS_API_KEY=sk_live_TESTTESTTEST\nCORVEIL_WORKOS_CLIENT_ID=client_TEST\n' > "$LSD/local/workos.env"
+  chmod 600 "$LSD/local/workos.env"
+  out=$(PATH="$FB:$PATH" bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port 18997); rc=$?
+  check "up refuses a live WorkOS key" "1" "$rc"
+  lacks "and never prints it" "$out" "sk_live_TESTTESTTEST"
+  check "the generated secrets file is private" "600" "$(stat -c '%a' "$LSD/local/secrets.env" 2>/dev/null || stat -f '%Lp' "$LSD/local/secrets.env")"
+  lacks "the secrets never reach the output" "$out" "$(cut -d= -f2 "$LSD/local/secrets.env" | head -1)"
+  # A live key however it is written: quoted, single-quoted, escaped, upper case.
+  for v in '"sk_live_TESTTESTTEST"' "'sk_live_TESTTESTTEST'" 's\k_live_TESTTESTTEST' 'SK_LIVE_TESTTESTTEST'; do
+    printf 'CORVEIL_WORKOS_API_KEY=%s\nCORVEIL_WORKOS_CLIENT_ID=client_TEST\n' "$v" > "$LSD/local/workos.env"
+    chmod 600 "$LSD/local/workos.env"
+    out=$(PATH="$FB:$PATH" bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port 18997); rc=$?
+    check "up refuses a live key written as $v" "1 workos" "$rc $(jq -r '.step' <<<"$out")"
+    lacks "and never prints it ($v)" "$out" "TESTTESTTEST"
+  done
+  # Anything but a plain staging key is refused, quoted or not.
+  for v in 'sk_test_TEST$(id)' '"sk_test_TEST" extra' 'pk_test_TEST'; do
+    printf 'CORVEIL_WORKOS_API_KEY=%s\nCORVEIL_WORKOS_CLIENT_ID=client_TEST\n' "$v" > "$LSD/local/workos.env"
+    out=$(PATH="$FB:$PATH" bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port 18997); rc=$?
+    check "up refuses a WorkOS key that isn't a plain sk_test_ key ($v)" "1 workos" "$rc $(jq -r '.step' <<<"$out")"
+  done
+  printf 'CORVEIL_WORKOS_API_KEY=sk_test_A\nCORVEIL_WORKOS_API_KEY=sk_test_B\nCORVEIL_WORKOS_CLIENT_ID=client_TEST\n' > "$LSD/local/workos.env"
+  out=$(PATH="$FB:$PATH" bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port 18997); rc=$?
+  check "up refuses a repeated WorkOS key line" "1 workos" "$rc $(jq -r '.step' <<<"$out")"
+  out=$(bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --pg-port 5432); rc=$?
+  check "the database publishes no port: --pg-port is not a flag" "2" "$rc"
+  out=$(bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port nope); rc=$?
+  check "a malformed --port exits 2" "2" "$rc"
+  printf 'CORVEIL_WORKOS_API_KEY=sk_test_TESTTESTTEST\nCORVEIL_WORKOS_CLIENT_ID=client_TEST\n' > "$LSD/local/workos.env"
+  chmod 644 "$LSD/local/workos.env"
+  out=$(PATH="$FB:$PATH" bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port 18997); rc=$?
+  check "up refuses a WorkOS file others can read" "1" "$rc"
+  printf 'CORVEIL_WORKOS_API_KEY=sk_test_TESTTESTTEST\nDATABASE_URL=postgres://prod\n' > "$LSD/local/workos.env"
+  chmod 600 "$LSD/local/workos.env"
+  out=$(PATH="$FB:$PATH" bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port 18997); rc=$?
+  check "the WorkOS file may hold only the two WorkOS lines" "1" "$rc"
+  out=$(PATH="$FB:$PATH" bash "$LS" up --dir "$LSD" --tag nope --clone "$LR"); rc=$?
+  check "up with a tag the clone lacks exits 1" "1" "$rc"
+fi
+out=$(bash "$LS" down --dir "$TMP/ls-none"); rc=$?
+check "down with no stack is a no-op" '0 no local stack' "$rc $(jq -r '.note' <<<"$out")"
 
 echo "== usage =="
 out=$(rt bogus --dir "$RUN"); rc=$?

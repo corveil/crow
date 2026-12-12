@@ -21,7 +21,7 @@
    COLOUR cobalt title strip, white ground, black ink, pale cobalt zones; green pass, red fail, amber blocked
    TYPE Space Grotesk 600 for headings and figures + Inter for text
    LAYOUT strip with title and tally, progress board under it; cases in one column, two inner columns on wide screens */
-:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0d12,#e8ebf5);--mute:light-dark(#4a5162,#a3abc2);--zone:light-dark(#eef2ff,#131a33);--line:light-dark(#d5dbef,#262f52);--co:#1240e0;--co-ink:light-dark(#1240e0,#8aa4ff);--pass:light-dark(#0f7a3d,#4cc985);--fail:light-dark(#c41d2b,#ff6b74);--block:light-dark(#a35c00,#f0a83a);--skip:light-dark(#6b7280,#9aa1b1);--pv:light-dark(#5b2bb5,#b69bff);--pvzone:light-dark(#f4efff,#1b1430)}
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0d12,#e8ebf5);--mute:light-dark(#4a5162,#a3abc2);--zone:light-dark(#eef2ff,#131a33);--line:light-dark(#d5dbef,#262f52);--co:#1240e0;--co-ink:light-dark(#1240e0,#8aa4ff);--pass:light-dark(#0f7a3d,#4cc985);--fail:light-dark(#c41d2b,#ff6b74);--block:light-dark(#a35c00,#f0a83a);--skip:light-dark(#6b7280,#9aa1b1);--sup:light-dark(#3f5a73,#8fb0cc);--pv:light-dark(#5b2bb5,#b69bff);--pvzone:light-dark(#f4efff,#1b1430)}
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
@@ -76,6 +76,7 @@ section.area>h2{font-size:clamp(24px,2.6vw,30px);line-height:1.1;margin:0 0 4px}
 .case[data-s=fail]{border-left-color:var(--fail)}
 .case[data-s=blocked]{border-left-color:var(--block)}
 .case[data-s=skip]{border-left-color:var(--skip)}
+.case[data-s=superseded]{border-left-color:var(--sup)}
 .case.pvcase{border-top-color:color-mix(in srgb,var(--pv) 35%,var(--line))}
 .ch{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline;margin-bottom:6px}
 .ch h3{font-size:19px;line-height:1.25;margin:0;flex:1 1 320px}
@@ -97,6 +98,7 @@ section.area>h2{font-size:clamp(24px,2.6vw,30px);line-height:1.1;margin:0 0 4px}
 .res .seg button[data-v=fail][aria-pressed=true]{background:var(--fail)}
 .res .seg button[data-v=blocked][aria-pressed=true]{background:var(--block)}
 .res .seg button[data-v=skip][aria-pressed=true]{background:var(--skip)}
+.res .seg button[data-v=superseded][aria-pressed=true]{background:var(--sup)}
 .res textarea{flex:1 1 260px;font:16px/1.4 Inter,sans-serif;min-height:44px;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);resize:vertical}
 .route{display:inline-block;font:500 12px/1.4 Inter,sans-serif;border:1px solid var(--line);border-radius:4px;padding:0 6px;margin-left:4px;color:var(--mute);white-space:nowrap;vertical-align:1px}
 .route.hum{border-color:var(--pv);color:var(--pv)}
@@ -156,7 +158,7 @@ const md = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/(https:
 const gh = n => 'https://github.com/' + D.meta.repo + '/pull/' + n;
 const ghi = n => 'https://github.com/' + D.meta.repo + '/issues/' + n;
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-const STATUSES = ['pass', 'fail', 'blocked', 'skip'];
+const STATUSES = ['pass', 'fail', 'blocked', 'skip', 'superseded'];
 document.getElementById('h1').textContent = D.meta.title;
 
 // Results live in the artifact db: collection `results`, doc id = case id,
@@ -210,7 +212,9 @@ function caseHtml(c) {
 
 const counts = D.sections.reduce((a, s) => a + s.cases.length, 0);
 const pvCount = D.sections.filter(s => s.kind === 'customer').reduce((a, s) => a + s.cases.length, 0);
-document.getElementById('sub').textContent = 'Covers all ' + D.release_prs + ' PRs in ' + D.meta.tag + (D.meta.published ? ' (published ' + D.meta.published + ')' : '') + ', since ' + D.meta.prev_tag + ', in ' + counts + ' cases plus a ' + D.smoke.length + '-step smoke test. Run the smoke test first, then the areas in order.' + (pvCount ? ' The ' + pvCount + ' ' + D.meta.customer.name + ' cases are set aside at the end.' : '');
+document.getElementById('sub').textContent = D.meta.mode === 'gaps'
+  ? 'Carries over the ' + counts + ' cases ' + D.meta.prev_tag + ' left open, blocked or failed, re-run against ' + D.meta.tag + '. A Pass on a re-checked fail means it is fixed and verified in ' + D.meta.tag + '; a Fail means it is still open.'
+  : 'Covers all ' + D.release_prs + ' PRs in ' + D.meta.tag + (D.meta.published ? ' (published ' + D.meta.published + ')' : '') + ', since ' + D.meta.prev_tag + ', in ' + counts + ' cases plus a ' + D.smoke.length + '-step smoke test. Run the smoke test first, then the areas in order.' + (pvCount ? ' The ' + pvCount + ' ' + D.meta.customer.name + ' cases are set aside at the end.' : '');
 
 let h = D.smoke.length ? '<section class="area" id="smoke"><h2>Smoke test</h2><p class="lede">A few minutes on production right after the deploy. If any of these fails, stop and look before running the rest.</p><div class="smoke">' + all.filter(c => c._kind === 'smoke').map(caseHtml).join('') + '</div></section>' : '';
 let pvOpened = false;
@@ -225,9 +229,9 @@ D.sections.forEach(s => {
 h += '<p class="empty hide" id="none">No cases match.</p>';
 document.getElementById('main').innerHTML = h;
 document.getElementById('jump').innerHTML = (D.smoke.length ? '<a href="#smoke">Smoke</a>' : '') + D.sections.map(s => '<a href="#a-' + slug(s.area) + '"' + (s.kind === 'customer' ? ' style="color:var(--pv)"' : '') + '>' + esc(s.area) + '</a>').join('');
-document.getElementById('foot').innerHTML = 'Release notes: <a href="https://github.com/' + esc(D.meta.repo) + '/releases/tag/' + esc(D.meta.tag) + '">' + esc(D.meta.tag) + '</a> · <a href="https://github.com/' + esc(D.meta.repo) + '/compare/' + esc(D.meta.prev_tag) + '...' + esc(D.meta.tag) + '">full diff</a>. Steps were drafted from the PR descriptions and the code at the ' + esc(D.meta.tag) + ' tag; labels marked unconfirmed weren&rsquo;t found in the code. The chips after an expected result say how it can be checked and what that needs. Notes starting &ldquo;Auto-checked&rdquo;, &ldquo;Runs&rdquo; or &ldquo;UI&rdquo; were written by agents; a case is marked Pass only when every expected result was checked.' + (D.missing.length ? ' Not covered: PRs ' + D.missing.join(', ') + '.' : '');
+document.getElementById('foot').innerHTML = 'Release notes: <a href="https://github.com/' + esc(D.meta.repo) + '/releases/tag/' + esc(D.meta.tag) + '">' + esc(D.meta.tag) + '</a> · <a href="https://github.com/' + esc(D.meta.repo) + '/compare/' + esc(D.meta.prev_tag) + '...' + esc(D.meta.tag) + '">full diff</a>. Steps were drafted from the PR descriptions and the code at the ' + esc(D.meta.tag) + ' tag; labels marked unconfirmed weren&rsquo;t found in the code. The chips after an expected result say how it can be checked and what that needs. Notes starting &ldquo;Auto-checked&rdquo;, &ldquo;Runs&rdquo; or &ldquo;UI&rdquo; were written by agents; a case is marked Pass only when every expected result was checked, and Superseded when a later decision made it moot (its note links the decision).' + (D.missing.length ? ' Not covered: PRs ' + D.missing.join(', ') + '.' : '');
 
-const COL = {pass: 'var(--pass)', fail: 'var(--fail)', blocked: 'var(--block)', skip: 'var(--skip)'};
+const COL = {pass: 'var(--pass)', fail: 'var(--fail)', blocked: 'var(--block)', skip: 'var(--skip)', superseded: 'var(--sup)'};
 function bars(cs) {
   const t = cs.length || 1;
   return STATUSES.map(v => { const k = cs.filter(c => statusOf(c.id) === v).length; return k ? '<i style="width:' + (100 * k / t) + '%;background:' + COL[v] + '"></i>' : ''; }).join('');
@@ -246,7 +250,7 @@ function paint() {
   const st = v => all.filter(c => statusOf(c.id) === v).length;
   const done = STATUSES.reduce((a, v) => a + st(v), 0);
   document.getElementById('tally').innerHTML = [['Passed', st('pass')], ['Failed', st('fail')], ['Blocked', st('blocked')], ['Left', all.length - done]].map(([l, v]) => '<div><span class="fig-n">' + v + '</span><span>' + l + '</span></div>').join('');
-  document.getElementById('overall').innerHTML = bars(all).replace(/var\(--pass\)/g, '#7ee2a8').replace(/var\(--fail\)/g, '#ff8a92').replace(/var\(--block\)/g, '#ffc766').replace(/var\(--skip\)/g, '#c3c8d4');
+  document.getElementById('overall').innerHTML = bars(all).replace(/var\(--pass\)/g, '#7ee2a8').replace(/var\(--fail\)/g, '#ff8a92').replace(/var\(--block\)/g, '#ffc766').replace(/var\(--skip\)/g, '#c3c8d4').replace(/var\(--sup\)/g, '#b4c8da');
   const groups = (D.smoke.length ? [['Smoke test', 'smoke', all.filter(c => c._kind === 'smoke'), false]] : []).concat(D.sections.map(s => [s.area, 'a-' + slug(s.area), all.filter(c => c._area === s.area && c._kind === s.kind), s.kind === 'customer']));
   document.getElementById('rows').innerHTML = groups.map(([name, id, cs, pv]) => {
     const d = cs.filter(c => statusOf(c.id)).length;

@@ -2,7 +2,7 @@
 
 The product knowledge `/crow-release-test` needs for `corveil/corveil`: hosts, auth, read endpoints, safe test-object recipes, waits, and what must never change on the real org. Learned in the v0.5.25 pass and read at that tag. Routes change between releases, so for anything new check the tag's own OpenAPI output (`corveil openapi`, which prints YAML) and the handlers, at the tag.
 
-Helpers live beside this file in `profiles/corveil-corveil/` (below, `P` = `.claude/skills/crow-release-test/profiles/corveil-corveil`):
+Helpers live beside this file in `profiles/corveil-corveil/` (below, `P` = `.claude/skills/crow-release-test/profiles/corveil-corveil`, and `D` is the run folder):
 
 | File | What |
 |---|---|
@@ -10,12 +10,13 @@ Helpers live beside this file in `profiles/corveil-corveil/` (below, `P` = `.cla
 | `testobjs.py` | Test key, key-scoped guardrails, and a `TEST` custom role with the standing test member moved onto it. Ids are written to a state file at once, there's the 75 s wait, cleanup runs in `finally` (members back first, then roles archived), and `left()` lists again. |
 | `mcp_client.py` | A minimal MCP JSON-RPC client for `/mcp` and per-connector endpoints, with header variants. |
 | `workers.py` | Claims a worker run before the fleet does, then drives it with the run token. |
+| `local_stack.sh` | A throwaway local Corveil built from the tag and run in containers whose only published port is the API on `127.0.0.1`, for `test-org` and `staging` cases: `up`, `identity owner/member/org/empty`, `use`, `curl`, `flag`, `sql`, `workers stop/start`, `status`, `down`. Secrets are generated, kept in a 600 file and never printed; it refuses a remote Docker. See **Local stack**. |
 
 ## Domains
 
 - **App, API, model gateway and MCP:** `https://corveil.io`. The UI lives under `/ui/dashboard/...`.
 - **Marketing site and docs:** `https://corveil.com` (`/docs/...`). Case writers put docs on corveil.io last time; check every URL.
-- **Staging:** `staging.dev.corveil.io`. It didn't resolve on 2026-12-10; probe it in preflight before routing anything to `staging`.
+- **Staging:** retired (Dec 2026). There is no staging host to probe: `staging` cases run on the local stack (**Local stack**).
 
 ## Release facts
 
@@ -61,7 +62,7 @@ Helpers live beside this file in `profiles/corveil-corveil/` (below, `P` = `.cla
 
 Only after the operator's tier-4 OK. Use `testobjs.py`: every id goes to `D/state/`, cleanup deletes in `finally`, and `left()` lists again.
 
-- **Test key:** `POST /api/keys {name: 'TEST … (delete me)', kind: 'gateway', team_id, max_budget: 1, expires_at: +1 day}`. Remove with `PATCH {is_active: false}`, then `DELETE`. The secret comes back once: keep it in memory and register it with `add_secret`.
+- **Test key:** `POST /api/keys {name: 'TEST … (delete me)', kind: 'gateway', team_id, max_budget: 1, expires_at: +1 day}`. `team_id` is required. A `gateway` key gets 401 on `/mcp`: for MCP cases make `kind: 'full'`. Remove with `PATCH {is_active: false}`, then `DELETE`. The secret comes back once: keep it in memory and register it with `add_secret`.
 - **Cleanup that fails keeps its ids:** `testobjs.cleanup()` drops an id from the state file only once its DELETE succeeds (or 404s), prints what is left with ids, and returns it; `python3 testobjs.py cleanup <state.json>` retries exactly that and exits 1 while anything is left.
 - **Key-scoped guardrail:** `POST /api/guardrails` with `config.scope_type: 'api_key', scope_id: <test key id>`, so only the test key's traffic is affected.
   - Types: `keyword_blocklist`, `regex_filter`, `pii_filter`, `spend_limit`, `mcp_header_match`, `tool_policy`. `apply_to_mcp: true` opts a content rule into connector calls.
@@ -76,7 +77,7 @@ Only after the operator's tier-4 OK. Use `testobjs.py`: every id goes to `D/stat
 - **Throwaway action** for worker and webhook tests: `channel_type none`, prompt "Reply OK", named `TEST … (delete me)`. Read and record its run, *then* delete it: deleting an action deletes its runs.
 - **Sensor backfills** with invalid bodies are refusal-only (`auth-read`); valid ones write, and were classifier-blocked until the tier-4 OK. A backfill POST takes about 117 s: call it with `timeout=180`.
 - Test emails go only to the operator.
-- **Never** do a prod sign-up (`POST /auth/signup/start`), and never post to Slack.
+- **Never** do a prod sign-up (`POST /auth/signup/start`), and never post to Slack. Sign-up cases run on the local stack with the WorkOS staging environment (**Local stack**).
 
 ## Spend and org-wide (tier 5, an OK per item)
 
@@ -96,9 +97,33 @@ Only after the operator's tier-4 OK. Use `testobjs.py`: every id goes to `D/stat
 - **Staff:** `/ui/staff` needs a separate Google sign-in. Put it in the Phase 0 sign-in block if any case needs the Staff Control Room.
 - **Ops:** `aws sts get-caller-identity` for the corveil-prod read-only profile. If the SSO token has expired, start the device sign-in outside the sandbox during Phase 0. The repo's read-only `run-query.sh` (db-ops) is a tier-3 read once the ops line of `D/approvals.md` covers it.
 
+## Local stack
+
+`P/local_stack.sh` builds the tag and runs it on this machine, so cases that need a second org, a member, an empty org or a risky org setting never touch the real org. It reads the clone only through `git archive` of the tag. On 2026-12-12 the v0.5.25 gap run passed the MCP policy (Warn and Require with an exception), OAuth client approval, the provider-MCP org setting card, PQ TLS badges and the readiness page, gateway-only key creation and worker read-only grants this way, on v0.5.26, with no WorkOS, no prod writes and no model spend.
+
+```bash
+bash P/local_stack.sh up --dir D --tag {tag} --clone {clone}     # run_in_background, sandbox off; minutes
+bash P/local_stack.sh identity --dir D member                     # then org, empty, as the cases need
+bash P/local_stack.sh curl --dir D owner /api/keys
+bash P/local_stack.sh flag --dir D org stdio_mcp on
+bash P/local_stack.sh down --dir D
+```
+
+- **Build:** the UI static export (`STATIC_EXPORT=true npm run build`; `npm ci` needs `fonts.googleapis.com` and `fonts.gstatic.com`; Node 22+), `go run ./cmd/docsbundle`, then a static linux `go build -tags embed_ui` for the Docker server's architecture, as the Dockerfile does. **Run `up` outside the sandbox:** inside it `next build` exits 0 with no output and no `ui/out/`, and the script stops there. `--no-ui` skips the UI for API-only cases.
+- **Loopback only:** Corveil binds `":" + PORT` on every interface, and `/auth/dev-login` signs anyone in. So `serve` and `workers` run in containers (`crow-rt-serve-{slug}-{run id}`, `crow-rt-workers-{slug}-{run id}`, on `alpine:3.24` with the binary, `migrations/` and the CA bundle copied in) on a private network, `crow-rt-net-{slug}-{run id}`. The run id is a hash of the run folder's path, in every object's name and in a `crow.release-test.run` label, so two folders testing the same tag (two workspaces) never share or remove each other's stack. The only published port is the API's, `127.0.0.1:PORT`. The database and the workers' `/health` publish nothing. `status` lists every published port.
+- **Database:** its own `pgvector/pgvector:pg16` container, `crow-rt-pg-{slug}-{run id}`, on that network only, with a random password. It is never the testcontainers `corveil-test-pg`, and has no volume: `down` drops it with every local identity.
+- **Run:** `serve` (it migrates from `migrations/` on start) and `workers`, with only `D/local/run.env` as their environment: `ENVIRONMENT=development DEV_AUTH=true CORVEIL_EMAIL_PROVIDER=log`, `MCP_RUNNER_ALLOWED_HOSTS=localhost` and generated `SECRET_KEY`, `UI_SESSION_SECRET` and `MCP_RUNNER_INTERNAL_SECRET`. Workers run beside it because emails go through queued jobs; with the `log` provider an email shows in `docker logs crow-rt-workers-{slug}-{run id}` (or `crow-rt-serve-…`; `status` prints the container names), not an inbox. `up` waits for `/health/ready` and the workers' `/health` (inside their container) and fails unless both answer: check its schema line says current.
+- **Identities, without WorkOS:** `/auth/dev-login` is always one user (`dev@corveil.local`) in one org (`dev_org_local`). `identity` parks the current dev user under its label (`owner@corveil.local`, …) and points `dev_org_local` where the next sign-in should land, so the next dev-login makes a fresh user: `member` joins the owner's org as a member, `org` and `empty` each found a new org (owner). Sessions are keyed by user id, so a parked identity's session keeps working; every `identity` call checks `/auth/me` and the membership row. `use {identity}` makes a browser's `/auth/dev-login` land as that identity.
+- **Requests:** `curl {identity} {path} -- {curl args}` sends that identity's session cookie through a curl config on stdin. The sessions are curl jars in `D/local/jars/{identity}.txt` (local, throwaway): a headless Playwright check reads the `corveil_session` line and passes it to `ctx.addCookies` for `localhost`, with `PLAYWRIGHT_PATH=D/local/src/ui/node_modules/playwright` once `up` has built the UI. A key for gateway or `/mcp` cases is created over the API as the owner, as on prod (`kind: 'full'` for `/mcp`).
+- **Flags:** per org, through `org_feature_flags` (`flag {identity} {flag} on|off`), for example `stdio_mcp`, `audit_log`, `key_issuing`.
+- **Workers:** to claim a run yourself (`workers.run_and_claim`), `workers stop` first, or the local daemon races the claim; `workers start` after.
+- **Sign-up cases** (six in v0.5.26) need WorkOS: self-serve sign-up refuses without a WorkOS client. They use the **WorkOS staging environment** (as `docs/plg-dark-launch.md` and `docs/COMMERCIAL_E2E_RUNBOOK.md` do). Ask in Phase 0 once; the **operator** writes `CORVEIL_WORKOS_API_KEY` and `CORVEIL_WORKOS_CLIENT_ID` for staging to `D/local/workos.env` (mode 600) before `up`. Never write, copy or print them yourself. The script refuses any live (`sk_live`) key however it is quoted, accepts only a plain `sk_test_` key and `client_` id (one pair of quotes stripped, letters, digits, `_` and `-`), refuses any other line in that file, and writes the stripped values to the server's environment. Email stays on the `log` provider.
+- **Labelling:** notes start `Local {tag} (YYYY-MM-DD, DEV_AUTH, local database; not prod): …`. A local pass proves the tag, not the deploy: a prod-only half of a case (a real connector, the deployed config) stays open.
+- **What it can't do:** anything that needs prod data, real third-party connectors, a real provider credential (creating one probes the provider: see Gotchas), or the deployed infrastructure (TLS at the edge, the MCP runner task).
+
 ## Never change
 
-On the real org, these stay as they are; their cases are `blocked: needs a test org`:
+On the real org, these stay as they are. Their cases run on the local stack (**Local stack**), and are `blocked: needs a test org` only if it can't come up:
 
 - the provider-MCP policy;
 - the post-quantum policy;
@@ -107,12 +132,18 @@ On the real org, these stay as they are; their cases are `blocked: needs a test 
 
 ## Gotchas
 
-1. **Workers:** to test grants deterministically, trigger the action and claim its run within about 0.2 s (`workers.run_and_claim`), before the fleet does. The trigger answers `{"status": "accepted"}` with no run id, so `run_and_claim` diffs `GET /api/actions/{id}/runs` before and after and claims only the one new run; it never claims by worker definition, which another (live) action may share. Action runs are kind `action`, not `run-action`.
+1. **Workers:** the claimed run is the default for action cases: trigger the action and claim its run within about 0.2 s (`workers.run_and_claim`), before the fleet does, then drive it with the run token. It needs no model spend; ask for spend only when a case needs real model output. The trigger answers `{"status": "accepted"}` with no run id, so `run_and_claim` diffs `GET /api/actions/{id}/runs` before and after and claims only the one new run; it never claims by worker definition, which another (live) action may share. Action runs are kind `action`, not `run-action`. On the local stack, `local_stack.sh workers stop` first, or its own daemon races the claim.
 2. **Local `corveil migrate`:** a trust-auth Postgres needs `require_auth=none` in the DSN; run it from the repo root (it finds `migrations/` relative to the cwd); a killed psql client doesn't release an advisory lock (use `pg_terminate_backend`). `initdb` and the socket need the sandbox off.
 3. **MCP replies:** `/mcp` is stateless, SSE needs `data:` extraction, and the proxy adds an `HTTP/1.1 200 Connection Established` block before the real headers. `api.py` handles all three.
 4. **The claude.ai Corveil connector is a real client**: a decoy Allowed-apps test refuses it too, which is the point, but restore at once.
 5. **Ambiguous write results:** a `dashboards-update` succeeded but its reply didn't parse, so the retry got 409 on a stale `--if-match`. Re-read with `dashboards-get` or `dashboards-versions-list` before retrying.
 6. **Customer trackers** are Corveil ontology dashboards of ActionItem cards. Updating one (`ontology_update_entity` with `reason` and `user_question`) is optional, off by default, and only on the operator's ask.
+7. **The SSRF guard refuses loopback upstreams** (`blocked IP 127.0.0.1`), on the local stack too. A case about a plain-`http://` connector needs a public host: `http://example.com/mcp` worked.
+8. **Creating a provider credential probes the provider:** a fake key fails with `probe_unauthorized`. Provider-TLS cases need a real credential, so they stay on prod (or `blocked`).
+9. **A `gateway`-kind key gets 401 on `/mcp`.** Make a `full` key for MCP cases. `POST /api/keys` needs `team_id`.
+10. **"Once per server" notices are deduplicated:** a server already announced under Warn gets no email when it later gets an exception under Require. Use a fresh object (a new server, a new key) for each deduplicated expectation.
+11. **The MCP read-only override** (`PUT /api/mcp/servers/{id}/read-only-tools`) applies only to tools the server's live `tools/list` advertises. Test it on a public MCP server that needs no sign-in (DeepWiki worked). A new server also needs a tool permission (`POST /api/mcp/servers/{id}/permissions`) before calls get past RBAC.
+12. **Exports:** fetch them through the API (for example `GET /api/orgs/{org}/crypto-inventory?format=csv`), never by clicking a file name or Download control in a browser, which saves into the operator's Downloads.
 
 ## Release config seed
 

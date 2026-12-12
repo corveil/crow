@@ -48,7 +48,7 @@ struct ScaffolderReleaseTestSkillTests {
         }
         #expect(!paths.contains("release_test_test.sh"), "the test script is not installed")
         #expect(Scaffolder.releaseTestSkillFiles.filter(\.executable).map(\.path)
-                == ["release-test.sh", "scripts/bin/mktemp"])
+                == ["release-test.sh", "scripts/bin/mktemp", "profiles/corveil-corveil/local_stack.sh"])
     }
 
     /// Whichever source a lookup lands on (the repo copy, the bundled
