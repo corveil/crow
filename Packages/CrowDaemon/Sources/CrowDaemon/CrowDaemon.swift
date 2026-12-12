@@ -339,7 +339,8 @@ public enum CrowDaemon {
         // The session-log collector (CROW-1056): the 5-minute poll below and
         // SessionService's delete path share it, so a delete gets one last
         // upload pass under the same rules as a tick (CROW-1394).
-        let logSyncCollector = LogSyncCollector(devRoot: options.devRoot)
+        let logSyncCollector = LogSyncCollector(
+            devRoot: options.devRoot, devRootConfigured: options.devRootConfigured)
 
         // Host the real SessionService so the daemon can spawn Manager (and
         // later review/job) workspaces headlessly with the app down (ADR 0007;

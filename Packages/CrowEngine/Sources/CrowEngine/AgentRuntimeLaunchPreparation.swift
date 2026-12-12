@@ -85,12 +85,10 @@ extension SessionService {
     /// where the `/crow-*` skills don't exist. Only with no development root
     /// configured does it fall back to the pane's folder.
     func managerRuntimeCwd(_ session: Session) -> String? {
-        let devRoot = managerDevRoot()
         let pane = appState.terminals(for: session.id).first { $0.isAgentSurface(session: session) }
-        if session.id == AppState.managerSessionID { return devRoot ?? pane?.cwd }
-        guard let requested = pane?.cwd ?? devRoot else { return nil }
-        return ManagerIdentity.resolvedCwd(
-            requested: requested, sessionID: session.id, isPrimary: false, devRoot: devRoot)
+        return ManagerIdentity.runtimeCwd(
+            sessionID: session.id, isPrimary: session.id == AppState.managerSessionID,
+            paneCwd: pane?.cwd, devRoot: managerDevRoot())
     }
 
     /// An SDK Manager's launch: the hook config, folder trust and gateway env

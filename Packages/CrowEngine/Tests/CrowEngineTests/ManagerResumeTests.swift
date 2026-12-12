@@ -44,6 +44,26 @@ struct ManagerIdentityTests {
             requested: other, sessionID: extra, isPrimary: false, devRoot: root) == other)
     }
 
+    /// The SDK runner's folder, shared with the log-sync collector (crow#1754).
+    @Test func runtimeCwdForEveryPaneAndRootCombination() {
+        let extra = UUID()
+        let root = "/Users/x/Dev"
+        let pane = "/Users/x/elsewhere"
+        let identity = "\(root)/.crow/managers/\(extra.uuidString)"
+        // An extra Manager with no pane (on the SDK) runs in its identity dir.
+        #expect(ManagerIdentity.runtimeCwd(sessionID: extra, isPrimary: false, paneCwd: nil, devRoot: root) == identity)
+        // A pane at the shared root is moved; a pane elsewhere stays.
+        #expect(ManagerIdentity.runtimeCwd(sessionID: extra, isPrimary: false, paneCwd: root, devRoot: root) == identity)
+        #expect(ManagerIdentity.runtimeCwd(sessionID: extra, isPrimary: false, paneCwd: pane, devRoot: root) == pane)
+        // No configured root: the pane, else nothing.
+        #expect(ManagerIdentity.runtimeCwd(sessionID: extra, isPrimary: false, paneCwd: pane, devRoot: nil) == pane)
+        #expect(ManagerIdentity.runtimeCwd(sessionID: extra, isPrimary: false, paneCwd: nil, devRoot: nil) == nil)
+        // The primary takes the root over its pane (crow#1348).
+        let primary = AppState.managerSessionID
+        #expect(ManagerIdentity.runtimeCwd(sessionID: primary, isPrimary: true, paneCwd: pane, devRoot: root) == root)
+        #expect(ManagerIdentity.runtimeCwd(sessionID: primary, isPrimary: true, paneCwd: pane, devRoot: nil) == pane)
+    }
+
     @Test func claudeExtraManagerGetsAddDirOfRoot() {
         let extra = Session(name: "Manager 2", kind: .manager, agentKind: .claudeCode)
         let root = "/Users/x/Dev"

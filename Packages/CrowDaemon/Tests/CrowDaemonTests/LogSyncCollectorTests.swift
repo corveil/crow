@@ -503,7 +503,9 @@ import CrowPersistence
             return session
         }
         let managerGone = manager("mgr-gone", tag: UUID(), cwd: devRoot)
-        let managerNoCwd = manager("mgr-no-cwd", tag: corveil.id, cwd: nil)
+        // No agent terminal (a Manager on the SDK runtime): looked for in its
+        // identity directory, where its runner works (crow#1754), not skipped.
+        let managerNoPane = manager("mgr-no-pane", tag: corveil.id, cwd: nil, conversation: "conv-sdk")
         let managerNoConv = manager("mgr-no-conv", tag: corveil.id, cwd: devRoot)
         let managerNoFile = manager("mgr-no-file", tag: corveil.id, cwd: devRoot, conversation: "conv-404")
         let managerOff = manager("mgr-off", tag: off.id, cwd: devRoot, conversation: "conv-off")
@@ -551,7 +553,9 @@ import CrowPersistence
         #expect(skipLines(noTranscript).first?.contains("harness-logs/no-transcript") == true)
         expectOne(emptyTranscript, "transcript normalized to nothing")
         expectOne(managerGone, "which is no longer configured")
-        expectOne(managerNoCwd, "no agent terminal")
+        expectOne(managerNoPane,
+                  "no claude-code transcript file for conversation conv-sdk (cwd \(LogSyncCollector.displayPath(devRoot))/.crow/managers/\(managerNoPane.id.uuidString))")
+        #expect(skipLines(managerNoPane).first?.contains("no agent terminal") == false)
         expectOne(managerNoConv, "no harness conversation ID recorded")
         expectOne(managerNoFile, "no claude-code transcript file for conversation conv-404")
 
@@ -656,12 +660,16 @@ import CrowPersistence
         func collector(
             transport: RecordingTransport, timeout: Duration = .seconds(10),
             managerTranscript: String? = nil,
-            extraLogDirs: [AgentKind: URL] = [:]
+            extraLogDirs: [AgentKind: URL] = [:],
+            devRootConfigured: Bool = true,
+            locateConversation: (@Sendable (AgentKind, String, String) -> (path: String, format: AgentLogFormat)?)? = nil,
+            log: LogSyncLog = LogSyncLog(sink: { _ in })
         ) -> LogSyncCollector {
             let config = AppConfig(workspaces: [workspace])
             let claudeRoot = claudeRoot, codexRoot = codexRoot
             return LogSyncCollector(
                 devRoot: devRoot,
+                devRootConfigured: devRootConfigured,
                 uploader: TranscriptUploader(transport: transport),
                 resolveSecret: { _ in nil },
                 logSources: { kind, wt in
@@ -679,9 +687,9 @@ import CrowPersistence
                     }
                 },
                 harnessKinds: { [.claudeCode, .codex] + extraLogDirs.keys.sorted { $0.rawValue < $1.rawValue } },
-                locateConversation: { _, _, _ in managerTranscript.map { ($0, .jsonl) } },
+                locateConversation: locateConversation ?? { _, _, _ in managerTranscript.map { ($0, .jsonl) } },
                 loadConfig: { _ in config },
-                log: LogSyncLog(sink: { _ in }),
+                log: log,
                 deleteUploadTimeout: timeout)
         }
 
@@ -689,11 +697,13 @@ import CrowPersistence
             await LogSyncLedgerStore.shared(devRoot: devRoot).snapshot()
         }
 
+        /// `agentTerminal: false` is a Manager on the SDK runtime: no pane.
         @MainActor
-        func appState(with session: Session) -> AppState {
+        func appState(with session: Session, agentTerminal: Bool = true) -> AppState {
             let state = AppState()
             state.sessions = [session]
             if session.isManager {
+                guard agentTerminal else { return state }
                 state.terminals[session.id] = [SessionTerminal(
                     sessionID: session.id, name: "Manager",
                     cwd: devRoot + "/.crow/managers/\(session.id.uuidString)", command: "claude")]
@@ -738,6 +748,127 @@ import CrowPersistence
 
         await collector.uploadBeforeDelete(sessionID: session.id, appState: state)
         #expect(transport.requests.count == 1)
+    }
+
+    // MARK: Managers on the SDK runtime (crow#1754)
+
+    /// Where Claude itself keeps a conversation: `<projects>/<slug(cwd)>/<id>.jsonl`.
+    /// The locator below finds it only under the exact cwd it is handed (no
+    /// any-project fallback), so a hit proves which folder the collector used.
+    private func claudeTranscript(_ f: Fixture, cwd: String, id: String) -> URL {
+        f.claudeDir(cwd).appendingPathComponent("\(id).jsonl")
+    }
+
+    private func slugLocator(_ f: Fixture, seen: LockedLines) -> @Sendable (AgentKind, String, String) -> (path: String, format: AgentLogFormat)? {
+        let claudeRoot = f.claudeRoot
+        return { _, id, cwd in
+            seen.append(cwd)
+            let path = claudeRoot.appendingPathComponent(AgentLogSource.posixPathSlug(cwd))
+                .appendingPathComponent("\(id).jsonl").path
+            return FileManager.default.fileExists(atPath: path) ? (path, .jsonl) : nil
+        }
+    }
+
+    /// An SDK Manager has no agent terminal. Its transcript sits under the
+    /// slug of its identity directory, where its runner works, and a sweep
+    /// ships it once it has gone quiet.
+    @Test @MainActor func sdkManagerWithoutTerminalUploadsFromIdentityDirInSweep() async throws {
+        let f = try Fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let session = taggedManager(f)
+        let identity = f.devRoot + "/.crow/managers/\(session.id.uuidString)"
+        let transcript = claudeTranscript(f, cwd: identity, id: "conv-a")
+        try FileManager.default.createDirectory(
+            at: transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try idleTranscript(lastTurnAgo: 3 * 3600, at: transcript)
+        let seen = LockedLines()
+        let transport = RecordingTransport()
+        let skipBoard = LogSyncSkipBoard()
+        let collector = LogSyncCollector(
+            devRoot: f.devRoot,
+            uploader: TranscriptUploader(transport: transport),
+            resolveSecret: { _ in nil },
+            locateConversation: slugLocator(f, seen: seen),
+            loadConfig: { [workspace = f.workspace] _ in AppConfig(workspaces: [workspace]) },
+            log: LogSyncLog(sink: { _ in }),
+            skipBoard: skipBoard)
+
+        await collector.sweep(appState: f.appState(with: session, agentTerminal: false))
+
+        #expect(seen.snapshot() == [identity])
+        #expect(transport.requests.count == 1)
+        #expect(transport.requests.first?.url?.path == "/api/crow-sessions/conv-a/artifacts")
+        #expect(skipBoard.notes(for: session.id).isEmpty)
+        let key = LogSyncLedger.key(sessionUID: "conv-a", harness: .claude, kind: .sessionTranscript)
+        #expect(await f.ledger().entries[key]?.status == .uploaded)
+    }
+
+    /// Deleting an SDK Manager ships its conversation from the identity
+    /// directory with no quiet period, even one written just now.
+    @Test @MainActor func deletingSdkManagerWithoutTerminalUploadsFromIdentityDir() async throws {
+        let f = try Fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let session = taggedManager(f)
+        let identity = f.devRoot + "/.crow/managers/\(session.id.uuidString)"
+        let transcript = claudeTranscript(f, cwd: identity, id: "conv-a")
+        try FileManager.default.createDirectory(
+            at: transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "{\"type\":\"user\"}\n".write(to: transcript, atomically: true, encoding: .utf8)
+        let seen = LockedLines()
+        let transport = RecordingTransport()
+        let collector = f.collector(transport: transport, locateConversation: slugLocator(f, seen: seen))
+        let state = f.appState(with: session, agentTerminal: false)
+
+        await collector.sweep(appState: state)
+        #expect(transport.requests.isEmpty) // written just now ⇒ inside the quiet period
+
+        await collector.uploadBeforeDelete(sessionID: session.id, appState: state)
+        #expect(Set(seen.snapshot()) == [identity])
+        #expect(transport.requests.count == 1)
+        #expect(transport.requests.first?.url?.path == "/api/crow-sessions/conv-a/artifacts")
+    }
+
+    /// A Manager with an agent pane keeps that pane's folder, even when it is
+    /// not its identity directory.
+    @Test @MainActor func managerWithTerminalKeepsItsPaneCwd() async throws {
+        let f = try Fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let session = taggedManager(f)
+        let state = f.appState(with: session, agentTerminal: false)
+        let pane = f.root.appendingPathComponent("elsewhere").path
+        state.terminals[session.id] = [SessionTerminal(
+            sessionID: session.id, name: "Manager", cwd: pane, command: "claude")]
+        let seen = LockedLines()
+        let collector = f.collector(transport: RecordingTransport(), locateConversation: slugLocator(f, seen: seen))
+
+        await collector.uploadBeforeDelete(sessionID: session.id, appState: state)
+
+        #expect(seen.snapshot() == [pane])
+    }
+
+    /// No pane and no configured development root (crowd on its process-CWD
+    /// fallback): nothing to resolve a folder from, so `no-cwd` is recorded.
+    @Test @MainActor func managerWithoutTerminalOrConfiguredRootSkipsNoCwd() async throws {
+        let f = try Fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let session = taggedManager(f)
+        let seen = LockedLines()
+        let transport = RecordingTransport()
+        let skipBoard = LogSyncSkipBoard()
+        let collector = LogSyncCollector(
+            devRoot: f.devRoot, devRootConfigured: false,
+            uploader: TranscriptUploader(transport: transport),
+            resolveSecret: { _ in nil },
+            locateConversation: slugLocator(f, seen: seen),
+            loadConfig: { [workspace = f.workspace] _ in AppConfig(workspaces: [workspace]) },
+            log: LogSyncLog(sink: { _ in }),
+            skipBoard: skipBoard)
+
+        await collector.sweep(appState: f.appState(with: session, agentTerminal: false))
+
+        #expect(seen.snapshot().isEmpty)
+        #expect(transport.requests.isEmpty)
+        #expect(skipBoard.notes(for: session.id).map(\.reason) == ["no-cwd"])
     }
 
     // MARK: Quiescence keys on the newest timestamped entry (CROW-1449)
