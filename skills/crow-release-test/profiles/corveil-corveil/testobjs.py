@@ -162,9 +162,10 @@ def assign_member(release_json, role_key):
     if not any(m[0] == org_id and m[1] == user_id for m in state['members']):
         state['members'].append([org_id, user_id, prev]); save()
     st, h, b = req('PATCH', f'/api/organizations/{org_id}/memberships/{user_id}', {'role': role_key})
-    print('member role', user_id, prev, '->', role_key, st, '' if st < 300 else redact(b)[:300], flush=True)
-    if st >= 300:
-        raise SystemExit('assign failed; nothing else changed')
+    ok = 200 <= st < 300      # status 0 is curl failing (a timeout): the PATCH may or may not have landed
+    print('member role', user_id, prev, '->', role_key, st, '' if ok else redact(b)[:300], flush=True)
+    if not ok:
+        raise SystemExit(f'assign failed ({st}); the member is tracked: run cleanup to put it back')
     return prev
 
 
@@ -172,7 +173,7 @@ def _restore_members():
     left_over = []
     for org_id, user_id, prev in state.get('members', []):
         st, h, b = req('PATCH', f'/api/organizations/{org_id}/memberships/{user_id}', {'role': prev})
-        mem = _find_membership(org_id, user_id) if st < 300 else None   # never raises: the rest of cleanup must still run
+        mem = _find_membership(org_id, user_id) if 200 <= st < 300 else None   # never raises: the rest of cleanup must still run
         now_role = mem and mem.get('role')
         print('member restored', user_id, prev, st, 'now', now_role)
         if now_role != prev:

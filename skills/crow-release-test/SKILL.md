@@ -171,7 +171,7 @@ Missing environments were found on day 2 last time. Find them in the first ten m
    - **prod writes** (tier 4): the profile's test-object kinds, including the `TEST` custom role and moving the standing test member onto it;
    - **deletion** of those `TEST` objects once each result is recorded;
    - **spend** (tier 5): a model and a cap, plus a **chat-turn budget** for in-app assistant cases (for example "up to 12 Ask Corveil turns; 3-run cases allowed; proposals always cancelled");
-   - **posts and external** (tier 5): the test channel the Chrome Manager may post in (for example a Slack test channel in the admin window), and test emails to the operator;
+   - **external** (tier 5): test emails to the operator, and posts only to a test channel the profile allows. A profile that says never post (Corveil does) gets no posts option at all;
    - **Chrome Manager** (tier 6): start one in workspace {ws}, admin cases in the admin window and `member` cases in the member window, read-only except `TEST` objects;
    - **ops reads**: the cloud or log account the probes found, read-only;
    - **filing**: asked now as "file at the end without asking again?" (default no).
@@ -256,7 +256,7 @@ R tally --dir D
 **Tier 6, the Chrome Manager.** This session often can't drive Chrome: sessions behind an AI gateway get no Chrome tools. After the operator OKs it:
 
 1. Pick a workspace **without** a gateway (`crow gateway get --workspace {ws}`; ask in the survey if unsure).
-2. Copy `D/cases/` to `D/chrome/cases/`, and fill in `S/chrome-brief.md` as `D/chrome/brief.md`: `{LEAD_SESSION_ID}` = `$CROW_SESSION_ID`, `{RUN}` = `D`, `{PLAN_URL}`, `{DATE}`, `{APP_URL}`, `{WINDOWS}` (the `identities` from Phase 0 step 5, one line each: browser id, window name, email, role; or `not mapped yet` if this session had no Chrome tools), `{APPROVALS}` (`D/approvals.md` word for word), the `browser-auth` cases in order as `{CASE_LIST}`, the skip list with reasons, and the findings so far as `{KNOWN_FINDINGS}`.
+2. Copy `D/cases/` to `D/chrome/cases/`, and fill in `S/chrome-brief.md` as `D/chrome/brief.md`: `{LEAD_SESSION_ID}` = `$CROW_SESSION_ID`, `{RUN}` = `D`, `{PLAN_URL}`, `{DATE}`, `{APP_URL}`, `{WINDOWS}` (the `identities` from Phase 0 step 5, one line each: role label (admin, member, staff), browser id, window name, email, org; not the window's current role, which changes for the member; or `not mapped yet` if this session had no Chrome tools), `{APPROVALS}` (`D/approvals.md` word for word), the `browser-auth` cases in order as `{CASE_LIST}`, the skip list with reasons, and the findings so far as `{KNOWN_FINDINGS}`.
 3. Start it, with `dangerouslyDisableSandbox: true`:
 
    ```bash
@@ -264,6 +264,7 @@ R tally --dir D
    ```
 
    Check `seeded: true`. The brief makes it write `UI (date, Chrome): …` notes to the same db with `status_by: "agent:chrome"`, and **send its report back to this session on its own** with `SendMessage`. Send it follow-ups ("the member window is the second one") with `SendMessage` too. When it reports, **list prod yourself**: never trust a report that cleanup happened.
+4. **Member cases:** the Chrome Manager holds them until you say so. Create the `TEST` role and move the standing test member onto it (tier 4, the profile's helper). Once the PATCH has succeeded, send the Chrome Manager one `SendMessage` naming the role and its key. When it reports the member cases recorded, run the helper's cleanup, which puts the member back before the role is archived.
 
 ## Phase 5: Record results
 

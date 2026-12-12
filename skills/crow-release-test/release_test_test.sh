@@ -500,6 +500,16 @@ legacy = os.path.join(sys.argv[3], 'legacy.json')
 json.dump({'key_id': None, 'rules': [], 'other': []}, open(legacy, 'w'))
 T.init(legacy)
 out['legacy_pending'] = T.cleanup()
+# A curl failure (status 0) is not a successful move: refuse, keep the member tracked.
+T.init(os.path.join(sys.argv[3], 'r0.json'))
+org.update({'role': 'viewer', 'patch_st': 0})
+rkey3 = T.create_role('TEST timeout (delete me)', [])
+api.CALLS.clear()
+try:
+    T.assign_member(release('u1'), rkey3); out['timeout'] = 'done'
+except SystemExit:
+    out['timeout'] = 'refused'
+out['timeout_tracked'] = T.state['members']
 print('RESULT ' + json.dumps(out, sort_keys=True))
 PYCHECK
   res=$(cd "$PY" && python3 -B check.py "$PY" "$SCRIPT_DIR/profiles/corveil-corveil" "$PY/state" 2>&1)
@@ -523,6 +533,7 @@ PYCHECK
   check "assign_member needs identities.member in release.json" 'refused' "$(jq -r '.no_identity' <<<"$res")"
   check "an archived role can't be assigned again" '[{},"refused"]' "$(jq -c '.archived_role' <<<"$res")"
   check "a state file from before roles were tracked still cleans up" '{}' "$(jq -c '.legacy_pending' <<<"$res")"
+  check "a timed-out PATCH (status 0) is refused, with the member still tracked" 'refused [["o1","u1","viewer"]]' "$(jq -r '.timeout' <<<"$res") $(jq -c '.timeout_tracked' <<<"$res")"
 else
   echo "  skip: python3 not on PATH (Corveil profile helpers)"
 fi
