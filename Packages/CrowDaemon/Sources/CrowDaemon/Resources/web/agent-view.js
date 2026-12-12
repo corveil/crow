@@ -931,7 +931,10 @@ function agentCoarsePointer() {
   try { return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches); } catch (_) { return false; }
 }
 
+// Sized on a hidden copy, so the box never collapses under the log
+// (composer-viewport.js, crow#1751).
 function agentAutosize(input) {
+  if (typeof composerFitHeight === 'function') { composerFitHeight(input); return; }
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, 160) + 'px';
 }
@@ -969,8 +972,15 @@ function ensureAgentDom() {
   log.id = 'agent-log';
   log.setAttribute('role', 'log');
   log.setAttribute('aria-live', 'polite');
+  // A log at its bottom stays there when the box, the chip, the tray, the
+  // queue, a request bar or the keyboard changes its height (crow#1751).
+  const pin = typeof composerPinLog === 'function'
+    ? composerPinLog(log, () => !!(agentView && agentView.stuck)) : null;
   log.addEventListener('scroll', () => {
     if (!agentView) return;
+    // The browser clamping scrollTop as the log changed height, not the
+    // reader scrolling: the pin above puts it back.
+    if (pin && pin.resizing()) return;
     agentView.stuck = agentNearBottom(log);
     const jump = document.getElementById('agent-jump');
     if (jump) jump.hidden = agentView.stuck;
@@ -1023,10 +1033,14 @@ function ensureAgentDom() {
     if (agentView) agentDrafts.set(agentView.sessionId, input.value);
   });
   input.addEventListener('keydown', (e) => {
-    // Desktop: Enter sends, Shift+Enter is a newline. Touch keyboards have no
-    // Shift habit, so there Enter is a newline and the button sends.
+    // Enter sends and Shift+Enter is a newline; with an on-screen keyboard
+    // Enter is a newline and the button sends. An iPad with a hardware
+    // keyboard sends (composer-viewport.js composerEnterSends, crow#1751).
     // ⌘/Ctrl+Enter queues (agent-composer.js).
-    if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.isComposing && !agentCoarsePointer()) {
+    const sends = typeof composerEnterSends === 'function'
+      ? composerEnterSends(e)
+      : e.key === 'Enter' && !e.shiftKey && !e.isComposing && !agentCoarsePointer();
+    if (sends && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       sendAgentMessage();
     }

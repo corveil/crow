@@ -157,6 +157,56 @@
     return true;
   }
 
+  // Is a software keyboard up, and where does the visible area end? Shared
+  // with the SDK view's and Chat's message boxes (composer-viewport.js,
+  // crow#1751), so the page and the terminal read a keyboard the same way.
+  //
+  // `keyboardHeight` is the shrink of the VISIBLE height against the layout
+  // viewport (see `_apply` for why it ignores `offsetTop`). `visibleBottom` is
+  // the bottom edge of the visible area in layout-viewport coordinates, the
+  // space getBoundingClientRect() reports in; `pinned` says the caller just
+  // scrolled a chased offsetTop back to 0 this turn, so the stale value is
+  // dropped (CROW-1263).
+  function viewportGeometry(global, vv, pinned) {
+    var root = global.document && global.document.documentElement;
+    var layoutHeight = root ? root.clientHeight : 0;
+    var offsetTop = pinned ? 0 : (vv.offsetTop || 0);
+    return {
+      layoutHeight: layoutHeight,
+      keyboardHeight: layoutHeight - vv.height,
+      visibleBottom: offsetTop + vv.height,
+    };
+  }
+
+  // offsetTop is read-only; pinning it is `window.scrollTo(0, 0)`. Guarded
+  // against re-entry because that scroll itself fires a `visualViewport`
+  // `scroll`. A no-op when already at origin. Returns whether it pinned (or
+  // is mid-pin). Shared like `viewportGeometry`.
+  var pinning = false;
+  function pinViewport(global, vv) {
+    if (!vv) {
+      return false;
+    }
+    if (pinning) {
+      return true;
+    }
+    var top = vv.offsetTop || 0;
+    var left = vv.offsetLeft || 0;
+    var y = global.scrollY || global.pageYOffset || 0;
+    var x = global.scrollX || global.pageXOffset || 0;
+    if (!top && !left && !y && !x) {
+      return false;
+    }
+    pinning = true;
+    try {
+      if (typeof global.scrollTo === 'function') {
+        global.scrollTo(0, 0);
+      }
+    } catch (_) { /* some webviews reject scrollTo during keyboard animation */ }
+    pinning = false;
+    return true;
+  }
+
   /// `options.host`    element to size; defaults to the container passed to
   ///                   `term.open()` (i.e. `term.element.parentElement`).
   /// `options.onResize` called after the host is resized — the page's own
@@ -176,7 +226,6 @@
     this._pending = false;      // a frame is already scheduled
     this._textarea = null;      // xterm's focus/IME helper textarea (CROW-1078)
     this._onFocus = null;       // re-sync when the keyboard is raised on focus
-    this._pinning = false;      // re-entry guard: scrollTo can itself fire scroll
   }
 
   // ITerminalAddon.activate — must run after term.open() so term.element exists.
@@ -263,8 +312,6 @@
 
     this._prepareTextarea();
 
-    var root = global.document && global.document.documentElement;
-    var layoutHeight = root ? root.clientHeight : 0;
     // Bottom edge of the visible area in LAYOUT-viewport coordinates — the same
     // space getBoundingClientRect() reports in, which is what makes this work
     // for a terminal that isn't full-page (the web app's is below a header and
@@ -274,8 +321,8 @@
     // (CROW-1263): offsetTop may not have updated this turn, and adding the
     // stale pan would size the host as if the TUI had been shoved up.
     var pinned = this._pinViewport();
-    var offsetTop = pinned ? 0 : (vv.offsetTop || 0);
-    var visibleBottom = offsetTop + vv.height;
+    var geometry = viewportGeometry(global, vv, pinned);
+    var visibleBottom = geometry.visibleBottom;
 
     // Is a software keyboard up? The shrink of the VISIBLE height against the
     // layout viewport — `layoutHeight - vv.height` — is the keyboard's height,
@@ -287,7 +334,7 @@
     // leftover pan cannot shove the host. On these `overflow: hidden` pages
     // nothing but the keyboard shrinks the visible height, so this can't
     // false-positive.
-    var keyboardHeight = layoutHeight - vv.height;
+    var keyboardHeight = geometry.keyboardHeight;
 
     if (keyboardHeight <= KEYBOARD_MIN_OCCLUSION) {
       this._restore();
@@ -345,32 +392,13 @@
   };
 
   // CROW-1263: Chrome iOS pans visualViewport.offsetTop to keep the helper
-  // above Autofill + iPadOS accessory bars. offsetTop is read-only; pinning it
-  // is `window.scrollTo(0, 0)`. Guarded against re-entry because that scroll
-  // itself fires a `visualViewport` `scroll`. A no-op when already at origin.
+  // above Autofill + iPadOS accessory bars. The shared `pinViewport` (above)
+  // scrolls it back; this instance only knows whether it is subscribed.
   CrowViewportAddon.prototype._pinViewport = function () {
-    var vv = this._vv;
-    if (!vv) {
+    if (!this._vv) {
       return false;
     }
-    if (this._pinning) {
-      return true;
-    }
-    var top = vv.offsetTop || 0;
-    var left = vv.offsetLeft || 0;
-    var y = global.scrollY || global.pageYOffset || 0;
-    var x = global.scrollX || global.pageXOffset || 0;
-    if (!top && !left && !y && !x) {
-      return false;
-    }
-    this._pinning = true;
-    try {
-      if (typeof global.scrollTo === 'function') {
-        global.scrollTo(0, 0);
-      }
-    } catch (_) { /* some webviews reject scrollTo during keyboard animation */ }
-    this._pinning = false;
-    return true;
+    return pinViewport(global, this._vv);
   };
 
   // Best-effort: make the IME helper look less like a login/payment field so
@@ -522,7 +550,6 @@
     this._onChange = null;
     this._onFocus = null;
     this._textarea = null;
-    this._pinning = false;
     this._vv = null;
     this._host = null;
     this._term = null;
@@ -536,5 +563,12 @@
     keyboardCapable: function () { return keyboardCapable(global); },
     isAppleTouchDevice: function () { return isAppleTouchDevice(global); },
     applyInteractiveWidgetPolicy: function () { return applyInteractiveWidgetPolicy(global); },
+    // For the message boxes (composer-viewport.js, crow#1751): the same
+    // keyboard test, pin and threshold as the terminal's.
+    KEYBOARD_MIN_OCCLUSION: KEYBOARD_MIN_OCCLUSION,
+    viewportGeometry: function (pinned) {
+      return global.visualViewport ? viewportGeometry(global, global.visualViewport, !!pinned) : null;
+    },
+    pinViewport: function () { return pinViewport(global, global.visualViewport); },
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

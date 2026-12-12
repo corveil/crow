@@ -402,6 +402,9 @@
   padding: 8px 10px; max-height: 160px;
 }
 #agent-input:focus { outline: none; border-color: var(--accent-line); }
+/* The view ends at the keyboard (composer-viewport.js, crow#1751): the home
+   indicator's inset is under the keyboard, not under the box. */
+#agent-view.composer-keyboard .agent-composer { padding-bottom: 8px; }
 .agent-send {
   font: inherit; font-size: 14px; font-weight: 600;
   background: var(--accent-fill); color: var(--on-accent);
@@ -413,8 +416,12 @@
    Grayed out in the empty box, in place of its placeholder; a touch screen
    also gets a chip above the box that puts it in. */
 #agent-input.agent-input-suggested::placeholder { color: var(--text-muted); opacity: 1; }
+/* Floats over the log's last lines, its `bottom` set from what sits under the
+   log (agent-suggestion.js agentSuggestionPlaceChip): in the layout, hiding
+   it on the first keystroke moved the log (crow#1751). */
 .agent-suggestion-chip {
-  align-self: flex-start; margin: 6px 12px 0;
+  position: absolute; left: 12px; bottom: 76px; z-index: 2; margin: 0;
+  box-shadow: var(--shadow-raised);
   font: inherit; font-size: 13px; color: var(--accent);
   background: var(--bg-elev); border: 1px solid var(--accent-line); border-radius: 16px;
   padding: 6px 14px; min-height: 36px; cursor: pointer;
