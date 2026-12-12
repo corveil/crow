@@ -11,6 +11,7 @@ First, load the `anthropic-skills:chrome-browser` skill and check that the Chrom
 {WINDOWS}
 
   - Before your first case, open {APP_URL}/auth/me in a new tab in each window and check it matches the line above. If one doesn't match or is signed out, send the lead **one** `SendMessage` listing every mismatch, and wait. Don't ask the operator which window to use.
+  - If the line above says `not mapped yet` (the lead has no Chrome tools), map them yourself first: list every connected browser (`tabs_context_mcp`), open {APP_URL}/auth/me in a new tab in each, and check for fullscreen and password-manager overlays. Then send the lead **one** `SendMessage` with each window's `{browser id, window name, email, role, org}` and everything the operator must do by hand (sign-ins, fullscreen, overlays), numbered. Wait for the lead's go before your first case.
   - Admin cases run in the admin window. `member` cases run in the member window, which belongs to the standing test member; the lead puts it on the right `TEST` role over the API and tells you when. Check `/auth/me` shows that role before you record anything.
   - Work in a new tab, and close your tabs when you finish.
   - Never type credentials. If you're signed out, tell the lead in the same single message.

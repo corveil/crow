@@ -54,7 +54,7 @@ Helpers live beside this file in `profiles/corveil-corveil/` (below, `P` = `.cla
 - Per-user OAuth: `GET /api/mcp/me/oauth-tokens`, `GET /api/mcp/servers/{id}/user-tokens`, `GET /api/mcp/servers/{slug}/oauth/status`. Disconnecting is the operator's, in Profile → Connected accounts.
 - OAuth client apps `GET /api/oauth/apps`; provider credentials `GET /api/provider-credentials`.
 - Worker runs `GET /api/worker-runs?claimable=true&kind=action`.
-- Who a session is: `GET /auth/me` (in a browser tab, per window), which carries the session's capability list. Roles: `GET /api/roles?include_archived=true`. Members: `GET /api/organizations/{org}/memberships`.
+- Who a session is: `GET /auth/me` (in a browser tab, per window), which carries the session's capability list. Roles: `GET /api/roles?include_archived=true`. Members: `GET /api/organizations/{org}/memberships` (no params: the whole roster, under `members`).
 - The CLI groups verbs as `control knowledge|automation|identity|governance|integrations|models|observability …`. **Run `<verb> --help` before using any flag.** A guessed flag once made a cleanup loop swallow 8 errors and then delete the evidence.
 
 ## Test objects
@@ -69,10 +69,10 @@ Only after the operator's tier-4 OK. Use `testobjs.py`: every id goes to `D/stat
 - **Decoy OAuth app** for a connector's Allowed apps: create `TEST … (delete me)` in `/api/oauth/apps`, then `PATCH /api/mcp/servers/{id} {allowed_client_app_ids: [decoy]}` on a connector a real client uses. Call it and expect a refusal. Then restore `[]` and **check** that the restore took. This touches a real connector: name it in the OK.
 - **TEST custom role + standing test member** for `member` cases (capability gates such as `webhooks.manage`):
   - `testobjs.create_role('TEST no-webhooks (delete me)', [caps…])` → `POST /api/roles {name, description, capabilities}`. It returns the role's `key` (`custom:<id>`). The read floor is added on its own. The description can be at most 500 characters.
-  - `testobjs.assign_member(org_id, user_id, role_key)` → `PATCH /api/organizations/{org}/memberships/{user} {role}`. It saves the member's previous role to state first.
+  - `testobjs.assign_member('D/release.json', role_key)` → `PATCH /api/organizations/{org}/memberships/{user} {role}`. It moves only `identities.member` (`org_id`, `user_id`), only onto a role this run's state created, and never an `owner` or `admin`. It saves the member's previous role to state first. Run both in a `try`, with `cleanup()` in the `finally`.
   - The Chrome Manager then reloads the member window and checks `/auth/me` before reading the gated pages.
   - Cleanup (`testobjs.cleanup()`) puts each member back on the saved role, then archives each role (`POST /api/roles/{id}/archive`, refused with 409 `role_in_use` while anyone holds it), then re-lists both.
-  - The **standing test member** is `access.member_account` / `identities.member` in `release.json` (in Dec 2026, the +viewer account "Danny Viewer"). Its default role is Viewer. Never use a real teammate.
+  - The **standing test member** is `identities.member` in `release.json`, with its `org_id` and `user_id` read from the member list (in Dec 2026, the +viewer account "Danny Viewer"). Its default role is Viewer. Never use a real teammate.
 - **Throwaway action** for worker and webhook tests: `channel_type none`, prompt "Reply OK", named `TEST … (delete me)`. Read and record its run, *then* delete it: deleting an action deletes its runs.
 - **Sensor backfills** with invalid bodies are refusal-only (`auth-read`); valid ones write, and were classifier-blocked until the tier-4 OK. A backfill POST takes about 117 s: call it with `timeout=180`.
 - Test emails go only to the operator.

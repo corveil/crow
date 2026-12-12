@@ -158,8 +158,12 @@ Missing environments were found on day 2 last time. Find them in the first ten m
    - Node (Playwright needs a recent one; check `ls ~/.nvm/versions/node`) and Playwright where the profile says it lives;
    - whether this session has `mcp__claude-in-chrome__*` tools, and `crow gateway get --workspace {ws}` for the workspace a Chrome Manager would use (a gateway workspace gets no Chrome tools).
    - ops access, by probing rather than asking: the profile's ops checks (for example `aws sts get-caller-identity --profile {p}`). Start any expired device sign-in now, so it is approved during kickoff, not at the end.
-5. **Chrome and identity preflight** (skip if no case routes to `browser-auth` or `member`). From this session, or from the Chrome Manager's first step if this session has no Chrome tools:
-   - list every connected browser (`tabs_context_mcp`) and, in a new tab in each, open the profile's identity URL (Corveil: `/auth/me`). Record `identities` in `release.json`: `{browser id, window/profile name, email, role, org}` for **admin**, **member** (the profile's standing test member) and **staff**, if the profile has one;
+5. **Chrome and identity preflight**, wherever the Chrome tools are. Cases don't exist yet, so skip it only if the release has no logged-in UI and no permission changes at all.
+   - **This session has `mcp__claude-in-chrome__*` tools:** do it now, as below.
+   - **It doesn't** (a gateway workspace): record `identities` as `not mapped yet` and move on. The Chrome Manager does the steps below as its first job and sends you one message with the mapping and the sign-in list (`chrome-brief.md`). You write `identities` from that message and send the operator the sign-in block. `member` and `browser-auth` cases wait for it.
+
+   The steps:
+   - list every connected browser (`tabs_context_mcp`) and, in a new tab in each, open the profile's identity URL (Corveil: `/auth/me`). Record `identities` in `release.json`: `{browser id, window/profile name, email, role, org}` for **admin**, **member** (the profile's standing test member, plus its `org_id` and `user_id` from the product's member list, which the profile's role helper reads) and **staff**, if the profile has one;
    - check each window is not fullscreen and that no password-manager overlay is attached (a test click in a blank form field);
    - gather everything the operator must do by hand into **one sign-in block**, in one message, numbered: windows signed out, a staff or SSO sign-in, connectors to reconnect, autofill to pause, fullscreen to exit. Wait for one "done", then read `/auth/me` again in each window and record the result.
 6. **One AskUserQuestion survey** (at most 4 questions, real arrays) about what only the operator knows and the probes couldn't answer: a test org; a customer label to split out; which workspace has Chrome. Record the answers in `release.json` under `access`. Anything missing turns the cases that depend on it into `blocked` with a reason, not a surprise later.
@@ -252,7 +256,7 @@ R tally --dir D
 **Tier 6, the Chrome Manager.** This session often can't drive Chrome: sessions behind an AI gateway get no Chrome tools. After the operator OKs it:
 
 1. Pick a workspace **without** a gateway (`crow gateway get --workspace {ws}`; ask in the survey if unsure).
-2. Copy `D/cases/` to `D/chrome/cases/`, and fill in `S/chrome-brief.md` as `D/chrome/brief.md`: `{LEAD_SESSION_ID}` = `$CROW_SESSION_ID`, `{RUN}` = `D`, `{PLAN_URL}`, `{DATE}`, `{APP_URL}`, `{WINDOWS}` (the `identities` from Phase 0 step 5, one line each: browser id, window name, email, role), `{APPROVALS}` (`D/approvals.md` word for word), the `browser-auth` cases in order as `{CASE_LIST}`, the skip list with reasons, and the findings so far as `{KNOWN_FINDINGS}`.
+2. Copy `D/cases/` to `D/chrome/cases/`, and fill in `S/chrome-brief.md` as `D/chrome/brief.md`: `{LEAD_SESSION_ID}` = `$CROW_SESSION_ID`, `{RUN}` = `D`, `{PLAN_URL}`, `{DATE}`, `{APP_URL}`, `{WINDOWS}` (the `identities` from Phase 0 step 5, one line each: browser id, window name, email, role; or `not mapped yet` if this session had no Chrome tools), `{APPROVALS}` (`D/approvals.md` word for word), the `browser-auth` cases in order as `{CASE_LIST}`, the skip list with reasons, and the findings so far as `{KNOWN_FINDINGS}`.
 3. Start it, with `dangerouslyDisableSandbox: true`:
 
    ```bash

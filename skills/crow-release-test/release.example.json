@@ -19,7 +19,7 @@
   },
   "identities": {
     "admin": {"browser": "", "window": "", "email": "", "role": "", "org": ""},
-    "member": {"browser": "", "window": "", "email": "", "role": "", "org": "", "user_id": ""},
+    "member": {"browser": "", "window": "", "email": "", "role": "", "org": "", "org_id": "", "user_id": ""},
     "staff": {"browser": "", "window": "", "email": "", "role": ""},
     "checked_at": ""
   },

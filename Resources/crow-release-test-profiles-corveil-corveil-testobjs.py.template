@@ -16,12 +16,16 @@ Only after the operator OKs prod writes (SKILL.md, Phase 4 tier 4). Pattern:
     finally:
         T.cleanup()                                                     # deletes, then re-lists and prints leftovers
 
-Member cases (a capability gate seen by a non-admin), with the standing test member from release.json:
+Member cases (a capability gate seen by a non-admin), with the standing test member from release.json
+(identities.member.org_id and .user_id; assign_member moves no one else):
 
-    rkey = T.create_role('TEST no-webhooks (delete me)', ['actions.manage', 'org.settings.manage'])
-    T.assign_member(org_id, member_user_id, rkey)     # saves the member's current role first
-    ... the Chrome Manager reloads the member window, checks /auth/me, records evidence ...
-    T.cleanup()                                       # member back to its saved role, then role archived
+    T.init('<D>/state/member-role.json')
+    try:
+        rkey = T.create_role('TEST no-webhooks (delete me)', ['actions.manage', 'org.settings.manage'])
+        T.assign_member('<D>/release.json', rkey)     # saves the member's current role first
+        ... the Chrome Manager reloads the member window, checks /auth/me, records evidence FIRST ...
+    finally:
+        T.cleanup()                                   # member back to its saved role, then role archived
 
 Every created id is written to the state file at once, so a crashed run can still be cleaned up:
     python3 testobjs.py cleanup <state.json>
@@ -31,9 +35,9 @@ from api import req, redact, add_secret, items
 
 STATE = None
 TEAM = None
-state = {'key_id': None, 'rules': [], 'other': [], 'roles': [], 'members': []}
+state = {'key_id': None, 'rules': [], 'other': [], 'roles': [], 'role_keys': {}, 'members': []}
 # other: [[method, path], ...] to DELETE at cleanup
-# roles: custom role ids to archive (custom roles can't be deleted)
+# roles: custom role ids to archive (custom roles can't be deleted); role_keys: {id: "custom:<id>"}
 # members: [[org_id, user_id, previous_role_key], ...] to put back before the roles are archived
 _test_key = None
 PROPAGATION_S = 75
@@ -46,8 +50,8 @@ def init(path, team_id=None):
         state = json.load(open(path))
     except Exception:
         save()
-    for k in ('roles', 'members'):      # state files from before roles were tracked
-        state.setdefault(k, [])
+    for k, empty in (('roles', []), ('role_keys', {}), ('members', [])):   # state files from before roles were tracked
+        state.setdefault(k, empty)
 
 
 def save():
@@ -119,28 +123,42 @@ def create_role(name, capabilities, description='Temporary release-test role. Sa
     st, h, b = req('POST', '/api/roles', {'name': name, 'description': description, 'capabilities': capabilities})
     if st >= 300 or not isinstance(b, dict) or not b.get('id'):
         raise SystemExit(f'create role failed {st} {redact(b)[:300]}')
-    state['roles'].append(b['id']); save()
     key = b.get('key') or f"custom:{b['id']}"
+    state['roles'].append(b['id']); state['role_keys'][b['id']] = key; save()
     print('role created', st, b['id'], key, flush=True)
     return key
 
 
+BREAK_GLASS = ('owner', 'admin')     # never moved by a release test
+
+
 def _find_membership(org_id, user_id):
-    """The member's membership row, or None (not a member, or the list failed)."""
-    st, h, b = req('GET', f'/api/organizations/{org_id}/memberships?limit=500')
-    for m in items(b, 'memberships'):
+    """The member's membership row, or None (not a member, or the list failed).
+    No query params: the unpaged list is the whole roster, under "members"."""
+    st, h, b = req('GET', f'/api/organizations/{org_id}/memberships')
+    for m in items(b, 'members'):
         if str(m.get('user_id')) == str(user_id):
             return m
     return None
 
 
-def assign_member(org_id, user_id, role_key):
+def assign_member(release_json, role_key):
     """Move the standing test member onto role_key, saving its current role first.
-    Only the test member from release.json identities.member; never a real teammate."""
+    The member comes only from release.json identities.member {org_id, user_id}, and
+    role_key only from a role this state created, so no real teammate, no admin and
+    no real role can be touched."""
+    ident = (json.load(open(release_json)).get('identities') or {}).get('member') or {}
+    org_id, user_id = ident.get('org_id'), ident.get('user_id')
+    if not org_id or not user_id:
+        raise SystemExit('identities.member.org_id / user_id missing in release.json; nothing changed')
+    if role_key not in [state['role_keys'].get(rid, f'custom:{rid}') for rid in state['roles']]:
+        raise SystemExit(f'{role_key} is not a TEST role this run created; nothing changed')
     mem = _find_membership(org_id, user_id)
     prev = mem and mem.get('role')
     if not prev:
         raise SystemExit(f'no current role for user {user_id} in {org_id}; nothing changed')
+    if prev in BREAK_GLASS or mem.get('protected'):
+        raise SystemExit(f'user {user_id} is {prev} (break-glass); release tests never move it; nothing changed')
     if not any(m[0] == org_id and m[1] == user_id for m in state['members']):
         state['members'].append([org_id, user_id, prev]); save()
     st, h, b = req('PATCH', f'/api/organizations/{org_id}/memberships/{user_id}', {'role': role_key})
@@ -168,7 +186,8 @@ def _archive_roles():
         st, h, b = req('POST', f'/api/roles/{rid}/archive'); print('archive role', rid, st)
         if not (200 <= st < 300 or st == 404):    # 409 role_in_use: a member still holds it
             left_over.append(rid)
-    state['roles'] = left_over; save()
+    state['roles'] = left_over
+    state['role_keys'] = {r: k for r, k in state.get('role_keys', {}).items() if r in left_over}; save()
 
 
 def _gone(st):
