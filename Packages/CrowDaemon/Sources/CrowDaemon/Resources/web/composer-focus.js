@@ -180,7 +180,8 @@ function composerFocusAfterClick(target) {
   if (composerFocusSelecting()) return;
   // A click outside the composer still closes its `/` menu, as it did when
   // the click took focus away (agent-slash.js closes only on a lasting blur).
-  if (!(c.input.form && c.input.form.contains(target))) composerFocusCloseMenu(c);
+  const box = c.input.closest('#agent-composer, #chat-composer');
+  if (!(box && box.contains(target))) composerFocusCloseMenu(c);
   composerFocusInput(c.input);
   composerFocusLent = document.activeElement === c.input ? c.input : null;
 }
@@ -339,6 +340,48 @@ function composerInsertText(input, text) {
   const end = typeof input.selectionEnd === 'number' ? input.selectionEnd : start;
   input.setRangeText(text, start, end, 'end');
   input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+// ---------------------------------------------------------------------------
+// The message boxes don't look like form fields (crow#1749)
+// ---------------------------------------------------------------------------
+
+// On an iPad, Chrome draws its Autofill strip (key, card, pin) over a focused
+// text field it takes for a form field. No web API hides it for sure: Chrome
+// ignores `autocomplete="off"` or honors it only in part. So, as #1263 did
+// for the terminal's helper textarea, both composers are stamped to look less
+// like one, and neither sits in a <form> (agent-view.js, chat.js). Best
+// effort: the iPadOS keyboard bar is system chrome and stays.
+//
+// Not `autocomplete="new-password"`, `one-time-code` or `cc-*`: those swap in
+// a different strip. Not `inputmode="none"`: that hides the keyboard.
+//
+// Spellcheck, autocorrect and autocapitalize go off only on a touch screen
+// (an iPad reports touch points with a keyboard or trackpad attached too).
+// They cost prose, and a Mac or the desktop app, which never shows the strip,
+// keeps them.
+const COMPOSER_MESSAGE_BOX_ATTRS = {
+  autocomplete: 'off',
+  'data-lpignore': 'true',
+  'data-1p-ignore': '',
+};
+const COMPOSER_MESSAGE_BOX_TOUCH_ATTRS = {
+  autocorrect: 'off',
+  autocapitalize: 'off',
+  spellcheck: 'false',
+};
+
+function composerTouchScreen() {
+  try { return typeof navigator !== 'undefined' && (navigator.maxTouchPoints || 0) > 0; } catch (_) { return false; }
+}
+
+// `name` is the box's own: `crow-agent-message`, `crow-chat-message`.
+function composerStampMessageBox(input, name) {
+  if (!input || typeof input.setAttribute !== 'function') return;
+  const attrs = Object.assign({}, COMPOSER_MESSAGE_BOX_ATTRS,
+    composerTouchScreen() ? COMPOSER_MESSAGE_BOX_TOUCH_ATTRS : {});
+  for (const [attr, value] of Object.entries(attrs)) input.setAttribute(attr, value);
+  input.setAttribute('name', name);
 }
 
 if (typeof document !== 'undefined' && document.addEventListener) {

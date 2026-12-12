@@ -239,13 +239,17 @@ function ensureChatDom() {
   cold.hidden = true;
   view.appendChild(cold);
 
-  const form = el('form', 'chat-composer');
-  form.id = 'chat-composer';
+  // A plain <div>, not a <form>, and the textarea stamped so it doesn't read as
+  // a form field: iPad Chrome's Autofill strip covered it (crow#1749,
+  // composer-focus.js composerStampMessageBox).
+  const composer = el('div', 'chat-composer');
+  composer.id = 'chat-composer';
   const input = document.createElement('textarea');
   input.id = 'chat-input';
   input.rows = 1;
   input.placeholder = 'Message the agent…';
   input.setAttribute('aria-label', 'Message the agent');
+  if (typeof composerStampMessageBox === 'function') composerStampMessageBox(input, 'crow-chat-message');
   input.addEventListener('input', () => { autosizeChatInput(input); updateChatMenu(); });
   input.addEventListener('click', () => updateChatMenu());
   input.addEventListener('blur', () => { setTimeout(closeChatMenu, 150); });
@@ -265,8 +269,9 @@ function ensureChatDom() {
     }
   });
   const send = el('button', 'chat-send', 'Send');
-  send.type = 'submit';
+  send.type = 'button';
   send.id = 'chat-send';
+  send.onclick = (e) => { e.preventDefault(); sendChatMessage(); };
   // Attach (CROW-1587): a file picker for what a drop does, and the only way to
   // add a file from a phone. Disabled with the composer (renderChatStatus).
   const filePicker = makeFilePicker('chat-file-input', (files) => attachChatFiles(files));
@@ -284,13 +289,12 @@ function ensureChatDom() {
   menu.hidden = true;
   input.setAttribute('aria-controls', 'chat-menu');
   input.setAttribute('aria-autocomplete', 'list');
-  form.appendChild(menu);
-  form.appendChild(input);
-  form.appendChild(filePicker);
-  form.appendChild(attach);
-  form.appendChild(send);
-  form.onsubmit = (e) => { e.preventDefault(); sendChatMessage(); };
-  view.appendChild(form);
+  composer.appendChild(menu);
+  composer.appendChild(input);
+  composer.appendChild(filePicker);
+  composer.appendChild(attach);
+  composer.appendChild(send);
+  view.appendChild(composer);
 
   // Sticky-bottom bookkeeping: the user scrolling up releases the pin. A log
   // at its bottom stays there when the box, the notices above it or the

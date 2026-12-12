@@ -1003,10 +1003,22 @@ async function openSDK(T, id) {
     const touch = key({});
     await settle();
     check('touch: Enter is a newline', !touch.defaultPrevented && T.called('send').length === n0 + 1);
-    T.doc.getElementById('agent-composer').dispatchEvent(new T.window.Event('submit', { cancelable: true }));
+    T.doc.getElementById('agent-send').click();
     await settle();
     check('touch: the Send button sends', T.called('send').length === n0 + 2);
     T.media.coarse = false;
+    // iPad Chrome's Autofill strip (crow#1749): the box is stamped so it
+    // doesn't read as a form field, and nothing around it is a <form>.
+    check('the message box is stamped against Autofill',
+      input.getAttribute('autocomplete') === 'off' && input.getAttribute('data-lpignore') === 'true'
+      && input.hasAttribute('data-1p-ignore') && input.getAttribute('name') === 'crow-agent-message');
+    check('without a touch screen it keeps spellcheck and autocorrect (composer-focus.test.js covers touch)',
+      !input.hasAttribute('spellcheck') && !input.hasAttribute('autocorrect') && !input.hasAttribute('autocapitalize'));
+    check('with no autocomplete token that swaps in another strip, and the keyboard kept',
+      !input.hasAttribute('inputmode') && !/password|one-time-code|cc-/.test(input.getAttribute('autocomplete')));
+    check('the composer is not a <form>, and no <form> holds it',
+      T.doc.getElementById('agent-composer').tagName === 'DIV' && !input.closest('form') && input.form == null);
+    check('Send is a plain button', T.doc.getElementById('agent-send').type === 'button');
   }
 
   // -------------------------------------------------------------------------

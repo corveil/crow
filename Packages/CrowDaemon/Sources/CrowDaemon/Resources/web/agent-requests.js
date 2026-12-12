@@ -551,14 +551,14 @@ agentRowRenderers.request = (row, ctx) => {
 // Creates them between the status lines and the composer, once.
 function ensureAgentRequestDom() {
   const root = document.getElementById('agent-view');
-  const form = document.getElementById('agent-composer');
-  if (!root || !form) return null;
+  const composer = document.getElementById('agent-composer');
+  if (!root || !composer) return null;
   let bar = document.getElementById('agent-request-bar');
   if (!bar) {
     bar = el('div', 'agent-request-bar');
     bar.id = 'agent-request-bar';
     bar.hidden = true;
-    root.insertBefore(bar, form);
+    root.insertBefore(bar, composer);
   }
   let panel = document.getElementById('agent-question');
   if (!panel) {
@@ -566,7 +566,7 @@ function ensureAgentRequestDom() {
     panel.id = 'agent-question';
     panel.setAttribute('role', 'group');
     panel.hidden = true;
-    root.insertBefore(panel, form);
+    root.insertBefore(panel, composer);
   }
   let prev = document.getElementById('agent-prev');
   if (!prev) {
@@ -576,7 +576,7 @@ function ensureAgentRequestDom() {
     prev.hidden = true;
     prev.onclick = (e) => { e.preventDefault(); agentQuestionStep(-1); };
     const send = document.getElementById('agent-send');
-    form.insertBefore(prev, send || null);
+    composer.insertBefore(prev, send || null);
   }
   return { bar, panel, prev };
 }

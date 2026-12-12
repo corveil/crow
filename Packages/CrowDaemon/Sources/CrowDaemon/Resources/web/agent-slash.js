@@ -261,20 +261,20 @@ function agentSlashPick() {
 // The DOM (agent-composer.js agentComposerMount calls this once)
 // ---------------------------------------------------------------------------
 
-function agentSlashMount(form, input) {
+function agentSlashMount(composer, input) {
   const menu = el('div', 'agent-slash-menu');
   menu.id = 'agent-slash-menu';
   menu.setAttribute('role', 'listbox');
   menu.setAttribute('aria-label', 'Skills and commands');
   menu.hidden = true;
-  form.insertBefore(menu, form.firstChild);
+  composer.insertBefore(menu, composer.firstChild);
   input.setAttribute('aria-controls', 'agent-slash-menu');
   input.setAttribute('aria-autocomplete', 'list');
   input.setAttribute('aria-expanded', 'false');
 
-  // Caught on the form, before the box's own handlers: with the menu open,
+  // Caught on the composer, before the box's own handlers: with the menu open,
   // Enter picks instead of sending (agent-view.js) and Esc closes only it.
-  form.addEventListener('keydown', (e) => {
+  composer.addEventListener('keydown', (e) => {
     if (e.target !== input) return;
     if (!agentSlashKeydown(e)) return;
     e.preventDefault();

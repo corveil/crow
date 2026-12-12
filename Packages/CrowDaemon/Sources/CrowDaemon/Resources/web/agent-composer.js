@@ -581,7 +581,7 @@ function agentComposerRenderMeter(state, s) {
 // The DOM (agent-view.js ensureAgentDom calls this once)
 // ---------------------------------------------------------------------------
 
-function agentComposerMount(root, form, input, send) {
+function agentComposerMount(root, composer, input, send) {
   const queue = el('div', 'agent-queue');
   queue.id = 'agent-queue';
   queue.hidden = true;
@@ -596,10 +596,10 @@ function agentComposerMount(root, form, input, send) {
   const pickers = el('div', 'agent-pickers');
   pickers.id = 'agent-pickers';
   pickers.hidden = true;
-  root.insertBefore(queue, form);
-  root.insertBefore(banner, form);
-  root.insertBefore(pickers, form);
-  root.insertBefore(tray, form);
+  root.insertBefore(queue, composer);
+  root.insertBefore(banner, composer);
+  root.insertBefore(pickers, composer);
+  root.insertBefore(tray, composer);
 
   // Attach: a hidden file input behind a button, the way a phone adds one.
   const file = document.createElement('input');
@@ -643,20 +643,16 @@ function agentComposerMount(root, form, input, send) {
   stop.hidden = true;
   stop.onclick = () => agentComposerStopClick();
 
-  form.insertBefore(file, input);
-  form.insertBefore(attach, input);
-  form.insertBefore(options, send);
-  form.insertBefore(meter, send);
-  form.appendChild(stop);
-  // The `/` menu (agent-slash.js): its keys are caught on the form, ahead of
-  // the box's own.
-  if (typeof agentSlashMount === 'function') agentSlashMount(form, input);
+  composer.insertBefore(file, input);
+  composer.insertBefore(attach, input);
+  composer.insertBefore(options, send);
+  composer.insertBefore(meter, send);
+  composer.appendChild(stop);
+  // The `/` menu (agent-slash.js): its keys are caught on the composer, ahead
+  // of the box's own.
+  if (typeof agentSlashMount === 'function') agentSlashMount(composer, input);
 
-  // ⌘/Ctrl-click queues; a plain click steers (or sends, idle).
-  send.addEventListener('click', (e) => {
-    e.preventDefault();
-    sendAgentMessage({ queue: !!(e.metaKey || e.ctrlKey) });
-  });
+  // ⌘/Ctrl-click on Send queues (agent-view.js); so does ⌘/Ctrl+Enter.
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
       e.preventDefault();

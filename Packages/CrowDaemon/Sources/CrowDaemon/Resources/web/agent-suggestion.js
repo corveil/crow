@@ -158,16 +158,16 @@ function agentSuggestionSync() {
   agentSuggestionRender();
 }
 
-function agentSuggestionMount(root, form, input) {
+function agentSuggestionMount(root, composer, input) {
   const chip = el('button', 'agent-suggestion-chip', 'Use suggestion');
   chip.type = 'button';
   chip.id = 'agent-suggestion-chip';
   chip.hidden = true;
   chip.setAttribute('aria-label', 'Use the suggested message');
   chip.onclick = () => agentSuggestionAccept();
-  root.insertBefore(chip, form);
+  root.insertBefore(chip, composer);
 
-  // Ahead of the box's other handlers and the `/` menu's (both on the form).
+  // Ahead of the box's other handlers and the `/` menu's (both on the composer).
   input.addEventListener('keydown', (e) => {
     if (e.isComposing || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
     if (e.key !== 'Tab' && e.key !== 'ArrowRight') return;

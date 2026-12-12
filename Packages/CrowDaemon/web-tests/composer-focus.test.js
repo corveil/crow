@@ -681,6 +681,29 @@ function away(T, input, value, caret) {
   }
 
   // -------------------------------------------------------------------------
+  console.log('\nThe message boxes are stamped against iPad Chrome\'s Autofill strip (crow#1749):');
+  {
+    const T = load();
+    const stamp = (touchPoints) => {
+      Object.defineProperty(T.window.navigator, 'maxTouchPoints', { configurable: true, value: touchPoints });
+      const ta = T.doc.createElement('textarea');
+      T.ctx.__stampBox = ta;
+      T.run("composerStampMessageBox(__stampBox, 'crow-agent-message')");
+      return ta;
+    };
+    const attrs = (ta) => Object.fromEntries([...ta.attributes].map((a) => [a.name, a.value]));
+    eq('a Mac or the desktop app: Autofill hints only, spellcheck and autocorrect kept', attrs(stamp(0)), {
+      autocomplete: 'off', 'data-lpignore': 'true', 'data-1p-ignore': '', name: 'crow-agent-message',
+    });
+    eq('a touch screen (an iPad, keyboard attached or not): spellcheck, autocorrect and autocapitalize off too', attrs(stamp(5)), {
+      autocomplete: 'off', 'data-lpignore': 'true', 'data-1p-ignore': '',
+      autocorrect: 'off', autocapitalize: 'off', spellcheck: 'false', name: 'crow-agent-message',
+    });
+    const touch = stamp(5);
+    check('never a token that swaps in another strip, and the keyboard is kept',
+      !/password|one-time-code|cc-/.test(touch.getAttribute('autocomplete')) && !touch.hasAttribute('inputmode'));
+  }
+
   console.log('\nThe script is served:');
   {
     const index = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');

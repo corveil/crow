@@ -559,6 +559,27 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   check('composer types into the agent terminal via send (Enter appended)', sends.length === 1
     && sends[0][0] === 'send' && sends[0][1].terminal_id === 'TERM' && sends[0][1].text === 'hello\n');
 
+  // iPad Chrome's Autofill strip (crow#1749): the box is stamped so it doesn't
+  // read as a form field, and nothing around it is a <form>.
+  const chatInput = doc.getElementById('chat-input');
+  const chatSend = doc.getElementById('chat-send');
+  check('the message box is stamped against Autofill',
+    chatInput.getAttribute('autocomplete') === 'off' && chatInput.getAttribute('data-lpignore') === 'true'
+    && chatInput.hasAttribute('data-1p-ignore') && chatInput.getAttribute('name') === 'crow-chat-message');
+  check('…and without a touch screen keeps spellcheck and autocorrect',
+    !chatInput.hasAttribute('spellcheck') && !chatInput.hasAttribute('autocorrect') && !chatInput.hasAttribute('autocapitalize'));
+  check('…with no autocomplete token that swaps in another strip, and the keyboard kept',
+    !chatInput.hasAttribute('inputmode') && !/password|one-time-code|cc-/.test(chatInput.getAttribute('autocomplete')));
+  check('the composer is not a <form>, and no <form> holds it',
+    doc.querySelector('[id="chat-composer"]').tagName === 'DIV' && !chatInput.closest('form') && chatInput.form == null);
+  check('Send is a plain button', chatSend.type === 'button');
+  calls.length = 0;
+  chatInput.value = 'by the button';
+  chatSend.click();
+  await new Promise((r) => setImmediate(r));
+  const clicked = calls.filter(([m]) => m === 'send');
+  check('clicking Send sends', clicked.length === 1 && clicked[0][1].text === 'by the button\n');
+
   console.log('slash menu');
   const COMMANDS = [
     { name: 'clear', description: 'Start a new conversation', kind: 'builtin', scope: 'builtin' },

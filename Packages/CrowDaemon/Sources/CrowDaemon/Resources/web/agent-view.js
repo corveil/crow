@@ -1019,13 +1019,17 @@ function ensureAgentDom() {
   error.hidden = true;
   root.appendChild(error);
 
-  const form = el('form', 'agent-composer');
-  form.id = 'agent-composer';
+  // A plain <div>, not a <form>, and the textarea stamped so it doesn't read as
+  // a form field: iPad Chrome's Autofill strip covered it (crow#1749,
+  // composer-focus.js composerStampMessageBox).
+  const composer = el('div', 'agent-composer');
+  composer.id = 'agent-composer';
   const input = document.createElement('textarea');
   input.id = 'agent-input';
   input.rows = 1;
   input.placeholder = 'Message the agent…';
   input.setAttribute('aria-label', 'Message the agent');
+  if (typeof composerStampMessageBox === 'function') composerStampMessageBox(input, 'crow-agent-message');
   input.addEventListener('input', () => {
     agentAutosize(input);
     // In a question the text is that question's answer, not the draft.
@@ -1046,14 +1050,18 @@ function ensureAgentDom() {
     }
   });
   const send = el('button', 'agent-send', 'Send');
-  send.type = 'submit';
+  send.type = 'button';
   send.id = 'agent-send';
-  form.appendChild(input);
-  form.appendChild(send);
-  form.onsubmit = (e) => { e.preventDefault(); sendAgentMessage(); };
-  root.appendChild(form);
-  if (typeof agentComposerMount === 'function') agentComposerMount(root, form, input, send);
-  if (typeof agentSuggestionMount === 'function') agentSuggestionMount(root, form, input);
+  // ⌘/Ctrl-click queues; a plain click steers (or sends, idle).
+  send.addEventListener('click', (e) => {
+    e.preventDefault();
+    sendAgentMessage({ queue: !!(e.metaKey || e.ctrlKey) });
+  });
+  composer.appendChild(input);
+  composer.appendChild(send);
+  root.appendChild(composer);
+  if (typeof agentComposerMount === 'function') agentComposerMount(root, composer, input, send);
+  if (typeof agentSuggestionMount === 'function') agentSuggestionMount(root, composer, input);
   return root;
 }
 
