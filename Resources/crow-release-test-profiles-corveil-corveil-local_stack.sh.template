@@ -94,6 +94,12 @@ parse_args() {
   L="$(cd "$RUN_DIR/local" && pwd)"
   STACK="$L/stack.json"; IDS="$L/identities.json"; JARS="$L/jars"
   SECRETS="$L/secrets.env"; WORKOS="$L/workos.env"
+  # This run folder's own id: a hash of its absolute path. It is in every
+  # Docker object's name and label, so two run folders with the same slug
+  # (two workspaces testing one tag) never share, or remove, each other's
+  # stack.
+  RUNID=$(printf '%s' "$L" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-10)
+  [[ "$RUNID" =~ ^[0-9a-f]{10}$ ]] || die "parse_args" "cannot hash the run folder path (shasum or sha256sum is required)" 2
 }
 
 # --- local-only guards ------------------------------------------------------
@@ -115,6 +121,7 @@ load_stack() {
   URL=$(stack_get url); CONTAINER=$(stack_get container)
   [[ "$URL" =~ ^http://localhost:[0-9]{4,5}$ ]] || die "stack" "stack.json url is not http://localhost:PORT; refusing"
   [[ "$CONTAINER" == crow-rt-pg-* ]] || die "stack" "stack.json container is not crow-rt-pg-*; refusing"
+  [[ "$CONTAINER" == *-"$RUNID" ]] || die "stack" "stack.json names another run folder's containers ($CONTAINER); refusing"
   PORT="${URL##*:}"
   names
 }
@@ -125,11 +132,12 @@ names() {
   SERVE_C="crow-rt-serve-$slug"; WORKERS_C="crow-rt-workers-$slug"; NET="crow-rt-net-$slug"
 }
 
-# ours <kind> <name>: the object exists and carries this script's label.
+# ours <kind> <name>: the object exists and carries this script's label and
+# this run folder's id.
 ours() {
-  local fmt='{{index .Config.Labels "crow.release-test"}}'
-  [[ "$1" == "network" ]] && fmt='{{index .Labels "crow.release-test"}}'
-  [[ "$(docker "$1" inspect -f "$fmt" "$2" 2>/dev/null)" == "local-stack" ]]
+  local fmt='{{index .Config.Labels "crow.release-test"}}/{{index .Config.Labels "crow.release-test.run"}}'
+  [[ "$1" == "network" ]] && fmt='{{index .Labels "crow.release-test"}}/{{index .Labels "crow.release-test.run"}}'
+  [[ "$(docker "$1" inspect -f "$fmt" "$2" 2>/dev/null)" == "local-stack/$RUNID" ]]
 }
 exists() { docker "$1" inspect "$2" >/dev/null 2>&1; }
 ctr_alive() { ours container "$1" && [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" == "true" ]]; }
@@ -223,7 +231,7 @@ ensure_net() {
   if exists network "$NET"; then
     ours network "$NET" || die "network" "a Docker network named $NET exists that this script didn't create"
   else
-    docker network create --label "$LABEL" "$NET" >/dev/null || die "network" "could not create $NET"
+    docker network create --label "$LABEL" --label "crow.release-test.run=$RUNID" "$NET" >/dev/null || die "network" "could not create $NET"
   fi
 }
 
@@ -240,7 +248,7 @@ ctr_run() {
   for f in /etc/ssl/cert.pem /etc/ssl/certs/ca-certificates.crt; do
     if [[ -f "$f" ]] && cat "$f" > "$L/ca.pem" 2>/dev/null; then ca=(-e SSL_CERT_FILE=/etc/ssl/crow-ca.pem); break; fi
   done
-  docker create --quiet --name "$c" --label "$LABEL" --network "$NET" --env-file "$L/run.env" -w /app \
+  docker create --quiet --name "$c" --label "$LABEL" --label "crow.release-test.run=$RUNID" --network "$NET" --env-file "$L/run.env" -w /app \
     "${ca[@]+"${ca[@]}"}" "$@" "$RUNTIME_IMAGE" /usr/local/bin/corveil "$sub" >/dev/null \
     || die "$sub" "could not create the $sub container (docker create)"
   docker cp -q "$L/bin/corveil" "$c:/usr/local/bin/corveil" || die "$sub" "could not copy the binary into $c"
@@ -455,7 +463,8 @@ cmd_status() {
   published=$(for c in "$SERVE_C" "$WORKERS_C" "$CONTAINER"; do
       exists container "$c" && docker port "$c" 2>/dev/null; done | jq -Rsc 'split("\n") | map(select(length > 0))')
   jq -c --argjson s "$serve" --argjson w "$workers" --argjson d "$db" --argjson r "$ready" --argjson wh "$wh" --argjson p "$published" \
-    '{status: "ok", url, tag, commit, ui, workos, container, serve: $s, workers: $w, database: $d, ready: $r,
+    --arg sc "$SERVE_C" --arg wc "$WORKERS_C" --arg net "$NET" \
+    '{status: "ok", url, tag, commit, ui, workos, container, names: {serve: $sc, workers: $wc, database: .container, network: $net}, serve: $s, workers: $w, database: $d, ready: $r,
       workers_health: (if $wh == null then null else $wh.status end), published: $p}' "$STACK"
 }
 
@@ -471,7 +480,7 @@ cmd_down() {
   fi
   rm -rf "$JARS" "$IDS"
   if [[ $PURGE -eq 1 ]]; then
-    rm -rf "${L:?}/src" "${L:?}/bin" "$L/run.env" "$SECRETS" "$STACK"
+    rm -rf "${L:?}/src" "${L:?}/bin" "$L/run.env" "$L/ca.pem" "$SECRETS" "$STACK"
   fi
   jq -cn --argjson left "$left" --argjson purged "$([[ $PURGE -eq 1 ]] && echo true || echo false)" \
     '{status: "ok", removed: ["workers", "serve", "database", "network"], left: $left, purged: $purged}'
@@ -517,7 +526,7 @@ start_db() {
     docker start "$CONTAINER" >/dev/null || die "database" "could not start $CONTAINER"
   else
     # No -p: only the stack's own containers reach the database.
-    docker run -d --name "$CONTAINER" --label "$LABEL" --network "$NET" \
+    docker run -d --name "$CONTAINER" --label "$LABEL" --label "crow.release-test.run=$RUNID" --network "$NET" \
       -e POSTGRES_USER=citadel -e POSTGRES_DB=citadel -e POSTGRES_PASSWORD="$(secret PG_PASSWORD)" \
       pgvector/pgvector:pg16 >/dev/null || die "database" "docker run failed"
   fi
@@ -537,7 +546,7 @@ cmd_up() {
   local commit
   commit=$(git -C "$CLONE" rev-parse --verify --quiet "$TAG^{commit}") || die "preflight" "the clone has no tag $TAG (git -C $CLONE fetch --tags)"
   URL="http://localhost:$PORT"
-  CONTAINER="crow-rt-pg-$(basename "$(dirname "$L")" | tr -c 'A-Za-z0-9_.\n-' '-')"
+  CONTAINER="crow-rt-pg-$(basename "$(dirname "$L")" | tr -c 'A-Za-z0-9_.\n-' '-')-$RUNID"
   # The testcontainers database the corveil test suite uses is never ours.
   [[ "$CONTAINER" != corveil-test-pg* ]] || die "preflight" "refusing the container name $CONTAINER"
   names

@@ -881,7 +881,8 @@ require "$rt_dir/profiles/corveil-corveil/local_stack.sh" \
     "grep -qi 'sk_live'" \
     '^sk_test_[A-Za-z0-9_-]+$' \
     'LABEL="crow.release-test=local-stack"' \
-    '--label "$LABEL"' \
+    '--label "$LABEL" --label "crow.release-test.run=$RUNID"' \
+    '== "local-stack/$RUNID"' \
     'the current Docker context is not local'
 # The result vocabulary: release-test.sh tallies it and the page offers it.
 rt_statuses="$(grep -E '^def STATUSES: \[' "$rt_dir/release-test.sh" | grep -o '"[a-z-]*"' | tr -d '"' || true)"

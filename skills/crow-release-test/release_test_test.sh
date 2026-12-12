@@ -659,7 +659,13 @@ contains "says why" "$(jq -r '.message' <<<"$out")" "not http://localhost:PORT"
 echo '{"url":"http://localhost:18001","container":"corveil-test-pg"}' > "$LSD/local/stack.json"
 out=$(bash "$LS" status --dir "$LSD"); rc=$?
 check "a container that isn't crow-rt-pg-* is refused" "1" "$rc"
-echo '{"url":"http://localhost:18001","container":"crow-rt-pg-x"}' > "$LSD/local/stack.json"
+# Another run folder's stack (same slug, different path) is never this one's.
+echo '{"url":"http://localhost:18001","container":"crow-rt-pg-x-0123456789"}' > "$LSD/local/stack.json"
+out=$(bash "$LS" status --dir "$LSD"); rc=$?
+check "a stack.json naming another run folder's containers is refused" "1" "$rc"
+contains "says why" "$(jq -r '.message' <<<"$out")" "another run folder"
+RUNID=$(printf '%s' "$(cd "$LSD/local" && pwd)" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-10)
+echo "{\"url\":\"http://localhost:18001\",\"container\":\"crow-rt-pg-x-$RUNID\"}" > "$LSD/local/stack.json"
 mkdir -p "$LSD/local/jars"
 printf '# Netscape HTTP Cookie File\n#HttpOnly_localhost\tFALSE\t/\tFALSE\t0\tcorveil_session\tTESTSESSIONVALUE\n' > "$LSD/local/jars/owner.txt"
 out=$(PATH="$FB:$PATH" bash "$LS" curl --dir "$LSD" owner /api/keys -- -X GET); rc=$?
