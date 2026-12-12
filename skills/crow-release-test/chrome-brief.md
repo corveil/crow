@@ -22,6 +22,7 @@ First, load the `anthropic-skills:chrome-browser` skill and check that the Chrom
   - Delete each one only after you've recorded what it showed.
   - List everything you created and deleted in your report.
 - **Never weaken org-wide settings.** Don't edit existing real objects or org policy. Anything the profile lists under "Never change" is off limits.
+- **Never click a file name or a Download control.** It saves into the operator's Downloads. When a case needs an export's content, tell the lead: it fetches exports through the API. Ask the lead before any download.
 - **Avoid confirm dialogs.** They freeze the extension. Warn the operator before you click something that opens one. Never wrap `window.confirm` to get past a dialog; ask the operator to click instead.
 - **Don't run probes as another user.** That includes privilege-escalation requests from a member session. Describe the check and the operator runs it. Reading pages and `/auth/me` in the member window is not a probe.
 - **A password-manager or extension overlay** can break every action with "Cannot access a chrome-extension:// URL". Ask the operator to dismiss it.

@@ -1315,6 +1315,7 @@ public struct Scaffolder {
         ("profiles/corveil-corveil/testobjs.py", false),
         ("profiles/corveil-corveil/mcp_client.py", false),
         ("profiles/corveil-corveil/workers.py", false),
+        ("profiles/corveil-corveil/local_stack.sh", true),
     ]
 
     /// The files `crow-record-decisions` installs under

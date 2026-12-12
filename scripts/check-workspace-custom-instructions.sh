@@ -828,6 +828,10 @@ for f in "$rt_dir/SKILL.md" Resources/crow-release-test-SKILL.md.template; do
         'R check-cases --dir D' \
         'R build --dir D' \
         'R tally --dir D' \
+        'R gaps --dir D --from P --tag {tag} --have local,ops,member' \
+        '**A local pass proves the tag, not the deploy.**' \
+        '**Third-party credentials are the operator'"'"'s.**' \
+        '**Before you record one, check the previous release'"'"'s rulings.**' \
         'gh issue edit {url} --add-assignee @me' \
         '[🐦‍⬛ Created with Crow via {{CROW_AGENT_DISPLAY_NAME}}](https://github.com/corveil/crow)'
     # Product knowledge lives in profiles/, never in the skill itself.
@@ -861,6 +865,28 @@ require "$rt_dir/chrome-brief.md" \
     'send the lead **one** `SendMessage` listing every mismatch'
 # shellcheck disable=SC2016
 require "$rt_dir/ticket-brief.md" 'Never `crow:auto`.' 'read-only work'
+# CROW-1747: the download ban, the fresh-object rule, and the local stack's
+# rails (an empty environment, no live WorkOS key, only containers it labelled).
+# shellcheck disable=SC2016
+require "$rt_dir/chrome-brief.md" '**Never click a file name or a Download control.**'
+# shellcheck disable=SC2016
+require "$rt_dir/case-brief.md" '**One fresh object per deduplicated expectation.**'
+# shellcheck disable=SC2016
+require "$rt_dir/profiles/corveil-corveil/local_stack.sh" \
+    'nohup env -i PATH=' \
+    'CORVEIL_WORKOS_API_KEY=sk_live_' \
+    '--label crow.release-test=local-stack' \
+    'the current Docker context is not local'
+# The result vocabulary: release-test.sh tallies it and the page offers it.
+rt_statuses="$(grep -E '^def STATUSES: \[' "$rt_dir/release-test.sh" | grep -o '"[a-z-]*"' | tr -d '"' || true)"
+if [ -z "$rt_statuses" ]; then
+    echo "DRIFT: $rt_dir/release-test.sh has no \`def STATUSES\`" >&2
+    fail=1
+fi
+for v in $rt_statuses; do
+    require "$rt_dir/page.html" "'$v'"
+    require "$rt_dir/SKILL.md" "\"$v\""
+done
 # The routing vocabulary: release-test.sh enforces it, the case brief teaches
 # it, and the skill routes tiers by it. A value added in one place must land
 # in all three.
