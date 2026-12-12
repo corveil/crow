@@ -866,7 +866,8 @@ require "$rt_dir/chrome-brief.md" \
 # shellcheck disable=SC2016
 require "$rt_dir/ticket-brief.md" 'Never `crow:auto`.' 'read-only work'
 # CROW-1747: the download ban, the fresh-object rule, and the local stack's
-# rails (an empty environment, no live WorkOS key, only containers it labelled).
+# rails (an empty environment, no live WorkOS key however quoted and only a
+# plain staging one, a pinned workers port, only containers it labelled).
 # shellcheck disable=SC2016
 require "$rt_dir/chrome-brief.md" '**Never click a file name or a Download control.**'
 # shellcheck disable=SC2016
@@ -874,7 +875,9 @@ require "$rt_dir/case-brief.md" '**One fresh object per deduplicated expectation
 # shellcheck disable=SC2016
 require "$rt_dir/profiles/corveil-corveil/local_stack.sh" \
     'nohup env -i PATH=' \
-    'CORVEIL_WORKOS_API_KEY=sk_live_' \
+    "grep -qi 'sk_live'" \
+    '^sk_test_[A-Za-z0-9_-]+$' \
+    'WORKERS_HEALTH_PORT=' \
     '--label crow.release-test=local-stack' \
     'the current Docker context is not local'
 # The result vocabulary: release-test.sh tallies it and the page offers it.

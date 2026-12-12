@@ -6,10 +6,11 @@
 # the tag, not the deploy: label every note "Local vX (…; not prod)".
 #
 #   up        --dir RUN --tag vX [--clone PATH] [--port 18001] [--pg-port 55433]
-#             [--no-ui] [--rebuild]
+#             [--workers-port 18081] [--no-ui] [--rebuild]
 #                 build the tag from `git archive` (UI static export, docs
 #                 bundle, `go build -tags embed_ui`), start its own pgvector
-#                 container, `serve` and `workers`, wait for /health/ready,
+#                 container, `serve` and `workers`, wait for /health/ready
+#                 and the workers' /health,
 #                 sign in the owner, and print the URL and the identities
 #   identity  --dir RUN owner|member|org|empty
 #                 sign in one identity: owner (founds the local org), member
@@ -54,14 +55,14 @@
 
 set -uo pipefail
 
-RUN_DIR=""; TAG=""; CLONE=""; PORT="18001"; PG_PORT="55433"; NO_UI=0; REBUILD=0; PURGE=0
+RUN_DIR=""; TAG=""; CLONE=""; PORT="18001"; PG_PORT="55433"; WORKERS_PORT="18081"; NO_UI=0; REBUILD=0; PURGE=0
 POS=(); EXTRA=()
 
 die() { # die <step> <message> [exit code]
   jq -cn --arg step "$1" --arg msg "$2" '{status:"error", step:$step, message:$msg}'
   exit "${3:-1}"
 }
-usage() { sed -n '2,53p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,54p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
 
 parse_args() {
   while [[ $# -gt 0 ]]; do
@@ -71,6 +72,7 @@ parse_args() {
       --clone)   CLONE="${2:-}"; shift 2 ;;
       --port)    PORT="${2:-}"; shift 2 ;;
       --pg-port) PG_PORT="${2:-}"; shift 2 ;;
+      --workers-port) WORKERS_PORT="${2:-}"; shift 2 ;;
       --no-ui)   NO_UI=1; shift ;;
       --rebuild) REBUILD=1; shift ;;
       --purge)   PURGE=1; shift ;;
@@ -81,7 +83,8 @@ parse_args() {
     esac
   done
   [[ -n "$RUN_DIR" ]] || die "parse_args" "--dir is required: the run folder, {devRoot}/.claude/release-test/{slug}" 2
-  [[ "$PORT" =~ ^[0-9]{4,5}$ && "$PG_PORT" =~ ^[0-9]{4,5}$ ]] || die "parse_args" "--port and --pg-port must be port numbers" 2
+  [[ "$PORT" =~ ^[0-9]{4,5}$ && "$PG_PORT" =~ ^[0-9]{4,5}$ && "$WORKERS_PORT" =~ ^[0-9]{4,5}$ ]] \
+    || die "parse_args" "--port, --pg-port and --workers-port must be port numbers" 2
   command -v jq >/dev/null 2>&1 || { echo '{"status":"error","step":"preflight","message":"jq is required"}'; exit 2; }
   mkdir -p "$RUN_DIR/local" || die "parse_args" "cannot create $RUN_DIR/local" 2
   L="$(cd "$RUN_DIR/local" && pwd)"
@@ -137,11 +140,31 @@ check_workos() {
   [[ "$mode" == "600" || "$mode" == "400" ]] || die "workos" "$WORKOS must be mode 600 (chmod 600 it); it holds the WorkOS staging key"
   bad=$(grep -cvE '^(#.*|\s*|CORVEIL_WORKOS_API_KEY=.+|CORVEIL_WORKOS_CLIENT_ID=.+)$' "$WORKOS")
   [[ "$bad" == "0" ]] || die "workos" "$WORKOS may hold only CORVEIL_WORKOS_API_KEY= and CORVEIL_WORKOS_CLIENT_ID= lines"
-  grep -qE '^CORVEIL_WORKOS_API_KEY=sk_live_' "$WORKOS" && die "workos" "$WORKOS holds a live WorkOS key; local passes use the WorkOS staging environment only (sk_test_)"
-  if ! grep -qE '^CORVEIL_WORKOS_API_KEY=.' "$WORKOS" || ! grep -qE '^CORVEIL_WORKOS_CLIENT_ID=.' "$WORKOS"; then
-    die "workos" "$WORKOS needs both CORVEIL_WORKOS_API_KEY and CORVEIL_WORKOS_CLIENT_ID"
+  # Refuse a live key however it is written (quoted, escaped, padded), then
+  # allow only a plain staging key: the value, with one pair of surrounding
+  # quotes stripped, must be sk_test_ and safe characters. run.env gets the
+  # stripped values, so what the server sees is exactly what was checked.
+  grep -qi 'sk_live' "$WORKOS" && die "workos" "$WORKOS holds a live WorkOS key; local passes use the WorkOS staging environment only (sk_test_)"
+  WORKOS_KEY=$(workos_value CORVEIL_WORKOS_API_KEY); WORKOS_CLIENT=$(workos_value CORVEIL_WORKOS_CLIENT_ID)
+  if [[ -z "$WORKOS_KEY" || -z "$WORKOS_CLIENT" ]]; then
+    die "workos" "$WORKOS needs both CORVEIL_WORKOS_API_KEY and CORVEIL_WORKOS_CLIENT_ID, once each"
   fi
+  [[ "$WORKOS_KEY" =~ ^sk_test_[A-Za-z0-9_-]+$ ]] \
+    || die "workos" "CORVEIL_WORKOS_API_KEY in $WORKOS must be a WorkOS staging key: sk_test_ followed by letters, digits, _ or -"
+  [[ "$WORKOS_CLIENT" =~ ^client_[A-Za-z0-9_-]+$ ]] \
+    || die "workos" "CORVEIL_WORKOS_CLIENT_ID in $WORKOS must be client_ followed by letters, digits, _ or -"
   WORKOS_STATE="staging"
+}
+
+# workos_value <name>: the one value of <name> in the WorkOS file, with one
+# pair of surrounding quotes stripped; empty when it is missing or repeated.
+workos_value() {
+  local lines v
+  lines=$(grep -E "^$1=" "$WORKOS")
+  [[ -n "$lines" && "$(printf '%s\n' "$lines" | wc -l | tr -d ' ')" == "1" ]] || return 0
+  v="${lines#*=}"
+  if [[ "$v" =~ ^\"(.*)\"$ || "$v" =~ ^\'(.*)\'$ ]]; then v="${BASH_REMATCH[1]}"; fi
+  printf '%s' "$v"
 }
 
 # The server's whole environment: written to a 600 file and loaded under
@@ -160,7 +183,11 @@ write_runtime_env() {
       echo "MCP_RUNNER_INTERNAL_SECRET=$(secret MCP_RUNNER_INTERNAL_SECRET)"
       echo "CORVEIL_REQUEST_BODY_LOCAL_DIR=$L/request-bodies"
       echo "LOG_LEVEL=INFO"
-      if [[ "$WORKOS_STATE" == "staging" ]]; then grep -E '^CORVEIL_WORKOS_(API_KEY|CLIENT_ID)=' "$WORKOS"; fi
+      echo "WORKERS_HEALTH_PORT=$WORKERS_PORT"
+      if [[ "$WORKOS_STATE" == "staging" ]]; then
+        echo "CORVEIL_WORKOS_API_KEY=$WORKOS_KEY"
+        echo "CORVEIL_WORKOS_CLIENT_ID=$WORKOS_CLIENT"
+      fi
     } > "$L/run.env" ) || die "env" "cannot write $L/run.env"
   chmod 600 "$L/run.env"
 }
@@ -194,6 +221,19 @@ stop_proc() {
   for _ in $(seq 1 20); do proc_alive "$1" || break; sleep 0.5; done
   proc_alive "$1" && kill -9 "$pid" 2>/dev/null
   rm -f "$L/$1.pid"
+}
+
+# Workers serve /health on WORKERS_HEALTH_PORT (all interfaces: Corveil
+# binds ":PORT"). Wait for it, so `up` never reports ok over dead workers.
+wait_workers() {
+  local port body
+  port=$(stack_get workers_port); [[ -n "$port" ]] || port="$WORKERS_PORT"
+  for _ in $(seq 1 60); do
+    proc_alive workers || die "workers" "corveil workers exited (see $L/workers.log; is port $port free? pass --workers-port)"
+    body=$(curl -sS --max-time 3 "http://localhost:$port/health" 2>/dev/null) && jq -e '.status' >/dev/null 2>&1 <<<"$body" && return 0
+    sleep 1
+  done
+  die "workers" "workers /health on port $port did not answer in 60 s (see $L/workers.log)"
 }
 
 # --- database ---------------------------------------------------------------
@@ -361,7 +401,7 @@ cmd_workers() {
   load_stack
   case "${POS[0]:-}" in
     stop)  stop_proc workers ;;
-    start) proc_alive workers || start_proc workers workers ;;
+    start) if ! proc_alive workers; then start_proc workers workers; wait_workers; fi ;;
     *) die "parse_args" "workers takes stop or start" 2 ;;
   esac
   local up=false; proc_alive workers && up=true
@@ -375,8 +415,11 @@ cmd_status() {
   proc_alive workers && workers=true
   docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null | grep -q true && db=true
   ready=$(curl -sS --max-time 5 "$URL/health/ready" 2>/dev/null); jq -e . >/dev/null 2>&1 <<<"$ready" || ready='null'
-  jq -c --argjson s "$serve" --argjson w "$workers" --argjson d "$db" --argjson r "$ready" \
-    '{status: "ok", url, tag, commit, ui, workos, container, serve: $s, workers: $w, database: $d, ready: $r}' "$STACK"
+  local wh wp; wp=$(stack_get workers_port)
+  wh=$( [[ -n "$wp" ]] && curl -sS --max-time 5 "http://localhost:$wp/health" 2>/dev/null ); jq -e . >/dev/null 2>&1 <<<"$wh" || wh='null'
+  jq -c --argjson s "$serve" --argjson w "$workers" --argjson d "$db" --argjson r "$ready" --argjson wh "$wh" \
+    '{status: "ok", url, tag, commit, ui, workos, container, workers_port, serve: $s, workers: $w, database: $d, ready: $r,
+      workers_health: (if $wh == null then null else $wh.status end)}' "$STACK"
 }
 
 cmd_down() {
@@ -466,14 +509,15 @@ cmd_up() {
   fi
   proc_alive serve && die "preflight" "the server is already running: status, or down first"
   port_free "$PORT" || die "preflight" "port $PORT is in use; pass --port"
+  port_free "$WORKERS_PORT" || die "preflight" "port $WORKERS_PORT (workers /health) is in use; pass --workers-port"
   ensure_secrets
   check_workos
   build "$commit"
   start_db
   write_runtime_env
   jq -n --arg url "$URL" --arg tag "$TAG" --arg commit "$commit" --arg c "$CONTAINER" --arg wo "$WORKOS_STATE" \
-    --argjson port "$PORT" --argjson pg "$PG_PORT" --argjson ui "$([[ $NO_UI -eq 1 ]] && echo false || echo true)" \
-    '{url: $url, port: $port, pg_port: $pg, tag: $tag, commit: $commit, container: $c, ui: $ui, workos: $wo,
+    --argjson port "$PORT" --argjson pg "$PG_PORT" --argjson wp "$WORKERS_PORT" --argjson ui "$([[ $NO_UI -eq 1 ]] && echo false || echo true)" \
+    '{url: $url, port: $port, pg_port: $pg, workers_port: $wp, tag: $tag, commit: $commit, container: $c, ui: $ui, workos: $wo,
       label: "Local \($tag) (DEV_AUTH, local database; not prod)"}' > "$STACK"
   mkdir -p "$L/request-bodies"
   : > "$L/serve.log"; : > "$L/workers.log"
@@ -494,6 +538,7 @@ cmd_up() {
   done
   [[ -n "$ready" ]] || die "serve" "/health/ready did not answer in 180 s (see $L/serve.log)"
   start_proc workers workers
+  wait_workers
   POS=(owner)
   local owner; owner=$(cmd_identity) || { printf '%s\n' "$owner"; exit 1; }
   jq -c --argjson r "$ready" --argjson o "$owner" \

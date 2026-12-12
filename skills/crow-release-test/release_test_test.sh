@@ -685,6 +685,25 @@ if command -v git >/dev/null 2>&1; then
   lacks "and never prints it" "$out" "sk_live_TESTTESTTEST"
   check "the generated secrets file is private" "600" "$(stat -c '%a' "$LSD/local/secrets.env" 2>/dev/null || stat -f '%Lp' "$LSD/local/secrets.env")"
   lacks "the secrets never reach the output" "$out" "$(cut -d= -f2 "$LSD/local/secrets.env" | head -1)"
+  # A live key however it is written: quoted, single-quoted, escaped, upper case.
+  for v in '"sk_live_TESTTESTTEST"' "'sk_live_TESTTESTTEST'" 's\k_live_TESTTESTTEST' 'SK_LIVE_TESTTESTTEST'; do
+    printf 'CORVEIL_WORKOS_API_KEY=%s\nCORVEIL_WORKOS_CLIENT_ID=client_TEST\n' "$v" > "$LSD/local/workos.env"
+    chmod 600 "$LSD/local/workos.env"
+    out=$(PATH="$FB:$PATH" bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port 18997); rc=$?
+    check "up refuses a live key written as $v" "1 workos" "$rc $(jq -r '.step' <<<"$out")"
+    lacks "and never prints it ($v)" "$out" "TESTTESTTEST"
+  done
+  # Anything but a plain staging key is refused, quoted or not.
+  for v in 'sk_test_TEST$(id)' '"sk_test_TEST" extra' 'pk_test_TEST'; do
+    printf 'CORVEIL_WORKOS_API_KEY=%s\nCORVEIL_WORKOS_CLIENT_ID=client_TEST\n' "$v" > "$LSD/local/workos.env"
+    out=$(PATH="$FB:$PATH" bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port 18997); rc=$?
+    check "up refuses a WorkOS key that isn't a plain sk_test_ key ($v)" "1 workos" "$rc $(jq -r '.step' <<<"$out")"
+  done
+  printf 'CORVEIL_WORKOS_API_KEY=sk_test_A\nCORVEIL_WORKOS_API_KEY=sk_test_B\nCORVEIL_WORKOS_CLIENT_ID=client_TEST\n' > "$LSD/local/workos.env"
+  out=$(PATH="$FB:$PATH" bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port 18997); rc=$?
+  check "up refuses a repeated WorkOS key line" "1 workos" "$rc $(jq -r '.step' <<<"$out")"
+  out=$(bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --workers-port nope); rc=$?
+  check "a malformed --workers-port exits 2" "2" "$rc"
   printf 'CORVEIL_WORKOS_API_KEY=sk_test_TESTTESTTEST\nCORVEIL_WORKOS_CLIENT_ID=client_TEST\n' > "$LSD/local/workos.env"
   chmod 644 "$LSD/local/workos.env"
   out=$(PATH="$FB:$PATH" bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port 18997); rc=$?
