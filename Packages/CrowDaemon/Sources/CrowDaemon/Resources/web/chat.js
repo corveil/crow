@@ -253,9 +253,13 @@ function ensureChatDom() {
   input.addEventListener('keydown', (e) => {
     if (chatMenuKeydown(e)) return;
     if (chatHistoryKeydown(e, input)) return;
-    // Desktop: Enter sends, Shift+Enter is a newline. Touch keyboards have no
-    // Shift habit, so there Enter is a newline and the button sends.
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isCoarsePointer()) {
+    // Enter sends and Shift+Enter is a newline; with an on-screen keyboard
+    // Enter is a newline and the button sends. An iPad with a hardware
+    // keyboard sends (composer-viewport.js composerEnterSends, crow#1751).
+    const sends = typeof composerEnterSends === 'function'
+      ? composerEnterSends(e)
+      : e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isCoarsePointer();
+    if (sends) {
       e.preventDefault();
       sendChatMessage();
     }
@@ -288,10 +292,17 @@ function ensureChatDom() {
   form.onsubmit = (e) => { e.preventDefault(); sendChatMessage(); };
   view.appendChild(form);
 
-  // Sticky-bottom bookkeeping: the user scrolling up releases the pin.
+  // Sticky-bottom bookkeeping: the user scrolling up releases the pin. A log
+  // at its bottom stays there when the box, the notices above it or the
+  // keyboard change its height (composer-viewport.js, crow#1751); a scroll
+  // that is the browser clamping scrollTop meanwhile isn't the reader's.
+  let pinnedToBottom = true;
+  const pin = typeof composerPinLog === 'function' ? composerPinLog(log, () => pinnedToBottom) : null;
   log.addEventListener('scroll', () => {
+    if (pin && pin.resizing()) return;
+    pinnedToBottom = chatNearBottom(log);
     const jump = document.getElementById('chat-jump');
-    if (jump) jump.hidden = chatNearBottom(log);
+    if (jump) jump.hidden = pinnedToBottom;
   }, { passive: true });
   const jump = el('button', 'chat-jump', '↓ Latest');
   jump.id = 'chat-jump';
@@ -411,7 +422,10 @@ function isCoarsePointer() {
   try { return window.matchMedia && window.matchMedia('(pointer: coarse)').matches; } catch (_) { return false; }
 }
 
+// Sized on a hidden copy, so the box never collapses under the log
+// (composer-viewport.js, crow#1751).
 function autosizeChatInput(input) {
+  if (typeof composerFitHeight === 'function') { composerFitHeight(input); return; }
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, 160) + 'px';
 }

@@ -9,7 +9,9 @@
 //   - Tab, or → (the caret is at the end of an empty box), puts it in the box
 //     as real text to edit or send;
 //   - Option+click (Alt+click elsewhere) on it does the same;
-//   - on a touch screen, a "Use suggestion" chip above the box does;
+//   - on a touch screen, a "Use suggestion" chip above the box does. It
+//     floats over the bottom of the log, so showing or hiding it moves
+//     nothing (crow#1751);
 //   - typing anything else hides it for good (that suggestion: a later
 //     turn's still shows, even in the same words);
 //   - Enter sends what is in the box, so a suggestion not taken never goes.
@@ -96,11 +98,30 @@ function agentSuggestionRender() {
     agentSuggestionShownKey = null;
     if (typeof agentAutosize === 'function') agentAutosize(input);
   }
-  if (chip) chip.hidden = !(text && typeof agentCoarsePointer === 'function' && agentCoarsePointer());
+  const showChip = !!(text && typeof agentCoarsePointer === 'function' && agentCoarsePointer());
+  if (chip) {
+    if (showChip) agentSuggestionPlaceChip(chip);
+    chip.hidden = !showChip;
+  }
+}
+
+// The chip floats just above whatever sits under the log (the status line,
+// the tray, the box), over the log's last lines like "↓ Latest": in the
+// layout, hiding it on the first keystroke moved the log (crow#1751).
+function agentSuggestionPlaceChip(chip) {
+  const root = document.getElementById('agent-view');
+  const log = document.getElementById('agent-log');
+  if (!root || !log) return;
+  const below = Math.max(0, Math.round(root.getBoundingClientRect().bottom - log.getBoundingClientRect().bottom));
+  const bottom = (below + 8) + 'px';
+  if (chip.style.bottom !== bottom) chip.style.bottom = bottom;
 }
 
 // The box grows to show the whole suggestion, as it would for typed text.
+// Measured on a hidden copy (composer-viewport.js), so the box doesn't
+// collapse under the log.
 function agentSuggestionFit(input, text) {
+  if (typeof composerFitHeight === 'function') { composerFitHeight(input, text); return; }
   input.value = text;
   const height = Math.min(input.scrollHeight, 160);
   input.value = '';

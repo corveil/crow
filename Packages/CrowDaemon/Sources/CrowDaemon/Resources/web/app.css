@@ -2439,6 +2439,9 @@ select.text-prompt-input { cursor: pointer; }
   padding: 8px 10px; max-height: 160px;
 }
 #chat-input:focus { outline: none; border-color: var(--accent-line); }
+/* The view ends at the keyboard (composer-viewport.js, crow#1751): the home
+   indicator's inset is under the keyboard, not under the box. */
+#chat-view.composer-keyboard .chat-composer { padding-bottom: 8px; }
 .chat-send {
   font: inherit; font-size: 14px; font-weight: 600;
   background: var(--accent-fill); color: var(--on-accent);
