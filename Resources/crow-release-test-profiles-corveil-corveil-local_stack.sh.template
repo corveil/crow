@@ -5,13 +5,13 @@
 # need by renaming the dev user in the local database. A pass on it proves
 # the tag, not the deploy: label every note "Local vX (…; not prod)".
 #
-#   up        --dir RUN --tag vX [--clone PATH] [--port 18001] [--pg-port 55433]
-#             [--workers-port 18081] [--no-ui] [--rebuild]
+#   up        --dir RUN --tag vX [--clone PATH] [--port 18001] [--no-ui]
+#             [--rebuild]
 #                 build the tag from `git archive` (UI static export, docs
-#                 bundle, `go build -tags embed_ui`), start its own pgvector
-#                 container, `serve` and `workers`, wait for /health/ready
-#                 and the workers' /health,
-#                 sign in the owner, and print the URL and the identities
+#                 bundle, a static linux `go build -tags embed_ui`), run its
+#                 own pgvector, `serve` and `workers` containers on a private
+#                 Docker network, wait for /health/ready and the workers'
+#                 /health, sign in the owner, and print the URL and identities
 #   identity  --dir RUN owner|member|org|empty
 #                 sign in one identity: owner (founds the local org), member
 #                 (joins the owner's org as a member), org (owner of a second
@@ -34,9 +34,10 @@
 #                 it races the claim; start it again after
 #   status    --dir RUN
 #   down      --dir RUN [--purge]
-#                 stop the server and the workers, remove the container (its
-#                 database has no volume, so the identities go with it);
-#                 --purge also removes the build, the secrets and stack.json
+#                 remove the serve, workers and database containers and the
+#                 network (the database has no volume, so the identities go
+#                 with it); --purge also removes the build, the secrets and
+#                 stack.json
 #
 # Everything lives under RUN/local/. Secrets (the database password,
 # SECRET_KEY, UI_SESSION_SECRET, MCP_RUNNER_INTERNAL_SECRET) are generated at
@@ -44,9 +45,11 @@
 # need WorkOS: the OPERATOR writes the WorkOS **staging** environment's
 # CORVEIL_WORKOS_API_KEY and CORVEIL_WORKOS_CLIENT_ID to RUN/local/workos.env
 # (mode 600) before `up`; this script reads that file, refuses a live key, and
-# never prints it. Nothing here reaches anything but localhost and the local
-# Docker daemon: the URL is fixed to http://localhost:PORT, the database port
-# is bound to 127.0.0.1, the server starts from an empty environment, and a
+# never prints it. Nothing here listens beyond this machine: Corveil binds
+# ":PORT" on every interface, so serve and workers run in containers on a
+# private network, and the only published port is the API's, on
+# 127.0.0.1:PORT (the database and the workers' /health publish nothing).
+# The containers get only RUN/local/run.env as their environment, and a
 # remote DOCKER_HOST or Docker context is refused.
 #
 # Prints one JSON object per command; exits 0 on success, 1 on a failed step,
@@ -55,14 +58,18 @@
 
 set -uo pipefail
 
-RUN_DIR=""; TAG=""; CLONE=""; PORT="18001"; PG_PORT="55433"; WORKERS_PORT="18081"; NO_UI=0; REBUILD=0; PURGE=0
+RUN_DIR=""; TAG=""; CLONE=""; PORT="18001"; NO_UI=0; REBUILD=0; PURGE=0
+# The runtime image: the binary is static, so it needs only busybox (wget for
+# the workers' health check). Corveil's own runtime base.
+RUNTIME_IMAGE="alpine:3.24"
+LABEL="crow.release-test=local-stack"
 POS=(); EXTRA=()
 
 die() { # die <step> <message> [exit code]
   jq -cn --arg step "$1" --arg msg "$2" '{status:"error", step:$step, message:$msg}'
   exit "${3:-1}"
 }
-usage() { sed -n '2,54p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,57p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
 
 parse_args() {
   while [[ $# -gt 0 ]]; do
@@ -71,8 +78,6 @@ parse_args() {
       --tag)     TAG="${2:-}"; shift 2 ;;
       --clone)   CLONE="${2:-}"; shift 2 ;;
       --port)    PORT="${2:-}"; shift 2 ;;
-      --pg-port) PG_PORT="${2:-}"; shift 2 ;;
-      --workers-port) WORKERS_PORT="${2:-}"; shift 2 ;;
       --no-ui)   NO_UI=1; shift ;;
       --rebuild) REBUILD=1; shift ;;
       --purge)   PURGE=1; shift ;;
@@ -83,8 +88,7 @@ parse_args() {
     esac
   done
   [[ -n "$RUN_DIR" ]] || die "parse_args" "--dir is required: the run folder, {devRoot}/.claude/release-test/{slug}" 2
-  [[ "$PORT" =~ ^[0-9]{4,5}$ && "$PG_PORT" =~ ^[0-9]{4,5}$ && "$WORKERS_PORT" =~ ^[0-9]{4,5}$ ]] \
-    || die "parse_args" "--port, --pg-port and --workers-port must be port numbers" 2
+  [[ "$PORT" =~ ^[0-9]{4,5}$ ]] || die "parse_args" "--port must be a port number" 2
   command -v jq >/dev/null 2>&1 || { echo '{"status":"error","step":"preflight","message":"jq is required"}'; exit 2; }
   mkdir -p "$RUN_DIR/local" || die "parse_args" "cannot create $RUN_DIR/local" 2
   L="$(cd "$RUN_DIR/local" && pwd)"
@@ -111,6 +115,30 @@ load_stack() {
   URL=$(stack_get url); CONTAINER=$(stack_get container)
   [[ "$URL" =~ ^http://localhost:[0-9]{4,5}$ ]] || die "stack" "stack.json url is not http://localhost:PORT; refusing"
   [[ "$CONTAINER" == crow-rt-pg-* ]] || die "stack" "stack.json container is not crow-rt-pg-*; refusing"
+  PORT="${URL##*:}"
+  names
+}
+
+# The stack's other Docker objects, named after the database container.
+names() {
+  local slug="${CONTAINER#crow-rt-pg-}"
+  SERVE_C="crow-rt-serve-$slug"; WORKERS_C="crow-rt-workers-$slug"; NET="crow-rt-net-$slug"
+}
+
+# ours <kind> <name>: the object exists and carries this script's label.
+ours() {
+  local fmt='{{index .Config.Labels "crow.release-test"}}'
+  [[ "$1" == "network" ]] && fmt='{{index .Labels "crow.release-test"}}'
+  [[ "$(docker "$1" inspect -f "$fmt" "$2" 2>/dev/null)" == "local-stack" ]]
+}
+exists() { docker "$1" inspect "$2" >/dev/null 2>&1; }
+ctr_alive() { ours container "$1" && [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" == "true" ]]; }
+# rm_ours <kind> <name>: remove it if it is ours; refuse if someone else's.
+rm_ours() {
+  exists "$1" "$2" || return 0
+  ours "$1" "$2" || die "down" "$2 has no crow.release-test label; not removing a $1 this script didn't create"
+  if [[ "$1" == "network" ]]; then docker network rm "$2" >/dev/null; else docker rm -f "$2" >/dev/null; fi \
+    || die "down" "could not remove $2"
 }
 
 port_free() { ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
@@ -167,23 +195,22 @@ workos_value() {
   printf '%s' "$v"
 }
 
-# The server's whole environment: written to a 600 file and loaded under
-# `env -i`, so nothing from the operator's shell (prod URLs, keys) leaks in.
+# The containers' whole environment: written to a 600 file and passed with
+# --env-file, so nothing from the operator's shell (prod URLs, keys) leaks in.
 write_runtime_env() {
   ( umask 077
     { echo "ENVIRONMENT=development"
       echo "DEV_AUTH=true"
       echo "PORT=$PORT"
       echo "UI_BASE_URL=http://localhost:$PORT"
-      echo "DATABASE_URL=postgresql://citadel:$(secret PG_PASSWORD)@127.0.0.1:$PG_PORT/citadel?sslmode=disable"
+      echo "DATABASE_URL=postgresql://citadel:$(secret PG_PASSWORD)@$CONTAINER:5432/citadel?sslmode=disable"
       echo "SECRET_KEY=$(secret SECRET_KEY)"
       echo "UI_SESSION_SECRET=$(secret UI_SESSION_SECRET)"
       echo "CORVEIL_EMAIL_PROVIDER=log"
       echo "MCP_RUNNER_ALLOWED_HOSTS=localhost"
       echo "MCP_RUNNER_INTERNAL_SECRET=$(secret MCP_RUNNER_INTERNAL_SECRET)"
-      echo "CORVEIL_REQUEST_BODY_LOCAL_DIR=$L/request-bodies"
+      echo "CORVEIL_REQUEST_BODY_LOCAL_DIR=/tmp/corveil-request-bodies"
       echo "LOG_LEVEL=INFO"
-      echo "WORKERS_HEALTH_PORT=$WORKERS_PORT"
       if [[ "$WORKOS_STATE" == "staging" ]]; then
         echo "CORVEIL_WORKOS_API_KEY=$WORKOS_KEY"
         echo "CORVEIL_WORKOS_CLIENT_ID=$WORKOS_CLIENT"
@@ -192,48 +219,50 @@ write_runtime_env() {
   chmod 600 "$L/run.env"
 }
 
-# start_proc <name> <corveil args...>: from the source root, so `serve` finds
-# migrations/ relative to the cwd.
-start_proc() {
-  local name="$1"; shift
-  # shellcheck disable=SC2016  # $1 and $@ belong to the inner bash
-  # nohup itself is the background job, so $! is the server's own pid (env and
-  # bash exec into it), which proc_alive then matches by its command line.
-  ( cd "$L/src" || exit 1
-    nohup env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
-      bash -c 'set -a; . "$1"; set +a; shift; exec "$@"' _ "$L/run.env" "$L/bin/corveil" "$@" \
-      >> "$L/$name.log" 2>&1 &
-    echo $! > "$L/$name.pid" ) || die "$name" "could not start corveil $*"
+ensure_net() {
+  if exists network "$NET"; then
+    ours network "$NET" || die "network" "a Docker network named $NET exists that this script didn't create"
+  else
+    docker network create --label "$LABEL" "$NET" >/dev/null || die "network" "could not create $NET"
+  fi
 }
 
-# Our own process only: the pid file's process must be this stack's binary.
-proc_alive() {
-  local pid
-  pid=$(cat "$L/$1.pid" 2>/dev/null) || return 1
-  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
-  ps -p "$pid" -o command= 2>/dev/null | grep -qF "$L/bin/corveil"
-}
-stop_proc() {
-  local pid
-  proc_alive "$1" || { rm -f "$L/$1.pid"; return 0; }
-  pid=$(cat "$L/$1.pid")
-  kill "$pid" 2>/dev/null
-  for _ in $(seq 1 20); do proc_alive "$1" || break; sleep 0.5; done
-  proc_alive "$1" && kill -9 "$pid" 2>/dev/null
-  rm -f "$L/$1.pid"
+# ctr_run <container> <corveil subcommand> [docker create args...]: the tag's
+# binary in the runtime image, on the stack's network, from /app so `serve`
+# finds migrations/ relative to the cwd. Only the caller's args publish. The
+# binary, migrations and CA bundle are copied in (docker cp), not bind
+# mounted, so it works whatever paths Docker Desktop shares.
+ctr_run() {
+  local c="$1" sub="$2" ca=() f; shift 2
+  rm_ours container "$c"
+  # The host's CA bundle, for the outbound TLS the server does (price lists),
+  # named by SSL_CERT_FILE.
+  for f in /etc/ssl/cert.pem /etc/ssl/certs/ca-certificates.crt; do
+    if [[ -f "$f" ]] && cat "$f" > "$L/ca.pem" 2>/dev/null; then ca=(-e SSL_CERT_FILE=/etc/ssl/crow-ca.pem); break; fi
+  done
+  docker create --quiet --name "$c" --label "$LABEL" --network "$NET" --env-file "$L/run.env" -w /app \
+    "${ca[@]+"${ca[@]}"}" "$@" "$RUNTIME_IMAGE" /usr/local/bin/corveil "$sub" >/dev/null \
+    || die "$sub" "could not create the $sub container (docker create)"
+  docker cp -q "$L/bin/corveil" "$c:/usr/local/bin/corveil" || die "$sub" "could not copy the binary into $c"
+  docker cp -q "$L/src/migrations" "$c:/app/migrations" || die "$sub" "could not copy migrations into $c"
+  if [[ ${#ca[@]} -gt 0 ]]; then
+    docker cp -q "$L/ca.pem" "$c:/etc/ssl/crow-ca.pem" || die "$sub" "could not copy the CA bundle into $c"
+  fi
+  docker start "$c" >/dev/null || die "$sub" "could not start $c (docker logs $c)"
 }
 
-# Workers serve /health on WORKERS_HEALTH_PORT (all interfaces: Corveil
-# binds ":PORT"). Wait for it, so `up` never reports ok over dead workers.
+# The workers' /health listens inside their container only (Corveil's default
+# :8081, published nowhere). Wait for it, so `up` never reports ok over dead
+# workers.
+workers_health() { docker exec "$WORKERS_C" wget -qO- "http://127.0.0.1:8081/health" 2>/dev/null; }
 wait_workers() {
-  local port body
-  port=$(stack_get workers_port); [[ -n "$port" ]] || port="$WORKERS_PORT"
+  local body
   for _ in $(seq 1 60); do
-    proc_alive workers || die "workers" "corveil workers exited (see $L/workers.log; is port $port free? pass --workers-port)"
-    body=$(curl -sS --max-time 3 "http://localhost:$port/health" 2>/dev/null) && jq -e '.status' >/dev/null 2>&1 <<<"$body" && return 0
+    ctr_alive "$WORKERS_C" || die "workers" "corveil workers exited (docker logs $WORKERS_C)"
+    body=$(workers_health) && jq -e '.status' >/dev/null 2>&1 <<<"$body" && return 0
     sleep 1
   done
-  die "workers" "workers /health on port $port did not answer in 60 s (see $L/workers.log)"
+  die "workers" "the workers' /health did not answer in 60 s (docker logs $WORKERS_C)"
 }
 
 # --- database ---------------------------------------------------------------
@@ -400,45 +429,52 @@ cmd_sql() { load_stack; psql_local; }
 cmd_workers() {
   load_stack
   case "${POS[0]:-}" in
-    stop)  stop_proc workers ;;
-    start) if ! proc_alive workers; then start_proc workers workers; wait_workers; fi ;;
+    stop)  if ctr_alive "$WORKERS_C"; then docker stop -t 10 "$WORKERS_C" >/dev/null || die "workers" "could not stop $WORKERS_C"; fi ;;
+    start) if ! ctr_alive "$WORKERS_C"; then
+             if exists container "$WORKERS_C"; then
+               ours container "$WORKERS_C" || die "workers" "$WORKERS_C isn't this script's"
+               docker start "$WORKERS_C" >/dev/null || die "workers" "could not start $WORKERS_C"
+             else ctr_run "$WORKERS_C" workers; fi
+             wait_workers
+           fi ;;
     *) die "parse_args" "workers takes stop or start" 2 ;;
   esac
-  local up=false; proc_alive workers && up=true
+  local up=false; ctr_alive "$WORKERS_C" && up=true
   jq -cn --argjson up "$up" '{status: "ok", workers: $up}'
 }
 
 cmd_status() {
   load_stack
-  local serve=false workers=false db=false ready
-  proc_alive serve && serve=true
-  proc_alive workers && workers=true
-  docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null | grep -q true && db=true
+  local serve=false workers=false db=false ready wh published
+  ctr_alive "$SERVE_C" && serve=true
+  ctr_alive "$WORKERS_C" && workers=true
+  ctr_alive "$CONTAINER" && db=true
   ready=$(curl -sS --max-time 5 "$URL/health/ready" 2>/dev/null); jq -e . >/dev/null 2>&1 <<<"$ready" || ready='null'
-  local wh wp; wp=$(stack_get workers_port)
-  wh=$( [[ -n "$wp" ]] && curl -sS --max-time 5 "http://localhost:$wp/health" 2>/dev/null ); jq -e . >/dev/null 2>&1 <<<"$wh" || wh='null'
-  jq -c --argjson s "$serve" --argjson w "$workers" --argjson d "$db" --argjson r "$ready" --argjson wh "$wh" \
-    '{status: "ok", url, tag, commit, ui, workos, container, workers_port, serve: $s, workers: $w, database: $d, ready: $r,
-      workers_health: (if $wh == null then null else $wh.status end)}' "$STACK"
+  wh=$( [[ "$workers" == true ]] && workers_health ); jq -e . >/dev/null 2>&1 <<<"$wh" || wh='null'
+  # Every port this stack publishes, so a check can see it is loopback only.
+  published=$(for c in "$SERVE_C" "$WORKERS_C" "$CONTAINER"; do
+      exists container "$c" && docker port "$c" 2>/dev/null; done | jq -Rsc 'split("\n") | map(select(length > 0))')
+  jq -c --argjson s "$serve" --argjson w "$workers" --argjson d "$db" --argjson r "$ready" --argjson wh "$wh" --argjson p "$published" \
+    '{status: "ok", url, tag, commit, ui, workos, container, serve: $s, workers: $w, database: $d, ready: $r,
+      workers_health: (if $wh == null then null else $wh.status end), published: $p}' "$STACK"
 }
 
 cmd_down() {
   [[ -f "$STACK" ]] || { jq -cn '{status: "ok", note: "no local stack"}'; return 0; }
   load_stack
-  stop_proc workers; stop_proc serve
-  if command -v docker >/dev/null 2>&1 && docker inspect "$CONTAINER" >/dev/null 2>&1; then
-    [[ "$(docker inspect -f '{{index .Config.Labels "crow.release-test"}}' "$CONTAINER" 2>/dev/null)" == "local-stack" ]] \
-      || die "down" "$CONTAINER has no crow.release-test label; not removing a container this script didn't start"
-    docker rm -f "$CONTAINER" >/dev/null || die "down" "could not remove $CONTAINER"
+  local left="[]"
+  if command -v docker >/dev/null 2>&1; then
+    rm_ours container "$WORKERS_C"; rm_ours container "$SERVE_C"; rm_ours container "$CONTAINER"; rm_ours network "$NET"
+    left=$(for x in "container $WORKERS_C" "container $SERVE_C" "container $CONTAINER" "network $NET"; do
+        # shellcheck disable=SC2086  # "kind name" splits on purpose
+        exists $x && echo "${x#* }"; done | jq -Rsc 'split("\n") | map(select(length > 0))')
   fi
-  rm -rf "$JARS" "$IDS" "$L/request-bodies"
+  rm -rf "$JARS" "$IDS"
   if [[ $PURGE -eq 1 ]]; then
     rm -rf "${L:?}/src" "${L:?}/bin" "$L/run.env" "$SECRETS" "$STACK"
   fi
-  local left=false
-  docker inspect "$CONTAINER" >/dev/null 2>&1 && left=true
-  jq -cn --arg c "$CONTAINER" --argjson left "$left" --argjson purged "$([[ $PURGE -eq 1 ]] && echo true || echo false)" \
-    '{status: "ok", stopped: ["workers", "serve"], container: $c, container_left: $left, purged: $purged}'
+  jq -cn --argjson left "$left" --argjson purged "$([[ $PURGE -eq 1 ]] && echo true || echo false)" \
+    '{status: "ok", removed: ["workers", "serve", "database", "network"], left: $left, purged: $purged}'
 }
 
 # --- up ---------------------------------------------------------------------
@@ -446,7 +482,7 @@ cmd_down() {
 build() {
   local commit="$1" have
   have=$(stack_get commit)
-  if [[ $REBUILD -eq 0 && "$have" == "$commit" && -x "$L/bin/corveil" ]] \
+  if [[ $REBUILD -eq 0 && "$have" == "$commit" && -x "$L/bin/corveil" && "$(stack_get binary)" == "linux/$ARCH" ]] \
      && [[ "$(stack_get ui)" == "$([[ $NO_UI -eq 1 ]] && echo false || echo true)" ]]; then
     return 0
   fi
@@ -469,21 +505,21 @@ build() {
   fi
   ( cd "$L/src/go" && go run ./cmd/docsbundle ) >> "$L/build.log" 2>&1 || die "build" "docsbundle failed (see $L/build.log)"
   local tags=(); [[ $NO_UI -eq 0 ]] && tags=(-tags embed_ui)
-  ( cd "$L/src/go" && CGO_ENABLED=0 go build "${tags[@]+"${tags[@]}"}" \
+  # Static linux, for the runtime container (the Dockerfile's flags).
+  ( cd "$L/src/go" && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build "${tags[@]+"${tags[@]}"}" \
       -ldflags "-X github.com/radiusmethod/corveil/internal/version.Version=$TAG -X github.com/radiusmethod/corveil/internal/version.Commit=$commit" \
       -o "$L/bin/corveil" ./cmd/corveil ) >> "$L/build.log" 2>&1 || die "build" "go build failed (see $L/build.log)"
 }
 
 start_db() {
-  if docker inspect "$CONTAINER" >/dev/null 2>&1; then
-    [[ "$(docker inspect -f '{{index .Config.Labels "crow.release-test"}}' "$CONTAINER")" == "local-stack" ]] \
-      || die "database" "a container named $CONTAINER exists that this script didn't start"
+  if exists container "$CONTAINER"; then
+    ours container "$CONTAINER" || die "database" "a container named $CONTAINER exists that this script didn't start"
     docker start "$CONTAINER" >/dev/null || die "database" "could not start $CONTAINER"
   else
-    port_free "$PG_PORT" || die "database" "port $PG_PORT is in use; pass --pg-port"
-    docker run -d --name "$CONTAINER" --label crow.release-test=local-stack \
+    # No -p: only the stack's own containers reach the database.
+    docker run -d --name "$CONTAINER" --label "$LABEL" --network "$NET" \
       -e POSTGRES_USER=citadel -e POSTGRES_DB=citadel -e POSTGRES_PASSWORD="$(secret PG_PASSWORD)" \
-      -p "127.0.0.1:$PG_PORT:5432" pgvector/pgvector:pg16 >/dev/null || die "database" "docker run failed"
+      pgvector/pgvector:pg16 >/dev/null || die "database" "docker run failed"
   fi
   for _ in $(seq 1 60); do
     docker exec "$CONTAINER" pg_isready -U citadel -d citadel >/dev/null 2>&1 && return 0
@@ -504,30 +540,32 @@ cmd_up() {
   CONTAINER="crow-rt-pg-$(basename "$(dirname "$L")" | tr -c 'A-Za-z0-9_.\n-' '-')"
   # The testcontainers database the corveil test suite uses is never ours.
   [[ "$CONTAINER" != corveil-test-pg* ]] || die "preflight" "refusing the container name $CONTAINER"
+  names
+  ARCH=$(docker version --format '{{.Server.Arch}}' 2>/dev/null)
+  [[ "$ARCH" == "arm64" || "$ARCH" == "amd64" ]] || die "preflight" "unsupported Docker server architecture: ${ARCH:-unknown}"
   if [[ -f "$STACK" && -n "$(stack_get url)" && "$(stack_get url)" != "$URL" ]]; then
     die "preflight" "this run's stack is on $(stack_get url); run down first, or pass the same --port"
   fi
-  proc_alive serve && die "preflight" "the server is already running: status, or down first"
+  ctr_alive "$SERVE_C" && die "preflight" "the server is already running: status, or down first"
   port_free "$PORT" || die "preflight" "port $PORT is in use; pass --port"
-  port_free "$WORKERS_PORT" || die "preflight" "port $WORKERS_PORT (workers /health) is in use; pass --workers-port"
   ensure_secrets
   check_workos
   build "$commit"
+  ensure_net
   start_db
   write_runtime_env
   jq -n --arg url "$URL" --arg tag "$TAG" --arg commit "$commit" --arg c "$CONTAINER" --arg wo "$WORKOS_STATE" \
-    --argjson port "$PORT" --argjson pg "$PG_PORT" --argjson wp "$WORKERS_PORT" --argjson ui "$([[ $NO_UI -eq 1 ]] && echo false || echo true)" \
-    '{url: $url, port: $port, pg_port: $pg, workers_port: $wp, tag: $tag, commit: $commit, container: $c, ui: $ui, workos: $wo,
+    --arg bin "linux/$ARCH" --argjson port "$PORT" --argjson ui "$([[ $NO_UI -eq 1 ]] && echo false || echo true)" \
+    '{url: $url, port: $port, tag: $tag, commit: $commit, binary: $bin, container: $c, ui: $ui, workos: $wo,
       label: "Local \($tag) (DEV_AUTH, local database; not prod)"}' > "$STACK"
-  mkdir -p "$L/request-bodies"
-  : > "$L/serve.log"; : > "$L/workers.log"
-  start_proc serve serve
+  # The one published port: the API, on loopback only.
+  ctr_run "$SERVE_C" serve -p "127.0.0.1:$PORT:$PORT"
   # Wait for a 200 from /health/ready (serve migrates before it listens). A
   # JSON answer that stays non-200 is reported, not fatal: the operator reads
   # its schema line.
   local resp code ready=""
   for _ in $(seq 1 180); do
-    proc_alive serve || die "serve" "corveil serve exited (see $L/serve.log)"
+    ctr_alive "$SERVE_C" || die "serve" "corveil serve exited (docker logs $SERVE_C)"
     resp=$(curl -sS --max-time 3 -w '\n%{http_code}' "$URL/health/ready" 2>/dev/null) || resp=""
     code="${resp##*$'\n'}"; resp="${resp%$'\n'*}"
     if jq -e . >/dev/null 2>&1 <<<"$resp"; then
@@ -536,8 +574,8 @@ cmd_up() {
     fi
     sleep 1
   done
-  [[ -n "$ready" ]] || die "serve" "/health/ready did not answer in 180 s (see $L/serve.log)"
-  start_proc workers workers
+  [[ -n "$ready" ]] || die "serve" "/health/ready did not answer in 180 s (docker logs $SERVE_C)"
+  ctr_run "$WORKERS_C" workers
   wait_workers
   POS=(owner)
   local owner; owner=$(cmd_identity) || { printf '%s\n' "$owner"; exit 1; }

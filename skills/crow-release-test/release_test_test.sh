@@ -630,12 +630,13 @@ LS="$SCRIPT_DIR/profiles/corveil-corveil/local_stack.sh"
 LSD="$TMP/ls-run"
 FB="$TMP/fakebin"
 mkdir -p "$FB"
-# A fake docker that answers only `context inspect`, and a fake curl that
+# A fake docker that answers only `context inspect` and `version`, and a fake curl that
 # prints the config it got on stdin and logs its argv.
 cat > "$FB/docker" <<'SH'
 #!/usr/bin/env bash
 echo "docker $*" >> "$FAKE_LOG"
 [[ "$1 $2" == "context inspect" ]] && { echo "${FAKE_DOCKER_EP:-unix:///var/run/docker.sock}"; exit 0; }
+[[ "$1" == "version" ]] && { echo arm64; exit 0; }
 exit 1
 SH
 cat > "$FB/curl" <<'SH'
@@ -702,8 +703,10 @@ if command -v git >/dev/null 2>&1; then
   printf 'CORVEIL_WORKOS_API_KEY=sk_test_A\nCORVEIL_WORKOS_API_KEY=sk_test_B\nCORVEIL_WORKOS_CLIENT_ID=client_TEST\n' > "$LSD/local/workos.env"
   out=$(PATH="$FB:$PATH" bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port 18997); rc=$?
   check "up refuses a repeated WorkOS key line" "1 workos" "$rc $(jq -r '.step' <<<"$out")"
-  out=$(bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --workers-port nope); rc=$?
-  check "a malformed --workers-port exits 2" "2" "$rc"
+  out=$(bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --pg-port 5432); rc=$?
+  check "the database publishes no port: --pg-port is not a flag" "2" "$rc"
+  out=$(bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port nope); rc=$?
+  check "a malformed --port exits 2" "2" "$rc"
   printf 'CORVEIL_WORKOS_API_KEY=sk_test_TESTTESTTEST\nCORVEIL_WORKOS_CLIENT_ID=client_TEST\n' > "$LSD/local/workos.env"
   chmod 644 "$LSD/local/workos.env"
   out=$(PATH="$FB:$PATH" bash "$LS" up --dir "$LSD" --tag v9.9.9 --clone "$LR" --port 18997); rc=$?

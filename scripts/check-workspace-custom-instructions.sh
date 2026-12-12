@@ -866,19 +866,22 @@ require "$rt_dir/chrome-brief.md" \
 # shellcheck disable=SC2016
 require "$rt_dir/ticket-brief.md" 'Never `crow:auto`.' 'read-only work'
 # CROW-1747: the download ban, the fresh-object rule, and the local stack's
-# rails (an empty environment, no live WorkOS key however quoted and only a
-# plain staging one, a pinned workers port, only containers it labelled).
+# rails (only run.env as the environment, no live WorkOS key however quoted
+# and only a plain staging one, the API published on loopback only and nothing
+# else published, only Docker objects it labelled).
 # shellcheck disable=SC2016
 require "$rt_dir/chrome-brief.md" '**Never click a file name or a Download control.**'
 # shellcheck disable=SC2016
 require "$rt_dir/case-brief.md" '**One fresh object per deduplicated expectation.**'
 # shellcheck disable=SC2016
 require "$rt_dir/profiles/corveil-corveil/local_stack.sh" \
-    'nohup env -i PATH=' \
+    '--env-file "$L/run.env"' \
+    'ctr_run "$SERVE_C" serve -p "127.0.0.1:$PORT:$PORT"' \
+    '# No -p: only the stack'"'"'s own containers reach the database.' \
     "grep -qi 'sk_live'" \
     '^sk_test_[A-Za-z0-9_-]+$' \
-    'WORKERS_HEALTH_PORT=' \
-    '--label crow.release-test=local-stack' \
+    'LABEL="crow.release-test=local-stack"' \
+    '--label "$LABEL"' \
     'the current Docker context is not local'
 # The result vocabulary: release-test.sh tallies it and the page offers it.
 rt_statuses="$(grep -E '^def STATUSES: \[' "$rt_dir/release-test.sh" | grep -o '"[a-z-]*"' | tr -d '"' || true)"
