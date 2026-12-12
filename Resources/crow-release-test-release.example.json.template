@@ -17,6 +17,13 @@
     "ops": "",
     "notes": "Survey answers from Phase 0, verbatim."
   },
+  "identities": {
+    "admin": {"browser": "", "window": "", "email": "", "role": "", "org": ""},
+    "member": {"browser": "", "window": "", "email": "", "role": "", "org": "", "org_id": "", "user_id": ""},
+    "staff": {"browser": "", "window": "", "email": "", "role": ""},
+    "checked_at": ""
+  },
+  "approvals_file": "approvals.md",
   "env": {
     "missing": [],
     "notes": "What Phase 0 found absent: staging DNS, an old CLI, no Chrome tools here."

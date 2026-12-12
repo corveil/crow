@@ -25,7 +25,7 @@ Read this once before Phase 4. Each one cost real time in the reference pass (Co
 
 11. **Pass real arrays and objects, not JSON strings:** `ArtifactData` `writes` and AskUserQuestion `questions` both failed as strings. Every batch entry needs a `doc_id`. AskUserQuestion takes at most 4 questions.
 12. **The artifact runtime and tools change.** The reference pass started on one set of artifact tools and finished on `Artifact` + `ArtifactData`. Load the `artifact-capabilities` skill before publishing, and check that `S/page.html`'s runtime calls still match it.
-13. **Auto-mode classifier denials.** Each was unlocked by an explicit OK in chat that named the action: valid backfills, creating temporary prod objects, other orgs' CLI profiles, wrapping `window.confirm`, member-session escalation probes. Ask before the first write of each class, naming the objects and the cleanup.
+13. **Auto-mode classifier denials.** In the reference pass each was unlocked by an explicit OK in chat that named the action: valid backfills, creating temporary prod objects, other orgs' CLI profiles. Those OKs now come from the one approval list, `D/approvals.md` (SKILL.md, Phase 0 step 7); don't ask per class. On a denial the list covers, quote its line in your message and retry once. Paste the file at the top of every subagent prompt, because a classifier in another session doesn't see the OK you got here (a tier-4 subagent was denied 64 s after the operator's OK in v0.5.26). Only a class missing from the list gets one new question, and its answer is appended to the file. Wrapping `window.confirm` and member-session escalation probes are never on the list: the operator does those.
 
 ## Chrome
 

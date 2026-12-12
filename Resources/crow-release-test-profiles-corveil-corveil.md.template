@@ -7,7 +7,7 @@ Helpers live beside this file in `profiles/corveil-corveil/` (below, `P` = `.cla
 | File | What |
 |---|---|
 | `api.py` | HTTP on curl. The key goes through a curl config on stdin, never argv; `redact()` hides it in anything printed. Parses SSE and skips the proxy's `Connection Established` block. |
-| `testobjs.py` | Test key and key-scoped guardrails, with ids written to a state file at once, the 75 s wait, cleanup in `finally`, and `left()` to list again. |
+| `testobjs.py` | Test key, key-scoped guardrails, and a `TEST` custom role with the standing test member moved onto it. Ids are written to a state file at once, there's the 75 s wait, cleanup runs in `finally` (members back first, then roles archived), and `left()` lists again. |
 | `mcp_client.py` | A minimal MCP JSON-RPC client for `/mcp` and per-connector endpoints, with header variants. |
 | `workers.py` | Claims a worker run before the fleet does, then drives it with the run token. |
 
@@ -54,6 +54,7 @@ Helpers live beside this file in `profiles/corveil-corveil/` (below, `P` = `.cla
 - Per-user OAuth: `GET /api/mcp/me/oauth-tokens`, `GET /api/mcp/servers/{id}/user-tokens`, `GET /api/mcp/servers/{slug}/oauth/status`. Disconnecting is the operator's, in Profile → Connected accounts.
 - OAuth client apps `GET /api/oauth/apps`; provider credentials `GET /api/provider-credentials`.
 - Worker runs `GET /api/worker-runs?claimable=true&kind=action`.
+- Who a session is: `GET /auth/me` (in a browser tab, per window), which carries the session's capability list. Roles: `GET /api/roles?include_archived=true`. Members: `GET /api/organizations/{org}/memberships` (no params: the whole roster, under `members`).
 - The CLI groups verbs as `control knowledge|automation|identity|governance|integrations|models|observability …`. **Run `<verb> --help` before using any flag.** A guessed flag once made a cleanup loop swallow 8 errors and then delete the evidence.
 
 ## Test objects
@@ -66,6 +67,12 @@ Only after the operator's tier-4 OK. Use `testobjs.py`: every id goes to `D/stat
   - Types: `keyword_blocklist`, `regex_filter`, `pii_filter`, `spend_limit`, `mcp_header_match`, `tool_policy`. `apply_to_mcp: true` opts a content rule into connector calls.
   - Updates are **PATCH**; PUT returns 405. The same goes for keys and connectors.
 - **Decoy OAuth app** for a connector's Allowed apps: create `TEST … (delete me)` in `/api/oauth/apps`, then `PATCH /api/mcp/servers/{id} {allowed_client_app_ids: [decoy]}` on a connector a real client uses. Call it and expect a refusal. Then restore `[]` and **check** that the restore took. This touches a real connector: name it in the OK.
+- **TEST custom role + standing test member** for `member` cases (capability gates such as `webhooks.manage`):
+  - `testobjs.create_role('TEST no-webhooks (delete me)', [caps…])` → `POST /api/roles {name, description, capabilities}`. It returns the role's `key` (`custom:<id>`). The read floor is added on its own. The description can be at most 500 characters.
+  - `testobjs.assign_member('D/release.json', role_key)` → `PATCH /api/organizations/{org}/memberships/{user} {role}`. It moves only `identities.member` (`org_id`, `user_id`), only onto a role this run's state created, and never an `owner` or `admin`. It saves the member's previous role to state first. Run both in a `try`, with `cleanup()` in the `finally`.
+  - The Chrome Manager then reloads the member window and checks `/auth/me` before reading the gated pages.
+  - Cleanup (`testobjs.cleanup()`) puts each member back on the saved role, then archives each role (`POST /api/roles/{id}/archive`, refused with 409 `role_in_use` while anyone holds it), then re-lists both.
+  - The **standing test member** is `identities.member` in `release.json`, with its `org_id` and `user_id` read from the member list (in Dec 2026, the +viewer account "Danny Viewer"). Its default role is Viewer. Never use a real teammate.
 - **Throwaway action** for worker and webhook tests: `channel_type none`, prompt "Reply OK", named `TEST … (delete me)`. Read and record its run, *then* delete it: deleting an action deletes its runs.
 - **Sensor backfills** with invalid bodies are refusal-only (`auth-read`); valid ones write, and were classifier-blocked until the tier-4 OK. A backfill POST takes about 117 s: call it with `timeout=180`.
 - Test emails go only to the operator.
@@ -81,6 +88,13 @@ Only after the operator's tier-4 OK. Use `testobjs.py`: every id goes to `D/stat
 
 - **Guardrails: 75 s.** Rules are cached per pod and refresh every `GUARDRAIL_REFRESH_INTERVAL` (60 s). Wait 75 s after any guardrail create, PATCH or delete, and after enabling a model, before asserting (`testobjs.wait_propagation()`). A rule tested after 3 s looked like a spoofed-header bypass; after 75 s it blocked every time. A deleted rule can keep enforcing for up to 60 s.
 - **Sensor Poll now** (`POST /api/sensors/{id}/poll`) sat `pending` for 12–15 min. Watch it in the background.
+
+## Identities
+
+- **Admin:** the operator's own account, in the "Personal Mac Corveil Profile" Chrome window in Dec 2026. Check it with `/auth/me`, never by the window title alone.
+- **Member:** the standing test member (above), in its own window.
+- **Staff:** `/ui/staff` needs a separate Google sign-in. Put it in the Phase 0 sign-in block if any case needs the Staff Control Room.
+- **Ops:** `aws sts get-caller-identity` for the corveil-prod read-only profile. If the SSO token has expired, start the device sign-in outside the sandbox during Phase 0. The repo's read-only `run-query.sh` (db-ops) is a tier-3 read once the ops line of `D/approvals.md` covers it.
 
 ## Never change
 

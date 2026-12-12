@@ -5,7 +5,7 @@ description: >-
   release from its notes, fan out agents to write test cases from the code at
   the tag, publish a checklist page (a private claude.ai Artifact) with a shared
   results database, then automate every check an agent can, tier by tier with
-  one approval per tier (public HTTP, headless browser, authenticated reads,
+  one approval list asked once (public HTTP, headless browser, authenticated reads,
   temporary scoped prod writes, a Claude in Chrome Manager for logged-in UI),
   survey the operator for the rest, clean up, keep a findings list, and file
   the findings as an epic plus sub-tickets only on the operator's go. Product
@@ -19,7 +19,7 @@ description: >-
 
 ## Purpose
 
-Packages the pass a Manager ran by hand on Corveil v0.5.25 (Dec 2026): 64 PRs in 92 cases plus a 6-step smoke test, run against production over two days. 58 passed, 6 failed and 10 were blocked; 29 findings were filed as one epic. It arrived as a string of prompts ("build a plan", "automate anything you can", "go ahead with the prod changes", "use Claude for Chrome", "prompt me as a survey", "file the bugs"). Triage was redone four times, missing environments surfaced on day 2, and the Chrome session never reported back on its own. This skill runs that ladder itself and asks for each approval once, at the step that needs it.
+Packages the pass a Manager ran by hand on Corveil v0.5.25 (Dec 2026): 64 PRs in 92 cases plus a 6-step smoke test, run against production over two days. 58 passed, 6 failed and 10 were blocked; 29 findings were filed as one epic. It arrived as a string of prompts ("build a plan", "automate anything you can", "go ahead with the prod changes", "use Claude for Chrome", "prompt me as a survey", "file the bugs"). Triage was redone four times, missing environments surfaced on day 2, and the Chrome session never reported back on its own. This skill runs that ladder itself and asks for every approval once, in one list before testing starts (v0.5.26 lost about 40 minutes to 13 one-at-a-time prompts).
 
 1. **Preflight**: prod runs the tag, the tools and accounts exist, one access survey.
 2. **Scope**: every PR in the release, from its notes, checked against `git log`.
@@ -69,7 +69,8 @@ This skill activates when:
 | `S/references/gotchas.md` | Lessons that cost hours last time. Read it before Phase 4. |
 | `S/scripts/` | Generic helpers: `public_checks.py` (no-auth curl checks), `pw_harness.cjs` (Playwright, every non-GET intercepted), `bin/mktemp` (sandbox shim). |
 | `S/profiles/{owner}-{repo}.md` | Bundled product profiles, with helper scripts in `S/profiles/{owner}-{repo}/`. |
-| `D/release.json` | The run config: tag, range, URLs, sections, smoke test, survey answers, `plan_url`. |
+| `D/release.json` | The run config: tag, range, URLs, sections, smoke test, survey answers, `identities`, `plan_url`. |
+| `D/approvals.md` | The Phase 0 approval list, word for word as the operator answered it. Pasted at the top of every subagent prompt and into the Chrome brief. |
 | `D/scope.json`, `D/prs/`, `D/issues/` | `R scope` output: the PR list (`prs/list.txt`), each PR and closing issue as JSON and Markdown. |
 | `D/profile.md` | The profile this run uses (a copy, or a starter you wrote with the operator). |
 | `D/cases/{slice}.json` | Cases, one file per slice. |
@@ -101,6 +102,7 @@ Find it in this order, and copy what you use to `D/profile.md`:
    ## Test objects       prod-write recipes: name, scope, budget, expiry, cleanup, re-list
    ## Waits              propagation delays to wait out before asserting
    ## Never change       real-org settings that need a test org instead
+   ## Identities         admin / member / staff accounts, the URL that says who a session is (e.g. /auth/me), the standing test member
    ## Gotchas            product traps from earlier passes
    ## Release config seed  a JSON block: section_order, area_aliases, smoke, app_url, site_url
    ```
@@ -127,7 +129,7 @@ The page, the Chrome Manager and this skill all keep to it.
 These came from the operator or from mistakes in the reference run. Keep them even when a later message sounds broader.
 
 - **No tickets, worktrees or work sessions unless the operator asks.** Collect findings and ask about filing once, at the end. The one exception is the Chrome Manager (tier 6), which is part of this skill, and starts only on the operator's OK.
-- **Read-only until OK'd, one approval per class.** Ask once per class, at the step that first needs it, naming the object kinds and the cleanup; never ask for everything up front, and never run a class before its OK:
+- **Read-only until OK'd, from one approval list.** Phase 0 step 7 asks for every class this release needs in one survey, naming the object kinds and the cleanup, and saves the answers word for word to `D/approvals.md`. Never run a class that isn't on it. Something new that comes up later gets one question, and its answer is appended to `D/approvals.md` and sent to the Chrome Manager. The classes:
   - prod writes of temporary scoped objects;
   - model spend, or enabling a paid feature;
   - anything org-wide;
@@ -138,7 +140,7 @@ These came from the operator or from mistakes in the reference run. Keep them ev
 - **Don't touch objects the operator owns** unless they name the exact one. Match its id and name first.
 - **Never print secrets:** API keys, test keys, run tokens, webhook URLs, the gateway key (never run `env`). Keys never go on argv. Inspect config files by shape only.
 - **Read code at the tag (cases) or `origin/main` (findings) with `git show` and `git grep`.** Never check out or edit the clone.
-- **Never type credentials** in a browser, and never probe privilege escalation as another user. The operator does those.
+- **Never type credentials** in a browser, and never probe privilege escalation as another user. The operator does those. Moving the profile's **standing test member** onto a `TEST` role over the API is an admin write on a test identity (tier 4), not acting as another user; reading pages in that member's window is allowed.
 - **Never overwrite a status the operator set**, and never set `pass` or `fail` until every expected result is covered.
 - **Filing is on the operator's go only**, assigned to the operator, labelled `triaged`, and **never `crow:auto`**.
 - Customer-facing messages are drafts for the operator to send.
@@ -155,7 +157,27 @@ Missing environments were found on day 2 last time. Find them in the first ten m
    - staging DNS and health, if the profile names a staging host;
    - Node (Playwright needs a recent one; check `ls ~/.nvm/versions/node`) and Playwright where the profile says it lives;
    - whether this session has `mcp__claude-in-chrome__*` tools, and `crow gateway get --workspace {ws}` for the workspace a Chrome Manager would use (a gateway workspace gets no Chrome tools).
-5. **One AskUserQuestion survey** (at most 4 questions, real arrays) about what only the operator knows. Typical questions: a member (non-admin) account or browser window; a test org; ops access (DB, logs, cloud console); a customer label to split out; which workspace has Chrome. Record the answers in `release.json` under `access`. Anything missing turns the cases that depend on it into `blocked` with a reason, not a surprise later.
+   - ops access, by probing rather than asking: the profile's ops checks (for example `aws sts get-caller-identity --profile {p}`). Start any expired device sign-in now, so it is approved during kickoff, not at the end.
+5. **Chrome and identity preflight**, wherever the Chrome tools are. Cases don't exist yet, so skip it only if the release has no logged-in UI and no permission changes at all.
+   - **This session has `mcp__claude-in-chrome__*` tools:** do it now, as below.
+   - **It doesn't** (a gateway workspace): record `identities` as `not mapped yet` and move on. The Chrome Manager does the first three steps below as its first job and sends you one message with the mapping and the sign-in list (`chrome-brief.md`). You write `identities` from that message, add the member's `org_id` and `user_id` (the last step below), and send the operator the sign-in block. `member` and `browser-auth` cases wait for it.
+
+   The steps:
+   - list every connected browser (`tabs_context_mcp`) and, in a new tab in each, open the profile's identity URL (Corveil: `/auth/me`). Record `identities` in `release.json`: `{browser id, window/profile name, email, role, org}` for **admin**, **member** (the profile's standing test member) and **staff**, if the profile has one;
+   - check each window is not fullscreen and that no password-manager overlay is attached (a test click in a blank form field);
+   - gather everything the operator must do by hand into **one sign-in block**, in one message, numbered: windows signed out, a staff or SSO sign-in, connectors to reconnect, autofill to pause, fullscreen to exit. Wait for one "done", then read `/auth/me` again in each window and record the result;
+   - **the member's ids, on both paths, done by this session** (it has the API key; the Chrome Manager only reports an email): look up the member's `org_id` and `user_id` in the product's member list by the email `/auth/me` showed, and record `identities.member` as `{browser id, window/profile name, email, role, org, org_id, user_id}`. The profile's role helper reads only `identities.member.org_id` and `.user_id` from `release.json`, and refuses to run if either is empty.
+6. **One AskUserQuestion survey** (at most 4 questions, real arrays) about what only the operator knows and the probes couldn't answer: a test org; a customer label to split out; which workspace has Chrome. Record the answers in `release.json` under `access`. Anything missing turns the cases that depend on it into `blocked` with a reason, not a surprise later.
+7. **One approval list.** Once `R check-cases` has printed the `needs` counts (end of Phase 2), ask for every class the cases need in one AskUserQuestion call (two if more than 4), each option naming the objects, the limit and the cleanup:
+   - **prod writes** (tier 4): the profile's test-object kinds, including the `TEST` custom role and moving the standing test member onto it;
+   - **deletion** of those `TEST` objects once each result is recorded;
+   - **spend** (tier 5): a model and a cap, plus a **chat-turn budget** for in-app assistant cases (for example "up to 12 Ask Corveil turns; 3-run cases allowed; proposals always cancelled");
+   - **external** (tier 5): test emails to the operator, and posts only to a test channel the profile allows. A profile that says never post (Corveil does) gets no posts option at all;
+   - **Chrome Manager** (tier 6): start one in workspace {ws}, admin cases in the admin window and `member` cases in the member window, read-only except `TEST` objects;
+   - **ops reads**: the cloud or log account the probes found, read-only;
+   - **filing**: asked now as "file at the end without asking again?" (default no).
+
+   Write the answers word for word to `D/approvals.md`, one line per class, as `{class}: {answer} ({date} {time})`. **Paste `D/approvals.md` at the top of every subagent prompt** (case writers excepted) and into the Chrome brief, so a permission classifier sees the operator's OK in that session too.
 
 ## Phase 1: Scope
 
@@ -179,6 +201,7 @@ R scope --repo {owner/repo} --path {clone} --dir D [--tag vX] [--prev vY] [--cus
    ```
 
    Fix every error. Treat each warning (`no checks`, `expected[i] has no check`) as a routing hole and fill it, because routing is what lets Phase 4 run without triaging again. Fix domain mistakes against the profile, and spot-check numbers (migration counts, limits, versions) against the tag.
+5. With the `needs` counts in hand, ask for the **one approval list** (Phase 0 step 7) and write `D/approvals.md` before Phase 4.
 
 The routing vocabulary, one `checks` entry per expected result:
 
@@ -212,7 +235,7 @@ Before the **first** publish in a conversation, the `Artifact` tool may ask for 
 
 ## Phase 4: Execute, tier by tier
 
-Read `S/references/gotchas.md` and the profile's "Gotchas" first. Work from the cases' `checks`. After each tier, record results (**Phase 5**), dump and tally, and give the operator the one-line tally:
+Read `S/references/gotchas.md` and the profile's "Gotchas" first. Work from the cases' `checks`, and from `D/approvals.md`: don't ask again for anything already on it. After each tier, record results (**Phase 5**), dump and tally, and give the operator the one-line tally:
 
 ```bash
 R tally --dir D
@@ -225,16 +248,16 @@ R tally --dir D
 | 1 | `public`, `ci`: public pages, redirects, version and status endpoints, CI runs and logs, repo variables, CI scripts on a `git archive` of the tag. `S/scripts/public_checks.py`. | none |
 | 2 | `browser-public`: Playwright on public pages, phone width, console errors, analytics events. `S/scripts/pw_harness.cjs`. | none |
 | 3 | `api`, `cli` with `none` or `auth-read`: reads, and requests that are only refused (an expected 4xx, nothing written), with the operator's key per the profile. | none, but say you're using their key |
-| 4 | `prod-write`: the profile's test-object recipes. | **one OK for the class**, naming the object kinds and cleanup |
-| 5 | `cost`, `org-wide`, `external`. | **an OK per item**, in a survey |
-| 6 | `browser-auth`: the Chrome Manager. **Start it early**, in parallel with tiers 3–5. | the operator's OK to start a Manager |
-| 7 | `human`, `member`: inboxes, link previews, sign-ins, another account. | the survey (**Phase 8**) |
+| 4 | `prod-write`: the profile's test-object recipes, including the `TEST` custom role with the standing test member on it, for `member` cases. | the prod-write line of `D/approvals.md` |
+| 5 | `cost`, `org-wide`, `external`, including in-app assistant turns within the chat-turn budget. | the matching lines of `D/approvals.md` |
+| 6 | `browser-auth`, and `member` cases read in the member window: the Chrome Manager. **Start it early**, in parallel with tiers 3–5. | the Chrome line of `D/approvals.md` |
+| 7 | `human`: inboxes, link previews, a real sign-in that would replace the operator's own credentials. | the survey (**Phase 8**) |
 | 8 | `env`, `test-org`, `staging`, `ops`, `next-release` that you don't have: mark `blocked` with the reason. | none |
 
 **Tier 6, the Chrome Manager.** This session often can't drive Chrome: sessions behind an AI gateway get no Chrome tools. After the operator OKs it:
 
 1. Pick a workspace **without** a gateway (`crow gateway get --workspace {ws}`; ask in the survey if unsure).
-2. Copy `D/cases/` to `D/chrome/cases/`, and fill in `S/chrome-brief.md` as `D/chrome/brief.md`: `{LEAD_SESSION_ID}` = `$CROW_SESSION_ID`, `{RUN}` = `D`, `{PLAN_URL}`, `{DATE}`, `{APP_URL}` and `{ACCOUNT}` (the signed-in role and org, from the profile and the survey), the `browser-auth` cases in order as `{CASE_LIST}`, the skip list with reasons, and the findings so far as `{KNOWN_FINDINGS}`.
+2. Copy `D/cases/` to `D/chrome/cases/`, and fill in `S/chrome-brief.md` as `D/chrome/brief.md`: `{LEAD_SESSION_ID}` = `$CROW_SESSION_ID`, `{RUN}` = `D`, `{PLAN_URL}`, `{DATE}`, `{APP_URL}`, `{WINDOWS}` (the `identities` from Phase 0 step 5, one line each: role label (admin, member, staff), browser id, window name, email, org; not the window's current role, which changes for the member; or `not mapped yet` if this session had no Chrome tools), `{APPROVALS}` (`D/approvals.md` word for word), the `browser-auth` cases in order as `{CASE_LIST}`, the skip list with reasons, and the findings so far as `{KNOWN_FINDINGS}`.
 3. Start it, with `dangerouslyDisableSandbox: true`:
 
    ```bash
@@ -242,6 +265,7 @@ R tally --dir D
    ```
 
    Check `seeded: true`. The brief makes it write `UI (date, Chrome): …` notes to the same db with `status_by: "agent:chrome"`, and **send its report back to this session on its own** with `SendMessage`. Send it follow-ups ("the member window is the second one") with `SendMessage` too. When it reports, **list prod yourself**: never trust a report that cleanup happened.
+4. **Member cases:** the Chrome Manager holds them until you say so. Create the `TEST` role and move the standing test member onto it (tier 4, the profile's helper). Once the PATCH has succeeded, send the Chrome Manager one `SendMessage` naming the role and its key. When it reports the member cases recorded, run the helper's cleanup, which puts the member back before the role is archived.
 
 ## Phase 5: Record results
 
@@ -258,6 +282,7 @@ Clean up only after the result is written down.
 - Every script that creates something writes its id to `D/state/` first, deletes in a `finally`, then lists again and prints what is left (`TEST … left: []`).
 - Put changed real objects back, and check that they're back (an allow-list you narrowed, a feature you enabled, anything you PATCHed).
 - Objects that can't be deleted get archived or disabled, and listed in the report.
+- **Members first, then roles.** A member moved onto a `TEST` role goes back to the role saved in `D/state/` before that role is archived, because an archive is refused while anyone holds it. The profile's helper does both in its cleanup; check the member's role and the archived role in the re-list.
 - After every subagent and the Chrome Manager, list the profile's object kinds yourself.
 
 ## Phase 7: Findings
@@ -277,7 +302,7 @@ When the automatable tiers are done, ask with AskUserQuestion: at most 4 questio
 
 - confirmations ("Did both test emails arrive with attachments?");
 - decisions (pass or fail on a judgment call; "file now or wait");
-- permissions (tier-5 items).
+- permissions that `D/approvals.md` doesn't already cover (append each answer to it).
 
 For "what do you need from me?", list things quickest first: 5-minute tasks, one-word OKs, things that need someone else's access, things that just need waiting. Give each task as numbered steps with exact UI paths, and put each link on its own line. Record every answer as an `{Operator} (date): …` note.
 
@@ -290,7 +315,7 @@ For "what do you need from me?", list things quickest first: 5-minute tasks, one
    ```
 
 2. Group the findings into tickets, one PR's worth each. Leave out case-text fixes, by-design behaviour, and items still pending a check. Split the groups by area across 3–5 background agents with `S/ticket-brief.md`. They draft read-only, cite `origin/main`, search open and closed issues for duplicates, and flag anything already fixed.
-3. Review the drafts, then show the operator the list (titles, labels, duplicates, already fixed) and wait for their go.
+3. Review the drafts, then show the operator the list (titles, labels, duplicates, already fixed) and wait for their go, unless the filing line of `D/approvals.md` already says to file without asking again.
 4. File the epic first: title `{tag} test pass findings`, a task list `- [ ] T1 — #N title`, labels `epic` and `triaged`. Then each sub-ticket with `#EPIC` replaced:
    - `gh issue create -R {owner/repo} --title … --body-file … --label …` (needs `dangerouslyDisableSandbox: true`);
    - end each body with `[🐦‍⬛ Created with Crow via {{CROW_AGENT_DISPLAY_NAME}}](https://github.com/corveil/crow)`;
@@ -327,4 +352,5 @@ For "what do you need from me?", list things quickest first: 5-minute tasks, one
 | `tally` → `bad` | A viewer wrote a status outside the vocabulary. Ask what they meant; don't fix it silently. |
 | `ArtifactData` write → version conflict | Dump again, merge, write with the new version. Never drop `if_version`. |
 | The Chrome Manager has no Chrome tools | Its workspace has a gateway. Start it in one without (`crow gateway get`). |
-| A write was denied by the permission classifier | Ask the operator for an explicit OK that names the action and the cleanup, then retry once. |
+| A write was denied by the permission classifier | If `D/approvals.md` covers it, retry once with that line quoted in your message. If not, ask the operator for an explicit OK that names the action and the cleanup, append it to `D/approvals.md`, then retry once. |
+| The Chrome Manager is in the wrong window or role | Compare `/auth/me` with `identities` in `release.json`. Re-run Phase 0 step 5 for that window instead of asking the operator which window to use. |
