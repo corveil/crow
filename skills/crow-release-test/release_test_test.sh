@@ -510,6 +510,17 @@ try:
 except SystemExit:
     out['timeout'] = 'refused'
 out['timeout_tracked'] = T.state['members']
+# A member already on a custom role (a leftover TEST role) is never saved as its home role.
+T.init(os.path.join(sys.argv[3], 'r-left.json'))
+org.update({'role': 'custom:old-leftover', 'patch_st': 200})
+rkey4 = T.create_role('TEST fresh (delete me)', [])
+api.CALLS.clear()
+try:
+    T.assign_member(release('u1'), rkey4); out['leftover'] = 'done'
+except SystemExit:
+    out['leftover'] = 'refused'
+out['leftover_patches'] = [p for m, p in api.CALLS if m == 'PATCH']
+out['leftover_tracked'] = T.state['members']
 print('RESULT ' + json.dumps(out, sort_keys=True))
 PYCHECK
   res=$(cd "$PY" && python3 -B check.py "$PY" "$SCRIPT_DIR/profiles/corveil-corveil" "$PY/state" 2>&1)
@@ -534,6 +545,7 @@ PYCHECK
   check "an archived role can't be assigned again" '[{},"refused"]' "$(jq -c '.archived_role' <<<"$res")"
   check "a state file from before roles were tracked still cleans up" '{}' "$(jq -c '.legacy_pending' <<<"$res")"
   check "a timed-out PATCH (status 0) is refused, with the member still tracked" 'refused [["o1","u1","viewer"]]' "$(jq -r '.timeout' <<<"$res") $(jq -c '.timeout_tracked' <<<"$res")"
+  check "a member already on a custom role is refused, not saved as its home role" 'refused [] []' "$(jq -r '.leftover' <<<"$res") $(jq -c '.leftover_patches' <<<"$res") $(jq -c '.leftover_tracked' <<<"$res")"
 else
   echo "  skip: python3 not on PATH (Corveil profile helpers)"
 fi

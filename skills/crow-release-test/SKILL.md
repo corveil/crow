@@ -5,7 +5,7 @@ description: >-
   release from its notes, fan out agents to write test cases from the code at
   the tag, publish a checklist page (a private claude.ai Artifact) with a shared
   results database, then automate every check an agent can, tier by tier with
-  one approval per tier (public HTTP, headless browser, authenticated reads,
+  one approval list asked once (public HTTP, headless browser, authenticated reads,
   temporary scoped prod writes, a Claude in Chrome Manager for logged-in UI),
   survey the operator for the rest, clean up, keep a findings list, and file
   the findings as an epic plus sub-tickets only on the operator's go. Product
@@ -163,7 +163,7 @@ Missing environments were found on day 2 last time. Find them in the first ten m
    - **It doesn't** (a gateway workspace): record `identities` as `not mapped yet` and move on. The Chrome Manager does the steps below as its first job and sends you one message with the mapping and the sign-in list (`chrome-brief.md`). You write `identities` from that message and send the operator the sign-in block. `member` and `browser-auth` cases wait for it.
 
    The steps:
-   - list every connected browser (`tabs_context_mcp`) and, in a new tab in each, open the profile's identity URL (Corveil: `/auth/me`). Record `identities` in `release.json`: `{browser id, window/profile name, email, role, org}` for **admin**, **member** (the profile's standing test member, plus its `org_id` and `user_id` from the product's member list, which the profile's role helper reads) and **staff**, if the profile has one;
+   - list every connected browser (`tabs_context_mcp`) and, in a new tab in each, open the profile's identity URL (Corveil: `/auth/me`). Record `identities` in `release.json`: `{browser id, window/profile name, email, role, org}` for **admin**, **member** (the profile's standing test member, recorded as `{browser id, window/profile name, email, role, org, org_id, user_id}`: look the two ids up yourself in the product's member list, by the email `/auth/me` showed; the profile's role helper reads only `identities.member.org_id` and `.user_id` from `release.json` and refuses to run if either is empty) and **staff**, if the profile has one;
    - check each window is not fullscreen and that no password-manager overlay is attached (a test click in a blank form field);
    - gather everything the operator must do by hand into **one sign-in block**, in one message, numbered: windows signed out, a staff or SSO sign-in, connectors to reconnect, autofill to pause, fullscreen to exit. Wait for one "done", then read `/auth/me` again in each window and record the result.
 6. **One AskUserQuestion survey** (at most 4 questions, real arrays) about what only the operator knows and the probes couldn't answer: a test org; a customer label to split out; which workspace has Chrome. Record the answers in `release.json` under `access`. Anything missing turns the cases that depend on it into `blocked` with a reason, not a surprise later.

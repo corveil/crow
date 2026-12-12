@@ -35,7 +35,11 @@ from api import req, redact, add_secret, items
 
 STATE = None
 TEAM = None
-state = {'key_id': None, 'rules': [], 'other': [], 'roles': [], 'role_keys': {}, 'members': []}
+def _fresh():
+    return {'key_id': None, 'rules': [], 'other': [], 'roles': [], 'role_keys': {}, 'members': []}
+
+
+state = _fresh()
 # other: [[method, path], ...] to DELETE at cleanup
 # roles: custom role ids to archive (custom roles can't be deleted); role_keys: {id: "custom:<id>"}
 # members: [[org_id, user_id, previous_role_key], ...] to put back before the roles are archived
@@ -49,6 +53,7 @@ def init(path, team_id=None):
     try:
         state = json.load(open(path))
     except Exception:
+        state = _fresh()      # a new state file starts empty, never with another file's ids
         save()
     for k, empty in (('roles', []), ('role_keys', {}), ('members', [])):   # state files from before roles were tracked
         state.setdefault(k, empty)
@@ -159,7 +164,13 @@ def assign_member(release_json, role_key):
         raise SystemExit(f'no current role for user {user_id} in {org_id}; nothing changed')
     if prev in BREAK_GLASS or mem.get('protected'):
         raise SystemExit(f'user {user_id} is {prev} (break-glass); release tests never move it; nothing changed')
-    if not any(m[0] == org_id and m[1] == user_id for m in state['members']):
+    tracked = any(m[0] == org_id and m[1] == user_id for m in state['members'])
+    if not tracked and str(prev).startswith('custom:'):
+        # Most likely a TEST role an earlier run left behind. Saving it as the home role would
+        # make cleanup put the member back on it, and that role could never be archived.
+        raise SystemExit(f'user {user_id} is on custom role {prev}, not a built-in one (a leftover TEST role?); '
+                         'ask the operator to put it back on its default role first; nothing changed')
+    if not tracked:
         state['members'].append([org_id, user_id, prev]); save()
     st, h, b = req('PATCH', f'/api/organizations/{org_id}/memberships/{user_id}', {'role': role_key})
     ok = 200 <= st < 300      # status 0 is curl failing (a timeout): the PATCH may or may not have landed
