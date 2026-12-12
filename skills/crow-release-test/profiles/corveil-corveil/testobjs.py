@@ -1,4 +1,5 @@
-"""Temporary prod test objects with tracked cleanup: a gateway test key and key-scoped guardrails.
+"""Temporary prod test objects with tracked cleanup: a gateway test key, key-scoped guardrails,
+and a TEST custom role with the standing test member moved onto it.
 
 Only after the operator OKs prod writes (SKILL.md, Phase 4 tier 4). Pattern:
 
@@ -15,6 +16,13 @@ Only after the operator OKs prod writes (SKILL.md, Phase 4 tier 4). Pattern:
     finally:
         T.cleanup()                                                     # deletes, then re-lists and prints leftovers
 
+Member cases (a capability gate seen by a non-admin), with the standing test member from release.json:
+
+    rkey = T.create_role('TEST no-webhooks (delete me)', ['actions.manage', 'org.settings.manage'])
+    T.assign_member(org_id, member_user_id, rkey)     # saves the member's current role first
+    ... the Chrome Manager reloads the member window, checks /auth/me, records evidence ...
+    T.cleanup()                                       # member back to its saved role, then role archived
+
 Every created id is written to the state file at once, so a crashed run can still be cleaned up:
     python3 testobjs.py cleanup <state.json>
 """
@@ -23,7 +31,10 @@ from api import req, redact, add_secret, items
 
 STATE = None
 TEAM = None
-state = {'key_id': None, 'rules': [], 'other': []}   # other: [[method, path], ...] to DELETE at cleanup
+state = {'key_id': None, 'rules': [], 'other': [], 'roles': [], 'members': []}
+# other: [[method, path], ...] to DELETE at cleanup
+# roles: custom role ids to archive (custom roles can't be deleted)
+# members: [[org_id, user_id, previous_role_key], ...] to put back before the roles are archived
 _test_key = None
 PROPAGATION_S = 75
 
@@ -35,6 +46,8 @@ def init(path, team_id=None):
         state = json.load(open(path))
     except Exception:
         save()
+    for k in ('roles', 'members'):      # state files from before roles were tracked
+        state.setdefault(k, [])
 
 
 def save():
@@ -99,6 +112,65 @@ def now():
     return datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
+def create_role(name, capabilities, description='Temporary release-test role. Safe to archive.'):
+    """POST /api/roles. Returns the role key ("custom:<id>") a membership stores."""
+    if not name.startswith('TEST') or not name.endswith('(delete me)'):
+        raise SystemExit("role names must be 'TEST … (delete me)'")
+    st, h, b = req('POST', '/api/roles', {'name': name, 'description': description, 'capabilities': capabilities})
+    if st >= 300 or not isinstance(b, dict) or not b.get('id'):
+        raise SystemExit(f'create role failed {st} {redact(b)[:300]}')
+    state['roles'].append(b['id']); save()
+    key = b.get('key') or f"custom:{b['id']}"
+    print('role created', st, b['id'], key, flush=True)
+    return key
+
+
+def _find_membership(org_id, user_id):
+    """The member's membership row, or None (not a member, or the list failed)."""
+    st, h, b = req('GET', f'/api/organizations/{org_id}/memberships?limit=500')
+    for m in items(b, 'memberships'):
+        if str(m.get('user_id')) == str(user_id):
+            return m
+    return None
+
+
+def assign_member(org_id, user_id, role_key):
+    """Move the standing test member onto role_key, saving its current role first.
+    Only the test member from release.json identities.member; never a real teammate."""
+    mem = _find_membership(org_id, user_id)
+    prev = mem and mem.get('role')
+    if not prev:
+        raise SystemExit(f'no current role for user {user_id} in {org_id}; nothing changed')
+    if not any(m[0] == org_id and m[1] == user_id for m in state['members']):
+        state['members'].append([org_id, user_id, prev]); save()
+    st, h, b = req('PATCH', f'/api/organizations/{org_id}/memberships/{user_id}', {'role': role_key})
+    print('member role', user_id, prev, '->', role_key, st, '' if st < 300 else redact(b)[:300], flush=True)
+    if st >= 300:
+        raise SystemExit('assign failed; nothing else changed')
+    return prev
+
+
+def _restore_members():
+    left_over = []
+    for org_id, user_id, prev in state.get('members', []):
+        st, h, b = req('PATCH', f'/api/organizations/{org_id}/memberships/{user_id}', {'role': prev})
+        mem = _find_membership(org_id, user_id) if st < 300 else None   # never raises: the rest of cleanup must still run
+        now_role = mem and mem.get('role')
+        print('member restored', user_id, prev, st, 'now', now_role)
+        if now_role != prev:
+            left_over.append([org_id, user_id, prev])
+    state['members'] = left_over; save()
+
+
+def _archive_roles():
+    left_over = []
+    for rid in state.get('roles', []):
+        st, h, b = req('POST', f'/api/roles/{rid}/archive'); print('archive role', rid, st)
+        if not (200 <= st < 300 or st == 404):    # 409 role_in_use: a member still holds it
+            left_over.append(rid)
+    state['roles'] = left_over; save()
+
+
 def _gone(st):
     """A DELETE worked, or the object was already gone. Anything else (a timeout
     is status 0, a 5xx, a 403) leaves the id tracked so cleanup can run again."""
@@ -109,6 +181,8 @@ def cleanup():
     """Delete every tracked object. An id leaves the state file only once its
     object is gone, so after a timeout or a 5xx `python3 testobjs.py cleanup
     <state.json>` retries exactly what is left. Returns the ids still tracked."""
+    _restore_members()      # before the roles: an archive is refused while anyone holds the role
+    _archive_roles()
     rules = []
     for gid in state.get('rules', []):
         st, h, d = req('DELETE', f'/api/guardrails/{gid}'); print('delete rule', gid, st)
@@ -127,7 +201,7 @@ def cleanup():
         if _gone(st):
             state['key_id'] = None
         save()
-    pending = {k: state[k] for k in ('key_id', 'rules', 'other') if state.get(k)}
+    pending = {k: state[k] for k in ('key_id', 'rules', 'other', 'roles', 'members') if state.get(k)}
     if pending:
         print('NOT CLEANED UP (still in', STATE, '; run cleanup again):', json.dumps(pending))
     left()
@@ -140,6 +214,8 @@ def left():
     print('TEST rules left:', [[g.get('id'), g.get('name')] for g in items(b, 'guardrails') if str(g.get('name', '')).startswith('TEST')])
     st, h, b = req('GET', '/api/keys')
     print('TEST keys left:', [[k.get('id'), k.get('name')] for k in items(b, 'keys') if str(k.get('name', '')).startswith('TEST') and k.get('is_active', True)])
+    st, h, b = req('GET', '/api/roles')
+    print('TEST roles active:', [[r.get('id'), r.get('name'), r.get('member_count')] for r in items(b, 'roles') if str(r.get('name', '')).startswith('TEST') and not r.get('archived_at')])
 
 
 if __name__ == '__main__':

@@ -446,16 +446,68 @@ runs.update({'n': 0, 'after': ['r-x', 'r-y', 'r-old']})
 api.CALLS.clear()
 out['ambiguous'] = W.run_and_claim('a1', 'def', timeout=2)
 out['ambiguous_claims'] = [p for m, p in api.CALLS if p.endswith('/claim')]
+
+# TEST custom role + standing test member: restore members before archiving roles.
+org = {'role': 'viewer', 'patch_st': 200}
+def hr(method, path, body):
+    if method == 'POST' and path == '/api/roles': return 201, {}, {'id': 'r1', 'key': 'custom:r1'}
+    if method == 'GET' and path.startswith('/api/organizations/o1/memberships'):
+        return 200, {}, {'memberships': [{'user_id': 'u1', 'role': org['role']}]}
+    if method == 'PATCH' and path == '/api/organizations/o1/memberships/u1':
+        if org['patch_st'] < 300: org['role'] = body['role']
+        return org['patch_st'], {}, {}
+    if method == 'POST' and path == '/api/roles/r1/archive':
+        return (409, {}, {'error': 'role_in_use'}) if org['role'] == 'custom:r1' else (200, {}, {})
+    if method == 'GET': return 200, {}, []
+    return 404, {}, {}
+api.HANDLER = hr
+rs = os.path.join(sys.argv[3], 'r.json')
+T.init(rs)
+rkey = T.create_role('TEST no-webhooks (delete me)', ['actions.manage'])
+out['role_key'] = rkey
+out['assign_prev'] = T.assign_member('o1', 'u1', rkey)
+out['role_after_assign'] = org['role']
+out['role_state'] = {k: json.load(open(rs))[k] for k in ('roles', 'members')}
+org['patch_st'] = 500
+api.CALLS.clear()
+out['role_pending'] = T.cleanup()
+out['role_order'] = [m + ' ' + p for m, p in api.CALLS if m in ('PATCH', 'POST')]
+org['patch_st'] = 200
+out['role_retry'] = T.cleanup()
+out['role_final'] = org['role']
+try:
+    T.create_role('Not a test role', []); out['bad_name'] = 'created'
+except SystemExit:
+    out['bad_name'] = 'refused'
+api.CALLS.clear()
+try:
+    T.assign_member('o1', 'nobody', 'custom:r1'); out['non_member'] = 'assigned'
+except SystemExit:
+    out['non_member'] = 'refused'
+out['non_member_patches'] = [p for m, p in api.CALLS if m == 'PATCH']
+legacy = os.path.join(sys.argv[3], 'legacy.json')
+json.dump({'key_id': None, 'rules': [], 'other': []}, open(legacy, 'w'))
+T.init(legacy)
+out['legacy_pending'] = T.cleanup()
 print('RESULT ' + json.dumps(out, sort_keys=True))
 PYCHECK
   res=$(cd "$PY" && python3 -B check.py "$PY" "$SCRIPT_DIR/profiles/corveil-corveil" "$PY/state" 2>&1)
   res=$(printf '%s\n' "$res" | sed -n 's/^RESULT //p')
   check "cleanup keeps the ids whose DELETE failed" '{"key_id":"k1","rules":["g-500"]}' "$(jq -cS '.pending' <<<"$res")"
-  check "and leaves them in the state file for a retry" '{"key_id":"k1","other":[],"rules":["g-500"]}' "$(jq -cS '.file' <<<"$res")"
+  check "and leaves them in the state file for a retry" '{"key_id":"k1","members":[],"other":[],"roles":[],"rules":["g-500"]}' "$(jq -cS '.file' <<<"$res")"
   check "a retry clears what is left" '{}' "$(jq -c '.retry' <<<"$res")"
   check "run_and_claim claims the run its trigger made" '"r-new" ["/api/worker-runs/r-new/claim"]' "$(jq -c '.claimed' <<<"$res") $(jq -c '.claims' <<<"$res")"
   check "never another run of the same worker definition" "false" "$(jq -r '.claims | any(contains("r-live"))' <<<"$res")"
   check "two new runs: claims nothing" 'null []' "$(jq -c '.ambiguous' <<<"$res") $(jq -c '.ambiguous_claims' <<<"$res")"
+  check "create_role returns the custom role key" '"custom:r1"' "$(jq -c '.role_key' <<<"$res")"
+  check "assign_member saves the member's role, then moves it" '"viewer" "custom:r1"' "$(jq -c '.assign_prev' <<<"$res") $(jq -c '.role_after_assign' <<<"$res")"
+  check "the role and the member are in the state file at once" '{"members":[["o1","u1","viewer"]],"roles":["r1"]}' "$(jq -cS '.role_state' <<<"$res")"
+  check "a failed restore keeps the member and the role (archive refused while held)" '{"members":[["o1","u1","viewer"]],"roles":["r1"]}' "$(jq -cS '.role_pending' <<<"$res")"
+  check "members are restored before roles are archived" '["PATCH /api/organizations/o1/memberships/u1","POST /api/roles/r1/archive"]' "$(jq -c '.role_order' <<<"$res")"
+  check "a retry restores the member and archives the role" '{} "viewer"' "$(jq -c '.role_retry' <<<"$res") $(jq -c '.role_final' <<<"$res")"
+  check "create_role refuses a name that isn't TEST … (delete me)" 'refused' "$(jq -r '.bad_name' <<<"$res")"
+  check "assign_member refuses a non-member and patches nothing" 'refused []' "$(jq -r '.non_member' <<<"$res") $(jq -c '.non_member_patches' <<<"$res")"
+  check "a state file from before roles were tracked still cleans up" '{}' "$(jq -c '.legacy_pending' <<<"$res")"
 else
   echo "  skip: python3 not on PATH (Corveil profile helpers)"
 fi

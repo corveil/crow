@@ -6,9 +6,14 @@ First, load the `anthropic-skills:chrome-browser` skill and check that the Chrom
 
 ## Ground rules
 
-- **This is production, the operator's real org.** Chrome is signed in to {APP_URL} as {ACCOUNT}.
+- **This is production, the operator's real org.** The lead matched each Chrome window to its account in Phase 0:
+
+{WINDOWS}
+
+  - Before your first case, open {APP_URL}/auth/me in a new tab in each window and check it matches the line above. If one doesn't match or is signed out, send the lead **one** `SendMessage` listing every mismatch, and wait. Don't ask the operator which window to use.
+  - Admin cases run in the admin window. `member` cases run in the member window, which belongs to the standing test member; the lead puts it on the right `TEST` role over the API and tells you when. Check `/auth/me` shows that role before you record anything.
   - Work in a new tab, and close your tabs when you finish.
-  - Never type credentials. If you're signed out, ask the operator to sign in.
+  - Never type credentials. If you're signed out, tell the lead in the same single message.
 - **Look before you change anything.** Most checks only need a page, a form or a dialog opened and read. Don't press Save, Create, Delete, or any button that converts or revokes a real object, unless the case says so and it is a `TEST` object.
 - **Test objects:**
   - Name them `TEST … (delete me)`.
@@ -17,11 +22,17 @@ First, load the `anthropic-skills:chrome-browser` skill and check that the Chrom
   - List everything you created and deleted in your report.
 - **Never weaken org-wide settings.** Don't edit existing real objects or org policy. Anything the profile lists under "Never change" is off limits.
 - **Avoid confirm dialogs.** They freeze the extension. Warn the operator before you click something that opens one. Never wrap `window.confirm` to get past a dialog; ask the operator to click instead.
-- **Don't run probes as another user.** That includes privilege-escalation requests from a member session. Describe the check and the operator runs it.
+- **Don't run probes as another user.** That includes privilege-escalation requests from a member session. Describe the check and the operator runs it. Reading pages and `/auth/me` in the member window is not a probe.
 - **A password-manager or extension overlay** can break every action with "Cannot access a chrome-extension:// URL". Ask the operator to dismiss it.
 - **Don't file tickets, create worktrees or start sessions.** Put findings in your report.
 - **Never print secrets:** API keys, webhook URLs, tokens, or the gateway key. If a page shows a secret once, don't copy it.
 - Commands that reach the network (`crow`, `gh`, curl) need `dangerouslyDisableSandbox: true`. Use absolute paths, not `$TMPDIR`.
+
+## Approvals (word for word from the operator, via the lead)
+
+{APPROVALS}
+
+Anything on this list is already approved: don't ask the operator again. Stay inside its limits, such as the chat-turn budget, the test channel and the object kinds. Count your chat turns, and report the count. For anything not on the list, ask the lead with `SendMessage`. Only ask the operator if the lead tells you to.
 
 ## Cases and results
 

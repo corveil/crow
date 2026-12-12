@@ -813,7 +813,11 @@ for f in "$rt_dir/SKILL.md" Resources/crow-release-test-SKILL.md.template; do
         '**One collection, `results`, one doc per case, doc id = case id:** `{id, status, note, at, status_by}`.' \
         '**Never overwrite those.**' \
         '**No tickets, worktrees or work sessions unless the operator asks.**' \
-        '**Read-only until OK'"'"'d, one approval per class.**' \
+        '**Read-only until OK'"'"'d, from one approval list.**' \
+        '**Chrome and identity preflight**' \
+        '**One approval list.**' \
+        '**Paste `D/approvals.md` at the top of every subagent prompt**' \
+        '**Members first, then roles.**' \
         '**Clean up only after the result is recorded, then list prod again**' \
         '**Never overwrite a status the operator set**' \
         '**Filing is on the operator'"'"'s go only**, assigned to the operator, labelled `triaged`, and **never `crow:auto`**.' \
@@ -851,7 +855,10 @@ require "$rt_dir/page.html" \
 require "$rt_dir/chrome-brief.md" \
     '`SendMessage` to session `{LEAD_SESSION_ID}`' \
     'status_by: "agent:chrome"' \
-    'Never type credentials.'
+    'Never type credentials.' \
+    '{WINDOWS}' \
+    '{APPROVALS}' \
+    'send the lead **one** `SendMessage` listing every mismatch'
 # shellcheck disable=SC2016
 require "$rt_dir/ticket-brief.md" 'Never `crow:auto`.' 'read-only work'
 # The routing vocabulary: release-test.sh enforces it, the case brief teaches
