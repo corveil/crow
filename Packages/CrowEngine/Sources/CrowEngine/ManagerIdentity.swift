@@ -14,7 +14,7 @@ import CrowCore
 /// `{devRoot}/.crow/managers/<session-uuid>/` instead — unique Claude project
 /// slug, unique hook file, unique `--continue` namespace. `--add-dir {devRoot}`
 /// on Claude extra Managers keeps orchestration pointed at the real tree.
-enum ManagerIdentity {
+public enum ManagerIdentity {
     static func relativePath(sessionID: UUID) -> String {
         ".crow/managers/\(sessionID.uuidString)"
     }
@@ -35,6 +35,25 @@ enum ManagerIdentity {
         let stdRoot = (root as NSString).standardizingPath
         guard stdReq == stdRoot else { return requested }
         return directory(devRoot: root, sessionID: sessionID)
+    }
+
+    /// The folder a Manager's SDK runner works in (and so where its harness
+    /// writes its transcript), from its agent pane's folder, if it still has
+    /// one, and crowd's configured development root.
+    ///
+    /// The primary runs at the development root and never takes its pane's
+    /// folder (crow#1348), unless no root is configured. An extra Manager
+    /// takes its pane's folder, else the root, moved into its identity
+    /// directory when that is the shared root. Nil when there is neither.
+    ///
+    /// One source for the runner (`managerRuntimeCwd`) and for the log-sync
+    /// collector, which has to find the transcript the runner wrote (crow#1754).
+    public static func runtimeCwd(
+        sessionID: UUID, isPrimary: Bool, paneCwd: String?, devRoot: String?
+    ) -> String? {
+        if isPrimary { return devRoot ?? paneCwd }
+        guard let requested = paneCwd ?? devRoot else { return nil }
+        return resolvedCwd(requested: requested, sessionID: sessionID, isPrimary: false, devRoot: devRoot)
     }
 
     /// Create the identity directory, a pointer README, and symlinks to the

@@ -126,6 +126,14 @@ SessionService.deleteSession (CLI, web UI, cleanup reaper)
   recorded `failedTransient` (reason `delete_timeout` for the latter) and the
   transcript stays on disk for `crow backfill upload`. The primary Manager is
   never uploaded.
+- **Managers on the SDK runtime** (crow#1754). A Manager's transcript is found
+  by conversation id in the folder its harness ran in. A Manager with an agent
+  pane uses that pane's cwd. One without (on the SDK runtime, the default for
+  new Managers since #1668) uses the folder its SDK runner works in, resolved by
+  the same `ManagerIdentity.runtimeCwd` the runner uses: `{devRoot}/.crow/managers/<uuid>`
+  for an extra Manager. Only with no pane and no configured development root
+  is it skipped as `no-cwd`. Before this, every SDK Manager skipped with
+  "Manager has no agent terminal", in the sweep and on delete.
 
 - **Attribution** is by worktree-path match (`AppState.sessionIDs(forWorktreePath:)`),
   the same resolution the hook-event handler uses. Metadata attached as untrusted

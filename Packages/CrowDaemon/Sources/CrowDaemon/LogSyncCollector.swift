@@ -25,6 +25,10 @@ import CrowPersistence
 ///   user's Corveil API key; the server uploads to object storage itself.
 struct LogSyncCollector: Sendable {
     let devRoot: String
+    /// Whether `devRoot` is crowd's configured root rather than its process-CWD
+    /// fallback. Only a configured root places an extra Manager's identity
+    /// directory, the same rule the SDK runner follows (crow#1754).
+    let devRootConfigured: Bool
     let uploader: TranscriptUploader
     /// Resolves an `op://…` reference to a secret (defaults to 1Password `op read`).
     let resolveSecret: @Sendable (String) -> String?
@@ -56,6 +60,7 @@ struct LogSyncCollector: Sendable {
 
     init(
         devRoot: String,
+        devRootConfigured: Bool = true,
         uploader: TranscriptUploader = TranscriptUploader(),
         resolveSecret: @escaping @Sendable (String) -> String? = { GatewayResolver.opRead($0) },
         now: @escaping @Sendable () -> Date = { Date() },
@@ -75,6 +80,7 @@ struct LogSyncCollector: Sendable {
         skipBoard: LogSyncSkipBoard = .shared
     ) {
         self.devRoot = devRoot
+        self.devRootConfigured = devRootConfigured
         self.uploader = uploader
         self.resolveSecret = resolveSecret
         self.now = now
@@ -89,9 +95,11 @@ struct LogSyncCollector: Sendable {
 
     /// A session as the collector needs it, captured on the main actor.
     ///
-    /// A Manager has no worktree; what locates its transcripts is the cwd of
-    /// its agent pane (the `.crow/managers/<uuid>` identity dir for an extra
-    /// Manager), so that is captured instead (CROW-1382). The session's
+    /// A Manager has no worktree; what locates its transcripts is the folder
+    /// its harness runs in, so that is captured instead (CROW-1382): its agent
+    /// pane's cwd, or, with no pane (a Manager on the SDK runtime), the folder
+    /// the SDK runner works in, `.crow/managers/<uuid>` for an extra Manager
+    /// (crow#1754). The session's
     /// PRODUCED PR is resolved here too (CROW-1115) — `producedPR` reads the
     /// actor-isolated `prAttributions` and session `.pr` links.
     struct SessionSnapshot: Sendable {
@@ -100,6 +108,10 @@ struct LogSyncCollector: Sendable {
         let producedPR: (url: String, number: Int)?
         let managerCwd: String?
     }
+
+    /// The development root Managers resolve their folders against: nil on
+    /// crowd's process-CWD fallback, like `SessionService.managerDevRoot`.
+    private var managerDevRoot: String? { devRootConfigured ? devRoot : nil }
 
     /// The settings one pass runs under.
     private struct Pass: Sendable {
@@ -129,7 +141,7 @@ struct LogSyncCollector: Sendable {
         guard appConfig.workspaces.contains(where: { $0.uploadSessionLogs }) else { return }
 
         // Snapshot on the main actor, then do all filesystem/network work off it.
-        let snapshot = await Self.snapshot(appState, only: nil)
+        let snapshot = await Self.snapshot(appState, only: nil, managerDevRoot: managerDevRoot)
         // Behavior tuning only (retention / quiet period / upload cap); an absent
         // block means all-default knobs (CROW-1070).
         let config = appConfig.logSync ?? LogSyncConfig()
@@ -170,7 +182,7 @@ struct LogSyncCollector: Sendable {
         guard sessionID != AppState.managerSessionID,
               let appConfig = loadConfig(devRoot),
               appConfig.workspaces.contains(where: { $0.uploadSessionLogs }),
-              let entry = await Self.snapshot(appState, only: sessionID).first
+              let entry = await Self.snapshot(appState, only: sessionID, managerDevRoot: managerDevRoot).first
         else { return }
 
         let inFlight = InFlightSlots()
@@ -200,20 +212,37 @@ struct LogSyncCollector: Sendable {
 
     /// Snapshot every session (`only: nil`) or one, with what the collector
     /// needs from the main actor.
-    private static func snapshot(_ appState: AppState, only id: UUID?) async -> [SessionSnapshot] {
+    private static func snapshot(
+        _ appState: AppState, only id: UUID?, managerDevRoot: String?
+    ) async -> [SessionSnapshot] {
         await MainActor.run {
             appState.sessions
                 .filter { id == nil || $0.id == id }
                 .map { session in
                     let managerCwd = session.isManager
-                        ? appState.terminals(for: session.id)
-                            .first(where: { $0.isAgentSurface(session: session) })?.cwd
+                        ? Self.managerCwd(session, appState: appState, devRoot: managerDevRoot)
                         : nil
                     return SessionSnapshot(
                         session: session, worktrees: appState.worktrees(for: session.id),
                         producedPR: appState.producedPR(for: session), managerCwd: managerCwd)
                 }
         }
+    }
+
+    /// Where a Manager's harness writes its transcripts. A Manager with an
+    /// agent pane keeps that pane's cwd. One without (on the SDK runtime, or
+    /// its pane gone) gets the folder its SDK runner works in, from the same
+    /// `ManagerIdentity.runtimeCwd` the runner uses (crow#1754). Nil only when
+    /// there is no pane and no configured development root.
+    @MainActor
+    static func managerCwd(_ session: Session, appState: AppState, devRoot: String?) -> String? {
+        if let pane = appState.terminals(for: session.id)
+            .first(where: { $0.isAgentSurface(session: session) }) {
+            return pane.cwd
+        }
+        return ManagerIdentity.runtimeCwd(
+            sessionID: session.id, isPrimary: session.id == AppState.managerSessionID,
+            paneCwd: nil, devRoot: devRoot)
     }
 
     private func collect(_ entry: SessionSnapshot, _ pass: Pass) async {
@@ -449,7 +478,7 @@ struct LogSyncCollector: Sendable {
         }
         guard workspace.uploadSessionLogs else { return }
         guard let cwd else {
-            skip(session, "no-cwd", "Manager has no agent terminal to read a working directory from")
+            skip(session, "no-cwd", "Manager has no agent terminal and no configured development root to resolve a working directory from")
             return
         }
         guard let upload = Self.resolvedUpload(for: workspace, resolveSecret: resolveSecret) else {
