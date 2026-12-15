@@ -500,9 +500,20 @@ public enum CrowDaemon {
         // The runner's events go to the store in batches; each commit acks the
         // runner, then reaches the hub. The sink opens the store's file before
         // the supervisor starts a runner, which is refused when it can't.
+        // After the hub, the committed assistant messages' links become the
+        // session's secondary links (crow#1757). Stored events only, so a
+        // runner's replay after a restart captures nothing twice.
         let agentRuntimeSink = StoreAgentRuntimeEventSink(
             store: agentEventStore.store, log: { CrowLog.info("[crowd] \($0)") },
-            publish: { session, events in await agentEventHub.publish(session: session, events: events) })
+            publish: { session, events in
+                await agentEventHub.publish(session: session, events: events)
+                let texts = SecondaryLinkCaptureService.assistantTexts(in: events.map(\.event))
+                guard !texts.isEmpty else { return }
+                await MainActor.run {
+                    _ = SecondaryLinkCaptureService.capture(
+                        texts: texts, sessionID: session, appState: appState, store: store)
+                }
+            })
 
         // The SDK runtime supervisor (crow#1618): each SDK session's agent runs
         // in a detached runner under `~/.local/share/crow/rt/` that outlives

@@ -231,7 +231,7 @@ public struct Session: Identifiable, Codable, Sendable {
         if let url = ticketURL?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty {
             return url
         }
-        guard let raw = links.first(where: { $0.linkType == .ticket })?.url else { return nil }
+        guard let raw = links.first(where: { $0.linkType == .ticket && !$0.isSecondary })?.url else { return nil }
         let url = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return url.isEmpty ? nil : url
     }

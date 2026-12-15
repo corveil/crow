@@ -425,6 +425,16 @@ struct MCPGetSessionTests {
                 "label": .string("PR #1"),
                 "url": .string("https://github.com/example/repo/pull/1"),
                 "type": .string("pr"),
+                "role": .string("primary"),
+            ]),
+            // A secondary link (crow#1757) keeps its role; `pinned` is dropped.
+            .object([
+                "id": .string("33333333-3333-4333-8333-333333333333"),
+                "label": .string("Results dashboard"),
+                "url": .string("https://dash.example.com/run/7"),
+                "type": .string("custom"),
+                "role": .string("secondary"),
+                "pinned": .bool(true),
             ]),
             // A custom link to a local file names the operator's home directory.
             .object([
@@ -539,6 +549,13 @@ struct MCPGetSessionTests {
                 "label": .string("PR #1"),
                 "url": .string("https://github.com/example/repo/pull/1"),
                 "type": .string("pr"),
+                "role": .string("primary"),
+            ]),
+            .object([
+                "label": .string("Results dashboard"),
+                "url": .string("https://dash.example.com/run/7"),
+                "type": .string("custom"),
+                "role": .string("secondary"),
             ]),
         ])
 

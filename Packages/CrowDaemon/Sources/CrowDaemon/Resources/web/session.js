@@ -5,10 +5,11 @@
 // ---------------------------------------------------------------------------
 // Artifacts — per-session generated images (diagrams/screenshots) and videos
 // (#1592) the agent dropped in the scratch dir, and the decision pages the
-// session published (#1715). crowd lists them; the browser GETs each file from
+// session published (#1715), and its secondary links (#1757): pages it
+// produced or pointed at. crowd lists them; the browser GETs each file from
 // the sandboxed /artifacts route (videos with byte ranges, so they seek). A
 // compact strip under the header; click an image to zoom, a video tile to play
-// it, a page tile to open the page in a new tab.
+// it, a page or link tile to open it in a new tab.
 // ---------------------------------------------------------------------------
 const artifactsBySession = {};
 let artifactsCollapsed = localStorage.getItem('crow.artifacts.collapsed') === '1';
@@ -41,9 +42,14 @@ function showSelectedSessionStrips(previousId) {
 // before #1592 sends only `images`, so fall back to those as images. `pages`
 // (#1715) are the session's decision pages; they lead the strip, since they
 // are what waits on a person. A daemon from before #1715 sends none.
+// `links` (#1757) are the session's secondary links, pinned first and then
+// newest first as crowd orders them; they follow the pages. A daemon from
+// before #1757 sends none.
 function artifactEntries(res) {
   const pages = (res && Array.isArray(res.pages)) ? res.pages : [];
-  const entries = pages.map((page) => Object.assign({}, page, { kind: 'page' }));
+  const links = (res && Array.isArray(res.links)) ? res.links : [];
+  const entries = pages.map((page) => Object.assign({}, page, { kind: 'page' }))
+    .concat(links.map((link) => Object.assign({}, link, { kind: 'link' })));
   if (res && Array.isArray(res.files)) return entries.concat(res.files);
   const images = (res && Array.isArray(res.images)) ? res.images : [];
   return entries.concat(images.map((img) => Object.assign({ kind: 'image' }, img)));
@@ -73,6 +79,7 @@ function renderArtifactsStrip() {
   const strip = el('div', 'artifacts-strip');
   for (const entry of entries) {
     if (entry.kind === 'page') strip.appendChild(pageTile(entry));
+    else if (entry.kind === 'link') strip.appendChild(linkTile(entry, selectedId));
     else if (entry.kind === 'video') strip.appendChild(videoTile(entry));
     else strip.appendChild(imageThumb(entry));
   }
@@ -129,6 +136,60 @@ function pageTile(page) {
   tile.appendChild(el('span', 'artifact-page-name', name));
   if (waiting) tile.appendChild(el('span', 'artifact-page-waiting', String(waiting)));
   return tile;
+}
+
+// A secondary link (#1757): a page the session produced or pointed at, such as
+// a dashboard or a docs page. A tile with its label that opens the URL in a new
+// tab, the same plain `_blank` link as a page tile, and two small buttons: pin
+// (keeps it at the front) and remove (hides it; crowd keeps it so the same URL
+// isn't captured again). Only an http(s) URL becomes a link.
+function linkTile(link, sessionId) {
+  const url = typeof link.url === 'string' ? link.url : '';
+  const safe = /^https?:\/\//i.test(url);
+  const name = link.label || url || 'Link';
+  const tile = el('span', 'artifact-thumb artifact-link' + (link.pinned ? ' pinned' : ''));
+  const anchor = el(safe ? 'a' : 'span', 'artifact-link-open');
+  if (safe) {
+    anchor.href = url;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+  }
+  anchor.title = name === url ? url : name + ' · ' + url;
+  anchor.setAttribute('aria-label', (safe ? 'Open ' : '') + name);
+  anchor.appendChild(el('span', 'artifact-link-glyph', link.pinned ? '📌' : '↗'));
+  anchor.appendChild(el('span', 'artifact-link-name', name));
+  tile.appendChild(anchor);
+  if (link.id && sessionId) {
+    const pin = el('button', 'artifact-link-btn artifact-link-pin', link.pinned ? 'Unpin' : 'Pin');
+    pin.type = 'button';
+    pin.title = link.pinned ? 'Unpin this link' : 'Pin this link to the front';
+    pin.onclick = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      editSecondaryLink(sessionId, link.id, { pinned: !link.pinned });
+    };
+    const remove = el('button', 'artifact-link-btn artifact-link-remove', '×');
+    remove.type = 'button';
+    remove.title = 'Remove this link';
+    remove.setAttribute('aria-label', 'Remove ' + name);
+    remove.onclick = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      editSecondaryLink(sessionId, link.id, { hidden: true });
+    };
+    tile.appendChild(pin);
+    tile.appendChild(remove);
+  }
+  return tile;
+}
+
+async function editSecondaryLink(sessionId, linkId, fields) {
+  try {
+    await rpc('edit-link', Object.assign({ session_id: sessionId, link_id: linkId }, fields));
+  } catch (e) {
+    alertModal('Couldn\'t update the link: ' + ((e && e.message) || e));
+  }
+  refreshArtifacts(sessionId);
 }
 
 function openLightbox(url, alt, kind) {

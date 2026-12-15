@@ -59,6 +59,22 @@ public enum LinkType: String, Codable, Sendable {
     case custom
 }
 
+/// What a link is to its session (crow#1757).
+///
+/// - `primary`: the links that say what the session *is*: its ticket, its PR,
+///   its repo. Status, the board, auto-merge, auto-rebase and auto-complete
+///   read these, and they are the chips in the session header.
+/// - `secondary`: pages the session produced or pointed at, such as a
+///   dashboard, a docs page or a CI run. Kept apart, shown in the Artifacts
+///   strip, and read by no controller. A secondary link is always `custom`.
+///
+/// `SessionLink.role` stores it, optional so a `store.json` from before
+/// crow#1757 decodes with every link primary.
+public enum LinkRole: String, Codable, Sendable, CaseIterable {
+    case primary
+    case secondary
+}
+
 /// Coding-agent activity state as inferred from hook events.
 public enum AgentActivityState: String, Codable, Sendable {
     case idle

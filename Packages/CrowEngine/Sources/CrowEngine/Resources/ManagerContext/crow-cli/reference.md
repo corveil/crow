@@ -60,9 +60,15 @@ crow autostart status [--json]                  → {enabled, running, loaded, s
 crow set-ticket --session <uuid> --url "..." [--title "..."] [--number N]
 crow set-goal --session <uuid> --goal "..." | --clear                  → tag the session's org goal/KPI (feeds alignment weight; exactly one of --goal/--clear)
 crow add-link --session <uuid> --label "Issue #123" --url "..." --type ticket|pr|repo|custom
-crow list-links --session <uuid>
+crow add-link --session <uuid> --secondary --label "Results dashboard" --url "..."   → a secondary link: a page the session made or pointed at (dashboard, docs, CI run); Artifacts strip, never read by automation, always custom
+crow list-links --session <uuid>                                       → each link with its role (primary|secondary), pinned/hidden when set
 crow remove-link --session <uuid> --id <link-uuid> | --url "..."       → detach a link by id (from list-links) or url; returns {"removed":N}
-crow edit-link --session <uuid> --id <link-uuid> | --url "..." [--label "..."] [--new-url "..."] [--type ...]   → update a link in place (only provided fields change; --url selects, --new-url sets); returns {"updated":N}
+crow edit-link --session <uuid> --id <link-uuid> | --url "..." [--label "..."] [--new-url "..."] [--type ...] [--pinned true|false] [--hidden true|false]   → update a link in place (only provided fields change; --url selects, --new-url sets; --pinned/--hidden: secondary links only); returns {"updated":N}
+```
+
+Primary links (ticket, PR, repo) say what a session is and drive status, the board, auto-merge and auto-rebase. Secondary links are what it produced or pointed at. An SDK session captures them by itself: a completed assistant message's http(s) URLs that stand on their own line or are a markdown link's target become secondary links (not code blocks, not tool output; one per URL, 50 per session). In a terminal session, add them with `--secondary` when you post a page the operator should be able to find again.
+
+```
 crow transition-ticket --session <uuid> --to inProgress|inReview|done   → moves the linked ticket to a pipeline status (Jira honors jiraStatusMap)
 crow resync-jira                                                        → re-sync every Jira ticket's status from its Crow session state
 ```

@@ -687,8 +687,36 @@ public final class AppState {
         return ids.sorted { $0.uuidString < $1.uuidString }
     }
 
+    /// The session's **primary** links: ticket, PR, repo and the custom links
+    /// added without `--secondary`. Every controller reads links through
+    /// here, so a secondary link (crow#1757) never drives status, a ticket, a
+    /// PR, auto-merge or auto-rebase. `allLinks(for:)` has both kinds.
     public func links(for sessionID: UUID) -> [SessionLink] {
+        (links[sessionID] ?? []).filter { !$0.isSecondary }
+    }
+
+    /// Every link of the session, primary and secondary, in the order they
+    /// were added. For `list-links` and the link RPCs, never for automation.
+    public func allLinks(for sessionID: UUID) -> [SessionLink] {
         links[sessionID] ?? []
+    }
+
+    /// The session's secondary links to show (crow#1757): not hidden, and not
+    /// the URL of one of its primary links or its ticket, which the header
+    /// already shows. Pinned first, then newest first.
+    public func visibleSecondaryLinks(for sessionID: UUID) -> [SessionLink] {
+        let all = links[sessionID] ?? []
+        var shown = Set(all.filter { !$0.isSecondary }.map { SessionLinkCapture.dedupeKey($0.url) })
+        if let ticket = sessions.first(where: { $0.id == sessionID })?.ticketURL {
+            shown.insert(SessionLinkCapture.dedupeKey(ticket))
+        }
+        let secondary = all.enumerated().filter { _, link in
+            link.isSecondary && !link.isHidden && !shown.contains(SessionLinkCapture.dedupeKey(link.url))
+        }
+        return secondary.sorted { a, b in
+            if a.element.isPinned != b.element.isPinned { return a.element.isPinned }
+            return a.offset > b.offset
+        }.map(\.element)
     }
 
     public func terminals(for sessionID: UUID) -> [SessionTerminal] {

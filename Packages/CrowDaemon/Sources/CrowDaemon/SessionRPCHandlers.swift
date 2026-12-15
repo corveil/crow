@@ -231,6 +231,8 @@ func makeSessionHandlers(
                         object["worktree_path"] = .string(worktree.worktreePath)
                     }
                     // Issue/PR/repo links for the detail header (from the store).
+                    // Primary only: secondary links (crow#1757) are tiles in
+                    // the Artifacts strip, from `list-artifacts`.
                     let links = appState.links(for: session.id)
                     if !links.isEmpty {
                         object["links"] = .array(links.map { link in
@@ -813,6 +815,28 @@ func makeSessionHandlers(
                 }
             }
             result["pages"] = .array(pages)
+            // The session's secondary links (crow#1757): pages it produced or
+            // pointed at, pinned first, then newest first. Hidden ones, and
+            // ones that repeat a primary link or the ticket, are left out.
+            // Only http(s) URLs, the same rule as the header's chips.
+            var links: [JSONValue] = []
+            if let session = UUID(uuidString: sessionID) {
+                links = await MainActor.run {
+                    appState.visibleSecondaryLinks(for: session)
+                        .filter { $0.url.lowercased().hasPrefix("http://") || $0.url.lowercased().hasPrefix("https://") }
+                        .map { link in
+                            var object: [String: JSONValue] = [
+                                "id": .string(link.id.uuidString),
+                                "label": .string(link.label),
+                                "url": .string(link.url),
+                                "kind": .string("link"),
+                            ]
+                            if link.isPinned { object["pinned"] = .bool(true) }
+                            return .object(object)
+                        }
+                }
+            }
+            result["links"] = .array(links)
             return result
         },
         // Best-effort tmux pane tail for the session-switcher preview card

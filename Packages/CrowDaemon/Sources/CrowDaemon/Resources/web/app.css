@@ -1472,6 +1472,45 @@ span.artifact-page { cursor: default; }
   border: 1px solid color-mix(in srgb, var(--orange) 45%, transparent);
 }
 
+/* A secondary link (#1757): a page the session produced or pointed at. The
+   label opens it in a new tab; pin and remove sit beside it. */
+.artifact-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 260px;
+  padding: 0 4px 0 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: default;
+}
+.artifact-link.pinned { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.artifact-link-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+span.artifact-link-open { cursor: default; }
+.artifact-link-glyph { font-size: 14px; color: var(--accent); line-height: 1; }
+.artifact-link-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-link-btn {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 10px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  opacity: 0.7;
+}
+.artifact-link-btn:hover { opacity: 1; color: var(--blue); }
+.artifact-link-remove { font-size: 14px; line-height: 1; }
+
 /* Full-app covers (CROW-1460): #conn-cover while /rpc is down past its grace,
    #session-scrim (#679) once the web session is confirmed dead. Both are opaque
    so nothing behind them can be read, and sit above every modal, menu, the
