@@ -311,7 +311,7 @@ public enum MCPToolCatalog {
 
         let linkRows = (links?["links"]?.arrayValue ?? []).compactMap(\.objectValue)
             .filter { link in link["url"]?.stringValue.map { !isLocalReference($0) } ?? false }
-            .map { JSONValue.object(pick($0, ["label", "url", "type"])) }
+            .map { JSONValue.object(pick($0, ["label", "url", "type", "role"])) }
         if !linkRows.isEmpty { out["links"] = .array(linkRows) }
 
         let worktreeRows = (worktrees?["worktrees"]?.arrayValue ?? []).compactMap(\.objectValue)

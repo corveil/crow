@@ -455,12 +455,21 @@ Add a link (issue, PR, repo, or custom) to a session.
 crow add-link --session <uuid> --label "Issue #123" --url "https://..." --type ticket
 ```
 
-| Flag        | Required | Description                                        |
-| ----------- | -------- | -------------------------------------------------- |
-| `--session` | yes      | Session UUID                                       |
-| `--label`   | yes      | Display label                                      |
-| `--url`     | yes      | Target URL                                         |
-| `--type`    | no       | `ticket`, `pr`, `repo`, or `custom` (default: `custom`) |
+**Primary and secondary links** (crow#1757). A link is *primary* by default: the session's ticket, PR and repo, the links that say what the session is. Status, the board, auto-merge, auto-rebase and auto-complete read primary links, and the session header shows them as chips. `--secondary` adds a *secondary* link instead: a page the session produced or pointed at, such as a dashboard, a docs page, a CI run or an epic it filed. Secondary links show as tiles in the session's Artifacts strip, pinned first and then newest first, and no controller ever reads them, even one whose URL is a GitHub issue or PR. A secondary link is always `--type custom`. A URL the session already has, as a link of either kind or as its ticket, is skipped (`"skipped": true`), and a primary link added later for a secondary link's URL takes its place.
+
+```bash
+crow add-link --session <uuid> --secondary --label "Results dashboard" --url "https://..."
+```
+
+**Auto-capture (SDK sessions).** When an SDK-runtime session's assistant message completes, crowd adds as secondary links the http(s) URLs that stand on their own line (a list marker, `<…>` or emphasis around it is fine) or are the target of a markdown link `[text](url)`. The label is the link text, or else the host and path. URLs inside fenced or inline code, images, URLs in the middle of a sentence, and anything in tool calls or tool output are never captured, and a subagent's replies count as the session's own. Each URL is kept once, and a session keeps at most 50 secondary links: past that, the oldest unpinned one is dropped. Terminal sessions don't auto-capture (ADR 0015); `--secondary` by hand works for any session.
+
+| Flag          | Required | Description                                        |
+| ------------- | -------- | -------------------------------------------------- |
+| `--session`   | yes      | Session UUID                                       |
+| `--label`     | yes      | Display label                                      |
+| `--url`       | yes      | Target URL                                         |
+| `--type`      | no       | `ticket`, `pr`, `repo`, or `custom` (default: `custom`) |
+| `--secondary` | no       | Add a secondary link (always `custom`)             |
 
 ### `crow list-links`
 
@@ -468,7 +477,7 @@ crow add-link --session <uuid> --label "Issue #123" --url "https://..." --type t
 crow list-links --session <uuid>
 ```
 
-Returns each link's `id`, `label`, `url`, and `type` — the `id` is what `edit-link` / `remove-link` take.
+Returns each link's `id`, `label`, `url`, `type` and `role` (`primary` or `secondary`, crow#1757), primary and secondary alike, in the order they were added. A secondary link also carries `"pinned": true` or `"hidden": true` when set. The `id` is what `edit-link` / `remove-link` take. A link stored before crow#1757 has no role on disk and lists as `primary`. MCP `get_session` returns the same `role` on each link.
 
 ### `crow remove-link`
 
@@ -494,7 +503,11 @@ Update a link's label, URL, or type in place. The link is selected by `--id` or 
 ```bash
 crow edit-link --session <uuid> --id <link-uuid> --label "PR #42" --type pr
 crow edit-link --session <uuid> --url "https://old..." --new-url "https://new..."
+crow edit-link --session <uuid> --id <link-uuid> --pinned true
+crow edit-link --session <uuid> --id <link-uuid> --hidden true
 ```
+
+`--pinned` and `--hidden` apply to secondary links only; they are what the Artifacts strip's pin and remove buttons send. A hidden link stays stored, so the same URL posted again isn't captured again; `remove-link` deletes it outright. A secondary link can't change to a type other than `custom`.
 
 | Flag        | Required | Description                                        |
 | ----------- | -------- | -------------------------------------------------- |
@@ -504,8 +517,10 @@ crow edit-link --session <uuid> --url "https://old..." --new-url "https://new...
 | `--label`   | no       | New display label                                  |
 | `--new-url` | no       | New target URL                                     |
 | `--type`    | no       | New type: `ticket`, `pr`, `repo`, or `custom`      |
+| `--pinned`  | no       | `true` / `false`: pin a secondary link to the front of the Artifacts strip |
+| `--hidden`  | no       | `true` / `false`: hide a secondary link from the Artifacts strip |
 
-Provide at least one selector (`--id` / `--url`) and at least one field to change (`--label` / `--new-url` / `--type`). Returns `{"updated": N}`.
+Provide at least one selector (`--id` / `--url`) and at least one field to change (`--label` / `--new-url` / `--type` / `--pinned` / `--hidden`). Returns `{"updated": N}`.
 
 ### `crow transition-ticket`
 

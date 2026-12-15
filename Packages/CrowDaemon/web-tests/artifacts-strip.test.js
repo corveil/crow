@@ -275,6 +275,56 @@ function esc() {
   await T.refreshArtifacts(SID);
   check('strip hides with no pages and no files', !root.classList.contains('has-artifacts'));
 
+  // --- #1757: the session's secondary links ---------------------------------
+  // `links` follow the pages, in crowd's order (pinned, then newest), each a
+  // tile that opens the URL in a new tab, with pin and remove buttons that
+  // send edit-link. Only an http(s) URL becomes a link.
+  const edits = [];
+  let linksPayload = [
+    { id: 'L1', label: 'Results dashboard', url: 'https://dash.example.com/run/7', pinned: true },
+    { id: 'L2', label: 'Plan', url: 'https://claude.ai/artifact/plan' },
+    { id: 'L3', label: 'Injected', url: 'javascript:alert(1)' },
+  ];
+  T.rpc = async (method, params) => {
+    if (method === 'edit-link') { edits.push(params); return { updated: 1 }; }
+    if (method === 'list-artifacts') {
+      return { files: [{ name: 'a.png', kind: 'image', url: `/artifacts/${SID}/a.png` }],
+               pages: [{ url: 'https://claude.ai/artifact/P', title: 'Decision' }],
+               links: linksPayload };
+    }
+    throw new Error('unexpected ' + method);
+  };
+  await T.refreshArtifacts(SID);
+  const ltiles = $$('.artifacts-strip > *');
+  check('count covers pages, links and files', ($('.artifacts-count') || {}).textContent === '5');
+  check('pages, then links, then files',
+    ltiles[0].classList.contains('artifact-page') && ltiles[1].classList.contains('artifact-link')
+      && ltiles[3].classList.contains('artifact-link') && ltiles[4].tagName === 'IMG');
+  const pinnedTile = ltiles[1];
+  const pinnedA = pinnedTile.querySelector('a.artifact-link-open');
+  check('a link tile opens its URL in a new tab',
+    !!pinnedA && pinnedA.getAttribute('href') === 'https://dash.example.com/run/7'
+      && pinnedA.getAttribute('target') === '_blank' && /noopener/.test(pinnedA.getAttribute('rel')));
+  check('a link tile shows its label',
+    (pinnedTile.querySelector('.artifact-link-name') || {}).textContent === 'Results dashboard');
+  check('a pinned link is marked and offers Unpin',
+    pinnedTile.classList.contains('pinned')
+      && (pinnedTile.querySelector('.artifact-link-pin') || {}).textContent === 'Unpin');
+  check('a javascript: link is an inert tile', !ltiles[3].querySelector('a')
+    && !!ltiles[3].querySelector('span.artifact-link-open'));
+  ltiles[2].querySelector('.artifact-link-pin').click();
+  ltiles[2].querySelector('.artifact-link-remove').click();
+  await new Promise((r) => r());
+  check('Pin sends edit-link pinned: true',
+    edits.some((e) => e.link_id === 'L2' && e.session_id === SID && e.pinned === true));
+  check('Remove hides the link with edit-link hidden: true',
+    edits.some((e) => e.link_id === 'L2' && e.hidden === true));
+  check('artifactEntries tags links as kind "link"',
+    T.artifactEntries({ links: [{ id: 'x', url: 'https://a.b/' }] })[0].kind === 'link');
+  check('an older daemon without `links` adds none',
+    T.artifactEntries({ files: [], pages: [] }).length === 0);
+  linksPayload = [];
+
   // --- #1594: switching sessions swaps the strips before any RPC returns ----
   // The RPCs are held open so the checks see what selectSession paints
   // synchronously, then each answer is released by hand.

@@ -26,6 +26,20 @@ func makeEngineLinkHandlers(
                 throw RPCError.invalidParams("session_id, label, url required (non-empty)")
             }
             let linkType = LinkType(rawValue: params["type"]?.stringValue ?? "custom") ?? .custom
+            let role = try parseLinkRole(params["role"])
+            // A secondary link is always `custom` (crow#1757), so no reader
+            // of `.pr` / `.ticket` links can ever pick one up, even one that
+            // reads `store.json` directly.
+            if role == .secondary && linkType != .custom {
+                throw RPCError.invalidParams("a secondary link is always type custom (got '\(linkType.rawValue)')")
+            }
+            if role == .secondary {
+                return await MainActor.run {
+                    addSecondaryLink(
+                        sessionID: sessionID, label: label, url: url,
+                        appState: capturedAppState, store: capturedStore)
+                }
+            }
             let link = SessionLink(sessionID: sessionID, label: label, url: url, linkType: linkType)
             return await MainActor.run {
                 // CROW-1220: `--type pr` is idempotent so the coder can re-run
@@ -45,8 +59,20 @@ func makeEngineLinkHandlers(
                         "skipped": .bool(true),
                     ]
                 }
+                // A primary link takes over a secondary one with the same URL
+                // (crow#1757): the agent printed its PR before registering it.
+                let key = SessionLinkCapture.dedupeKey(url)
+                let promoted = Set(capturedAppState.allLinks(for: sessionID)
+                    .filter { $0.isSecondary && SessionLinkCapture.dedupeKey($0.url) == key }
+                    .map(\.id))
+                if !promoted.isEmpty {
+                    capturedAppState.links[sessionID]?.removeAll { promoted.contains($0.id) }
+                }
                 capturedAppState.links[sessionID, default: []].append(link)
-                capturedStore.mutate { $0.links.append(link) }
+                capturedStore.mutate { data in
+                    if !promoted.isEmpty { data.links.removeAll { promoted.contains($0.id) } }
+                    data.links.append(link)
+                }
                 if linkType == .ticket {
                     adoptTicketLink(sessionID: sessionID, appState: capturedAppState, store: capturedStore)
                 }
@@ -61,11 +87,10 @@ func makeEngineLinkHandlers(
             guard let idStr = params["session_id"]?.stringValue, let id = UUID(uuidString: idStr) else {
                 throw RPCError.invalidParams("session_id required")
             }
-            let lnks = await MainActor.run { capturedAppState.links(for: id) }
-            let items: [JSONValue] = lnks.map { l in
-                .object(["id": .string(l.id.uuidString), "label": .string(l.label), "url": .string(l.url), "type": .string(l.linkType.rawValue)])
-            }
-            return ["links": .array(items)]
+            // Both kinds, in the order they were added, each with its `role`
+            // (crow#1757). `pinned` / `hidden` appear only when set.
+            let lnks = await MainActor.run { capturedAppState.allLinks(for: id) }
+            return ["links": .array(lnks.map(linkJSON))]
         },
 
         "remove-link": { @Sendable params in
@@ -81,7 +106,7 @@ func makeEngineLinkHandlers(
                 (linkID != nil && l.id == linkID) || (url != nil && l.url == url)
             }
             return await MainActor.run {
-                let before = capturedAppState.links(for: sessionID).count
+                let before = capturedAppState.allLinks(for: sessionID).count
                 if var existing = capturedAppState.links[sessionID] {
                     existing.removeAll(where: matches)
                     capturedAppState.links[sessionID] = existing.isEmpty ? nil : existing
@@ -89,7 +114,7 @@ func makeEngineLinkHandlers(
                 capturedStore.mutate { data in
                     data.links.removeAll { $0.sessionID == sessionID && matches($0) }
                 }
-                let removed = before - capturedAppState.links(for: sessionID).count
+                let removed = before - capturedAppState.allLinks(for: sessionID).count
                 return ["removed": .int(removed)]
             }
         },
@@ -120,8 +145,12 @@ func makeEngineLinkHandlers(
                 }
                 newType = parsed
             }
-            guard newLabel != nil || newURL != nil || newType != nil else {
-                throw RPCError.invalidParams("at least one of label, new_url, type required")
+            // Pin and hide a secondary link (crow#1757): what the Artifacts
+            // strip's pin and remove buttons send.
+            let newPinned = try parseOptionalBool(params["pinned"], name: "pinned")
+            let newHidden = try parseOptionalBool(params["hidden"], name: "hidden")
+            guard newLabel != nil || newURL != nil || newType != nil || newPinned != nil || newHidden != nil else {
+                throw RPCError.invalidParams("at least one of label, new_url, type, pinned, hidden required")
             }
             func matches(_ l: SessionLink) -> Bool {
                 (linkID != nil && l.id == linkID) || (selectorURL != nil && l.url == selectorURL)
@@ -130,8 +159,17 @@ func makeEngineLinkHandlers(
                 if let newLabel { l.label = newLabel }
                 if let newURL { l.url = newURL }
                 if let newType { l.linkType = newType }
+                if let newPinned { l.pinned = newPinned ? true : nil }
+                if let newHidden { l.hidden = newHidden ? true : nil }
             }
-            return await MainActor.run {
+            return try await MainActor.run {
+                let targets = capturedAppState.allLinks(for: sessionID).filter(matches)
+                if targets.contains(where: \.isSecondary), let newType, newType != .custom {
+                    throw RPCError.invalidParams("a secondary link is always type custom")
+                }
+                if (newPinned != nil || newHidden != nil), targets.contains(where: { !$0.isSecondary }) {
+                    throw RPCError.invalidParams("pinned and hidden apply to secondary links only")
+                }
                 var updated = 0
                 if var existing = capturedAppState.links[sessionID] {
                     for i in existing.indices where matches(existing[i]) {
@@ -150,6 +188,62 @@ func makeEngineLinkHandlers(
         },
     ]
     return handlers
+}
+
+/// One link as `list-links` returns it.
+func linkJSON(_ link: SessionLink) -> JSONValue {
+    var object: [String: JSONValue] = [
+        "id": .string(link.id.uuidString),
+        "label": .string(link.label),
+        "url": .string(link.url),
+        "type": .string(link.linkType.rawValue),
+        "role": .string(link.effectiveRole.rawValue),
+    ]
+    if link.isPinned { object["pinned"] = .bool(true) }
+    if link.isHidden { object["hidden"] = .bool(true) }
+    return .object(object)
+}
+
+/// `role` of an RPC: absent means primary.
+private func parseLinkRole(_ value: JSONValue?) throws -> LinkRole {
+    guard let value, value != .null else { return .primary }
+    guard let raw = value.stringValue, let role = LinkRole(rawValue: raw) else {
+        throw RPCError.invalidParams("invalid role (expected primary or secondary)")
+    }
+    return role
+}
+
+private func parseOptionalBool(_ value: JSONValue?, name: String) throws -> Bool? {
+    guard let value, value != .null else { return nil }
+    if case .bool(let b) = value { return b }
+    switch value.stringValue?.lowercased() {
+    case "true": return true
+    case "false": return false
+    default: throw RPCError.invalidParams("\(name) must be true or false")
+    }
+}
+
+/// `add-link --secondary`: the same dedupe and cap as a captured link
+/// (crow#1757). A URL the session already has, as a link of either kind or
+/// as its ticket, is skipped.
+@MainActor
+private func addSecondaryLink(
+    sessionID: UUID, label: String, url: String, appState: AppState, store: JSONStore
+) -> [String: JSONValue] {
+    let existing = appState.allLinks(for: sessionID)
+    let key = SessionLinkCapture.dedupeKey(url)
+    if let match = existing.first(where: { SessionLinkCapture.dedupeKey($0.url) == key }) {
+        return ["link_id": .string(match.id.uuidString), "skipped": .bool(true)]
+    }
+    let ticketURL = appState.sessions.first(where: { $0.id == sessionID })?.ticketURL
+    let merged = SessionLinkCapture.merge(
+        [SessionLinkCapture.Candidate(label: label, url: url)],
+        into: existing, sessionID: sessionID, ticketURL: ticketURL)
+    guard let link = merged.added.first else {
+        return ["skipped": .bool(true)]
+    }
+    SecondaryLinkCaptureService.apply(merged, sessionID: sessionID, appState: appState, store: store)
+    return ["link_id": .string(link.id.uuidString), "skipped": .bool(false)]
 }
 
 /// Fill `session.ticketURL` / provider / number from the first `.ticket` link

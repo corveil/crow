@@ -1,6 +1,11 @@
 import Foundation
 
 /// A link (issue, PR, repo) associated with a session.
+///
+/// A link is primary unless `role` says `secondary` (crow#1757). Controllers
+/// read links through `AppState.links(for:)`, which returns primary links
+/// only, so a secondary link never drives status, a ticket, a PR, auto-merge
+/// or auto-rebase.
 public struct SessionLink: Identifiable, Codable, Sendable {
     public let id: UUID
     public var sessionID: UUID
@@ -14,6 +19,15 @@ public struct SessionLink: Identifiable, Codable, Sendable {
     /// make the watcher forget a hand-off and type the same prompt again.
     /// Optional so older `store.json` files still decode.
     public var autoRebaseConflictHandoff: AutoRebaseConflictHandoff?
+    /// `secondary` for a page the session produced or pointed at (crow#1757).
+    /// Nil means primary, which is what every link stored before then is.
+    public var role: LinkRole?
+    /// A secondary link the operator pinned to the front of the Artifacts
+    /// strip. Nil means not pinned.
+    public var pinned: Bool?
+    /// A secondary link the operator removed from the Artifacts strip. It is
+    /// kept, hidden, so the same URL posted again isn't captured again.
+    public var hidden: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -21,7 +35,10 @@ public struct SessionLink: Identifiable, Codable, Sendable {
         label: String,
         url: String,
         linkType: LinkType,
-        autoRebaseConflictHandoff: AutoRebaseConflictHandoff? = nil
+        autoRebaseConflictHandoff: AutoRebaseConflictHandoff? = nil,
+        role: LinkRole? = nil,
+        pinned: Bool? = nil,
+        hidden: Bool? = nil
     ) {
         self.id = id
         self.sessionID = sessionID
@@ -29,7 +46,17 @@ public struct SessionLink: Identifiable, Codable, Sendable {
         self.url = url
         self.linkType = linkType
         self.autoRebaseConflictHandoff = autoRebaseConflictHandoff
+        self.role = role
+        self.pinned = pinned
+        self.hidden = hidden
     }
+
+    /// The link's role, with a missing one read as primary.
+    public var effectiveRole: LinkRole { role ?? .primary }
+    /// Whether this is a page the session produced or pointed at (crow#1757).
+    public var isSecondary: Bool { role == .secondary }
+    public var isPinned: Bool { pinned == true }
+    public var isHidden: Bool { hidden == true }
 }
 
 /// How many times the auto-rebase watcher has handed one PR head's merge

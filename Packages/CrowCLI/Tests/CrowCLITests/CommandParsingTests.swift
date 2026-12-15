@@ -200,6 +200,34 @@ private let validUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
     #expect(cmd.type == "custom")
 }
 
+// crow#1757: a secondary link is a page the session produced or pointed at.
+@Test func addLinkSecondaryFlag() throws {
+    let cmd = try AddLink.parse(["--session", validUUID, "--label", "Dash", "--url", "https://d.com", "--secondary"])
+    #expect(cmd.secondary)
+    #expect(cmd.type == "custom")
+    try cmd.validate()
+    let plain = try AddLink.parse(["--session", validUUID, "--label", "Dash", "--url", "https://d.com"])
+    #expect(!plain.secondary)
+}
+
+@Test func addLinkSecondaryRejectsNonCustomType() {
+    #expect(throws: (any Error).self) {
+        let cmd = try AddLink.parse([
+            "--session", validUUID, "--label", "PR", "--url", "https://g.com/pull/1", "--type", "pr", "--secondary",
+        ])
+        try cmd.validate()
+    }
+}
+
+@Test func editLinkPinnedAndHiddenAreMutations() throws {
+    let pin = try EditLink.parse(["--session", validUUID, "--id", validUUID, "--pinned", "true"])
+    #expect(pin.pinned == true)
+    try pin.validate()
+    let hide = try EditLink.parse(["--session", validUUID, "--id", validUUID, "--hidden", "false"])
+    #expect(hide.hidden == false)
+    try hide.validate()
+}
+
 @Test func editLinkParsesAllArgs() throws {
     let cmd = try EditLink.parse([
         "--session", validUUID,

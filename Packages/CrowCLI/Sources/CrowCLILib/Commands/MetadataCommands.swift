@@ -68,21 +68,28 @@ public struct AddLink: ParsableCommand {
     @Option(name: .long, help: "Link label") var label: String
     @Option(name: .long, help: "Link URL") var url: String
     @Option(name: .long, help: "Link type: ticket, pr, repo, custom") var type: String = "custom"
+    @Flag(name: .long, help: "A page the session produced or pointed at (dashboard, docs, CI run): shown in the Artifacts strip, never read by automation. Always type custom.")
+    var secondary = false
 
     public init() {}
 
     public func validate() throws {
         try validateUUID(session, label: "session UUID")
         try validateLinkType(type)
+        if secondary && type != "custom" {
+            throw ValidationError("--secondary links are always type custom (got --type \(type))")
+        }
     }
 
     public func run() throws {
-        let result = try rpc("add-link", params: [
+        var params: [String: JSONValue] = [
             "session_id": .string(session),
             "label": .string(label),
             "url": .string(url),
             "type": .string(type),
-        ])
+        ]
+        if secondary { params["role"] = .string("secondary") }
+        let result = try rpc("add-link", params: params)
         printJSON(result)
     }
 }
@@ -179,19 +186,23 @@ public struct RemoveLink: ParsableCommand {
     }
 }
 
-/// Edit a session link's label, URL, or type in place, identified by its link ID
+/// Edit a session link's label, URL, type, pin or visibility in place, identified by its link ID
 /// (from `list-links`) or its current URL. Only the fields provided change; the
 /// URL selector and the new URL value are distinct flags (`--url` selects,
 /// `--new-url` sets) so a link can be relabeled or re-pointed without a
 /// remove-then-add round trip (#805).
 public struct EditLink: ParsableCommand {
-    public static let configuration = CommandConfiguration(commandName: "edit-link", abstract: "Edit a link's label, URL, or type in place")
+    public static let configuration = CommandConfiguration(commandName: "edit-link", abstract: "Edit a link's label, URL, type, pin or visibility in place")
     @Option(name: .long, help: "Session UUID") var session: String
     @Option(name: .long, help: "Link ID (from list-links)") var id: String?
     @Option(name: .long, help: "Current link URL to match (alternative to --id)") var url: String?
     @Option(name: .long, help: "New label") var label: String?
     @Option(name: .long, help: "New URL") var newUrl: String?
     @Option(name: .long, help: "New link type: ticket, pr, repo, custom") var type: String?
+    @Option(name: .long, help: "Pin a secondary link to the front of the Artifacts strip: true or false")
+    var pinned: Bool?
+    @Option(name: .long, help: "Hide a secondary link from the Artifacts strip (it is kept, so it isn't captured again): true or false")
+    var hidden: Bool?
 
     public init() {}
 
@@ -201,8 +212,8 @@ public struct EditLink: ParsableCommand {
         guard id != nil || url != nil else {
             throw ValidationError("Provide --id or --url to identify the link to edit")
         }
-        guard label != nil || newUrl != nil || type != nil else {
-            throw ValidationError("At least one of --label, --new-url, or --type is required")
+        guard label != nil || newUrl != nil || type != nil || pinned != nil || hidden != nil else {
+            throw ValidationError("At least one of --label, --new-url, --type, --pinned or --hidden is required")
         }
         // Reject blank writes: an empty label/URL would break URL-keyed
         // consumers (PR badge, review-session lookup). Mirrors add-link's
@@ -223,6 +234,8 @@ public struct EditLink: ParsableCommand {
         if let label { params["label"] = .string(label) }
         if let newUrl { params["new_url"] = .string(newUrl) }
         if let type { params["type"] = .string(type) }
+        if let pinned { params["pinned"] = .bool(pinned) }
+        if let hidden { params["hidden"] = .bool(hidden) }
         let result = try rpc("edit-link", params: params)
         printJSON(result)
     }

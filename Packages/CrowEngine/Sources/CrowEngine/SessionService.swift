@@ -298,7 +298,9 @@ public final class SessionService {
         guard let manager = providerManager else { return }
         let targets: [(id: UUID, url: String)] = appState.sessions.compactMap { session in
             guard session.kind == .review, (session.reviewAuthor ?? "").isEmpty,
-                  let link = store.data.links.first(where: { $0.sessionID == session.id && $0.linkType == .pr })
+                  let link = store.data.links.first(where: {
+                      $0.sessionID == session.id && $0.linkType == .pr && !$0.isSecondary
+                  })
             else { return nil }
             return (session.id, link.url)
         }

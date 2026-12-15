@@ -61,7 +61,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow defaults get`](#crow-defaults-get) | Show the current workspace and automation defaults |
 | [`crow defaults set`](#crow-defaults-set) | Change workspace and automation defaults |
 | [`crow delete-session`](#crow-delete-session) | Delete a session |
-| [`crow edit-link`](#crow-edit-link) | Edit a link's label, URL, or type in place |
+| [`crow edit-link`](#crow-edit-link) | Edit a link's label, URL, type, pin or visibility in place |
 | [`crow explore-issue`](#crow-explore-issue) | Start exploring a ticket (types /crow-workspace --explore into the Manager) |
 | [`crow find-session`](#crow-find-session) | Find the Crow session that ran an agent conversation |
 | [`crow gateway`](#crow-gateway) | Manage AI gateways (local-only) |
@@ -237,7 +237,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 Add a link to a session (idempotent for --type pr).
 
 ```
-crow add-link --session <session> --label <label> --url <url> [--type <type>]
+crow add-link --session <session> --label <label> --url <url> [--type <type>] [--secondary]
 ```
 
 | Flag | Value | Required | Description |
@@ -246,6 +246,7 @@ crow add-link --session <session> --label <label> --url <url> [--type <type>]
 | `--label` | `<label>` | yes | Link label |
 | `--url` | `<url>` | yes | Link URL |
 | `--type` | `<type>` | no | Link type: ticket, pr, repo, custom. Default: `custom`. |
+| `--secondary` | — | no | A page the session produced or pointed at (dashboard, docs, CI run): shown in the Artifacts strip, never read by automation. Always type custom. |
 
 ---
 
@@ -1111,10 +1112,10 @@ crow delete-session --session <session>
 
 ## `crow edit-link`
 
-Edit a link's label, URL, or type in place.
+Edit a link's label, URL, type, pin or visibility in place.
 
 ```
-crow edit-link --session <session> [--id <id>] [--url <url>] [--label <label>] [--new-url <new-url>] [--type <type>]
+crow edit-link --session <session> [--id <id>] [--url <url>] [--label <label>] [--new-url <new-url>] [--type <type>] [--pinned <pinned>] [--hidden <hidden>]
 ```
 
 | Flag | Value | Required | Description |
@@ -1125,6 +1126,8 @@ crow edit-link --session <session> [--id <id>] [--url <url>] [--label <label>] [
 | `--label` | `<label>` | no | New label |
 | `--new-url` | `<new-url>` | no | New URL |
 | `--type` | `<type>` | no | New link type: ticket, pr, repo, custom |
+| `--pinned` | `<pinned>` | no | Pin a secondary link to the front of the Artifacts strip: true or false |
+| `--hidden` | `<hidden>` | no | Hide a secondary link from the Artifacts strip (it is kept, so it isn't captured again): true or false |
 
 ---
 
