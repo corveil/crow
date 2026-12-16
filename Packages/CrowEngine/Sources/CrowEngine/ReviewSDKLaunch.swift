@@ -21,8 +21,9 @@ import Foundation
 ///   `ClaudeHookConfigWriter`, so `crow hook-event` fires as for a terminal
 ///   review, and the bundled `settings.json` (`Scaffolder.bundledSettings()`:
 ///   the permission allowlist and the sandbox), which a terminal review gets
-///   as the clone's `.claude/settings.json`. Nothing in it is secret: it ends
-///   up on Claude Code's command line.
+///   as the clone's `.claude/settings.json`. Nothing in it is secret. The
+///   runner sends it over stdin once Claude Code has started
+///   (`settingsDelivery: 'initialize'`, crow#1759), not on its command line.
 /// - **The gateway** comes through the runner's environment
 ///   (``AgentRuntimeEnvironment/applyReviewGateway(_:resolved:toolEnvScriptPath:)``),
 ///   never through these options, so the key is in neither the start frame

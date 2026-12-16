@@ -390,6 +390,20 @@ function isoFromEpochSeconds(s) {
   return typeof s === 'number' && Number.isFinite(s) && s > 0 ? new Date(s * 1000).toISOString() : undefined;
 }
 
+/**
+ * `api_retry`'s `usage_limit` (Agent SDK 0.3.348), set while the retry waits
+ * for the account's usage limit to reset: `{rate_limit_type?, resets_at?}`,
+ * the reset as an ISO time. Null when it is absent or says nothing usable.
+ */
+export function apiRetryUsageLimit(u) {
+  if (!u || typeof u !== 'object') return null;
+  const out = {};
+  if (typeof u.rate_limit_type === 'string' && u.rate_limit_type) out.rate_limit_type = u.rate_limit_type;
+  const resets = isoFromEpochSeconds(u.resets_at);
+  if (resets) out.resets_at = resets;
+  return Object.keys(out).length ? out : null;
+}
+
 function count(n) {
   return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
@@ -546,6 +560,29 @@ const AUTH_ERRORS = new Set(['authentication_failed', 'oauth_org_not_allowed', '
 const PROVIDER_ERRORS = new Set(['overloaded', 'server_error', 'max_output_tokens']);
 const VALIDATION_ERRORS = new Set(['invalid_request', 'model_not_found']);
 
+/** Why auto mode refused a call unchecked (`permission_denials[].auto_mode_unchecked`), in the failure's words. */
+const UNCHECKED_REASONS = {
+  no_check_in_session: "its safety check doesn't run in this session",
+  no_verdict: 'its safety check gave no verdict',
+  nobody_to_ask: 'nobody was there to approve it',
+};
+
+/** The `permission_denials` entries auto mode refused without its check (Agent SDK 0.3.337). */
+function uncheckedDenials(denials) {
+  if (!Array.isArray(denials)) return [];
+  return denials.filter((d) => d && typeof d === 'object' && typeof d.auto_mode_unchecked === 'string'
+    && d.auto_mode_unchecked);
+}
+
+/** A turn that failed because auto mode refused calls it couldn't check: which tools, and why. */
+function uncheckedMessage(denials) {
+  const tools = Array.from(new Set(denials.map((d) => (typeof d.tool_name === 'string' && d.tool_name) || 'a tool')));
+  const reasons = Array.from(new Set(denials.map((d) => d.auto_mode_unchecked)));
+  const why = reasons.length === 1 && UNCHECKED_REASONS[reasons[0]] ? `: ${UNCHECKED_REASONS[reasons[0]]}` : '';
+  const what = denials.length === 1 ? `one ${tools[0]} call` : `${denials.length} calls (${tools.join(', ')})`;
+  return oneLine(`Auto mode refused ${what} without checking ${denials.length === 1 ? 'it' : 'them'}${why}.`);
+}
+
 /**
  * How a `result` ends its turn: `{status, failure?}`. `facts` is what the turn
  * saw before it: an interrupt the operator asked for, a plan limit that
@@ -562,6 +599,7 @@ export function classifyResult(result, facts = {}) {
 
   const text = (r.subtype === 'success' ? r.result : Array.isArray(r.errors) ? r.errors.join(' ') : '')
     || facts.assistantErrorText || '';
+  const unchecked = uncheckedDenials(r.permission_denials);
   let cls = 'unknown';
   let code;
   let retryable;
@@ -584,6 +622,13 @@ export function classifyResult(result, facts = {}) {
     || r.terminal_reason === 'model_error' || r.terminal_reason === 'api_error') {
     cls = 'provider_error';
     retryable = true;
+  } else if (unchecked.length) {
+    // Claude Code 2.1.337 ends a turn `is_error: true` when auto mode
+    // couldn't check an action it refused; `result` is then Claude's last
+    // text, not an error, so the failure says what happened instead.
+    cls = 'permission_error';
+    code = 'auto_mode_unchecked';
+    retryable = false;
   }
   if (code === undefined) {
     code = apiErrorType(status) || (assistantError && assistantError !== 'unknown' ? assistantError : undefined)
@@ -597,7 +642,8 @@ export function classifyResult(result, facts = {}) {
     unknown: r.subtype === 'error_max_turns' ? 'The turn reached its turn limit.'
       : r.subtype === 'error_max_budget_usd' ? 'The turn reached its budget.' : 'The turn failed.',
   }[cls];
-  const failure = { class: cls, message: oneLine(text) || fallback };
+  const message = code === 'auto_mode_unchecked' ? uncheckedMessage(unchecked) : oneLine(text) || fallback;
+  const failure = { class: cls, message };
   if (code) failure.code = String(code).slice(0, 128);
   if (retryable !== undefined) failure.retryable = retryable;
   if (resetAt) failure.reset_at = resetAt;
@@ -624,11 +670,13 @@ export function usageResponseRateLimits(response) {
     const w = limits[window];
     if (!w || typeof w !== 'object') continue;
     const entry = { window, status: 'allowed' };
-    const used = percent(w.utilization);
-    if (used !== undefined) {
-      entry.used_percent = used;
-      if (used >= 100) entry.status = 'rejected';
-    }
+    // `utilization_precise` (Agent SDK 0.3.335) is the same percentage to one
+    // decimal, for display; whether the limit is reached stays `utilization`'s
+    // call, since a blocked account can read just under 100 there.
+    const whole = percent(w.utilization);
+    const used = percent(w.utilization_precise) ?? whole;
+    if (used !== undefined) entry.used_percent = used;
+    if (whole !== undefined && whole >= 100) entry.status = 'rejected';
     const resets = typeof w.resets_at === 'string' && !Number.isNaN(Date.parse(w.resets_at))
       ? new Date(Date.parse(w.resets_at)).toISOString() : undefined;
     if (resets) entry.resets_at = resets;
@@ -1838,10 +1886,15 @@ export function createRuntimeTranslator(deps) {
   }
 
   function taskNotification(msg) {
-    // A task an earlier Claude Code process left: its end was recorded when that process ended.
-    if (msg.reason === 'worker_restart' && !runTasks.has(msg.task_id)) return;
+    // A task an earlier Claude Code process left: its end was recorded when
+    // that process ended. `unfinished_at_resume` (Agent SDK 0.3.337) is a
+    // resumed process closing a task its transcript shows no end for; one
+    // this runner never saw is the same leftover.
+    const leftover = msg.reason === 'worker_restart' || msg.reason === 'unfinished_at_resume';
+    if (leftover && !runTasks.has(msg.task_id)) return;
     const t = runTaskFor(msg, 'end');
     if (!t) return;
+    if (t.taskType === undefined && typeof msg.task_type === 'string' && msg.task_type) t.taskType = msg.task_type;
     const status = taskEndStatus(msg.status) || 'stopped';
     const usage = taskUsage(msg.usage, msg.duration_ms);
     if (t.status === 'running') {
@@ -1864,7 +1917,8 @@ export function createRuntimeTranslator(deps) {
       return;
     }
     // Claude Code wakes Claude to read it. With no turn open, the turn it
-    // starts next is this wake.
+    // starts next is this wake. It starts none for a task closed at resume.
+    if (msg.reason === 'unfinished_at_resume') return;
     if (!t.ambient && !turn && !stalledTurn && !pendingWake) pendingWake = { taskId: t.id, at: clock.now() };
   }
 
@@ -1954,10 +2008,26 @@ export function createRuntimeTranslator(deps) {
       case 'api_retry': {
         const what = msg.error_status ? `${msg.error_status}` : String(msg.error || 'connection error').replace(/_/g, ' ');
         const secs = Math.max(0, Math.round((msg.retry_delay_ms || 0) / 1000));
+        const data = { attempt: msg.attempt, max_retries: msg.max_retries, retry_delay_ms: msg.retry_delay_ms,
+          error_status: msg.error_status === undefined ? null : msg.error_status, error: msg.error || null };
+        // Agent SDK 0.3.348: the retry waits for the account's usage limit to
+        // reset (unattended retry mode). Which limit, when, and a turn that
+        // still fails at it fails as blocked until then.
+        const limit = apiRetryUsageLimit(msg.usage_limit);
+        if (limit) {
+          data.usage_limit = limit;
+          if (turn && limit.resets_at) {
+            turn.blocked = true;
+            if (!turn.blockedResetAt || limit.resets_at > turn.blockedResetAt) turn.blockedResetAt = limit.resets_at;
+          }
+          const resets = limit.resets_at ? ` It resets at ${hhmmUTC(limit.resets_at, clock.now())}.` : '';
+          return notice('warning', 'api_retry',
+            `Usage limit reached; Claude Code waits for it and retries in ${secs}s (attempt ${msg.attempt} of ${msg.max_retries}).${resets}`,
+            { data });
+        }
         return notice('warning', 'api_retry',
           `Claude API error (${what}); retrying in ${secs}s (attempt ${msg.attempt} of ${msg.max_retries}).`,
-          { data: { attempt: msg.attempt, max_retries: msg.max_retries, retry_delay_ms: msg.retry_delay_ms,
-            error_status: msg.error_status === undefined ? null : msg.error_status, error: msg.error || null } });
+          { data });
       }
       case 'task_started': {
         const parent = typeof msg.tool_use_id === 'string' ? msg.tool_use_id : null;

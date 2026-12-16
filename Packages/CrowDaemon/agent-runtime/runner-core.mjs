@@ -53,7 +53,7 @@
 // also its SDK message uuid, so its turn and item ids derive from it.
 
 import {
-  EFFORT_LEVELS, chromeEnabledByDefault, chromeExtraArgs, modelCatalog, stripInheritedSession,
+  EFFORT_LEVELS, SETTINGS_DELIVERY, chromeEnabledByDefault, chromeExtraArgs, modelCatalog, stripInheritedSession,
 } from './bridge.mjs';
 import { briefedSystemPrompt } from './question-brief.mjs';
 import { CONTRACT_VERSION, oneLine } from './runtime-events.mjs';
@@ -163,6 +163,9 @@ export function runnerQueryOptions({
     permissionMode: permissionMode || 'default',
     perTaskStopAffordance: true,
     promptSuggestions: promptSuggestions !== false,
+    // A review's flag settings (its hooks and allowlist) stay off Claude
+    // Code's command line (crow#1759).
+    settingsDelivery: SETTINGS_DELIVERY,
   };
   if (settings) options.settings = settings;
   if (claude) options.pathToClaudeCodeExecutable = claude;

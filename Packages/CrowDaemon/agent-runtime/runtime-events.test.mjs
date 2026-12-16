@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import {
   CONTRACT_VERSION, CLAUDE_CAPABILITIES, COALESCE_MS, MAX_BUFFERED_FRAMES, MAX_BUFFERED_PARENTS,
-  capToolInput, capOutputText, classifyResult, normalizeTurnUsage, toolKind, requestKind, ids, utf8Prefix, oneLine,
+  apiRetryUsageLimit, capToolInput, capOutputText, classifyResult, normalizeTurnUsage, usageResponseRateLimits, toolKind, requestKind, ids, utf8Prefix, oneLine,
   structuredToolResult, commandResultRepeats, wireBytes, MAX_TOOL_RESULT_BYTES, MAX_TOOL_ITEM_BYTES,
   TASK_END_GRACE_MS, WAKE_WINDOW_MS, taskKind, commandProgram, MAX_SUGGESTION_CHARS,
 } from './runtime-events.mjs';
@@ -135,6 +135,30 @@ test('an API retry is a warning notice with its details', async () => {
   assert.equal(n.code, 'api_retry');
   assert.match(n.text, /529.*4s.*attempt 2 of 10/);
   assert.deepEqual(n.data, { attempt: 2, max_retries: 10, retry_delay_ms: 4000, error_status: 529, error: 'overloaded' });
+});
+
+test('an API retry that waits for a usage limit says which and when, and a turn that fails at it is blocked (Agent SDK 0.3.348)', async () => {
+  const clock = fakeClock();
+  const runner = createRunner({ clock });
+  await startTurn(runner);
+  const reset = Date.parse('2026-12-08T21:00:00.000Z') / 1000;
+  await runner.fake.push(sdk.system('api_retry', { attempt: 1, max_retries: 10, retry_delay_ms: 60000, error_status: 429,
+    error: 'rate_limit', usage_limit: { rate_limit_type: 'five_hour', resets_at: reset } }));
+  const [n] = payloads(runner.events, 'notice');
+  assert.equal(n.code, 'api_retry');
+  assert.match(n.text, /^Usage limit reached; .*retries in 60s \(attempt 1 of 10\)\. It resets at 21:00 UTC\.$/);
+  assert.deepEqual(n.data.usage_limit, { rate_limit_type: 'five_hour', resets_at: '2026-12-08T21:00:00.000Z' });
+  // Still a retry, never crowd's `usage_limit` notice: Claude Code is waiting, not stopped.
+  assert.equal(payloads(runner.events, 'notice').filter((p) => p.code === 'usage_limit').length, 0);
+  await runner.fake.push(sdk.result({ subtype: 'success', is_error: true, api_error_status: 429, result: 'API Error: 429' }));
+  const [done] = payloads(runner.events, 'turn.completed');
+  assert.deepEqual([done.failure.class, done.failure.retryable, done.failure.reset_at],
+    ['usage_limit', false, '2026-12-08T21:00:00.000Z']);
+  assertValid(runner.events);
+  // Absent, or with nothing usable in it, it is an ordinary retry.
+  assert.equal(apiRetryUsageLimit(undefined), null);
+  assert.equal(apiRetryUsageLimit({ resets_at: 'soon' }), null);
+  assert.deepEqual(apiRetryUsageLimit({ resets_at: reset }), { resets_at: '2026-12-08T21:00:00.000Z' });
 });
 
 test('session.started carries init, and comes again only when the conversation changes', async () => {
@@ -709,6 +733,26 @@ test('a command task whose call is not known yet goes by a neutral label, never 
   assertValid(runner.events);
 });
 
+test('a task a resumed process closes as unfinished_at_resume ends with its type and wakes no turn (Agent SDK 0.3.337)', async () => {
+  const runner = createRunner();
+  await startTurn(runner);
+  await launchCommand(runner);
+  await runner.fake.push(sdk.result());
+  // One this runner saw: it ends as the notification says, and starts nothing.
+  await runner.fake.push(notify('b1', 'stopped', { reason: 'unfinished_at_resume' }));
+  assert.equal(latestTask(runner, 'b1').status, 'stopped');
+  assert.deepEqual(runner.bridge.translator.liveTasks, []);
+  // One an earlier process ran: its end was recorded when that process ended.
+  const before = runner.events.length;
+  await runner.fake.push(notify('a9', 'failed', { reason: 'unfinished_at_resume', task_type: 'local_agent' }));
+  assert.equal(runner.events.length, before);
+  // The next turn Claude starts is not taken for either task's wake.
+  const next = await selfStartedTurn(runner, 'w1', { origin: { kind: 'peer', from: 'other' } });
+  assert.equal(next.cause, undefined);
+  assert.deepEqual(payloads(runner.events, 'turn.completed').at(-1).cause, { kind: 'other' });
+  assertValid(runner.events);
+});
+
 test('a self-started turn\'s result says what began it, and turn.completed carries that cause', async () => {
   const runner = createRunner();
   await startTurn(runner);
@@ -1010,6 +1054,43 @@ test('results are classified into the contract\'s failure classes', () => {
   // Failure text never carries a credential.
   assert.equal(oneLine('bad key sk-ant-api03-SECRETSECRET\nretry'), 'bad key [redacted] retry');
   assert.equal(oneLine('Authorization: Bearer abcdefghijkl'), 'Authorization: [redacted]');
+});
+
+test('a turn auto mode ended because it could not check an action fails as a permission error that says so (Claude Code 2.1.337)', () => {
+  const one = classifyResult({ subtype: 'success', is_error: true, terminal_reason: 'completed', result: 'I could not run it.',
+    permission_denials: [{ tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command: 'ls' }, auto_mode_unchecked: 'no_verdict' }] });
+  assert.deepEqual(one, { status: 'failed', failure: { class: 'permission_error', code: 'auto_mode_unchecked', retryable: false,
+    message: 'Auto mode refused one Bash call without checking it: its safety check gave no verdict.' } });
+  const two = classifyResult({ subtype: 'success', is_error: true, result: 'Done.', permission_denials: [
+    { tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: {}, auto_mode_unchecked: 'no_check_in_session' },
+    { tool_name: 'Write', tool_use_id: 'toolu_2', tool_input: {}, auto_mode_unchecked: 'nobody_to_ask' },
+    // A plain denial (a deny rule, the classifier's no) isn't one of them.
+    { tool_name: 'Edit', tool_use_id: 'toolu_3', tool_input: {} },
+  ] });
+  assert.equal(two.failure.message, 'Auto mode refused 2 calls (Bash, Write) without checking them.');
+  // An API error that ended the turn still names the turn's failure.
+  const api = classifyResult({ subtype: 'success', is_error: true, api_error_status: 529, result: 'API Error: 529',
+    permission_denials: [{ tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: {}, auto_mode_unchecked: 'no_verdict' }] });
+  assert.equal(api.failure.class, 'provider_error');
+  // Denials without the field leave the turn as it was.
+  const plain = classifyResult({ subtype: 'success', is_error: true, result: 'Nope.',
+    permission_denials: [{ tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: {} }] });
+  assert.deepEqual([plain.failure.class, plain.failure.message], ['unknown', 'Nope.']);
+  assert.deepEqual(classifyResult({ subtype: 'success', is_error: false,
+    permission_denials: [{ tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: {}, auto_mode_unchecked: 'no_verdict' }] }), { status: 'completed' });
+});
+
+test('the usage answer shows utilization_precise and keys rejected off utilization (Agent SDK 0.3.335)', () => {
+  const limits = usageResponseRateLimits({ rate_limits_available: true, rate_limits: {
+    five_hour: { utilization: 42, utilization_precise: 41.7, resets_at: '2026-12-08T21:00:00Z' },
+    seven_day: { utilization: 100, utilization_precise: 99.9, resets_at: null },
+    seven_day_opus: { utilization: 12, utilization_precise: null, resets_at: null },
+  } });
+  assert.deepEqual(limits, [
+    { window: 'five_hour', status: 'allowed', used_percent: 41.7, resets_at: '2026-12-08T21:00:00.000Z' },
+    { window: 'seven_day', status: 'rejected', used_percent: 99.9 },
+    { window: 'seven_day_opus', status: 'allowed', used_percent: 12 },
+  ]);
 });
 
 test('a rate-limit burst is one update; a blocking limit is announced once', async () => {
