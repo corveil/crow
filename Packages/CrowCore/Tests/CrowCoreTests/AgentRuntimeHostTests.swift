@@ -66,20 +66,31 @@ struct AgentRuntimeHostTests {
         #expect(!raised.ok)
     }
 
-    @Test("Claude Code: older than the SDK's version warns but passes; absent or silent fails")
+    @Test("Claude Code: older than the SDK's version warns but passes; below the floor, absent or silent fails")
     func claude() {
-        let expected = AgentRuntimeVersion("2.1.332")
-        let current = AgentRuntimeHost.checkClaude(path: "/c", output: "2.1.332 (Claude Code)", expected: expected)
-        #expect(current.ok && current.warning == nil && current.version == "2.1.332")
+        let expected = AgentRuntimeVersion("2.1.348")
+        let current = AgentRuntimeHost.checkClaude(path: "/c", output: "2.1.348 (Claude Code)", expected: expected)
+        #expect(current.ok && current.warning == nil && current.version == "2.1.348")
         let newer = AgentRuntimeHost.checkClaude(path: "/c", output: "2.2.0 (Claude Code)", expected: expected)
         #expect(newer.ok && newer.warning == nil)
 
-        let older = AgentRuntimeHost.checkClaude(path: "/c", output: "2.1.300 (Claude Code)", expected: expected)
+        let older = AgentRuntimeHost.checkClaude(path: "/c", output: "2.1.340 (Claude Code)", expected: expected)
         #expect(older.ok && older.problem == nil)
-        #expect(older.warning?.contains("2.1.300 is older than 2.1.332") == true)
+        #expect(older.warning?.contains("2.1.340 is older than 2.1.348") == true)
 
-        // No bundle, so nothing to compare against: no warning.
-        #expect(AgentRuntimeHost.checkClaude(path: "/c", output: "2.1.300", expected: nil).warning == nil)
+        // The floor itself passes, with the warning (crow#1759).
+        let floor = AgentRuntimeHost.checkClaude(path: "/c", output: "2.1.327 (Claude Code)", expected: expected)
+        #expect(floor.ok && floor.problem == nil && floor.warning != nil)
+
+        // Below the floor the runner's query can't start: a problem, not a warning.
+        let tooOld = AgentRuntimeHost.checkClaude(path: "/c", output: "2.1.326 (Claude Code)", expected: expected)
+        #expect(!tooOld.ok && tooOld.found && tooOld.version == "2.1.326" && tooOld.warning == nil)
+        #expect(tooOld.problem?.contains("2.1.326 is older than 2.1.327") == true)
+
+        // No bundle, so nothing to compare against: no warning, but the floor holds.
+        #expect(AgentRuntimeHost.checkClaude(path: "/c", output: "2.1.330", expected: nil).warning == nil)
+        #expect(!AgentRuntimeHost.checkClaude(path: "/c", output: "2.1.300", expected: nil).ok)
+        #expect(AgentRuntimeHost.claudeMinimum == AgentRuntimeVersion("2.1.327"))
 
         let silent = AgentRuntimeHost.checkClaude(path: "/c", output: "", expected: expected)
         #expect(!silent.ok && silent.found && silent.problem?.contains("20 s") == true)

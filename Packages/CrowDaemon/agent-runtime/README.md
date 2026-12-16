@@ -47,6 +47,28 @@ The options match the terminal agent (the `claude_code` prompt; user, project an
 
 `zod` is a dependency (the SDK's peer); `@modelcontextprotocol/sdk` is a dev dependency, for the test that connects a real MCP client to the server.
 
+### The Agent SDK version (crow#1759)
+
+`package.json` pins `@anthropic-ai/claude-agent-sdk` exactly: **0.3.348**, built for Claude Code 2.1.348. A bump is checked against the SDK's changelog from the pinned version on, under [ADR 0015](../../../docs/adr/0015-harness-capability-tiers.md)'s audit.
+
+- **Settings go over stdin.** Every query sets `settingsDelivery: 'initialize'` (`SETTINGS_DELIVERY` in `bridge.mjs`): inline `settings` (the hook switch-off, a review's hook block and allowlist) reach Claude Code once it has started, not as `--settings` on a command line that any user of the machine can read. 0.3.345 deprecated leaving it unset, and a later release makes it the default. `mcpServers` already go that way by default (0.3.333); the runner and the probes pass only the in-process `crow_session_view` server or none, which it doesn't affect.
+- **Claude Code 2.1.327 or newer** (`CLAUDE_CODE_MIN`). An older one can't read settings on stdin and exits at startup, so crowd's host check reports it as a problem and starts no runner (`AgentRuntimeHost.claudeMinimum`; a test keeps the two equal). Older than the bundle's own Claude Code (2.1.348) is still only a warning.
+- **MCP SDK v1.** 0.3.340 deprecated the `@modelcontextprotocol/sdk` (v1) peer; a later 0.3.x release swaps it for `@modelcontextprotocol/server ^2.3.0`, and `createSdkMcpServer().instance` becomes a v2 server. 0.3.348 still peers v1, so the pin stays below the swap and `components.test.mjs` keeps its v1 `Client` and `InMemoryTransport`. The runtime itself imports nothing from the MCP SDK (`createSdkMcpServer({ name, tools })` and `tool()` keep their arguments), so the bump that crosses the swap moves only that test to v2.
+- **Prompt stream.** 0.3.346 refuses control messages in a prompt stream with a `TypeError` that ends the query, and 0.3.345 deprecates `assistant` and `compact_boundary` messages there. The bridge pushes only `user` messages (`deliver`); the history import (crow#1686) publishes events and never touches the stream.
+- **`spawnClaudeCodeProcess`** must end every stdout line with a newline (0.3.347). The runner's returns the child itself (`claude-process.mjs`: `sh` execs `claude`), so the stream is Claude Code's own.
+
+New SDK fields, mapped or dropped on purpose:
+
+| Field (SDK) | Becomes |
+|---|---|
+| `api_retry.usage_limit` (0.3.348) | The `api_retry` notice's `data.usage_limit` (`rate_limit_type`, `resets_at` as ISO) and its text ("Usage limit reached; … It resets at 21:00 UTC."). The turn counts as blocked, so a turn that still fails at the limit fails as `usage_limit`, not retryable, with `reset_at`. It stays an `api_retry` notice, never `usage_limit`: Claude Code is waiting, not stopped. |
+| `permission_denials[].auto_mode_unchecked` (0.3.337) | Claude Code 2.1.337 ends such a turn `is_error: true` with Claude's last text as `result`. The failure is `permission_error`, code `auto_mode_unchecked`, not retryable, and says which calls and why ("Auto mode refused one Bash call without checking it: its safety check gave no verdict."), not "The turn failed." An API error that ended the turn still wins. |
+| `task_notification` `reason: "unfinished_at_resume"`, `task_type` (0.3.337) | A task this runner saw ends with that status and type. One it never saw is an earlier process's, already ended, and dropped, as `worker_restart` is. Either way no wake is inferred: Claude Code starts no turn for it. |
+| `task_notification.duration_ms` for shells (0.3.334) | Already the task's `usage.duration_ms`. |
+| `utilization_precise` in the usage answer (0.3.335) | `used_percent`, to one decimal. Whether a window is `rejected` still comes from `utilization`, as the SDK says to. |
+| `tool_progress.description` (0.3.333) | Dropped. It lets a host that connects mid-call say what runs; the runner owns its query from the start and already has the call's input. |
+| The `Interrupt` hook (0.3.335) | Not registered. The bridge calls `interrupt()` itself and runs its own watchdog on it. |
+
 ## The detached runner (crow#1618)
 
 A session on the SDK runtime runs its agent in `runner.mjs` (bundled as `agent-runner.mjs`), not in the stdio sidecar. `crowd`'s `AgentRuntimeSupervisor` starts one per session and talks to it over a Unix socket. The runner is detached: it outlives `crowd`, so a `crowd` restart or upgrade only closes the connection, and the next `crowd` reconnects.

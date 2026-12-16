@@ -50,7 +50,8 @@ the SDK path it should check:
 
 1. **The Claude Agent SDK's changelog**, from the version Crow bundles
    (`@anthropic-ai/claude-agent-sdk` in
-   `Packages/CrowDaemon/agent-runtime/package.json`; 0.3.332 at the freeze).
+   `Packages/CrowDaemon/agent-runtime/package.json`; 0.3.332 at the freeze,
+   0.3.348 since #1759).
    Look for changes to what the sidecar maps onto the contract: message types,
    `canUseTool` permission requests, `AskUserQuestion`, `interrupt()`,
    `setPermissionMode` and `setModel`, hooks, `settingSources`, resume by
@@ -69,8 +70,9 @@ the SDK path it should check:
    longer fill.
 4. **The host requirements** in
    [`docs/agent-runtime.md`](../agent-runtime.md#requirements): the Node floor
-   (18.14.0, the SDK's own) and the bundle's SDK version against the installed
-   Claude Code (`crow agents runtime-status`).
+   (18.14.0, the SDK's own), the Claude Code floor (2.1.327 since #1759, the
+   oldest that reads the runtime's settings over stdin) and the bundle's SDK
+   version against the installed Claude Code (`crow agents runtime-status`).
 5. **Other harnesses only once they run on the contract** (#1636 for Codex's
    app-server and ACP). Until then their matrix columns are frozen with the
    terminal tier.

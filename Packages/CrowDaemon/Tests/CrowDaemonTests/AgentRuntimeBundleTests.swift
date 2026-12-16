@@ -202,10 +202,14 @@ struct AgentRuntimeStatusTests {
         #expect(lines.all[1].contains("`claude`"))
     }
 
-    @Test("An older Claude Code warns but stays ready; a missing bundle is not ready")
+    @Test("An older Claude Code warns but stays ready; one below the floor or a missing bundle is not ready")
     func warningsAndBundle() async {
-        let older = await AgentRuntimeStatusService(host: host(claudeVersion: "2.1.300 (Claude Code)"), log: { _ in }).status()
-        #expect(older.ready && older.claude.warning?.contains("2.1.300") == true)
+        let older = await AgentRuntimeStatusService(host: host(claudeVersion: "2.1.330 (Claude Code)"), log: { _ in }).status()
+        #expect(older.ready && older.claude.warning?.contains("2.1.330") == true)
+
+        // Below AgentRuntimeHost.claudeMinimum the runner's query can't start (crow#1759).
+        let tooOld = await AgentRuntimeStatusService(host: host(claudeVersion: "2.1.300 (Claude Code)"), log: { _ in }).status()
+        #expect(!tooOld.ready && tooOld.claude.problem?.contains("2.1.300 is older than 2.1.327") == true)
 
         let missing = await AgentRuntimeStatusService(host: host(bundle: .failure(.missing)), log: { _ in }).status()
         #expect(!missing.ready && !missing.bundle.present)

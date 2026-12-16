@@ -1278,13 +1278,13 @@ crow agents runtime-status | jq '.bundle'
   "bundle": {
     "present": true,
     "protocol": 1,
-    "sdk_version": "0.3.332",
-    "claude_code_version": "2.1.332",
+    "sdk_version": "0.3.348",
+    "claude_code_version": "2.1.348",
     "node_min": "18.14.0",
     "problem": null
   },
   "node": { "found": true, "version": "v22.11.0", "ok": true, "warning": null, "problem": null },
-  "claude": { "found": true, "version": "2.1.332", "ok": true, "warning": null, "problem": null },
+  "claude": { "found": true, "version": "2.1.348", "ok": true, "warning": null, "problem": null },
   "ready": true
 }
 ```
@@ -1293,7 +1293,7 @@ Notes:
 
 - **`bundle`** is `Resources/agent-runtime/` in `crowd`'s resource bundle: `agent-runtime.mjs` (the sidecar and the SDK in one file) and its `versions.json`. A `crowd` built without npm has none, and reports `present: false` with "bundle missing". `CROW_AGENT_RUNTIME_DIR` points a development `crowd` at another folder.
 - **`node`** is `CROW_AGENT_SDK_NODE`, else the first `node` on the login-shell `PATH`, run as `node --version` (5 s limit). It must be `node_min` (18.14.0) or newer. Crow does not ship Node.
-- **`claude`** is the Claude agent's own binary (so `defaults.binaries` applies), run as `claude --version` (20 s limit). Older than `bundle.claude_code_version` sets `warning` but leaves `ok: true`.
+- **`claude`** is the Claude agent's own binary (so `defaults.binaries` applies), run as `claude --version` (20 s limit). Older than 2.1.327, the oldest that reads the runtime's settings over stdin, is a `problem` and `ok: false` (crow#1759). Older than `bundle.claude_code_version` only sets `warning` and leaves `ok: true`.
 - **`ready`** is true when the bundle is present and speaks this `crowd`'s protocol, and `node` and `claude` are both `ok`.
 - Versions only, never paths, like `agents list`.
 - `crowd` checks at startup (off the startup path; it never blocks or fails it) and again when `config.json` changes, then answers from that cache. It logs one line per distinct result: "Agent SDK runtime ready: …" or "WARNING: Agent SDK runtime not ready: …".

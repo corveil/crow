@@ -10,6 +10,7 @@ import {
   sidecarOptions, INHERITED_SESSION_VARS, PROTOCOL_VERSION, helloEvent,
   chromeEnabledByDefault, chromeExtraArgs, claudeGlobalConfigPath,
   runProbe, probeOptions, probeEnv, planUsage, managedMcpConfigPath, USAGE_METHOD, createCanonicalBridge,
+  SETTINGS_DELIVERY, CLAUDE_CODE_MIN,
 } from './bridge.mjs';
 import { runnerQueryOptions } from './runner-core.mjs';
 
@@ -177,6 +178,7 @@ test('probe mode builds exactly the isolated options and probe env', async () =>
     persistSession: false,
     settingSources: ['user', 'project', 'local'],
     settings: { disableAllHooks: true },
+    settingsDelivery: 'initialize',
     allowedTools: [],
     mcpServers: {},
     strictMcpConfig: true,
@@ -310,4 +312,31 @@ test('the review option builder passes settingSources and settings through uncha
   const work = runnerQueryOptions({ cwd: '/w', claude: '/c', env: {} });
   assert.deepEqual(work.settingSources, ['user', 'project', 'local']);
   assert.equal(work.settings, undefined);
+});
+
+// crow#1759: Agent SDK 0.3.345 deprecated leaving `settingsDelivery` unset.
+// Every query sets it, so a review's flag settings (its hooks and allowlist)
+// and the hook switch-off go to Claude Code over stdin, not on its command line.
+test('every query sends its inline settings over stdin, not on the command line', () => {
+  assert.equal(SETTINGS_DELIVERY, 'initialize');
+  const review = runnerQueryOptions({ cwd: '/r', claude: '/c', env: {}, settingSources: ['user'], settings: { hooks: {} } });
+  assert.equal(review.settingsDelivery, 'initialize');
+  assert.equal(runnerQueryOptions({ cwd: '/w', claude: '/c', env: {} }).settingsDelivery, 'initialize');
+  assert.equal(sidecarOptions({ cwd: '/w', env: {} }).settingsDelivery, 'initialize');
+  assert.equal(sidecarOptions({ cwd: '/w', env: {}, disableSettingsHooks: false }).settingsDelivery, 'initialize');
+  const probe = probeOptions({ claude: '/c', env: {}, hasManagedMcp: false });
+  assert.deepEqual([probe.settings, probe.settingsDelivery], [{ disableAllHooks: true }, 'initialize']);
+  // Nothing sets `mcpServersDelivery`: the SDK's default is already 'initialize'
+  // (0.3.333), and the floor below covers the 2.1.326 it needs.
+  assert.equal('mcpServersDelivery' in review, false);
+});
+
+// 'initialize' needs Claude Code 2.1.327; crowd's host check refuses an older
+// one (`AgentRuntimeHost.claudeMinimum`). The two must name the same version.
+test('the bundle\'s Claude Code floor is the one crowd checks', () => {
+  assert.equal(CLAUDE_CODE_MIN, '2.1.327');
+  const swift = readFileSync(new URL('../../CrowCore/Sources/CrowCore/Agent/AgentRuntimeHost.swift', import.meta.url), 'utf8');
+  const m = swift.match(/static let claudeMinimum = AgentRuntimeVersion\(major: (\d+), minor: (\d+), patch: (\d+)\)/);
+  assert.ok(m, 'AgentRuntimeHost.claudeMinimum not found');
+  assert.equal(m.slice(1, 4).join('.'), CLAUDE_CODE_MIN);
 });

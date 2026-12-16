@@ -91,6 +91,30 @@ export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const THINKING_DISPLAYS = ['summarized', 'omitted'];
 
 /**
+ * How every query hands its inline `settings` to Claude Code (crow#1759):
+ * over stdin once it has started, not as `--settings` on its command line.
+ * A review's flag settings carry Crow's hook block and the bundled allowlist
+ * (`ReviewSDKLaunch`), and a command line is readable by every user of the
+ * machine. Agent SDK 0.3.345 deprecated leaving this unset, and a later
+ * release makes `'initialize'` the default.
+ *
+ * It needs Claude Code `CLAUDE_CODE_MIN` or newer: an older one exits at
+ * startup with an unknown-option error. crowd's host check refuses one
+ * (`AgentRuntimeHost.claudeMinimum`), so it never gets that far. With no
+ * inline settings nothing is sent, so a query without any is unchanged.
+ */
+export const SETTINGS_DELIVERY = 'initialize';
+
+/**
+ * The oldest Claude Code the bundle can drive: 2.1.327 reads inline settings
+ * over stdin (`SETTINGS_DELIVERY`). It also covers 2.1.326, the oldest that
+ * reads `mcpServers` there, the SDK's default since 0.3.333 (the runner and
+ * the probes pass only in-process servers or none, which it doesn't affect).
+ * crowd's copy is `AgentRuntimeHost.claudeMinimum`; a test keeps them equal.
+ */
+export const CLAUDE_CODE_MIN = '2.1.327';
+
+/**
  * What is wrong with the session flags, or null. Checked at spawn, so a bad
  * value fails there instead of at the first message.
  */
@@ -158,6 +182,7 @@ export function sidecarOptions({
     // A suggested next message after each turn (crow#1734). The stdio
     // session has no setting for it; the runner's is `runnerQueryOptions`.
     promptSuggestions: true,
+    settingsDelivery: SETTINGS_DELIVERY,
   };
   if (disableSettingsHooks) options.settings = { disableAllHooks: true };
   if (claude) options.pathToClaudeCodeExecutable = claude;
@@ -250,6 +275,7 @@ export function probeOptions({ claude, env, hasManagedMcp, abortController }) {
     persistSession: false,
     settingSources: ['user', 'project', 'local'],
     settings: { disableAllHooks: true },
+    settingsDelivery: SETTINGS_DELIVERY,
     allowedTools: [],
     mcpServers: {},
     env: probeEnv(env),

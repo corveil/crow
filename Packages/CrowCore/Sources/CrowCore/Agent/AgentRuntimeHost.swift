@@ -133,6 +133,14 @@ public enum AgentRuntimeHost {
     /// `engines.node`, and the bundle's esbuild target.
     public static let defaultNodeMinimum = AgentRuntimeVersion(major: 18, minor: 14, patch: 0)
 
+    /// The oldest Claude Code the runtime can drive (crow#1759). The runner
+    /// hands inline settings to Claude Code over stdin
+    /// (`settingsDelivery: 'initialize'`), which 2.1.327 added; an older one
+    /// exits at startup with an unknown-option error. The bundle's copy is
+    /// `CLAUDE_CODE_MIN` in `agent-runtime/bridge.mjs`; a runtime test reads
+    /// this line and keeps the two equal.
+    public static let claudeMinimum = AgentRuntimeVersion(major: 2, minor: 1, patch: 327)
+
     /// `node --version` answers at once; 5 s only absorbs a loaded host.
     public static let nodeTimeout: Duration = .seconds(5)
     /// `claude --version` can take far longer than node: a native CLI's first
@@ -180,11 +188,14 @@ public enum AgentRuntimeHost {
         return .init(found: true, version: shown, ok: true)
     }
 
-    /// Judge `claude`. Older than `expected` (the Claude Code version the SDK is
-    /// built against) is a warning: the CLI's stream protocol is versioned
-    /// loosely, and an operator one release behind should still get a session.
+    /// Judge `claude`. Older than `minimum` (``claudeMinimum``) is a problem:
+    /// the runner's query can't start on it. Older than `expected` (the Claude
+    /// Code version the SDK is built against) is only a warning: the CLI's
+    /// stream protocol is versioned loosely, and an operator a few releases
+    /// behind should still get a session.
     public static func checkClaude(
-        path: String?, output: String?, expected: AgentRuntimeVersion?
+        path: String?, output: String?, expected: AgentRuntimeVersion?,
+        minimum: AgentRuntimeVersion = claudeMinimum
     ) -> AgentRuntimeComponentStatus {
         guard path != nil else {
             return .init(found: false, ok: false, problem:
@@ -195,6 +206,10 @@ public enum AgentRuntimeHost {
                 "`claude --version` reported no version within \(seconds(claudeTimeout)) s.")
         }
         let shown = version.description
+        guard version >= minimum else {
+            return .init(found: true, version: shown, ok: false, problem:
+                "Claude Code \(shown) is older than \(minimum), the oldest the Agent SDK runtime can start. Update Claude Code.")
+        }
         if let expected, version < expected {
             return .init(found: true, version: shown, ok: true, warning:
                 "Claude Code \(shown) is older than \(expected), the version this Agent SDK is built against. Update it if SDK sessions misbehave.")
