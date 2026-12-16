@@ -113,6 +113,25 @@ matrix so the record isn't wrong while terminal sessions still run.
   the SDK view as requests, rather than blocking a turn, is for the SDK soak
   on #1612 to confirm.
 
+**SDK-path re-checks.** Evaluations of SDK options since the freeze. Each
+option has a row in the matrix's
+[re-check targets](../agent-harness-matrix.md#version-pinned-reasons--re-check-targets).
+
+- **`askWhenAutoModeCannotCheck`: known, not wired**
+  ([#1760](https://github.com/corveil/crow/issues/1760), 2026-12-16). Agent
+  SDK 0.3.339 can send a call to `canUseTool`, marked `autoModeUnchecked`,
+  when auto mode's check *isn't available*. Without the option the call is
+  refused. A check that fails or times out stays refused either way. Behind
+  Corveil the check is always available: 14 days of the operator's
+  transcripts (Claude Code 2.1.336–2.1.347) held 38,270 classifier decisions.
+  Five were `unavailable` refusals, and each was a one-off "repeat the call"
+  gap that the agent retried by itself, not a gateway that dropped the check.
+  The option would never fire, so the runner doesn't set it. It is honest only
+  where a person answers: `.work` and Manager runners in Auto, never `.job`
+  or `.review`. When it is wired, the card must say that auto mode couldn't
+  check the call, and it must not offer `accept_for_session`, because an allow
+  covers that one call only. The matrix row lists when to re-check.
+
 ## Context
 
 [ADR 0014](./0014-pluggable-coding-agent-adapter.md) established the
