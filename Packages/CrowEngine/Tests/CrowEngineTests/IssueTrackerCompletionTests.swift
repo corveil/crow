@@ -630,11 +630,13 @@ struct IssueTrackerCompletionTests {
     private func selfReviewSession(
         createdAt: Date = Date().addingTimeInterval(-3600),
         lastReviewedHeadSha: String? = IssueTrackerCompletionTests.reviewedHead,
-        lastReRequestedHeadSha: String? = nil
+        lastReRequestedHeadSha: String? = nil,
+        reviewAuthor: String? = "me"
     ) -> Session {
         Session(
             name: "review-tool-7", kind: .review, provider: .github, createdAt: createdAt,
-            lastReviewedHeadSha: lastReviewedHeadSha, lastReRequestedHeadSha: lastReRequestedHeadSha)
+            lastReviewedHeadSha: lastReviewedHeadSha, lastReRequestedHeadSha: lastReRequestedHeadSha,
+            reviewAuthor: reviewAuthor)
     }
 
     private func selfReviewedPR(
@@ -649,18 +651,21 @@ struct IssueTrackerCompletionTests {
     }
 
     /// `decideReviewCompletions` for one self-review session on an open PR,
-    /// with `solo/*` opted in unless `optedIn` says otherwise.
+    /// with `solo/*` opted in unless `optedIn` says otherwise, and the viewer
+    /// `me` (the fixture session's author) unless `viewerLogin` says otherwise.
     private func decideSelfReview(
-        _ session: Session, _ pr: IssueTracker.ViewerPR, optedIn: Bool = true, prDataComplete: Bool = true
+        _ session: Session, _ pr: IssueTracker.ViewerPR, optedIn: Bool = true, prDataComplete: Bool = true,
+        viewerLogin: String = "me", requestedOfViewer: Bool = false
     ) -> [IssueTracker.CompletionDecision] {
         IssueTracker.decideReviewCompletions(
             reviewSessions: [session],
             linksBySessionID: [session.id: [prLink(sessionID: session.id, url: Self.selfReviewPRURL)]],
-            openReviewPRURLs: [],
+            openReviewPRURLs: requestedOfViewer ? [Self.selfReviewPRURL] : [],
             prsByURL: [Self.selfReviewPRURL: pr],
             reviewRequestsByPRURL: [:],
             prDataComplete: prDataComplete,
-            selfReviews: { optedIn && ReviewBodyPost.selfReviewOptedIn(repoSlug: $0, patterns: ["solo/*"]) })
+            selfReviews: { optedIn && ReviewBodyPost.selfReviewOptedIn(repoSlug: $0, patterns: ["solo/*"]) },
+            viewerLogin: viewerLogin)
     }
 
     @Test
@@ -702,7 +707,7 @@ struct IssueTrackerCompletionTests {
         let session = selfReviewSession()
         #expect(decideSelfReview(session, selfReviewedPR(state: .passing), optedIn: false).isEmpty)
         #expect(decideSelfReview(session, selfReviewedPR(state: .passing, repo: "corveil/crow")).isEmpty)
-        // And the default `selfReviews` is no repo at all.
+        // And the defaults (no repo, no viewer) leave rule 4 off.
         let defaulted = IssueTracker.decideReviewCompletions(
             reviewSessions: [session],
             linksBySessionID: [session.id: [prLink(sessionID: session.id, url: Self.selfReviewPRURL)]],
@@ -747,6 +752,30 @@ struct IssueTrackerCompletionTests {
         #expect(decideSelfReview(session, selfReviewedPR(
             state: .passing, setAt: session.createdAt.addingTimeInterval(-60))).isEmpty)
         #expect(decideSelfReview(session, selfReviewedPR(state: .passing, setAt: nil)).isEmpty)
+    }
+
+    @Test
+    func anotherAuthorsCrowReviewDoesNotCloseYourRequestedReview() {
+        // Review of #1771: an opted-in repo (`solo/*`) also holds other
+        // people's PRs, and their Crow sets `crow/review` on them. A review
+        // requested of you there closes on your own verdict (rule 1), never
+        // on the author's self-review status.
+        let theirs = selfReviewSession(reviewAuthor: "alice")
+        #expect(decideSelfReview(theirs, selfReviewedPR(state: .passing)).isEmpty)
+        #expect(decideSelfReview(theirs, selfReviewedPR(state: .failing)).isEmpty)
+        // Still in your requested queue: GitHub is asking you for a review,
+        // so it isn't your own PR, whatever the session recorded.
+        #expect(decideSelfReview(selfReviewSession(), selfReviewedPR(state: .passing), requestedOfViewer: true).isEmpty)
+    }
+
+    @Test
+    func unknownViewerOrAuthorClosesNothing() {
+        // A degraded viewer fetch reports an empty login, and a legacy review
+        // session has no recorded author: neither proves a self-review.
+        #expect(decideSelfReview(selfReviewSession(), selfReviewedPR(state: .passing), viewerLogin: "").isEmpty)
+        #expect(decideSelfReview(selfReviewSession(reviewAuthor: nil), selfReviewedPR(state: .passing)).isEmpty)
+        // Logins compare case-insensitively, like GitHub's.
+        #expect(decideSelfReview(selfReviewSession(reviewAuthor: "Me"), selfReviewedPR(state: .passing)).count == 1)
     }
 
     @Test

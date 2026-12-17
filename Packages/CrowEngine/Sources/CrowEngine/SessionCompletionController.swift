@@ -181,10 +181,10 @@ public final class SessionCompletionController {
     ///      session, letting the kickoff guard re-fire (CROW-290).
     ///   2. PR is MERGED — terminal state, always complete.
     ///   3. PR is CLOSED — terminal state, always complete.
-    ///   4. Self-review verdict (CROW-1770): the PR's base repo opts in through
-    ///      `selfReviewRepos`, and its `crow/review` status on the head this
-    ///      session reviewed is `success` or `failure`, set after the session
-    ///      was created. See "Rule 4" below.
+    ///   4. Self-review verdict (CROW-1770): the viewer wrote the PR, its base
+    ///      repo opts in through `selfReviewRepos`, and its `crow/review` status
+    ///      on the head this session reviewed is `success` or `failure`, set
+    ///      after the session was created. See "Rule 4" below.
     /// Rules 2 + 3 require the PR to be present in `prsByURL` with the
     /// matching state and `prDataComplete == true` so the old "missing
     /// from open review queue == done" rule isn't reintroduced under
@@ -211,9 +211,17 @@ public final class SessionCompletionController {
     /// refuses a verdict from the PR's author, so the review posts as
     /// COMMENTED and records its verdict as the `crow/review` commit status
     /// (CROW-1766). COMMENTED stays out of rule 1 everywhere (CROW-945), so
-    /// rule 4 reads the status instead, and only in an opted-in repo. It is
-    /// presence-based like rule 1 and not gated on `prDataComplete`: a
-    /// degraded fetch reads `.missing`, which closes nothing. It requires:
+    /// rule 4 reads the status instead, and only for a round that rule 1
+    /// can't close. It is presence-based like rule 1 and not gated on
+    /// `prDataComplete`: a degraded fetch reads `.missing`, which closes
+    /// nothing. It requires:
+    ///   - the viewer to be the PR's author (`session.reviewAuthor` equals
+    ///     `viewerLogin`), and the PR not to be in the requested-of-me queue.
+    ///     An opted-in repo also holds other people's PRs, and their Crow
+    ///     posts `crow/review` too; a review requested of you there must
+    ///     still close on your own verdict (rule 1), not on theirs. An unknown
+    ///     viewer or author closes nothing.
+    ///   - the PR's base repo to be on a `selfReviewRepos` list.
     ///   - the PR's current head to be the one this session reviewed
     ///     (`lastReviewedHeadSha`, or the in-place re-review's
     ///     `lastReRequestedHeadSha`). A status belongs to one commit, and a
@@ -225,8 +233,11 @@ public final class SessionCompletionController {
     ///     verdict must not close the new round before its agent sets
     ///     `pending`.
     ///
-    /// - Parameter selfReviews: `AppConfig.selfReviews(repoSlug:)`, the repo
-    ///   opt-in. Defaults to no repo, which leaves rule 4 off.
+    /// - Parameters:
+    ///   - selfReviews: `AppConfig.selfReviews(repoSlug:)`, the repo opt-in.
+    ///     Defaults to no repo, which leaves rule 4 off.
+    ///   - viewerLogin: the `gh` viewer's login this cycle. Empty (the default,
+    ///     and a degraded fetch) leaves rule 4 off.
     nonisolated static func decideReviewCompletions(
         reviewSessions: [Session],
         linksBySessionID: [UUID: [SessionLink]],
@@ -234,7 +245,8 @@ public final class SessionCompletionController {
         prsByURL: [String: ViewerPR],
         reviewRequestsByPRURL: [String: ReviewRequest],
         prDataComplete: Bool,
-        selfReviews: (String) -> Bool = { _ in false }
+        selfReviews: (String) -> Bool = { _ in false },
+        viewerLogin: String = ""
     ) -> [CompletionDecision] {
         var decisions: [CompletionDecision] = []
         for session in reviewSessions {
@@ -252,8 +264,10 @@ public final class SessionCompletionController {
             }
 
             // Rule 4: a self-review verdict on the reviewed head.
-            if let pr = prsByURL[prLink.url],
-               Self.selfReviewClosesRound(session: session, pr: pr, selfReviews: selfReviews) {
+            if !openReviewPRURLs.contains(prLink.url),
+               let pr = prsByURL[prLink.url],
+               Self.selfReviewClosesRound(
+                   session: session, pr: pr, viewerLogin: viewerLogin, selfReviews: selfReviews) {
                 decisions.append(CompletionDecision(
                     sessionID: session.id, reason: "self-review verdict \(pr.selfReviewState.rawValue)"))
                 continue
@@ -276,11 +290,14 @@ public final class SessionCompletionController {
     }
 
     /// Whether `pr`'s `crow/review` status closes `session`'s round (rule 4 of
-    /// ``decideReviewCompletions(reviewSessions:linksBySessionID:openReviewPRURLs:prsByURL:reviewRequestsByPRURL:prDataComplete:selfReviews:)``).
+    /// ``decideReviewCompletions(reviewSessions:linksBySessionID:openReviewPRURLs:prsByURL:reviewRequestsByPRURL:prDataComplete:selfReviews:viewerLogin:)``),
+    /// the requested-queue check aside.
     nonisolated static func selfReviewClosesRound(
-        session: Session, pr: ViewerPR, selfReviews: (String) -> Bool
+        session: Session, pr: ViewerPR, viewerLogin: String, selfReviews: (String) -> Bool
     ) -> Bool {
-        guard pr.selfReviewState == .passing || pr.selfReviewState == .failing,
+        guard !viewerLogin.isEmpty, let author = session.reviewAuthor,
+              author.caseInsensitiveCompare(viewerLogin) == .orderedSame,
+              pr.selfReviewState == .passing || pr.selfReviewState == .failing,
               let setAt = pr.selfReviewAt, setAt > session.createdAt,
               !pr.headRefOid.isEmpty,
               pr.headRefOid == session.lastReviewedHeadSha || pr.headRefOid == session.lastReRequestedHeadSha
@@ -352,7 +369,8 @@ public final class SessionCompletionController {
         prsByURL: [String: ViewerPR],
         reviewRequestsByPRURL: [String: ReviewRequest],
         prDataComplete: Bool,
-        selfReviews: (String) -> Bool
+        selfReviews: (String) -> Bool,
+        viewerLogin: String
     ) {
         let activeReviews = appState.sessions.filter {
             $0.kind == .review
@@ -370,7 +388,8 @@ public final class SessionCompletionController {
             prsByURL: prsByURL,
             reviewRequestsByPRURL: reviewRequestsByPRURL,
             prDataComplete: prDataComplete,
-            selfReviews: selfReviews
+            selfReviews: selfReviews,
+            viewerLogin: viewerLogin
         )
 
         let sessionsByID = Dictionary(uniqueKeysWithValues: activeReviews.map { ($0.id, $0) })
@@ -480,7 +499,8 @@ extension IssueTracker {
         prsByURL: [String: ViewerPR],
         reviewRequestsByPRURL: [String: ReviewRequest],
         prDataComplete: Bool,
-        selfReviews: (String) -> Bool = { _ in false }
+        selfReviews: (String) -> Bool = { _ in false },
+        viewerLogin: String = ""
     ) -> [CompletionDecision] {
         SessionCompletionController.decideReviewCompletions(
             reviewSessions: reviewSessions,
@@ -489,7 +509,8 @@ extension IssueTracker {
             prsByURL: prsByURL,
             reviewRequestsByPRURL: reviewRequestsByPRURL,
             prDataComplete: prDataComplete,
-            selfReviews: selfReviews)
+            selfReviews: selfReviews,
+            viewerLogin: viewerLogin)
     }
 
     nonisolated static func sessionsEligibleForCleanup(

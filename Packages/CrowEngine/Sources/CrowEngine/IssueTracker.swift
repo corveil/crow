@@ -646,7 +646,8 @@ public final class IssueTracker {
             prsByURL: Dictionary(allKnownPRs.map { ($0.url, $0) }, uniquingKeysWith: Self.mergePRRecords),
             reviewRequestsByPRURL: Dictionary(reviews.map { ($0.url, $0) }, uniquingKeysWith: { lhs, _ in lhs }),
             prDataComplete: staleFetch.complete,
-            selfReviews: { config.selfReviews(repoSlug: $0) }
+            selfReviews: { config.selfReviews(repoSlug: $0) },
+            viewerLogin: ghResult.viewerLogin
         )
 
         clearRateLimitWarning()
@@ -685,7 +686,8 @@ public final class IssueTracker {
             prsByURL: Dictionary(knownPRs.map { ($0.url, $0) }, uniquingKeysWith: Self.mergePRRecords),
             reviewRequestsByPRURL: Dictionary(reviews.map { ($0.url, $0) }, uniquingKeysWith: { lhs, _ in lhs }),
             prDataComplete: staleFetch.complete,
-            selfReviews: { config.selfReviews(repoSlug: $0) }
+            selfReviews: { config.selfReviews(repoSlug: $0) },
+            viewerLogin: ghResult.viewerLogin
         )
     }
 
