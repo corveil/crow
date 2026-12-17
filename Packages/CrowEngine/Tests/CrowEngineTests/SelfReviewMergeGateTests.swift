@@ -21,6 +21,7 @@ struct SelfReviewMergeGatePolicyTests {
         latestReviewStates: [String] = [],
         checksState: String = "SUCCESS",
         selfReviewState: SelfReviewState = .missing,
+        selfReviewAt: Date? = nil,
         headRefOid: String = "abc1234",
         repo: String = "acme/tools"
     ) -> IssueTracker.ViewerPR {
@@ -34,7 +35,8 @@ struct SelfReviewMergeGatePolicyTests {
             baseRefName: base.baseRefName, repoNameWithOwner: base.repoNameWithOwner,
             labels: base.labels, checksState: base.checksState,
             latestReviewStates: base.latestReviewStates, reviewsFetched: base.reviewsFetched,
-            repoAutoMergeAllowed: base.repoAutoMergeAllowed, selfReviewState: selfReviewState)
+            repoAutoMergeAllowed: base.repoAutoMergeAllowed, selfReviewState: selfReviewState,
+            selfReviewAt: selfReviewAt)
     }
 
     private let session = Session(id: UUID(), name: "session")
@@ -175,10 +177,26 @@ struct SelfReviewMergeGatePolicyTests {
         #expect(IssueTracker.mergePRRecords(viewer, olderHead).selfReviewState == .missing)
     }
 
+    @Test func mergingRecordsKeepsTheStatusTimeWithItsState() {
+        // CROW-1770: the time travels with the state it times, under the same
+        // same-head rule, so rule 4 of `decideReviewCompletions` never pairs
+        // one record's verdict with another's timestamp.
+        let setAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let viewer = Self.makePR(selfReviewState: .missing)
+        let stale = Self.makePR(selfReviewState: .passing, selfReviewAt: setAt)
+        #expect(IssueTracker.mergePRRecords(viewer, stale).selfReviewAt == setAt)
+        #expect(IssueTracker.mergePRRecords(stale, viewer).selfReviewAt == setAt)
+        let olderHead = Self.makePR(selfReviewState: .passing, selfReviewAt: setAt, headRefOid: "old0000")
+        #expect(IssueTracker.mergePRRecords(viewer, olderHead).selfReviewAt == nil)
+    }
+
     @Test func copyHelpersPreserveTheStatus() {
-        let pr = Self.makePR(selfReviewState: .failing)
+        let setAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let pr = Self.makePR(selfReviewState: .failing, selfReviewAt: setAt)
         #expect(IssueTracker.withLabels(pr, labels: []).selfReviewState == .failing)
         #expect(BoardPoller.withURL(pr, url: "https://github.com/acme/tools/pull/1").selfReviewState == .failing)
+        #expect(IssueTracker.withLabels(pr, labels: []).selfReviewAt == setAt)
+        #expect(BoardPoller.withURL(pr, url: "https://github.com/acme/tools/pull/1").selfReviewAt == setAt)
     }
 
     // MARK: - PRStatus

@@ -360,7 +360,11 @@ final class BoardPoller {
             // status belongs to one commit, and borrowing an older head's
             // `passing` would open the self-review merge gate (CROW-1767).
             selfReviewState: winner.selfReviewState == .missing && winner.headRefOid == loser.headRefOid
-                ? loser.selfReviewState : winner.selfReviewState
+                ? loser.selfReviewState : winner.selfReviewState,
+            // Travels with the state it times: from whichever record supplied
+            // `selfReviewState` (CROW-1770).
+            selfReviewAt: winner.selfReviewState == .missing && winner.headRefOid == loser.headRefOid
+                ? loser.selfReviewAt : winner.selfReviewAt
         )
     }
 
@@ -685,7 +689,8 @@ final class BoardPoller {
             isCrossRepository: pr.isCrossRepository,
             headRepoNameWithOwner: pr.headRepoNameWithOwner,
             headRepoURL: pr.headRepoURL,
-            selfReviewState: pr.selfReviewState
+            selfReviewState: pr.selfReviewState,
+            selfReviewAt: pr.selfReviewAt
         )
     }
 
@@ -739,7 +744,8 @@ final class BoardPoller {
             isCrossRepository: pr.isCrossRepository,
             headRepoNameWithOwner: pr.headRepoNameWithOwner,
             headRepoURL: pr.headRepoURL,
-            selfReviewState: pr.selfReviewState
+            selfReviewState: pr.selfReviewState,
+            selfReviewAt: pr.selfReviewAt
         )
     }
 

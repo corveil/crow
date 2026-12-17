@@ -55,6 +55,15 @@ final class SelfReviewStatusParsingTests: XCTestCase {
             status("crow/review", "PENDING", createdAt: "2026-12-17T10:00:00Z"),
         ])))
         XCTAssertEqual(rec.selfReviewState, .failing)
+        // CROW-1770: the time of the status that won, which closes a
+        // self-review round only when it postdates the review session.
+        XCTAssertEqual(rec.selfReviewAt, IssueDate.parse("2026-12-17T10:05:00Z"))
+    }
+
+    func testNoStatusHasNoTime() throws {
+        let rec = try XCTUnwrap(GitHubCodeBackend.parsePRNode(
+            prNode(rollupState: "SUCCESS", contexts: [checkRun("Lint", "SUCCESS")])))
+        XCTAssertNil(rec.selfReviewAt)
     }
 
     func testAFailingSelfReviewIsNotAFailingCheck() throws {

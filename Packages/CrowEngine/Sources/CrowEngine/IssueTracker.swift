@@ -532,7 +532,7 @@ public final class IssueTracker {
         if let rl = ghResult.rateLimit { appState.githubRateLimit = rl }
 
         guard ghResult.prDataAvailable else {
-            applyIssuesWithoutPRData(ghResult, allIssues: allIssues, staleFetch: fetch.staleFetch)
+            applyIssuesWithoutPRData(ghResult, allIssues: allIssues, staleFetch: fetch.staleFetch, config: config)
             return
         }
 
@@ -645,7 +645,9 @@ public final class IssueTracker {
             openReviewPRURLs: Set(reviews.map(\.url)),
             prsByURL: Dictionary(allKnownPRs.map { ($0.url, $0) }, uniquingKeysWith: Self.mergePRRecords),
             reviewRequestsByPRURL: Dictionary(reviews.map { ($0.url, $0) }, uniquingKeysWith: { lhs, _ in lhs }),
-            prDataComplete: staleFetch.complete
+            prDataComplete: staleFetch.complete,
+            selfReviews: { config.selfReviews(repoSlug: $0) },
+            viewerLogin: ghResult.viewerLogin
         )
 
         clearRateLimitWarning()
@@ -665,7 +667,8 @@ public final class IssueTracker {
     private func applyIssuesWithoutPRData(
         _ ghResult: BoardPoller.ConsolidatedGitHubResponse,
         allIssues: [AssignedIssue],
-        staleFetch: BoardPoller.StalePRFetchResult
+        staleFetch: BoardPoller.StalePRFetchResult,
+        config: AppConfig
     ) {
         let knownPRs = Self.dedupedByURL(staleFetch.prs)
         completion.syncInReviewSessions(issues: allIssues)
@@ -682,7 +685,9 @@ public final class IssueTracker {
             openReviewPRURLs: Set(reviews.map(\.url)),
             prsByURL: Dictionary(knownPRs.map { ($0.url, $0) }, uniquingKeysWith: Self.mergePRRecords),
             reviewRequestsByPRURL: Dictionary(reviews.map { ($0.url, $0) }, uniquingKeysWith: { lhs, _ in lhs }),
-            prDataComplete: staleFetch.complete
+            prDataComplete: staleFetch.complete,
+            selfReviews: { config.selfReviews(repoSlug: $0) },
+            viewerLogin: ghResult.viewerLogin
         )
     }
 
