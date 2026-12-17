@@ -66,9 +66,11 @@ extension AutoMergeController {
                 // `autoMergeAllowed`). We've now *proven* it, so the
                 // direct-merge fallback's repo precondition is satisfied —
                 // check only the green-state gates (#888).
-                let mergeWithoutReview = owner.mergeWithoutReviewConfigProvider()?
-                    .mergesWithoutReview(repoSlug: pr.repoNameWithOwner) ?? false
-                if Self.directMergeGatesPass(pr: pr, session: session, mergeWithoutReview: mergeWithoutReview) {
+                let mergeConfig = owner.mergeWithoutReviewConfigProvider()
+                let mergeWithoutReview = mergeConfig?.mergesWithoutReview(repoSlug: pr.repoNameWithOwner) ?? false
+                let selfReview = mergeConfig?.selfReviews(repoSlug: pr.repoNameWithOwner) ?? false
+                if Self.directMergeGatesPass(
+                    pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview) {
                     CrowLog.automation(
                         "auto-merge: #\(pr.number) repo disallows auto-merge — falling back to a direct squash merge")
                     await performDirectMerge(session: session, pr: pr, backend: backend)

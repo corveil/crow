@@ -2796,7 +2796,7 @@ Notes:
   ```bash
   crow workspace edit --workspace Acme --merge-without-review-repo acme/tools
   ```
-- **`--self-review-repo` lets a review of your own PR post its verdict.** GitHub refuses `--approve` and `--request-changes` from a PR's author, so a Crow review of a PR your `gh` account wrote couldn't post. In a listed repo (same `owner/*` globs, matched against the PR's base repo, any workspace counts) the review posts its body as a comment review and records the verdict as the `crow/review` commit status on the commit it read: `success` for Approve, `failure` for Request Changes. See [`crow review self-start`](#crow-review-self-start) and [`crow review post`](#crow-review-post). GitHub only.
+- **`--self-review-repo` lets a review of your own PR post its verdict.** GitHub refuses `--approve` and `--request-changes` from a PR's author, so a Crow review of a PR your `gh` account wrote couldn't post. In a listed repo (same `owner/*` globs, matched against the PR's base repo, any workspace counts) the review posts its body as a comment review and records the verdict as the `crow/review` commit status on the commit it read: `success` for Approve, `failure` for Request Changes. See [`crow review self-start`](#crow-review-self-start) and [`crow review post`](#crow-review-post). GitHub only. In a listed repo the daemon also starts a review of each new head of the PRs your work sessions open, holds a `crow:merge` direct merge in a repo also listed with `--merge-without-review-repo` until `crow/review` is `success`, and prompts the work session when it turns `failure` (CROW-1767, see [Reviewing your own PRs](automation.md#reviewing-your-own-prs)).
 
   ```bash
   crow workspace edit --workspace rm --self-review-repo dgershman/pndr

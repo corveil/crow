@@ -199,6 +199,16 @@ public struct PRRecord: Sendable {
     /// `https://github.com/owner/fork`), which git accepts as a fetch/push
     /// URL. Empty under the same conditions as `headRepoNameWithOwner`.
     public let headRepoURL: String
+    /// The head commit's `crow/review` self-review status (CROW-1767), from
+    /// the latest `crow/review` `StatusContext` in `statusCheckRollup`.
+    /// `.missing` when there is none, and on paths/providers that don't fetch
+    /// the rollup. `checksState` still counts it like any other status: a
+    /// pending or failing self-review keeps the rollup off `SUCCESS`. It is
+    /// left out of `failedCheckNames`, `anyCheckPending` and
+    /// `hasNonGateTerminalNonSuccess`, because it is a review verdict, not a
+    /// CI job: auto-respond answers it as a change request, not as a failing
+    /// check.
+    public let selfReviewState: SelfReviewState
 
     public init(
         number: Int,
@@ -233,7 +243,8 @@ public struct PRRecord: Sendable {
         reviewingBy: String? = nil,
         isCrossRepository: Bool = false,
         headRepoNameWithOwner: String = "",
-        headRepoURL: String = ""
+        headRepoURL: String = "",
+        selfReviewState: SelfReviewState = .missing
     ) {
         self.number = number
         self.url = url
@@ -268,6 +279,7 @@ public struct PRRecord: Sendable {
         self.isCrossRepository = isCrossRepository
         self.headRepoNameWithOwner = headRepoNameWithOwner
         self.headRepoURL = headRepoURL
+        self.selfReviewState = selfReviewState
     }
 }
 

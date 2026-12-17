@@ -571,7 +571,18 @@ extension GitHubCodeBackend {
             latestContexts: contextNodes,
             fetchedCount: allContextNodes.count
         )
-        let failedCheckNames: [String] = contextNodes.compactMap { ctx in
+        // The self-review verdict (CROW-1767). `checksState` above keeps
+        // counting it, so a pending or failing self-review still holds every
+        // gate that requires `SUCCESS`. The classifiers below see only the CI
+        // contexts: a failing self-review is answered as a change request, and
+        // must not also read as a failing check or a pending CI run.
+        let selfReviewState = SelfReviewState.from(statusState: contextNodes.last {
+            ($0["context"] as? String) == ReviewBodyPost.selfReviewContext
+        }?["state"] as? String)
+        let ciContextNodes = contextNodes.filter {
+            ($0["context"] as? String) != ReviewBodyPost.selfReviewContext
+        }
+        let failedCheckNames: [String] = ciContextNodes.compactMap { ctx in
             if let conclusion = ctx["conclusion"] as? String, conclusion == "FAILURE" {
                 return ctx["name"] as? String
             }
@@ -590,7 +601,7 @@ extension GitHubCodeBackend {
             (ctx["name"] as? String) == CIGateConvention.checkName
                 || (ctx["context"] as? String) == CIGateConvention.checkName
         }
-        let anyCheckPending = contextNodes.contains { ctx in
+        let anyCheckPending = ciContextNodes.contains { ctx in
             if let status = ctx["status"] as? String {        // CheckRun.status
                 return status != "COMPLETED"
             }
@@ -604,7 +615,7 @@ extension GitHubCodeBackend {
         // that timed out or was cancelled, which never lands in
         // `failedCheckNames` (FAILURE-only). A lone `CI Gate` red with no such
         // sibling is the stale pre-label conclusion, not a failure to chase.
-        let hasNonGateTerminalNonSuccess = contextNodes.contains { ctx in
+        let hasNonGateTerminalNonSuccess = ciContextNodes.contains { ctx in
             let name = (ctx["name"] as? String) ?? (ctx["context"] as? String)
             if name == CIGateConvention.checkName { return false }
             if let conclusion = ctx["conclusion"] as? String {   // CheckRun
@@ -750,7 +761,8 @@ extension GitHubCodeBackend {
             reviewingBy: reviewingBy(from: node, labels: labels),
             isCrossRepository: isCrossRepository,
             headRepoNameWithOwner: headRepoNameWithOwner,
-            headRepoURL: headRepoURL
+            headRepoURL: headRepoURL,
+            selfReviewState: selfReviewState
         )
     }
 

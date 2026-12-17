@@ -5,7 +5,8 @@ import Foundation
 /// `.changesRequested` is emitted by the stateless `PRStatus.needsRefine`
 /// path in `IssueTracker` (CROW-508). `.checksFailing` is still edge-detected
 /// from the previous PR status — checks that just flipped from passing/pending
-/// to failing on a new commit.
+/// to failing on a new commit. `.selfReviewFailed` is edge-detected the same
+/// way, from the head's `crow/review` status (CROW-1767).
 public struct PRStatusTransition: Sendable, Equatable {
     public enum Kind: String, Sendable, Equatable {
         /// A reviewer has CHANGES_REQUESTED and the agent hasn't responded
@@ -15,6 +16,12 @@ public struct PRStatusTransition: Sendable, Equatable {
         /// At least one CI/CD check newly transitioned to failing on the
         /// current head commit.
         case checksFailing
+        /// The PR's self-review (CROW-1766) requested changes: its head's
+        /// `crow/review` status newly turned `failure`. A self-review posts a
+        /// comment review, never a GitHub change request, so `.changesRequested`
+        /// can't see it (CROW-1767). Auto-respond sends it behind the same
+        /// `respondToChangesRequested` toggle.
+        case selfReviewFailed
     }
 
     public let kind: Kind
@@ -56,14 +63,18 @@ public struct PRStatusTransition: Sendable, Equatable {
 }
 
 extension PRStatus {
-    /// Compute the `.checksFailing` transition (if any) implied by moving from
-    /// `old` to `new`. `.changesRequested` is no longer computed here — the
+    /// Compute the `.checksFailing` and `.selfReviewFailed` transitions (if
+    /// any) implied by moving from `old` to `new`. `.changesRequested` is no longer computed here — the
     /// stateless `needsRefine` path in `IssueTracker` handles it directly off
     /// the PR snapshot (CROW-508).
     ///
     /// On the first observation (`old == nil`), emits a `.checksFailing`
     /// transition only when the new state itself is failing — same
     /// startup-flood safety the prior implementation provided for CI.
+    ///
+    /// `.selfReviewFailed` fires once per failing head: when `new`'s
+    /// `crow/review` is failing and `old` wasn't failing on that same head. A
+    /// review of a later head that fails again fires again (CROW-1767).
     ///
     /// - Note: This is the pure piece of the transition pipeline; the
     ///   stateful dedupe (across polls) lives in `IssueTracker`.
@@ -85,6 +96,17 @@ extension PRStatus {
                 prNumber: prNumber,
                 headSha: new.headSha,
                 failedCheckNames: new.failedCheckNames
+            ))
+        }
+
+        let selfReviewWasFailing = old?.selfReviewState == .failing && old?.headSha == new.headSha
+        if !selfReviewWasFailing, new.selfReviewState == .failing, new.isOpen {
+            out.append(PRStatusTransition(
+                kind: .selfReviewFailed,
+                sessionID: sessionID,
+                prURL: prURL,
+                prNumber: prNumber,
+                headSha: new.headSha
             ))
         }
 

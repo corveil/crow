@@ -15,6 +15,17 @@ import CrowProvider
 // (`AutoMergeController.AutoMergeSkipReason` / `.AutoMergeOutcome`) and the
 // `@testable` / `IssueTracker.*` facade call sites stay put.
 extension AutoMergeController {
+    /// Whether the watcher evaluates `session` at all: not the Manager, and
+    /// not a review session (CROW-1767). Before self-review a review session's
+    /// PR was someone else's, so the authorship check (`noCrowSessionTrailer`)
+    /// stopped it. A self-review session shares its PR with the local work
+    /// session that wrote it, so that check passes, and the review session
+    /// would publish verdicts and race the work session to merge. Same rule as
+    /// `AutoRebaseController.sessionEligibleForAutoRebase`.
+    nonisolated static func sessionEligibleForAutoMerge(_ session: Session) -> Bool {
+        !session.isManager && session.kind != .review
+    }
+
     nonisolated static func shouldAttemptAutoMerge(pr: ViewerPR, session: Session) -> Bool {
         autoMergeSkipReason(pr: pr, session: session) == nil
     }
@@ -89,9 +100,12 @@ extension AutoMergeController {
         /// (CROW-1763): `mergesWithoutReview` drops "and it's approved" for a
         /// repo on a merge-without-review list, and `optInCommand` (set when
         /// the PR is green and only the missing review holds it) names the
-        /// command that opts the repo in.
+        /// command that opts the repo in. `selfReviewHold` (CROW-1767, set only
+        /// on that path, for a repo that also self-reviews) names the
+        /// `crow/review` state holding the merge.
         func state(
-            repo: String, mergesWithoutReview: Bool = false, optInCommand: String? = nil
+            repo: String, mergesWithoutReview: Bool = false, optInCommand: String? = nil,
+            selfReviewHold: SelfReviewState? = nil
         ) -> AutoMergeState? {
             switch self {
             case .notOpen, .draft, .noMergeLabel, .conflicting, .changesRequested:
@@ -141,7 +155,10 @@ extension AutoMergeController {
                     + "\"Allow auto-merge\" setting turned off, so Crow will merge this PR "
                     + "itself"
                 let message: String
-                if mergesWithoutReview {
+                if mergesWithoutReview, let selfReviewHold {
+                    message = subject + " once checks pass and Crow's self-review passes. "
+                        + AutoMergeController.selfReviewHoldSentence(selfReviewHold)
+                } else if mergesWithoutReview {
                     message = subject + " once checks pass. This repo is set to merge without a "
                         + "review; a pending review request or requested changes still hold it."
                 } else if let optInCommand {
@@ -227,12 +244,16 @@ extension AutoMergeController {
     ///
     /// `mergeWithoutReview` is the per-repo opt-in for exactly that repo
     /// (CROW-1763, ``WorkspaceInfo/mergeWithoutReviewRepos``). It relaxes the
-    /// review gate and nothing else — see ``reviewGatePasses(pr:mergeWithoutReview:)``.
+    /// review gate and nothing else — see ``reviewGatePasses(pr:mergeWithoutReview:selfReview:)``.
+    ///
+    /// `selfReview` is the repo's self-review opt-in (CROW-1767,
+    /// ``WorkspaceInfo/selfReviewRepos``). It adds the `crow/review` gate to the
+    /// merge-without-review path, and changes nothing else.
     nonisolated static func directMergeGatesPass(
-        pr: ViewerPR, session: Session, mergeWithoutReview: Bool = false
+        pr: ViewerPR, session: Session, mergeWithoutReview: Bool = false, selfReview: Bool = false
     ) -> Bool {
         guard greenApartFromReview(pr: pr, session: session) else { return false }
-        return reviewGatePasses(pr: pr, mergeWithoutReview: mergeWithoutReview)
+        return reviewGatePasses(pr: pr, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview)
     }
 
     /// Every direct-merge gate except the review one: eligible, `CLEAN`,
@@ -247,7 +268,7 @@ extension AutoMergeController {
         return true
     }
 
-    /// The review half of ``directMergeGatesPass(pr:session:mergeWithoutReview:)``.
+    /// The review half of ``directMergeGatesPass(pr:session:mergeWithoutReview:selfReview:)``.
     ///
     /// - Default: `reviewDecision == "APPROVED"`, exactly as before CROW-1763.
     /// - `mergeWithoutReview`: `APPROVED`, or `""` (the repo requires no
@@ -271,16 +292,58 @@ extension AutoMergeController {
     ///     from a fresh one, so on this path **any pending review request holds
     ///     the merge** until the reviewer responds: a repo that merges without
     ///     review shouldn't be asking for one.
-    nonisolated static func reviewGatePasses(pr: ViewerPR, mergeWithoutReview: Bool) -> Bool {
+    ///   - **Self-review passed** (`selfReview` only, CROW-1767). In a repo
+    ///     that self-reviews, Crow's own review stands in for the missing
+    ///     human one, so the head's `crow/review` status must be `SUCCESS`.
+    ///     `checksState == "SUCCESS"` already refuses a pending or failing
+    ///     status, but not a missing one: a PR whose review hasn't started has
+    ///     no `crow/review` at all, and would merge unreviewed the moment CI
+    ///     went green. See ``selfReviewHold(pr:)``.
+    nonisolated static func reviewGatePasses(
+        pr: ViewerPR, mergeWithoutReview: Bool, selfReview: Bool = false
+    ) -> Bool {
         if pr.reviewDecision == "APPROVED" { return true }
         guard mergeWithoutReview else { return false }
         guard pr.reviewDecision.isEmpty else { return false }
         guard atLeastOneCheckRan(pr: pr) else { return false }
+        guard !selfReview || selfReviewHold(pr: pr) == nil else { return false }
         return noStandingChangeRequest(pr: pr)
     }
 
+    /// The `crow/review` state holding `pr`'s merge in a self-review repo, or
+    /// `nil` when the head's self-review passed (CROW-1767). A missing,
+    /// pending or failing status all hold.
+    nonisolated static func selfReviewHold(pr: ViewerPR) -> SelfReviewState? {
+        pr.selfReviewState == .passing ? nil : pr.selfReviewState
+    }
+
+    /// The self-review hold to name on the pending verdict, or `nil`. Set only
+    /// on the path the `crow/review` gate applies to: a merge-without-review
+    /// repo that also self-reviews, for a PR nobody approved.
+    nonisolated static func pendingSelfReviewHold(
+        pr: ViewerPR, mergeWithoutReview: Bool, selfReview: Bool
+    ) -> SelfReviewState? {
+        guard selfReview, mergeWithoutReview, pr.reviewDecision != "APPROVED" else { return nil }
+        return selfReviewHold(pr: pr)
+    }
+
+    /// The sentence the pending verdict uses for a `crow/review` hold.
+    nonisolated static func selfReviewHoldSentence(_ hold: SelfReviewState) -> String {
+        switch hold {
+        case .missing:
+            return "Held on crow/review: no self-review has reported on this commit yet."
+        case .pending:
+            return "Held on crow/review: the self-review of this commit is still running."
+        case .failing:
+            return "Held on crow/review: the self-review requested changes. Push a fix to get a "
+                + "fresh review."
+        case .passing:
+            return "crow/review passed."
+        }
+    }
+
     /// The change-request half of the opt-in review gate. See
-    /// ``reviewGatePasses(pr:mergeWithoutReview:)``.
+    /// ``reviewGatePasses(pr:mergeWithoutReview:selfReview:)``.
     nonisolated static func noStandingChangeRequest(pr: ViewerPR) -> Bool {
         guard pr.reviewsFetched else { return false }
         guard !pr.latestReviewStates.contains("CHANGES_REQUESTED") else { return false }
@@ -291,7 +354,7 @@ extension AutoMergeController {
     }
 
     /// Whether any check or status reported on the PR's head. See
-    /// ``reviewGatePasses(pr:mergeWithoutReview:)``: an empty `checksState` is
+    /// ``reviewGatePasses(pr:mergeWithoutReview:selfReview:)``: an empty `checksState` is
     /// how a PR with no checks at all reaches Crow.
     nonisolated static func atLeastOneCheckRan(pr: ViewerPR) -> Bool {
         !pr.checksState.isEmpty
@@ -331,10 +394,11 @@ extension AutoMergeController {
     /// every such PR into a direct merge — precisely the blast radius this
     /// feature must not have.
     nonisolated static func shouldDirectMerge(
-        pr: ViewerPR, session: Session, mergeWithoutReview: Bool = false
+        pr: ViewerPR, session: Session, mergeWithoutReview: Bool = false, selfReview: Bool = false
     ) -> Bool {
         guard pr.repoAutoMergeAllowed == false else { return false }
-        return directMergeGatesPass(pr: pr, session: session, mergeWithoutReview: mergeWithoutReview)
+        return directMergeGatesPass(
+            pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview)
     }
 
     /// Decide whether a merge candidate should have its branch updated from

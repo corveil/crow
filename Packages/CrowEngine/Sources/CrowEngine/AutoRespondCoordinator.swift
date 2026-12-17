@@ -226,6 +226,10 @@ public final class AutoRespondCoordinator {
             switch t.kind {
             case .changesRequested where cfg.respondToChangesRequested:
                 dispatch(t)
+            // A self-review's change request (CROW-1767): same toggle, since to
+            // the work session it is the same ask.
+            case .selfReviewFailed where cfg.respondToChangesRequested:
+                dispatch(t)
             case .checksFailing where cfg.respondToFailedChecks:
                 dispatch(t)
             default:
@@ -813,6 +817,14 @@ public enum AutoRespondPrompts {
                 logHint = "Run `\(cli) pr checks \(transition.prURL)` to list the failing checks, then `\(cli) run view --log-failed <run-id>` to read the failure output."
             }
             return "Crow detected failing CI checks on \(prRef) (\(transition.prURL)).\(failedSummary) \(logHint) Identify the root cause, fix it locally, run the relevant tests, then commit and push so CI re-runs.\n"
+
+        case .selfReviewFailed:
+            // The changes-requested prompt, reshaped for a self-review
+            // (CROW-1767): the findings are a comment review posted from your
+            // own account, and there is no reviewer to re-request. A push is
+            // what starts the next review, on the new head.
+            let sha = transition.headSha.map { " on \(String($0.prefix(12)))" } ?? ""
+            return "Crow's self-review of \(prRef) (\(transition.prURL)) requested changes: the `\(ReviewBodyPost.selfReviewContext)` status is failing\(sha), and Crow won't merge the PR until a review passes. Run `\(cli) pr view \(transition.prURL) --json reviews` and read the latest review whose body has `**Recommendation:** Request Changes` (Crow posts it as a comment review from your own account). Address every finding in code, commit the fix, and push so the PR updates. If you disagree with a finding, reply on the PR with evidence instead of changing the code: cite the code, a test, or the spec or ticket that shows the finding is wrong or does not apply. A preference or a restatement of the design is not evidence. Your push starts a fresh self-review of the new head, so don't request a reviewer and don't set the `\(ReviewBodyPost.selfReviewContext)` status yourself.\n"
         }
     }
 }
