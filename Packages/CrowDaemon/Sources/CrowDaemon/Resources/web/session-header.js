@@ -2,11 +2,67 @@
 // Crow web UI — Session detail header: status chips, org-goal, PR/quick-actions.
 // Extracted from session.js (CROW-1257).
 
-function renderHeader(s) {
-  const root = document.getElementById('detail-header');
-  root.innerHTML = '';
-  if (!s) return;
+// What the header last drew (#1772): `sig` is the session's identity and the
+// handler inputs the markup doesn't show, plus the markup itself minus the
+// analytics strip; `strip` and `stripHTML` are that strip; `first` is a drawn
+// node, to tell whether something emptied the header since.
+let headerDrawn = null;
 
+// Rebuild the header from scratch. For the paths that changed something the
+// header shows (a click, a toggle, a selection) and want it redrawn now.
+function renderHeader(s) {
+  paintHeader(s, false);
+}
+
+// The polls' entry (#1772): `refreshLive` every 4s, the reviews board. A tick
+// that changed nothing the header draws leaves its DOM alone, so buttons,
+// spinners and the chat meter aren't thrown away and made again on the beat
+// (WebKit, every browser on an iPad, shows that as a flicker). When only the
+// analytics numbers moved, as they do while the agent works, just the
+// analytics strip is swapped.
+function renderHeaderIfChanged(s) {
+  paintHeader(s, true);
+}
+
+function paintHeader(s, ifChanged) {
+  const root = document.getElementById('detail-header');
+  if (!root) return;
+  if (!s) { root.innerHTML = ''; headerDrawn = null; return; }
+  // Build off-screen, then compare. Building is cheap; it's replacing what's
+  // on screen that shows.
+  const fresh = document.createElement('div');
+  buildHeader(fresh, s);
+  const strip = fresh.querySelector(':scope > .analytics-strip');
+  const stripHTML = strip ? strip.outerHTML : '';
+  let markup;
+  if (strip) {
+    const after = strip.nextSibling;
+    strip.remove();
+    markup = fresh.innerHTML;
+    fresh.insertBefore(strip, after);
+  } else {
+    markup = fresh.innerHTML;
+  }
+  const pr = liveFor(s.id).pr;
+  const sig = JSON.stringify([s.id, s.agent_kind, s.linked_scratch || null, (pr && pr.head_sha) || null])
+    + '\n' + markup;
+  const prev = headerDrawn;
+  if (ifChanged && prev && prev.sig === sig && prev.first && root.contains(prev.first)) {
+    if (stripHTML === prev.stripHTML) return;
+    if (strip && prev.strip && root.contains(prev.strip)) {
+      prev.strip.replaceWith(strip);
+      prev.strip = strip;
+      prev.stripHTML = stripHTML;
+      return;
+    }
+    // The strip appeared or went away: redraw the lot below.
+  }
+  root.innerHTML = '';
+  while (fresh.firstChild) root.appendChild(fresh.firstChild);
+  headerDrawn = { sig, strip, stripHTML, first: root.firstChild };
+}
+
+function buildHeader(root, s) {
   const top = el('div', 'detail-top');
   if (sessionCameFromGrid) {
     const back = el('button', 'back-to-grid', '‹ Grid');

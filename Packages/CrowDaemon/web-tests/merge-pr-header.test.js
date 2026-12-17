@@ -10,9 +10,13 @@ const { loadClientSource } = require('./load-client');
 // CROW-1600: the busy state lives in `mergePRState`, not on the clicked node,
 // so the 4s `refreshLive` re-render keeps "Merging…" (disabled) until the RPC
 // settles, and a settled "Merged" until the board drops the button.
+// #1772: a `refreshLive` tick that changed nothing the header draws leaves its
+// DOM alone (WebKit showed each rebuild as a flicker on the 4s beat); one where
+// only the analytics moved swaps just the analytics strip.
 const epilogue = `
 ;globalThis.__t = {
   renderHeader(s){ return renderHeader(s); },
+  refreshLive(){ return refreshLive(); },
   mergePRAction(id, h){ return mergePRAction(id, h); },
   get mergePRState(){ return mergePRState; },
   set term(v){ term = v; },
@@ -253,6 +257,92 @@ function setup(liveExtra, rpcImpl) {
     check('the failure is explained', !!dialog() && (dialog().textContent || '').includes('Merge PR failed: socket closed'));
     const ok = dialogButton('OK');
     if (ok) ok.click();
+  }
+
+  console.log('\nAn unchanged refreshLive tick leaves the header alone (#1772):');
+  {
+    const analytics = (cost) => ({ source: 'live', totalCost: cost, totalTokens: 1000, toolCallCount: 3,
+      activeTimeSeconds: 60, linesAdded: 0, linesRemoved: 0, apiErrorCount: 0 });
+    let liveNow = live({ analytics: analytics(1.5) });
+    let resolveMerge;
+    setup({}, () => new Promise((resolve) => { resolveMerge = resolve; }));
+    T.rpc = (method) => {
+      if (method === 'list-sessions-live') return Promise.resolve({ sessions: liveNow });
+      if (method === 'list-sessions') return Promise.resolve({ sessions: [session()] });
+      if (method === 'quick-action') return new Promise((resolve) => { resolveMerge = resolve; });
+      return Promise.resolve({});
+    };
+    await T.refreshLive();
+    const root = realGet('detail-header');
+    const nodes = () => [...root.querySelectorAll('*')];
+    const before = nodes();
+    const strip1 = root.querySelector('.analytics-strip');
+    const btn1 = mergeBtn();
+    check('setup: the header shows Merge PR and the analytics strip', !!btn1 && !!strip1);
+    let mutations = 0;
+    const observer = new window.MutationObserver((records) => { mutations += records.length; });
+    observer.observe(root, { childList: true, subtree: true, attributes: true, characterData: true });
+    await T.refreshLive();
+    await T.refreshLive();
+    await flush();
+    check('two unchanged ticks make no DOM change at all', mutations === 0);
+    const after = nodes();
+    check('an unchanged tick keeps every header node',
+      after.length === before.length && after.every((n, i) => n === before[i]));
+
+    // Only the analytics moved, as they do while the agent works.
+    const side = realGet('sidebar');
+    const sideBefore = [...side.querySelectorAll('*')];
+    liveNow = live({ analytics: analytics(2.25) });
+    mutations = 0;
+    await T.refreshLive();
+    await flush();
+    const strip2 = root.querySelector('.analytics-strip');
+    check('an analytics-only tick swaps the analytics strip', !!strip2 && strip2 !== strip1
+      && (strip2.textContent || '').includes('2.25'));
+    check('an analytics-only tick keeps the rest of the header', mergeBtn() === btn1
+      && root.firstChild === before[0]);
+    const sideAfter = [...side.querySelectorAll('*')];
+    check('an analytics-only tick leaves the sidebar alone (it draws no analytics)',
+      sideBefore.length > 0 && sideAfter.length === sideBefore.length
+        && sideAfter.every((n, i) => n === sideBefore[i]));
+
+    // The Merge button's busy state (#1600) is the header's own: a click
+    // redraws it, and the next unchanged tick keeps that busy node.
+    btn1.click();
+    const busy = mergeBtn();
+    check('a click shows Merging…', !!busy && labelOf(busy) === 'Merging…' && busy !== btn1);
+    await T.refreshLive();
+    check('an unchanged tick keeps the Merging… node', mergeBtn() === busy && labelOf(busy) === 'Merging…');
+    resolveMerge({ action: 'mergePR', direct: true, dispatched: true, merged: true, result: 'merged',
+      pr_number: 7, method: 'squash', agent_notified: false, can_ask_agent: false });
+    await settle();
+    check('the settled merge still reads Merged', labelOf(mergeBtn()) === 'Merged');
+
+    // A change the header draws redraws it.
+    T.mergePRState.clear();
+    liveNow = live({ analytics: analytics(2.25),
+      pr: { has_pr: true, is_merged: false, ready_to_merge: false, head_sha: HEAD,
+            checks: 'failing', review: 'approved', merge: 'mergeable' } });
+    await T.refreshLive();
+    const fix = [...root.querySelectorAll('.action-btn')].find((b) => labelOf(b) === 'Fix Checks');
+    check('a tick with a new PR state redraws the header', !!fix && !mergeBtn());
+
+    // A new head with the same markup still redraws: the button carries it.
+    liveNow = live({ analytics: analytics(2.25) });
+    await T.refreshLive();
+    const headBtn = mergeBtn();
+    liveNow = live({ analytics: analytics(2.25),
+      pr: { has_pr: true, is_merged: false, ready_to_merge: true, head_sha: 'f00',
+            checks: 'passing', review: 'approved', merge: 'mergeable' } });
+    await T.refreshLive();
+    check('a new PR head redraws the Merge button', !!mergeBtn() && mergeBtn() !== headBtn);
+
+    // Something else emptied the header (a board switch): the next tick draws it.
+    root.innerHTML = '';
+    await T.refreshLive();
+    check('a header emptied behind its back is drawn again', !!mergeBtn());
+    observer.disconnect();
   }
 
   console.log(failed ? `\n${failed} FAILED` : '\nall passed');

@@ -58,7 +58,7 @@ async function refreshBoard(key) {
   // reviews (re)load so a selected review session picks the author up.
   if (key === 'reviews' && selectedId) {
     const sel = sessions.find((x) => x.id === selectedId);
-    if (sel) renderHeader(sel);
+    if (sel) renderHeaderIfChanged(sel);
   }
 }
 

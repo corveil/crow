@@ -381,7 +381,7 @@ async function refreshLive() {
   renderSidebar();
   if (selectedId) {
     const s = sessions.find((x) => x.id === selectedId);
-    if (s) renderHeader(s);
+    if (s) renderHeaderIfChanged(s);
   }
   if (selectedBoard === 'grid') updateGridCellHeaders();
 }
@@ -418,6 +418,25 @@ function sidebarBrandmark() {
 // Signature of everything the sidebar renders — used to skip rebuilds when the
 // poll returns identical data (avoids the repaint/layout jump).
 let lastSidebarSig = null;
+
+// `liveById` as the sidebar sees it: without `analytics` (#1772). The rows
+// never draw it (that's the detail header's strip), and its cost, tokens and
+// durations move on nearly every 4s tick while an agent works, so leaving it
+// in rebuilt the whole sidebar, and restarted every pulsing dot, on the beat.
+function sidebarLiveView() {
+  const view = {};
+  for (const id of Object.keys(liveById)) {
+    const live = liveById[id];
+    if (live && typeof live === 'object' && 'analytics' in live) {
+      const rest = Object.assign({}, live);
+      delete rest.analytics;
+      view[id] = rest;
+    } else {
+      view[id] = live;
+    }
+  }
+  return view;
+}
 function sidebarSignature() {
   // `recording` (debug mode, CROW-1423) is folded in by recordingSignatureView,
   // which drops its relative-time text unless the row is expanded.
@@ -425,7 +444,7 @@ function sidebarSignature() {
     ? sessions.map((s) => (s.recording ? Object.assign({}, s, { recording: undefined }) : s))
     : sessions;
   return JSON.stringify([
-    sessionsLoaded, sidebarCacheHit, rows, recordingSignatureView(sessions), liveById, selectedId, selectedBoard,
+    sessionsLoaded, sidebarCacheHit, rows, recordingSignatureView(sessions), sidebarLiveView(), selectedId, selectedBoard,
     selectionMode, [...selectedSessionIDs],
     uiConfig.hideSessionDetails,
     uiConfig.debugMode,

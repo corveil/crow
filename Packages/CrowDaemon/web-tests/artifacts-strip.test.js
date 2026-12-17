@@ -325,6 +325,88 @@ function esc() {
     T.artifactEntries({ files: [], pages: [] }).length === 0);
   linksPayload = [];
 
+  // --- #1772: an unchanged poll touches nothing -----------------------------
+  // Every 5s poll used to empty the strip and make new <img>s, which WebKit
+  // fetches and decodes again (the iPad flicker). Same entries → same nodes;
+  // changed entries → the unchanged tiles are kept, only new ones are built.
+  const count2 = () => ($('.artifacts-count') || {}).textContent;
+  const shot = (n) => ({ name: `s${n}.png`, kind: 'image', url: `/artifacts/${SID}/s${n}.png` });
+  let pollFiles = [shot(1), shot(2)];
+  let pollPages = [{ url: 'https://claude.ai/artifact/P', title: 'Decision', waiting: 1 }];
+  T.rpc = async (method) => {
+    if (method === 'list-artifacts') return { files: pollFiles, pages: pollPages };
+    if (method === 'tui-record-list') return { recordings: [] };
+    throw new Error('unexpected ' + method);
+  };
+  await T.refreshArtifacts(SID);
+  const imgs1 = $$('.artifacts-strip img');
+  const header1 = $('.artifacts-header');
+  const strip1 = $('.artifacts-strip');
+  const page1 = $('.artifact-page');
+  let mutations = 0;
+  const observer = new window.MutationObserver((records) => { mutations += records.length; });
+  observer.observe(root, { childList: true, subtree: true, attributes: true, characterData: true });
+  await T.refreshArtifacts(SID);
+  await T.refreshArtifacts(SID);
+  await new Promise((r) => setImmediate(r));
+  check('two polls with the same entries keep the same <img> nodes',
+    imgs1.length === 2 && $$('.artifacts-strip img').every((n, i) => n === imgs1[i]));
+  check('an unchanged poll keeps the header and the strip', $('.artifacts-header') === header1
+    && $('.artifacts-strip') === strip1 && $('.artifact-page') === page1);
+  check('an unchanged poll makes no DOM change at all', mutations === 0);
+  observer.disconnect();
+
+  // A new image lands and the page's count moves: only those tiles are new.
+  pollFiles = [shot(3), shot(1), shot(2)];
+  pollPages = [{ url: 'https://claude.ai/artifact/P', title: 'Decision', waiting: 2 }];
+  await T.refreshArtifacts(SID);
+  const imgs2 = $$('.artifacts-strip img');
+  check('a changed list keeps the tiles of unchanged images',
+    imgs2.length === 3 && imgs2[1] === imgs1[0] && imgs2[2] === imgs1[1]);
+  check('the new image gets a new tile, in payload order',
+    imgs2[0].getAttribute('src') === `/artifacts/${SID}/s3.png` && !imgs1.includes(imgs2[0]));
+  check('a changed page entry is redrawn',
+    $('.artifact-page') !== page1 && ($('.artifact-page-waiting') || {}).textContent === '2');
+  check('the count follows the entries', count2() === '4' && $('.artifacts-header') === header1);
+
+  // A removed image's tile goes; the rest stay.
+  pollFiles = [shot(1)];
+  await T.refreshArtifacts(SID);
+  const imgs3 = $$('.artifacts-strip img');
+  check('a removed image drops its tile and keeps the others',
+    imgs3.length === 1 && imgs3[0] === imgs1[0] && count2() === '2');
+
+  // Something else empties the strip (a board switch, an expired login): the
+  // next poll draws it again rather than trusting the signature.
+  root.innerHTML = '';
+  await T.refreshArtifacts(SID);
+  check('a strip emptied behind its back is drawn again on the next poll',
+    $$('.artifacts-strip img').length === 1 && count2() === '2');
+  pollFiles = []; pollPages = [];
+  await T.refreshArtifacts(SID);
+  check('no entries still hides the strip', !root.classList.contains('has-artifacts') && !root.firstChild);
+
+  // The Recordings strip rides the same 5s poll and gets the same guard.
+  const recs = { recordings: [{ recording_id: 'recAAAAAAAAAA', status: 'done' }] };
+  T.rpc = async (method) => {
+    if (method === 'list-artifacts') return { files: [] };
+    if (method === 'tui-record-list') return recs;
+    throw new Error('unexpected ' + method);
+  };
+  await T.refreshArtifacts(SID);
+  await new Promise((r) => setImmediate(r));
+  const recRootNow = realGet('detail-recordings');
+  const chip1 = recRootNow.querySelector('.recording-chip');
+  await T.refreshArtifacts(SID);
+  await new Promise((r) => setImmediate(r));
+  check('an unchanged recordings poll keeps the same chip node',
+    !!chip1 && recRootNow.querySelector('.recording-chip') === chip1);
+  recs.recordings = recs.recordings.concat([{ recording_id: 'recBBBBBBBBBB', status: 'done' }]);
+  await T.refreshArtifacts(SID);
+  await new Promise((r) => setImmediate(r));
+  check('a changed recordings list is redrawn', recRootNow.querySelectorAll('.recording-chip').length === 2);
+  recRootNow.innerHTML = ''; recRootNow.classList.remove('has-recordings');
+
   // --- #1594: switching sessions swaps the strips before any RPC returns ----
   // The RPCs are held open so the checks see what selectSession paints
   // synchronously, then each answer is released by hand.
