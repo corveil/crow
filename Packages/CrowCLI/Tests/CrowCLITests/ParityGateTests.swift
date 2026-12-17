@@ -154,6 +154,7 @@ struct ParityGateTests {
                     autoReviewRepos: ["owner/repo"],
                     excludeReviewRepos: ["owner/repo"],
                     mergeWithoutReviewRepos: ["owner/repo"],
+                    selfReviewRepos: ["owner/repo"],
                     customInstructions: "probe",
                     reviewInstructions: "probe",
                     reviewBlockingSeverities: [.red],

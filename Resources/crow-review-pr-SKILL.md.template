@@ -19,7 +19,7 @@ All `gh` and `git` commands require `dangerouslyDisableSandbox: true` because th
 `$ARGUMENTS` is the raw argument string. **Parse it — never paste it whole into a command.** A Crow review session passes just the PR reference, but a manual `/crow-review-pr` invocation may append flags (`/crow-review-pr 2437 --no-post`), and pasting the whole string makes step 1 `gh pr checkout 2437 --no-post` fail on an unknown flag.
 
 - **PR reference** (required) — the first URL or number token in `$ARGUMENTS` (e.g. `2437` or `https://github.com/org/repo/pull/2437`). Every command below writes it as `$PR`; set `PR` to it in Step 0 and pass `"$PR"` to `gh`/`git`, never the raw `$ARGUMENTS`.
-- **`--no-post`** / **`--dry-run`** (optional) — render the review to stdout and **skip Step 5** (do not post). Use it when you are the PR author (GitHub rejects a self-review), when iterating on this skill, or when you want to read the findings before deciding to post. Sets `POST=false`; otherwise `POST=true`.
+- **`--no-post`** / **`--dry-run`** (optional) — render the review to stdout and **skip Step 5** (do not post). Use it when you are the PR author in a repo no workspace opts into self-review (GitHub rejects a verdict on your own PR; see **Self-review check** in Step 1), when iterating on this skill, or when you want to read the findings before deciding to post. Sets `POST=false`; otherwise `POST=true`.
 
 ## Activation
 
@@ -58,6 +58,30 @@ On success it prints `"ok" : true` and lists what it removed. It checks every pa
 **If the command fails or exits non-zero, for any reason, stop the review.** Do not continue to Step 2, do not post anything, and tell the operator: `Review stopped: the CROW-1492 re-strip failed: <the error it printed>`. A failed strip means PR-supplied harness config may still be live in this session.
 
 If any of those paths appear in the PR's changed-files list, inspect them with `git show HEAD:<path>` or `gh pr diff` — they are gone from disk by design, not missing from the review.
+
+#### Self-review check (CROW-1766)
+
+GitHub refuses `--approve` and `--request-changes` from a PR's own author. For a repo a workspace opts in (`crow workspace edit --self-review-repo`), a review of a PR the `gh` viewer wrote posts its body as a comment review instead, and records the verdict as the `crow/review` commit status on the commit the review read. Find out now, before you read any code. Skip this check when `POST=false`: a dry run posts nothing, so it must not set a status either.
+
+Each of these is its own Bash call. Print the PR's URL, then the commit you are about to read:
+
+```bash
+gh pr view "$PR" --json url --jq .url
+```
+
+```bash
+git rev-parse HEAD
+```
+
+Set `HEAD_SHA` to the SHA `git` printed, then ask Crow, with the URL and that SHA:
+
+```bash
+crow review self-start --pr "<PR URL>" --head-sha "<HEAD_SHA>"
+```
+
+- It prints `"self_review" : true`: set `SELF_REVIEW=true`. Crow has set `crow/review` to `pending` on `HEAD_SHA`. Step 5 posts through the self-review path, with this same `HEAD_SHA`, even if the author pushes during the review: the verdict belongs to the commit you read.
+- It prints `"self_review" : false`: set `SELF_REVIEW=false` and review as usual. Its `reason` says why (someone else wrote the PR, or no workspace opts the repo in). If you are the PR's author and the repo isn't opted in, a verdict can't post: render the review to stdout as `--no-post` does, and pass on the reason, which names the opt-in command.
+- It exits non-zero: stop the review and tell the operator `Review stopped: crow review self-start failed: <the error it printed>`.
 
 ### Step 2: Gather PR Information
 
@@ -192,6 +216,8 @@ A cross-tenant finding (see the floor under Grading discipline) is refute-checke
 > **Dry run (`--no-post` / `--dry-run`):** if `POST=false`, render the full review body below to **stdout** and **stop** — do not run `crow review post`, and do not add `ci:full`. The Step 5a guardrails still apply to the drafted body. Everything past this note assumes `POST=true`.
 
 Every Crow review must end with a verdict — **exactly one** of the two actions below. Comment-only reviews (`--comment` / `event: COMMENT`) are **not permitted**: they are ambiguous, don't move the PR forward, and effectively no-op the review.
+
+The one exception is a self-review (`SELF_REVIEW=true` from Step 1's **Self-review check**). GitHub refuses a verdict from the PR's author, so `crow review post --self-review` posts the body as a comment review and records the verdict as the `crow/review` commit status. The verdict is still required: the body carries exactly one `**Recommendation:**` line, you still pass `--approve` or `--request-changes`, and the same verdict rule applies. Never run `--comment` yourself.
 
 {{CROW_REVIEW_VERDICT_RULE}}
 
@@ -331,6 +357,18 @@ Each step below is **one** Bash call with no `cd`, pipe or `&&`, so the review's
 
    On success it prints `"posted" : true` and removes the directory. Otherwise it prints `REFUSED to post:` and why, exits non-zero, posts nothing, and keeps the file.
 
+   **Self-review (`SELF_REVIEW=true`):** add `--self-review --head-sha "<HEAD_SHA>"`, with the SHA from Step 1, to the same command:
+
+   ```bash
+   crow review post --pr "<PR URL>" --body-file "<body_file>" --approve --self-review --head-sha "<HEAD_SHA>"
+   ```
+
+   ```bash
+   crow review post --pr "<PR URL>" --body-file "<body_file>" --request-changes --self-review --head-sha "<HEAD_SHA>"
+   ```
+
+   It makes the same three checks, refuses a PR the `gh` viewer didn't write or a repo no workspace opts in, then runs `gh pr review <PR URL> --comment --body-file <body_file>` and sets `crow/review` on `HEAD_SHA`: `success` for `--approve`, `failure` for `--request-changes`, with the finding counts as its description. If it says the comment posted but the status failed, do not post again: report the error so a human can set the status.
+
    The body goes by file, never inline with `--body "…"`: a review quotes code, and the shell would expand any `$(…)`, backtick or `$VAR` in it.
 
    If it refuses, **do not post** by any other route. Fix the body if the mistake is yours (a typo in the verdict or `**PR:**` line, a second copy of either) and run step 4 again. If the body file holds text you didn't write for this PR, stop and report it, with the path, so a human can look. A refused body is left in place for that.
@@ -361,7 +399,7 @@ If the command fails, or its output is not one line that starts with `[🐦‍�
 
 ### Step 5c: Add `ci:full` after an approve (CROW-1306)
 
-`ci:full` starts the label-gated suite on a repo whose required check is named `CI Gate` (ADR 0082). The approver's review session applies it. Run this step only after `crow review post … --approve` in Step 5a (**Write and post**, step 4) prints `"posted" : true`.
+`ci:full` starts the label-gated suite on a repo whose required check is named `CI Gate` (ADR 0082). The approver's review session applies it. Run this step only after `crow review post … --approve` in Step 5a (**Write and post**, step 4) prints `"posted" : true`. A self-review's `--approve --self-review` counts: it set `crow/review` to `success`.
 
 - `--request-changes` does not add `ci:full`. Stop after that review posts.
 - `--no-post` / `--dry-run` (`POST=false`) does not add `ci:full`. Step 5 never posts, so this step does not run.
@@ -419,5 +457,5 @@ If creating or adding the label fails for any other reason, report the failure. 
 - Don't include sensitive information in the review
 - If tests fail, note which ones and why
 {{CROW_REVIEW_VERDICT_NOTES}}
-- **Never** use `--comment` — a Crow review must always be a verdict. If you would have commented, request changes instead.
+- **Never** use `--comment` — a Crow review must always be a verdict. If you would have commented, request changes instead. A self-review's comment review is posted by `crow review post --self-review`, with a verdict, never by you.
 - All `gh` and `git` commands require `dangerouslyDisableSandbox: true`

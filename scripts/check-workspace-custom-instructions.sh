@@ -211,6 +211,22 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
     fi
 done
 
+# CROW-1766: a review of the viewer's own PR, in a repo a workspace opts in,
+# marks `crow/review` pending before reading code and posts through
+# `crow review post --self-review --head-sha`, which posts a comment review and
+# the verdict as a commit status (`ReviewBodyPostTests` in CrowCore). It is the
+# comment-only rule's one exception, and its approve still adds `ci:full`.
+# shellcheck disable=SC2016  # the needles are literal, not expansion
+for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.template; do
+    require "$f" \
+        "#### Self-review check (CROW-1766)" \
+        'crow review self-start --pr "<PR URL>" --head-sha "<HEAD_SHA>"' \
+        'crow review post --pr "<PR URL>" --body-file "<body_file>" --approve --self-review --head-sha "<HEAD_SHA>"' \
+        'crow review post --pr "<PR URL>" --body-file "<body_file>" --request-changes --self-review --head-sha "<HEAD_SHA>"' \
+        "The one exception is a self-review" \
+        "A self-review's \`--approve --self-review\` counts"
+done
+
 # CROW-1511: Step 3 spends the review on finding defects (three likeliest
 # production failures, checked), states findings rather than fixes, and
 # re-reviews the whole diff fresh. A finding disputed for two rounds goes to a

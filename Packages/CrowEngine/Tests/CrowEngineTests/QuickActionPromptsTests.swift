@@ -79,6 +79,10 @@ struct ReReviewPromptTests {
         #expect(prompt.contains("crow review body-dir --pr https://github.com/corveil/crow/pull/753"))
         #expect(prompt.contains("bare `gh pr review`"))
         #expect(prompt.contains("never `--comment`"))
+        // CROW-1766: a re-review of your own PR in a self-review repo marks the
+        // new head pending and posts through the self-review path.
+        #expect(prompt.contains("crow review self-start --pr https://github.com/corveil/crow/pull/753 --head-sha <that SHA>"))
+        #expect(prompt.contains("add `--self-review --head-sha <that SHA>`"))
         // Single-line contract.
         #expect(prompt.hasSuffix("\n"))
         #expect(!prompt.dropLast().contains("\n"))

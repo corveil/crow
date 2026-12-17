@@ -561,6 +561,28 @@ import Testing
     #expect(String(data: data, encoding: .utf8)?.contains("\"mergeWithoutReviewRepos\"") == true)
 }
 
+@Test func workspaceSelfReviewReposRoundTrip() throws {
+    let config = AppConfig(workspaces: [WorkspaceInfo(name: "rm", selfReviewRepos: ["dgershman/pndr", "solo/*"])])
+    let data = try JSONEncoder().encode(config)
+    let decoded = try JSONDecoder().decode(AppConfig.self, from: data)
+    #expect(decoded.workspaces[0].selfReviewRepos == ["dgershman/pndr", "solo/*"])
+    // The key is written, so a save can't drop it (CROW-809's failure mode).
+    #expect(String(data: data, encoding: .utf8)?.contains("\"selfReviewRepos\"") == true)
+    #expect(decoded.selfReviews(repoSlug: "solo/tool"))
+}
+
+@Test func workspaceSelfReviewReposDefaultsEmptyWhenKeyMissing() throws {
+    // CROW-1766: every config written before the opt-in lacks the key. It must
+    // decode cleanly to an empty list: no repo self-reviews.
+    let json = """
+    {"workspaces": [{"id": "00000000-0000-0000-0000-000000000001", "name": "rm", "provider": "github", "cli": "gh",
+      "alwaysInclude": ["dgershman/pndr"], "autoReviewRepos": ["dgershman/pndr"], "excludeReviewRepos": []}]}
+    """.data(using: .utf8)!
+    let config = try JSONDecoder().decode(AppConfig.self, from: json)
+    #expect(config.workspaces[0].selfReviewRepos.isEmpty)
+    #expect(!config.selfReviews(repoSlug: "dgershman/pndr"))
+}
+
 @Test func workspaceMergeWithoutReviewReposDefaultsEmptyWhenKeyMissing() throws {
     // CROW-1763: every config written before the opt-in lacks the key. It must
     // decode cleanly to an empty list, so the direct-merge fallback keeps

@@ -25,6 +25,23 @@ import Glibc
 ///   has exactly one verdict line matching the flag, and exactly one `**PR:**`
 ///   line naming this PR.
 ///
+/// A review of the `gh` viewer's own PR can't post either verdict: GitHub
+/// refuses `--approve` and `--request-changes` from a PR's author. For a repo
+/// a workspace opts in through ``WorkspaceInfo/selfReviewRepos`` (CROW-1766),
+/// two more entry points cover that case:
+///
+/// - `crow review self-start --pr <url> --head-sha <sha>`
+///   (``startSelfReview(target:headSHA:selfReviewRepos:gh:)``) sets the
+///   ``selfReviewContext`` commit status to `pending` on the SHA the review
+///   is about to read, or reports that this review isn't a self-review.
+/// - `crow review post … --self-review --head-sha <sha>`
+///   (``postSelfReview(bodyFile:target:flag:headSHA:selfReviewRepos:gh:)``)
+///   runs the same body checks, posts the body with `gh pr review --comment`,
+///   then sets the status on that SHA: `success` for Approve, `failure` for
+///   Request Changes.
+///
+/// Both refuse a PR the viewer didn't write and a repo no workspace opts in.
+///
 /// They are `crow` verbs, not shell blocks in the skill, so every step is one
 /// invocation that the review clone's bundled `Bash(crow *)` allow rule
 /// approves. A review runs unattended, where a compound command the allow
@@ -45,6 +62,8 @@ public enum ReviewBodyPost {
     /// The PR a review is for, parsed from its URL.
     public struct Target: Equatable, Sendable {
         public let url: String
+        /// The forge host, `github.com` or a GitHub Enterprise host.
+        public let host: String
         public let owner: String
         public let repo: String
         public let number: Int
@@ -70,10 +89,14 @@ public enum ReviewBodyPost {
                   owner != ".", owner != "..", repo != ".", repo != ".."
             else { return nil }
             self.url = trimmed
+            self.host = String(parts[0])
             self.owner = owner
             self.repo = repo
             self.number = number
         }
+
+        /// `owner/repo`, the form workspace repo lists match against.
+        public var repoSlug: String { "\(owner)/\(repo)" }
 
         /// True when `ref` names this PR. Case-insensitive: GitHub owner and
         /// repo names are.
@@ -257,30 +280,307 @@ public enum ReviewBodyPost {
     @discardableResult
     public static func post(bodyFile: String, target: Target, flag: Flag, gh: String) throws -> Posted {
         try check(bodyFile: bodyFile, target: target, flag: flag)
+        let output = try runPRReview(gh: gh, target: target, event: flag.rawValue, bodyFile: bodyFile)
+        return Posted(ghOutput: output, directoryRemoved: removeBodyDirectory(of: bodyFile))
+    }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: gh)
-        process.arguments = ["pr", "review", target.url, flag.rawValue, "--body-file", bodyFile]
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = out
+    /// `gh pr review <url> <event> --body-file <bodyFile>`. Returns its trimmed
+    /// output; throws a ``Refusal`` that says the body is kept when it fails.
+    private static func runPRReview(gh: String, target: Target, event: String, bodyFile: String) throws -> String {
+        let result: (status: Int32, output: String)
         do {
-            try process.run()
+            result = try run(gh, ["pr", "review", target.url, event, "--body-file", bodyFile])
         } catch {
             throw Refusal("could not run \(gh): \(error.localizedDescription); the body is kept at \(bodyFile)")
         }
-        let output = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard process.terminationStatus == 0 else {
-            throw Refusal("gh pr review failed (exit \(process.terminationStatus)): \(trimmed); the body is kept at \(bodyFile)")
+        guard result.status == 0 else {
+            throw Refusal("gh pr review failed (exit \(result.status)): \(result.output); the body is kept at \(bodyFile)")
         }
+        return result.output
+    }
 
+    /// Removes the body, the marker and the directory. False when the
+    /// directory held something else and was left in place.
+    private static func removeBodyDirectory(of bodyFile: String) -> Bool {
         let dir = (bodyFile as NSString).deletingLastPathComponent
         unlink(bodyFile)
         unlink((dir as NSString).appendingPathComponent(markerName))
-        let removed = rmdir(dir) == 0
-        return Posted(ghOutput: trimmed, directoryRemoved: removed)
+        return rmdir(dir) == 0
+    }
+
+    /// Runs `executable` with `arguments` (no shell) and returns its exit
+    /// status and its trimmed stdout and stderr together.
+    private static func run(_ executable: String, _ arguments: [String]) throws -> (status: Int32, output: String) {
+        let result = try runSplit(executable, arguments)
+        let both = [result.stdout, result.stderr].filter { !$0.isEmpty }.joined(separator: "\n")
+        return (result.status, both)
+    }
+
+    /// Runs `executable` with `arguments` (no shell), keeping stdout apart
+    /// from stderr: `gh` prints notices such as its update check to stderr,
+    /// and a value read from stdout must not pick them up. Both trimmed.
+    private static func runSplit(
+        _ executable: String, _ arguments: [String]
+    ) throws -> (status: Int32, stdout: String, stderr: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let out = Pipe(), err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        try process.run()
+        // Drain stderr alongside stdout, so neither pipe can fill and stall gh.
+        // A Thread, not a GCD queue: a caller already running on every GCD
+        // worker (a `concurrentPerform`) would leave the drain no thread.
+        let errBox = DataBox()
+        let drained = DispatchSemaphore(value: 0)
+        let reader = err.fileHandleForReading
+        Thread {
+            errBox.data = reader.readDataToEndOfFile()
+            drained.signal()
+        }.start()
+        let outData = out.fileHandleForReading.readDataToEndOfFile()
+        drained.wait()
+        let errData = errBox.data
+        process.waitUntilExit()
+        let trim: (Data) -> String = {
+            String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return (process.terminationStatus, trim(outData), trim(errData))
+    }
+
+    // MARK: - Self-review (CROW-1766)
+
+    /// The commit status context a self-review records its verdict under.
+    public static let selfReviewContext = "crow/review"
+
+    /// The `crow/review` states a self-review sets.
+    public enum StatusState: String, Sendable {
+        case pending, success, failure
+    }
+
+    /// The final status for a verdict: Approve passes, Request Changes fails.
+    public static func statusState(for flag: Flag) -> StatusState {
+        flag == .approve ? .success : .failure
+    }
+
+    /// Whether any of `patterns` (every workspace's `selfReviewRepos`) opts
+    /// `repoSlug` in. An empty slug never matches.
+    public static func selfReviewOptedIn(repoSlug: String, patterns: [String]) -> Bool {
+        guard !repoSlug.isEmpty else { return false }
+        return repoMatchesPatterns(repoSlug, patterns: patterns)
+    }
+
+    /// `raw` as a lowercase full commit SHA (40 hex digits, or 64 for a
+    /// SHA-256 repo), or nil. A short SHA is refused: the status must land on
+    /// exactly the commit the review read.
+    public static func normalizedHeadSHA(_ raw: String) -> String? {
+        let sha = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard sha.count == 40 || sha.count == 64,
+              sha.unicodeScalars.allSatisfy({ CharacterSet(charactersIn: "0123456789abcdef").contains($0) })
+        else { return nil }
+        return sha
+    }
+
+    /// The status's one-line description: the verdict and, when the
+    /// `**Recommendation:**` line carries them, the finding counts —
+    /// `Approve: 0 Red, 1 Yellow, 2 Green findings`.
+    public static func statusDescription(body: String, flag: Flag) -> String {
+        let line = body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .first { $0.hasPrefix("**Recommendation:**") }.map(String.init) ?? ""
+        guard let regex = try? NSRegularExpression(
+                pattern: #"\[\s*(\d+)\s+Red,\s*(\d+)\s+Yellow,\s*(\d+)\s+Green\s*\]"#),
+              let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+              match.numberOfRanges == 4
+        else { return flag.verdictWord }
+        let counts = (1...3).compactMap { Range(match.range(at: $0), in: line).map { String(line[$0]) } }
+        guard counts.count == 3 else { return flag.verdictWord }
+        return "\(flag.verdictWord): \(counts[0]) Red, \(counts[1]) Yellow, \(counts[2]) Green findings"
+    }
+
+    /// The description `crow review self-start` sets with `pending`.
+    public static let pendingDescription = "Crow review in progress"
+
+    /// Why ``requireSelfReview(target:selfReviewRepos:gh:)`` turned a PR away.
+    public enum NotSelfReview: Equatable, Sendable {
+        /// No workspace's `selfReviewRepos` matches the PR's repo.
+        case notOptedIn(repo: String)
+        /// The `gh` viewer didn't write the PR.
+        case notAuthor(author: String, viewer: String)
+
+        public var reason: String {
+            switch self {
+            case .notOptedIn(let repo):
+                return "no workspace opts \(repo) into self-review (crow workspace edit --workspace <name> --self-review-repo \(repo))"
+            case .notAuthor(let author, let viewer):
+                return "the PR was written by \(author), not by the gh viewer \(viewer); a self-review is only for your own PRs"
+            }
+        }
+    }
+
+    /// The `gh` viewer's login and the PR's author, once both gates pass.
+    public struct SelfReviewIdentity: Equatable, Sendable {
+        public let viewer: String
+        public let author: String
+    }
+
+    /// Checks both self-review gates: a workspace opts the repo in (no `gh`
+    /// call when none does), then the `gh` viewer wrote the PR. Returns
+    /// `.failure` when a gate turns the PR away. Throws a ``Refusal`` only
+    /// when `gh` can't answer.
+    public static func requireSelfReview(
+        target: Target, selfReviewRepos: [String], gh: String
+    ) throws -> Result<SelfReviewIdentity, NotSelfReviewError> {
+        guard selfReviewOptedIn(repoSlug: target.repoSlug, patterns: selfReviewRepos) else {
+            return .failure(NotSelfReviewError(.notOptedIn(repo: target.repoSlug)))
+        }
+        let viewer = try ghLine(gh, ["api", "--hostname", target.host, "user", "--jq", ".login"],
+                                what: "the gh viewer's login")
+        let author = try ghLine(gh, ["pr", "view", target.url, "--json", "author", "--jq", ".author.login"],
+                                what: "the PR's author")
+        // GitHub logins are case-insensitive.
+        guard viewer.lowercased() == author.lowercased() else {
+            return .failure(NotSelfReviewError(.notAuthor(author: author, viewer: viewer)))
+        }
+        return .success(SelfReviewIdentity(viewer: viewer, author: author))
+    }
+
+    /// ``NotSelfReview`` as an `Error`, for `Result`.
+    public struct NotSelfReviewError: Error, Equatable, Sendable {
+        public let why: NotSelfReview
+        public init(_ why: NotSelfReview) { self.why = why }
+    }
+
+    /// One line of `gh` output, or a ``Refusal`` naming `what` was asked.
+    private static func ghLine(_ gh: String, _ arguments: [String], what: String) throws -> String {
+        let result: (status: Int32, stdout: String, stderr: String)
+        do {
+            result = try runSplit(gh, arguments)
+        } catch {
+            throw Refusal("could not run \(gh) to read \(what): \(error.localizedDescription)")
+        }
+        guard result.status == 0, !result.stdout.isEmpty, !result.stdout.contains(where: \.isNewline) else {
+            let said = [result.stdout, result.stderr].filter { !$0.isEmpty }.joined(separator: "\n")
+            throw Refusal("could not read \(what) (gh exit \(result.status)): \(said)")
+        }
+        return result.stdout
+    }
+
+    /// Sets `crow/review` on `sha` in the PR's base repo. Throws a ``Refusal``
+    /// with `gh`'s output when it fails.
+    public static func setStatus(
+        target: Target, sha: String, state: StatusState, description: String, gh: String
+    ) throws {
+        let result: (status: Int32, output: String)
+        do {
+            result = try run(gh, [
+                "api", "--hostname", target.host, "--method", "POST",
+                "repos/\(target.owner)/\(target.repo)/statuses/\(sha)",
+                "-f", "state=\(state.rawValue)",
+                "-f", "context=\(selfReviewContext)",
+                "-f", "description=\(description)",
+                "-f", "target_url=\(target.url)",
+            ])
+        } catch {
+            throw Refusal("could not run \(gh) to set \(selfReviewContext): \(error.localizedDescription)")
+        }
+        guard result.status == 0 else {
+            throw Refusal("setting \(selfReviewContext) to \(state.rawValue) on \(sha) failed (gh exit \(result.status)): \(result.output)")
+        }
+    }
+
+    /// What ``startSelfReview(target:headSHA:selfReviewRepos:gh:)`` found.
+    public enum SelfReviewStart: Equatable, Sendable {
+        /// `crow/review` is now `pending` on the SHA.
+        case started(SelfReviewIdentity, headSHA: String)
+        /// Not a self-review; nothing was set. Post with a verdict as usual.
+        case notSelfReview(NotSelfReview)
+    }
+
+    /// For `crow review self-start`: when both gates pass, sets `crow/review`
+    /// to `pending` on `headSHA`, the commit the review is about to read.
+    @discardableResult
+    public static func startSelfReview(
+        target: Target, headSHA: String, selfReviewRepos: [String], gh: String
+    ) throws -> SelfReviewStart {
+        guard let sha = normalizedHeadSHA(headSHA) else {
+            throw Refusal("--head-sha must be a full 40-character commit SHA, not '\(headSHA)'")
+        }
+        switch try requireSelfReview(target: target, selfReviewRepos: selfReviewRepos, gh: gh) {
+        case .failure(let not):
+            return .notSelfReview(not.why)
+        case .success(let identity):
+            try setStatus(target: target, sha: sha, state: .pending, description: pendingDescription, gh: gh)
+            return .started(identity, headSHA: sha)
+        }
+    }
+
+    /// The local half of a self-review post, for `--check-only`: the body
+    /// checks, the SHA, and the opt-in. No `gh` call.
+    public static func checkSelfReview(
+        bodyFile: String, target: Target, flag: Flag, headSHA: String, selfReviewRepos: [String]
+    ) throws {
+        try check(bodyFile: bodyFile, target: target, flag: flag)
+        guard normalizedHeadSHA(headSHA) != nil else {
+            throw Refusal("--head-sha must be a full 40-character commit SHA, not '\(headSHA)'")
+        }
+        guard selfReviewOptedIn(repoSlug: target.repoSlug, patterns: selfReviewRepos) else {
+            throw Refusal(NotSelfReview.notOptedIn(repo: target.repoSlug).reason)
+        }
+    }
+
+    /// What ``postSelfReview(bodyFile:target:flag:headSHA:selfReviewRepos:gh:)`` reports.
+    public struct SelfReviewPosted: Equatable, Sendable {
+        public let ghOutput: String
+        public let headSHA: String
+        public let state: StatusState
+        public let description: String
+        public let directoryRemoved: Bool
+    }
+
+    /// Posts a review of the viewer's own PR (CROW-1766):
+    ///
+    /// 1. every check ``check(bodyFile:target:flag:)`` makes, so the
+    ///    `**Recommendation:**` line must still match `flag`;
+    /// 2. `headSHA` is a full SHA, a workspace opts the repo in, and the `gh`
+    ///    viewer wrote the PR;
+    /// 3. `gh pr review <url> --comment --body-file <bodyFile>`, then the body
+    ///    directory is removed;
+    /// 4. `crow/review` on `headSHA` — the SHA the review read, never the PR's
+    ///    current head, so a commit pushed mid-review gets no status from it.
+    ///
+    /// A refusal before step 3 posts nothing and keeps the body. If step 4
+    /// fails, the comment is already posted: the ``Refusal`` says so, and that
+    /// posting the review again would only duplicate it.
+    @discardableResult
+    public static func postSelfReview(
+        bodyFile: String, target: Target, flag: Flag, headSHA: String, selfReviewRepos: [String], gh: String
+    ) throws -> SelfReviewPosted {
+        try checkSelfReview(
+            bodyFile: bodyFile, target: target, flag: flag, headSHA: headSHA, selfReviewRepos: selfReviewRepos)
+        guard let sha = normalizedHeadSHA(headSHA) else { throw Refusal("--head-sha is not a commit SHA") }
+        if case .failure(let not) = try requireSelfReview(target: target, selfReviewRepos: selfReviewRepos, gh: gh) {
+            throw Refusal("\(not.why.reason); post with --approve or --request-changes instead, without --self-review")
+        }
+        let body = (try? String(contentsOfFile: bodyFile, encoding: .utf8)) ?? ""
+        let description = statusDescription(body: body, flag: flag)
+        let state = statusState(for: flag)
+
+        let output = try runPRReview(gh: gh, target: target, event: "--comment", bodyFile: bodyFile)
+        let removed = removeBodyDirectory(of: bodyFile)
+        do {
+            try setStatus(target: target, sha: sha, state: state, description: description, gh: gh)
+        } catch let refusal as Refusal {
+            throw Refusal("the comment review is posted, but \(refusal.reason). Do not post the review again; report this so a human can set \(selfReviewContext) to \(state.rawValue) on \(sha)")
+        }
+        return SelfReviewPosted(
+            ghOutput: output, headSHA: sha, state: state, description: description, directoryRemoved: removed)
+    }
+
+    /// Holds what the stderr drain read, handed across one thread hop that
+    /// the semaphore orders.
+    private final class DataBox: @unchecked Sendable {
+        var data = Data()
     }
 
     /// The first executable `gh` on `PATH`, or nil.

@@ -256,6 +256,34 @@ struct WorkspaceRPCSupportTests {
         }
     }
 
+    /// CROW-1766: same replace-and-clear semantics as the other repo lists.
+    @Test func applyPatchReplacesAndClearsSelfReviewRepos() throws {
+        var target = WorkspaceInfo(name: "rm", selfReviewRepos: ["dgershman/old"])
+        #expect(try WorkspaceRPC.applyPatch(
+            ["self_review_repos": .array([.string(" dgershman/pndr "), .string("dgershman/pndr"), .string("solo/*")])],
+            to: &target))
+        #expect(target.selfReviewRepos == ["dgershman/pndr", "solo/*"])
+        #expect(target.mergeWithoutReviewRepos.isEmpty)
+
+        #expect(try WorkspaceRPC.applyPatch(["clear_self_review_repos": .bool(true)], to: &target))
+        #expect(target.selfReviewRepos.isEmpty)
+
+        #expect(throws: RPCError.self) {
+            _ = try WorkspaceRPC.applyPatch(["self_review_repos": .string("dgershman/pndr")], to: &target)
+        }
+        #expect(WorkspaceRPC.hasAnyField(["self_review_repos": .array([.string("a/b")])]))
+        #expect(WorkspaceRPC.hasAnyField(["clear_self_review_repos": .bool(true)]))
+    }
+
+    @Test func workspaceJSONEchoesSelfReviewRepos() throws {
+        let unset = try #require(WorkspaceRPC.workspaceJSON(workspace()).objectValue)
+        // An empty list until it's set, never a missing key or null.
+        #expect(unset["self_review_repos"] == .array([]))
+        let set = try #require(WorkspaceRPC.workspaceJSON(
+            WorkspaceInfo(name: "rm", selfReviewRepos: ["dgershman/pndr"])).objectValue)
+        #expect(set["self_review_repos"] == .array([.string("dgershman/pndr")]))
+    }
+
     @Test func mergeWithoutReviewKeysCountAsFields() {
         #expect(WorkspaceRPC.hasAnyField(["merge_without_review_repos": .array([.string("a/b")])]))
         #expect(WorkspaceRPC.hasAnyField(["clear_merge_without_review_repos": .bool(true)]))

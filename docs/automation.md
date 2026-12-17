@@ -263,6 +263,10 @@ When a Crow review session starts, the daemon can add a `crow:reviewing` label t
 
 Backed by `AppConfig.reviewInProgressLabelEnabled`. `crow automation set --review-in-progress-label true`.
 
+### Reviewing your own PRs
+
+GitHub refuses an approval or a change request from a PR's author (CROW-1766), so a Crow review of a PR your own `gh` account wrote can't post a verdict. List the repo in a workspace's `selfReviewRepos` (**Settings → Workspaces → Self-review repos**, or `crow workspace edit --workspace <name> --self-review-repo owner/repo`) and such a review posts its body as a comment review instead, and records the verdict as the `crow/review` commit status on the commit it read: `pending` while it runs, then `success` for Approve or `failure` for Request Changes. A commit pushed during the review gets no `crow/review` from it. See [`crow review post`](cli-reference.md#crow-review-post). Starting those reviews on their own, and holding the merge on `crow/review`, is #1767.
+
 ### Auto-merge
 
 PR #299 added a single toggle that lets Crow enable GitHub's native auto-merge on Crow-authored PRs carrying the `crow:merge` label. Off by default.

@@ -277,6 +277,9 @@ public enum ParityLedger {
         // `review body-dir` / `review post` (CROW-1543) are CLI-local, with no
         // RPC and no ledger row: a private directory under the agent user's
         // $TMPDIR and the agent's own `gh pr review`, behind `ReviewBodyPost`.
+        // So is `review self-start` (CROW-1766), and `review post --self-review`
+        // keeps the post local: both read the opt-in through `workspace-list`
+        // and set the `crow/review` status with the agent's own `gh api`.
 
         // Terminals
         .write("new-terminal", cli: "new-terminal"),
@@ -1102,6 +1105,7 @@ public enum ParityLedger {
         .field("workspaces[].autoReviewRepos", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].excludeReviewRepos", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].mergeWithoutReviewRepos", read: "workspace get", write: "workspace edit"),
+        .field("workspaces[].selfReviewRepos", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].customInstructions", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].reviewInstructions", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].reviewBlockingSeverities", read: "workspace get", write: "workspace edit"),

@@ -100,6 +100,12 @@ struct WorkspaceFieldArgs: ParsableArguments {
     @Flag(name: .customLong("clear-merge-without-review-repos"), help: "Empty the merge-without-review list")
     var clearMergeWithoutReviewRepos: Bool = false
 
+    @Option(name: .customLong("self-review-repo"), parsing: .singleValue,
+            help: "Repo where a review of your own PR posts a comment review and a crow/review status (repeatable; replaces the whole list)")
+    var selfReviewRepos: [String] = []
+    @Flag(name: .customLong("clear-self-review-repos"), help: "Empty the self-review list")
+    var clearSelfReviewRepos: Bool = false
+
     @Option(name: .customLong("session-env"), parsing: .singleValue,
             help: "KEY=VALUE exported into agents in this workspace (repeatable; replaces the whole map)")
     var sessionEnv: [String] = []
@@ -144,12 +150,12 @@ struct WorkspaceFieldArgs: ParsableArguments {
             || customInstructions != nil || customInstructionsFile != nil
             || reviewInstructions != nil || reviewInstructionsFile != nil
             || !alwaysInclude.isEmpty || !autoReviewRepos.isEmpty || !excludeReviewRepos.isEmpty
-            || !mergeWithoutReviewRepos.isEmpty
+            || !mergeWithoutReviewRepos.isEmpty || !selfReviewRepos.isEmpty
             || !sessionEnv.isEmpty || !reviewBlockingSeverities.isEmpty
             || uploadSessionLogs != nil || prUpdateStrategy != nil
             || jiraStatusFlags.contains { $0.value != nil }
             || clearAlwaysInclude || clearAutoReviewRepos || clearExcludeReviewRepos
-            || clearMergeWithoutReviewRepos
+            || clearMergeWithoutReviewRepos || clearSelfReviewRepos
             || clearJiraStatusMap || clearSessionEnv || clearReviewBlockingSeverities
             || clearPRUpdateStrategy
     }
@@ -212,6 +218,10 @@ struct WorkspaceFieldArgs: ParsableArguments {
             params["merge_without_review_repos"] = .array(mergeWithoutReviewRepos.map { .string($0) })
         }
         if clearMergeWithoutReviewRepos { params["clear_merge_without_review_repos"] = .bool(true) }
+        if !selfReviewRepos.isEmpty {
+            params["self_review_repos"] = .array(selfReviewRepos.map { .string($0) })
+        }
+        if clearSelfReviewRepos { params["clear_self_review_repos"] = .bool(true) }
 
         let statusMap = jiraStatusFlags.reduce(into: [String: JSONValue]()) { map, flag in
             if let value = flag.value { map[flag.status.rawValue] = .string(value) }

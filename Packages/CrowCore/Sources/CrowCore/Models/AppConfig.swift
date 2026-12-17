@@ -204,6 +204,17 @@ public struct AppConfig: Codable, Sendable, Equatable {
         return repoMatchesPatterns(repoSlug, patterns: workspaces.flatMap(\.mergeWithoutReviewRepos))
     }
 
+    /// Whether a review of a PR whose **base** repo is `repoSlug` may post its
+    /// verdict as a self-review (CROW-1766): any workspace's
+    /// ``WorkspaceInfo/selfReviewRepos`` matches it. Same union-across-workspaces
+    /// rule and ``repoMatchesPatterns`` glob semantics as `autoReviewRepos`. An
+    /// empty slug never matches. Whether the `gh` viewer wrote the PR is the
+    /// other half of the gate, checked by `ReviewBodyPost`.
+    public func selfReviews(repoSlug: String) -> Bool {
+        ReviewBodyPost.selfReviewOptedIn(
+            repoSlug: repoSlug, patterns: workspaces.flatMap(\.selfReviewRepos))
+    }
+
     /// The PR update strategy for a session in the workspace named `name`
     /// (CROW-1544): that workspace's ``WorkspaceInfo/prUpdateStrategy`` when it
     /// sets one, else the global ``AutoRespondSettings/prUpdateStrategy``.
