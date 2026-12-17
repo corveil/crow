@@ -84,7 +84,15 @@ extension AutoMergeController {
         /// a second chip saying the same thing would be the exact "two surfaces
         /// disagreeing" failure CROW-773 consolidated the vocabulary to avoid.
         /// What's published is only what nothing else on screen can tell you.
-        func state(repo: String) -> AutoMergeState? {
+        ///
+        /// The two extra parameters only change `.repoDisallowsAutoMergePending`
+        /// (CROW-1763): `mergesWithoutReview` drops "and it's approved" for a
+        /// repo on a merge-without-review list, and `optInCommand` (set when
+        /// the PR is green and only the missing review holds it) names the
+        /// command that opts the repo in.
+        func state(
+            repo: String, mergesWithoutReview: Bool = false, optInCommand: String? = nil
+        ) -> AutoMergeState? {
             switch self {
             case .notOpen, .draft, .noMergeLabel, .conflicting, .changesRequested:
                 return nil
@@ -129,12 +137,21 @@ extension AutoMergeController {
                     message: "This session's provider backend can't enable auto-merge.",
                     permanent: true)
             case .repoDisallowsAutoMergePending:
+                let subject = "\(repo.isEmpty ? "This repository" : repo) has GitHub's "
+                    + "\"Allow auto-merge\" setting turned off, so Crow will merge this PR "
+                    + "itself"
+                let message: String
+                if mergesWithoutReview {
+                    message = subject + " once checks pass. This repo is set to merge without a "
+                        + "review; a pending review request or requested changes still hold it."
+                } else if let optInCommand {
+                    message = subject + ". It is green but unreviewed; to merge this repo's PRs "
+                        + "without a review, run: \(optInCommand)"
+                } else {
+                    message = subject + " once checks pass and it's approved."
+                }
                 return AutoMergeState(
-                    phase: .stalled, reason: rawValue,
-                    message: "\(repo.isEmpty ? "This repository" : repo) has GitHub's "
-                        + "\"Allow auto-merge\" setting turned off, so Crow will merge this PR "
-                        + "itself once checks pass and it's approved.",
-                    permanent: false)
+                    phase: .stalled, reason: rawValue, message: message, permanent: false)
             case .repoDisallowsAutoMerge:
                 return AutoMergeState(
                     phase: .blocked, reason: rawValue,
@@ -203,17 +220,106 @@ extension AutoMergeController {
     /// braces: this predicate is the only thing standing between a labeled PR
     /// and an irreversible merge, so it re-states rather than infers.
     ///
-    /// Known narrowing: a repo with no required reviewers reports
-    /// `reviewDecision == ""`, so the fallback stays out of its way entirely.
-    /// Refusing to merge something a human never approved is the right side to
-    /// err on.
-    nonisolated static func directMergeGatesPass(pr: ViewerPR, session: Session) -> Bool {
+    /// By default the review gate is `reviewDecision == "APPROVED"`. A repo
+    /// with no required reviewers reports `reviewDecision == ""`, so by default
+    /// the fallback never merges there: refusing to merge something a human
+    /// never approved is the right side to err on.
+    ///
+    /// `mergeWithoutReview` is the per-repo opt-in for exactly that repo
+    /// (CROW-1763, ``WorkspaceInfo/mergeWithoutReviewRepos``). It relaxes the
+    /// review gate and nothing else — see ``reviewGatePasses(pr:mergeWithoutReview:)``.
+    nonisolated static func directMergeGatesPass(
+        pr: ViewerPR, session: Session, mergeWithoutReview: Bool = false
+    ) -> Bool {
+        guard greenApartFromReview(pr: pr, session: session) else { return false }
+        return reviewGatePasses(pr: pr, mergeWithoutReview: mergeWithoutReview)
+    }
+
+    /// Every direct-merge gate except the review one: eligible, `CLEAN`,
+    /// `MERGEABLE`, checks `SUCCESS`. Split out so the pending verdict can tell
+    /// "green, only the review is missing" apart from "still waiting on CI"
+    /// (CROW-1763).
+    nonisolated static func greenApartFromReview(pr: ViewerPR, session: Session) -> Bool {
         guard shouldAttemptAutoMerge(pr: pr, session: session) else { return false }
         guard pr.mergeStateStatus == "CLEAN" else { return false }
         guard pr.mergeable == "MERGEABLE" else { return false }
         guard pr.checksState == "SUCCESS" else { return false }
-        guard pr.reviewDecision == "APPROVED" else { return false }
         return true
+    }
+
+    /// The review half of ``directMergeGatesPass(pr:session:mergeWithoutReview:)``.
+    ///
+    /// - Default: `reviewDecision == "APPROVED"`, exactly as before CROW-1763.
+    /// - `mergeWithoutReview`: `APPROVED`, or `""` (the repo requires no
+    ///   review). `CHANGES_REQUESTED` and `REVIEW_REQUIRED` still refuse. Two
+    ///   gates are added on this path only, so the `APPROVED` path is unchanged:
+    ///   - **At least one check ran.** A repo with no branch protection has
+    ///     nothing that says which checks matter, so a PR with zero checks must
+    ///     not count as green. GitHub's `statusCheckRollup` is null when no
+    ///     check or status ever reported, which Crow records as
+    ///     `checksState == ""`; `SUCCESS` therefore means at least one ran. The
+    ///     check is restated here rather than inferred from the gate above.
+    ///   - **No standing change request.** Without required reviews GitHub
+    ///     can leave `reviewDecision` empty after someone requested changes,
+    ///     so the per-reviewer data is read too, and only when it was actually
+    ///     fetched (`reviewsFetched`): an empty `latestReviewStates` on the
+    ///     stale-PR query means "not selected", not "nobody objected". A
+    ///     visible `CHANGES_REQUESTED` refuses, and so does
+    ///     `PRStatus.changesRequestedReviewerIsPending`, which catches the
+    ///     change request GitHub hides from `latestReviews` once its author is
+    ///     re-requested. That second rule can't tell a hidden change request
+    ///     from a fresh one, so on this path **any pending review request holds
+    ///     the merge** until the reviewer responds: a repo that merges without
+    ///     review shouldn't be asking for one.
+    nonisolated static func reviewGatePasses(pr: ViewerPR, mergeWithoutReview: Bool) -> Bool {
+        if pr.reviewDecision == "APPROVED" { return true }
+        guard mergeWithoutReview else { return false }
+        guard pr.reviewDecision.isEmpty else { return false }
+        guard atLeastOneCheckRan(pr: pr) else { return false }
+        return noStandingChangeRequest(pr: pr)
+    }
+
+    /// The change-request half of the opt-in review gate. See
+    /// ``reviewGatePasses(pr:mergeWithoutReview:)``.
+    nonisolated static func noStandingChangeRequest(pr: ViewerPR) -> Bool {
+        guard pr.reviewsFetched else { return false }
+        guard !pr.latestReviewStates.contains("CHANGES_REQUESTED") else { return false }
+        return !PRStatus.changesRequestedReviewerIsPending(
+            changesRequestedReviewers: pr.changesRequestedReviewerLogins,
+            pendingReviewers: pr.pendingReviewerLogins,
+            anyPendingRequest: pr.hasPendingReviewRequest)
+    }
+
+    /// Whether any check or status reported on the PR's head. See
+    /// ``reviewGatePasses(pr:mergeWithoutReview:)``: an empty `checksState` is
+    /// how a PR with no checks at all reaches Crow.
+    nonisolated static func atLeastOneCheckRan(pr: ViewerPR) -> Bool {
+        !pr.checksState.isEmpty
+    }
+
+    /// Whether the PR is green on every direct-merge gate and is held only by
+    /// the missing review (`reviewDecision == ""`), in a repo that hasn't opted
+    /// in to merging without one. Drives the opt-in hint on the pending
+    /// verdict (CROW-1763).
+    nonisolated static func isGreenButUnreviewed(
+        pr: ViewerPR, session: Session, mergeWithoutReview: Bool
+    ) -> Bool {
+        guard !mergeWithoutReview, pr.reviewDecision.isEmpty else { return false }
+        return greenApartFromReview(pr: pr, session: session)
+            && reviewGatePasses(pr: pr, mergeWithoutReview: true)
+    }
+
+    /// The command that opts `repo` in to merging without a review, for the
+    /// pending verdict. Names the workspace that claims the repo when there is
+    /// one. `--merge-without-review-repo` replaces the whole list, so the
+    /// command keeps the workspace's existing entries.
+    nonisolated static func mergeWithoutReviewOptInCommand(repo: String, config: AppConfig?) -> String {
+        let owner = config?.workspace(forRepoSlug: repo)
+        let workspace = owner?.name ?? "<workspace>"
+        let repos = (owner?.mergeWithoutReviewRepos ?? []) + [repo]
+        let quotedWorkspace = workspace.contains(" ") ? "\"\(workspace)\"" : workspace
+        return "crow workspace edit --workspace \(quotedWorkspace) "
+            + repos.map { "--merge-without-review-repo \($0)" }.joined(separator: " ")
     }
 
     /// Whether Crow should merge `pr` directly instead of enabling auto-merge,
@@ -224,9 +330,11 @@ extension AutoMergeController {
     /// record from before #888), and treating unknown as "forbidden" would turn
     /// every such PR into a direct merge — precisely the blast radius this
     /// feature must not have.
-    nonisolated static func shouldDirectMerge(pr: ViewerPR, session: Session) -> Bool {
+    nonisolated static func shouldDirectMerge(
+        pr: ViewerPR, session: Session, mergeWithoutReview: Bool = false
+    ) -> Bool {
         guard pr.repoAutoMergeAllowed == false else { return false }
-        return directMergeGatesPass(pr: pr, session: session)
+        return directMergeGatesPass(pr: pr, session: session, mergeWithoutReview: mergeWithoutReview)
     }
 
     /// Decide whether a merge candidate should have its branch updated from

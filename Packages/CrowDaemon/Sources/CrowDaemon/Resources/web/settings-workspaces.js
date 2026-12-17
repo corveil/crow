@@ -30,7 +30,7 @@
     add.onclick = () => {
       S.subForm = {
         kind: 'workspace', isNew: true,
-        draft: { id: S.uuid(), name: '', provider: 'github', cli: 'gh', alwaysInclude: [], autoReviewRepos: [], excludeReviewRepos: [] },
+        draft: { id: S.uuid(), name: '', provider: 'github', cli: 'gh', alwaysInclude: [], autoReviewRepos: [], excludeReviewRepos: [], mergeWithoutReviewRepos: [] },
       };
       S.render();
     };
@@ -102,6 +102,9 @@
     body.appendChild(S.listField('Always include', d, 'alwaysInclude', 'One owner/repo per line — always listed in the prompt table.'));
     body.appendChild(S.listField('Auto-review repos', d, 'autoReviewRepos', 'One per line — review requests auto-create a review session.'));
     body.appendChild(S.listField('Exclude from reviews', d, 'excludeReviewRepos', 'One per line — hidden from the review board.'));
+    // CROW-1763: only matters for a repo with GitHub's "Allow auto-merge" off,
+    // where Crow merges crow:merge PRs itself and otherwise waits for approval.
+    body.appendChild(S.listField('Merge without review', d, 'mergeWithoutReviewRepos', 'One per line — for repos with GitHub auto-merge off, Crow merges green crow:merge PRs without waiting for an approval. Requested changes or a pending review request still block.'));
 
     // Review verdict policy (CROW-963). Bound to d.reviewBlockingSeverities:
     // undefined = Crow's default (red + yellow), an array = this workspace's own

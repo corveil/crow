@@ -2046,6 +2046,13 @@ final class BackendsTests: XCTestCase {
         XCTAssertEqual(listing.viewerPRs[3].changesRequestedReviewerLogins, ["a"])
         XCTAssertEqual(listing.viewerPRs[3].pendingReviewerLogins, ["b"])
         XCTAssertTrue(listing.viewerPRs[3].hasPendingReviewRequest)
+        // CROW-1763: both review connections selected (even empty) means the
+        // lists are authoritative; the stale-query shape (#13) says "not
+        // fetched", so the merge-without-review opt-in fails closed on it.
+        XCTAssertTrue(listing.viewerPRs[0].reviewsFetched)
+        XCTAssertTrue(listing.viewerPRs[1].reviewsFetched)
+        XCTAssertFalse(listing.viewerPRs[2].reviewsFetched)
+        XCTAssertTrue(listing.viewerPRs[3].reviewsFetched)
     }
 
     /// A login that could be read as a `gh` flag must never reach argv.

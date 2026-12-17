@@ -702,6 +702,9 @@ extension GitHubCodeBackend {
             .compactMap { ($0["requestedReviewer"] as? [String: Any])?["login"] as? String }
             .filter { !$0.isEmpty }
         let hasPendingReviewRequest = ((reviewRequestsObj?["totalCount"] as? Int) ?? 0) > 0
+        // Both connections present (even empty) means the lists above are
+        // authoritative. The stale-PR query selects neither (CROW-1763).
+        let reviewsFetched = node["latestReviews"] is [String: Any] && reviewRequestsObj != nil
         // The viewer's own latest verdict, from the `reviews(author:, states:)`
         // selection the stale-PR query adds (CROW-945). Absent on every other
         // path, which leaves this nil — "not fetched", never "no review".
@@ -737,6 +740,7 @@ extension GitHubCodeBackend {
             changesRequestedReviewerLogins: changesRequestedReviewerLogins,
             pendingReviewerLogins: pendingReviewerLogins,
             hasPendingReviewRequest: hasPendingReviewRequest,
+            reviewsFetched: reviewsFetched,
             viewerLastReviewedAt: viewerLastReviewedAt,
             mergeCommitOid: mergeCommitOid,
             repoAutoMergeAllowed: repoAutoMergeAllowed,

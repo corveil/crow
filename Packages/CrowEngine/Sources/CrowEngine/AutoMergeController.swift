@@ -295,10 +295,20 @@ final class AutoMergeController {
             return AutoMergeOutcome(skip: "#\(pr.number):\(reason.rawValue)")
         }
 
-        if Self.shouldDirectMerge(pr: pr, session: session) {
+        // Read the merge-without-review opt-in only for a repo that forbids
+        // GitHub auto-merge: it changes nothing anywhere else (CROW-1763).
+        let mergeConfig = pr.repoAutoMergeAllowed == false ? owner.mergeWithoutReviewConfigProvider() : nil
+        let mergeWithoutReview = mergeConfig?.mergesWithoutReview(repoSlug: pr.repoNameWithOwner) ?? false
+        if Self.shouldDirectMerge(pr: pr, session: session, mergeWithoutReview: mergeWithoutReview) {
             // The repo forbids GitHub's auto-merge queue, so `--auto` can
-            // never succeed here — but the PR is green and approved, which
-            // is exactly the case that used to sit labeled forever (#888).
+            // never succeed here — but the PR is green and approved (or its
+            // repo opted in to merging without review), which is exactly the
+            // case that used to sit labeled forever (#888, CROW-1763).
+            if mergeWithoutReview && pr.reviewDecision != "APPROVED" {
+                CrowLog.automation(
+                    "auto-merge: #\(pr.number) \(pr.repoNameWithOwner) is on a merge-without-review "
+                    + "list — direct-merging without an approval")
+            }
             autoMergeInFlight.insert(prLink.url)
             Task { [weak self] in await self?.attemptDirectMerge(session: session, pr: pr) }
             return AutoMergeOutcome(dispatch: .directMerge)
@@ -329,7 +339,13 @@ final class AutoMergeController {
             // while CI is still running, so latching here would freeze the
             // PR before it ever had a chance to qualify for the fallback,
             // which is the case #888 exists to fix. Re-evaluated every poll.
-            publishAutoMergeVerdict(.repoDisallowsAutoMergePending, session: session, pr: pr)
+            let optInCommand = Self.isGreenButUnreviewed(
+                pr: pr, session: session, mergeWithoutReview: mergeWithoutReview)
+                ? Self.mergeWithoutReviewOptInCommand(repo: pr.repoNameWithOwner, config: mergeConfig)
+                : nil
+            publishAutoMergeVerdict(
+                .repoDisallowsAutoMergePending, session: session, pr: pr,
+                mergesWithoutReview: mergeWithoutReview, optInCommand: optInCommand)
             return AutoMergeOutcome(
                 skip: "#\(pr.number):\(AutoMergeSkipReason.repoDisallowsAutoMergePending.rawValue)")
         }
@@ -420,10 +436,12 @@ final class AutoMergeController {
     /// Internal (not private) so the attempt paths in
     /// `AutoMergeController+Attempts` publish through the same code.
     func publishAutoMergeVerdict(
-        _ reason: AutoMergeSkipReason, session: Session, pr: ViewerPR?
+        _ reason: AutoMergeSkipReason, session: Session, pr: ViewerPR?,
+        mergesWithoutReview: Bool = false, optInCommand: String? = nil
     ) {
         let repo = pr?.repoNameWithOwner ?? ""
-        guard let state = reason.state(repo: repo) else {
+        guard let state = reason.state(
+            repo: repo, mergesWithoutReview: mergesWithoutReview, optInCommand: optInCommand) else {
             appState.autoMergeState.removeValue(forKey: session.id)
             clearAutoMergeBlockNotifications(prURL: pr?.url)
             return

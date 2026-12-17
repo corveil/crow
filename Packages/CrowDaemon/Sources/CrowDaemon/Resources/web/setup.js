@@ -193,6 +193,7 @@ function showWizard(defaultDevRoot) {
           alwaysInclude: [],
           autoReviewRepos: [],
           excludeReviewRepos: [],
+          mergeWithoutReviewRepos: [],
         });
         state.adding = false;
         state.draft = { name: '', provider: 'github', host: '' };

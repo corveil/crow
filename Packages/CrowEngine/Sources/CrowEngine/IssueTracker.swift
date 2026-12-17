@@ -90,6 +90,14 @@ public final class IssueTracker {
     /// until AppDelegate wires it (CROW-312).
     public var autoCreateWatcherEnabledProvider: () -> Bool = { false }
 
+    /// Reads the latest config for the auto-merge watcher's per-repo
+    /// merge-without-review opt-in (CROW-1763,
+    /// ``WorkspaceInfo/mergeWithoutReviewRepos``). Consulted only for a PR whose
+    /// repo forbids GitHub auto-merge, so the disk read is rare. Defaults to
+    /// `nil`, which means "no repo opted in": the direct-merge fallback keeps
+    /// requiring an approval until crowd wires this.
+    public var mergeWithoutReviewConfigProvider: () -> AppConfig? = { nil }
+
     /// Fires after Crow has successfully enabled GitHub native auto-merge
     /// on a PR. Wired in AppDelegate to post the user-facing notification.
     /// (The durable audit-log line is `NSLog`'d at the call site so it

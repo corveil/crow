@@ -15,6 +15,18 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     public var alwaysInclude: [String] // repos to always list in prompt table
     public var autoReviewRepos: [String] // repos where review requests auto-create a review session
     public var excludeReviewRepos: [String] // repos whose review requests are hidden from the review board
+    /// Repos whose `crow:merge` PRs may merge **without a review** (CROW-1763).
+    ///
+    /// Only consulted by the direct-merge fallback (#888), i.e. for a repo with
+    /// GitHub's "Allow auto-merge" off. There Crow normally requires
+    /// `reviewDecision == "APPROVED"`, which a repo nobody reviews never
+    /// reaches. A listed repo also accepts an empty `reviewDecision` (no review
+    /// required), and nothing else is relaxed: `CHANGES_REQUESTED` and
+    /// `REVIEW_REQUIRED` still refuse, and the label, trailer, `CLEAN`,
+    /// `MERGEABLE` and green-checks gates all stay. Same `owner/repo` glob
+    /// syntax as ``autoReviewRepos``, matched against the PR's base repo.
+    /// Empty (the default, and what an older config decodes to) changes nothing.
+    public var mergeWithoutReviewRepos: [String]
     public var customInstructions: String? // free-text instructions appended to session prompts
     /// Standing guidance for this workspace's **review** sessions (CROW-1340),
     /// rendered into the `crow-review-pr` brief as a `Workspace Review
@@ -134,6 +146,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         alwaysInclude: [String] = [],
         autoReviewRepos: [String] = [],
         excludeReviewRepos: [String] = [],
+        mergeWithoutReviewRepos: [String] = [],
         customInstructions: String? = nil,
         reviewInstructions: String? = nil,
         reviewBlockingSeverities: [ReviewSeverity]? = nil,
@@ -155,6 +168,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.alwaysInclude = alwaysInclude
         self.autoReviewRepos = autoReviewRepos
         self.excludeReviewRepos = excludeReviewRepos
+        self.mergeWithoutReviewRepos = mergeWithoutReviewRepos
         self.customInstructions = customInstructions
         self.reviewInstructions = reviewInstructions
         self.reviewBlockingSeverities = reviewBlockingSeverities.map(ReviewSeverity.canonicalize)
@@ -179,6 +193,10 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         alwaysInclude = try container.decodeIfPresent([String].self, forKey: .alwaysInclude) ?? []
         autoReviewRepos = try container.decodeIfPresent([String].self, forKey: .autoReviewRepos) ?? []
         excludeReviewRepos = try container.decodeIfPresent([String].self, forKey: .excludeReviewRepos) ?? []
+        // Absent in every config written before CROW-1763: decodes to empty, so
+        // the direct-merge fallback keeps requiring an approval.
+        mergeWithoutReviewRepos =
+            try container.decodeIfPresent([String].self, forKey: .mergeWithoutReviewRepos) ?? []
         customInstructions = try container.decodeIfPresent(String.self, forKey: .customInstructions)
         // Blank → nil: the web form saves an emptied textarea as `""`, and that
         // must mean "unset", not "render an empty section" (CROW-1340).
@@ -226,7 +244,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     // ignores. That is how `sessionEnv` was being dropped (CROW-809).
     private enum CodingKeys: String, CodingKey {
         case id, name, provider, cli, host, alwaysInclude, autoReviewRepos, excludeReviewRepos, customInstructions
-        case reviewInstructions, reviewBlockingSeverities
+        case reviewInstructions, reviewBlockingSeverities, mergeWithoutReviewRepos
         case taskProvider, jiraProjectKey, jiraJQL, jiraSite, jiraStatusMap, sessionEnv, uploadSessionLogs, gateway
         case prUpdateStrategy
     }

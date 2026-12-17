@@ -119,6 +119,16 @@ public struct PRRecord: Sendable {
     /// non-empty `changesRequestedReviewerLogins`, neither of which those paths
     /// populate either, so an unknown here can't provoke a spurious re-request.
     public let hasPendingReviewRequest: Bool
+    /// Whether this record's query selected `latestReviews` **and**
+    /// `reviewRequests`, so an empty `latestReviewStates` /
+    /// `pendingReviewerLogins` / `false` `hasPendingReviewRequest` mean
+    /// "nobody", not "not fetched" (CROW-1763). Only the viewer-PR query
+    /// selects both; the stale-PR `prStates` query and GitLab do not.
+    ///
+    /// The merge-without-review opt-in refuses without it: that path reads
+    /// the absence of a change request as permission to merge, which is only
+    /// sound when the reviews were actually read.
+    public let reviewsFetched: Bool
     /// When the *viewer* last submitted a formal verdict (APPROVED /
     /// CHANGES_REQUESTED / DISMISSED) on this PR. `nil` means "not fetched",
     /// never "no review" — the viewer-PR query and GitLab don't select it.
@@ -212,6 +222,7 @@ public struct PRRecord: Sendable {
         changesRequestedReviewerLogins: [String] = [],
         pendingReviewerLogins: [String] = [],
         hasPendingReviewRequest: Bool = false,
+        reviewsFetched: Bool = false,
         viewerLastReviewedAt: Date? = nil,
         updatedAt: Date? = nil,
         mergeCommitOid: String? = nil,
@@ -245,6 +256,7 @@ public struct PRRecord: Sendable {
         self.changesRequestedReviewerLogins = changesRequestedReviewerLogins
         self.pendingReviewerLogins = pendingReviewerLogins
         self.hasPendingReviewRequest = hasPendingReviewRequest
+        self.reviewsFetched = reviewsFetched
         self.viewerLastReviewedAt = viewerLastReviewedAt
         self.updatedAt = updatedAt
         self.mergeCommitOid = mergeCommitOid
