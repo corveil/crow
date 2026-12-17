@@ -12,6 +12,7 @@ public struct Review: ParsableCommand {
             ReviewRestrip.self,
             ReviewBodyDir.self,
             ReviewPost.self,
+            ReviewSelfStart.self,
         ]
     )
 
@@ -114,12 +115,22 @@ public struct ReviewPost: ParsableCommand {
             exactly one `**PR:** owner/repo#N` line naming this PR. Otherwise it \
             prints `REFUSED to post:` and why, exits non-zero, calls nothing and \
             keeps the file. After a successful post it removes the body directory.
+
+            With --self-review --head-sha <sha> (CROW-1766), for a PR the gh viewer \
+            wrote in a repo a workspace opts in with --self-review-repo: the same \
+            checks, then `gh pr review --comment` and the crow/review commit status \
+            on that SHA, success for --approve and failure for --request-changes. \
+            It refuses a PR someone else wrote and a repo no workspace opts in.
             """
     )
     @Option(name: .long, help: "Pull request URL (https://<host>/<owner>/<repo>/pull/<N>)") var pr: String
     @Option(name: .long, help: "The body_file `crow review body-dir` printed") var bodyFile: String
     @Flag(help: "The verdict: --approve or --request-changes (never a comment)") var verdict: Verdict
     @Flag(name: .long, help: "Run every check and print the result, but don't post") var checkOnly = false
+    @Flag(name: .long, help: "Your own PR in a self-review repo: post a comment review and set the crow/review status (needs --head-sha)")
+    var selfReview = false
+    @Option(name: .long, help: "With --self-review: the full SHA of the commit the review read")
+    var headSha: String?
 
     public enum Verdict: String, EnumerableFlag {
         case approve
@@ -139,12 +150,24 @@ public struct ReviewPost: ParsableCommand {
         guard ReviewBodyPost.Target(prURL: pr) != nil else {
             throw ValidationError("--pr must be a pull request URL, https://<host>/<owner>/<repo>/pull/<N>")
         }
+        if selfReview {
+            guard let headSha else { throw ValidationError("--self-review needs --head-sha <the SHA the review read>") }
+            guard ReviewBodyPost.normalizedHeadSHA(headSha) != nil else {
+                throw ValidationError("--head-sha must be a full 40-character commit SHA")
+            }
+        } else if headSha != nil {
+            throw ValidationError("--head-sha is only for --self-review")
+        }
     }
 
     public func run() throws {
         guard let target = ReviewBodyPost.Target(prURL: pr) else { throw ExitCode.validationFailure }
         let flag = verdict.flag
         do {
+            if selfReview, let headSha {
+                try runSelfReview(target: target, flag: flag, headSHA: headSha)
+                return
+            }
             if checkOnly {
                 try ReviewBodyPost.check(bodyFile: bodyFile, target: target, flag: flag)
                 printJSON(["ok": .bool(true), "posted": .bool(false), "target": .string(target.ref), "flag": .string(flag.rawValue)])
@@ -164,6 +187,119 @@ public struct ReviewPost: ParsableCommand {
             ])
         } catch let refusal as ReviewBodyPost.Refusal {
             FileHandle.standardError.write(Data("crow: REFUSED to post: \(refusal.reason)\n".utf8))
+            throw ExitCode.failure
+        }
+    }
+
+    private func runSelfReview(target: ReviewBodyPost.Target, flag: ReviewBodyPost.Flag, headSHA: String) throws {
+        let patterns = try selfReviewRepoPatterns()
+        if checkOnly {
+            try ReviewBodyPost.checkSelfReview(
+                bodyFile: bodyFile, target: target, flag: flag, headSHA: headSHA, selfReviewRepos: patterns)
+            printJSON([
+                "ok": .bool(true), "posted": .bool(false), "target": .string(target.ref),
+                "flag": .string(flag.rawValue), "self_review": .bool(true),
+            ])
+            return
+        }
+        guard let gh = ReviewBodyPost.findGH() else {
+            throw ReviewBodyPost.Refusal("gh is not on PATH; the body is kept at \(bodyFile)")
+        }
+        let posted = try ReviewBodyPost.postSelfReview(
+            bodyFile: bodyFile, target: target, flag: flag, headSHA: headSHA, selfReviewRepos: patterns, gh: gh)
+        printJSON([
+            "ok": .bool(true),
+            "posted": .bool(true),
+            "target": .string(target.ref),
+            "flag": .string(flag.rawValue),
+            "self_review": .bool(true),
+            "event": .string("--comment"),
+            "status_context": .string(ReviewBodyPost.selfReviewContext),
+            "status_state": .string(posted.state.rawValue),
+            "status_description": .string(posted.description),
+            "head_sha": .string(posted.headSHA),
+            "gh_output": .string(posted.ghOutput),
+            "body_dir_removed": .bool(posted.directoryRemoved),
+        ])
+    }
+}
+
+/// Every workspace's `self_review_repos` (CROW-1766), read from the daemon.
+///
+/// The one daemon call the review verbs make: the opt-in lives in the
+/// workspace config, which only `crowd` reads. A daemon it can't reach is a
+/// refusal, never "opted in".
+func selfReviewRepoPatterns() throws -> [String] {
+    let result: [String: JSONValue]
+    do {
+        result = try rpc("workspace-list")
+    } catch {
+        throw ReviewBodyPost.Refusal("could not read the workspaces' self-review repos from the Crow daemon: \(error)")
+    }
+    return (result["workspaces"]?.arrayValue ?? []).flatMap { workspace in
+        (workspace.objectValue?["self_review_repos"]?.arrayValue ?? []).compactMap(\.stringValue)
+    }
+}
+
+/// Start a review of your own PR: mark `crow/review` pending (CROW-1766).
+///
+/// CLI-local like `body-dir` and `post`, except for reading the workspaces'
+/// opt-in from the daemon. See `ReviewBodyPost`.
+public struct ReviewSelfStart: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "self-start",
+        abstract: "If this review is of your own PR in a self-review repo, set crow/review to pending",
+        discussion: """
+            Run after `gh pr checkout` and `crow review restrip`, with --head-sha \
+            set to the commit the review will read (`git rev-parse HEAD`). When a \
+            workspace opts the repo in with --self-review-repo and the gh viewer \
+            wrote the PR, it sets the crow/review commit status to pending on that \
+            SHA and prints "self_review": true; post the review later with \
+            `crow review post --self-review --head-sha <the same SHA>`. Otherwise \
+            it sets nothing and prints "self_review": false with the reason; post \
+            with --approve or --request-changes as usual. If gh or the daemon \
+            can't answer, or the status can't be set, it exits non-zero.
+            """
+    )
+    @Option(name: .long, help: "Pull request URL (https://<host>/<owner>/<repo>/pull/<N>)") var pr: String
+    @Option(name: .long, help: "The full SHA of the commit the review will read") var headSha: String
+
+    public init() {}
+
+    public func validate() throws {
+        guard ReviewBodyPost.Target(prURL: pr) != nil else {
+            throw ValidationError("--pr must be a pull request URL, https://<host>/<owner>/<repo>/pull/<N>")
+        }
+        guard ReviewBodyPost.normalizedHeadSHA(headSha) != nil else {
+            throw ValidationError("--head-sha must be a full 40-character commit SHA")
+        }
+    }
+
+    public func run() throws {
+        guard let target = ReviewBodyPost.Target(prURL: pr) else { throw ExitCode.validationFailure }
+        do {
+            let patterns = try selfReviewRepoPatterns()
+            guard let gh = ReviewBodyPost.findGH() else { throw ReviewBodyPost.Refusal("gh is not on PATH") }
+            switch try ReviewBodyPost.startSelfReview(
+                target: target, headSHA: headSha, selfReviewRepos: patterns, gh: gh) {
+            case .started(let identity, let sha):
+                printJSON([
+                    "self_review": .bool(true),
+                    "target": .string(target.ref),
+                    "head_sha": .string(sha),
+                    "author": .string(identity.author),
+                    "status_context": .string(ReviewBodyPost.selfReviewContext),
+                    "status_state": .string(ReviewBodyPost.StatusState.pending.rawValue),
+                ])
+            case .notSelfReview(let why):
+                printJSON([
+                    "self_review": .bool(false),
+                    "target": .string(target.ref),
+                    "reason": .string(why.reason),
+                ])
+            }
+        } catch let refusal as ReviewBodyPost.Refusal {
+            FileHandle.standardError.write(Data("crow: \(refusal.reason)\n".utf8))
             throw ExitCode.failure
         }
     }

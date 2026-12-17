@@ -355,3 +355,307 @@ private final class Locked<Value>: @unchecked Sendable {
         return body(&value)
     }
 }
+
+// MARK: - Self-review (CROW-1766)
+
+private let headSHA = "0123456789abcdef0123456789abcdef01234567"
+
+/// A scratch `$TMPDIR` plus a fake GitHub CLI (`fake-gh`, never `gh`:
+/// CROW-1641) that answers the four calls a self-review makes. Every call's
+/// arguments go to `calls`, one line each, in order; a `pr review` call also
+/// copies the body it was handed into `posted/`.
+private final class SelfScratch: Sendable {
+    let root: String
+    let tmp: String
+    let gh: String
+    let calls: String
+    let posted: String
+
+    init(viewer: String = "dgershman", author: String = "dgershman",
+         reviewExit: Int32 = 0, statusExit: Int32 = 0, viewerExit: Int32 = 0) throws {
+        root = (NSTemporaryDirectory() as NSString).appendingPathComponent("crow-1766-\(UUID().uuidString)")
+        tmp = (root as NSString).appendingPathComponent("tmp")
+        calls = (root as NSString).appendingPathComponent("calls")
+        posted = (root as NSString).appendingPathComponent("posted")
+        gh = (root as NSString).appendingPathComponent("fake-gh")
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: tmp, withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: posted, withIntermediateDirectories: true)
+        let script = """
+            #!/bin/sh
+            printf '%s\\n' "$*" >> "\(calls)"
+            case "$1 $2" in
+              "api --hostname")
+                case "$*" in
+                  *" user --jq .login")
+                    echo "A new release of gh is available" >&2
+                    echo "\(viewer)"; exit \(viewerExit) ;;
+                  *"/statuses/"*) echo '{"state":"ok"}'; exit \(statusExit) ;;
+                esac ;;
+              "pr view") echo "\(author)"; exit 0 ;;
+              "pr review") cat "$6" > "\(posted)/body"; echo "reviewed $3"; exit \(reviewExit) ;;
+            esac
+            echo "unexpected: $*" >&2
+            exit 99
+            """
+        try script.write(toFile: gh, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gh)
+    }
+
+    deinit { try? FileManager.default.removeItem(atPath: root) }
+
+    /// Each call's arguments, in order.
+    var callLog: [String] {
+        ((try? String(contentsOfFile: calls, encoding: .utf8)) ?? "")
+            .split(separator: "\n").map(String.init)
+    }
+
+    var postedBody: String? {
+        try? String(contentsOfFile: (posted as NSString).appendingPathComponent("body"), encoding: .utf8)
+    }
+
+    func bodyFile(for url: String, text: String) throws -> String {
+        let target = try #require(ReviewBodyPost.Target(prURL: url))
+        let dir = try ReviewBodyPost.makeBodyDirectory(for: target, sessionID: session, in: tmp)
+        let file = (dir as NSString).appendingPathComponent(ReviewBodyPost.bodyName)
+        try text.write(toFile: file, atomically: false, encoding: .utf8)
+        return file
+    }
+}
+
+@Suite("Self-review post (CROW-1766)")
+struct ReviewSelfReviewPostTests {
+    private let optedIn = ["acme/*"]
+
+    private func statusCall(_ state: String, sha: String = headSHA) -> String {
+        "api --hostname github.com --method POST repos/acme/api/statuses/\(sha) -f state=\(state) -f context=crow/review"
+    }
+
+    @Test func approvePostsACommentThenSetsSuccessOnTheReadSHA() throws {
+        let s = try SelfScratch()
+        let file = try s.bodyFile(for: urlA, text: body("acme/api#4173", "Approve"))
+        let posted = try ReviewBodyPost.postSelfReview(
+            bodyFile: file, target: target(urlA), flag: .approve, headSHA: headSHA,
+            selfReviewRepos: optedIn, gh: s.gh)
+
+        let calls = s.callLog
+        #expect(calls.count == 4, "\(calls)")
+        #expect(calls[0] == "api --hostname github.com user --jq .login")
+        #expect(calls[1] == "pr view \(urlA) --json author --jq .author.login")
+        // The comment goes first, then the status, so a status never claims a
+        // verdict whose body didn't post.
+        #expect(calls[2].hasPrefix("pr review \(urlA) --comment --body-file "))
+        #expect(calls[3].hasPrefix(statusCall("success")))
+        #expect(calls[3].contains("-f description=Approve: 0 Red, 1 Yellow, 0 Green findings"))
+        #expect(calls[3].hasSuffix("-f target_url=\(urlA)"))
+        #expect(!calls.contains { $0.contains("--approve") || $0.contains("--request-changes") })
+
+        #expect(s.postedBody?.contains("**Recommendation:** Approve") == true)
+        #expect(posted.state == .success)
+        #expect(posted.headSHA == headSHA)
+        #expect(posted.description == "Approve: 0 Red, 1 Yellow, 0 Green findings")
+        #expect(posted.directoryRemoved)
+        #expect(!FileManager.default.fileExists(atPath: (file as NSString).deletingLastPathComponent))
+    }
+
+    @Test func requestChangesSetsFailure() throws {
+        let s = try SelfScratch()
+        let text = body("acme/api#4173", "Request Changes")
+            .replacingOccurrences(of: "[0 Red, 1 Yellow, 0 Green]", with: "[2 Red, 0 Yellow, 3 Green]")
+        let file = try s.bodyFile(for: urlA, text: text)
+        let posted = try ReviewBodyPost.postSelfReview(
+            bodyFile: file, target: target(urlA), flag: .requestChanges, headSHA: headSHA,
+            selfReviewRepos: optedIn, gh: s.gh)
+        #expect(posted.state == .failure)
+        let status = try #require(s.callLog.last)
+        #expect(status.hasPrefix(statusCall("failure")))
+        #expect(status.contains("-f description=Request Changes: 2 Red, 0 Yellow, 3 Green findings"))
+    }
+
+    /// The status goes on the SHA the review read, never a later head: the
+    /// fake never reports a head, and the only SHA in any call is the one
+    /// passed in. An uppercase SHA is normalised, not refused.
+    @Test func theStatusLandsOnTheSHATheReviewRead() throws {
+        let s = try SelfScratch()
+        let file = try s.bodyFile(for: urlA, text: body("acme/api#4173", "Approve"))
+        try ReviewBodyPost.postSelfReview(
+            bodyFile: file, target: target(urlA), flag: .approve, headSHA: headSHA.uppercased(),
+            selfReviewRepos: optedIn, gh: s.gh)
+        let statusCalls = s.callLog.filter { $0.contains("/statuses/") }
+        #expect(statusCalls.count == 1)
+        #expect(statusCalls.first?.contains("/statuses/\(headSHA) ") == true)
+        #expect(!s.callLog.contains { $0.contains("headRefOid") })
+    }
+
+    // MARK: Refusals
+
+    private func expectRefused(
+        _ s: SelfScratch, file: String, flag: ReviewBodyPost.Flag = .approve, sha: String = headSHA,
+        repos: [String] = ["acme/*"], _ needle: String, sourceLocation: SourceLocation = #_sourceLocation
+    ) throws {
+        let t = try target(urlA)
+        let reason = refusal {
+            try ReviewBodyPost.postSelfReview(
+                bodyFile: file, target: t, flag: flag, headSHA: sha, selfReviewRepos: repos, gh: s.gh)
+        }
+        #expect(reason?.contains(needle) == true, "got: \(reason ?? "posted")", sourceLocation: sourceLocation)
+        #expect(!s.callLog.contains { $0.hasPrefix("pr review") }, "a review was posted", sourceLocation: sourceLocation)
+        #expect(!s.callLog.contains { $0.contains("/statuses/") }, "a status was set", sourceLocation: sourceLocation)
+        #expect(FileManager.default.fileExists(atPath: file), "a refused body is kept", sourceLocation: sourceLocation)
+    }
+
+    @Test func refusesAPRSomeoneElseWrote() throws {
+        let s = try SelfScratch(viewer: "dgershman", author: "dhilgaertner")
+        let file = try s.bodyFile(for: urlA, text: body("acme/api#4173", "Approve"))
+        try expectRefused(s, file: file, "written by dhilgaertner, not by the gh viewer dgershman")
+        try expectRefused(s, file: file, "post with --approve or --request-changes instead")
+    }
+
+    /// The fake prints gh's update notice to stderr on the viewer lookup;
+    /// the login is read from stdout alone (every post here passes with it).
+    @Test func aStderrNoticeDoesNotSpoilTheViewersLogin() throws {
+        let s = try SelfScratch()
+        let result = try ReviewBodyPost.startSelfReview(
+            target: target(urlA), headSHA: headSHA, selfReviewRepos: optedIn, gh: s.gh)
+        #expect(result == .started(.init(viewer: "dgershman", author: "dgershman"), headSHA: headSHA))
+    }
+
+    @Test func authorMatchIsCaseInsensitive() throws {
+        let s = try SelfScratch(viewer: "DGershman", author: "dgershman")
+        let file = try s.bodyFile(for: urlA, text: body("acme/api#4173", "Approve"))
+        try ReviewBodyPost.postSelfReview(
+            bodyFile: file, target: target(urlA), flag: .approve, headSHA: headSHA,
+            selfReviewRepos: optedIn, gh: s.gh)
+        #expect(s.callLog.contains { $0.contains("/statuses/") })
+    }
+
+    /// Not opted in: refused before `gh` is asked anything.
+    @Test func refusesARepoNoWorkspaceOptsIn() throws {
+        let s = try SelfScratch()
+        let file = try s.bodyFile(for: urlA, text: body("acme/api#4173", "Approve"))
+        try expectRefused(s, file: file, repos: [], "no workspace opts acme/api into self-review")
+        try expectRefused(s, file: file, repos: ["other/*", "acme/web"], "--self-review-repo acme/api")
+        #expect(s.callLog.isEmpty)
+    }
+
+    @Test func theVerdictLineMustStillMatchTheFlag() throws {
+        let s = try SelfScratch()
+        let file = try s.bodyFile(for: urlA, text: body("acme/api#4173", "Approve"))
+        try expectRefused(s, file: file, flag: .requestChanges, "recommends 'Approve' but the flag is --request-changes")
+        #expect(s.callLog.isEmpty)
+    }
+
+    @Test func refusesAShortOrMalformedSHA() throws {
+        let s = try SelfScratch()
+        let file = try s.bodyFile(for: urlA, text: body("acme/api#4173", "Approve"))
+        try expectRefused(s, file: file, sha: "0123456", "full 40-character commit SHA")
+        try expectRefused(s, file: file, sha: String(repeating: "g", count: 40), "full 40-character commit SHA")
+        #expect(ReviewBodyPost.normalizedHeadSHA(String(repeating: "a", count: 64)) != nil, "SHA-256 repos")
+    }
+
+    @Test func aGHThatCantNameTheViewerPostsNothing() throws {
+        let s = try SelfScratch(viewerExit: 1)
+        let file = try s.bodyFile(for: urlA, text: body("acme/api#4173", "Approve"))
+        try expectRefused(s, file: file, "could not read the gh viewer's login")
+    }
+
+    @Test func aFailedCommentKeepsTheBodyAndSetsNoStatus() throws {
+        let s = try SelfScratch(reviewExit: 1)
+        let file = try s.bodyFile(for: urlA, text: body("acme/api#4173", "Approve"))
+        let reason = refusal {
+            try ReviewBodyPost.postSelfReview(
+                bodyFile: file, target: try target(urlA), flag: .approve, headSHA: headSHA,
+                selfReviewRepos: optedIn, gh: s.gh)
+        }
+        #expect(reason?.contains("gh pr review failed (exit 1)") == true)
+        #expect(FileManager.default.fileExists(atPath: file))
+        #expect(!s.callLog.contains { $0.contains("/statuses/") })
+    }
+
+    /// The comment is up; posting again would only duplicate it.
+    @Test func aFailedStatusSaysTheCommentPostedAndNotToRepost() throws {
+        let s = try SelfScratch(statusExit: 1)
+        let file = try s.bodyFile(for: urlA, text: body("acme/api#4173", "Request Changes"))
+        let reason = refusal {
+            try ReviewBodyPost.postSelfReview(
+                bodyFile: file, target: try target(urlA), flag: .requestChanges, headSHA: headSHA,
+                selfReviewRepos: optedIn, gh: s.gh)
+        }
+        #expect(reason?.contains("the comment review is posted") == true, "\(reason ?? "")")
+        #expect(reason?.contains("Do not post the review again") == true)
+        #expect(reason?.contains("crow/review to failure on \(headSHA)") == true)
+        #expect(!FileManager.default.fileExists(atPath: file))
+    }
+
+    // MARK: self-start
+
+    @Test func selfStartSetsPendingOnTheSHA() throws {
+        let s = try SelfScratch()
+        let result = try ReviewBodyPost.startSelfReview(
+            target: target(urlA), headSHA: headSHA, selfReviewRepos: optedIn, gh: s.gh)
+        #expect(result == .started(.init(viewer: "dgershman", author: "dgershman"), headSHA: headSHA))
+        let status = try #require(s.callLog.last)
+        #expect(status.hasPrefix(statusCall("pending")))
+        #expect(status.contains("-f description=Crow review in progress"))
+    }
+
+    @Test func selfStartSetsNothingForSomeoneElsesPROrAnUnlistedRepo() throws {
+        let other = try SelfScratch(author: "dhilgaertner")
+        let notMine = try ReviewBodyPost.startSelfReview(
+            target: target(urlA), headSHA: headSHA, selfReviewRepos: optedIn, gh: other.gh)
+        #expect(notMine == .notSelfReview(.notAuthor(author: "dhilgaertner", viewer: "dgershman")))
+        #expect(!other.callLog.contains { $0.contains("/statuses/") })
+
+        let s = try SelfScratch()
+        let unlisted = try ReviewBodyPost.startSelfReview(
+            target: target(urlA), headSHA: headSHA, selfReviewRepos: [], gh: s.gh)
+        #expect(unlisted == .notSelfReview(.notOptedIn(repo: "acme/api")))
+        #expect(s.callLog.isEmpty, "no gh call for a repo nobody opted in")
+    }
+
+    @Test func selfStartFailsWhenThePendingStatusCantBeSet() throws {
+        let s = try SelfScratch(statusExit: 1)
+        let reason = refusal {
+            _ = try ReviewBodyPost.startSelfReview(
+                target: try target(urlA), headSHA: headSHA, selfReviewRepos: ["acme/api"], gh: s.gh)
+        }
+        #expect(reason?.contains("setting crow/review to pending") == true)
+    }
+
+    // MARK: Pieces
+
+    @Test func checkOnlyRunsNoGH() throws {
+        let s = try SelfScratch()
+        let file = try s.bodyFile(for: urlA, text: body("acme/api#4173", "Approve"))
+        try ReviewBodyPost.checkSelfReview(
+            bodyFile: file, target: target(urlA), flag: .approve, headSHA: headSHA, selfReviewRepos: optedIn)
+        #expect(s.callLog.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: file))
+    }
+
+    @Test func descriptionFallsBackToTheVerdictWithoutCounts() {
+        #expect(ReviewBodyPost.statusDescription(body: "**Recommendation:** Approve\n", flag: .approve) == "Approve")
+        #expect(ReviewBodyPost.statusDescription(
+            body: "**Recommendation:** Request Changes — driven by [1 Red, 0 Yellow, 0 Green] findings.",
+            flag: .requestChanges) == "Request Changes: 1 Red, 0 Yellow, 0 Green findings")
+    }
+
+    @Test func gheHostsAskTheirOwnHost() throws {
+        let t = try target("https://ghe.example.com/acme/api/pull/7")
+        #expect(t.host == "ghe.example.com")
+        #expect(t.repoSlug == "acme/api")
+    }
+
+    @Test func optInMatchesTheWorkspacesGlobs() {
+        #expect(ReviewBodyPost.selfReviewOptedIn(repoSlug: "dgershman/pndr", patterns: ["dgershman/pndr"]))
+        #expect(ReviewBodyPost.selfReviewOptedIn(repoSlug: "DGershman/Pndr", patterns: ["dgershman/*"]))
+        #expect(!ReviewBodyPost.selfReviewOptedIn(repoSlug: "dgershman/pndr", patterns: ["corveil/*"]))
+        #expect(!ReviewBodyPost.selfReviewOptedIn(repoSlug: "", patterns: ["*"]))
+        let config = AppConfig(workspaces: [
+            WorkspaceInfo(name: "rm", selfReviewRepos: ["dgershman/pndr"]),
+            WorkspaceInfo(name: "Corveil"),
+        ])
+        #expect(config.selfReviews(repoSlug: "dgershman/pndr"))
+        #expect(!config.selfReviews(repoSlug: "corveil/crow"))
+    }
+}

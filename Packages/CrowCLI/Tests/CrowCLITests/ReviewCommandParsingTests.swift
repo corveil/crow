@@ -63,6 +63,34 @@ private let prURL = "https://github.com/corveil/crow/pull/1582"
     }
 }
 
+// `crow review post --self-review` / `crow review self-start` (CROW-1766).
+
+private let sha = "0123456789abcdef0123456789abcdef01234567"
+
+@Test func reviewPostSelfReviewNeedsAFullHeadSHA() throws {
+    let base = ["--pr", prURL, "--body-file", "/tmp/x/body.md", "--approve"]
+    let cmd = try ReviewPost.parse(base + ["--self-review", "--head-sha", sha])
+    #expect(cmd.selfReview && cmd.headSha == sha && cmd.verdict == .approve)
+    #expect(try ReviewPost.parse(base + ["--self-review", "--head-sha", sha, "--check-only"]).checkOnly)
+    // Still a verdict: the self-review mode doesn't drop the flag.
+    #expect(throws: (any Error).self) {
+        _ = try ReviewPost.parse(["--pr", prURL, "--body-file", "/tmp/x/body.md", "--self-review", "--head-sha", sha])
+    }
+    #expect(throws: (any Error).self) { _ = try ReviewPost.parse(base + ["--self-review"]) }
+    #expect(throws: (any Error).self) { _ = try ReviewPost.parse(base + ["--self-review", "--head-sha", "0123456"]) }
+    #expect(throws: (any Error).self) { _ = try ReviewPost.parse(base + ["--head-sha", sha]) }
+    #expect(try ReviewPost.parse(base).selfReview == false)
+}
+
+@Test func reviewSelfStartTakesAPRAndAFullSHA() throws {
+    #expect(try CrowCommand.parseAsRoot(["review", "self-start", "--pr", prURL, "--head-sha", sha]) is ReviewSelfStart)
+    let cmd = try ReviewSelfStart.parse(["--pr", prURL, "--head-sha", sha])
+    #expect(cmd.pr == prURL && cmd.headSha == sha)
+    #expect(throws: (any Error).self) { _ = try ReviewSelfStart.parse(["--pr", prURL]) }
+    #expect(throws: (any Error).self) { _ = try ReviewSelfStart.parse(["--pr", prURL, "--head-sha", "HEAD"]) }
+    #expect(throws: (any Error).self) { _ = try ReviewSelfStart.parse(["--pr", "1582", "--head-sha", sha]) }
+}
+
 @Test func reviewPostTakesExactlyOneVerdict() throws {
     let base = ["--pr", prURL, "--body-file", "/tmp/x/body.md"]
     #expect(try ReviewPost.parse(base + ["--approve"]).verdict == .approve)

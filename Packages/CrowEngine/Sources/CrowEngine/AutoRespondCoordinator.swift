@@ -962,7 +962,7 @@ public enum QuickActionPrompts {
             // directory and `crow review post`, never a fixed `$TMPDIR` file
             // that an overlapping review can overwrite. Both are single `crow`
             // invocations, which the review clone's allow rules approve.
-            reviewHint = "Post a fresh verdict, `--request-changes` or `--approve` (never `--comment`), following the crow-review-pr skill's format and verdict rules, and post it through the skill's Step 5a Write and post: write the body to a new `crow review body-dir --pr \(prURL)` directory, then run `crow review post --pr \(prURL) --body-file <body_file> --request-changes` (or `--approve`), which runs `\(cli) pr review` only when the body's `**PR:**` and `**Recommendation:**` lines match. Never post a body from a fixed `$TMPDIR` file or with a bare `\(cli) pr review`."
+            reviewHint = "Post a fresh verdict, `--request-changes` or `--approve` (never `--comment`), following the crow-review-pr skill's format and verdict rules, and post it through the skill's Step 5a Write and post: write the body to a new `crow review body-dir --pr \(prURL)` directory, then run `crow review post --pr \(prURL) --body-file <body_file> --request-changes` (or `--approve`), which runs `\(cli) pr review` only when the body's `**PR:**` and `**Recommendation:**` lines match. Never post a body from a fixed `$TMPDIR` file or with a bare `\(cli) pr review`." + " " + selfReviewHint(prURL: prURL)
         }
 
         // No skill engine on the SDK runtime: the rules travel with the prompt.
@@ -978,6 +978,13 @@ public enum QuickActionPrompts {
         let instructions = "The author pushed new changes to \(prRef) (\(prURL)) since your last review. Re-review it.\(skillHint) \(syncHint) \(scopeHint) \(reviewHint) You are the reviewer: do NOT modify code, commit, or push — never touch the branch under review; only read, review, and post the review.\(instructionsHint)\n"
         guard let skill else { return instructions }
         return instructions + "\n" + skill + (skill.hasSuffix("\n") ? "" : "\n")
+    }
+
+    /// The re-review's half of the skill's Self-review check (CROW-1766): a
+    /// review of the viewer's own PR posts a comment review plus the
+    /// `crow/review` status, on the commit this round reads. GitHub only.
+    static func selfReviewHint(prURL: String) -> String {
+        "Before reading code, run `git rev-parse HEAD`, then `crow review self-start --pr \(prURL) --head-sha <that SHA>` (each its own Bash call, sandbox disabled). If it prints `\"self_review\" : true` (your own PR, in a self-review repo), add `--self-review --head-sha <that SHA>` to the `crow review post` command, which then posts a comment review and sets the `crow/review` status: GitHub refuses a verdict from the PR's author. If it exits non-zero, stop and report the error."
     }
 
     /// Extract the trailing numeric segment from a PR/MR URL (e.g.

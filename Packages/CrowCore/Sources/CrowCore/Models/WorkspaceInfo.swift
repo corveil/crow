@@ -27,6 +27,19 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     /// syntax as ``autoReviewRepos``, matched against the PR's base repo.
     /// Empty (the default, and what an older config decodes to) changes nothing.
     public var mergeWithoutReviewRepos: [String]
+    /// Repos whose PRs, when the `gh` viewer wrote them, a Crow review may
+    /// review **itself** (CROW-1766).
+    ///
+    /// GitHub refuses `--approve` and `--request-changes` from a PR's own
+    /// author, so a review of your own PR had no way to post its verdict.
+    /// For a listed repo, `crow review post --self-review` posts the body as a
+    /// comment review and records the verdict as a `crow/review` commit status
+    /// on the head SHA the review read: `success` for Approve, `failure` for
+    /// Request Changes. Same `owner/repo` glob syntax as ``autoReviewRepos``,
+    /// matched against the PR's base repo. Empty (the default, and what an
+    /// older config decodes to) changes nothing: a review of your own PR still
+    /// can't post.
+    public var selfReviewRepos: [String]
     public var customInstructions: String? // free-text instructions appended to session prompts
     /// Standing guidance for this workspace's **review** sessions (CROW-1340),
     /// rendered into the `crow-review-pr` brief as a `Workspace Review
@@ -147,6 +160,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         autoReviewRepos: [String] = [],
         excludeReviewRepos: [String] = [],
         mergeWithoutReviewRepos: [String] = [],
+        selfReviewRepos: [String] = [],
         customInstructions: String? = nil,
         reviewInstructions: String? = nil,
         reviewBlockingSeverities: [ReviewSeverity]? = nil,
@@ -169,6 +183,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.autoReviewRepos = autoReviewRepos
         self.excludeReviewRepos = excludeReviewRepos
         self.mergeWithoutReviewRepos = mergeWithoutReviewRepos
+        self.selfReviewRepos = selfReviewRepos
         self.customInstructions = customInstructions
         self.reviewInstructions = reviewInstructions
         self.reviewBlockingSeverities = reviewBlockingSeverities.map(ReviewSeverity.canonicalize)
@@ -197,6 +212,8 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         // the direct-merge fallback keeps requiring an approval.
         mergeWithoutReviewRepos =
             try container.decodeIfPresent([String].self, forKey: .mergeWithoutReviewRepos) ?? []
+        // Absent in every config written before CROW-1766: no repo self-reviews.
+        selfReviewRepos = try container.decodeIfPresent([String].self, forKey: .selfReviewRepos) ?? []
         customInstructions = try container.decodeIfPresent(String.self, forKey: .customInstructions)
         // Blank → nil: the web form saves an emptied textarea as `""`, and that
         // must mean "unset", not "render an empty section" (CROW-1340).
@@ -244,7 +261,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     // ignores. That is how `sessionEnv` was being dropped (CROW-809).
     private enum CodingKeys: String, CodingKey {
         case id, name, provider, cli, host, alwaysInclude, autoReviewRepos, excludeReviewRepos, customInstructions
-        case reviewInstructions, reviewBlockingSeverities, mergeWithoutReviewRepos
+        case reviewInstructions, reviewBlockingSeverities, mergeWithoutReviewRepos, selfReviewRepos
         case taskProvider, jiraProjectKey, jiraJQL, jiraSite, jiraStatusMap, sessionEnv, uploadSessionLogs, gateway
         case prUpdateStrategy
     }

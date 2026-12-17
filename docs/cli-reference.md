@@ -2657,6 +2657,7 @@ Returns:
     "auto_review_repos": ["acme/web"],
     "exclude_review_repos": [],
     "merge_without_review_repos": [],
+    "self_review_repos": [],
     "custom_instructions": "Always run make test before pushing.",
     "review_blocking_severities": ["red"],
     "review_blocking_severities_explicit": true,
@@ -2776,6 +2777,8 @@ Notes:
 | `--clear-exclude-review-repos` | Empty the exclude-from-reviews list                                       |
 | `--merge-without-review-repo` | Repo whose `crow:merge` PRs Crow may merge without a review when GitHub auto-merge is off for it (repeatable) |
 | `--clear-merge-without-review-repos` | Empty the merge-without-review list                                 |
+| `--self-review-repo` | Repo where a Crow review of your own PR posts a comment review and a `crow/review` status (repeatable) |
+| `--clear-self-review-repos` | Empty the self-review list                                                 |
 | `--session-env`              | `KEY=VALUE` exported into agents in this workspace (repeatable)             |
 | `--clear-session-env`        | Drop every session env var                                                  |
 | `--review-blocking-severity` | Review finding severity that forces `--request-changes`: `red`, `yellow`, or `green` (repeatable) |
@@ -2787,11 +2790,16 @@ Notes:
 Notes:
 
 - **Clearing.** An optional scalar clears with an empty string — `--host ""` — matching the Settings form, where blanking a text input stores nothing. Lists and maps can't say "empty" that way, so they take an explicit `--clear-*` flag. `--jira-status-ready ""` clears just that one mapping.
-- **Repeatable flags replace, they don't append.** Every `--always-include` on one invocation is the complete new list, matching `crow job edit --prompt`. Same for `--auto-review-repo`, `--exclude-review-repo`, `--merge-without-review-repo`, `--review-blocking-severity`, and `--session-env`.
+- **Repeatable flags replace, they don't append.** Every `--always-include` on one invocation is the complete new list, matching `crow job edit --prompt`. Same for `--auto-review-repo`, `--exclude-review-repo`, `--merge-without-review-repo`, `--self-review-repo`, `--review-blocking-severity`, and `--session-env`.
 - **`--merge-without-review-repo` lets an unreviewed repo merge on green.** It only matters for a repo with GitHub's "Allow auto-merge" off, where Crow merges `crow:merge` PRs itself and by default waits for `APPROVED`. A listed repo also merges with an empty review decision, once every other gate is green and at least one check has run; changes requested, or any pending review request, still blocks. See [automation.md](automation.md#auto-merge).
 
   ```bash
   crow workspace edit --workspace Acme --merge-without-review-repo acme/tools
+  ```
+- **`--self-review-repo` lets a review of your own PR post its verdict.** GitHub refuses `--approve` and `--request-changes` from a PR's author, so a Crow review of a PR your `gh` account wrote couldn't post. In a listed repo (same `owner/*` globs, matched against the PR's base repo, any workspace counts) the review posts its body as a comment review and records the verdict as the `crow/review` commit status on the commit it read: `success` for Approve, `failure` for Request Changes. See [`crow review self-start`](#crow-review-self-start) and [`crow review post`](#crow-review-post). GitHub only.
+
+  ```bash
+  crow workspace edit --workspace rm --self-review-repo dgershman/pndr
   ```
 - **`--review-blocking-severity` decides which review findings block.** Unset means Crow's default, `red` + `yellow` — the rule every install had before this flag existed — so a workspace that never sets it is unchanged. `--clear-review-blocking-severities` returns to that default by **removing** the key, never writing a null or an empty list. **At least one severity must block**: a workspace where nothing gates the verdict approves every review, and with `autoMergeWatcherEnabled` on merges it too, so an empty set is rejected rather than stored. Non-blocking findings are still reported in the review body — only the verdict changes. `crow workspace get` echoes the *effective* list plus `review_blocking_severities_explicit`, which separates "inheriting the default" from "pinned to red + yellow".
 
@@ -2977,6 +2985,8 @@ crow review post --pr "https://github.com/corveil/crow/pull/1582" --body-file "<
 | `--body-file`                       | yes      | The `body_file` that `crow review body-dir` printed   |
 | `--approve` / `--request-changes`   | one      | The verdict. There is no comment-only form           |
 | `--check-only`                      | no       | Run every check and report, but don't post           |
+| `--self-review`                     | no       | Your own PR in a self-review repo: post a comment review and set `crow/review` |
+| `--head-sha`                        | with `--self-review` | The full SHA of the commit the review read |
 
 It posts only when:
 
@@ -2985,6 +2995,29 @@ It posts only when:
 - the body has exactly one line `**PR:** owner/repo#N`, and it names this PR.
 
 Then it runs `gh pr review <url> <flag> --body-file <file>` with the `gh` on `PATH` and removes the body directory. It returns `{"ok": true, "posted": true, "target": "...", "flag": "...", "gh_output": "...", "body_dir_removed": true}`. A refused body prints `crow: REFUSED to post: <why>` to stderr, exits 1, never calls `gh`, and is kept. If `gh` fails, the body is kept too. Each call is one `crow` invocation, so the review clone's bundled `Bash(crow *)` allow rule approves it in an unattended review. Runs locally; the daemon is not involved.
+
+**`--self-review --head-sha <sha>`** (CROW-1766) is for a review of a PR the `gh` viewer wrote, which GitHub won't let take a verdict. It needs a repo that a workspace opts in with `--self-review-repo`.
+
+```bash
+crow review post --pr "https://github.com/dgershman/pndr/pull/365" --body-file "<body_file>" --approve --self-review --head-sha 0123456789abcdef0123456789abcdef01234567
+```
+
+It makes the three checks above, then refuses a repo no workspace opts in and a PR whose author isn't the `gh` viewer (`gh api user`, `gh pr view --json author`). Then it runs `gh pr review <url> --comment --body-file <file>`, removes the body directory, and sets the `crow/review` commit status on `--head-sha`: `success` for `--approve`, `failure` for `--request-changes`, with a description such as `Approve: 0 Red, 1 Yellow, 0 Green findings`. The status goes on the SHA the review read, never the PR's current head, so a commit pushed during the review gets no `crow/review` from it. It adds `"self_review": true`, `"event": "--comment"`, `"status_state"`, `"status_description"` and `"head_sha"` to the output. `--check-only` checks the body, the SHA and the opt-in without calling `gh`. This mode reads the opt-in from the daemon (`workspace-list`); a daemon it can't reach is a refusal. If the comment posts but the status call fails, it says so and exits 1: don't post again, set the status by hand.
+
+### `crow review self-start`
+
+Start a review of your own PR (CROW-1766): if this review is a self-review, set `crow/review` to `pending` on the commit it's about to read. The review skill runs it after `gh pr checkout` and `crow review restrip`, with `git rev-parse HEAD`.
+
+```bash
+crow review self-start --pr "https://github.com/dgershman/pndr/pull/365" --head-sha 0123456789abcdef0123456789abcdef01234567
+```
+
+| Flag         | Required | Description                                          |
+| ------------ | -------- | ---------------------------------------------------- |
+| `--pr`       | yes      | Pull request URL                                     |
+| `--head-sha` | yes      | The full SHA of the commit the review will read      |
+
+When a workspace opts the repo in and the `gh` viewer wrote the PR, it sets the status (`pending`, `Crow review in progress`) and returns `{"self_review": true, "target": "owner/repo#N", "head_sha": "...", "author": "...", "status_context": "crow/review", "status_state": "pending"}`. Post the review later with `crow review post --self-review --head-sha <the same SHA>`. Otherwise it sets nothing and returns `{"self_review": false, "target": "...", "reason": "..."}`, and the review posts with a verdict as usual. A repo nobody opts in costs no `gh` call. If the daemon or `gh` can't answer, or the status can't be set, it prints the error and exits 1, and the review stops.
 
 ### `crow create-manager`
 
