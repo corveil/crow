@@ -576,9 +576,11 @@ extension GitHubCodeBackend {
         // gate that requires `SUCCESS`. The classifiers below see only the CI
         // contexts: a failing self-review is answered as a change request, and
         // must not also read as a failing check or a pending CI run.
-        let selfReviewState = SelfReviewState.from(statusState: contextNodes.last {
+        let selfReviewNode = contextNodes.last {
             ($0["context"] as? String) == ReviewBodyPost.selfReviewContext
-        }?["state"] as? String)
+        }
+        let selfReviewState = SelfReviewState.from(statusState: selfReviewNode?["state"] as? String)
+        let selfReviewAt = IssueDate.parse(selfReviewNode?["createdAt"] as? String)
         let ciContextNodes = contextNodes.filter {
             ($0["context"] as? String) != ReviewBodyPost.selfReviewContext
         }
@@ -762,7 +764,8 @@ extension GitHubCodeBackend {
             isCrossRepository: isCrossRepository,
             headRepoNameWithOwner: headRepoNameWithOwner,
             headRepoURL: headRepoURL,
-            selfReviewState: selfReviewState
+            selfReviewState: selfReviewState,
+            selfReviewAt: selfReviewAt
         )
     }
 

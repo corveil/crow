@@ -209,6 +209,13 @@ public struct PRRecord: Sendable {
     /// CI job: auto-respond answers it as a change request, not as a failing
     /// check.
     public let selfReviewState: SelfReviewState
+    /// When the `crow/review` status behind ``selfReviewState`` was set (its
+    /// `StatusContext.createdAt`; CROW-1770). Nil when there is none or it
+    /// wasn't fetched. `decideReviewCompletions` closes a self-review round
+    /// only on a verdict set after the review session started, so a verdict
+    /// left on the head by an earlier round can't close a new one before its
+    /// agent has set `pending`.
+    public let selfReviewAt: Date?
 
     public init(
         number: Int,
@@ -244,7 +251,8 @@ public struct PRRecord: Sendable {
         isCrossRepository: Bool = false,
         headRepoNameWithOwner: String = "",
         headRepoURL: String = "",
-        selfReviewState: SelfReviewState = .missing
+        selfReviewState: SelfReviewState = .missing,
+        selfReviewAt: Date? = nil
     ) {
         self.number = number
         self.url = url
@@ -280,6 +288,7 @@ public struct PRRecord: Sendable {
         self.headRepoNameWithOwner = headRepoNameWithOwner
         self.headRepoURL = headRepoURL
         self.selfReviewState = selfReviewState
+        self.selfReviewAt = selfReviewAt
     }
 }
 
