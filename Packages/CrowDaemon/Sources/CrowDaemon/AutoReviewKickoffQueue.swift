@@ -1,4 +1,5 @@
 import CrowCore
+import CrowEngine
 import Foundation
 
 /// In-memory `(request id, head SHA)` dedupe for the auto-review watcher.
@@ -29,15 +30,35 @@ final class AutoReviewKickoffQueue: @unchecked Sendable {
     ) {
         for request in requests {
             guard repoMatchesPatterns(request.repo, patterns: patterns) else { continue }
-            let fingerprint = Self.fingerprint(id: request.id, head: request.headRefOid)
-            guard insert(fingerprint) else { continue }
-            let url = request.url
-            let serializer = self.serializer
-            Task {
-                let task = await serializer.enqueue(url: url) { await kickoff(url) }
-                if await task.value == nil {
-                    self.remove(fingerprint)
-                }
+            schedule(id: request.id, head: request.headRefOid, url: request.url, kickoff: kickoff)
+        }
+    }
+
+    /// Enqueue one kickoff per new head of the viewer's own PRs that need a
+    /// self-review (CROW-1767). The candidates are already filtered to
+    /// opted-in repos (`SelfReviewKickoff`). A candidate's id is the one a
+    /// `ReviewRequest` for the same PR carries, so a requested review and a
+    /// self-review of one head share a fingerprint and start one session.
+    func schedule(
+        selfReviews candidates: [SelfReviewKickoff.Candidate],
+        kickoff: @escaping @Sendable (String) async -> UUID?
+    ) {
+        for candidate in candidates {
+            schedule(id: candidate.id, head: candidate.headRefOid, url: candidate.url, kickoff: kickoff)
+        }
+    }
+
+    private func schedule(
+        id: String, head: String?, url: String,
+        kickoff: @escaping @Sendable (String) async -> UUID?
+    ) {
+        let fingerprint = Self.fingerprint(id: id, head: head)
+        guard insert(fingerprint) else { return }
+        let serializer = self.serializer
+        Task {
+            let task = await serializer.enqueue(url: url) { await kickoff(url) }
+            if await task.value == nil {
+                self.remove(fingerprint)
             }
         }
     }

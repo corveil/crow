@@ -107,7 +107,7 @@
     body.appendChild(S.listField('Merge without review', d, 'mergeWithoutReviewRepos', 'One per line — for repos with GitHub auto-merge off, Crow merges green crow:merge PRs without waiting for an approval. Requested changes or a pending review request still block.'));
     // CROW-1766: GitHub refuses a verdict on your own PR, so a review of it
     // posts a comment review plus a crow/review commit status instead.
-    body.appendChild(S.listField('Self-review repos', d, 'selfReviewRepos', 'One per line — a Crow review of a PR you wrote posts a comment review and sets the crow/review status (success for Approve, failure for Request Changes).'));
+    body.appendChild(S.listField('Self-review repos', d, 'selfReviewRepos', 'One per line — Crow reviews the PRs your work sessions open: a comment review plus the crow/review status (success for Approve, failure for Request Changes). A merge-without-review repo waits for success before merging.'));
 
     // Review verdict policy (CROW-963). Bound to d.reviewBlockingSeverities:
     // undefined = Crow's default (red + yellow), an array = this workspace's own

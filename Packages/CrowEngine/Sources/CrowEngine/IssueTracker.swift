@@ -58,6 +58,15 @@ public final class IssueTracker {
     /// trigger a session, not just newly-arrived ones.
     public var onReviewRequestsRefreshed: (([ReviewRequest]) -> Void)?
 
+    /// Callback fired on every successful PR refresh with the viewer's own
+    /// PRs that need a self-review started (CROW-1767): open, non-draft PRs of
+    /// live work sessions, in a repo a workspace lists in
+    /// ``WorkspaceInfo/selfReviewRepos``, with no `crow/review` verdict on the
+    /// head yet. Fires with an empty list too, like
+    /// `onReviewRequestsRefreshed`. crowd hands the candidates to the same
+    /// kickoff queue as requested reviews. See ``SelfReviewKickoff``.
+    public var onSelfReviewCandidates: (([SelfReviewKickoff.Candidate]) -> Void)?
+
     /// Callback fired immediately after `appState.isLoadingIssues` flips, in
     /// both directions. Lets a client-facing UI be nudged at the moment the
     /// flag is observable, rather than guessing around `refresh()` from the
@@ -92,10 +101,12 @@ public final class IssueTracker {
 
     /// Reads the latest config for the auto-merge watcher's per-repo
     /// merge-without-review opt-in (CROW-1763,
-    /// ``WorkspaceInfo/mergeWithoutReviewRepos``). Consulted only for a PR whose
-    /// repo forbids GitHub auto-merge, so the disk read is rare. Defaults to
-    /// `nil`, which means "no repo opted in": the direct-merge fallback keeps
-    /// requiring an approval until crowd wires this.
+    /// ``WorkspaceInfo/mergeWithoutReviewRepos``) and self-review opt-in
+    /// (CROW-1767, ``WorkspaceInfo/selfReviewRepos``, which adds the
+    /// `crow/review` gate). Consulted only for a PR whose repo forbids GitHub
+    /// auto-merge, so the disk read is rare. Defaults to `nil`, which means
+    /// "no repo opted in": the direct-merge fallback keeps requiring an
+    /// approval until crowd wires this.
     public var mergeWithoutReviewConfigProvider: () -> AppConfig? = { nil }
 
     /// Fires after Crow has successfully enabled GitHub native auto-merge
@@ -612,6 +623,16 @@ public final class IssueTracker {
         appState.isLoadingReviews = false
 
         onReviewRequestsRefreshed?(reviews)
+
+        // Self-review kickoff (CROW-1767). `ghResult.viewerPRs` only: the
+        // stale-PR records include other people's PRs.
+        if let onSelfReviewCandidates {
+            onSelfReviewCandidates(SelfReviewKickoff.candidates(
+                viewerPRs: ghResult.viewerPRs,
+                workSessionPRURLs: SelfReviewKickoff.workSessionPRURLs(
+                    sessions: appState.sessions, links: { appState.links(for: $0) }),
+                selfReviews: { config.selfReviews(repoSlug: $0) }))
+        }
 
         completion.syncInReviewSessions(issues: allIssues)
         completion.autoCompleteFinishedSessions(

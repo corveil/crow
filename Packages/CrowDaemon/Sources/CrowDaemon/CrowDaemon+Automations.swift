@@ -328,5 +328,18 @@ extension CrowDaemon {
                 await sessionService.createReviewSession(prURL: url, selectAfterCreate: false)
             }
         }
+        // Self-review kickoff (CROW-1767): the viewer's own PRs in
+        // `selfReviewRepos` repos, which `review-requested:@me` never lists.
+        // Same queue, so one fingerprint per (PR, head) across both paths; same
+        // `createReviewSession`, so the round logic (reuse a live round,
+        // re-review a new head) is the requested path's. No review request is
+        // added: the review session finds it is a self-review on its own
+        // (`crow review self-start`, CROW-1766).
+        tracker.onSelfReviewCandidates = { candidates in
+            guard !candidates.isEmpty else { return }
+            kickoffs.schedule(selfReviews: candidates) { url in
+                await sessionService.createReviewSession(prURL: url, selectAfterCreate: false)
+            }
+        }
     }
 }

@@ -28,16 +28,16 @@ extension IssueTracker {
         AutoMergeController.isPermanentAutoMergeFailure(error)
     }
     nonisolated static func directMergeGatesPass(
-        pr: ViewerPR, session: Session, mergeWithoutReview: Bool = false
+        pr: ViewerPR, session: Session, mergeWithoutReview: Bool = false, selfReview: Bool = false
     ) -> Bool {
         AutoMergeController.directMergeGatesPass(
-            pr: pr, session: session, mergeWithoutReview: mergeWithoutReview)
+            pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview)
     }
     nonisolated static func shouldDirectMerge(
-        pr: ViewerPR, session: Session, mergeWithoutReview: Bool = false
+        pr: ViewerPR, session: Session, mergeWithoutReview: Bool = false, selfReview: Bool = false
     ) -> Bool {
         AutoMergeController.shouldDirectMerge(
-            pr: pr, session: session, mergeWithoutReview: mergeWithoutReview)
+            pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview)
     }
     nonisolated static func shouldUpdateBranchBeforeMerge(pr: ViewerPR, session: Session) -> Bool {
         AutoMergeController.shouldUpdateBranchBeforeMerge(pr: pr, session: session)

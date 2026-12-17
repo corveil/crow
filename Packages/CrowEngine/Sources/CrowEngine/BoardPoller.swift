@@ -354,7 +354,13 @@ final class BoardPoller {
             isCrossRepository: winner.isCrossRepository || loser.isCrossRepository,
             headRepoNameWithOwner: winner.headRepoNameWithOwner.isEmpty
                 ? loser.headRepoNameWithOwner : winner.headRepoNameWithOwner,
-            headRepoURL: winner.headRepoURL.isEmpty ? loser.headRepoURL : winner.headRepoURL
+            headRepoURL: winner.headRepoURL.isEmpty ? loser.headRepoURL : winner.headRepoURL,
+            // `.missing` also means "rollup not read", so the loser's status
+            // fills in — but only when both records saw the same head. A
+            // status belongs to one commit, and borrowing an older head's
+            // `passing` would open the self-review merge gate (CROW-1767).
+            selfReviewState: winner.selfReviewState == .missing && winner.headRefOid == loser.headRefOid
+                ? loser.selfReviewState : winner.selfReviewState
         )
     }
 
@@ -678,7 +684,8 @@ final class BoardPoller {
             reviewingBy: pr.reviewingBy,
             isCrossRepository: pr.isCrossRepository,
             headRepoNameWithOwner: pr.headRepoNameWithOwner,
-            headRepoURL: pr.headRepoURL
+            headRepoURL: pr.headRepoURL,
+            selfReviewState: pr.selfReviewState
         )
     }
 
@@ -731,7 +738,8 @@ final class BoardPoller {
             }) ? pr.reviewingBy : nil,
             isCrossRepository: pr.isCrossRepository,
             headRepoNameWithOwner: pr.headRepoNameWithOwner,
-            headRepoURL: pr.headRepoURL
+            headRepoURL: pr.headRepoURL,
+            selfReviewState: pr.selfReviewState
         )
     }
 

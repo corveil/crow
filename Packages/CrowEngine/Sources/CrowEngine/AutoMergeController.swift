@@ -162,7 +162,7 @@ final class AutoMergeController {
             // The log line is global; the verdict is per-PR. Someone who just
             // applied `crow:merge` needs to see *on that session* that nothing
             // is listening — that specific confusion is the whole of #888.
-            for session in appState.sessions where !session.isManager {
+            for session in appState.sessions where Self.sessionEligibleForAutoMerge(session) {
                 publishWatcherOffVerdict(session: session, byURL: byURL)
             }
             return
@@ -190,7 +190,8 @@ final class AutoMergeController {
         var directMergeCount = 0
         var skips: [String] = []
 
-        for session in appState.sessions where !session.isManager {
+        // Review sessions never merge (CROW-1767): see `sessionEligibleForAutoMerge`.
+        for session in appState.sessions where Self.sessionEligibleForAutoMerge(session) {
             let outcome = evaluateAutoMerge(session: session, byURL: byURL)
             if let skip = outcome.skip { skips.append(skip) }
             switch outcome.dispatch {
@@ -295,11 +296,16 @@ final class AutoMergeController {
             return AutoMergeOutcome(skip: "#\(pr.number):\(reason.rawValue)")
         }
 
-        // Read the merge-without-review opt-in only for a repo that forbids
-        // GitHub auto-merge: it changes nothing anywhere else (CROW-1763).
+        // Read the merge-without-review and self-review opt-ins only for a
+        // repo that forbids GitHub auto-merge: they change nothing anywhere
+        // else (CROW-1763, CROW-1767). With auto-merge allowed, `--auto` hands
+        // the gates to GitHub, so `crow/review` holds those merges only if
+        // branch protection requires it.
         let mergeConfig = pr.repoAutoMergeAllowed == false ? owner.mergeWithoutReviewConfigProvider() : nil
         let mergeWithoutReview = mergeConfig?.mergesWithoutReview(repoSlug: pr.repoNameWithOwner) ?? false
-        if Self.shouldDirectMerge(pr: pr, session: session, mergeWithoutReview: mergeWithoutReview) {
+        let selfReview = mergeConfig?.selfReviews(repoSlug: pr.repoNameWithOwner) ?? false
+        if Self.shouldDirectMerge(
+            pr: pr, session: session, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview) {
             // The repo forbids GitHub's auto-merge queue, so `--auto` can
             // never succeed here — but the PR is green and approved (or its
             // repo opted in to merging without review), which is exactly the
@@ -307,7 +313,8 @@ final class AutoMergeController {
             if mergeWithoutReview && pr.reviewDecision != "APPROVED" {
                 CrowLog.automation(
                     "auto-merge: #\(pr.number) \(pr.repoNameWithOwner) is on a merge-without-review "
-                    + "list — direct-merging without an approval")
+                    + "list — direct-merging without an approval"
+                    + (selfReview ? " (crow/review passed on \(pr.headRefOid))" : ""))
             }
             autoMergeInFlight.insert(prLink.url)
             Task { [weak self] in await self?.attemptDirectMerge(session: session, pr: pr) }
@@ -345,7 +352,9 @@ final class AutoMergeController {
                 : nil
             publishAutoMergeVerdict(
                 .repoDisallowsAutoMergePending, session: session, pr: pr,
-                mergesWithoutReview: mergeWithoutReview, optInCommand: optInCommand)
+                mergesWithoutReview: mergeWithoutReview, optInCommand: optInCommand,
+                selfReviewHold: Self.pendingSelfReviewHold(
+                    pr: pr, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview))
             return AutoMergeOutcome(
                 skip: "#\(pr.number):\(AutoMergeSkipReason.repoDisallowsAutoMergePending.rawValue)")
         }
@@ -437,11 +446,13 @@ final class AutoMergeController {
     /// `AutoMergeController+Attempts` publish through the same code.
     func publishAutoMergeVerdict(
         _ reason: AutoMergeSkipReason, session: Session, pr: ViewerPR?,
-        mergesWithoutReview: Bool = false, optInCommand: String? = nil
+        mergesWithoutReview: Bool = false, optInCommand: String? = nil,
+        selfReviewHold: SelfReviewState? = nil
     ) {
         let repo = pr?.repoNameWithOwner ?? ""
         guard let state = reason.state(
-            repo: repo, mergesWithoutReview: mergesWithoutReview, optInCommand: optInCommand) else {
+            repo: repo, mergesWithoutReview: mergesWithoutReview, optInCommand: optInCommand,
+            selfReviewHold: selfReviewHold) else {
             appState.autoMergeState.removeValue(forKey: session.id)
             clearAutoMergeBlockNotifications(prURL: pr?.url)
             return

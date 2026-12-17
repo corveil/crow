@@ -520,11 +520,21 @@ final class PRStatusController {
             // PR and cancel the very run about to go green. All of this is a
             // no-op on every repo without the convention.
             let ciFull = CIGateConvention.hasFullSuiteLabel(pr.labels)
+            // When a failing self-review (CROW-1767) is the only red, both are
+            // empty: the parser keeps `crow/review` out of `failedCheckNames`
+            // and `hasNonGateTerminalNonSuccess`. It is a review verdict,
+            // answered by the `.selfReviewFailed` prompt, so it must not also
+            // read as failing CI and fire respond-to-failed-checks with nothing
+            // to fix.
+            let onlySelfReviewRed = pr.selfReviewState == .failing
+                && pr.failedCheckNames.isEmpty && !pr.hasNonGateTerminalNonSuccess
             // The label persists through the in-flight window even when the
             // dependent `CI Gate` check run doesn't exist yet, so either signal
             // marks a convention PR.
             let conventionPR = pr.ciGatePresent || ciFull
-            if !conventionPR {
+            if onlySelfReviewRed {
+                checksPass = .unknown
+            } else if !conventionPR {
                 checksPass = .failing
                 failedChecks = pr.failedCheckNames
             } else if pr.anyCheckPending {
@@ -599,7 +609,8 @@ final class PRStatusController {
             },
             // Whether this PR's checks include `CI Gate` (ADR 0082, CROW-3716).
             usesCIGate: pr.ciGatePresent,
-            reviewingBy: pr.reviewingBy
+            reviewingBy: pr.reviewingBy,
+            selfReviewState: pr.selfReviewState
         )
     }
 }
