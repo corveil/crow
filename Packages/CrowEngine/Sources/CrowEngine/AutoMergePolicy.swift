@@ -139,15 +139,16 @@ extension AutoMergeController {
             case .repoDisallowsAutoMergePending:
                 let subject = "\(repo.isEmpty ? "This repository" : repo) has GitHub's "
                     + "\"Allow auto-merge\" setting turned off, so Crow will merge this PR "
-                    + "itself once checks pass"
+                    + "itself"
                 let message: String
                 if mergesWithoutReview {
-                    message = subject + ". This repo is set to merge without a review."
+                    message = subject + " once checks pass. This repo is set to merge without a "
+                        + "review; a pending review request or requested changes still hold it."
                 } else if let optInCommand {
-                    message = subject + " and it's approved. It is green but unreviewed; "
-                        + "to merge this repo's PRs without a review, run: \(optInCommand)"
+                    message = subject + ". It is green but unreviewed; to merge this repo's PRs "
+                        + "without a review, run: \(optInCommand)"
                 } else {
-                    message = subject + " and it's approved."
+                    message = subject + " once checks pass and it's approved."
                 }
                 return AutoMergeState(
                     phase: .stalled, reason: rawValue, message: message, permanent: false)
@@ -258,16 +259,35 @@ extension AutoMergeController {
     ///     check or status ever reported, which Crow records as
     ///     `checksState == ""`; `SUCCESS` therefore means at least one ran. The
     ///     check is restated here rather than inferred from the gate above.
-    ///   - **No latest review requests changes.** Without required reviews
-    ///     GitHub can leave `reviewDecision` empty even after someone requested
-    ///     changes, so the per-reviewer states are checked too.
+    ///   - **No standing change request.** Without required reviews GitHub
+    ///     can leave `reviewDecision` empty after someone requested changes,
+    ///     so the per-reviewer data is read too, and only when it was actually
+    ///     fetched (`reviewsFetched`): an empty `latestReviewStates` on the
+    ///     stale-PR query means "not selected", not "nobody objected". A
+    ///     visible `CHANGES_REQUESTED` refuses, and so does
+    ///     `PRStatus.changesRequestedReviewerIsPending`, which catches the
+    ///     change request GitHub hides from `latestReviews` once its author is
+    ///     re-requested. That second rule can't tell a hidden change request
+    ///     from a fresh one, so on this path **any pending review request holds
+    ///     the merge** until the reviewer responds: a repo that merges without
+    ///     review shouldn't be asking for one.
     nonisolated static func reviewGatePasses(pr: ViewerPR, mergeWithoutReview: Bool) -> Bool {
         if pr.reviewDecision == "APPROVED" { return true }
         guard mergeWithoutReview else { return false }
         guard pr.reviewDecision.isEmpty else { return false }
         guard atLeastOneCheckRan(pr: pr) else { return false }
+        return noStandingChangeRequest(pr: pr)
+    }
+
+    /// The change-request half of the opt-in review gate. See
+    /// ``reviewGatePasses(pr:mergeWithoutReview:)``.
+    nonisolated static func noStandingChangeRequest(pr: ViewerPR) -> Bool {
+        guard pr.reviewsFetched else { return false }
         guard !pr.latestReviewStates.contains("CHANGES_REQUESTED") else { return false }
-        return true
+        return !PRStatus.changesRequestedReviewerIsPending(
+            changesRequestedReviewers: pr.changesRequestedReviewerLogins,
+            pendingReviewers: pr.pendingReviewerLogins,
+            anyPendingRequest: pr.hasPendingReviewRequest)
     }
 
     /// Whether any check or status reported on the PR's head. See

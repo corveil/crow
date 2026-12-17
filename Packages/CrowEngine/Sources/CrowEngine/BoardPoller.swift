@@ -311,6 +311,10 @@ final class BoardPoller {
             // that doesn't select `reviewRequests` (the stale query, GitLab),
             // so a `true` from either record is the only informative value.
             hasPendingReviewRequest: winner.hasPendingReviewRequest || loser.hasPendingReviewRequest,
+            // OR: the review fields above already fall back to whichever
+            // record has them, so either record having read them is enough
+            // (CROW-1763).
+            reviewsFetched: winner.reviewsFetched || loser.reviewsFetched,
             // Latest wins, nil-tolerantly — same "nil means not fetched" rule
             // as the fields above (CROW-945). The viewer-PR query never selects
             // this, so picking a side would drop the stale-PR query's answer
@@ -663,6 +667,7 @@ final class BoardPoller {
             changesRequestedReviewerLogins: pr.changesRequestedReviewerLogins,
             pendingReviewerLogins: pr.pendingReviewerLogins,
             hasPendingReviewRequest: pr.hasPendingReviewRequest,
+            reviewsFetched: pr.reviewsFetched,
             viewerLastReviewedAt: pr.viewerLastReviewedAt,
             updatedAt: pr.updatedAt,
             mergeCommitOid: pr.mergeCommitOid,
@@ -713,6 +718,7 @@ final class BoardPoller {
             changesRequestedReviewerLogins: pr.changesRequestedReviewerLogins,
             pendingReviewerLogins: pr.pendingReviewerLogins,
             hasPendingReviewRequest: pr.hasPendingReviewRequest,
+            reviewsFetched: pr.reviewsFetched,
             viewerLastReviewedAt: pr.viewerLastReviewedAt,
             updatedAt: pr.updatedAt,
             mergeCommitOid: pr.mergeCommitOid,

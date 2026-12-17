@@ -27,6 +27,10 @@ struct AutoMergeWithoutReviewPolicyTests {
         labels: [LabelInfo] = [crowMergeLabel],
         checksState: String = "SUCCESS",
         latestReviewStates: [String] = [],
+        changesRequestedReviewerLogins: [String] = [],
+        pendingReviewerLogins: [String] = [],
+        hasPendingReviewRequest: Bool = false,
+        reviewsFetched: Bool = true,
         repo: String = "acme/tools",
         repoAutoMergeAllowed: Bool? = false
     ) -> IssueTracker.ViewerPR {
@@ -47,6 +51,10 @@ struct AutoMergeWithoutReviewPolicyTests {
             checksState: checksState,
             failedCheckNames: [],
             latestReviewStates: latestReviewStates,
+            changesRequestedReviewerLogins: changesRequestedReviewerLogins,
+            pendingReviewerLogins: pendingReviewerLogins,
+            hasPendingReviewRequest: hasPendingReviewRequest,
+            reviewsFetched: reviewsFetched,
             repoAutoMergeAllowed: repoAutoMergeAllowed
         )
     }
@@ -102,6 +110,37 @@ struct AutoMergeWithoutReviewPolicyTests {
         // someone requested changes, so the per-reviewer states count too.
         #expect(!IssueTracker.shouldDirectMerge(
             pr: Self.makePR(latestReviewStates: ["APPROVED", "CHANGES_REQUESTED"]),
+            session: makeSession(), mergeWithoutReview: true))
+    }
+
+    @Test func anOptedInRepoRefusesWhenReviewsWereNotFetched() {
+        // The stale-PR query (`reevaluateAutoMergeAfterLabel`) selects neither
+        // `latestReviews` nor `reviewRequests`, so its empty lists mean "not
+        // read", not "nobody objected" (review of #1764).
+        #expect(!IssueTracker.shouldDirectMerge(
+            pr: Self.makePR(reviewsFetched: false), session: makeSession(),
+            mergeWithoutReview: true))
+        // The APPROVED path never read these fields and still doesn't.
+        #expect(IssueTracker.shouldDirectMerge(
+            pr: Self.makePR(reviewDecision: "APPROVED", reviewsFetched: false),
+            session: makeSession()))
+    }
+
+    @Test func anOptedInRepoRefusesAChangeRequestHiddenByARerequest() {
+        // GitHub drops a CHANGES_REQUESTED review from `latestReviews` once its
+        // author is re-requested: no visible blocker, one pending request.
+        #expect(!IssueTracker.shouldDirectMerge(
+            pr: Self.makePR(pendingReviewerLogins: ["alice"], hasPendingReviewRequest: true),
+            session: makeSession(), mergeWithoutReview: true))
+        // A Team request carries no login; totalCount is the only evidence.
+        #expect(!IssueTracker.shouldDirectMerge(
+            pr: Self.makePR(hasPendingReviewRequest: true),
+            session: makeSession(), mergeWithoutReview: true))
+        // A blocker who is visible and re-requested.
+        #expect(!IssueTracker.shouldDirectMerge(
+            pr: Self.makePR(
+                latestReviewStates: ["CHANGES_REQUESTED"], changesRequestedReviewerLogins: ["alice"],
+                pendingReviewerLogins: ["alice"], hasPendingReviewRequest: true),
             session: makeSession(), mergeWithoutReview: true))
     }
 
@@ -166,6 +205,8 @@ struct AutoMergeWithoutReviewPolicyTests {
             Self.makePR(mergeStateStatus: "BLOCKED"),
             Self.makePR(reviewDecision: "REVIEW_REQUIRED"),
             Self.makePR(latestReviewStates: ["CHANGES_REQUESTED"]),
+            Self.makePR(hasPendingReviewRequest: true),
+            Self.makePR(reviewsFetched: false),
         ] {
             #expect(!AutoMergeController.isGreenButUnreviewed(
                 pr: pr, session: session, mergeWithoutReview: false))
@@ -199,6 +240,9 @@ struct AutoMergeWithoutReviewPolicyTests {
         #expect(state?.reason == "repo-disallows-auto-merge-not-yet-mergeable")
         #expect(state?.message.hasSuffix(command) == true)
         #expect(state?.message.contains("unreviewed") == true)
+        // One reason, not two: the approval clause is dropped when the opt-in
+        // is offered (review of #1764).
+        #expect(state?.message.contains("approved") == false)
         #expect(state?.message.contains("\n") == false)
     }
 
@@ -208,6 +252,7 @@ struct AutoMergeWithoutReviewPolicyTests {
         #expect(state?.message.contains("once checks pass") == true)
         #expect(state?.message.contains("approved") == false)
         #expect(state?.message.contains("without a review") == true)
+        #expect(state?.message.contains("pending review request") == true)
     }
 
     @Test func thePendingMessageIsUnchangedByDefault() {
@@ -319,5 +364,24 @@ struct AutoMergeWithoutReviewWatcherTests {
 
         #expect(outcome.dispatch == .none)
         #expect(!tracker.autoMergeInFlight.contains(pr.url))
+    }
+}
+
+// MARK: - reviewsFetched survives record merging and copying
+
+@Suite("PRRecord.reviewsFetched is carried through merges and copies (CROW-1763)")
+struct ReviewsFetchedPropagationTests {
+    @Test func mergingAStaleRecordKeepsTheViewerRecordsReviews() {
+        let viewer = AutoMergeWithoutReviewPolicyTests.makePR(reviewsFetched: true)
+        let stale = AutoMergeWithoutReviewPolicyTests.makePR(reviewsFetched: false)
+        #expect(IssueTracker.mergePRRecords(viewer, stale).reviewsFetched)
+        #expect(IssueTracker.mergePRRecords(stale, viewer).reviewsFetched)
+        #expect(!IssueTracker.mergePRRecords(stale, stale).reviewsFetched)
+    }
+
+    @Test func copyHelpersPreserveIt() {
+        let pr = AutoMergeWithoutReviewPolicyTests.makePR(reviewsFetched: true)
+        #expect(IssueTracker.withLabels(pr, labels: []).reviewsFetched)
+        #expect(BoardPoller.withURL(pr, url: "https://github.com/acme/tools/pull/1").reviewsFetched)
     }
 }
