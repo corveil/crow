@@ -43,10 +43,10 @@ public enum WorkspaceRPC {
         "name", "provider", "host", "task_provider",
         "jira_site", "jira_project_key", "jira_jql", "jira_status_map",
         "custom_instructions", "review_instructions", "session_env",
-        "always_include", "auto_review_repos", "exclude_review_repos",
+        "always_include", "auto_review_repos", "exclude_review_repos", "merge_without_review_repos",
         "review_blocking_severities", "upload_session_logs", "pr_update_strategy",
         "clear_always_include", "clear_auto_review_repos", "clear_exclude_review_repos",
-        "clear_jira_status_map", "clear_session_env", "clear_review_blocking_severities",
+        "clear_merge_without_review_repos", "clear_jira_status_map", "clear_session_env", "clear_review_blocking_severities",
         "clear_pr_update_strategy",
     ]
 
@@ -380,6 +380,11 @@ public enum WorkspaceRPC {
         if let repos = try patchStringList(params, "auto_review_repos") { workspace.autoReviewRepos = repos }
         if try flag(params, "clear_exclude_review_repos") { workspace.excludeReviewRepos = [] }
         if let repos = try patchStringList(params, "exclude_review_repos") { workspace.excludeReviewRepos = repos }
+        // CROW-1763: repos whose `crow:merge` PRs may direct-merge without a review.
+        if try flag(params, "clear_merge_without_review_repos") { workspace.mergeWithoutReviewRepos = [] }
+        if let repos = try patchStringList(params, "merge_without_review_repos") {
+            workspace.mergeWithoutReviewRepos = repos
+        }
 
         // The status map patches per key — each `--jira-status-*` flag sets one
         // entry and leaves the other four alone — so a blank value clears just
@@ -511,6 +516,7 @@ public enum WorkspaceRPC {
             "always_include": .array(workspace.alwaysInclude.map { .string($0) }),
             "auto_review_repos": .array(workspace.autoReviewRepos.map { .string($0) }),
             "exclude_review_repos": .array(workspace.excludeReviewRepos.map { .string($0) }),
+            "merge_without_review_repos": .array(workspace.mergeWithoutReviewRepos.map { .string($0) }),
             "gateway_set": .bool(!(workspace.gateway?.isEmpty ?? true)),
         ]
         // `task_provider_explicit` distinguishes "follow the code provider" from a

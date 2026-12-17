@@ -238,6 +238,40 @@ struct WorkspaceRPCSupportTests {
         #expect(target.alwaysInclude.isEmpty)
     }
 
+    /// CROW-1763: same replace-and-clear semantics as the other repo lists.
+    @Test func applyPatchReplacesAndClearsMergeWithoutReviewRepos() throws {
+        var target = WorkspaceInfo(name: "Acme", mergeWithoutReviewRepos: ["acme/old"])
+        #expect(try WorkspaceRPC.applyPatch(
+            ["merge_without_review_repos": .array([.string(" acme/tools "), .string("acme/tools"), .string("solo/*")])],
+            to: &target))
+        #expect(target.mergeWithoutReviewRepos == ["acme/tools", "solo/*"])
+        // Other lists are untouched.
+        #expect(target.autoReviewRepos.isEmpty)
+
+        #expect(try WorkspaceRPC.applyPatch(["clear_merge_without_review_repos": .bool(true)], to: &target))
+        #expect(target.mergeWithoutReviewRepos.isEmpty)
+
+        #expect(throws: RPCError.self) {
+            _ = try WorkspaceRPC.applyPatch(["merge_without_review_repos": .string("acme/tools")], to: &target)
+        }
+    }
+
+    @Test func mergeWithoutReviewKeysCountAsFields() {
+        #expect(WorkspaceRPC.hasAnyField(["merge_without_review_repos": .array([.string("a/b")])]))
+        #expect(WorkspaceRPC.hasAnyField(["clear_merge_without_review_repos": .bool(true)]))
+        #expect(WorkspaceRPC.hasAnyField(["clear_merge_without_review_repos": .bool(false)]) == false)
+    }
+
+    @Test func workspaceJSONEchoesMergeWithoutReviewRepos() throws {
+        let unset = try #require(WorkspaceRPC.workspaceJSON(workspace()).objectValue)
+        // An empty list until it's set, never a missing key or null.
+        #expect(unset["merge_without_review_repos"] == .array([]))
+
+        let set = try #require(WorkspaceRPC.workspaceJSON(
+            WorkspaceInfo(name: "Acme", mergeWithoutReviewRepos: ["acme/tools"])).objectValue)
+        #expect(set["merge_without_review_repos"] == .array([.string("acme/tools")]))
+    }
+
     /// The status map patches per key, so setting one entry leaves the rest.
     @Test func applyPatchMergesJiraStatusMapPerKey() throws {
         var target = WorkspaceInfo(name: "Acme", taskProvider: "jira",

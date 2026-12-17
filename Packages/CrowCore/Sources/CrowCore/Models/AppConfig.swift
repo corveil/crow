@@ -194,6 +194,16 @@ public struct AppConfig: Codable, Sendable, Equatable {
         defaults.excludeReviewRepos + workspaces.flatMap(\.excludeReviewRepos)
     }
 
+    /// Whether a PR whose **base** repo is `repoSlug` (`owner/repo`) may be
+    /// merged by Crow's direct-merge fallback without a review (CROW-1763): any
+    /// workspace's ``WorkspaceInfo/mergeWithoutReviewRepos`` matches it. Same
+    /// union-across-workspaces rule and ``repoMatchesPatterns`` glob semantics
+    /// as `autoReviewRepos`. An empty slug never matches.
+    public func mergesWithoutReview(repoSlug: String) -> Bool {
+        guard !repoSlug.isEmpty else { return false }
+        return repoMatchesPatterns(repoSlug, patterns: workspaces.flatMap(\.mergeWithoutReviewRepos))
+    }
+
     /// The PR update strategy for a session in the workspace named `name`
     /// (CROW-1544): that workspace's ``WorkspaceInfo/prUpdateStrategy`` when it
     /// sets one, else the global ``AutoRespondSettings/prUpdateStrategy``.

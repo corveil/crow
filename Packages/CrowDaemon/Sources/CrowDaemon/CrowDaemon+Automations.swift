@@ -128,6 +128,9 @@ extension CrowDaemon {
         // audit line goes to the automation log at the tracker's call site
         // regardless of whether any client is connected to receive the notification.
         tracker.autoMergeWatcherEnabledProvider = { (config()?.autoMergeWatcherEnabled ?? false) }
+        // Per-repo merge-without-review opt-in (CROW-1763); read fresh so a
+        // `crow workspace edit` takes effect on the next poll.
+        tracker.mergeWithoutReviewConfigProvider = { config() }
         tracker.onAutoMergeEnabled = { sessionID, _, number in
             notify(.autoMergeEnabled, key: sessionID.uuidString,
                    title: "Auto-merge enabled — \(sessionName(sessionID))",

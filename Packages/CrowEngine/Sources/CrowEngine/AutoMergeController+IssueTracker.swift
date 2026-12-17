@@ -27,11 +27,17 @@ extension IssueTracker {
     nonisolated static func isPermanentAutoMergeFailure(_ error: Error) -> Bool {
         AutoMergeController.isPermanentAutoMergeFailure(error)
     }
-    nonisolated static func directMergeGatesPass(pr: ViewerPR, session: Session) -> Bool {
-        AutoMergeController.directMergeGatesPass(pr: pr, session: session)
+    nonisolated static func directMergeGatesPass(
+        pr: ViewerPR, session: Session, mergeWithoutReview: Bool = false
+    ) -> Bool {
+        AutoMergeController.directMergeGatesPass(
+            pr: pr, session: session, mergeWithoutReview: mergeWithoutReview)
     }
-    nonisolated static func shouldDirectMerge(pr: ViewerPR, session: Session) -> Bool {
-        AutoMergeController.shouldDirectMerge(pr: pr, session: session)
+    nonisolated static func shouldDirectMerge(
+        pr: ViewerPR, session: Session, mergeWithoutReview: Bool = false
+    ) -> Bool {
+        AutoMergeController.shouldDirectMerge(
+            pr: pr, session: session, mergeWithoutReview: mergeWithoutReview)
     }
     nonisolated static func shouldUpdateBranchBeforeMerge(pr: ViewerPR, session: Session) -> Bool {
         AutoMergeController.shouldUpdateBranchBeforeMerge(pr: pr, session: session)

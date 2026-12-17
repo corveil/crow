@@ -97,6 +97,23 @@ import Testing
     #expect(params["exclude_review_repos"] == .array([.string("acme/legacy")]))
 }
 
+@Test func workspaceMergeWithoutReviewFlagsMapToParams() throws {
+    let cmd = try WorkspaceEdit.parse([
+        "--workspace", "rm",
+        "--merge-without-review-repo", "acme/tools", "--merge-without-review-repo", "solo/*",
+    ])
+    #expect(cmd.fields.hasAnyField)
+    let params = try cmd.fields.paramsJSON()
+    #expect(params["merge_without_review_repos"] == .array([.string("acme/tools"), .string("solo/*")]))
+    #expect(params["clear_merge_without_review_repos"] == nil)
+
+    let clear = try WorkspaceEdit.parse(["--workspace", "rm", "--clear-merge-without-review-repos"])
+    #expect(clear.fields.hasAnyField)
+    let clearParams = try clear.fields.paramsJSON()
+    #expect(clearParams["clear_merge_without_review_repos"] == .bool(true))
+    #expect(clearParams["merge_without_review_repos"] == nil)
+}
+
 @Test func workspaceClearFlagsSendClearKeys() throws {
     let cmd = try WorkspaceEdit.parse([
         "--workspace", "Acme",
