@@ -845,6 +845,10 @@ for f in "$rt_dir/SKILL.md" Resources/crow-release-test-SKILL.md.template; do
         'R build --dir D' \
         'R tally --dir D' \
         'R gaps --dir D --from P --tag {tag} --have local,ops,member' \
+        'R fixes --dir D' \
+        '**never count toward the release'"'"'s PR coverage**' \
+        '**Sign-in, `login` and `connect` run only as a test identity.**' \
+        '**stop and say which org it is**' \
         '**A local pass proves the tag, not the deploy.**' \
         '**Third-party credentials are the operator'"'"'s.**' \
         '**Before you record one, check the previous release'"'"'s rulings.**' \
@@ -889,6 +893,22 @@ require "$rt_dir/ticket-brief.md" 'Never `crow:auto`.' 'read-only work'
 require "$rt_dir/chrome-brief.md" '**Never click a file name or a Download control.**'
 # shellcheck disable=SC2016
 require "$rt_dir/case-brief.md" '**One fresh object per deduplicated expectation.**'
+# CROW-1778: sign-ins only as a test identity, the gotchas that cost the
+# v0.5.27 pass its operator's CLI key, and the helper's regression set.
+# shellcheck disable=SC2016
+require "$rt_dir/references/gotchas.md" \
+    '**`!` commands run in the sandboxed shell.**' \
+    '**A CLI sign-in may wait only a short time.**' \
+    '**A second agent'"'"'s browser may not be on this machine.**'
+# shellcheck disable=SC2016
+require "$rt_dir/profiles/corveil-corveil.md" \
+    '**A same-org `login` or `connect` deactivates the operator'"'"'s CLI key.**' \
+    '`XDG_CONFIG_HOME=D/xdg`' \
+    '`CLAUDE_CONFIG_DIR=D/claude`'
+# shellcheck disable=SC2016
+require "$rt_dir/release-test.sh" \
+    'def FIXES_AREA: "Fixes from earlier passes";' \
+    '[.cases[] | select(is_fix | not) | .prs | arr | .[]]'
 # shellcheck disable=SC2016
 require "$rt_dir/profiles/corveil-corveil/local_stack.sh" \
     '--env-file "$L/run.env"' \

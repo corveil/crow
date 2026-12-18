@@ -7,7 +7,15 @@
 #               [--customer-label L] [--refresh]
 #                       the release's PRs from its notes, cross-checked against
 #                       git log prev..tag; saves prs/ and issues/, splits out
-#                       the customer-label PRs, and fills release.json
+#                       the customer-label PRs, and fills release.json. Also
+#                       writes regressions.json: earlier "… test pass findings"
+#                       epics' sub-issues that this release fixes (with their
+#                       Verify after release checks), and those still open
+#   fixes       --dir RUN [--refresh]
+#                       turn regressions.json into cases/fixes.json: one case
+#                       per fixed finding, id "fix:{owner}:{repo}:{N}", its
+#                       checks mapped onto the routing vocabulary. Refuses to
+#                       overwrite an existing fixes.json without --refresh
 #   check-cases --dir RUN
 #                       validate cases/*.json: schema, ids, checks routing
 #   build       --dir RUN [--out F] [--template F]
@@ -67,7 +75,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,53p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -150,6 +158,10 @@ def numlist: type == "array" and (map(type == "number" and . >= 1 and . == floor
 def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
 def arr: if type == "array" then . else [] end;
 def obj: if type == "object" then . else {} end;
+# Cases written by `fixes` re-verify an earlier pass'"'"'s fixed findings. They
+# get their own section and never count toward the release'"'"'s PR coverage.
+def FIXES_AREA: "Fixes from earlier passes";
+def is_fix: (.fix // null) != null;
 '
 
 # shellcheck disable=SC2016
@@ -188,6 +200,9 @@ def case_errors:
     (if (.carried // null) == null then empty
      elif (.carried | type) != "object" or ((.carried.from // null) | nonempty | not) then "carried must be {from, status, note}: written by gaps"
      elif (.carried.status | type) != "string" or ((.carried.status | member(STATUSES + ["open"])) | not) then "carried.status must be one of \(STATUSES + ["open"] | join(", "))"
+     else empty end),
+    (if (.fix // null) == null then empty
+     elif (.fix | type) != "object" or ((.fix.issue // null) | nonempty | not) then "fix must be {issue, url, epic, closed_by}: written by fixes"
      else empty end),
     (.checks | check_errors($c.expected | arr | length));
 
@@ -270,13 +285,16 @@ def sections($rel):
   | ($rel.area_aliases | obj | with_entries(select(.value | type == "string"))) as $aliases
   | [ .cases[]
       | . as $c
-      | ($c.area | norm_area($general + $cust_order; $aliases)) as $area
-      | ((([$c.prs | arr | .[] | . as $p | $cust_prs | map(. == $p) | any] | any)) or ($area | member($cust_order))) as $is_cust
-      | . + {area: (if $is_cust and ($cust_order | length) > 0 and (($area | member($cust_order)) | not) then $cust_order[0] else $area end),
-             _kind: (if $is_cust then "customer" else "general" end)} ] as $cases
+      | if is_fix then . + {area: FIXES_AREA, _kind: "general"}
+        else
+          ($c.area | norm_area($general + $cust_order; $aliases)) as $area
+          | ((([$c.prs | arr | .[] | . as $p | $cust_prs | map(. == $p) | any] | any)) or ($area | member($cust_order))) as $is_cust
+          | . + {area: (if $is_cust and ($cust_order | length) > 0 and (($area | member($cust_order)) | not) then $cust_order[0] else $area end),
+                 _kind: (if $is_cust then "customer" else "general" end)}
+        end ] as $cases
   | { sections: [
         ("general", "customer") as $kind
-        | (if $kind == "general" then $general else $cust_order end) as $order
+        | (if $kind == "general" then [FIXES_AREA] + $general else $cust_order end) as $order
         | [$cases[] | select(._kind == $kind)] as $mine
         | ($order + ([$mine[].area | select(member($order) | not)] | unique)) as $names
         | $names[] as $name
@@ -366,7 +384,7 @@ cmd_build() {
   jq -c --argjson gaps "$gaps" --slurpfile rel "$WORK/release.json" --slurpfile list "$WORK/list.json" "$COMMON$SECTIONS"'
     $rel[0] as $r | $list[0] as $release
     | sections($r) as $s
-    | ([.cases[] | .prs | arr | .[]] | unique) as $covered
+    | ([.cases[] | select(is_fix | not) | .prs | arr | .[]] | unique) as $covered
     | ($r.customer | obj) as $cust
     | { meta: { title: (if ($r.title | nonempty) then $r.title else "\($r.product // ($r.repo | split("/") | last)) \($r.tag) test plan" end),
                 repo: $r.repo, tag: $r.tag, prev_tag: $r.prev_tag, published: ($r.published // ""),
@@ -376,6 +394,7 @@ cmd_build() {
         smoke: .smoke,
         sections: [$s.sections[] | .cases |= map(del(._file))],
         release_prs: ($release | length),
+        fix_cases: ([.cases[] | select(is_fix)] | length),
         missing: [$release[] | select(member($covered) | not)],
         extra_prs: (if $gaps then [] else [$covered[] | select(member($release) | not)] end),
         warnings: (.warnings
@@ -393,7 +412,7 @@ cmd_build() {
   # <script> block (`</script>`) or open a comment (`<!--`); JSON.parse turns
   # it back into `<`.
   local data title
-  data=$(jq -c 'del(.warnings, .extra_prs)' "$WORK/page.json" | sed 's/</\\u003c/g') || die "build" "could not serialize the page data"
+  data=$(jq -c 'del(.warnings, .extra_prs, .fix_cases)' "$WORK/page.json" | sed 's/</\\u003c/g') || die "build" "could not serialize the page data"
   title=$(jq -r '.meta.title | @html' "$WORK/page.json") || die "build" "could not read the title"
   {
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -410,6 +429,7 @@ cmd_build() {
      cases: ([.sections[].cases[]] | length), smoke: (.smoke | length),
      sections: [.sections[] | {kind, area, cases: (.cases | length)}],
      customer_cases: ([.sections[] | select(.kind == "customer") | .cases[]] | length),
+     fix_cases: .fix_cases,
      release_prs: .release_prs, missing: .missing, extra_prs: .extra_prs, warnings: .warnings}' "$WORK/page.json"
 }
 
@@ -930,9 +950,262 @@ cmd_scope() {
       else .customer = ((.customer // {}) + {"label": $x.customer["label"], prs: $x.customer.prs}) end' \
     "$WORK/release-old.json" | write_atomic "$existing" || die "scope" "could not write release.json"
 
-  jq -c --arg dir "$RUN_DIR" '{status, dir: $dir, tag, prev_tag, published, source, prs: (.prs | length), commits,
+  scope_regressions "$prev_sha" "$releases"
+
+  jq -c --arg dir "$RUN_DIR" --slurpfile rg "$RUN_DIR/regressions.json" '
+         {status, dir: $dir, tag, prev_tag, published, source, prs: (.prs | length), commits,
           in_notes_not_log, in_log_not_notes, customer_prs: (if .customer == null then null else .customer.prs end),
-          fetched, fetch_failed, issue_fetch_failed, warnings}' "$WORK/scope.json"
+          fetched, fetch_failed, issue_fetch_failed,
+          regressions: [$rg[0].regressions[].ref], known_open: [$rg[0].known_open[].ref],
+          warnings: (.warnings + $rg[0].warnings)}' "$WORK/scope.json"
+}
+
+# Regressions: every sub-issue of an earlier "… test pass findings" epic of
+# this repo that this release fixes, with its Verify after release checks
+# parsed, plus the ones still open (known_open), for Phase 7 to link instead of
+# raising again. A same-repo finding counts when a PR that closed it is in this
+# release's PR set. A cross-repo finding (its fix shipped in another repo)
+# counts when it was closed as completed between the previous release's
+# publish and this one's, or by a PR in this release. Writes RUN/regressions.json.
+# Never fatal: a failed lookup is a warning, and the file says what is missing.
+scope_regressions() { # scope_regressions <prev sha> <releases json>
+  local prev_sha="$1" releases="$2" epics err prev_ct
+  prev_ct=$(git -C "$REPO_PATH" log -1 --format=%ct "$prev_sha" 2>/dev/null) || prev_ct=0
+  : > "$WORK/rg-items.jsonl"; : > "$WORK/rg-closers.jsonl"
+  local warn=()
+
+  if ! epics=$("$GH_BIN" issue list -R "$REPO" --state all --search 'test pass findings in:title' \
+                 --json number,title,url,createdAt,body --limit 50 2>&1) \
+     || ! jq -e 'type == "array"' <<<"$epics" >/dev/null 2>&1; then
+    warn+=("could not search $REPO for earlier test pass findings epics: ${epics:0:200}"); epics='[]'
+  fi
+  # shellcheck disable=SC2016
+  jq -c --arg tag "$TAG" --slurpfile rel "$WORK/release.json" '
+    (($rel[0].publishedAt // null) | if type == "string" then fromdateiso8601 else null end) as $pub
+    | [ .[] | select((.title // "") | test("test pass findings\\s*$"; "i"))
+        | . + {tag: (.title | capture("^\\s*(?<t>\\S+)").t)}
+        | select(.tag != $tag)
+        | select($pub == null or ((.createdAt // "") | test("^[0-9]{4}-") | not) or ((.createdAt | fromdateiso8601) <= $pub)) ]
+    | sort_by(.createdAt // "") | reverse' <<<"$epics" > "$WORK/rg-epics.json" 2>/dev/null || echo '[]' > "$WORK/rg-epics.json"
+
+  # Each epic's sub-issues, or its task list (`- [ ] T1 — #N`, `owner/repo#N`)
+  # when it has none, normalized to {repo, number, title, state, reason,
+  # closed_at, url, body, epic, epic_tag}.
+  local n etag subs refs r inum ij
+  while IFS=$'\t' read -r n etag; do
+    [[ -n "$n" ]] || continue
+    # An empty list means the epic has no sub-issues: fall back to its task
+    # list. A failed call (or a reply that isn't a list) is a warning too, so
+    # a lost epic never looks like an epic with nothing in it.
+    if ! subs=$("$GH_BIN" api "repos/$REPO/issues/$n/sub_issues?per_page=100" 2>&1) \
+       || ! jq -e 'type == "array"' <<<"$subs" >/dev/null 2>&1; then
+      warn+=("could not list the sub-issues of $REPO#$n (the $etag findings epic), so only its task list was read: ${subs:0:200}")
+      subs='[]'
+    fi
+    if jq -e 'length > 0' <<<"$subs" >/dev/null 2>&1; then
+      # shellcheck disable=SC2016
+      jq -c --arg epic "$REPO#$n" --arg etag "$etag" '.[]
+        | {repo: ((.repository_url // "") | sub("^.*/repos/"; "")), number, title, state: ((.state // "") | ascii_downcase),
+           reason: ((.state_reason // "") | ascii_downcase), closed_at, url: .html_url, body: (.body // ""),
+           epic: $epic, epic_tag: $etag}' <<<"$subs" >> "$WORK/rg-items.jsonl"
+      continue
+    fi
+    # shellcheck disable=SC2016
+    refs=$(jq -r --arg n "$n" --arg repo "$REPO" '.[] | select((.number | tostring) == $n) | (.body // "") | split("\n")[]
+             | select(test("^\\s*[-*] \\[[ xX]\\] "))
+             | capture("(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#(?<n>[0-9]+)") // empty
+             | "\(.r // $repo)\t\(.n)"' "$WORK/rg-epics.json")
+    while IFS=$'\t' read -r r inum; do
+      [[ -n "$inum" ]] || continue
+      if ij=$("$GH_BIN" issue view "$inum" -R "$r" --json number,title,state,stateReason,closedAt,body,url 2>/dev/null) \
+         && jq -e 'type == "object"' <<<"$ij" >/dev/null 2>&1; then
+        # shellcheck disable=SC2016
+        jq -c --arg repo "$r" --arg epic "$REPO#$n" --arg etag "$etag" '
+          {repo: $repo, number, title, state: ((.state // "") | ascii_downcase), reason: ((.stateReason // "") | ascii_downcase),
+           closed_at: .closedAt, url, body: (.body // ""), epic: $epic, epic_tag: $etag}' <<<"$ij" >> "$WORK/rg-items.jsonl"
+      else
+        warn+=("could not read $r#$inum from the $etag findings epic")
+      fi
+    done <<<"$refs"
+  done < <(jq -r '.[] | "\(.number)\t\(.tag)"' "$WORK/rg-epics.json")
+
+  # Which closed findings could this release have fixed? Ask GitHub which PRs
+  # closed each one, but only for those closed after the previous tag's commit
+  # (a day early, for clock skew): older ones shipped in an earlier release.
+  local cand
+  # shellcheck disable=SC2016
+  cand=$(jq -rs --argjson since "$(( prev_ct > 86400 ? prev_ct - 86400 : 0 ))" '
+    unique_by([.repo, .number])[]
+    | select(.state == "closed" and .reason != "not_planned")
+    | select(((.closed_at // "") | test("^[0-9]{4}-")) and ((.closed_at | fromdateiso8601) >= $since))
+    | "\(.repo)\t\(.number)"' "$WORK/rg-items.jsonl")
+  local cj
+  while IFS=$'\t' read -r r inum; do
+    [[ -n "$inum" ]] || continue
+    if cj=$("$GH_BIN" issue view "$inum" -R "$r" --json closedByPullRequestsReferences 2>/dev/null) \
+       && jq -e 'type == "object"' <<<"$cj" >/dev/null 2>&1; then
+      # shellcheck disable=SC2016
+      jq -c --arg repo "$r" --argjson n "$inum" '{repo: $repo, number: $n, closed_by: [(.closedByPullRequestsReferences // [])[]
+          | {repo: (if (.repository | type) == "object" and (.repository.owner | type) == "object" then "\(.repository.owner.login)/\(.repository.name)"
+                    else ((.url // "") | capture("github\\.com/(?<r>[^/]+/[^/]+)/pull/").r // null) end),
+             number, url}]}' <<<"$cj" >> "$WORK/rg-closers.jsonl"
+    else
+      warn+=("could not read which PRs closed $r#$inum")
+    fi
+  done <<<"$cand"
+
+  local warn_json
+  warn_json=$(printf '%s\n' "${warn[@]+"${warn[@]}"}" | jq -Rsc 'split("\n") | map(select(length > 0))')
+  # shellcheck disable=SC2016
+  jq -n --arg repo "$REPO" --arg tag "$TAG" --arg prev "$PREV" --argjson prev_ct "$prev_ct" --argjson warn "$warn_json" \
+    --argjson releases "$releases" --slurpfile rel "$WORK/release.json" --slurpfile epics "$WORK/rg-epics.json" \
+    --rawfile list "$RUN_DIR/prs/list.txt" --slurpfile items "$WORK/rg-items.jsonl" --slurpfile closers "$WORK/rg-closers.jsonl" '
+    def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
+    def ts: if type == "string" and test("^[0-9]{4}-") then fromdateiso8601 else null end;
+    def first_index(f): [to_entries[] | select(.value | f) | .key] | .[0];
+    # The Verify after release list (docs/ticket-standard.md): "- **step**",
+    # then "  - field: value" sub-items; deeper lines continue the last field.
+    def verify_section:
+      (. // "") | gsub("\r"; "") | split("\n") as $lines
+      | ($lines | first_index(test("^\\s*(#{1,6}\\s*)?\\*{0,2}Verify after release\\*{0,2}:?\\s*$"; "i"))) as $s
+      | if $s == null then null
+        else $lines[($s + 1):] as $rest
+          | ($rest | first_index(test("^#{1,6}\\s") or test("^\\*\\*[^*]+\\*\\*:?\\s*$"))) as $e
+          | ($rest | if $e == null then . else .[0:$e] end) end;
+    def parse_verify:
+      reduce .[] as $l ({checks: [], none: null, last: null};
+        if ($l | test("^[-*] \\*\\*.+\\*\\*")) then
+          .checks += [{step: ($l | capture("^[-*] \\*\\*(?<s>.+?)\\*\\*").s | trim)}] | .last = null
+        elif ($l | test("^[-*] needs:\\s*`?[A-Za-z+-]+`?\\s*·")) then
+          # The one-line form older findings used: "- needs: X · how. Expect: …".
+          ($l | capture("^[-*] needs:\\s*`?(?<n>[A-Za-z+-]+)`?\\s*·\\s*(?<rest>.*)$")) as $m
+          | ($m.rest | capture("^(?<how>.*?)\\s*\\bExpect:\\s*(?<expect>.*)$"; "i") // {how: $m.rest, expect: null}) as $he
+          | .checks += [{step: ($he.how | trim | sub("\\.\\s.*$"; "") | if length > 60 then .[0:57] + "…" else . end),
+                         step_derived: true, needs: $m.n, how: ($he.how | trim)} + (if $he.expect then {expect: ($he.expect | trim)} else {} end)]
+          | .last = null
+        elif ($l | test("^\\s*([-*] )?None:")) then .none = ($l | sub("^\\s*([-*] )?None:\\s*"; "") | trim)
+        elif (.checks | length) > 0 and ($l | test("^\\s+[-*] [a-z_]+:")) then
+          ($l | capture("^\\s+[-*] (?<k>[a-z_]+):\\s*(?<v>.*)$")) as $kv
+          | .checks[(.checks | length) - 1][$kv.k] = ($kv.v | trim) | .last = $kv.k
+        elif .last != null and ($l | test("^\\s{2,}\\S")) then
+          .checks[(.checks | length) - 1][.last] += " " + ($l | trim)
+        else . end)
+      | .checks |= map(if has("needs") then .needs |= gsub("[`\\s]"; "") else . end
+                       | if has("optional") then .optional = ((.optional | gsub("[`\\s]"; "") | ascii_downcase) == "true") else . end)
+      | del(.last);
+    ([$list | split("\n")[] | split(" ")[] | select(test("^[0-9]+$")) | tonumber] | unique) as $prs
+    | ($releases | map(select(.tagName == $prev)) | .[0].publishedAt | ts) as $prev_pub
+    | ($prev_pub // $prev_ct) as $from
+    | ($rel[0].publishedAt | ts) as $to
+    | (reduce $closers[] as $c ({}; .["\($c.repo)#\($c.number)"] = $c.closed_by)) as $cb
+    | [ $items | unique_by([.repo, .number]) | .[]
+        | . + {ref: "\(.repo)#\(.number)"}
+        | . + {closed_by: ($cb[.ref] // [])} ] as $all
+    | [ $all[] | select(.state == "closed" and .reason != "not_planned")
+        | . as $i
+        | ([.closed_by[] | select(.repo == $repo and (.number | IN($prs[])))] | length > 0) as $in_release
+        | ((.repo != $repo) and ((.closed_by | length) > 0)
+           and ((.closed_at | ts) as $t | $t != null and $t > $from and ($to == null or $t <= $to))) as $cross
+        | select($in_release or $cross)
+        | (.body | verify_section) as $sec
+        | ($sec // [] | parse_verify) as $v
+        | {ref, id: "fix:\(.repo | sub("/"; ":")):\(.number)", repo, number, title, url, epic, epic_tag, closed_at, closed_by,
+           why: (if $in_release then "closed by a PR in this release" else "cross-repo, closed between \($prev) and \($tag)" end),
+           verify: $v.checks, verify_none: $v.none, verify_found: ($sec != null)} ] as $fixed
+    | { status: "ok", repo: $repo, tag: $tag, prev_tag: $prev,
+        epics: [$epics[0][] | {ref: "\($repo)#\(.number)", tag, title, url}],
+        regressions: $fixed,
+        known_open: [ $all[] | select(.state == "open") | {ref, repo, number, title, url, epic, epic_tag} ],
+        closed_not_in_release: [ $all[] | select(.state == "closed" and .reason != "not_planned")
+                                 | select(.ref as $r | $fixed | map(.ref == $r) | any | not)
+                                 | select(((.closed_at | ts) // 0) > $from)
+                                 | {ref, title, closed_at, closed_by: [.closed_by[] | "\(.repo)#\(.number)"]} ],
+        warnings: ($warn
+          + [ $fixed[] | select(.verify_found | not) | "\(.ref) has no Verify after release list: write its fix: case from the issue by hand" ]
+          + [ $fixed[] | select(.verify_found and (.verify | length) == 0 and .verify_none == null)
+              | "\(.ref): could not read any check from its Verify after release list" ]) }
+  ' > "$WORK/regressions.json" 2>&1 || die "scope" "could not assemble regressions.json: $(cat "$WORK/regressions.json")"
+  write_atomic "$RUN_DIR/regressions.json" < "$WORK/regressions.json" || die "scope" "could not write regressions.json"
+}
+
+# ---------------------------------------------------------------------------
+# Fixes: regressions.json → cases/fixes.json, one case per fixed finding.
+
+cmd_fixes() {
+  local src="$RUN_DIR/regressions.json" out="$RUN_DIR/cases/fixes.json"
+  [[ -f "$src" ]] || die "fixes" "no regressions.json in $RUN_DIR: run scope first (Phase 1)"
+  jq -e 'type == "object" and (.regressions | type) == "array"' "$src" >/dev/null 2>&1 \
+    || die "fixes" "regressions.json has no regressions list: run scope again"
+  if [[ -f "$out" && $REFRESH -eq 0 ]]; then
+    die "fixes" "cases/fixes.json exists and may hold your edits; pass --refresh to write it again from regressions.json"
+  fi
+  work_dir
+  # The ticket standard's needs (who can run a check) onto this skill's
+  # routing: agent → api/auth-read, agent+aws → env/ops, agent+staff →
+  # browser-auth/auth-read, human → human/none. Optional checks are left out
+  # of expected (a case passes only when every expected result is covered)
+  # and named in the notes instead.
+  # shellcheck disable=SC2016
+  jq -c "$COMMON"'
+    def route: (. // "" | ascii_downcase | gsub("[`\\s]"; "")) as $k
+      | if $k == "agent" then {how: "api", needs: "auth-read"}
+        elif $k == "agent+aws" then {how: "env", needs: "ops"}
+        elif $k == "agent+staff" then {how: "browser-auth", needs: "auth-read"}
+        elif $k == "human" then {how: "human", needs: "none"}
+        # Older findings named this skill'"'"'s own needs instead.
+        elif $k == "auth-read" then {how: "api", needs: "auth-read"}
+        elif $k == "ops" then {how: "env", needs: "ops"}
+        elif $k == "none" then {how: "public", needs: "none"}
+        else {how: "human", needs: "none", unknown: $k} end;
+    def text($k): if (.[$k] | type) == "string" and (.[$k] | length) > 0 then .[$k] else null end;
+    def closers: [.closed_by | arr | .[] | "\(.repo)#\(.number)"] | join(", ");
+    .repo as $run_repo
+    | [ .regressions[] | . as $r
+      | ([.verify | arr | .[] | select(type == "object" and (.optional != true))]) as $req
+      | ([.verify | arr | .[] | select(type == "object" and .optional == true)]) as $opt
+      | (if ($req | length) > 0 then $req
+         else [{step: "The finding no longer reproduces",
+                how: (if $r.verify_none != null then "Nothing to check after the release (\($r.verify_none)): confirm the fix is in this release and record it"
+                      else "Read \($r.url) and reproduce its Observation on this release" end),
+                expect: "The finding no longer reproduces", needs: "human", _fallback: true}] end) as $checks
+      | { id, area: FIXES_AREA,
+          title: "\($r.epic_tag) finding \($r.ref): \($r.title)",
+          prs: [],
+          what_changed: "Filed from the \($r.epic_tag) test pass (\($r.epic)) and closed by \($r | closers): this re-runs its Verify after release checks on the release.",
+          where: $r.url,
+          setup: [],
+          steps: [ $checks[] | (if .step_derived then "" else "\(.step): " end) + (text("how") // "see the issue")
+                   + (if text("baseline") then " Baseline (was due before the deploy): \(.baseline)" else "" end)
+                   + (if text("when") then " When: \(.when)." else "" end) ],
+          expected: [ $checks[] | (if .step_derived then "" else "\(.step): " end) + (text("expect") // "as the issue says") ],
+          checks: [ $checks | to_entries[] | .key as $i | .value | (.needs | route) as $rt
+                    | {expect: $i, how: $rt.how, needs: $rt.needs,
+                       note: ("Verify after release needs: \(.needs // "unset")"
+                              + (if $rt.unknown then " (not in the ticket standard: routed to the operator)" else "" end)
+                              + (if ._fallback then "; no checks in the issue, so this one was written by fixes" else "" end))} ],
+          notes: ([ (if ($opt | length) > 0 then "Optional checks left out (run only if the operator asks): " + ([$opt[] | .step] | join("; ")) + "." else empty end),
+                    (if ($r.verify_found | not) then "The issue has no Verify after release list: write checks from it before Phase 4." else empty end) ] | join(" ")),
+          fix: {issue: $r.ref, url: $r.url, epic: $r.epic, epic_tag: $r.epic_tag, closed_by: [$r.closed_by | arr | .[] | "\(.repo)#\(.number)"]} }
+        + (if $r.repo == $run_repo then {issues: [$r.number]} else {} end)
+      | if .notes == "" then del(.notes) else . end ]
+  ' "$src" > "$WORK/fixes.json" 2>&1 || die "fixes" "could not build the fix cases: $(cat "$WORK/fixes.json")"
+  local count
+  count=$(jq 'length' "$WORK/fixes.json")
+  # No fixes: write nothing, and with --refresh remove an earlier fixes.json,
+  # so a stale fix: case never stays on the page.
+  local removed=false
+  if [[ "$count" != "0" ]]; then
+    jq '.' "$WORK/fixes.json" | write_atomic "$out" || die "fixes" "could not write $out"
+  elif [[ -f "$out" ]]; then
+    rm -f "$out" || die "fixes" "could not remove the stale $out"
+    removed=true
+  fi
+  # shellcheck disable=SC2016
+  jq -c --arg out "$out" --argjson written "$([[ "$count" != "0" ]] && echo true || echo false)" --argjson removed "$removed" '
+    {status: "ok", out: $out, written: $written, removed: $removed, cases: length, ids: map(.id),
+     routing: (reduce (.[] | .checks[]) as $k ({how: {}, needs: {}}; .how[$k.how] += 1 | .needs[$k.needs] += 1)),
+     to_write_by_hand: [.[] | select(.checks | any(.note | contains("written by fixes"))) | .id],
+     unknown_needs: [.[] | select(.checks | any(.note | contains("not in the ticket standard"))) | .id]}' "$WORK/fixes.json"
 }
 
 # ---------------------------------------------------------------------------
@@ -1034,6 +1307,7 @@ sub="${1:-}"
 [[ $# -gt 0 ]] && shift
 case "$sub" in
   scope)       parse_args "$@"; cmd_scope ;;
+  fixes)       parse_args "$@"; cmd_fixes ;;
   check-cases) parse_args "$@"; cmd_check_cases ;;
   build)       parse_args "$@"; cmd_build ;;
   merge)       parse_args "$@"; cmd_merge ;;
@@ -1041,5 +1315,5 @@ case "$sub" in
   mirror)      parse_args "$@"; cmd_mirror ;;
   gaps)        parse_args "$@"; cmd_gaps ;;
   --help|-h|"") usage ;;
-  *) die "parse_args" "unknown subcommand: $sub (expected scope, check-cases, build, merge, tally, mirror or gaps)" ;;
+  *) die "parse_args" "unknown subcommand: $sub (expected scope, fixes, check-cases, build, merge, tally, mirror or gaps)" ;;
 esac

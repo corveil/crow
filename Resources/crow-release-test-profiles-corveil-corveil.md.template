@@ -36,6 +36,10 @@ Helpers live beside this file in `profiles/corveil-corveil/` (below, `P` = `.cla
 - The key is the operator's own corveil CLI login: `~/.config/corveil/config.json`, `profiles[default_profile] = {url, api_key}`. Inspect that file's *shape* only, with values blanked; never print it. `api.py` reads it and passes the key to curl on stdin.
 - Other profiles in that file belong to other orgs. Using them, even read-only, needs the operator's explicit OK; the auto-mode classifier blocks it as unauthorized access.
 - The org id and a test team id come from the operator (Phase 0 survey) or `GET /api/keys` / the CLI; record them in `release.json` under `access`, not here.
+- **Sign-in cases (`corveil login`, `corveil connect …`, sign-up) run only as a test identity**, never against the operator's own config or org:
+  - Point the CLI at throwaway config homes: `XDG_CONFIG_HOME=D/xdg` (the CLI then writes `D/xdg/corveil/config.json`, not `~/.config/corveil/config.json`) and, for `connect claude-code`, `CLAUDE_CONFIG_DIR=D/claude` (it writes Claude Code's settings there, not `~/.claude`). Unset `CORVEIL_URL` and `CORVEIL_API_KEY`, which override the config file. Never run them without these.
+  - The approving browser must be signed in to the **test org** (a trial org from sign-up, or a local stack identity). Before the operator approves, read `/auth/me` in that browser: `org` must be the test org. If it is the real org (Corveil, Inc.), **stop and say so**: approving there deactivates the operator's own key (Gotchas 13).
+  - Start the sign-in with `run_in_background` and tell the operator which browser and which org to approve in **before** it starts: `corveil login` waits 90 s, `corveil connect` 10 minutes (Gotchas 14).
 
 ## Surfaces
 
@@ -62,7 +66,7 @@ Helpers live beside this file in `profiles/corveil-corveil/` (below, `P` = `.cla
 
 Only after the operator's tier-4 OK. Use `testobjs.py`: every id goes to `D/state/`, cleanup deletes in `finally`, and `left()` lists again.
 
-- **Test key:** `POST /api/keys {name: 'TEST … (delete me)', kind: 'gateway', team_id, max_budget: 1, expires_at: +1 day}`. `team_id` is required. A `gateway` key gets 401 on `/mcp`: for MCP cases make `kind: 'full'`. Remove with `PATCH {is_active: false}`, then `DELETE`. The secret comes back once: keep it in memory and register it with `add_secret`.
+- **Test key:** `POST /api/keys {name: 'TEST … (delete me)', kind: 'gateway', team_id, max_budget: 1, expires_at: +1 day}`. `team_id` is required. A `gateway` key gets 401 on `/mcp`: for MCP cases make `kind: 'full'`. Remove with `PATCH {is_active: false}`, then `DELETE`: a `DELETE` on an active key gets 409 (Gotchas 15). The secret comes back once: keep it in memory and register it with `add_secret`.
 - **Cleanup that fails keeps its ids:** `testobjs.cleanup()` drops an id from the state file only once its DELETE succeeds (or 404s), prints what is left with ids, and returns it; `python3 testobjs.py cleanup <state.json>` retries exactly that and exits 1 while anything is left.
 - **Key-scoped guardrail:** `POST /api/guardrails` with `config.scope_type: 'api_key', scope_id: <test key id>`, so only the test key's traffic is affected.
   - Types: `keyword_blocklist`, `regex_filter`, `pii_filter`, `spend_limit`, `mcp_header_match`, `tool_policy`. `apply_to_mcp: true` opts a content rule into connector calls.
@@ -164,6 +168,9 @@ On the real org, these stay as they are. Their cases run on the local stack (**L
 10. **"Once per server" notices are deduplicated:** a server already announced under Warn gets no email when it later gets an exception under Require. Use a fresh object (a new server, a new key) for each deduplicated expectation.
 11. **The MCP read-only override** (`PUT /api/mcp/servers/{id}/read-only-tools`) applies only to tools the server's live `tools/list` advertises. Test it on a public MCP server that needs no sign-in (DeepWiki worked). A new server also needs a tool permission (`POST /api/mcp/servers/{id}/permissions`) before calls get past RBAC.
 12. **Exports:** fetch them through the API (for example `GET /api/orgs/{org}/crypto-inventory?format=csv`), never by clicking a file name or Download control in a browser, which saves into the operator's Downloads.
+13. **A same-org `login` or `connect` deactivates the operator's CLI key.** Each sign-in mints a key named "CLI on <hostname>" and first deactivates every active key with that name for the same user and org (`DeactivateActiveAPIKeysByName`). In v0.5.27 a `connect claude-code` retry approved in a browser signed in to Corveil, Inc. (not the test26 trial org) deactivated the operator's real CLI key; their config file was unchanged, only the server-side key. Approve only in the test org, from a throwaway `XDG_CONFIG_HOME`. If it happens, the operator signs in again from their own terminal (`corveil login`), not as a `!` command.
+14. **Sign-in waits:** `corveil login` gives up 90 s after it starts (`cliLoopbackTimeout`), `corveil connect` after 10 minutes (`connectSignInTimeout`). Have the operator ready before you start either.
+15. **Deleting a key:** `DELETE /api/keys/{id}` returns 409 until the key is disabled with `PATCH {is_active: false}`. A disabled key can't authenticate, so it can't delete itself: disable and delete with another key (the operator's), never with the key itself.
 
 ## Release config seed
 
