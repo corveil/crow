@@ -1761,14 +1761,33 @@ cmd_ops_baseline() {
 ops_schedule() { # → $WORK/due.json
   local runs="$RUN_DIR/ops/runs.json"
   if [[ -f "$runs" ]] && jq -e 'type == "object"' "$runs" >/dev/null 2>&1; then cp "$runs" "$WORK/runs.json"; else echo '{}' > "$WORK/runs.json"; fi
+  # What the result sources have covered: {"case#i": latest source date}. A
+  # timed check that isn't an ops query is done once a source dated on or
+  # after its due day covers it, so the daily job runs it once, as ops-run
+  # does an ops check (ops/runs.json). An unreadable source covers nothing.
+  local f
+  : > "$WORK/covered.jsonl"
+  if [[ -d "$RUN_DIR/auto" ]]; then
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      # shellcheck disable=SC2016
+      jq -c 'select(type == "object" and (.results | type) == "object" and (.date | type) == "string") | .date as $d
+             | .results | to_entries[] | .key as $id | (.value | if type == "object" then (.covered // []) else [] end)[]
+             | select(type == "number") | {key: "\($id)#\(.)", date: $d}' "$f" >> "$WORK/covered.jsonl" 2>/dev/null || true
+    done < <(find "$RUN_DIR/auto" -maxdepth 1 -type f -name '*.json' | LC_ALL=C sort)
+  fi
   # shellcheck disable=SC2016
-  jq -c --arg deploy "$DEPLOY_AT" --arg now "$NOW" --slurpfile runs "$WORK/runs.json" "$OPS"'
+  jq -c --arg deploy "$DEPLOY_AT" --arg now "$NOW" --slurpfile runs "$WORK/runs.json" --slurpfile cov "$WORK/covered.jsonl" "$OPS"'
     ($deploy | fromdateiso8601) as $dep | ($now | fromdateiso8601) as $n
     | ($runs[0].checks // {}) as $done
+    | (reduce $cov[] as $c ({}; .[$c.key] = ([.[$c.key] // "", $c.date] | max))) as $covered
     | [ .cases[] | .id as $id | .title as $t | (.checks | arr)[] | select(type == "object" and ((.when // null) | when_ok))
-        | due_at($dep) as $at
-        | {case: $id, title: $t, key: okey($id; .expect), expect, how, needs, when, due_at: ($at | todate),
-           state: (if $at > $n then "later" elif .how == "ops" and ($done[okey($id; .expect)] // null) != null then "done" else "due" end)} ] as $all
+        | due_at($dep) as $at | okey($id; .expect) as $k
+        | {case: $id, title: $t, key: $k, expect, how, needs, when, due_at: ($at | todate),
+           state: (if $at > $n then "later"
+                   elif .how == "ops" then (if ($done[$k] // null) != null then "done" else "due" end)
+                   elif ($covered[$k] // "") >= ($at | day_of) then "done"
+                   else "due" end)} ] as $all
     | { status: "ok", deploy_at: $deploy, now: $now,
         due: [$all[] | select(.state == "due")],
         later: ([$all[] | select(.state == "later")] | sort_by(.due_at)),

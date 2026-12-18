@@ -1495,6 +1495,30 @@ FAKE_AFTER=0 o3 ops-run --rerun --runner "$O/fake/runner" --now 2026-12-17T15:00
 check "when every check left waits for a date, it waits on time until the soonest" "time deploy+3d (2026-12-19): expected[0]" \
   "$(jq -r '.results.mixed | "\(.waiting_on) \(.next)"' "$O3/auto/ops-2026-12-17.json")"
 
+# Review of #1782, round 3: a timed check that isn't an ops query is due
+# once, then done once a source dated on or after its day covers it.
+O4="$TMP/ops4"
+mkdir -p "$O4/cases" "$O4/prs" "$O4/auto"
+echo '61' > "$O4/prs/list.txt"
+jq 'del(.ops.job)' "$O/release.json" > "$O4/release.json"
+jq -n '[{id: "mixed", area: "Ops", title: "API page and an ops read", prs: [61], what_changed: "x", steps: ["s"],
+         expected: ["The weekly page renders", "The purge logs"],
+         checks: [{expect: 0, how: "api", needs: "auth-read", when: "deploy+1d"},
+                  {expect: 1, how: "ops", needs: "ops", query: "filter @message like /purge/", trend: "present", when: "deploy+7d"}]}]' > "$O4/cases/ops.json"
+o4() { CROW_BIN="$O/fake/crow" rt "$@" --dir "$O4"; }
+out=$(o4 due --now 2026-12-17T15:00:00Z)
+check "a non-ops timed check is due on its day" '["mixed#0"]' "$(jq -c '[.due[].key]' <<<"$out")"
+echo '{"prefix": "Runs (2026-12-16, API/CLI):", "date": "2026-12-16", "results": {"mixed": {"verdict": "open", "covered": [0], "evidence": ["too early"], "waiting_on": "time", "next": "+7d"}}}' > "$O4/auto/tier3.json"
+out=$(o4 due --now 2026-12-17T15:00:00Z)
+check "  …a source dated before its day doesn't count" '["mixed#0"]' "$(jq -c '[.due[].key]' <<<"$out")"
+echo '{"prefix": "Runs (2026-12-17, timed):", "date": "2026-12-17", "results": {"mixed": {"verdict": "pass", "covered": [0], "evidence": ["the page renders"], "waiting_on": "time", "next": "+7d"}}}' > "$O4/auto/timed-2026-12-17.json"
+out=$(o4 due --now 2026-12-18T15:00:00Z)
+check "  …once a source on its day covers it, it is done, not due again" '[] ["mixed#0"]' "$(jq -c '[.due[].key]' <<<"$out") $(jq -c '[.done[].key]' <<<"$out")"
+out=$(o4 ops-run --runner "$O/fake/runner" --now 2026-12-19T15:00:00Z)
+check "  …so ops-run lists no other due check on a later day" "[]" "$(jq -c '.due_other' <<<"$out")"
+out=$(o4 ops-finish --now 2026-12-23T15:00:00Z)
+check "  …and a due ops check still keeps the job until it runs" "false mixed#1" "$(jq -r '"\(.deleted) \(.left[0].key)"' <<<"$out")"
+
 echo "== ops runner (Corveil profile: logs_insights.sh) =="
 LI="$SCRIPT_DIR/profiles/corveil-corveil/logs_insights.sh"
 cat > "$O/fake/aws" <<'SH'
