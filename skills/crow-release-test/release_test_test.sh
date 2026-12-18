@@ -2,7 +2,9 @@
 # Unit tests for release-test.sh (CROW-1724): case validation and checks
 # routing, the page build (coverage, sections, the customer split, escaping,
 # the data round-trip), the tally of a results dump (operator-set statuses,
-# bad docs, every dump shape, superseded), the gaps carry-over (CROW-1747),
+# bad docs, every dump shape, superseded), merging agent result sources into
+# write batches, the waiting_on groups and the results mirror (CROW-1775),
+# the gaps carry-over (CROW-1747),
 # scope against a real git repo with a fake gh, and the Corveil profile's
 # helpers, local_stack.sh's guards included (fake docker and curl).
 #
@@ -292,6 +294,161 @@ check "a well-formed carried passes check-cases" "0" "$rc"
 d=$(mutate a-gateway.json '.[0].carried = "v2.3.0"')
 out=$(rt check-cases --dir "$d"); rc=$?
 check "carried must be an object" "1" "$rc"
+
+echo "== merge (agent result sources) =="
+# Two sources (tier12, tier3) over a fresh dump: the operator failed
+# staff-sessions on the page, and an earlier agent note sits on globex-sso.
+M=$(mutate a-gateway.json '.')
+rm -rf "$M/dbdump"; mkdir -p "$M/dbdump/results" "$M/auto"
+echo '{"id":"staff-sessions","status":"fail","note":"Signed out after 1 h.","at":"2026-12-02T10:00:00Z","status_by":"user_abc"}' > "$M/dbdump/results/staff-sessions.json"
+echo '{"id":"globex-sso","status":"","note":"Auto-checked 2026-12-01: IdP page loads.","at":"2026-12-01 (auto)","status_by":"agent"}' > "$M/dbdump/results/globex-sso.json"
+cat > "$M/auto/tier12.json" <<'JSON'
+{"prefix": "Auto-checked 2026-12-15:", "date": "2026-12-15", "results": {
+  "retry-after": {"verdict": "pass", "covered": [0], "evidence": ["Retry-After: 30 on a 429."]},
+  "smoke-version": {"verdict": "pass", "covered": [0], "evidence": ["/version says v2.4.0."]}}}
+JSON
+cat > "$M/auto/tier3.json" <<'JSON'
+{"prefix": "Runs (2026-12-16, API/CLI):", "date": "2026-12-16", "results": {
+  "retry-after": {"verdict": "open", "covered": [1], "evidence": ["Body unchanged."], "waiting_on": "agent", "next": "check the header"},
+  "staff-sessions": {"verdict": "pass", "covered": [0], "evidence": ["Session lasts 12 h."]},
+  "globex-sso": {"verdict": "blocked", "covered": [], "evidence": ["Needs a SAML IdP."], "waiting_on": "access", "next": "the operator signs in to the IdP staging tenant"},
+  "globex-invoice": {"verdict": "open", "covered": [], "evidence": [], "still_manual": "open the CSV in Excel.", "waiting_on": "operator", "next": "open the export in Excel and say if the columns line up"}}}
+JSON
+# apply <run> <merge output>: write each batch entry into the dump, as the db would.
+apply() {
+  local w id f
+  while IFS= read -r w; do
+    id=$(jq -r '.doc_id' <<<"$w"); f="$1/dbdump/results/$id.json"
+    [[ -f "$f" ]] || echo '{}' > "$f"
+    jq --argjson w "$w" '. + $w.data' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+  done < <(jq -c '.batches[][]' <<<"$2")
+}
+out=$(rt merge --dir "$M"); rc=$?
+check "merge exits 0" "0" "$rc"
+check "prints merged counts per source" '{"tier12":2,"tier3":4}' "$(jq -cS '.merged' <<<"$out")"
+check "folds both sources into one result per case" "5 5" "$(jq -r '.cases' <<<"$out") $(jq -r '[.batches[][]] | length' <<<"$out")"
+w() { jq -c --arg id "$1" '[.batches[][] | select(.doc_id == $id)][0]' <<<"$out"; }
+check "pass once the sources cover every expected result between them" '"set" "pass" "agent"' "$(w retry-after | jq -c '.op, .data.status, .data.status_by' | tr '\n' ' ' | sed 's/ $//')"
+check "each source's paragraph, with its own prefix, in date order" \
+  "Auto-checked 2026-12-15: Retry-After: 30 on a 429.
+
+Runs (2026-12-16, API/CLI): Body unchanged." "$(w retry-after | jq -r '.data.note')"
+check "an operator status is kept: only the note grows, at untouched" '{"note":"Signed out after 1 h.\n\nRuns (2026-12-16, API/CLI): Session lasts 12 h."}' "$(w staff-sessions | jq -c '.data')"
+check "and listed as kept and as a disagreement" '[{"id":"staff-sessions","status":"fail","agents":"pass"}] [{"id":"staff-sessions","operator":"fail","agents":"pass"}]' "$(jq -c '.kept' <<<"$out") $(jq -c '.disagree' <<<"$out")"
+check "blocked carries waiting_on and next, and keeps the earlier note" \
+  '{"status":"blocked","waiting_on":"access","next":"the operator signs in to the IdP staging tenant","note":"Auto-checked 2026-12-01: IdP page loads.\n\nRuns (2026-12-16, API/CLI): Needs a SAML IdP."}' \
+  "$(w globex-sso | jq -c '.data | {status, waiting_on, next, note}')"
+check "open carries waiting_on, next and the Still manual line" \
+  '{"status":"","waiting_on":"operator","note":"Runs (2026-12-16, API/CLI): Still manual: open the CSV in Excel."}' \
+  "$(w globex-invoice | jq -c '.data | {status, waiting_on, note}')"
+check "an out_dir dump has no versions: updates need pins" '["globex-sso","staff-sessions"]' "$(jq -c '.pins_needed' <<<"$out")"
+check "writes the full result to RUN/merge.json" "ok" "$(jq -r '.status' "$M/merge.json")"
+# The inline list output carries versions: updates are pinned with if_version.
+for f in "$M"/dbdump/results/*.json; do jq -c --arg id "$(basename "$f" .json)" '{id: $id, data: ., version: 7}' "$f"; done > "$TMP/merge-list.jsonl"
+out2=$(rt merge --dir "$M" --data "$TMP/merge-list.jsonl")
+check "a dump with versions pins every update" '[7,7] []' "$(jq -c '[.batches[][] | select(.op == "update") | .if_version]' <<<"$out2") $(jq -c '.pins_needed' <<<"$out2")"
+apply "$M" "$out"
+out=$(rt merge --dir "$M"); rc=$?
+check "a rerun after the writes changes nothing (notes are appended once)" "0 0" "$rc $(jq -r '.changed' <<<"$out")"
+
+echo "== tally by waiting_on =="
+out=$(rt tally --dir "$M"); rc=$?
+check "tally exits 0" "0" "$rc"
+check "groups open and blocked cases by who they wait on" \
+  '{"access":["globex-sso"],"agent":["docs-page"],"operator":["globex-invoice"],"time":[],"unknown":[]}' \
+  "$(jq -cS '.waiting | map_values(map(.id))' <<<"$out")"
+check "each with its next step (a case with no result yet: not run yet)" \
+  'the operator signs in to the IdP staging tenant|not run yet' "$(jq -r '[.waiting.access[0].next, .waiting.agent[0].next] | join("|")' <<<"$out")"
+check "the waiting line" "Waiting on: operator 1, agent 1, access 1" "$(jq -r '.waiting_line' <<<"$out")"
+check "open entries say who they wait on" '{"id":"globex-invoice","waiting_on":"operator"}' "$(jq -c '.open[] | select(.id == "globex-invoice") | {id, waiting_on}' <<<"$out")"
+lacks "tally prints no per-case rows" "$out" '"rows"'
+jq '.waiting_on = "someone"' "$M/dbdump/results/globex-sso.json" > "$TMP/x.json" && mv "$TMP/x.json" "$M/dbdump/results/globex-sso.json"
+jq 'del(.waiting_on, .next)' "$M/dbdump/results/globex-invoice.json" > "$TMP/x.json" && mv "$TMP/x.json" "$M/dbdump/results/globex-invoice.json"
+out=$(rt tally --dir "$M")
+check "a doc that doesn't say, or says something else, is grouped as unknown" '["globex-invoice","globex-sso"]' "$(jq -c '[.waiting.unknown[].id] | sort' <<<"$out")"
+check "a bad waiting_on is reported" '[{"id":"globex-sso","problem":"waiting_on \"someone\" must be one of operator, agent, access or time"}]' "$(jq -c '[.bad[] | {id, problem}]' <<<"$out")"
+check "unknown falls back to the Still manual text" "Still manual: open the CSV in Excel." "$(jq -r '.waiting.unknown[] | select(.id == "globex-invoice") | .next' <<<"$out")"
+
+echo "== merge errors and rules =="
+# mm → a copy of $M with an empty dump, to vary its sources in.
+mm() {
+  local d
+  d=$(mktemp -d "$TMP/mm.XXXXXX")
+  cp -R "$M/." "$d/"
+  rm -rf "$d/dbdump/results"; mkdir -p "$d/dbdump/results"
+  printf '%s' "$d"
+}
+d=$(mm); echo '{"retry-after": {"verdict": "pass"}}' > "$d/auto/tier4.json"
+out=$(rt merge --dir "$d"); rc=$?
+check "a source with an unknown shape exits 1" "1" "$rc"
+contains "and names the file" "$(jq -r '.errors | join(" | ")' <<<"$out")" 'auto/tier4.json: must be {"prefix", "date", "results"'
+check "prints no writes when any source is wrong" "null" "$(jq -c '.batches' <<<"$out")"
+check "the counts still show which source contributed 0" '{"tier12":2,"tier3":4,"tier4":0}' "$(jq -cS '.merged' <<<"$out")"
+d=$(mm); printf '{"prefix": ' > "$d/auto/local2.json"
+out=$(rt merge --dir "$d"); rc=$?
+check "an unreadable source is an error, never dropped" "1 auto/local2.json: not valid JSON" "$rc $(jq -r '.errors[0]' <<<"$out")"
+d=$(mm); jq '.results["v0.5.26:ghost"] = {"verdict": "pass", "covered": [0], "evidence": ["x"]}' "$M/auto/tier3.json" > "$d/auto/tier3.json"
+out=$(rt merge --dir "$d"); rc=$?
+check "a case id that isn't on the page is an error" "1" "$rc"
+contains "and names it" "$(jq -r '.errors | join(" | ")' <<<"$out")" 'auto/tier3.json: "v0.5.26:ghost" is not a case id on this page'
+d=$(mm); jq '.results["docs-page"] = {"verdict": "open", "covered": [2], "evidence": []} | .results["retry-after"].verdict = "done" | .date = "Dec 16"' "$M/auto/tier3.json" > "$d/auto/tier3.json"
+out=$(rt merge --dir "$d"); rc=$?
+errs=$(jq -r '.errors | join(" | ")' <<<"$out")
+check "bad entries exit 1" "1" "$rc"
+contains "open needs waiting_on and next" "$errs" "auto/tier3.json docs-page: open needs waiting_on (operator, agent, access, time) and next"
+contains "covered must index the expected results" "$errs" "docs-page: covered must list 0-based indexes of the case's expected results (0 to 0)"
+contains "a verdict outside the vocabulary" "$errs" "retry-after: verdict must be one of pass, fail, blocked, skip, superseded, open"
+contains "the date is checked" "$errs" "auto/tier3.json: date is required, as YYYY-MM-DD"
+d=$(mm); rm -f "$d"/auto/*.json
+out=$(rt merge --dir "$d"); rc=$?
+check "no sources at all exits 1" "1" "$rc"
+contains "and says where they go" "$(jq -r '.errors[0]' <<<"$out")" "no agent result sources"
+d=$(mm); echo '{"prefix": "UI (2026-12-17, Chrome):", "date": "2026-12-17", "results": {}}' > "$d/auto/chrome.json"
+out=$(rt merge --dir "$d"); rc=$?
+check "a source contributing 0 is a warning" "0 auto/chrome.json contributed 0 results" "$rc $(jq -r '.warnings[0]' <<<"$out")"
+# A fail with an expected result left uncovered stays open, waiting on the agent.
+d=$(mm); jq '.results["retry-after"] = {"verdict": "fail", "covered": [0], "evidence": ["No Retry-After on a 429."]}' "$M/auto/tier3.json" > "$d/auto/tier3.json"
+rm -f "$d/auto/tier12.json"
+out=$(rt merge --dir "$d"); rc=$?
+check "fail needs every expected result covered: held open" '0 {"id":"retry-after","verdict":"fail","uncovered":"expected[1]"}' "$rc $(jq -c '.downgraded[0]' <<<"$out")"
+check "and waits on the agent to cover the rest" '{"status":"","waiting_on":"agent","next":"cover expected[1]"}' \
+  "$(jq -c '.batches[][] | select(.doc_id == "retry-after") | .data | {status, waiting_on, next}' <<<"$out")"
+# A merged open never clears a status already recorded by an agent.
+d=$(mm); echo '{"id":"docs-page","status":"pass","note":"UI (2026-12-14, Chrome): renders.","status_by":"agent:chrome"}' > "$d/dbdump/results/docs-page.json"
+jq '.results["docs-page"] = {"verdict": "open", "covered": [], "evidence": ["Phone width not checked."], "waiting_on": "agent", "next": "phone width"}' "$M/auto/tier3.json" > "$d/auto/tier3.json"
+out=$(rt merge --dir "$d")
+check "a merged open never clears a recorded status" '{"note":"UI (2026-12-14, Chrome): renders.\n\nRuns (2026-12-16, API/CLI): Phone width not checked.","at":"2026-12-16 (auto)"}' \
+  "$(jq -c '.batches[][] | select(.doc_id == "docs-page") | .data' <<<"$out")"
+# A superseded verdict wins over a partial pass and clears waiting_on.
+d=$(mm); echo '{"id":"globex-sso","status":"blocked","note":"x","status_by":"agent","waiting_on":"access","next":"sign in"}' > "$d/dbdump/results/globex-sso.json"
+jq '.results["globex-sso"] = {"verdict": "superseded", "evidence": ["Moot: SAML was dropped (#77)."]}' "$M/auto/tier3.json" > "$d/auto/tier3.json"
+out=$(rt merge --dir "$d")
+check "a final status clears waiting_on and next" '{"status":"superseded","waiting_on":"","next":""}' \
+  "$(jq -c '.batches[][] | select(.doc_id == "globex-sso") | .data | {status, waiting_on, next}' <<<"$out")"
+out=$(rt merge --dir "$TMP/empty"); rc=$?
+check "merge without a db dump exits 2" "2" "$rc"
+
+echo "== mirror =="
+out=$(rt mirror --dir "$M"); rc=$?
+check "mirror exits 0 and writes RUN/mirror.html" "0 $M/mirror.html" "$rc $(jq -r '.out' <<<"$out")"
+page=$(cat "$M/mirror.html")
+contains "the mirror has the tally line" "$page" "6 cases: 2 pass, 1 fail, 1 blocked, 2 open"
+contains "and the waiting-on groups" "$page" "<h3>The agent (1)</h3><ul><li><b>docs-page</b> Docs page <span class=\"next\">→ not run yet</span>"
+contains "unknown ones stand out" "$page" "<h3>Not said: these notes need a waiting_on (2)</h3>"
+contains "escapes case text" "$page" "Retry-After on 429s &lt;/script&gt;&lt;!-- x"
+lacks "carries no script" "$page" "<script"
+jq '.title = "Acme {{ org.name }}" | .plan_url = "https://claude.ai/x"' "$M/release.json" > "$TMP/x.json" && mv "$TMP/x.json" "$M/release.json"
+rt mirror --dir "$M" >/dev/null
+page=$(cat "$M/mirror.html")
+lacks "escapes braces, so no template tag survives" "$page" "{{"
+contains "links the checklist page" "$page" 'href="https://claude.ai/x"'
+out=$(rt mirror --dir "$M" --out "$TMP/mirror2.html"); rc=$?
+check "--out writes elsewhere" "0 yes" "$rc $([[ -s "$TMP/mirror2.html" ]] && echo yes)"
+
+echo "== page: waiting on =="
+rt build --dir "$RUN" --out "$TMP/wait.html" >/dev/null
+contains "the page has a Waiting on filter" "$(cat "$TMP/wait.html")" '<select id="wf" aria-label="Waiting on">'
+contains "and a chip per case" "$(cat "$TMP/wait.html")" "'<b>Waiting on ' + esc(w) + '</b>'"
 
 echo "== gaps =="
 # The previous pass ($P, v2.4.0): retry-after passed, staff-sessions failed,

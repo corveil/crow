@@ -43,6 +43,7 @@ Anything on this list is already approved: don't ask the operator again. Stay in
   - collection `results`, doc id = case `id`, fields `{id, status, note, at, status_by}`;
   - **`get` the doc first.** Write with `if_version`, and **keep the existing note**: `update` it with your paragraph appended, starting `UI ({DATE}, Chrome): …`. Set `at` to `{DATE} (Chrome)`;
   - set `pass` or `fail` (with `status_by: "agent:chrome"`) only when every expected result of the case is covered, by you or by an earlier note. Otherwise leave `status` as it is and end your paragraph with `Still manual: …`;
+  - when you leave a case open or blocked, also set `waiting_on` (`operator`, `agent`, `access` or `time`: who it waits on now) and `next` (the one step that unblocks it, like "the operator signs in to the member window");
   - **never change a status someone else set**, unless its `status_by` is `"agent"` or `"agent:chrome"` and your evidence is newer; if you disagree with the operator's status, say so in the report instead.
 
 {CASE_LIST}

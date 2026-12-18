@@ -9,7 +9,9 @@
   title and the #data block from release.json and cases/*.json. Never edit a
   built page by hand: change the cases and build again. Results are not in this
   file; they live in the artifact's db collection `results`, one doc per case
-  id: {id, status, note, at, status_by}.
+  id: {id, status, note, at, status_by}, plus {waiting_on, next} on an open or
+  blocked case: who it waits on (operator, agent, access or time) and the next
+  step. The page shows them as a "Waiting on" chip and filters by them.
 -->
 <meta name="claude:search" content="A manual test plan for a software release, laid out as a checklist. Each case lists what changed, where to find it, setup, steps and expected results, and the tester marks it Pass, Fail, Blocked or Skip and adds notes. A cobalt header shows progress per area, with a smoke test at the top and customer-specific items in a separate section at the end. Also called a QA checklist, release test script or test run sheet.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -102,6 +104,10 @@ section.area>h2{font-size:clamp(24px,2.6vw,30px);line-height:1.1;margin:0 0 4px}
 .res textarea{flex:1 1 260px;font:16px/1.4 Inter,sans-serif;min-height:44px;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);resize:vertical}
 .route{display:inline-block;font:500 12px/1.4 Inter,sans-serif;border:1px solid var(--line);border-radius:4px;padding:0 6px;margin-left:4px;color:var(--mute);white-space:nowrap;vertical-align:1px}
 .route.hum{border-color:var(--pv);color:var(--pv)}
+.wait{margin:10px 0 0;font-size:14px;color:var(--mute)}
+.wait b{display:inline-block;font:600 12px/1.5 Inter,sans-serif;border:1px solid var(--block);color:var(--block);border-radius:999px;padding:0 8px;margin-right:6px;white-space:nowrap}
+.wait[data-w=operator] b{border-color:var(--pv);color:var(--pv)}
+.tools select{font:500 14px Inter,sans-serif;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
 .res[aria-disabled=true] button,.res[aria-disabled=true] textarea{opacity:.6;cursor:not-allowed}
 .smoke{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:14px}
 .smoke .case{margin:0}
@@ -138,6 +144,7 @@ footer{color:var(--mute);font-size:14px}
     <div class="seg" role="group" aria-label="Filter" id="filt">
       <button data-f="all" aria-pressed="true">All</button><button data-f="todo" aria-pressed="false">To do</button><button data-f="fail" aria-pressed="false">Failed</button><button data-f="blocked" aria-pressed="false">Blocked</button>
     </div>
+    <select id="wf" aria-label="Waiting on"><option value="">Waiting on: anyone</option></select>
     <button class="btn" id="copy">Copy results</button>
     <span class="save" id="save">Loading saved results…</span>
   </div>
@@ -159,6 +166,7 @@ const gh = n => 'https://github.com/' + D.meta.repo + '/pull/' + n;
 const ghi = n => 'https://github.com/' + D.meta.repo + '/issues/' + n;
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const STATUSES = ['pass', 'fail', 'blocked', 'skip', 'superseded'];
+const WAITS = ['operator', 'agent', 'access', 'time'];
 document.getElementById('h1').textContent = D.meta.title;
 
 // Results live in the artifact db: collection `results`, doc id = case id,
@@ -173,10 +181,12 @@ let server = {};
 const overlay = {};             // this view's writes the db hasn't confirmed yet
 const known = new Set();        // ids with a doc in the db (update, not set)
 const queued = new Map(), inflight = new Set();
-let db = null, myId = null, canWrite = null, loaded = false, filter = 'all', q = '';
+let db = null, myId = null, canWrite = null, loaded = false, filter = 'all', q = '', wf = '';
 const R = id => Object.assign({}, db ? {} : (local[id] || {}), server[id] || {}, overlay[id] || {});
 const statusOf = id => { const s = R(id).status; return STATUSES.includes(s) ? s : ''; };
 const writable = () => !db || (canWrite !== false && loaded);
+// Who an open or blocked case waits on, from the agent's waiting_on; '' once it has a final status.
+const waitOf = id => { const s = statusOf(id), w = R(id).waiting_on; return (!s || s === 'blocked') && WAITS.includes(w) ? w : ''; };
 
 const all = [];
 D.smoke.forEach(c => all.push({...c, _area: 'Smoke test', _kind: 'smoke'}));
@@ -187,7 +197,7 @@ const list = (a, tag) => (a && a.length) ? '<' + tag + '>' + a.map(x => '<li>' +
 const routes = (c, i) => (c.checks || []).filter(k => k && k.expect === i).map(k =>
   '<span class="route' + (k.how === 'human' ? ' hum' : '') + '" title="' + esc(k.note || '') + '">' + esc(k.how) + (k.needs && k.needs !== 'none' ? ' · ' + esc(k.needs) : '') + '</span>').join('');
 const expected = c => (c.expected && c.expected.length) ? '<ul>' + c.expected.map((x, i) => '<li>' + md(x) + routes(c, i) + '</li>').join('') + '</ul>' : '<p>None.</p>';
-const resBar = id => '<div class="res"><div class="seg" role="group" aria-label="Result">' +
+const resBar = id => '<p class="wait hide"></p><div class="res"><div class="seg" role="group" aria-label="Result">' +
   STATUSES.map(v => '<button data-id="' + esc(id) + '" data-v="' + v + '" aria-pressed="false">' + v[0].toUpperCase() + v.slice(1) + '</button>').join('') +
   '</div><textarea data-id="' + esc(id) + '" id="note-' + esc(id) + '" rows="1" placeholder="Notes: what you saw, links, bug numbers" aria-label="Notes"></textarea></div>';
 
@@ -229,7 +239,7 @@ D.sections.forEach(s => {
 h += '<p class="empty hide" id="none">No cases match.</p>';
 document.getElementById('main').innerHTML = h;
 document.getElementById('jump').innerHTML = (D.smoke.length ? '<a href="#smoke">Smoke</a>' : '') + D.sections.map(s => '<a href="#a-' + slug(s.area) + '"' + (s.kind === 'customer' ? ' style="color:var(--pv)"' : '') + '>' + esc(s.area) + '</a>').join('');
-document.getElementById('foot').innerHTML = 'Release notes: <a href="https://github.com/' + esc(D.meta.repo) + '/releases/tag/' + esc(D.meta.tag) + '">' + esc(D.meta.tag) + '</a> · <a href="https://github.com/' + esc(D.meta.repo) + '/compare/' + esc(D.meta.prev_tag) + '...' + esc(D.meta.tag) + '">full diff</a>. Steps were drafted from the PR descriptions and the code at the ' + esc(D.meta.tag) + ' tag; labels marked unconfirmed weren&rsquo;t found in the code. The chips after an expected result say how it can be checked and what that needs. Notes starting &ldquo;Auto-checked&rdquo;, &ldquo;Runs&rdquo; or &ldquo;UI&rdquo; were written by agents; a case is marked Pass only when every expected result was checked, and Superseded when a later decision made it moot (its note links the decision).' + (D.missing.length ? ' Not covered: PRs ' + D.missing.join(', ') + '.' : '');
+document.getElementById('foot').innerHTML = 'Release notes: <a href="https://github.com/' + esc(D.meta.repo) + '/releases/tag/' + esc(D.meta.tag) + '">' + esc(D.meta.tag) + '</a> · <a href="https://github.com/' + esc(D.meta.repo) + '/compare/' + esc(D.meta.prev_tag) + '...' + esc(D.meta.tag) + '">full diff</a>. Steps were drafted from the PR descriptions and the code at the ' + esc(D.meta.tag) + ' tag; labels marked unconfirmed weren&rsquo;t found in the code. The chips after an expected result say how it can be checked and what that needs. Notes starting &ldquo;Auto-checked&rdquo;, &ldquo;Runs&rdquo; or &ldquo;UI&rdquo; were written by agents; a case is marked Pass only when every expected result was checked, and Superseded when a later decision made it moot (its note links the decision). An open or blocked case says who it is waiting on (the operator, the agent, access or time) and its next step.' + (D.missing.length ? ' Not covered: PRs ' + D.missing.join(', ') + '.' : '');
 
 const COL = {pass: 'var(--pass)', fail: 'var(--fail)', blocked: 'var(--block)', skip: 'var(--skip)', superseded: 'var(--sup)'};
 function bars(cs) {
@@ -246,7 +256,13 @@ function paint() {
     const ta = el.querySelector('textarea');
     if (ta && document.activeElement !== ta) { ta.value = typeof r.note === 'string' ? r.note : ''; ta.rows = Math.min(8, Math.max(1, Math.ceil(ta.value.length / 90))); }
     if (ta) ta.readOnly = ro;
+    const w = waitOf(el.dataset.id), wp = el.querySelector('.wait');
+    wp.classList.toggle('hide', !w);
+    wp.dataset.w = w;
+    wp.innerHTML = w ? '<b>Waiting on ' + esc(w) + '</b>' + (typeof r.next === 'string' ? esc(r.next) : '') : '';
   });
+  const wsel = document.getElementById('wf');
+  if (document.activeElement !== wsel) wsel.innerHTML = '<option value="">Waiting on: anyone</option>' + WAITS.map(w => '<option value="' + w + '"' + (wf === w ? ' selected' : '') + '>Waiting on ' + w + ' (' + all.filter(c => waitOf(c.id) === w).length + ')</option>').join('');
   const st = v => all.filter(c => statusOf(c.id) === v).length;
   const done = STATUSES.reduce((a, v) => a + st(v), 0);
   document.getElementById('tally').innerHTML = [['Passed', st('pass')], ['Failed', st('fail')], ['Blocked', st('blocked')], ['Left', all.length - done]].map(([l, v]) => '<div><span class="fig-n">' + v + '</span><span>' + l + '</span></div>').join('');
@@ -262,7 +278,7 @@ function applyFilter() {
   let shown = 0;
   document.querySelectorAll('.case').forEach(el => {
     const s = statusOf(el.dataset.id);
-    const okF = filter === 'all' || (filter === 'todo' ? !s : s === filter);
+    const okF = (filter === 'all' || (filter === 'todo' ? !s : s === filter)) && (!wf || waitOf(el.dataset.id) === wf);
     const okQ = !q || el.textContent.toLowerCase().includes(q);
     el.classList.toggle('hide', !(okF && okQ));
     if (okF && okQ) shown++;
@@ -318,6 +334,7 @@ document.getElementById('main').addEventListener('input', e => {
   clearTimeout(timers[id]); timers[id] = setTimeout(() => save(id, {note: v}), 700);
 });
 document.getElementById('q').addEventListener('input', e => { q = e.target.value.trim().toLowerCase(); applyFilter(); });
+document.getElementById('wf').addEventListener('change', e => { wf = e.target.value; applyFilter(); });
 document.getElementById('filt').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   filter = b.dataset.f;
@@ -326,7 +343,7 @@ document.getElementById('filt').addEventListener('click', e => {
 });
 document.getElementById('copy').addEventListener('click', () => {
   const lines = [D.meta.title + ' results', ''];
-  all.forEach(c => { const r = R(c.id), s = statusOf(c.id); lines.push('- [' + (s || 'todo') + '] ' + (c._n ? c._n + '. ' : 'Smoke: ') + c.title + (c.prs ? ' (PR ' + c.prs.join(', ') + ')' : '') + (r.note ? ' — ' + r.note : '')); });
+  all.forEach(c => { const r = R(c.id), s = statusOf(c.id); lines.push('- [' + (s || 'todo') + '] ' + (c._n ? c._n + '. ' : 'Smoke: ') + c.title + (c.prs ? ' (PR ' + c.prs.join(', ') + ')' : '') + (waitOf(c.id) ? ' [waiting on ' + waitOf(c.id) + (r.next ? ': ' + r.next : '') + ']' : '') + (r.note ? ' — ' + r.note : '')); });
   navigator.clipboard.writeText(lines.join('\n')).then(() => setSave('Results copied'), () => setSave('Copy was blocked by the browser'));
 });
 paint();
