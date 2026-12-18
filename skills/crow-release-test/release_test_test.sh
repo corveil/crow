@@ -4,9 +4,10 @@
 # the data round-trip), the tally of a results dump (operator-set statuses,
 # bad docs, every dump shape, superseded), merging agent result sources into
 # write batches, the waiting_on groups and the results mirror (CROW-1775),
-# the gaps carry-over (CROW-1747),
-# scope against a real git repo with a fake gh, and the Corveil profile's
-# helpers, local_stack.sh's guards included (fake docker and curl).
+# the gaps carry-over (CROW-1747), scope against a real git repo with a fake
+# gh, the regression set and the fix cases built from it (CROW-1778), and the
+# Corveil profile's helpers, local_stack.sh's guards included (fake docker and
+# curl).
 #
 # Nothing touches claude.ai or GitHub. When node is on PATH the built page's
 # data block is parsed back and its inline script syntax-checked.
@@ -506,6 +507,9 @@ if command -v git >/dev/null 2>&1; then
   # The operator's own git config (commit or tag signing, hooks) stays out.
   : > "$TMP/gitconfig"
   export GIT_CONFIG_GLOBAL="$TMP/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  # Fixed commit dates, so the regression window below is deterministic: the
+  # v2.3.0 commit is 2026-11-19, a day before its release was published.
+  export GIT_COMMITTER_DATE="2026-11-19T10:00:00Z" GIT_AUTHOR_DATE="2026-11-19T10:00:00Z"
   git init -q --bare "$G/origin.git"
   git -C "$G/origin.git" symbolic-ref HEAD refs/heads/main
   git init -q -b main "$G/work" 2>/dev/null || { git init -q "$G/work"; git -C "$G/work" checkout -q -b main; }
@@ -533,7 +537,15 @@ case "$1 $2" in
   "release list") cat "$FAKE_GH_DIR/releases.json" ;;
   "release view") cat "$FAKE_GH_DIR/release-$3.json" ;;
   "pr view")      [[ -f "$FAKE_GH_DIR/pr-$3.json" ]] && cat "$FAKE_GH_DIR/pr-$3.json" || { echo "not found" >&2; exit 1; } ;;
-  "issue view")   [[ -f "$FAKE_GH_DIR/issue-$3.json" ]] && cat "$FAKE_GH_DIR/issue-$3.json" || { echo "not found" >&2; exit 1; } ;;
+  "issue view")
+    # -R names the repo: issue-<owner>-<repo>-<N>.json first, then issue-<N>.json.
+    r=""; prev=""; for a in "$@"; do [[ "$prev" == "-R" ]] && r="$a"; prev="$a"; done
+    f="$FAKE_GH_DIR/issue-${r//\//-}-$3.json"; [[ -f "$f" ]] || f="$FAKE_GH_DIR/issue-$3.json"
+    [[ -f "$f" ]] && cat "$f" || { echo "not found" >&2; exit 1; } ;;
+  "issue list")   [[ -f "$FAKE_GH_DIR/fail-list" ]] && { echo "HTTP 502" >&2; exit 1; }; cat "$FAKE_GH_DIR/epics.json" ;;
+  api\ *)
+    n=$(sed -n 's#^repos/[^/]*/[^/]*/issues/\([0-9]*\)/sub_issues.*#\1#p' <<<"$2")
+    [[ -n "$n" && -f "$FAKE_GH_DIR/subs-$n.json" ]] && cat "$FAKE_GH_DIR/subs-$n.json" || echo '[]' ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 SH
@@ -556,6 +568,91 @@ JSON
   echo '{"number": 40, "title": "Sessions never expire", "body": "Seen by Globex.", "url": "https://github.com/acme/api/issues/40", "labels": [{"name": "globex"}]}' > "$GHD/issue-40.json"
   echo '{"number": 8, "title": "Tracker issue", "body": "", "url": "https://github.com/acme/tracker/issues/8", "labels": []}' > "$GHD/issue-8.json"
 
+  # Earlier findings epics (CROW-1778). v2.3.0's epic (#90) has sub-issues:
+  # #91 closed by #52 (in this release) with a Verify after release list; #92
+  # closed by #55 (not in the notes); #93 open; #94 closed as not planned;
+  # acme/tracker#20 closed in the window by a tracker PR, with no list; and
+  # acme/tracker#22 closed after v2.4.0 was published; and acme/tracker#24
+  # closed in the window, its list in the one-line form older findings used.
+  # v2.2.0's epic (#80) has no sub-issues, only a task list. v2.4.0's own epic
+  # is skipped.
+  jq -n '[
+    {number: 95, title: "v2.4.0 test pass findings", url: "https://github.com/acme/api/issues/95", createdAt: "2026-11-30T10:00:00Z", body: ""},
+    {number: 90, title: "v2.3.0 test pass findings", url: "https://github.com/acme/api/issues/90", createdAt: "2026-11-21T10:00:00Z", body: ""},
+    {number: 80, title: "v2.2.0 test pass findings", url: "https://github.com/acme/api/issues/80", createdAt: "2026-11-01T10:00:00Z",
+     body: "## Sub-tickets\n\n- [ ] T1 — #81 Old thing\n- [x] T2 — acme/tracker#12 Cross old\n\nSee #5 too."},
+    {number: 70, title: "Rename the test pass findings page", url: "https://github.com/acme/api/issues/70", createdAt: "2026-10-01T10:00:00Z", body: ""}
+  ]' > "$GHD/epics.json"
+  VERIFY_BODY=$(cat <<'MD'
+## Acceptance and verification
+
+**Done when**
+
+- [ ] **Not a check**: the code changed
+
+**Verify after release**
+
+- **Helper tests pass**
+  - needs: `agent`
+  - how: `bash x.sh`, in a checkout
+    of the release tag
+  - expect: all pass
+- **Logs are clean**
+  - needs: `agent+aws`
+  - baseline: count errors before the deploy
+  - how: query the logs
+  - expect: zero errors
+  - when: 24 h after the deploy
+- **Staff page shows it**
+  - needs: `agent+staff`
+  - how: open the staff page
+  - expect: the row is there
+- **Prod restore**
+  - needs: `human`
+  - how: set it back
+  - expect: still expired
+- **Deep dive**
+  - needs: `agent`
+  - how: read every row
+  - expect: nothing odd
+  - optional: `true`
+- **Robot check**
+  - needs: `robot`
+  - how: beep
+  - expect: boop
+
+## Out of scope
+
+- needs: zzz-out-of-scope
+MD
+)
+  sub() { # sub <repo> <n> <state> <reason> <closed_at> <body>
+    jq -n --arg r "$1" --argjson n "$2" --arg st "$3" --arg why "$4" --arg at "$5" --arg body "$6" \
+      '{number: $n, title: "Finding \($n)", state: $st, state_reason: (if $why == "" then null else $why end),
+        closed_at: (if $at == "" then null else $at end), html_url: "https://github.com/\($r)/issues/\($n)",
+        repository_url: "https://api.github.com/repos/\($r)", body: $body}'
+  }
+  closer() { # closer <issue repo> <n> <pr repo> <pr n>
+    jq -n --arg pr "$3" --argjson p "$4" '{closedByPullRequestsReferences: [{number: $p, url: "https://github.com/\($pr)/pull/\($p)",
+      repository: {name: ($pr | split("/")[1]), owner: {login: ($pr | split("/")[0])}}}]}' > "$GHD/issue-${1//\//-}-$2.json"
+  }
+  {
+    sub acme/api 91 closed completed 2026-11-25T10:00:00Z "$VERIFY_BODY"
+    sub acme/api 92 closed completed 2026-11-26T10:00:00Z "**Verify after release**"
+    sub acme/api 93 open "" "" ""
+    sub acme/api 94 closed not_planned 2026-11-27T10:00:00Z ""
+    sub acme/tracker 20 closed completed 2026-11-28T10:00:00Z "No list here."
+    sub acme/tracker 22 closed completed 2026-12-05T10:00:00Z ""
+    sub acme/tracker 24 closed completed 2026-11-29T10:00:00Z "$(printf '**Verify after release**\n- needs: ops · Read the logs. Expect: no errors.\n')"
+  } | jq -s '.' > "$GHD/subs-90.json"
+  closer acme/api 91 acme/api 52
+  closer acme/api 92 acme/api 55
+  closer acme/tracker 20 acme/tracker 21
+  closer acme/tracker 22 acme/tracker 23
+  closer acme/tracker 24 acme/tracker 25
+  echo '{"number": 81, "title": "Old thing", "state": "CLOSED", "stateReason": "COMPLETED", "closedAt": "2026-10-01T10:00:00Z", "body": "", "url": "https://github.com/acme/api/issues/81"}' > "$GHD/issue-acme-api-81.json"
+  echo '{"number": 12, "title": "Cross old", "state": "OPEN", "stateReason": "", "closedAt": null, "body": "", "url": "https://github.com/acme/tracker/issues/12"}' > "$GHD/issue-acme-tracker-12.json"
+
   scope() { GH_BIN="$TMP/fake-gh" FAKE_GH_DIR="$GHD" bash "$RT_SH" scope "$@"; }
   SRUN="$TMP/srun"
   mkdir -p "$SRUN"
@@ -575,6 +672,89 @@ JSON
   check "fills release.json and keeps what was there" \
     '{"title":"Keep me","smoke":1,"repo":"acme/api","tag":"v2.4.0","prev_tag":"v2.3.0","customer":{"name":"Globex","section_order":["G"],"label":"globex","prs":[52,54]}}' \
     "$(jq -c '{title, smoke: (.smoke | length), repo, tag, prev_tag, customer}' "$SRUN/release.json")"
+
+
+  echo "== regressions (scope) =="
+  RG="$SRUN/regressions.json"
+  check "scope lists the fixed findings" '["acme/api#91","acme/tracker#20","acme/tracker#24"]' "$(jq -c '.regressions' <<<"$out")"
+  check "and the ones still open, task-list epics included" '["acme/api#93","acme/tracker#12"]' "$(jq -c '.known_open' <<<"$out")"
+  check "reads every earlier epic, not its own or a non-epic" '["v2.3.0","v2.2.0"]' "$(jq -c '[.epics[].tag]' "$RG")"
+  check "a same-repo fix counts when its PR is in the release" 'acme/api#91 closed by a PR in this release fix:acme:api:91' \
+    "$(jq -r '.regressions[0] | "\(.ref) \(.why) \(.id)"' "$RG")"
+  check "a cross-repo fix counts when closed between the releases" 'acme/tracker#20 cross-repo, closed between v2.3.0 and v2.4.0 ["acme/tracker#21"]' \
+    "$(jq -r '.regressions[1] | "\(.ref) \(.why) \([.closed_by[] | "\(.repo)#\(.number)"] | tojson)"' "$RG")"
+  check "closed by a PR outside the release, or after it was published: listed apart" '["acme/api#92","acme/tracker#22"]' \
+    "$(jq -c '[.closed_not_in_release[].ref]' "$RG")"
+  lacks "a not-planned close is no fix" "$(cat "$RG")" "acme/api#94"
+  check "the one-line form older findings used: needs · how. Expect: expect" \
+    '{"expect":"no errors.","how":"Read the logs.","needs":"ops","step":"Read the logs.","step_derived":true}' \
+    "$(jq -cS '.regressions[] | select(.ref == "acme/tracker#24") | .verify[0]' "$RG")"
+  lacks "an old close (before the previous tag) is no fix" "$(jq -c '.closed_not_in_release' "$RG")" "acme/api#81"
+  # shellcheck disable=SC2016  # the backticks are the issue's Markdown
+  check "parses the Verify after release list, continuation lines and all" \
+    '[{"expect":"all pass","how":"`bash x.sh`, in a checkout of the release tag","needs":"agent","step":"Helper tests pass"},{"baseline":"count errors before the deploy","expect":"zero errors","how":"query the logs","needs":"agent+aws","step":"Logs are clean","when":"24 h after the deploy"}]' \
+    "$(jq -cS '.regressions[0].verify[0:2]' "$RG")"
+  check "reads every check, optional flag included" '["agent","agent+aws","agent+staff","human","agent","robot"] true' \
+    "$(jq -c '[.regressions[0].verify[].needs]' "$RG") $(jq -c '.regressions[0].verify[4].optional' "$RG")"
+  lacks "stops at the next heading" "$(jq -c '.regressions[0].verify' "$RG")" "zzz-out-of-scope"
+  contains "warns about a fix with no Verify after release list" "$(jq -r '.warnings | join(" | ")' <<<"$out")" "acme/tracker#20 has no Verify after release list"
+  check "asks which PRs closed a finding only when it closed after the previous tag" "0" \
+    "$(grep -c '^issue view 81 -R acme/api --json closedBy' "$GHD/calls")"
+
+  touch "$GHD/fail-list"
+  out=$(scope --repo acme/api --path "$G/clone" --dir "$TMP/srun-nolist"); rc=$?
+  check "a failed epic search is a warning, not a failed scope" '0 []' "$rc $(jq -c '.regressions' <<<"$out")"
+  contains "and says so" "$(jq -r '.warnings | join(" | ")' <<<"$out")" "could not search acme/api for earlier test pass findings epics"
+  rm "$GHD/fail-list"
+
+  echo "== fixes =="
+  out=$(rt fixes --dir "$SRUN"); rc=$?
+  FX="$SRUN/cases/fixes.json"
+  check "fixes exits 0 and writes one case per fix" '0 ["fix:acme:api:91","fix:acme:tracker:20","fix:acme:tracker:24"]' "$rc $(jq -c '.ids' <<<"$out")"
+  check "maps needs onto how/needs (agent, agent+aws, agent+staff, human, unknown)" \
+    '["api/auth-read","env/ops","browser-auth/auth-read","human/none","human/none"]' \
+    "$(jq -c '[.[0].checks[] | "\(.how)/\(.needs)"]' "$FX")"
+  check "leaves optional checks out of expected and names them" '5 Optional checks left out (run only if the operator asks): Deep dive.' \
+    "$(jq -r '.[0] | "\(.expected | length) \(.notes)"' "$FX")"
+  check "steps carry the command, the baseline and the when" 'Logs are clean: query the logs Baseline (was due before the deploy): count errors before the deploy When: 24 h after the deploy.' \
+    "$(jq -r '.[0].steps[1]' "$FX")"
+  check "expected pairs each step with its expect" 'Staff page shows it: the row is there' "$(jq -r '.[0].expected[2]' "$FX")"
+  check "an unknown needs goes to the operator and says so" '["fix:acme:api:91"]' "$(jq -c '.unknown_needs' <<<"$out")"
+  check "the fix section, no release PRs, a same-repo issue link" '"Fixes from earlier passes" [] [91]' \
+    "$(jq -c '.[0].area' "$FX") $(jq -c '.[0].prs' "$FX") $(jq -c '.[0].issues' "$FX")"
+  check "a cross-repo fix has no issue link into this repo" 'null https://github.com/acme/tracker/issues/20' "$(jq -r '.[1].issues, .[1].where' "$FX" | tr '\n' ' ' | sed 's/ $//')"
+  check "records where the fix came from" '{"closed_by":["acme/api#52"],"epic":"acme/api#90","epic_tag":"v2.3.0","issue":"acme/api#91","url":"https://github.com/acme/api/issues/91"}' \
+    "$(jq -cS '.[0].fix' "$FX")"
+  check "a one-line check: no step-name prefix, routed by its own needs" 'Read the logs. | no errors. | env/ops' \
+    "$(jq -r '.[2] | "\(.steps[0]) | \(.expected[0]) | \(.checks[0].how)/\(.checks[0].needs)"' "$FX")"
+  check "a fix with no list gets one human check, flagged to write by hand" '["fix:acme:tracker:20"] human' \
+    "$(jq -c '.to_write_by_hand' <<<"$out") $(jq -r '.[1].checks[0].how' "$FX")"
+  out=$(rt fixes --dir "$SRUN"); rc=$?
+  check "fixes won't overwrite edits without --refresh" "2" "$rc"
+  out=$(rt fixes --dir "$SRUN" --refresh); rc=$?
+  check "--refresh writes it again" "0 true" "$rc $(jq -r '.written' <<<"$out")"
+  out=$(rt fixes --dir "$TMP/no-such-run"); rc=$?
+  check "fixes without regressions.json exits 2" "2" "$rc"
+  # The fix cases in a release run: their own section, first; valid; and no
+  # help covering the release's PRs.
+  d=$(mutate a-gateway.json '.[1].prs = [52]')
+  jq '.[0].prs = [53]' "$FX" > "$d/cases/fixes.json"
+  out=$(rt check-cases --dir "$d"); rc=$?
+  check "fix cases pass check-cases" "0 8" "$rc $(jq -r '.cases' <<<"$out")"
+  out=$(rt build --dir "$d" --out "$TMP/fixes.html"); rc=$?
+  check "a fix case never covers a release PR" "1 [53]" "$rc $(jq -c '.missing' <<<"$out")"
+  jq '.[0].prs = []' "$FX" > "$d/cases/fixes.json"
+  jq '.[1].prs = [52, 53]' "$RUN/cases/a-gateway.json" > "$d/cases/a-gateway.json"
+  out=$(rt build --dir "$d" --out "$TMP/fixes.html"); rc=$?
+  check "fix cases build in their own section, first" '0 3 ["general:Fixes from earlier passes:3","general:Gateway:2"]' \
+    "$rc $(jq -r '.fix_cases' <<<"$out") $(jq -c '[.sections[0:2][] | "\(.kind):\(.area):\(.cases)"]' <<<"$out")"
+  jq '.[0].area = "Gateway" | .[0].prs = [54]' "$FX" > "$d/cases/fixes.json"
+  out=$(rt build --dir "$d" --out "$TMP/fixes.html"); rc=$?
+  check "the fix section wins over the area and the customer split" '"general:Fixes from earlier passes:3"' "$(jq -c '.sections[0] | "\(.kind):\(.area):\(.cases)"' <<<"$out")"
+  jq '.[0].fix = "acme/api#91"' "$FX" > "$d/cases/fixes.json"
+  out=$(rt check-cases --dir "$d"); rc=$?
+  check "a malformed fix fails check-cases" "1" "$rc"
+  contains "says what fix must be" "$(jq -r '.errors | join(" | ")' <<<"$out")" "fix must be {issue, url, epic, closed_by}"
 
   calls_before=$(grep -c '^pr view' "$GHD/calls")
   out=$(scope --repo acme/api --path "$G/clone" --dir "$SRUN"); rc=$?

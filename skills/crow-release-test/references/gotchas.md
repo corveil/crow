@@ -39,6 +39,13 @@ Read this once before Phase 4. Each one cost real time in the reference pass (Co
 
 ## People and words
 
-21. **Connectors may be the wrong account.** A mail connector was the operator's personal mailbox, not the inbox the test emails went to, and a chat connector couldn't reach shared channels. Ask the operator to check those by hand.
+21. **Connectors may be the wrong account or workspace.** A mail connector was the operator's personal mailbox, not the inbox the test emails went to, and a chat connector couldn't reach shared channels. In v0.5.27 the session's Slack connector was signed in to a different Slack workspace than the product's, so nothing it read or searched was the product's. Before you rely on a connector, read who and where it is (its profile or workspace name) and compare it with what the case needs; if it doesn't match, ask the operator to check by hand.
 22. **Words that can mean two things.** "Tracker" meant a customer dashboard once and the test plan another time. When two things share a name, ask which one is meant.
 23. **Links:** the operator reads on a phone. Put each URL on its own line in a short reply.
+
+## Sign-ins and other machines
+
+24. **`!` commands run in the sandboxed shell.** A command the operator types as `! …` in the session runs where the agent's commands run: it can't open a browser, and a sign-in it writes may be lost. In v0.5.27 the operator's `! corveil login` failed twice that way. Give the operator the exact command for **their own terminal** instead, on its own line.
+25. **A CLI sign-in may wait only a short time.** A loopback sign-in can give up 90 s after it starts. Start it in the background (`run_in_background`), and tell the operator what to approve, in which browser, **before** it starts, so the wait isn't spent reading. The product profile lists each sign-in's wait.
+26. **Approve sign-ins only in a test org.** A `connect` retry for a fresh-org case was approved in a browser signed in to the operator's real org, which deactivated the operator's own CLI key. Read the approving browser's identity URL first; its org must be the test org (SKILL.md standing rules).
+27. **A second agent's browser may not be on this machine.** In v0.5.27 the Chrome Manager's browser was on another computer, so nothing on this one (a local stack, a loopback sign-in) was reachable from it. Check where it runs (#1776's loopback check) before handing it local cases, and read local screens headless instead.

@@ -26,7 +26,7 @@ description: >-
 Packages the pass a Manager ran by hand on Corveil v0.5.25 (Dec 2026): 64 PRs in 92 cases plus a 6-step smoke test, run against production over two days. 58 passed, 6 failed and 10 were blocked; 29 findings were filed as one epic. It arrived as a string of prompts ("build a plan", "automate anything you can", "go ahead with the prod changes", "use Claude for Chrome", "prompt me as a survey", "file the bugs"). Triage was redone four times, missing environments surfaced on day 2, and the Chrome session never reported back on its own. This skill runs that ladder itself and asks for every approval once, in one list before testing starts (v0.5.26 lost about 40 minutes to 13 one-at-a-time prompts).
 
 1. **Preflight**: prod runs the tag, the tools and accounts exist, one access survey.
-2. **Scope**: every PR in the release, from its notes, checked against `git log`.
+2. **Scope**: every PR in the release, from its notes, checked against `git log`, and every earlier pass's finding the release fixes.
 3. **Write cases**: subagents write cases from the code at the tag, each expected result routed (`checks[{how, needs}]`).
 4. **Publish** a checklist page with a shared `results` db.
 5. **Execute** tier by tier, from no-auth reads up to a Chrome Manager, recording each result on the page.
@@ -68,7 +68,7 @@ This skill activates when:
 
 | Path | What |
 |---|---|
-| `S/release-test.sh` | The deterministic helper: `scope`, `check-cases`, `build`, `merge`, `tally`, `mirror`, `gaps`. |
+| `S/release-test.sh` | The deterministic helper: `scope`, `fixes`, `check-cases`, `build`, `merge`, `tally`, `mirror`, `gaps`. |
 | `S/page.html` | The page template. Never edit it or a built page by hand: change the cases and build again. |
 | `S/case-brief.md`, `S/chrome-brief.md`, `S/ticket-brief.md` | Briefs for the case writers, the Chrome Manager and the ticket drafters. |
 | `S/release.example.json` | The run config's shape. |
@@ -78,8 +78,9 @@ This skill activates when:
 | `D/release.json` | The run config: tag, range, URLs, sections, smoke test, survey answers, `identities`, `plan_url`, `mirror` (the results mirror's id and URL). |
 | `D/approvals.md` | The Phase 0 approval list, word for word as the operator answered it. Pasted at the top of every subagent prompt and into the Chrome brief. |
 | `D/scope.json`, `D/prs/`, `D/issues/` | `R scope` output: the PR list (`prs/list.txt`), each PR and closing issue as JSON and Markdown. |
+| `D/regressions.json` | `R scope` output: earlier passes' findings this release fixes (`regressions`, each with its Verify after release checks), those still open (`known_open`), and those closed by a PR outside this release (`closed_not_in_release`). |
 | `D/profile.md` | The profile this run uses (a copy, or a starter you wrote with the operator). |
-| `D/cases/{slice}.json` | Cases, one file per slice. |
+| `D/cases/{slice}.json` | Cases, one file per slice. `D/cases/fixes.json` holds the `fix:` cases `R fixes` writes. |
 | `D/test-plan.html` | The built page. You publish this exact file path. |
 | `D/dbdump/results/` | The last `ArtifactData list` of `results`. |
 | `D/auto/{source}.json` | Agent result sources: what each tier, subagent or background run found, in the shape in **The storage contract**. `R merge` folds them into the db. |
@@ -171,6 +172,12 @@ These came from the operator or from mistakes in the reference run. Keep them ev
 - **Never weaken the real org's settings.** Whatever the profile lists under "Never change" stays as it is. Those cases run on the profile's **local stack** (tier 7) when it has one, and are `blocked: needs a test org` only when it doesn't.
 - **A local pass proves the tag, not the deploy.** Every note from the local stack starts `Local {tag} (YYYY-MM-DD, …; not prod):`, and the final report says which results came from it.
 - **Third-party credentials are the operator's.** When the profile says a local case needs one (an identity provider's staging keys, say), ask once in Phase 0 and let the operator put it where the profile says. Never write, copy or print it yourself.
+- **Sign-in, `login` and `connect` run only as a test identity.** A case that signs a CLI, an agent or an app in (a product CLI's `login` or `connect`, an OAuth approval) runs from a throwaway config home under `D/` (the profile names the variable that points the CLI there), never the operator's own, and is approved in a browser signed in as a test identity in a test org. Before the operator approves:
+  - open the profile's identity URL in the approving browser and read its org: it must be the test org;
+  - if it isn't, **stop and say which org it is**; don't hand over the approval link;
+  - remember why: approving in the operator's real org can replace or deactivate their own credentials. In Corveil v0.5.27 a `connect` approved in the real org deactivated the operator's existing CLI key (the profile's Gotchas).
+
+  Run the sign-in in the background and tell the operator before it starts, because it may wait only a short time for the approval. If the operator must run a command, give it to them for their own terminal, not as a `!` command (`S/references/gotchas.md`, **Sign-ins and other machines**).
 - **Test objects** are named `TEST … (delete me)`, scoped as narrowly as the product allows, budget-capped and expiring where it can, and their ids go to a state file under `D/state/` the moment they exist. **Clean up only after the result is recorded, then list prod again** to prove nothing is left.
 - **Don't touch objects the operator owns** unless they name the exact one. Match its id and name first.
 - **Never print secrets:** API keys, test keys, run tokens, webhook URLs, the gateway key (never run `env`). Keys never go on argv. Inspect config files by shape only.
@@ -225,6 +232,12 @@ R scope --repo {owner/repo} --path {clone} --dir D [--tag vX] [--prev vY] [--cus
 
 - The PR set comes from **the release notes** (PR links in this repo), not the diff. `scope` cross-checks it against `git log --first-parent prev..tag`: `in_log_not_notes`, `in_notes_not_log` and `log_without_pr` show where they disagree. Read every warning, and ask the operator about PRs the notes left out before writing cases.
 - It saves each PR to `D/prs/{N}.json` and `.md` (title, labels, `closes:` on line 3, files, body) and each closing issue to `D/issues/`, writes `D/prs/list.txt` and `D/scope.json`, and merges `repo`, `tag`, `prev_tag`, `published` and `customer.{label, prs}` into `release.json`, keeping everything else. A rerun fetches only what's missing; `--refresh` fetches everything again.
+- **Regressions:** it also writes `D/regressions.json` from every earlier `… test pass findings` epic of this repo (any earlier tag; its sub-issues, cross-repo ones included, or its task list when it has none):
+  - `regressions`: each finding this release fixes, with its Verify after release list parsed into `verify` (`step`, `how`, `expect`, `needs`, `baseline`, `when`, `optional`). A same-repo finding counts when a PR that closed it is in this release's PR set. A cross-repo finding counts when a PR in this release closed it, or when it was closed as completed between the previous release's publish and this one's (its fix shipped in the other repo).
+  - `known_open`: findings still open. Phase 7 links them instead of raising them again.
+  - `closed_not_in_release`: closed since the previous tag, but by a PR outside this release. Read them: a fix merged after the tag ships next time.
+
+  A finding with no Verify after release list is a warning: write its `fix:` case from the issue by hand. A failed search is a warning too, never a failed scope.
 - **Customer split:** a PR is the customer's when it carries the label, a closing issue carries it, or its commit mentions it (`customer.why`). Give the customer a `name`, a `section_order` and a plain-text `blurb` in `release.json`.
 
 ## Phase 2: Write the cases (fan-out)
@@ -232,14 +245,30 @@ R scope --repo {owner/repo} --path {clone} --dir D [--tag vX] [--prev vY] [--cus
 1. Split the PRs into 5–7 area slices of similar size.
 2. Fill in `S/case-brief.md` once per slice: `{PRODUCT}`, `{TAG}`, `{PREV_TAG}`, `{REPO}`, `{PUBLISHED}`, `{RUN}` (= `D`), `{CLONE}`, `{SLICE}`, `{AREA}`, the profile's domain lines as `{DOMAINS}`, and `{SLICE_DETAILS}` (the PR numbers and titles, plus anything you already know).
 3. Start that many **background** general-purpose agents in one message; each takes about 5 minutes.
-4. When they return:
+4. **Fixes from earlier passes**, while they run:
+
+   ```bash
+   R fixes --dir D
+   ```
+
+   It writes `D/cases/fixes.json`: one case per entry of `regressions`, id `fix:{owner}:{repo}:{N}` (a db key can't hold `/` or `#`), in the **Fixes from earlier passes** section, first after the smoke test. Its steps and expected results are the finding's Verify after release checks, and each check's `needs` is mapped onto the routing:
+
+   | Verify after release `needs` | `how` | `needs` |
+   |---|---|---|
+   | `agent` | `api` | `auth-read` |
+   | `agent+aws` | `env` | `ops` |
+   | `agent+staff` | `browser-auth` | `auth-read` |
+   | `human` | `human` | `none` |
+
+   Older findings that named this skill's own `needs` (`auth-read`, `ops`, `none`) keep them, and anything else goes to the operator (`unknown_needs`). Optional checks are left out and named in the case's notes; a finding with no list gets one `human` check (`to_write_by_hand`). Then refine each case like any other: route a "tests pass at the tag" check as `ci`, an `ops` read as tier 3 once the ops line of `D/approvals.md` covers it. Never change a `fix:` id. `fix:` cases carry `prs: []` and a `fix` object, and **never count toward the release's PR coverage**: the PR that closed the finding still needs its own case. `R fixes` won't overwrite an edited `fixes.json` without `--refresh`.
+5. When they return:
 
    ```bash
    R check-cases --dir D
    ```
 
    Fix every error. Treat each warning (`no checks`, `expected[i] has no check`) as a routing hole and fill it, because routing is what lets Phase 4 run without triaging again. Fix domain mistakes against the profile, and spot-check numbers (migration counts, limits, versions) against the tag.
-5. With the `needs` counts in hand, ask for the **one approval list** (Phase 0 step 7) and write `D/approvals.md` before Phase 4.
+6. With the `needs` counts in hand, ask for the **one approval list** (Phase 0 step 7) and write `D/approvals.md` before Phase 4.
 
 The routing vocabulary, one `checks` entry per expected result:
 
@@ -263,7 +292,7 @@ The routing vocabulary, one `checks` entry per expected result:
 R build --dir D
 ```
 
-It validates, then writes `D/test-plan.html`: the smoke test, one section per area in `section_order` (other areas after, alphabetically), the customer section last, a progress board, search and filters, and "Copy results". **It fails while any release PR has no case** (`missing`): give each one a case, even a shared "nothing regressed" one for trivial PRs. `extra_prs` lists case PRs outside the release; check them.
+It validates, then writes `D/test-plan.html`: the smoke test, one section per area in `section_order` (other areas after, alphabetically), the customer section last, a progress board, search and filters, and "Copy results". **It fails while any release PR has no case** (`missing`): give each one a case, even a shared "nothing regressed" one for trivial PRs. `fix:` cases don't count toward that; `fix_cases` says how many there are. `extra_prs` lists case PRs outside the release; check them.
 
 Before the **first** publish in a conversation, the `Artifact` tool may ask for a `quickstart` call, or for the `artifact-design` and `artifact-capabilities` skills. Do what it asks, then check the page's runtime calls against them (`window.claude.use("db")` and `use("user")`, `collection("results").limit(1000).onSnapshot`, `doc(id).set` / `update`, `user.can("data.write")`). If the API moved, fix `S/page.html` (and report it), not the built page.
 
@@ -361,7 +390,7 @@ Clean up only after the result is written down.
 
 Keep `D/findings.md` from the **first** finding: an API quirk, a UI bug, a docs gap, a mistake in a case's text.
 
-**Before you record one, check the previous release's rulings.** Read the previous pass's `findings.md` if its run folder exists, and its findings epic (`gh issue list -R {owner/repo} --state all --search "{prev tag} test pass findings in:title"`, then the epic and its sub-tickets). If the item was already ruled "by design" or "already tracked" there, link that ruling in the case's note instead of raising it again. In v0.5.26 a finding the v0.5.25 epic had already ruled by design was raised again.
+**Before you record one, check the previous release's rulings.** Read the previous pass's `findings.md` if its run folder exists, and its findings epic (`gh issue list -R {owner/repo} --state all --search "{prev tag} test pass findings in:title"`, then the epic and its sub-tickets). If the item was already ruled "by design" or "already tracked" there, link that ruling in the case's note instead of raising it again. In v0.5.26 a finding the v0.5.25 epic had already ruled by design was raised again. Check `known_open` in `D/regressions.json` too: a finding still open from any earlier pass is linked (`still open: {ref}`), not raised again. A `fix:` case that fails is a new finding that links the old one, because its fix didn't hold.
 
 Number each finding and record:
 
@@ -428,6 +457,7 @@ For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `wa
   - the plan URL and the mirror URL, each on its own line, and that both are in the session's links;
   - the final tally (pass, fail, blocked, skip, open);
   - the fails, one line each (in a carry-over pass, each old fail with its `--report` result);
+  - each `fix:` case: fixed and verified, still broken (its new finding), or not checked;
   - which results came from the local stack (not prod);
   - what's still open or blocked, grouped by `waiting_on`, each with its `next`;
   - the findings count, and the epic if filed;
@@ -440,7 +470,9 @@ For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `wa
 |---|---|
 | `scope` → `cannot tell the release before` | Pass `--prev`. |
 | `scope` warns the notes and the log disagree | Read `in_log_not_notes` and `log_without_pr`; ask the operator whether those ship in this release. |
-| `build` → `missing` | Give each PR a case, then build again. |
+| `build` → `missing` | Give each PR a case, then build again. A `fix:` case never covers a release PR. |
+| `scope` → `has no Verify after release list` | Write that `fix:` case's checks from the issue's Observation before Phase 4. |
+| `fixes` → `cases/fixes.json exists` | It may hold your edits. Pass `--refresh` only to start again from `regressions.json`. |
 | `check-cases` → duplicate id | Rename one before the first publish; after it, ids are db keys and must not change. |
 | `tally` → `unknown_docs` | A case id changed or was dropped after results were saved. Restore it, or move the note by hand. |
 | `tally` → `bad` | A viewer wrote a status (or a `waiting_on`) outside the vocabulary. Ask what they meant; don't fix it silently. |
