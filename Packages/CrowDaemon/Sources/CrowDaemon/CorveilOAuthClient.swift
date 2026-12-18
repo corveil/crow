@@ -94,15 +94,55 @@ struct CorveilOAuthClient: Sendable {
         /// with a host, so a `file://`, `javascript://`, or custom-scheme base URL is
         /// rejected here rather than reaching the browser or the transport.
         init?(baseURL: String) {
+            guard let root = Self.root(baseURL) else { return nil }
+            register = root.appendingPathComponent("mcp/oauth/register")
+            authorize = root.appendingPathComponent("mcp/oauth/authorize")
+            token = root.appendingPathComponent("mcp/oauth/token")
+        }
+
+        /// The validated root of a Corveil base URL, or nil (see ``init(baseURL:)``).
+        static func root(_ baseURL: String) -> URL? {
             let trimmed = baseURL.trimmingCharacters(in: .whitespaces)
             guard let root = URL(string: trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed),
                   let scheme = root.scheme?.lowercased(), scheme == "http" || scheme == "https",
                   root.host != nil
             else { return nil }
-            register = root.appendingPathComponent("mcp/oauth/register")
-            authorize = root.appendingPathComponent("mcp/oauth/authorize")
-            token = root.appendingPathComponent("mcp/oauth/token")
+            return root
         }
+    }
+
+    // MARK: - Free trial (CROW-1783)
+
+    /// Where "Start a free trial" signs up when the user hasn't entered a base URL:
+    /// Corveil's hosted service, the same default as `corveil login`. Someone
+    /// without an account has no instance URL to type. Connect itself still has
+    /// no default.
+    static let trialBaseURL = "https://corveil.io"
+
+    /// The campaign a trial started from Crow carries, so Corveil records the
+    /// sign-up as coming from Crow (corveil#6117's attribution). Must match
+    /// Corveil's campaign slug rule, `^[a-z0-9][a-z0-9-]*$`.
+    static let trialCampaign = "crow"
+
+    /// Corveil's free-trial sign-up, attributed to Crow:
+    /// `{base}/auth/signup?campaign=crow&utm_source=crow`.
+    ///
+    /// `/auth/signup` is Corveil's public sign-up entry. While self-serve sign-up
+    /// is open it forwards to the trial page with the campaign and UTM values,
+    /// which ride the emailed link onto the new trial; when sign-up is closed or
+    /// paused it is the waitlist. The OAuth authorize endpoint has no sign-up
+    /// path, and its pending request can't outlive the emailed link, so the trial
+    /// is a separate step: sign up here, then Connect as usual. Nil for a base URL
+    /// ``Endpoints`` would refuse.
+    static func trialSignupURL(baseURL: String) -> URL? {
+        guard let root = Endpoints.root(baseURL) else { return nil }
+        var components = URLComponents(
+            url: root.appendingPathComponent("auth/signup"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [
+            URLQueryItem(name: "campaign", value: trialCampaign),
+            URLQueryItem(name: "utm_source", value: trialCampaign),
+        ]
+        return components.url
     }
 
     // MARK: - PKCE (RFC 7636)

@@ -28,6 +28,8 @@
   let corveilPolling = false;      // a connect poll is in flight
   let corveilConnectNote = '';     // status line under Connect (opened / timed-out / error)
   let corveilAuthorizeURL = '';    // fallback sign-in link, when Connect returned one
+  let corveilSignupURL = '';       // fallback free-trial sign-up link (CROW-1783)
+  let corveilTrialBaseURL = '';    // base URL the trial signed up at, prefilled for Connect
   // Reset the connect-flow state — called when Settings (re)opens so a new modal
   // never inherits a prior attempt's polling flag or copy. `gatewayOrgs` is
   // get-config's `gateway_orgs` (CROW-1478): which org each stored gateway came
@@ -36,6 +38,8 @@
     corveilPolling = false;
     corveilConnectNote = '';
     corveilAuthorizeURL = '';
+    corveilSignupURL = '';
+    corveilTrialBaseURL = '';
     resetCorveilOrgState();
     seedGatewayOrgs(gatewayOrgs);
   }
@@ -498,7 +502,7 @@
     const urlInput = el('input', 'st-input');
     urlInput.type = 'text';
     urlInput.placeholder = 'https://app.corveil.example';
-    urlInput.value = (conn && conn.baseURL) || '';
+    urlInput.value = (conn && conn.baseURL) || corveilTrialBaseURL;
     body.appendChild(S.field('Corveil base URL', urlInput,
       'Your Corveil instance’s URL. Crow self-registers an OAuth client and opens your browser to sign in.'));
 
@@ -513,6 +517,7 @@
       btn.disabled = true;
       corveilConnectNote = 'Opening sign-in…';
       corveilAuthorizeURL = '';
+      corveilSignupURL = '';
       msg.textContent = corveilConnectNote;
       try {
         const res = await S.postConfig('/integrations/corveil/connect', { baseURL });
@@ -540,6 +545,50 @@
       fallback.appendChild(document.createTextNode('Didn’t see a window? '));
       const a = el('a', null, 'Open the sign-in page');
       a.href = corveilAuthorizeURL;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      fallback.appendChild(a);
+      body.appendChild(fallback);
+    }
+
+    // Free trial (CROW-1783), for someone without a Corveil account. It opens
+    // Corveil's sign-up with Crow's campaign rather than the OAuth consent: the
+    // sign-up finishes through an emailed link, which Connect's pending request
+    // can't wait for. Once the user has signed up, Connect (above) runs as usual
+    // and goes straight to consent on the session the sign-up left in the browser.
+    // No poll: nothing on this machine changes until that Connect.
+    const trial = el('button', 'action-btn', 'Start a free trial');
+    trial.type = 'button';
+    trial.disabled = corveilPolling;
+    trial.onclick = async () => {
+      trial.disabled = true;
+      corveilConnectNote = 'Opening sign-up…';
+      corveilAuthorizeURL = '';
+      corveilSignupURL = '';
+      msg.textContent = corveilConnectNote;
+      try {
+        const res = await S.postConfig('/integrations/corveil/connect',
+          { baseURL: urlInput.value.trim(), trial: true });
+        corveilSignupURL = (res && res.signupURL) || '';
+        corveilTrialBaseURL = (res && res.baseURL) || '';
+        corveilConnectNote = 'Corveil’s free-trial sign-up opened in your browser. Enter your email, '
+          + 'open the link Corveil emails you in that same browser, then come back and click '
+          + 'Connect to Corveil to link this Crow.';
+        S.render();
+      } catch (e) {
+        corveilConnectNote = 'Failed: ' + (e.message || e);
+        msg.textContent = corveilConnectNote;
+        trial.disabled = false;
+      }
+    };
+    body.appendChild(S.field('New to Corveil?', trial,
+      'Opens Corveil’s free-trial sign-up at the base URL above, or corveil.io when it’s empty.'));
+
+    if (corveilSignupURL) {
+      const fallback = el('div', 'st-perm-status');
+      fallback.appendChild(document.createTextNode('Didn’t see a window? '));
+      const a = el('a', null, 'Open the sign-up page');
+      a.href = corveilSignupURL;
       a.target = '_blank';
       a.rel = 'noopener';
       fallback.appendChild(a);

@@ -292,6 +292,111 @@ import FoundationNetworking
         #expect(!h.calls.hitToken)
     }
 
+    // MARK: - Free trial (CROW-1783)
+
+    @Test func trialRefusesProxiedPeer() async throws {
+        let h = makeHarness(); defer { h.cleanUp() }
+        let headers: HTTPFields = [.contentType: "application/json", xff: "203.0.113.9"]
+        try await h.app.test(.live) { client in
+            try await client.execute(
+                uri: connectURI, method: .post, headers: headers,
+                body: ByteBuffer(string: #"{"trial":true}"#)
+            ) { response in
+                #expect(response.status == .forbidden)
+            }
+        }
+        #expect(h.opened.url == nil, "the gate must run before the sign-up page opens")
+    }
+
+    @Test func trialOpensSignupWithCampaignAndNoOAuthState() async throws {
+        let h = makeHarness(); defer { h.cleanUp() }
+        try await h.app.test(.live) { client in
+            try await client.execute(
+                uri: connectURI, method: .post, headers: jsonHeaders,
+                body: ByteBuffer(string: #"{"baseURL":"https://corveil.test","trial":true}"#)
+            ) { response in
+                #expect(response.status == .ok)
+                let body = try decodeJSON(response.body)
+                #expect(body["signupURL"] as? String
+                    == "https://corveil.test/auth/signup?campaign=crow&utm_source=crow")
+                #expect(body["baseURL"] as? String == "https://corveil.test")
+                #expect(body["authorizeURL"] == nil)
+            }
+        }
+        #expect(h.opened.url?.absoluteString == "https://corveil.test/auth/signup?campaign=crow&utm_source=crow")
+        #expect(!h.calls.hitRegister, "a trial registers no client; Connect does that afterwards")
+        #expect(h.pending.count == 0, "a trial leaves no pending authorization")
+    }
+
+    @Test func trialWithoutBaseURLUsesHostedCorveil() async throws {
+        let h = makeHarness(); defer { h.cleanUp() }
+        try await h.app.test(.live) { client in
+            try await client.execute(
+                uri: connectURI, method: .post, headers: jsonHeaders,
+                body: ByteBuffer(string: #"{"trial":true}"#)
+            ) { response in
+                #expect(response.status == .ok)
+                let body = try decodeJSON(response.body)
+                #expect(body["baseURL"] as? String == "https://corveil.io")
+            }
+        }
+        #expect(h.opened.url?.absoluteString == "https://corveil.io/auth/signup?campaign=crow&utm_source=crow")
+    }
+
+    @Test func trialWithInvalidBaseURLIsRejected() async throws {
+        let h = makeHarness(); defer { h.cleanUp() }
+        try await h.app.test(.live) { client in
+            try await client.execute(
+                uri: connectURI, method: .post, headers: jsonHeaders,
+                body: ByteBuffer(string: #"{"baseURL":"javascript://alert.com","trial":true}"#)
+            ) { response in
+                #expect(response.status == .badRequest)
+            }
+        }
+        #expect(h.opened.url == nil)
+    }
+
+    /// The trial hands off to Connect: after sign-up, the user presses Connect at
+    /// the base URL the trial used, and the unchanged flow ends connected.
+    @Test func trialThenConnectEndsConnected() async throws {
+        let h = makeHarness(); defer { h.cleanUp() }
+        try await h.app.test(.live) { client in
+            var trialBase = ""
+            try await client.execute(
+                uri: connectURI, method: .post, headers: jsonHeaders,
+                body: ByteBuffer(string: #"{"baseURL":"https://corveil.test","trial":true}"#)
+            ) { response in
+                #expect(response.status == .ok)
+                let body = try decodeJSON(response.body)
+                trialBase = body["baseURL"] as? String ?? ""
+            }
+            #expect(h.persisted.calls == 0, "signing up stores nothing")
+
+            var issuedState = ""
+            try await client.execute(
+                uri: connectURI, method: .post, headers: jsonHeaders,
+                body: ByteBuffer(string: #"{"baseURL":"\#(trialBase)"}"#)
+            ) { response in
+                #expect(response.status == .ok)
+                let body = try decodeJSON(response.body)
+                let authorizeURL = try #require(body["authorizeURL"] as? String)
+                #expect(authorizeURL.hasPrefix("https://corveil.test/mcp/oauth/authorize?"))
+                let items = URLComponents(string: authorizeURL)?.queryItems ?? []
+                issuedState = items.first { $0.name == "state" }?.value ?? ""
+            }
+
+            try await client.execute(
+                uri: "\(callbackURI)?code=code-after-trial&state=\(issuedState)", method: .get
+            ) { response in
+                #expect(response.status == .ok)
+                #expect(String(buffer: response.body).contains("Connected to Corveil"))
+            }
+        }
+        #expect(h.persisted.baseURL == "https://corveil.test")
+        #expect(h.persisted.tokens?.accessToken == "at-final")
+        #expect(h.pending.count == 0)
+    }
+
     // MARK: - Full end-to-end: connect issues the state the callback consumes
 
     @Test func connectThenCallbackEndToEnd() async throws {

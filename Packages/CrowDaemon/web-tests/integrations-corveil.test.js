@@ -95,12 +95,26 @@ function load({ config, local }) {
   window.matchMedia = () => ({ matches: false, addListener() {}, addEventListener() {} });
 
   let configBody = config;
-  window.fetch = (url) => {
+  const posts = [];
+  window.fetch = (url, opts) => {
     const u = String(url);
     if (u.startsWith('/auth/context')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ local: !!local }) });
     }
     if (u.startsWith('/integrations/corveil/connect')) {
+      let sent = {};
+      try { sent = JSON.parse((opts && opts.body) || '{}'); } catch (_) { sent = {}; }
+      posts.push(sent);
+      if (sent.trial) {
+        // The daemon falls back to the hosted service for an empty base URL.
+        const base = sent.baseURL || 'https://corveil.io';
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            signupURL: base + '/auth/signup?campaign=crow&utm_source=crow', baseURL: base,
+          }),
+        });
+      }
       return Promise.resolve({
         ok: true,
         json: () => Promise.resolve({ authorizeURL: 'https://app.corveil.example/oauth/authorize?x=1' }),
@@ -136,7 +150,7 @@ function load({ config, local }) {
       n++;
     }
   }
-  return { T, window, timers, flushTimers, setConfig: (c) => { configBody = c; } };
+  return { T, window, timers, posts, flushTimers, setConfig: (c) => { configBody = c; } };
 }
 
 // Open Settings on Integrations and return the load handle once the Corveil card
@@ -169,6 +183,7 @@ function buttonByText(root, text) {
 }
 function connectBtn(window) { return buttonByText(window.document, 'Connect to Corveil'); }
 function refreshBtn(window) { return buttonByText(window.document, 'Refresh status'); }
+function trialBtn(window) { return buttonByText(window.document, 'Start a free trial'); }
 function urlInput(window) {
   return Array.from(window.document.querySelectorAll('input')).find((i) => /corveil\.example/.test(i.placeholder));
 }
@@ -223,7 +238,44 @@ function urlInput(window) {
   {
     const body = await integrationsBody({ config: '{}', local: false });
     check('no Connect button', !buttonByText(body, 'Connect to Corveil'));
+    check('no free-trial button', !buttonByText(body, 'Start a free trial'));
     check('read-only note present', body.textContent.includes('from a local browser'));
+  }
+
+  // CROW-1783: a user without an account starts a free trial beside Connect.
+  console.log('\nFree trial opens sign-up, then hands off to Connect:');
+  {
+    const h = await openIntegrations({ config: '{}', local: true });
+    check('Start a free trial offered beside Connect', !!trialBtn(h.window) && !!connectBtn(h.window));
+    await trialBtn(h.window).onclick(); // empty base URL → hosted default
+    const sent = h.posts[h.posts.length - 1] || {};
+    check('posts to Connect with the trial flag', sent.trial === true);
+    const text = h.window.document.body.textContent;
+    check('tells the user to finish sign-up, then Connect',
+      text.includes('free-trial sign-up opened') && text.includes('click Connect to Corveil'));
+    const link = Array.from(h.window.document.querySelectorAll('a[target="_blank"]'))
+      .find((a) => a.textContent.includes('sign-up page'));
+    check('fallback sign-up link carries the crow campaign',
+      !!link && link.href.includes('/auth/signup?campaign=crow'));
+    check('base URL prefilled with the one the trial used', urlInput(h.window).value === 'https://corveil.io');
+    check('Connect stays enabled (no poll for a sign-up)', connectBtn(h.window).disabled === false);
+    check('no poll scheduled', h.timers.length === 0);
+    await connectBtn(h.window).onclick();
+    const next = h.posts[h.posts.length - 1] || {};
+    check('Connect then runs the normal flow against that base URL',
+      !next.trial && next.baseURL === 'https://corveil.io');
+    check('trial link gone once Connect starts',
+      !Array.from(h.window.document.querySelectorAll('a')).some((a) => a.textContent.includes('sign-up page')));
+    check('Connect waiting copy shown', h.window.document.body.textContent.includes('updates automatically'));
+  }
+
+  console.log('\nFree trial uses the base URL the user typed:');
+  {
+    const h = await openIntegrations({ config: '{}', local: true });
+    urlInput(h.window).value = 'https://app.corveil.example';
+    await trialBtn(h.window).onclick();
+    const sent = h.posts[h.posts.length - 1] || {};
+    check('typed base URL sent with the trial', sent.trial === true && sent.baseURL === 'https://app.corveil.example');
   }
 
   // Round-2 review: a re-render (Refresh / tab return) while a sign-in poll is in
