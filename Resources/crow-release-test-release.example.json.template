@@ -5,6 +5,7 @@
   "tag": "v2.4.0",
   "prev_tag": "v2.3.0",
   "published": "YYYY-MM-DD",
+  "deploy_at": "YYYY-MM-DDTHH:MM:SSZ",
   "title": "Acme v2.4.0 test plan",
   "profile": "profiles/acme-api.md",
   "app_url": "https://app.example.com",
@@ -27,6 +28,11 @@
     "member": {"browser": "", "window": "", "email": "", "role": "", "org": "", "org_id": "", "user_id": ""},
     "staff": {"browser": "", "window": "", "email": "", "role": ""},
     "checked_at": ""
+  },
+  "ops": {
+    "runner": ["bash", ".claude/skills/crow-release-test/profiles/acme-api/ops_query.sh"],
+    "signin": "the operator signs in to the read-only cloud profile in their own terminal",
+    "job": {"id": "", "name": "", "workspace": "", "at": "", "lead_session": ""}
   },
   "approvals_file": "approvals.md",
   "env": {

@@ -917,6 +917,19 @@ require "$rt_dir/profiles/corveil-corveil.md" \
 require "$rt_dir/release-test.sh" \
     'def FIXES_AREA: "Fixes from earlier passes";' \
     '[.cases[] | select(is_fix | not) | .prs | arr | .[]]'
+# CROW-1777: ops checks get pre-deploy baselines and re-run on a schedule,
+# from a job that deletes itself after the last one.
+# shellcheck disable=SC2016
+require "$rt_dir/release-test.sh" \
+    'def TRENDS: ["drops","rises","present","steady"];' \
+    'job add --name "$name" --new-manager --workspace "$WORKSPACE"' \
+    'job delete --id "$id"'
+# shellcheck disable=SC2016
+require "$rt_dir/SKILL.md" '## Ops re-checks' 'R ops-baseline --dir D'
+# shellcheck disable=SC2016
+require "$rt_dir/case-brief.md" '**Ops checks (`how: ops`)**'
+# shellcheck disable=SC2016
+require "$rt_dir/profiles/corveil-corveil/logs_insights.sh" 'Rows are never printed'
 # shellcheck disable=SC2016
 require "$rt_dir/profiles/corveil-corveil/local_stack.sh" \
     '--env-file "$L/run.env"' \

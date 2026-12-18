@@ -40,7 +40,9 @@ Write ONE JSON file at `{RUN}/cases/{SLICE}.json`. It is an array of cases. One 
   "risk": "high | medium | low",
   "checks": [
     {"expect": 0, "how": "public", "needs": "none", "note": "curl the page, grep the JSON-LD"},
-    {"expect": 1, "how": "api", "needs": "prod-write", "note": "create a scoped TEST object, send one request, delete it"}
+    {"expect": 1, "how": "api", "needs": "prod-write", "note": "create a scoped TEST object, send one request, delete it"},
+    {"expect": 2, "how": "ops", "needs": "ops", "query": "filter @message like /commit warning/", "log_groups": ["/ecs/acme-api"],
+     "trend": "drops", "baseline": "7d", "when": "deploy+1d", "note": "the warning stops after the deploy"}
   ],
   "notes": "gotchas, cleanup, what NOT to do in prod"
 }
@@ -60,6 +62,7 @@ Write ONE JSON file at `{RUN}/cases/{SLICE}.json`. It is an array of cases. One 
 - `browser-auth`: a logged-in browser. The lead reads these pages headless, with a sign-in the operator saved; Claude in Chrome only when the check `needs: chrome`
 - `human`: the operator's own eyes, inbox, chat, phone or sign-in. Not what a non-admin sees: that is `browser-auth` + `member`
 - `env`: only in an environment we may not have
+- `ops`: a read-only query in the profile's ops tool: logs, metrics or the database (always with `needs: ops`, and the fields below)
 
 `needs` is one of:
 - `none`
@@ -72,8 +75,25 @@ Write ONE JSON file at `{RUN}/cases/{SLICE}.json`. It is an array of cases. One 
 - `chrome`: needs a real Chrome: the operator's own browser profile, a browser extension, or a third-party sign-in the operator completes in their own browser. Those go to a second agent in Claude in Chrome, the slowest route, so use it only when headless Playwright with a saved sign-in can't do the check (page reads, role-gated buttons and settings toggles it can)
 - `test-org`: needs a second org we may break
 - `staging`
-- `ops`: database, logs, cloud console or cluster access
+- `ops`: database, logs, cloud console or cluster access. Route it `how: ops` with a query (below), not `env`
 - `next-release`
+
+**`when`, on any check:** when it can run, if not right away: `deploy` (as soon as the release is live), or `deploy+1d`, `deploy+3d`, `deploy+7d` (any `deploy+Nd`), counted from the deploy. Give it to anything time-bound (a daily purge, a weekly page, a nightly job) instead of calling it blocked: the lead runs it on that day, and the page shows it waiting on time until then.
+
+**Ops checks (`how: ops`)** carry what the lead needs to run them unattended, days later:
+
+- `query`: the query in the profile's ops tool, exactly as it runs (Corveil: a CloudWatch Logs Insights query, such as `filter @message like /entity list failed/`; the runner counts its matches). Find the real log text at the tag with `git grep`, and quote it.
+- `log_groups`: where it runs, from the profile's ops section.
+- `trend`: what the count does after the deploy, against the days before it:
+  - `drops`: fewer matches, to at most `limit` a day (default 0);
+  - `rises`: more matches a day than before (judged on a full day: never before `deploy+1d`);
+  - `present`: at least one match (or `limit`) after the deploy, like a purge that logs each run;
+  - `steady`: about the same a day as before (within a factor of 2; also never before `deploy+1d`).
+- `baseline`: the days before the deploy to compare with, as `Nd` (default `7d`). The lead counts the query over it while the cases are written. A `drops` query that matches nothing before the deploy is a routing error: it can't tell "fixed" from "the query never matched", so pick a query that matches the old behaviour.
+- `when`: required on an ops check.
+- `limit`: optional, see `trend`.
+
+These names follow the ticket standard's `baseline` and `when`.
 
 Pick the cheapest route that really proves the item: if the API shows what the UI shows, route it `api`, and keep `browser-auth` for what only the screen shows.
 
@@ -81,7 +101,7 @@ Pick the cheapest route that really proves the item: if the API shows what the U
 
 - Steps must be concrete enough to follow without reading the PR. Use `$API_KEY`-style placeholders in examples, never real secrets.
 - At least one negative or edge check per feature where the PR describes one: refusals, error messages, limits.
-- For things only logs, the database or CI can show, use testability `ops-only` and say exactly what to look for. Purely internal or test-only PRs are `not-manually-testable`, with a one-line "nothing regressed" step.
+- For things only logs, the database or CI can show, use testability `ops-only`. A log or database read gets a `how: ops` check with its `query`, `trend` and `when` (above); CI goes to `ci`. Purely internal or test-only PRs are `not-manually-testable`, with a one-line "nothing regressed" step.
 - **One fresh object per deduplicated expectation.** When an effect fires once per object (a notice per server, an email per key), a later step on the same object shows nothing new. Have the steps create a new test object for each expectation that rides on such an effect.
 - **Cases the real org can't host** (a second org, a member, an empty org, anything under the profile's "Never change") get `needs: test-org`. When the profile has a local stack, the lead runs them there: write the steps so they work on a fresh local org too.
 - **Exports:** have the steps fetch a file through the API, never by clicking a file name or a Download control.

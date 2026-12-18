@@ -195,7 +195,7 @@ let n = 0; all.forEach(c => { if (c._kind !== 'smoke') c._n = ++n; });
 
 const list = (a, tag) => (a && a.length) ? '<' + tag + '>' + a.map(x => '<li>' + md(x) + '</li>').join('') + '</' + tag + '>' : '<p>None.</p>';
 const routes = (c, i) => (c.checks || []).filter(k => k && k.expect === i).map(k =>
-  '<span class="route' + (k.how === 'human' ? ' hum' : '') + '" title="' + esc(k.note || '') + '">' + esc(k.how) + (k.needs && k.needs !== 'none' ? ' · ' + esc(k.needs) : '') + '</span>').join('');
+  '<span class="route' + (k.how === 'human' ? ' hum' : '') + '" title="' + esc(k.note || '') + '">' + esc(k.how) + (k.needs && k.needs !== 'none' ? ' · ' + esc(k.needs) : '') + (k.when ? ' · ' + esc(k.when) : '') + '</span>').join('');
 const expected = c => (c.expected && c.expected.length) ? '<ul>' + c.expected.map((x, i) => '<li>' + md(x) + routes(c, i) + '</li>').join('') + '</ul>' : '<p>None.</p>';
 const resBar = id => '<p class="wait hide"></p><div class="res"><div class="seg" role="group" aria-label="Result">' +
   STATUSES.map(v => '<button data-id="' + esc(id) + '" data-v="' + v + '" aria-pressed="false">' + v[0].toUpperCase() + v.slice(1) + '</button>').join('') +

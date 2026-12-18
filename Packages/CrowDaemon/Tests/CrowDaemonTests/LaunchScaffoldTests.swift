@@ -60,6 +60,7 @@ struct LaunchScaffoldTests {
         "skills/crow-release-test/profiles/corveil-corveil/mcp_client.py",
         "skills/crow-release-test/profiles/corveil-corveil/workers.py",
         "skills/crow-release-test/profiles/corveil-corveil/local_stack.sh",
+        "skills/crow-release-test/profiles/corveil-corveil/logs_insights.sh",
         "skills/crow-record-decisions/SKILL.md",
         "skills/crow-record-decisions/record.sh",
         "skills/my-follow-ups/SKILL.md",
@@ -190,6 +191,7 @@ struct LaunchScaffoldTests {
             "skills/crow-release-test/release-test.sh",
             "skills/crow-release-test/scripts/bin/mktemp",
             "skills/crow-release-test/profiles/corveil-corveil/local_stack.sh",
+            "skills/crow-release-test/profiles/corveil-corveil/logs_insights.sh",
             "skills/my-follow-ups/intake.sh",
         ] {
             let path = (claudeDir as NSString).appendingPathComponent(relative)

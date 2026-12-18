@@ -63,6 +63,26 @@
 #                       browser the bare URL, and record which did: a browser that
 #                       can't is not on this machine, so loopback sign-ins
 #                       (a CLI login, a connect) can't be approved in it
+#   ops-baseline --dir RUN [--runner CMD] [--refresh] [--now T]
+#                       run every `how: ops` check's query over its baseline
+#                       window (the N days before release.json deploy_at) and
+#                       record the counts in RUN/ops/baseline.json. Exits 1
+#                       when a sign-in expired, a query failed, or a "drops"
+#                       check matched nothing before the deploy
+#   due         --dir RUN [--now T]
+#                       every check with a `when`: due now, later (with its
+#                       date), or done (an ops check already run)
+#   ops-run     --dir RUN [--runner CMD] [--now T] [--rerun]
+#                       run the ops checks that are due and not run yet over
+#                       deploy..now, judge each against its baseline and trend,
+#                       record it in RUN/ops/runs.json, and write the day's
+#                       source, RUN/auto/ops-{date}.json. An expired sign-in
+#                       is recorded as waiting_on access, never as a fail
+#   ops-job     --dir RUN --workspace W --at HH:MM
+#                       register the daily "{slug} ops re-checks" job (crow job
+#                       add --new-manager) when a check is due after today
+#   ops-finish  --dir RUN [--now T]
+#                       once no check is left to run, delete that job
 #
 # Each subcommand prints one JSON object and exits 0 on success, 1 when the
 # cases fail validation (or a release PR has no case, or merge finds a bad
@@ -72,7 +92,9 @@
 # viewers wrote them, so they are reported, not trusted. Requires jq 1.6 or
 # newer; scope also needs git and gh (override gh with GH_BIN; the tests do);
 # sign-in and loopback-probe need node (NODE_BIN) and run
-# scripts/pw_harness.cjs.
+# scripts/pw_harness.cjs; ops-job and ops-finish need crow (CROW_BIN).
+# --now (YYYY-MM-DDTHH:MM:SSZ, default the current UTC time) is the clock
+# `when` is judged against.
 
 set -uo pipefail
 
@@ -99,6 +121,12 @@ WHO="chrome"
 WINDOWS=""
 GH_BIN="${GH_BIN:-gh}"
 NODE_BIN="${NODE_BIN:-node}"
+NOW=""
+RUNNER=""
+WORKSPACE=""
+AT=""
+RERUN=0
+CROW_BIN="${CROW_BIN:-crow}"
 
 die() { # die <step> <message>
   jq -cn --arg step "$1" --arg msg "$2" '{status:"error", step:$step, message:$msg}'
@@ -106,7 +134,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,75p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,97p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -146,12 +174,22 @@ parse_args() {
       --port)           PORT="${2:-}"; shift 2 ;;
       --who)            WHO="${2:-}"; shift 2 ;;
       --windows)        WINDOWS="${2:-}"; shift 2 ;;
+      --now)            NOW="${2:-}"; shift 2 ;;
+      --runner)         RUNNER="${2:-}"; shift 2 ;;
+      --workspace)      WORKSPACE="${2:-}"; shift 2 ;;
+      --at)             AT="${2:-}"; shift 2 ;;
+      --rerun)          RERUN=1; shift ;;
       --help|-h)        usage ;;
       *) die "parse_args" "unknown argument: $1" ;;
     esac
   done
   require_jq_16
   [[ -n "$RUN_DIR" ]] || die "parse_args" "--dir is required: the run folder, {devRoot}/.claude/release-test/{slug}"
+  if [[ -z "$NOW" ]]; then
+    NOW=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+  elif [[ ! "$NOW" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    die "parse_args" "--now must be a UTC time, YYYY-MM-DDTHH:MM:SSZ: $NOW"
+  fi
 }
 
 # Large JSON goes to jq through files, not --argjson: a big release's cases
@@ -181,12 +219,16 @@ write_atomic() {
 # doc-id grammar. Keyword field names (label) are quoted for jq 1.6.
 # shellcheck disable=SC2016  # $vars below are jq's, not the shell's
 COMMON='
-def HOWS: ["public","browser-public","api","cli","ci","local","browser-auth","human","env"];
+def HOWS: ["public","browser-public","api","cli","ci","local","browser-auth","human","env","ops"];
 def NEEDS: ["none","auth-read","prod-write","cost","org-wide","external","member","chrome","test-org","staging","ops","next-release"];
 def TESTABILITY: ["ui","cli","api","public-page","ops-only","not-manually-testable"];
 def RISKS: ["high","medium","low"];
 def STATUSES: ["pass","fail","blocked","skip","superseded"];
 def WAITS: ["operator","agent","access","time"];
+# What an ops check expects of its count after the deploy, against the
+# baseline: fewer (to at most `limit` a day, default 0), more, at least one
+# (or `limit`), or about the same (within a factor of 2).
+def TRENDS: ["drops","rises","present","steady"];
 def nonempty: type == "string" and length > 0;
 def member($xs): . as $v | $xs | map(. == $v) | any;
 def bad_id: (type != "string") or (test("^[A-Za-z0-9_.~:@+-]{1,200}$") | not) or . == "." or . == "..";
@@ -200,6 +242,42 @@ def obj: if type == "object" then . else {} end;
 # get their own section and never count toward the release'"'"'s PR coverage.
 def FIXES_AREA: "Fixes from earlier passes";
 def is_fix: (.fix // null) != null;
+# When a check can run: "deploy" (as soon as the release is live) or
+# "deploy+Nd", N days after release.json deploy_at.
+def when_ok: type == "string" and test("^deploy(\\+[1-9][0-9]?d)?$");
+def when_secs: if . == "deploy" then 0 else (capture("^deploy\\+(?<n>[0-9]+)d$").n | tonumber) * 86400 end;
+def days_ok: type == "string" and test("^[1-9][0-9]?d$");
+def days_of: capture("^(?<n>[0-9]+)d$").n | tonumber;
+def iso_ok: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$");
+def deploy_ts($rel): ($rel | obj | .deploy_at // null) | if iso_ok then fromdateiso8601 else null end;
+def okey($id; $e): "\($id)#\($e)";
+# A check'"'"'s due time: deploy_at plus its when. With no deploy_at, "deploy"
+# checks are due and later ones have no date (null).
+# An ops check that compares a daily rate with its baseline (rises, steady)
+# needs a full day of logs after the deploy, so it is never due before
+# deploy+1d, whatever its when says.
+def due_at($dep):
+  (if .when == "deploy" then ($dep // 0) elif $dep == null then null else $dep + (.when | when_secs) end) as $at
+  | if $at != null and $dep != null and .how == "ops" and (.trend == "rises" or .trend == "steady")
+    then ([$at, $dep + 86400] | max) else $at end;
+def day_of: todate | .[0:10];
+# The checks (of one case) that wait for a date: input a checks array, →
+# {later: [{expect, when, at}] soonest first, runnable: how many can run now}.
+def timing($dep; $now):
+  [ .[] | select(type == "object") ] as $ks
+  | [ $ks[] | select((.when // null) | when_ok) | {expect, when, at: due_at($dep)} ] as $timed
+  | { later: ([ $timed[] | select(.at == null or .at > $now) ] | sort_by(.at // 1e12)),
+      runnable: (([ $ks[] | select(((.when // null) | when_ok) | not) ] | length)
+                 + ([ $timed[] | select(.at != null and .at <= $now) ] | length)) };
+def time_next: "\(.when) (" + (if .at == null then "set deploy_at in release.json" else (.at | day_of) end) + "): expected[\(.expect)]";
+# The baseline recorded for one ops check (input: the check), or null when
+# none was taken or it was taken for another query, window or deploy time.
+def base_for($bl; $id; $deploy):
+  . as $k
+  | (($bl | obj | .checks | obj)[okey($id; $k.expect)] // null)
+  | if . != null and .query == $k.query and ((.log_groups // []) == ($k.log_groups // []))
+       and .days == (($k.baseline // "7d") | if days_ok then days_of else 7 end) and .deploy_at == $deploy
+    then . else null end;
 '
 
 # shellcheck disable=SC2016
@@ -217,11 +295,51 @@ def check_errors($n):
         (if (.needs | type) == "string" and (.needs | member(NEEDS)) then empty
          else "check \($j + 1): needs must be one of \(NEEDS | join(", "))" end),
         (if (.note // null) == null or (.note | type) == "string" then empty
-         else "check \($j + 1): note must be a string" end)
+         else "check \($j + 1): note must be a string" end),
+        (if (.when // null) == null or (.when | when_ok) then empty
+         else "check \($j + 1): when must be deploy or deploy+Nd (deploy+1d, deploy+3d, deploy+7d): when it can run" end),
+        (if .how != "ops" then empty
+         else
+           (if .needs == "ops" then empty else "check \($j + 1): how ops goes with needs ops" end),
+           (if (.query | nonempty) then empty
+            else "check \($j + 1): an ops check needs a query in the profile'"'"'s ops tool (Corveil: a Logs Insights query)" end),
+           (if (.when // null) != null then empty
+            else "check \($j + 1): an ops check needs when: deploy, deploy+1d, deploy+3d or deploy+7d" end),
+           (if (.trend | type) == "string" and (.trend | member(TRENDS)) then empty
+            else "check \($j + 1): an ops check needs trend, one of \(TRENDS | join(", ")): what its count does after the deploy" end),
+           (if (.baseline // null) == null or (.baseline | days_ok) then empty
+            else "check \($j + 1): baseline must be Nd, the days before the deploy to count over (default 7d)" end),
+           (if (.log_groups // null) == null or ((.log_groups | strlist) and (.log_groups | length) > 0) then empty
+            else "check \($j + 1): log_groups must be a non-empty list of strings" end),
+           (if (.limit // null) == null or ((.limit | type) == "number" and .limit >= 0) then empty
+            else "check \($j + 1): limit must be a number, 0 or more" end)
+         end)
       end
   end;
 
-def case_errors:
+# Ops checks against their recorded baselines ($bl: ops/baseline.json).
+def ops_errors($bl; $deploy):
+  . as $c
+  | ([.checks | arr | .[] | select(type == "object" and .how == "ops") | .expect]
+     | group_by(.) | .[] | select(length > 1) | "expected[\(.[0])] has more than one ops check: write one query per expected result"),
+    (.checks | arr | .[] | select(type == "object" and .how == "ops" and .trend == "drops" and (.query | nonempty))
+     | . as $k | base_for($bl; $c.id; $deploy) | select(. != null and .count == 0)
+     | "expected[\($k.expect)]: the query matched nothing in the \(.days) days before the deploy, so a drop after it cannot be told from a query that never matches: fix the query or its log_groups, then run ops-baseline again");
+
+def ops_warnings($bl; $deploy):
+  . as $c
+  | (.checks | arr | .[] | select(type == "object") | . as $k
+     | if .how == "ops" and (.query | nonempty) then
+         (base_for($bl; $c.id; $deploy)) as $b
+         | if $deploy == null then empty
+           elif $b == null then "expected[\(.expect)]: no pre-deploy baseline for this query yet: run ops-baseline once the ops line of approvals.md is in"
+           elif .trend == "steady" and $b.count == 0 then "expected[\(.expect)]: the query matched nothing before the deploy, so \"steady\" only proves it still matches nothing"
+           else empty end
+       elif .needs == "ops" and .how != "ops" then
+         "expected[\(.expect)] needs ops but is routed \(.how | tojson): route it how ops, with a query, trend and when, so ops-baseline and ops-run can run it"
+       else empty end);
+
+def case_errors($bl; $deploy):
   . as $c
   | (if (.id | bad_id) then (.id | id_msg) else empty end),
     (("title", "area", "what_changed") as $k | select(($c | .[$k] | nonempty) | not) | "\($k) is required"),
@@ -242,15 +360,17 @@ def case_errors:
     (if (.fix // null) == null then empty
      elif (.fix | type) != "object" or ((.fix.issue // null) | nonempty | not) then "fix must be {issue, url, epic, closed_by}: written by fixes"
      else empty end),
-    (.checks | check_errors($c.expected | arr | length));
+    (.checks | check_errors($c.expected | arr | length)),
+    ops_errors($bl; $deploy);
 
-def case_warnings:
+def case_warnings($bl; $deploy):
   if (.checks | type) != "array" or (.checks | length) == 0 then
     "no checks: add one {expect, how, needs} per expected result, so Phase 4 can route it without triaging again"
   else
     ([.checks[] | select(type == "object") | .expect] as $covered
      | [range(0; (.expected | arr | length))] - $covered | .[]
-     | "expected[\(.)] has no check (add one with expect: \(.))")
+     | "expected[\(.)] has no check (add one with expect: \(.))"),
+    ops_warnings($bl; $deploy)
   end;
 
 def smoke_errors:
@@ -266,6 +386,8 @@ def where_($what; $i): "\($what) \($i + 1)" + (if (.id | type) == "string" then 
 # Input: {files: [{file, data} | {file, unreadable}], release: {...} | null}
 def validate:
   (.release | obj) as $rel
+  | (.ops_baseline // null) as $bl
+  | ($rel.deploy_at // null | if iso_ok then . else null end) as $deploy
   | [ .files[] | . as $f
       | if .unreadable then
           {errors: ["\($f.file): not valid JSON (one array of cases, or {\"cases\": [...]})"], warnings: [], cases: []}
@@ -276,9 +398,9 @@ def validate:
             else
               {errors: [$arr | to_entries[] | .key as $i | .value
                         | if type != "object" then "\($f.file) case \($i + 1) must be an object"
-                          else ("\($f.file) " + where_("case"; $i)) as $w | case_errors | "\($w): \(.)" end],
+                          else ("\($f.file) " + where_("case"; $i)) as $w | case_errors($bl; $deploy) | "\($w): \(.)" end],
                warnings: [$arr | to_entries[] | .key as $i | .value | select(type == "object")
-                          | ("\($f.file) " + where_("case"; $i)) as $w | case_warnings | "\($w): \(.)"],
+                          | ("\($f.file) " + where_("case"; $i)) as $w | case_warnings($bl; $deploy) | "\($w): \(.)"],
                cases: [$arr[] | select(type == "object") | . + {_file: $f.file}]}
             end
         end ] as $per
@@ -295,7 +417,12 @@ def validate:
         + [ ([$smoke[] | select(type == "object") | .id] + [$cases[] | .id]) | map(select(type == "string"))
             | group_by(.) | .[] | select(length > 1)
             | "id \(.[0] | tojson) is used more than once: each id keys one result in the page db" ]),
-      warnings: [$per[].warnings[]],
+      warnings: ([$per[].warnings[]]
+        + (if ($bl | type) == "object" and $bl.unreadable == true then ["ops/baseline.json is not valid JSON: run ops-baseline --refresh"] else [] end)
+        + (if $deploy == null and ([$cases[] | .checks | arr | .[] | select(type == "object" and (.how == "ops" or (.when // null) != null))] | length) > 0
+           then ["release.json has no deploy_at (YYYY-MM-DDTHH:MM:SSZ, when prod started serving the tag): ops baselines and when dates need it"
+                 + (if ($rel.deploy_at // null) != null then "; \($rel.deploy_at | tojson) is not in that form" else "" end)]
+           else [] end)),
       cases: $cases,
       smoke: [$smoke[] | select(type == "object")],
       routing: (reduce ($cases[] | .checks | arr | .[] | select(type == "object")) as $k
@@ -363,8 +490,17 @@ load_input() {
   else
     echo 'null' > "$WORK/release.json"
   fi
-  jq -n --slurpfile files "$WORK/files.jsonl" --slurpfile rel "$WORK/release.json" \
-    '{files: $files, release: $rel[0]}' > "$WORK/input.json" || die "load" "could not read the case files in $dir"
+  # The ops baselines (ops-baseline), so check-cases can tell a query that
+  # never matched from one that dropped.
+  local bl="$RUN_DIR/ops/baseline.json"
+  if [[ -f "$bl" ]]; then
+    jq -c 'if type == "object" then . else {unreadable: true} end' "$bl" > "$WORK/baseline.json" 2>/dev/null \
+      || echo '{"unreadable": true}' > "$WORK/baseline.json"
+  else
+    echo 'null' > "$WORK/baseline.json"
+  fi
+  jq -n --slurpfile files "$WORK/files.jsonl" --slurpfile rel "$WORK/release.json" --slurpfile bl "$WORK/baseline.json" \
+    '{files: $files, release: $rel[0], ops_baseline: $bl[0]}' > "$WORK/input.json" || die "load" "could not read the case files in $dir"
 }
 
 # Runs validation into $WORK/valid.json; returns 1 (after printing the
@@ -529,13 +665,15 @@ def dbmap($d): reduce ($d[] | select(.id != null)) as $x ({}; .[$x.id] = ($x.raw
 # say is grouped under "unknown", so the gap shows.
 # shellcheck disable=SC2016
 TALLY="$COMMON$SECTIONS$RESULTS"'
-def tally($docs; $rel0):
+def tally($docs; $rel0; $now):
   ($rel0 | obj) as $rel
+  | deploy_ts($rel) as $dep
   | dbmap($docs) as $db
   | sections($rel) as $s
-  | ([.smoke[] | {id, title, area: "Smoke test", kind: "smoke"}]
-     + [$s.sections[] | .kind as $k | .area as $a | .cases[] | {id, title, area: $a, kind: $k}]) as $rows0
+  | ([.smoke[] | {id, title, area: "Smoke test", kind: "smoke", checks: []}]
+     + [$s.sections[] | .kind as $k | .area as $a | .cases[] | {id, title, area: $a, kind: $k, checks: (.checks | arr)}]) as $rows0
   | [ $rows0[] | . as $c | ($db[$c.id] // null) as $doc
+      | ($c.checks | timing($dep; $now)) as $tm
       | ($doc | obj) as $b
       | ($b.status // "") as $st
       | $c + { status: (if ($st | type) == "string" and ($st | member(STATUSES)) then $st else "open" end),
@@ -543,12 +681,19 @@ def tally($docs; $rel0):
                note: ($b.note // ""), at: ($b.at // null),
                by_operator: (($st | type) == "string" and ($st | member(STATUSES)) and (($b | agent_set) | not)),
                doc: ($doc != null), waiting_raw: ($b.waiting_on // null), next_raw: ($b.next // null) }
+      # A case not run yet whose every check waits for a date (when) waits
+      # on time, until the soonest of them.
+      | (.doc | not) as $nodoc
+      | ($nodoc and $tm.runnable == 0 and ($tm.later | length) > 0) as $timed
       | if .status == "open" or .status == "blocked" then
-          . + {waiting_on: (if (.doc | not) then "agent"
+          . + {waiting_on: (if $timed then "time"
+                            elif $nodoc then "agent"
                             elif (.waiting_raw | type) == "string" and (.waiting_raw | member(WAITS)) then .waiting_raw
                             else "unknown" end),
-               next: (if (.next_raw | nonempty) then .next_raw elif .doc then still else "not run yet" end)}
-        else . + {waiting_on: null, next: null} end ] as $rows
+               next: (if $timed then ($tm.later[0] | time_next)
+                      elif (.next_raw | nonempty) then .next_raw elif .doc then still else "not run yet" end)}
+        else . + {waiting_on: null, next: null} end
+      | del(.checks) ] as $rows
   | ([$rows[].status] | reduce .[] as $x ({pass: 0, fail: 0, blocked: 0, skip: 0, superseded: 0, open: 0}; .[$x] += 1)) as $counts
   | (reduce ($rows[] | select(.waiting_on != null)) as $r
        ({operator: [], agent: [], access: [], time: [], unknown: []};
@@ -590,7 +735,8 @@ tally_json() { # tally_json <step>
   validate_cases > "$WORK/verrors.json" || die "$1" "the cases fail validation: run check-cases and fix them first"
   # A subshell, so a die inside load_docs reaches stdout instead of the file.
   ( load_docs "$DATA_DIR" ) > "$WORK/docs.json" || { cat "$WORK/docs.json"; exit 2; }
-  jq -c --slurpfile docs "$WORK/docs.json" --slurpfile rel "$WORK/release.json" "$TALLY"' tally($docs[0]; $rel[0])' \
+  jq -c --slurpfile docs "$WORK/docs.json" --slurpfile rel "$WORK/release.json" --arg now "$NOW" \
+    "$TALLY"' tally($docs[0]; $rel[0]; $now | fromdateiso8601)' \
     "$WORK/valid.json" > "$WORK/tally.json" 2>&1 || die "$1" "tally filter failed: $(head -c 400 "$WORK/tally.json")"
 }
 
@@ -648,8 +794,10 @@ def paragraph:
   | join(" ");
 
 # Input: the validate output. → the merge result.
-def merge($docs; $srcs):
-  ([.smoke[] | {id, title, n: (.expected | arr | length)}] + [.cases[] | {id, title, n: (.expected | arr | length)}]
+def merge($docs; $srcs; $rel; $now):
+  deploy_ts($rel | obj) as $dep
+  | ([.smoke[] | {id, title, n: (.expected | arr | length), checks: []}]
+     + [.cases[] | {id, title, n: (.expected | arr | length), checks: (.checks | arr)}]
    | map({key: .id, value: .}) | from_entries) as $cmap
   | (reduce ($docs[] | select(.id != null)) as $x ({}; .[$x.id] = {b: ($x.raw | body | obj), version: ($x.version // null)})) as $db
   | [ $srcs | to_entries[] | .key as $order | .value | . as $f | "auto/\(.source).json" as $file
@@ -689,8 +837,17 @@ def merge($docs; $srcs):
         | (if ($v0 == "fail" or $v0 == "pass") and ($uncovered | length) > 0 then "open" else $v0 end) as $v
         | (($es | map(select(.r.verdict == $v and (.r.waiting_on | nonempty))))
            + ($es | map(select(.r.waiting_on | nonempty)))) as $wc
+        # No source said who it waits on: the agent, unless every result
+        # still uncovered has only checks that wait for a date (when).
+        # A source'"'"'s wait for a date that has come (every check still
+        # uncovered has a when, and none is later) goes back to the agent.
+        | ([$c.checks[] | select(type == "object" and (.expect | IN($uncovered[])))]) as $uk
+        | ($uk | timing($dep; $now)) as $tm
+        | (($uk | length) > 0 and ($uk | map((.when // null) | when_ok) | all) and ($tm.later | length) == 0) as $came
         | (if ($wc | length) > 0 then ($wc | sort_by(.date, .order) | last | {waiting_on: .r.waiting_on, next: (.r.next // "")})
-           else {waiting_on: "agent", next: "cover \($uncovered | fmt_idx)"} end) as $w
+           elif $tm.runnable == 0 and ($tm.later | length) > 0 then {waiting_on: "time", next: ($tm.later[0] | time_next)}
+           else {waiting_on: "agent", next: "cover \($uncovered | fmt_idx)"} end)
+          | (if .waiting_on == "time" and $came then {waiting_on: "agent", next: "cover \($uncovered | fmt_idx): its date has come"} else . end) as $w
         | (($b.note // "") | tostring) as $note0
         | ([$es[] | paragraph] | reduce .[] as $p ([]; if (map(. == $p) | any) then . else . + [$p] end)
            | map(select(. as $p | $note0 | contains($p) | not))) as $paras
@@ -753,7 +910,8 @@ cmd_merge() {
         || jq -cn --arg s "$b" '{source: $s, unreadable: true}' >> "$WORK/sources.jsonl"
     done < <(find "$RUN_DIR/auto" -maxdepth 1 -type f -name '*.json' | LC_ALL=C sort)
   fi
-  jq -c --slurpfile docs "$WORK/docs.json" --slurpfile srcs "$WORK/sources.jsonl" "$MERGE"' merge($docs[0]; $srcs)' \
+  jq -c --slurpfile docs "$WORK/docs.json" --slurpfile srcs "$WORK/sources.jsonl" --slurpfile rel "$WORK/release.json" --arg now "$NOW" \
+    "$MERGE"' merge($docs[0]; $srcs; $rel[0]; $now | fromdateiso8601)' \
     "$WORK/valid.json" > "$WORK/merge.json" 2>&1 || die "merge" "merge filter failed: $(head -c 400 "$WORK/merge.json")"
   if [[ "$(jq -r '.errors | length' "$WORK/merge.json")" != "0" ]]; then
     jq -c '{status: "error", step: "merge", errors, warnings, merged, sources}' "$WORK/merge.json"
@@ -1451,6 +1609,396 @@ cmd_loopback_probe() {
   [[ $rc -eq 0 ]]
 }
 
+# ---------------------------------------------------------------------------
+# Ops checks (CROW-1777): a `how: ops` check carries a query in the profile's
+# ops tool, a baseline window before the deploy, a trend and a when. The
+# baseline is counted while the cases are written (ops-baseline), and each
+# check runs once it is due (ops-run), from the pass or from a daily job
+# (ops-job, deleted by ops-finish once nothing is left).
+#
+# The runner is the profile's (release.json ops.runner: a command, string or
+# argv list, run from {devRoot}; --runner overrides it). It is called as
+#   RUNNER --start ISO --end ISO --query-file F [--log-group G]...
+# and prints one JSON object: {"status":"ok","count":N} and exit 0, or exit 3
+# with {"status":"access","message":…} when its sign-in has expired. Anything
+# else is a failed query. It must never print a secret or a log line.
+
+# shellcheck disable=SC2016
+OPS="$COMMON"'
+def r1: (. * 10 + 0.5 | floor) / 10;
+# Matches a day. A window shorter than a day counts as one day: scaling a
+# sub-day sample up would turn 1 match in the first hour into "24 a day".
+def per_day($n; $secs): ($n / ([$secs / 86400, 1] | max)) | r1;
+def ops_checks($dep):
+  [ .cases[] | .id as $id | .title as $t | (.checks | arr)[]
+    | select(type == "object" and .how == "ops")
+    | {case: $id, title: $t, key: okey($id; .expect), expect, query, log_groups: (.log_groups // []),
+       when, trend, limit: (.limit // null), days: ((.baseline // "7d") | days_of), due: due_at($dep)} ];
+'
+
+# Loads and validates the cases, and requires deploy_at.
+# → $WORK/valid.json, $WORK/release.json; DEPLOY_AT set.
+ops_load() { # ops_load <step>
+  load_input
+  validate_cases > "$WORK/verrors.json" || { cat "$WORK/verrors.json"; exit 1; }
+  DEPLOY_AT=$(jq -r '(.deploy_at // "") | if type == "string" then . else "" end' "$WORK/release.json" 2>/dev/null)
+  [[ "$DEPLOY_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+    || die "$1" "release.json needs deploy_at, when prod started serving the tag, as YYYY-MM-DDTHH:MM:SSZ (Phase 0 step 3)"
+}
+
+# The runner as an argv array (RUNNER_ARGV).
+RUNNER_ARGV=()
+ops_runner() { # ops_runner <step>
+  RUNNER_ARGV=()
+  if [[ -n "$RUNNER" ]]; then
+    RUNNER_ARGV=("$RUNNER")
+  else
+    local kind line
+    kind=$(jq -r '(.ops.runner // null) | type' "$WORK/release.json" 2>/dev/null)
+    case "$kind" in
+      string) RUNNER_ARGV=("$(jq -r '.ops.runner' "$WORK/release.json")") ;;
+      array)
+        while IFS= read -r line; do RUNNER_ARGV+=("$line"); done \
+          < <(jq -r '.ops.runner[] | tostring' "$WORK/release.json")
+        ;;
+    esac
+  fi
+  [[ ${#RUNNER_ARGV[@]} -gt 0 && -n "${RUNNER_ARGV[0]}" ]] \
+    || die "$1" "no ops runner: set ops.runner in release.json from the profile's ops section, or pass --runner"
+}
+
+# Runs one query. Sets RQ_KIND (ok, access, error), RQ_COUNT and RQ_MSG.
+run_query() { # run_query <query> <start> <end> <log groups json>
+  local args=() lg out rc
+  printf '%s' "$1" > "$WORK/query.txt"
+  while IFS= read -r lg; do [[ -n "$lg" ]] && args+=(--log-group "$lg"); done < <(jq -r '.[]' <<<"$4")
+  out=$("${RUNNER_ARGV[@]}" --start "$2" --end "$3" --query-file "$WORK/query.txt" "${args[@]+"${args[@]}"}" 2>"$WORK/runner.err")
+  rc=$?
+  RQ_COUNT=""; RQ_MSG=""
+  if [[ $rc -eq 3 ]]; then
+    RQ_KIND=access
+    RQ_MSG=$(jq -r '.message // empty' <<<"$out" 2>/dev/null | head -c 300)
+    [[ -n "$RQ_MSG" ]] || RQ_MSG="the ops sign-in has expired"
+  elif [[ $rc -eq 0 ]] && RQ_COUNT=$(jq -er 'select(type == "object" and .status == "ok" and (.count | type) == "number") | .count' <<<"$out" 2>/dev/null); then
+    RQ_KIND=ok
+  else
+    RQ_KIND=error; RQ_COUNT=""
+    RQ_MSG=$( { jq -r '.message // empty' <<<"$out" 2>/dev/null; head -c 300 "$WORK/runner.err"; } | tr '\n' ' ' | head -c 300)
+    [[ -n "$RQ_MSG" ]] || RQ_MSG="the runner exited $rc with no count"
+  fi
+}
+
+ops_signin() { jq -r '(.ops.signin // "") | if type == "string" and length > 0 then . else "the ops sign-in in the profile'"'"'s ops section" end' "$WORK/release.json"; }
+
+cmd_ops_baseline() {
+  ops_load ops-baseline
+  ops_runner ops-baseline
+  local bl="$RUN_DIR/ops/baseline.json"
+  if [[ -f "$bl" ]] && jq -e 'type == "object"' "$bl" >/dev/null 2>&1 && [[ $REFRESH -eq 0 ]]; then
+    cp "$bl" "$WORK/bl.json"
+  else
+    echo '{}' > "$WORK/bl.json"
+  fi
+  # Every ops check, and whether its recorded baseline is still current.
+  # shellcheck disable=SC2016
+  jq -c --arg deploy "$DEPLOY_AT" --slurpfile bl "$WORK/bl.json" "$OPS"'
+    ($deploy | fromdateiso8601) as $dep
+    | ops_checks($dep)[] | . as $k
+    | ({expect, query, log_groups, baseline: "\(.days)d"} | base_for($bl[0]; $k.case; $deploy)) as $b
+    | . + {current: ($b != null), from: ($dep - .days * 86400 | todate), to: $deploy}' \
+    "$WORK/valid.json" > "$WORK/ops.jsonl" || die "ops-baseline" "could not list the ops checks"
+  : > "$WORK/took.jsonl"; : > "$WORK/fails.jsonl"
+  local line key access=""
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    key=$(jq -r '.key' <<<"$line")
+    if [[ "$(jq -r '.current' <<<"$line")" == "true" ]]; then continue; fi
+    if [[ -n "$access" ]]; then
+      jq -c --arg m "$access" '{key, kind: "access", message: $m}' <<<"$line" >> "$WORK/fails.jsonl"; continue
+    fi
+    run_query "$(jq -r '.query' <<<"$line")" "$(jq -r '.from' <<<"$line")" "$(jq -r '.to' <<<"$line")" "$(jq -c '.log_groups' <<<"$line")"
+    case "$RQ_KIND" in
+      ok)     jq -c --argjson n "$RQ_COUNT" --arg at "$NOW" --arg deploy "$DEPLOY_AT" "$OPS"'
+                {key, case, expect, query, log_groups, days, deploy_at: $deploy, from, to, count: $n,
+                 per_day: per_day($n; .days * 86400), trend, at: $at}' <<<"$line" >> "$WORK/took.jsonl" \
+                || die "ops-baseline" "could not record the baseline of $key" ;;
+      access) access="$RQ_MSG"
+              jq -c --arg m "$RQ_MSG" '{key, kind: "access", message: $m}' <<<"$line" >> "$WORK/fails.jsonl" ;;
+      *)      jq -c --arg m "$RQ_MSG" '{key, kind: "error", message: $m}' <<<"$line" >> "$WORK/fails.jsonl" ;;
+    esac
+  done < "$WORK/ops.jsonl"
+
+  # shellcheck disable=SC2016
+  jq -n --slurpfile old "$WORK/bl.json" --slurpfile took "$WORK/took.jsonl" --slurpfile all "$WORK/ops.jsonl" --arg deploy "$DEPLOY_AT" '
+    ([$all[] | .key]) as $keys
+    | {deploy_at: $deploy,
+       checks: ((($old[0].checks // {}) | with_entries(select(.key | IN($keys[]))))
+                + (reduce $took[] as $t ({}; .[$t.key] = ($t | del(.key, .trend)))))}' > "$WORK/bl-new.json" \
+    || die "ops-baseline" "could not assemble the baselines"
+  write_atomic "$bl" < "$WORK/bl-new.json" || die "ops-baseline" "could not write $bl"
+
+  local signin
+  signin=$(ops_signin)
+  # shellcheck disable=SC2016
+  jq -c --arg out "$bl" --arg signin "$signin" --slurpfile took "$WORK/took.jsonl" --slurpfile fails "$WORK/fails.jsonl" --slurpfile all "$WORK/ops.jsonl" '
+    ([$all[] | {key: .key, value: .trend}] | from_entries) as $trend
+    | [.checks | to_entries[] | select($trend[.key] == "drops" and .value.count == 0) | .key] as $zero
+    | ([$fails[] | select(.kind == "access")]) as $acc
+    | {status: (if ($fails | length) > 0 or ($zero | length) > 0 then "error" else "ok" end),
+       step: "ops-baseline", out: $out, deploy_at,
+       checks: ($all | length), ran: ($took | length), kept: ([$all[] | select(.current)] | length),
+       counts: [.checks | to_entries[] | select(.key | IN($all[].key)) | {key, count: .value.count, per_day: .value.per_day, days: .value.days}],
+       zero_drops: $zero,
+       access: (if ($acc | length) > 0 then {message: $acc[0].message, next: $signin, waiting: [$acc[].key]} else null end),
+       errors: ([$fails[] | select(.kind == "error") | "\(.key): \(.message)"]
+                + [$zero[] | "\(.): a drops check whose query matched nothing before the deploy (check-cases reports it): fix the query"])}' \
+    "$WORK/bl-new.json" > "$WORK/bl-out.json" || die "ops-baseline" "could not summarize the baselines"
+  cat "$WORK/bl-out.json"
+  [[ "$(jq -r '.status' "$WORK/bl-out.json")" == "ok" ]] || exit 1
+}
+
+# Every check with a `when`, and where it stands at NOW.
+ops_schedule() { # → $WORK/due.json
+  local runs="$RUN_DIR/ops/runs.json"
+  if [[ -f "$runs" ]] && jq -e 'type == "object"' "$runs" >/dev/null 2>&1; then cp "$runs" "$WORK/runs.json"; else echo '{}' > "$WORK/runs.json"; fi
+  # What the result sources have covered: {"case#i": latest source date}. A
+  # timed check that isn't an ops query is done once a source dated on or
+  # after its due day covers it, so the daily job runs it once, as ops-run
+  # does an ops check (ops/runs.json). An unreadable source covers nothing.
+  local f
+  : > "$WORK/covered.jsonl"
+  if [[ -d "$RUN_DIR/auto" ]]; then
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      # shellcheck disable=SC2016
+      jq -c 'select(type == "object" and (.results | type) == "object" and (.date | type) == "string") | .date as $d
+             | .results | to_entries[] | .key as $id | (.value | if type == "object" then (.covered // []) else [] end)[]
+             | select(type == "number") | {key: "\($id)#\(.)", date: $d}' "$f" >> "$WORK/covered.jsonl" 2>/dev/null || true
+    done < <(find "$RUN_DIR/auto" -maxdepth 1 -type f -name '*.json' | LC_ALL=C sort)
+  fi
+  # shellcheck disable=SC2016
+  jq -c --arg deploy "$DEPLOY_AT" --arg now "$NOW" --slurpfile runs "$WORK/runs.json" --slurpfile cov "$WORK/covered.jsonl" "$OPS"'
+    ($deploy | fromdateiso8601) as $dep | ($now | fromdateiso8601) as $n
+    | ($runs[0].checks // {}) as $done
+    | (reduce $cov[] as $c ({}; .[$c.key] = ([.[$c.key] // "", $c.date] | max))) as $covered
+    | [ .cases[] | .id as $id | .title as $t | (.checks | arr)[] | select(type == "object" and ((.when // null) | when_ok))
+        | due_at($dep) as $at | okey($id; .expect) as $k
+        | {case: $id, title: $t, key: $k, expect, how, needs, when, due_at: ($at | todate),
+           state: (if $at > $n then "later"
+                   elif .how == "ops" then (if ($done[$k] // null) != null then "done" else "due" end)
+                   elif ($covered[$k] // "") >= ($at | day_of) then "done"
+                   else "due" end)} ] as $all
+    | { status: "ok", deploy_at: $deploy, now: $now,
+        due: [$all[] | select(.state == "due")],
+        later: ([$all[] | select(.state == "later")] | sort_by(.due_at)),
+        done: [$all[] | select(.state == "done") | {key, when}],
+        ops_left: [$all[] | select(.how == "ops" and .state != "done") | .key],
+        next_at: ([$all[] | select(.state == "later") | .due_at] | min) }' \
+    "$WORK/valid.json" > "$WORK/due.json" 2>&1 || die "due" "could not read the schedule: $(head -c 400 "$WORK/due.json")"
+}
+
+cmd_due() {
+  ops_load due
+  ops_schedule
+  cat "$WORK/due.json"
+}
+
+cmd_ops_run() {
+  ops_load ops-run
+  ops_runner ops-run
+  ops_schedule
+  local bl="$RUN_DIR/ops/baseline.json" runs="$RUN_DIR/ops/runs.json"
+  if [[ -f "$bl" ]] && jq -e 'type == "object"' "$bl" >/dev/null 2>&1; then cp "$bl" "$WORK/bl.json"; else echo '{}' > "$WORK/bl.json"; fi
+  # The ops checks to run now: due, and not run yet (or all due with --rerun).
+  # shellcheck disable=SC2016
+  jq -c --arg deploy "$DEPLOY_AT" --arg now "$NOW" --argjson rerun "$RERUN" --slurpfile runs "$WORK/runs.json" --slurpfile bl "$WORK/bl.json" "$OPS"'
+    ($deploy | fromdateiso8601) as $dep | ($now | fromdateiso8601) as $n
+    | ($runs[0].checks // {}) as $done
+    | ops_checks($dep)[]
+    | select(.due != null and .due <= $n and ($rerun == 1 or ($done[.key] // null) == null))
+    | . as $k
+    | ({expect, query, log_groups, baseline: "\(.days)d"} | base_for($bl[0]; $k.case; $deploy)) as $b
+    | . + {base: $b, from: $deploy, to: $now, secs: ($n - $dep)}' \
+    "$WORK/valid.json" > "$WORK/run.jsonl" || die "ops-run" "could not list the due ops checks"
+
+  : > "$WORK/ran.jsonl"; : > "$WORK/fails.jsonl"
+  local line access=""
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    if [[ -n "$access" ]]; then
+      jq -c --arg m "$access" '{key, case, expect, kind: "access", message: $m}' <<<"$line" >> "$WORK/fails.jsonl"; continue
+    fi
+    # drops, rises and steady compare with the baseline: without one, take it first.
+    if [[ "$(jq -r '.base == null and .trend != "present"' <<<"$line")" == "true" ]]; then
+      jq -c '{key, case, expect, kind: "baseline", message: "no current baseline for this query: run ops-baseline, then ops-run again"}' \
+        <<<"$line" >> "$WORK/fails.jsonl"; continue
+    fi
+    run_query "$(jq -r '.query' <<<"$line")" "$DEPLOY_AT" "$NOW" "$(jq -c '.log_groups' <<<"$line")"
+    case "$RQ_KIND" in
+      ok)
+        # shellcheck disable=SC2016
+        jq -c --argjson c "$RQ_COUNT" --arg now "$NOW" "$OPS"'
+          per_day($c; .secs) as $pd
+          | (.base // {}) as $b | ($b.per_day // 0) as $bpd
+          | (.limit // (if .trend == "present" then 1 else 0 end)) as $lim
+          | (if .trend == "drops" then $pd <= $lim
+             elif .trend == "rises" then $pd > $bpd and $c >= ([$lim, 1] | max)
+             elif .trend == "present" then $c >= ([$lim, 1] | max)
+             else (if $bpd == 0 then $c == 0 else ($pd >= $bpd / 2 and $pd <= $bpd * 2) end) end) as $ok
+          | (if .trend == "drops" then "at most \($lim) a day"
+             elif .trend == "rises" then "more than the baseline"
+             elif .trend == "present" then "at least \([$lim, 1] | max)"
+             else "within a factor of 2 of the baseline" end) as $want
+          | {key, case, expect, when, trend, from, to, count: $c, per_day: $pd,
+             base_count: ($b.count // null), base_per_day: ($b.per_day // null), base_days: ($b.days // null),
+             verdict: (if $ok then "pass" else "fail" end), date: ($now | .[0:10]), at: $now,
+             sentence: ("expected[\(.expect)] (\(.when), \(.trend)): \($c) matches from \(.from) to \(.to) (\($pd) a day)"
+                        + (if $b.count != null then " against \($b.count) in the \($b.days) days before the deploy (\($b.per_day) a day)" else "" end)
+                        + "; expected \($want): " + (if $ok then "pass." else "FAIL." end))}' \
+          <<<"$line" >> "$WORK/ran.jsonl" || die "ops-run" "could not judge $(jq -r '.key' <<<"$line")" ;;
+      access) access="$RQ_MSG"
+              jq -c --arg m "$RQ_MSG" '{key, case, expect, kind: "access", message: $m}' <<<"$line" >> "$WORK/fails.jsonl" ;;
+      *)      jq -c --arg m "$RQ_MSG" '{key, case, expect, kind: "error", message: $m}' <<<"$line" >> "$WORK/fails.jsonl" ;;
+    esac
+  done < "$WORK/run.jsonl"
+
+  # Record the runs, then write the day's source from every run of the day.
+  # shellcheck disable=SC2016
+  jq -n --slurpfile old "$WORK/runs.json" --slurpfile ran "$WORK/ran.jsonl" '
+    {checks: (($old[0].checks // {}) + (reduce $ran[] as $r ({}; .[$r.key] = ($r | del(.key)))))}' > "$WORK/runs-new.json" \
+    || die "ops-run" "could not assemble the runs"
+  write_atomic "$runs" < "$WORK/runs-new.json" || die "ops-run" "could not write $runs"
+
+  local date="${NOW:0:10}" src signin
+  src="$RUN_DIR/auto/ops-$date.json"
+  signin=$(ops_signin)
+  # shellcheck disable=SC2016
+  jq -c --arg deploy "$DEPLOY_AT" --arg now "$NOW" --arg date "$date" --arg signin "$signin" \
+    --slurpfile runs "$WORK/runs-new.json" --slurpfile fails "$WORK/fails.jsonl" "$OPS"'
+    ($deploy | fromdateiso8601) as $dep | ($now | fromdateiso8601) as $n
+    | ([.cases[] | {key: .id, value: (.checks | arr)}] | from_entries) as $checks
+    | [($runs[0].checks // {}) | to_entries[] | .value + {key} | select(.date == $date)] as $today
+    | ([$today[].case] + [$fails[].case] | unique) as $ids
+    | {prefix: "Runs (\($date), ops):", date: $date,
+       results: (reduce $ids[] as $id ({};
+         ([$today[] | select(.case == $id)] | sort_by(.expect)) as $ran
+         | [$fails[] | select(.case == $id)] as $f
+         # The checks still to run: every check but the ops checks already
+         # run (on any day). The case waits on time only when none of those
+         # can run now, as merge decides; otherwise this source says nothing
+         # about the wait and merge picks it from the other sources.
+         | [$checks[$id][] | select(type == "object") | select((($runs[0].checks // {})[okey($id; .expect)] // null) == null)] as $left
+         | ($left | timing($dep; $n)) as $tm
+         | (if ($f | map(.kind == "access") | any) then {waiting_on: "access", next: $signin}
+            elif ($f | length) > 0 then {waiting_on: "agent", next: "expected[\($f[0].expect)]: \($f[0].message)"}
+            elif $tm.runnable == 0 and ($tm.later | length) > 0 then {waiting_on: "time", next: ($tm.later[0] | time_next)}
+            else null end) as $w
+         | .[$id] = ({verdict: (if ($ran | map(.verdict == "fail") | any) then "fail" elif ($ran | length) > 0 then "pass" else "open" end),
+                      covered: [$ran[].expect],
+                      evidence: [$ran[].sentence]}
+                     + ($w // (if ($ran | length) == 0 then {waiting_on: "agent", next: "run ops-run again"} else {} end)))))}' \
+    "$WORK/valid.json" > "$WORK/src.json" || die "ops-run" "could not write the day's source"
+  local wrote=false
+  if [[ "$(jq '.results | length' "$WORK/src.json")" != "0" ]]; then
+    jq '.' "$WORK/src.json" | write_atomic "$src" || die "ops-run" "could not write $src"
+    wrote=true
+  fi
+
+  ops_schedule
+  # shellcheck disable=SC2016
+  jq -c --arg src "$src" --argjson wrote "$wrote" --arg signin "$signin" --slurpfile ran "$WORK/ran.jsonl" --slurpfile fails "$WORK/fails.jsonl" '
+    ([$fails[] | select(.kind == "access")]) as $acc
+    | {status: "ok", now, deploy_at, ran: ($ran | length),
+       pass: [$ran[] | select(.verdict == "pass") | .key], fail: [$ran[] | select(.verdict == "fail") | {key, sentence}],
+       access: (if ($acc | length) > 0 then {message: $acc[0].message, next: $signin, waiting: [$acc[].key]} else null end),
+       needs_baseline: [$fails[] | select(.kind == "baseline") | .key],
+       errors: [$fails[] | select(.kind == "error") | "\(.key): \(.message)"],
+       source: (if $wrote then $src else null end),
+       due_other: [.due[] | select(.how != "ops") | {key, how, needs, when}],
+       later: [.later[] | {key, how, when, due_at}], ops_left: .ops_left, next_at}' "$WORK/due.json"
+}
+
+# The job's name: one per run folder.
+ops_job_name() { printf '%s ops re-checks' "$(basename "$RUN_DIR")"; }
+
+# Finds the job (JOB_ID, empty when there is none): release.json ops.job.id
+# while crow job list still has it, else the job crow lists by name. A job
+# deleted from Crow's side is gone, even if release.json still names it.
+JOB_ID=""
+ops_find_job() { # ops_find_job <step>
+  local rec name list
+  JOB_ID=""
+  list=$("$CROW_BIN" job list 2>&1) || die "$1" "crow job list failed: ${list:0:300}"
+  jq -e '(.jobs // null) | type == "array"' <<<"$list" >/dev/null 2>&1 || die "$1" "crow job list printed no jobs list: ${list:0:300}"
+  rec=$(jq -r '(.ops.job // {}) | if (.deleted_at // null) == null then (.id // "") else "" end' "$WORK/release.json" 2>/dev/null)
+  name=$(ops_job_name)
+  # shellcheck disable=SC2016
+  JOB_ID=$(jq -r --arg rec "$rec" --arg n "$name" '
+    [.jobs[] | select($rec != "" and (.id | tostring) == $rec) | .id | tostring] as $byid
+    | ($byid + [.jobs[] | select(.name == $n) | .id | tostring]) | first // empty' <<<"$list")
+}
+
+set_release_ops_job() { # set_release_ops_job <json fields> <merge|replace>: release.json ops.job
+  # shellcheck disable=SC2016
+  jq --argjson j "$1" --arg mode "$2" '.ops = ((.ops // {}) | .job = (if $mode == "replace" then $j else ((.job // {}) + $j) end))' \
+    "$RUN_DIR/release.json" > "$WORK/release-ops.json" || die "ops-job" "could not update release.json"
+  write_atomic "$RUN_DIR/release.json" < "$WORK/release-ops.json" || die "ops-job" "could not write release.json"
+}
+
+cmd_ops_job() {
+  [[ -n "$WORKSPACE" ]] || die "parse_args" "--workspace is required: where the job's fresh Manager runs"
+  [[ "$AT" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "parse_args" "--at must be HH:MM, the daily time the job runs"
+  ops_load ops-job
+  ops_schedule
+  local name slug prompt id out
+  name=$(ops_job_name); slug=$(basename "$RUN_DIR"); prompt="/crow-release-test $slug ops"
+  if [[ "$(jq '.later | length' "$WORK/due.json")" == "0" ]]; then
+    jq -cn --arg name "$name" '{status: "ok", registered: false, name: $name, note: "no check waits for a later date: no job needed"}'
+    return 0
+  fi
+  ops_find_job ops-job
+  id="$JOB_ID"
+  if [[ -n "$id" ]]; then
+    set_release_ops_job "$(jq -cn --arg id "$id" --arg name "$name" --arg ws "$WORKSPACE" --arg at "$AT" --arg p "$prompt" \
+      '{id: $id, name: $name, workspace: $ws, at: $at, prompt: $p}')" merge
+    jq -cn --arg id "$id" --arg name "$name" --slurpfile d "$WORK/due.json" \
+      '{status: "ok", registered: true, existing: true, job_id: $id, name: $name, next_at: $d[0].next_at}'
+    return 0
+  fi
+  out=$("$CROW_BIN" job add --name "$name" --new-manager --workspace "$WORKSPACE" --prompt "$prompt" --daily-at "$AT" 2>&1) \
+    || die "ops-job" "crow job add failed: ${out:0:300}"
+  id=$(jq -r '(.job.id // .id // .job_id // "") | tostring' <<<"$out" 2>/dev/null)
+  [[ -n "$id" ]] || die "ops-job" "crow job add printed no job id: ${out:0:300}"
+  # The lead session, so each run can link what it makes back to it.
+  set_release_ops_job "$(jq -cn --arg id "$id" --arg name "$name" --arg ws "$WORKSPACE" --arg at "$AT" --arg p "$prompt" --arg now "$NOW" \
+    --arg lead "${CROW_SESSION_ID:-}" '{id: $id, name: $name, workspace: $ws, at: $at, prompt: $p, registered_at: $now, lead_session: $lead}')" replace
+  jq -cn --arg id "$id" --arg name "$name" --arg p "$prompt" --slurpfile d "$WORK/due.json" \
+    '{status: "ok", registered: true, existing: false, job_id: $id, name: $name, prompt: $p, next_at: $d[0].next_at}'
+}
+
+cmd_ops_finish() {
+  ops_load ops-finish
+  ops_schedule
+  local left id name out
+  name=$(ops_job_name)
+  left=$(jq -c '[.later[] | {key, when, due_at}] + [.due[] | select(.how == "ops") | {key, when, due_at}]' "$WORK/due.json")
+  if [[ "$left" != "[]" ]]; then
+    jq -cn --arg name "$name" --argjson left "$left" --slurpfile d "$WORK/due.json" \
+      '{status: "ok", deleted: false, name: $name, note: "checks are still to run: the job stays", left: $left, next_at: $d[0].next_at}'
+    return 0
+  fi
+  ops_find_job ops-finish
+  id="$JOB_ID"
+  if [[ -z "$id" ]]; then
+    jq -cn --arg name "$name" '{status: "ok", deleted: false, name: $name, note: "nothing is left to run, and no job by that name exists"}'
+    return 0
+  fi
+  out=$("$CROW_BIN" job delete --id "$id" 2>&1) || die "ops-finish" "crow job delete failed: ${out:0:300}"
+  jq -e '.deleted == true' <<<"$out" >/dev/null 2>&1 || die "ops-finish" "crow job delete did not confirm: ${out:0:300}"
+  set_release_ops_job "$(jq -cn --arg id "$id" --arg name "$name" --arg now "$NOW" '{id: $id, name: $name, deleted_at: $now}')" merge
+  jq -cn --arg id "$id" --arg name "$name" '{status: "ok", deleted: true, job_id: $id, name: $name, note: "every check has run: the job deleted itself"}'
+}
+
 sub="${1:-}"
 [[ $# -gt 0 ]] && shift
 case "$sub" in
@@ -1465,6 +2013,11 @@ case "$sub" in
   sign-in)     parse_args "$@"; cmd_sign_in ;;
   sign-out)    parse_args "$@"; cmd_sign_out ;;
   loopback-probe) parse_args "$@"; cmd_loopback_probe ;;
+  ops-baseline) parse_args "$@"; cmd_ops_baseline ;;
+  due)         parse_args "$@"; cmd_due ;;
+  ops-run)     parse_args "$@"; cmd_ops_run ;;
+  ops-job)     parse_args "$@"; cmd_ops_job ;;
+  ops-finish)  parse_args "$@"; cmd_ops_finish ;;
   --help|-h|"") usage ;;
-  *) die "parse_args" "unknown subcommand: $sub (expected scope, fixes, check-cases, build, merge, tally, mirror, gaps, sign-in, sign-out or loopback-probe)" ;;
+  *) die "parse_args" "unknown subcommand: $sub (expected scope, fixes, check-cases, build, merge, tally, mirror, gaps, sign-in, sign-out, loopback-probe, ops-baseline, due, ops-run, ops-job or ops-finish)" ;;
 esac
