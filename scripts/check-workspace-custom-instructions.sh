@@ -837,7 +837,13 @@ for f in "$rt_dir/SKILL.md" Resources/crow-release-test-SKILL.md.template; do
         '**Clean up only after the result is recorded, then list prod again**' \
         '**Never overwrite a status the operator set**' \
         '**Filing is on the operator'"'"'s go only**, assigned to the operator, labelled `triaged`, and **never `crow:auto`**.' \
-        'send its report back to this session on its own' \
+        '**append each result to `D/auto/chrome.json`**' \
+        'R sign-in --dir D --identity admin --email {admin email}' \
+        '**Saved sign-ins are live sessions.**' \
+        '**Loopback check.**' \
+        '**Each tier re-checks the identity first.**' \
+        '**If it disappears**' \
+        '`R sign-out --dir D`' \
         'a workspace **without** a gateway' \
         '**It fails while any release PR has no case**' \
         'R scope --repo {owner/repo} --path {clone} --dir D' \
@@ -878,7 +884,9 @@ require "$rt_dir/page.html" \
 # shellcheck disable=SC2016
 require "$rt_dir/chrome-brief.md" \
     '`SendMessage` to session `{LEAD_SESSION_ID}`' \
-    'status_by: "agent:chrome"' \
+    '**Your results go to a file, `{RUN}/auto/chrome.json`, as each case finishes**' \
+    '**Results go to `{RUN}/auto/chrome.json`, never to the page'"'"'s database.**' \
+    '{LOOPBACK_URL}' \
     'Never type credentials.' \
     '{WINDOWS}' \
     '{APPROVALS}' \

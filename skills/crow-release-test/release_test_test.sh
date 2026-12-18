@@ -7,7 +7,8 @@
 # the gaps carry-over (CROW-1747), scope against a real git repo with a fake
 # gh, the regression set and the fix cases built from it (CROW-1778), and the
 # Corveil profile's helpers, local_stack.sh's guards included (fake docker and
-# curl).
+# curl), and sign-in, signed-in contexts and the loopback probe (CROW-1776,
+# a fake Playwright).
 #
 # Nothing touches claude.ai or GitHub. When node is on PATH the built page's
 # data block is parsed back and its inline script syntax-checked.
@@ -1081,6 +1082,170 @@ if command -v git >/dev/null 2>&1; then
 fi
 out=$(bash "$LS" down --dir "$TMP/ls-none"); rc=$?
 check "down with no stack is a no-op" '0 no local stack' "$rc $(jq -r '.note' <<<"$out")"
+
+echo "== sign-in, signed-in checks and the loopback probe (CROW-1776) =="
+if command -v node >/dev/null 2>&1; then
+  # A fake Playwright: the browser "signs in" at once, the identity URL answers
+  # $FAKE_ME with $FAKE_ME_STATUS, and the context's state carries an app
+  # session cookie plus an identity provider's cookie and storage.
+  FPW="$TMP/fakepw"; mkdir -p "$FPW"
+  cat > "$FPW/index.js" <<'JS'
+const fs = require('fs');
+function ctxFor(opts = {}) {
+  return {
+    request: { get: async () => {
+      let signedIn = true;
+      if (opts.storageState) signedIn = JSON.parse(fs.readFileSync(opts.storageState, 'utf8')).cookies.some(c => c.name === 'app_session');
+      const status = signedIn ? Number(process.env.FAKE_ME_STATUS || 200) : 401;
+      return { status: () => status, json: async () => JSON.parse(process.env.FAKE_ME || '{}') };
+    } },
+    newPage: async () => ({ goto: async () => {}, on: () => {} }),
+    storageState: async () => ({
+      cookies: [{ name: 'app_session', value: 'sess-TESTTESTTEST', domain: 'app.example.com', path: '/' },
+                { name: 'idp', value: 'idp-cookie-SECRET', domain: '.idp.example.net', path: '/' }],
+      origins: [{ origin: 'https://app.example.com', localStorage: [] },
+                { origin: 'https://idp.example.net', localStorage: [{ name: 't', value: 'idp-storage-SECRET' }] }] }),
+    addInitScript: async () => {}, route: async () => {}, close: async () => {},
+  };
+}
+module.exports = { chromium: { launch: async o => {
+  if (process.env.FAKE_LAUNCH_LOG) fs.appendFileSync(process.env.FAKE_LAUNCH_LOG, JSON.stringify(o || {}) + '\n');
+  return { on: () => {}, newContext: async o => ctxFor(o), close: async () => {} };
+} } };
+JS
+  SI="$TMP/si"; mkdir -p "$SI/cases"
+  cat > "$SI/release.json" <<'JSON'
+{"product": "Acme", "tag": "v2.4.0",
+ "sign_in": {"url": "https://app.example.com/ui/", "identity_url": "https://app.example.com/auth/me",
+             "fields": {"email": "user.email", "role": "user.role", "org_id": "user.org_id", "user_id": "user.id"}},
+ "identities": {"admin": {"email": "admin@example.com", "org": "Acme, Inc."}, "member": {"email": "", "org": ""}}}
+JSON
+  ADMIN_ME='{"user":{"email":"Admin@example.com","role":"owner","org_id":"org-1","id":"u-1"}}'
+  MEMBER_ME='{"user":{"email":"member@example.com","role":"member","org_id":"org-1","id":"u-2"}}'
+  si() { PLAYWRIGHT_PATH="$FPW" rt sign-in --dir "$SI" "$@"; }
+
+  out=$(FAKE_ME="$ADMIN_ME" FAKE_LAUNCH_LOG="$TMP/launch.log" si --identity admin --wait 5); rc=$?
+  check "sign-in records the admin" "0 ok owner org-1" "$rc $(jq -r '[.status, .me.role, .me.org_id] | join(" ")' <<<"$out")"
+  check "the browser is headed: the operator signs in" '{"headless":false}' "$(head -1 "$TMP/launch.log")"
+  check "the state file is mode 600" "600" "$(stat -c '%a' "$SI/state/auth/admin.json" 2>/dev/null || stat -f '%Lp' "$SI/state/auth/admin.json")"
+  check "its folder is mode 700" "700" "$(stat -c '%a' "$SI/state/auth" 2>/dev/null || stat -f '%Lp' "$SI/state/auth")"
+  lacks "the session never reaches the output" "$out" "sess-TESTTESTTEST"
+  lacks "nor release.json" "$(cat "$SI/release.json")" "sess-TESTTESTTEST"
+  contains "the state holds the app's session" "$(cat "$SI/state/auth/admin.json")" "app_session"
+  lacks "but not the identity provider's cookie" "$(cat "$SI/state/auth/admin.json")" "idp-cookie-SECRET"
+  lacks "or its storage" "$(cat "$SI/state/auth/admin.json")" "idp-storage-SECRET"
+  check "identities.admin keeps its window fields and gains the identity URL's" \
+    '{"email":"Admin@example.com","org":"Acme, Inc.","org_id":"org-1","role":"owner","state":"state/auth/admin.json","user_id":"u-1","via":"playwright"}' \
+    "$(jq -cS '.identities.admin | del(.checked_at)' "$SI/release.json")"
+
+  out=$(FAKE_ME="$ADMIN_ME" si --identity member --email member@example.com --wait 5); rc=$?
+  check "a member window signed in as the admin is refused" "1 deleted" "$rc $(jq -r '.state' <<<"$out")"
+  contains "and says who it really is" "$(jq -r '.errors[0]' <<<"$out")" "signed in as Admin@example.com, not member@example.com"
+  check "the wrong identity's state is deleted" "no" "$([[ -e "$SI/state/auth/member.json" ]] && echo yes || echo no)"
+  check "and nothing is recorded" '{"email":"","org":""}' "$(jq -c '.identities.member' "$SI/release.json")"
+  lacks "a refusal never prints the session" "$out" "sess-TESTTESTTEST"
+
+  out=$(FAKE_ME="$MEMBER_ME" si --identity member --wait 5); rc=$?
+  check "the member needs an expected email" "2" "$rc"
+  out=$(FAKE_ME="$ADMIN_ME" si --identity member --email ADMIN@example.com --wait 5); rc=$?
+  check "the member can't be the admin's account" "2" "$rc"
+  out=$(FAKE_ME="$MEMBER_ME" si --identity member --email member@example.com --wait 5); rc=$?
+  check "the member signs in" "0 member u-2" "$rc $(jq -r '[.me.role, .me.user_id] | join(" ")' <<<"$out")"
+  jq '.identities.member.org_id = "org-9"' "$SI/release.json" > "$TMP/si.json" && mv "$TMP/si.json" "$SI/release.json"
+  out=$(FAKE_ME="$MEMBER_ME" si --identity member --wait 5); rc=$?
+  check "a different org than recorded is refused" "1" "$rc"
+  contains "naming both orgs" "$(jq -r '.errors[0]' <<<"$out")" "in org org-1, not the recorded org-9"
+  jq '.identities.member.org_id = "org-1"' "$SI/release.json" > "$TMP/si.json" && mv "$TMP/si.json" "$SI/release.json"
+  out=$(FAKE_ME="$MEMBER_ME" si --identity member --wait 5); rc=$?
+  check "the recorded email is the expectation on a re-sign-in" "0" "$rc"
+  out=$(FAKE_ME="$MEMBER_ME" FAKE_ME_STATUS=401 si --identity member --wait 1); rc=$?
+  check "nobody signed in in time exits 2" "2 nobody signed in within 1 s" "$rc $(jq -r '.message' <<<"$out")"
+  out=$(si --identity staff); rc=$?
+  check "only admin and member" "2" "$rc"
+  out=$(rt sign-in --dir "$SI" --identity admin); rc=$?
+  check "sign-in needs PLAYWRIGHT_PATH" "2" "$rc"
+  d=$(mktemp -d "$TMP/si-noid.XXXXXX"); jq 'del(.sign_in.identity_url)' "$SI/release.json" > "$d/release.json"
+  out=$(PLAYWRIGHT_PATH="$FPW" rt sign-in --dir "$d" --identity admin); rc=$?
+  check "sign-in needs the profile's identity URL" "2" "$rc"
+
+  # Signed-in checks: newCtx({identity}) re-reads the identity URL first.
+  cat > "$TMP/ctx.cjs" <<JS
+const H = require('$SCRIPT_DIR/scripts/pw_harness.cjs');
+(async () => {
+  const h = await H.start('$TMP/pwout', { run: '$SI' });
+  const r = {};
+  for (const id of ['admin', 'member']) { const s = await h.newCtx({ identity: id }); r[id] = { ok: s.ok, me: s.me && s.me.email, waiting: s.waiting, reason: s.reason }; }
+  try { await h.newCtx({ allowWrites: { case: 'w1' } }); r.write = 'allowed'; } catch (e) { r.write = e.message; }
+  console.log(JSON.stringify(r));
+})();
+JS
+  out=$(PLAYWRIGHT_PATH="$FPW" FAKE_ME="$ADMIN_ME" node "$TMP/ctx.cjs" | tail -1)
+  check "a live admin state opens a context" "true Admin@example.com" "$(jq -r '[.admin.ok, .admin.me] | join(" ")' <<<"$out")"
+  check "a state signed in as someone else waits on the operator, not a fail" "false operator open" \
+    "$(jq -r '[.member.ok, .member.waiting.waiting_on, .member.waiting.verdict] | join(" ")' <<<"$out")"
+  contains "with the sign-in as the next step" "$(jq -r '.member.waiting.next' <<<"$out")" "sign-in --dir $SI --identity member"
+  contains "a prod-write opt-out needs the case" "$(jq -r '.write' <<<"$out")" "no case w1"
+  out=$(PLAYWRIGHT_PATH="$FPW" FAKE_ME="$ADMIN_ME" FAKE_ME_STATUS=401 node "$TMP/ctx.cjs" | tail -1)
+  check "an expired state waits on the operator" "false operator" "$(jq -r '[.admin.ok, .admin.waiting.waiting_on] | join(" ")' <<<"$out")"
+  contains "and says it expired" "$(jq -r '.admin.reason' <<<"$out")" "has expired (the identity URL answered 401)"
+  out=$(PLAYWRIGHT_PATH="$FPW" FAKE_ME='{"user":{"email":"admin@example.com","role":"owner","org_id":"org-2","id":"u-1"}}' node "$TMP/ctx.cjs" | tail -1)
+  check "a live admin session switched to another org waits on the operator" "false operator" "$(jq -r '[.admin.ok, .admin.waiting.waiting_on] | join(" ")' <<<"$out")"
+  contains "naming both orgs" "$(jq -r '.admin.reason' <<<"$out")" "is in org org-2, not the recorded org-1"
+  printf '[{"id":"w1","checks":[{"expect":0,"how":"browser-auth","needs":"prod-write"}]}]' > "$SI/cases/ui.json"
+  out=$(PLAYWRIGHT_PATH="$FPW" FAKE_ME="$ADMIN_ME" node "$TMP/ctx.cjs" | tail -1)
+  contains "and an approved prod-write line" "$(jq -r '.write' <<<"$out")" "has no approved prod-write line"
+  printf 'prod writes: no (2026-12-18 10:00)\n' > "$SI/approvals.md"
+  out=$(PLAYWRIGHT_PATH="$FPW" FAKE_ME="$ADMIN_ME" node "$TMP/ctx.cjs" | tail -1)
+  contains "a declined prod-write line doesn't count" "$(jq -r '.write' <<<"$out")" "has no approved prod-write line"
+  printf 'prod writes: yes, TEST keys and roles, deleted after (2026-12-18 10:00)\n' > "$SI/approvals.md"
+  out=$(PLAYWRIGHT_PATH="$FPW" FAKE_ME="$ADMIN_ME" node "$TMP/ctx.cjs" | tail -1)
+  check "an approved prod-write case may send its writes" "allowed" "$(jq -r '.write' <<<"$out")"
+
+  out=$(rt sign-out --dir "$SI"); rc=$?
+  check "sign-out deletes every saved sign-in" '0 ["admin","member"] no' "$rc $(jq -c '.removed' <<<"$out") $([[ -e "$SI/state/auth" ]] && echo yes || echo no)"
+  check "and release.json no longer points at them" "0" "$(jq '[.identities[] | objects | select(has("state"))] | length' "$SI/release.json")"
+  out=$(rt sign-out --dir "$SI"); rc=$?
+  check "a second sign-out is a no-op" "0 []" "$rc $(jq -c '.removed' <<<"$out")"
+
+  out=$(rt loopback-probe --dir "$SI" --port 80); rc=$?
+  check "loopback-probe refuses a privileged port" "2" "$rc"
+  out=$(rt loopback-probe --dir "$SI" --port 18931 --wait 1); rc=$?
+  if [[ "$(jq -r '.message // ""' <<<"$out")" == *"cannot listen"* ]]; then
+    echo "  skip: no local port binding here (the sandbox); loopback hits not tested"
+  else
+    check "an unreached probe exits 1 and says so" "1 false" "$rc $(jq -r '.reached' <<<"$out")"
+    contains "and routes loopback sign-ins elsewhere" "$(jq -r '.route' <<<"$out")" "not on this machine"
+    rt loopback-probe --dir "$SI" --port 18932 --wait 20 > "$TMP/probe.out" & ppid=$!
+    for _ in $(seq 1 50); do [[ "$(jq -r '.url // ""' "$SI/loopback/probe.json" 2>/dev/null)" == *18932* ]] && break; sleep 0.1; done
+    purl=$(jq -r '.url' "$SI/loopback/probe.json")
+    for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:18932/nope" && break; sleep 0.1; done
+    check "another path is not a hit" "404" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18932/rt-probe/0000")"
+    curl -s -A 'probe-test-agent' -o /dev/null "$purl"
+    wait "$ppid"; rc=$?
+    check "the nonce URL is a hit" "0 true probe-test-agent" "$rc $(jq -r '[.reached, .hits[0].user_agent] | join(" ")' "$TMP/probe.out")"
+    check "and is saved under its label" "true" "$(jq -r '.reached' "$SI/loopback/chrome.json")"
+    # One URL per window: the probe stays up until every window has opened its own.
+    rt loopback-probe --dir "$SI" --port 18933 --windows admin,member --wait 20 > "$TMP/probe2.out" & ppid=$!
+    for _ in $(seq 1 50); do [[ "$(jq -r '.url // ""' "$SI/loopback/probe.json" 2>/dev/null)" == *18933* ]] && break; sleep 0.1; done
+    check "probe.json gives each window its URL" "admin member" "$(jq -r '.urls | keys | join(" ")' "$SI/loopback/probe.json")"
+    purl=$(jq -r '.url' "$SI/loopback/probe.json")
+    for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:18933/nope" && break; sleep 0.1; done
+    check "a label not asked for is not a hit" "404" "$(curl -s -o /dev/null -w '%{http_code}' "$purl/staff")"
+    check "the first window reaches it" "200" "$(curl -s -o /dev/null -w '%{http_code}' "$purl/admin")"
+    check "and the port is still open for the second" "200" "$(curl -s -o /dev/null -w '%{http_code}' "$purl/member")"
+    wait "$ppid"; rc=$?
+    check "both windows reached" '0 true {"admin":true,"member":true}' "$rc $(jq -r '.reached' "$TMP/probe2.out") $(jq -c '.windows' "$TMP/probe2.out")"
+    rt loopback-probe --dir "$SI" --port 18934 --windows admin,member --wait 2 > "$TMP/probe3.out" & ppid=$!
+    for _ in $(seq 1 50); do [[ "$(jq -r '.url // ""' "$SI/loopback/probe.json" 2>/dev/null)" == *18934* ]] && break; sleep 0.1; done
+    purl=$(jq -r '.url' "$SI/loopback/probe.json")
+    for _ in $(seq 1 50); do curl -s -o /dev/null "$purl/admin" && break; sleep 0.1; done
+    wait "$ppid"; rc=$?
+    check "a window that never opened its URL is named" '1 {"admin":true,"member":false}' "$rc $(jq -c '.windows' "$TMP/probe3.out")"
+    contains "and routed elsewhere" "$(jq -r '.route' "$TMP/probe3.out")" "not reached by member"
+  fi
+else
+  echo "  skip: node is not on PATH"
+fi
 
 echo "== usage =="
 out=$(rt bogus --dir "$RUN"); rc=$?

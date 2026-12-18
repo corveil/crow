@@ -35,7 +35,7 @@ Read this once before Phase 4. Each one cost real time in the reference pass (Co
 
 18. **Sessions behind an AI gateway get no Claude in Chrome tools.** Check with `crow gateway get --workspace {ws}`, and start the Chrome Manager in a workspace **without** a gateway.
 19. **Chrome may not be signed in.** The agent never types credentials, so the operator signs in. A password-manager overlay breaks actions until it's dismissed. Confirm dialogs freeze the extension. `Runtime.evaluate` can time out on a frozen tab.
-20. **The Chrome session must send its report back on its own;** that's in the brief. Otherwise the operator ends up relaying it.
+20. **The Chrome session's record is its results file, not its messages.** In v0.5.25 it never reported back on its own and the operator relayed it; in v0.5.27 two Chrome sessions vanished and their `SendMessage` sockets went stale. The brief makes it append each result to `D/auto/chrome.json` as each case finishes: watch that file and `R merge` it (SKILL.md, tier 6). Its `SendMessage` report is a courtesy; never wait on it.
 
 ## People and words
 
@@ -48,4 +48,4 @@ Read this once before Phase 4. Each one cost real time in the reference pass (Co
 24. **`!` commands run in the sandboxed shell.** A command the operator types as `! …` in the session runs where the agent's commands run: it can't open a browser, and a sign-in it writes may be lost. In v0.5.27 the operator's `! corveil login` failed twice that way. Give the operator the exact command for **their own terminal** instead, on its own line.
 25. **A CLI sign-in may wait only a short time.** A loopback sign-in can give up 90 s after it starts. Start it in the background (`run_in_background`), and tell the operator what to approve, in which browser, **before** it starts, so the wait isn't spent reading. The product profile lists each sign-in's wait.
 26. **Approve sign-ins only in a test org.** A `connect` retry for a fresh-org case was approved in a browser signed in to the operator's real org, which deactivated the operator's own CLI key. Read the approving browser's identity URL first; its org must be the test org (SKILL.md standing rules).
-27. **A second agent's browser may not be on this machine.** In v0.5.27 the Chrome Manager's browser was on another computer, so nothing on this one (a local stack, a loopback sign-in) was reachable from it. Check where it runs (#1776's loopback check) before handing it local cases, and read local screens headless instead.
+27. **A second agent's browser may not be on this machine.** In v0.5.27 the Chrome Manager's browser was on another computer, so nothing on this one (a local stack, a loopback sign-in) was reachable from it. Check where it runs (`R loopback-probe`, SKILL.md standing rules) before handing it a local case or a loopback sign-in, and read logged-in screens headless instead: signed-in Playwright runs here.

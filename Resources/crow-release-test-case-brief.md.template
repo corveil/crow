@@ -57,7 +57,7 @@ Write ONE JSON file at `{RUN}/cases/{SLICE}.json`. It is an array of cases. One 
 - `cli`: the release's own CLI
 - `ci`: CI runs, logs, repo variables, or a script run on a `git archive` of the tag
 - `local`: a throwaway local instance or database
-- `browser-auth`: a logged-in browser (Claude in Chrome)
+- `browser-auth`: a logged-in browser. The lead reads these pages headless, with a sign-in the operator saved; Claude in Chrome only when the check `needs: chrome`
 - `human`: the operator's own eyes, inbox, chat, phone or sign-in. Not what a non-admin sees: that is `browser-auth` + `member`
 - `env`: only in an environment we may not have
 
@@ -68,7 +68,8 @@ Write ONE JSON file at `{RUN}/cases/{SLICE}.json`. It is an array of cases. One 
 - `cost`: model tokens or other spend, or enabling a paid feature
 - `org-wide`: changes a setting every user in the org feels
 - `external`: sends email or chat messages, or posts something
-- `member`: needs a non-admin view. Route a capability gate, a hidden button or a refusal page a non-admin sees as `how: browser-auth` + `needs: member`: the lead puts the profile's standing test member on a `TEST` role over the API, and the Chrome Manager reads that member's window. Never `human`
+- `member`: needs a non-admin view. Route a capability gate, a hidden button or a refusal page a non-admin sees as `how: browser-auth` + `needs: member`: the lead puts the profile's standing test member on a `TEST` role over the API, and reads the pages with the member's saved sign-in. Never `human`
+- `chrome`: needs a real Chrome: the operator's own browser profile, a browser extension, or a third-party sign-in the operator completes in their own browser. Those go to a second agent in Claude in Chrome, the slowest route, so use it only when headless Playwright with a saved sign-in can't do the check (page reads, role-gated buttons and settings toggles it can)
 - `test-org`: needs a second org we may break
 - `staging`
 - `ops`: database, logs, cloud console or cluster access
