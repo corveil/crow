@@ -12,11 +12,16 @@ const { loadClientSource } = require('./load-client');
 // settles, and a settled "Merged" until the board drops the button.
 // #1772: a `refreshLive` tick that changed nothing the header draws leaves its
 // DOM alone (WebKit showed each rebuild as a flicker on the 4s beat); one where
-// only the analytics moved swaps just the analytics strip.
+// only the analytics moved swaps just the analytics strip, and one where only
+// the open Chat view's context meter moved swaps just the meter.
 const epilogue = `
 ;globalThis.__t = {
   renderHeader(s){ return renderHeader(s); },
   refreshLive(){ return refreshLive(); },
+  set chatViewActive(v){ chatViewActive = v; },
+  set chatState(v){ chatState = v; },
+  get chatState(){ return chatState; },
+  renderChatMeta(st){ return renderChatMeta(st); },
   mergePRAction(id, h){ return mergePRAction(id, h); },
   get mergePRState(){ return mergePRState; },
   set term(v){ term = v; },
@@ -343,6 +348,54 @@ function setup(liveExtra, rpcImpl) {
     await T.refreshLive();
     check('a header emptied behind its back is drawn again', !!mergeBtn());
     observer.disconnect();
+  }
+
+  console.log('\nWith Chat open, a moving context meter swaps only the meter (#1772):');
+  {
+    const usage = (used) => ({ model: 'claude-opus-5-5', used_tokens: used, max_tokens: 200000 });
+    const liveNow = live();
+    setup({}, () => Promise.resolve({}));
+    T.rpc = (method) => {
+      if (method === 'list-sessions-live') return Promise.resolve({ sessions: liveNow });
+      if (method === 'list-sessions') return Promise.resolve({ sessions: [session()] });
+      return Promise.resolve({});
+    };
+    T.chatViewActive = true;
+    T.chatState = { sessionId: ID, usage: usage(10000) };
+    T.renderHeader(session());
+    await T.refreshLive();
+    const root = realGet('detail-header');
+    const meter1 = root.querySelector('.chat-header-meter');
+    const btn1 = mergeBtn();
+    check('setup: the header shows the chat meter and Merge PR',
+      !!meter1 && !meter1.hidden && !!meter1.querySelector('.chat-meter') && !!btn1);
+    const nodes = () => [...root.querySelectorAll('*')].filter((n) => !n.closest('.chat-header-meter'));
+    const before = nodes();
+
+    // A transcript page lands: renderChatMeta refills the meter in place, and
+    // the next tick has nothing left to do.
+    T.chatState = { sessionId: ID, usage: usage(52000) };
+    T.renderChatMeta(T.chatState);
+    let mutations = 0;
+    const observer = new window.MutationObserver((records) => { mutations += records.length; });
+    observer.observe(root, { childList: true, subtree: true, attributes: true, characterData: true });
+    await T.refreshLive();
+    await flush();
+    check('a tick after the meter was refilled in place makes no DOM change', mutations === 0);
+
+    // Usage moved and nothing refilled the meter: the tick swaps the meter alone.
+    T.chatState = { sessionId: ID, usage: usage(120000) };
+    await T.refreshLive();
+    await flush();
+    const meter2 = root.querySelector('.chat-header-meter');
+    check('a usage-only tick swaps the meter', !!meter2 && meter2 !== meter1
+      && /120/.test(meter2.querySelector('.chat-meter').title));
+    const after = nodes();
+    check('a usage-only tick keeps every other header node', mergeBtn() === btn1
+      && after.length === before.length && after.every((n, i) => n === before[i]));
+    observer.disconnect();
+    T.chatViewActive = false;
+    T.chatState = null;
   }
 
   console.log(failed ? `\n${failed} FAILED` : '\nall passed');
