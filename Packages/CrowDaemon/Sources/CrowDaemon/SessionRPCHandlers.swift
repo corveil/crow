@@ -787,6 +787,11 @@ func makeSessionHandlers(
                 // <img>. `files` is every servable artifact, tagged with its kind.
                 if item.kind == .image { images.append(.object(object)) }
                 object["kind"] = .string(item.kind.rawValue)
+                // Size and millisecond mtime (#1772): `mtime` above is whole
+                // seconds, too coarse to tell a quick rewrite apart. The web
+                // UI keys its tiles on it and versions image URLs with it. The
+                // same token as the image's ETag.
+                object["version"] = .string(Artifacts.version(size: item.size, mtime: item.mtime))
                 files.append(.object(object))
             }
             var result: [String: JSONValue] = ["images": .array(images), "files": .array(files)]

@@ -169,20 +169,102 @@ enum Artifacts {
             return Response(status: .notFound)
         }
         switch kind {
-        case .image: return serveImage(resolved, name: file)
+        case .image:
+            return serveImage(
+                resolved, name: file,
+                ifNoneMatch: request.headers[.ifNoneMatch],
+                ifModifiedSince: request.headers[.ifModifiedSince])
         case .video: return serveVideo(resolved, name: file, rangeHeader: request.headers[.range])
         }
     }
 
+    /// `Cache-Control` for a served image (#1772). `private`: a per-user
+    /// scratch file no shared cache may keep. `no-cache`: the browser may keep
+    /// it but must ask again before each use, answered by a cheap `304` while
+    /// the file is unchanged. Under `no-store` WebKit fetched and decoded every
+    /// thumbnail again each time the web UI's Artifacts strip redrew, and
+    /// showed the tile blank meanwhile — the iPad flicker.
+    static let imageCacheControl = "private, no-cache"
+
+    /// A token for a file at this size and modification time, to the
+    /// millisecond: a new write changes one or the other. `list-artifacts`
+    /// ships it as each file's `version`, which the web UI keys its tiles on
+    /// and appends to an image's URL, so a rewrite of the same name and size
+    /// within one second (`mtime` there is whole seconds) still reads as new
+    /// (#1772). The image `ETag` is this token, quoted.
+    static func version(size: Int, mtime: Date) -> String {
+        let millis = Int64((mtime.timeIntervalSince1970 * 1000).rounded())
+        return "\(String(size, radix: 16))-\(String(millis, radix: 16))"
+    }
+
+    /// A validator for a file at this size and modification time. Strong,
+    /// quoted, opaque to the client.
+    static func entityTag(size: Int, mtime: Date) -> String {
+        "\"\(version(size: size, mtime: mtime))\""
+    }
+
+    /// Whether a conditional `GET` may be answered `304 Not Modified`
+    /// (RFC 9110 §13.1). `If-None-Match` wins when present (`*` or any listed
+    /// tag, compared weakly as §13.1.2 asks); only without it does
+    /// `If-Modified-Since` count, at one-second resolution since that's all an
+    /// HTTP date carries.
+    static func notModified(etag: String, mtime: Date, ifNoneMatch: String?, ifModifiedSince: String?) -> Bool {
+        if let ifNoneMatch {
+            let wanted = opaqueTag(etag)
+            return ifNoneMatch.split(separator: ",").contains { raw in
+                let tag = raw.trimmingCharacters(in: .whitespaces)
+                return tag == "*" || opaqueTag(tag) == wanted
+            }
+        }
+        if let ifModifiedSince, let since = httpDate(from: ifModifiedSince) {
+            return mtime.timeIntervalSince1970.rounded(.down) <= since.timeIntervalSince1970
+        }
+        return false
+    }
+
+    /// A tag without its weak `W/` prefix, for the weak comparison.
+    private static func opaqueTag(_ tag: String) -> String {
+        tag.hasPrefix("W/") ? String(tag.dropFirst(2)) : tag
+    }
+
+    /// IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`), the form `Last-Modified`
+    /// is sent in and the only one read back.
+    private static func httpDateFormatter() -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "GMT")
+        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return f
+    }
+
+    static func httpDate(_ date: Date) -> String {
+        httpDateFormatter().string(from: date)
+    }
+
+    static func httpDate(from string: String) -> Date? {
+        httpDateFormatter().date(from: string.trimmingCharacters(in: .whitespaces))
+    }
+
     /// Images: read whole and sent as one body, as before #1592 (they're small,
-    /// and the panel never seeks them).
-    private static func serveImage(_ resolved: URL, name file: String) -> Response {
-        guard let data = try? Data(contentsOf: resolved) else {
+    /// and the panel never seeks them). Cacheable with an `ETag` and
+    /// `Last-Modified`, so a browser that already holds the file gets a
+    /// bodiless `304` (#1772).
+    private static func serveImage(
+        _ resolved: URL, name file: String, ifNoneMatch: String?, ifModifiedSince: String?
+    ) -> Response {
+        // FileManager, not URL.resourceValues: the latter caches per URL
+        // instance and can report a stale size or date.
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: resolved.path),
+              let size = (attrs[.size] as? NSNumber)?.intValue,
+              let mtime = attrs[.modificationDate] as? Date else {
             return Response(status: .notFound)
         }
+        let etag = entityTag(size: size, mtime: mtime)
         var headers: HTTPFields = [
             .contentType: contentType(for: file),
-            .cacheControl: "no-store",
+            .cacheControl: imageCacheControl,
+            .eTag: etag,
+            .lastModified: httpDate(mtime),
             // Never let the browser MIME-sniff a served artifact into a
             // script/HTML context (defense in depth alongside the disposition
             // below).
@@ -194,6 +276,12 @@ enum Artifacts {
         // as a top-level document in the daemon origin (review / CROW-593).
         if !inlineImageExtensions.contains((file as NSString).pathExtension.lowercased()) {
             headers[.contentDisposition] = "attachment"
+        }
+        if notModified(etag: etag, mtime: mtime, ifNoneMatch: ifNoneMatch, ifModifiedSince: ifModifiedSince) {
+            return Response(status: .notModified, headers: headers)
+        }
+        guard let data = try? Data(contentsOf: resolved) else {
+            return Response(status: .notFound)
         }
         return Response(
             status: .ok,

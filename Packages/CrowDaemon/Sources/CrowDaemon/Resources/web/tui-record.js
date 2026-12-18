@@ -269,6 +269,11 @@ function appendTuiPlaybackObs(params) {
   side.appendChild(row);
 }
 
+// What the Recordings strip last drew. A session switch empties the strip
+// (showSelectedSessionStrips) and forgets it, so the next answer repaints.
+let tuiRecordingsSig = null;
+function resetTuiRecordingsStrip() { tuiRecordingsSig = null; }
+
 async function refreshTuiRecordings(sessionId) {
   const root = document.getElementById('detail-recordings');
   if (!root) return;
@@ -280,6 +285,11 @@ async function refreshTuiRecordings(sessionId) {
   // A late answer for a session already left must not paint over the one on
   // screen (#1594) — the same guard refreshArtifacts has.
   if (sessionId !== selectedId) return;
+  // Unchanged since the last paint, and still on screen: leave it (#1772).
+  // The strip is redrawn on every 5s artifacts poll.
+  const sig = JSON.stringify([sessionId, rows]);
+  if (sig === tuiRecordingsSig && (rows.length ? !!root.querySelector('.recordings-strip') : !root.firstChild)) return;
+  tuiRecordingsSig = sig;
   root.innerHTML = '';
   if (!rows.length) { root.classList.remove('has-recordings'); return; }
   root.classList.add('has-recordings');

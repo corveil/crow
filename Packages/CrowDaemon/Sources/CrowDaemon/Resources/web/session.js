@@ -34,6 +34,7 @@ function showSelectedSessionStrips(previousId) {
   if (previousId === selectedId) return;
   const rec = document.getElementById('detail-recordings');
   if (rec) { rec.innerHTML = ''; rec.classList.remove('has-recordings'); }
+  if (typeof resetTuiRecordingsStrip === 'function') resetTuiRecordingsStrip();
   const box = document.getElementById('lightbox');
   if (box && !box.hidden) closeLightbox();
 }
@@ -55,44 +56,105 @@ function artifactEntries(res) {
   return entries.concat(images.map((img) => Object.assign({ kind: 'image' }, img)));
 }
 
+// The strip is redrawn on every 5s poll, a session switch and each refresh
+// that lands, so it must cost nothing when nothing changed (#1772). It used to
+// empty itself and make new tiles every time: an <img> made again for the same
+// URL is fetched and decoded again, and WebKit (every browser on an iPad) shows
+// the tile blank until that finishes, so the strip flickered on the 5s beat.
+// Now an unchanged poll touches no DOM at all, and a changed one keeps every
+// tile whose entry is unchanged — the same node, so its image is never asked
+// for again — and builds only the new ones. An entry's `version` (size and
+// millisecond mtime) is part of it, so a quick rewrite of the same file is a
+// changed entry even when `mtime`, in whole seconds, reads the same.
+let artifactsStripSig = null;
+let artifactsStripTiles = new Map(); // tile key → node, for the session on screen
+
+function artifactTileKey(entry) {
+  return selectedId + '\n' + JSON.stringify(entry);
+}
+
+function buildArtifactTile(entry) {
+  if (entry.kind === 'page') return pageTile(entry);
+  if (entry.kind === 'link') return linkTile(entry, selectedId);
+  if (entry.kind === 'video') return videoTile(entry);
+  return imageThumb(entry);
+}
+
 function renderArtifactsStrip() {
   const root = document.getElementById('detail-artifacts');
   if (!root) return;
-  root.innerHTML = '';
   const entries = artifactsBySession[selectedId] || [];
-  if (!entries.length) { root.classList.remove('has-artifacts'); return; }
+  const sig = JSON.stringify([selectedId, artifactsCollapsed, entries]);
+  let strip = root.querySelector(':scope > .artifacts-strip');
+  // Unchanged, and what was drawn is still there (a board switch or an
+  // expired login empties the strip behind our back).
+  if (sig === artifactsStripSig && (entries.length ? !!strip : !root.firstChild)) return;
+  artifactsStripSig = sig;
+  if (!entries.length) {
+    root.innerHTML = '';
+    root.classList.remove('has-artifacts');
+    artifactsStripTiles = new Map();
+    return;
+  }
   root.classList.add('has-artifacts');
   root.classList.toggle('collapsed', artifactsCollapsed);
 
   // Clickable header — chevron + label + count — toggles the strip.
-  const header = el('div', 'artifacts-header');
-  header.appendChild(el('span', 'artifacts-chevron', '▸')); // ▸ (CSS rotates when open)
-  header.appendChild(el('span', 'artifacts-label', 'Artifacts'));
-  header.appendChild(el('span', 'artifacts-count', String(entries.length)));
-  header.onclick = () => {
-    artifactsCollapsed = !artifactsCollapsed;
-    localStorage.setItem('crow.artifacts.collapsed', artifactsCollapsed ? '1' : '0');
-    root.classList.toggle('collapsed', artifactsCollapsed);
-  };
-  root.appendChild(header);
-
-  const strip = el('div', 'artifacts-strip');
-  for (const entry of entries) {
-    if (entry.kind === 'page') strip.appendChild(pageTile(entry));
-    else if (entry.kind === 'link') strip.appendChild(linkTile(entry, selectedId));
-    else if (entry.kind === 'video') strip.appendChild(videoTile(entry));
-    else strip.appendChild(imageThumb(entry));
+  let header = root.querySelector(':scope > .artifacts-header');
+  if (!header || !strip) {
+    root.innerHTML = '';
+    header = el('div', 'artifacts-header');
+    header.appendChild(el('span', 'artifacts-chevron', '▸')); // ▸ (CSS rotates when open)
+    header.appendChild(el('span', 'artifacts-label', 'Artifacts'));
+    header.appendChild(el('span', 'artifacts-count', ''));
+    header.onclick = () => {
+      artifactsCollapsed = !artifactsCollapsed;
+      localStorage.setItem('crow.artifacts.collapsed', artifactsCollapsed ? '1' : '0');
+      root.classList.toggle('collapsed', artifactsCollapsed);
+    };
+    root.appendChild(header);
+    strip = el('div', 'artifacts-strip');
+    root.appendChild(strip);
   }
-  root.appendChild(strip);
+  const countEl = header.querySelector('.artifacts-count');
+  if (countEl && countEl.textContent !== String(entries.length)) countEl.textContent = String(entries.length);
+
+  // Reuse the tile of every unchanged entry, in the new order. A node is moved
+  // only when it's out of place, and one already placed this pass (a duplicate
+  // entry) gets a fresh tile rather than being moved twice.
+  const next = new Map();
+  const placed = new Set();
+  entries.forEach((entry, i) => {
+    const key = artifactTileKey(entry);
+    let node = artifactsStripTiles.get(key);
+    if (!node || placed.has(node)) node = buildArtifactTile(entry);
+    placed.add(node);
+    if (!next.has(key)) next.set(key, node);
+    if (strip.children[i] !== node) strip.insertBefore(node, strip.children[i] || null);
+  });
+  while (strip.children.length > entries.length) strip.lastChild.remove();
+  artifactsStripTiles = next;
+}
+
+// An image's URL with its `version` (size + millisecond mtime) as `?v=`, when
+// crowd sends one (#1772). A rewrite of the same file then has a new URL, so
+// neither the reused-tile check nor the browser's in-memory image cache (which
+// may skip revalidation for a URL already shown in the page) can keep the old
+// picture. The serve route reads only the path.
+function artifactImageSrc(img) {
+  const url = img.url || '';
+  if (!img.version) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'v=' + encodeURIComponent(img.version);
 }
 
 function imageThumb(img) {
   const thumb = el('img', 'artifact-thumb');
-  thumb.src = img.url;
+  const src = artifactImageSrc(img);
+  thumb.src = src;
   thumb.alt = img.name;
   thumb.title = img.name;
   thumb.loading = 'lazy';
-  thumb.onclick = () => openLightbox(img.url, img.name);
+  thumb.onclick = () => openLightbox(src, img.name);
   return thumb;
 }
 

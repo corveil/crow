@@ -238,6 +238,116 @@ struct ArtifactsRouteTests {
         }
     }
 
+    // MARK: - Image caching (#1772)
+
+    /// An image is cacheable: `private, no-cache` with an `ETag` and a
+    /// `Last-Modified`, never `no-store`, so the web UI's strip redraw doesn't
+    /// make the browser fetch and decode it again. The content type, `nosniff`
+    /// and the SVG `attachment` rule are unchanged.
+    @Test func imagesAreCacheableWithValidators() async throws {
+        try await withSessionDir { session, dir in
+            try Data("png".utf8).write(to: dir.appendingPathComponent("shot.png"))
+            try Data("<svg/>".utf8).write(to: dir.appendingPathComponent("d.svg"))
+            try await makeApp().test(.router) { client in
+                try await client.execute(uri: "/artifacts/\(session)/shot.png", method: .get) { response in
+                    #expect(response.status == .ok)
+                    #expect(response.headers[.cacheControl] == "private, no-cache")
+                    #expect(!(response.headers[.cacheControl] ?? "").contains("no-store"))
+                    let etag = try #require(response.headers[.eTag])
+                    #expect(etag.hasPrefix("\"") && etag.hasSuffix("\""))
+                    let lastModified = try #require(response.headers[.lastModified])
+                    #expect(Artifacts.httpDate(from: lastModified) != nil)
+                    #expect(response.headers[.contentType] == "image/png")
+                    #expect(response.headers[HTTPField.Name("x-content-type-options")!] == "nosniff")
+                    #expect(response.headers[.contentDisposition] == nil)
+                }
+                try await client.execute(uri: "/artifacts/\(session)/d.svg", method: .get) { response in
+                    #expect(response.status == .ok)
+                    #expect(response.headers[.cacheControl] == "private, no-cache")
+                    #expect(response.headers[.contentType] == "image/svg+xml")
+                    #expect(response.headers[.contentDisposition] == "attachment")
+                    #expect(response.headers[HTTPField.Name("x-content-type-options")!] == "nosniff")
+                }
+            }
+        }
+    }
+
+    /// A conditional request for an unchanged image is answered `304` with no
+    /// body and the same validators; a changed file or a stale tag gets `200`.
+    @Test func conditionalImageRequestsGet304() async throws {
+        try await withSessionDir { session, dir in
+            let file = dir.appendingPathComponent("shot.png")
+            try Data("png".utf8).write(to: file)
+            try await makeApp().test(.router) { client in
+                let uri = "/artifacts/\(session)/shot.png"
+                var etag = ""
+                var lastModified = ""
+                try await client.execute(uri: uri, method: .get) { response in
+                    etag = response.headers[.eTag] ?? ""
+                    lastModified = response.headers[.lastModified] ?? ""
+                }
+                #expect(!etag.isEmpty && !lastModified.isEmpty)
+
+                try await client.execute(uri: uri, method: .get, headers: [.ifNoneMatch: etag]) { response in
+                    #expect(response.status == .notModified)
+                    #expect(response.body.readableBytes == 0)
+                    #expect(response.headers[.eTag] == etag)
+                    #expect(response.headers[.cacheControl] == "private, no-cache")
+                    #expect(response.headers[HTTPField.Name("x-content-type-options")!] == "nosniff")
+                }
+                // A weak form of the tag, one of a list, and `*` all match.
+                for value in ["W/\(etag)", "\"nope\", \(etag)", "*"] {
+                    try await client.execute(uri: uri, method: .get, headers: [.ifNoneMatch: value]) { response in
+                        #expect(response.status == .notModified, "If-None-Match: \(value)")
+                    }
+                }
+                try await client.execute(uri: uri, method: .get, headers: [.ifNoneMatch: "\"nope\""]) { response in
+                    #expect(response.status == .ok)
+                    #expect(String(buffer: response.body) == "png")
+                }
+                try await client.execute(uri: uri, method: .get, headers: [.ifModifiedSince: lastModified]) { response in
+                    #expect(response.status == .notModified)
+                }
+                try await client.execute(
+                    uri: uri, method: .get,
+                    headers: [.ifModifiedSince: Artifacts.httpDate(Date(timeIntervalSince1970: 0))]
+                ) { response in
+                    #expect(response.status == .ok)
+                }
+
+                // The web UI versions image URLs (`?v=<version>`); the route
+                // reads only the path.
+                try await client.execute(uri: uri + "?v=3-abc", method: .get) { response in
+                    #expect(response.status == .ok)
+                    #expect(response.headers[.eTag] == etag)
+                    #expect(String(buffer: response.body) == "png")
+                }
+
+                // The file is rewritten: the old tag no longer matches.
+                try Data("png, redrawn".utf8).write(to: file)
+                try await client.execute(uri: uri, method: .get, headers: [.ifNoneMatch: etag]) { response in
+                    #expect(response.status == .ok)
+                    #expect(response.headers[.eTag] != etag)
+                    #expect(String(buffer: response.body) == "png, redrawn")
+                }
+            }
+        }
+    }
+
+    /// `If-None-Match` wins over `If-Modified-Since` (RFC 9110 §13.1.3): a
+    /// stale tag gets the body even when the date would have matched.
+    @Test func ifNoneMatchWinsOverIfModifiedSince() {
+        let mtime = Date(timeIntervalSince1970: 1_700_000_000.25)
+        let etag = Artifacts.entityTag(size: 3, mtime: mtime)
+        let date = Artifacts.httpDate(mtime)
+        #expect(Artifacts.notModified(etag: etag, mtime: mtime, ifNoneMatch: nil, ifModifiedSince: date))
+        #expect(!Artifacts.notModified(etag: etag, mtime: mtime, ifNoneMatch: "\"other\"", ifModifiedSince: date))
+        #expect(!Artifacts.notModified(etag: etag, mtime: mtime, ifNoneMatch: nil, ifModifiedSince: "not a date"))
+        #expect(!Artifacts.notModified(etag: etag, mtime: mtime, ifNoneMatch: nil, ifModifiedSince: nil))
+        #expect(Artifacts.entityTag(size: 4, mtime: mtime) != etag)
+        #expect(Artifacts.entityTag(size: 3, mtime: mtime.addingTimeInterval(0.5)) != etag)
+    }
+
     // MARK: - Streaming (#1592)
 
     /// A 50 MB (sparse) video is written to the response in bounded chunks: no

@@ -2,11 +2,87 @@
 // Crow web UI — Session detail header: status chips, org-goal, PR/quick-actions.
 // Extracted from session.js (CROW-1257).
 
-function renderHeader(s) {
-  const root = document.getElementById('detail-header');
-  root.innerHTML = '';
-  if (!s) return;
+// What the header last drew (#1772): `sig` is the session's identity and the
+// handler inputs the markup doesn't show, plus the markup itself minus the
+// parts that change on their own (the analytics strip and the chat meter);
+// `strip` and `stripHTML` are that strip; `first` is a drawn node, to tell
+// whether something emptied the header since.
+let headerDrawn = null;
 
+// Rebuild the header from scratch. For the paths that changed something the
+// header shows (a click, a toggle, a selection) and want it redrawn now.
+function renderHeader(s) {
+  paintHeader(s, false);
+}
+
+// The polls' entry (#1772): `refreshLive` every 4s, the reviews board. A tick
+// that changed nothing the header draws leaves its DOM alone, so buttons,
+// spinners and the chat meter aren't thrown away and made again on the beat
+// (WebKit, every browser on an iPad, shows that as a flicker). Two parts move
+// on their own while the agent works, and a tick where only they moved swaps
+// just that part: the analytics strip, and the Chat view's context meter.
+function renderHeaderIfChanged(s) {
+  paintHeader(s, true);
+}
+
+// The header's markup for the comparison, with the analytics strip left out
+// and the chat meter reduced to its empty slot: those two are compared and
+// swapped on their own. `fresh` is put back as it was.
+function headerMarkup(fresh, strip, meter) {
+  const stripAfter = strip ? strip.nextSibling : null;
+  if (strip) strip.remove();
+  let slot = null;
+  if (meter) {
+    slot = meter.cloneNode(false);
+    slot.removeAttribute('hidden');
+    meter.replaceWith(slot);
+  }
+  const markup = fresh.innerHTML;
+  if (slot) slot.replaceWith(meter);
+  if (strip) fresh.insertBefore(strip, stripAfter);
+  return markup;
+}
+
+function paintHeader(s, ifChanged) {
+  const root = document.getElementById('detail-header');
+  if (!root) return;
+  if (!s) { root.innerHTML = ''; headerDrawn = null; return; }
+  // Build off-screen, then compare. Building is cheap; it's replacing what's
+  // on screen that shows.
+  const fresh = document.createElement('div');
+  buildHeader(fresh, s);
+  const strip = fresh.querySelector(':scope > .analytics-strip');
+  const stripHTML = strip ? strip.outerHTML : '';
+  const meter = fresh.querySelector('.chat-header-meter');
+  const markup = headerMarkup(fresh, strip, meter);
+  const pr = liveFor(s.id).pr;
+  const sig = JSON.stringify([s.id, s.agent_kind, s.linked_scratch || null, (pr && pr.head_sha) || null])
+    + '\n' + markup;
+  const prev = headerDrawn;
+  if (ifChanged && prev && prev.sig === sig && prev.first && root.contains(prev.first)) {
+    const stripSame = stripHTML === prev.stripHTML;
+    const stripSwappable = !!strip && !!prev.strip && root.contains(prev.strip);
+    if (stripSame || stripSwappable) {
+      // The chat meter is compared with what's on screen, not with what was
+      // last drawn: `renderChatMeta` refills it in place when a transcript
+      // page lands, so it's usually current already.
+      const shown = meter && root.querySelector('.chat-header-meter');
+      if (shown && shown.outerHTML !== meter.outerHTML) shown.replaceWith(meter);
+      if (!stripSame) {
+        prev.strip.replaceWith(strip);
+        prev.strip = strip;
+        prev.stripHTML = stripHTML;
+      }
+      return;
+    }
+    // The strip appeared or went away: redraw the lot below.
+  }
+  root.innerHTML = '';
+  while (fresh.firstChild) root.appendChild(fresh.firstChild);
+  headerDrawn = { sig, strip, stripHTML, first: root.firstChild };
+}
+
+function buildHeader(root, s) {
   const top = el('div', 'detail-top');
   if (sessionCameFromGrid) {
     const back = el('button', 'back-to-grid', '‹ Grid');
