@@ -10,6 +10,7 @@ Helpers live beside this file in `profiles/corveil-corveil/` (below, `P` = `.cla
 | `testobjs.py` | Test key, key-scoped guardrails, and a `TEST` custom role with the standing test member moved onto it. Ids are written to a state file at once, there's the 75 s wait, cleanup runs in `finally` (members back first, then roles archived), and `left()` lists again. |
 | `mcp_client.py` | A minimal MCP JSON-RPC client for `/mcp` and per-connector endpoints, with header variants. |
 | `workers.py` | Claims a worker run before the fleet does, then drives it with the run token. |
+| `logs_insights.sh` | The read-only ops runner: one CloudWatch Logs Insights query over a window, waited for, printing only `{"status":"ok","count":N}`, or exit 3 when the SSO sign-in has expired. Never prints a log line or a credential. See **Ops**. |
 | `local_stack.sh` | A throwaway local Corveil built from the tag and run in containers whose only published port is the API on `127.0.0.1`, for `test-org` and `staging` cases: `up`, `identity owner/member/org/empty`, `use`, `curl`, `flag`, `sql`, `workers stop/start`, `status`, `down`. Secrets are generated, kept in a 600 file and never printed; it refuses a remote Docker. See **Local stack**. |
 
 ## Domains
@@ -102,7 +103,24 @@ Only after the operator's tier-4 OK. Use `testobjs.py`: every id goes to `D/stat
 - **Admin:** the operator's own account. Check it with `/auth/me`, never by a window title. In Dec 2026 its Chrome window was "Personal Mac Corveil Profile", for `needs: chrome` cases.
 - **Member:** the standing test member (above), signed in with `R sign-in --identity member` (in Chrome, in its own window).
 - **Staff:** `/ui/staff` needs a separate Google sign-in. Route Staff Control Room cases `needs: chrome`, and put the sign-in in the Phase 0 sign-in block.
-- **Ops:** `aws sts get-caller-identity` for the corveil-prod read-only profile. If the SSO token has expired, start the device sign-in outside the sandbox during Phase 0. The repo's read-only `run-query.sh` (db-ops) is a tier-3 read once the ops line of `D/approvals.md` covers it.
+- **Ops:** see **Ops**.
+
+## Ops
+
+Read-only, and only once the ops line of `D/approvals.md` is in. Every call needs `dangerouslyDisableSandbox: true` (the sandbox hides `~/.aws`).
+
+- **The account:** AWS profile `corveil-prod`, region `us-east-1`. Probe it with `aws sts get-caller-identity --profile corveil-prod`. If the SSO token has expired, the operator runs `aws sso login --profile corveil-prod` from their own terminal (or you start the device sign-in outside the sandbox in Phase 0 and hand them the code). It expires within a day, so the re-check job will meet an expired sign-in: that is `waiting_on: access`, not a fail.
+- **Log groups** (CloudWatch Logs):
+  - `/ecs/corveil-prod-corveil-api`: the API, the gateway and MCP;
+  - `/ecs/corveil-prod-corveil-workers`: workers, sensors, purges and other scheduled jobs;
+  - `/aws/rds/instance/corveil-prod-spotlight-db/postgresql`: Postgres (slow queries, errors).
+- **The runner:** `P/logs_insights.sh`, `ops.runner` in the seed below. A check's `query` is a Logs Insights query without `stats` (`filter @message like /entity list failed/`): the runner appends `| stats count(*) as n` and prints the count. A query with its own stats must name its count `n` (`stats count(*) as n by bin(1d)`); the counts are summed. It waits up to 300 s, then stops the query. It never prints rows, so a count is all that reaches the transcript; read a sample of matching lines yourself only when a check fails, and quote none that hold a key or a token.
+- **Writing queries:** match the log text at the tag (`git -C {clone} grep -n '<message>' {tag}`), not the PR's wording. The v0.5.27 queries, with their baselines:
+  - F16 commit warnings: 240 to 787 a day before the deploy, 0 after (`drops`);
+  - partnerships `entity list failed`: 568 before, 0 after (`drops`);
+  - merge-ontology `bands AS`: 274 before, 4 or fewer after (`drops` with a `limit`, which counts matches per day);
+  - the daily prompt purge (`prompts_cleared`): readable only the day after the deploy (`present`, `when: deploy+1d`).
+- **The database:** the repo's read-only `run-query.sh` (db-ops) is an ops read too, run by hand within the same approval line; it has no count runner here, so route a database expectation as `how: ops` only when a log line shows it.
 
 ## Results mirror
 
@@ -190,6 +208,11 @@ Merge into `D/release.json` in Phase 0, then adjust `section_order` to the relea
     "identity_url": "https://corveil.io/auth/me",
     "fields": {"email": "user.email", "role": "user.active_org_role", "org_id": "user.active_organization_id",
                "user_id": "user.id", "expires_at": "session.expires_at"}
+  },
+  "ops": {
+    "runner": ["bash", ".claude/skills/crow-release-test/profiles/corveil-corveil/logs_insights.sh", "--profile", "corveil-prod", "--region", "us-east-1"],
+    "signin": "the operator runs `aws sso login --profile corveil-prod` in their own terminal",
+    "log_groups": ["/ecs/corveil-prod-corveil-api", "/ecs/corveil-prod-corveil-workers", "/aws/rds/instance/corveil-prod-spotlight-db/postgresql"]
   },
   "section_order": [
     "Release, migrations & CI",

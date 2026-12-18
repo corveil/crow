@@ -54,6 +54,7 @@ This skill activates when:
 - The user asks to test, QA, verify or smoke-test a release that has shipped, or to build a test plan for one
 - The user asks to resume or finish a pass (`/crow-release-test {slug}`, "pick the v0.5.26 tests back up")
 - The user asks for a carry-over pass over an earlier pass's leftovers (`/crow-release-test {prev slug} gaps`)
+- The pass's daily job runs its ops re-checks (`/crow-release-test {slug} ops`, **Ops re-checks**)
 
 | Argument | Default | What |
 |---|---|---|
@@ -64,19 +65,20 @@ This skill activates when:
 | `--clone PATH` | `{devRoot}/{workspace}/{repo name}` if it exists | The local clone. |
 | `{slug}` alone | | Resume: read `D`, dump the db, tally, and continue from the first unfinished phase. |
 | `{prev slug} gaps` | | Carry-over: re-run what that pass left open, blocked or failed, on the newest release (**Carry-over passes**). |
+| `{slug} ops` | | Ops re-checks: run the checks whose `when` is due, merge them, and delete the job after the last one (**Ops re-checks**). |
 
 ## Files
 
 | Path | What |
 |---|---|
-| `S/release-test.sh` | The deterministic helper: `scope`, `fixes`, `check-cases`, `build`, `merge`, `tally`, `mirror`, `gaps`. |
+| `S/release-test.sh` | The deterministic helper: `scope`, `fixes`, `check-cases`, `build`, `merge`, `tally`, `mirror`, `gaps`, and for ops checks `ops-baseline`, `due`, `ops-run`, `ops-job`, `ops-finish`. |
 | `S/page.html` | The page template. Never edit it or a built page by hand: change the cases and build again. |
 | `S/case-brief.md`, `S/chrome-brief.md`, `S/ticket-brief.md` | Briefs for the case writers, the Chrome Manager and the ticket drafters. |
 | `S/release.example.json` | The run config's shape. |
 | `S/references/gotchas.md` | Lessons that cost hours last time. Read it before Phase 4. |
 | `S/scripts/` | Generic helpers: `public_checks.py` (no-auth curl checks), `pw_harness.cjs` (Playwright, every non-GET intercepted; signed-in contexts from `D/state/auth/`; the sign-in and loopback probe behind `R sign-in` and `R loopback-probe`), `bin/mktemp` (sandbox shim). |
-| `S/profiles/{owner}-{repo}.md` | Bundled product profiles, with helper scripts in `S/profiles/{owner}-{repo}/`, including the local stack script when the profile has one (Corveil: `local_stack.sh`). |
-| `D/release.json` | The run config: tag, range, URLs, sections, smoke test, survey answers, `identities`, `plan_url`, `mirror` (the results mirror's id and URL). |
+| `S/profiles/{owner}-{repo}.md` | Bundled product profiles, with helper scripts in `S/profiles/{owner}-{repo}/`, including the local stack script and the ops runner when the profile has them (Corveil: `local_stack.sh`, `logs_insights.sh`). |
+| `D/release.json` | The run config: tag, range, URLs, sections, smoke test, survey answers, `identities`, `plan_url`, `mirror` (the results mirror's id and URL), `deploy_at` (when prod started serving the tag), `ops` (the profile's ops runner and sign-in step, and the re-check job once registered). |
 | `D/approvals.md` | The Phase 0 approval list, word for word as the operator answered it. Pasted at the top of every subagent prompt and into the Chrome brief. |
 | `D/scope.json`, `D/prs/`, `D/issues/` | `R scope` output: the PR list (`prs/list.txt`), each PR and closing issue as JSON and Markdown. |
 | `D/regressions.json` | `R scope` output: earlier passes' findings this release fixes (`regressions`, each with its Verify after release checks), those still open (`known_open`), and those closed by a PR outside this release (`closed_not_in_release`). |
@@ -86,6 +88,7 @@ This skill activates when:
 | `D/dbdump/results/` | The last `ArtifactData list` of `results`. |
 | `D/auto/{source}.json` | Agent result sources: what each tier, subagent or background run found, in the shape in **The storage contract**. `R merge` folds them into the db. |
 | `D/merge.json`, `D/mirror.html` | The last `R merge` output (its write batches), and the last `R mirror` render for the profile's results mirror. |
+| `D/ops/baseline.json`, `D/ops/runs.json` | Each ops check's pre-deploy count (`R ops-baseline`) and its run after the deploy (`R ops-run`). |
 | `D/state/` | Ids of every test object you created, for cleanup. |
 | `D/state/auth/{identity}.json` | `R sign-in`'s saved sign-ins (Playwright `storageState`), mode 600. Live sessions: never printed, pasted or copied; deleted in Phase 6. |
 | `D/loopback/` | `R loopback-probe`: the probe URL (`probe.json`) and each browser's result (`{who}.json`). |
@@ -202,13 +205,13 @@ Missing environments were found on day 2 last time. Find them in the first ten m
 
 1. **Which release:** `gh release list -R {owner/repo} --limit 5`; the tag defaults to the newest, the previous tag to the one before. Name the slug and `D`. If `D` exists, this is a **resume** (**Resuming**).
 2. **The profile:** find it (**Product profiles**), copy it to `D/profile.md`, and start `D/release.json` from `S/release.example.json` plus the profile's release config seed.
-3. **Prod runs the tag:** the profile's "Release facts" check (a version endpoint, a status page). Compare with `git -C {clone} rev-parse {tag}^{commit}`.
+3. **Prod runs the tag:** the profile's "Release facts" check (a version endpoint, a status page). Compare with `git -C {clone} rev-parse {tag}^{commit}`. Record when prod started serving it as `deploy_at` in `release.json`, in UTC (`2026-12-16T14:00:00Z`), from the release run or the deploy log the profile names; the release's publish time only if nothing says better. Ops baselines end there, and every `when` counts from it.
 4. **Probe the tools** the profile and the cases will need, and record what's missing in `release.json` under `env`:
    - the release's own CLI binary, downloaded and checksum-verified, if the product ships one;
    - the profile's local stack prerequisites (Docker, a compiler, a recent Node), if it has one. A staging host is probed only if the profile still lists one; a profile without one routes `staging` to the local stack;
    - Node (Playwright needs a recent one; check `ls ~/.nvm/versions/node`) and Playwright where the profile says it lives. Signed-in UI checks (tier 6) run on it, so a missing Playwright is found now, not at tier 6;
    - whether this session has `mcp__claude-in-chrome__*` tools, and `crow gateway get --workspace {ws}` for the workspace a Chrome Manager would use (a gateway workspace gets no Chrome tools). Only `needs: chrome` cases and fallbacks need one.
-   - ops access, by probing rather than asking: the profile's ops checks (for example `aws sts get-caller-identity --profile {p}`). Start any expired device sign-in now, so it is approved during kickoff, not at the end.
+   - ops access, by probing rather than asking: the profile's ops checks (for example `aws sts get-caller-identity --profile {p}`). Start any expired device sign-in now, so it is approved during kickoff, not at the end. Copy the profile's ops runner and sign-in step into `release.json` as `ops.runner` and `ops.signin` (its release config seed has them).
 5. **Chrome and identity preflight**: logged-in UI runs on **saved sign-ins**: a headed Chromium on this machine, one per identity, that the operator signs in to. Skip this only if the release has no logged-in UI and no permission changes at all.
    - Copy the profile's `sign_in` block (sign-in URL, identity URL, the fields that hold email, role and org) into `release.json`.
    - **Get both emails before the first sign-in.** `R sign-in` refuses without an expected email. Take them from `identities` in `release.json` (a resumed or carry-over pass), or from the profile when it names the accounts. Otherwise ask now, in **one** AskUserQuestion with two questions: "Which account is the admin?" and "Which account is the standing test member?" Offer the accounts you know as options (the profile's named member, the email on the operator's CLI profile); the operator types another under "Other". Record each answer in `identities.{admin,member}.email` before you run `R sign-in`.
@@ -231,7 +234,7 @@ Missing environments were found on day 2 last time. Find them in the first ten m
    - **external** (tier 5): test emails to the operator, and posts only to a test channel the profile allows. A profile that says never post (Corveil does) gets no posts option at all;
    - **signed-in UI** (tier 6): headless Playwright in this session with the admin and member sign-ins the operator saves (`R sign-in`), read-only: every non-GET request is intercepted, except in cases with a `prod-write` check that the prod-write line covers. The saved sign-ins are deleted in Phase 6;
    - **Chrome Manager** (tier 6, the fallback): only if cases are routed `needs: chrome`, or Playwright fails a case twice. Start one in workspace {ws}, admin cases in the admin window and `member` cases in the member window, read-only except `TEST` objects;
-   - **ops reads**: the cloud or log account the probes found, read-only;
+   - **ops reads**: the cloud or log account the probes found, read-only: the pre-deploy baselines now, and a daily job that re-runs the due checks in a fresh Manager until the last `when` (name the dates) and then deletes itself;
    - **local stack** (tier 7): build the tag and run it on this machine, with its own database, for the `test-org` and `staging` cases (name the count). It uses local resources only and touches nothing on prod;
    - **third-party staging credentials**: the operator puts them where the profile says, for the cases that need them (name them, such as sign-up). Route those cases from the start, not when the gap shows up mid-pass;
    - **results mirror**, when the profile declares one: the product surface it names (its kind, name and org), updated after each tier and kept after the pass;
@@ -275,7 +278,7 @@ R scope --repo {owner/repo} --path {clone} --dir D [--tag vX] [--prev vY] [--cus
    | `agent+staff` | `browser-auth` | `auth-read` |
    | `human` | `human` | `none` |
 
-   Older findings that named this skill's own `needs` (`auth-read`, `ops`, `none`) keep them, and anything else goes to the operator (`unknown_needs`). Optional checks are left out and named in the case's notes; a finding with no list gets one `human` check (`to_write_by_hand`). Then refine each case like any other: route a "tests pass at the tag" check as `ci`, an `ops` read as tier 3 once the ops line of `D/approvals.md` covers it. Never change a `fix:` id. `fix:` cases carry `prs: []` and a `fix` object, and **never count toward the release's PR coverage**: the PR that closed the finding still needs its own case. `R fixes` won't overwrite an edited `fixes.json` without `--refresh`.
+   Older findings that named this skill's own `needs` (`auth-read`, `ops`, `none`) keep them, and anything else goes to the operator (`unknown_needs`). Optional checks are left out and named in the case's notes; a finding with no list gets one `human` check (`to_write_by_hand`). Then refine each case like any other: route a "tests pass at the tag" check as `ci`, and turn an `ops` read (`how: env`) into a `how: ops` check with a `query`, `trend` and `when` (the finding's `baseline` and `when` say which), so the ops tier and the re-check job can run it. Never change a `fix:` id. `fix:` cases carry `prs: []` and a `fix` object, and **never count toward the release's PR coverage**: the PR that closed the finding still needs its own case. `R fixes` won't overwrite an edited `fixes.json` without `--refresh`.
 5. When they return:
 
    ```bash
@@ -284,6 +287,13 @@ R scope --repo {owner/repo} --path {clone} --dir D [--tag vX] [--prev vY] [--cus
 
    Fix every error. Treat each warning (`no checks`, `expected[i] has no check`) as a routing hole and fill it, because routing is what lets Phase 4 run without triaging again. Fix domain mistakes against the profile, and spot-check numbers (migration counts, limits, versions) against the tag.
 6. With the `needs` counts in hand, ask for the **one approval list** (Phase 0 step 7) and write `D/approvals.md` before Phase 4.
+7. **Ops baselines, while the cases are fresh.** Once the ops line of `D/approvals.md` is in, count every ops query over the days before the deploy (needs `dangerouslyDisableSandbox: true`, where the cloud profile is readable):
+
+   ```bash
+   R ops-baseline --dir D
+   ```
+
+   It writes `D/ops/baseline.json` and prints each count. `zero_drops` (a `drops` check whose query matched nothing before the deploy) is a routing error that `check-cases` reports too: a "0 after" result could not tell "fixed" from "the query never matched". Fix the query against the tag's log text and run it again; it re-runs only the queries that changed. `access` means the sign-in expired: give the operator its `next` step, then run it again. Never skip this step because the deploy already happened: the baseline window is in the past, and logs keep it.
 
 The routing vocabulary, one `checks` entry per expected result:
 
@@ -298,6 +308,9 @@ The routing vocabulary, one `checks` entry per expected result:
 | `browser-auth` | A logged-in browser: headless Playwright with a saved sign-in, in this session; the Chrome Manager only for `needs: chrome`. |
 | `human` | The operator's own eyes, inbox, phone, or sign-in. |
 | `env` | Only in an environment we may not have. |
+| `ops` | A read-only query in the profile's ops tool (logs, metrics, the database), with `query`, `log_groups`, `trend`, `baseline` and `when` (`S/case-brief.md`). Always `needs: ops`. |
+
+Any check can carry `when`: `deploy`, or `deploy+Nd` (`deploy+1d`, `deploy+3d`, `deploy+7d`). A time-bound check (a daily purge, a weekly page) is routed with its `when`, never `blocked`: until that date the page shows the case waiting on `time`, with the date, and `R due` lists what is due.
 
 `needs` is `none`, `auth-read` (read-only, or refused with nothing written), `prod-write`, `cost`, `org-wide`, `external` (email, posts), `member`, `chrome` (a real Chrome profile, an extension, or a third-party sign-in the operator completes in their own browser), `test-org`, `staging`, `ops` or `next-release`. `check-cases` prints the counts per `how` and per `needs`: that is your Phase 4 plan.
 
@@ -353,12 +366,13 @@ Long jobs (slow polls, backfills, builds, local migrations) go to background age
 | 1 | `public`, `ci`: public pages, redirects, version and status endpoints, CI runs and logs, repo variables, CI scripts on a `git archive` of the tag. `S/scripts/public_checks.py`. | none |
 | 2 | `browser-public`: Playwright on public pages, phone width, console errors, analytics events. `S/scripts/pw_harness.cjs`. | none |
 | 3 | `api`, `cli` with `none` or `auth-read`: reads, and requests that are only refused (an expected 4xx, nothing written), with the operator's key per the profile. | none, but say you're using their key |
+| ops | `ops`: `R ops-run` for the checks due now, then the re-check job for the later ones (**Ops checks**). | the ops line of `D/approvals.md` |
 | 4 | `prod-write`: the profile's test-object recipes, including the `TEST` custom role with the standing test member on it, for `member` cases. | the prod-write line of `D/approvals.md` |
 | 5 | `cost`, `org-wide`, `external`, including in-app assistant turns within the chat-turn budget. | the matching lines of `D/approvals.md` |
 | 6 | `browser-auth` and `member`: headless Playwright with the saved admin and member sign-ins, in this session. The Chrome Manager only for `needs: chrome` and for cases Playwright failed twice; **start it early**, in parallel with tiers 3–5. | the signed-in UI and Chrome lines of `D/approvals.md` |
 | 7 | `local`, and `test-org` or `staging` when the profile has a local stack: the tag built and run on this machine, with extra identities (a member, a second org, an empty org). **Start the build early**, in the background. | the local-stack line of `D/approvals.md` |
 | 8 | `human`: inboxes, link previews, a real sign-in that would replace the operator's own credentials. | the survey (**Phase 8**) |
-| 9 | `env`, `ops`, `next-release` that you don't have, and `test-org` or `staging` with no local stack: mark `blocked` with the reason. | none |
+| 9 | `env`, `ops` with no ops access, `next-release`, and `test-org` or `staging` with no local stack: mark `blocked` with the reason. A check that only waits for its `when` is not blocked: it waits on `time`. | none |
 
 **Tier 6, signed-in UI.** `browser-auth` and `member` cases run here, headless, on the sign-ins the operator saved in Phase 0 (`R sign-in`). Run it with `dangerouslyDisableSandbox: true`, from a script under `D/pw/`:
 
@@ -399,6 +413,24 @@ if (!s.ok) { /* s.waiting: record every case of this identity open with it */ }
 3. Read and write freely there: it is a throwaway. Routes, recipes and gotchas are the profile's, as on prod. Logged-in screens on the local stack are read headless (`S/scripts/pw_harness.cjs`, with the identity's session cookie added to the context; the profile says where it is) or by the operator; don't hand them to the Chrome Manager, whose browser may not reach this machine.
 4. Record each result with the `Local {tag} (…; not prod):` prefix. A case whose other checks ran on prod stays open until both halves are covered.
 5. Run `down` when the local cases are recorded, and say so in the report.
+
+**Ops checks.** Each ops check runs once, on or after its `when`, over the window from the deploy to the run, and is judged against its baseline by its `trend`. The baselines were taken in Phase 2 step 7. Both commands need `dangerouslyDisableSandbox: true`:
+
+1. Run the checks due now:
+
+   ```bash
+   R ops-run --dir D
+   ```
+
+   It records each run in `D/ops/runs.json` and writes the day's source, `D/auto/ops-{date}.json`, with the prefix `Runs ({date}, ops):`. Each case gets its verdict, the expected results it covered, both counts in the evidence, and what it still waits for. A sign-in that expired mid-run is recorded as `waiting_on: access` with the profile's sign-in step, never as a fail. `needs_baseline` lists checks with no current baseline: run `R ops-baseline`, then `ops-run` again. Re-check a `fail` once (`R ops-run --dir D --rerun`) before you merge it.
+2. Merge, write, tally and update the mirror as after any tier.
+3. **Register the re-check job** if `R ops-run` printed anything under `later` (any `when` after today, ops or not):
+
+   ```bash
+   R ops-job --dir D --workspace {ws} --at {HH:MM}
+   ```
+
+   It runs `crow job add --name "{slug} ops re-checks" --new-manager --workspace {ws} --prompt "/crow-release-test {slug} ops" --daily-at {HH:MM}` once, and records the job in `release.json` (`ops.job`); a second call reuses it. Pick a workspace whose Manager can read the cloud profile and publish to the page, and a time after the deploy's time of day, so `deploy+1d` is due when it fires. Tell the operator the job's name and the dates it will matter (`next_at`, then each `when`).
 
 ## Phase 5: Record results
 
@@ -464,6 +496,20 @@ For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `wa
    - edit the epic's task list with the real numbers.
 5. Mark each finding `filed #N` in `findings.md`, add the epic link to the relevant cases' notes, link the epic to the session (`crow add-link --session "$CROW_SESSION_ID" --secondary --label "{tag} findings" --url {epic url}`), and report the URLs.
 
+## Ops re-checks
+
+`/crow-release-test {slug} ops` is what the daily job runs, in a fresh Manager. It does only this, then stops:
+
+1. Read `D/release.json` and `D/approvals.md`, and dump `results` (`ArtifactData list`, `out_dir` = `D/dbdump`). Write nothing outside what the ops line and the earlier approvals cover.
+2. `R ops-run --dir D` (sandbox off). If it prints `access`, the cloud sign-in has expired: the cases are already recorded as waiting on `access`, so carry on, and tell the operator the `next` step.
+3. **Other due checks.** `due_other` lists checks whose `when` has come that aren't ops queries (a weekly page read over the API, say). Run those within their tier's approvals (`public`, `api` and `cli` reads with no new OK), and write them to `D/auto/timed-{date}.json` with the prefix `Runs ({date}, timed):`. One that needs a person or a browser stays open with `waiting_on` set to `operator` or `agent` and its `next`.
+4. `R merge --dir D`, write the batches, dump again, `R tally --dir D`, then the mirror (`R mirror` and the profile's update recipe).
+5. Link anything new, such as a page made for a new fail, to this Manager and to the lead's session (`release.json` `ops.job.lead_session`): `crow add-link --session {id} --secondary --label … --url …`. A new fail also goes into `D/findings.md` as a held finding.
+6. `R ops-finish --dir D` (sandbox off). Once no `when` is left to come and every due ops check has run, it deletes the job (`crow job delete`) and records `ops.job.deleted_at`; until then it prints what is left and `next_at`.
+7. Report: the tally line and waiting line, each ops check run today with both counts, any fail, the `access` step if any, and whether the job is gone.
+
+The lead's resume (`/crow-release-test {slug}`) reads the same files: a pass whose job is still registered says so in its report, with `next_at`.
+
 ## Resuming
 
 `/crow-release-test {slug}` (or "pick the release tests back up"): read `D/release.json` and `D/findings.md`, dump `results`, run `R tally --dir D`, and pick up from the first unfinished phase. Report the tally and what's next before doing anything that writes. A carry-over run resumes the same way; its `release.json` says `mode: gaps`. If `D/local/stack.json` exists, run the profile's local stack `status` before using it. Saved sign-ins may have expired since: the first `newCtx({identity})` of tier 6 says so, and the operator runs `R sign-in` again. If `chrome_session` is in `release.json`, check it is still in `crow list-sessions` before waiting on it.
@@ -494,6 +540,7 @@ For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `wa
   - the fails, one line each (in a carry-over pass, each old fail with its `--report` result);
   - each `fix:` case: fixed and verified, still broken (its new finding), or not checked;
   - which results came from the local stack (not prod);
+  - the ops re-check job, if one is registered: its name, the dates left, and that it deletes itself after the last;
   - what's still open or blocked, grouped by `waiting_on`, each with its `next`;
   - the findings count, and the epic if filed;
   - the cleanup proof ("TEST objects left: none"), and that the saved sign-ins were deleted (`R sign-out`'s `removed`);
@@ -528,6 +575,11 @@ For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `wa
 | The Chrome Manager went quiet or vanished | Don't wait on `SendMessage`: read `D/auto/chrome.json`, check `crow list-sessions`, and start a new one with the cases not in the file (**Tier 6**, step 6). |
 | A write was denied by the permission classifier | If `D/approvals.md` covers it, retry once with that line quoted in your message. If not, ask the operator for an explicit OK that names the action and the cleanup, append it to `D/approvals.md`, then retry once. |
 | `gaps` → `no db dump` | Dump the earlier page's results to `P/dbdump` first (Carry-over passes, step 1). |
+| `ops-baseline` → `zero_drops` | The query matched nothing before the deploy: check its text and log groups against the tag, fix the case, and run `ops-baseline` again. |
+| `ops-baseline` or `ops-run` → `access` | The cloud sign-in expired. Give the operator the `next` step (outside the sandbox), then run it again. The cases wait on `access` meanwhile. |
+| `ops-run` → `needs_baseline` | No baseline for that query (new, or changed since): `R ops-baseline --dir D`, then `ops-run` again. |
+| `ops-baseline` / `due` → `needs deploy_at` | Record when prod started serving the tag in `release.json` (Phase 0 step 3). |
+| The re-check job never fired, or fired once and stopped | `crow job list`: its `runs` say why (a busy Manager, a failed launch). `ops-job` again re-registers a deleted job; `R due --dir D` says what is still to run. |
 | `gaps` → `still_blocked` | Those cases need something `--have` didn't name. Get it (the local stack, ops, the member window) and run `gaps` again, or mark them `blocked` with the reason. |
 | The local stack's build finishes with no UI output | The sandbox: a front-end build can exit 0 and write nothing inside it. Run `up` with `dangerouslyDisableSandbox: true`. |
 | The local stack refuses to start (remote Docker, a live provider key, a port in use) | It runs only on local resources. Fix what it names; never point it anywhere else. |

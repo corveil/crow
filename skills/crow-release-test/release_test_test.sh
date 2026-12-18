@@ -7,8 +7,10 @@
 # the gaps carry-over (CROW-1747), scope against a real git repo with a fake
 # gh, the regression set and the fix cases built from it (CROW-1778), and the
 # Corveil profile's helpers, local_stack.sh's guards included (fake docker and
-# curl), and sign-in, signed-in contexts and the loopback probe (CROW-1776,
-# a fake Playwright).
+# curl), sign-in, signed-in contexts and the loopback probe (CROW-1776,
+# a fake Playwright), and ops checks (CROW-1777): their fields, baselines,
+# the when schedule, re-checks, the job that deletes itself (fake crow), and
+# the Corveil Logs Insights runner (fake aws).
 #
 # Nothing touches claude.ai or GitHub. When node is on PATH the built page's
 # data block is parsed back and its inline script syntax-checked.
@@ -1246,6 +1248,220 @@ JS
 else
   echo "  skip: node is not on PATH"
 fi
+
+echo "== ops checks: fields, baselines, the when schedule, re-checks (CROW-1777) =="
+O="$TMP/ops"
+mkdir -p "$O/cases" "$O/prs" "$O/fake"
+echo '61' > "$O/prs/list.txt"
+cat > "$O/release.json" <<'JSON'
+{"repo": "acme/api", "tag": "v2.5.0", "prev_tag": "v2.4.0", "deploy_at": "2026-12-16T14:00:00Z",
+ "section_order": ["Ops"], "ops": {"signin": "aws sso login --profile acme-ro"}}
+JSON
+ops_cases() { # ops_cases <drops query> → cases/ops.json
+  jq -n --arg q "$1" '[
+   {id: "commit-warn", area: "Ops", title: "Commit warnings stop", prs: [61], what_changed: "x", steps: ["s"],
+    expected: ["Commit warnings drop to 0", "The daily purge logs prompts_cleared", "The weekly page renders"],
+    checks: [{expect: 0, how: "ops", needs: "ops", query: $q, log_groups: ["/ecs/api"], trend: "drops", when: "deploy+1d"},
+             {expect: 1, how: "ops", needs: "ops", query: "filter @message like /prompts_cleared/", log_groups: ["/ecs/workers"], trend: "present", when: "deploy+3d"},
+             {expect: 2, how: "api", needs: "auth-read", when: "deploy+7d"}]},
+   {id: "weekly-page", area: "Ops", title: "Weekly page", prs: [61], what_changed: "x", steps: ["s"], expected: ["It renders"],
+    checks: [{expect: 0, how: "api", needs: "auth-read", when: "deploy+7d"}]},
+   {id: "now-case", area: "Ops", title: "Runs now", prs: [61], what_changed: "x", steps: ["s"], expected: ["ok"],
+    checks: [{expect: 0, how: "public", needs: "none"}]}]' > "$O/cases/ops.json"
+}
+ops_cases 'filter @message like /commit warning/'
+# The fake runner: 700 matches in any window ending at the deploy, then
+# FAKE_AFTER (commit warnings) or 3 (anything else) after it; a query with
+# NEVER in it matches nothing; an "expired" file is an expired sign-in.
+cat > "$O/fake/runner" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE_OPS/calls"
+[[ -f "$FAKE_OPS/expired" ]] && { echo '{"status":"access","message":"SSO token expired"}'; exit 3; }
+while [[ $# -gt 0 ]]; do case "$1" in --end) e=$2; shift 2 ;; --query-file) q=$(cat "$2"); shift 2 ;; *) shift ;; esac; done
+if [[ "$q" == *NEVER* ]]; then n=0
+elif [[ "$e" == "2026-12-16T14:00:00Z" ]]; then n=700
+elif [[ "$q" == *commit* ]]; then n=${FAKE_AFTER:-0}
+else n=3; fi
+echo "{\"status\":\"ok\",\"count\":$n}"
+SH
+cat > "$O/fake/crow" <<'SH'
+#!/usr/bin/env bash
+echo "crow $*" >> "$FAKE_OPS/crow-calls"
+case "$1 $2" in
+  "job list") cat "$FAKE_OPS/jobs.json" 2>/dev/null || echo '{"jobs":[]}' ;;
+  "job add") echo '{"job":{"id":"job-7","name":"x"}}' ;;
+  "job delete") echo '{"deleted":true,"job_id":"job-7"}' ;;
+esac
+SH
+chmod +x "$O/fake/runner" "$O/fake/crow"
+export FAKE_OPS="$O/fake"
+ort() { CROW_BIN="$O/fake/crow" rt "$@" --dir "$O"; }
+orun() { ort "$@" --runner "$O/fake/runner"; }
+
+out=$(ort check-cases); rc=$?
+check "ops checks with query, trend and when validate" "0" "$rc"
+contains "an ops check with no baseline yet is a warning" "$out" 'commit-warn): expected[0]: no pre-deploy baseline for this query yet'
+check "routing counts ops as a how" "2" "$(jq -r '.routing.how.ops' <<<"$out")"
+
+cp "$O/cases/ops.json" "$TMP/ops-good.json"
+jq '.[0].checks[0] |= del(.query)' "$TMP/ops-good.json" > "$O/cases/ops.json"
+out=$(ort check-cases); rc=$?
+check "an ops check with no query fails check-cases" "1" "$rc"
+contains "  …and says it needs a query" "$out" 'an ops check needs a query'
+jq '.[0].checks[0].when = "tomorrow" | .[0].checks[1] |= del(.trend) | .[0].checks[0].needs = "auth-read" | .[0].checks[0].baseline = "1w"' "$TMP/ops-good.json" > "$O/cases/ops.json"
+out=$(ort check-cases); rc=$?
+check "a bad when, a missing trend, the wrong needs and a bad baseline fail" "1" "$rc"
+contains "  …when" "$out" 'when must be deploy or deploy+Nd'
+contains "  …trend" "$out" 'an ops check needs trend'
+contains "  …needs" "$out" 'how ops goes with needs ops'
+contains "  …baseline" "$out" 'baseline must be Nd'
+jq '.[0].checks += [{expect: 0, how: "ops", needs: "ops", query: "x", trend: "drops", when: "deploy"}]' "$TMP/ops-good.json" > "$O/cases/ops.json"
+out=$(ort check-cases); rc=$?
+check "two ops checks on one expected result fail" "1 true" "$rc $(jq '[.errors[] | contains("more than one ops check")] | any' <<<"$out")"
+jq '.[1].checks[0] = {expect: 0, how: "env", needs: "ops"}' "$TMP/ops-good.json" > "$O/cases/ops.json"
+out=$(ort check-cases); rc=$?
+contains "needs ops routed env is a warning to route it how ops" "$(jq -r '.warnings[]' <<<"$out")" 'needs ops but is routed "env"'
+cp "$TMP/ops-good.json" "$O/cases/ops.json"
+jq 'del(.deploy_at)' "$O/release.json" > "$TMP/rel-nodeploy.json"; cp "$O/release.json" "$TMP/rel-ops.json"; cp "$TMP/rel-nodeploy.json" "$O/release.json"
+out=$(ort check-cases)
+contains "with no deploy_at, check-cases says ops and when need it" "$out" 'release.json has no deploy_at'
+out=$(orun ops-baseline); rc=$?
+check "ops-baseline refuses without deploy_at" "2" "$rc"
+cp "$TMP/rel-ops.json" "$O/release.json"
+
+# Baselines: the zero-baseline routing error.
+ops_cases 'filter NEVER matches'
+out=$(orun ops-baseline --now 2026-12-16T15:00:00Z); rc=$?
+check "ops-baseline exits 1 on a drops query that matched nothing before the deploy" "1" "$rc"
+check "  …and names it" '["commit-warn#0"]' "$(jq -c '.zero_drops' <<<"$out")"
+check "  …counting over the 7 days before the deploy" "--start 2026-12-09T14:00:00Z --end 2026-12-16T14:00:00Z" \
+  "$(head -1 "$FAKE_OPS/calls" | cut -d' ' -f1-4)"
+contains "  …with the check's log groups" "$(head -1 "$FAKE_OPS/calls")" '--log-group /ecs/api'
+check "  …and records every count" "0 700" "$(jq -r '[.checks["commit-warn#0"].count, .checks["commit-warn#1"].count] | join(" ")' "$O/ops/baseline.json")"
+out=$(ort check-cases); rc=$?
+check "check-cases rejects a drops check whose baseline is 0" "1" "$rc"
+contains "  …as a routing error" "$out" 'the query matched nothing in the 7 days before the deploy'
+ops_cases 'filter @message like /commit warning/'
+out=$(ort check-cases); rc=$?
+check "a changed query makes the zero baseline stale, not an error" "0" "$rc"
+contains "  …but it needs a baseline again" "$out" 'commit-warn): expected[0]: no pre-deploy baseline'
+: > "$FAKE_OPS/calls"
+out=$(orun ops-baseline --now 2026-12-16T15:00:00Z); rc=$?
+check "ops-baseline runs only the stale query and keeps the current one" "0 1 1" "$rc $(jq -r '"\(.ran) \(.kept)"' <<<"$out")"
+check "  …100 a day over 700 in 7 days" "100" "$(jq -r '.checks["commit-warn#0"].per_day' "$O/ops/baseline.json")"
+out=$(ort check-cases); rc=$?
+check "with current baselines, check-cases is clean" "0 0" "$rc $(jq '.warnings | length' <<<"$out")"
+touch "$FAKE_OPS/expired"
+out=$(orun ops-baseline --refresh --now 2026-12-16T15:00:00Z); rc=$?
+check "an expired sign-in during ops-baseline exits 1 with the sign-in step" "1 aws sso login --profile acme-ro" "$rc $(jq -r '.access.next' <<<"$out")"
+rm -f "$FAKE_OPS/expired"
+out=$(orun ops-baseline --refresh --now 2026-12-16T15:00:00Z)
+check "ops-baseline --refresh takes every baseline again" "2" "$(jq -r '.ran' <<<"$out")"
+
+# The when schedule.
+out=$(ort due --now 2026-12-16T15:00:00Z)
+check "an hour after the deploy nothing timed is due" "0 4" "$(jq -r '"\(.due | length) \(.later | length)"' <<<"$out")"
+check "  …the next date is deploy+1d" "2026-12-17T14:00:00Z" "$(jq -r '.next_at' <<<"$out")"
+out=$(ort due --now 2026-12-19T15:00:00Z)
+check "on day 3 the +1d and +3d checks are due, the +7d ones are not" '["commit-warn#0","commit-warn#1"] ["commit-warn#2","weekly-page#0"]' \
+  "$(jq -c '[.due[].key]' <<<"$out") $(jq -c '[.later[].key]' <<<"$out")"
+out=$(ort due --now 2026-12-17)
+check "a --now that is not a UTC time exits 2" "2" "$(ort due --now 2026-12-17 >/dev/null; echo $?)"
+
+# Tally and merge: a case that only waits for a date waits on time.
+mkdir -p "$O/dbdump/results"
+out=$(ort tally --now 2026-12-16T15:00:00Z)
+check "a case not run yet whose checks all wait for a date waits on time, with the date" "deploy+7d (2026-12-23): expected[0]" \
+  "$(jq -r '.waiting.time[] | select(.id == "weekly-page") | .next' <<<"$out")"
+check "  …and one that can run now waits on the agent" "agent" "$(jq -r '[.open[] | select(.id == "now-case")][0].waiting_on' <<<"$out")"
+out=$(ort tally --now 2026-12-24T15:00:00Z)
+check "once its date has come it waits on the agent" "agent" "$(jq -r '[.open[] | select(.id == "weekly-page")][0].waiting_on' <<<"$out")"
+
+# Re-checks: not due yet, then an expired sign-in, then the runs.
+out=$(orun ops-run --now 2026-12-16T15:00:00Z)
+check "ops-run before deploy+1d runs nothing and writes no source" "0 null" "$(jq -r '"\(.ran) \(.source)"' <<<"$out")"
+touch "$FAKE_OPS/expired"
+out=$(orun ops-run --now 2026-12-17T15:00:00Z)
+check "an expired sign-in is waiting_on access with the sign-in step, not a fail" "0 []" "$(jq -c '.ran, .fail' <<<"$out" | tr '\n' ' ' | sed 's/ $//')"
+src="$O/auto/ops-2026-12-17.json"
+check "  …in the day's source" "open access aws sso login --profile acme-ro" \
+  "$(jq -r '.results["commit-warn"] | "\(.verdict) \(.waiting_on) \(.next)"' "$src")"
+rm -f "$FAKE_OPS/expired"
+out=$(FAKE_AFTER=5 orun ops-run --now 2026-12-17T15:00:00Z)
+check "5 matches after the deploy on a drops check is a fail" '["commit-warn#0"]' "$(jq -c '[.fail[].key]' <<<"$out")"
+out=$(orun ops-run --now 2026-12-17T16:00:00Z)
+check "a check already run is not run again" "0" "$(jq -r '.ran' <<<"$out")"
+out=$(FAKE_AFTER=0 orun ops-run --rerun --now 2026-12-17T16:00:00Z)
+check "--rerun runs it again: 0 after the deploy passes" '["commit-warn#0"]' "$(jq -c '.pass' <<<"$out")"
+check "the source carries the Runs (… ops) prefix" "Runs (2026-12-17, ops):" "$(jq -r '.prefix' "$src")"
+check "  …the pass, what it covered, and the next date it waits for" "pass [0] time deploy+3d (2026-12-19): expected[1]" \
+  "$(jq -r '.results["commit-warn"] | "\(.verdict) \(.covered | tojson) \(.waiting_on) \(.next)"' "$src")"
+contains "  …with both counts in the evidence" "$(jq -r '.results["commit-warn"].evidence[0]' "$src")" '0 matches from 2026-12-16T14:00:00Z to 2026-12-17T16:00:00Z (0 a day) against 700 in the 7 days before the deploy (100 a day)'
+out=$(ort merge --now 2026-12-17T16:00:00Z)
+check "merge keeps the case open on time until the rest is covered" "time deploy+3d (2026-12-19): expected[1]" \
+  "$(jq -r '.results[] | select(.id == "commit-warn") | "\(.waiting_on) \(.next)"' <<<"$out")"
+
+# The job: registered once, kept while checks are left, deleted after the last.
+out=$(CROW_SESSION_ID=lead-1 ort ops-job --workspace acme --at 09:30 --now 2026-12-17T16:00:00Z)
+check "ops-job registers one daily job in a fresh Manager" "true job-7" "$(jq -r '"\(.registered) \(.job_id)"' <<<"$out")"
+check "  …with crow job add" "crow job add --name ops ops re-checks --new-manager --workspace acme --prompt /crow-release-test ops ops --daily-at 09:30" \
+  "$(grep 'job add' "$FAKE_OPS/crow-calls")"
+check "  …and records it, and the lead session, in release.json" "job-7 09:30 lead-1" "$(jq -r '.ops.job | "\(.id) \(.at) \(.lead_session)"' "$O/release.json")"
+out=$(ort ops-job --workspace acme --at 09:30 --now 2026-12-17T16:00:00Z)
+check "a second ops-job reuses the job" "true 1" "$(jq -r '.existing' <<<"$out") $(grep -c 'job add' "$FAKE_OPS/crow-calls")"
+orun ops-run --now 2026-12-19T15:00:00Z >/dev/null
+out=$(ort ops-finish --now 2026-12-19T15:00:00Z)
+check "ops-finish keeps the job while a +7d check is left" "false 2026-12-23T14:00:00Z" "$(jq -r '"\(.deleted) \(.next_at)"' <<<"$out")"
+check "  …and calls no delete" "0" "$(grep -c 'job delete' "$FAKE_OPS/crow-calls")"
+out=$(ort ops-finish --now 2026-12-23T15:00:00Z)
+check "after deploy+7d the job deletes itself" "true job-7" "$(jq -r '"\(.deleted) \(.job_id)"' <<<"$out")"
+check "  …with crow job delete" "crow job delete --id job-7" "$(grep 'job delete' "$FAKE_OPS/crow-calls")"
+check "  …and release.json says when" "2026-12-23T15:00:00Z" "$(jq -r '.ops.job.deleted_at' "$O/release.json")"
+out=$(ort ops-finish --now 2026-12-24T15:00:00Z)
+check "a second ops-finish finds no job and deletes nothing" "false 1" "$(jq -r '.deleted' <<<"$out") $(grep -c 'job delete' "$FAKE_OPS/crow-calls")"
+out=$(ort merge --now 2026-12-23T15:00:00Z)
+check "a wait for a date that has come goes back to the agent in merge" "agent" \
+  "$(jq -r '.results[] | select(.id == "commit-warn") | .waiting_on' <<<"$out")"
+out=$(ort ops-job --workspace acme --at 9:30); rc=$?
+check "ops-job with a bad --at exits 2" "2" "$rc"
+
+echo "== ops runner (Corveil profile: logs_insights.sh) =="
+LI="$SCRIPT_DIR/profiles/corveil-corveil/logs_insights.sh"
+cat > "$O/fake/aws" <<'SH'
+#!/usr/bin/env bash
+echo "aws $*" >> "$FAKE_OPS/aws-calls"
+[[ -f "$FAKE_OPS/aws-expired" ]] && { echo "Error when retrieving token from sso: Token has expired and refresh failed" >&2; exit 255; }
+for a in "$@"; do
+  case "$a" in
+    start-query) echo '{"queryId":"q-1"}'; exit 0 ;;
+    get-query-results)
+      n=$(cat "$FAKE_OPS/polls" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE_OPS/polls"
+      if [[ $n -lt 1 ]]; then echo '{"status":"Running","results":[]}'
+      else echo '{"status":"Complete","results":[[{"field":"bin(1d)","value":"2026-12-15"},{"field":"n","value":"240"}],[{"field":"n","value":"787"},{"field":"@message","value":"key sk-citadel-TESTTESTTEST"}]]}'; fi
+      exit 0 ;;
+  esac
+done
+exit 1
+SH
+chmod +x "$O/fake/aws"
+echo 'filter @message like /commit warning/' > "$O/fake/q1.txt"
+li() { AWS_BIN="$O/fake/aws" bash "$LI" --timeout 10 --start 2026-12-09T14:00:00Z --end 2026-12-16T14:00:00Z "$@"; }
+out=$(li --query-file "$O/fake/q1.txt" --log-group /ecs/corveil-prod-corveil-api); rc=$?
+check "the runner waits for the query and sums n" '0 {"status":"ok","count":1027,"rows":2}' "$rc $out"
+lacks "  …and never prints a log line" "$out" 'sk-citadel'
+start_call=$(grep 'start-query' "$FAKE_OPS/aws-calls")
+contains "  …appending a count to a query with no stats" "$start_call" '/commit warning/ | stats count(*) as n'
+contains "  …on the read-only profile, by epoch seconds" "$start_call" '--profile corveil-prod --region us-east-1 --output json logs start-query --log-group-names /ecs/corveil-prod-corveil-api --start-time 1796824800 --end-time 1797429600'
+echo 'stats count(*) by bin(1d)' > "$O/fake/q2.txt"
+out=$(li --query-file "$O/fake/q2.txt" --log-group /x); rc=$?
+check "a stats query that doesn't name its count n exits 2" "2" "$rc"
+out=$(li --query-file "$O/fake/q1.txt"); rc=$?
+check "no --log-group exits 2" "2" "$rc"
+touch "$FAKE_OPS/aws-expired"
+out=$(li --query-file "$O/fake/q1.txt" --log-group /x); rc=$?
+check "an expired SSO sign-in exits 3 as access" "3 access" "$rc $(jq -r '.status' <<<"$out")"
+contains "  …naming the sign-in" "$out" 'aws sso login --profile corveil-prod'
+rm -f "$FAKE_OPS/aws-expired"
 
 echo "== usage =="
 out=$(rt bogus --dir "$RUN"); rc=$?
