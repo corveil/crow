@@ -1471,6 +1471,30 @@ rm -f "$FAKE_OPS/jobs.json"; : > "$FAKE_OPS/crow-calls"
 out=$(o2 ops-finish --now 2026-12-24T15:00:00Z)
 check "ops-finish with a job crow no longer has deletes nothing" "false 0" "$(jq -r '.deleted' <<<"$out") $(grep -c 'job delete' "$FAKE_OPS/crow-calls")"
 
+# Review of #1782, round 2: a case with a check that can run now (no when)
+# is not parked on time by the day's ops source.
+O3="$TMP/ops3"
+mkdir -p "$O3/cases" "$O3/prs" "$O3/dbdump/results"
+echo '61' > "$O3/prs/list.txt"
+jq 'del(.ops.job)' "$O/release.json" > "$O3/release.json"
+jq -n '[{id: "mixed", area: "Ops", title: "UI and two ops reads", prs: [61], what_changed: "x", steps: ["s"],
+         expected: ["The banner shows", "Commit warnings drop", "The purge logs"],
+         checks: [{expect: 0, how: "browser-auth", needs: "auth-read"},
+                  {expect: 1, how: "ops", needs: "ops", query: "filter @message like /commit mixed/", trend: "drops", when: "deploy+1d"},
+                  {expect: 2, how: "ops", needs: "ops", query: "filter @message like /purge/", trend: "present", when: "deploy+7d"}]}]' > "$O3/cases/ops.json"
+o3() { CROW_BIN="$O/fake/crow" rt "$@" --dir "$O3"; }
+o3 ops-baseline --runner "$O/fake/runner" --now 2026-12-16T15:00:00Z >/dev/null
+FAKE_AFTER=0 o3 ops-run --runner "$O/fake/runner" --now 2026-12-17T15:00:00Z >/dev/null
+check "a pass with a check that can run now carries no time wait in the day's source" "pass null" \
+  "$(jq -r '.results.mixed | "\(.verdict) \(.waiting_on)"' "$O3/auto/ops-2026-12-17.json")"
+out=$(o3 merge --now 2026-12-17T15:00:00Z)
+check "  …so merge says the agent covers expected[0], not time until +7d" "agent cover expected[0], expected[2]" \
+  "$(jq -r '.results[0] | "\(.waiting_on) \(.next)"' <<<"$out")"
+jq '.[0].checks[0].when = "deploy+3d"' "$O3/cases/ops.json" > "$TMP/o3.json" && cp "$TMP/o3.json" "$O3/cases/ops.json"
+FAKE_AFTER=0 o3 ops-run --rerun --runner "$O/fake/runner" --now 2026-12-17T15:00:00Z >/dev/null
+check "when every check left waits for a date, it waits on time until the soonest" "time deploy+3d (2026-12-19): expected[0]" \
+  "$(jq -r '.results.mixed | "\(.waiting_on) \(.next)"' "$O3/auto/ops-2026-12-17.json")"
+
 echo "== ops runner (Corveil profile: logs_insights.sh) =="
 LI="$SCRIPT_DIR/profiles/corveil-corveil/logs_insights.sh"
 cat > "$O/fake/aws" <<'SH'

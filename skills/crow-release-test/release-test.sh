@@ -1864,10 +1864,15 @@ cmd_ops_run() {
        results: (reduce $ids[] as $id ({};
          ([$today[] | select(.case == $id)] | sort_by(.expect)) as $ran
          | [$fails[] | select(.case == $id)] as $f
-         | ($checks[$id] | timing($dep; $n)) as $tm
+         # The checks still to run: every check but the ops checks already
+         # run (on any day). The case waits on time only when none of those
+         # can run now, as merge decides; otherwise this source says nothing
+         # about the wait and merge picks it from the other sources.
+         | [$checks[$id][] | select(type == "object") | select((($runs[0].checks // {})[okey($id; .expect)] // null) == null)] as $left
+         | ($left | timing($dep; $n)) as $tm
          | (if ($f | map(.kind == "access") | any) then {waiting_on: "access", next: $signin}
             elif ($f | length) > 0 then {waiting_on: "agent", next: "expected[\($f[0].expect)]: \($f[0].message)"}
-            elif ($tm.later | length) > 0 then {waiting_on: "time", next: ($tm.later[0] | time_next)}
+            elif $tm.runnable == 0 and ($tm.later | length) > 0 then {waiting_on: "time", next: ($tm.later[0] | time_next)}
             else null end) as $w
          | .[$id] = ({verdict: (if ($ran | map(.verdict == "fail") | any) then "fail" elif ($ran | length) > 0 then "pass" else "open" end),
                       covered: [$ran[].expect],
