@@ -13,10 +13,19 @@
 #   build       --dir RUN [--out F] [--template F]
 #                       validate, then write the checklist page; fails when a
 #                       release PR has no case
+#   merge       --dir RUN [--data DIR]
+#                       fold every agent result source (RUN/auto/*.json) and the
+#                       last db dump into one result per case, and print the
+#                       ArtifactData write batches; an unreadable source or an
+#                       unknown case id is an error, never dropped
 #   tally       --dir RUN [--data DIR]
 #                       counts from an `ArtifactData list` dump of `results`,
-#                       the open cases with their "Still manual" text, and the
+#                       the open and blocked cases grouped by who they wait on
+#                       (waiting_on) with each one's next step, and the
 #                       statuses the operator set
+#   mirror      --dir RUN [--data DIR] [--out F]
+#                       render the tally as static HTML (RUN/mirror.html) for
+#                       the profile's results mirror
 #   gaps        --dir RUN --from PREV_RUN --tag vX [--have local,ops,member]
 #               [--report]
 #                       carry-over: the previous pass's open, blocked and failed
@@ -28,7 +37,8 @@
 #                       nothing: it only prints that summary again
 #
 # Each subcommand prints one JSON object and exits 0 on success, 1 when the
-# cases fail validation (or a release PR has no case), 2 on a usage or
+# cases fail validation (or a release PR has no case, or merge finds a bad
+# source or case id: then it prints no writes at all), 2 on a usage or
 # environment error. Result docs read back from the page never fail tally:
 # viewers wrote them, so they are reported, not trusted. Requires jq 1.6 or
 # newer; scope also needs git and gh (override gh with GH_BIN; the tests do).
@@ -57,7 +67,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -130,6 +140,7 @@ def NEEDS: ["none","auth-read","prod-write","cost","org-wide","external","member
 def TESTABILITY: ["ui","cli","api","public-page","ops-only","not-manually-testable"];
 def RISKS: ["high","medium","low"];
 def STATUSES: ["pass","fail","blocked","skip","superseded"];
+def WAITS: ["operator","agent","access","time"];
 def nonempty: type == "string" and length > 0;
 def member($xs): . as $v | $xs | map(. == $v) | any;
 def bad_id: (type != "string") or (test("^[A-Za-z0-9_.~:@+-]{1,200}$") | not) or . == "." or . == "..";
@@ -407,7 +418,9 @@ cmd_build() {
 # (<dir>/<doc_id>.json, bare bodies or {data}), or as one JSON file (an array
 # of docs, an {id: doc} map, or one {id, data, version} per line).
 
-load_docs() { # load_docs <path> → [{id, raw, unreadable?}]
+# A doc's version comes along when the dump has one ({id, data, version}
+# lines, or an out_dir file that kept it); bare bodies have none.
+load_docs() { # load_docs <path> → [{id, raw, version, unreadable?}]
   local path="$1"
   if [[ ! -e "$path" ]]; then
     printf '[]'
@@ -419,78 +432,325 @@ load_docs() { # load_docs <path> → [{id, raw, unreadable?}]
       id=$(basename "$f" .json)
       [[ $first -eq 1 ]] || printf ','
       first=0
-      jq -c --arg id "$id" '{id: $id, raw: .}' "$f" 2>/dev/null \
+      jq -c --arg id "$id" '{id: $id, raw: ., version: (if type == "object" and (.data | type) == "object" then (.version // null) else null end)}' "$f" 2>/dev/null \
         || jq -cn --arg id "$id" '{id: $id, raw: null, unreadable: true}'
     done
     printf ']'
   else
     jq -cs '
-      def doc: if type == "object" then {id: ((.id // .doc_id // .docId) | if type == "string" then . else null end), raw: .}
-               else {id: null, raw: .} end;
+      def doc: if type == "object" then {id: ((.id // .doc_id // .docId) | if type == "string" then . else null end), raw: .,
+                                         version: (if (.data | type) == "object" then (.version // null) else null end)}
+               else {id: null, raw: ., version: null} end;
       if length == 1 and (.[0] | type) == "array" then .[0] | map(doc)
       elif length == 1 and (.[0] | type) == "object" and ((.[0] | has("id") and has("data")) | not) then
-        .[0] | to_entries | map({id: .key, raw: .value})
+        .[0] | to_entries | map({id: .key, raw: .value, version: null})
       else map(doc) end' "$path" 2>/dev/null \
       || die "tally" "not JSON (an array, an {id: doc} map, or one doc per line): $path"
   fi
 }
 
-cmd_tally() {
+# A status counts as the agent's only when the doc says so: status_by
+# "agent…", or (pages from before status_by) an `at` ending "(auto…)" or
+# "(Chrome…)". Anything else the operator (or another viewer) set, and the
+# agent must never overwrite it.
+# shellcheck disable=SC2016
+RESULTS='
+def body: if type == "object" and (.data | type) == "object" then .data else . end;
+def still: (.note // "") | tostring
+  | ([scan("Still (?:manual|open)[^\n]*")] | last)
+    // (if length > 0 then (if length > 160 then "…" + .[length - 160:] else . end) else null end);
+def agent_set:
+  ((.status_by // null) | type == "string" and startswith("agent"))
+  or (((.status_by // null) == null) and (((.at // "") | tostring) | test("\\((auto|Chrome|agent)[^)]*\\)\\s*$")));
+def dbmap($d): reduce ($d[] | select(.id != null)) as $x ({}; .[$x.id] = ($x.raw | body));
+'
+
+# Tally: input is the validate output. Every open or blocked case says who it
+# waits on (waiting_on: operator, agent, access or time) and its next step. A
+# case with no doc yet waits on the agent ("not run yet"); a doc that doesn't
+# say is grouped under "unknown", so the gap shows.
+# shellcheck disable=SC2016
+TALLY="$COMMON$SECTIONS$RESULTS"'
+def tally($docs; $rel0):
+  ($rel0 | obj) as $rel
+  | dbmap($docs) as $db
+  | sections($rel) as $s
+  | ([.smoke[] | {id, title, area: "Smoke test", kind: "smoke"}]
+     + [$s.sections[] | .kind as $k | .area as $a | .cases[] | {id, title, area: $a, kind: $k}]) as $rows0
+  | [ $rows0[] | . as $c | ($db[$c.id] // null) as $doc
+      | ($doc | obj) as $b
+      | ($b.status // "") as $st
+      | $c + { status: (if ($st | type) == "string" and ($st | member(STATUSES)) then $st else "open" end),
+               bad_status: (if ($st | type) == "string" and ($st == "" or ($st | member(STATUSES))) then null else $st end),
+               note: ($b.note // ""), at: ($b.at // null),
+               by_operator: (($st | type) == "string" and ($st | member(STATUSES)) and (($b | agent_set) | not)),
+               doc: ($doc != null), waiting_raw: ($b.waiting_on // null), next_raw: ($b.next // null) }
+      | if .status == "open" or .status == "blocked" then
+          . + {waiting_on: (if (.doc | not) then "agent"
+                            elif (.waiting_raw | type) == "string" and (.waiting_raw | member(WAITS)) then .waiting_raw
+                            else "unknown" end),
+               next: (if (.next_raw | nonempty) then .next_raw elif .doc then still else "not run yet" end)}
+        else . + {waiting_on: null, next: null} end ] as $rows
+  | ([$rows[].status] | reduce .[] as $x ({pass: 0, fail: 0, blocked: 0, skip: 0, superseded: 0, open: 0}; .[$x] += 1)) as $counts
+  | (reduce ($rows[] | select(.waiting_on != null)) as $r
+       ({operator: [], agent: [], access: [], time: [], unknown: []};
+        .[$r.waiting_on] += [{id: $r.id, title: $r.title, status: $r.status, next: $r.next}])) as $waiting
+  | { status: "ok",
+      total: ($rows | length),
+      counts: $counts,
+      line: ("\($rows | length) cases: " + ([("pass", "fail", "blocked", "skip", "superseded", "open") as $k | select($counts[$k] > 0) | "\($counts[$k]) \($k)"] | join(", "))),
+      waiting_line: ("Waiting on: " + ([("operator", "agent", "access", "time", "unknown") as $k | ($waiting[$k] | length) as $n | select($n > 0) | "\($k) \($n)"]
+                                       | if length == 0 then "nothing" else join(", ") end)),
+      waiting: $waiting,
+      by_area: [ ($rows | reduce .[].area as $a ([]; . as $acc | if ($a | member($acc)) then . else . + [$a] end)) as $order
+                 | $order[] as $a | [$rows[] | select(.area == $a)]
+                 | {area: $a, kind: .[0].kind, total: length,
+                 pass: (map(select(.status == "pass")) | length), fail: (map(select(.status == "fail")) | length),
+                 blocked: (map(select(.status == "blocked")) | length), skip: (map(select(.status == "skip")) | length),
+                 superseded: (map(select(.status == "superseded")) | length),
+                 open: (map(select(.status == "open")) | length)} ],
+      open: [ $rows[] | select(.status == "open") | {id, area, title, waiting_on, next, still: (if .doc then still else null end)} ],
+      fail: [ $rows[] | select(.status == "fail") | {id, title, still: still} ],
+      blocked: [ $rows[] | select(.status == "blocked") | {id, title, waiting_on, next, still: still} ],
+      superseded: [ $rows[] | select(.status == "superseded") | {id, title, why: still} ],
+      operator_set: [ $rows[] | select(.by_operator) | {id, status, at} ],
+      unknown_docs: ([$db | keys[] | select(. as $k | $rows | map(.id == $k) | any | not)]),
+      bad: ([ $rows[] | select(.bad_status != null) | {id, status: .bad_status, problem: "status must be one of pass, fail, blocked, skip, superseded or empty"} ]
+            + [ $rows[] | select(.status == "superseded" and ((.note | tostring | trim) == "")) | {id, status, problem: "superseded needs a reason in its note: the decision that made the case moot, linked"} ]
+            + [ $rows[] | select((.waiting_raw | nonempty) and ((.waiting_raw | member(WAITS)) | not))
+                | {id, status, problem: "waiting_on \(.waiting_raw | tojson) must be one of operator, agent, access or time"} ]),
+      unreadable: [ $docs[] | select(.unreadable) | .id ],
+      rows: [ $rows[] | {id, area, kind, title, status, waiting_on, next, still: (if .doc then still else null end)} ] };
+'
+
+# Loads the cases and the db dump (DATA_DIR, default RUN/dbdump/results) and
+# writes the tally to $WORK/tally.json.
+tally_json() { # tally_json <step>
   [[ -n "$DATA_DIR" ]] || DATA_DIR="$RUN_DIR/dbdump/results"
   [[ -e "$DATA_DIR" ]] || die "parse_args" "no db dump at $DATA_DIR: run ArtifactData list on results with out_dir $RUN_DIR/dbdump first"
   load_input
-  validate_cases > "$WORK/verrors.json" || die "tally" "the cases fail validation: run check-cases and fix them first"
+  validate_cases > "$WORK/verrors.json" || die "$1" "the cases fail validation: run check-cases and fix them first"
   # A subshell, so a die inside load_docs reaches stdout instead of the file.
   ( load_docs "$DATA_DIR" ) > "$WORK/docs.json" || { cat "$WORK/docs.json"; exit 2; }
+  jq -c --slurpfile docs "$WORK/docs.json" --slurpfile rel "$WORK/release.json" "$TALLY"' tally($docs[0]; $rel[0])' \
+    "$WORK/valid.json" > "$WORK/tally.json" 2>&1 || die "$1" "tally filter failed: $(head -c 400 "$WORK/tally.json")"
+}
 
-  # A status counts as the agent's only when the doc says so: status_by
-  # "agent…", or (pages from before status_by) an `at` ending "(auto…)" or
-  # "(Chrome…)". Anything else the operator (or another viewer) set, and the
-  # agent must never overwrite it.
-  # shellcheck disable=SC2016
-  jq -c --slurpfile docs "$WORK/docs.json" --slurpfile rel "$WORK/release.json" "$COMMON$SECTIONS"'
-    def body: if type == "object" and (.data | type) == "object" then .data else . end;
-    def still: (.note // "") | tostring
-      | ([scan("Still (?:manual|open)[^\n]*")] | last)
-        // (if length > 0 then (if length > 160 then "…" + .[length - 160:] else . end) else null end);
-    def agent_set:
-      ((.status_by // null) | type == "string" and startswith("agent"))
-      or (((.status_by // null) == null) and (((.at // "") | tostring) | test("\\((auto|Chrome|agent)[^)]*\\)\\s*$")));
-    ($rel[0] | obj) as $rel
-    | (reduce ($docs[0][] | select(.id != null)) as $d ({}; .[$d.id] = ($d.raw | body))) as $db
-    | sections($rel) as $s
-    | ([.smoke[] | {id, title, area: "Smoke test", kind: "smoke"}]
-       + [$s.sections[] | .kind as $k | .area as $a | .cases[] | {id, title, area: $a, kind: $k}]) as $rows0
-    | [ $rows0[] | . as $c | ($db[$c.id] // null) as $doc
-        | ($doc | obj) as $b
-        | ($b.status // "") as $st
-        | $c + { status: (if ($st | type) == "string" and ($st | member(STATUSES)) then $st else "open" end),
-                 bad_status: (if ($st | type) == "string" and ($st == "" or ($st | member(STATUSES))) then null else $st end),
-                 note: ($b.note // ""), at: ($b.at // null),
-                 by_operator: (($st | type) == "string" and ($st | member(STATUSES)) and (($b | agent_set) | not)),
-                 doc: ($doc != null) } ] as $rows
-    | ([$rows[].status] | reduce .[] as $x ({pass: 0, fail: 0, blocked: 0, skip: 0, superseded: 0, open: 0}; .[$x] += 1)) as $counts
-    | { status: "ok",
-        total: ($rows | length),
-        counts: $counts,
-        line: ("\($rows | length) cases: " + ([("pass", "fail", "blocked", "skip", "superseded", "open") as $k | select($counts[$k] > 0) | "\($counts[$k]) \($k)"] | join(", "))),
-        by_area: [ ($rows | reduce .[].area as $a ([]; . as $acc | if ($a | member($acc)) then . else . + [$a] end)) as $order
-                   | $order[] as $a | [$rows[] | select(.area == $a)]
-                   | {area: $a, kind: .[0].kind, total: length,
-                   pass: (map(select(.status == "pass")) | length), fail: (map(select(.status == "fail")) | length),
-                   blocked: (map(select(.status == "blocked")) | length), skip: (map(select(.status == "skip")) | length),
-                   superseded: (map(select(.status == "superseded")) | length),
-                   open: (map(select(.status == "open")) | length)} ],
-        open: [ $rows[] | select(.status == "open") | {id, area, title, still: (if .doc then still else null end)} ],
-        fail: [ $rows[] | select(.status == "fail") | {id, title, still: still} ],
-        blocked: [ $rows[] | select(.status == "blocked") | {id, title, still: still} ],
-        superseded: [ $rows[] | select(.status == "superseded") | {id, title, why: still} ],
-        operator_set: [ $rows[] | select(.by_operator) | {id, status, at} ],
-        unknown_docs: ([$db | keys[] | select(. as $k | $rows | map(.id == $k) | any | not)]),
-        bad: ([ $rows[] | select(.bad_status != null) | {id, status: .bad_status, problem: "status must be one of pass, fail, blocked, skip, superseded or empty"} ]
-              + [ $rows[] | select(.status == "superseded" and ((.note | tostring | trim) == "")) | {id, status, problem: "superseded needs a reason in its note: the decision that made the case moot, linked"} ]),
-        unreadable: [ $docs[0][] | select(.unreadable) | .id ] }
-  ' "$WORK/valid.json" 2>&1 || die "tally" "tally filter failed"
+cmd_tally() {
+  tally_json tally
+  jq -c 'del(.rows)' "$WORK/tally.json"
+}
+
+# ---------------------------------------------------------------------------
+# Merge. Each agent result source is one file, RUN/auto/{source}.json:
+#   {"prefix": "Runs (2026-12-16, API/CLI):", "date": "2026-12-16",
+#    "results": {"<case id>": {"verdict": "pass|fail|blocked|skip|superseded|open",
+#      "covered": [0, 1], "evidence": ["…"], "still_manual": "…",
+#      "waiting_on": "operator|agent|access|time", "next": "…"}}}
+# `covered` holds the 0-based indexes of the expected results this source
+# checked. merge folds every source and the last db dump into one result per
+# case, under the Phase 5 rules: a status the operator set is never
+# overwritten (only the note grows); pass and fail only when every expected
+# result is covered (across all sources); a merged "open" never clears a
+# status already recorded. Notes are appended once: a paragraph already in
+# the note is not written again, so merge can run after every tier.
+
+# shellcheck disable=SC2016
+MERGE="$COMMON$RESULTS"'
+def VERDICTS: STATUSES + ["open"];
+def isdate: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$");
+def idxlist($n): type == "array" and (map(type == "number" and . >= 0 and . == floor and . < $n) | all);
+def fmt_idx: map("expected[\(.)]") | join(", ");
+def shape: "must be {\"prefix\", \"date\", \"results\": {case id: {verdict, covered, evidence, still_manual, waiting_on, next}}}";
+def entry_errors($c):
+  . as $r
+  | if type != "object" then "must be an object: {verdict, covered, evidence, still_manual, waiting_on, next}"
+    else
+      (if (.verdict | type) == "string" and (.verdict | member(VERDICTS)) then empty
+       else "verdict must be one of \(VERDICTS | join(", "))" end),
+      (if (.covered // []) | idxlist($c.n) then empty
+       else "covered must list 0-based indexes of the case'"'"'s expected results (0 to \($c.n - 1))" end),
+      (if (.evidence // []) | strlist then empty else "evidence must be a list of strings" end),
+      (if (.verdict | type) == "string" and .verdict != "open" and ((.evidence // []) | length) == 0
+       then "\(.verdict) needs evidence: what was checked and what it showed" else empty end),
+      (if (.still_manual // null) == null or (.still_manual | type) == "string" then empty else "still_manual must be a string" end),
+      (if (.waiting_on // null) == null or ((.waiting_on | type) == "string" and (.waiting_on == "" or (.waiting_on | member(WAITS)))) then empty
+       else "waiting_on must be one of \(WAITS | join(", "))" end),
+      (if (.next // null) == null or (.next | type) == "string" then empty else "next must be a string" end),
+      (if (.verdict == "open" or .verdict == "blocked")
+          and (((.waiting_on | nonempty) and (.next | nonempty)) | not)
+       then "\(.verdict) needs waiting_on (\(WAITS | join(", "))) and next (the step, the approval, the sign-in or the date)" else empty end)
+    end;
+def paragraph:
+  ([.prefix | trim]
+   + [(.r.evidence // [])[] | trim | select(length > 0)]
+   + (if (.r.still_manual | nonempty) then ["Still manual: \(.r.still_manual | trim)"]
+      elif ((.r.evidence // []) | length) == 0 and (.r.waiting_on | nonempty) then ["Waiting on \(.r.waiting_on): \(.r.next // "" | trim)"]
+      else [] end))
+  | join(" ");
+
+# Input: the validate output. → the merge result.
+def merge($docs; $srcs):
+  ([.smoke[] | {id, title, n: (.expected | arr | length)}] + [.cases[] | {id, title, n: (.expected | arr | length)}]
+   | map({key: .id, value: .}) | from_entries) as $cmap
+  | (reduce ($docs[] | select(.id != null)) as $x ({}; .[$x.id] = {b: ($x.raw | body | obj), version: ($x.version // null)})) as $db
+  | [ $srcs | to_entries[] | .key as $order | .value | . as $f | "auto/\(.source).json" as $file
+      | if .unreadable then {source, file: $file, errors: ["\($file): not valid JSON"], entries: []}
+        elif (.data | type) != "object" or (.data.results | type) != "object" then {source, file: $file, errors: ["\($file): \(shape)"], entries: []}
+        else .data as $d
+          | [ (if ($d.prefix | nonempty) then empty else "\($file): prefix is required: the note prefix this source writes, like \"Runs (2026-12-16, API/CLI):\"" end),
+              (if ($d.date | isdate) then empty else "\($file): date is required, as YYYY-MM-DD" end) ] as $ferr
+          | [ $d.results | to_entries[] | .key as $id | .value as $r | ($cmap[$id] // null) as $c
+              | {id: $id, r: $r, source: $f.source, prefix: $d.prefix, date: $d.date, order: $order,
+                 errors: (if $c == null then ["\($file): \($id | tojson) is not a case id on this page (check-cases lists them)"]
+                          else [$r | entry_errors($c) | "\($file) \($id): \(.)"] end)} ] as $es
+          | {source, file: $file, prefix: $d.prefix, date: $d.date, errors: ($ferr + [$es[].errors[]]),
+             entries: (if ($ferr | length) > 0 then [] else [$es[] | select((.errors | length) == 0) | del(.errors)] end),
+             total: ($es | length)}
+        end ] as $per
+  | [ $per[].errors[] ] as $errors
+  | [ $per[].entries[] ] as $entries
+  | { sources: [ $per[] | {source, file, prefix: (.prefix // null), date: (.date // null), results: (.total // 0), merged: (.entries | length)} ],
+      merged: ([ $per[] | {key: .source, value: (.entries | length)} ] | from_entries),
+      errors: ($errors + (if ($srcs | length) == 0 then ["no agent result sources: write auto/{source}.json first (SKILL.md, The storage contract)"] else [] end)),
+      warnings: [ $per[] | select((.errors | length) == 0 and (.entries | length) == 0) | "\(.file) contributed 0 results" ] }
+  | if (.errors | length) > 0 then . else
+    . as $head
+    | [ $entries | group_by(.id)[] | sort_by(.date, .order) as $es
+        | $es[0].id as $id | $cmap[$id] as $c
+        | ($db[$id] // null) as $d | ($d.b // {}) as $b
+        | ([$es[].r.covered // [] | .[]] | unique) as $cov
+        | ([range(0; $c.n)] - $cov) as $uncovered
+        | [$es[].r.verdict] as $vs
+        | (if ($vs | index("fail")) != null then "fail"
+           elif ($vs | index("superseded")) != null then "superseded"
+           elif ($vs | index("skip")) != null then "skip"
+           elif ($vs | index("pass")) != null and ($uncovered | length) == 0 then "pass"
+           elif ($vs | index("blocked")) != null then "blocked"
+           else "open" end) as $v0
+        | (if ($v0 == "fail" or $v0 == "pass") and ($uncovered | length) > 0 then "open" else $v0 end) as $v
+        | (($es | map(select(.r.verdict == $v and (.r.waiting_on | nonempty))))
+           + ($es | map(select(.r.waiting_on | nonempty)))) as $wc
+        | (if ($wc | length) > 0 then ($wc | sort_by(.date, .order) | last | {waiting_on: .r.waiting_on, next: (.r.next // "")})
+           else {waiting_on: "agent", next: "cover \($uncovered | fmt_idx)"} end) as $w
+        | (($b.note // "") | tostring) as $note0
+        | ([$es[] | paragraph] | reduce .[] as $p ([]; if (map(. == $p) | any) then . else . + [$p] end)
+           | map(select(. as $p | $note0 | contains($p) | not))) as $paras
+        | (if ($paras | length) == 0 then $note0
+           else ($note0 | if (trim | length) > 0 then . + "\n\n" else "" end) + ($paras | join("\n\n")) end) as $note
+        | ($b.status // "") as $st0
+        | (($st0 | type) == "string" and ($st0 | member(STATUSES))) as $has_status
+        | ($has_status and (($b | agent_set) | not)) as $operator
+        | (if $operator or ($v == "open" and $has_status) then $st0 elif $v == "open" then "" else $v end) as $status
+        | (if $operator then {}
+           elif $status == "" or $status == "blocked" then
+             (if $v == "open" or $v == "blocked" then $w else {} end)
+           else {waiting_on: "", next: ""} end) as $wf
+        | ("\($es | map(.date) | max) (auto)") as $at
+        | (if $operator then {note: $note}
+           else {status: $status, note: $note} + $wf
+                + (if $status != $st0 or ($d == null) then {status_by: "agent"} else {} end) end) as $want
+        | ($want | with_entries(select(. as $e | ($b[$e.key] // "") != $e.value))) as $patch
+        | { id: $id, title: $c.title, verdict: $v, status: $status, operator: $operator,
+            waiting_on: (if $status == "" or $status == "blocked" then ($wf.waiting_on // $b.waiting_on // null) else null end),
+            next: (if $status == "" or $status == "blocked" then ($wf.next // $b.next // null) else null end),
+            uncovered: $uncovered, sources: [$es[].source] | unique,
+            downgraded: (($v0 == "fail" or $v0 == "pass") and $v == "open"), was: $v0,
+            disagree: ($operator and $v != "open" and $v != $st0), was_status: $st0,
+            write: (if ($patch | length) == 0 then null
+                    elif $d == null then {op: "set", collection: "results", doc_id: $id,
+                                          data: ({id: $id, status: "", note: "", status_by: "agent"} + ($want | with_entries(select(.value != ""))) + {at: $at})}
+                    else {op: "update", collection: "results", doc_id: $id,
+                          data: ($patch + (if $operator then {} else {at: $at} end))}
+                         + (if $d.version != null then {if_version: $d.version} else {} end) end),
+            pin: ($d != null and $d.version == null) } ] as $res
+    | [ $res[] | .write | select(. != null) ] as $writes
+    | {status: "ok"} + $head + {
+        cases: ($res | length),
+        changed: ($writes | length),
+        unchanged: [ $res[] | select(.write == null) | .id ],
+        batches: [ range(0; ($writes | length); 50) as $i | $writes[$i:$i + 50] ],
+        pins_needed: [ $res[] | select(.write != null and .write.op == "update" and .pin) | .id ],
+        kept: [ $res[] | select(.operator) | {id, status: .was_status, agents: .verdict} ],
+        disagree: [ $res[] | select(.disagree) | {id, operator: .was_status, agents: .verdict} ],
+        downgraded: [ $res[] | select(.downgraded) | {id, verdict: .was, uncovered: (.uncovered | fmt_idx)} ],
+        results: [ $res[] | {id, title, status, waiting_on, next, uncovered, sources} ] }
+    end;
+'
+
+cmd_merge() {
+  [[ -n "$DATA_DIR" ]] || DATA_DIR="$RUN_DIR/dbdump/results"
+  [[ -e "$DATA_DIR" ]] || die "parse_args" "no db dump at $DATA_DIR: run ArtifactData list on results with out_dir $RUN_DIR/dbdump first (an empty folder for a page with no results yet)"
+  load_input
+  validate_cases > "$WORK/verrors.json" || die "merge" "the cases fail validation: run check-cases and fix them first"
+  ( load_docs "$DATA_DIR" ) > "$WORK/docs.json" || { cat "$WORK/docs.json"; exit 2; }
+  local f b
+  : > "$WORK/sources.jsonl"
+  if [[ -d "$RUN_DIR/auto" ]]; then
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      b=$(basename "$f" .json)
+      jq -cs --arg s "$b" 'if length == 1 then {source: $s, data: .[0]} else {source: $s, unreadable: true} end' "$f" 2>/dev/null \
+        >> "$WORK/sources.jsonl" \
+        || jq -cn --arg s "$b" '{source: $s, unreadable: true}' >> "$WORK/sources.jsonl"
+    done < <(find "$RUN_DIR/auto" -maxdepth 1 -type f -name '*.json' | LC_ALL=C sort)
+  fi
+  jq -c --slurpfile docs "$WORK/docs.json" --slurpfile srcs "$WORK/sources.jsonl" "$MERGE"' merge($docs[0]; $srcs)' \
+    "$WORK/valid.json" > "$WORK/merge.json" 2>&1 || die "merge" "merge filter failed: $(head -c 400 "$WORK/merge.json")"
+  if [[ "$(jq -r '.errors | length' "$WORK/merge.json")" != "0" ]]; then
+    jq -c '{status: "error", step: "merge", errors, warnings, merged, sources}' "$WORK/merge.json"
+    exit 1
+  fi
+  write_atomic "$RUN_DIR/merge.json" < "$WORK/merge.json" || die "merge" "could not write $RUN_DIR/merge.json"
+  cat "$WORK/merge.json"
+}
+
+# ---------------------------------------------------------------------------
+# Mirror: the tally as one static HTML page (no script, no external assets)
+# for the profile's results mirror. Every text is HTML-escaped, and braces
+# too, so a product that resolves {{ … }} tags in its HTML finds none.
+
+# shellcheck disable=SC2016
+MIRROR='
+def h: tostring | @html | gsub("\\{"; "&#123;") | gsub("\\}"; "&#125;");
+def url_ok: type == "string" and test("^https://[^\\s\"<>{}]+$");
+def items($xs): if ($xs | length) == 0 then "<p class=\"none\">None.</p>"
+                else "<ul>" + ($xs | map("<li><b>" + (.id | h) + "</b> " + (.title | h) + (if (.next | nonempty) then " <span class=\"next\">→ " + (.next | h) + "</span>" elif (.still | nonempty) then " <span class=\"next\">" + (.still | h) + "</span>" else "" end) + "</li>") | join("")) + "</ul>" end;
+def LABELS: {operator: "The operator", agent: "The agent", access: "Access: a sign-in, a key or an account", time: "Time: a date, a wait or the next release", unknown: "Not said: these notes need a waiting_on"};
+. as $t | ($rel[0] | obj) as $r
+| (if ($r.title | nonempty) then $r.title else "\($r.product // (($r.repo // "") | split("/") | last)) \($r.tag // "")" + " test plan" end) as $title
+| [ "<!DOCTYPE html>", "<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+    "<title>" + ($title | h) + ": results</title>",
+    "<style>body{font:15px/1.5 system-ui,sans-serif;margin:0 auto;max-width:1100px;padding:24px 16px;color:#111}h1{font-size:28px;margin:0 0 4px}h2{font-size:20px;margin:28px 0 8px;border-bottom:2px solid #1240e0}h3{font-size:16px;margin:16px 0 4px}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:4px 8px;border-bottom:1px solid #dde;vertical-align:top}.sub,.none,.foot{color:#555}.line{font-size:18px;font-weight:600}.next{color:#444}.s-pass{color:#0f7a3d}.s-fail{color:#c41d2b}.s-blocked{color:#a35c00}</style>",
+    "</head><body>",
+    "<h1>" + ($title | h) + ": results</h1>",
+    "<p class=\"sub\">Updated " + ($now | h) + (if ($r.plan_url | url_ok) then " · statuses are set on the <a href=\"" + ($r.plan_url | h) + "\">checklist page</a>" else "" end) + "</p>",
+    "<p class=\"line\">" + ($t.line | h) + "</p>",
+    "<p>" + ($t.waiting_line | h) + "</p>",
+    "<h2>Waiting on</h2>",
+    ( ("operator", "agent", "access", "time", "unknown") as $k | select(($t.waiting[$k] | length) > 0)
+      | "<h3>" + (LABELS | .[$k] | h) + " (" + ($t.waiting[$k] | length | tostring) + ")</h3>" + items($t.waiting[$k]) ),
+    (if ([$t.waiting[] | length] | add) == 0 then "<p class=\"none\">Nothing is open or blocked.</p>" else empty end),
+    "<h2>Failed (" + ($t.fail | length | tostring) + ")</h2>", items($t.fail),
+    "<h2>By area</h2><table><tr><th>Area</th><th>Cases</th><th>Pass</th><th>Fail</th><th>Blocked</th><th>Skip</th><th>Superseded</th><th>Open</th></tr>",
+    ( $t.by_area[] | "<tr><td>" + (.area | h) + "</td>" + ([.total, .pass, .fail, .blocked, .skip, .superseded, .open] | map("<td>" + tostring + "</td>") | join("")) + "</tr>" ),
+    "</table>",
+    "<h2>Every case</h2><table><tr><th>Case</th><th>Area</th><th>Title</th><th>Status</th><th>Waiting on</th><th>Next</th></tr>",
+    ( $t.rows[] | "<tr><td>" + (.id | h) + "</td><td>" + (.area | h) + "</td><td>" + (.title | h) + "</td><td class=\"s-" + (.status | h) + "\">" + (.status | h)
+                  + "</td><td>" + (.waiting_on // "" | h) + "</td><td>" + (.next // "" | h) + "</td></tr>" ),
+    "</table>",
+    "<p class=\"foot\">A read-only mirror, rendered by /crow-release-test from the checklist page'"'"'s results after each tier. Set statuses on the checklist page, not here.</p>",
+    "</body></html>" ]
+| join("\n")
+'
+
+cmd_mirror() {
+  [[ -n "$OUT" ]] || OUT="$RUN_DIR/mirror.html"
+  tally_json mirror
+  jq -r --slurpfile rel "$WORK/release.json" --arg now "$(date -u '+%Y-%m-%d %H:%M UTC')" "$COMMON$MIRROR" "$WORK/tally.json" \
+    > "$WORK/mirror.html" 2>&1 || die "mirror" "could not render the mirror: $(head -c 400 "$WORK/mirror.html")"
+  write_atomic "$OUT" < "$WORK/mirror.html" || die "mirror" "could not write $OUT"
+  jq -c --arg out "$OUT" --argjson bytes "$(wc -c < "$OUT" | tr -d ' ')" '{status: "ok", out: $out, bytes: $bytes, line, waiting_line}' "$WORK/tally.json"
 }
 
 # ---------------------------------------------------------------------------
@@ -776,8 +1036,10 @@ case "$sub" in
   scope)       parse_args "$@"; cmd_scope ;;
   check-cases) parse_args "$@"; cmd_check_cases ;;
   build)       parse_args "$@"; cmd_build ;;
+  merge)       parse_args "$@"; cmd_merge ;;
   tally)       parse_args "$@"; cmd_tally ;;
+  mirror)      parse_args "$@"; cmd_mirror ;;
   gaps)        parse_args "$@"; cmd_gaps ;;
   --help|-h|"") usage ;;
-  *) die "parse_args" "unknown subcommand: $sub (expected scope, check-cases, build, tally or gaps)" ;;
+  *) die "parse_args" "unknown subcommand: $sub (expected scope, check-cases, build, merge, tally, mirror or gaps)" ;;
 esac

@@ -97,6 +97,26 @@ Only after the operator's tier-4 OK. Use `testobjs.py`: every id goes to `D/stat
 - **Staff:** `/ui/staff` needs a separate Google sign-in. Put it in the Phase 0 sign-in block if any case needs the Staff Control Room.
 - **Ops:** `aws sts get-caller-identity` for the corveil-prod read-only profile. If the SSO token has expired, start the device sign-in outside the sandbox during Phase 0. The repo's read-only `run-query.sh` (db-ops) is a tier-3 read once the ops line of `D/approvals.md` covers it.
 
+## Results mirror
+
+The operator chose a Corveil dashboard as the results surface in both v0.5.26 and v0.5.27, so the mirror is an **HTML dashboard in the operator's own org** (the CLI's default profile, as in **Auth**; never another profile). It is a read-only render of `R mirror`'s `D/mirror.html`: statuses are still clicked on the checklist page. It goes on the one approval list as its own line ("results mirror: a dashboard named `{tag} release test results` in your org, updated after each tier, kept after the pass"). Every call needs `dangerouslyDisableSandbox: true`; run `--help` on a verb before its first use in a pass.
+
+- **Create it in Phase 3**, right after the first publish. On a page with no results yet, `mkdir -p D/dbdump/results` first, so `R mirror --dir D` renders every case as "not run yet":
+
+  ```bash
+  corveil control knowledge dashboards-create --name "{tag} release test results" --template_format html --template "$(cat D/mirror.html)" --idempotency-key "release-test-{slug}-mirror"
+  ```
+
+  Save the reply's `id`, `url` and `updated_at` as `mirror` in `release.json`. Use the reply's `url`; never build the link yourself. Then `crow add-link --secondary` it (SKILL.md, Phase 3).
+- **Update it after each tier**, pinned to the last `updated_at` you saved, and save the new one from the reply:
+
+  ```bash
+  corveil control knowledge dashboards-update {id} --template_format html --template "$(cat D/mirror.html)" --if-match "{updated_at}"
+  ```
+
+- **An unclear write is re-read before any retry** (gotcha 5): a reply that doesn't parse, a timeout, or a 409. Run `corveil control knowledge dashboards-get {id}`; if its `updated_at` is newer than yours, the update landed: save it and move on. Retry only with the fresh `updated_at`, once.
+- **Keep it after the pass.** It is the operator's record. Archive or delete it only on their word.
+
 ## Local stack
 
 `P/local_stack.sh` builds the tag and runs it on this machine, so cases that need a second org, a member, an empty org or a risky org setting never touch the real org. It reads the clone only through `git archive` of the tag. On 2026-12-12 the v0.5.25 gap run passed the MCP policy (Warn and Require with an exception), OAuth client approval, the provider-MCP org setting card, PQ TLS badges and the readiness page, gateway-only key creation and worker read-only grants this way, on v0.5.26, with no WorkOS, no prod writes and no model spend.

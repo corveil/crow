@@ -68,20 +68,22 @@ This skill activates when:
 
 | Path | What |
 |---|---|
-| `S/release-test.sh` | The deterministic helper: `scope`, `check-cases`, `build`, `tally`, `gaps`. |
+| `S/release-test.sh` | The deterministic helper: `scope`, `check-cases`, `build`, `merge`, `tally`, `mirror`, `gaps`. |
 | `S/page.html` | The page template. Never edit it or a built page by hand: change the cases and build again. |
 | `S/case-brief.md`, `S/chrome-brief.md`, `S/ticket-brief.md` | Briefs for the case writers, the Chrome Manager and the ticket drafters. |
 | `S/release.example.json` | The run config's shape. |
 | `S/references/gotchas.md` | Lessons that cost hours last time. Read it before Phase 4. |
 | `S/scripts/` | Generic helpers: `public_checks.py` (no-auth curl checks), `pw_harness.cjs` (Playwright, every non-GET intercepted), `bin/mktemp` (sandbox shim). |
 | `S/profiles/{owner}-{repo}.md` | Bundled product profiles, with helper scripts in `S/profiles/{owner}-{repo}/`, including the local stack script when the profile has one (Corveil: `local_stack.sh`). |
-| `D/release.json` | The run config: tag, range, URLs, sections, smoke test, survey answers, `identities`, `plan_url`. |
+| `D/release.json` | The run config: tag, range, URLs, sections, smoke test, survey answers, `identities`, `plan_url`, `mirror` (the results mirror's id and URL). |
 | `D/approvals.md` | The Phase 0 approval list, word for word as the operator answered it. Pasted at the top of every subagent prompt and into the Chrome brief. |
 | `D/scope.json`, `D/prs/`, `D/issues/` | `R scope` output: the PR list (`prs/list.txt`), each PR and closing issue as JSON and Markdown. |
 | `D/profile.md` | The profile this run uses (a copy, or a starter you wrote with the operator). |
 | `D/cases/{slice}.json` | Cases, one file per slice. |
 | `D/test-plan.html` | The built page. You publish this exact file path. |
 | `D/dbdump/results/` | The last `ArtifactData list` of `results`. |
+| `D/auto/{source}.json` | Agent result sources: what each tier, subagent or background run found, in the shape in **The storage contract**. `R merge` folds them into the db. |
+| `D/merge.json`, `D/mirror.html` | The last `R merge` output (its write batches), and the last `R mirror` render for the profile's results mirror. |
 | `D/state/` | Ids of every test object you created, for cleanup. |
 | `D/findings.md` | Numbered findings, from the first one. |
 | `D/chrome/`, `D/file/` | The Chrome Manager's brief and cases; ticket drafts. |
@@ -111,6 +113,7 @@ Find it in this order, and copy what you use to `D/profile.md`:
    ## Never change       real-org settings that need a test org instead
    ## Local stack        a script that builds the tag and runs it locally (up, identity, down); what it can test, what it needs
    ## Identities         admin / member / staff accounts, the URL that says who a session is (e.g. /auth/me), the standing test member
+   ## Results mirror     optional: a product surface the merged results are rendered to after each tier (create, update, re-read)
    ## Gotchas            product traps from earlier passes
    ## Release config seed  a JSON block: section_order, area_aliases, smoke, app_url, site_url
    ```
@@ -128,9 +131,31 @@ The page, the Chrome Manager and this skill all keep to it.
   - `status` is `"pass"`, `"fail"`, `"blocked"`, `"skip"`, `"superseded"` or `""` (open). `superseded` means a later decision made the case moot; its note names and links that decision.
   - `note` is appended paragraphs, each with a source prefix (**Phase 5**).
   - `status_by` says who set the status: `"agent"` for this skill and its subagents, `"agent:chrome"` for the Chrome Manager, a user id (or `"viewer"`) when someone clicked on the page. `R tally` lists every status not set by an agent under `operator_set`. **Never overwrite those.**
+  - `waiting_on` and `next`, on every open or blocked case: who the case waits on, and the one step that unblocks it.
+    - `operator`: a step only they can do (`next`: the step, in a few words);
+    - `agent`: work this skill hasn't done yet (`next`: the check to run);
+    - `access`: a sign-in, a key, an account or an approval (`next`: which one, and who gives it);
+    - `time`: a date, a propagation wait or the next release (`next`: the date or the event).
+
+    They are cleared (`""`) once the case has a final status. The page shows them as a "Waiting on" chip, with a filter.
 - **Case ids are db keys.** They use only letters, digits and `_ - . ~ : @ +`, are unique across the page (smoke ids included), and never change once the page is published. `R check-cases` enforces this.
 - **Case content lives in the page source; results live only in the db.** Never put a result in `cases/*.json`, and never seed the db on publish.
 - **The page queues writes one per doc**: a new doc with `set`, an existing one merged with `update`, so a viewer's click never erases an agent's evidence note.
+- **Agent result sources.** Every tier, subagent and background run writes what it found to its own file, `D/auto/{source}.json` (`tier12`, `tier3`, `local`, `ops`, …), never straight to the db. `R merge` is the only path from those files to the db. The source's note prefix and date are in the file, so no script needs a map of sources:
+
+  ```json
+  {"prefix": "Runs (2026-12-16, API/CLI):", "date": "2026-12-16",
+   "results": {"keys-expiry": {"verdict": "open", "covered": [0, 2],
+     "evidence": ["POST /keys with expires_at in the past: 422."],
+     "still_manual": "the expiry email", "waiting_on": "operator",
+     "next": "check your inbox for the key-expiry email"}}}
+  ```
+
+  - `verdict` is a status, or `"open"`.
+  - `covered` lists the 0-based indexes of the case's `expected` results this source checked, as in `checks[].expect`.
+  - `evidence` is the sentences that go into the note after the prefix; every verdict but `open` needs at least one.
+  - `waiting_on` and `next` are required on `open` and `blocked`.
+  - A source rewrites its own file when it learns more. Never edit another source's file.
 
 ## Standing rules
 
@@ -187,6 +212,7 @@ Missing environments were found on day 2 last time. Find them in the first ten m
    - **ops reads**: the cloud or log account the probes found, read-only;
    - **local stack** (tier 7): build the tag and run it on this machine, with its own database, for the `test-org` and `staging` cases (name the count). It uses local resources only and touches nothing on prod;
    - **third-party staging credentials**: the operator puts them where the profile says, for the cases that need them (name them, such as sign-up). Route those cases from the start, not when the gap shows up mid-pass;
+   - **results mirror**, when the profile declares one: the product surface it names (its kind, name and org), updated after each tier and kept after the pass;
    - **filing**: asked now as "file at the end without asking again?" (default no).
 
    Write the answers word for word to `D/approvals.md`, one line per class, as `{class}: {answer} ({date} {time})`. **Paste `D/approvals.md` at the top of every subagent prompt** (case writers excepted) and into the Chrome brief, so a permission classifier sees the operator's OK in that session too.
@@ -243,17 +269,40 @@ Before the **first** publish in a conversation, the `Artifact` tool may ask for 
 
 **First publish:** call `Artifact` with `file_path` = `D/test-plan.html`, `capabilities` = `{"db": {}, "user": {}}`, and a short `icon` such as `checklist`. Save the URL as `plan_url` in `release.json` and to `D/artifact-url`, and give it to the operator on its own line. It is private until they share it.
 
+**Link every page to the session the moment it exists**, so the operator finds it in the session's Artifacts strip instead of scrolling chat (needs `dangerouslyDisableSandbox: true`):
+
+```bash
+crow add-link --session "$CROW_SESSION_ID" --secondary --label "{tag} test plan" --url "{plan_url}"
+```
+
+Do the same for the results mirror (`--label "{tag} results"`), the findings epic (Phase 9) and any other page the pass makes for the operator.
+
+**The results mirror**, when the profile declares one (its "Results mirror" section): create it now, empty, with the profile's recipe, in the org the profile names. Save its id and URL as `mirror` in `release.json`, give the URL to the operator on its own line, and link it as above. It is a read-only render: the page db stays the store, and the operator keeps clicking statuses on the page.
+
 **Republish** (new cases, corrected text): rebuild, then publish the same `file_path` with `url` = `plan_url`. Results stay, because they live in the db, keyed by case id. Never rename a case id after publishing.
 
 ## Phase 4: Execute, tier by tier
 
-Read `S/references/gotchas.md` and the profile's "Gotchas" first. Work from the cases' `checks`, and from `D/approvals.md`: don't ask again for anything already on it. After each tier, record results (**Phase 5**), dump and tally, and give the operator the one-line tally:
+Read `S/references/gotchas.md` and the profile's "Gotchas" first. Work from the cases' `checks`, and from `D/approvals.md`: don't ask again for anything already on it. Each tier, subagent and background run writes its results to its own `D/auto/{source}.json` (**The storage contract**); give every subagent its source name and the shape. After each tier:
 
-```bash
-R tally --dir D
-```
+1. Dump the db: `ArtifactData` `list` on `results` with `url` = `plan_url`, `query` = `{"limit": 1000}`, `out_dir` = `D/dbdump`.
+2. Merge every source with the dump:
 
-(after `ArtifactData` `list` on `results` with `url` = `plan_url`, `query` = `{"limit": 1000}`, `out_dir` = `D/dbdump`). Long jobs (slow polls, backfills, builds, local migrations) go to background agents or `run_in_background` watchers while you carry on.
+   ```bash
+   R merge --dir D
+   ```
+
+   It prints `merged` (results per source), `kept` (the operator's statuses it left alone), `disagree`, `downgraded` (a `pass` or `fail` held open because an expected result isn't covered yet) and `batches`. Read `merged` first: **a source that contributed 0 is a lost tier until you know why.** Any `errors` (an unreadable file, an unknown shape, a case id not on the page, an open case with no `waiting_on`) mean nothing was written: fix the source and merge again. Never drop a source to get past an error.
+3. Write each batch with one `ArtifactData` `batch` (**Phase 5**), dump again, and tally:
+
+   ```bash
+   R tally --dir D
+   ```
+
+4. Update the results mirror, if there is one: `R mirror --dir D`, then the profile's update recipe with `D/mirror.html`.
+5. Give the operator the tally `line` and its `waiting_line`, and for each case waiting on them, its `next`.
+
+Long jobs (slow polls, backfills, builds, local migrations) go to background agents or `run_in_background` watchers while you carry on; each writes its own source file.
 
 | Tier | Checks | Approval |
 |---|---|---|
@@ -290,9 +339,11 @@ R tally --dir D
 
 ## Phase 5: Record results
 
+- **Results from `D/auto/` reach the db only through `R merge`.** Send each of its `batches` as one `ArtifactData` `batch`, with `writes` as that real array. An `update` listed in `pins_needed` has no `if_version` (an `out_dir` dump keeps no versions): take each version from the `list` result's line for that doc, or `get` it, before the write. If a write is refused because a doc changed, dump and merge again; never drop `if_version`.
 - **Dump or `get` before every write.** Write with `if_version` pinned to the version you read. Use `update` (or `str_replace` on `note`) so existing text is kept; several docs go in one `batch`, with `writes` as a real array and a `doc_id` on every entry. A doc that doesn't exist yet is created with `set` and `{id, status, note, at, status_by}`.
 - **Notes are appended paragraphs with a source prefix:** `Auto-checked YYYY-MM-DD: …`, `Runs (YYYY-MM-DD, API/CLI): …`, `UI (YYYY-MM-DD, Chrome): …`, `Local {tag} (YYYY-MM-DD, …; not prod): …`, `{Operator} (YYYY-MM-DD): …` for what they told you. End with `Still manual: …` when something is left; `R tally` shows that line for open cases. `at` is the date plus the source, like `2026-12-10 (auto)`.
-- **Set `pass` or `fail` only when every expected result is covered**, with `status_by: "agent"`. Otherwise leave `status: ""` and say what's left. `blocked` always carries its reason, and `superseded` the decision that made the case moot, linked (a ticket, a PR or an ADR). For example, a check that sign-up stays closed on prod is superseded once self-serve trials were turned on on purpose.
+- **Set `pass` or `fail` only when every expected result is covered**, with `status_by: "agent"`. Otherwise leave `status: ""` and say what's left. `blocked` always carries its reason, and `superseded` the decision that made the case moot, linked (a ticket, a PR or an ADR). For example, a check that sign-up stays closed on prod is superseded once self-serve trials were turned on on purpose. `R merge` applies this rule across sources.
+- **Every open or blocked case says who it waits on:** `waiting_on` and `next` (**The storage contract**). Pick the one that unblocks it soonest: a case blocked on a sign-in the operator does waits on `access`, with `next` naming the sign-in; one that only needs the agent's next tier waits on `agent`. `R tally` groups by them, and lists any open case that doesn't say under `unknown`: fix those.
 - **Never overwrite a status in `operator_set`.** Merge your note under it, and if your evidence disagrees, say so in chat.
 - **Re-check every FAIL before recording it** (a screenshot, a raw fetch, one rerun).
 
@@ -329,7 +380,7 @@ When the automatable tiers are done, ask with AskUserQuestion: at most 4 questio
 - decisions (pass or fail on a judgment call; "file now or wait");
 - permissions that `D/approvals.md` doesn't already cover (append each answer to it).
 
-For "what do you need from me?", list things quickest first: 5-minute tasks, one-word OKs, things that need someone else's access, things that just need waiting. Give each task as numbered steps with exact UI paths, and put each link on its own line. Record every answer as an `{Operator} (date): …` note.
+For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `waiting` groups, never from memory: the `operator` group first, quickest first (5-minute tasks, one-word OKs), then `access` (someone else's sign-in or key), then `time` (things that just need waiting), then what the `agent` still has to do, each case with its `next`. Give each task as numbered steps with exact UI paths, and put each link on its own line. Record every answer as an `{Operator} (date): …` note.
 
 ## Phase 9: File the findings (only on the operator's go)
 
@@ -347,7 +398,7 @@ For "what do you need from me?", list things quickest first: 5-minute tasks, one
    - **never `crow:auto`**;
    - assign the epic and every sub-ticket to the operator: `gh issue edit {url} --add-assignee @me`;
    - edit the epic's task list with the real numbers.
-5. Mark each finding `filed #N` in `findings.md`, add the epic link to the relevant cases' notes, and report the URLs.
+5. Mark each finding `filed #N` in `findings.md`, add the epic link to the relevant cases' notes, link the epic to the session (`crow add-link --session "$CROW_SESSION_ID" --secondary --label "{tag} findings" --url {epic url}`), and report the URLs.
 
 ## Resuming
 
@@ -371,13 +422,14 @@ For "what do you need from me?", list things quickest first: 5-minute tasks, one
 
 ## Reporting
 
-- After each tier: the tally line, and anything that changed state in prod.
+- After each tier: the tally line and the waiting line, the cases waiting on the operator with their `next`, any source `R merge` counted 0 for, and anything that changed state in prod.
+- **Every tally line given to the operator says who each open item waits on.** Never "8 open" alone: "8 open: 3 waiting on you, 2 on access, 2 on the agent, 1 on time".
 - At the end:
-  - the plan URL, on its own line;
+  - the plan URL and the mirror URL, each on its own line, and that both are in the session's links;
   - the final tally (pass, fail, blocked, skip, open);
   - the fails, one line each (in a carry-over pass, each old fail with its `--report` result);
   - which results came from the local stack (not prod);
-  - what's blocked on what;
+  - what's still open or blocked, grouped by `waiting_on`, each with its `next`;
   - the findings count, and the epic if filed;
   - the cleanup proof ("TEST objects left: none");
   - what you need from the operator, quickest first.
@@ -391,7 +443,11 @@ For "what do you need from me?", list things quickest first: 5-minute tasks, one
 | `build` → `missing` | Give each PR a case, then build again. |
 | `check-cases` → duplicate id | Rename one before the first publish; after it, ids are db keys and must not change. |
 | `tally` → `unknown_docs` | A case id changed or was dropped after results were saved. Restore it, or move the note by hand. |
-| `tally` → `bad` | A viewer wrote a status outside the vocabulary. Ask what they meant; don't fix it silently. |
+| `tally` → `bad` | A viewer wrote a status (or a `waiting_on`) outside the vocabulary. Ask what they meant; don't fix it silently. |
+| `merge` → `errors` | Nothing was written. Fix the named source file (its shape, the case id, `waiting_on` on an open case) and merge again; never move a source out of `D/auto/` to get past it. |
+| `merge` → a source `merged: 0` | The file is there but contributed nothing: an empty `results`, or the run that should fill it never finished. Find out which before the next tier. |
+| `merge` → `disagree` | Your evidence disagrees with a status the operator set. It stays as they set it; tell them in chat. |
+| `tally` → `waiting.unknown` | Open cases whose doc doesn't say who they wait on. Add `waiting_on` and `next` in their source and merge again. |
 | `ArtifactData` write → version conflict | Dump again, merge, write with the new version. Never drop `if_version`. |
 | The Chrome Manager has no Chrome tools | Its workspace has a gateway. Start it in one without (`crow gateway get`). |
 | A write was denied by the permission classifier | If `D/approvals.md` covers it, retry once with that line quoted in your message. If not, ask the operator for an explicit OK that names the action and the cleanup, append it to `D/approvals.md`, then retry once. |
