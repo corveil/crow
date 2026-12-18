@@ -56,10 +56,11 @@
 #   sign-out    --dir RUN
 #                       delete RUN/state/auth/ (Phase 6) and say which
 #                       identities it held
-#   loopback-probe --dir RUN [--who chrome] [--port P] [--wait S]
-#                       serve http://127.0.0.1:P/rt-probe/{nonce} once (the URL
-#                       is in RUN/loopback/probe.json as soon as it starts) and
-#                       record whether a browser reached it: a browser that
+#   loopback-probe --dir RUN [--who chrome] [--windows a,b] [--port P] [--wait S]
+#                       serve http://127.0.0.1:P/rt-probe/{nonce} (the URL is in
+#                       RUN/loopback/probe.json as soon as it starts) until each
+#                       window has opened {url}/{label} (--windows), or one
+#                       browser the bare URL, and record which did: a browser that
 #                       can't is not on this machine, so loopback sign-ins
 #                       (a CLI login, a connect) can't be approved in it
 #
@@ -95,6 +96,7 @@ SIGN_URL=""
 WAIT=""
 PORT=""
 WHO="chrome"
+WINDOWS=""
 GH_BIN="${GH_BIN:-gh}"
 NODE_BIN="${NODE_BIN:-node}"
 
@@ -104,7 +106,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,74p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,75p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -143,6 +145,7 @@ parse_args() {
       --wait)           WAIT="${2:-}"; shift 2 ;;
       --port)           PORT="${2:-}"; shift 2 ;;
       --who)            WHO="${2:-}"; shift 2 ;;
+      --windows)        WINDOWS="${2:-}"; shift 2 ;;
       --help|-h)        usage ;;
       *) die "parse_args" "unknown argument: $1" ;;
     esac
@@ -1419,25 +1422,31 @@ cmd_loopback_probe() {
   if [[ -z "$PORT" ]]; then PORT=$(( 40000 + RANDOM % 9000 )); fi
   if [[ ! "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1024 || PORT > 65535 )); then die "parse_args" "--port must be 1024-65535"; fi
   if [[ -n "$WAIT" && ! "$WAIT" =~ ^[1-9][0-9]*$ ]]; then die "parse_args" "--wait must be a number of seconds"; fi
+  [[ -z "$WINDOWS" || "$WINDOWS" =~ ^[a-z0-9-]{1,40}(,[a-z0-9-]{1,40})*$ ]] || die "parse_args" "--windows must be a comma list of short labels (admin,member)"
   command -v "$NODE_BIN" >/dev/null 2>&1 || die "loopback-probe" "node is required"
   nonce=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
   [[ "$nonce" =~ ^[0-9a-f]{16}$ ]] || die "loopback-probe" "could not make a nonce"
   url="http://127.0.0.1:$PORT/rt-probe/$nonce"
   probe_dir="$RUN_DIR/loopback"
   mkdir -p "$probe_dir" || die "loopback-probe" "cannot create $probe_dir"
-  jq -n --arg url "$url" --arg who "$WHO" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson wait "${WAIT:-300}" \
-    '{url: $url, who: $who, started_at: $at, wait: $wait, note: "open this URL in the browser under test; it answers once"}' \
+  jq -n --arg url "$url" --arg who "$WHO" --arg w "$WINDOWS" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson wait "${WAIT:-300}" \
+    '($w | split(",") | map(select(length > 0))) as $ws
+     | {url: $url, who: $who, started_at: $at, wait: $wait}
+     + (if ($ws | length) > 0
+        then {urls: ($ws | map({key: ., value: "\($url)/\(.)"}) | from_entries),
+              note: "open each window'"'"'s URL in that window; the probe waits for all of them"}
+        else {note: "open this URL in the browser under test"} end)' \
     | write_atomic "$probe_dir/probe.json" || die "loopback-probe" "could not write probe.json"
   out="$probe_dir/$WHO.json"
   "$NODE_BIN" "$SCRIPT_DIR/scripts/pw_harness.cjs" loopback-probe --port "$PORT" --path "/rt-probe/$nonce" \
-    --wait "${WAIT:-300}" --out "$out" > "$probe_dir/.last" 2>/dev/null
+    --windows "$WINDOWS" --wait "${WAIT:-300}" --out "$out" > "$probe_dir/.last" 2>/dev/null
   rc=$?
   if [[ $rc -eq 2 ]] || ! jq -e '.status == "ok"' "$probe_dir/.last" >/dev/null 2>&1; then
     die "loopback-probe" "$(jq -r '.message // "the probe helper failed"' "$probe_dir/.last" 2>/dev/null || echo "the probe helper failed")"
   fi
-  jq -c --arg url "$url" --arg who "$WHO" '{status, who: $who, url: $url, reached, at, user_agent, waited}
-    + {route: (if .reached then "this browser runs on this machine: loopback sign-ins may be approved in it"
-               else "not reached: this browser is not on this machine (or never opened the URL); approve loopback sign-ins in headed Playwright here or in the operator'"'"'s own browser on this machine" end)}
+  jq -c --arg url "$url" --arg who "$WHO" '{status, who: $who, url: $url, reached, windows, hits, at, waited}
+    + {route: (if .reached then "every window reached this machine: loopback sign-ins may be approved in them"
+               else "not reached by \([.windows | to_entries[] | select(.value | not) | .key] | join(", ")): those windows are not on this machine (or never opened their URL); approve loopback sign-ins in headed Playwright here, in a window that reached it, or in the operator'"'"'s own browser on this machine" end)}
     | with_entries(select(.value != null))' "$probe_dir/.last"
   [[ $rc -eq 0 ]]
 }

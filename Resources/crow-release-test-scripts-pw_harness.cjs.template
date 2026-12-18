@@ -44,9 +44,10 @@
 //       answers 200 with an email), save the context's storageState to F (mode 600, cookies and
 //       storage of the app's host only), read the identity URL again with only that file, and
 //       print {status, me}. The agent never types credentials.
-//   node pw_harness.cjs loopback-probe --port P --path /rt-probe/NONCE --wait S --out F
-//       serve 127.0.0.1:P until a browser opens that exact path (or S seconds pass), write F,
-//       print {status, reached, …}. No Playwright needed.
+//   node pw_harness.cjs loopback-probe --port P --path /rt-probe/NONCE [--windows a,b] --wait S --out F
+//       serve 127.0.0.1:P until a browser opens that exact path, or with --windows until each
+//       window has opened {path}/{label} (or S seconds pass); write F, print {status, reached,
+//       windows: {label: bool}, hits}. No Playwright needed.
 const fs = require('fs');
 const path = require('path');
 
@@ -163,11 +164,16 @@ async function start(outDir, opts = {}) {
       // Re-check who this state is before any page is opened: an expired session must not be
       // read as a page that "hides" something.
       const r = await whoami(ctx, cfg.identityUrl, cfg.fields);
-      const want = (cfg.identities[identity] || {}).email;
-      if (!r.ok || (want && r.me.email.toLowerCase() !== String(want).toLowerCase())) {
-        await ctx.close();
-        return waiting(r.ok ? `the saved ${identity} sign-in is ${r.me.email}, not ${want}` : `the ${identity} sign-in has expired (${r.reason})`);
-      }
+      const rec = cfg.identities[identity] || {};
+      const want = rec.email;
+      // The recorded org too: a still-valid session switched to another org must not be read as
+      // this identity's view.
+      const wantOrg = rec.org_id;
+      let why = '';
+      if (!r.ok) why = `the ${identity} sign-in has expired (${r.reason})`;
+      else if (want && r.me.email.toLowerCase() !== String(want).toLowerCase()) why = `the saved ${identity} sign-in is ${r.me.email}, not ${want}`;
+      else if (wantOrg && r.me.org_id && r.me.org_id !== String(wantOrg)) why = `the saved ${identity} sign-in is in org ${r.me.org_id}, not the recorded ${wantOrg}`;
+      if (why) { await ctx.close(); return waiting(why); }
       me = r.me;
     }
     const net = [];
@@ -288,21 +294,36 @@ async function loopbackMain(a) {
   const port = Number(a.port);
   const want = a.path || '';
   const wait = Number(a.wait || 300);
+  // One label per browser window under test: each opens {path}/{label}, and the probe serves until
+  // every label has been seen (or the wait ends), so a second window never finds the port closed.
+  const labels = String(a.windows || '').split(',').map(x => x.trim()).filter(Boolean);
   if (!(port > 0 && port < 65536 && port === Math.floor(port))) fail('parse_args', '--port must be a port number', 2);
   if (!/^\/rt-probe\/[A-Za-z0-9]+$/.test(want)) fail('parse_args', '--path must be /rt-probe/{nonce}', 2);
   if (!(wait > 0)) fail('parse_args', '--wait must be a positive number of seconds', 2);
+  if (!labels.every(l => /^[a-z0-9-]{1,40}$/.test(l))) fail('parse_args', '--windows must be a comma list of short labels', 2);
   if (!a.out) fail('parse_args', 'loopback-probe needs --out', 2);
+  const expected = labels.length ? labels : [''];
+  const hits = [];
+  const seen = new Set();
+  const report = () => {
+    const windows = Object.fromEntries(expected.map(l => [l || 'browser', seen.has(l)]));
+    return { status: 'ok', reached: expected.every(l => seen.has(l)), windows, hits, at: new Date().toISOString() };
+  };
   const finishWith = (obj, code) => {
     fs.writeFileSync(a.out, JSON.stringify(obj, null, 1) + '\n');
     out(obj);
     process.exit(code);
   };
   const server = http.createServer((req, res) => {
-    if (req.method === 'GET' && req.url === want) {
+    const label = req.url === want ? '' : (req.url.startsWith(want + '/') ? req.url.slice(want.length + 1) : null);
+    if (req.method === 'GET' && label !== null && expected.includes(label)) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.end('<!doctype html><title>release test: loopback reached</title><h1>Reached</h1><p>This browser reached 127.0.0.1 on the lead session\'s machine.</p>');
-      server.close();
-      finishWith({ status: 'ok', reached: true, at: new Date().toISOString(), user_agent: String(req.headers['user-agent'] || '').slice(0, 300) }, 0);
+      if (!seen.has(label)) {
+        seen.add(label);
+        hits.push({ window: label || 'browser', at: new Date().toISOString(), user_agent: String(req.headers['user-agent'] || '').slice(0, 300) });
+      }
+      if (expected.every(l => seen.has(l))) { server.close(); finishWith(report(), 0); }
       return;
     }
     res.writeHead(404, { 'content-type': 'text/plain' });
@@ -312,7 +333,7 @@ async function loopbackMain(a) {
   server.listen(port, '127.0.0.1');
   setTimeout(() => {
     server.close();
-    finishWith({ status: 'ok', reached: false, at: new Date().toISOString(), waited: wait }, 1);
+    finishWith({ ...report(), waited: wait }, 1);
   }, wait * 1000);
 }
 

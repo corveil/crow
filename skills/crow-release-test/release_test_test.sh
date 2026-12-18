@@ -1188,6 +1188,9 @@ JS
   out=$(PLAYWRIGHT_PATH="$FPW" FAKE_ME="$ADMIN_ME" FAKE_ME_STATUS=401 node "$TMP/ctx.cjs" | tail -1)
   check "an expired state waits on the operator" "false operator" "$(jq -r '[.admin.ok, .admin.waiting.waiting_on] | join(" ")' <<<"$out")"
   contains "and says it expired" "$(jq -r '.admin.reason' <<<"$out")" "has expired (the identity URL answered 401)"
+  out=$(PLAYWRIGHT_PATH="$FPW" FAKE_ME='{"user":{"email":"admin@example.com","role":"owner","org_id":"org-2","id":"u-1"}}' node "$TMP/ctx.cjs" | tail -1)
+  check "a live admin session switched to another org waits on the operator" "false operator" "$(jq -r '[.admin.ok, .admin.waiting.waiting_on] | join(" ")' <<<"$out")"
+  contains "naming both orgs" "$(jq -r '.admin.reason' <<<"$out")" "is in org org-2, not the recorded org-1"
   printf '[{"id":"w1","checks":[{"expect":0,"how":"browser-auth","needs":"prod-write"}]}]' > "$SI/cases/ui.json"
   out=$(PLAYWRIGHT_PATH="$FPW" FAKE_ME="$ADMIN_ME" node "$TMP/ctx.cjs" | tail -1)
   contains "and an approved prod-write line" "$(jq -r '.write' <<<"$out")" "has no approved prod-write line"
@@ -1219,8 +1222,26 @@ JS
     check "another path is not a hit" "404" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18932/rt-probe/0000")"
     curl -s -A 'probe-test-agent' -o /dev/null "$purl"
     wait "$ppid"; rc=$?
-    check "the nonce URL is a hit" "0 true probe-test-agent" "$rc $(jq -r '[.reached, .user_agent] | join(" ")' "$TMP/probe.out")"
+    check "the nonce URL is a hit" "0 true probe-test-agent" "$rc $(jq -r '[.reached, .hits[0].user_agent] | join(" ")' "$TMP/probe.out")"
     check "and is saved under its label" "true" "$(jq -r '.reached' "$SI/loopback/chrome.json")"
+    # One URL per window: the probe stays up until every window has opened its own.
+    rt loopback-probe --dir "$SI" --port 18933 --windows admin,member --wait 20 > "$TMP/probe2.out" & ppid=$!
+    for _ in $(seq 1 50); do [[ "$(jq -r '.url // ""' "$SI/loopback/probe.json" 2>/dev/null)" == *18933* ]] && break; sleep 0.1; done
+    check "probe.json gives each window its URL" "admin member" "$(jq -r '.urls | keys | join(" ")' "$SI/loopback/probe.json")"
+    purl=$(jq -r '.url' "$SI/loopback/probe.json")
+    for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:18933/nope" && break; sleep 0.1; done
+    check "a label not asked for is not a hit" "404" "$(curl -s -o /dev/null -w '%{http_code}' "$purl/staff")"
+    check "the first window reaches it" "200" "$(curl -s -o /dev/null -w '%{http_code}' "$purl/admin")"
+    check "and the port is still open for the second" "200" "$(curl -s -o /dev/null -w '%{http_code}' "$purl/member")"
+    wait "$ppid"; rc=$?
+    check "both windows reached" '0 true {"admin":true,"member":true}' "$rc $(jq -r '.reached' "$TMP/probe2.out") $(jq -c '.windows' "$TMP/probe2.out")"
+    rt loopback-probe --dir "$SI" --port 18934 --windows admin,member --wait 2 > "$TMP/probe3.out" & ppid=$!
+    for _ in $(seq 1 50); do [[ "$(jq -r '.url // ""' "$SI/loopback/probe.json" 2>/dev/null)" == *18934* ]] && break; sleep 0.1; done
+    purl=$(jq -r '.url' "$SI/loopback/probe.json")
+    for _ in $(seq 1 50); do curl -s -o /dev/null "$purl/admin" && break; sleep 0.1; done
+    wait "$ppid"; rc=$?
+    check "a window that never opened its URL is named" '1 {"admin":true,"member":false}' "$rc $(jq -c '.windows' "$TMP/probe3.out")"
+    contains "and routed elsewhere" "$(jq -r '.route' "$TMP/probe3.out")" "not reached by member"
   fi
 else
   echo "  skip: node is not on PATH"
