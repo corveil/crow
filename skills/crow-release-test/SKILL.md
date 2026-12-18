@@ -6,7 +6,8 @@ description: >-
   the tag, publish a checklist page (a private claude.ai Artifact) with a shared
   results database, then automate every check an agent can, tier by tier with
   one approval list asked once (public HTTP, headless browser, authenticated reads,
-  temporary scoped prod writes, a Claude in Chrome Manager for logged-in UI),
+  temporary scoped prod writes, logged-in UI read headless with sign-ins the
+  operator saved, a Claude in Chrome Manager as the fallback),
   survey the operator for the rest, clean up, keep a findings list, and file
   the findings as an epic plus sub-tickets only on the operator's go. Cases
   that need a test org run on a throwaway local build of the tag when the
@@ -29,10 +30,10 @@ Packages the pass a Manager ran by hand on Corveil v0.5.25 (Dec 2026): 64 PRs in
 2. **Scope**: every PR in the release, from its notes, checked against `git log`, and every earlier pass's finding the release fixes.
 3. **Write cases**: subagents write cases from the code at the tag, each expected result routed (`checks[{how, needs}]`).
 4. **Publish** a checklist page with a shared `results` db.
-5. **Execute** tier by tier, from no-auth reads up to a Chrome Manager, recording each result on the page.
+5. **Execute** tier by tier, from no-auth reads up to signed-in UI checks (a Chrome Manager only as the fallback), recording each result on the page.
 6. **Survey** the operator for what only a person can check, then **clean up**, then **file** findings on their go.
 
-**How this differs from `/crow-release-review`:** `/crow-release-review` runs *before* a tag: it studies `main`, publishes a review page, gates each tag on the operator's go, and runs only read-only agent steps afterwards. `/crow-release-test` runs *after* a release ships: it writes a full acceptance pass from the code at the tag, climbs approval tiers up to temporary scoped prod writes, spend and org-wide changes (each OK'd once), hands logged-in UI checks to a Chrome Manager, surveys the operator for the manual rest, and files findings. Use the review to decide whether to ship; use this to prove what shipped works.
+**How this differs from `/crow-release-review`:** `/crow-release-review` runs *before* a tag: it studies `main`, publishes a review page, gates each tag on the operator's go, and runs only read-only agent steps afterwards. `/crow-release-test` runs *after* a release ships: it writes a full acceptance pass from the code at the tag, climbs approval tiers up to temporary scoped prod writes, spend and org-wide changes (each OK'd once), reads logged-in UI headless with sign-ins the operator saved (a Chrome Manager for what only a real Chrome can do), surveys the operator for the manual rest, and files findings. Use the review to decide whether to ship; use this to prove what shipped works.
 
 **In scope:** the pass, the page, its storage contract, cleanup, the findings file, and filing on the operator's go. **Out of scope:** fixing findings, deploying, and changing the product's org-wide settings on the real org.
 
@@ -73,7 +74,7 @@ This skill activates when:
 | `S/case-brief.md`, `S/chrome-brief.md`, `S/ticket-brief.md` | Briefs for the case writers, the Chrome Manager and the ticket drafters. |
 | `S/release.example.json` | The run config's shape. |
 | `S/references/gotchas.md` | Lessons that cost hours last time. Read it before Phase 4. |
-| `S/scripts/` | Generic helpers: `public_checks.py` (no-auth curl checks), `pw_harness.cjs` (Playwright, every non-GET intercepted), `bin/mktemp` (sandbox shim). |
+| `S/scripts/` | Generic helpers: `public_checks.py` (no-auth curl checks), `pw_harness.cjs` (Playwright, every non-GET intercepted; signed-in contexts from `D/state/auth/`; the sign-in and loopback probe behind `R sign-in` and `R loopback-probe`), `bin/mktemp` (sandbox shim). |
 | `S/profiles/{owner}-{repo}.md` | Bundled product profiles, with helper scripts in `S/profiles/{owner}-{repo}/`, including the local stack script when the profile has one (Corveil: `local_stack.sh`). |
 | `D/release.json` | The run config: tag, range, URLs, sections, smoke test, survey answers, `identities`, `plan_url`, `mirror` (the results mirror's id and URL). |
 | `D/approvals.md` | The Phase 0 approval list, word for word as the operator answered it. Pasted at the top of every subagent prompt and into the Chrome brief. |
@@ -86,8 +87,10 @@ This skill activates when:
 | `D/auto/{source}.json` | Agent result sources: what each tier, subagent or background run found, in the shape in **The storage contract**. `R merge` folds them into the db. |
 | `D/merge.json`, `D/mirror.html` | The last `R merge` output (its write batches), and the last `R mirror` render for the profile's results mirror. |
 | `D/state/` | Ids of every test object you created, for cleanup. |
+| `D/state/auth/{identity}.json` | `R sign-in`'s saved sign-ins (Playwright `storageState`), mode 600. Live sessions: never printed, pasted or copied; deleted in Phase 6. |
+| `D/loopback/` | `R loopback-probe`: the probe URL (`probe.json`) and each browser's result (`{who}.json`). |
 | `D/findings.md` | Numbered findings, from the first one. |
-| `D/chrome/`, `D/file/` | The Chrome Manager's brief and cases; ticket drafts. |
+| `D/chrome/`, `D/file/` | The Chrome Manager's brief and cases; ticket drafts. Its results go to `D/auto/chrome.json`. |
 | `D/local/` | The local stack, when one runs: the tag's build, logs, generated secrets (mode 600, never printed), sessions, `stack.json`. |
 
 Below, `S` is `.claude/skills/crow-release-test`, `D` is `{devRoot}/.claude/release-test/{slug}` with `slug` = `{repo name}-{tag}` (for example `corveil-v0.5.26`), and `R` is `bash .claude/skills/crow-release-test/release-test.sh`. Run from `{devRoot}`. `D` outlasts the session; never use the scratchpad for it. `release-test.sh` is pre-approved (`Bash(bash .claude/skills/crow-release-test/release-test.sh *)`). Every subcommand prints one JSON object and exits 0 on success, 1 with an `errors` list (or `missing` PRs), or 2 on a usage error. `scope` calls `git fetch` and `gh`, so it needs `dangerouslyDisableSandbox: true`; the rest only read and write files under `D`. If the sandbox refuses a write under `.claude/`, re-run the same command with `dangerouslyDisableSandbox: true`.
@@ -131,7 +134,7 @@ The page, the Chrome Manager and this skill all keep to it.
 - **One collection, `results`, one doc per case, doc id = case id:** `{id, status, note, at, status_by}`.
   - `status` is `"pass"`, `"fail"`, `"blocked"`, `"skip"`, `"superseded"` or `""` (open). `superseded` means a later decision made the case moot; its note names and links that decision.
   - `note` is appended paragraphs, each with a source prefix (**Phase 5**).
-  - `status_by` says who set the status: `"agent"` for this skill and its subagents, `"agent:chrome"` for the Chrome Manager, a user id (or `"viewer"`) when someone clicked on the page. `R tally` lists every status not set by an agent under `operator_set`. **Never overwrite those.**
+  - `status_by` says who set the status: `"agent"` for this skill, its subagents and the Chrome Manager (all through `R merge`; pages from before CROW-1776 also show `"agent:chrome"`), a user id (or `"viewer"`) when someone clicked on the page. `R tally` lists every status not set by an agent under `operator_set`. **Never overwrite those.**
   - `waiting_on` and `next`, on every open or blocked case: who the case waits on, and the one step that unblocks it.
     - `operator`: a step only they can do (`next`: the step, in a few words);
     - `agent`: work this skill hasn't done yet (`next`: the check to run);
@@ -178,9 +181,15 @@ These came from the operator or from mistakes in the reference run. Keep them ev
   - remember why: approving in the operator's real org can replace or deactivate their own credentials. In Corveil v0.5.27 a `connect` approved in the real org deactivated the operator's existing CLI key (the profile's Gotchas).
 
   Run the sign-in in the background and tell the operator before it starts, because it may wait only a short time for the approval. If the operator must run a command, give it to them for their own terminal, not as a `!` command (`S/references/gotchas.md`, **Sign-ins and other machines**).
+
+  **Loopback check.** A flow that calls back to `127.0.0.1` on this machine (a CLI `login`, a `connect`) can only be approved in a browser that runs here. Before handing one over, know which browser approves it:
+  - headed Playwright (`R sign-in`'s window): yes, it runs here;
+  - the operator's own browser on this Mac: yes;
+  - the Chrome Manager's browser: only if `R loopback-probe` saw it. Run `R loopback-probe --dir D --who chrome --wait 900` with `run_in_background` and `dangerouslyDisableSandbox: true` (it binds a local port), give the Chrome Manager the URL from `D/loopback/probe.json`, and read the result. Not reached means its browser is on another machine: route the flow to a headed Playwright window here, which the operator signs in to and approves in, or to the operator's own browser on this Mac.
 - **Test objects** are named `TEST … (delete me)`, scoped as narrowly as the product allows, budget-capped and expiring where it can, and their ids go to a state file under `D/state/` the moment they exist. **Clean up only after the result is recorded, then list prod again** to prove nothing is left.
 - **Don't touch objects the operator owns** unless they name the exact one. Match its id and name first.
 - **Never print secrets:** API keys, test keys, run tokens, webhook URLs, the gateway key (never run `env`). Keys never go on argv. Inspect config files by shape only.
+- **Saved sign-ins are live sessions.** `D/state/auth/*.json` is written only by `R sign-in` (mode 600, the app's own cookies only). Never `cat` it, paste it into a brief, a subagent prompt or a `D/auto/` file, or copy it anywhere else: subagents get the run folder and load it through `pw_harness.cjs`. The operator signs in; the agent never types credentials. Phase 6 deletes it.
 - **Read code at the tag (cases) or `origin/main` (findings) with `git show` and `git grep`.** Never check out or edit the clone.
 - **Never type credentials** in a browser, and never probe privilege escalation as another user. The operator does those. Moving the profile's **standing test member** onto a `TEST` role over the API is an admin write on a test identity (tier 4), not acting as another user; reading pages in that member's window is allowed.
 - **Never overwrite a status the operator set**, and never set `pass` or `fail` until every expected result is covered.
@@ -197,25 +206,30 @@ Missing environments were found on day 2 last time. Find them in the first ten m
 4. **Probe the tools** the profile and the cases will need, and record what's missing in `release.json` under `env`:
    - the release's own CLI binary, downloaded and checksum-verified, if the product ships one;
    - the profile's local stack prerequisites (Docker, a compiler, a recent Node), if it has one. A staging host is probed only if the profile still lists one; a profile without one routes `staging` to the local stack;
-   - Node (Playwright needs a recent one; check `ls ~/.nvm/versions/node`) and Playwright where the profile says it lives;
-   - whether this session has `mcp__claude-in-chrome__*` tools, and `crow gateway get --workspace {ws}` for the workspace a Chrome Manager would use (a gateway workspace gets no Chrome tools).
+   - Node (Playwright needs a recent one; check `ls ~/.nvm/versions/node`) and Playwright where the profile says it lives. Signed-in UI checks (tier 6) run on it, so a missing Playwright is found now, not at tier 6;
+   - whether this session has `mcp__claude-in-chrome__*` tools, and `crow gateway get --workspace {ws}` for the workspace a Chrome Manager would use (a gateway workspace gets no Chrome tools). Only `needs: chrome` cases and fallbacks need one.
    - ops access, by probing rather than asking: the profile's ops checks (for example `aws sts get-caller-identity --profile {p}`). Start any expired device sign-in now, so it is approved during kickoff, not at the end.
-5. **Chrome and identity preflight**, wherever the Chrome tools are. Cases don't exist yet, so skip it only if the release has no logged-in UI and no permission changes at all.
-   - **This session has `mcp__claude-in-chrome__*` tools:** do it now, as below.
-   - **It doesn't** (a gateway workspace): record `identities` as `not mapped yet` and move on. The Chrome Manager does the first three steps below as its first job and sends you one message with the mapping and the sign-in list (`chrome-brief.md`). You write `identities` from that message, add the member's `org_id` and `user_id` (the last step below), and send the operator the sign-in block. `member` and `browser-auth` cases wait for it.
+5. **Chrome and identity preflight**: logged-in UI runs on **saved sign-ins**: a headed Chromium on this machine, one per identity, that the operator signs in to. Skip this only if the release has no logged-in UI and no permission changes at all.
+   - Copy the profile's `sign_in` block (sign-in URL, identity URL, the fields that hold email, role and org) into `release.json`. Ask the operator in the survey (step 6) which account is the admin and which is the profile's **standing test member**, unless `identities` already names them.
+   - Tell the operator, in **one sign-in block**, numbered: "a Chromium window opens on this Mac for each of: admin as {email}, member as {email}; sign in, and it closes by itself." Then run, with `run_in_background` and `dangerouslyDisableSandbox: true`, one identity at a time:
 
-   The steps:
-   - list every connected browser (`tabs_context_mcp`) and, in a new tab in each, open the profile's identity URL (Corveil: `/auth/me`). Record `identities` in `release.json`: `{browser id, window/profile name, email, role, org}` for **admin**, **member** (the profile's standing test member) and **staff**, if the profile has one;
-   - check each window is not fullscreen and that no password-manager overlay is attached (a test click in a blank form field);
-   - gather everything the operator must do by hand into **one sign-in block**, in one message, numbered: windows signed out, a staff or SSO sign-in, connectors to reconnect, autofill to pause, fullscreen to exit. Wait for one "done", then read `/auth/me` again in each window and record the result;
-   - **the member's ids, on both paths, done by this session** (it has the API key; the Chrome Manager only reports an email): look up the member's `org_id` and `user_id` in the product's member list by the email `/auth/me` showed, and record `identities.member` as `{browser id, window/profile name, email, role, org, org_id, user_id}`. The profile's role helper reads only `identities.member.org_id` and `.user_id` from `release.json`, and refuses to run if either is empty.
+     ```bash
+     R sign-in --dir D --identity admin --email {admin email}
+     R sign-in --dir D --identity member --email {member email}
+     ```
+
+     Each waits up to 10 minutes (`--wait`), saves `D/state/auth/{identity}.json` (mode 600) and reads the profile's identity URL (Corveil: `/auth/me`) with only that file. It records `{email, role, org, org_id, user_id}` under `identities` in `release.json`, with `via: "playwright"`. A different email, or an `org_id` other than the recorded one, is refused and the file deleted: tell the operator which account the window was signed in as, and run it again. Never type credentials, and never read the file.
+   - **The member's ids:** when the profile's fields give `org_id` and `user_id`, `R sign-in` has recorded them. Otherwise look them up in the product's member list by the email it recorded, as this session (it has the API key), and add them to `identities.member`. The profile's role helper reads only `identities.member.org_id` and `.user_id` from `release.json`, and refuses to run if either is empty.
+   - **Chrome windows only for `needs: chrome`.** When cases need a real Chrome (step 7 names them) and this session has `mcp__claude-in-chrome__*` tools, map its windows too: in a new tab in each connected browser (`tabs_context_mcp`), open the identity URL and add `browser` and `window` (the profile name) to that identity in `identities`, after checking its email is the one `R sign-in` recorded; check that no window is fullscreen and no password-manager overlay is attached, and put what the operator must fix in the same sign-in block. With no Chrome tools here (a gateway workspace), write `not mapped yet`: the Chrome Manager maps its windows as its first job (`chrome-brief.md`).
+   - Staff, SSO or third-party sign-ins that only a real browser profile holds are `needs: chrome` or `human`; put them in the same block.
 6. **One AskUserQuestion survey** (at most 4 questions, real arrays) about what only the operator knows and the probes couldn't answer: a test org (skip it when the profile has a local stack); a customer label to split out; which workspace has Chrome; the third-party staging credentials the profile's local cases need, put in place by the operator. Record the answers in `release.json` under `access`. Anything missing turns the cases that depend on it into `blocked` with a reason, not a surprise later.
 7. **One approval list.** Once `R check-cases` has printed the `needs` counts (end of Phase 2), ask for every class the cases need in one AskUserQuestion call (two if more than 4), each option naming the objects, the limit and the cleanup:
    - **prod writes** (tier 4): the profile's test-object kinds, including the `TEST` custom role and moving the standing test member onto it;
    - **deletion** of those `TEST` objects once each result is recorded;
    - **spend** (tier 5): a model and a cap, plus a **chat-turn budget** for in-app assistant cases (for example "up to 12 Ask Corveil turns; 3-run cases allowed; proposals always cancelled"). Ask only for cases that need real model output: where the profile has a claimed-run recipe for background work, that is the default and spends nothing;
    - **external** (tier 5): test emails to the operator, and posts only to a test channel the profile allows. A profile that says never post (Corveil does) gets no posts option at all;
-   - **Chrome Manager** (tier 6): start one in workspace {ws}, admin cases in the admin window and `member` cases in the member window, read-only except `TEST` objects;
+   - **signed-in UI** (tier 6): headless Playwright in this session with the admin and member sign-ins the operator saves (`R sign-in`), read-only: every non-GET request is intercepted, except in cases with a `prod-write` check that the prod-write line covers. The saved sign-ins are deleted in Phase 6;
+   - **Chrome Manager** (tier 6, the fallback): only if cases are routed `needs: chrome`, or Playwright fails a case twice. Start one in workspace {ws}, admin cases in the admin window and `member` cases in the member window, read-only except `TEST` objects;
    - **ops reads**: the cloud or log account the probes found, read-only;
    - **local stack** (tier 7): build the tag and run it on this machine, with its own database, for the `test-org` and `staging` cases (name the count). It uses local resources only and touches nothing on prod;
    - **third-party staging credentials**: the operator puts them where the profile says, for the cases that need them (name them, such as sign-up). Route those cases from the start, not when the gap shows up mid-pass;
@@ -280,11 +294,11 @@ The routing vocabulary, one `checks` entry per expected result:
 | `cli` | The release's own CLI. |
 | `ci` | CI runs and logs, repo variables, or a script run on a `git archive` of the tag. |
 | `local` | A throwaway local instance or database: the profile's local stack, built from the tag. |
-| `browser-auth` | A logged-in browser (the Chrome Manager). |
+| `browser-auth` | A logged-in browser: headless Playwright with a saved sign-in, in this session; the Chrome Manager only for `needs: chrome`. |
 | `human` | The operator's own eyes, inbox, phone, or sign-in. |
 | `env` | Only in an environment we may not have. |
 
-`needs` is `none`, `auth-read` (read-only, or refused with nothing written), `prod-write`, `cost`, `org-wide`, `external` (email, posts), `member`, `test-org`, `staging`, `ops` or `next-release`. `check-cases` prints the counts per `how` and per `needs`: that is your Phase 4 plan.
+`needs` is `none`, `auth-read` (read-only, or refused with nothing written), `prod-write`, `cost`, `org-wide`, `external` (email, posts), `member`, `chrome` (a real Chrome profile, an extension, or a third-party sign-in the operator completes in their own browser), `test-org`, `staging`, `ops` or `next-release`. `check-cases` prints the counts per `how` and per `needs`: that is your Phase 4 plan.
 
 ## Phase 3: Build and publish the page
 
@@ -340,23 +354,42 @@ Long jobs (slow polls, backfills, builds, local migrations) go to background age
 | 3 | `api`, `cli` with `none` or `auth-read`: reads, and requests that are only refused (an expected 4xx, nothing written), with the operator's key per the profile. | none, but say you're using their key |
 | 4 | `prod-write`: the profile's test-object recipes, including the `TEST` custom role with the standing test member on it, for `member` cases. | the prod-write line of `D/approvals.md` |
 | 5 | `cost`, `org-wide`, `external`, including in-app assistant turns within the chat-turn budget. | the matching lines of `D/approvals.md` |
-| 6 | `browser-auth`, and `member` cases read in the member window: the Chrome Manager. **Start it early**, in parallel with tiers 3–5. | the Chrome line of `D/approvals.md` |
+| 6 | `browser-auth` and `member`: headless Playwright with the saved admin and member sign-ins, in this session. The Chrome Manager only for `needs: chrome` and for cases Playwright failed twice; **start it early**, in parallel with tiers 3–5. | the signed-in UI and Chrome lines of `D/approvals.md` |
 | 7 | `local`, and `test-org` or `staging` when the profile has a local stack: the tag built and run on this machine, with extra identities (a member, a second org, an empty org). **Start the build early**, in the background. | the local-stack line of `D/approvals.md` |
 | 8 | `human`: inboxes, link previews, a real sign-in that would replace the operator's own credentials. | the survey (**Phase 8**) |
 | 9 | `env`, `ops`, `next-release` that you don't have, and `test-org` or `staging` with no local stack: mark `blocked` with the reason. | none |
 
-**Tier 6, the Chrome Manager.** This session often can't drive Chrome: sessions behind an AI gateway get no Chrome tools. After the operator OKs it:
+**Tier 6, signed-in UI.** `browser-auth` and `member` cases run here, headless, on the sign-ins the operator saved in Phase 0 (`R sign-in`). Run it with `dangerouslyDisableSandbox: true`, from a script under `D/pw/`:
+
+```js
+const H = await require('{devRoot}/.claude/skills/crow-release-test/scripts/pw_harness.cjs').start('D/pw/ui', { run: 'D' });
+const s = await H.newCtx({ identity: 'member' });   // loads D/state/auth/member.json
+if (!s.ok) { /* s.waiting: record every case of this identity open with it */ }
+```
+
+1. **Each tier re-checks the identity first.** `newCtx({identity})` reads the identity URL with the saved state before any page opens, and checks the email it recorded. An expired, missing or swapped sign-in comes back as `ok: false` with `waiting` = `{verdict: "open", waiting_on: "operator", next: "run R sign-in … --identity X"}`: write that on each of that identity's cases in `D/auto/ui.json`, tell the operator, and carry on with the other identity. It is never a fail.
+2. **Read-only by default.** Every non-GET request is answered locally and never sent. A case may send its writes only with `newCtx({identity, allowWrites: {case: id}})`, which refuses unless the case has a `prod-write` check and `D/approvals.md` has an approved prod-write line; its `TEST` objects follow the tier-4 rules (state file first, cleanup after the result, list again).
+3. **Member cases** wait for the `TEST` role: create it and move the standing test member onto it (tier 4, the profile's helper), then open a new member context. `s.me.role` must show that role before you record anything. When the member cases are recorded, run the helper's cleanup, which puts the member back.
+4. Results go to `D/auto/ui.json` with the prefix `UI ({date}, Playwright):`, then `R merge` as usual. Re-check every FAIL by screenshot before recording it.
+5. **A case Playwright fails twice** (a page that needs a real browser profile, an extension, a captcha) moves to the Chrome Manager's list with the reason. Route it `needs: chrome` in its case when you know in advance.
+
+**The Chrome Manager**, the fallback for `needs: chrome` cases and for those Playwright failed twice. This session often can't drive Chrome: sessions behind an AI gateway get no Chrome tools. After the operator OKs it:
 
 1. Pick a workspace **without** a gateway (`crow gateway get --workspace {ws}`; ask in the survey if unsure).
-2. Copy `D/cases/` to `D/chrome/cases/`, and fill in `S/chrome-brief.md` as `D/chrome/brief.md`: `{LEAD_SESSION_ID}` = `$CROW_SESSION_ID`, `{RUN}` = `D`, `{PLAN_URL}`, `{DATE}`, `{APP_URL}`, `{WINDOWS}` (the `identities` from Phase 0 step 5, one line each: role label (admin, member, staff), browser id, window name, email, org; not the window's current role, which changes for the member; or `not mapped yet` if this session had no Chrome tools), `{APPROVALS}` (`D/approvals.md` word for word), the `browser-auth` cases in order as `{CASE_LIST}`, the skip list with reasons, and the findings so far as `{KNOWN_FINDINGS}`.
-3. Start it, with `dangerouslyDisableSandbox: true`:
+2. Copy `D/cases/` to `D/chrome/cases/`, and fill in `S/chrome-brief.md` as `D/chrome/brief.md`: `{LEAD_SESSION_ID}` = `$CROW_SESSION_ID`, `{RUN}` = `D`, `{PLAN_URL}`, `{DATE}`, `{APP_URL}`, `{WINDOWS}` (each identity's role label, browser id, window name, email, org from `identities`; not the window's current role, which changes for the member; or `not mapped yet` if this session had no Chrome tools), `{APPROVALS}` (`D/approvals.md` word for word), `{LOOPBACK_URL}` (see step 4, or `none`), its cases in order as `{CASE_LIST}`, the skip list with reasons, and the findings so far as `{KNOWN_FINDINGS}`. Never put a saved sign-in in it.
+3. Seed its results file, then start it, with `dangerouslyDisableSandbox: true`:
 
    ```bash
+   jq -n --arg d {DATE} '{prefix: "UI (\($d), Chrome):", date: $d, results: {}}' > D/auto/chrome.json
    crow create-manager --workspace {ws} --name "{tag} UI tests (chrome)" --prompt-file D/chrome/brief.md
    ```
 
-   Check `seeded: true`. The brief makes it write `UI (date, Chrome): …` notes to the same db with `status_by: "agent:chrome"`, and **send its report back to this session on its own** with `SendMessage`. Send it follow-ups ("the member window is the second one") with `SendMessage` too. When it reports, **list prod yourself**: never trust a report that cleanup happened.
-4. **Member cases:** the Chrome Manager holds them until you say so. Create the `TEST` role and move the standing test member onto it (tier 4, the profile's helper). Once the PATCH has succeeded, send the Chrome Manager one `SendMessage` naming the role and its key. When it reports the member cases recorded, run the helper's cleanup, which puts the member back before the role is archived.
+   Check `seeded: true`, and save its `session_id` as `chrome_session` in `release.json`. The brief makes it **append each result to `D/auto/chrome.json`** in the source format (**The storage contract**) the moment each case finishes. It never writes the db: `R merge` does, from this session. Its `SendMessage` report is a courtesy; the file is the record.
+4. **Loopback check**, before handing it any case that calls back to `127.0.0.1` here (the standing rules): start `R loopback-probe --dir D --who chrome --wait 900` in the background and put the URL from `D/loopback/probe.json` in the brief as `{LOOPBACK_URL}`. It opens that URL first. `reached: false` means its browser is on another machine: take those cases back (headed Playwright or the operator, on this Mac).
+5. **Watch the file, not the messages.** Use `Monitor` on the file's modification time (or a `run_in_background` loop that exits when it changes). On each change, dump the db, run `R merge`, write the batches and tally (**Phase 4**). Send it follow-ups ("the member window is the second one") with `SendMessage`.
+6. **If it disappears** (its session is gone from `crow list-sessions`, or archived, or the file stops changing for 30 minutes while cases are left and a `SendMessage` gets no answer), start a new one from the same brief with `{CASE_LIST}` cut to the cases not yet in `D/auto/chrome.json` (`jq -r '.results | keys[]' D/auto/chrome.json`). Its results go on into the same file.
+7. **Member cases:** it holds them until you say so. Create the `TEST` role and move the standing test member onto it (tier 4, the profile's helper). Once the PATCH has succeeded, send it one `SendMessage` naming the role and its key. When its member results are in the file, run the helper's cleanup, which puts the member back before the role is archived.
+8. When it is done, **list prod yourself**: never trust a report that cleanup happened.
 
 **Tier 7, the local stack.** Cases that need a second org, a member, an empty org or a risky org setting run on a throwaway build of the tag, never on the real org. The profile's "Local stack" section names the script and its commands; for Corveil it is `S/profiles/corveil-corveil/local_stack.sh`:
 
@@ -385,6 +418,7 @@ Clean up only after the result is written down.
 - Objects that can't be deleted get archived or disabled, and listed in the report.
 - **Members first, then roles.** A member moved onto a `TEST` role goes back to the role saved in `D/state/` before that role is archived, because an archive is refused while anyone holds it. The profile's helper does both in its cleanup; check the member's role and the archived role in the re-list.
 - After every subagent and the Chrome Manager, list the profile's object kinds yourself.
+- **Delete the saved sign-ins** once the last signed-in case is recorded: `R sign-out --dir D` removes `D/state/auth/` and prints which identities it held (`removed`). The report says so. The server-side sessions stay valid until they expire; the operator can sign them out from the product's session list if the profile names one.
 
 ## Phase 7: Findings
 
@@ -431,7 +465,7 @@ For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `wa
 
 ## Resuming
 
-`/crow-release-test {slug}` (or "pick the release tests back up"): read `D/release.json` and `D/findings.md`, dump `results`, run `R tally --dir D`, and pick up from the first unfinished phase. Report the tally and what's next before doing anything that writes. A carry-over run resumes the same way; its `release.json` says `mode: gaps`. If `D/local/stack.json` exists, run the profile's local stack `status` before using it.
+`/crow-release-test {slug}` (or "pick the release tests back up"): read `D/release.json` and `D/findings.md`, dump `results`, run `R tally --dir D`, and pick up from the first unfinished phase. Report the tally and what's next before doing anything that writes. A carry-over run resumes the same way; its `release.json` says `mode: gaps`. If `D/local/stack.json` exists, run the profile's local stack `status` before using it. Saved sign-ins may have expired since: the first `newCtx({identity})` of tier 6 says so, and the operator runs `R sign-in` again. If `chrome_session` is in `release.json`, check it is still in `crow list-sessions` before waiting on it.
 
 ## Carry-over passes
 
@@ -461,7 +495,8 @@ For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `wa
   - which results came from the local stack (not prod);
   - what's still open or blocked, grouped by `waiting_on`, each with its `next`;
   - the findings count, and the epic if filed;
-  - the cleanup proof ("TEST objects left: none");
+  - the cleanup proof ("TEST objects left: none"), and that the saved sign-ins were deleted (`R sign-out`'s `removed`);
+  - which cases the Chrome Manager ran, and why (`needs: chrome`, or Playwright failed twice);
   - what you need from the operator, quickest first.
 
 ## Troubleshooting
@@ -483,6 +518,13 @@ For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `wa
 | `tally` → `waiting.unknown` | Open cases whose doc doesn't say who they wait on. Add `waiting_on` and `next` in their source and merge again. |
 | `ArtifactData` write → version conflict | Dump again, merge, write with the new version. Never drop `if_version`. |
 | The Chrome Manager has no Chrome tools | Its workspace has a gateway. Start it in one without (`crow gateway get`). |
+| `sign-in` → `signed in as …, not …` | The operator signed in with another account; the file was deleted. Say which account, and run `R sign-in` again. |
+| `sign-in` → `nobody signed in within …` | The window waited `--wait` seconds (default 600). Run it again when the operator is ready, or with a longer `--wait`. |
+| `newCtx({identity})` → `ok: false` | The saved sign-in expired or is missing. Record its cases `waiting_on: operator` with `s.waiting.next`; it is not a fail. |
+| `newCtx` → `allowWrites: … no approved prod-write line` | The case has no `prod-write` check, or `D/approvals.md` doesn't approve prod writes. Ask before sending any write. |
+| `loopback-probe` → `cannot listen` | The sandbox: run it with `dangerouslyDisableSandbox: true`. |
+| `loopback-probe` → `reached: false` | That browser is not on this machine (or never opened the URL). Approve loopback sign-ins in headed Playwright or the operator's browser here. |
+| The Chrome Manager went quiet or vanished | Don't wait on `SendMessage`: read `D/auto/chrome.json`, check `crow list-sessions`, and start a new one with the cases not in the file (**Tier 6**, step 6). |
 | A write was denied by the permission classifier | If `D/approvals.md` covers it, retry once with that line quoted in your message. If not, ask the operator for an explicit OK that names the action and the cleanup, append it to `D/approvals.md`, then retry once. |
 | `gaps` → `no db dump` | Dump the earlier page's results to `P/dbdump` first (Carry-over passes, step 1). |
 | `gaps` → `still_blocked` | Those cases need something `--have` didn't name. Get it (the local stack, ops, the member window) and run `gaps` again, or mark them `blocked` with the reason. |

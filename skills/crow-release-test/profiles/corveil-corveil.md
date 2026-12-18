@@ -29,7 +29,7 @@ Helpers live beside this file in `profiles/corveil-corveil/` (below, `P` = `.cla
 
   Then, from `D/cli`: `shasum -a 256 -c checksums.txt --ignore-missing`, `chmod +x corveil-darwin-arm64`, and `./corveil-darwin-arm64 --version`. It needs `dangerouslyDisableSandbox: true` (in the sandbox it fails with `x509: OSStatus -26276`).
 - **The release run:** `gh run list -R corveil/corveil --workflow release-orchestrator.yml`, then `gh run view {id} --json jobs` and `--log-failed`. A skipped migrate step or a failing post-deploy smoke shows up there.
-- **Playwright** for tier 2: `PLAYWRIGHT_PATH={clone}/ui/node_modules/playwright`, under Node 22 or newer.
+- **Playwright** for tiers 2 and 6 (and `R sign-in`): `PLAYWRIGHT_PATH={clone}/ui/node_modules/playwright`, under Node 22 or newer. Its Chromium must be installed for that package (`npx playwright install chromium` from `{clone}/ui`, on the operator's OK if it is missing).
 
 ## Auth
 
@@ -75,9 +75,9 @@ Only after the operator's tier-4 OK. Use `testobjs.py`: every id goes to `D/stat
 - **TEST custom role + standing test member** for `member` cases (capability gates such as `webhooks.manage`):
   - `testobjs.create_role('TEST no-webhooks (delete me)', [caps…])` → `POST /api/roles {name, description, capabilities}`. It returns the role's `key` (`custom:<id>`). The read floor is added on its own. The description can be at most 500 characters.
   - `testobjs.assign_member('D/release.json', role_key)` → `PATCH /api/organizations/{org}/memberships/{user} {role}`. It moves only `identities.member` (`org_id`, `user_id`), only onto a role this run's state created, and never an `owner` or `admin`. It saves the member's previous role to state first. Run both in a `try`, with `cleanup()` in the `finally`.
-  - The Chrome Manager then reloads the member window and checks `/auth/me` before reading the gated pages.
+  - Then open a new member context (`newCtx({identity: 'member'})`): its `me.role` must be the role's `custom:` key before you read the gated pages. A Chrome Manager, when one runs member cases, reloads the member window and checks `/auth/me` the same way.
   - Cleanup (`testobjs.cleanup()`) puts each member back on the saved role, then archives each role (`POST /api/roles/{id}/archive`, refused with 409 `role_in_use` while anyone holds it), then re-lists both.
-  - The **standing test member** is `identities.member` in `release.json`, with its `org_id` and `user_id` read from the member list (in Dec 2026, the +viewer account "Danny Viewer"). Its default role is Viewer. Never use a real teammate.
+  - The **standing test member** is `identities.member` in `release.json`, with its `org_id` and `user_id` recorded by `R sign-in` from `/auth/me` (in Dec 2026, the +viewer account "Danny Viewer"). Its default role is Viewer. Never use a real teammate.
 - **Throwaway action** for worker and webhook tests: `channel_type none`, prompt "Reply OK", named `TEST … (delete me)`. Read and record its run, *then* delete it: deleting an action deletes its runs.
 - **Sensor backfills** with invalid bodies are refusal-only (`auth-read`); valid ones write, and were classifier-blocked until the tier-4 OK. A backfill POST takes about 117 s: call it with `timeout=180`.
 - Test emails go only to the operator.
@@ -96,9 +96,12 @@ Only after the operator's tier-4 OK. Use `testobjs.py`: every id goes to `D/stat
 
 ## Identities
 
-- **Admin:** the operator's own account, in the "Personal Mac Corveil Profile" Chrome window in Dec 2026. Check it with `/auth/me`, never by the window title alone.
-- **Member:** the standing test member (above), in its own window.
-- **Staff:** `/ui/staff` needs a separate Google sign-in. Put it in the Phase 0 sign-in block if any case needs the Staff Control Room.
+- **Sign-ins are saved with `R sign-in`** (the release config seed's `sign_in` block): a headed Chromium opens at the dashboard, which should send a signed-out browser on to sign-in (if it doesn't, pass the sign-in page with `--url`). The operator signs in; the agent never types. Only `corveil.io` cookies are kept (the `corveil_session` cookie), not WorkOS's.
+  - `/auth/me` gives `user.email`, `user.active_org_role` (a `custom:<id>` key on a custom role), `user.active_organization_id`, `user.id` and `session.expires_at`, so `R sign-in` records the member's `org_id` and `user_id` itself.
+  - It names the org by id, not by name: the real org (Corveil, Inc.) is whatever `org_id` `R sign-in` recorded for the admin.
+- **Admin:** the operator's own account. Check it with `/auth/me`, never by a window title. In Dec 2026 its Chrome window was "Personal Mac Corveil Profile", for `needs: chrome` cases.
+- **Member:** the standing test member (above), signed in with `R sign-in --identity member` (in Chrome, in its own window).
+- **Staff:** `/ui/staff` needs a separate Google sign-in. Route Staff Control Room cases `needs: chrome`, and put the sign-in in the Phase 0 sign-in block.
 - **Ops:** `aws sts get-caller-identity` for the corveil-prod read-only profile. If the SSO token has expired, start the device sign-in outside the sandbox during Phase 0. The repo's read-only `run-query.sh` (db-ops) is a tier-3 read once the ops line of `D/approvals.md` covers it.
 
 ## Results mirror
@@ -182,6 +185,12 @@ Merge into `D/release.json` in Phase 0, then adjust `section_order` to the relea
   "app_url": "https://corveil.io",
   "site_url": "https://corveil.com",
   "cli_release_repo": "corveil/corveil-releases",
+  "sign_in": {
+    "url": "https://corveil.io/ui/dashboard",
+    "identity_url": "https://corveil.io/auth/me",
+    "fields": {"email": "user.email", "role": "user.active_org_role", "org_id": "user.active_organization_id",
+               "user_id": "user.id", "expires_at": "session.expires_at"}
+  },
   "section_order": [
     "Release, migrations & CI",
     "Sign-up & trials",

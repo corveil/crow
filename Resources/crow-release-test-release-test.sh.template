@@ -43,13 +43,35 @@
 #                       with its status in this run (fixed and verified, still
 #                       open, superseded or not checked). --report writes
 #                       nothing: it only prints that summary again
+#   sign-in     --dir RUN --identity admin|member [--email E] [--url U] [--wait S]
+#                       open a HEADED Chromium on this machine at the sign-in
+#                       URL (release.json sign_in.url, or --url); the operator
+#                       signs in, never the agent. Saves the session to
+#                       RUN/state/auth/{identity}.json (mode 600, never
+#                       printed), reads sign_in.identity_url with only that
+#                       file, and records {email, role, org, ...} under
+#                       identities. A different email (or org_id) than
+#                       expected (--email, or the one already recorded) is an
+#                       error, and the file is deleted. Needs PLAYWRIGHT_PATH
+#   sign-out    --dir RUN
+#                       delete RUN/state/auth/ (Phase 6) and say which
+#                       identities it held
+#   loopback-probe --dir RUN [--who chrome] [--port P] [--wait S]
+#                       serve http://127.0.0.1:P/rt-probe/{nonce} once (the URL
+#                       is in RUN/loopback/probe.json as soon as it starts) and
+#                       record whether a browser reached it: a browser that
+#                       can't is not on this machine, so loopback sign-ins
+#                       (a CLI login, a connect) can't be approved in it
 #
 # Each subcommand prints one JSON object and exits 0 on success, 1 when the
 # cases fail validation (or a release PR has no case, or merge finds a bad
-# source or case id: then it prints no writes at all), 2 on a usage or
+# source or case id: then it prints no writes at all; or sign-in finds a
+# different identity than expected; or loopback-probe is never reached), 2 on a usage or
 # environment error. Result docs read back from the page never fail tally:
 # viewers wrote them, so they are reported, not trusted. Requires jq 1.6 or
-# newer; scope also needs git and gh (override gh with GH_BIN; the tests do).
+# newer; scope also needs git and gh (override gh with GH_BIN; the tests do);
+# sign-in and loopback-probe need node (NODE_BIN) and run
+# scripts/pw_harness.cjs.
 
 set -uo pipefail
 
@@ -67,7 +89,14 @@ REFRESH=0
 FROM_DIR=""
 HAVE=""
 REPORT=0
+IDENTITY=""
+EMAIL=""
+SIGN_URL=""
+WAIT=""
+PORT=""
+WHO="chrome"
 GH_BIN="${GH_BIN:-gh}"
+NODE_BIN="${NODE_BIN:-node}"
 
 die() { # die <step> <message>
   jq -cn --arg step "$1" --arg msg "$2" '{status:"error", step:$step, message:$msg}'
@@ -75,7 +104,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,53p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,74p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -108,6 +137,12 @@ parse_args() {
       --report)         REPORT=1; shift ;;
       --from)           FROM_DIR="${2:-}"; shift 2 ;;
       --have)           HAVE="${2:-}"; shift 2 ;;
+      --identity)       IDENTITY="${2:-}"; shift 2 ;;
+      --email)          EMAIL="${2:-}"; shift 2 ;;
+      --url)            SIGN_URL="${2:-}"; shift 2 ;;
+      --wait)           WAIT="${2:-}"; shift 2 ;;
+      --port)           PORT="${2:-}"; shift 2 ;;
+      --who)            WHO="${2:-}"; shift 2 ;;
       --help|-h)        usage ;;
       *) die "parse_args" "unknown argument: $1" ;;
     esac
@@ -144,7 +179,7 @@ write_atomic() {
 # shellcheck disable=SC2016  # $vars below are jq's, not the shell's
 COMMON='
 def HOWS: ["public","browser-public","api","cli","ci","local","browser-auth","human","env"];
-def NEEDS: ["none","auth-read","prod-write","cost","org-wide","external","member","test-org","staging","ops","next-release"];
+def NEEDS: ["none","auth-read","prod-write","cost","org-wide","external","member","chrome","test-org","staging","ops","next-release"];
 def TESTABILITY: ["ui","cli","api","public-page","ops-only","not-manually-testable"];
 def RISKS: ["high","medium","low"];
 def STATUSES: ["pass","fail","blocked","skip","superseded"];
@@ -1303,6 +1338,110 @@ cmd_gaps() {
     '{status, from, from_tag, tag, out: $out, written: $written} + .summary' "$WORK/gaps.json"
 }
 
+# ---------------------------------------------------------------------------
+# Signed-in identities (CROW-1776). The saved state is a live session: it is
+# written only by pw_harness.cjs, mode 600, and nothing here ever prints it.
+cmd_sign_in() {
+  local rel="$RUN_DIR/release.json" iurl url fields want want_org admin_email state line rc me errs msg
+  [[ "$IDENTITY" =~ ^(admin|member)$ ]] || die "parse_args" "--identity must be admin or member"
+  [[ -f "$rel" ]] || die "sign-in" "no release.json in $RUN_DIR (Phase 0 writes it)"
+  jq -e 'type == "object"' "$rel" >/dev/null 2>&1 || die "sign-in" "release.json is not a JSON object"
+  iurl=$(jq -r '.sign_in.identity_url // "" | strings' "$rel")
+  url="${SIGN_URL:-$(jq -r '.sign_in.url // "" | strings' "$rel")}"
+  [[ "$iurl" =~ ^https?:// ]] || die "sign-in" "release.json has no sign_in.identity_url: copy the profile's sign_in block into release.json"
+  [[ "$url" =~ ^https?:// ]] || die "sign-in" "no sign-in URL: set sign_in.url in release.json or pass --url"
+  fields=$(jq -c '.sign_in.fields // {email: "email"} | if type == "object" and (.email | type) == "string" then . else empty end' "$rel")
+  [[ -n "$fields" ]] || die "sign-in" "release.json sign_in.fields must be an object naming an email path"
+  want="${EMAIL:-$(jq -r --arg i "$IDENTITY" '.identities[$i].email // "" | strings' "$rel")}"
+  [[ -n "$want" ]] || die "sign-in" "no expected email for $IDENTITY: pass --email with the account the operator signs in as"
+  if [[ "$IDENTITY" == "member" ]]; then
+    admin_email=$(jq -r '.identities.admin.email // "" | strings' "$rel")
+    [[ -z "$admin_email" || "$(tr '[:upper:]' '[:lower:]' <<<"$admin_email")" != "$(tr '[:upper:]' '[:lower:]' <<<"$want")" ]] \
+      || die "sign-in" "the member must be a different account from the admin ($admin_email)"
+  fi
+  want_org=$(jq -r --arg i "$IDENTITY" '.identities[$i].org_id // "" | strings' "$rel")
+  if [[ -n "$WAIT" && ! "$WAIT" =~ ^[1-9][0-9]*$ ]]; then die "parse_args" "--wait must be a number of seconds"; fi
+  command -v "$NODE_BIN" >/dev/null 2>&1 || die "sign-in" "node is required (Playwright runs under it; the profile says which version)"
+  [[ -n "${PLAYWRIGHT_PATH:-}" ]] || die "sign-in" "set PLAYWRIGHT_PATH to the product repo's playwright package (see the product profile)"
+
+  state="$RUN_DIR/state/auth/$IDENTITY.json"
+  work_dir
+  # stderr goes to a file, never to the output: Playwright's own messages stay out of the transcript.
+  "$NODE_BIN" "$SCRIPT_DIR/scripts/pw_harness.cjs" sign-in --state "$state" --url "$url" \
+    --identity-url "$iurl" --fields "$fields" --wait "${WAIT:-600}" > "$WORK/sign-in.out" 2> "$WORK/sign-in.err"
+  rc=$?
+  line=$(tail -n 1 "$WORK/sign-in.out")
+  if [[ $rc -ne 0 ]] || ! jq -e '.status == "ok" and (.me | type) == "object"' <<<"$line" >/dev/null 2>&1; then
+    msg=$(jq -r '.message // empty' <<<"$line" 2>/dev/null || true)
+    die "sign-in" "${msg:-the sign-in helper failed (exit $rc)}"
+  fi
+  me=$(jq -c '.me | with_entries(select(.key | test("^(email|role|org|org_id|user_id|expires_at)$")))' <<<"$line")
+
+  errs=$(jq -cn --argjson me "$me" --arg want "$want" --arg org "$want_org" --arg id "$IDENTITY" '
+    [ (if ($me.email // "" | ascii_downcase) != ($want | ascii_downcase)
+       then "the \($id) window signed in as \($me.email // "nobody"), not \($want): sign in again with the right account" else empty end),
+      (if $org != "" and ($me.org_id // "") != "" and $me.org_id != $org
+       then "\($me.email) is in org \($me.org_id), not the recorded \($org)" else empty end) ]')
+  if [[ "$errs" != "[]" ]]; then
+    rm -f "$state"
+    jq -cn --argjson e "$errs" --arg id "$IDENTITY" '{status: "error", step: "sign-in", identity: $id, errors: $e, state: "deleted"}'
+    exit 1
+  fi
+
+  jq --arg i "$IDENTITY" --argjson me "$me" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg st "state/auth/$IDENTITY.json" '
+    .identities = ((.identities // {}) | if type == "object" then . else {} end)
+    | .identities[$i] = (((.identities[$i] // {}) | if type == "object" then . else {} end) + $me
+        + {via: "playwright", state: $st, checked_at: $at})' "$rel" > "$WORK/release.json" \
+    || die "sign-in" "could not update release.json"
+  write_atomic "$rel" < "$WORK/release.json" || die "sign-in" "could not write release.json"
+  jq -cn --arg id "$IDENTITY" --argjson me "$me" --arg st "$state" \
+    '{status: "ok", identity: $id, me: $me, state: $st, mode: "600", note: "the state is a live session: never print it, paste it or copy it"}'
+}
+
+cmd_sign_out() {
+  local dir="$RUN_DIR/state/auth" rel="$RUN_DIR/release.json" names
+  names=$(find "$dir" -maxdepth 1 -type f -name '*.json' 2>/dev/null | sed 's|.*/||; s|\.json$||' | LC_ALL=C sort | jq -Rsc 'split("\n") | map(select(length > 0))')
+  rm -rf "$dir" || die "sign-out" "could not delete $dir"
+  if [[ -f "$rel" ]] && jq -e '(.identities | type) == "object"' "$rel" >/dev/null 2>&1; then
+    work_dir
+    jq --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+      .identities |= with_entries(if (.value | type) == "object" and (.value.state // "") != ""
+                                  then .value |= (del(.state) + {signed_out_at: $at}) else . end)' "$rel" > "$WORK/release.json" \
+      || die "sign-out" "could not update release.json"
+    write_atomic "$rel" < "$WORK/release.json" || die "sign-out" "could not write release.json"
+  fi
+  jq -cn --argjson n "${names:-[]}" --arg d "$dir" '{status: "ok", removed: $n, dir: $d, left: false}'
+}
+
+cmd_loopback_probe() {
+  local nonce url probe_dir out rc
+  [[ "$WHO" =~ ^[a-z0-9-]{1,40}$ ]] || die "parse_args" "--who must be a short label (chrome, operator, ...)"
+  if [[ -z "$PORT" ]]; then PORT=$(( 40000 + RANDOM % 9000 )); fi
+  if [[ ! "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1024 || PORT > 65535 )); then die "parse_args" "--port must be 1024-65535"; fi
+  if [[ -n "$WAIT" && ! "$WAIT" =~ ^[1-9][0-9]*$ ]]; then die "parse_args" "--wait must be a number of seconds"; fi
+  command -v "$NODE_BIN" >/dev/null 2>&1 || die "loopback-probe" "node is required"
+  nonce=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+  [[ "$nonce" =~ ^[0-9a-f]{16}$ ]] || die "loopback-probe" "could not make a nonce"
+  url="http://127.0.0.1:$PORT/rt-probe/$nonce"
+  probe_dir="$RUN_DIR/loopback"
+  mkdir -p "$probe_dir" || die "loopback-probe" "cannot create $probe_dir"
+  jq -n --arg url "$url" --arg who "$WHO" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson wait "${WAIT:-300}" \
+    '{url: $url, who: $who, started_at: $at, wait: $wait, note: "open this URL in the browser under test; it answers once"}' \
+    | write_atomic "$probe_dir/probe.json" || die "loopback-probe" "could not write probe.json"
+  out="$probe_dir/$WHO.json"
+  "$NODE_BIN" "$SCRIPT_DIR/scripts/pw_harness.cjs" loopback-probe --port "$PORT" --path "/rt-probe/$nonce" \
+    --wait "${WAIT:-300}" --out "$out" > "$probe_dir/.last" 2>/dev/null
+  rc=$?
+  if [[ $rc -eq 2 ]] || ! jq -e '.status == "ok"' "$probe_dir/.last" >/dev/null 2>&1; then
+    die "loopback-probe" "$(jq -r '.message // "the probe helper failed"' "$probe_dir/.last" 2>/dev/null || echo "the probe helper failed")"
+  fi
+  jq -c --arg url "$url" --arg who "$WHO" '{status, who: $who, url: $url, reached, at, user_agent, waited}
+    + {route: (if .reached then "this browser runs on this machine: loopback sign-ins may be approved in it"
+               else "not reached: this browser is not on this machine (or never opened the URL); approve loopback sign-ins in headed Playwright here or in the operator'"'"'s own browser on this machine" end)}
+    | with_entries(select(.value != null))' "$probe_dir/.last"
+  [[ $rc -eq 0 ]]
+}
+
 sub="${1:-}"
 [[ $# -gt 0 ]] && shift
 case "$sub" in
@@ -1314,6 +1453,9 @@ case "$sub" in
   tally)       parse_args "$@"; cmd_tally ;;
   mirror)      parse_args "$@"; cmd_mirror ;;
   gaps)        parse_args "$@"; cmd_gaps ;;
+  sign-in)     parse_args "$@"; cmd_sign_in ;;
+  sign-out)    parse_args "$@"; cmd_sign_out ;;
+  loopback-probe) parse_args "$@"; cmd_loopback_probe ;;
   --help|-h|"") usage ;;
-  *) die "parse_args" "unknown subcommand: $sub (expected scope, fixes, check-cases, build, merge, tally, mirror or gaps)" ;;
+  *) die "parse_args" "unknown subcommand: $sub (expected scope, fixes, check-cases, build, merge, tally, mirror, gaps, sign-in, sign-out or loopback-probe)" ;;
 esac
