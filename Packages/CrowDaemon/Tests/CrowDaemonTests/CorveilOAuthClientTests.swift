@@ -104,6 +104,38 @@ import FoundationNetworking
         #expect(CorveilOAuthClient.Endpoints(baseURL: "http://corveil.test") != nil)  // http allowed (loopback dev)
     }
 
+    // MARK: - Free trial (CROW-1783)
+
+    @Test func trialSignupURLCarriesCrowCampaign() throws {
+        let url = try #require(CorveilOAuthClient.trialSignupURL(baseURL: "https://corveil.test/"))
+        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        #expect(components.scheme == "https")
+        #expect(components.host == "corveil.test")
+        #expect(components.path == "/auth/signup")
+        let items = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        #expect(items == ["campaign": "crow", "utm_source": "crow"])
+    }
+
+    @Test func trialCampaignMatchesCorveilSlugRule() {
+        // corveil's signupattr drops a campaign that fails ^[a-z0-9][a-z0-9-]*$,
+        // which would lose the attribution without an error.
+        let slug = CorveilOAuthClient.trialCampaign
+        #expect(!slug.isEmpty)
+        #expect(slug.first.map { $0.isLowercase || $0.isNumber } == true)
+        #expect(slug.allSatisfy { ($0.isASCII && ($0.isLowercase || $0.isNumber)) || $0 == "-" })
+    }
+
+    @Test func trialSignupURLDefaultsToHostedCorveil() {
+        #expect(CorveilOAuthClient.trialSignupURL(baseURL: CorveilOAuthClient.trialBaseURL)?.absoluteString
+            == "https://corveil.io/auth/signup?campaign=crow&utm_source=crow")
+    }
+
+    @Test func trialSignupURLRejectsWhatEndpointsRejects() {
+        #expect(CorveilOAuthClient.trialSignupURL(baseURL: "") == nil)
+        #expect(CorveilOAuthClient.trialSignupURL(baseURL: "not-a-url") == nil)
+        #expect(CorveilOAuthClient.trialSignupURL(baseURL: "javascript://alert.com") == nil)
+    }
+
     // MARK: - Dynamic Client Registration (RFC 7591)
 
     @Test func registerParsesResponseAndSendsPublicClient() async throws {

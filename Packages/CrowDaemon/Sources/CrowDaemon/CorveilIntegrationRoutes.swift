@@ -14,7 +14,9 @@ import NIOCore
 ///     remote/proxied session, even a logged-in one, is refused, and a cross-site
 ///     page in the local browser can't drive it. Registers a fresh public PKCE
 ///     client (DCR), stashes the in-flight `state`/verifier, opens the browser, and
-///     returns the authorize URL.
+///     returns the authorize URL. With `"trial": true` (CROW-1783) it instead
+///     opens Corveil's free-trial sign-up with Crow's campaign and returns
+///     `signupURL` + the `baseURL` it used. The user then presses Connect.
 ///   - `GET /integrations/corveil/callback` — the redirect target. Gated
 ///     **local-direct** only (``SecretRoutes/isLocalDirect`` = loopback peer, no
 ///     `X-Forwarded-For`): a top-level browser redirect carries no `Origin`, so the
@@ -61,7 +63,7 @@ enum CorveilIntegrationRoutes {
             guard SecretRoutes.gateOK(request, context, boundHost: boundHost) else {
                 return json(["error": "local-only"], status: .forbidden)
             }
-            struct Body: Decodable { let baseURL: String? }
+            struct Body: Decodable { let baseURL: String?; let trial: Bool? }
             let body = await decode(Body.self, request)
 
             // The base URL comes from the request (the Integrations UI supplies it),
@@ -69,7 +71,24 @@ enum CorveilIntegrationRoutes {
             // production default — the connection's base URL is configuration.
             let requested = (body?.baseURL ?? "").trimmingCharacters(in: .whitespaces)
             let stored = ConfigStore.loadConfig(devRoot: devRoot)?.corveilConnection?.baseURL ?? ""
-            let baseURL = requested.isEmpty ? stored : requested
+            var baseURL = requested.isEmpty ? stored : requested
+
+            // Free trial (CROW-1783): open Corveil's sign-up, attributed to Crow,
+            // instead of the OAuth consent. Someone without an account has no
+            // instance URL, so this one step falls back to Corveil's hosted
+            // service. Nothing is registered and no state is pending: the user
+            // signs up in the browser, then presses Connect, which runs the
+            // unchanged flow below against the session the sign-up left behind.
+            if body?.trial == true {
+                if baseURL.isEmpty { baseURL = CorveilOAuthClient.trialBaseURL }
+                guard let signupURL = CorveilOAuthClient.trialSignupURL(baseURL: baseURL) else {
+                    return json(["error": CorveilOAuthClient.Failure.invalidBaseURL(baseURL).description],
+                                status: .badRequest)
+                }
+                openBrowser(signupURL)
+                return json(["signupURL": signupURL.absoluteString, "baseURL": baseURL])
+            }
+
             guard !baseURL.isEmpty else {
                 return json(["error": "a Corveil base URL is required"], status: .badRequest)
             }
