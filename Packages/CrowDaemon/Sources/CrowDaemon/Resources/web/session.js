@@ -63,7 +63,9 @@ function artifactEntries(res) {
 // the tile blank until that finishes, so the strip flickered on the 5s beat.
 // Now an unchanged poll touches no DOM at all, and a changed one keeps every
 // tile whose entry is unchanged — the same node, so its image is never asked
-// for again — and builds only the new ones.
+// for again — and builds only the new ones. An entry's `version` (size and
+// millisecond mtime) is part of it, so a quick rewrite of the same file is a
+// changed entry even when `mtime`, in whole seconds, reads the same.
 let artifactsStripSig = null;
 let artifactsStripTiles = new Map(); // tile key → node, for the session on screen
 
@@ -134,13 +136,25 @@ function renderArtifactsStrip() {
   artifactsStripTiles = next;
 }
 
+// An image's URL with its `version` (size + millisecond mtime) as `?v=`, when
+// crowd sends one (#1772). A rewrite of the same file then has a new URL, so
+// neither the reused-tile check nor the browser's in-memory image cache (which
+// may skip revalidation for a URL already shown in the page) can keep the old
+// picture. The serve route reads only the path.
+function artifactImageSrc(img) {
+  const url = img.url || '';
+  if (!img.version) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'v=' + encodeURIComponent(img.version);
+}
+
 function imageThumb(img) {
   const thumb = el('img', 'artifact-thumb');
-  thumb.src = img.url;
+  const src = artifactImageSrc(img);
+  thumb.src = src;
   thumb.alt = img.name;
   thumb.title = img.name;
   thumb.loading = 'lazy';
-  thumb.onclick = () => openLightbox(img.url, img.name);
+  thumb.onclick = () => openLightbox(src, img.name);
   return thumb;
 }
 

@@ -315,6 +315,14 @@ struct ArtifactsRouteTests {
                     #expect(response.status == .ok)
                 }
 
+                // The web UI versions image URLs (`?v=<version>`); the route
+                // reads only the path.
+                try await client.execute(uri: uri + "?v=3-abc", method: .get) { response in
+                    #expect(response.status == .ok)
+                    #expect(response.headers[.eTag] == etag)
+                    #expect(String(buffer: response.body) == "png")
+                }
+
                 // The file is rewritten: the old tag no longer matches.
                 try Data("png, redrawn".utf8).write(to: file)
                 try await client.execute(uri: uri, method: .get, headers: [.ifNoneMatch: etag]) { response in

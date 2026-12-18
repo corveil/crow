@@ -186,11 +186,21 @@ enum Artifacts {
     /// showed the tile blank meanwhile — the iPad flicker.
     static let imageCacheControl = "private, no-cache"
 
-    /// A validator for a file at this size and modification time: a new write
-    /// changes one or the other. Strong, quoted, opaque to the client.
-    static func entityTag(size: Int, mtime: Date) -> String {
+    /// A token for a file at this size and modification time, to the
+    /// millisecond: a new write changes one or the other. `list-artifacts`
+    /// ships it as each file's `version`, which the web UI keys its tiles on
+    /// and appends to an image's URL, so a rewrite of the same name and size
+    /// within one second (`mtime` there is whole seconds) still reads as new
+    /// (#1772). The image `ETag` is this token, quoted.
+    static func version(size: Int, mtime: Date) -> String {
         let millis = Int64((mtime.timeIntervalSince1970 * 1000).rounded())
-        return "\"\(String(size, radix: 16))-\(String(millis, radix: 16))\""
+        return "\(String(size, radix: 16))-\(String(millis, radix: 16))"
+    }
+
+    /// A validator for a file at this size and modification time. Strong,
+    /// quoted, opaque to the client.
+    static func entityTag(size: Int, mtime: Date) -> String {
+        "\"\(version(size: size, mtime: mtime))\""
     }
 
     /// Whether a conditional `GET` may be answered `304 Not Modified`

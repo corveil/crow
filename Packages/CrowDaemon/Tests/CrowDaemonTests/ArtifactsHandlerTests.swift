@@ -62,6 +62,7 @@ struct ArtifactsHandlerTests {
         #expect(images.compactMap { $0.objectValue?["name"]?.stringValue } == ["shot.png"])
         // The old entries gain no new key.
         #expect(images.first?.objectValue?["kind"] == nil)
+        #expect(images.first?.objectValue?["version"] == nil)
 
         let files = resp.result?["files"]?.arrayValue?.compactMap(\.objectValue) ?? []
         var kinds: [String: String] = [:]
@@ -73,6 +74,43 @@ struct ArtifactsHandlerTests {
         #expect(clip["size"] == .int(2))
         #expect(clip["url"]?.stringValue == "/artifacts/\(sessionID)/clip.mp4")
         #expect(clip["path"]?.stringValue == dir.appendingPathComponent("clip.mp4").path)
+    }
+
+    /// #1772: each file carries a `version` from its size and millisecond
+    /// mtime. `mtime` is whole seconds, so a rewrite of the same name and size
+    /// within one second looks unchanged there, and the web UI would keep
+    /// showing the old image; `version` still moves. It matches the image's
+    /// ETag token.
+    @Test @MainActor func filesCarryAVersionThatTellsQuickRewritesApart() async throws {
+        let sessionID = UUID().uuidString
+        let dir = try #require(Artifacts.dir(sessionID: sessionID))
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("shot.png")
+        try Data("aaa".utf8).write(to: file)
+        let second = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes(
+            [.modificationDate: second.addingTimeInterval(0.1)], ofItemAtPath: file.path)
+
+        func entry() async throws -> [String: JSONValue] {
+            let resp = await Self.router().handle(
+                request: JSONRPCRequest(id: 1, method: "list-artifacts",
+                                        params: ["session_id": .string(sessionID)]))
+            let files = resp.result?["files"]?.arrayValue?.compactMap(\.objectValue) ?? []
+            return try #require(files.first { $0["name"]?.stringValue == "shot.png" })
+        }
+        let first = try await entry()
+        let v1 = try #require(first["version"]?.stringValue)
+        #expect("\"\(v1)\"" == Artifacts.entityTag(size: 3, mtime: second.addingTimeInterval(0.1)))
+
+        // Same name, same size, same whole second: only `version` moves.
+        try Data("bbb".utf8).write(to: file)
+        try FileManager.default.setAttributes(
+            [.modificationDate: second.addingTimeInterval(0.9)], ofItemAtPath: file.path)
+        let rewritten = try await entry()
+        #expect(rewritten["mtime"] == first["mtime"])
+        #expect(rewritten["size"] == first["size"])
+        #expect(rewritten["version"]?.stringValue != v1)
     }
 
     /// A non-UUID keeps the pre-#819 shape (empty list, no error) so the web

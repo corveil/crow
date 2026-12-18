@@ -376,6 +376,31 @@ function esc() {
   check('a removed image drops its tile and keeps the others',
     imgs3.length === 1 && imgs3[0] === imgs1[0] && count2() === '2');
 
+  // A quick rewrite of the same file: name, size and whole-second mtime all
+  // read the same, only `version` (size + millisecond mtime) moves. The tile
+  // is new and its URL carries the version, so the browser can't hand back
+  // the old picture from its in-memory cache.
+  const quick = (version) => ({ name: 'q.png', kind: 'image', size: 3, mtime: '2026-12-18T00:00:00Z',
+    version, url: `/artifacts/${SID}/q.png` });
+  pollFiles = [quick('3-18c2a0b1f28')];
+  await T.refreshArtifacts(SID);
+  const q1 = $('.artifacts-strip img');
+  check('an image with a version gets it as ?v= on its URL',
+    !!q1 && q1.getAttribute('src') === `/artifacts/${SID}/q.png?v=3-18c2a0b1f28`);
+  await T.refreshArtifacts(SID);
+  check('the same version keeps the same tile', $('.artifacts-strip img') === q1);
+  pollFiles = [quick('3-18c2a0b1f30')];
+  await T.refreshArtifacts(SID);
+  const q2 = $('.artifacts-strip img');
+  check('a rewrite within the same second gets a new tile',
+    !!q2 && q2 !== q1 && q2.getAttribute('src') === `/artifacts/${SID}/q.png?v=3-18c2a0b1f30`);
+  q2.click();
+  check('the lightbox opens the versioned URL',
+    box().hidden === false && img().getAttribute('src') === `/artifacts/${SID}/q.png?v=3-18c2a0b1f30`);
+  img().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  pollFiles = [shot(1)];
+  await T.refreshArtifacts(SID);
+
   // Something else empties the strip (a board switch, an expired login): the
   // next poll draws it again rather than trusting the signature.
   root.innerHTML = '';
