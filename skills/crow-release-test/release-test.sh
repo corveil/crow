@@ -994,8 +994,15 @@ scope_regressions() { # scope_regressions <prev sha> <releases json>
   local n etag subs refs r inum ij
   while IFS=$'\t' read -r n etag; do
     [[ -n "$n" ]] || continue
-    if subs=$("$GH_BIN" api "repos/$REPO/issues/$n/sub_issues?per_page=100" 2>/dev/null) \
-       && jq -e 'type == "array" and length > 0' <<<"$subs" >/dev/null 2>&1; then
+    # An empty list means the epic has no sub-issues: fall back to its task
+    # list. A failed call (or a reply that isn't a list) is a warning too, so
+    # a lost epic never looks like an epic with nothing in it.
+    if ! subs=$("$GH_BIN" api "repos/$REPO/issues/$n/sub_issues?per_page=100" 2>&1) \
+       || ! jq -e 'type == "array"' <<<"$subs" >/dev/null 2>&1; then
+      warn+=("could not list the sub-issues of $REPO#$n (the $etag findings epic), so only its task list was read: ${subs:0:200}")
+      subs='[]'
+    fi
+    if jq -e 'length > 0' <<<"$subs" >/dev/null 2>&1; then
       # shellcheck disable=SC2016
       jq -c --arg epic "$REPO#$n" --arg etag "$etag" '.[]
         | {repo: ((.repository_url // "") | sub("^.*/repos/"; "")), number, title, state: ((.state // "") | ascii_downcase),
@@ -1184,12 +1191,18 @@ cmd_fixes() {
   ' "$src" > "$WORK/fixes.json" 2>&1 || die "fixes" "could not build the fix cases: $(cat "$WORK/fixes.json")"
   local count
   count=$(jq 'length' "$WORK/fixes.json")
+  # No fixes: write nothing, and with --refresh remove an earlier fixes.json,
+  # so a stale fix: case never stays on the page.
+  local removed=false
   if [[ "$count" != "0" ]]; then
     jq '.' "$WORK/fixes.json" | write_atomic "$out" || die "fixes" "could not write $out"
+  elif [[ -f "$out" ]]; then
+    rm -f "$out" || die "fixes" "could not remove the stale $out"
+    removed=true
   fi
   # shellcheck disable=SC2016
-  jq -c --arg out "$out" --argjson written "$([[ "$count" != "0" ]] && echo true || echo false)" '
-    {status: "ok", out: $out, written: $written, cases: length, ids: map(.id),
+  jq -c --arg out "$out" --argjson written "$([[ "$count" != "0" ]] && echo true || echo false)" --argjson removed "$removed" '
+    {status: "ok", out: $out, written: $written, removed: $removed, cases: length, ids: map(.id),
      routing: (reduce (.[] | .checks[]) as $k ({how: {}, needs: {}}; .how[$k.how] += 1 | .needs[$k.needs] += 1)),
      to_write_by_hand: [.[] | select(.checks | any(.note | contains("written by fixes"))) | .id],
      unknown_needs: [.[] | select(.checks | any(.note | contains("not in the ticket standard"))) | .id]}' "$WORK/fixes.json"

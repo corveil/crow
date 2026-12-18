@@ -472,7 +472,8 @@ For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `wa
 | `scope` warns the notes and the log disagree | Read `in_log_not_notes` and `log_without_pr`; ask the operator whether those ship in this release. |
 | `build` → `missing` | Give each PR a case, then build again. A `fix:` case never covers a release PR. |
 | `scope` → `has no Verify after release list` | Write that `fix:` case's checks from the issue's Observation before Phase 4. |
-| `fixes` → `cases/fixes.json exists` | It may hold your edits. Pass `--refresh` only to start again from `regressions.json`. |
+| `fixes` → `cases/fixes.json exists` | It may hold your edits. Pass `--refresh` only to start again from `regressions.json`; with no regressions it removes `fixes.json`. |
+| `scope` → `could not list the sub-issues of …` | Only that epic's task list was read. Rerun `scope`, or check the epic's findings by hand before trusting `regressions`. |
 | `check-cases` → duplicate id | Rename one before the first publish; after it, ids are db keys and must not change. |
 | `tally` → `unknown_docs` | A case id changed or was dropped after results were saved. Restore it, or move the note by hand. |
 | `tally` → `bad` | A viewer wrote a status (or a `waiting_on`) outside the vocabulary. Ask what they meant; don't fix it silently. |

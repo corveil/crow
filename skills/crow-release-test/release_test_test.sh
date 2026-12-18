@@ -544,6 +544,7 @@ case "$1 $2" in
     [[ -f "$f" ]] && cat "$f" || { echo "not found" >&2; exit 1; } ;;
   "issue list")   [[ -f "$FAKE_GH_DIR/fail-list" ]] && { echo "HTTP 502" >&2; exit 1; }; cat "$FAKE_GH_DIR/epics.json" ;;
   api\ *)
+    [[ -f "$FAKE_GH_DIR/fail-subs" ]] && { echo "HTTP 502: sub-issues" >&2; exit 1; }
     n=$(sed -n 's#^repos/[^/]*/[^/]*/issues/\([0-9]*\)/sub_issues.*#\1#p' <<<"$2")
     [[ -n "$n" && -f "$FAKE_GH_DIR/subs-$n.json" ]] && cat "$FAKE_GH_DIR/subs-$n.json" || echo '[]' ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
@@ -706,6 +707,15 @@ MD
   check "a failed epic search is a warning, not a failed scope" '0 []' "$rc $(jq -c '.regressions' <<<"$out")"
   contains "and says so" "$(jq -r '.warnings | join(" | ")' <<<"$out")" "could not search acme/api for earlier test pass findings epics"
   rm "$GHD/fail-list"
+  # A failed sub-issues call is a warning, never an epic with nothing in it.
+  touch "$GHD/fail-subs"
+  out=$(scope --repo acme/api --path "$G/clone" --dir "$TMP/srun-nosubs"); rc=$?
+  check "a failed sub-issues call still exits 0, reading only the task lists" '0 [] ["acme/tracker#12"]' \
+    "$rc $(jq -c '.regressions' <<<"$out") $(jq -c '.known_open' <<<"$out")"
+  contains "and warns, naming the epic" "$(jq -r '.warnings | join(" | ")' <<<"$out")" "could not list the sub-issues of acme/api#90 (the v2.3.0 findings epic)"
+  rm "$GHD/fail-subs"
+  out=$(scope --repo acme/api --path "$G/clone" --dir "$TMP/srun-subs-ok")
+  lacks "an epic with no sub-issues (an empty list) is no warning" "$(jq -r '.warnings | join(" | ")' <<<"$out")" "could not list the sub-issues"
 
   echo "== fixes =="
   out=$(rt fixes --dir "$SRUN"); rc=$?
@@ -733,6 +743,14 @@ MD
   check "fixes won't overwrite edits without --refresh" "2" "$rc"
   out=$(rt fixes --dir "$SRUN" --refresh); rc=$?
   check "--refresh writes it again" "0 true" "$rc $(jq -r '.written' <<<"$out")"
+  # --refresh after a scope that found nothing removes the old fix: cases.
+  cp -R "$SRUN" "$TMP/srun-stale"
+  jq '.regressions = []' "$SRUN/regressions.json" > "$TMP/srun-stale/regressions.json"
+  out=$(rt fixes --dir "$TMP/srun-stale"); rc=$?
+  check "without --refresh an empty set still won't touch fixes.json" "2 yes" "$rc $([[ -f "$TMP/srun-stale/cases/fixes.json" ]] && echo yes || echo no)"
+  out=$(rt fixes --dir "$TMP/srun-stale" --refresh); rc=$?
+  check "--refresh with no fixes removes the stale fixes.json" "0 false true no" \
+    "$rc $(jq -r '.written' <<<"$out") $(jq -r '.removed' <<<"$out") $([[ -f "$TMP/srun-stale/cases/fixes.json" ]] && echo yes || echo no)"
   out=$(rt fixes --dir "$TMP/no-such-run"); rc=$?
   check "fixes without regressions.json exits 2" "2" "$rc"
   # The fix cases in a release run: their own section, first; valid; and no
