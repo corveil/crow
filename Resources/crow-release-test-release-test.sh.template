@@ -253,7 +253,13 @@ def deploy_ts($rel): ($rel | obj | .deploy_at // null) | if iso_ok then fromdate
 def okey($id; $e): "\($id)#\($e)";
 # A check'"'"'s due time: deploy_at plus its when. With no deploy_at, "deploy"
 # checks are due and later ones have no date (null).
-def due_at($dep): if .when == "deploy" then ($dep // 0) elif $dep == null then null else $dep + (.when | when_secs) end;
+# An ops check that compares a daily rate with its baseline (rises, steady)
+# needs a full day of logs after the deploy, so it is never due before
+# deploy+1d, whatever its when says.
+def due_at($dep):
+  (if .when == "deploy" then ($dep // 0) elif $dep == null then null else $dep + (.when | when_secs) end) as $at
+  | if $at != null and $dep != null and .how == "ops" and (.trend == "rises" or .trend == "steady")
+    then ([$at, $dep + 86400] | max) else $at end;
 def day_of: todate | .[0:10];
 # The checks (of one case) that wait for a date: input a checks array, →
 # {later: [{expect, when, at}] soonest first, runnable: how many can run now}.
@@ -1620,7 +1626,9 @@ cmd_loopback_probe() {
 # shellcheck disable=SC2016
 OPS="$COMMON"'
 def r1: (. * 10 + 0.5 | floor) / 10;
-def per_day($n; $secs): if $secs <= 0 then $n else ($n / ($secs / 86400)) | r1 end;
+# Matches a day. A window shorter than a day counts as one day: scaling a
+# sub-day sample up would turn 1 match in the first hour into "24 a day".
+def per_day($n; $secs): ($n / ([$secs / 86400, 1] | max)) | r1;
 def ops_checks($dep):
   [ .cases[] | .id as $id | .title as $t | (.checks | arr)[]
     | select(type == "object" and .how == "ops")
@@ -1788,7 +1796,7 @@ cmd_ops_run() {
     ($deploy | fromdateiso8601) as $dep | ($now | fromdateiso8601) as $n
     | ($runs[0].checks // {}) as $done
     | ops_checks($dep)[]
-    | select(.due <= $n and ($rerun == 1 or ($done[.key] // null) == null))
+    | select(.due != null and .due <= $n and ($rerun == 1 or ($done[.key] // null) == null))
     | . as $k
     | ({expect, query, log_groups, baseline: "\(.days)d"} | base_for($bl[0]; $k.case; $deploy)) as $b
     | . + {base: $b, from: $deploy, to: $now, secs: ($n - $dep)}' \
@@ -1889,14 +1897,21 @@ cmd_ops_run() {
 # The job's name: one per run folder.
 ops_job_name() { printf '%s ops re-checks' "$(basename "$RUN_DIR")"; }
 
-# Finds the job: release.json ops.job.id, else by name in crow job list.
-ops_job_id() {
-  local id name list
-  id=$(jq -r '(.ops.job // {}) | if (.deleted_at // null) == null then (.id // "") else "" end' "$WORK/release.json" 2>/dev/null)
-  if [[ -n "$id" ]]; then printf '%s' "$id"; return 0; fi
+# Finds the job (JOB_ID, empty when there is none): release.json ops.job.id
+# while crow job list still has it, else the job crow lists by name. A job
+# deleted from Crow's side is gone, even if release.json still names it.
+JOB_ID=""
+ops_find_job() { # ops_find_job <step>
+  local rec name list
+  JOB_ID=""
+  list=$("$CROW_BIN" job list 2>&1) || die "$1" "crow job list failed: ${list:0:300}"
+  jq -e '(.jobs // null) | type == "array"' <<<"$list" >/dev/null 2>&1 || die "$1" "crow job list printed no jobs list: ${list:0:300}"
+  rec=$(jq -r '(.ops.job // {}) | if (.deleted_at // null) == null then (.id // "") else "" end' "$WORK/release.json" 2>/dev/null)
   name=$(ops_job_name)
-  list=$("$CROW_BIN" job list 2>&1) || die "ops-job" "crow job list failed: ${list:0:300}"
-  jq -r --arg n "$name" '[(.jobs // [])[] | select(.name == $n) | .id] | first // empty' <<<"$list" 2>/dev/null
+  # shellcheck disable=SC2016
+  JOB_ID=$(jq -r --arg rec "$rec" --arg n "$name" '
+    [.jobs[] | select($rec != "" and (.id | tostring) == $rec) | .id | tostring] as $byid
+    | ($byid + [.jobs[] | select(.name == $n) | .id | tostring]) | first // empty' <<<"$list")
 }
 
 set_release_ops_job() { # set_release_ops_job <json fields> <merge|replace>: release.json ops.job
@@ -1917,7 +1932,8 @@ cmd_ops_job() {
     jq -cn --arg name "$name" '{status: "ok", registered: false, name: $name, note: "no check waits for a later date: no job needed"}'
     return 0
   fi
-  id=$(ops_job_id)
+  ops_find_job ops-job
+  id="$JOB_ID"
   if [[ -n "$id" ]]; then
     set_release_ops_job "$(jq -cn --arg id "$id" --arg name "$name" --arg ws "$WORKSPACE" --arg at "$AT" --arg p "$prompt" \
       '{id: $id, name: $name, workspace: $ws, at: $at, prompt: $p}')" merge
@@ -1947,7 +1963,8 @@ cmd_ops_finish() {
       '{status: "ok", deleted: false, name: $name, note: "checks are still to run: the job stays", left: $left, next_at: $d[0].next_at}'
     return 0
   fi
-  id=$(ops_job_id)
+  ops_find_job ops-finish
+  id="$JOB_ID"
   if [[ -z "$id" ]]; then
     jq -cn --arg name "$name" '{status: "ok", deleted: false, name: $name, note: "nothing is left to run, and no job by that name exists"}'
     return 0

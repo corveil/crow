@@ -96,7 +96,7 @@ This skill activates when:
 | `D/chrome/`, `D/file/` | The Chrome Manager's brief and cases; ticket drafts. Its results go to `D/auto/chrome.json`. |
 | `D/local/` | The local stack, when one runs: the tag's build, logs, generated secrets (mode 600, never printed), sessions, `stack.json`. |
 
-Below, `S` is `.claude/skills/crow-release-test`, `D` is `{devRoot}/.claude/release-test/{slug}` with `slug` = `{repo name}-{tag}` (for example `corveil-v0.5.26`), and `R` is `bash .claude/skills/crow-release-test/release-test.sh`. Run from `{devRoot}`. `D` outlasts the session; never use the scratchpad for it. `release-test.sh` is pre-approved (`Bash(bash .claude/skills/crow-release-test/release-test.sh *)`). Every subcommand prints one JSON object and exits 0 on success, 1 with an `errors` list (or `missing` PRs), or 2 on a usage error. `scope` calls `git fetch` and `gh`, so it needs `dangerouslyDisableSandbox: true`, and so do `sign-in` (a headed Chromium) and `loopback-probe` (it binds a local port); the rest only read and write files under `D`. If the sandbox refuses a write under `.claude/`, re-run the same command with `dangerouslyDisableSandbox: true`.
+Below, `S` is `.claude/skills/crow-release-test`, `D` is `{devRoot}/.claude/release-test/{slug}` with `slug` = `{repo name}-{tag}` (for example `corveil-v0.5.26`), and `R` is `bash .claude/skills/crow-release-test/release-test.sh`. Run from `{devRoot}`. `D` outlasts the session; never use the scratchpad for it. `release-test.sh` is pre-approved (`Bash(bash .claude/skills/crow-release-test/release-test.sh *)`). Every subcommand prints one JSON object and exits 0 on success, 1 with an `errors` list (or `missing` PRs), or 2 on a usage error. `scope` calls `git fetch` and `gh`, so it needs `dangerouslyDisableSandbox: true`, and so do `sign-in` (a headed Chromium), `loopback-probe` (it binds a local port), `ops-baseline` and `ops-run` (they call the profile's ops runner, which reads the cloud profile the sandbox hides), and `ops-job` and `ops-finish` (they call `crow`); the rest only read and write files under `D`. If the sandbox refuses a write under `.claude/`, re-run the same command with `dangerouslyDisableSandbox: true`.
 
 ## Product profiles
 
@@ -414,7 +414,7 @@ if (!s.ok) { /* s.waiting: record every case of this identity open with it */ }
 4. Record each result with the `Local {tag} (…; not prod):` prefix. A case whose other checks ran on prod stays open until both halves are covered.
 5. Run `down` when the local cases are recorded, and say so in the report.
 
-**Ops checks.** Each ops check runs once, on or after its `when`, over the window from the deploy to the run, and is judged against its baseline by its `trend`. The baselines were taken in Phase 2 step 7. Both commands need `dangerouslyDisableSandbox: true`:
+**Ops checks.** Each ops check runs once, on or after its `when`, over the window from the deploy to the run, and is judged against its baseline by its `trend`. Rates are matches a day, and a window shorter than a day counts as one day, so a `drops` `limit` is never applied to a few hours scaled up. A `rises` or `steady` check compares a daily rate with its baseline, so it is never due before `deploy+1d`, whatever its `when`. The baselines were taken in Phase 2 step 7. Both commands need `dangerouslyDisableSandbox: true`:
 
 1. Run the checks due now:
 

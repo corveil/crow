@@ -86,9 +86,9 @@ Write ONE JSON file at `{RUN}/cases/{SLICE}.json`. It is an array of cases. One 
 - `log_groups`: where it runs, from the profile's ops section.
 - `trend`: what the count does after the deploy, against the days before it:
   - `drops`: fewer matches, to at most `limit` a day (default 0);
-  - `rises`: more matches than before;
+  - `rises`: more matches a day than before (judged on a full day: never before `deploy+1d`);
   - `present`: at least one match (or `limit`) after the deploy, like a purge that logs each run;
-  - `steady`: about the same as before (within a factor of 2).
+  - `steady`: about the same a day as before (within a factor of 2; also never before `deploy+1d`).
 - `baseline`: the days before the deploy to compare with, as `Nd` (default `7d`). The lead counts the query over it while the cases are written. A `drops` query that matches nothing before the deploy is a routing error: it can't tell "fixed" from "the query never matched", so pick a query that matches the old behaviour.
 - `when`: required on an ops check.
 - `limit`: optional, see `trend`.

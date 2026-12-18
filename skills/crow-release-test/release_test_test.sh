@@ -1287,10 +1287,19 @@ SH
 cat > "$O/fake/crow" <<'SH'
 #!/usr/bin/env bash
 echo "crow $*" >> "$FAKE_OPS/crow-calls"
+# Keeps its jobs in jobs.json, like Crow's config: add lists the job, delete
+# removes it.
+J="$FAKE_OPS/jobs.json"
+[[ -f "$J" ]] || echo '{"jobs":[]}' > "$J"
 case "$1 $2" in
-  "job list") cat "$FAKE_OPS/jobs.json" 2>/dev/null || echo '{"jobs":[]}' ;;
-  "job add") echo '{"job":{"id":"job-7","name":"x"}}' ;;
-  "job delete") echo '{"deleted":true,"job_id":"job-7"}' ;;
+  "job list") cat "$J" ;;
+  "job add")
+    name=""; while [[ $# -gt 0 ]]; do [[ "$1" == "--name" ]] && name="$2"; shift; done
+    jq --arg n "$name" '.jobs += [{id: "job-7", name: $n}]' "$J" > "$J.tmp" && mv "$J.tmp" "$J"
+    echo '{"job":{"id":"job-7","name":"x"}}' ;;
+  "job delete")
+    jq '.jobs |= map(select(.id != "job-7"))' "$J" > "$J.tmp" && mv "$J.tmp" "$J"
+    echo '{"deleted":true,"job_id":"job-7"}' ;;
 esac
 SH
 chmod +x "$O/fake/runner" "$O/fake/crow"
@@ -1424,6 +1433,43 @@ check "a wait for a date that has come goes back to the agent in merge" "agent" 
   "$(jq -r '.results[] | select(.id == "commit-warn") | .waiting_on' <<<"$out")"
 out=$(ort ops-job --workspace acme --at 9:30); rc=$?
 check "ops-job with a bad --at exits 2" "2" "$rc"
+
+
+# Review of #1782: a sub-day window is never scaled up to a daily rate, rate
+# trends wait for a full day, and a job Crow no longer has is added again.
+O2="$TMP/ops2"
+mkdir -p "$O2/cases" "$O2/prs" "$O2/dbdump/results"
+echo '61' > "$O2/prs/list.txt"
+cp "$O/release.json" "$O2/release.json"
+jq 'del(.ops.job)' "$O2/release.json" > "$TMP/rel2.json" && cp "$TMP/rel2.json" "$O2/release.json"
+jq -n '[{id: "bands", area: "Ops", title: "bands AS drops", prs: [61], what_changed: "x", steps: ["s"],
+         expected: ["4 or fewer a day after the deploy", "Requests keep flowing"],
+         checks: [{expect: 0, how: "ops", needs: "ops", query: "filter @message like /commit bands AS/", trend: "drops", limit: 4, when: "deploy"},
+                  {expect: 1, how: "ops", needs: "ops", query: "filter @message like /request/", trend: "steady", when: "deploy"}]}]' > "$O2/cases/ops.json"
+o2() { CROW_BIN="$O/fake/crow" rt "$@" --dir "$O2"; }
+o2 ops-baseline --runner "$O/fake/runner" --now 2026-12-16T15:00:00Z >/dev/null
+out=$(FAKE_AFTER=1 o2 ops-run --runner "$O/fake/runner" --now 2026-12-16T15:00:00Z)
+check "1 match in the first hour on a limit-4 drops check passes: under a day counts as a day" '["bands#0"] []' \
+  "$(jq -c '.pass' <<<"$out") $(jq -c '[.fail[].key]' <<<"$out")"
+contains "  …recorded as 1 a day, not 24" "$(jq -r '.results.bands.evidence[0]' "$O2/auto/ops-2026-12-16.json")" '1 matches from 2026-12-16T14:00:00Z to 2026-12-16T15:00:00Z (1 a day)'
+out=$(FAKE_AFTER=5 o2 ops-run --rerun --runner "$O/fake/runner" --now 2026-12-16T15:00:00Z)
+check "5 matches in the first hour already break a limit of 4 a day" '["bands#0"]' "$(jq -c '[.fail[].key]' <<<"$out")"
+check "a steady check with when deploy is not due before deploy+1d" "bands#1 2026-12-17T14:00:00Z" \
+  "$(jq -r '.later[0] | "\(.key) \(.due_at)"' <<<"$out")"
+out=$(o2 due --now 2026-12-17T15:00:00Z)
+check "  …and is due after it" '["bands#1"]' "$(jq -c '[.due[] | select(.state == "due") | .key]' <<<"$out")"
+jq '.ops.job = {id: "stale-id", name: "ops2 ops re-checks"}' "$O2/release.json" > "$TMP/rel2.json" && cp "$TMP/rel2.json" "$O2/release.json"
+rm -f "$FAKE_OPS/jobs.json"; : > "$FAKE_OPS/crow-calls"
+out=$(o2 ops-job --workspace acme --at 09:30 --now 2026-12-16T15:00:00Z)
+check "a recorded job id that crow no longer lists is added again" "false job-7" "$(jq -r '"\(.existing) \(.job_id)"' <<<"$out")"
+check "  …after asking crow job list" "2" "$(grep -cE 'job (list|add)' "$FAKE_OPS/crow-calls")"
+echo '{"jobs":[{"id":"job-9","name":"ops2 ops re-checks"}]}' > "$FAKE_OPS/jobs.json"
+jq '.ops.job.id = "stale-id"' "$O2/release.json" > "$TMP/rel2.json" && cp "$TMP/rel2.json" "$O2/release.json"
+out=$(o2 ops-job --workspace acme --at 09:30 --now 2026-12-16T15:00:00Z)
+check "a stale id falls back to the job crow lists by name" "true job-9" "$(jq -r '"\(.existing) \(.job_id)"' <<<"$out")"
+rm -f "$FAKE_OPS/jobs.json"; : > "$FAKE_OPS/crow-calls"
+out=$(o2 ops-finish --now 2026-12-24T15:00:00Z)
+check "ops-finish with a job crow no longer has deletes nothing" "false 0" "$(jq -r '.deleted' <<<"$out") $(grep -c 'job delete' "$FAKE_OPS/crow-calls")"
 
 echo "== ops runner (Corveil profile: logs_insights.sh) =="
 LI="$SCRIPT_DIR/profiles/corveil-corveil/logs_insights.sh"
