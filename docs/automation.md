@@ -165,6 +165,37 @@ self-heal a diverged worktree — by definition it holds commits `origin` doesn'
 automated reset would destroy them — and, unlike the conflict path, it does not hand off to
 the agent, for the same reason.
 
+#### Repos that track `.claude/settings.local.json` (CROW-1785)
+
+Crow writes each session's hooks, `CROW_SESSION_ID`, gateway headers and attribution
+into `.claude/settings.local.json` in the worktree. Most repos ignore that file. In a
+repo that tracks it, Crow's writes showed up as an uncommitted change, so every
+auto-rebase stopped with a dirty worktree and the PR went **Rebase Stuck**. An agent's
+`git add -A` could also commit the gateway key, and a committed copy handed every later
+worktree a dead `Crow-Session` id.
+
+Crow now hides its own writes from git in that one file:
+
+- **`crow add-worktree` and every agent launch** in a work or job session set git's
+  `skip-worktree` bit on the file when the repo tracks it. `git status` no longer lists
+  it, `git add -A` and `git commit -a` leave it alone, and even an explicit
+  `git add -f` refuses it. The bit lives in the worktree's own index; nothing is pushed.
+  `add-worktree` returns a `warning` saying so, and `setup.sh` logs it.
+- **The dirty-worktree check ignores Crow's unstaged edit to the file** (a worktree made
+  before the bit existed). A *staged* change to it still counts as dirty: someone meant
+  to commit it.
+- **When the update has to change the committed file** (the base, or a teammate's push
+  to the PR branch, edited it), Crow sets Crow's copy aside, rebases or merges, and puts
+  it back with the bit set. Without that, git stops with "would be overwritten". In the
+  usual case, where the update doesn't touch the file, nothing is set aside.
+
+The real fix belongs in the repo: move shared settings into `.claude/settings.json`, run
+`git rm --cached .claude/settings.local.json`, and add `.claude/settings.local.json` to
+`.gitignore`. Until then, an agent's own `git pull --rebase` or branch switch stops with
+the same "would be overwritten" when the other side changed the file; run
+`git update-index --no-skip-worktree .claude/settings.local.json`, set your copy aside,
+and retry.
+
 #### One conflict hand-off per head (CROW-1453)
 
 When a rebase stops on conflicts, Crow types the **Rebase & Fix Conflicts** prompt into the
@@ -305,7 +336,7 @@ watcher acts:
 | Auto-Merge Blocked       | Crow gave up on a `crow:merge` PR (needs attention — a permanent skip latches, so nothing re-announces it) |
 | Branch Rebased           | An auto-rebase succeeded and force-pushed                               |
 | Rebase Conflicts         | An auto-rebase hit conflicts (needs attention — deliberately harsher tone) |
-| Rebase Stuck             | An auto-rebase can't proceed — a dirty worktree, or local commits a force-push would destroy (needs attention; fires once per PR + reason) |
+| Rebase Stuck             | An auto-rebase can't proceed — a dirty worktree (Crow's own `.claude/settings.local.json` edits don't count, CROW-1785), or local commits a force-push would destroy (needs attention; fires once per PR + reason) |
 | Config Reloaded          | `{devRoot}/.claude/config.json` changed and was picked up               |
 
 Each has its own **Enabled / Play sound / System notification / Sound** row under

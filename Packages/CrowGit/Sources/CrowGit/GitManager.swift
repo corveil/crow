@@ -152,7 +152,10 @@ public actor GitManager {
     /// deliberately conservative:
     /// - **Never touches a dirty tree.** A `git status --porcelain` check
     ///   short-circuits to `.dirtyWorktree` so we never clobber a Claude
-    ///   session's in-progress edits.
+    ///   session's in-progress edits. The one exception is Crow's own unstaged
+    ///   edit to a tracked `.claude/settings.local.json` (CROW-1785): it is set
+    ///   aside when the update would rewrite the file, and put back before
+    ///   returning, whatever the outcome.
     /// - **Verifies HEAD is on `branch`** before rebasing, so a worktree that
     ///   was switched to another branch is left alone (`.failed`).
     /// - **Requires the local branch to match the remote PR head** before
@@ -192,14 +195,38 @@ public actor GitManager {
     ) async -> RebaseOutcome {
         // Resolved once: the push below must use the URL the fetch used.
         let head = await resolvingForkURL(worktreePath: worktreePath, head: head)
+        // Crow's tracked `.claude/settings.local.json` may be set aside along
+        // the way (CROW-1785); whatever happens, it goes back before we return.
+        var parked: ParkedLocalSettings?
+        let outcome = await rebaseOntoBase(
+            worktreePath: worktreePath, branch: branch, baseBranch: baseBranch,
+            resolvedHead: head, parked: &parked)
+        await restoreLocalSettings(&parked, worktreePath: worktreePath)
+        return outcome
+    }
+
+    private func rebaseOntoBase(
+        worktreePath: String,
+        branch: String,
+        baseBranch: String,
+        resolvedHead head: HeadRemote,
+        parked: inout ParkedLocalSettings?
+    ) async -> RebaseOutcome {
         do {
             let remoteSha: String
             switch try await prepareBranchForUpdate(
-                worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head
+                worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head,
+                parked: &parked
             ) {
             case .finished(let outcome): return outcome
             case .ready(let sha): remoteSha = sha
             }
+
+            // `git rebase` refuses any unstaged change, and a hidden one it
+            // would have to rewrite. Set Crow's settings file aside if so.
+            try await parkLocalSettingsIfNeeded(
+                worktreePath: worktreePath, compareRefs: ["HEAD", "origin/\(baseBranch)"],
+                requireClean: true, parked: &parked)
 
             // Attempt the rebase. A failure here is almost always conflicts.
             // `-c commit.gpgsign=false`: rewriting commits would otherwise try
@@ -284,14 +311,36 @@ public actor GitManager {
         head: HeadRemote = .origin
     ) async -> RebaseOutcome {
         let head = await resolvingForkURL(worktreePath: worktreePath, head: head)
+        var parked: ParkedLocalSettings?
+        let outcome = await mergeBaseIntoBranch(
+            worktreePath: worktreePath, branch: branch, baseBranch: baseBranch,
+            resolvedHead: head, parked: &parked)
+        await restoreLocalSettings(&parked, worktreePath: worktreePath)
+        return outcome
+    }
+
+    private func mergeBaseIntoBranch(
+        worktreePath: String,
+        branch: String,
+        baseBranch: String,
+        resolvedHead head: HeadRemote,
+        parked: inout ParkedLocalSettings?
+    ) async -> RebaseOutcome {
         do {
             let remoteSha: String
             switch try await prepareBranchForUpdate(
-                worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head
+                worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head,
+                parked: &parked
             ) {
             case .finished(let outcome): return outcome
             case .ready(let sha): remoteSha = sha
             }
+
+            // A merge leaves an unstaged change alone unless it has to rewrite
+            // that file, so only park when the base changes it.
+            try await parkLocalSettingsIfNeeded(
+                worktreePath: worktreePath, compareRefs: ["HEAD", "origin/\(baseBranch)"],
+                requireClean: false, parked: &parked)
 
             // `--no-edit`: the default "Merge remote-tracking branch …" message,
             // with no editor. `commit.gpgsign=false` for the same reason as the
@@ -355,11 +404,14 @@ public actor GitManager {
     /// is already in `HEAD`. `head` must already be resolved by
     /// `resolvingForkURL`. Throws `GitError` for the caller's catch-all.
     private func prepareBranchForUpdate(
-        worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
+        worktreePath: String, branch: String, baseBranch: String, head: HeadRemote,
+        parked: inout ParkedLocalSettings?
     ) async throws -> UpdatePreparation {
-        // Refuse to touch a worktree with uncommitted changes.
+        // Refuse to touch a worktree with uncommitted changes — except Crow's
+        // own unstaged edit to a tracked `.claude/settings.local.json`
+        // (CROW-1785), which is set aside below when the update needs it.
         let status = try await run(["git", "-C", worktreePath, "status", "--porcelain"])
-        guard status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard Self.isCleanForUpdate(porcelain: status) else {
             return .finished(.dirtyWorktree)
         }
 
@@ -423,6 +475,12 @@ public actor GitManager {
             // fast-forward. It can still fail if the remote moved between
             // the fetch and here — report that rather than rebasing (and
             // then force-pushing) from a head we didn't intend.
+            //
+            // A fast-forward that changes Crow's tracked settings file would
+            // stop on it ("would be overwritten"), so set it aside first.
+            try await parkLocalSettingsIfNeeded(
+                worktreePath: worktreePath, compareRefs: ["HEAD", headRef],
+                requireClean: false, parked: &parked)
             do {
                 _ = try await run([
                     "git", "-C", worktreePath, "merge", "--ff-only", headRef,
@@ -458,6 +516,110 @@ public actor GitManager {
             return .finished(.alreadyUpToDate)
         }
         return .ready(remoteSha: remoteSha)
+    }
+
+    // MARK: - Crow's tracked settings file (CROW-1785)
+
+    /// Whether `git status --porcelain` output leaves the worktree clean enough
+    /// to update: empty, or nothing but Crow's own unstaged edit to a tracked
+    /// `.claude/settings.local.json` (` M`: the index still matches `HEAD`).
+    ///
+    /// A staged change to that file (`M `, `MM`) still counts as dirty: someone
+    /// meant to commit it, so it isn't ours to set aside. Once the launch path
+    /// has set the file's `skip-worktree` bit, git doesn't list it at all and
+    /// this exception never comes into play; it covers worktrees made before
+    /// that, and a bit that a git operation dropped.
+    static func isCleanForUpdate(porcelain: String) -> Bool {
+        porcelain.split(separator: "\n", omittingEmptySubsequences: true).allSatisfy { line in
+            line.trimmingCharacters(in: .whitespaces).isEmpty
+                || line == " M \(TrackedLocalSettings.relativePath)"
+        }
+    }
+
+    /// Set Crow's tracked `.claude/settings.local.json` aside — back to the
+    /// committed version, `skip-worktree` bit cleared — when the next step
+    /// would otherwise stop on it. A no-op when it's already parked, when the
+    /// repo doesn't track the file, and in the usual case where the step
+    /// doesn't touch it.
+    ///
+    /// The step needs it when `requireClean` and the file has a visible
+    /// unstaged change (`git rebase` refuses any), or when the file differs
+    /// between any two of `compareRefs` and has a local change or the
+    /// `skip-worktree` bit, either of which stops git rewriting it. Parking
+    /// replaces the file the running agent reads for the few seconds the
+    /// update takes, so it is kept to the cases that need it.
+    ///
+    /// `parked` is filled in before anything changes, so a failure partway
+    /// still leaves `restoreLocalSettings` enough to put the file back.
+    private func parkLocalSettingsIfNeeded(
+        worktreePath: String, compareRefs: [String], requireClean: Bool,
+        parked: inout ParkedLocalSettings?
+    ) async throws {
+        guard parked == nil else { return }
+        let path = TrackedLocalSettings.relativePath
+        let tagLine = try await run(["git", "-C", worktreePath, "ls-files", "-v", "--", path])
+        guard let tag = tagLine.first else { return }  // not tracked
+        let skipWorktree = TrackedLocalSettings.isSkipWorktreeTag(tag)
+
+        let fileURL = URL(fileURLWithPath: worktreePath).appendingPathComponent(path)
+        let contents = FileManager.default.contents(atPath: fileURL.path)
+        let indexBlob = try await run(["git", "-C", worktreePath, "rev-parse", ":0:\(path)"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let worktreeBlob: String? = contents == nil ? nil
+            : try await run(["git", "-C", worktreePath, "hash-object", "--", path])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        let modified = worktreeBlob != indexBlob
+        guard modified || skipWorktree else { return }
+
+        // `git rebase`'s clean-tree check skips a `skip-worktree` entry, so a
+        // hidden edit only gets in the way when the step rewrites the file.
+        var needed = requireClean && modified && !skipWorktree
+        if !needed {
+            var blobs: Set<String> = []
+            for ref in compareRefs {
+                // A ref whose tree lacks the file reads as "" — still a difference.
+                let blob = (try? await run(["git", "-C", worktreePath, "rev-parse", "\(ref):\(path)"]))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                blobs.insert(blob)
+            }
+            needed = blobs.count > 1
+        }
+        guard needed else { return }
+
+        parked = ParkedLocalSettings(
+            contents: contents, modified: modified, wasSkipWorktree: skipWorktree)
+        if skipWorktree {
+            _ = try await run(["git", "-C", worktreePath, "update-index", "--no-skip-worktree", "--", path])
+        }
+        if modified {
+            _ = try await run(["git", "-C", worktreePath, "checkout", "--", path])
+        }
+    }
+
+    /// Put a parked `.claude/settings.local.json` back as it was: Crow's bytes
+    /// (or no file, if there was none) when it had changed them, and the
+    /// `skip-worktree` bit if it was set. An unmodified file keeps whatever
+    /// version the update checked out. The update may have changed the committed version or dropped the
+    /// file from the index; setting the bit on an untracked path fails, which
+    /// is fine, since an untracked file needs no hiding from `git add -A` when
+    /// it's ignored, and the next launch re-checks it. Best effort, never throws.
+    private func restoreLocalSettings(_ parked: inout ParkedLocalSettings?, worktreePath: String) async {
+        guard let saved = parked else { return }
+        parked = nil
+        let path = TrackedLocalSettings.relativePath
+        let fileURL = URL(fileURLWithPath: worktreePath).appendingPathComponent(path)
+        if !saved.modified {
+            // Nothing of Crow's to put back.
+        } else if let contents = saved.contents {
+            try? FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? contents.write(to: fileURL)
+        } else {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+        if saved.wasSkipWorktree {
+            _ = try? await run(["git", "-C", worktreePath, "update-index", "--skip-worktree", "--", path])
+        }
     }
 
     // MARK: - Fork heads (#1590)
@@ -722,6 +884,18 @@ public enum RebaseOutcome: Sendable, Equatable {
     case skipped(RebaseSkipReason, detail: String)
     /// Any other failure (branch mismatch, fetch error, rejected push, …).
     case failed(String)
+}
+
+/// Crow's tracked `.claude/settings.local.json` as it was before
+/// `GitManager` set it aside for an update (CROW-1785).
+struct ParkedLocalSettings: Sendable, Equatable {
+    /// The file's bytes; `nil` when it didn't exist.
+    let contents: Data?
+    /// Whether those bytes differed from the committed version (so parking
+    /// replaced them, and restoring writes them back).
+    let modified: Bool
+    /// Whether the index entry had its `skip-worktree` bit set.
+    let wasSkipWorktree: Bool
 }
 
 /// Why `rebaseOntoBase` left a PR alone without it being a failure. Raw values

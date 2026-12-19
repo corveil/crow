@@ -275,6 +275,17 @@ final class AgentLaunchController {
     /// `ownership` is required rather than defaulted: a default would let a new
     /// launch path silently skip step 3, which is the drift this gate exists to
     /// prevent.
+    /// Whether a launch hides Crow's `.claude/settings.local.json` writes from
+    /// git when the repo tracks that file (CROW-1785). Work and job sessions
+    /// commit and get auto-rebased; a review clone does neither, and a
+    /// Manager runs in the dev root, which isn't a checkout.
+    nonisolated static func shouldProtectTrackedLocalSettings(sessionKind: SessionKind) -> Bool {
+        switch sessionKind {
+        case .work, .job: return true
+        case .review, .manager: return false
+        }
+    }
+
     nonisolated static func prepareWorktreeForAgentLaunch(
         agentKind: AgentKind, sessionKind: SessionKind, sessionID: UUID,
         worktreePath: String, ownership: HookOwnership) {
@@ -512,6 +523,24 @@ final class AgentLaunchController {
                 dirPath: worktree.worktreePath, resolved: nil,
                 toolEnvScriptPath: owner.toolEnvScriptPath)
         }
+        // CROW-1785: if the repo tracks `.claude/settings.local.json`, hide the
+        // writes above from git (the `skip-worktree` bit) so they can't block
+        // auto-rebase or ride along in an agent's `git add -A`. Every launch,
+        // not only at `add-worktree`: worktrees made before this shipped, and a
+        // bit that a git operation dropped, get it here. Off the main actor —
+        // it shells out to git — and quick, well before the agent's first commit.
+        if Self.shouldProtectTrackedLocalSettings(sessionKind: session.kind) {
+            let path = worktree.worktreePath
+            Task.detached(priority: .utility) {
+                let status = TrackedLocalSettings.protect(worktreePath: path)
+                switch status {
+                case .notTracked, .protected(newlySet: false): break
+                default:
+                    CrowLog.info("[SessionService] .claude/settings.local.json in \(path): \(status)")
+                }
+            }
+        }
+
         // Cursor / Grok / Antigravity / Muse worker launching → ensure its global Jira MCP is synced.
         if agent.kind == .cursor {
             owner.syncCursorMCPBridge()

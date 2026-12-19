@@ -426,8 +426,8 @@ func makeSessionHandlers(
                 throw DaemonRPCError.invalidParams("branch must not start with '-'")
             }
             // Don't persist a worktree row for a session that doesn't exist.
-            let sessionExists = await MainActor.run { appState.sessions.contains { $0.id == sessionID } }
-            guard sessionExists else {
+            let sessionKind = await MainActor.run { appState.sessions.first { $0.id == sessionID }?.kind }
+            guard let sessionKind else {
                 throw DaemonRPCError.invalidParams("Unknown session_id (no such session)")
             }
             // Layout guard (CROW-1396), which subsumes the old path-traversal
@@ -463,6 +463,18 @@ func makeSessionHandlers(
                     throw DaemonRPCError.applicationError("git worktree add failed: \(error.localizedDescription)")
                 }
             }
+            // CROW-1785: a repo that tracks `.claude/settings.local.json` would
+            // see Crow's per-session writes as changes — blocking auto-rebase
+            // and inviting a commit of the gateway key. Hide them from git in
+            // this worktree and tell the caller how to fix the repo. Work and
+            // job sessions only, like the launch path: a review clone never
+            // commits or rebases.
+            let trackedSettings: TrackedLocalSettings.Status =
+                (sessionKind == .work || sessionKind == .job)
+                    ? TrackedLocalSettings.protect(worktreePath: path) : .notTracked
+            if trackedSettings != .notTracked {
+                CrowLog.info("[add-worktree] .claude/settings.local.json in \(path): \(trackedSettings)")
+            }
             let requestedPrimary = params["primary"]?.boolValue ?? false
             return await MainActor.run {
                 // First worktree of a session is primary even without `--primary`
@@ -477,12 +489,16 @@ func makeSessionHandlers(
                     branch: branch, isPrimary: isPrimary)
                 appState.worktrees[sessionID, default: []].append(worktree)
                 store.mutate { $0.worktrees.append(worktree) }
-                return [
+                var result: [String: JSONValue] = [
                     "worktree_id": .string(worktree.id.uuidString),
                     "session_id": .string(idStr),
                     "path": .string(path),
                     "primary": .bool(isPrimary),
                 ]
+                if let warning = TrackedLocalSettings.warning(for: trackedSettings) {
+                    result["warning"] = .string(warning)
+                }
+                return result
             }
         },
 
