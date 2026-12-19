@@ -275,6 +275,29 @@ func makeLifecycleHandlers(
                 return SessionLifecycleRPC.okResult(id: id, warning: warning)
             }
         },
+        // Clear the auto-merge watcher's latches on the session's PR and
+        // re-evaluate it now, once a human fixed what blocked it (CROW-1793).
+        // Its MCP mode (`retry_auto_merge`, sessions:status) runs the ADR 0019
+        // CROW-1561 guards first. See `EngineMCPGuard.retryAutoMerge`.
+        "retry-auto-merge": { params in
+            guard let tracker else {
+                throw DaemonRPCError.applicationError("Retrying auto-merge requires a provider-configured daemon")
+            }
+            let origin: MCPWriteOrigin?
+            do { origin = try MCPWriteOrigin.from(params: params) } catch {
+                throw DaemonRPCError.invalidParams(error.localizedDescription)
+            }
+            @Sendable func retry(_ id: UUID) async throws -> [String: JSONValue] {
+                try await tracker.retryAutoMerge(sessionID: id).json
+            }
+            return try await mapRPCError {
+                if let origin {
+                    return try await EngineMCPGuard.retryAutoMerge(
+                        origin: origin, params: params, appState: appState, apply: retry)
+                }
+                return try await retry(try SessionLifecycleRPC.sessionID(from: params))
+            }
+        },
 
         // Run a scheduled job on demand. Forwarded to the app when it's running (its
         // JobScheduler is the source of truth then); with the app down the daemon

@@ -320,3 +320,53 @@ public enum EngineMCPGuard {
         }
     }
 }
+
+// MARK: - retry_auto_merge
+
+extension EngineMCPGuard {
+    /// `retry-auto-merge` in its MCP mode (`retry_auto_merge`, CROW-1793).
+    ///
+    /// The `sessions:status` guards, as `set_session_status` has them: one
+    /// audit line either way, ``admit``'s checks (the session exists and the
+    /// operator hasn't blocked it from MCP writes; the scope has no rate
+    /// limit), and never a Manager. `apply` is the RPC's ordinary body, which
+    /// refuses a review session, a session with no PR, and a PR Crow is
+    /// mid-attempt on.
+    ///
+    /// No agent runs and no text reaches one. What the call can do is give the
+    /// watcher a second look at a PR its operator already labeled
+    /// `crow:merge`: every gate runs again on a fresh fetch, so it merges only
+    /// what the watcher would have merged had it not latched.
+    public nonisolated static func retryAutoMerge(
+        origin: MCPWriteOrigin,
+        params: [String: JSONValue],
+        appState: AppState,
+        limiter: MCPRateLimiter = .shared,
+        apply: @Sendable (UUID) async throws -> [String: JSONValue]
+    ) async throws -> [String: JSONValue] {
+        let sessionID = (params["session_id"]?.stringValue).flatMap(UUID.init(uuidString:))
+        var extra: [(String, String)] = [("rpc", "retry-auto-merge")]
+        do {
+            guard let sessionID else { throw RPCError.invalidParams("session_id required") }
+            if sessionID == AppState.managerSessionID {
+                throw Refusal(message: "retry_auto_merge can't target the primary Manager: Managers have no PR.")
+            }
+            try await MainActor.run {
+                let session = try admit(
+                    origin: origin, scope: .sessionsStatus, sessionID: sessionID,
+                    appState: appState, limiter: limiter)
+                if session.isManager {
+                    throw Refusal(message:
+                        "retry_auto_merge can't target a Manager session (\(session.name)): Managers have no PR.")
+                }
+            }
+            let result = try await apply(sessionID)
+            extra.append(("dispatch", result["dispatch"]?.stringValue ?? "-"))
+            audit(origin, sessionID: sessionID, text: nil, outcome: "applied", extra: extra)
+            return result
+        } catch {
+            audit(origin, sessionID: sessionID, text: nil, outcome: refusedOutcome(error), extra: extra)
+            throw error
+        }
+    }
+}

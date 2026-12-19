@@ -28,6 +28,7 @@ public struct CrowCommand: ParsableCommand {
             SetSessionActive.self,
             MarkIssueDone.self,
             AddMergeLabel.self,
+            RetryAutoMerge.self,
             HandoffAgent.self,
             StartAgent.self,
             SetRuntime.self,

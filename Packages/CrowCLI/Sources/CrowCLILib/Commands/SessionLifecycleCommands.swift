@@ -128,3 +128,40 @@ public struct AddMergeLabel: ParsableCommand {
             "add-merge-label", params: ["session_id": .string(session)], timeoutSeconds: 60))
     }
 }
+
+/// Clear the auto-merge watcher's latches on the session's PR and re-evaluate
+/// it now (CROW-1793).
+public struct RetryAutoMerge: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "retry-auto-merge",
+        abstract: "Retry auto-merge on the session's PR after its blocker is fixed",
+        discussion: """
+        Crow's auto-merge watcher stops trying a PR it can't merge (a failed \
+        direct merge, a repo that forbids auto-merge, no Crow-Session trailer, \
+        an update-branch that already ran at this commit) and remembers that \
+        until crowd restarts. Once the blocker is fixed, this clears what the \
+        watcher remembers about the PR and re-evaluates it now, on a fresh \
+        fetch, with every merge gate applied again.
+
+        The response lists what was cleared (`cleared`), the attempt the \
+        re-evaluation started (`dispatch`: none, enable, updateBranch or \
+        directMerge), and the verdict before and after (`previous_state`, \
+        `auto_merge_state`). A `warning` means nothing will merge the PR: the \
+        watcher is off, or the same block came back. Refused for Manager and \
+        review sessions, sessions without a linked PR, and while an attempt is \
+        running on the PR.
+        """
+    )
+
+    @Option(name: .long, help: "Session UUID") var session: String
+
+    public init() {}
+
+    public func validate() throws { try validateUUID(session, label: "session UUID") }
+
+    public func run() throws {
+        // A targeted provider fetch, and possibly a merge call: past the default 30s.
+        printJSON(try rpc(
+            "retry-auto-merge", params: ["session_id": .string(session)], timeoutSeconds: 60))
+    }
+}

@@ -23,6 +23,7 @@ crow complete-session --session <uuid>      → status completed
 crow set-session-active --session <uuid>    → status active (reopen)
 crow mark-issue-done --session <uuid>       → close the linked issue, then complete the session
 crow add-merge-label --session <uuid>       → add crow:merge to the session's PR (needs a linked PR)
+crow retry-auto-merge --session <uuid>      → after fixing what blocked a crow:merge PR, have the auto-merge watcher retry it
 crow handoff-agent --session <uuid> --agent cursor [--note "..."]
 crow delete-session --session <uuid>
 ```

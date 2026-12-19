@@ -170,7 +170,8 @@ struct MCPSessionStatusTests {
 
     @Test("Only sessions:status lists set_session_status, and a call without it never reaches crowd")
     func scopeFiltering() async throws {
-        #expect(MCPToolCatalog.tools(for: [.sessionsStatus]).map(\.name) == ["set_session_status"])
+        // `retry_auto_merge` (CROW-1793) shares the scope; see MCPAutoMergeRetryTests.
+        #expect(MCPToolCatalog.tools(for: [.sessionsStatus]).map(\.name) == ["set_session_status", "retry_auto_merge"])
         let others = Set(MCPScope.allCases).subtracting([.sessionsStatus])
         #expect(!MCPToolCatalog.tools(for: others).map(\.name).contains("set_session_status"))
 

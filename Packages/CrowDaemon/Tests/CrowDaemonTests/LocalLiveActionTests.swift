@@ -119,7 +119,7 @@ import CrowPersistence
     // MARK: mark-in-review / mark-issue-done / add-merge-label
 
     @Test @MainActor func ticketActionsErrorWithoutTracker() async {
-        for method in ["mark-in-review", "mark-issue-done", "add-merge-label"] {
+        for method in ["mark-in-review", "mark-issue-done", "add-merge-label", "retry-auto-merge"] {
             let resp = await router().handle(request: JSONRPCRequest(
                 id: 1, method: method, params: ["session_id": .string(UUID().uuidString)]))
             #expect(resp.error?.code == RPCErrorCode.applicationError, "\(method) needs a tracker when app down")
@@ -131,7 +131,7 @@ import CrowPersistence
         // then a param error (proves we didn't stop at the tracker guard).
         let appState = AppState()
         let tracker = IssueTracker(appState: appState, providerManager: ProviderManager(), store: .temporary())
-        for method in ["mark-in-review", "mark-issue-done", "add-merge-label"] {
+        for method in ["mark-in-review", "mark-issue-done", "add-merge-label", "retry-auto-merge"] {
             let resp = await router(appState: appState, tracker: tracker)
                 .handle(request: JSONRPCRequest(id: 1, method: method))
             #expect(resp.error?.code == RPCErrorCode.invalidParams, "\(method) should validate params locally")
@@ -149,7 +149,7 @@ import CrowPersistence
     @Test @MainActor func ticketActionsRejectUnknownSession() async {
         let appState = AppState()
         let tracker = IssueTracker(appState: appState, providerManager: ProviderManager(), store: .temporary())
-        for method in ["mark-in-review", "mark-issue-done", "add-merge-label"] {
+        for method in ["mark-in-review", "mark-issue-done", "add-merge-label", "retry-auto-merge"] {
             let resp = await router(appState: appState, tracker: tracker).handle(request: JSONRPCRequest(
                 id: 1, method: method, params: ["session_id": .string(UUID().uuidString)]))
             #expect(resp.error?.code == RPCErrorCode.applicationError, "\(method) on an unknown session")
@@ -180,6 +180,60 @@ import CrowPersistence
         let resp = await router(appState: appState, tracker: tracker).handle(request: JSONRPCRequest(
             id: 1, method: "add-merge-label", params: ["session_id": .string(session.id.uuidString)]))
         #expect(resp.error?.code == RPCErrorCode.applicationError)
+    }
+
+    /// CROW-1793: `retry-auto-merge` reports its preconditions as errors, and
+    /// its MCP mode runs the `sessions:status` guards before the tracker.
+    @Test @MainActor func retryAutoMergeRequiresLinkedPR() async {
+        let appState = AppState()
+        let session = Session(name: "s", kind: .work, agentKind: .claudeCode)
+        appState.sessions = [session]
+        let tracker = IssueTracker(appState: appState, providerManager: ProviderManager(), store: .temporary())
+
+        let resp = await router(appState: appState, tracker: tracker).handle(request: JSONRPCRequest(
+            id: 1, method: "retry-auto-merge", params: ["session_id": .string(session.id.uuidString)]))
+        #expect(resp.error?.code == RPCErrorCode.applicationError)
+        #expect(resp.error?.message.contains("needs a linked PR") == true)
+    }
+
+    @Test @MainActor func retryAutoMergeMCPModeHonoursTheOptOut() async {
+        let appState = AppState()
+        var session = Session(name: "s", kind: .work, agentKind: .claudeCode)
+        session.mcpWritesBlocked = true
+        appState.sessions = [session]
+        appState.links[session.id] = [SessionLink(
+            sessionID: session.id, label: "PR", url: "https://git.example.invalid/o/r/pull/1", linkType: .pr)]
+        let tracker = IssueTracker(appState: appState, providerManager: ProviderManager(), store: .temporary())
+        let origin = MCPWriteOrigin(caller: .stdio, tool: "retry_auto_merge")
+
+        let resp = await router(appState: appState, tracker: tracker).handle(request: JSONRPCRequest(
+            id: 1, method: "retry-auto-merge", params: [
+                "session_id": .string(session.id.uuidString), MCPWriteOrigin.paramKey: origin.json,
+            ]))
+        #expect(resp.error?.code == RPCErrorCode.applicationError)
+        #expect(resp.error?.message.contains("blocked MCP writes") == true)
+    }
+
+    @Test @MainActor func retryAutoMergeReturnsAReceipt() async {
+        let appState = AppState()
+        let session = Session(name: "s", kind: .work, agentKind: .claudeCode)
+        appState.sessions = [session]
+        // Not github.com: the targeted fetch skips it, so the test stays offline.
+        let url = "https://git.example.invalid/o/r/pull/1"
+        appState.links[session.id] = [SessionLink(sessionID: session.id, label: "PR", url: url, linkType: .pr)]
+        let tracker = IssueTracker(appState: appState, providerManager: ProviderManager(), store: .temporary())
+        tracker.autoMergeWatcherEnabledProvider = { true }
+
+        let resp = await router(appState: appState, tracker: tracker).handle(request: JSONRPCRequest(
+            id: 1, method: "retry-auto-merge", params: ["session_id": .string(session.id.uuidString)]))
+        #expect(resp.error == nil)
+        #expect(resp.result?["ok"]?.boolValue == true)
+        #expect(resp.result?["pr_url"]?.stringValue == url)
+        // Nothing was latched; clearing the latches themselves is covered by
+        // CrowEngine's `AutoMergeRetryTests`, which can reach them.
+        #expect(resp.result?["cleared"] == .array([]))
+        #expect(resp.result?["dispatch"]?.stringValue == "none")
+        #expect(resp.result?["warning"] == nil)
     }
 
     // MARK: delete-session

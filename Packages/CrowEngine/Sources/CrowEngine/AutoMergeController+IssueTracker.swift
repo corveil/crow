@@ -81,4 +81,10 @@ extension IssueTracker {
     var autoUpdateBranchFailureCounts: [String: Int] {
         get { autoMerge.autoUpdateBranchFailureCounts } set { autoMerge.autoUpdateBranchFailureCounts = newValue }
     }
+    var autoMergePermanentSkips: [String: String] {
+        get { autoMerge.autoMergePermanentSkips } set { autoMerge.autoMergePermanentSkips = newValue }
+    }
+    var autoMergeAttemptsRunning: Set<String> {
+        get { autoMerge.attemptsRunning } set { autoMerge.attemptsRunning = newValue }
+    }
 }

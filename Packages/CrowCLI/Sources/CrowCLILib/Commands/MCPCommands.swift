@@ -47,11 +47,12 @@ public struct MCPServe: ParsableCommand {
         `POST /mcp` with a token from `crow mcp token mint` instead.
 
         The surface is identical either way: eleven read tools over twelve \
-        read RPCs, plus eleven writes. list_pages and get_page (sessions:read) \
+        read RPCs, plus twelve writes. list_pages and get_page (sessions:read) \
         list the decision pages and what waits on each. add_todo (todos:write) \
         adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session \
         to active, paused or inReview, and can move its ticket to In Review; it \
-        refuses completed, archived and Manager sessions. send_prompt, \
+        refuses completed, archived and Manager sessions. retry_auto_merge \
+        (sessions:status) has the auto-merge watcher look again at a stuck PR. send_prompt, \
         answer_question, approve_request and interrupt_session \
         (sessions:prompt) reach a running session's agent, behind crowd's MCP \
         write guards: a [via MCP: …] marker on the text, a crowd.log audit \
@@ -331,8 +332,8 @@ public struct MCPTokenMint: ParsableCommand {
         agents, and sessions:spawn lets it start new ones; either way the \
         agent runs with your permissions, so a token carrying either must \
         expire, and --no-expiry refuses it. sessions:status lets the holder move \
-        work sessions between active, paused and inReview, and move a ticket to \
-        In Review on its board. transcripts:read lets the holder read what \
+        work sessions between active, paused and inReview, move a ticket to \
+        In Review on its board, and retry a stuck auto-merge. transcripts:read lets the holder read what \
         session agents said and did, which can include file contents and pasted \
         text; name it only for a client that needs it.
 
