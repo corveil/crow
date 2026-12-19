@@ -32,6 +32,8 @@ This skill runs those PRs **one at a time, per repo**:
 
 `queue.sh` is the deterministic half: reading GitHub and Crow, classifying runs, choosing the holder, and the label and update-branch writes. This file is the other half: what to do with each answer.
 
+**crowd can run this queue itself.** The experimental CI queue controller (Settings → Experimental → CI queue, `crow ci-queue set --enabled true`, crow#1787) runs the same policy inside `crowd` with no agent turn: it strips, advances on merge, relabels a skipped suite and updates a green branch that fell behind on its own, and sends the decisions below to the operator as notifications with buttons. See [`docs/ci-queue-controller.md`](https://github.com/corveil/crow/blob/main/docs/ci-queue-controller.md). **While it is on, this skill does not run**: `queue.sh normalize`, `advance` and `watch` exit `2` saying so, a watcher already running exits `CONTROLLER_ON` on its next poll (Phase 5), and `status` reports `controller_enabled: true` (Phase 1).
+
 **Why not GitHub's merge queue?** It solves the same "strict up-to-date means N re-runs" problem natively, but it doesn't fit the label gate as it stands. `corveil/corveil`'s `main` has no merge-queue rule, and `test.yml` runs only on `pull_request` and `workflow_dispatch`, not `merge_group`. The ADR 0082 gate also keys on the PR's `ci:full` label, which a `merge_group` run doesn't carry. Adopting it means redesigning that gate. Whether the org's plan offers a merge queue for this repo hasn't been checked.
 
 ## Important: Sandbox Bypass
@@ -91,7 +93,11 @@ Run `queue.sh` from `{devRoot}`. That is the Manager's working directory, and th
 bash .claude/skills/crow-ci-queue/queue.sh status
 ```
 
-Add `--repo owner/name` when the operator named one. `status` changes nothing on GitHub. It returns:
+Add `--repo owner/name` when the operator named one. `status` changes nothing on GitHub.
+
+**If `controller_enabled` is `true`, stop here.** crowd's CI queue controller already runs this queue (crow#1787). Tell the operator in one line, point them at `crow ci-queue status` (or Settings → Experimental → CI queue), and don't normalize, advance or arm a watcher: those exit `2` while it is on. To run the skill instead, the operator turns the controller off (`crow ci-queue set --enabled false`).
+
+It returns:
 
 - `repos[]`: one queue per repo that follows the convention. A repo follows it when one of its PRs has a check named exactly `CI Gate`, or carries `ci:full`, the same test `CIGateConvention` uses. A PR that has carried `ci:full` (its timeline shows the label) counts too. A repo stays in `repos[]` for a day after any read found it following the convention, even when no PR shows it at the moment: a head pushed seconds ago (by `update-branch`, auto-rebase, or a coder) has no checks yet, so it has no `CI Gate` either. Each queue has:
   - `holder`: the PR that keeps `ci:full`, with `reason`, or `null`.
@@ -239,6 +245,7 @@ Handle the event, then run **Phase 6**.
 | `HEARTBEAT` (exit 10) | Nothing needs a decision yet. | Re-arm the same command. Keep `--ack-failure` if the line carries `ack=`. Give the operator a one-line status. |
 | `READY` (idle) | A queued PR became ready. | **The loop**. |
 | `LABELED` (idle) | A queued PR got `ci:full`, usually from an approval. | **The loop**: `normalize` keeps it if it's ready, or strips it. |
+| `CONTROLLER_ON` | The operator turned on crowd's CI queue controller while this watcher ran. The controller runs this queue now. | Stop for this repo: don't re-arm, don't run **the loop**, and don't act on anything still pending for it (an `update-branch`, a fix prompt). Tell the operator once that the controller took over, and skip **Phase 6** for every repo. |
 | exit `2` | Usage error (JSON). A failed read never exits; the watcher logs it and polls again. | The repo's watcher lock is held (`… already holds the {repo} watcher lock …`, or `another watcher for {repo} …`): if this run started that repo's watcher, do nothing; otherwise tell the operator (Phase 4). Anything else: report it. The repo is **waiting** until it's sorted. |
 
 ### Phase 6: Check for new repos and PRs
@@ -436,7 +443,7 @@ These come from the reference run that this skill packages.
 - **Discovery rides on watcher exits.** A repo that becomes queueable is picked up at the next exit of any watcher. That can be up to 50 minutes (a heartbeat) away, and until then the new repo's approvals add `ci:full` in parallel. If nothing was queueable at kickoff, there's no watcher to ride on: re-run `/crow-ci-queue` later.
 - **It costs a turn per heartbeat, overnight too.** Every watcher exit wakes the Manager for a turn and runs an all-repos `status` (Phase 6), even when every queue is empty. With R repos that's about R turns and R `status` sweeps every 50 minutes until the operator stops the queue. Stop it when you're done for the day (see **Stopping the queue**).
 - **Some bookkeeping lives only in the conversation:** which `manual_merge` PRs you've asked about, which repos are waiting, which ones the operator stopped. Context compaction on a long run can drop it. The worst case is asking about a PR again, or a waiting repo restarted. `queue.sh` still refuses a duplicate watcher.
-- **Not a daemon controller.** This is a skill, by design (CROW-1365's out-of-scope). Moving it into `crowd` next to the auto-merge and auto-rebase controllers is the follow-up, once this skill has settled the policy.
+- **Not a daemon controller.** This is a skill, by design (CROW-1365's out-of-scope). Its follow-up shipped as the experimental CI queue controller in `crowd` (crow#1787, [`docs/ci-queue-controller.md`](https://github.com/corveil/crow/blob/main/docs/ci-queue-controller.md)), which runs this policy with no agent turn. Retiring this skill waits until the controller has proven itself.
 
 ## Worked example: the 23–24 Oct 2026 reference run
 

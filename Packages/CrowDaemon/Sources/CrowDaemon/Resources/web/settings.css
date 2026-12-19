@@ -587,3 +587,16 @@
 .st-mcp-minted { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .st-mcp-minted .st-label { margin: 6px 0 0; }
 .st-mcp-copy-line .action-btn, .st-mcp-block .action-btn { flex: 0 0 auto; }
+
+/* Settings → Experimental → CI queue (crow#1787). */
+.st-ciq-repo { margin: 8px 0 12px; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; }
+.st-ciq-repo-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.st-ciq-repo-name { font-weight: 600; font-size: 13px; color: var(--text-primary); }
+.st-ciq-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 5px 0; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-primary); }
+.st-ciq-row .notif-actions { margin-top: 0; }
+.st-ciq-text { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.st-ciq-pr { font-weight: 600; }
+.st-ciq-holder .st-ciq-text { font-weight: 600; }
+.st-ciq-decision { margin: 6px 0; padding: 6px 8px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 4px; }
+.st-ciq-decision-title { font-size: 12px; font-weight: 600; color: var(--text-primary); }

@@ -1,5 +1,6 @@
 import Foundation
 import CrowCore
+import CrowIPC
 
 /// Fan-out hub for server-initiated `/rpc` WebSocket notifications. Each
 /// connected client registers its own per-connection outbound continuation;
@@ -52,9 +53,10 @@ actor EventHub {
         event: NotificationEvent,
         key: String,
         title: String,
-        body: String
+        body: String,
+        actions: [JSONValue] = []
     ) {
-        broadcast(Self.notifyFrame(event: event, key: key, title: title, body: body))
+        broadcast(Self.notifyFrame(event: event, key: key, title: title, body: body, actions: actions))
     }
 
     /// Current subscriber count — for tests/diagnostics.
@@ -69,17 +71,23 @@ actor EventHub {
     /// exists, otherwise the issue URL (auto-workspace) or a stable literal
     /// (`"config"`). Encoded through `JSONEncoder` so a title/body containing
     /// quotes or backslashes can't produce a malformed frame.
+    ///
+    /// `actions` (crow#1787) are buttons: `{label, method, params, cli}` calls
+    /// that RPC, `{label, url}` opens a link. Omitted when empty, so every
+    /// other event's frame is byte-for-byte what it was.
     static func notifyFrame(
         event: NotificationEvent,
         key: String,
         title: String,
-        body: String
+        body: String,
+        actions: [JSONValue] = []
     ) -> String {
         struct Params: Encodable {
             let event: String
             let key: String
             let title: String
             let body: String
+            let actions: [JSONValue]?
         }
         struct Frame: Encodable {
             let jsonrpc = "2.0"
@@ -87,7 +95,8 @@ actor EventHub {
             let params: Params
         }
         let frame = Frame(params: Params(
-            event: event.rawValue, key: key, title: title, body: body))
+            event: event.rawValue, key: key, title: title, body: body,
+            actions: actions.isEmpty ? nil : actions))
         let encoder = JSONEncoder()
         // Deterministic key order — nothing parses these frames positionally, but
         // a stable string keeps logs and tests comparable.

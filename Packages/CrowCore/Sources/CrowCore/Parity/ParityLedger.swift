@@ -452,6 +452,14 @@ public enum ParityLedger {
         // `main` fails this check without these two rows.
         .read("automation-get", cli: "automation get"),
         .write("automation-set", cli: "automation set"),
+        // crow#1787: the experimental CI queue controller. Un-gated on `/rpc`
+        // (no secrets, and its notification buttons must work from a phone).
+        // `ci-queue-control` backs every action verb (hold, release, order,
+        // stop, start, let-run, ack, relabel, leave); `hold` is the row's
+        // representative path.
+        .read("get-ci-queue", cli: "ci-queue status"),
+        .write("ci-queue-set", cli: "ci-queue set"),
+        .write("ci-queue-control", cli: "ci-queue hold"),
         // CROW-809. Un-gated on `/rpc`: the payloads carry no credential, since
         // the per-workspace gateway is excluded from them rather than gated.
         .read("workspace-list", cli: "workspace list"),
@@ -1069,6 +1077,7 @@ public enum ParityLedger {
         // block; `agents set --sdk-runtime` / `--work-runtime` /
         // `--review-runtime` (crow#1635) / `--job-runtime` /
         // `--manager-runtime` (crow#1634) write it.
+        .field("ciQueue.enabled", read: "ci-queue status", write: "ci-queue set"),
         .field("sdkRuntime.enabled", read: "agents list", write: "agents set"),
         .field("sdkRuntime.byKind", read: "agents list", write: "agents set"),
         // Restart recovery (#1625): `agents set --sdk-continue-after-restart`.

@@ -146,6 +146,46 @@ extension CrowDaemon {
         }
     }
 
+    /// Build and start the CI queue controller (crow#1787, experimental).
+    /// Terminal-independent like the auto-merge watcher: it only reads GitHub
+    /// and adds or removes `ci:full`. It does nothing until
+    /// `ciQueue.enabled` is on, read fresh every tick, so the Settings toggle
+    /// and `crow ci-queue set` take effect without a restart.
+    ///
+    /// Its operator decisions arrive as `ciQueueDecision` notifications whose
+    /// buttons call the same RPCs as `crow ci-queue`. With respond-to-failed-
+    /// checks off, a failed holder's fix goes to its coder through
+    /// `autoRespond`, as the skill did with `crow quick-action`.
+    @MainActor
+    static func startCIQueueController(
+        appState: AppState,
+        devRoot: String,
+        autoRespond: AutoRespondCoordinator?,
+        eventHub: EventHub
+    ) -> CIQueueController {
+        func config() -> AppConfig? { ConfigStore.loadConfig(devRoot: devRoot) }
+        let controller = CIQueueController(
+            appState: appState,
+            store: CIQueueControlsStore(devRoot: devRoot),
+            enabledProvider: { config()?.ciQueue.enabled ?? false })
+        controller.autoMergeWatcherEnabledProvider = { config()?.autoMergeWatcherEnabled ?? false }
+        controller.respondToFailedChecksProvider = { config()?.autoRespond.respondToFailedChecks ?? false }
+        controller.dispatchFix = { sessionID in
+            autoRespond?.dispatchManual(action: .fixChecks, sessionID: sessionID).isSent == true
+        }
+        controller.onNotice = { notice in
+            let actions = notice.actions.map(\.json)
+            Task {
+                await eventHub.broadcastNotification(
+                    event: .ciQueueDecision, key: notice.url, title: notice.title, body: notice.body,
+                    actions: actions)
+            }
+        }
+        // Holds itself through its loop, like the daemon's other polls.
+        controller.start()
+        return controller
+    }
+
     /// Wire the automation hooks that need somewhere to act: the daemon's Manager
     /// terminal, the session's managed terminal, or `SessionService`. Only called
     /// when the tmux cockpit came up (CROW-581). Notifications for these paths go

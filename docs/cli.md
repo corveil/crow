@@ -39,6 +39,18 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow backfill upload`](#crow-backfill-upload) | Upload selected historical sessions (idempotent) |
 | [`crow batch-explore-issues`](#crow-batch-explore-issues) | Start exploring several tickets in one batch |
 | [`crow batch-work-on-issues`](#crow-batch-work-on-issues) | Start working on several tickets in one batch |
+| [`crow ci-queue`](#crow-ci-queue) | Serialize the ci:full suite across session PRs (experimental) |
+| [`crow ci-queue ack`](#crow-ci-queue-ack) | Keep waiting on the holder's failed suite for another 45 minutes |
+| [`crow ci-queue hold`](#crow-ci-queue-hold) | Hold a PR: never labeled, and stripped if it carries ci:full |
+| [`crow ci-queue leave`](#crow-ci-queue-leave) | Leave a session PR without crow:merge to be merged by hand; don't ask again |
+| [`crow ci-queue let-run`](#crow-ci-queue-let-run) | Let a PR run outside the queue: ci:full back on, never stripped, never labeled |
+| [`crow ci-queue order`](#crow-ci-queue-order) | Move a PR to the front of its repo's queue |
+| [`crow ci-queue relabel`](#crow-ci-queue-relabel) | Re-add ci:full to a PR and make it the holder |
+| [`crow ci-queue release`](#crow-ci-queue-release) | Release a PR: off hold, back from let-run or merged-by-hand, into the queue |
+| [`crow ci-queue set`](#crow-ci-queue-set) | Turn the CI queue controller on or off |
+| [`crow ci-queue start`](#crow-ci-queue-start) | Resume a stopped repo's queue |
+| [`crow ci-queue status`](#crow-ci-queue-status) | Show each repo's CI queue: holder, order, why PRs aren't ready, open decisions |
+| [`crow ci-queue stop`](#crow-ci-queue-stop) | Stop one repo's queue: no more queue writes there |
 | [`crow cleanup`](#crow-cleanup) | View or change automatic session cleanup |
 | [`crow cleanup get`](#crow-cleanup-get) | Show the current cleanup settings |
 | [`crow cleanup set`](#crow-cleanup-set) | Change automatic session cleanup |
@@ -714,6 +726,201 @@ URLs are sent in order: every --url first, then the lines of --urls-file. Malfor
 | --- | --- | --- | --- |
 | `--url` | `<url>` _(repeatable)_ | no | Ticket / issue URL (repeatable) |
 | `--urls-file` | `<urls-file>` | no | Read newline-delimited URLs from a file; '-' reads stdin |
+
+---
+
+## `crow ci-queue`
+
+Serialize the ci:full suite across session PRs (experimental).
+
+```
+crow ci-queue <status|set|hold|release|order|stop|start|let-run|ack|relabel|leave>
+```
+
+Experimental and off by default. While on, crowd keeps at most one queued session PR per CI Gate repo carrying ci:full (the holder), strips it from the others, and labels the next ready PR (updated from its base first) when the holder merges, with no agent in the loop. Queued means: an open PR of an active or in-review work session, on that session's branch, carrying crow:merge, in a repo that follows the CI Gate convention. Other PRs are reported, never touched.
+
+Decisions only you can make (a holder lost ci:full, a failure got no fix, a session PR has no crow:merge, a green PR won't merge) arrive as ciQueueDecision notifications with buttons; each button is one of these verbs. Hold, order, let-run and stop choices live in {devRoot}/.claude/ci-queues/{owner}-{name}.json. See docs/ci-queue-controller.md.
+
+Subcommands: [`status`](#crow-ci-queue-status), [`set`](#crow-ci-queue-set), [`hold`](#crow-ci-queue-hold), [`release`](#crow-ci-queue-release), [`order`](#crow-ci-queue-order), [`stop`](#crow-ci-queue-stop), [`start`](#crow-ci-queue-start), [`let-run`](#crow-ci-queue-let-run), [`ack`](#crow-ci-queue-ack), [`relabel`](#crow-ci-queue-relabel), [`leave`](#crow-ci-queue-leave).
+
+---
+
+## `crow ci-queue ack`
+
+Keep waiting on the holder's failed suite for another 45 minutes.
+
+```
+crow ci-queue ack --repo <repo> --pr <pr>
+```
+
+The "Keep waiting" answer when a failed holder gets no new commit in 45 minutes.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo, as owner/name |
+| `--pr` | `<pr>` | yes | The PR number |
+
+---
+
+## `crow ci-queue hold`
+
+Hold a PR: never labeled, and stripped if it carries ci:full.
+
+```
+crow ci-queue hold --repo <repo> --pr <pr>
+```
+
+The "Skip" answer to a holder whose ci:full was removed or whose failure got no fix: the queue moves on to the next PR.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo, as owner/name |
+| `--pr` | `<pr>` | yes | The PR number |
+
+---
+
+## `crow ci-queue leave`
+
+Leave a session PR without crow:merge to be merged by hand; don't ask again.
+
+```
+crow ci-queue leave --repo <repo> --pr <pr>
+```
+
+The "Leave by hand" answer. To queue it instead, add crow:merge: crow add-merge-label --session <uuid>.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo, as owner/name |
+| `--pr` | `<pr>` | yes | The PR number |
+
+---
+
+## `crow ci-queue let-run`
+
+Let a PR run outside the queue: ci:full back on, never stripped, never labeled.
+
+```
+crow ci-queue let-run --repo <repo> --pr <pr>
+```
+
+The rule for a PR you labeled by hand (for early signal before approval): you and the coder sessions share one GitHub identity, so the queue can't tell your label from an approval's. It strips any queued PR that isn't the holder and tells you; let-run is the answer. crow ci-queue release puts it back in the queue.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo, as owner/name |
+| `--pr` | `<pr>` | yes | The PR number |
+
+---
+
+## `crow ci-queue order`
+
+Move a PR to the front of its repo's queue.
+
+```
+crow ci-queue order --repo <repo> --pr <pr>
+```
+
+The rest stay oldest first. The PR runs next once the holder merges, if it's ready.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo, as owner/name |
+| `--pr` | `<pr>` | yes | The PR number |
+
+---
+
+## `crow ci-queue relabel`
+
+Re-add ci:full to a PR and make it the holder.
+
+```
+crow ci-queue relabel --repo <repo> --pr <pr>
+```
+
+The "Re-add" answer when someone removed ci:full from the holder. The queue never re-adds it on its own.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo, as owner/name |
+| `--pr` | `<pr>` | yes | The PR number |
+
+---
+
+## `crow ci-queue release`
+
+Release a PR: off hold, back from let-run or merged-by-hand, into the queue.
+
+```
+crow ci-queue release --repo <repo> --pr <pr>
+```
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo, as owner/name |
+| `--pr` | `<pr>` | yes | The PR number |
+
+---
+
+## `crow ci-queue set`
+
+Turn the CI queue controller on or off.
+
+```
+crow ci-queue set --enabled <enabled>
+```
+
+Writes ciQueue.enabled in config.json, the Settings → Experimental toggle. Off stops every queue write at once and leaves each PR as it is (at most one ci:full per repo). No restart needed.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--enabled` | `<enabled>` | yes | Serialize the ci:full suite across session PRs (true or false) |
+
+---
+
+## `crow ci-queue start`
+
+Resume a stopped repo's queue.
+
+```
+crow ci-queue start --repo <repo>
+```
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo, as owner/name |
+
+---
+
+## `crow ci-queue status`
+
+Show each repo's CI queue: holder, order, why PRs aren't ready, open decisions.
+
+```
+crow ci-queue status [--repo <repo>]
+```
+
+Reads crowd's last pass (every minute, sooner while a PR is being advanced). enabled is the ciQueue.enabled setting; repos is empty while it is off. ignored lists the session PR links the queue doesn't take, with the reason. decisions lists the questions waiting on you, each with the verb that answers it (cli).
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | no | Show one repo only (owner/name) |
+
+---
+
+## `crow ci-queue stop`
+
+Stop one repo's queue: no more queue writes there.
+
+```
+crow ci-queue stop --repo <repo>
+```
+
+Every PR is left as it is. crow ci-queue start resumes it. To stop every repo, use crow ci-queue set --enabled false.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo, as owner/name |
 
 ---
 
@@ -2080,7 +2287,7 @@ Lists the global toggles, every event's effective settings, the built-in sound n
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
-| `--event` | `<event>` | no | Restrict the event list to one event. Values: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, `agentRuntimeFallback`, `configReloaded`. |
+| `--event` | `<event>` | no | Restrict the event list to one event. Values: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, `agentRuntimeFallback`, `ciQueueDecision`, `configReloaded`. |
 
 ---
 
@@ -2122,7 +2329,7 @@ Spoken notifications: --voice-enabled turns on speech globally (off by default);
 | `--voice-rate` | `<voice-rate>` | no | Speech rate, 0.5–2 (1 = normal) |
 | `--voice-volume` | `<voice-volume>` | no | Speech volume, 0–1 |
 | `--chime-before-voice`, `--no-chime-before-voice` | — | no | Play the event's chime before speaking (otherwise the voice replaces it) |
-| `--event` | `<event>` | no | Event to change (required by every --event-* flag). Values: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, `agentRuntimeFallback`, `configReloaded`. |
+| `--event` | `<event>` | no | Event to change (required by every --event-* flag). Values: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, `agentRuntimeFallback`, `ciQueueDecision`, `configReloaded`. |
 | `--event-enabled`, `--no-event-enabled` | — | no | Whether this event notifies at all |
 | `--event-sound-enabled`, `--no-event-sound-enabled` | — | no | Whether this event plays a sound |
 | `--event-system-notification-enabled`, `--no-event-system-notification-enabled` | — | no | Whether this event posts a system notification |

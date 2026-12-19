@@ -24,6 +24,7 @@ const DEFAULT_EVENT_SOUND = {
   claudeOutsideReadsBlocked: 'Funk',
   agentExited: 'Basso',
   agentRuntimeFallback: 'Basso',
+  ciQueueDecision: 'Funk',
   configReloaded: 'Tink',
 };
 
@@ -40,6 +41,7 @@ const EVENT_LABEL = {
   claudeOutsideReadsBlocked: 'Claude Outside Reads Blocked',
   agentExited: 'Agent Exited',
   agentRuntimeFallback: 'SDK Runtime Fell Back',
+  ciQueueDecision: 'CI Queue Needs You',
   configReloaded: 'Config Reloaded',
 };
 const EVENT_DESC = {
@@ -57,6 +59,7 @@ const EVENT_DESC = {
   claudeOutsideReadsBlocked: 'A Claude auto-mode session will wait for approval on outside-path commands',
   agentExited: "A session's agent exited and its terminal is back at a shell",
   agentRuntimeFallback: 'An SDK session kept crashing, so Crow moved it back to the terminal',
+  ciQueueDecision: 'The CI queue is waiting on a decision only you can make',
   configReloaded: 'Crow reloaded its configuration',
 };
 
@@ -65,7 +68,7 @@ const EVENT_DESC = {
 const AUTOMATION_EVENTS = [
   'autoWorkspaceCreated', 'autoMergeEnabled', 'autoMergeBlocked', 'autoRebasePushed',
   'autoRebaseConflicts', 'autoRebaseStuck', 'claudeOutsideReadsBlocked', 'agentExited',
-  'agentRuntimeFallback', 'configReloaded',
+  'agentRuntimeFallback', 'ciQueueDecision', 'configReloaded',
 ];
 // Every event the notification layer knows about, in the Settings tab's order.
 const ALL_EVENTS = [
@@ -373,6 +376,7 @@ const VOICE_DEFAULTS = {
   claudeOutsideReadsBlocked: { enabled: true, template: '{session} may stall on approvals' },
   agentExited: { enabled: true, template: 'Agent exited on {session}' },
   agentRuntimeFallback: { enabled: true, template: '{session} fell back to the terminal' },
+  ciQueueDecision: { enabled: true, template: 'The CI queue needs you' },
   configReloaded: { enabled: false, template: 'Config reloaded' },
 };
 // What a burst of 3+ of the same event says instead of reading each one.
@@ -762,7 +766,10 @@ function recordNotification(event, key, detail) {
   restoreNotifHistory();
   const { title, body } = eventNotificationText(event, key, detail);
   const { kind, target } = classifyNotification(event, key);
-  notifHistory.push({ event, key: key || '', title, body, ts: now, seen: false, kind, target });
+  const entry = { event, key: key || '', title, body, ts: now, seen: false, kind, target };
+  const actions = notifActions(detail && detail.actions);
+  if (actions.length) entry.actions = actions;
+  notifHistory.push(entry);
   if (notifHistory.length > NOTIF_HISTORY_CAP) {
     notifHistory = notifHistory.slice(-NOTIF_HISTORY_CAP);
   }
@@ -837,8 +844,63 @@ async function onServerNotify(params) {
   const key = typeof params.key === 'string' ? params.key : '';
   const title = typeof params.title === 'string' ? params.title : '';
   const body = typeof params.body === 'string' ? params.body : '';
-  emitEvent(params.event, key, { title, body });
+  const actions = notifActions(params.actions);
+  emitEvent(params.event, key, actions.length ? { title, body, actions } : { title, body });
 }
+
+// --- Notification buttons (crow#1787) --------------------------------------
+// A frame may carry `actions`: `{label, method, params, cli}` calls that RPC,
+// `{label, url}` opens a link. The CI queue's decisions use them. Only the
+// methods below may be called, whatever a frame (or a tampered localStorage
+// history) says: a button is a shortcut for a verb the operator could type,
+// never a way for a frame to reach an arbitrary RPC.
+const NOTIF_ACTION_METHODS = ['ci-queue-control', 'add-merge-label'];
+
+// A frame's or a stored entry's actions, reduced to well-formed ones.
+function notifActions(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const a of list) {
+    if (!a || typeof a !== 'object' || typeof a.label !== 'string' || !a.label) continue;
+    if (typeof a.method === 'string' && NOTIF_ACTION_METHODS.indexOf(a.method) !== -1) {
+      const params = (a.params && typeof a.params === 'object' && !Array.isArray(a.params)) ? a.params : {};
+      out.push({ label: a.label, method: a.method, params, cli: typeof a.cli === 'string' ? a.cli : '' });
+    } else if (typeof a.url === 'string' && /^https?:\/\//.test(a.url)) {
+      out.push({ label: a.label, url: a.url });
+    }
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+// One button for one action. `onDone(summary)` runs after an RPC action
+// succeeds; a failure shows on the button's title and re-enables it.
+function notifActionButton(action, onDone) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'notif-action';
+  b.textContent = action.label;
+  if (action.cli) b.title = action.cli;
+  b.onclick = async (ev) => {
+    ev.stopPropagation();
+    if (action.url) {
+      if (/^https?:\/\//.test(action.url)) window.open(action.url, '_blank', 'noopener');
+      return;
+    }
+    if (NOTIF_ACTION_METHODS.indexOf(action.method) === -1) return;
+    b.disabled = true;
+    try {
+      const res = await rpc(action.method, action.params || {});
+      if (typeof onDone === 'function') onDone((res && (res.summary || res.warning)) || 'Done');
+    } catch (e) {
+      b.disabled = false;
+      b.classList.add('notif-action-error');
+      b.title = 'Failed: ' + ((e && e.message) || e) + (action.cli ? '\n' + action.cli : '');
+    }
+  };
+  return b;
+}
+
 
 // Manual test hook, mirroring crowTestSound. crowTestNotify() shows one popup
 // per event (staggered); crowTestNotify('agentWaiting') shows one. Requests

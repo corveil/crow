@@ -84,6 +84,9 @@ func makeCommandRouter(
     httpHost: String = "127.0.0.1",
     httpPort: Int = 8787,
     seenOrigin: MCPSeenOrigin = MCPSeenOrigin(),
+    // The CI queue controller (crow#1787). Nil: `get-ci-queue` reports the
+    // flag only and `ci-queue-control` answers with an application error.
+    ciQueue: CIQueueController? = nil,
     fallback: CommandRouter? = nil
 ) -> CommandRouter {
     // First-wins on a key collision. Groups are disjoint today; the uniquing
@@ -147,5 +150,6 @@ func makeCommandRouter(
     ) { existing, _ in existing }
     handlers.merge(makeClaudeAuthHandlers(service: claudeAuth)) { existing, _ in existing }
     handlers.merge(makeAgentEventsHandlers(store: agentEventStore, appState: appState)) { existing, _ in existing }
+    handlers.merge(makeCIQueueHandlers(controller: ciQueue, devRoot: devRoot)) { existing, _ in existing }
     return CommandRouter(handlers: handlers, fallback: fallback)
 }

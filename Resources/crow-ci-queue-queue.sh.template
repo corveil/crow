@@ -22,6 +22,10 @@
 # its own branch, or that a queue file adds, in repos with the CI Gate
 # convention (ADR 0082, CIGateConvention.swift). Needs jq 1.6+. Reads GitHub
 # via `gh` and Crow via `crow`; override with GH_BIN / CROW_BIN / PS_BIN (tests do).
+#
+# While crowd's CI queue controller is on (crow#1787, `crow ci-queue set
+# --enabled true`), normalize, advance and watch refuse to run: one queue per
+# repo, and the controller is it. status still reads, and says so.
 
 set -uo pipefail
 
@@ -285,6 +289,21 @@ behind_by() { # behind_by <owner/name> <base> <sha> → commits the head is behi
 
 # ─── reading Crow and the queue files ────────────────────────────────────────
 
+# crowd's CI queue controller (crow#1787) runs this same queue with no agent.
+# Two queues on one repo would each pick a holder, so a write refuses while it
+# is on. A crowd without the verb (or one we can't reach) has no controller.
+controller_enabled() {
+  local out
+  out=$("$CROW_BIN" ci-queue status 2>/dev/null) || return 1
+  jq_true '.enabled == true' <<< "$out"
+}
+
+refuse_if_controller() { # refuse_if_controller <step>
+  if controller_enabled; then
+    die "$1" "crowd's CI queue controller is on (Settings → Experimental → CI queue), and it already runs this queue with no agent — see \`crow ci-queue status\`. Turn it off with \`crow ci-queue set --enabled false\` to run the skill instead; don't run two queues"
+  fi
+}
+
 SESSIONS='[]'
 CFGS='[]'
 LOAD_ERROR=''
@@ -546,13 +565,16 @@ require_queued() { # require_queued <step> <pr> <repo-object>
 
 cmd_status() {
   collect "$REPO" || die "status" "$LOAD_ERROR"
-  printf '%s\n' "$STATUS"
+  local controller=false
+  controller_enabled && controller=true
+  jq -c --argjson c "$controller" '. + {controller_enabled: $c}' <<< "$STATUS"
 }
 
 # ─── normalize ───────────────────────────────────────────────────────────────
 
 cmd_normalize() {
   [[ -n "$REPO" ]] || die "parse_args" "normalize needs --repo owner/name"
+  (( DRY_RUN )) || refuse_if_controller "normalize"
   collect "$REPO" || die "status" "$LOAD_ERROR"
   local rs holder strip n item name stripped='[]' failed='[]'
   load_repo_object; rs="$RS"
@@ -690,6 +712,7 @@ try_advance() { # try_advance <pr>
 
 cmd_advance() {
   [[ -n "$REPO" ]] || die "parse_args" "advance needs --repo owner/name"
+  refuse_if_controller "advance"
   collect "$REPO" || die "status" "$LOAD_ERROR"
   local rs holder strip candidates n
   load_repo_object; rs="$RS"
@@ -888,11 +911,23 @@ nap() { # nap <seconds>
   NAP_PID=''
 }
 
+# A watcher armed before the controller was turned on hands the repo over on
+# its next poll. It never writes, but each event it exits with leads to writes
+# (advance, update-branch, a fix prompt), and two queues on one repo must not
+# both act (crow#1787).
+exit_if_controller() {
+  if controller_enabled; then
+    log "EVENT=CONTROLLER_ON repo=$REPO crowd's CI queue controller is on now and runs this queue; this watcher stops"
+    exit 0
+  fi
+}
+
 watch_holder() {
   local started now facts queued labeled decision event line prev_line='' foreign prev_foreign=''
   started=$(now_epoch)
   log "watching #$PR in $REPO every ${INTERVAL}s (heartbeat after ${TIMEOUT}s)${ACK:+; the failure on ${ACK:0:9} is already reported}"
   while :; do
+    exit_if_controller
     now=$(now_epoch)
     if facts=$(fetch_pr "$REPO" "$PR"); then
       queued=$(queued_prs "$REPO" 2>/dev/null) || queued=null
@@ -934,6 +969,7 @@ watch_idle() {
   started=$(now_epoch)
   log "watching the $REPO queue (no holder) every ${INTERVAL}s (heartbeat after ${TIMEOUT}s)"
   while :; do
+    exit_if_controller
     now=$(now_epoch)
     event=''
     if collect "$REPO" && rs=$(jq -c --arg r "$REPO" '[.repos[] | select(.repo == $r)] | .[0]' <<< "$STATUS") \
@@ -960,6 +996,7 @@ watch_idle() {
 cmd_watch() {
   [[ -n "$REPO" ]] || die "parse_args" "watch needs --repo owner/name"
   [[ -n "$PR" || -z "$ACK" ]] || die "parse_args" "--ack-failure needs --pr"
+  refuse_if_controller "watch"
   acquire_watch_lock
   if [[ -n "$PR" ]]; then
     INTERVAL="${INTERVAL:-60}"

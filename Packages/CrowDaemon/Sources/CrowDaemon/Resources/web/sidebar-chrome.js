@@ -620,6 +620,24 @@ function openNotificationPanel(anchorEl) {
       line1.appendChild(el('span', 'notif-time', notifRelTime(entry.ts)));
       item.appendChild(line1);
       if (entry.body) item.appendChild(el('div', 'notif-item-body', entry.body));
+      // Buttons (crow#1787): each answers the notification once. After a
+      // click the row keeps the answer instead of the buttons.
+      const actions = typeof notifActions === 'function' ? notifActions(entry.actions) : [];
+      if (entry.answer) {
+        item.appendChild(el('div', 'notif-item-answer', entry.answer));
+      } else if (actions.length) {
+        item.classList.add('notif-has-actions');
+        const row = el('div', 'notif-actions');
+        for (const a of actions) {
+          row.appendChild(notifActionButton(a, (summary) => {
+            restoreNotifHistory();
+            const stored = notifHistory.find((e) => e.ts === entry.ts && e.key === entry.key);
+            if (stored) { stored.answer = summary; persistNotifHistory(); }
+            row.replaceWith(el('div', 'notif-item-answer', summary));
+          }));
+        }
+        item.appendChild(row);
+      }
       if (navigable) {
         item.onclick = (ev) => { ev.stopPropagation(); closeContextMenu(); navigateToNotification(entry); };
       } else {

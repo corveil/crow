@@ -225,6 +225,15 @@ enum RPCLanePolicy {
         // is acceptable.
         "job-shared-repo-set": .fixed(.config),
         "version-update-set": .fixed(.config),
+        // MARK: CI queue controller (CROW-1787)
+        // The on/off flag is `ciQueue.enabled` in config.json, so it shares the
+        // config lane with the other `*-set` writers.
+        "ci-queue-set": .fixed(.config),
+        // Operator actions read-modify-write the repo's queue file
+        // (`.claude/ci-queues/{owner}-{name}.json`) and may call GitHub (let-run
+        // re-reads the PR and adds `ci:full`). Keyed on the repo: two actions on
+        // one queue never interleave, and a GitHub call never parks Settings saves.
+        "ci-queue-control": .on("repo"),
         // Long, user-initiated upload run — its own lane so it serializes against
         // itself (never two concurrent backfills) without blocking config writes
         // (CROW-1075).

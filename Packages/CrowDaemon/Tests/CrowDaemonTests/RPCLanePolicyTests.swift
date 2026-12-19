@@ -96,6 +96,16 @@ import Testing
                 == .param(name: "job_id", value: jid))
     }
 
+    @Test func ciQueueWritesTakeTheConfigLaneOrTheirRepo() {
+        // The flag lives in config.json; operator actions rewrite one repo's
+        // queue file and may call GitHub, so they key on the repo instead of
+        // parking every Settings save behind a `gh` call (CROW-1787).
+        #expect(RPCLanePolicy.lane(for: request("ci-queue-set")) == .config)
+        let action = request("ci-queue-control", ["action": .string("hold"), "repo": .string("corveil/crow")])
+        #expect(RPCLanePolicy.lane(for: action) == .param(name: "repo", value: "corveil/crow"))
+        #expect(RPCLanePolicy.lane(for: request("ci-queue-control", ["action": .string("hold")])) == nil)
+    }
+
     @Test func selfGuardingMethodsAreDeliberatelyConcurrent() {
         // `IssueTracker.refresh()` early-returns on `isRefreshing` and
         // `ScorecardRebuilder` coalesces, so laning either would turn an

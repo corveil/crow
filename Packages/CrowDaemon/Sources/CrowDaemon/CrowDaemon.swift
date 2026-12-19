@@ -713,6 +713,13 @@ public enum CrowDaemon {
             }
         }
 
+        // The CI queue controller (crow#1787, experimental). Off until
+        // `ciQueue.enabled`; terminal-independent, so it runs on any crowd.
+        let ciQueue = await MainActor.run {
+            startCIQueueController(
+                appState: appState, devRoot: options.devRoot, autoRespond: autoRespond, eventHub: eventHub)
+        }
+
         // One durable startup line so "were automations even armed?" is
         // answerable from the log alone, without a rebuild (CROW-782).
         let cfg = ConfigStore.loadConfig(devRoot: options.devRoot)
@@ -725,7 +732,8 @@ public enum CrowDaemon {
             + "autoRebaseAndResolveConflicts=\(cfg?.autoRespond.autoRebaseAndResolveConflicts ?? false) "
             + "prUpdateStrategy=\((cfg?.autoRespond.prUpdateStrategy ?? .default).rawValue)"
             + "\(Self.workspacePRUpdateStrategyOverrides(cfg)) "
-            + "autoCompact=\(cfg?.contextCompaction.autoCompact ?? false)")
+            + "autoCompact=\(cfg?.contextCompaction.autoCompact ?? false) "
+            + "ciQueue=\(cfg?.ciQueue.enabled ?? false)")
 
         // Scheduled jobs (CROW-317) — run them headless too. `JobScheduler.start()`
         // uses a `RunLoop.main` Timer the daemon lacks, so build it here and drive
@@ -868,6 +876,7 @@ public enum CrowDaemon {
             httpHost: options.host,
             httpPort: options.httpPort,
             seenOrigin: .shared,
+            ciQueue: ciQueue,
             fallback: engineFallback)
 
         // Unix socket — lets the existing `crow` CLI talk to the daemon. By

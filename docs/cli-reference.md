@@ -1742,6 +1742,26 @@ Notes:
 - **`config_readable: false`** means `config.json` exists but could not be decoded: the values shown are defaults, not what is on disk. A `set` against such a file is refused rather than overwriting it.
 - **`--attribution-model`** takes effect on the next [`crow attribution`](#crow-attribution) call; footers already posted keep what they say.
 
+
+### `crow ci-queue status | set | hold | release | order | let-run | ack | relabel | leave | stop | start`
+
+The experimental CI queue controller (crow#1787), Settings → Experimental → CI queue. While on, `crowd` serializes the label-gated `ci:full` suite across session PRs: per repo that follows the CI Gate convention, one queued PR (the holder) carries `ci:full`; the others are stripped, and when the holder merges the next ready PR is updated from its base and labeled. No agent turn is involved. The full policy is in [`docs/ci-queue-controller.md`](ci-queue-controller.md).
+
+```bash
+crow ci-queue set --enabled true                    # turn it on (off by default)
+crow ci-queue status --repo corveil/corveil         # holder, order, not-ready reasons, open decisions
+crow ci-queue order --repo corveil/corveil --pr 5012   # run #5012 next
+crow ci-queue hold --repo corveil/corveil --pr 5003    # never label #5003; strip it if it has ci:full
+crow ci-queue release --repo corveil/corveil --pr 5003
+crow ci-queue let-run --repo corveil/corveil --pr 5020 # I labeled it by hand: leave it outside the queue
+crow ci-queue ack --repo corveil/corveil --pr 5001     # the holder's fix is coming: keep waiting
+crow ci-queue relabel --repo corveil/corveil --pr 5001 # someone removed ci:full from the holder: put it back
+crow ci-queue leave --repo corveil/corveil --pr 5030   # a session PR without crow:merge stays merged by hand
+crow ci-queue stop --repo corveil/corveil              # no more queue writes in that repo
+crow ci-queue start --repo corveil/corveil
+```
+
+The decisions only you can make arrive as `ciQueueDecision` notifications with buttons, and each button is one of these verbs (`status` lists them under `decisions[].actions[].cli`). Turning it off with `crow ci-queue set --enabled false` stops every queue write at once and leaves each PR as it is.
 ### `crow attribution`
 
 Print the finished Crow footer line for a review or an authored artifact, naming the model as well as the harness (CROW-1533). Skills call this when they post, then paste its output verbatim at the end of the body.

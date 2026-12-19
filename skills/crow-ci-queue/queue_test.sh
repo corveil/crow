@@ -92,6 +92,14 @@ case "$1" in
     [[ -n "${FAKE_CROW_FAIL:-}" ]] && { echo "crow: socket timeout" >&2; exit 1; }
     cat "$FIX/sessions.json" ;;
   list-links) f="$FIX/links-$3.json"; if [[ -f "$f" ]]; then cat "$f"; else echo '{"links":[]}'; fi ;;
+  # crowd's CI queue controller (crow#1787): on only when the test says so.
+  # FAKE_CROW_CI_QUEUE_ON_AFTER=N turns it on after N reads, as if the
+  # operator flipped the toggle while a watcher was running.
+  ci-queue)
+    calls=$(( $(cat "$FIX/ci-queue-calls" 2>/dev/null || echo 0) + 1 )); echo "$calls" > "$FIX/ci-queue-calls"
+    on="${FAKE_CROW_CI_QUEUE_ON:-}"
+    if [[ -n "${FAKE_CROW_CI_QUEUE_ON_AFTER:-}" ]] && (( calls > FAKE_CROW_CI_QUEUE_ON_AFTER )); then on=1; fi
+    if [[ -n "$on" ]]; then echo '{"enabled": true, "repos": []}'; else echo '{"enabled": false, "repos": []}'; fi ;;
   *) exit 1 ;;
 esac
 SH
@@ -777,6 +785,37 @@ touch -t 202601010000 "$lock.takeover"
 out=$(wq); rc=$?
 check "a takeover mutex left over a minute ago is cleared" "10" "$rc"
 check "and released with the lock" "absent absent" "$(lock_state) $([[ -e "$lock.takeover" ]] && echo present || echo absent)"
+
+echo "crowd's CI queue controller (crow#1787)"
+st=$(q status --repo o/r)
+check "status says the controller is off" "false" "$(jq -r .controller_enabled <<< "$st")"
+export FAKE_CROW_CI_QUEUE_ON=1
+st=$(q status --repo o/r)
+check "status still reads while it is on, and says so" "ok true" "$(jq -r '"\(.status) \(.controller_enabled)"' <<< "$st")"
+rm -f "$FIX/gh.log"
+for sub in "normalize --repo o/r" "advance --repo o/r" "watch --repo o/r"; do
+  # shellcheck disable=SC2086  # the subcommand and its flags, split on purpose
+  out=$(q $sub); rc=$?
+  check "$sub refuses while the controller is on" "2" "$rc"
+  contains "$sub says why" "$out" "CI queue controller is on"
+done
+out=$(q normalize --repo o/r --dry-run); rc=$?
+check "a dry run still reports" "0" "$rc"
+check "and nothing was written" "" "$(glog)"
+unset FAKE_CROW_CI_QUEUE_ON
+
+echo "a watcher armed before the controller was turned on hands the repo over"
+for args in "--pr 12" ""; do
+  rm -f "$FIX/ci-queue-calls" "$FIX/gh.log"
+  # Read 1 is the start-up refusal check (off); read 2 is the first poll (on).
+  # shellcheck disable=SC2086  # an optional --pr flag, split on purpose
+  out=$(FAKE_CROW_CI_QUEUE_ON_AFTER=1 bash "$QUEUE_SH" watch --repo o/r $args --interval 0 --timeout 0); rc=$?
+  check "watch ${args:-(idle)} exits as an event" "0" "$rc"
+  contains "watch ${args:-(idle)} names it" "$out" "EVENT=CONTROLLER_ON repo=o/r"
+  check "watch ${args:-(idle)} wrote nothing" "" "$(glog)"
+  check "watch ${args:-(idle)} freed its lock" "absent" "$([[ -e "$CROW_CI_QUEUE_DIR/.watch-o-r.pid" ]] && echo present || echo absent)"
+done
+rm -f "$FIX/ci-queue-calls"
 
 echo
 echo "queue_test: $pass passed, $fail failed"
