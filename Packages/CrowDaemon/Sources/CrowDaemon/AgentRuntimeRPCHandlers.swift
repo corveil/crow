@@ -10,7 +10,7 @@ import Foundation
 ///   `claude` can run it, with a `ready` verdict. Cached; `refresh: true`
 ///   reruns the check (`node --version` and `claude --version`, up to 20 s).
 ///   No absolute paths, like `agents list`. `crow agents runtime-status` and
-///   Settings → About read it.
+///   Settings → Experimental read it.
 /// - `start-agent` — write. Start an SDK session's runner in its primary
 ///   worktree and send the first prompt (`AgentRuntimeLaunch`). `crow
 ///   start-agent` and `setup.sh --runtime sdk` call it.

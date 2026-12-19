@@ -689,7 +689,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private func checkGates(_ id: UUID) async throws -> (Session, Tools) {
         guard await sessions.flagEnabled() else {
             throw AgentRuntimeError.refused(
-                "The SDK runtime is off. Turn it on in Settings → General, or with crow agents set --sdk-runtime true.")
+                "The SDK runtime is off. Turn it on in Settings → Experimental, or with crow agents set --sdk-runtime true.")
         }
         guard let session = await sessions.session(id) else {
             throw AgentRuntimeError.refused("No session \(id.uuidString).")

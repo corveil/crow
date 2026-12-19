@@ -194,6 +194,8 @@ const SESSION = { id: 'sess-1', name: 'crow-936', status: 'active', kind: 'work'
     eq('scorecard', T.parseRoute('#/scorecard'), { view: 'board', board: 'scorecard' });
     eq('grid', T.parseRoute('#/grid'), { view: 'board', board: 'grid' });
     eq('settings tab', T.parseRoute('#/settings/jobs'), { view: 'settings', tab: 'jobs' });
+    eq('experimental settings tab (crow#1786)', T.parseRoute('#/settings/experimental'),
+      { view: 'settings', tab: 'experimental' });
     eq('tui recording', T.parseRoute('#/tui-recordings/rec-1'),
       { view: 'tui-recording', recordingId: 'rec-1' });
     eq('bare settings falls back to general', T.parseRoute('#/settings'),
@@ -558,7 +560,7 @@ const SESSION = { id: 'sess-1', name: 'crow-936', status: 'active', kind: 'work'
     const T = loadWithSettings();
     await T.window.openSettings('workspaces');
     const active = () => {
-      const t = T.window.document.querySelector('.settings-tab.active');
+      const t = T.window.document.querySelector('.settings-rail-item.active');
       return t && t.textContent;
     };
     eq('opened on the routed tab', active(), 'Workspaces');
@@ -576,7 +578,7 @@ const SESSION = { id: 'sess-1', name: 'crow-936', status: 'active', kind: 'work'
 
     // Tab clicks stay addressable but must not pile up history entries.
     const before = T.window.history.length;
-    const tabs = [...T.window.document.querySelectorAll('.settings-tab')];
+    const tabs = [...T.window.document.querySelectorAll('.settings-rail-item')];
     const jobs = tabs.find((t) => t.textContent === 'Jobs');
     jobs.onclick();
     eq('click switched tab', active(), 'Jobs');

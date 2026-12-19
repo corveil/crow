@@ -10,7 +10,7 @@ const { loadClientSource, loadSettingsSource } = require('./load-client');
 //     job, and Save writes it as `agentRuntime` (Default removes the key);
 //   - a shared job's Runtime goes out through job-edit as `agent_runtime`;
 //   - the job row says "Agent SDK" for a job on the SDK;
-//   - Settings → General has a "Scheduled jobs run in" select bound to
+//   - Settings → Experimental (was General, crow#1786) has a "Scheduled jobs run in" select bound to
 //     sdkRuntime.byKind.job, disabled while the flag is off, synced from a
 //     CLI write.
 
@@ -252,11 +252,11 @@ function choose(select, value) {
     check('summary names Agent SDK', !!row && /Agent SDK/.test(row.querySelector('.st-row-sub').textContent));
   }
 
-  console.log('\nSettings → General: "Scheduled jobs run in":');
+  console.log('\nSettings → Experimental: "Scheduled jobs run in":');
   {
     const { T, doc, state } = load();
     state.config = { sdkRuntime: { enabled: false, byKind: {} } };
-    await T.openSettings('general');
+    await T.openSettings('experimental');
     const sel = doc.querySelector('.settings-body select.st-sdk-runtime-job');
     check('renders', !!sel);
     check('labelled for scheduled jobs', !!sel && sel.closest('.st-field').textContent.includes('Scheduled jobs run in'));
@@ -282,7 +282,7 @@ function choose(select, value) {
   {
     const { T, doc, state } = load();
     state.config = { sdkRuntime: { enabled: true, byKind: {} } };
-    await T.openSettings('general');
+    await T.openSettings('experimental');
     state.config = { sdkRuntime: { enabled: true, byKind: { job: 'sdk' } } };
     await T.notify({ event: 'configReloaded', key: 'config', title: '', body: '' });
     const sel = doc.querySelector('.settings-body select.st-sdk-runtime-job');
