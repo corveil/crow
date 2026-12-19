@@ -463,7 +463,7 @@
       ['todos:read', 'todos:read only'],
       ['todos:read todos:write', 'todos:read + todos:write (add Scratch items)'],
       ['sessions:read transcripts:read', 'sessions:read + transcripts:read (what agents are doing)'],
-      ['sessions:read sessions:status', 'sessions:read + sessions:status (park or send to review)'],
+      ['sessions:read sessions:status', 'sessions:read + sessions:status (park, send to review, retry auto-merge)'],
       ['sessions:read board:read todos:read todos:write', 'all but transcripts:read, including todos:write'],
     ]) {
       const opt = el('option', null, label);

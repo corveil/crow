@@ -73,8 +73,13 @@ extension AutoMergeController {
 
     /// Why the watcher's latches on `prURL` can't be cleared right now, or nil.
     func retryRefusal(prURL: String) -> String? {
-        guard attemptsRunning.contains(prURL) else { return nil }
-        return "Crow is mid-attempt on this PR's auto-merge right now. Try again in a few seconds."
+        if attemptsRunning.contains(prURL) {
+            return "Crow is mid-attempt on this PR's auto-merge right now. Try again in a few seconds."
+        }
+        if retriesRunning.contains(prURL) {
+            return "A retry of this PR's auto-merge is already running. Try again in a few seconds."
+        }
+        return nil
     }
 
     /// Clear every latch the watcher holds for `prURL`, and the session's
@@ -110,23 +115,43 @@ extension AutoMergeController {
     }
 
     /// Clear the latches on `session`'s PR and re-evaluate it now (CROW-1793).
-    /// Fails with ``RetryRefused`` when an attempt is running on the PR.
+    /// Fails with ``RetryRefused`` when an attempt or another retry is running
+    /// on the PR, or the session is gone once the fetch returns.
+    ///
+    /// Order matters. The PR is held in `autoMergeInFlight` while the fresh
+    /// state is fetched, so a board poll that runs during the fetch skips it
+    /// rather than judging it (and maybe dispatching) from the poll's older
+    /// snapshot. Only once the fetch is back are the latches cleared, and the
+    /// evaluation runs straight after, with no suspension point between: the
+    /// retry's fresh evaluation is the next to judge the PR.
     func retryAutoMerge(
         session: Session, prURL: String
     ) async -> Result<AutoMergeRetryResult, RetryRefused> {
         if let refusal = retryRefusal(prURL: prURL) { return .failure(RetryRefused(message: refusal)) }
         let previous = appState.autoMergeState[session.id]
-        let cleared = clearAutoMergeLatches(sessionID: session.id, prURL: prURL)
+        let wasInFlight = autoMergeInFlight.contains(prURL)
+        retriesRunning.insert(prURL)
+        autoMergeInFlight.insert(prURL)
+        let fetched = await fetchTargeted(prURL: prURL, assumeLabel: false)
+        retriesRunning.remove(prURL)
+
+        // The session may have changed (or gone) while the fetch ran.
+        guard let current = appState.sessions.first(where: { $0.id == session.id }) else {
+            if !wasInFlight { autoMergeInFlight.remove(prURL) }
+            return .failure(RetryRefused(message: "The session is gone."))
+        }
+        var cleared = clearAutoMergeLatches(sessionID: session.id, prURL: prURL)
+        if !wasInFlight { cleared.removeAll { $0 == "in-flight" } }
         CrowLog.automation(
             "auto-merge: retry requested for \(prURL) (session \(session.id.uuidString)) — cleared "
             + (cleared.isEmpty ? "nothing" : cleared.joined(separator: ",")))
-        let outcome = await reevaluateAutoMergeTargeted(
-            session: session, prURL: prURL, assumeLabel: false, trigger: "retry-auto-merge")
-        let current = appState.autoMergeState[session.id]
+        let outcome = evaluateTargeted(
+            session: current, prURL: prURL, fetched: fetched, trigger: "retry-auto-merge")
+        let state = appState.autoMergeState[session.id]
         return .success(AutoMergeRetryResult(
-            sessionID: session.id, prURL: prURL, previous: previous, current: current,
+            sessionID: session.id, prURL: prURL, previous: previous, current: state,
             cleared: cleared, dispatch: outcome.dispatch.rawValue,
-            warning: retryWarning(current: current)))
+            warning: retryWarning(current: state)))
     }
 
     /// The receipt's `warning`: the watcher is off, or the re-evaluation

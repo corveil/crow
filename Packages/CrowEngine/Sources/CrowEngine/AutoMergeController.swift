@@ -149,6 +149,16 @@ final class AutoMergeController {
     /// by ``runAttempt(prURL:_:)``. Internal so `@testable` tests can set it.
     var attemptsRunning: Set<String> = []
 
+    /// PR URLs a `retry-auto-merge` is fetching right now (CROW-1793). A
+    /// second retry of the same PR is refused while the first one runs.
+    var retriesRunning: Set<String> = []
+
+    /// How a targeted evaluation fetches its one PR. Tests replace it so a
+    /// retry or `add-merge-label` pass can see a chosen PR without a provider.
+    lazy var targetedPRFetch: @MainActor (String) async -> BoardPoller.StalePRFetchResult = { [unowned self] url in
+        await self.defaultTargetedPRFetch(url)
+    }
+
     // MARK: - Poll & targeted evaluation
 
     /// Per-refresh entry point. Picks candidate (session, PR) pairs and
@@ -405,30 +415,34 @@ final class AutoMergeController {
             session: session, prURL: prURL, assumeLabel: true, trigger: "add-merge-label")
     }
 
-    /// The targeted fetch-and-evaluate both ``reevaluateAutoMergeAfterLabel``
-    /// and ``retryAutoMerge(session:prURL:)`` run (CROW-1793).
-    ///
-    /// `assumeLabel` is the read-your-write union: true only right after
-    /// `add-merge-label` proved the label landed. A retry has no such proof,
-    /// so it reads the label as the fetch reports it. If someone removed
-    /// `crow:merge`, the retry must not put it back.
+    /// The targeted fetch-and-evaluate ``reevaluateAutoMergeAfterLabel`` runs:
+    /// ``fetchTargeted(prURL:assumeLabel:)`` then
+    /// ``evaluateTargeted(session:prURL:fetched:trigger:)``. A retry
+    /// (CROW-1793) runs the two halves itself, so it can clear the PR's latches
+    /// between them with no suspension point before the evaluation.
     @discardableResult
     func reevaluateAutoMergeTargeted(
         session: Session, prURL: String, assumeLabel: Bool, trigger: String
     ) async -> AutoMergeOutcome {
-        // Empty `viewerLogin` (i.e. "don't select it") — this re-reads the
-        // viewer's *own* PR to decide auto-merge, and nobody reviews their own
-        // PR, so asking for `viewerLastReviewedAt` here would spend query
-        // budget on a field that is structurally always nil. Only the
-        // review-session path needs it.
-        let providerManager = owner.providerManager
-        let result = await Task.detached {
-            await BoardPoller.fetchStalePRStates(
-                urls: [prURL],
-                viewerLogin: "",
-                providerManager: providerManager
-            )
-        }.value
+        let fetched = await fetchTargeted(prURL: prURL, assumeLabel: assumeLabel)
+        return evaluateTargeted(session: session, prURL: prURL, fetched: fetched, trigger: trigger)
+    }
+
+    /// One PR's fresh state, keyed by URL, for a targeted evaluation.
+    struct TargetedFetch {
+        var byURL: [String: ViewerPR]
+        var fetchedCount: Int
+        var complete: Bool
+    }
+
+    /// Fetch one PR for a targeted evaluation.
+    ///
+    /// `assumeLabel` is the read-your-write union: true only right after
+    /// `add-merge-label` proved the label landed. A retry has no such proof,
+    /// so it reads the label as the fetch reports it. If someone removed
+    /// `crow:merge`, the retry must not put it back (CROW-1793).
+    func fetchTargeted(prURL: String, assumeLabel: Bool) async -> TargetedFetch {
+        let result = await targetedPRFetch(prURL)
         for event in result.events {
             owner.applyGitHubBackendEvent(event)
         }
@@ -446,18 +460,45 @@ final class AutoMergeController {
             byURL[prURL] = IssueTracker.withLabels(
                 fetched, labels: fetched.labels + [LabelInfo(name: Self.autoMergeLabel)])
         }
+        return TargetedFetch(byURL: byURL, fetchedCount: result.prs.count, complete: result.complete)
+    }
 
+    /// The default targeted fetch: `BoardPoller.fetchStalePRStates` for one PR.
+    ///
+    /// Empty `viewerLogin` (i.e. "don't select it") — this re-reads the
+    /// viewer's *own* PR to decide auto-merge, and nobody reviews their own
+    /// PR, so asking for `viewerLastReviewedAt` here would spend query
+    /// budget on a field that is structurally always nil. Only the
+    /// review-session path needs it.
+    func defaultTargetedPRFetch(_ prURL: String) async -> BoardPoller.StalePRFetchResult {
+        let providerManager = owner.providerManager
+        return await Task.detached {
+            await BoardPoller.fetchStalePRStates(
+                urls: [prURL],
+                viewerLogin: "",
+                providerManager: providerManager
+            )
+        }.value
+    }
+
+    /// Evaluate one session against a targeted fetch, logging the pass.
+    /// Synchronous: nothing can run on the main actor between a caller's
+    /// last state change and the evaluation.
+    @discardableResult
+    func evaluateTargeted(
+        session: Session, prURL: String, fetched: TargetedFetch, trigger: String
+    ) -> AutoMergeOutcome {
         guard owner.autoMergeWatcherEnabledProvider() else {
             logAutoMergeDisabledIfDue()
-            publishWatcherOffVerdict(session: session, byURL: byURL)
+            publishWatcherOffVerdict(session: session, byURL: fetched.byURL)
             return AutoMergeOutcome()
         }
-        let outcome = evaluateAutoMerge(session: session, byURL: byURL)
+        let outcome = evaluateAutoMerge(session: session, byURL: fetched.byURL)
         // Same grep-stable vocabulary as the per-poll summary, tagged so the
         // automation log distinguishes a click-driven pass from a timed one.
         CrowLog.automation(
             "auto-merge: targeted re-evaluation after \(trigger) — "
-            + "pr=\(prURL) fetched=\(result.prs.count) complete=\(result.complete) "
+            + "pr=\(prURL) fetched=\(fetched.fetchedCount) complete=\(fetched.complete) "
             + "dispatch=\(outcome.dispatch.rawValue) skip=\(outcome.skip ?? "-")")
         return outcome
     }

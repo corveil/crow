@@ -623,7 +623,7 @@ accepted.
 
 It refuses every Manager session, review sessions (the watcher never merges for
 them), a session with no linked PR, a session you blocked from MCP writes, and a PR
-Crow is mid-attempt on. The audit line is `set_session_status`'s, with `rpc` and
+Crow is mid-attempt on or already retrying. The audit line is `set_session_status`'s, with `rpc` and
 `dispatch` fields.
 
 ## `sessions:spawn`: `create_manager`, `start_work`, `start_review`, `explore_todo` and `ticket_todo`

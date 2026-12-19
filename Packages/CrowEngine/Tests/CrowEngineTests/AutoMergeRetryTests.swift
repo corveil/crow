@@ -189,6 +189,105 @@ struct AutoMergeRetryTests {
         #expect(result.warning?.contains("auto-merge watcher is off") == true)
     }
 
+    /// The same pending PR with `crow:merge` removed, as GitHub would report it
+    /// after someone took the label off.
+    private func unlabeledPendingPR() -> PRRecord {
+        PRRecord(
+            number: 1793, url: Self.prURL, state: "OPEN",
+            mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED",
+            isDraft: false, headRefOid: "abc", repoNameWithOwner: "corveil/crow",
+            labels: [], checksState: "PENDING",
+            repoAutoMergeAllowed: false)
+    }
+
+    /// Serve `pr` from the targeted fetch instead of a provider.
+    private func stubFetch(_ tracker: IssueTracker, _ pr: PRRecord) {
+        tracker.autoMerge.targetedPRFetch = { _ in
+            BoardPoller.StalePRFetchResult(prs: [pr], complete: true)
+        }
+    }
+
+    @Test("a retry reads the label as fetched: a PR without crow:merge is not treated as labeled")
+    func retryNeverAssumesTheLabel() async throws {
+        let (tracker, session, state) = makeTracker()
+        latchDirectMergeFailed(tracker, url: Self.prURL)
+        stubFetch(tracker, unlabeledPendingPR())
+
+        let result = try await tracker.retryAutoMerge(sessionID: session.id)
+
+        #expect(result.dispatch == "none")
+        #expect(result.current == nil, "an unlabeled PR earns no auto-merge verdict")
+        #expect(state.autoMergeState[session.id] == nil)
+        #expect(!tracker.autoMergeInFlight.contains(Self.prURL))
+    }
+
+    @Test("the same fetch after add-merge-label is read as labeled: the union is the only difference")
+    func addMergeLabelStillAssumesTheLabel() async {
+        let (tracker, session, state) = makeTracker()
+        stubFetch(tracker, unlabeledPendingPR())
+
+        await tracker.autoMerge.reevaluateAutoMergeAfterLabel(session: session, prURL: Self.prURL)
+
+        #expect(state.autoMergeState[session.id]?.reason == "repo-disallows-auto-merge-not-yet-mergeable")
+    }
+
+    @Test("a labeled PR is re-judged on the fetched state")
+    func retryEvaluatesTheFetchedPR() async throws {
+        let (tracker, session, _) = makeTracker()
+        latchDirectMergeFailed(tracker, url: Self.prURL)
+        stubFetch(tracker, labeledPendingPR())
+
+        let result = try await tracker.retryAutoMerge(sessionID: session.id)
+
+        #expect(result.previous == nil)
+        #expect(result.cleared == ["permanent-skip:direct-merge-failed", "in-flight"])
+        #expect(result.current?.reason == "repo-disallows-auto-merge-not-yet-mergeable")
+        #expect(result.dispatch == "none")
+    }
+
+    @Test("a poll during the retry's fetch skips the PR; the retry's evaluation is the next to judge it")
+    func pollDuringTheFetchDoesNotJudgeThePR() async throws {
+        let (tracker, session, state) = makeTracker()
+        latchDirectMergeFailed(tracker, url: Self.prURL)
+        let gate = AsyncGate()
+        let started = AsyncGate()
+        tracker.autoMerge.targetedPRFetch = { [labeled = labeledPendingPR()] _ in
+            await started.open()
+            await gate.wait()
+            return BoardPoller.StalePRFetchResult(prs: [labeled], complete: true)
+        }
+
+        let retry = Task { try await tracker.retryAutoMerge(sessionID: session.id) }
+        await started.wait()
+
+        // A board poll lands mid-fetch, with its own snapshot of the PR.
+        let poll = tracker.evaluateAutoMerge(session: session, byURL: [Self.prURL: labeledPendingPR()])
+        #expect(poll.dispatch == .none)
+        #expect(poll.skip?.hasSuffix(":direct-merge-failed") == true,
+                "the latches still hold the PR while the retry fetches")
+        // A second retry of the same PR waits its turn.
+        await #expect(throws: SessionActionError.self) {
+            _ = try await tracker.retryAutoMerge(sessionID: session.id)
+        }
+
+        await gate.open()
+        let result = try await retry.value
+        #expect(result.cleared == ["permanent-skip:direct-merge-failed", "in-flight"])
+        #expect(state.autoMergeState[session.id]?.reason == "repo-disallows-auto-merge-not-yet-mergeable")
+        #expect(tracker.autoMerge.retriesRunning.isEmpty)
+    }
+
+    @Test("a PR nothing latched holds no in-flight marker once the retry ends, and reports none cleared")
+    func unlatchedRetryLeavesNoMarker() async throws {
+        let (tracker, session, _) = makeTracker()
+        stubFetch(tracker, labeledPendingPR())
+
+        let result = try await tracker.retryAutoMerge(sessionID: session.id)
+
+        #expect(result.cleared.isEmpty)
+        #expect(!tracker.autoMergeInFlight.contains(Self.prURL))
+    }
+
     @Test("a block the re-evaluation hits again is a warning")
     func blockedAgainWarns() {
         let (tracker, _, _) = makeTracker()
