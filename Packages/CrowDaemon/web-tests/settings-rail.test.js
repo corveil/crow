@@ -157,8 +157,8 @@ const ORDER = ['general', 'automation', 'workspaces', 'jobs', 'notifications', '
     check('it opens', active(doc) === 'experimental');
     check('route parses', JSON.stringify(T.currentRoute()) === JSON.stringify({ view: 'settings', tab: 'experimental' }));
     check('intro says off by default', /off by default/.test(doc.querySelector('.settings-body .st-section-intro').textContent));
-    check('groups: Chat view, Agent SDK runtime, host check',
-      groups(doc).join('|') === 'Chat view|Agent SDK runtime|Agent SDK host check');
+    check('groups: Chat view, Agent SDK runtime, host check, CI queue (crow#1787)',
+      groups(doc).join('|') === 'Chat view|Agent SDK runtime|Agent SDK host check|CI queue');
     check('labels drop the (experimental) suffix', !/\(experimental\)/.test(doc.querySelector('.settings-body').textContent));
     const recheck = Array.from(doc.querySelectorAll('.settings-body button')).find((b) => b.textContent === 'Recheck');
     const help = recheck ? recheck.closest('.st-field').textContent : '';

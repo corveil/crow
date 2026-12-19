@@ -634,3 +634,23 @@ Prints the Crow footer for a review (`review`) or an issue / PR description (`cr
 
 The Automation tab's three board-filter lists are `AppConfig.defaults` fields, so **`crow defaults set` writes them** (above) — one writer, one set of list semantics. `crow automation get` echoes them read-only under `defaults`, including the derived `effective_exclude_review_repos` (the global list unioned with every workspace's own, which is what the review board actually filters on), so the tab still reads as a whole from one call.
 
+## CI Queue Commands (experimental)
+
+The CI queue controller (crow#1787): `crowd` keeps at most one queued session PR per CI Gate repo carrying `ci:full`, and labels the next ready PR when the holder merges, with no agent turn. Off by default. Queued = open PR of an `active`/`inReview` work session, on the session's branch, with `crow:merge`, in a repo that follows the CI Gate convention.
+
+```
+crow ci-queue status [--repo owner/name]        → {"enabled", "auto_merge_watcher_enabled", "repos":[{repo, stopped, holder, next, queue[], let_run[], manual_merge[], foreign_labeled, advancing, decisions[], events[]}], "ignored":[...], "decisions":[...]}
+crow ci-queue set --enabled true|false          → {"ci_queue":{"enabled":bool}}; off = no more queue writes, PRs left as they are
+crow ci-queue hold     --repo owner/name --pr N → never labeled; stripped if it carries ci:full ("Skip")
+crow ci-queue release  --repo owner/name --pr N → off hold / let-run / merged-by-hand, back in the queue
+crow ci-queue order    --repo owner/name --pr N → move it to the front
+crow ci-queue let-run  --repo owner/name --pr N → ci:full back on, outside the queue: never stripped or labeled
+crow ci-queue ack      --repo owner/name --pr N → keep waiting 45 more minutes on the holder's failed suite
+crow ci-queue relabel  --repo owner/name --pr N → re-add ci:full and make it the holder ("Re-add")
+crow ci-queue leave    --repo owner/name --pr N → a session PR without crow:merge stays merged by hand; not asked again
+crow ci-queue stop     --repo owner/name        → no more queue writes in that repo; PRs left as they are
+crow ci-queue start    --repo owner/name        → resume a stopped repo
+```
+
+Each action verb is one `ci-queue-control` call and prints `{"ok":true, "summary":...}`. Every `decisions[]` entry lists its buttons under `actions`, each with the `cli` that answers it. While `ciQueue.enabled` is on, `/crow-ci-queue` refuses to start a second queue. Controls persist in `{devRoot}/.claude/ci-queues/{owner}-{name}.json`. See `docs/ci-queue-controller.md`.
+

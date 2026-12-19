@@ -53,6 +53,12 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
     /// runtime flag is off and Crow couldn't finish moving a session to the
     /// terminal: its runner won't stop, or no terminal could be opened.
     case agentRuntimeFallback
+    /// The CI queue controller (crow#1787) needs the operator: a holder's
+    /// `ci:full` was removed, a failure got no fix, a session PR has no
+    /// `crow:merge`, a green PR won't merge, or it stripped a PR someone may
+    /// have labeled by hand. Its frame carries buttons, each one a
+    /// `crow ci-queue` verb too.
+    case ciQueueDecision
     case configReloaded
 
     public var id: String { rawValue }
@@ -73,6 +79,7 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         case .claudeOutsideReadsBlocked: "Claude Outside Reads Blocked"
         case .agentExited: "Agent Exited"
         case .agentRuntimeFallback: "SDK Runtime Fell Back"
+        case .ciQueueDecision: "CI Queue Needs You"
         case .configReloaded: "Config Reloaded"
         }
     }
@@ -93,6 +100,7 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         case .claudeOutsideReadsBlocked: "A Claude auto-mode session will wait for approval on outside-path commands"
         case .agentExited: "A session's agent exited and its terminal is back at a shell"
         case .agentRuntimeFallback: "An SDK session kept crashing, so Crow moved it back to the terminal"
+        case .ciQueueDecision: "The CI queue is waiting on a decision only you can make"
         case .configReloaded: "Crow reloaded its configuration"
         }
     }
@@ -122,6 +130,8 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         // The "may need you later" sound, same as `agentWaiting`: the stall it
         // warns about is an approval dialog.
         case .claudeOutsideReadsBlocked: "Funk"
+        // "May need you", like `agentWaiting`: a question, not a breakage.
+        case .ciQueueDecision: "Funk"
         case .configReloaded: "Tink"
         }
     }
@@ -156,6 +166,7 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         case .claudeOutsideReadsBlocked: "{session} may stall on approvals"
         case .agentExited: "Agent exited on {session}"
         case .agentRuntimeFallback: "{session} fell back to the terminal"
+        case .ciQueueDecision: "The CI queue needs you"
         case .configReloaded: "Config reloaded"
         }
     }
@@ -167,7 +178,7 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         switch self {
         case .autoWorkspaceCreated, .autoMergeEnabled, .autoMergeBlocked, .autoRebasePushed,
              .autoRebaseConflicts, .autoRebaseStuck, .claudeOutsideReadsBlocked, .agentExited,
-             .agentRuntimeFallback, .configReloaded:
+             .agentRuntimeFallback, .ciQueueDecision, .configReloaded:
             true
         case .taskComplete, .agentWaiting, .reviewRequested, .changesRequested, .checksFailing:
             false

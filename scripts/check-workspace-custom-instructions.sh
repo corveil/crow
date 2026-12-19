@@ -437,6 +437,7 @@ for f in skills/crow-ci-queue/SKILL.md Resources/crow-ci-queue-SKILL.md.template
         '**Decision (CROW-1365): strip it again and report it.**' \
         'normalize --repo {repo} --keep {holder}' \
         'watch --repo {repo} --pr {holder} --ack-failure {sha}' \
+        '**If `controller_enabled` is `true`, stop here.**' \
         '`run_in_background: true`'
 done
 require settings.json 'Bash(bash .claude/skills/crow-ci-queue/queue.sh *)'
@@ -449,6 +450,10 @@ require settings.json 'Bash(bash .claude/skills/crow-ci-queue/queue.sh *)'
 ci_gate_swift="Packages/CrowCore/Sources/CrowCore/Models/CIGateConvention.swift"
 require "$ci_gate_swift" 'checkName = "CI Gate"' 'fullSuiteLabel = "ci:full"'
 require skills/crow-ci-queue/queue.sh '.name == "CI Gate"' '== "ci:full"'
+# crow#1787: one queue per repo — the skill's writes refuse while crowd's CI
+# queue controller runs it.
+require skills/crow-ci-queue/queue.sh 'refuse_if_controller "normalize"' 'refuse_if_controller "advance"' \
+    'refuse_if_controller "watch"'
 swift_bad=$(awk '/terminalNonSuccessConclusions: Set<String> = \[/,/^ *\]/' "$ci_gate_swift" \
     | grep -o '"[A-Z_]*"' | tr -d '"' | sort | paste -sd, - || true)
 queue_bad=$(grep -E '^def bad:' skills/crow-ci-queue/queue.sh | grep -o '"[A-Z_]*"' | tr -d '"' | sort | paste -sd, - || true)

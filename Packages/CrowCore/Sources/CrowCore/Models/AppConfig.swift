@@ -112,6 +112,12 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// by `crow agents set --sdk-runtime/--work-runtime`. See
     /// ``SDKRuntimeSettings``.
     public var sdkRuntime: SDKRuntimeSettings
+    /// The CI queue controller (crow#1787, experimental): serialize the
+    /// label-gated `ci:full` suite across session PRs, one holder per repo,
+    /// with no agent in the loop. Off by default. Read by `crow ci-queue
+    /// status`, written by `crow ci-queue set --enabled`. See
+    /// ``CIQueueSettings``.
+    public var ciQueue: CIQueueSettings
     /// Optional AI gateway for the Manager session's `claude` launch. The
     /// Manager sits at `devRoot` and isn't bound to a single workspace, so it
     /// has its own gateway rather than inheriting any one workspace's. When nil,
@@ -290,6 +296,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         defaultAgentKind: AgentKind = .claudeCode,
         agentsByKind: [String: AgentKind] = [:],
         sdkRuntime: SDKRuntimeSettings = SDKRuntimeSettings(),
+        ciQueue: CIQueueSettings = CIQueueSettings(),
         managerGateway: WorkspaceGateway? = nil,
         jiraCredential: JiraCredential? = nil,
         webAuth: WebAuthConfig? = nil,
@@ -329,6 +336,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.defaultAgentKind = defaultAgentKind
         self.agentsByKind = agentsByKind
         self.sdkRuntime = sdkRuntime
+        self.ciQueue = ciQueue
         self.managerGateway = managerGateway
         self.jiraCredential = jiraCredential
         self.webAuth = webAuth
@@ -388,6 +396,9 @@ public struct AppConfig: Codable, Sendable, Equatable {
         // the whole config. `SDKRuntimeSettings` tolerates bad contents itself.
         sdkRuntime = (try? container.decodeIfPresent(SDKRuntimeSettings.self, forKey: .sdkRuntime))
             ?? SDKRuntimeSettings()
+        // Same tolerance: a bad block reads as "off", never a failed config.
+        ciQueue = (try? container.decodeIfPresent(CIQueueSettings.self, forKey: .ciQueue))
+            ?? CIQueueSettings()
         managerGateway = try container.decodeIfPresent(WorkspaceGateway.self, forKey: .managerGateway)
         if let cred = try container.decodeIfPresent(JiraCredential.self, forKey: .jiraCredential) {
             jiraCredential = cred
@@ -434,7 +445,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin, publicURL
+        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, ciQueue, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin, publicURL
     }
 
     /// Resolve the agent that should drive a newly-created session of the

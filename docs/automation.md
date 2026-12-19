@@ -338,6 +338,7 @@ watcher acts:
 | Branch Rebased           | An auto-rebase succeeded and force-pushed                               |
 | Rebase Conflicts         | An auto-rebase hit conflicts (needs attention — deliberately harsher tone) |
 | Rebase Stuck             | An auto-rebase can't proceed — a dirty worktree (Crow's own `.claude/settings.local.json` edits don't count, CROW-1785), or local commits a force-push would destroy (needs attention; fires once per PR + reason) |
+| CI Queue Needs You       | The experimental [CI queue controller](ci-queue-controller.md) needs a decision: a holder lost `ci:full`, a failure got no fix, a session PR has no `crow:merge`, a green PR won't merge, or it stripped a PR you may have labeled by hand. Carries buttons |
 | Config Reloaded          | `{devRoot}/.claude/config.json` changed and was picked up               |
 
 Each has its own **Enabled / Play sound / System notification / Sound** row under
@@ -348,6 +349,12 @@ session they belong to — an action Crow took on your behalf is worth surfacing
 Transport is the existing `/rpc` WebSocket: the daemon broadcasts an idless JSON-RPC
 `notify` frame (`EventHub.notifyFrame`), which the web client turns into a chime plus a
 browser/Tauri notification with the same 2s per-`(key, event)` dedup as everything else.
+
+A frame may carry `actions` (crow#1787): buttons, each either an RPC call (`{label, method,
+params, cli}`) or a link (`{label, url}`). The notification center (the bell) shows them on the
+entry, and a click answers it once. The client calls only the RPCs it allows
+(`ci-queue-control`, `add-merge-label`), whatever a frame says, and opens only http(s) links.
+The CI queue controller's decisions use them; every other event's frame is unchanged.
 
 ## Per-PR feature notes
 

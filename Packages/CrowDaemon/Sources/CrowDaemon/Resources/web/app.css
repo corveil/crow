@@ -1176,6 +1176,19 @@ button.scratch-link:hover { border-color: var(--blue); }
 .notif-item-title { font-size: 12px; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .notif-time { flex: 0 0 auto; font-size: 10px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .notif-item-body { margin-top: 2px; font-size: 11px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Notification buttons (crow#1787): the CI queue's decisions. A row with
+   buttons shows its whole body, since the question is in it. */
+.notif-item.notif-has-actions .notif-item-body { white-space: normal; }
+.notif-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.notif-action {
+  padding: 3px 9px; border-radius: 5px; cursor: pointer;
+  font-size: 11px; font-weight: 600; color: var(--text-primary);
+  background: transparent; border: 1px solid var(--border-strong);
+}
+.notif-action:hover { background: var(--accent-soft); }
+.notif-action:disabled { opacity: 0.5; cursor: default; }
+.notif-action.notif-action-error { border-color: var(--red); }
+.notif-item-answer { margin-top: 4px; font-size: 11px; color: var(--text-secondary); font-style: italic; }
 
 /* ---- Connection/status bar (CROW-593) ----
    .statusbar is the shared look; two boxes carry it (CROW-1584): the fixed

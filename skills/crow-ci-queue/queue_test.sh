@@ -92,6 +92,8 @@ case "$1" in
     [[ -n "${FAKE_CROW_FAIL:-}" ]] && { echo "crow: socket timeout" >&2; exit 1; }
     cat "$FIX/sessions.json" ;;
   list-links) f="$FIX/links-$3.json"; if [[ -f "$f" ]]; then cat "$f"; else echo '{"links":[]}'; fi ;;
+  # crowd's CI queue controller (crow#1787): on only when the test says so.
+  ci-queue) if [[ -n "${FAKE_CROW_CI_QUEUE_ON:-}" ]]; then echo '{"enabled": true, "repos": []}'; else echo '{"enabled": false, "repos": []}'; fi ;;
   *) exit 1 ;;
 esac
 SH
@@ -777,6 +779,24 @@ touch -t 202601010000 "$lock.takeover"
 out=$(wq); rc=$?
 check "a takeover mutex left over a minute ago is cleared" "10" "$rc"
 check "and released with the lock" "absent absent" "$(lock_state) $([[ -e "$lock.takeover" ]] && echo present || echo absent)"
+
+echo "crowd's CI queue controller (crow#1787)"
+st=$(q status --repo o/r)
+check "status says the controller is off" "false" "$(jq -r .controller_enabled <<< "$st")"
+export FAKE_CROW_CI_QUEUE_ON=1
+st=$(q status --repo o/r)
+check "status still reads while it is on, and says so" "ok true" "$(jq -r '"\(.status) \(.controller_enabled)"' <<< "$st")"
+rm -f "$FIX/gh.log"
+for sub in "normalize --repo o/r" "advance --repo o/r" "watch --repo o/r"; do
+  # shellcheck disable=SC2086  # the subcommand and its flags, split on purpose
+  out=$(q $sub); rc=$?
+  check "$sub refuses while the controller is on" "2" "$rc"
+  contains "$sub says why" "$out" "CI queue controller is on"
+done
+out=$(q normalize --repo o/r --dry-run); rc=$?
+check "a dry run still reports" "0" "$rc"
+check "and nothing was written" "" "$(glog)"
+unset FAKE_CROW_CI_QUEUE_ON
 
 echo
 echo "queue_test: $pass passed, $fail failed"
