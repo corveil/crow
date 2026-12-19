@@ -76,7 +76,11 @@ case "$1" in
       echo "Unknown session_id (no such session)" >&2
       exit 1
     fi
-    echo '{"ok":true}'
+    if [[ -n "${CROW_FAKE_ADD_WORKTREE_WARNING:-}" ]]; then
+      printf '{"ok":true,"warning":"%s"}\n' "$CROW_FAKE_ADD_WORKTREE_WARNING"
+    else
+      echo '{"ok":true}'
+    fi
     ;;
   add-link)
     echo '{"ok":true}'
@@ -100,7 +104,8 @@ reset_session_globals() {
   CROW_FAKE_SET_TICKET=ok
   CROW_FAKE_ADD_WORKTREE=ok
   CROW_FAKE_LIST_WORKTREES='{"worktrees":[]}'
-  export CROW_FAKE_SET_TICKET CROW_FAKE_ADD_WORKTREE CROW_FAKE_LIST_WORKTREES
+  CROW_FAKE_ADD_WORKTREE_WARNING=""
+  export CROW_FAKE_SET_TICKET CROW_FAKE_ADD_WORKTREE CROW_FAKE_LIST_WORKTREES CROW_FAKE_ADD_WORKTREE_WARNING
 }
 
 echo "== set-ticket failure aborts before add-link =="
@@ -156,6 +161,23 @@ check "create_session exits non-zero" "1" "$wt_fail_status"
 contains "JSON step is add_worktree" "$wt_fail_out" '"step":"add_worktree"'
 contains "RPC stderr is in the message" "$wt_fail_out" "Unknown session_id"
 not_contains "add-link not invoked after add-worktree fail" "$(cat "$CROW_LOG")" "add-link"
+
+echo "== add-worktree warning is logged (CROW-1785) =="
+if command -v jq >/dev/null 2>&1; then
+  reset_log
+  reset_session_globals
+  CROW_FAKE_ADD_WORKTREE_WARNING="This repo tracks .claude/settings.local.json"
+  export CROW_FAKE_ADD_WORKTREE_WARNING
+  warn_out=$(create_session 2>&1)
+  warn_status=$?
+  check "create_session still succeeds" "0" "$warn_status"
+  contains "warning is logged" "$warn_out" "WARNING: This repo tracks .claude/settings.local.json"
+  reset_session_globals
+  quiet_out=$(create_session 2>&1)
+  not_contains "no warning without one" "$quiet_out" "WARNING: This repo tracks"
+else
+  echo "  skip: jq not installed"
+fi
 
 echo "== secondary worktree does not force --primary (CROW-1218) =="
 reset_log

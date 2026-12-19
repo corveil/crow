@@ -986,6 +986,16 @@ create_session() {
   if ! wt_result=$("${wt_args[@]}" 2>&1); then
     die "add_worktree" "crow add-worktree failed: $wt_result"
   fi
+  # CROW-1785: the daemon warns when the repo tracks .claude/settings.local.json
+  # (Crow hides its own writes there from git, but the repo should stop
+  # tracking it). Pass that on so the Manager can tell the operator.
+  if command -v jq >/dev/null 2>&1; then
+    local wt_warning
+    wt_warning=$(jq -r '.warning // empty' <<< "$wt_result" 2>/dev/null) || wt_warning=""
+    if [[ -n "$wt_warning" ]]; then
+      log "WARNING: $wt_warning"
+    fi
+  fi
 
   # Step 4: Add ticket link (if URL provided). GitHub/GitLab chips read
   # `Issue #N`; Jira (non-numeric) stays `Issue` (CROW-1167).

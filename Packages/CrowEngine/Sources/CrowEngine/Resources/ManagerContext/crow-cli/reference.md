@@ -266,6 +266,7 @@ crow tui record export --id <recording-id> --dir PATH   # local copy; NO RPC
 ## Worktree Commands
 ```
 crow add-worktree --session <uuid> --repo "name" --repo-path "/main/repo" --path "/worktree/path" --branch "feature/..." [--primary]
+                                                 → {worktree_id, session_id, path, primary, warning?}  `warning` when the repo tracks .claude/settings.local.json: Crow hid its writes from git (skip-worktree); tell the operator
 crow list-worktrees --session <uuid>
 ```
 
