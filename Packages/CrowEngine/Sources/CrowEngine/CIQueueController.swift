@@ -60,7 +60,12 @@ public final class CIQueueController {
 
         /// `gh`, as the rest of `crowd` runs it: direct argv, `$TMPDIR` cwd.
         public static func live(shell: ShellRunner = ProcessShellRunner()) -> IO {
-            @Sendable func gh(_ args: [String]) async -> Result<String, CIQueueIOError> {
+            /// Every call names its repo, and a repo that isn't a plain
+            /// `owner/name` slug never reaches argv: `-F owner=@…` reads a file.
+            @Sendable func gh(_ repo: String, _ args: [String]) async -> Result<String, CIQueueIOError> {
+                guard CIQueueControlsStore.isRepoSlug(repo) else {
+                    return .failure(CIQueueIOError("not an owner/name repo: \(repo.prefix(100))"))
+                }
                 do {
                     return .success(try await shell.run(args: ["gh"] + args, env: [:], cwd: NSTemporaryDirectory()))
                 } catch let ShellRunnerError.nonZeroExit(_, output) {
@@ -76,7 +81,7 @@ public final class CIQueueController {
             return IO(
                 readPR: { repo, number in
                     let (owner, name) = split(repo)
-                    switch await gh(["api", "graphql", "-f", "query=\(CIQueueGitHubParse.prQuery)",
+                    switch await gh(repo, ["api", "graphql", "-f", "query=\(CIQueueGitHubParse.prQuery)",
                                      "-F", "owner=\(owner)", "-F", "name=\(name)", "-F", "number=\(number)"]) {
                     case .failure(let e): return .failure(e)
                     case .success(let text):
@@ -86,7 +91,7 @@ public final class CIQueueController {
                     }
                 },
                 labeledOpen: { repo in
-                    guard case .success(let text) = await gh([
+                    guard case .success(let text) = await gh(repo, [
                         "pr", "list", "-R", repo, "--state", "open", "--label", CIGateConvention.fullSuiteLabel,
                         "--limit", "100", "--json", "number,title,url,author",
                     ]) else { return nil }
@@ -94,24 +99,24 @@ public final class CIQueueController {
                 },
                 behindBy: { repo, base, sha in
                     guard GitHubSafe.ref(base), GitHubSafe.ref(sha),
-                          case .success(let text) = await gh(["api", "repos/\(repo)/compare/\(base)...\(sha)"])
+                          case .success(let text) = await gh(repo, ["api", "repos/\(repo)/compare/\(base)...\(sha)"])
                     else { return nil }
                     return CIQueueGitHubParse.parseBehindBy(text)
                 },
                 addLabel: { repo, number, label in
-                    if case .failure(let e) = await gh(["pr", "edit", "\(number)", "-R", repo, "--add-label", label]) {
+                    if case .failure(let e) = await gh(repo, ["pr", "edit", "\(number)", "-R", repo, "--add-label", label]) {
                         return e
                     }
                     return nil
                 },
                 removeLabel: { repo, number, label in
-                    if case .failure(let e) = await gh(["pr", "edit", "\(number)", "-R", repo, "--remove-label", label]) {
+                    if case .failure(let e) = await gh(repo, ["pr", "edit", "\(number)", "-R", repo, "--remove-label", label]) {
                         return e
                     }
                     return nil
                 },
                 updateBranch: { repo, number in
-                    if case .failure(let e) = await gh(["pr", "update-branch", "\(number)", "-R", repo]) {
+                    if case .failure(let e) = await gh(repo, ["pr", "update-branch", "\(number)", "-R", repo]) {
                         return e
                     }
                     return nil
@@ -517,8 +522,12 @@ public final class CIQueueController {
                 ]), now: now)
         case .greenBehind(let sha):
             guard rt.done.insert("update:\(pr.number):\(sha)").inserted else { return }
-            if let error = await io.updateBranch(repo, pr.number) {
-                note(&rt, now, "#\(pr.number) is green but behind; update-branch failed: \(error.message)")
+            if let error = await io.updateBranch(repo, pr.number), !Self.isAlreadyUpToDate(error) {
+                // The once-per-head key blocks a retry, and holderEvent keeps
+                // saying greenBehind while GitHub says BEHIND, so stuckAfterGreen
+                // never fires either: hold it and ask, as a failed advance does.
+                // The next tick strips the held holder and runs the next PR.
+                holdAfterFailedUpdate(repo, &rt, pr: pr, why: "gh pr update-branch: \(error.message)", now: now)
             } else {
                 note(&rt, now, "#\(pr.number) is green but behind its base; updated the branch (ci:full stays)")
             }
@@ -602,9 +611,7 @@ public final class CIQueueController {
             if behind > 0 {
                 // Update first: labeling a branch that's behind runs the suite
                 // once, then auto-merge updates it and the suite runs again.
-                if let error = await io.updateBranch(repo, pr.number),
-                   !error.message.localizedCaseInsensitiveContains("up to date"),
-                   !error.message.localizedCaseInsensitiveContains("up-to-date") {
+                if let error = await io.updateBranch(repo, pr.number), !Self.isAlreadyUpToDate(error) {
                     holdAfterFailedUpdate(repo, &rt, pr: pr, why: "gh pr update-branch: \(error.message)", now: now)
                     continue
                 }
@@ -639,6 +646,13 @@ public final class CIQueueController {
         saveHolder(repo, pr.number)
         let updated = pr.head != adv.startSHA ? " (updated from \(pr.base) first)" : ""
         note(&rt, now, "now running #\(pr.number) \(pr.title)\(updated)")
+    }
+
+    /// `gh pr update-branch` on a branch that is already current exits non-zero
+    /// with "already up to date"; that isn't a failure.
+    static func isAlreadyUpToDate(_ error: CIQueueIOError) -> Bool {
+        error.message.localizedCaseInsensitiveContains("up to date")
+            || error.message.localizedCaseInsensitiveContains("up-to-date")
     }
 
     /// An update that failed would fire again at once on the next tick, so

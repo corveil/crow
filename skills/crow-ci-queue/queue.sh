@@ -911,11 +911,23 @@ nap() { # nap <seconds>
   NAP_PID=''
 }
 
+# A watcher armed before the controller was turned on hands the repo over on
+# its next poll. It never writes, but each event it exits with leads to writes
+# (advance, update-branch, a fix prompt), and two queues on one repo must not
+# both act (crow#1787).
+exit_if_controller() {
+  if controller_enabled; then
+    log "EVENT=CONTROLLER_ON repo=$REPO crowd's CI queue controller is on now and runs this queue; this watcher stops"
+    exit 0
+  fi
+}
+
 watch_holder() {
   local started now facts queued labeled decision event line prev_line='' foreign prev_foreign=''
   started=$(now_epoch)
   log "watching #$PR in $REPO every ${INTERVAL}s (heartbeat after ${TIMEOUT}s)${ACK:+; the failure on ${ACK:0:9} is already reported}"
   while :; do
+    exit_if_controller
     now=$(now_epoch)
     if facts=$(fetch_pr "$REPO" "$PR"); then
       queued=$(queued_prs "$REPO" 2>/dev/null) || queued=null
@@ -957,6 +969,7 @@ watch_idle() {
   started=$(now_epoch)
   log "watching the $REPO queue (no holder) every ${INTERVAL}s (heartbeat after ${TIMEOUT}s)"
   while :; do
+    exit_if_controller
     now=$(now_epoch)
     event=''
     if collect "$REPO" && rs=$(jq -c --arg r "$REPO" '[.repos[] | select(.repo == $r)] | .[0]' <<< "$STATUS") \

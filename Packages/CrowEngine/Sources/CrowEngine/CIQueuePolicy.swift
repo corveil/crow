@@ -402,13 +402,18 @@ public struct CIQueueTracked: Sendable, Equatable {
     }
 
     /// `https://github.com/{owner}/{name}/pull/{n}` → (lowercased repo, n).
+    /// Nil unless the repo is a plain `owner/name` slug: a session's PR link
+    /// is the operator's text, and the repo goes to `gh` (`-F owner=@…` would
+    /// read a file).
     public static func parse(url: String) -> (repo: String, number: Int)? {
         let prefix = "https://github.com/"
         guard url.lowercased().hasPrefix(prefix) else { return nil }
         let parts = url.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count >= 4, parts[2] == "pull", !parts[0].isEmpty, !parts[1].isEmpty,
               let number = Int(parts[3].prefix { $0.isNumber }), number > 0 else { return nil }
-        return ("\(parts[0])/\(parts[1])".lowercased(), number)
+        let repo = "\(parts[0])/\(parts[1])".lowercased()
+        guard CIQueueControlsStore.isRepoSlug(repo) else { return nil }
+        return (repo, number)
     }
 }
 

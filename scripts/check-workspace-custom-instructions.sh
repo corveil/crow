@@ -438,6 +438,7 @@ for f in skills/crow-ci-queue/SKILL.md Resources/crow-ci-queue-SKILL.md.template
         'normalize --repo {repo} --keep {holder}' \
         'watch --repo {repo} --pr {holder} --ack-failure {sha}' \
         '**If `controller_enabled` is `true`, stop here.**' \
+        '| `CONTROLLER_ON` |' \
         '`run_in_background: true`'
 done
 require settings.json 'Bash(bash .claude/skills/crow-ci-queue/queue.sh *)'
@@ -451,9 +452,14 @@ ci_gate_swift="Packages/CrowCore/Sources/CrowCore/Models/CIGateConvention.swift"
 require "$ci_gate_swift" 'checkName = "CI Gate"' 'fullSuiteLabel = "ci:full"'
 require skills/crow-ci-queue/queue.sh '.name == "CI Gate"' '== "ci:full"'
 # crow#1787: one queue per repo — the skill's writes refuse while crowd's CI
-# queue controller runs it.
+# queue controller runs it, and a watcher already running hands over on its
+# next poll (both watch loops call exit_if_controller).
 require skills/crow-ci-queue/queue.sh 'refuse_if_controller "normalize"' 'refuse_if_controller "advance"' \
-    'refuse_if_controller "watch"'
+    'refuse_if_controller "watch"' 'EVENT=CONTROLLER_ON'
+if [ "$(grep -c '^    exit_if_controller$' skills/crow-ci-queue/queue.sh)" -ne 2 ]; then
+    echo "DRIFT: skills/crow-ci-queue/queue.sh: both watch loops must call exit_if_controller (crow#1787)" >&2
+    fail=1
+fi
 swift_bad=$(awk '/terminalNonSuccessConclusions: Set<String> = \[/,/^ *\]/' "$ci_gate_swift" \
     | grep -o '"[A-Z_]*"' | tr -d '"' | sort | paste -sd, - || true)
 queue_bad=$(grep -E '^def bad:' skills/crow-ci-queue/queue.sh | grep -o '"[A-Z_]*"' | tr -d '"' | sort | paste -sd, - || true)

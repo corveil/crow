@@ -289,6 +289,26 @@ struct CIQueueControllerTests {
         #expect(f.gh.writes == ["update 11"])
     }
 
+    @Test func aFailedGreenBehindUpdateHoldsAndAsks() async throws {
+        let done = P.date("2026-10-23T10:20:00Z")
+        var green = Self.holding(11, .success, completedAt: done)
+        green.mergeState = "BEHIND"
+        let f = fixture([11, 12], prs: [green])
+        try f.store.update(repo: "o/r") { $0.holder = 11 }
+        f.gh.failUpdate = [11]
+        f.gh.now = done.addingTimeInterval(900)
+        await f.controller.tick()
+        #expect(f.gh.writes == ["update 11"])
+        #expect(try f.store.load(repo: "o/r")?.hold == [11], "a failed update holds the holder")
+        let ask = try #require(f.notices.notices.last)
+        #expect(ask.pr == 11)
+        #expect(ask.actions.map(\.label) == ["Release", "Open PR"])
+        // The once-per-head key would block a retry and BEHIND never turns into
+        // stuck-after-green, so without the hold the queue would sit on it.
+        await f.controller.tick()
+        #expect(f.gh.writes == ["update 11", "remove 11", "add 12"], "the held holder is stripped and the next PR runs")
+    }
+
     @Test func greenNotMergingAsksWithOpenPR() async throws {
         let done = P.date("2026-10-23T10:20:00Z")
         var green = Self.holding(11, .success, completedAt: done)
@@ -439,6 +459,48 @@ struct CIQueueControllerTests {
         }
         let (byRepo, _) = f.controller.trackedPRs()
         #expect(byRepo["o/r"]?.map(\.number) == [12])
+    }
+
+    @Test func prLinksWhoseRepoIsNotASlugAreNotTracked() {
+        // The repo goes to `gh -F owner=…`, where a leading `@` reads a file.
+        let f = fixture([12])
+        for (i, url) in [
+            "https://github.com/@etc/passwd/pull/1",
+            "https://github.com/o/@r/pull/2",
+            "https://github.com/o/r%20x/pull/3",
+            "https://github.com/../r/pull/4",
+        ].enumerated() {
+            let s = Session(name: "bad-\(i)", status: .active, kind: .work)
+            f.appState.sessions.append(s)
+            f.appState.links[s.id] = [SessionLink(sessionID: s.id, label: "PR", url: url, linkType: .pr)]
+        }
+        let (byRepo, _) = f.controller.trackedPRs()
+        #expect(Array(byRepo.keys) == ["o/r"])
+        #expect(byRepo["o/r"]?.map(\.number) == [12])
+    }
+
+    final class RecordingShell: ShellRunner, @unchecked Sendable {
+        var calls: [[String]] = []
+        func run(args: [String], env: [String: String], cwd: String?) async throws -> String {
+            calls.append(args)
+            return "{}"
+        }
+    }
+
+    @Test func liveIONeverPassesANonSlugRepoToGh() async {
+        let shell = RecordingShell()
+        let io = CIQueueController.IO.live(shell: shell)
+        for repo in ["@etc/passwd", "o/@r", "o", "o/r/x", "-R/x y"] {
+            if case .success = await io.readPR(repo, 1) { Issue.record("read \(repo)") }
+            #expect(await io.labeledOpen(repo) == nil)
+            #expect(await io.behindBy(repo, "main", "abc") == nil)
+            #expect(await io.addLabel(repo, 1, "ci:full") != nil)
+            #expect(await io.removeLabel(repo, 1, "ci:full") != nil)
+            #expect(await io.updateBranch(repo, 1) != nil)
+        }
+        #expect(shell.calls.isEmpty)
+        _ = await io.updateBranch("o/r", 1)
+        #expect(shell.calls == [["gh", "pr", "update-branch", "1", "-R", "o/r"]])
     }
 
     // MARK: The queue file

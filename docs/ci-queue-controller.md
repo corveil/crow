@@ -15,7 +15,7 @@ It needs the auto-merge watcher (`crow automation set --auto-merge-watcher-enabl
 
 Turning it off (`crow ci-queue set --enabled false`) stops every queue write at once. Every PR is left as it is: at most one carries `ci:full` per repo, and it merges on its own. From then on approvals add `ci:full` in parallel again, as without the queue.
 
-While it is on, `/crow-ci-queue` refuses to run: `queue.sh normalize`, `advance` and `watch` exit `2`, and `status` reports `controller_enabled: true`. One queue per repo.
+While it is on, `/crow-ci-queue` refuses to run: `queue.sh normalize`, `advance` and `watch` exit `2`, and `status` reports `controller_enabled: true`. A skill watcher armed before you turned the controller on re-checks every poll and exits `EVENT=CONTROLLER_ON`, and the skill then stops for that repo instead of acting on its next event. One queue per repo.
 
 ## The policy
 
@@ -38,7 +38,7 @@ It is the skill's, unchanged:
 | Another queued PR got `ci:full` (usually an approval) | Strip it, keep the holder |
 | The holder's labeled suite failed | Keep the label, wait for a new head |
 | `ci:full` is on but the suite skipped (a push raced the label) | Remove and re-add `ci:full`, once per head |
-| Green for 15 minutes, not merged, and `BEHIND` | Update the branch, once per head |
+| Green for 15 minutes, not merged, and `BEHIND` | Update the branch, once per head. If the update fails, hold the PR and tell you (see below): the next poll strips it and runs the next PR |
 
 It polls every 60 seconds, and every 15 while a PR is being advanced.
 
@@ -57,7 +57,7 @@ While a "`ci:full` was removed" question is open, that repo's queue waits: nothi
 
 The session PRs without `crow:merge` that are there when the controller first reads a repo count as seen and are not asked about; they are listed in the queue view with the same two buttons.
 
-The controller also tells you, with a button, when it couldn't update a PR's branch (it holds that PR and moves on; **Release** puts it back), and when it stripped a PR whose suite had failed.
+The controller also tells you, with a button, when it couldn't update a PR's branch, whether it was next in line or a green holder that fell behind (it holds that PR and moves on; **Release** puts it back), and when it stripped a PR whose suite had failed.
 
 ### PRs you labeled by hand
 
@@ -90,6 +90,6 @@ They persist in the repo's queue file, `{devRoot}/.claude/ci-queues/{owner}-{nam
 ## Limitations
 
 - **In memory:** which notices were sent, "keep waiting" answers and which manual-merge PRs were asked about. A `crowd` restart can re-ask a question once.
-- **GitHub only**, `github.com` PR links through `gh`, like the skill.
+- **GitHub only**, `github.com` PR links through `gh`, like the skill. A PR link whose repo isn't a plain `owner/name` (letters, digits, `-`, `_`, `.`) is not tracked, and no `gh` call is made for such a repo.
 - **GitHub's native merge queue** would need a redesign of the ADR 0082 label gate (see the skill). Out of scope.
 - **Retiring the skill** waits until the controller has proven itself.
