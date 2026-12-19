@@ -139,6 +139,16 @@ final class AutoMergeController {
     /// `AutoMergeController+Label` owns it.
     var ensureMergeLabelTasks: [String: Task<Void, Error>] = [:]
 
+    /// PR URLs with an attempt `Task` running right now (CROW-1793).
+    ///
+    /// `autoMergeInFlight` can't answer "is Crow mid-attempt?" on its own: it
+    /// stays set after a permanent outcome on purpose, as the latch that keeps
+    /// the watcher off the PR. `retry-auto-merge` clears that latch, and must
+    /// not clear it while an attempt is still running, or the re-evaluation
+    /// could dispatch a second attempt beside the first. Set and cleared only
+    /// by ``runAttempt(prURL:_:)``. Internal so `@testable` tests can set it.
+    var attemptsRunning: Set<String> = []
+
     // MARK: - Poll & targeted evaluation
 
     /// Per-refresh entry point. Picks candidate (session, PR) pairs and
@@ -317,7 +327,7 @@ final class AutoMergeController {
                     + (selfReview ? " (crow/review passed on \(pr.headRefOid))" : ""))
             }
             autoMergeInFlight.insert(prLink.url)
-            Task { [weak self] in await self?.attemptDirectMerge(session: session, pr: pr) }
+            runAttempt(prURL: prLink.url) { await $0.attemptDirectMerge(session: session, pr: pr) }
             return AutoMergeOutcome(dispatch: .directMerge)
         }
         if Self.shouldUpdateBranchBeforeMerge(pr: pr, session: session) {
@@ -336,7 +346,7 @@ final class AutoMergeController {
             }
             autoUpdateBranchAttempted.insert(key)
             autoMergeInFlight.insert(prLink.url)
-            Task { [weak self] in await self?.attemptUpdateBranch(session: session, pr: pr, headKey: key) }
+            runAttempt(prURL: prLink.url) { await $0.attemptUpdateBranch(session: session, pr: pr, headKey: key) }
             return AutoMergeOutcome(dispatch: .updateBranch)
         }
         if pr.repoAutoMergeAllowed == false {
@@ -359,7 +369,7 @@ final class AutoMergeController {
                 skip: "#\(pr.number):\(AutoMergeSkipReason.repoDisallowsAutoMergePending.rawValue)")
         }
         autoMergeInFlight.insert(prLink.url)
-        Task { [weak self] in await self?.attemptEnableAutoMerge(session: session, pr: pr) }
+        runAttempt(prURL: prLink.url) { await $0.attemptEnableAutoMerge(session: session, pr: pr) }
         return AutoMergeOutcome(dispatch: .enable)
     }
 
@@ -391,6 +401,21 @@ final class AutoMergeController {
     /// it exists to survive an in-flight poll that started *before* the add
     /// (#838), and clearing it here would hand that clobber back its opening.
     func reevaluateAutoMergeAfterLabel(session: Session, prURL: String) async {
+        await reevaluateAutoMergeTargeted(
+            session: session, prURL: prURL, assumeLabel: true, trigger: "add-merge-label")
+    }
+
+    /// The targeted fetch-and-evaluate both ``reevaluateAutoMergeAfterLabel``
+    /// and ``retryAutoMerge(session:prURL:)`` run (CROW-1793).
+    ///
+    /// `assumeLabel` is the read-your-write union: true only right after
+    /// `add-merge-label` proved the label landed. A retry has no such proof,
+    /// so it reads the label as the fetch reports it. If someone removed
+    /// `crow:merge`, the retry must not put it back.
+    @discardableResult
+    func reevaluateAutoMergeTargeted(
+        session: Session, prURL: String, assumeLabel: Bool, trigger: String
+    ) async -> AutoMergeOutcome {
         // Empty `viewerLogin` (i.e. "don't select it") — this re-reads the
         // viewer's *own* PR to decide auto-merge, and nobody reviews their own
         // PR, so asking for `viewerLastReviewedAt` here would spend query
@@ -417,7 +442,7 @@ final class AutoMergeController {
         // at until the next poll: #888's exact shape. This is the watcher-side
         // analogue of the `pendingMergeLabelSessions` marker on the icon side
         // (#838).
-        if let fetched = byURL[prURL], !Self.hasAutoMergeLabel(pr: fetched) {
+        if assumeLabel, let fetched = byURL[prURL], !Self.hasAutoMergeLabel(pr: fetched) {
             byURL[prURL] = IssueTracker.withLabels(
                 fetched, labels: fetched.labels + [LabelInfo(name: Self.autoMergeLabel)])
         }
@@ -425,15 +450,16 @@ final class AutoMergeController {
         guard owner.autoMergeWatcherEnabledProvider() else {
             logAutoMergeDisabledIfDue()
             publishWatcherOffVerdict(session: session, byURL: byURL)
-            return
+            return AutoMergeOutcome()
         }
         let outcome = evaluateAutoMerge(session: session, byURL: byURL)
         // Same grep-stable vocabulary as the per-poll summary, tagged so the
         // automation log distinguishes a click-driven pass from a timed one.
         CrowLog.automation(
-            "auto-merge: targeted re-evaluation after add-merge-label — "
+            "auto-merge: targeted re-evaluation after \(trigger) — "
             + "pr=\(prURL) fetched=\(result.prs.count) complete=\(result.complete) "
             + "dispatch=\(outcome.dispatch.rawValue) skip=\(outcome.skip ?? "-")")
+        return outcome
     }
 
     /// Record a verdict for the session's PR pill, and push a notification the

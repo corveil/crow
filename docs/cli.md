@@ -159,6 +159,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow restart-manager`](#crow-restart-manager) | Relaunch the Manager's agent process in place |
 | [`crow restart-tmux-server`](#crow-restart-tmux-server) | Restart the tmux server, rebuilding every terminal (destructive) |
 | [`crow resync-jira`](#crow-resync-jira) | Re-sync Jira ticket statuses from Crow session state |
+| [`crow retry-auto-merge`](#crow-retry-auto-merge) | Retry auto-merge on the session's PR after its blocker is fixed |
 | [`crow retry-readiness`](#crow-retry-readiness) | Re-arm the readiness watch for a stuck terminal |
 | [`crow review`](#crow-review) | Act on a PR review session's clone |
 | [`crow review body-dir`](#crow-review-body-dir) | Make a private directory for one PR review's body |
@@ -170,7 +171,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow set-agent-options`](#crow-set-agent-options) | Change an SDK session's model, effort or permission mode |
 | [`crow set-goal`](#crow-set-goal) | Set or clear the org-goal tag on a session |
 | [`crow set-locked`](#crow-set-locked) | Lock/unlock a session to protect it from auto-cleanup |
-| [`crow set-mcp-writes-blocked`](#crow-set-mcp-writes-blocked) | Block/allow MCP writes (send_prompt, answer_question, set_session_status, start_work, explore_todo, ticket_todo) for a session |
+| [`crow set-mcp-writes-blocked`](#crow-set-mcp-writes-blocked) | Block/allow MCP writes (send_prompt, answer_question, set_session_status, retry_auto_merge, start_work, explore_todo, ticket_todo) for a session |
 | [`crow set-pinned`](#crow-set-pinned) | Deprecated alias for set-locked |
 | [`crow set-runtime`](#crow-set-runtime) | Switch a work session between the terminal and the SDK runtime, keeping its conversation |
 | [`crow set-session-active`](#crow-set-session-active) | Return a session to active |
@@ -2127,7 +2128,7 @@ Speaks MCP on stdin/stdout and forwards each tool call to the running `crowd` ov
 
 No token is needed. The socket is 0600 and reachable only from this machine, so a caller that can run this command could already run every other `crow` verb — a token would gate nothing. Remote clients use `POST /mcp` with a token from `crow mcp token mint` instead.
 
-The surface is identical either way: eleven read tools over twelve read RPCs, plus eleven writes. list_pages and get_page (sessions:read) list the decision pages and what waits on each. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. send_prompt, answer_question, approve_request and interrupt_session (sessions:prompt) reach a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check (an attached runner for an SDK session). create_manager, start_work, start_review, explore_todo and ticket_todo (sessions:spawn) start a new agent, behind the same guards. start_work and start_review also have a URL rule: only issues and pull requests in repositories a workspace tracks. explore_todo and ticket_todo take a Scratch item's id and open a Manager on it. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
+The surface is identical either way: eleven read tools over twelve read RPCs, plus twelve writes. list_pages and get_page (sessions:read) list the decision pages and what waits on each. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. retry_auto_merge (sessions:status) has the auto-merge watcher look again at a stuck PR. send_prompt, answer_question, approve_request and interrupt_session (sessions:prompt) reach a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check (an attached runner for an SDK session). create_manager, start_work, start_review, explore_todo and ticket_todo (sessions:spawn) start a new agent, behind the same guards. start_work and start_review also have a URL rule: only issues and pull requests in repositories a workspace tracks. explore_todo and ticket_todo take a Scratch item's id and open a Manager on it. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
 
 sessions:prompt and sessions:spawn are not served by default: a stdio client is an LLM application that may be reading untrusted mail or web pages when it decides to call a tool. Name them with --scope to serve them.
 
@@ -2178,7 +2179,7 @@ crow mcp token mint --name grok-bot --scope board:read
 crow mcp token mint --name capture-bot --scope todos:read --scope todos:write
 ```
 
-todos:write lets the holder add Scratch items, and nothing else. sessions:prompt lets the holder type prompts into running sessions' agents, and sessions:spawn lets it start new ones; either way the agent runs with your permissions, so a token carrying either must expire, and --no-expiry refuses it. sessions:status lets the holder move work sessions between active, paused and inReview, and move a ticket to In Review on its board. transcripts:read lets the holder read what session agents said and did, which can include file contents and pasted text; name it only for a client that needs it.
+todos:write lets the holder add Scratch items, and nothing else. sessions:prompt lets the holder type prompts into running sessions' agents, and sessions:spawn lets it start new ones; either way the agent runs with your permissions, so a token carrying either must expire, and --no-expiry refuses it. sessions:status lets the holder move work sessions between active, paused and inReview, move a ticket to In Review on its board, and retry a stuck auto-merge. transcripts:read lets the holder read what session agents said and did, which can include file contents and pasted text; name it only for a client that needs it.
 
 Expiry defaults to 90 days. Pass --expires-in to choose another, or --no-expiry for a token that never expires — which has to be typed, because an off-box credential that never lapses is a decision, not a default.
 
@@ -2704,6 +2705,24 @@ crow resync-jira
 
 ---
 
+## `crow retry-auto-merge`
+
+Retry auto-merge on the session's PR after its blocker is fixed.
+
+```
+crow retry-auto-merge --session <session>
+```
+
+Crow's auto-merge watcher stops trying a PR it can't merge (a failed direct merge, a repo that forbids auto-merge, no Crow-Session trailer, an update-branch that already ran at this commit) and remembers that until crowd restarts. Once the blocker is fixed, this clears what the watcher remembers about the PR and re-evaluates it now, on a fresh fetch, with every merge gate applied again.
+
+The response lists what was cleared (`cleared`), the attempt the re-evaluation started (`dispatch`: none, enable, updateBranch or directMerge), and the verdict before and after (`previous_state`, `auto_merge_state`). A `warning` means nothing will merge the PR: the watcher is off, or the same block came back. Refused for Manager and review sessions, sessions without a linked PR, and while an attempt is running on the PR.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+
+---
+
 ## `crow retry-readiness`
 
 Re-arm the readiness watch for a stuck terminal.
@@ -2903,13 +2922,13 @@ crow set-locked --session <session> <locked>
 
 ## `crow set-mcp-writes-blocked`
 
-Block/allow MCP writes (send_prompt, answer_question, set_session_status, start_work, explore_todo, ticket_todo) for a session.
+Block/allow MCP writes (send_prompt, answer_question, set_session_status, retry_auto_merge, start_work, explore_todo, ticket_todo) for a session.
 
 ```
 crow set-mcp-writes-blocked --session <session> <blocked>
 ```
 
-With true, no MCP client can type into the session or change its status: send_prompt and answer_question (sessions:prompt) and set_session_status (sessions:status) refuse it. On the primary Manager, start_work (sessions:spawn) refuses too, since it types its /crow-workspace line there. On a Manager a Scratch item is linked to, explore_todo and ticket_todo (sessions:spawn) refuse to point it at a new brief. It doesn't touch `set-locked`, which only exempts a session from auto-cleanup.
+With true, no MCP client can type into the session or change its status: send_prompt and answer_question (sessions:prompt) and set_session_status and retry_auto_merge (sessions:status) refuse it. On the primary Manager, start_work (sessions:spawn) refuses too, since it types its /crow-workspace line there. On a Manager a Scratch item is linked to, explore_todo and ticket_todo (sessions:spawn) refuse to point it at a new brief. It doesn't touch `set-locked`, which only exempts a session from auto-cleanup.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

@@ -52,7 +52,7 @@ import CrowPersistence
         let actions = [
             "work-on-issue", "batch-work-on-issues", "start-review", "batch-start-review",
             "refresh-tickets",
-            "create-manager", "mark-issue-done", "add-merge-label",
+            "create-manager", "mark-issue-done", "add-merge-label", "retry-auto-merge",
         ]
         for method in actions {
             let resp = await router.handle(request: JSONRPCRequest(id: 1, method: method))

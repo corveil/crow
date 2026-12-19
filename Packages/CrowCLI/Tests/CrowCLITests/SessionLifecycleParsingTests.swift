@@ -16,6 +16,7 @@ private let validUUID = "b7c1e2d3-4f5a-6789-abcd-0123456789ab"
     #expect(try SetSessionActive.parse(["--session", validUUID]).session == validUUID)
     #expect(try MarkIssueDone.parse(["--session", validUUID]).session == validUUID)
     #expect(try AddMergeLabel.parse(["--session", validUUID]).session == validUUID)
+    #expect(try RetryAutoMerge.parse(["--session", validUUID]).session == validUUID)
 }
 
 /// validate() runs during parse, so a malformed UUID throws here.
@@ -25,6 +26,7 @@ private let validUUID = "b7c1e2d3-4f5a-6789-abcd-0123456789ab"
     #expect(throws: (any Error).self) { _ = try SetSessionActive.parse(["--session", "not-a-uuid"]) }
     #expect(throws: (any Error).self) { _ = try MarkIssueDone.parse(["--session", "not-a-uuid"]) }
     #expect(throws: (any Error).self) { _ = try AddMergeLabel.parse(["--session", "not-a-uuid"]) }
+    #expect(throws: (any Error).self) { _ = try RetryAutoMerge.parse(["--session", "not-a-uuid"]) }
 }
 
 @Test func lifecycleVerbsRequireSessionFlag() {
@@ -33,6 +35,7 @@ private let validUUID = "b7c1e2d3-4f5a-6789-abcd-0123456789ab"
     #expect(throws: (any Error).self) { _ = try SetSessionActive.parse([]) }
     #expect(throws: (any Error).self) { _ = try MarkIssueDone.parse([]) }
     #expect(throws: (any Error).self) { _ = try AddMergeLabel.parse([]) }
+    #expect(throws: (any Error).self) { _ = try RetryAutoMerge.parse([]) }
 }
 
 /// The verbs are flat top-level subcommands (like `set-status`), not a nested
@@ -44,6 +47,7 @@ private let validUUID = "b7c1e2d3-4f5a-6789-abcd-0123456789ab"
         ("set-session-active", SetSessionActive.self),
         ("mark-issue-done", MarkIssueDone.self),
         ("add-merge-label", AddMergeLabel.self),
+        ("retry-auto-merge", RetryAutoMerge.self),
     ]
     for (name, type) in expected {
         let parsed = try CrowCommand.parseAsRoot([name, "--session", validUUID])

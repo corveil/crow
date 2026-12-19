@@ -15,12 +15,15 @@ import Foundation
 public enum SessionActionError: Error, LocalizedError, Equatable {
     case sessionNotFound
     case managerSession(String)
+    case reviewSession(String)
     case noTicketURL(String)
     case noPRLink(String)
     case noProvider(String)
     case unsupportedByProvider(String)
     case unparseableRepo(String)
     case providerFailed(String)
+    /// The action can't run right now; the message says why and when to retry.
+    case busy(String)
 
     public var errorDescription: String? {
         switch self {
@@ -28,6 +31,8 @@ public enum SessionActionError: Error, LocalizedError, Equatable {
             "Session not found"
         case .managerSession(let verb):
             "\(verb) does not apply to Manager sessions"
+        case .reviewSession(let verb):
+            "\(verb) does not apply to review sessions: Crow's auto-merge watcher never merges for them"
         case .noTicketURL(let verb):
             "\(verb) needs a linked ticket — attach one with `crow set-ticket --url …` or `crow add-link --type ticket`"
         case .noPRLink(let verb):
@@ -40,6 +45,8 @@ public enum SessionActionError: Error, LocalizedError, Equatable {
             "Could not parse an owner/repo slug from \(url)"
         case .providerFailed(let detail):
             "Provider call failed: \(detail)"
+        case .busy(let message):
+            message
         }
     }
 }

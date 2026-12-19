@@ -235,7 +235,7 @@ Returns `{"session_id": "…", "mcp_writes_blocked": true}`. `get-session` repor
 
 ### Session lifecycle verbs
 
-The session row/menu actions from the web UI, as CLI verbs. Each maps 1:1 onto the RPC method of the same name, so the CLI and the browser drive a session through its lifecycle by exactly the same path. All five take only `--session`.
+The session row/menu actions from the web UI, as CLI verbs. Each maps 1:1 onto the RPC method of the same name, so the CLI and the browser drive a session through its lifecycle by exactly the same path. All six take only `--session`.
 
 Preconditions are enforced server-side, because the browser enforces them by hiding menu items and a CLI has no equivalent affordance. They are **not** gated on the session's current status, though — the UI's active/inReview/completed conditions decide which menu items to draw, not what's legal, so `crow complete-session` is safe to run twice.
 
@@ -246,6 +246,7 @@ Preconditions are enforced server-side, because the browser enforces them by hid
 | `crow set-session-active` | Session status → `active`    | — |
 | `crow mark-issue-done`    | Closes the linked issue on the provider, then completes the session | A linked ticket + a resolvable provider |
 | `crow add-merge-label`    | Adds the `crow:merge` label to the session's PR (warns when the watcher can't act on it) | A linked PR + a backend supporting auto-merge labels |
+| `crow retry-auto-merge`   | Clears what the auto-merge watcher remembers about the session's PR and re-evaluates it now | A linked PR; not a Manager or review session |
 
 The three provider-side verbs report real outcomes: an unmet precondition (no ticket, no PR, no provider, provider lacks the capability, unparseable repo slug) **and** a failed provider call both exit non-zero with the reason. They never print a success receipt for an action that didn't happen — and when an action *did* happen but can't have its intended effect, the receipt carries a `warning` rather than a bare all-clear.
 
@@ -255,6 +256,7 @@ crow complete-session --session <uuid>
 crow set-session-active --session <uuid>
 crow mark-issue-done --session <uuid>
 crow add-merge-label --session <uuid>
+crow retry-auto-merge --session <uuid>
 ```
 
 | Flag        | Required | Description  |
@@ -282,6 +284,25 @@ The three status verbs return `{"session_id": "…", "status": "…"}`; `mark-is
   "warning": "The label was added, but Crow's auto-merge watcher is off, so nothing will merge this PR. Turn it on in Settings → Automation, or run `crow automation set --auto-merge-watcher-enabled true`."
 }
 ```
+
+`retry-auto-merge` is for a PR the watcher gave up on (CROW-1793). The watcher remembers, in memory until `crowd` restarts, that it can't merge a PR: a failed direct merge, a repo with **Allow auto-merge** off, no `Crow-Session` trailer, an `update-branch` it already ran at this commit. `list_stuck_sessions` over MCP reports those as `auto_merge_stuck`. Once you've fixed the blocker, `retry-auto-merge` clears those latches for the session's PR and re-evaluates it at once, on a fresh fetch, with every gate applied again. It never adds the `crow:merge` label and never merges something the watcher wouldn't. It exits non-zero for a Manager or review session, a session without a linked PR, and while Crow is mid-attempt on the PR (try again in a few seconds).
+
+```bash
+crow retry-auto-merge --session <uuid>
+```
+
+```json
+{
+  "ok": true,
+  "session_id": "3f2a…",
+  "pr_url": "https://github.com/acme/api/pull/42",
+  "cleared": ["permanent-skip:direct-merge-failed", "in-flight"],
+  "dispatch": "directMerge",
+  "previous_state": {"phase": "blocked", "reason": "direct-merge-failed", "message": "…", "permanent": true}
+}
+```
+
+`cleared` lists what was reset (`permanent-skip:<reason>`, `in-flight`, `update-branch-attempted`, `update-branch-failures`; empty when nothing was latched). `dispatch` is the attempt the re-evaluation started: `none`, `enable`, `updateBranch` or `directMerge`. `previous_state` and `auto_merge_state` are the watcher's verdict before and after, each omitted when there is none. A `warning` means nothing will merge the PR: the watcher is off, or the same block came back.
 
 Manager sessions are rejected by all five — they stay always-active and never move through the review/complete lifecycle, matching the web UI, which never offers these actions for a Manager.
 
@@ -3335,7 +3356,7 @@ Returns a per-session `results` list (each `uploaded` / `already` / `skipped` / 
 
 ## MCP Commands
 
-Crow serves an MCP surface so agent clients that speak MCP — Cowork, a Grok bot, Claude's connectors — can read the board without a Crow-launched session. Eleven read tools over twelve read RPCs, plus eleven writes. `list_pages` and `get_page` (scope `sessions:read`) list the decision pages and what waits on each. The writes: `add_todo` (scope `todos:write`) adds a Scratch item and nothing else; `set_session_status` (scope `sessions:status`) sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket to In Review, and refuses `completed`, `archived` and Manager sessions; `send_prompt`, `answer_question`, `approve_request` and `interrupt_session` (scope `sessions:prompt`) reach a running session's agent, behind crowd's MCP write guards (a remote marker, an audit line, rate limits, the session's opt-out and an agent-in-pane check, or an attached runner for an SDK session); and `create_manager`, `start_work`, `start_review`, `explore_todo` and `ticket_todo` (scope `sessions:spawn`) start a new agent, behind the same guards. `start_work` and `start_review` also have a URL rule (only issues and pull requests in repositories a workspace tracks, rebuilt from their parts); `explore_todo` and `ticket_todo` take a Scratch item's id and are Explore and Ticket on it. `get_session_activity` reads agent transcripts and needs `transcripts:read`, which no other scope implies. There is no session deletion, no completing or archiving, and no config access. See [MCP](mcp.md) for client setup and the full tool list.
+Crow serves an MCP surface so agent clients that speak MCP — Cowork, a Grok bot, Claude's connectors — can read the board without a Crow-launched session. Eleven read tools over twelve read RPCs, plus twelve writes. `list_pages` and `get_page` (scope `sessions:read`) list the decision pages and what waits on each. The writes: `add_todo` (scope `todos:write`) adds a Scratch item and nothing else; `set_session_status` (scope `sessions:status`) sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket to In Review, and refuses `completed`, `archived` and Manager sessions; `retry_auto_merge` (same scope) does what `crow retry-auto-merge` does for a session `list_stuck_sessions` reports as `auto_merge_stuck`; `send_prompt`, `answer_question`, `approve_request` and `interrupt_session` (scope `sessions:prompt`) reach a running session's agent, behind crowd's MCP write guards (a remote marker, an audit line, rate limits, the session's opt-out and an agent-in-pane check, or an attached runner for an SDK session); and `create_manager`, `start_work`, `start_review`, `explore_todo` and `ticket_todo` (scope `sessions:spawn`) start a new agent, behind the same guards. `start_work` and `start_review` also have a URL rule (only issues and pull requests in repositories a workspace tracks, rebuilt from their parts); `explore_todo` and `ticket_todo` take a Scratch item's id and are Explore and Ticket on it. `get_session_activity` reads agent transcripts and needs `transcripts:read`, which no other scope implies. There is no session deletion, no completing or archiving, and no config access. See [MCP](mcp.md) for client setup and the full tool list.
 
 Not sure which to use? `crow mcp connect` lists every case with its URL, config snippet and setup prompt.
 

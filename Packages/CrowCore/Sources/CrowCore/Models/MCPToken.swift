@@ -76,6 +76,9 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
     /// tool refuses `completed` and `archived`, which schedule a deletion the
     /// retention reaper can't undo. Served by `crow mcp serve` by default and
     /// mintable without expiry; not rate limited, but every call is audited.
+    /// `retry_auto_merge` (CROW-1793) shares it: it clears the auto-merge
+    /// watcher's latches on a PR already labeled `crow:merge` and re-runs the
+    /// watcher's own gates, so it can lead to a merge the label already asked for.
     case sessionsStatus = "sessions:status"
     /// Start new agents: `create_manager`, `start_work` and `start_review`
     /// (CROW-1563, ADR 0019 "session writes over MCP"), and `explore_todo` and

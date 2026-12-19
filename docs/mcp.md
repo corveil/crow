@@ -6,7 +6,7 @@ the decision pages waiting on you, and capture Scratch items, without a Crow-lau
 agent session. It reads by default,
 and writes only behind named write scopes: `add_todo` behind `todos:write`,
 `send_prompt`, `answer_question`, `approve_request` and `interrupt_session` behind
-`sessions:prompt`, `set_session_status`
+`sessions:prompt`, `set_session_status` and `retry_auto_merge`
 behind `sessions:status`, and `create_manager`, `start_work`, `start_review`,
 `explore_todo` and `ticket_todo` behind `sessions:spawn`.
 
@@ -75,10 +75,11 @@ the Funnel URL for the connector.
 ## What it can and cannot do
 
 **Read-only by default, and structurally so.** The tool catalog is a closed allowlist
-of twenty-two tools: eleven read tools over twelve read RPC methods, plus eleven writes:
+of twenty-three tools: eleven read tools over twelve read RPC methods, plus twelve writes:
 `add_todo` over `todo-add`, `send_prompt` over `send`, `answer_question` over
 `answer-question`, `approve_request` over `approve`, `interrupt_session` over
 `interrupt`, `set_session_status` over `set-status` and `mark-in-review`,
+`retry_auto_merge` over `retry-auto-merge`,
 `create_manager` over `create-manager`, `start_work` over `work-on-issue`,
 `start_review` over `start-review`, `explore_todo` over `todo-explore`, and
 `ticket_todo` over `todo-ticket`. There is no passthrough tool and no way to name an RPC method from the
@@ -115,7 +116,9 @@ its own: see [`sessions:spawn`](#sessionsspawn-create_manager-start_work-start_r
 session to `active`, `paused` or `inReview`, and with `move_ticket` also moves its
 ticket to In Review on GitHub, GitLab or Jira. It needs `sessions:status`, which the
 consent page never ticks for you. It can't complete, archive or delete a session, or
-touch a Manager; see [`sessions:status`](#sessionsstatus-set_session_status) below.
+touch a Manager. Under the same scope, `retry_auto_merge` has Crow's auto-merge
+watcher look again at a PR `list_stuck_sessions` reports as `auto_merge_stuck`, once
+its blocker is fixed; see [`sessions:status`](#sessionsstatus-set_session_status-and-retry_auto_merge) below.
 
 Nothing here can delete a session, complete or archive one, or write config.
 That is deliberate and enforced by a build gate (`MCPLedgerExportTests`), not by
@@ -149,7 +152,7 @@ an app you approved with the web password.
 | `todos:write` | `add_todo` — capture only |
 | `transcripts:read` | `get_session_activity` — what a session's agent said and did |
 | `sessions:prompt` | `send_prompt`, `answer_question`, `approve_request`, `interrupt_session` — prompt, answer or stop a running agent |
-| `sessions:status` | `set_session_status` — move a work session between active, paused and in review |
+| `sessions:status` | `set_session_status` — move a work session between active, paused and in review; `retry_auto_merge` — retry a stuck auto-merge |
 | `sessions:spawn` | `create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo` — start a new agent |
 
 There is no `sessions:write`, no `todos:dispatch`, and no `admin` —
@@ -208,6 +211,7 @@ deny-after-call would still teach the model that they do.
 | `approve_request` | `sessions:prompt` | Accepts, declines or cancels an approval an SDK session's agent is waiting on |
 | `interrupt_session` | `sessions:prompt` | Stops an SDK session's running turn |
 | `set_session_status` | `sessions:status` | Sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket |
+| `retry_auto_merge` | `sessions:status` | Clears the auto-merge watcher's latches on a session's PR and re-evaluates it |
 | `create_manager` | `sessions:spawn` | Starts a new Manager with the caller's prompt and returns its id |
 | `start_work` | `sessions:spawn` | Has the primary Manager start a work (or explore) session on an issue |
 | `start_review` | `sessions:spawn` | Starts a review session on a GitHub pull request and returns its id |
@@ -221,6 +225,9 @@ watcher verdicts — and reports each reason with its underlying message:
 
 `waiting_on_input` · `idle_too_long` · `checks_failing` · `auto_merge_stuck` ·
 `auto_rebase_stuck`
+
+Once an `auto_merge_stuck` session's blocker is fixed, [`retry_auto_merge`](#retry_auto_merge)
+(`sessions:status`) has Crow try the merge again without waiting for a `crowd` restart.
 
 `list_sessions` keeps each row's activity and readiness fields. An SDK-runtime
 session's row also has `pending_request`, `doing_now`, `running_subagents`,
@@ -543,13 +550,13 @@ a blocked one.
 | Marker | Caller text reaches the agent behind `[via MCP: <label> <id>] `. The label is the token's name or the OAuth client's name with control characters and brackets removed, capped at 32 characters. The id is the first 8 characters of the grant's (or minted token's) id. `crow mcp serve` marks `[via MCP: stdio] `. For `send_prompt` it starts the pasted text, so a prompt never starts with `!` (bash mode) or `/` (a slash command). For `answer_question` it starts each free-text `other`, and, if the picker can't be driven, the whole fallback message. For `approve_request` it starts the decline `message`. Option indices carry no text. The marker is a label, not authentication: anyone typing locally can forge it. |
 | Audit | One `crowd.log` line per call that reaches crowd, tagged `[MCP write]`: tool, outcome (`delivered` or `refused: <why>`), session, transport, the grant or token id, the access token's id, the label, the token prefix, and the text's length and SHA-256. Never the text itself, which is in the agent's transcript. |
 | Rate limit | 30 calls an hour per grant, and 6 a minute per grant into one session, counted in memory and reset when `crowd` restarts. The bucket is the credential you approved (the OAuth grant, or the minted token), not the access token, which an OAuth refresh replaces hourly. Every call that reaches crowd counts, refused or not, including one that names a session that doesn't exist. Over the limit the tool error names it: `Rate limit reached for sessions:prompt: 6 per minute per session. Try again in 42s.` stdio is not limited. |
-| Opt-out | `crow set-mcp-writes-blocked --session <uuid> true`, or **Block MCP writes** in the web UI's session menu, makes all four tools refuse that session (and `set_session_status` too). Only those two can change it; no MCP scope can. It is separate from `set-locked`. |
+| Opt-out | `crow set-mcp-writes-blocked --session <uuid> true`, or **Block MCP writes** in the web UI's session menu, makes all four tools refuse that session (and `set_session_status` and `retry_auto_merge` too). Only those two can change it; no MCP scope can. It is separate from `set-locked`. |
 | Agent in pane | As above. |
 
 A minted token carrying `sessions:prompt` must expire: `crow mcp token mint
 --no-expiry` refuses it, and so does Settings' **Never expires**.
 
-## `sessions:status`: `set_session_status`
+## `sessions:status`: `set_session_status` and `retry_auto_merge`
 
 The same amendment (decision 2) is the spec. No agent runs and no text reaches one,
 so this scope is closer to capture than to prompting. It is still its own write scope,
@@ -585,6 +592,39 @@ Every call that reaches crowd writes the same `[MCP write]` audit line as
 <why>`. There is no rate limit and no marker, since no text reaches an agent. A token
 carrying only `sessions:status` may be minted without an expiry, and `crow mcp serve`
 serves the scope by default.
+
+### `retry_auto_merge`
+
+Crow's auto-merge watcher stops trying a PR it can't merge and remembers that, in
+memory, until `crowd` restarts: a failed direct merge, a repo with GitHub's "Allow
+auto-merge" off, no `Crow-Session` trailer, an `update-branch` it already ran at this
+commit. `list_stuck_sessions` reports those as `auto_merge_stuck`. Once you've fixed
+the blocker, `retry_auto_merge` clears what the watcher remembers about the session's
+PR and re-evaluates it at once, the same way `crow retry-auto-merge` does
+(CROW-1793).
+
+| Argument | |
+| --- | --- |
+| `session_id` | Required. The session's UUID. |
+
+It returns `{session_id, pr_url, cleared, dispatch, previous_state?,
+auto_merge_state?, warning?}`. `cleared` lists what was cleared
+(`permanent-skip:<reason>`, `in-flight`, `update-branch-attempted`,
+`update-branch-failures`); `dispatch` is the attempt the re-evaluation started
+(`none`, `enable`, `updateBranch` or `directMerge`); the two states are the watcher's
+verdict before and after, in `list-sessions-live`'s `auto_merge_state` shape. A
+`warning` means nothing will merge the PR: the watcher is off, or the same block came
+back.
+
+It merges nothing the watcher wouldn't. The PR must still carry `crow:merge` (the
+retry reads the label as GitHub reports it, and never adds it), and every gate runs
+again on fresh PR data. It doesn't touch a PR whose auto-merge GitHub already
+accepted.
+
+It refuses every Manager session, review sessions (the watcher never merges for
+them), a session with no linked PR, a session you blocked from MCP writes, and a PR
+Crow is mid-attempt on. The audit line is `set_session_status`'s, with `rpc` and
+`dispatch` fields.
 
 ## `sessions:spawn`: `create_manager`, `start_work`, `start_review`, `explore_todo` and `ticket_todo`
 
@@ -903,7 +943,8 @@ If you ticked `todos:write`, "add 'retry flaky upload' to Crow Scratch" calls
 `get_session_activity`. With `sessions:prompt` as well, "answer crow-1559's question
 with option 1" calls `get_session_activity` and then `answer_question`, and "tell
 crow-1559 to run the tests and report" calls `send_prompt`. With `sessions:status`,
-"pause crow-1559" calls `set_session_status`. With `sessions:spawn`, "start a Crow Manager to look into the flaky upload test" calls `create_manager`,
+"pause crow-1559" calls `set_session_status`, and "I fixed the conflicts on
+crow-1559, try the merge again" calls `retry_auto_merge`. With `sessions:spawn`, "start a Crow Manager to look into the flaky upload test" calls `create_manager`,
 "start work on corveil/crow#1600" calls `start_work`, and "review corveil/crow#1601"
 calls `start_review`.
 

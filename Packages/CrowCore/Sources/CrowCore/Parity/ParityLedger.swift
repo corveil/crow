@@ -253,6 +253,10 @@ public enum ParityLedger {
         .write("set-session-active", cli: "set-session-active"),
         .write("mark-issue-done", cli: "mark-issue-done"),
         .write("add-merge-label", cli: "add-merge-label"),
+        // MCP `retry_auto_merge` (CROW-1793): clears the auto-merge watcher's
+        // latches on a stuck PR and re-evaluates it, under the same guards as
+        // `set_session_status`. No agent runs.
+        .write("retry-auto-merge", cli: "retry-auto-merge", mcp: .write(scope: .sessionsStatus)),
 
         // Metadata & links
         .write("set-ticket", cli: "set-ticket"),

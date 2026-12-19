@@ -694,6 +694,51 @@ paste on, so "until delivery can confirm a bracketed paste" can't be met literal
 Agent TUIs turn it on, and `crow send` has relied on that for multi-line pastes since
 #1437. An SDK session gets the text as one message.
 
+## Amendment: retrying a stuck auto-merge over MCP (CROW-1793)
+
+**Status of this amendment:** proposed, awaiting approval. CROW-1793 implements option
+(a) below; this records what that widens.
+
+**What it adds.** One tool under `sessions:status`:
+
+| Tool | Over | What a holder reaches |
+| --- | --- | --- |
+| `retry_auto_merge` | `retry-auto-merge` | The auto-merge watcher's latches on one session's PR, cleared, and an immediate re-evaluation of that PR |
+
+The watcher latches a PR it gave up on, in memory, until `crowd` restarts.
+`list_stuck_sessions` reports it as `auto_merge_stuck`, but once the blocker was
+fixed, nothing short of a restart or a hand merge moved it. `crow retry-auto-merge` is
+the CLI path (ADR 0016) for the same RPC.
+
+**What widens.** Until now `sessions:status` changed only Crow's board and, with
+`move_ticket`, a ticket's column. `retry_auto_merge` can end in a merge, which can't
+be undone: the re-evaluation may enable GitHub auto-merge, update the branch from its
+base, or, for a repo that forbids auto-merge, have Crow merge the PR itself. Every
+existing `sessions:status` grant gets this when the release ships; nothing asks for
+consent again. The consent text now says so.
+
+**Bounds.** The call merges only what the watcher would have merged had it not
+latched. It takes a session id and nothing else, so no argument loosens a gate. The
+PR must still carry `crow:merge`, which a person put there, and the retry reads the
+label as the host reports it and never adds it. Every gate (authorship trailer, open,
+non-draft, not conflicting, no requested changes, and for a direct merge `CLEAN`,
+`MERGEABLE`, checks passing and the review gate) runs again on a fresh fetch. It
+refuses Managers, review sessions, sessions without a PR, sessions with the 3d
+opt-out, and a PR Crow is mid-attempt on, and writes a 3a audit line either way. Like
+the rest of `sessions:status`, it has no rate limit: each call costs one targeted PR
+fetch, and a repeated retry on a PR that hasn't changed lands on the same verdict.
+
+**Options.** (a) under `sessions:status`; (b) a new write scope for it (say
+`sessions:merge`); (c) not over MCP, CLI only.
+
+**As implemented: (a).** The risk the operator accepts is the label's, not the
+caller's: a retry carries out a merge request a person already made, under the same
+checks, so it sits with the board writes rather than with prompting or spawning. (b)
+would name the irreversible outcome on the consent page, and moving to it later
+touches only a new `MCPScope` case, `retry-auto-merge`'s ledger row, the consent page
+and `exportedWritesArePinned`. (c) leaves the ticket's case (an MCP client that found
+the stuck PR can't act on it) unsolved.
+
 ## Alternatives considered
 
 **One MCP tool per RPC method.** Mechanical, always current, no catalog to maintain.
@@ -732,7 +777,8 @@ could reach it.
   `sessions:prompt` implemented by [#1562](https://github.com/corveil/crow/issues/1562),
   `sessions:status` by [#1564](https://github.com/corveil/crow/issues/1564),
   `sessions:spawn` by [#1563](https://github.com/corveil/crow/issues/1563), decision 4(b)
-  by [#1496](https://github.com/corveil/crow/issues/1496))
+  by [#1496](https://github.com/corveil/crow/issues/1496)), and
+  [#1793](https://github.com/corveil/crow/issues/1793) (`retry_auto_merge`, proposed)
 - Related ADRs: [0002](./0002-unix-socket-cli-architecture.md) (the Unix socket and
   its trust model), [0007](./0007-linux-ci-swift.md) (why the export gate lives in
   `CrowIPC`), [0009](./0009-crowd-sole-authority-clients-only.md) (crowd is the sole

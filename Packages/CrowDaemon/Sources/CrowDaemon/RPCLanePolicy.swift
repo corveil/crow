@@ -67,6 +67,7 @@ enum RPCLanePolicy {
         "set-session-active": .on("session_id"),
         "mark-issue-done": .on("session_id"),
         "add-merge-label": .on("session_id"),
+        "retry-auto-merge": .on("session_id"),
 
         // MARK: Metadata & links
         "set-ticket": .on("session_id"),

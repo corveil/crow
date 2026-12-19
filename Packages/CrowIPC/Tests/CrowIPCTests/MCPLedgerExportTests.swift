@@ -174,6 +174,8 @@ struct MCPLedgerExportTests {
                 "todo-add",
                 "send", "answer-question", "approve", "interrupt",
                 "set-status", "mark-in-review",
+                // CROW-1793: retry_auto_merge, under sessions:status.
+                "retry-auto-merge",
                 "create-manager", "work-on-issue", "start-review",
                 "todo-explore", "todo-ticket",
             ])
@@ -199,10 +201,14 @@ struct MCPLedgerExportTests {
         // `start_work` and `send_prompt`. `approve` and `interrupt` are
         // `sessions:prompt` too (crow#1623): they answer an SDK session's
         // approval and stop its turn, under the same guards, and their MCP
-        // tools refuse accept-for-session and force stop.
+        // tools refuse accept-for-session and force stop. `retry-auto-merge`
+        // is `sessions:status` too (CROW-1793): no agent runs; it clears the
+        // auto-merge watcher's latches on a PR already labeled `crow:merge` and
+        // re-runs the watcher's own gates, with set_session_status's guards.
         let writes = Set(ParityLedger.rpcMethods.filter { $0.mcp.isExported && $0.isWrite }.map(\.method))
         #expect(writes == [
             "todo-add", "answer-question", "approve", "interrupt", "send", "set-status", "mark-in-review",
+            "retry-auto-merge",
             "create-manager", "work-on-issue", "start-review",
             "todo-explore", "todo-ticket",
         ])

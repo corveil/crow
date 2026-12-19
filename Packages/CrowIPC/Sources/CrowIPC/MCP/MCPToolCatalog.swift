@@ -97,7 +97,9 @@ public struct MCPToolInputError: Error {
 /// `sessions:prompt` (CROW-1562), and `approve_request` and
 /// `interrupt_session`, which answer an SDK session's approval and stop its
 /// turn under the same scope (crow#1623); `set_session_status`, which moves a work
-/// session along the board under `sessions:status` (CROW-1564); and
+/// session along the board under `sessions:status` (CROW-1564), and
+/// `retry_auto_merge`, which clears the auto-merge watcher's latches on a
+/// stuck PR under the same scope (CROW-1793); and
 /// `create_manager`, `start_work` and `start_review`, which start a new agent
 /// under `sessions:spawn` (CROW-1563), as do `explore_todo` and `ticket_todo`
 /// on a Scratch item (#1496), each under its ADR 0019 amendment.
@@ -120,6 +122,8 @@ public enum MCPToolCatalog {
         sendPrompt, answerQuestion, approveRequest, interruptSession,
         // CROW-1564, sessions:status. Defined in MCPSessionStatus.swift.
         setSessionStatus,
+        // CROW-1793, sessions:status. Defined in MCPAutoMergeRetry.swift.
+        retryAutoMerge,
         // CROW-1563 and #1496, sessions:spawn. Defined in MCPSessionSpawn.swift.
         createManager, startWork, startReview, exploreTodo, ticketTodo,
     ]
@@ -400,7 +404,8 @@ public enum MCPToolCatalog {
             Sessions that need a human: waiting on input, failing checks, auto-merge \
             blocked or stalled, auto-rebase stuck, or idle beyond a threshold. Each \
             row explains why, so this is the tool to reach for when asked what needs \
-            attention.
+            attention. Once an auto_merge_stuck row's blocker is fixed, \
+            retry_auto_merge (sessions:status) has Crow try the merge again.
             """,
         inputSchema: .object([
             "type": .string("object"),
