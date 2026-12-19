@@ -223,9 +223,12 @@ public actor GitManager {
             }
 
             // `git rebase` refuses any unstaged change, and a hidden one it
-            // would have to rewrite. Set Crow's settings file aside if so.
+            // would have to rewrite: at the checkout of the base, or at any
+            // commit it replays (the tips can agree while a pick in between
+            // writes the file). Set Crow's settings file aside if so.
             try await parkLocalSettingsIfNeeded(
                 worktreePath: worktreePath, compareRefs: ["HEAD", "origin/\(baseBranch)"],
+                replayedRange: "origin/\(baseBranch)..HEAD",
                 requireClean: true, parked: &parked)
 
             // Attempt the rebase. A failure here is almost always conflicts.
@@ -551,17 +554,22 @@ public actor GitManager {
     /// doesn't touch it.
     ///
     /// The step needs it when `requireClean` and the file has a visible
-    /// unstaged change (`git rebase` refuses any), or when the file differs
-    /// between any two of `compareRefs` and has a local change or the
-    /// `skip-worktree` bit, either of which stops git rewriting it. Parking
+    /// unstaged change (`git rebase` refuses any), or when the file has a local
+    /// change or the `skip-worktree` bit (either stops git rewriting it) and
+    /// the step will write it: the file differs between any two of
+    /// `compareRefs`, or a commit in `replayedRange` (the commits a rebase
+    /// picks) touches it. Comparing tips alone isn't enough for a rebase: a
+    /// pick writes the file even when the branch's commits net out to no
+    /// change. A merge or fast-forward only writes the end state, so the tips
+    /// are enough there. Parking
     /// replaces the file the running agent reads for the few seconds the
     /// update takes, so it is kept to the cases that need it.
     ///
     /// `parked` is filled in before anything changes, so a failure partway
     /// still leaves `restoreLocalSettings` enough to put the file back.
     private func parkLocalSettingsIfNeeded(
-        worktreePath: String, compareRefs: [String], requireClean: Bool,
-        parked: inout ParkedLocalSettings?
+        worktreePath: String, compareRefs: [String], replayedRange: String? = nil,
+        requireClean: Bool, parked: inout ParkedLocalSettings?
     ) async throws {
         guard parked == nil else { return }
         let path = TrackedLocalSettings.relativePath
@@ -591,6 +599,15 @@ public actor GitManager {
                 blobs.insert(blob)
             }
             needed = blobs.count > 1
+        }
+        if !needed, let replayedRange {
+            // A rebase writes the file at every replayed commit that touches
+            // it, even when those commits net out to no change. Failing to
+            // answer reads as "touches it": parking is the safe direction.
+            let touching = (try? await run([
+                "git", "-C", worktreePath, "rev-list", "-1", replayedRange, "--", path,
+            ]))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            needed = touching.map { !$0.isEmpty } ?? true
         }
         guard needed else { return }
 

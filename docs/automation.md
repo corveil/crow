@@ -185,8 +185,8 @@ Crow now hides its own writes from git in that one file:
 - **The dirty-worktree check ignores Crow's unstaged edit to the file** (a worktree made
   before the bit existed). A *staged* change to it still counts as dirty: someone meant
   to commit it.
-- **When the update has to change the committed file** (the base, or a teammate's push
-  to the PR branch, edited it), Crow sets Crow's copy aside, rebases or merges, and puts
+- **When the update has to write the committed file** (the base, or a teammate's push
+  to the PR branch, edited it, or a rebase replays a branch commit that touches it), Crow sets Crow's copy aside, rebases or merges, and puts
   it back owner-only (0600, since it can hold the gateway key) with the bit set. Without that, git stops with "would be overwritten". In the
   usual case, where the update doesn't touch the file, nothing is set aside.
 

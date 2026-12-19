@@ -279,6 +279,37 @@ struct TrackedLocalSettingsTests {
         #expect(inodeBefore == inodeAfter)
     }
 
+    /// Review Yellow (r2): the tips agree on the file, but the feature history
+    /// writes it and then puts it back. `git rebase` replays each of those
+    /// commits, and a pick that writes a `skip-worktree` path with local
+    /// changes stops with "would be overwritten", so it has to be parked.
+    @Test func rebaseParksWhenAPickedCommitWritesTheFileEvenIfTheTipsAgree() async throws {
+        try #require(gitAvailable())
+        guard let (root, _, work) = makeRepo() else { Issue.record("setup failed"); return }
+        defer { cleanup(root) }
+
+        write(settingsPath(work), "{\"temporary\":true}\n")
+        git(["commit", "-am", "feature touches settings"], in: work)
+        write(settingsPath(work), committed)
+        git(["commit", "-am", "feature puts settings back"], in: work)
+        git(["push", "origin", "feature"], in: work)
+        advanceMain(work, ["other.txt": "other\n"])
+        // The tips agree; only the replay writes the file.
+        #expect(git(["rev-parse", "HEAD:\(TrackedLocalSettings.relativePath)"], in: work).out
+            == git(["rev-parse", "origin/main:\(TrackedLocalSettings.relativePath)"], in: work).out)
+
+        #expect(TrackedLocalSettings.protect(worktreePath: work) == .protected(newlySet: true))
+        write(settingsPath(work), crowWritten)
+
+        let outcome = await GitManager().rebaseOntoBase(
+            worktreePath: work, branch: "feature", baseBranch: "main")
+        #expect(outcome == .rebasedAndPushed)
+        #expect(read(settingsPath(work)) == crowWritten)
+        #expect(isSkipWorktree(work))
+        #expect(porcelain(work).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: (work as NSString).appendingPathComponent("other.txt")))
+    }
+
     @Test func conflictStillRestoresTheParkedFile() async throws {
         try #require(gitAvailable())
         guard let (root, _, work) = makeRepo() else { Issue.record("setup failed"); return }
