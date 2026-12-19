@@ -8,8 +8,8 @@ const { loadClientSource, loadSettingsSource } = require('./load-client');
 //     and leaves the Chat view flag alone;
 //   - a `configReloaded` push (what a `crow agents set` write produces)
 //     refreshes it without a reload;
-//   - Settings → General renders the toggle and the coding-session runtime
-//     select in the Agent group, the select is disabled while the toggle is off,
+//   - Settings → Experimental (crow#1786; was General → Agent) renders the
+//     toggle and the coding-session runtime select in the Agent SDK runtime group, the select is disabled while the toggle is off,
 //     and both save through set-config;
 //   - an open Settings modal follows a CLI write, unless it has unsaved edits;
 //   - #1734: uiConfig.sdkPromptSuggestions (on unless the config says false)
@@ -131,16 +131,16 @@ const reload = (T) => T.notify({ event: 'configReloaded', key: 'config', title: 
     check('off again after the next push', T.uiConfig.sdkRuntimeEnabled === false);
   }
 
-  console.log('\nSettings → General renders the toggle and the select:');
+  console.log('\nSettings → Experimental renders the toggle and the select:');
   {
     const { T, doc, state } = load();
     state.config = { sdkRuntime: { enabled: false, byKind: {} } };
-    await T.openSettings('general');
+    await T.openSettings('experimental');
     const t = toggle(doc);
     const s = workSelect(doc);
     check('the toggle renders', !!t);
     check('labelled for the Agent SDK',
-      !!t && /Run sessions on the Agent SDK \(experimental\)/.test(t.closest('.st-field').textContent));
+      !!t && t.closest('.st-field').querySelector('.st-switch-label').textContent === 'Run sessions on the Agent SDK');
     check('its help names the CLI flag',
       !!t && t.closest('.st-field').textContent.includes('crow agents set --sdk-runtime'));
     check('the select renders', !!s);
@@ -153,7 +153,7 @@ const reload = (T) => T.notify({ event: 'configReloaded', key: 'config', title: 
     check('select shows Terminal when nothing is stored', !!s && s.value === 'terminal');
     check('select is disabled while the toggle is off', !!s && s.disabled === true);
 
-    // Both sit in the Agent group, not the Chat view group.
+    // Both sit in the Agent SDK runtime group, not the Chat view group.
     const groups = Array.from(doc.querySelectorAll('.settings-body > .st-group, .settings-body > .st-field'));
     const before = (node) => {
       let last = null;
@@ -163,8 +163,8 @@ const reload = (T) => T.notify({ event: 'configReloaded', key: 'config', title: 
       }
       return null;
     };
-    check('in the Agent group', !!t && before(t.closest('.st-field')) === 'Agent'
-      && before(s.closest('.st-field')) === 'Agent');
+    check('in the Agent SDK runtime group', !!t && before(t.closest('.st-field')) === 'Agent SDK runtime'
+      && before(s.closest('.st-field')) === 'Agent SDK runtime');
 
     // crow#1635: reviews get their own select, right after the coding one.
     const r = reviewSelect(doc);
@@ -198,7 +198,7 @@ const reload = (T) => T.notify({ event: 'configReloaded', key: 'config', title: 
   {
     const { T, doc, state } = load();
     state.config = { sdkRuntime: { enabled: false, byKind: { work: 'sdk' } } };
-    await T.openSettings('general');
+    await T.openSettings('experimental');
     const m = managerSelect(doc);
     check('the Manager select renders', !!m);
     check('labelled for Managers, naming the CLI flag',
@@ -221,7 +221,7 @@ const reload = (T) => T.notify({ event: 'configReloaded', key: 'config', title: 
   {
     const { T, doc, state } = load();
     state.config = { sdkRuntime: { enabled: false, byKind: {} } };
-    await T.openSettings('general');
+    await T.openSettings('experimental');
     // `crow agents set --sdk-runtime true --manager-runtime sdk`, then the push.
     state.config = { sdkRuntime: { enabled: true, byKind: { manager: 'sdk' } } };
     await T.notify({ event: 'configReloaded', key: 'config', title: '', body: '' });
@@ -234,7 +234,7 @@ const reload = (T) => T.notify({ event: 'configReloaded', key: 'config', title: 
   {
     const { T, doc, state } = load();
     state.config = { sdkRuntime: { enabled: false, byKind: {} } };
-    await T.openSettings('general');
+    await T.openSettings('experimental');
     // `crow agents set --sdk-runtime true --work-runtime sdk --review-runtime sdk`,
     // then the poll's push.
     state.config = { sdkRuntime: { enabled: true, byKind: { work: 'sdk', review: 'sdk' } } };
@@ -267,7 +267,7 @@ const reload = (T) => T.notify({ event: 'configReloaded', key: 'config', title: 
   {
     const { T, doc, state } = load();
     state.config = { sdkRuntime: { enabled: false, byKind: {} } };
-    await T.openSettings('general');
+    await T.openSettings('experimental');
     toggle(doc).checked = true;
     toggle(doc).onchange();
     state.config = { sdkRuntime: { enabled: false, byKind: {} } };
@@ -279,7 +279,7 @@ const reload = (T) => T.notify({ event: 'configReloaded', key: 'config', title: 
   {
     const { T, doc, state } = load();
     state.config = { sdkRuntime: { enabled: 'yes', byKind: ['work'] } };
-    await T.openSettings('general');
+    await T.openSettings('experimental');
     check('toggle off', toggle(doc).checked === false);
     check('select on Terminal and disabled',
       workSelect(doc).value === 'terminal' && workSelect(doc).disabled === true);
@@ -306,11 +306,11 @@ const reload = (T) => T.notify({ event: 'configReloaded', key: 'config', title: 
     check('the SDK runtime flag is not touched by it', T.uiConfig.sdkRuntimeEnabled === false);
   }
 
-  console.log('\nSettings → General: Suggest your next message (#1734):');
+  console.log('\nSettings → Experimental: Suggest your next message (#1734):');
   {
     const { T, doc, state } = load();
     state.config = { sdkRuntime: { enabled: true, byKind: { work: 'sdk' }, continueAfterRestart: false } };
-    await T.openSettings('general');
+    await T.openSettings('experimental');
     const p = suggestionsToggle(doc);
     check('the checkbox renders', !!p);
     check('labelled, with its cost and the CLI flag in the help',
@@ -341,7 +341,7 @@ const reload = (T) => T.notify({ event: 'configReloaded', key: 'config', title: 
   {
     const { T, doc, state } = load();
     state.config = { sdkRuntime: { enabled: false, promptSuggestions: false } };
-    await T.openSettings('general');
+    await T.openSettings('experimental');
     check('a stored false shows unchecked, and disabled while the runtime is off',
       suggestionsToggle(doc).checked === false && suggestionsToggle(doc).disabled === true);
     // `crow agents set --sdk-runtime true --sdk-prompt-suggestions true`, then the push.

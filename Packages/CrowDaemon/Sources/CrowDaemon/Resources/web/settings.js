@@ -32,16 +32,93 @@
   // riding the Save button. null when the read failed.
   let autostart = null;
 
+  // [key, label, group]. Rows of one group sit together in the left rail, with
+  // a divider between groups (crow#1786). router.js's ROUTE_SETTINGS_TABS
+  // mirrors the keys, in this order (router.test.js checks it).
   const TABS = [
-    ['general', 'General'],
-    ['automation', 'Automation'],
-    ['workspaces', 'Workspaces'],
-    ['jobs', 'Jobs'],
-    ['notifications', 'Notifications'],
-    ['webaccess', 'Web access'],
-    ['integrations', 'Integrations'],
-    ['about', 'About'],
+    ['general', 'General', 0],
+    ['automation', 'Automation', 0],
+    ['workspaces', 'Workspaces', 0],
+    ['jobs', 'Jobs', 0],
+    ['notifications', 'Notifications', 1],
+    ['webaccess', 'Web access', 1],
+    ['integrations', 'Integrations', 1],
+    ['experimental', 'Experimental', 2],
+    ['about', 'About', 2],
   ];
+
+  // Rail icons: stroked 16px glyphs in the ROW_ICONS style below.
+  const TAB_ICONS = {
+    general: '<path d="M2.5 4h2.5M8 4h5.5M2.5 8h7M12.5 8h1M2.5 12h1.5M7 12h6.5"/>'
+      + '<circle cx="6.5" cy="4" r="1.5"/><circle cx="11" cy="8" r="1.5"/><circle cx="5.5" cy="12" r="1.5"/>',
+    automation: '<path d="M9 1.8 3.5 9h4.2l-.9 5.2L12.5 7H8.3z"/>',
+    workspaces: '<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/>',
+    jobs: '<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/>',
+    notifications: '<path d="M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3z"/><path d="M6.5 14a1.5 1.5 0 0 0 3 0"/>',
+    webaccess: '<circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11"/>'
+      + '<path d="M8 2.5c1.5 1.6 2.3 3.4 2.3 5.5S9.5 11.9 8 13.5C6.5 11.9 5.7 10.1 5.7 8S6.5 4.1 8 2.5z"/>',
+    integrations: '<path d="M6 2v3M10 2v3"/><path d="M4.5 5h7v2.5a3.5 3.5 0 0 1-7 0z"/><path d="M8 11v3"/>',
+    experimental: '<path d="M6 2h4"/><path d="M7 2v4.2L3.3 12.4A1 1 0 0 0 4.2 14h7.6a1 1 0 0 0 .9-1.6L9 6.2V2"/><path d="M5 10.5h6"/>',
+    about: '<circle cx="8" cy="8" r="5.5"/><path d="M8 7.3V11"/><path d="M8 5h.01"/>',
+  };
+  function tabIconSVG(key) {
+    return '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+      + 'stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+      + (TAB_ICONS[key] || '') + '</svg>';
+  }
+
+  // What the rail's search box matches before a section has been opened: its
+  // group headings and field labels, plus a few words people search for. A
+  // section's own rendered text (labels and help) is added the first time it is
+  // shown in this page (`seenText`), so help text is searchable from then on.
+  // Rendering every section up front to read its text would fire their RPCs and
+  // rebind their live controls, so this list is kept by hand;
+  // settings-rail.test.js fails when a group heading is missing from it.
+  const SEARCH_TERMS = {
+    general: ['Appearance', 'Skin', 'Theme', 'Dark', 'Light', 'Development Root', 'Path', 'Autostart',
+      'Start Crow at login', 'Agent', 'Default agent', 'Agent for coding', 'Agent for reviews',
+      'Agent for scheduled jobs', 'Agent for Manager', 'Corveil CLI', 'Path to corveil binary',
+      'Auto-download corveil CLI', 'corveil version', 'Verify', 'Reinstall skill', 'Sidebar',
+      'Hide session details', 'Brandmark color', 'Terminal Scroll', 'Wheel speed', 'Telemetry',
+      'Enable session analytics', 'OTLP receiver port', 'Retention', 'Session Cleanup',
+      'Auto-delete completed sessions', 'Session logs', 'Quiet period', 'Ledger retention',
+      'Max upload size'],
+    automation: ['Reviews', 'Label PRs crow:reviewing', 'Excluded repos', 'Ignored labels', 'Tickets',
+      'Permission modes', 'auto permission mode', 'Enable remote control', 'Manager AI gateway',
+      'Attribution', 'Crow-Session trailer', 'Include the model in Crow footers',
+      'Auto-launch workspaces', 'crow:auto', 'crow:explore', 'Auto kick-off', 'Auto-merge',
+      'crow:merge', 'Auto-respond', 'changes requested', 'failed CI checks', 'Auto-update behind PRs',
+      'resolve conflicts', 'PR update strategy', 'Re-request review', 'Context compaction',
+      'Compact large idle sessions', 'Large context', 'Idle minutes before compacting'],
+    workspaces: ['Defaults', 'Default provider', 'Branch prefix', 'Workspaces', 'GitHub', 'GitLab',
+      'Jira', 'AI gateway', 'Session logs', 'Upload session logs'],
+    jobs: ['Auto-permission mode', 'Run scheduled jobs in auto permission mode', 'Jobs', 'Scheduled jobs',
+      'Schedule', 'Shared jobs', 'Shared repo workspace', 'Shared repo', 'Run now'],
+    notifications: ['Global', 'Mute everything', 'Enable sound', 'Enable system notifications',
+      'Browser notifications', 'Custom sounds', 'Voice', 'Speak notifications', 'Rate', 'Volume',
+      'Chime before speaking', 'Task Complete', 'Agent Waiting', 'Review Requested', 'Changes Requested',
+      'CI Failing', 'Auto-Workspace Created', 'Auto-Merge Enabled', 'Auto-Merge Blocked',
+      'Branch Rebased', 'Rebase Conflicts', 'Rebase Stuck', 'Claude Outside Reads Blocked',
+      'Agent Exited', 'SDK Runtime Fell Back', 'Config Reloaded', 'Play sound', 'System notification',
+      'Spoken text'],
+    webaccess: ['Web access password', 'Password', 'Session', 'Sign out', 'Connect an MCP client', 'MCP',
+      'Public URL', 'Claude Code', 'MCP client config', 'Header', 'MCP access tokens',
+      'Connected apps (OAuth)', 'Remote access'],
+    integrations: ['Corveil', 'Connect', 'Organization', 'Gateway', 'Claude Code', 'Sign in', 'Sign out',
+      'Claude account', 'Backfill history'],
+    experimental: ['Chat view', 'Show the Terminal | Chat toggle', 'Agent SDK runtime',
+      'Run sessions on the Agent SDK', 'New coding sessions run in', 'New reviews run in',
+      'Scheduled jobs run in', 'New Managers run in', 'Suggest your next message',
+      'Agent SDK host check', 'Recheck', 'Node', 'experimental'],
+    about: ['Version', 'Updates', 'Check for upstream updates', 'Check interval',
+      'Upstream status', 'Check now', 'Debug mode', 'Enable debug mode', 'Maintenance',
+      'Restart Manager', 'tmux config', 'tmux server'],
+  };
+  // Lowercased rendered text of each section shown so far (see SEARCH_TERMS).
+  const seenText = {};
+  // The rail's search query. Kept across re-renders (render() rebuilds the
+  // modal), cleared when Settings opens.
+  let searchQuery = '';
 
   // ---- open / close -------------------------------------------------------
 
@@ -99,6 +176,7 @@
     }
     dirty = false;
     subForm = null;
+    searchQuery = '';
     if (window.CrowSettingsTabs && window.CrowSettingsTabs.resetCorveilConnectState) {
       // Which org each stored gateway came from, so the org pickers open on it
       // (CROW-1478). Absent from an older daemon: the pickers fall back to the
@@ -187,7 +265,7 @@
     }
     backdrop.innerHTML = '';
 
-    const modal = el('div', 'settings-modal');
+    const modal = el('div', 'settings-modal settings-modal-rail');
     const head = el('div', 'settings-head');
     head.appendChild(el('div', 'settings-title', 'Settings'));
     const close = el('button', 'settings-close', '×');
@@ -195,28 +273,62 @@
     head.appendChild(close);
     modal.appendChild(head);
 
-    const tabs = el('div', 'settings-tabs');
-    for (const [key, label] of TABS) {
-      const t = el('button', 'settings-tab' + (key === activeTab ? ' active' : ''), label);
-      t.onclick = () => {
-        activeTab = key;
-        render();
-        // Each tab is addressable (CROW-936), but `replace` — a tab switch
-        // inside an already-open modal is the "UI noise" ADR 0018 says not to
-        // turn Back into an undo stack for. Browsing six tabs should not cost
-        // six presses to leave. navigate() lives in app.js's top-level scope,
-        // the same way this file already reads rpc/el/alertModal.
-        if (typeof navigate === 'function') {
-          navigate({ view: 'settings', tab: key }, { replace: true });
-        }
-      };
-      tabs.appendChild(t);
+    // A left rail (crow#1786): search on top, then one row per section with
+    // its icon, grouped by dividers. Below 640px the rail narrows to icons and
+    // the search box spans the top (settings.css).
+    const main = el('div', 'settings-main');
+    const searchWrap = el('div', 'settings-search-wrap');
+    const search = el('input', 'settings-search');
+    search.type = 'search';
+    search.placeholder = 'Search settings';
+    search.setAttribute('aria-label', 'Search settings');
+    search.value = searchQuery;
+    search.oninput = () => { searchQuery = search.value; applySearch(); };
+    search.onkeydown = (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        const first = matchingTabs()[0];
+        if (first) selectTab(first, { jump: true });
+      } else if (ev.key === 'Escape' && search.value) {
+        // Esc clears the box first; the next Esc closes Settings.
+        ev.preventDefault();
+        ev.stopPropagation();
+        search.value = '';
+        searchQuery = '';
+        applySearch();
+      }
+    };
+    searchWrap.appendChild(search);
+    main.appendChild(searchWrap);
+
+    const rail = el('nav', 'settings-rail');
+    rail.setAttribute('aria-label', 'Settings sections');
+    let lastGroup = null;
+    for (const [key, label, groupIdx] of TABS) {
+      if (lastGroup !== null && groupIdx !== lastGroup) {
+        const d = el('div', 'settings-rail-divider');
+        d.dataset.group = String(groupIdx);
+        rail.appendChild(d);
+      }
+      lastGroup = groupIdx;
+      const item = el('button', 'settings-rail-item' + (key === activeTab ? ' active' : ''));
+      item.type = 'button';
+      item.dataset.tab = key;
+      item.dataset.group = String(groupIdx);
+      item.title = label;
+      if (key === activeTab) item.setAttribute('aria-current', 'page');
+      item.innerHTML = tabIconSVG(key);
+      item.appendChild(el('span', 'settings-rail-label', label));
+      item.onclick = () => selectTab(key, { jump: !!searchQuery.trim() });
+      rail.appendChild(item);
     }
-    modal.appendChild(tabs);
+    rail.appendChild(el('div', 'settings-rail-empty', 'No matches'));
+    main.appendChild(rail);
 
     const body = el('div', 'settings-body');
     renderTab(body);
-    modal.appendChild(body);
+    main.appendChild(body);
+    modal.appendChild(main);
 
     const foot = el('div', 'settings-foot');
     foot.appendChild(el('div', 'settings-foot-spacer'));
@@ -234,12 +346,116 @@
     // Job/workspace editors open as a stacked child modal on top of the main
     // settings modal, instead of replacing its content in place (#7 / CROW-593).
     if (subForm) backdrop.appendChild(renderSubFormOverlay());
+
+    applySearch();
+    // render() rebuilt the box; keep typing where it was.
+    if (searchHadFocus) {
+      search.focus();
+      searchHadFocus = false;
+    }
+    if (pendingJump) {
+      pendingJump = false;
+      jumpToMatch(body);
+    }
   }
 
   function renderTab(body) {
     const tabs = window.CrowSettingsTabs || {};
     const fn = tabs[activeTab];
     if (typeof fn === 'function') fn(body);
+    seenText[activeTab] = (body.textContent || '').toLowerCase();
+  }
+
+  // ---- rail + search (crow#1786) ------------------------------------------
+
+  let pendingJump = false;
+  let searchHadFocus = false;
+
+  // Switch sections from the rail or the search box's Enter. Each section is
+  // addressable (CROW-936), but `replace` — a switch inside an already-open
+  // modal is the "UI noise" ADR 0018 says not to turn Back into an undo stack
+  // for. navigate() lives in app.js's top-level scope, the same way this file
+  // already reads rpc/el/alertModal.
+  function selectTab(key, opts) {
+    const box = backdrop && backdrop.querySelector('.settings-search');
+    searchHadFocus = !!box && document.activeElement === box;
+    activeTab = key;
+    pendingJump = !!(opts && opts.jump);
+    render();
+    if (typeof navigate === 'function') {
+      navigate({ view: 'settings', tab: key }, { replace: true });
+    }
+  }
+
+  function tabMatches(key, label, q) {
+    if (label.toLowerCase().includes(q)) return true;
+    if ((SEARCH_TERMS[key] || []).some((t) => t.toLowerCase().includes(q))) return true;
+    return !!seenText[key] && seenText[key].includes(q);
+  }
+
+  // Section keys whose label, terms or seen text contain the query, rail order.
+  function matchingTabs() {
+    const q = searchQuery.trim().toLowerCase();
+    return TABS.filter(([key, label]) => !q || tabMatches(key, label, q)).map(([key]) => key);
+  }
+
+  // Filter the rail to the matching sections, and mark the matching fields in
+  // the section on screen. In place: re-rendering would cost the box its focus.
+  function applySearch() {
+    if (!backdrop) return;
+    const rail = backdrop.querySelector('.settings-modal .settings-rail');
+    if (!rail) return;
+    const q = searchQuery.trim().toLowerCase();
+    const keep = new Set(matchingTabs());
+    const shownGroups = new Set();
+    for (const item of rail.querySelectorAll('.settings-rail-item')) {
+      const show = keep.has(item.dataset.tab);
+      item.hidden = !show;
+      if (show) shownGroups.add(item.dataset.group);
+    }
+    // A divider shows only between two groups that both still have rows.
+    let seenGroup = false;
+    for (const node of rail.children) {
+      if (node.classList.contains('settings-rail-item')) {
+        if (!node.hidden) seenGroup = true;
+      } else if (node.classList.contains('settings-rail-divider')) {
+        node.hidden = !(seenGroup && shownGroups.has(node.dataset.group));
+      }
+    }
+    rail.classList.toggle('settings-rail-filtered', !!q);
+    const empty = rail.querySelector('.settings-rail-empty');
+    if (empty) empty.hidden = !q || keep.size > 0;
+    const body = backdrop.querySelector('.settings-modal .settings-body');
+    if (body) markMatches(body, q);
+  }
+
+  // The fields (and group headings) in `body` whose text contains `q`. Label
+  // matches come first, so the jump lands on the field named that.
+  function fieldMatches(body, q) {
+    if (!q) return [];
+    const nodes = Array.from(body.querySelectorAll('.st-group, .st-field'));
+    const labelOf = (n) => {
+      if (n.classList.contains('st-group')) return n.textContent;
+      const l = n.querySelector('.st-label, .st-switch-label');
+      return l ? l.textContent : '';
+    };
+    const byLabel = nodes.filter((n) => labelOf(n).toLowerCase().includes(q));
+    const byText = nodes.filter((n) => !byLabel.includes(n)
+      && !n.classList.contains('st-group') && n.textContent.toLowerCase().includes(q));
+    return byLabel.concat(byText);
+  }
+
+  function markMatches(body, q) {
+    for (const n of body.querySelectorAll('.st-search-hit')) n.classList.remove('st-search-hit');
+    for (const n of fieldMatches(body, q)) n.classList.add('st-search-hit');
+  }
+
+  function jumpToMatch(body) {
+    const q = searchQuery.trim().toLowerCase();
+    const first = fieldMatches(body, q)[0];
+    if (first && typeof first.scrollIntoView === 'function') {
+      first.scrollIntoView({ block: 'center' });
+    }
   }
 
   // ---- control builders ---------------------------------------------------

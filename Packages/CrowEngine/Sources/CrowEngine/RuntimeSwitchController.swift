@@ -64,7 +64,7 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
         case .sessionNotFound:
             "Session not found."
         case .flagOff:
-            "The SDK runtime is off. Turn it on in Settings → General, or with crow agents set --sdk-runtime true."
+            "The SDK runtime is off. Turn it on in Settings → Experimental, or with crow agents set --sdk-runtime true."
         case .notWorkSession(let name, let kind):
             "Only work sessions, reviews and Managers switch runtimes in this release; \(name) is a \(kind) session."
         case .reviewCloneUnsafe(let name, let why):

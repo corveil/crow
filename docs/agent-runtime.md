@@ -36,7 +36,7 @@ The SDK runtime is **experimental and off by default**. You turn it on for this 
 - **Claude Code 2.1.327 or newer, installed and signed in.** The SDK runtime runs the same `claude` your terminal sessions run, so `defaults.binaries.claude-code` applies. The runtime hands Claude Code its settings over stdin, not on its command line, which 2.1.327 added; an older one can't start a session, so Crow reports it as not ready and starts none (crow#1759). One between 2.1.327 and the version the bundle was built for (2.1.348 for Agent SDK 0.3.348) works, with a warning.
 - **A `crowd` with the runtime bundle.** Release builds include it. A `crowd` built from source has it when `npm` was available to `make daemon`.
 
-Check the host from the CLI or from **Settings → About → Agent SDK runtime** (its **Recheck** button runs the checks again):
+Check the host from the CLI or from **Settings → Experimental → Agent SDK host check** (its **Recheck** button runs the checks again):
 
 ```bash
 crow agents runtime-status --refresh | jq '{ready, node: .node.version, claude: .claude.version, bundle: .bundle.sdk_version}'
@@ -54,7 +54,7 @@ crow agents set --review-runtime sdk
 crow agents list | jq .agents.sdk_runtime
 ```
 
-Or in **Settings → General → Agent**: turn on **Run sessions on the Agent SDK (experimental)**, then set **New coding sessions run in** and **New reviews run in** to **Agent SDK**.
+Or in **Settings → Experimental**: turn on **Run sessions on the Agent SDK**, then set **New coding sessions run in** and **New reviews run in** to **Agent SDK**.
 
 - With the opt-in on and a kind's runtime left at `terminal`, new sessions of that kind still start in a terminal, but you can start one on the SDK by asking for it, or switch an existing one.
 - With the opt-in off, every session runs in a terminal, whatever the per-kind runtimes say. See [Turn it all off](#turn-it-all-off).
@@ -201,7 +201,7 @@ Opening an SDK session shows the SDK view instead of a terminal or the Chat view
 - **`/` menu.** Type `/` at the start of the message box to list the session's skills, slash commands and built-ins. ↑/↓ move, Enter or Tab picks, Esc closes, and on a phone a tap picks. Picking puts `/name ` in the box and nothing else; when you send, Claude Code expands it in the runner, as it does a `/name` you type yourself. The list is the one the Chat view shows ([where its entries come from](web-chat-view.md#-menu-claude-code)), read from the folder the agent runs in: a work session's worktree, a Manager's own folder (so the development root's `/crow-*` skills are there), and for a review only your own entries. Of the built-ins it lists the ones the SDK runs: `/compact` (the view shows "Compacting the conversation."), `/context` (the usage table, as a reply) and `/clear` (a new conversation; the messages above stay in the view).
 - **Context meter.** A ring and "used / max" for the context window, amber from 80 % and red from 90 %.
 - **Keeps the keyboard.** On a desktop, a click anywhere in the session (a message, the log's empty space, the status line, the Artifacts strip, the header) gives focus back to the message box, with the caret where it was, so a dictation tool that pastes into the focused field, such as Wispr Flow, still lands there. Focus stays where the click put it when the click lands in a text field, opens a menu, a dialog or the image viewer, ends with text selected (so you can copy from a reply), or lands in a question's panel, and a key that presses a button keeps focus on that button. After a click gives the box focus, ↑/↓, PageUp/PageDown, Home/End and Space (Shift+Space up) still scroll the log, as they did when the click left focus on the page, until you type, paste or click in the box. With focus elsewhere in the session, ⌘V or Ctrl+V pastes into the message box (files attach) and typing goes there too, except Space, which scrolls or presses the focused button, and a bare digit while a question is open, which still picks an option. Phones keep the keyboard down until you tap the box. The Chat view's composer works the same way.
-- **Suggested next message.** After a reply, Claude Code may suggest what you might send next (it skips some turns, such as the first, one after an API error, and plan mode). While the agent is idle and the message box is empty, the box shows it grayed out in place of "Message the agent…". **Tab**, **→** or **Option+click** (Alt+click on Windows and Linux) puts it in the box as text you can edit or send; on a phone, the **Use suggestion** chip above the box does. Typing anything else hides it, and Enter never sends a suggestion you haven't taken. A new turn, a sent message or `/clear` drops it; a reload keeps it, since `crowd` keeps the latest on the session's status row. It is on by default, and each suggestion is a small extra model call. To turn it off, clear **Suggest your next message** in Settings → General → Agent, or run `crow agents set --sdk-prompt-suggestions false`. The view hides suggestions at once; a runner reads the setting when it starts, so it stops asking for them once it next starts (#1734).
+- **Suggested next message.** After a reply, Claude Code may suggest what you might send next (it skips some turns, such as the first, one after an API error, and plan mode). While the agent is idle and the message box is empty, the box shows it grayed out in place of "Message the agent…". **Tab**, **→** or **Option+click** (Alt+click on Windows and Linux) puts it in the box as text you can edit or send; on a phone, the **Use suggestion** chip above the box does. Typing anything else hides it, and Enter never sends a suggestion you haven't taken. A new turn, a sent message or `/clear` drops it; a reload keeps it, since `crowd` keeps the latest on the session's status row. It is on by default, and each suggestion is a small extra model call. To turn it off, clear **Suggest your next message** in Settings → Experimental, or run `crow agents set --sdk-prompt-suggestions false`. The view hides suggestions at once; a runner reads the setting when it starts, so it stops asking for them once it next starts (#1734).
 
 ### Components
 
@@ -263,7 +263,7 @@ crow job edit --id <job-uuid> --runtime sdk            # or one job: terminal|sd
 crow job get --id <job-uuid> | jq .job.agent_runtime   # null = follows --job-runtime
 ```
 
-Or in the web: **Settings → General → Scheduled jobs run in**, and each job's **Runtime** in **Settings → Jobs** (shown while the SDK runtime is on).
+Or in the web: **Settings → Experimental → Scheduled jobs run in**, and each job's **Runtime** in **Settings → Jobs** (shown while the SDK runtime is on).
 
 - **When a run uses it.** Only while the SDK runtime is on, the job (or, when the job says `default`, `--job-runtime`) says `sdk`, and the agent for jobs (`crow agents set --job`) is Claude Code. With another agent the run uses a terminal and `crowd`'s log says why. A Manager job always types into its Manager's terminal, so it can't pick `sdk`.
 - **One prompt, one turn.** The first prompt starts the conversation. Each next prompt goes out only after the last one's turn completed: no fixed gap and no polling a terminal for readiness. A run with three prompts is three turns in one conversation.
@@ -304,7 +304,7 @@ Or click the header's **Terminal** / **SDK** pill, or use **Switch to SDK runtim
 crow agents set --sdk-runtime false
 ```
 
-Or turn off **Run sessions on the Agent SDK** in Settings → General. `crowd` then moves every SDK session back to a terminal at its next idle moment (and at its next start), resuming each conversation. When it can't finish a move, it sends an **SDK Runtime Fell Back** notification naming the session. A review whose clone can't be made safe for a terminal agent stays on the SDK ([Move a review to a terminal](#move-a-review-to-a-terminal)). New sessions start in a terminal. Your `byKind` choice is kept for when you turn it back on.
+Or turn off **Run sessions on the Agent SDK** in Settings → Experimental. `crowd` then moves every SDK session back to a terminal at its next idle moment (and at its next start), resuming each conversation. When it can't finish a move, it sends an **SDK Runtime Fell Back** notification naming the session. A review whose clone can't be made safe for a terminal agent stays on the SDK ([Move a review to a terminal](#move-a-review-to-a-terminal)). New sessions start in a terminal. Your `byKind` choice is kept for when you turn it back on.
 
 ## Managers
 
@@ -316,7 +316,7 @@ crow create-manager --workspace Corveil --runtime sdk --prompt-file brief.md
 crow set-runtime --session 00000000-0000-0000-0000-000000000000 sdk   # move the primary over
 ```
 
-Or in **Settings → General → Agent**, set **New Managers run in** to **Agent SDK**. The sidebar's **New Manager** uses that setting.
+Or in **Settings → Experimental**, set **New Managers run in** to **Agent SDK**. The sidebar's **New Manager** uses that setting.
 
 - **When a Manager runs on the SDK.** Only while the SDK runtime is on, its runtime is `sdk`, and its agent is Claude Code. A new Manager takes **New Managers run in**; the primary Manager takes it when it is first created, and after that you move it with `crow set-runtime` or its header pill. A Manager on another agent (a Scratch Manager opened with `--agent codex`, say) stays in a terminal.
 - **Startup and restart.** When `crowd` starts, it first reconnects to the runners a previous `crowd` left running, then starts the SDK Managers that have none, each resuming its conversation by id. `crow restart-manager` stops the primary Manager's runner and starts a new one on the same conversation; a runner that won't stop is reported and left running, not doubled.
@@ -373,10 +373,10 @@ Claude can leave work running after its turn ends: a command run in the backgrou
 
 | Problem | What to do |
 |---|---|
-| Node missing or too old | `crow agents runtime-status` shows `node.ok: false`, and a start is refused ("No node to run the SDK runtime with."). Install Node 18.14.0 or newer where your login shell finds it, or start `crowd` with `CROW_AGENT_SDK_NODE=/path/to/node`, then **Recheck** in Settings → About. |
+| Node missing or too old | `crow agents runtime-status` shows `node.ok: false`, and a start is refused ("No node to run the SDK runtime with."). Install Node 18.14.0 or newer where your login shell finds it, or start `crowd` with `CROW_AGENT_SDK_NODE=/path/to/node`, then **Recheck** in Settings → Experimental. |
 | `claude` missing | `claude.found: false`. Install Claude Code, or set `defaults.binaries.claude-code` to its path ([configuration](configuration.md#agent-selection)). |
 | Claude Code older than the bundle's | `claude.warning` is set and `ready` stays true. Sessions run; update Claude Code when you can. |
-| Claude Code older than 2.1.327 | `claude.ok: false` with a `claude.problem`, and `ready` is false: a start is refused ("The SDK runtime can't run on this host: Claude Code … is older than 2.1.327…"). Update Claude Code, then **Recheck** in Settings → About. |
+| Claude Code older than 2.1.327 | `claude.ok: false` with a `claude.problem`, and `ready` is false: a start is refused ("The SDK runtime can't run on this host: Claude Code … is older than 2.1.327…"). Update Claude Code, then **Recheck** in Settings → Experimental. |
 | Bundle missing or the wrong protocol | `bundle.present: false`, or a `bundle.problem`: `crowd` and its runtime bundle come from different builds. Rebuild with `make daemon` (it needs `npm`), or reinstall the release. A runner left by an older `crowd` finishes its turn, then a new runner resumes the conversation. |
 | Signed out | `crow agents auth-status` shows `signed_in: false` for the session's account. Sign in from Settings → Integrations → Claude Code, or run `claude auth login` yourself. |
 | A runner that won't start, or keeps exiting | Read its log, `~/.local/share/crow/rt/<session-uuid>.log`: the runner's and Claude Code's own output. `crowd`'s log (`~/Library/Logs/crow/crowd.log` under autostart) has an `agent runner for <session-uuid> …` line for each start, reconnect and exit. |
@@ -438,7 +438,7 @@ The checks a release review runs, in the [`/crow-release-review` test-step forma
   - expect: a gray suggested message in the box. Tab or Option+click turns it into real text, and typing hides it.
 - **The setting turns it off**
   - needs: `human`
-  - how: clear **Suggest your next message** in Settings → General → Agent, then finish another turn in a session whose runner started after the change
+  - how: clear **Suggest your next message** in Settings → Experimental, then finish another turn in a session whose runner started after the change
   - expect: no gray suggestion
 - **Stop works**
   - needs: `human`

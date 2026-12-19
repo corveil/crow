@@ -2,7 +2,8 @@ const vm = require('vm');
 const { JSDOM } = require('jsdom');
 const { loadClientSource, loadSettingsSource } = require('./load-client');
 
-// crow#1615: Settings → About shows the Agent SDK runtime group — the bundle,
+// crow#1615: Settings → Experimental (About until crow#1786) shows the Agent
+// SDK host check — the bundle,
 // SDK, Node and Claude Code versions, a ready / not-ready line with the
 // problem text, and a Recheck button that asks crowd with `refresh: true`.
 // It renders the same `agent-runtime-status` payload `crow agents runtime-status`
@@ -121,12 +122,13 @@ const check = (name, cond) => {
   console.log('A ready host:');
   {
     const { T, window, calls } = load(() => READY);
-    await T.openSettings('about');
+    await T.openSettings('experimental');
     const state = () => window.document.querySelector('.st-runtime-state');
     await settle(window, () => state() && state().textContent !== 'Checking…');
     const groups = [...window.document.querySelectorAll('.st-group')].map((g) => g.textContent);
-    check('the group is there, before Updates',
-      groups.indexOf('Agent SDK runtime') >= 0 && groups.indexOf('Agent SDK runtime') < groups.indexOf('Updates'));
+    check('the host check group is there, after the runtime controls',
+      groups.indexOf('Agent SDK host check') > groups.indexOf('Agent SDK runtime')
+        && groups.indexOf('Agent SDK runtime') >= 0);
     check('the first ask uses the cache', calls.length === 1 && !calls[0].refresh);
     check('state reads Ready', state().textContent === 'Ready');
     check('state is styled ready', state().classList.contains('st-runtime-ready'));
@@ -143,7 +145,7 @@ const check = (name, cond) => {
   {
     let answer = NOT_READY;
     const { T, window, calls } = load(() => answer);
-    await T.openSettings('about');
+    await T.openSettings('experimental');
     const state = () => window.document.querySelector('.st-runtime-state');
     await settle(window, () => state() && state().textContent !== 'Checking…');
     const btn = [...window.document.querySelectorAll('button')].find((b) => b.textContent === 'Recheck');
@@ -160,7 +162,7 @@ const check = (name, cond) => {
   console.log('\nA host that is not ready says why:');
   {
     const { T, window } = load(() => NOT_READY);
-    await T.openSettings('about');
+    await T.openSettings('experimental');
     const state = () => window.document.querySelector('.st-runtime-state');
     await settle(window, () => state() && state().textContent !== 'Checking…');
     check('state reads Not ready', state().textContent.startsWith('Not ready: '));
@@ -179,7 +181,7 @@ const check = (name, cond) => {
   console.log('\nA failed RPC still reports something:');
   {
     const { T, window } = load(() => { throw new Error('boom'); });
-    await T.openSettings('about');
+    await T.openSettings('experimental');
     const state = () => window.document.querySelector('.st-runtime-state');
     await settle(window, () => state() && state().textContent !== 'Checking…');
     check('unavailable message', state().textContent === 'Runtime check unavailable: boom');

@@ -592,9 +592,9 @@ const check = (name, cond) => {
     const h = load();
     await openCard(h);
     await startSignIn(h, 'default');
-    h.doc.querySelector('.settings-tab:not(.active)').click();
+    h.doc.querySelector('.settings-rail-item:not(.active)').click();
     check('another tab hides the card', !card(h.doc));
-    Array.from(h.doc.querySelectorAll('.settings-tab')).find((t) => t.textContent === 'Integrations').click();
+    Array.from(h.doc.querySelectorAll('.settings-rail-item')).find((t) => t.textContent === 'Integrations').click();
     await settle(() => row(h.doc, 'default'));
     check('back on Integrations the flow is still there',
       !!row(h.doc, 'default').querySelector('a.st-claude-link')

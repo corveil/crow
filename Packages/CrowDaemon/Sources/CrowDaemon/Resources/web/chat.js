@@ -58,7 +58,7 @@ function newChatState(sessionId, sdk) {
   };
 }
 
-// `crow ui set --chat-view` / Settings → General. Strictly on: the header toggle
+// `crow ui set --chat-view` / Settings → Experimental. Strictly on: the header toggle
 // shows only once the config says so.
 function chatViewEnabled() {
   return typeof uiConfig !== 'undefined' && uiConfig.chatViewEnabled === true;

@@ -31,7 +31,7 @@ enum StaticAssets {
         "router.js", "app.js",
         "settings-general.js", "settings-automation.js", "settings-notifications.js",
         "settings-webaccess.js", "settings-integrations.js", "settings-workspaces.js",
-        "settings-jobs.js", "settings-about.js", "settings.js",
+        "settings-jobs.js", "settings-experimental.js", "settings-about.js", "settings.js",
     ]
 
     /// `skins` adds the operator's custom skins and daemon-wide default

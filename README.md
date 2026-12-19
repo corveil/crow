@@ -308,7 +308,7 @@ Crow can drive a ticket from assignment to merged with minimal manual steps. Tog
 ### SDK runtime (opt-in)
 
 - Run a Claude Code work session on the Agent SDK instead of in a tmux terminal: a detached runner that survives `crowd` restarts and upgrades, and its own view with a live timeline, typed tool rows, subagent threads, approvals and questions answered with buttons, Stop and Force stop, steering and a message queue. It works on a phone
-- Experimental and off by default: `crow agents set --sdk-runtime true --work-runtime sdk`, or Settings → General → Agent. Needs Node 18.14 or newer and your installed Claude Code, with its own login; Crow never reads, stores or sends credentials
+- Experimental and off by default: `crow agents set --sdk-runtime true --work-runtime sdk`, or Settings → Experimental. Needs Node 18.14 or newer and your installed Claude Code, with its own login; Crow never reads, stores or sends credentials
 - Per session: `/crow-workspace <url> --runtime sdk` starts one, and `crow set-runtime` or the header's **Terminal / SDK** pill moves a session either way with the same conversation. See [docs/agent-runtime.md](docs/agent-runtime.md)
 
 ### Workspaces

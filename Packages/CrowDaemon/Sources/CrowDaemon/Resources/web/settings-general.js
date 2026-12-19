@@ -48,7 +48,8 @@
       body.appendChild(S.textField('Default agent', S.cfg, 'defaultAgentKind',
         { readonly: true, help: 'Agent list unavailable — is crowd running?' }));
     }
-    renderSdkRuntime(body);
+    // The Agent SDK runtime toggle and its selects moved to Settings →
+    // Experimental (crow#1786).
 
     body.appendChild(S.group('Corveil CLI'));
     // The corveil binary is an absolute local path executed at agent launch, so
@@ -77,11 +78,6 @@
     body.appendChild(S.selectField('Brandmark color', S.cfg.sidebar, 'brandmarkColor', [
       ['gold', 'Gold, Crow\'s accent (default)'], ['pink', 'Pink, Corveil\'s'],
     ], { help: 'Colors the particle crow: the sidebar and empty-state animation, the favicon, the login card and About. The UI accent stays gold. CLI: crow ui set --brandmark-color gold|pink.' }));
-
-    body.appendChild(S.group('Chat view (experimental)'));
-    S.cfg.chatView = S.cfg.chatView || { enabled: false };
-    body.appendChild(S.toggleField('Show the Terminal | Chat toggle', S.cfg.chatView, 'enabled',
-      'Adds a Chat view to session headers: the agent\'s transcript as messages, with a / menu and context meter. Agents still run in the terminal. CLI: crow ui set --chat-view true|false.'));
 
     body.appendChild(S.group('Terminal Scroll'));
     body.appendChild(S.selectField('Wheel speed — plain shell', S.cfg.terminal, 'wheelScrollLines', [
@@ -122,136 +118,6 @@
     body.appendChild(S.textField('Max upload size (bytes)', S.cfg.logSync, 'maxUploadBytes',
       { number: true, type: 'number', help: 'Per-transcript upload cap, measured after gzip compression (default 8388608, Corveil’s limit). Transcripts still larger once compressed are truncated and flagged.' }));
   }
-
-  // ---- SDK runtime flag (#1614) --------------------------------------------
-  //
-  // Two layers: the global opt-in (sdkRuntime.enabled), then the runtime new
-  // coding sessions, new reviews, scheduled job runs and new Managers get while
-  // it is on (sdkRuntime.byKind.work, .review (crow#1635), .job (crow#1633) and
-  // .manager (crow#1634)). Lives in the Agent group, apart from the Chat view,
-  // which only changes how a terminal session's transcript is shown. Saved with
-  // the rest of the config through set-config; `crow agents set --sdk-runtime /
-  // --work-runtime / --review-runtime / --job-runtime / --manager-runtime`
-  // writes the same fields. Below the selects, the suggested next message
-  // (sdkRuntime.promptSuggestions, crow#1734; `--sdk-prompt-suggestions`), on
-  // unless it is false.
-
-  // The rendered controls, so syncSdkRuntime can update them in place.
-  let sdkToggle = null;
-  let sdkWorkSelect = null;
-  let sdkReviewSelect = null;
-  let sdkJobSelect = null;
-  let sdkManagerSelect = null;
-  let sdkSuggestionsToggle = null;
-
-  // A config block as Swift might send it, or as a hand edit left it, reduced to
-  // the two values the controls show. Anything unexpected reads as off/terminal.
-  function normalizeSdkRuntime(block) {
-    const src = (block && typeof block === 'object') ? block : {};
-    const byKind = (src.byKind && typeof src.byKind === 'object' && !Array.isArray(src.byKind))
-      ? src.byKind : {};
-    return { enabled: src.enabled === true, byKind };
-  }
-
-  function renderSdkRuntime(body) {
-    const fresh = normalizeSdkRuntime(S.cfg.sdkRuntime);
-    const rt = S.cfg.sdkRuntime = Object.assign(S.cfg.sdkRuntime || {}, fresh);
-    const toggle = S.toggleField('Run sessions on the Agent SDK (experimental)', rt, 'enabled',
-      'Off by default. While off, every session runs its agent in a terminal. Turn it on to pick a runtime per session kind below. Separate from the Chat view. CLI: crow agents set --sdk-runtime true|false.');
-    const select = S.selectField('New coding sessions run in', rt.byKind, 'work', [
-      ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new coding sessions while the toggle above is on. CLI: crow agents set --work-runtime terminal|sdk.' });
-    const reviewSelect = S.selectField('New reviews run in', rt.byKind, 'review', [
-      ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new PR reviews by Claude Code while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own .claude/ settings, CLAUDE.md or .mcp.json. CLI: crow agents set --review-runtime terminal|sdk.' });
-    // Scheduled jobs (crow#1633): the default for jobs that don't pick their
-    // own runtime in Settings → Jobs.
-    const jobSelect = S.selectField('Scheduled jobs run in', rt.byKind, 'job', [
-      ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to scheduled job runs while the toggle above is on, unless the job picks its own runtime in Jobs. On the Agent SDK each prompt is one turn. Claude Code only: jobs with another agent, and Manager jobs, run in a terminal. CLI: crow agents set --job-runtime terminal|sdk.' });
-    // Managers (crow#1634).
-    const managerSelect = S.selectField('New Managers run in', rt.byKind, 'manager', [
-      ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new Managers (New Manager, Scratch, crow:auto) while the toggle above is on, with Claude Code only. Move an existing Manager with its header pill. CLI: crow agents set --manager-runtime terminal|sdk.' });
-    // The suggested next message (crow#1734). On unless stored as false, so
-    // toggleField's own `!!value` is corrected below.
-    const suggestions = S.toggleField('Suggest your next message', rt, 'promptSuggestions',
-      'After each reply in an SDK session, Claude suggests what you might send next, grayed out in the message box. Tab or Option+click uses it. Each suggestion is a small extra model call. CLI: crow agents set --sdk-prompt-suggestions true|false.');
-    sdkToggle = toggle.querySelector('input');
-    sdkWorkSelect = select.querySelector('select');
-    sdkReviewSelect = reviewSelect.querySelector('select');
-    sdkJobSelect = jobSelect.querySelector('select');
-    sdkManagerSelect = managerSelect.querySelector('select');
-    sdkSuggestionsToggle = suggestions.querySelector('input');
-    sdkToggle.classList.add('st-sdk-runtime-toggle');
-    sdkWorkSelect.classList.add('st-sdk-runtime-work');
-    sdkReviewSelect.classList.add('st-sdk-runtime-review');
-    sdkJobSelect.classList.add('st-sdk-runtime-job');
-    sdkManagerSelect.classList.add('st-sdk-runtime-manager');
-    sdkSuggestionsToggle.classList.add('st-sdk-prompt-suggestions');
-    sdkSuggestionsToggle.checked = rt.promptSuggestions !== false;
-    // An absent byKind entry means Terminal; show it as such.
-    sdkWorkSelect.value = rt.byKind.work === 'sdk' ? 'sdk' : 'terminal';
-    sdkReviewSelect.value = rt.byKind.review === 'sdk' ? 'sdk' : 'terminal';
-    sdkJobSelect.value = rt.byKind.job === 'sdk' ? 'sdk' : 'terminal';
-    sdkManagerSelect.value = rt.byKind.manager === 'sdk' ? 'sdk' : 'terminal';
-    const sels = [sdkWorkSelect, sdkReviewSelect, sdkJobSelect, sdkManagerSelect, sdkSuggestionsToggle];
-    for (const sel of sels) sel.disabled = !rt.enabled;
-    const onToggle = sdkToggle.onchange;
-    sdkToggle.onchange = () => { onToggle(); for (const sel of sels) sel.disabled = !rt.enabled; };
-    body.appendChild(toggle);
-    body.appendChild(select);
-    body.appendChild(reviewSelect);
-    body.appendChild(jobSelect);
-    body.appendChild(managerSelect);
-    body.appendChild(suggestions);
-  }
-
-  // Called by loadUIConfig (rpc.js) on every config load, including the
-  // `configReloaded` push a CLI write triggers. Refreshes the open modal's copy
-  // of sdkRuntime and its controls, so `crow agents set --sdk-runtime` shows
-  // here within the ~2 s poll. Skipped while Settings has unsaved edits: the
-  // working copy is what the user is about to save. Values are updated in place
-  // because the controls' handlers hold these objects.
-  T.syncSdkRuntime = function (block) {
-    if (!window.CrowSettings || !S.backdrop || !S.cfg || S.dirty) return;
-    const fresh = normalizeSdkRuntime(block);
-    const rt = S.cfg.sdkRuntime = S.cfg.sdkRuntime || {};
-    rt.enabled = fresh.enabled;
-    rt.byKind = (rt.byKind && typeof rt.byKind === 'object') ? rt.byKind : {};
-    for (const k of Object.keys(rt.byKind)) delete rt.byKind[k];
-    Object.assign(rt.byKind, fresh.byKind);
-    // No control here, but a save writes the whole block back: keep the
-    // value `crow agents set --sdk-continue-after-restart` stored (#1625).
-    const cont = block && typeof block === 'object' ? block.continueAfterRestart : undefined;
-    if (typeof cont === 'boolean') rt.continueAfterRestart = cont;
-    else delete rt.continueAfterRestart;
-    // Likewise `--sdk-prompt-suggestions` (#1734), which has a control.
-    const sugg = block && typeof block === 'object' ? block.promptSuggestions : undefined;
-    if (typeof sugg === 'boolean') rt.promptSuggestions = sugg;
-    else delete rt.promptSuggestions;
-    if (sdkToggle && sdkToggle.isConnected) sdkToggle.checked = rt.enabled;
-    if (sdkWorkSelect && sdkWorkSelect.isConnected) {
-      sdkWorkSelect.value = rt.byKind.work === 'sdk' ? 'sdk' : 'terminal';
-      sdkWorkSelect.disabled = !rt.enabled;
-    }
-    if (sdkReviewSelect && sdkReviewSelect.isConnected) {
-      sdkReviewSelect.value = rt.byKind.review === 'sdk' ? 'sdk' : 'terminal';
-      sdkReviewSelect.disabled = !rt.enabled;
-    }
-    if (sdkJobSelect && sdkJobSelect.isConnected) {
-      sdkJobSelect.value = rt.byKind.job === 'sdk' ? 'sdk' : 'terminal';
-      sdkJobSelect.disabled = !rt.enabled;
-    }
-    if (sdkManagerSelect && sdkManagerSelect.isConnected) {
-      sdkManagerSelect.value = rt.byKind.manager === 'sdk' ? 'sdk' : 'terminal';
-      sdkManagerSelect.disabled = !rt.enabled;
-    }
-    if (sdkSuggestionsToggle && sdkSuggestionsToggle.isConnected) {
-      sdkSuggestionsToggle.checked = rt.promptSuggestions !== false;
-      sdkSuggestionsToggle.disabled = !rt.enabled;
-    }
-  };
 
   // Local to this browser (localStorage). Not part of the daemon config, so it
   // applies immediately and does not mark Settings dirty.

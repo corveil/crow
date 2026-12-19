@@ -22,7 +22,7 @@
   const NEW_MANAGER_HELP = 'No repo or worktree. Each run opens a Manager tagged with this workspace, seeded with the first prompt. '
     + 'Those Managers stay open until you close them, so a short interval piles them up: schedule this in hours or days.';
   // Where a repo job's runs run their agent (crow#1633). '' is the default:
-  // follow Settings → General "Scheduled jobs run in". Local jobs keep it as
+  // follow Settings → Experimental "Scheduled jobs run in". Local jobs keep it as
   // `agentRuntime` in config.json, shared jobs as `agent_runtime` (job-edit).
   const RUNTIMES = [['terminal', 'Terminal'], ['sdk', 'Agent SDK']];
 
