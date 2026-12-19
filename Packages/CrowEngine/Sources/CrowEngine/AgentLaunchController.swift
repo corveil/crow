@@ -221,9 +221,38 @@ final class AgentLaunchController {
         }
     }
 
+    /// Whether a launch hides Crow's `.claude/settings.local.json` writes from
+    /// git when the repo tracks that file (CROW-1785). Work and job sessions
+    /// commit and get auto-rebased; a review clone does neither, and a
+    /// Manager runs in the dev root, which isn't a checkout.
+    nonisolated static func shouldProtectTrackedLocalSettings(sessionKind: SessionKind) -> Bool {
+        switch sessionKind {
+        case .work, .job: return true
+        case .review, .manager: return false
+        }
+    }
+
+    /// Step 4 of the launch gate (CROW-1785): when the repo tracks
+    /// `.claude/settings.local.json`, set its `skip-worktree` bit so Crow's
+    /// writes can't block auto-rebase or ride along in an agent's `git add -A`.
+    /// Returns what it found, for tests; `nil` when the session kind is exempt.
+    @discardableResult
+    nonisolated static func protectTrackedLocalSettingsIfNeeded(
+        sessionKind: SessionKind, worktreePath: String
+    ) -> TrackedLocalSettings.Status? {
+        guard shouldProtectTrackedLocalSettings(sessionKind: sessionKind) else { return nil }
+        let status = TrackedLocalSettings.protect(worktreePath: worktreePath)
+        switch status {
+        case .notTracked, .protected(newlySet: false): break
+        default:
+            CrowLog.info("[SessionService] .claude/settings.local.json in \(worktreePath): \(status)")
+        }
+        return status
+    }
+
     /// Everything that must be applied to a worktree **before an agent process
     /// opens it**, as ONE gate so no launch path can drift (#861 review r17,
-    /// Yellow 1 / Green 1). Three independent, each self-gated steps:
+    /// Yellow 1 / Green 1). Four independent, each self-gated steps:
     ///
     ///  1. **Strip** a Grok `.review` clone's committed config (`.grok/`,
     ///     `.cursor/`, `.claude/settings{,.local}.json`, repo-root `.mcp.json`)
@@ -262,6 +291,15 @@ final class AgentLaunchController {
     ///     gate must complete before the caller launches the agent, so none of
     ///     them may be detached (`reconcileMainCloneHooks` documents the cost).
     ///
+    ///  4. **Hide Crow's settings writes from git** when the repo tracks
+    ///     `.claude/settings.local.json` (CROW-1785): set the file's
+    ///     `skip-worktree` bit (`protectTrackedLocalSettingsIfNeeded`). Work and
+    ///     job sessions only. Here, not only at `add-worktree`, so worktrees
+    ///     made before it shipped, and a bit a git operation dropped, are covered
+    ///     on every launch path, before the agent's first commit. One quick
+    ///     `git ls-files` (plus one `update-index` the first time), inline like
+    ///     step 3.
+    ///
     /// All are no-ops for the agents/kinds/layouts that don't need them, so this
     /// is safe to call from every launch path unconditionally. **The call sites of
     /// this symbol ARE the answer to "how many Grok/Antigravity/Cursor launch paths
@@ -275,17 +313,6 @@ final class AgentLaunchController {
     /// `ownership` is required rather than defaulted: a default would let a new
     /// launch path silently skip step 3, which is the drift this gate exists to
     /// prevent.
-    /// Whether a launch hides Crow's `.claude/settings.local.json` writes from
-    /// git when the repo tracks that file (CROW-1785). Work and job sessions
-    /// commit and get auto-rebased; a review clone does neither, and a
-    /// Manager runs in the dev root, which isn't a checkout.
-    nonisolated static func shouldProtectTrackedLocalSettings(sessionKind: SessionKind) -> Bool {
-        switch sessionKind {
-        case .work, .job: return true
-        case .review, .manager: return false
-        }
-    }
-
     nonisolated static func prepareWorktreeForAgentLaunch(
         agentKind: AgentKind, sessionKind: SessionKind, sessionID: UUID,
         worktreePath: String, ownership: HookOwnership) {
@@ -308,6 +335,7 @@ final class AgentLaunchController {
             agentKind: agentKind, sessionKind: sessionKind, sessionID: sessionID,
             worktreePath: worktreePath, crowPath: ownership.crowPath)
         reconcileMainCloneHooks(worktreePath: worktreePath, ownership: ownership)
+        protectTrackedLocalSettingsIfNeeded(sessionKind: sessionKind, worktreePath: worktreePath)
     }
 
     /// Step 3 of the launch gate: clear or repair the main clone's inherited
@@ -523,24 +551,6 @@ final class AgentLaunchController {
                 dirPath: worktree.worktreePath, resolved: nil,
                 toolEnvScriptPath: owner.toolEnvScriptPath)
         }
-        // CROW-1785: if the repo tracks `.claude/settings.local.json`, hide the
-        // writes above from git (the `skip-worktree` bit) so they can't block
-        // auto-rebase or ride along in an agent's `git add -A`. Every launch,
-        // not only at `add-worktree`: worktrees made before this shipped, and a
-        // bit that a git operation dropped, get it here. Off the main actor —
-        // it shells out to git — and quick, well before the agent's first commit.
-        if Self.shouldProtectTrackedLocalSettings(sessionKind: session.kind) {
-            let path = worktree.worktreePath
-            Task.detached(priority: .utility) {
-                let status = TrackedLocalSettings.protect(worktreePath: path)
-                switch status {
-                case .notTracked, .protected(newlySet: false): break
-                default:
-                    CrowLog.info("[SessionService] .claude/settings.local.json in \(path): \(status)")
-                }
-            }
-        }
-
         // Cursor / Grok / Antigravity / Muse worker launching → ensure its global Jira MCP is synced.
         if agent.kind == .cursor {
             owner.syncCursorMCPBridge()

@@ -176,7 +176,8 @@ worktree a dead `Crow-Session` id.
 
 Crow now hides its own writes from git in that one file:
 
-- **`crow add-worktree` and every agent launch** in a work or job session set git's
+- **`crow add-worktree` and every agent launch** (the shared pre-launch gate, so every
+  launch path) in a work or job session set git's
   `skip-worktree` bit on the file when the repo tracks it. `git status` no longer lists
   it, `git add -A` and `git commit -a` leave it alone, and even an explicit
   `git add -f` refuses it. The bit lives in the worktree's own index; nothing is pushed.
@@ -186,7 +187,7 @@ Crow now hides its own writes from git in that one file:
   to commit it.
 - **When the update has to change the committed file** (the base, or a teammate's push
   to the PR branch, edited it), Crow sets Crow's copy aside, rebases or merges, and puts
-  it back with the bit set. Without that, git stops with "would be overwritten". In the
+  it back owner-only (0600, since it can hold the gateway key) with the bit set. Without that, git stops with "would be overwritten". In the
   usual case, where the update doesn't touch the file, nothing is set aside.
 
 The real fix belongs in the repo: move shared settings into `.claude/settings.json`, run

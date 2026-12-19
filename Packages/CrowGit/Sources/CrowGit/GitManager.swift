@@ -536,6 +536,14 @@ public actor GitManager {
         }
     }
 
+    /// The mode a restored `.claude/settings.local.json` gets: the one it had
+    /// when parked, without any group or other bits and always owner
+    /// read-write; 0600 when unknown.
+    static func restoredSettingsMode(original: UInt16?) -> UInt16 {
+        guard let original else { return 0o600 }
+        return (original & 0o700) | 0o600
+    }
+
     /// Set Crow's tracked `.claude/settings.local.json` aside — back to the
     /// committed version, `skip-worktree` bit cleared — when the next step
     /// would otherwise stop on it. A no-op when it's already parked, when the
@@ -586,8 +594,11 @@ public actor GitManager {
         }
         guard needed else { return }
 
+        let mode = (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.posixPermissions]
+            as? NSNumber
         parked = ParkedLocalSettings(
-            contents: contents, modified: modified, wasSkipWorktree: skipWorktree)
+            contents: contents, mode: mode?.uint16Value, modified: modified,
+            wasSkipWorktree: skipWorktree)
         if skipWorktree {
             _ = try await run(["git", "-C", worktreePath, "update-index", "--no-skip-worktree", "--", path])
         }
@@ -611,9 +622,23 @@ public actor GitManager {
         if !saved.modified {
             // Nothing of Crow's to put back.
         } else if let contents = saved.contents {
-            try? FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? contents.write(to: fileURL)
+            // Crow's bytes can carry the gateway key, and the `git checkout --`
+            // that parked them recreated the file at git's 0644. Set the mode
+            // *before* writing, so the key is never group- or world-readable:
+            // the original mode, narrowed to owner-only (Crow writes this file
+            // 0600 whenever it holds the gateway `env`).
+            let mode = Self.restoredSettingsMode(original: saved.mode)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: NSNumber(value: mode)], ofItemAtPath: fileURL.path)
+                try? contents.write(to: fileURL)
+            } else {
+                try? FileManager.default.createDirectory(
+                    at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                FileManager.default.createFile(
+                    atPath: fileURL.path, contents: contents,
+                    attributes: [.posixPermissions: NSNumber(value: mode)])
+            }
         } else {
             try? FileManager.default.removeItem(at: fileURL)
         }
@@ -891,6 +916,8 @@ public enum RebaseOutcome: Sendable, Equatable {
 struct ParkedLocalSettings: Sendable, Equatable {
     /// The file's bytes; `nil` when it didn't exist.
     let contents: Data?
+    /// The file's permission bits; `nil` when it didn't exist or couldn't be read.
+    let mode: UInt16?
     /// Whether those bytes differed from the committed version (so parking
     /// replaced them, and restoring writes them back).
     let modified: Bool

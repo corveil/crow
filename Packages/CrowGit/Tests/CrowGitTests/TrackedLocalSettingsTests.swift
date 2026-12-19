@@ -210,6 +210,54 @@ struct TrackedLocalSettingsTests {
         #expect(git(["show", "HEAD:\(TrackedLocalSettings.relativePath)"], in: work).out == upstream)
     }
 
+    /// Review Red: parking runs `git checkout --`, which recreates the file at
+    /// git's 0644. Crow's restored bytes (which can hold the gateway key) must
+    /// come back owner-only.
+    @Test func restoreKeepsTheFileOwnerOnly() async throws {
+        try #require(gitAvailable())
+        guard let (root, _, work) = makeRepo() else { Issue.record("setup failed"); return }
+        defer { cleanup(root) }
+
+        advanceMain(work, [TrackedLocalSettings.relativePath: "{\"upstream\":1}\n"])
+        #expect(TrackedLocalSettings.protect(worktreePath: work) == .protected(newlySet: true))
+        write(settingsPath(work), crowWritten)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsPath(work))
+
+        let outcome = await GitManager().rebaseOntoBase(
+            worktreePath: work, branch: "feature", baseBranch: "main")
+        #expect(outcome == .rebasedAndPushed)
+        #expect(read(settingsPath(work)) == crowWritten)
+        let mode = try FileManager.default.attributesOfItem(atPath: settingsPath(work))[.posixPermissions] as? NSNumber
+        #expect(mode?.uint16Value == 0o600)
+    }
+
+    /// A Crow file that was 0644 (no gateway env yet) comes back 0600 too:
+    /// narrowing never hurts, and the bytes are Crow's.
+    @Test func restoreNarrowsAWorldReadableFile() async throws {
+        try #require(gitAvailable())
+        guard let (root, _, work) = makeRepo() else { Issue.record("setup failed"); return }
+        defer { cleanup(root) }
+
+        advanceMain(work, [TrackedLocalSettings.relativePath: "{\"upstream\":2}\n"])
+        write(settingsPath(work), crowWritten)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: settingsPath(work))
+
+        let outcome = await GitManager().mergeBaseIntoBranch(
+            worktreePath: work, branch: "feature", baseBranch: "main")
+        #expect(outcome == .mergedAndPushed)
+        #expect(read(settingsPath(work)) == crowWritten)
+        let mode = try FileManager.default.attributesOfItem(atPath: settingsPath(work))[.posixPermissions] as? NSNumber
+        #expect(mode?.uint16Value == 0o600)
+    }
+
+    @Test func restoredModeIsOwnerOnly() {
+        #expect(GitManager.restoredSettingsMode(original: nil) == 0o600)
+        #expect(GitManager.restoredSettingsMode(original: 0o600) == 0o600)
+        #expect(GitManager.restoredSettingsMode(original: 0o644) == 0o600)
+        #expect(GitManager.restoredSettingsMode(original: 0o755) == 0o700)
+        #expect(GitManager.restoredSettingsMode(original: 0o400) == 0o600)
+    }
+
     /// The base doesn't touch the file and the bit is set: nothing is parked,
     /// so the agent's live file is never swapped out.
     @Test func rebaseLeavesAProtectedFileAloneWhenTheBaseDoesNotChangeIt() async throws {
