@@ -280,7 +280,7 @@ function inboxEmptyText() {
     ? 'Nothing waits on you. When an SDK session asks a question or needs an approval, it shows here.'
     : 'The Inbox lists questions and approvals from SDK sessions, and no session runs on the Agent SDK: '
       + 'a terminal session asks in its own terminal. To run sessions on the SDK, turn on '
-      + '“Run sessions on the Agent SDK” in Settings → General.';
+      + '“Run sessions on the Agent SDK” in Settings → Experimental.';
 }
 
 // Kept across renders so a half-typed answer survives a poll: each card is

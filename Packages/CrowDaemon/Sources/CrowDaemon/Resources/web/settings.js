@@ -110,7 +110,7 @@
       'Run sessions on the Agent SDK', 'New coding sessions run in', 'New reviews run in',
       'Scheduled jobs run in', 'New Managers run in', 'Suggest your next message',
       'Agent SDK host check', 'Recheck', 'Node', 'experimental'],
-    about: ['Version', 'Agent SDK', 'Updates', 'Check for upstream updates', 'Check interval',
+    about: ['Version', 'Updates', 'Check for upstream updates', 'Check interval',
       'Upstream status', 'Check now', 'Debug mode', 'Enable debug mode', 'Maintenance',
       'Restart Manager', 'tmux config', 'tmux server'],
   };

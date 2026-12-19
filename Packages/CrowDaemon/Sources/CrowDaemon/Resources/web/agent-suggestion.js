@@ -16,7 +16,7 @@
 //     turn's still shows, even in the same words);
 //   - Enter sends what is in the box, so a suggestion not taken never goes.
 // A new turn, a sent message or a new conversation (`/clear`) drops it.
-// Settings → General's "Suggest your next message" off
+// Settings → Experimental's "Suggest your next message" off
 // (`uiConfig.sdkPromptSuggestions`) hides it at once; a runner stops asking
 // for suggestions when it next starts.
 //

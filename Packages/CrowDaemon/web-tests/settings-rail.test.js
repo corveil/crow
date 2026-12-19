@@ -180,6 +180,9 @@ const ORDER = ['general', 'automation', 'workspaces', 'jobs', 'notifications', '
     check('a field label finds Automation', visible(doc).join() === 'automation');
     type(doc, 'agent sdk');
     check('"agent sdk" keeps Experimental', visible(doc).includes('experimental'));
+    // The host check left About (review): only sections that still show the
+    // Agent SDK controls match. Jobs offers an "Agent SDK" runtime per job.
+    check('"agent sdk" no longer lists About', !visible(doc).includes('about'));
     type(doc, 'zzqx nothing');
     check('no rows for nonsense', visible(doc).length === 0);
     check('and says so', doc.querySelector('.settings-rail-empty').hidden === false);

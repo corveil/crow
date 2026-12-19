@@ -377,7 +377,7 @@ async function run() {
     const note = () => T.$('#board .inbox-empty').textContent;
     check('the board, reached at #/inbox, says it lists SDK sessions and none runs there',
       /no session runs on the Agent SDK/.test(note()));
-    check('…and where to turn the SDK on', /Settings → General/.test(note()));
+    check('…and where to turn the SDK on', /Settings → Experimental/.test(note()));
     check('…not that nothing waits', !/Nothing waits on you/.test(note()));
 
     // A Settings save or a CLI write reloads the config, which repaints the
