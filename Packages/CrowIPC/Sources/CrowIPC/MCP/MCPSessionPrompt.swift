@@ -34,11 +34,13 @@ extension MCPToolCatalog {
         name: "send_prompt",
         title: "Send a prompt to a Crow session",
         description: """
-            Type one line into a session's running coding agent and press Enter, as \
+            Type a prompt into a session's running coding agent and press Enter, as \
             if the operator had typed it. The agent runs with the operator's \
             permissions, so send only what the operator asked for. Crow prefixes the \
-            text with [via MCP: <client> <id>] and logs the call. One line: no \
-            newlines or other control characters, at most \(MCPPromptText.maxLength) \
+            text with [via MCP: <client> <id>] and logs the call. The text may span \
+            several lines and contain tabs (steps, lists, code); it goes in as one \
+            paste, and Crow presses Enter once after it. No other control characters \
+            (escape sequences, a bare carriage return); at most \(MCPPromptText.maxLength) \
             characters. Refused for the primary Manager, for completed or archived \
             sessions, for sessions the operator blocked from MCP writes, when the \
             agent isn't running in its pane, and while the agent waits on a \
@@ -60,7 +62,8 @@ extension MCPToolCatalog {
                     "type": .string("string"),
                     "minLength": .int(1),
                     "maxLength": .int(MCPPromptText.maxLength),
-                    "description": .string("The prompt, one line. Crow presses Enter after it."),
+                    "description": .string(
+                        "The prompt. Newlines and tabs are fine; it goes in as one paste and Crow presses Enter after it."),
                 ]),
             ]),
             "required": .array([.string("session_id"), .string("text")]),
@@ -86,7 +89,8 @@ extension MCPToolCatalog {
                 "send_prompt can't target the primary Manager. Ask the operator, or work in a work session or an extra Manager.")
         }
         guard let raw = arguments["text"] else { throw MCPToolInputError("text is required") }
-        guard let text = raw.stringValue else { throw MCPToolInputError("text must be a string") }
+        guard let given = raw.stringValue else { throw MCPToolInputError("text must be a string") }
+        let text = MCPPromptText.normalized(given)
         if let problem = MCPPromptText.problem(text) { throw MCPToolInputError(problem) }
         // No `terminal_id`, no `raw`: in MCP mode crowd resolves the agent
         // terminal itself and never rewrites the text.
@@ -313,8 +317,9 @@ extension MCPToolCatalog {
         ]
         if let requestID = try optionalID(arguments, "request_id") { params["request_id"] = .string(requestID) }
         if let raw = arguments["message"], raw != .null {
-            guard let message = raw.stringValue else { throw MCPToolInputError("message must be a string") }
+            guard let given = raw.stringValue else { throw MCPToolInputError("message must be a string") }
             guard decision == "decline" else { throw MCPToolInputError("message goes only with decline") }
+            let message = MCPPromptText.normalized(given)
             if let problem = MCPPromptText.problem(message) { throw MCPToolInputError(problem) }
             params["message"] = .string(message)
         }

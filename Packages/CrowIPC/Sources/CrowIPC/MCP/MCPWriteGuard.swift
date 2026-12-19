@@ -188,14 +188,26 @@ public enum MCPRemoteMarker {
 }
 
 /// What a prompt typed into an agent over MCP may contain (ADR 0019,
-/// CROW-1561 decision 2).
+/// CROW-1561 decision 2, widened by crow#1792).
 ///
-/// One line, no control characters: the tool appends the single Enter itself,
-/// so a pane that turns back into a shell between the agent check and the paste
-/// gets one line, not several. Also no literal `\n` or `\t` two-character
-/// sequences, which `send` rewrites into real ones unless told not to: the
-/// delivery path skips that rewrite, and rejecting them here means a later
-/// change to `send`'s default can't reopen the hole.
+/// Newlines and tabs are allowed, so a caller can send a list of steps or a
+/// code snippet. On a terminal session the text reaches the agent as one
+/// bracketed paste (`TmuxInput.sendText`), where a newline is text, not Enter,
+/// and the tool presses the one Enter itself. Every other control character is
+/// refused: above all ESC, since `ESC [ 201 ~` would end the bracketed paste
+/// early and turn the rest of the text into keystrokes, and a bare carriage
+/// return, which is Enter. `\r\n` is accepted and becomes `\n`
+/// (``normalized(_:)``).
+///
+/// v1 allowed one line only, so that a pane that turned back into a shell
+/// between the agent check and the paste would get one line, not several. That
+/// never bought much: one line already runs whatever follows `;` or `&&` in a
+/// shell. The guard that matters is the agent-in-pane check crowd runs right
+/// before the paste, and it is unchanged.
+///
+/// Literal `\n` and `\t` two-character sequences are allowed too (a code
+/// snippet often has them): MCP delivery never rewrites them, and if it did,
+/// the result would be a newline or tab, which this check now allows anyway.
 public enum MCPPromptText {
     public static let maxLength = 20_000
 
@@ -208,17 +220,30 @@ public enum MCPPromptText {
         }
     }
 
-    /// Why `text` can't be sent, or nil when it can.
+    /// A control character a prompt may still contain: a newline or a tab.
+    public static func isAllowedWhitespace(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "\n" || scalar == "\t"
+    }
+
+    /// `text` as it is checked and sent: each `\r\n` becomes `\n`, and
+    /// newlines at either end are dropped (Crow presses the one Enter itself;
+    /// a trailing newline would only sit in the agent's composer). A bare
+    /// `\r` is left in place for ``problem(_:)`` to refuse.
+    public static func normalized(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\n"))
+    }
+
+    /// Why `text` can't be sent, or nil when it can. Pass it through
+    /// ``normalized(_:)`` first, or a `\r\n` is refused as a bare `\r`.
     public static func problem(_ text: String) -> String? {
-        if text.trimmingCharacters(in: .whitespaces).isEmpty { return "text is required" }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "text is required" }
         if text.count > maxLength {
             return "text is \(text.count) characters; the limit is \(maxLength)"
         }
-        if text.unicodeScalars.contains(where: isControl) {
-            return "text must be one line: newlines, tabs and other control characters aren't allowed (Crow presses Enter for you)"
-        }
-        if text.contains("\\n") || text.contains("\\t") {
-            return "text can't contain a literal \\n or \\t sequence"
+        if text.unicodeScalars.contains(where: { isControl($0) && !isAllowedWhitespace($0) }) {
+            return "text can't contain control characters other than newlines and tabs "
+                + "(no escape sequences, and no carriage return on its own: Crow presses Enter for you)"
         }
         return nil
     }

@@ -92,7 +92,7 @@ or Work on one. It needs `todos:write`, which no read scope implies and which th
 consent page never ticks for you. Explore and Ticket on an item open a Manager, so
 they are `sessions:spawn` tools (below); Work and Talk are not exported.
 
-**Prompting a running agent is the dangerous write.** `send_prompt` types one line
+**Prompting a running agent is the dangerous write.** `send_prompt` types a prompt
 into a session's agent, `answer_question` answers the question it is waiting on,
 `approve_request` answers an approval it asked for, and `interrupt_session` stops
 its turn.
@@ -203,7 +203,7 @@ deny-after-call would still teach the model that they do.
 | `get_todo` | `todos:read` | One Scratch item in full, by UUID |
 | `add_todo` | `todos:write` | Adds one Scratch item and returns it |
 | `get_session_activity` | `transcripts:read` | What one session's agent is doing: recent events, last prompt, running tool, open question |
-| `send_prompt` | `sessions:prompt` | Types one line into a session's agent and presses Enter |
+| `send_prompt` | `sessions:prompt` | Types a prompt (one or more lines) into a session's agent and presses Enter |
 | `answer_question` | `sessions:prompt` | Answers the `AskUserQuestion` a Claude Code session is waiting on |
 | `approve_request` | `sessions:prompt` | Accepts, declines or cancels an approval an SDK session's agent is waiting on |
 | `interrupt_session` | `sessions:prompt` | Stops an SDK session's running turn |
@@ -444,7 +444,7 @@ meet the same checks.
 | Argument | |
 | --- | --- |
 | `session_id` | Required. The session's UUID. |
-| `text` | Required. One line, at most 20,000 characters. Crow presses Enter after it. |
+| `text` | Required. At most 20,000 characters. Newlines and tabs are fine (steps, lists, code); `\r\n` becomes `\n`, and newlines at either end are dropped. It goes in as one paste and Crow presses Enter once after it. |
 
 It returns `{sent, session_id, agent_state, marked_as}`. There is no `terminal_id`:
 crowd resolves the session's agent terminal itself, so a Shell tab is never reachable.
@@ -460,11 +460,15 @@ It refuses:
   line. So is `waiting_permission`, because typed text would land in the permission
   prompt or picker (use `answer_question` for a question), and `usage_limited`
   (CROW-1541), because an agent at its usage limit loses the text;
-- text with a newline, tab or other control character, or a literal `\n` or `\t`.
+- text with a control character other than a newline or tab: an escape sequence (which could end
+  the bracketed paste early and turn the rest into keystrokes), a carriage return on its own (Enter),
+  NUL, or a Unicode line or paragraph separator (crow#1792; v1 allowed one line only).
 
-Delivery differs from `crow send` on purpose. It never rewrites `\n`/`\t` escapes, and
-it never treats the text as an agent launch, so no hook config is written and no
-`export … &&` prefix is added.
+Delivery differs from `crow send` on purpose. It never rewrites `\n`/`\t` escapes (a
+literal `\n` in a code snippet arrives as typed), and it never treats the text as an
+agent launch, so no hook config is written and no `export … &&` prefix is added. A
+multi-line text goes in as one bracketed paste, so the agent's composer gets every
+line, and only the Enter Crow presses after the paste submits it.
 
 On an SDK session (`agent_runtime: sdk`, crow#1623) there is no pane: the marked text
 goes to the session's runner as one message that steers the running turn, and no Enter

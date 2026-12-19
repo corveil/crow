@@ -351,9 +351,10 @@ public enum MCPSpawnGuard {
     public static let maxPromptBytes = ManagerCreation.maxPromptBytes - 512
     public static let maxWorkspaceLength = 256
 
-    /// Why `prompt` can't start a Manager, or nil. Unlike `send_prompt`, newlines
-    /// and tabs are fine: the prompt reaches the agent as one argv string, never
-    /// pasted. Other control characters (NUL, escape sequences) are not.
+    /// Why `prompt` can't start a Manager, or nil. Newlines and tabs are fine, as
+    /// for `send_prompt` (crow#1792): the prompt reaches the agent as one argv
+    /// string, never pasted. Other control characters (NUL, escape sequences)
+    /// are not.
     public static func promptProblem(_ prompt: String) -> String? {
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "prompt is required" }
         let bytes = prompt.utf8.count

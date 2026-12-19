@@ -65,7 +65,7 @@ public struct MCPServer: Sendable {
         captures a Scratch item for the operator to triage. With sessions:status, \
         set_session_status moves a work session between active, paused and \
         inReview. With sessions:prompt, \
-        send_prompt types one line into a running session's agent and \
+        send_prompt types a prompt into a running session's agent and \
         answer_question answers the question it is waiting on; Crow marks that \
         text as coming over MCP and logs who sent it. For a session on the SDK \
         runtime, approve_request answers an approval it waits on and \
