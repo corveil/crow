@@ -54,10 +54,25 @@ export const INHERITED_SESSION_VARS = [
   'CLAUDE_AGENT_SDK_VERSION', 'CLAUDE_CODE_CHILD_NOTES_DIR', 'ELECTRON_RUN_AS_NODE',
 ];
 
-/** A copy of `env` without the parent-session variables. */
+// crowd may also have been started from inside a host terminal that tracks
+// the agents run in it (crow#1797). cmux exports `CMUX_SURFACE_ID` and
+// `CMUX_SOCKET_PATH`, and its `claude` wrapper, when those name a live cmux
+// socket, adds `--session-id` and `--settings` (cmux's notification hooks) to
+// every `claude` it starts. A review passes its settings with
+// `--initialize-fields=settings` (crow#1759), which Claude Code refuses next to
+// `--settings`, so the review exits at launch. Every variable with one of
+// these prefixes is removed. The same list as crowd's
+// `AgentRuntimeEnvironment.hostTerminalVariablePrefixes`; a Swift test keeps
+// the two equal. Without them the wrapper passes through to the real CLI.
+export const HOST_TERMINAL_VAR_PREFIXES = ['CMUX_'];
+
+/** A copy of `env` without the parent-session and host-terminal variables. */
 export function stripInheritedSession(env) {
   const out = { ...env };
   for (const k of INHERITED_SESSION_VARS) delete out[k];
+  for (const k of Object.keys(out)) {
+    if (HOST_TERMINAL_VAR_PREFIXES.some((p) => k.startsWith(p))) delete out[k];
+  }
   return out;
 }
 

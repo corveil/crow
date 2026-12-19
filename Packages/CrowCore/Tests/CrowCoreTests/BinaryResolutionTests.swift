@@ -192,6 +192,65 @@ struct LaunchBinarySelectionTests {
             tokens: ["cursor-agent", "agent"], lookup: { _ in [] }).isEmpty)
     }
 
+    // MARK: - Host-terminal wrappers (crow#1797)
+
+    static let cmuxClaude = "/Applications/cmux.app/Contents/Resources/bin/claude"
+
+    /// crowd started from a cmux terminal inherits a PATH with cmux's wrapper
+    /// directory first. The real `claude` after it must still be the one Crow
+    /// launches: inside cmux the wrapper adds `--settings`, which a review's
+    /// `--initialize-fields=settings` cannot sit beside.
+    @Test func aRealClaudeLaterOnPathBeatsAnEarlierCmuxWrapper() {
+        let resolved = BinaryTokenResolver.candidates(
+            pathHits: [Self.cmuxClaude, "/Users/op/.local/bin/claude"],
+            fallbacks: [], isExecutable: { _ in true })
+        #expect(resolved.first == ResolvedBinary(path: "/Users/op/.local/bin/claude", source: .path))
+        #expect(resolved.map(\.path) == ["/Users/op/.local/bin/claude", Self.cmuxClaude])
+    }
+
+    /// A real install only in the fallbacks still beats the wrapper on PATH.
+    @Test func aFallbackInstallBeatsACmuxWrapperOnPath() {
+        let resolved = BinaryTokenResolver.candidates(
+            pathHits: [Self.cmuxClaude],
+            fallbacks: ["/Users/op/.local/bin/claude", "/usr/local/bin/claude"],
+            isExecutable: { $0 == "/Users/op/.local/bin/claude" })
+        #expect(resolved == [
+            ResolvedBinary(path: "/Users/op/.local/bin/claude", source: .fallback),
+            ResolvedBinary(path: Self.cmuxClaude, source: .path),
+        ])
+    }
+
+    /// The wrapper as the only install still resolves: outside cmux it passes
+    /// through, and crowd strips cmux's variables from what it starts.
+    @Test func aLoneCmuxWrapperStillResolves() {
+        #expect(BinaryTokenResolver.candidates(
+            pathHits: [Self.cmuxClaude], fallbacks: [], isExecutable: { _ in true }).map(\.path)
+            == [Self.cmuxClaude])
+    }
+
+    /// PATH order and fallback de-duplication are otherwise unchanged.
+    @Test func candidatesKeepPathOrderAndDeDuplicateFallbacks() {
+        let resolved = BinaryTokenResolver.candidates(
+            pathHits: ["/opt/homebrew/bin/claude", "/Users/op/.local/bin/claude"],
+            fallbacks: ["/Users/op/.local/bin/claude", "/usr/local/bin/claude"],
+            isExecutable: { _ in true })
+        #expect(resolved == [
+            ResolvedBinary(path: "/opt/homebrew/bin/claude", source: .path),
+            ResolvedBinary(path: "/Users/op/.local/bin/claude", source: .path),
+            ResolvedBinary(path: "/usr/local/bin/claude", source: .fallback),
+        ])
+    }
+
+    @Test func onlyAppBundleBinDirectoriesOfAKnownTerminalAreWrappers() {
+        #expect(BinaryTokenResolver.isHostTerminalWrapper(Self.cmuxClaude))
+        #expect(BinaryTokenResolver.isHostTerminalWrapper("/Users/op/Applications/cmux NIGHTLY.app/Contents/Resources/bin/grok"))
+        #expect(!BinaryTokenResolver.isHostTerminalWrapper("/Users/op/.local/bin/claude"))
+        #expect(!BinaryTokenResolver.isHostTerminalWrapper("/Users/op/cmux/bin/claude"))
+        #expect(!BinaryTokenResolver.isHostTerminalWrapper("/Applications/Other.app/Contents/Resources/bin/claude"))
+        #expect(!BinaryTokenResolver.isHostTerminalWrapper("/Applications/cmux.app/Contents/MacOS/claude"))
+        #expect(!BinaryTokenResolver.isHostTerminalWrapper("claude"))
+    }
+
     // MARK: - launchBinary()
 
     /// **The CROW-1058 assertion.** Launch must exec the binary discovery

@@ -7,7 +7,8 @@ import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import {
   createInputQueue, validateAnswers, contentText,
-  sidecarOptions, INHERITED_SESSION_VARS, PROTOCOL_VERSION, helloEvent,
+  sidecarOptions, INHERITED_SESSION_VARS, HOST_TERMINAL_VAR_PREFIXES, stripInheritedSession,
+  PROTOCOL_VERSION, helloEvent,
   chromeEnabledByDefault, chromeExtraArgs, claudeGlobalConfigPath,
   runProbe, probeOptions, probeEnv, planUsage, managedMcpConfigPath, USAGE_METHOD, createCanonicalBridge,
   SETTINGS_DELIVERY, CLAUDE_CODE_MIN,
@@ -54,6 +55,33 @@ test('the options match the terminal agent but run no hooks', () => {
   assert.equal('resume' in bare, false);
   // The stdio session always asks for a suggested next message (crow#1734).
   assert.equal(bare.promptSuggestions, true);
+});
+
+// crow#1797: crowd started from a cmux terminal hands cmux's variables to every
+// runner. With them, cmux's `claude` wrapper adds `--settings`, which Claude
+// Code refuses next to a review's `--initialize-fields=settings`.
+test('host-terminal variables never reach the child claude', () => {
+  assert.deepEqual(HOST_TERMINAL_VAR_PREFIXES, ['CMUX_']);
+  const env = {
+    PATH: '/Applications/cmux.app/Contents/Resources/bin:/Users/op/.local/bin:/bin',
+    CMUX_SURFACE_ID: 'surface-1', CMUX_SOCKET_PATH: '/tmp/cmux.sock', CMUX_WORKSPACE_ID: 'w',
+    CMUX_CUSTOM_CLAUDE_PATH: '/x', CLAUDECODE: '1', HOME: '/Users/op', XCMUX_KEEP: 'kept',
+  };
+  const stripped = stripInheritedSession(env);
+  assert.deepEqual(Object.keys(stripped).filter((k) => k.startsWith('CMUX_')), []);
+  assert.equal(stripped.CLAUDECODE, undefined);
+  // Only the prefix counts, and nothing else is touched.
+  assert.equal(stripped.XCMUX_KEEP, 'kept');
+  assert.equal(stripped.HOME, '/Users/op');
+  assert.equal(stripped.PATH, env.PATH);
+  assert.equal(env.CMUX_SURFACE_ID, 'surface-1'); // the parent env is not mutated
+  // Every child env goes through it: the stdio session, the runner (a review
+  // passes settings) and the account probe.
+  const review = runnerQueryOptions({ cwd: '/r', env, settingSources: ['user'], settings: { hooks: {} } });
+  for (const o of [sidecarOptions({ cwd: '/w', env }), review]) {
+    assert.deepEqual(Object.keys(o.env).filter((k) => k.startsWith('CMUX_')), []);
+  }
+  assert.deepEqual(Object.keys(probeEnv(env)).filter((k) => k.startsWith('CMUX_')), []);
 });
 
 // crow#1682: a `claude` the SDK spawns has no Claude in Chrome tools unless it
