@@ -1061,6 +1061,17 @@ test('an interrupt that ends the turn does not escalate', async () => {
   assert.deepEqual(ofType(c, 'turn.completed').map((e) => e.payload.status), ['interrupted']);
 });
 
+test('the runner log names the claude executable it started (crow#1797)', async () => {
+  const { spawnClaude } = fakeClaude();
+  const lines = [];
+  const env = setup({ spawnClaude, deps: { log: (l) => lines.push(l) } });
+  await started(env);
+  env.fake.state.options.spawnClaudeCodeProcess({
+    command: '/Users/op/.local/share/claude/versions/2.1.353', args: [], cwd: '/w', env: {},
+  });
+  assert.ok(lines.includes('claude started (pid 777, /Users/op/.local/share/claude/versions/2.1.353)'), lines.join('\n'));
+});
+
 test('force stop kills claude\'s group (TERM, then KILL after 3 s), interrupts the turn and cancels its requests', async () => {
   const { spawnClaude, exits } = fakeClaude();
   const env = setup({ spawnClaude });

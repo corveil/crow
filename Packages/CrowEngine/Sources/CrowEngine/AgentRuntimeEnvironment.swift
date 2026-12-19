@@ -39,7 +39,7 @@ import Foundation
 ///
 /// Every runtime child starts from ``claudeProcessEnvironment(account:base:home:readFile:)``
 /// (crow#1616), the same environment `claude auth` and the account probe get:
-/// the parent-session variables and the gateway's variables removed,
+/// the parent-session, host-terminal and gateway variables removed,
 /// `CLAUDE_CODE_ENTRYPOINT=crow`, and `CLAUDE_CONFIG_DIR` for a non-default
 /// Claude account.
 public enum AgentRuntimeEnvironment {
@@ -229,6 +229,23 @@ public enum AgentRuntimeEnvironment {
         "ELECTRON_RUN_AS_NODE",
     ]
 
+    /// Prefixes of variables a host terminal exports to what runs in it, so
+    /// that its wrappers can track agents (crow#1797). crowd started from a
+    /// cmux terminal inherits `CMUX_SURFACE_ID` and `CMUX_SOCKET_PATH`; with
+    /// them cmux's `claude` wrapper (earlier on that terminal's PATH) adds
+    /// `--session-id` and `--settings` to every `claude` crowd starts, and
+    /// Claude Code refuses `--settings` next to a review's
+    /// `--initialize-fields=settings`. Without them the wrapper passes
+    /// through. Every variable with one of these prefixes is removed. The
+    /// sidecar's `HOST_TERMINAL_VAR_PREFIXES` is the same list; a test keeps
+    /// the two equal.
+    public static let hostTerminalVariablePrefixes: [String] = ["CMUX_"]
+
+    /// Whether `key` is a host terminal's variable (``hostTerminalVariablePrefixes``).
+    public static func isHostTerminalVariable(_ key: String) -> Bool {
+        hostTerminalVariablePrefixes.contains { key.hasPrefix($0) }
+    }
+
     /// The variables a Crow gateway sets on a session's `claude`: its base
     /// URL, its header block (which holds the key) and server-side auto mode.
     public static var gatewayVariables: [String] {
@@ -276,7 +293,8 @@ public enum AgentRuntimeEnvironment {
     /// The environment of every `claude` crowd starts for an account: SDK
     /// runners, `claude auth` commands and the account probe.
     ///
-    /// - The login-shell environment, with ``parentSessionVariables`` removed.
+    /// - The login-shell environment, with ``parentSessionVariables`` and every
+    ///   host-terminal variable (``hostTerminalVariablePrefixes``) removed.
     /// - Without ``gatewayVariables``: those are Crow's gateway's to set, and
     ///   only ``build(sessionID:base:telemetryPort:gateway:account:home:readFile:)``
     ///   sets them, for a session whose gateway resolves, as the terminal launch
@@ -296,6 +314,7 @@ public enum AgentRuntimeEnvironment {
     ) -> [String: String] {
         var env = base
         for key in parentSessionVariables + gatewayVariables { env[key] = nil }
+        for key in env.keys where isHostTerminalVariable(key) { env[key] = nil }
         if let dir = account.configDir { env[configDirKey] = dir }
         let configDir = account.configDir ?? ClaudeAccounts.defaultConfigDir(loginEnv: base, home: home)
         env[entrypointKey] = settingsEntrypoint(paths: claudeSettingsPaths(configDir: configDir), readFile: readFile)

@@ -77,6 +77,52 @@ public enum BinaryTokenResolver {
         }
         return found
     }
+
+    /// Directories a host terminal puts on its own PATH for agent wrappers
+    /// (crow#1797): cmux's `claude` (and `grok`) inside the app bundle. Inside
+    /// that terminal the wrapper adds its own `--session-id` and `--settings`
+    /// to every launch, which a review's `--initialize-fields=settings`
+    /// cannot sit beside. A crowd started from that terminal inherits the
+    /// PATH, so a PATH walk alone hands Crow the wrapper.
+    public static let hostTerminalWrapperBundles: [String] = ["cmux"]
+
+    /// Whether `path` sits in a host terminal's wrapper directory:
+    /// `…/<name>*.app/Contents/Resources/bin/<binary>` for a name in
+    /// ``hostTerminalWrapperBundles`` (any case, so `cmux NIGHTLY.app` counts).
+    public static func isHostTerminalWrapper(_ path: String) -> Bool {
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.count >= 5 else { return false }
+        let tail = parts.suffix(5)
+        let app = tail[tail.startIndex].lowercased()
+        guard app.hasSuffix(".app"),
+              Array(tail.dropFirst().dropLast()) == ["Contents", "Resources", "bin"]
+        else { return false }
+        return hostTerminalWrapperBundles.contains { app.hasPrefix($0) }
+    }
+
+    /// The candidate list in `CodingAgent.resolveBinaryCandidates()` order:
+    /// PATH hits, then every executable `fallbacks` entry not already listed,
+    /// with any host-terminal wrapper (``isHostTerminalWrapper(_:)``) moved
+    /// after all of them. A real install anywhere, on PATH or in the
+    /// fallbacks, is then chosen over the wrapper; a wrapper that is the only
+    /// install still resolves (outside its terminal it passes through, and
+    /// crowd removes that terminal's variables from what it starts).
+    public static func candidates(
+        pathHits: [String],
+        fallbacks: [String],
+        isExecutable: (String) -> Bool
+    ) -> [ResolvedBinary] {
+        var seen = Set<String>()
+        var direct: [ResolvedBinary] = []
+        var wrappers: [ResolvedBinary] = []
+        func add(_ binary: ResolvedBinary) {
+            guard seen.insert(binary.path).inserted else { return }
+            if isHostTerminalWrapper(binary.path) { wrappers.append(binary) } else { direct.append(binary) }
+        }
+        for path in pathHits { add(ResolvedBinary(path: path, source: .path)) }
+        for path in fallbacks where isExecutable(path) { add(ResolvedBinary(path: path, source: .fallback)) }
+        return direct + wrappers
+    }
 }
 
 /// A coding agent that Crow can launch in a terminal and observe via hook
@@ -175,7 +221,8 @@ public protocol CodingAgent: Sendable {
     /// Every binary this agent could plausibly launch, most-preferred first:
     /// an explicit `defaults.binaries.<kind>` pin alone (authoritative), else
     /// **all** PATH hits across `binaryTokens` (token-major) followed by every
-    /// executable `fallbackCandidates` entry.
+    /// executable `fallbackCandidates` entry, with a host terminal's wrapper
+    /// (cmux's `claude`, crow#1797) moved to the end.
     ///
     /// `resolveBinary()` is the head of this list. The tail exists for
     /// `AgentDiscovery.evaluate`, which identity-probes down the list rather
@@ -456,26 +503,21 @@ public extension CodingAgent {
            fm.isExecutableFile(atPath: configured) {
             return [ResolvedBinary(path: configured, source: .override)]
         }
-        var candidates: [ResolvedBinary] = []
-        // `allOnPath` already de-duplicates within itself; `seen` carries that
-        // across the two legs, so a `fallbackCandidates` entry that PATH also
-        // resolves isn't probed twice.
-        var seen = Set<String>()
         // 2. Walk the user's resolved PATH the same way `command -v` does, once
         //    per token in preference order — but keeping every hit, not just
         //    the first (CROW-1058).
-        for path in BinaryTokenResolver.allOnPath(
-            tokens: binaryTokens,
-            lookup: { ShellEnvironment.shared.findExecutables($0) }
-        ) where seen.insert(path).inserted {
-            candidates.append(ResolvedBinary(path: path, source: .path))
-        }
         // 3. Hardcoded last-resort fallback covers the exotic-PATH case.
-        for fb in fallbackCandidates
-        where fm.isExecutableFile(atPath: fb) && seen.insert(fb).inserted {
-            candidates.append(ResolvedBinary(path: fb, source: .fallback))
-        }
-        return candidates
+        //    `candidates` de-duplicates across the two legs, so a fallback PATH
+        //    also resolves isn't probed twice, and moves a host terminal's
+        //    wrapper (cmux's `claude`) after every real install (crow#1797).
+        return BinaryTokenResolver.candidates(
+            pathHits: BinaryTokenResolver.allOnPath(
+                tokens: binaryTokens,
+                lookup: { ShellEnvironment.shared.findExecutables($0) }
+            ),
+            fallbacks: fallbackCandidates,
+            isExecutable: { fm.isExecutableFile(atPath: $0) }
+        )
     }
 
     /// Default `findBinary()`: the resolved path from `resolveBinary()`, or `nil`.

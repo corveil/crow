@@ -121,6 +121,10 @@ struct AgentRuntimeBundleTests {
         #expect(names == AgentRuntimeEnvironment.parentSessionVariables,
                 "bridge.mjs INHERITED_SESSION_VARS and AgentRuntimeEnvironment.parentSessionVariables must match")
         #expect(!names.contains("CLAUDE_CODE_ENTRYPOINT"))
+        let prefixBlock = try #require(source.firstMatch(of: #/export const HOST_TERMINAL_VAR_PREFIXES = \[([^\]]*)\];/#))
+        let prefixes = String(prefixBlock.1).matches(of: #/'([A-Z_]+)'/#).map { String($0.1) }
+        #expect(prefixes == AgentRuntimeEnvironment.hostTerminalVariablePrefixes,
+                "bridge.mjs HOST_TERMINAL_VAR_PREFIXES and AgentRuntimeEnvironment.hostTerminalVariablePrefixes must match (crow#1797)")
     }
 }
 

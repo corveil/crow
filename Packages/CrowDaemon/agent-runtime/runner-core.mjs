@@ -456,7 +456,9 @@ export function createRunner(deps) {
     rec.marker = marker;
     rec.tracker = createTracker && child.pid ? createTracker(child.pid, marker) : null;
     claude = rec;
-    log(`claude started (pid ${child.pid})`);
+    // The executable says which `claude` ran: a terminal's wrapper script
+    // earlier on PATH is how crow#1797 hid.
+    log(`claude started (pid ${child.pid}, ${spawnOptions.command})`);
     if (busy()) startPolling();
     return child;
   }

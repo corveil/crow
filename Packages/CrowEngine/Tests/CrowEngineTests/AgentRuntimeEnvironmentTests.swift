@@ -162,6 +162,26 @@ struct AgentRuntimeEnvironmentTests {
         #expect(runner["CLAUDE_CODE_ENTRYPOINT"] == "crow")
     }
 
+    @Test("A host terminal's variables never reach a claude crowd starts (crow#1797)")
+    func hostTerminalVariablesRemoved() {
+        #expect(AgentRuntimeEnvironment.hostTerminalVariablePrefixes == ["CMUX_"])
+        var base = Self.parentSession
+        base["PATH"] = "/Applications/cmux.app/Contents/Resources/bin:/usr/bin"
+        base["CMUX_SURFACE_ID"] = "surface-1"
+        base["CMUX_SOCKET_PATH"] = "/tmp/cmux.sock"
+        base["CMUX_WORKSPACE_ID"] = "w"
+        base["XCMUX_KEEP"] = "kept"
+        let env = AgentRuntimeEnvironment.claudeProcessEnvironment(
+            account: Self.defaultAccount, base: base, home: "/Users/op", readFile: Self.none)
+        #expect(env.keys.filter { $0.hasPrefix("CMUX_") }.isEmpty)
+        #expect(env["XCMUX_KEEP"] == "kept", "only the prefix counts")
+        #expect(env["PATH"] == base["PATH"])
+        let runner = AgentRuntimeEnvironment.build(
+            sessionID: Self.session, base: base, telemetryPort: nil, gateway: nil,
+            home: "/Users/op", readFile: Self.none)
+        #expect(runner.keys.filter { $0.hasPrefix("CMUX_") }.isEmpty)
+    }
+
     /// crowd launches a detached runner as `systemd-run --user --scope … node`
     /// with the runner's environment, while it probes `systemd-run` with its
     /// own. The user manager is reached through these two, so the runner's
