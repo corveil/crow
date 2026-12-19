@@ -84,22 +84,38 @@ struct MCPWriteGuardTests {
 
     // MARK: - Prompt text
 
-    @Test("Prompt text is one line, under the cap, with no literal escape sequences")
+    @Test("Prompt text may span lines and hold tabs, under the cap, with no other control characters (crow#1792)")
     func promptTextRules() {
         #expect(MCPPromptText.problem("run the tests and report") == nil)
         #expect(MCPPromptText.problem("emoji 👩‍💻 with a zero-width joiner is fine") == nil)
+        #expect(MCPPromptText.problem("two\nlines") == nil)
+        #expect(MCPPromptText.problem("steps:\n- build\n- test\n\n```\nif x {\n\treturn\n}\n```") == nil)
+        #expect(MCPPromptText.problem("tab\there") == nil)
+        #expect(MCPPromptText.problem(#"printf "a\n\tb""#) == nil, "a literal escape in a snippet is just text")
         #expect(MCPPromptText.problem("") != nil)
         #expect(MCPPromptText.problem("   ") != nil)
-        #expect(MCPPromptText.problem("two\nlines") != nil)
-        #expect(MCPPromptText.problem("ends with enter\r") != nil)
-        #expect(MCPPromptText.problem("tab\there") != nil)
+        #expect(MCPPromptText.problem(" \n\t\n ") != nil, "only whitespace is still empty")
+        #expect(MCPPromptText.problem("ends with enter\r") != nil, "a bare carriage return is Enter")
+        #expect(MCPPromptText.problem("crlf\r\nline") != nil, "unnormalized CRLF reads as a bare CR")
         #expect(MCPPromptText.problem("esc \u{1B}[2J") != nil)
+        #expect(MCPPromptText.problem("end the paste \u{1B}[201~ early") != nil)
+        #expect(MCPPromptText.problem("nul \u{0}") != nil)
         #expect(MCPPromptText.problem("line\u{2028}separator") != nil)
-        #expect(MCPPromptText.problem(#"literal \n escape"#) != nil)
-        #expect(MCPPromptText.problem(#"literal \t escape"#) != nil)
+        #expect(MCPPromptText.problem("c1 \u{85} next line") != nil)
         #expect(MCPPromptText.problem(String(repeating: "a", count: MCPPromptText.maxLength)) == nil)
         let over = MCPPromptText.problem(String(repeating: "a", count: MCPPromptText.maxLength + 1))
         #expect(over?.contains("20000") == true)
+    }
+
+    @Test("Normalizing turns CRLF into LF and drops newlines at either end, nothing else (crow#1792)")
+    func promptTextNormalized() {
+        #expect(MCPPromptText.normalized("a\r\nb\r\n") == "a\nb")
+        #expect(MCPPromptText.normalized("\n\nfirst\n\nsecond\n") == "first\n\nsecond")
+        #expect(MCPPromptText.normalized("\tindented\n") == "\tindented", "tabs and spaces stay")
+        #expect(MCPPromptText.normalized("  spaced  ") == "  spaced  ")
+        #expect(MCPPromptText.normalized("bare\rcr") == "bare\rcr", "left for problem() to refuse")
+        #expect(MCPPromptText.problem(MCPPromptText.normalized("a\r\nb")) == nil)
+        #expect(MCPPromptText.problem(MCPPromptText.normalized("\r\n\n")) != nil)
     }
 
     // MARK: - Audit (3a)

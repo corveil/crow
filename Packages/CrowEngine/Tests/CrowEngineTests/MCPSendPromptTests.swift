@@ -89,6 +89,18 @@ struct MCPSendPromptTests {
         #expect(f.appState.terminalReadiness[f.agent.id] == nil, "never treated as an agent launch")
     }
 
+    @Test("Multi-line text with tabs goes in as one paste and one Enter, unrewritten (crow#1792)")
+    func deliversMultilineText() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let text = "Steps:\r\n- build\n- test\n\n```\nprintf \"a\\n\"\n\tdone\n```\n"
+        _ = try await send(f, text)
+        #expect(f.pane.received.count == 1, "one delivery: one paste, then the one Enter")
+        #expect(f.pane.received.first?.1
+                    == "[via MCP: Claude 1a2b3c4d] Steps:\n- build\n- test\n\n```\nprintf \"a\\n\"\n\tdone\n```\n",
+                "CRLF becomes LF, the trailing newline is the Enter, a literal \\n stays literal")
+    }
+
     @Test("A stdio caller is marked as stdio")
     func stdioMarker() async throws {
         let f = try fixture()
@@ -170,8 +182,8 @@ struct MCPSendPromptTests {
     func refusesBadInput() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
-        await expectRefused(f, "two\nlines", containing: "one line")
-        await expectRefused(f, #"literal \n"#, containing: #"\n"#)
+        await expectRefused(f, "bare\rreturn", containing: "control characters")
+        await expectRefused(f, "paste \u{1B}[201~ escape", containing: "control characters")
         await expectRefused(f, String(repeating: "a", count: MCPPromptText.maxLength + 1), containing: "limit")
         await expectRefused(f, extra: ["terminal_id": .string(f.shell.id.uuidString)], containing: "terminal_id")
         await expectRefused(f, session: UUID(), containing: "Session not found")

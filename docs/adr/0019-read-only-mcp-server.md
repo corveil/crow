@@ -1,6 +1,6 @@
 # 0019 — MCP is a third client, not a mirror of the RPC surface
 
-- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562, `sessions:spawn` by CROW-1563, and decision 4(b) (`explore_todo` and `ticket_todo` under `sessions:spawn`, no `todos:dispatch` scope) by #1496. Amendment crow#1623 (approvals and interrupts on SDK sessions under `sessions:prompt`) proposed, awaiting approval.
+- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562, `sessions:spawn` by CROW-1563, and decision 4(b) (`explore_todo` and `ticket_todo` under `sessions:spawn`, no `todos:dispatch` scope) by #1496. Amendment crow#1623 (approvals and interrupts on SDK sessions under `sessions:prompt`) proposed, awaiting approval. Amendment crow#1792 (multi-line `send_prompt` text) proposed, awaiting approval.
 - **Date:** 2026-08-13
 - **Deciders:** @dhilgaertner
 
@@ -376,7 +376,7 @@ CLI, and four of its behaviors would defeat the guards in decision 3:
   pinned by `SendDeliveryTests.cliSendRewritesLiteralEscapes`). A control-character
   check on the MCP argument never sees them. `send_prompt` always passes `raw: true`,
   and also rejects the literal `\n` and `\t` sequences, so a later change to the
-  default cannot reopen the hole.
+  default cannot reopen the hole. *(Dropped by the crow#1792 amendment below.)*
 - **Delivery to a shell.** `TmuxInput.sendText` (`TmuxInput.swift:28-84`) bracket-pastes
   only when the pane's application has turned on bracketed paste. A shell that hasn't
   gets the bare text, and a trailing newline becomes Enter. The managed terminal *is*
@@ -387,7 +387,8 @@ CLI, and four of its behaviors would defeat the guards in decision 3:
   rejects embedded newlines and other control characters: the tool appends the one
   Enter itself, so a pane that turns back into a shell between the check and the
   paste gets one line, not several. Multi-line prompts wait until delivery can confirm
-  a bracketed paste.
+  a bracketed paste. *(Widened by the crow#1792 amendment below: newlines and tabs are
+  now allowed.)*
 - **Launch rewriting.** `send` treats text that launches the agent's binary as an
   agent launch, whatever `raw` says. `commandLaunchesToken` matches the binary after `;`, `&&`, `||`, `|`
   or `/` (`AgentLaunch.swift:99-102`). A match writes hook config, and for Claude with
@@ -664,6 +665,34 @@ name the risk the operator is accepting", argues for (b): approving a tool call 
 different risk from typing into an agent. Moving to (b) later touches only a new
 `MCPScope` case, `approve`'s ledger row, the consent page and
 `exportedWritesArePinned`'s scope set; the guards and the RPCs stay as they are.
+
+## Amendment: multi-line `send_prompt` text (crow#1792)
+
+**Status of this amendment:** proposed, awaiting approval.
+
+**What changes.** Decision 2 limited `send_prompt` to one line with no control
+characters, and also refused the literal `\n` and `\t` sequences. Callers had to
+flatten steps, lists and code snippets into a single line. `MCPPromptText` now allows
+`\n` and `\t`; `\r\n` is normalized to `\n` and newlines at either end are dropped
+(`MCPPromptText.normalized`, applied by the tool layer and again by crowd). Every
+other control character is still refused, ESC above all: `ESC [ 201 ~` would end the
+bracketed paste early and turn the rest of the text into keystrokes. A bare `\r` is
+refused as Enter. The literal `\n`/`\t` ban goes. The MCP path never rewrites escapes,
+and if a later change made it rewrite them, the result would be a newline or a tab,
+which the check now allows anyway. `approve_request`'s decline `message` follows the
+same rules.
+
+**Why the one-line rule could go.** Its reason was the race between the agent-pane
+check and the paste: a pane that turned back into a shell would get one line, not
+several. But one line already runs whatever follows `;`, `|` or `&&` in that shell
+(the "Delivery to a shell" bullet says so), so the rule never closed the hole. The
+agent-in-pane check right before the paste is the guard, and it is unchanged. On a live
+agent the text goes in as one bracketed paste (`TmuxInput.sendText`, `paste-buffer -p`),
+where a newline is text in the composer, and only the Enter Crow sends after the
+paste submits it. tmux has no format that reports whether a pane turned bracketed
+paste on, so "until delivery can confirm a bracketed paste" can't be met literally.
+Agent TUIs turn it on, and `crow send` has relied on that for multi-line pastes since
+#1437. An SDK session gets the text as one message.
 
 ## Alternatives considered
 

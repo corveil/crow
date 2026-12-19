@@ -116,7 +116,9 @@ public enum EngineMCPGuard {
     /// terminal id and resolves the agent terminal itself; it never rewrites
     /// `\n`/`\t` escapes and never treats the text as an agent launch (no hook
     /// writes, no `export … &&` prefix); it refuses unless the agent owns the
-    /// pane; and it presses the one Enter itself after the marked text.
+    /// pane; and it presses the one Enter itself after the marked text. The
+    /// text may span lines (crow#1792): it goes in as one bracketed paste, so
+    /// its newlines are text in the composer, not Enters.
     ///
     /// An SDK session (crow#1623) has no pane: the marked text goes to its
     /// runtime as one message that steers a running turn, with the same
@@ -132,7 +134,9 @@ public enum EngineMCPGuard {
         router: AgentInputRouter
     ) async throws -> [String: JSONValue] {
         let sessionID = (params["session_id"]?.stringValue).flatMap(UUID.init(uuidString:))
-        let text = params["text"]?.stringValue
+        // The tool layer already normalized it; a caller that reached `send`'s
+        // MCP mode some other way gets the same rules (crow#1792).
+        let text = (params["text"]?.stringValue).map(MCPPromptText.normalized)
         do {
             guard let sessionID, let text else {
                 throw RPCError.invalidParams("session_id and text required")

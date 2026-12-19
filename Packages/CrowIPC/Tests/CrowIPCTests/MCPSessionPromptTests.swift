@@ -52,8 +52,9 @@ struct MCPSessionPromptTests {
             ["session_id": .string(Self.sessionID)],
             ["session_id": .string(Self.sessionID), "text": .int(3)],
             ["session_id": .string(Self.sessionID), "text": .string("  ")],
-            ["session_id": .string(Self.sessionID), "text": .string("two\nlines")],
-            ["session_id": .string(Self.sessionID), "text": .string(#"sneaky \n escape"#)],
+            ["session_id": .string(Self.sessionID), "text": .string("\n\r\n")],
+            ["session_id": .string(Self.sessionID), "text": .string("bare\rreturn")],
+            ["session_id": .string(Self.sessionID), "text": .string("paste \u{1B}[201~ escape")],
             ["session_id": .string(Self.sessionID),
              "text": .string(String(repeating: "a", count: MCPPromptText.maxLength + 1))],
         ]
@@ -64,6 +65,17 @@ struct MCPSessionPromptTests {
             }
             #expect(recorder.calls.isEmpty)
         }
+    }
+
+    @Test("send_prompt passes multi-line text with tabs, CRLF as LF and end newlines dropped (crow#1792)")
+    func sendPromptMultiline() async throws {
+        let recorder = PromptInvokeRecorder(reply: ["sent": .bool(true)])
+        _ = try await MCPToolCatalog.sendPrompt.run([
+            "session_id": .string(Self.sessionID),
+            "text": .string("Do these:\r\n1. build\r\n2. test\n\n```\nfunc f() {\n\treturn\n}\n```\n"),
+        ], recorder.invoke, caller: Self.caller)
+        let (_, params) = try #require(recorder.calls.first)
+        #expect(params["text"] == .string("Do these:\n1. build\n2. test\n\n```\nfunc f() {\n\treturn\n}\n```"))
     }
 
     // MARK: - answer_question
