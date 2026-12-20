@@ -674,6 +674,13 @@ It clones the pull request and starts a review session, like `crow start-review`
 returns `{session_id, url}`. If a review of that pull request is already open, it
 returns that session's id.
 
+Unlike `crow start-review`, it is bound by the pull request's review round budget
+(crow#1816; [Review round budget](automation.md#review-round-budget)): an agent asking
+for a review is not the operator deciding to have one. Past the budget it starts
+nothing, says so on the pull request the way an automatic round does, and the call is
+refused. A round it starts doesn't reset the growth stop's baseline either; only the
+operator's own round does.
+
 ### `explore_todo` and `ticket_todo`
 
 | Argument | |

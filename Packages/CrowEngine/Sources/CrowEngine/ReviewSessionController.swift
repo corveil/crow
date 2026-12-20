@@ -30,6 +30,10 @@ final class ReviewSessionController {
     /// SDK reviews whose kickoff (runner start and first message) is running
     /// now, so the startup re-drive never doubles one (crow#1635).
     var sdkKickoffsInFlight: Set<UUID> = []
+    /// "Budget spent" notices that failed to post (crow#1816), keyed by
+    /// ``ReviewSessionController/spentNoticeKey(prURL:budget:)``: when Crow
+    /// tries the PR again. In memory only: a `crowd` restart tries at once.
+    var spentNoticeRetryAfter: [String: Date] = [:]
     /// The review policy of the workspace claiming a repo slug, as a re-driven
     /// kickoff renders it (crow#1635). Tests inject one (ADR 0012).
     var reviewPolicy: (String) -> (blocking: [ReviewSeverity], instructions: String?) = { slug in
@@ -56,9 +60,16 @@ final class ReviewSessionController {
     /// runs on the SDK only when the flag is on and its agent is Claude Code.
     /// An explicit `sdk` it can't use creates nothing (the RPCs refuse it
     /// first, with the reason: `SessionService.reviewRuntime(requested:settings:)`).
+    ///
+    /// `origin` says who asked (crow#1816). A kickoff the budget binds (a
+    /// requested review, a self-review, or MCP `start_review`) starts no
+    /// round past the PR's review round budget: it says so on the PR and
+    /// returns nil. The operator's own request (the default) always runs, and
+    /// takes the PR's size now as the growth stop's new baseline.
     @discardableResult
     public func createReviewSession(
-        prURL: String, selectAfterCreate: Bool = false, runtime requestedRuntime: AgentRuntime? = nil
+        prURL: String, selectAfterCreate: Bool = false, runtime requestedRuntime: AgentRuntime? = nil,
+        origin: ReviewKickoffOrigin = .operator
     ) async -> UUID? {
         // The duplicate/round guard lives *below*, after `fetchPRMetadata`,
         // because deciding it needs the PR's real head — see the note there.
@@ -88,14 +99,19 @@ final class ReviewSessionController {
         // detached prepareReviewClone can pick the right prompt-file content
         // — Claude reads a `/crow-review-pr` slash command; Cursor reads the
         // expanded SKILL.md body (#431).
-        let reviewAgentKind = appState.agentKind(for: .review)
+        //
+        // With the owning workspace's `crossModelReview` on, the agent is the
+        // other model family from the one the PR's work session runs
+        // (crow#1816), so it is resolved per PR, not once for every review.
+        let config = ConfigStore.loadConfig(devRoot: devRoot)
+        let reviewAgentKind = reviewAgentKind(forPRURL: prURL, config: config, devRoot: devRoot)
         // The runtime, sampled with the agent for the same reason: the clone's
         // prompt form and the session's launch must agree (crow#1635).
         let runtime: AgentRuntime
         do {
             runtime = try Self.reviewRuntime(
                 requested: requestedRuntime, agent: reviewAgentKind,
-                settings: ConfigStore.loadConfig(devRoot: devRoot)?.sdkRuntime ?? SDKRuntimeSettings())
+                settings: config?.sdkRuntime ?? SDKRuntimeSettings())
         } catch {
             Self.logKickoff("error", "\(prURL) \(error.localizedDescription)")
             return nil
@@ -152,6 +168,7 @@ final class ReviewSessionController {
         // are serialized on the review kickoff queue, so this is belt and
         // braces.) The fetch is not extra work — the clone below needs it
         // regardless.
+        var staleRoundID: UUID?
         if let existing = appState.existingReviewSession(forPRURL: prURL) {
             let action = IssueTracker.reviewKickoffAction(
                 reviewSessionID: existing.id,
@@ -168,6 +185,23 @@ final class ReviewSessionController {
                 if selectAfterCreate { appState.selectedSessionID = existing.id }
                 return existing.id
             case .reReview(let staleID):
+                // Retired below, once the round budget lets a new round start.
+                staleRoundID = staleID
+            }
+        }
+
+        // The review round budget (crow#1816). Decided after the round guard,
+        // which may reuse a live round (no new round, nothing counted), and
+        // before the stale round is retired: an automatic kickoff past the
+        // budget starts nothing, so it must not end the round that is there.
+        // `openReviewRound` keeps that order and is what the tests drive. The
+        // labels are the PR's own, fetched just now, so a `crow:high-risk` the
+        // review added in round 1 counts.
+        guard let opened = await openReviewRound(
+            prURL: prURL, repoSlug: repoSlug, labels: prMetadata.labels, origin: origin,
+            backend: providerManager?.codeBackend(for: .github),
+            retireStaleRound: {
+                guard let staleID = staleRoundID else { return }
                 // Retire the stale round before creating the new one. Called
                 // directly rather than through `appState.onCompleteSession`:
                 // that callback is optional and only CrowDaemon wires it, so a
@@ -184,7 +218,17 @@ final class ReviewSessionController {
                 // it because the old session is already gone.
                 Self.logKickoff("reReview", "\(prURL) retiring \(staleID)")
                 self.owner.completeSession(id: staleID, keepReviewingLabel: true)
-            }
+            })
+        else { return nil }
+        let (round, roundBudget) = opened
+        // What the round is told about itself: its number, the diff size, the
+        // growth stop's baseline and whether the stop fired, all from crowd's
+        // ledger and this fetch, never from the PR body. An operator round
+        // measures from its own size.
+        let roundArguments = reviewRoundArguments(
+            prURL: prURL, round: round, budget: roundBudget, diffLines: prMetadata.diffLines, origin: origin)
+        if roundArguments.growthStop {
+            Self.logKickoff("growthStop", "\(prURL) round \(round): \(roundArguments.rendered)")
         }
 
         // Held until the new session exists and the label add has been
@@ -210,7 +254,8 @@ final class ReviewSessionController {
                 reviewBlocking: reviewBlocking,
                 reviewInstructions: reviewInstructions,
                 prMetadata: prMetadata,
-                inlinePrompt: runtime == .sdk
+                inlinePrompt: runtime == .sdk,
+                roundArguments: roundArguments.rendered
             )
         }
         do {
@@ -299,13 +344,25 @@ final class ReviewSessionController {
             if let preparedTerminal { data.terminals.append(preparedTerminal) }
             data.links.append(prLink)
         }
+        // Count the round only now that it exists (crow#1816): on this
+        // session's link, on every other `.pr` link to the PR (the owning
+        // work session's included) and in the store's per-PR map, so neither
+        // a restart nor the retention reaper resets the count. The PR's first
+        // measured round records the growth stop's baseline, and an operator
+        // round replaces it.
+        recordReviewRoundStarted(
+            prURL: prURL, round: round, baseline: roundArguments.baseline,
+            replacingBaseline: roundArguments.replacesBaseline)
 
         // Select the new session
         if selectAfterCreate {
             appState.selectedSessionID = session.id
         }
 
-        Self.logKickoff("create", "\(prURL) session \(session.id) runtime \(runtime.rawValue)")
+        Self.logKickoff(
+            "create",
+            "\(prURL) session \(session.id) runtime \(runtime.rawValue) agent \(reviewAgentKind.rawValue) "
+                + "round \(round) of \(roundBudget) (\(origin.rawValue))")
         if runtime == .sdk {
             // Not awaited: the runner coming up and taking the first message
             // can take a while, and the kickoff serializer moves on. The
@@ -329,9 +386,10 @@ final class ReviewSessionController {
     /// Kickoff decisions go to `crowd-automation.log`, not only stdout.
     /// Desktop-launched `crowd` leaves stdout on a TTY nobody tails, which
     /// is why a 10-hour wedge left no review-kickoff line (CROW-1323).
-    /// `decision` is `create`, `reReview`, `skip`, or `error`. Timeout is
+    /// `decision` is `create`, `reReview`, `skip`, `budgetSpent` and
+    /// `growthStop` (crow#1816), or `error`. Timeout is
     /// logged by `ReviewKickoffSerializer`.
-    private static func logKickoff(_ decision: String, _ detail: String) {
+    static func logKickoff(_ decision: String, _ detail: String) {
         CrowLog.automation("[ReviewKickoff] \(decision) \(detail)")
     }
 

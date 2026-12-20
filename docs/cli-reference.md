@@ -2927,6 +2927,7 @@ Notes:
 | `--clear-merge-without-review-repos` | Empty the merge-without-review list                                 |
 | `--self-review-repo` | Repo where a Crow review of your own PR posts a comment review and a `crow/review` status (repeatable) |
 | `--clear-self-review-repos` | Empty the self-review list                                                 |
+| `--cross-model-review`       | Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): `true` or `false` |
 | `--session-env`              | `KEY=VALUE` exported into agents in this workspace (repeatable)             |
 | `--clear-session-env`        | Drop every session env var                                                  |
 | `--review-blocking-severity` | Review finding severity that forces `--request-changes`: `red`, `yellow`, or `green` (repeatable) |
@@ -2948,6 +2949,11 @@ Notes:
 
   ```bash
   crow workspace edit --workspace rm --self-review-repo dgershman/pndr
+  ```
+- **`--cross-model-review` reviews a PR with the other model family** (crow#1816). With it on, a review of a PR whose work session runs Claude Code is run by Codex, and one whose work session runs Codex by Claude Code. The workspace that counts is the work session's own, found the way its gateway is (worktree path, then repo slug). A PR with no local work session, or one whose session runs another agent, keeps the review agent from `crow agents set --review` (or the default). Off by default. A Codex review runs in a terminal, because only Claude Code reviews run on the SDK runtime. `crow workspace get` echoes it as `cross_model_review`. Every review also has a round budget, whether or not this is on: see [Review round budget](automation.md#review-round-budget).
+
+  ```bash
+  crow workspace edit --workspace rm --cross-model-review true
   ```
 - **`--review-blocking-severity` decides which review findings block.** Unset means Crow's default, `red` + `yellow` — the rule every install had before this flag existed — so a workspace that never sets it is unchanged. `--clear-review-blocking-severities` returns to that default by **removing** the key, never writing a null or an empty list. **At least one severity must block**: a workspace where nothing gates the verdict approves every review, and with `autoMergeWatcherEnabled` on merges it too, so an empty set is rejected rather than stored. Non-blocking findings are still reported in the review body — only the verdict changes. `crow workspace get` echoes the *effective* list plus `review_blocking_severities_explicit`, which separates "inheriting the default" from "pinned to red + yellow".
 
@@ -3085,6 +3091,8 @@ crow start-review --url "https://github.com/corveil/crow/pull/842" --runtime sdk
 
 Unlike `work-on-issue`, the URL is only checked for non-emptiness: it goes to `git clone` rather than terminal keystrokes. Returns `{"session_id": "..."}`.
 
+**It is your own round** ([crow#1816](https://github.com/corveil/crow/issues/1816)): it runs past the PR's [review round budget](automation.md#review-round-budget), and the PR's diff size then becomes the growth stop's new baseline, so the round never gets `--growth-stop` and can approve. That is the way past a budget spent or a growth stop. The MCP `start_review` tool gets neither: the budget binds it, and it leaves the baseline alone.
+
 **`--runtime sdk`** ([crow#1635](https://github.com/corveil/crow/issues/1635)) runs the review on the [SDK runtime](agent-runtime.md#reviews): its agent loads only your user settings, never the clone's `.claude/` settings, `CLAUDE.md`, `.mcp.json`, subagents or commands, and gets Crow's hooks and allowlist from `crowd`. It is refused before anything is cloned while the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true") or when the review agent isn't Claude Code. Without `--runtime`, a review gets `sdk` only when the SDK runtime is on, `--review-runtime` is `sdk` and the review agent is Claude Code; otherwise `terminal`. The `start-review` and `batch-start-review` RPCs take the same `runtime` param (one for the whole batch), and so does the MCP `start_review` tool.
 
 ### `crow start-work`
@@ -3194,6 +3202,24 @@ crow review self-start --pr "https://github.com/dgershman/pndr/pull/365" --head-
 | `--head-sha` | yes      | The full SHA of the commit the review will read      |
 
 When a workspace opts the repo in and the `gh` viewer wrote the PR, it sets the status (`pending`, `Crow review in progress`) and returns `{"self_review": true, "target": "owner/repo#N", "head_sha": "...", "author": "...", "status_context": "crow/review", "status_state": "pending"}`. Post the review later with `crow review post --self-review --head-sha <the same SHA>`. Otherwise it sets nothing and returns `{"self_review": false, "target": "...", "reason": "..."}`, and the review posts with a verdict as usual. A repo nobody opts in costs no `gh` call. If the daemon or `gh` can't answer, or the status can't be set, it prints the error and exits 1, and the review stops.
+
+### `crow review line`
+
+Write a review round's line into the PR body (crow#1816). The review skill runs it once the review posts, passing `--round` and `--baseline` exactly as Crow passed them to the review.
+
+```bash
+crow review line --pr "https://github.com/corveil/crow/pull/1582" --round 2/3 --baseline 120@1 --request-changes
+```
+
+| Flag                                              | Required | Description                                                        |
+| ------------------------------------------------- | -------- | ------------------------------------------------------------------ |
+| `--pr`                                            | yes      | Pull request URL                                                   |
+| `--approve` / `--request-changes` / `--growth-stop` | yes    | The round's verdict; `--growth-stop` is Request Changes because the diff grew past the stop |
+| `--round`                                         | no       | The round and budget Crow passed to the review, `N/M`               |
+| `--baseline`                                      | no       | The growth stop's baseline Crow passed, `<lines>@<round>`           |
+| `--agent`                                         | no       | The reviewing agent's name; from `CROW_AGENT_DISPLAY_NAME` / `CROW_AGENT_KIND` when omitted |
+
+It reads the PR with `gh pr view --json body,additions,deletions,changedFiles,labels`, replaces the line that starts with `<!-- crow:review-line -->` (or adds one at the end after a blank line), and saves the body with `gh pr edit --body-file` from a private temporary directory, changing nothing else. The line reads `**Crow review:** Codex · round 2 of 3 · diff 4 files, +150 −40 (round 1: 120 lines) · Request Changes`. The budget comes from the PR's labels at that moment (5 with `crow:high-risk`), so a label the review just added shows. It returns `{"ok": true, "target": "owner/repo#N", "line": "...", "changed": true}`, with `changed: false` when the body already had that line. It runs locally with the agent's own `gh`, no daemon. If `gh` can't read or save the PR (you may not edit someone else's PR), it prints the error and exits 1. Nothing reads the line back: crowd keeps the round count and the baseline itself, so an author who edits the line changes only what it shows.
 
 ### `crow create-manager`
 

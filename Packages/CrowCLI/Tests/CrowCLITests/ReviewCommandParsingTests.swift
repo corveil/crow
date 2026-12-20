@@ -105,3 +105,27 @@ private let sha = "0123456789abcdef0123456789abcdef01234567"
         _ = try ReviewPost.parse(["--pr", "acme/api#1", "--body-file", "/tmp/x/body.md", "--approve"])
     }
 }
+
+// MARK: - review line (crow#1816)
+
+@Test func reviewLineParsesWhatCrowPassed() throws {
+    let url = "https://github.com/acme/app/pull/9"
+    let cmd = try ReviewLineCommand.parse(["--pr", url, "--round", "2/3", "--baseline", "120@1", "--growth-stop"])
+    #expect(cmd.pr == url)
+    #expect(cmd.round == "2/3")
+    #expect(cmd.baseline == "120@1")
+    #expect(cmd.verdict == .growthStop)
+    #expect(try ReviewLineCommand.parse(["--pr", url, "--approve"]).round == nil)
+    #expect(try ReviewLineCommand.parse(["--pr", url, "--request-changes"]).verdict == .requestChanges)
+    #expect(try CrowCommand.parseAsRoot(["review", "line", "--pr", url, "--approve"]) is ReviewLineCommand)
+}
+
+@Test func reviewLineRefusesWhatCrowWouldNotPass() {
+    let url = "https://github.com/acme/app/pull/9"
+    #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url]) }
+    #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url, "--approve", "--growth-stop"]) }
+    #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", "acme/app#9", "--approve"]) }
+    #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url, "--round", "2", "--approve"]) }
+    #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url, "--round", "0/3", "--approve"]) }
+    #expect(throws: (any Error).self) { _ = try ReviewLineCommand.parse(["--pr", url, "--baseline", "120", "--approve"]) }
+}

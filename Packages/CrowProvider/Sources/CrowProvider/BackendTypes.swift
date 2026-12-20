@@ -436,14 +436,34 @@ public struct PRMetadata: Sendable {
     /// PR author login (e.g. "octocat"). Empty when the provider didn't surface
     /// it. Used to show "PR by @author" on a review session (CROW-593).
     public let author: String
+    /// The PR's label names. The review round budget reads `crow:high-risk`
+    /// from them (crow#1816). Empty when the provider didn't surface them.
+    public let labels: [String]
+    /// Lines the PR adds and deletes against its merge-base, as the forge
+    /// reports them. The review growth stop measures them (crow#1816). Nil
+    /// when the provider didn't surface them.
+    public let additions: Int?
+    public let deletions: Int?
 
-    public init(title: String, number: Int, headRefName: String, headRefOid: String, baseRefName: String, author: String = "") {
+    public init(
+        title: String, number: Int, headRefName: String, headRefOid: String, baseRefName: String,
+        author: String = "", labels: [String] = [], additions: Int? = nil, deletions: Int? = nil
+    ) {
         self.title = title
         self.number = number
         self.headRefName = headRefName
         self.headRefOid = headRefOid
         self.baseRefName = baseRefName
         self.author = author
+        self.labels = labels
+        self.additions = additions
+        self.deletions = deletions
+    }
+
+    /// Lines added plus lines deleted, or nil when either is unknown.
+    public var diffLines: Int? {
+        guard let additions, let deletions else { return nil }
+        return additions + deletions
     }
 }
 

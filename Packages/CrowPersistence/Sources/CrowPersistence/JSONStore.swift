@@ -46,6 +46,13 @@ public struct StoreData: Codable, Sendable {
     /// session retention reaper — a parked idea must persist until acted on,
     /// unlike completed sessions which wipe after `cleanup.retentionHours`.
     public var todos: [TodoItem]?
+    /// The review rounds Crow has started on each PR, keyed by PR URL
+    /// (crow#1816). Optional for the same backward-compat reason as
+    /// `hookStates`. The same ledger rides on the PR's `.pr` links; this copy
+    /// deliberately outlives session deletion, so the retention reaper
+    /// removing every review session of somebody else's PR can't reset its
+    /// round budget.
+    public var reviewRounds: [String: ReviewRoundLedger]?
 
     public init(
         sessions: [Session] = [],
@@ -57,7 +64,8 @@ public struct StoreData: Codable, Sendable {
         prAttributions: [String: PRSessionAttribution]? = nil,
         managerUsageWeekly: [String: ManagerWeeklyUsage]? = nil,
         attentionSnapshots: [String: SessionAttentionSnapshot]? = nil,
-        todos: [TodoItem]? = nil
+        todos: [TodoItem]? = nil,
+        reviewRounds: [String: ReviewRoundLedger]? = nil
     ) {
         self.sessions = sessions
         self.worktrees = worktrees
@@ -69,6 +77,7 @@ public struct StoreData: Codable, Sendable {
         self.managerUsageWeekly = managerUsageWeekly
         self.attentionSnapshots = attentionSnapshots
         self.todos = todos
+        self.reviewRounds = reviewRounds
     }
 }
 

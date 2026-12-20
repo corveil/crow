@@ -199,13 +199,16 @@ func makeBoardHandlers(
             let runtime = try await reviewRuntimeParam(params, sessionService: sessionService, devRoot: devRoot)
             // MCP `start_review` (CROW-1563): only a tracked GitHub pull
             // request, by its canonical URL. See `EngineMCPGuard.startReview`.
+            // An agent asking is not the operator: the review round budget
+            // binds it (crow#1816).
             if let origin = try daemonMCPOrigin(params) {
                 let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
                 return try await EngineMCPGuard.startReview(
                     origin: origin, params: params, config: config, limiter: .shared
                 ) { url in
                     let task = await reviewSerializer.enqueue(url: url) {
-                        await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, runtime: runtime)
+                        await sessionService.createReviewSession(
+                            prURL: url, selectAfterCreate: false, runtime: runtime, origin: .mcp)
                     }
                     return await task.value
                 }

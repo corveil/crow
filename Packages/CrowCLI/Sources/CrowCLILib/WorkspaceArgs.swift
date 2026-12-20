@@ -106,6 +106,10 @@ struct WorkspaceFieldArgs: ParsableArguments {
     @Flag(name: .customLong("clear-self-review-repos"), help: "Empty the self-review list")
     var clearSelfReviewRepos: Bool = false
 
+    @Option(name: .customLong("cross-model-review"),
+            help: "Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): true or false")
+    var crossModelReview: Bool?
+
     @Option(name: .customLong("session-env"), parsing: .singleValue,
             help: "KEY=VALUE exported into agents in this workspace (repeatable; replaces the whole map)")
     var sessionEnv: [String] = []
@@ -152,7 +156,7 @@ struct WorkspaceFieldArgs: ParsableArguments {
             || !alwaysInclude.isEmpty || !autoReviewRepos.isEmpty || !excludeReviewRepos.isEmpty
             || !mergeWithoutReviewRepos.isEmpty || !selfReviewRepos.isEmpty
             || !sessionEnv.isEmpty || !reviewBlockingSeverities.isEmpty
-            || uploadSessionLogs != nil || prUpdateStrategy != nil
+            || uploadSessionLogs != nil || crossModelReview != nil || prUpdateStrategy != nil
             || jiraStatusFlags.contains { $0.value != nil }
             || clearAlwaysInclude || clearAutoReviewRepos || clearExcludeReviewRepos
             || clearMergeWithoutReviewRepos || clearSelfReviewRepos
@@ -245,6 +249,7 @@ struct WorkspaceFieldArgs: ParsableArguments {
             params["clear_review_blocking_severities"] = .bool(true)
         }
         if let uploadSessionLogs { params["upload_session_logs"] = .bool(uploadSessionLogs) }
+        if let crossModelReview { params["cross_model_review"] = .bool(crossModelReview) }
         if let prUpdateStrategy { params["pr_update_strategy"] = .string(prUpdateStrategy.rawValue) }
         if clearPRUpdateStrategy { params["clear_pr_update_strategy"] = .bool(true) }
         return params

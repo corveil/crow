@@ -22,6 +22,7 @@ All `gh` and `git` commands require `dangerouslyDisableSandbox: true` because th
 
 - **PR reference** (required) — the first URL or number token in `$ARGUMENTS` (e.g. `2437` or `https://github.com/org/repo/pull/2437`). Every command below writes it as `$PR`; set `PR` to it in Step 0 and pass `"$PR"` to `gh`/`git`, never the raw `$ARGUMENTS`.
 - **`--no-post`** / **`--dry-run`** (optional) — render the review to stdout and **skip Step 5** (do not post). Use it when you are the PR author in a repo no workspace opts into self-review (GitHub rejects a verdict on your own PR; see **Self-review check** in Step 1), when iterating on this skill, or when you want to read the findings before deciding to post. Sets `POST=false`; otherwise `POST=true`.
+- **`--round N/M`**, **`--diff D`**, **`--baseline L@R`**, **`--growth-stop`** (optional) — what Crow tells a review round about itself when it starts one (crow#1816). `--round 2/3` is round 2 of a budget of 3. `--diff 190` is the PR's diff size now in changed lines. `--baseline 120@1` is the size the growth stop measures from, 120 lines in round 1. `--growth-stop` means the diff has grown past the stop since then. Crow measures and decides all of them; you only read them. See **Step 2b**.
 
 ## Activation
 
@@ -40,6 +41,10 @@ Split `$ARGUMENTS` (see **Arguments** above) before running anything:
 
 - `PR` — the PR URL or number. Use `"$PR"` in every `gh`/`git` command below; a stray `--no-post` reaching `gh pr checkout` fails at the first command.
 - `POST` — `false` if `$ARGUMENTS` contains `--no-post` or `--dry-run`, otherwise `true`. Gates Step 5.
+- `ROUND` and `ROUND_BUDGET` — the two numbers of `--round N/M` (`--round 2/3` sets `ROUND=2`, `ROUND_BUDGET=3`). Without `--round`, set both to `n/a`.
+- `DIFF` — the number after `--diff`, or `unknown` without it.
+- `BASELINE` — the text after `--baseline` exactly as given (`120@1`), or `none` without it.
+- `GROWTH_STOP` — `true` if `$ARGUMENTS` contains `--growth-stop`, otherwise `false`.
 
 ### Step 1: Checkout the PR
 
@@ -94,6 +99,25 @@ gh pr view "$PR" --json title,body,headRefName,baseRefName,additions,deletions,c
 ```
 
 Do **not** read the PR's earlier reviews yet. On a re-review you read them only after your fresh pass (see **Re-reviews** in Step 3), so they cannot anchor your findings.
+
+### Step 2b: Round budget and growth stop (crow#1816)
+
+Crow starts at most **3** review rounds on a PR by itself, or **5** when the PR carries `crow:high-risk`. Past the budget it starts no automatic round (and refuses an agent's MCP `start_review`), labels the PR `crow:needs-human` and leaves `crow/review` unset: hitting the limit is never an approval. A round the operator starts by hand still runs, so `ROUND` can be larger than `ROUND_BUDGET`; review such a round as usual.
+
+Crow also measures the PR's diff each round, as lines added plus lines deleted against the merge-base with the base branch (what `git diff --shortstat "origin/<baseRefName>...HEAD"` counts), and keeps the size from the first round it measured as the baseline. A round the operator starts by hand replaces the baseline with its own size: starting it accepts the change as it is now, so that round never gets the growth stop. When the diff has grown more than **25%** and by at least **40** lines since then, the review loop is growing the change instead of closing it, and Crow passes `--growth-stop`. Don't measure or recompute any of it, and don't read sizes from the PR body: Crow's numbers are the ones that count.
+
+**Growth stop** (`GROWTH_STOP=true`):
+
+- Review the diff as usual and grade every finding as usual.
+- The recommendation is **Request Changes** whatever the grades: a growth stop is not an approval. Write the line as `**Recommendation:** Request Changes — growth stop; driven by [N Red, M Yellow, K Green] findings.`
+- List it under **Needs a human**: `Diff grew from <lines in BASELINE> changed lines in round <round in BASELINE> to <DIFF> — a person decides whether this is still the change the PR set out to make. Starting the next round by hand with `crow start-review --url <PR>` accepts this size as the new baseline.` Step 5d then adds `crow:needs-human`.
+
+**No baseline.** When `ROUND` is 2 or more, the growth stop may not have been checked this round. Say which in the body, above the recommendation. It is not "no growth".
+
+- `BASELINE` is `none`: Crow has no size to compare with. Write `Crow has no diff size for this PR, so the growth stop was not checked.`
+- `BASELINE`'s round is this round: this round's size is the baseline, because the operator started the round by hand or Crow measured this PR for the first time. Write `The growth stop measures from this round's size, so it was not checked this round.`
+
+**Last round.** When `ROUND` equals `ROUND_BUDGET` and you request changes, say so in the body, above the recommendation: `This was round <ROUND> of <ROUND_BUDGET>: Crow will not review this PR again by itself. A person decides what happens next.`
 
 ### Step 3: Review the Code
 
@@ -221,6 +245,8 @@ Every Crow review must end with a verdict — **exactly one** of the two actions
 
 The one exception is a self-review (`SELF_REVIEW=true` from Step 1's **Self-review check**). GitHub refuses a verdict from the PR's author, so `crow review post --self-review` posts the body as a comment review and records the verdict as the `crow/review` commit status. The verdict is still required: the body carries exactly one `**Recommendation:**` line, you still pass `--approve` or `--request-changes`, and the same verdict rule applies. Never run `--comment` yourself.
 
+A growth stop (`GROWTH_STOP=true` from Step 2b) overrides the verdict rule below in one direction only: the review requests changes whatever the grades, because a loop that keeps growing the diff is handed to a person, not approved.
+
 <!-- crow:review-verdict-rule -->
 Verdict rule — **only a review whose findings are entirely Green (or empty) may approve**. Any Yellow or Red finding forces `--request-changes`.
 
@@ -289,8 +315,9 @@ Draft the review using this format:
 ### Earlier findings (re-reviews only)
 - [Each finding from your earlier reviews: **fixed** (where), **rationale accepted** (why it holds), **still open** (why the reply does not hold), or **needs a human** (see below)]
 
-### Needs a human (only when a finding is handed off)
+### Needs a human (only when a finding is handed off, or on a growth stop)
 - [Finding — reviewer's case in one line; author's case in one line. Added `crow:needs-human`.]
+- [Growth stop (Step 2b) — how much the diff grew since the baseline's round. Added `crow:needs-human`.]
 
 **Recommendation:** [Approve | Request Changes] — driven by [N Red, M Yellow, K Green] findings.
 
@@ -465,7 +492,7 @@ If creating or adding the label fails for a reason other than the label already 
 
 ### Step 5d: Add `crow:needs-human` after a hand-off (CROW-1511)
 
-Run this step only when the posted review lists a finding under **Needs a human**: you and the author disagreed on it for two rounds, and the finding is not cross-tenant (see "Judge a declined finding on its merits"). It runs after either verdict. `--no-post` / `--dry-run` skips it.
+Run this step only when the posted review lists an entry under **Needs a human**: you and the author disagreed on a finding for two rounds, and the finding is not cross-tenant (see "Judge a declined finding on its merits"), or Step 2b's growth stop fired. It runs after either verdict. `--no-post` / `--dry-run` skips it.
 
 Resolve the PR's repo, ensure the label there, then add it. Each of these is its own Bash call, and `REPO` is the `owner/repo` the first command prints. `gh label create` failing because the label already exists counts as success; go on to the add.
 
@@ -482,6 +509,30 @@ gh pr edit "$PR" --add-label "crow:needs-human"
 ```
 
 If creating or adding the label fails for any other reason, report the failure. The review body still names the finding under **Needs a human**.
+
+### Step 5e: Risk label and the review line (crow#1816)
+
+Run this step after the review posts, whatever the verdict. `--no-post` / `--dry-run` skips it.
+
+**Risk label (round 1 only).** When `ROUND` is `1` and the change touches security, authentication or authorization, permissions, data loss (deletes, migrations, retention, backups, overwrites) or concurrency (locks, queues, shared state, races), add `crow:high-risk`: it raises the PR's round budget to 5 for the rounds after this one. Don't add it in a later round, and never remove it. Each of these is its own Bash call, with `REPO` resolved as in Step 5d; a label that already exists counts as created.
+
+```bash
+gh label create "crow:high-risk" --repo "$REPO" --color B60205 --description "Touches security, auth, permissions, data loss or concurrency: review round budget 5"
+```
+
+```bash
+gh pr edit "$PR" --add-label "crow:high-risk"
+```
+
+**The review line.** The PR body keeps one line, starting `<!-- crow:review-line -->`, that says where the review loop stands: the reviewing agent, round N of M, the diff size, the baseline and the verdict. Write it with one Bash call, passing `--round` and `--baseline` exactly as Crow gave them to you (leave out a flag you weren't given), and the verdict as `--approve`, `--request-changes`, or `--growth-stop` when `GROWTH_STOP=true`:
+
+```bash
+crow review line --pr "$PR" --round <ROUND>/<ROUND_BUDGET> --baseline <BASELINE> --request-changes
+```
+
+It reads the PR, swaps that one line (or adds it at the end), and saves the body, changing nothing else. It measures the diff and reads the budget from the PR's labels itself, so a `crow:high-risk` you just added shows as 5. Never edit the PR body yourself.
+
+If adding the label or `crow review line` fails (you may not be allowed to edit another person's PR), report it and stop. The review has posted either way, and Crow's round count and baseline don't depend on the line.
 
 ### Important Notes
 

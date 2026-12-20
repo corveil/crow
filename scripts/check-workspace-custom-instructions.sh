@@ -332,6 +332,38 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
     fi
 done
 
+# crow#1816: Crow starts a bounded number of review rounds per PR (3, or 5 with
+# `crow:high-risk`) and passes `--round N/M`, the diff size, the growth stop's
+# baseline and `--growth-stop`, all decided in crowd. The skill owns the
+# judgment half: the risk label in round 1, obeying the growth stop (which
+# never approves), and saying when there is no baseline. An operator round
+# re-baselines, so the skill must tell the person that this is the way past a
+# stop. The review line is
+# written by `crow review line`, never by the model copying the PR body back:
+# the body is the author's, and nothing may read Crow's state from it.
+# Pin it in both halves.
+# shellcheck disable=SC2016  # the needles are literal, not expansion
+for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.template; do
+    require "$f" \
+        "**\`--round N/M\`**, **\`--diff D\`**, **\`--baseline L@R\`**, **\`--growth-stop\`** (optional)" \
+        "### Step 2b: Round budget and growth stop (crow#1816)" \
+        "Crow measures and decides all of them; you only read them." \
+        "don't read sizes from the PR body" \
+        "a growth stop is not an approval" \
+        "so the growth stop was not checked." \
+        "A round the operator starts by hand replaces the baseline with its own size" \
+        "accepts this size as the new baseline." \
+        "so it was not checked this round." \
+        "### Step 5e: Risk label and the review line (crow#1816)" \
+        'gh pr edit "$PR" --add-label "crow:high-risk"' \
+        'crow review line --pr "$PR"' \
+        "Never edit the PR body yourself."
+    if grep -Fq -- '--body-file "<dir>/pr-body.md"' "$f"; then
+        echo "DRIFT: $f has the model rewrite the PR body again (crow#1816: use crow review line)" >&2
+        fail=1
+    fi
+done
+
 # CROW-960: `gh pr checkout` restores attacker-controlled harness config into
 # a live review session. Both halves must re-strip immediately after checkout
 # (working tree only, never `git rm`) so Cursor/Grok/Antigravity/Claude/Muse/

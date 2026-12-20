@@ -284,6 +284,27 @@ struct WorkspaceRPCSupportTests {
         #expect(set["self_review_repos"] == .array([.string("dgershman/pndr")]))
     }
 
+    /// crow#1816: `cross_model_review` patches like `upload_session_logs` —
+    /// a bool, absent leaves it alone — and `workspace get` echoes it.
+    @Test func applyPatchWritesCrossModelReviewAndEchoesIt() throws {
+        var target = WorkspaceInfo(name: "rm")
+        #expect(target.crossModelReview == false)
+        #expect(try WorkspaceRPC.applyPatch(["cross_model_review": .bool(true)], to: &target))
+        #expect(target.crossModelReview)
+        _ = try WorkspaceRPC.applyPatch(["custom_instructions": .string("x")], to: &target)
+        #expect(target.crossModelReview)
+        #expect(try WorkspaceRPC.applyPatch(["cross_model_review": .bool(false)], to: &target))
+        #expect(target.crossModelReview == false)
+        #expect(throws: RPCError.self) {
+            _ = try WorkspaceRPC.applyPatch(["cross_model_review": .string("true")], to: &target)
+        }
+        #expect(WorkspaceRPC.hasAnyField(["cross_model_review": .bool(false)]))
+        let on = try #require(WorkspaceRPC.workspaceJSON(WorkspaceInfo(name: "rm", crossModelReview: true)).objectValue)
+        #expect(on["cross_model_review"] == .bool(true))
+        let off = try #require(WorkspaceRPC.workspaceJSON(workspace()).objectValue)
+        #expect(off["cross_model_review"] == .bool(false))
+    }
+
     @Test func mergeWithoutReviewKeysCountAsFields() {
         #expect(WorkspaceRPC.hasAnyField(["merge_without_review_repos": .array([.string("a/b")])]))
         #expect(WorkspaceRPC.hasAnyField(["clear_merge_without_review_repos": .bool(true)]))

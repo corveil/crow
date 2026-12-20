@@ -169,6 +169,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow retry-readiness`](#crow-retry-readiness) | Re-arm the readiness watch for a stuck terminal |
 | [`crow review`](#crow-review) | Act on a PR review session's clone |
 | [`crow review body-dir`](#crow-review-body-dir) | Make a private directory for one PR review's body |
+| [`crow review line`](#crow-review-line) | Write this round's review line into the PR body |
 | [`crow review post`](#crow-review-post) | Check a review body against its PR and verdict, then post it with gh pr review |
 | [`crow review restrip`](#crow-review-restrip) | Remove PR-supplied harness config from a review session's clone |
 | [`crow review self-start`](#crow-review-self-start) | If this review is of your own PR in a self-review repo, set crow/review to pending |
@@ -2861,10 +2862,10 @@ The daemon applies this only to a terminal that timed out or never reached shell
 Act on a PR review session's clone.
 
 ```
-crow review <restrip|body-dir|post|self-start>
+crow review <restrip|body-dir|post|self-start|line>
 ```
 
-Subcommands: [`restrip`](#crow-review-restrip), [`body-dir`](#crow-review-body-dir), [`post`](#crow-review-post), [`self-start`](#crow-review-self-start).
+Subcommands: [`restrip`](#crow-review-restrip), [`body-dir`](#crow-review-body-dir), [`post`](#crow-review-post), [`self-start`](#crow-review-self-start), [`line`](#crow-review-line).
 
 ---
 
@@ -2882,6 +2883,28 @@ Creates a new directory under $TMPDIR (mode 0700, random name) and records the P
 | --- | --- | --- | --- |
 | `--pr` | `<pr>` | yes | Pull request URL (https://<host>/<owner>/<repo>/pull/<N>) |
 | `--session` | `<session>` | no | Review session UUID, used in the directory name (usually "$CROW_SESSION_ID") |
+
+---
+
+## `crow review line`
+
+Write this round's review line into the PR body.
+
+```
+crow review line --pr <pr> [--round <round>] [--baseline <baseline>] --approve --request-changes --growth-stop [--agent <agent>]
+```
+
+Reads the PR with `gh pr view`, replaces the line that starts with `<!-- crow:review-line -->` (or adds one at the end), and saves the body with `gh pr edit --body-file`, changing nothing else. The line names the reviewing agent, the round and the PR's round budget (5 when it carries crow:high-risk, else 3), the diff size, the growth stop's baseline and the verdict. Pass --round and --baseline exactly as Crow passed them to the review. Nothing reads the line back: Crow keeps the round count and the baseline itself. Exits non-zero when gh can't read or save the PR.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--pr` | `<pr>` | yes | Pull request URL (https://<host>/<owner>/<repo>/pull/<N>) |
+| `--round` | `<round>` | no | The round and budget Crow passed to the review, N/M |
+| `--baseline` | `<baseline>` | no | The baseline Crow passed to the review, <lines>@<round> |
+| `--approve` | — | yes | The round's verdict |
+| `--request-changes` | — | yes | The round's verdict |
+| `--growth-stop` | — | yes | The round's verdict |
+| `--agent` | `<agent>` | no | The reviewing agent's name (default: from CROW_AGENT_DISPLAY_NAME / CROW_AGENT_KIND) |
 
 ---
 
@@ -4126,7 +4149,7 @@ Subcommands: [`list`](#crow-workspace-list), [`get`](#crow-workspace-get), [`add
 Create a workspace.
 
 ```
-crow workspace add --name <name> [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy]
+crow workspace add --name <name> [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy]
 ```
 
 Only --name is required; every other field takes its documented default and can be set later with `crow workspace edit`. The name becomes a directory under the dev root, so it cannot contain / or :, cannot be "." or "..", and must not collide with an existing workspace (case-insensitively).
@@ -4162,6 +4185,7 @@ Creating a workspace does not create its directory — the daemon scaffolds it o
 | `--clear-merge-without-review-repos` | — | no | Empty the merge-without-review list |
 | `--self-review-repo` | `<self-review-repo>` _(repeatable)_ | no | Repo where a review of your own PR posts a comment review and a crow/review status (repeatable; replaces the whole list) |
 | `--clear-self-review-repos` | — | no | Empty the self-review list |
+| `--cross-model-review` | `<cross-model-review>` | no | Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): true or false |
 | `--session-env` | `<session-env>` _(repeatable)_ | no | KEY=VALUE exported into agents in this workspace (repeatable; replaces the whole map) |
 | `--clear-session-env` | — | no | Drop every session env var |
 | `--upload-session-logs` | `<upload-session-logs>` | no | Upload this workspace's coding-session transcripts to Corveil, reusing its gateway credential: true or false (needs the local-only log-sync master switch on) |
@@ -4177,7 +4201,7 @@ Creating a workspace does not create its directory — the daemon scaffolds it o
 Change fields on an existing workspace.
 
 ```
-crow workspace edit --workspace <workspace> [--name <name>] [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy] [--force]
+crow workspace edit --workspace <workspace> [--name <name>] [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy] [--force]
 ```
 
 Only the provided flags change. A repeatable list flag replaces the whole list rather than appending, matching `crow job edit`; use the matching --clear-* flag to empty one. The --jira-status-* flags patch individually — each sets one mapping and leaves the other four alone.
@@ -4216,6 +4240,7 @@ An edit whose values already hold is reported as "saved": false and skips the wr
 | `--clear-merge-without-review-repos` | — | no | Empty the merge-without-review list |
 | `--self-review-repo` | `<self-review-repo>` _(repeatable)_ | no | Repo where a review of your own PR posts a comment review and a crow/review status (repeatable; replaces the whole list) |
 | `--clear-self-review-repos` | — | no | Empty the self-review list |
+| `--cross-model-review` | `<cross-model-review>` | no | Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): true or false |
 | `--session-env` | `<session-env>` _(repeatable)_ | no | KEY=VALUE exported into agents in this workspace (repeatable; replaces the whole map) |
 | `--clear-session-env` | — | no | Drop every session env var |
 | `--upload-session-logs` | `<upload-session-logs>` | no | Upload this workspace's coding-session transcripts to Corveil, reusing its gateway credential: true or false (needs the local-only log-sync master switch on) |

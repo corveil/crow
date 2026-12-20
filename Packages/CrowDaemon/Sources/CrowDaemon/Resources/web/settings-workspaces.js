@@ -109,6 +109,19 @@
     // posts a comment review plus a crow/review commit status instead.
     body.appendChild(S.listField('Self-review repos', d, 'selfReviewRepos', 'One per line — Crow reviews the PRs your work sessions open: a comment review plus the crow/review status (success for Approve, failure for Request Changes). A merge-without-review repo waits for success before merging.'));
 
+    // Cross-model review (crow#1816). A plain bool workspace field, saved with
+    // the rest of the form (`set-config`).
+    body.appendChild(S.group('Reviewer'));
+    const xmRow = el('label', 'st-switch-row');
+    const xmCb = el('input', 'st-switch');
+    xmCb.type = 'checkbox';
+    xmCb.checked = !!d.crossModelReview;
+    xmCb.onchange = () => { d.crossModelReview = xmCb.checked; S.markDirty(); };
+    xmRow.appendChild(xmCb);
+    xmRow.appendChild(el('span', 'st-switch-label', 'Cross-model review'));
+    body.appendChild(S.field(null, xmRow,
+      'Review a PR with the other model family from the agent its work session runs: Codex reviews Claude Code, Claude Code reviews Codex. PRs with no local work session use "Agent for reviews" from Settings → General.'));
+
     // Review verdict policy (CROW-963). Bound to d.reviewBlockingSeverities:
     // undefined = Crow's default (red + yellow), an array = this workspace's own
     // set. "Use default" DELETES the key rather than storing null or [] — all

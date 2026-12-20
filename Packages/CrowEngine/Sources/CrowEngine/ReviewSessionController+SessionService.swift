@@ -9,9 +9,19 @@ import CrowCore
 extension SessionService {
     @discardableResult
     public func createReviewSession(
-        prURL: String, selectAfterCreate: Bool = false, runtime: AgentRuntime? = nil
+        prURL: String, selectAfterCreate: Bool = false, runtime: AgentRuntime? = nil,
+        origin: ReviewKickoffOrigin = .operator
     ) async -> UUID? {
-        await review.createReviewSession(prURL: prURL, selectAfterCreate: selectAfterCreate, runtime: runtime)
+        await review.createReviewSession(
+            prURL: prURL, selectAfterCreate: selectAfterCreate, runtime: runtime, origin: origin)
+    }
+
+    /// Whether an automatic review kickoff of `prURL` can be dropped without
+    /// a fetch: its review round budget is spent, and Crow has said so on the
+    /// PR or is waiting to try a failed notice again (crow#1816). `labels`
+    /// are the PR's label names as the caller already holds them.
+    public func automaticReviewHeld(prURL: String, labels: [String]) -> Bool {
+        review.automaticReviewHeld(prURL: prURL, labels: labels)
     }
 
     /// Filename of the launcher's initial prompt file for a session kind
@@ -25,21 +35,23 @@ extension SessionService {
     nonisolated static func buildReviewPrompt(
         prURL: String, prTitle: String, repoSlug: String, prNumber: Int,
         agentKind: AgentKind, skillBody: String? = nil, reviewInstructions: String? = nil,
-        inlineSkill: Bool = false
+        inlineSkill: Bool = false, roundArguments: String? = nil
     ) -> String {
         ReviewSessionController.buildReviewPrompt(
             prURL: prURL, prTitle: prTitle, repoSlug: repoSlug, prNumber: prNumber,
             agentKind: agentKind, skillBody: skillBody, reviewInstructions: reviewInstructions,
-            inlineSkill: inlineSkill)
+            inlineSkill: inlineSkill, roundArguments: roundArguments)
     }
 
     /// Inlined-SKILL substitutions for slash-command-less review agents
     /// (see `ReviewSessionController.cursorReviewPrompt`).
     nonisolated static func cursorReviewPrompt(
-        skillBody: String, prURL: String, agentKind: AgentKind = .cursor, reviewInstructions: String? = nil
+        skillBody: String, prURL: String, agentKind: AgentKind = .cursor, reviewInstructions: String? = nil,
+        roundArguments: String? = nil
     ) -> String {
         ReviewSessionController.cursorReviewPrompt(
-            skillBody: skillBody, prURL: prURL, agentKind: agentKind, reviewInstructions: reviewInstructions)
+            skillBody: skillBody, prURL: prURL, agentKind: agentKind, reviewInstructions: reviewInstructions,
+            roundArguments: roundArguments)
     }
 
     nonisolated static func shouldRefuseReviewHandoff(
