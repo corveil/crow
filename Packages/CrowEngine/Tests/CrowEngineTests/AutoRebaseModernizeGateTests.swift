@@ -72,11 +72,21 @@ struct AutoRebaseModernizeGateTests {
     /// `origin` (bare) and `work`, a clone on `feature`: `main` has one commit
     /// 40 days old, `feature` one commit on top of it 39 days old, and then
     /// `main` moves on at `mainMovedAt`. `work` has fetched it, as the session's
-    /// worktree would have, and is clean.
+    /// worktree would have, and is clean. With `fork`, `feature` is pushed to a
+    /// second bare repo instead, as a fork PR's head is (#1590).
     private struct Repo: Sendable {
         let root: String
         let origin: String
         let work: String
+        let fork: String?
+
+        /// `feature` on the fork.
+        func forkFeature() async -> String {
+            guard let fork else { return "" }
+            return await AutoRebaseModernizeGateTests.offMain {
+                AutoRebaseModernizeGateTests.sha("feature", in: fork)
+            }
+        }
 
         /// `feature` on `origin`: what the PR's head is.
         func originFeature() async -> String {
@@ -97,19 +107,21 @@ struct AutoRebaseModernizeGateTests {
         }
     }
 
-    private static func repo(mainMovedAt: Date, now: Date) async -> Repo? {
+    private static func repo(mainMovedAt: Date, now: Date, fork: Bool = false) async -> Repo? {
         guard await offMain({ git(["--version"]).code == 0 }) else { return nil }
-        return await offMain { makeRepo(now: now, mainMovedAt: mainMovedAt) }
+        return await offMain { makeRepo(now: now, mainMovedAt: mainMovedAt, fork: fork) }
     }
 
-    nonisolated private static func makeRepo(now: Date, mainMovedAt: Date) -> Repo? {
+    nonisolated private static func makeRepo(now: Date, mainMovedAt: Date, fork useFork: Bool) -> Repo? {
         let root = (NSTemporaryDirectory() as NSString)
             .appendingPathComponent("crow-1811-gate-\(UUID().uuidString)")
         let origin = (root as NSString).appendingPathComponent("origin.git")
+        let fork = (root as NSString).appendingPathComponent("fork.git")
         let work = (root as NSString).appendingPathComponent("work")
         try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
         guard git(["init", "--bare", "-b", "main", origin]).code == 0,
               git(["clone", origin, work]).code == 0 else { return nil }
+        if useFork, git(["init", "--bare", "-b", "main", fork]).code != 0 { return nil }
         // `GitManager` runs git with the real environment: give the clone its
         // own identity so the rebase can commit.
         git(["config", "user.name", "Test"], in: work)
@@ -119,13 +131,15 @@ struct AutoRebaseModernizeGateTests {
         guard git(["push", "-u", "origin", "main"], in: work).code == 0 else { return nil }
         git(["switch", "-c", "feature"], in: work)
         commit("feature", in: work, at: now - 39 * day)
-        guard git(["push", "-u", "origin", "feature"], in: work).code == 0 else { return nil }
+        // A fork's head is pushed by path: the worktree's only remote is origin.
+        guard git(useFork ? ["push", fork, "feature"] : ["push", "-u", "origin", "feature"], in: work).code == 0
+        else { return nil }
         git(["switch", "main"], in: work)
         commit("main-moved", in: work, at: mainMovedAt)
         guard git(["push", "origin", "main"], in: work).code == 0 else { return nil }
         git(["switch", "feature"], in: work)
         git(["fetch", "origin"], in: work)
-        return Repo(root: root, origin: origin, work: work)
+        return Repo(root: root, origin: origin, work: work, fork: useFork ? fork : nil)
     }
 
     // MARK: - gh
@@ -191,7 +205,10 @@ struct AutoRebaseModernizeGateTests {
             tracker.autoRebaseAndResolveConflictsProvider = { true }
             tracker.prUpdateStrategyProvider = { _ in strategy }
             tracker.modernizeAfterDaysProvider = { [unowned self] in self.modernizeAfterDays }
-            tracker.onAutoRebaseModernize = { [unowned self] in self.requests.append($0) }
+            tracker.onAutoRebaseModernize = { [unowned self] in
+                self.requests.append($0)
+                return .sent
+            }
             tracker.onAutoRebasePushed = { [unowned self] _, _, _ in self.pushed += 1 }
             tracker.onAutoRebaseConflicts = { [unowned self] _, _, _ in self.conflicts += 1 }
         }
@@ -202,7 +219,10 @@ struct AutoRebaseModernizeGateTests {
                 mergeable: "MERGEABLE", mergeStateStatus: "BEHIND",
                 reviewDecision: "", isDraft: false,
                 headRefName: "feature", headRefOid: head, baseRefName: "main",
-                repoNameWithOwner: "corveil/crow", labels: [])
+                repoNameWithOwner: "corveil/crow", labels: [],
+                isCrossRepository: repo.fork != nil,
+                headRepoNameWithOwner: repo.fork != nil ? "contributor/crow" : "",
+                headRepoURL: repo.fork ?? "")
         }
 
         /// One watcher pass over the PR at `head`, waited out.
@@ -286,6 +306,34 @@ struct AutoRebaseModernizeGateTests {
         #expect(await repo.originFeature() == new)
     }
 
+    /// Review Y3: once the agent was asked, the branch's next head is its
+    /// answer. A commit that doesn't bring in the base (review fixes, or the
+    /// REWORK the operator asked for) leaves the head just as old, and is
+    /// updated normally instead of being handed off again.
+    @Test func aLaterHeadThatIsStillOldIsUpdatedNotHandedOffAgain() async throws {
+        let now = Self.wholeSecondNow()
+        let repo = try #require(await Self.repo(mainMovedAt: now - 20 * Self.day, now: now))
+        defer { try? FileManager.default.removeItem(atPath: repo.root) }
+        let h = Harness(repo: repo, modernizeAfterDays: 7, strategy: .rebase)
+        try await h.poll(head: await repo.originFeature())
+        #expect(h.requests.count == 1)
+
+        // The agent's REWORK, pushed on top of the old head.
+        let reworked = await AutoRebaseModernizeGateTests.offMain {
+            AutoRebaseModernizeGateTests.commit("rework", in: repo.work, at: now - 3600)
+            return AutoRebaseModernizeGateTests.git(["push", "origin", "feature"], in: repo.work).code
+        }
+        #expect(reworked == 0)
+        let later = await repo.originFeature()
+
+        try await h.poll(head: later)
+        #expect(h.requests.count == 1, "asked once per PR, not once per push")
+        #expect(h.pushed == 1)
+        #expect(await repo.originFeature() != later, "rebased and pushed")
+        #expect(h.link?.autoRebaseModernizeHandoff == nil, "on its base again: the hand-off is finished")
+        #expect(h.storedLink?.autoRebaseModernizeHandoff == nil)
+    }
+
     // MARK: - Identical to before
 
     @Test func withTheSettingAtZeroAnOldPRIsRebasedAsBefore() async throws {
@@ -301,6 +349,24 @@ struct AutoRebaseModernizeGateTests {
         #expect(h.pushed == 1)
         #expect(await repo.originFeature() != head)
         #expect(h.link?.autoRebaseModernizeHandoff == nil)
+    }
+
+    /// Review Y2: `/crow-modernize` records and pushes the branch on `origin`,
+    /// so a fork PR is never handed to it. One GitHub says is BEHIND is
+    /// rebased and pushed to the fork, as before (#1590).
+    @Test func anOldForkPRIsUpdatedAsBeforeNotHandedOff() async throws {
+        let now = Self.wholeSecondNow()
+        let repo = try #require(await Self.repo(mainMovedAt: now - 20 * Self.day, now: now, fork: true))
+        defer { try? FileManager.default.removeItem(atPath: repo.root) }
+        let h = Harness(repo: repo, modernizeAfterDays: 7, strategy: .rebase)
+        let head = await repo.forkFeature()
+
+        try await h.poll(head: head)
+
+        #expect(h.requests.isEmpty)
+        #expect(h.link?.autoRebaseModernizeHandoff == nil)
+        #expect(h.pushed == 1)
+        #expect(await repo.forkFeature() != head, "rebased and pushed to the fork")
     }
 
     @Test func aPRWhoseBaseMovedRecentlyIsRebasedAsBefore() async throws {

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import CrowCore
+import CrowGit
 import CrowPersistence
 import CrowProvider
 @testable import CrowEngine
@@ -40,6 +41,10 @@ struct IssueTrackerModernizeHandoffTests {
         let session: Session
         var modernizeAfterDays = 7
         var requests: [AutoRebaseModernizeRequest] = []
+        /// What the daemon reports for each prompt.
+        var dispatch: AutoRebaseModernizeDispatch = .sent
+        /// Whether the coordinator still holds the prompt.
+        var queued = false
         var conflictPrompts = 0
         var stuckEvents: [AutoRebaseState] = []
 
@@ -65,7 +70,11 @@ struct IssueTrackerModernizeHandoffTests {
             tracker.autoMergeWatcherEnabledProvider = { false }
             tracker.autoRebaseAndResolveConflictsProvider = { true }
             tracker.modernizeAfterDaysProvider = { [unowned self] in self.modernizeAfterDays }
-            tracker.onAutoRebaseModernize = { [unowned self] in self.requests.append($0) }
+            tracker.onAutoRebaseModernize = { [unowned self] in
+                self.requests.append($0)
+                return self.dispatch
+            }
+            tracker.modernizePromptQueuedProvider = { [unowned self] _, _ in self.queued }
             tracker.onAutoRebaseConflicts = { [unowned self] _, _, _ in self.conflictPrompts += 1 }
             tracker.onAutoRebaseStuck = { [unowned self] _, _, _, s in self.stuckEvents.append(s) }
         }
@@ -206,15 +215,155 @@ struct IssueTrackerModernizeHandoffTests {
 
     // MARK: - What clears the record
 
-    @Test func aNewHeadClearsTheRecordAndIsUpdatedNormally() {
+    /// Review Y3: once the agent was asked, the branch's next head is its
+    /// answer (a MODERNIZE push, or work pushed after REWORK). It is updated
+    /// normally, and the record stays so `attemptRebase` doesn't ask again for
+    /// a head that is still old (``AutoRebaseModernizeGateTests``).
+    @Test func aNewHeadAfterTheAgentWasAskedIsUpdatedNormally() {
         let h = Harness(directory: Self.tempDir())
         h.modernize()
 
         h.poll([Self.behindPR(head: "newhead")])
         #expect(h.dispatched)
+        #expect(h.link?.autoRebaseModernizeHandoff?.headRefOid == Self.head)
+        #expect(h.storedLink?.autoRebaseModernizeHandoff?.headRefOid == Self.head)
+        #expect(h.chip?.reason != "waiting-on-modernize")
+        #expect(h.requests.count == 1)
+    }
+
+    /// Nobody was asked about the old head, so the new one gets its own
+    /// hand-off.
+    @Test func aNewHeadAfterAHeldPromptDropsTheRecord() {
+        let h = Harness(directory: Self.tempDir())
+        h.dispatch = .held(why: "the agent isn't running")
+        h.queued = true
+        h.modernize()
+        #expect(h.link?.autoRebaseModernizeHandoff?.promptSent == false)
+
+        h.poll([Self.behindPR(head: "newhead")])
+        #expect(h.dispatched)
         #expect(h.link?.autoRebaseModernizeHandoff == nil)
         #expect(h.storedLink?.autoRebaseModernizeHandoff == nil)
-        #expect(h.chip?.reason != "waiting-on-modernize")
+    }
+
+    @Test func theRecordIsFinishedOnceTheBranchIsOnItsBase() {
+        for outcome in [RebaseOutcome.rebasedAndPushed, .mergedAndPushed, .alreadyUpToDate] {
+            let h = Harness(directory: Self.tempDir())
+            h.modernize()
+            let pr = Self.behindPR(head: "newhead")
+            h.tracker.autoRebase.applyUpdateOutcome(
+                outcome, headKey: "\(pr.url)\n\(pr.headRefOid)", session: h.session, pr: pr)
+            #expect(h.link?.autoRebaseModernizeHandoff == nil, "\(outcome)")
+            #expect(h.storedLink?.autoRebaseModernizeHandoff == nil, "\(outcome)")
+        }
+    }
+
+    // MARK: - A prompt that didn't reach the agent (review Y1)
+
+    @Test func aHeldPromptWaitsWhileQueuedAndIsMarkedSentWhenItIsDelivered() {
+        let dir = Self.tempDir()
+        let h = Harness(directory: dir)
+        h.dispatch = .held(why: "the agent isn't running")
+        h.queued = true
+        h.modernize()
+
+        #expect(h.link?.autoRebaseModernizeHandoff?.promptSent == false)
+        #expect(h.storedLink?.autoRebaseModernizeHandoff?.promptSent == false)
+        #expect(h.chip?.reason == "waiting-on-modernize")
+        #expect(h.chip?.message.contains("will ask the agent") == true)
+
+        // Still queued: the head waits, and nothing is sent again.
+        h.poll([Self.behindPR()])
+        #expect(!h.dispatched)
+        #expect(h.requests.count == 1)
+
+        // The coordinator delivers it.
+        h.tracker.markModernizePromptDelivered(sessionID: h.session.id, prURL: Self.prURL)
+        #expect(h.link?.autoRebaseModernizeHandoff?.promptSent == true)
+        #expect(h.storedLink?.autoRebaseModernizeHandoff?.promptSent == true)
+        #expect(h.chip?.message.contains("asked the agent") == true)
+
+        // Now a restart, with nothing queued, doesn't send it again.
+        let reloaded = JSONStore(directory: dir).data
+        let after = Harness(directory: dir, session: h.session, links: reloaded.links)
+        after.poll([Self.behindPR()])
+        #expect(!after.dispatched)
+        #expect(after.requests.isEmpty)
+    }
+
+    /// Held prompts live in memory. A restart loses them; the record must not
+    /// then hold the head for an agent that was never asked.
+    @Test func aHeldPromptLostToARestartIsHandedOffAgain() {
+        let dir = Self.tempDir()
+        let before = Harness(directory: dir)
+        before.dispatch = .held(why: "the agent is at its usage limit")
+        before.queued = true
+        before.modernize()
+
+        let reloaded = JSONStore(directory: dir).data
+        let after = Harness(directory: dir, session: before.session, links: reloaded.links)
+        #expect(after.link?.autoRebaseModernizeHandoff?.promptSent == false)
+        after.queued = false
+
+        after.poll([Self.behindPR()])
+        #expect(after.dispatched, "the head goes back through the gate, which hands it off again")
+        #expect(after.link?.autoRebaseModernizeHandoff == nil)
+        #expect(after.storedLink?.autoRebaseModernizeHandoff == nil)
+    }
+
+    @Test func aHeldPromptTheCoordinatorDroppedIsHandedOffAgain() {
+        let h = Harness(directory: Self.tempDir())
+        h.dispatch = .held(why: "the agent isn't running")
+        h.queued = true
+        h.tracker.autoRebaseAttempted.insert("\(Self.prURL)\n\(Self.head)")
+        h.modernize()
+
+        h.queued = false
+        h.poll([Self.behindPR()])
+        #expect(h.dispatched)
+        #expect(h.link?.autoRebaseModernizeHandoff == nil)
+    }
+
+    @Test func aPromptThatReachedNoAgentIsRetriedWithBackoffNotWaitedOn() {
+        let h = Harness(directory: Self.tempDir())
+        h.dispatch = .notSent(why: "no active agent terminal for this session")
+        let key = "\(Self.prURL)\n\(Self.head)"
+        h.tracker.autoRebaseAttempted.insert(key)
+        h.modernize()
+
+        #expect(h.requests.count == 1)
+        #expect(h.link?.autoRebaseModernizeHandoff == nil, "nothing waits on an agent nobody asked")
+        #expect(h.storedLink?.autoRebaseModernizeHandoff == nil)
+        #expect(!h.tracker.autoRebaseAttempted.contains(key), "re-armed for a later poll")
+        #expect(h.tracker.autoRebaseDeferrals[key]?.reason == .modernizePromptNotSent)
+        #expect(h.chip?.reason == "modernize-prompt-not-sent")
+        #expect(h.chip?.phase == .stalled)
+        #expect(h.stuckEvents.isEmpty)
+
+        // The backoff, not the next poll, paces the retry.
+        h.poll([Self.behindPR()])
+        #expect(!h.dispatched)
+    }
+
+    @Test func aPromptThatKeepsReachingNoAgentEscalatesOnce() {
+        let h = Harness(directory: Self.tempDir())
+        h.dispatch = .notSent(why: "the agent terminal isn't ready yet")
+        let threshold = AutoRebaseController.autoRebaseStuckDeferralThreshold
+        for _ in 0..<threshold { h.modernize() }
+
+        #expect(h.requests.count == threshold)
+        #expect(h.chip?.phase == .blocked)
+        #expect(h.chip?.reason == "modernize-prompt-not-sent")
+        #expect(h.stuckEvents.count == 1)
+        #expect(h.stuckEvents.first?.message.contains("/crow-modernize") == true)
+    }
+
+    @Test func anUnwiredHookCountsAsNotSent() {
+        let h = Harness(directory: Self.tempDir())
+        h.tracker.onAutoRebaseModernize = nil
+        h.modernize()
+        #expect(h.link?.autoRebaseModernizeHandoff == nil)
+        #expect(h.chip?.reason == "modernize-prompt-not-sent")
     }
 
     @Test func aMergedOrClosedPRClearsTheRecord() {
@@ -408,5 +557,39 @@ struct ModernizePromptDispatchTests {
         let held = f.coordinator.held[f.session.id] ?? []
         #expect(held.map(\.key) == ["modernize|\(Self.prURL)"])
         #expect(held.first?.reason == .agentExited)
+    }
+
+    /// Review Y1: auto-rebase asks whether a held modernize prompt is still
+    /// queued, and hears when it reaches the agent, so a held hand-off is
+    /// neither stranded nor sent twice.
+    @Test func aHeldPromptIsQueuedUntilItIsDeliveredAndThenReported() {
+        let f = fixture()
+        var delivered: [(UUID, String)] = []
+        f.coordinator.onPromptDelivered = { delivered.append(($0, $1)) }
+        let key = QuickActionPrompts.modernizePromptKey(prURL: Self.prURL)
+
+        f.pane.command = "zsh"
+        #expect(f.coordinator.dispatchModernize(Self.request(sessionID: f.session.id)) == .heldForAgentExited)
+        #expect(f.coordinator.isPromptQueued(sessionID: f.session.id, key: key))
+        #expect(!f.coordinator.isPromptQueued(sessionID: f.session.id, key: "modernize|other"))
+        #expect(delivered.isEmpty)
+
+        // The agent is back: the held prompt is typed, and reported once.
+        f.pane.command = "claude"
+        #expect(f.coordinator.releaseNextHeld(sessionID: f.session.id))
+        #expect(f.pane.delivered.count == 1)
+        #expect(delivered.count == 1)
+        #expect(delivered.first?.0 == f.session.id)
+        #expect(delivered.first?.1 == key)
+    }
+
+    @Test func aPromptSentStraightAwayIsNotReportedAsADelivery() {
+        let f = fixture()
+        var delivered = 0
+        f.coordinator.onPromptDelivered = { _, _ in delivered += 1 }
+        #expect(f.coordinator.dispatchModernize(Self.request(sessionID: f.session.id)) == .sent)
+        #expect(delivered == 0, "the dispatch result already says it was sent")
+        #expect(!f.coordinator.isPromptQueued(
+            sessionID: f.session.id, key: QuickActionPrompts.modernizePromptKey(prURL: Self.prURL)))
     }
 }

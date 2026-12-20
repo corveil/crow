@@ -177,8 +177,17 @@ public final class IssueTracker {
     /// Fires once per PR head when auto-rebase finds a PR whose base has been
     /// moving on without it for longer than `modernizeAfterDays` (crow#1811).
     /// Auto-rebase doesn't update that head. The daemon asks the session's
-    /// agent to run `/crow-modernize` (``AutoRespondCoordinator/dispatchModernize(_:)``).
-    public var onAutoRebaseModernize: ((AutoRebaseModernizeRequest) -> Void)?
+    /// agent to run `/crow-modernize` (``AutoRespondCoordinator/dispatchModernize(_:)``)
+    /// and returns what became of the prompt: auto-rebase waits on a prompt
+    /// that was sent or is held, and retries one that went nowhere. Unwired, a
+    /// hand-off counts as not sent.
+    public var onAutoRebaseModernize: ((AutoRebaseModernizeRequest) -> AutoRebaseModernizeDispatch)?
+
+    /// Whether a held modernize prompt for `(sessionID, prURL)` is still queued
+    /// for the agent (crow#1811). A held hand-off whose prompt is no longer
+    /// queued, and never reached the agent, was lost (a restart drops held
+    /// prompts), so auto-rebase hands the head off again. Defaults to `false`.
+    public var modernizePromptQueuedProvider: (UUID, String) -> Bool = { _, _ in false }
 
     /// Fires when an auto-rebase has deferred often enough that only a human
     /// can unwedge it (#944) — a dirty worktree, or a branch holding commits

@@ -100,17 +100,24 @@ public struct AutoRebaseConflictHandoff: Codable, Sendable, Equatable {
     }
 }
 
-/// The auto-rebase watcher asked the session's agent to run `/crow-modernize`
-/// on one PR head instead of rebasing it (crow#1811), because the head had gone
-/// longer than `AutoRespondSettings.modernizeAfterDays` without its base's newer
-/// commits.
+/// The auto-rebase watcher handed one PR head to `/crow-modernize` instead of
+/// rebasing it (crow#1811), because the head had gone longer than
+/// `AutoRespondSettings.modernizeAfterDays` without its base's newer commits.
 ///
-/// One hand-off per head: while the record names the current head, auto-rebase
-/// leaves the PR alone, so a REWORK or CLOSE verdict (which pushes nothing)
-/// isn't followed by the mechanical rebase it argued against. A new head, from
-/// a MODERNIZE push or any other, makes the record stale and normal auto-rebase
-/// resumes. Crow also clears it when the PR merges or closes, and when the
-/// auto-rebase setting or the modernize check is turned off.
+/// One hand-off per PR, until the branch is up to date:
+/// - While the record names the current head, auto-rebase leaves the PR
+///   alone, so a REWORK or CLOSE verdict (which pushes nothing) isn't followed
+///   by the mechanical rebase it argued against.
+/// - Once the agent was asked (`promptSent`), a later head is the answer: a
+///   MODERNIZE push, or work pushed after REWORK. Auto-rebase updates it
+///   normally and doesn't ask again.
+/// - A prompt that is only held (the agent exited, or is at its usage limit)
+///   lives in memory. If it is lost before it reaches the agent, the record is
+///   dropped and the head is handed off again.
+///
+/// Crow clears it when the branch is brought up to date, when the PR merges or
+/// closes, and when the auto-rebase setting or the modernize check is turned
+/// off.
 public struct AutoRebaseModernizeHandoff: Codable, Sendable, Equatable {
     /// The PR head commit the hand-off was about.
     public var headRefOid: String
@@ -119,10 +126,28 @@ public struct AutoRebaseModernizeHandoff: Codable, Sendable, Equatable {
     public var baseBehindSince: Date
     /// When Crow handed it off.
     public var handedOffAt: Date
+    /// Whether the prompt reached the agent. False while it is held for an
+    /// agent that can't take it yet.
+    public var promptSent: Bool
 
-    public init(headRefOid: String, baseBehindSince: Date, handedOffAt: Date) {
+    public init(headRefOid: String, baseBehindSince: Date, handedOffAt: Date, promptSent: Bool = true) {
         self.headRefOid = headRefOid
         self.baseBehindSince = baseBehindSince
         self.handedOffAt = handedOffAt
+        self.promptSent = promptSent
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case headRefOid, baseBehindSince, handedOffAt, promptSent
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        headRefOid = try c.decode(String.self, forKey: .headRefOid)
+        baseBehindSince = try c.decode(Date.self, forKey: .baseBehindSince)
+        handedOffAt = try c.decode(Date.self, forKey: .handedOffAt)
+        // Absent means sent: a record that says nothing about delivery must
+        // not be read as a lost prompt and sent again.
+        promptSent = try c.decodeIfPresent(Bool.self, forKey: .promptSent) ?? true
     }
 }

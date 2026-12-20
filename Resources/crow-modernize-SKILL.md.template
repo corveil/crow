@@ -19,7 +19,7 @@ Modernize the idea, not just the branch. A clean rebase does not prove the PR st
 
 ## When this runs
 
-- **Crow's auto-rebase sent you here.** The PR's branch has gone longer than `autoRespond.modernizeAfterDays` (default 7) without its base's newer commits, so Crow didn't update it. It sends this once per PR head. Until the branch gets a new commit, Crow leaves it alone and the PR pill says it is waiting on modernize.
+- **Crow's auto-rebase sent you here.** The PR's branch has gone longer than `autoRespond.modernizeAfterDays` (default 7) without its base's newer commits, so Crow didn't update it. It asks once per PR. Until the branch gets a new commit, Crow leaves it alone and the PR pill says it is waiting on modernize. After that, Crow updates the branch as usual, without asking again.
 - **Someone asked you** to modernize, rebase or update an old PR.
 
 ## Guardrails
@@ -33,7 +33,7 @@ Modernize the idea, not just the branch. A clean rebase does not prove the PR st
 
 Work in the session's worktree, on the PR branch.
 
-**The PR.** Take the URL from the arguments. Without one, use the PR for the current branch (`gh pr view --json url`).
+**The PR.** Take the URL from the arguments. Without one, use the PR for the current branch (`gh pr view --json url`). Same-repository PRs only: if its head is in a fork (`gh pr view <url> --json isCrossRepository` says `true`), stop and report. This skill records and pushes the branch on `origin`, and Crow doesn't send fork PRs here.
 
 **The strategy.** Take it from `--strategy`. Crow's prompt always passes it, and it is what auto-rebase would have used. Without it, read it: the session's workspace wins (`crow workspace get --workspace <name>` gives `pr_update_strategy`, where `null` means it follows the global setting). Otherwise use `crow automation get`, which gives `auto_respond.pr_update_strategy`. Default to `rebase`, which is also the answer when `crow` can't reach a Crow daemon: outside Crow, no setting forbids it.
 
@@ -133,8 +133,9 @@ The report's first line is `MODERNIZE: <reason>`, `REWORK: <reason>` or `CLOSE: 
 
 ## What Crow does next
 
-- **After a MODERNIZE push** the PR has a new head, so Crow's auto-rebase treats it like any other PR again.
-- **After REWORK or CLOSE** the head hasn't moved, so Crow keeps leaving it alone and doesn't send this again. The operator decides. A new commit on the branch, a merged or closed PR, or turning off the setting (`crow automation set --modernize-after-days 0`) ends the wait.
+- **After a MODERNIZE push** the branch is on its base, so Crow's auto-rebase treats it like any other PR again.
+- **After REWORK or CLOSE** the head hasn't moved, so Crow keeps leaving it alone and doesn't send this again. The operator decides. The next commit on the branch, such as the rework they ask for, ends the wait: Crow then updates the branch as usual without asking again. A merged or closed PR, or turning off the setting (`crow automation set --modernize-after-days 0`), also ends it.
+- **Once the branch is on its base**, the hand-off is finished. If the PR later goes longer than the limit without its base's newer commits again, Crow asks again.
 
 ## Credits
 

@@ -198,6 +198,20 @@ public final class AutoRespondCoordinator {
     /// notification. The terminal is marked exited either way.
     public var onAgentExited: (@MainActor (UUID, SessionTerminal, AgentExitReason) -> Void)?
 
+    /// Called with the session and the prompt's key when a prompt this
+    /// coordinator held, or sent to an SDK runtime, reached the agent: typed
+    /// into its terminal, or accepted by the runtime. crowd uses it to mark a
+    /// held modernize hand-off sent (crow#1811), so a restart doesn't send it
+    /// again.
+    public var onPromptDelivered: (@MainActor (UUID, String) -> Void)?
+
+    /// Whether a prompt with `key` is still waiting for `sessionID`'s agent:
+    /// held, or delivered and not yet settled. Held prompts live in memory, so
+    /// after a restart this is false for all of them.
+    public func isPromptQueued(sessionID: UUID, key: String) -> Bool {
+        held[sessionID]?.contains { $0.key == key } == true || inFlight[sessionID]?.prompt.key == key
+    }
+
     /// Called when the coordinator changes `appState.prStatus` itself, outside
     /// a board poll: a direct merge marks its PR merged (CROW-1602). The
     /// daemon wires it to its `changed` push so open clients re-render.
@@ -433,7 +447,7 @@ public final class AutoRespondCoordinator {
             prUpdateStrategy: prUpdateStrategyProvider(sessionID),
             skillPath: QuickActionPrompts.modernizeSkillPath(devRoot: devRoot))
         return deliverOrHold(
-            HeldPrompt(key: "modernize|\(request.prURL)", text: prompt, heldAt: Date()),
+            HeldPrompt(key: QuickActionPrompts.modernizePromptKey(prURL: request.prURL), text: prompt, heldAt: Date()),
             sessionID: sessionID, terminal: terminal, origin: .autoRespond,
             logTag: "[AutoRebase]", label: "modernize")
     }
@@ -602,6 +616,7 @@ public final class AutoRespondCoordinator {
         stillHeldLogged[sessionID] = nil
         inFlight[sessionID] = (next, now)
         CrowLog.info("[AutoRespond] Delivered held \(next.key) (\(next.reason.rawValue)) to session \(sessionID.uuidString) (\(queue.count) still held)")
+        onPromptDelivered?(sessionID, next.key)
         return true
     }
 
@@ -747,6 +762,7 @@ public final class AutoRespondCoordinator {
 
     private func runtimeAccepted(sessionID: UUID, key: String) {
         guard inFlight[sessionID]?.prompt.key == key else { return }
+        onPromptDelivered?(sessionID, key)
         confirmInFlight(sessionID: sessionID)
         releaseNextHeld(sessionID: sessionID)
     }
@@ -893,6 +909,10 @@ public enum QuickActionPrompts {
     /// Where the scaffolder installs `/crow-modernize`, relative to the
     /// development root (crow#1811).
     public static let modernizeSkillRelativePath = ".claude/skills/crow-modernize/SKILL.md"
+
+    /// The held-prompt key of a PR's modernize hand-off: one per PR, so a
+    /// newer hand-off replaces an older one still held.
+    public static func modernizePromptKey(prURL: String) -> String { "modernize|\(prURL)" }
 
     /// `/crow-modernize`'s `SKILL.md` under `devRoot`, or the relative path
     /// when there is none.
