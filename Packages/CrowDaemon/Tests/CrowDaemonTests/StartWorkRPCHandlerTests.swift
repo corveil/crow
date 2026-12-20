@@ -35,7 +35,7 @@ struct StartWorkRPCHandlerTests {
         fileExists: { _ in false },
         writeFile: { _, _ in },
         git: { _, _ in .failure(StartWorkIOError("offline")) },
-        runSetup: { _, _, _ in StartWorkSetupRun(exitCode: 99, stdout: "", stderr: "must not run") })
+        runSetup: { _, _, _, _ in StartWorkSetupRun(exitCode: 99, stdout: "", stderr: "must not run") })
 
     @Test func paramsParse() throws {
         let plain = try startWorkRequest(["url": .string("  \(Self.url) ")])

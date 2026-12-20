@@ -930,11 +930,14 @@ final class ManagerSessionController {
     /// `sessionID` is the id to give the new session; nil picks a fresh one.
     /// A shared job's run passes its own (#1709), so the state directory it
     /// restored, named for that id, is there when the terminal opens.
+    ///
+    /// `parentSessionID` is the session that asked for this Manager, already
+    /// resolved by `SessionLineage.parent` (crow#1820); nil records none.
     @discardableResult
     public func createManagerSession(
         name: String, cwd: String, agentKind override: AgentKind? = nil,
         initialPrompt: String? = nil, workspaceID: UUID? = nil, runtime requested: AgentRuntime? = nil,
-        sessionID: UUID? = nil
+        sessionID: UUID? = nil, parentSessionID: UUID? = nil
     ) -> UUID {
         let agentKind = resolvedManagerAgentKind(override)
         let runtime = newManagerRuntime(agentKind: agentKind, requested: requested)
@@ -946,7 +949,7 @@ final class ManagerSessionController {
         }
         var session = Session(
             id: sessionID ?? UUID(), name: name, status: .active, kind: .manager, agentKind: agentKind,
-            agentRuntime: runtime, workspaceID: workspace?.id)
+            agentRuntime: runtime, workspaceID: workspace?.id, parentSessionID: parentSessionID)
         // Every later terminal launch of an SDK Manager resumes by id.
         if runtime == .sdk { session.resumeByID = true }
         let prompt = workspace.map {
@@ -1271,11 +1274,11 @@ extension SessionService {
     public func createManagerSession(
         name: String, cwd: String, agentKind override: AgentKind? = nil,
         initialPrompt: String? = nil, workspaceID: UUID? = nil, runtime: AgentRuntime? = nil,
-        sessionID: UUID? = nil
+        sessionID: UUID? = nil, parentSessionID: UUID? = nil
     ) -> UUID {
         manager.createManagerSession(
             name: name, cwd: cwd, agentKind: override, initialPrompt: initialPrompt,
-            workspaceID: workspaceID, runtime: runtime, sessionID: sessionID)
+            workspaceID: workspaceID, runtime: runtime, sessionID: sessionID, parentSessionID: parentSessionID)
     }
     func resolvedManagerAgentKind(_ explicit: AgentKind?) -> AgentKind {
         manager.resolvedManagerAgentKind(explicit)

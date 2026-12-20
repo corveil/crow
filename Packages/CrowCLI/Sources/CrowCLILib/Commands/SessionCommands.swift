@@ -12,7 +12,18 @@ import Foundation
 /// responsible for uniqueness — sessions are identified by UUID, not name).
 /// Review and job sessions are created through their own setup flows, not here.
 public struct NewSession: ParsableCommand {
-    public static let configuration = CommandConfiguration(commandName: "new-session", abstract: "Create a new session")
+    public static let configuration = CommandConfiguration(
+        commandName: "new-session",
+        abstract: "Create a new session",
+        discussion: """
+            Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and \
+            while the threads.lineage trial flag is on the new session records that \
+            session as its parent_session_id (crow get-session). setup.sh runs it \
+            with the CROW_SESSION_ID of the agent that ran /crow-workspace (crow \
+            start-work passes it on), so a work session a Manager sets up records \
+            that Manager. A missing, stale or unknown \
+            $CROW_SESSION_ID records none and is never an error.
+            """)
     @Option(name: .long, help: "Session name") var name: String
     @Option(name: .long, help: "Session kind: work (default) or manager") var kind: String?
     @Option(name: .long, help: "Agent kind (e.g. claude-code). Defaults to the configured default agent.")
@@ -43,7 +54,10 @@ public struct NewSession: ParsableCommand {
         }
     }
 
-    public func run() throws {
+    /// The `new-session` payload. Run inside a Crow session, it names that
+    /// session as `from_session`, which crowd records as the new session's
+    /// parent while the `threads.lineage` trial is on (crow#1820).
+    func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: JSONValue] {
         var params: [String: JSONValue] = ["name": .string(name)]
         if let kind { params["kind"] = .string(kind) }
         if let agent, !agent.isEmpty {
@@ -51,7 +65,12 @@ public struct NewSession: ParsableCommand {
         }
         if explore { params["explore"] = .bool(true) }
         if let runtime { params["runtime"] = .string(runtime) }
-        let result = try rpc("new-session", params: params)
+        if let caller = callerSession(environment) { params["from_session"] = caller }
+        return params
+    }
+
+    public func run() throws {
+        let result = try rpc("new-session", params: sentParams())
         printJSON(result)
     }
 }
@@ -174,7 +193,18 @@ public struct ListSessions: ParsableCommand {
 
 /// Get detailed information about a session.
 public struct GetSession: ParsableCommand {
-    public static let configuration = CommandConfiguration(commandName: "get-session", abstract: "Get session details")
+    public static let configuration = CommandConfiguration(
+        commandName: "get-session",
+        abstract: "Get session details",
+        discussion: """
+            parent_session_id is the session that spawned this one, or null. While the \
+            threads.lineage trial flag is on, crowd records it once at creation: the \
+            session whose $CROW_SESSION_ID new-session, create-manager, start-review, \
+            start-work or todo explore|ticket sent as from_session, or the session \
+            crow mcp serve runs in for an MCP spawn, when that session exists. The web \
+            UI, token and OAuth MCP callers, and crowd's own automations record none. \
+            It never changes afterwards, and stays when the parent is deleted.
+            """)
     @Option(name: .long, help: "Session UUID") var session: String
 
     public init() {}

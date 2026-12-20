@@ -1637,6 +1637,8 @@ Get session details.
 crow get-session --session <session>
 ```
 
+parent_session_id is the session that spawned this one, or null. While the threads.lineage trial flag is on, crowd records it once at creation: the session whose $CROW_SESSION_ID new-session, create-manager, start-review, start-work or todo explore|ticket sent as from_session, or the session crow mcp serve runs in for an MCP spawn, when that session exists. The web UI, token and OAuth MCP callers, and crowd's own automations record none. It never changes afterwards, and stays when the parent is deleted.
+
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
@@ -2350,6 +2352,8 @@ Create a new session.
 ```
 crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--runtime <terminal|sdk>]
 ```
+
+Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and while the threads.lineage trial flag is on the new session records that session as its parent_session_id (crow get-session). setup.sh runs it with the CROW_SESSION_ID of the agent that ran /crow-workspace (crow start-work passes it on), so a work session a Manager sets up records that Manager. A missing, stale or unknown $CROW_SESSION_ID records none and is never an error.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

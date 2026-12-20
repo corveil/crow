@@ -200,6 +200,17 @@ public struct Session: Identifiable, Codable, Sendable {
     // written before it existed, and a wrong-typed value reads as nil.
     public var experimentOverrides: [String: Bool]?
 
+    // The session whose agent created this one (crow#1820): the Manager whose
+    // `/crow-workspace` made a work session, the session that ran `crow
+    // create-manager` or `crow start-review`, a stdio MCP caller's session.
+    // Set once at creation, only while the `threads.lineage` trial flag is on
+    // and only when the caller names a session that exists then
+    // (`SessionLineage.parent`); never changed afterwards. Nil for sessions
+    // the operator, the web UI or crowd's automations made, for every row
+    // written before it existed, and for any read as a wrong type. Deleting
+    // the parent leaves it in place: readers treat a parent that no longer
+    // exists as none.
+    public let parentSessionID: UUID?
     /// Most conversations `harnessConversationHistory` keeps. Older entries
     /// drop off the front; a Manager that clears this often has long since
     /// shipped (or given up on) the early ones.
@@ -419,7 +430,8 @@ public struct Session: Identifiable, Codable, Sendable {
         workspaceID: UUID? = nil,
         harnessConversationHistory: [HarnessConversationRef] = [],
         launchedGateway: LaunchedGateway? = nil,
-        experimentOverrides: [String: Bool]? = nil
+        experimentOverrides: [String: Bool]? = nil,
+        parentSessionID: UUID? = nil
     ) {
         self.id = id
         self.name = name
@@ -459,6 +471,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.harnessConversationHistory = harnessConversationHistory
         self.launchedGateway = launchedGateway
         self.experimentOverrides = experimentOverrides
+        self.parentSessionID = parentSessionID
     }
 
     /// Parse a GitHub PR URL (`https://github.com/<owner>/<repo>/pull/<number>`)
@@ -521,6 +534,8 @@ public struct Session: Identifiable, Codable, Sendable {
             [HarnessConversationRef].self, forKey: .harnessConversationHistory) ?? []
         launchedGateway = try container.decodeIfPresent(LaunchedGateway.self, forKey: .launchedGateway)
         experimentOverrides = (try? container.decodeIfPresent([String: Bool].self, forKey: .experimentOverrides)) ?? nil
+        // Tolerant: absent or a wrong type reads as no parent (crow#1820).
+        parentSessionID = (try? container.decodeIfPresent(UUID.self, forKey: .parentSessionID)) ?? nil
         mcpWritesBlocked = try container.decodeIfPresent(Bool.self, forKey: .mcpWritesBlocked) ?? false
         // CROW-573 renamed `pinned` → `locked`. Prefer the new key, but fall
         // back to the legacy `pinned` key so sessions locked under CROW-569

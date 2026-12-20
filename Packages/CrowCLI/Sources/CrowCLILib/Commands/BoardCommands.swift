@@ -221,10 +221,12 @@ public struct StartReview: ParsableCommand {
     }
 
     /// The `start-review` payload. Split out so the wire shape is assertable
-    /// without a socket.
-    func sentParams() -> [String: JSONValue] {
+    /// without a socket. Run inside a Crow session, it names that session as
+    /// `from_session`: the review's parent (crow#1820).
+    func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: JSONValue] {
         var params: [String: JSONValue] = ["url": .string(trimmedURL)]
         if let runtime { params["runtime"] = .string(runtime) }
+        if let caller = callerSession(environment) { params["from_session"] = caller }
         return params
     }
 
@@ -275,11 +277,14 @@ public struct StartWork: ParsableCommand {
     }
 
     /// The `start-work` payload, split out so the wire shape is assertable.
-    func sentParams() -> [String: JSONValue] {
+    /// Run inside a Crow session, it names that session as `from_session`:
+    /// the new session's parent (crow#1820).
+    func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: JSONValue] {
         var params: [String: JSONValue] = [
             "url": .string(trimmedURL), "explore": .bool(explore), "unattended": .bool(unattended),
         ]
         if let runtime { params["runtime"] = .string(runtime) }
+        if let caller = callerSession(environment) { params["from_session"] = caller }
         return params
     }
 

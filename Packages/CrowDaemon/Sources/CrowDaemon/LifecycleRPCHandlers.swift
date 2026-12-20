@@ -23,7 +23,11 @@ func makeLifecycleHandlers(
     // SessionService when the app is down — spawning a real tmux window +
     // agent on the shared cockpit (ADR 0007; CROW-581, M-E2). Without tmux
     // (sessionService == nil) it errors, as before.
-    let createManager: @Sendable ([String: JSONValue]) async throws -> [String: JSONValue] = { params in
+    //
+    // `caller` is the session that asked (crow#1820), recorded as the new
+    // Manager's parent: `from_session` from the CLI, the stdio caller's
+    // session over MCP. It never picks the workspace tag in MCP mode.
+    let createManager: @Sendable ([String: JSONValue], UUID?) async throws -> [String: JSONValue] = { params, caller in
         guard let sessionService else {
             throw DaemonRPCError.applicationError(
                 "Creating a manager requires tmux on the daemon host")
@@ -90,7 +94,8 @@ func makeLifecycleHandlers(
             // never pasted (CROW-1327).
             let id = sessionService.createManagerSession(
                 name: name, cwd: devRoot, agentKind: requestedAgentKind,
-                initialPrompt: prompt, workspaceID: tag.workspaceID, runtime: requestedRuntime)
+                initialPrompt: prompt, workspaceID: tag.workspaceID, runtime: requestedRuntime,
+                parentSessionID: SessionLineage.parent(of: caller, sessions: appState.sessions, config: config))
             return (id, name, sessionService.isSDKManager(id))
         }
         let id = created.id
@@ -140,11 +145,14 @@ func makeLifecycleHandlers(
             // MCP `create_manager` (CROW-1563): a required, marked prompt and
             // never `from_session`, rate limited and audited. See
             // `EngineMCPGuard.createManager`.
-            if let origin = try daemonMCPOrigin(params) {
+            let origin = try daemonMCPOrigin(params)
+            let caller = EngineMCPGuard.lineageCaller(origin: origin, params: params)
+            if let origin {
                 return try await EngineMCPGuard.createManager(
-                    origin: origin, params: params, limiter: .shared, create: createManager)
+                    origin: origin, params: params, limiter: .shared,
+                    create: { try await createManager($0, caller) })
             }
-            return try await createManager(params)
+            return try await createManager(params, caller)
         },
         // Session-lifecycle verbs, shared by the web session menu and the `crow`
         // CLI (CROW-816).

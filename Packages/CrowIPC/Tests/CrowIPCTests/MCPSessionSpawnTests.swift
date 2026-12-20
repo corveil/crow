@@ -418,6 +418,45 @@ private struct SpawnRefused: Error, LocalizedError {
 }
 
 /// Records every daemon call a tool makes, and answers with a canned result.
+/// crow#1820: a stdio caller inside a Crow session sends that session with
+/// every spawn tool, as the new session's parent, and `list_sessions` reads
+/// the parent back.
+@Suite("MCP spawn lineage (crow#1820)")
+struct MCPSpawnLineageTests {
+    static let session = UUID(uuidString: "6F9619FF-8B86-D011-B42D-00C04FC964FF")!
+
+    @Test("Each spawn tool carries the stdio caller's session in mcp_origin, and nowhere else")
+    func spawnToolsCarryTheCallingSession() async throws {
+        let caller = MCPCaller.stdio(session: Self.session)
+        let pr = "https://github.com/corveil/crow/pull/7"
+        let cases: [(MCPTool, [String: JSONValue])] = [
+            (MCPToolCatalog.createManager, ["prompt": .string("hi")]),
+            (MCPToolCatalog.startReview, ["url": .string(pr)]),
+            (MCPToolCatalog.exploreTodo, ["todo_id": .string(UUID().uuidString)]),
+            (MCPToolCatalog.ticketTodo, ["todo_id": .string(UUID().uuidString)]),
+        ]
+        for (tool, arguments) in cases {
+            let recorder = SpawnInvokeRecorder(reply: [:])
+            _ = try await tool.run(arguments, recorder.invoke, caller: caller)
+            let (_, params) = try #require(recorder.calls.first)
+            #expect(try MCPWriteOrigin.from(params: params)?.caller.sessionID == Self.session, "\(tool.name)")
+            #expect(params["from_session"] == nil, "\(tool.name): the caller is never a workspace hint")
+        }
+    }
+
+    @Test("list_sessions keeps parent_session_id")
+    func listSessionsCarriesTheParent() async throws {
+        let child = UUID().uuidString
+        let recorder = SpawnInvokeRecorder(reply: ["sessions": .array([
+            .object(["id": .string(child), "name": .string("w"), "status": .string("active"),
+                     "kind": .string("work"), "parent_session_id": .string(Self.session.uuidString)]),
+        ])])
+        let result = try await MCPToolCatalog.listSessions.run([:], recorder.invoke)
+        let row = try #require(result.objectValue?["sessions"]?.arrayValue?.first?.objectValue)
+        #expect(row["parent_session_id"] == .string(Self.session.uuidString))
+    }
+}
+
 private final class SpawnInvokeRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var _calls: [(String, [String: JSONValue])] = []

@@ -47,18 +47,35 @@ public struct MCPCaller: Sendable, Equatable {
     public var label: String
     /// The token's display prefix (not a secret), for the audit line.
     public var tokenPrefix: String?
+    /// The Crow session a stdio caller runs in: `crow mcp serve`'s own
+    /// `$CROW_SESSION_ID`, read from its environment, never from a tool
+    /// argument (crow#1820). Used only to record the parent of a session a
+    /// spawn tool creates, never to pick a workspace or to authorize. Always
+    /// nil for a token or OAuth caller, which isn't a Crow session, so it can
+    /// only be set at construction, where that rule is applied.
+    public let sessionID: UUID?
 
-    public init(kind: Kind, credentialID: UUID?, tokenID: UUID?, label: String, tokenPrefix: String?) {
+    public init(
+        kind: Kind, credentialID: UUID?, tokenID: UUID?, label: String, tokenPrefix: String?,
+        sessionID: UUID? = nil
+    ) {
         self.kind = kind
         self.credentialID = credentialID
         self.tokenID = tokenID
         self.label = label
         self.tokenPrefix = tokenPrefix
+        self.sessionID = kind == .stdio ? sessionID : nil
     }
 
     /// A local `crow mcp serve` caller.
     public static let stdio = MCPCaller(
         kind: .stdio, credentialID: nil, tokenID: nil, label: "stdio", tokenPrefix: nil)
+
+    /// A local `crow mcp serve` caller running inside the Crow session
+    /// `session` (crow#1820).
+    public static func stdio(session: UUID?) -> MCPCaller {
+        MCPCaller(kind: .stdio, credentialID: nil, tokenID: nil, label: "stdio", tokenPrefix: nil, sessionID: session)
+    }
 
     /// The caller behind a matched token record: an OAuth access token when it
     /// carries a grant id, a minted token otherwise.
@@ -100,6 +117,7 @@ public struct MCPWriteOrigin: Sendable, Equatable {
         if let v = caller.credentialID { o["credential_id"] = .string(v.uuidString) }
         if let v = caller.tokenID { o["token_id"] = .string(v.uuidString) }
         if let v = caller.tokenPrefix { o["token_prefix"] = .string(v) }
+        if let v = caller.sessionID { o["session_id"] = .string(v.uuidString) }
         return .object(o)
     }
 
@@ -122,13 +140,18 @@ public struct MCPWriteOrigin: Sendable, Equatable {
         // A remote kind without the credential it is keyed on would slip past
         // the rate limiter, so it is refused outright.
         if kind != .stdio, credentialID == nil { throw Malformed() }
+        // The calling session (crow#1820) is lineage only, so an unreadable
+        // one reads as none rather than refusing the call. `MCPCaller` drops
+        // it for any kind but stdio.
+        let sessionID = o["session_id"]?.stringValue.flatMap(UUID.init(uuidString:))
         return MCPWriteOrigin(
             caller: MCPCaller(
                 kind: kind,
                 credentialID: credentialID,
                 tokenID: try uuid("token_id"),
                 label: o["label"]?.stringValue ?? "",
-                tokenPrefix: o["token_prefix"]?.stringValue),
+                tokenPrefix: o["token_prefix"]?.stringValue,
+                sessionID: sessionID),
             tool: tool)
     }
 

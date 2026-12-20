@@ -77,6 +77,19 @@ private let validUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
     #expect(try NewSession.parse(["--name", "x"]).runtime == nil)
 }
 
+/// crow#1820: run inside a Crow session (a Manager's /crow-workspace runs
+/// setup.sh, which runs this), `new-session` names that session as
+/// `from_session`. Outside one, or with a stale non-UUID value, it sends none.
+@Test func newSessionSendsTheCallingSession() throws {
+    let caller = "6F9619FF-8B86-D011-B42D-00C04FC964FF"
+    let cmd = try NewSession.parse(["--name", "feature", "--explore"])
+    #expect(cmd.sentParams(environment: ["CROW_SESSION_ID": caller]) == [
+        "name": .string("feature"), "explore": .bool(true), "from_session": .string(caller),
+    ])
+    #expect(cmd.sentParams(environment: [:]) == ["name": .string("feature"), "explore": .bool(true)])
+    #expect(cmd.sentParams(environment: ["CROW_SESSION_ID": "stale"])["from_session"] == nil)
+}
+
 @Test func newSessionRejectsOtherRuntimes() {
     for runtime in ["tmux", "SDK", ""] {
         #expect(throws: (any Error).self) {
