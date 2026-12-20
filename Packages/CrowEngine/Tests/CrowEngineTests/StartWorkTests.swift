@@ -500,6 +500,24 @@ struct StartWorkTests {
         #expect(placement.ticket.url == "https://acme.atlassian.net/browse/MAXX-6859")
     }
 
+    /// The review's own reproductions (#1838, second round), verbatim.
+    @Test func reviewReproductionsAreRefused() throws {
+        let jira = WorkspaceInfo(name: "Max", taskProvider: "jira", jiraProjectKey: "MAXX", jiraSite: "acme.atlassian.net")
+        let jiraURL = try StartWork.parseTicketURL("https://evil.example/browse/MAXX-6859")
+        #expect(throws: StartWorkFailure.self) {
+            try StartWorkPlacement.resolve(
+                ticket: jiraURL, config: config([jira]), devRoot: "/d",
+                clones: [jira.id: [clone("Max", "max", "git@github.com:acme/max.git")]])
+        }
+        let lab = WorkspaceInfo(name: "Lab", provider: "gitlab", cli: "glab", host: "gitlab.example.com")
+        let gitlabURL = try StartWork.parseTicketURL("https://gitlab.com.evil.example/acme/web/-/issues/9")
+        #expect(throws: StartWorkFailure.self) {
+            try StartWorkPlacement.resolve(
+                ticket: gitlabURL, config: config([lab]), devRoot: "/d",
+                clones: [lab.id: [clone("Lab", "web", "git@gitlab.example.com:acme/web.git")]])
+        }
+    }
+
     @Test func jiraWorkspaceWithNoSiteIsRefusedEvenWithABrowseURL() throws {
         let jira = WorkspaceInfo(name: "Max", taskProvider: "jira", jiraProjectKey: "MAXX")
         let ticket = try StartWork.parseTicketURL("https://acme.atlassian.net/browse/MAXX-1")
