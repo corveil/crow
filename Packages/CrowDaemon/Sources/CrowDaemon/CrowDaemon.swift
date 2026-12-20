@@ -720,12 +720,16 @@ public enum CrowDaemon {
         // let a manual start race an auto kickoff (CROW-406) and leave the
         // RPC working while the auto queue is wedged (CROW-1323).
         let reviewSerializer = ReviewKickoffSerializer()
+        // Deterministic dispatch (crow#1804): one dispatcher for the label
+        // watchers and the board / Scratch / MCP RPCs, so its concurrency cap
+        // covers every entry point. Idle while the flag is off.
+        let dispatcher = makeLiveDispatcher(appState: appState, devRoot: options.devRoot, eventHub: eventHub)
         if let sessionService {
             await MainActor.run {
                 wireTerminalAutomations(
                     tracker: tracker, appState: appState, sessionService: sessionService,
                     autoRespond: autoRespond, devRoot: options.devRoot,
-                    reviewSerializer: reviewSerializer, eventHub: eventHub)
+                    reviewSerializer: reviewSerializer, eventHub: eventHub, dispatcher: dispatcher)
             }
         }
 
@@ -894,6 +898,7 @@ public enum CrowDaemon {
             seenOrigin: .shared,
             ciQueue: ciQueue,
             webDiag: .live,
+            dispatcher: dispatcher,
             fallback: engineFallback)
 
         // Unix socket — lets the existing `crow` CLI talk to the daemon. By

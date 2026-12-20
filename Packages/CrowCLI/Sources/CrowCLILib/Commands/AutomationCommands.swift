@@ -290,6 +290,23 @@ struct AutomationKickoffArgs: ParsableArguments {
     }
 }
 
+/// Experimental switches. Deterministic dispatch (crow#1804):
+/// `AppConfig.deterministicDispatch`.
+struct AutomationExperimentalArgs: ParsableArguments {
+    @Option(
+        name: .customLong("deterministic-dispatch"),
+        help: "Experimental. Set up work sessions for ticket URLs with crowd's start-work, not by typing /crow-workspace into the primary Manager (true or false)")
+    var deterministicDispatch: Bool?
+
+    var isEmpty: Bool { deterministicDispatch == nil }
+
+    var params: [String: JSONValue] {
+        var params: [String: JSONValue] = [:]
+        if let deterministicDispatch { params["deterministic_dispatch"] = .bool(deterministicDispatch) }
+        return params
+    }
+}
+
 // MARK: - crow automation set
 
 public struct AutomationSet: ParsableCommand {
@@ -323,6 +340,15 @@ public struct AutomationSet: ParsableCommand {
         (--auto-create-watcher-enabled) starts their work sessions; while it is \
         off the brief labels nothing. Off by default. See docs/automation.md.
 
+        --deterministic-dispatch is experimental and off by default. While it is \
+        on, every ticket URL dispatch (the board's Start Working and Start \
+        Exploring, single and batch; Scratch Work; MCP start_work; the crow:auto \
+        and crow:explore watcher) runs crowd's `crow start-work` instead of \
+        typing /crow-workspace into the primary Manager. The call answers once \
+        the dispatch has started; each one writes a line to \
+        crowd-automation.log, and a created session sends the Auto-Workspace \
+        Created notification. Label dispatches run --unattended.
+
         The tab's three board-filter lists (excluded review repos, ignored review \
         labels, excluded ticket repos) are `AppConfig.defaults` fields, so they \
         belong to `crow defaults set` — one writer, one set of semantics. \
@@ -345,11 +371,14 @@ public struct AutomationSet: ParsableCommand {
     @OptionGroup(title: "Auto kick-off")
     var kickoff: AutomationKickoffArgs
 
+    @OptionGroup(title: "Experimental")
+    var experimental: AutomationExperimentalArgs
+
     public init() {}
 
     public func validate() throws {
         guard !permissions.isEmpty || !watchers.isEmpty || !respond.isEmpty || !compaction.isEmpty
-            || !kickoff.isEmpty else {
+            || !kickoff.isEmpty || !experimental.isEmpty else {
             throw ValidationError(
                 "Nothing to set — provide at least one flag. See `crow automation set --help`.")
         }
@@ -367,6 +396,7 @@ public struct AutomationSet: ParsableCommand {
         params.merge(respond.params) { current, _ in current }
         params.merge(compaction.params) { current, _ in current }
         params.merge(kickoff.params) { current, _ in current }
+        params.merge(experimental.params) { current, _ in current }
         return params
     }
 

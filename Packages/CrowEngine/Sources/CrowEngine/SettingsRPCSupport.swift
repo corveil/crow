@@ -131,6 +131,9 @@ public enum SettingsRPC {
             "auto_create_watcher_enabled": .bool(config.autoCreateWatcherEnabled),
             "auto_merge_watcher_enabled": .bool(config.autoMergeWatcherEnabled),
             "review_in_progress_label_enabled": .bool(config.reviewInProgressLabelEnabled),
+            // Experimental (crow#1804): URL dispatches run `start-work`
+            // instead of typing into the primary Manager.
+            "deterministic_dispatch": .bool(config.deterministicDispatch.enabled),
             "auto_respond": .object([
                 "respond_to_changes_requested":
                     .bool(config.autoRespond.respondToChangesRequested),

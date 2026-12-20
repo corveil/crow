@@ -1859,3 +1859,29 @@ import Testing
     #expect(config.attributionModel == true)
     #expect(config.attributionTrailers == false)
 }
+
+// MARK: - deterministicDispatch (the experimental flag, crow#1804)
+
+@Test func deterministicDispatchIsOffByDefaultAndForOldConfigs() throws {
+    #expect(AppConfig().deterministicDispatch.enabled == false)
+    let old = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"workspaces":[]}"#.utf8))
+    #expect(old.deterministicDispatch.enabled == false)
+    let partial = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"deterministicDispatch":{}}"#.utf8))
+    #expect(partial.deterministicDispatch.enabled == false)
+}
+
+/// A wrong-typed block reads as off; it never fails the whole config.
+@Test func deterministicDispatchToleratesBadValues() throws {
+    for json in [#"{"deterministicDispatch":true}"#, #"{"deterministicDispatch":{"enabled":"yes"}}"#] {
+        let config = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
+        #expect(config.deterministicDispatch.enabled == false)
+    }
+}
+
+@Test func deterministicDispatchRoundTrips() throws {
+    var config = AppConfig()
+    config.deterministicDispatch.enabled = true
+    let data = try JSONEncoder().encode(config)
+    #expect(String(decoding: data, as: UTF8.self).contains(#""deterministicDispatch":{"enabled":true}"#))
+    #expect(try JSONDecoder().decode(AppConfig.self, from: data).deterministicDispatch.enabled == true)
+}

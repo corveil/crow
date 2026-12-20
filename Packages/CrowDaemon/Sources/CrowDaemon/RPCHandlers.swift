@@ -91,6 +91,10 @@ func makeCommandRouter(
     // test router off `~/.local/share/crow`: `web-diag` and `list-web-diag`
     // then answer with an application error. Production passes `.live`.
     webDiag: WebDiagLog? = nil,
+    // Deterministic dispatch (crow#1804). Nil, the default: with the flag on,
+    // the URL entry points answer with an application error instead of
+    // typing into the primary. Production passes `makeLiveDispatcher`'s.
+    dispatcher: DeterministicDispatcher? = nil,
     fallback: CommandRouter? = nil
 ) -> CommandRouter {
     // First-wins on a key collision. Groups are disjoint today; the uniquing
@@ -106,7 +110,8 @@ func makeCommandRouter(
     handlers.merge(
         makeBoardHandlers(
             appState: appState, tracker: tracker,
-            sessionService: sessionService, reviewSerializer: reviewSerializer, devRoot: devRoot)
+            sessionService: sessionService, reviewSerializer: reviewSerializer, devRoot: devRoot,
+            dispatcher: dispatcher)
     ) { existing, _ in existing }
     handlers.merge(
         makeSnapshotHandlers(
@@ -121,7 +126,8 @@ func makeCommandRouter(
     handlers.merge(makeSharedJobHandlers(sharedJobs: sharedJobs, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(
         makeTodoHandlers(
-            appState: appState, store: store, sessionService: sessionService, devRoot: devRoot)
+            appState: appState, store: store, sessionService: sessionService, devRoot: devRoot,
+            dispatcher: dispatcher)
     ) { existing, _ in existing }
     handlers.merge(
         makeSettingsHandlers(
