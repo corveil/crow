@@ -227,6 +227,61 @@ cleared, and the count starts again, when:
 `crowd-automation.log` shows `skipped:conflicts-already-handed-off` when a poll would have
 re-sent a known conflict, and the conflict line now carries `prompt N/2 for this head`.
 
+#### Old PRs go to `/crow-modernize` (crow#1811)
+
+A clean rebase doesn't prove an old PR still belongs. A PR that sat for weeks can rebase
+without a conflict and pass CI onto a base where its problem was already solved, its code
+moved, or a second way to do the same thing landed. Auto-rebase used to update it anyway.
+
+Now, after the Crow-authorship check and before it rebases or merges anything, auto-rebase
+asks how long the PR has gone without its base's newer commits. It measures from the oldest
+commit on `origin/<base>`'s first-parent line that the PR head doesn't have, read from the
+refs the behind-check just fetched. When that is more than
+`autoRespond.modernizeAfterDays` (default **7**):
+
+- **Crow doesn't update the branch.** It types one prompt into the session asking the agent
+  to run `/crow-modernize <pr-url> --strategy rebase|merge`. The skill reads the PR's goal,
+  reviews and diff, and what landed on the base since. Its report leads with:
+  - **MODERNIZE**: update the branch the way the session's PR update strategy says.
+    With `rebase`, rebase, read `git range-diff`, and push with `--force-with-lease`
+    against the head it started from. With `merge`, merge the base in and push normally.
+  - **REWORK**: explain the smallest rewrite, and stop. Nothing is pushed.
+  - **CLOSE**: cite the evidence, and stop. The PR stays open until you say otherwise.
+- **Once per PR.** The hand-off is saved beside the PR link in `store.json`, like the
+  conflict hand-off below, so a restart or a partial poll doesn't send it again. While it
+  names the current head, auto-rebase leaves the PR alone. The PR pill shows the orange
+  **⟲** chip ("Rebase waiting", reason `waiting-on-modernize`), and it raises no
+  **Rebase Stuck** notification.
+- **Only once the agent has it.** If the agent can't take the prompt yet (it exited, or is
+  at its usage limit), Crow holds the prompt and the chip says Crow *will* ask. Held
+  prompts live in memory: if one is lost before it reaches the agent, such as in a `crowd`
+  restart, the next poll hands the head off again. If there is no agent terminal at all,
+  nothing waits on it: auto-rebase retries with backoff (reason `modernize-prompt-not-sent`)
+  and, after five tries, raises **Rebase Stuck**.
+- **A new commit resumes auto-rebase.** Once the agent was asked, the branch's next head is
+  its answer, a MODERNIZE push or work pushed after REWORK, and auto-rebase updates it as
+  usual without asking again. When the branch is on its base, the hand-off is finished: if
+  the PR later goes longer than the limit without its base's commits again, Crow asks again.
+  The record is also cleared when the PR merges or closes, or when you turn the check or
+  **Rebase and resolve conflicts** off.
+- **Same-repository PRs only.** A fork PR is updated as before (see the fork section below):
+  `/crow-modernize` records and pushes the branch on `origin`, where a fork's head isn't.
+
+The age is measured from the first base commit the PR lacks, not from the merge-base's own
+date. A base that sat quiet for weeks would otherwise make a PR branched yesterday look weeks
+old the moment the base moved again.
+
+`crowd-automation.log` shows `modernize-handoff` when Crow hands a head off, then a
+`modernize prompt sent` (or `held: …`, or `not sent: …`) line, and
+`skipped:waiting-on-modernize` on the polls after. A later head of a PR the agent was asked
+about logs `modernize already asked for this PR`. If git can't answer, the log says
+`modernize-check inconclusive, updating anyway` and the PR is updated as before.
+
+Set it with `crow automation set --modernize-after-days N` or in Settings → Automation.
+`0` turns the check off. Other paths that bring a PR up to date mechanically are unchanged:
+auto-merge's **Update branch** on a `crow:merge` PR, the CI queue's update before `ci:full`,
+and the **Rebase & Fix Conflicts** button.
+
 #### PRs opened from a fork (#1590)
 
 Auto-rebase used to assume a PR's head branch lives on `origin`. For a PR opened from a fork

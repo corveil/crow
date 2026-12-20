@@ -230,6 +230,7 @@ struct SettingsRPCSupportTests {
             "auto_rebase_and_resolve_conflicts": .bool(false),
             "auto_re_request_review": .bool(true),
             "pr_update_strategy": .string("rebase"),
+            "modernize_after_days": .int(7),
         ]))
         #expect(json["defaults"] == .object([
             "exclude_review_repos": .array([]),

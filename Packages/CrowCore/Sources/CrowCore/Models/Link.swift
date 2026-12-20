@@ -19,6 +19,12 @@ public struct SessionLink: Identifiable, Codable, Sendable {
     /// make the watcher forget a hand-off and type the same prompt again.
     /// Optional so older `store.json` files still decode.
     public var autoRebaseConflictHandoff: AutoRebaseConflictHandoff?
+    /// The auto-rebase watcher's record that it asked the session's agent to
+    /// run `/crow-modernize` on this PR's head instead of rebasing it
+    /// (crow#1811). Only ever set on a `.pr` link, and kept in `store.json`
+    /// for the same reason as `autoRebaseConflictHandoff`: a restart must not
+    /// send the same hand-off again. Optional so older files still decode.
+    public var autoRebaseModernizeHandoff: AutoRebaseModernizeHandoff?
     /// The review rounds Crow has started on this PR (crow#1816). Only ever
     /// set on a `.pr` link: the owning work session's and each review
     /// session's. Kept in `store.json`, like ``autoRebaseConflictHandoff``, so
@@ -42,6 +48,7 @@ public struct SessionLink: Identifiable, Codable, Sendable {
         url: String,
         linkType: LinkType,
         autoRebaseConflictHandoff: AutoRebaseConflictHandoff? = nil,
+        autoRebaseModernizeHandoff: AutoRebaseModernizeHandoff? = nil,
         reviewRounds: ReviewRoundLedger? = nil,
         role: LinkRole? = nil,
         pinned: Bool? = nil,
@@ -53,6 +60,7 @@ public struct SessionLink: Identifiable, Codable, Sendable {
         self.url = url
         self.linkType = linkType
         self.autoRebaseConflictHandoff = autoRebaseConflictHandoff
+        self.autoRebaseModernizeHandoff = autoRebaseModernizeHandoff
         self.reviewRounds = reviewRounds
         self.role = role
         self.pinned = pinned
@@ -89,5 +97,57 @@ public struct AutoRebaseConflictHandoff: Codable, Sendable, Equatable {
     /// is about that head, and zero otherwise.
     public func prompts(forHead headRefOid: String) -> Int {
         self.headRefOid == headRefOid ? prompts : 0
+    }
+}
+
+/// The auto-rebase watcher handed one PR head to `/crow-modernize` instead of
+/// rebasing it (crow#1811), because the head had gone longer than
+/// `AutoRespondSettings.modernizeAfterDays` without its base's newer commits.
+///
+/// One hand-off per PR, until the branch is up to date:
+/// - While the record names the current head, auto-rebase leaves the PR
+///   alone, so a REWORK or CLOSE verdict (which pushes nothing) isn't followed
+///   by the mechanical rebase it argued against.
+/// - Once the agent was asked (`promptSent`), a later head is the answer: a
+///   MODERNIZE push, or work pushed after REWORK. Auto-rebase updates it
+///   normally and doesn't ask again.
+/// - A prompt that is only held (the agent exited, or is at its usage limit)
+///   lives in memory. If it is lost before it reaches the agent, the record is
+///   dropped and the head is handed off again.
+///
+/// Crow clears it when the branch is brought up to date, when the PR merges or
+/// closes, and when the auto-rebase setting or the modernize check is turned
+/// off.
+public struct AutoRebaseModernizeHandoff: Codable, Sendable, Equatable {
+    /// The PR head commit the hand-off was about.
+    public var headRefOid: String
+    /// When the base started moving on without that head: the commit date of
+    /// the oldest commit on the base the head didn't have.
+    public var baseBehindSince: Date
+    /// When Crow handed it off.
+    public var handedOffAt: Date
+    /// Whether the prompt reached the agent. False while it is held for an
+    /// agent that can't take it yet.
+    public var promptSent: Bool
+
+    public init(headRefOid: String, baseBehindSince: Date, handedOffAt: Date, promptSent: Bool = true) {
+        self.headRefOid = headRefOid
+        self.baseBehindSince = baseBehindSince
+        self.handedOffAt = handedOffAt
+        self.promptSent = promptSent
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case headRefOid, baseBehindSince, handedOffAt, promptSent
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        headRefOid = try c.decode(String.self, forKey: .headRefOid)
+        baseBehindSince = try c.decode(Date.self, forKey: .baseBehindSince)
+        handedOffAt = try c.decode(Date.self, forKey: .handedOffAt)
+        // Absent means sent: a record that says nothing about delivery must
+        // not be read as a lost prompt and sent again.
+        promptSent = try c.decodeIfPresent(Bool.self, forKey: .promptSent) ?? true
     }
 }

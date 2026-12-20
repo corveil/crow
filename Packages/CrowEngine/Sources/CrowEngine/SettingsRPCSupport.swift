@@ -142,6 +142,9 @@ public enum SettingsRPC {
                     .bool(config.autoRespond.autoRebaseAndResolveConflicts),
                 "auto_re_request_review": .bool(config.autoRespond.autoReRequestReview),
                 "pr_update_strategy": .string(config.autoRespond.prUpdateStrategy.rawValue),
+                // Old PRs go to `/crow-modernize` instead of being rebased
+                // (crow#1811). 0 = off.
+                "modernize_after_days": .int(config.autoRespond.modernizeAfterDays),
             ]),
             // Context size + pre-expiry `/compact` (CROW-1493).
             "context_compaction": .object([

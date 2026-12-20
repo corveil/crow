@@ -1698,6 +1698,7 @@ crow automation set --manager-auto-permission-mode false && crow restart-manager
 | `--auto-rebase-and-resolve-conflicts`  | `false` | Bring behind or conflicting PRs up to date with the base (per `--pr-update-strategy`) and hand conflicts to the agent |
 | `--auto-re-request-review`             | `true`  | Re-request review once a changes-requested PR's fix has landed     |
 | `--pr-update-strategy`                 | `rebase` | How behind or conflicting PRs are updated: `rebase` or `merge` (see below) |
+| `--modernize-after-days`               | `7`     | PRs this many days behind their base's newer commits go to `/crow-modernize` instead of being updated; `0` turns it off (0–365, see below) |
 
 **PR update strategy** (CROW-1544) — how auto-rebase updates a behind or conflicting PR, and what the conflict prompt tells the agent to do. A workspace can override it with [`crow workspace edit --pr-update-strategy`](#workspace-field-flags).
 
@@ -1706,6 +1707,12 @@ crow automation set --manager-auto-permission-mode false && crow restart-manager
 
 ```bash
 crow automation set --pr-update-strategy merge
+```
+
+**Modernize old PRs** (crow#1811) — a clean rebase doesn't prove an old PR still belongs. While `--auto-rebase-and-resolve-conflicts` is on, a Crow PR that has gone more than `--modernize-after-days` days without its base's newer commits (counted from the oldest base commit it lacks) isn't rebased or merged. Crow asks the session's agent, once per PR head, to run `/crow-modernize <pr-url> --strategy <strategy>`. The skill reports **MODERNIZE** (update the branch the way the strategy says), **REWORK** (explain the smallest rewrite and push nothing) or **CLOSE** (cite the evidence and close nothing). A new head resumes normal auto-rebase. `0` turns the check off. See [Automation](automation.md#old-prs-go-to-crow-modernize-crow1811).
+
+```bash
+crow automation set --modernize-after-days 14
 ```
 
 **Context compaction** (CROW-1493) — Crow types `/compact` into a large, idle Claude Code session before its prompt cache expires, so a later resume writes a small cache instead of rebuilding a large one. Compaction keeps a summary, not the conversation, so the agent loses detail. See [Context size and compaction](context-compaction.md).
@@ -1763,7 +1770,8 @@ Returns:
       "respond_to_failed_checks": false,
       "auto_rebase_and_resolve_conflicts": false,
       "auto_re_request_review": true,
-      "pr_update_strategy": "rebase"
+      "pr_update_strategy": "rebase",
+      "modernize_after_days": 7
     },
     "context_compaction": {
       "auto_compact": false,

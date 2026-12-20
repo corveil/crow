@@ -133,6 +133,15 @@
     ], { help: 'How a behind or conflicting PR is updated, by auto-update and in the prompt that asks the agent to fix conflicts. '
       + 'Merge never rewrites history: a PR that is only behind is updated with GitHub\'s Update branch, and conflicts are merged '
       + 'and pushed normally. Use it where a reviewed branch must not be force-pushed. A workspace\'s own setting wins.' }));
+    // crow#1811: an old PR goes to /crow-modernize instead of being updated.
+    if (S.cfg.autoRespond.modernizeAfterDays == null) S.cfg.autoRespond.modernizeAfterDays = 7;
+    body.appendChild(S.textField('Modernize PRs behind their base for more than (days)', S.cfg.autoRespond, 'modernizeAfterDays', {
+      type: 'number', number: true,
+      help: 'When a Crow PR has gone this many days without its base\'s newer commits, auto-update doesn\'t update it. '
+        + 'Crow asks the agent once to run /crow-modernize, which decides whether the PR still belongs: MODERNIZE '
+        + '(update it with the strategy above), REWORK or CLOSE (push nothing, close nothing, report to you). A new '
+        + 'commit on the branch resumes auto-update. 0 turns this off. 0 to 365, default 7.',
+    }));
     body.appendChild(S.toggleField('Re-request review once changes are addressed', S.cfg.autoRespond, 'autoReRequestReview',
       'Re-adds the reviewers who requested changes once the fix lands, so the PR goes back on their queue instead of stalling.'));
 

@@ -108,6 +108,9 @@ public struct Scaffolder {
         let showImageSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-show-image")
         try fm.createDirectory(atPath: showImageSkillsDir, withIntermediateDirectories: true)
 
+        let modernizeSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-modernize")
+        try fm.createDirectory(atPath: modernizeSkillsDir, withIntermediateDirectories: true)
+
         let cliSkillsDir = (claudeDir as NSString)
             .appendingPathComponent("skills/\(ManagerContext.cliSkillName)")
         try fm.createDirectory(atPath: cliSkillsDir, withIntermediateDirectories: true)
@@ -320,6 +323,13 @@ public struct Scaffolder {
         let showImageSkillPath = (showImageSkillsDir as NSString).appendingPathComponent("SKILL.md")
         try Self.bundledShowImageSkill()
             .write(toFile: showImageSkillPath, atomically: true, encoding: .utf8)
+
+        // Always overwrite the modernize skill (crow#1811). Auto-rebase hands a
+        // PR whose base has moved on without it for too long to
+        // `/crow-modernize` instead of updating it.
+        let modernizeSkillPath = (modernizeSkillsDir as NSString).appendingPathComponent("SKILL.md")
+        try Self.renderSkill(Self.bundledModernizeSkill(), skill: "crow-modernize", agentKind: managerAgentKind)
+            .write(toFile: modernizeSkillPath, atomically: true, encoding: .utf8)
 
         // The `/crow-image` slash command — a user-facing front door to the same
         // Artifacts panel, complementing the crow-show-image skill (CROW-593).
@@ -827,6 +837,33 @@ public struct Scaffolder {
             return content
         }
         return Self.showImageSkillBody
+    }
+
+    /// The crow-modernize SKILL.md (crow#1811): the repo copy in dev builds,
+    /// else the bundled template, else a stub that keeps the skill's two rules
+    /// that matter most when the full text is missing.
+    public static func bundledModernizeSkill() -> String {
+        if let content = loadFromRepo("skills/crow-modernize/SKILL.md") {
+            return content
+        }
+        if let url = Bundle.main.url(forResource: "crow-modernize-SKILL.md", withExtension: "template"),
+           let content = try? String(contentsOf: url) {
+            return content
+        }
+        return """
+        ---
+        name: crow-modernize
+        description: Decide whether an old PR still belongs (MODERNIZE, REWORK or CLOSE) before updating it.
+        ---
+
+        # Crow Modernize
+
+        ## Important
+        The full skill was not bundled with this build. Don't update the PR
+        branch. Read the PR's goal and what landed on its base since it fell
+        behind, then report MODERNIZE, REWORK or CLOSE with the reason, and wait
+        for the operator. Push nothing and close nothing.
+        """
     }
 
     /// Canonical crow-show-image body — kept in code so the inline fallback and

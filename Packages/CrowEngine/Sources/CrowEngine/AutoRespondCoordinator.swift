@@ -38,6 +38,11 @@ public final class AutoRespondCoordinator {
     /// or merge + plain push. Defaults to `.rebase`, keeping the prompt
     /// byte-identical for every caller that doesn't wire it.
     private let prUpdateStrategyProvider: (UUID) -> PRUpdateStrategy
+    /// The development root, for the absolute path of `/crow-modernize`'s
+    /// `SKILL.md` in the modernize prompt (crow#1811): a harness that doesn't
+    /// run `.claude/skills/` as slash commands reads it from there. Nil names
+    /// the path relative to the development root.
+    private let devRoot: String?
 
     /// How a prompt reaches a session's agent: session-keyed, through the
     /// session's input route (crow#1623). A terminal session's prompt is typed
@@ -193,6 +198,20 @@ public final class AutoRespondCoordinator {
     /// notification. The terminal is marked exited either way.
     public var onAgentExited: (@MainActor (UUID, SessionTerminal, AgentExitReason) -> Void)?
 
+    /// Called with the session and the prompt's key when a prompt this
+    /// coordinator held, or sent to an SDK runtime, reached the agent: typed
+    /// into its terminal, or accepted by the runtime. crowd uses it to mark a
+    /// held modernize hand-off sent (crow#1811), so a restart doesn't send it
+    /// again.
+    public var onPromptDelivered: (@MainActor (UUID, String) -> Void)?
+
+    /// Whether a prompt with `key` is still waiting for `sessionID`'s agent:
+    /// held, or delivered and not yet settled. Held prompts live in memory, so
+    /// after a restart this is false for all of them.
+    public func isPromptQueued(sessionID: UUID, key: String) -> Bool {
+        held[sessionID]?.contains { $0.key == key } == true || inFlight[sessionID]?.prompt.key == key
+    }
+
     /// Called when the coordinator changes `appState.prStatus` itself, outside
     /// a board poll: a direct merge marks its PR merged (CROW-1602). The
     /// daemon wires it to its `changed` push so open clients re-render.
@@ -205,6 +224,7 @@ public final class AutoRespondCoordinator {
         reviewInstructionsProvider: @escaping (String) -> String? = { _ in nil },
         reviewBlockingProvider: @escaping (String) -> [ReviewSeverity] = { _ in ReviewSeverity.defaultBlocking },
         prUpdateStrategyProvider: @escaping (UUID) -> PRUpdateStrategy = { _ in .rebase },
+        devRoot: String? = nil,
         delivery: Delivery = .live
     ) {
         self.appState = appState
@@ -213,6 +233,7 @@ public final class AutoRespondCoordinator {
         self.reviewInstructionsProvider = reviewInstructionsProvider
         self.reviewBlockingProvider = reviewBlockingProvider
         self.prUpdateStrategyProvider = prUpdateStrategyProvider
+        self.devRoot = devRoot
         self.delivery = delivery
     }
 
@@ -371,16 +392,78 @@ public final class AutoRespondCoordinator {
             prUpdateStrategy: action == .fixConflicts ? prUpdateStrategyProvider(sessionID) : .rebase,
             reviewSkill: reviewSkill
         )
+        // The SDK runtime records a re-review's anchor once it accepts the
+        // prompt (``confirmInFlight(sessionID:)``); a held prompt carries it.
+        let headSha = action == .reReview ? appState.prStatus[sessionID]?.headSha : nil
+        let result = deliverOrHold(
+            HeldPrompt(
+                key: "\(action.rawValue)|\(prLink.url)", text: prompt, heldAt: Date(),
+                reReviewHeadSha: headSha?.isEmpty == false ? headSha : nil),
+            sessionID: sessionID, terminal: terminal, origin: .quickAction,
+            logTag: "[QuickAction]", label: action.rawValue)
+        guard result == .sent, terminal != nil else { return result }
+        // Advance the anchor only once the prompt is actually out, and only for
+        // the in-place re-review — `lastReviewedHeadSha` stays where it is on
+        // purpose so the kickoff guard's head-advance fallback stays armed for
+        // this head if the agent stalls without posting a verdict.
+        if action == .reReview,
+           let headSha = appState.prStatus[sessionID]?.headSha,
+           !headSha.isEmpty {
+            recordReReviewAnchor(headSha, sessionID: sessionID)
+        }
+        return .sent
+    }
+
+    /// Ask the session's agent to run `/crow-modernize` on a PR that
+    /// auto-rebase found too old to update mechanically (crow#1811). Goes the
+    /// way a quick action does: typed into the managed terminal or queued for
+    /// an SDK runtime, and held while the agent is at its usage limit, exited,
+    /// or busy with a request. Never sent to a review session, whose branch is
+    /// someone else's.
+    @discardableResult
+    public func dispatchModernize(_ request: AutoRebaseModernizeRequest) -> QuickActionDispatchResult {
+        let sessionID = request.sessionID
+        if appState.sessions.first(where: { $0.id == sessionID })?.kind == .review {
+            CrowLog.info("[AutoRebase] Refusing modernize for session \(sessionID.uuidString): review session must not modify the branch under review")
+            return .forbiddenOnReviewSession
+        }
+        var terminal: SessionTerminal?
+        switch inputRoute(sessionID) {
+        case .unavailable(let why):
+            CrowLog.info("[AutoRebase] Skipping modernize for session \(sessionID.uuidString): \(why)")
+            return .noManagedTerminal
+        case .runtime:
+            break
+        case .terminal(let managed):
+            guard delivery.canSend(managed) else {
+                CrowLog.info("[AutoRebase] Skipping modernize for session \(sessionID.uuidString): terminal surface not initialized")
+                return .surfaceNotReady
+            }
+            terminal = managed
+        }
+        let prompt = QuickActionPrompts.modernizePrompt(
+            request: request,
+            codeBackend: resolveCodeBackend(forSessionID: sessionID),
+            prUpdateStrategy: prUpdateStrategyProvider(sessionID),
+            skillPath: QuickActionPrompts.modernizeSkillPath(devRoot: devRoot))
+        return deliverOrHold(
+            HeldPrompt(key: QuickActionPrompts.modernizePromptKey(prURL: request.prURL), text: prompt, heldAt: Date()),
+            sessionID: sessionID, terminal: terminal, origin: .autoRespond,
+            logTag: "[AutoRebase]", label: "modernize")
+    }
+
+    /// Send `prompt` to the session's agent now, or hold it until the agent can
+    /// take it: an SDK runtime gets it as a queued message, a terminal gets it
+    /// typed unless the agent has exited to a shell (CROW-1540) or is at its
+    /// usage limit (CROW-1541). Shared by quick actions and the modernize
+    /// hand-off so the two can't hold differently. `terminal` nil means the
+    /// session's route is its SDK runtime.
+    private func deliverOrHold(
+        _ prompt: HeldPrompt, sessionID: UUID, terminal: SessionTerminal?,
+        origin: AgentInputOrigin, logTag: String, label: String
+    ) -> QuickActionDispatchResult {
         guard let terminal else {
-            // The SDK runtime. A re-review's anchor is recorded once the
-            // runtime accepts it (``confirmInFlight(sessionID:)``).
-            let headSha = action == .reReview ? appState.prStatus[sessionID]?.headSha : nil
-            let held = sendOrHoldForRuntime(
-                HeldPrompt(
-                    key: "\(action.rawValue)|\(prLink.url)", text: prompt, heldAt: Date(),
-                    reReviewHeadSha: headSha?.isEmpty == false ? headSha : nil),
-                sessionID: sessionID, origin: .quickAction)
-            switch held {
+            switch sendOrHoldForRuntime(prompt, sessionID: sessionID, origin: origin) {
             // Behind Crow's earlier prompts with nothing holding the session:
             // it goes as soon as the one ahead is taken, like a direct send.
             case nil, .queuedBehind?: return .sent
@@ -391,38 +474,25 @@ public final class AutoRespondCoordinator {
             }
         }
         if agentNotRunning(sessionID: sessionID, terminal: terminal) {
-            let headSha = action == .reReview ? appState.prStatus[sessionID]?.headSha : nil
-            hold(HeldPrompt(
-                key: "\(action.rawValue)|\(prLink.url)", text: prompt, heldAt: Date(),
-                reReviewHeadSha: headSha?.isEmpty == false ? headSha : nil, reason: .agentExited),
-                sessionID: sessionID)
+            var held = prompt
+            held.reason = .agentExited
+            hold(held, sessionID: sessionID)
             return .heldForAgentExited
         }
         if isUsageLimited(sessionID) {
-            let headSha = action == .reReview ? appState.prStatus[sessionID]?.headSha : nil
-            hold(HeldPrompt(
-                key: "\(action.rawValue)|\(prLink.url)", text: prompt, heldAt: Date(),
-                reReviewHeadSha: headSha?.isEmpty == false ? headSha : nil),
-                sessionID: sessionID)
+            var held = prompt
+            held.reason = .usageLimit
+            hold(held, sessionID: sessionID)
             return .heldForUsageLimit
         }
-        CrowLog.info("[QuickAction] Sending \(action.rawValue) prompt to terminal \(terminal.id.uuidString) (\(prompt.count) chars)")
+        CrowLog.info("\(logTag) Sending \(label) prompt to terminal \(terminal.id.uuidString) (\(prompt.text.count) chars)")
         do {
-            try delivery.deliver(terminal, prompt)
+            try delivery.deliver(terminal, prompt.text)
         } catch {
             // CROW-1539: a stale binding (window gone or another session's)
             // refuses delivery. Report it as not ready rather than `.sent`.
-            CrowLog.info("[QuickAction] Refused \(action.rawValue) for session \(sessionID.uuidString): prompt not delivered to terminal \(terminal.id.uuidString): \(error)")
+            CrowLog.info("\(logTag) Refused \(label) for session \(sessionID.uuidString): prompt not delivered to terminal \(terminal.id.uuidString): \(error)")
             return .surfaceNotReady
-        }
-        // Advance the anchor only once the prompt is actually out, and only for
-        // the in-place re-review — `lastReviewedHeadSha` stays where it is on
-        // purpose so the kickoff guard's head-advance fallback stays armed for
-        // this head if the agent stalls without posting a verdict.
-        if action == .reReview,
-           let headSha = appState.prStatus[sessionID]?.headSha,
-           !headSha.isEmpty {
-            recordReReviewAnchor(headSha, sessionID: sessionID)
         }
         return .sent
     }
@@ -546,6 +616,7 @@ public final class AutoRespondCoordinator {
         stillHeldLogged[sessionID] = nil
         inFlight[sessionID] = (next, now)
         CrowLog.info("[AutoRespond] Delivered held \(next.key) (\(next.reason.rawValue)) to session \(sessionID.uuidString) (\(queue.count) still held)")
+        onPromptDelivered?(sessionID, next.key)
         return true
     }
 
@@ -691,6 +762,7 @@ public final class AutoRespondCoordinator {
 
     private func runtimeAccepted(sessionID: UUID, key: String) {
         guard inFlight[sessionID]?.prompt.key == key else { return }
+        onPromptDelivered?(sessionID, key)
         confirmInFlight(sessionID: sessionID)
         releaseNextHeld(sessionID: sessionID)
     }
@@ -834,6 +906,51 @@ public enum AutoRespondPrompts {
 /// `addressChanges` and `fixChecks` cases delegate to `AutoRespondPrompts`
 /// so the auto and manual paths share a single source of truth.
 public enum QuickActionPrompts {
+    /// Where the scaffolder installs `/crow-modernize`, relative to the
+    /// development root (crow#1811).
+    public static let modernizeSkillRelativePath = ".claude/skills/crow-modernize/SKILL.md"
+
+    /// The held-prompt key of a PR's modernize hand-off: one per PR, so a
+    /// newer hand-off replaces an older one still held.
+    public static func modernizePromptKey(prURL: String) -> String { "modernize|\(prURL)" }
+
+    /// `/crow-modernize`'s `SKILL.md` under `devRoot`, or the relative path
+    /// when there is none.
+    static func modernizeSkillPath(devRoot: String?) -> String {
+        guard let devRoot, !devRoot.isEmpty else { return modernizeSkillRelativePath }
+        return (devRoot as NSString).appendingPathComponent(modernizeSkillRelativePath)
+    }
+
+    /// The modernize hand-off (crow#1811): auto-rebase didn't update this PR
+    /// because its base has moved on without it for too long, so the agent is
+    /// asked to run `/crow-modernize` and pick MODERNIZE, REWORK or CLOSE.
+    ///
+    /// One line ending in a newline, like every prompt typed into a terminal:
+    /// a newline in the middle would submit half of it. It names the PR update
+    /// strategy (`--strategy`) so the skill updates the branch the way
+    /// auto-rebase would have, and repeats the two rules that matter most if
+    /// the skill can't be loaded: REWORK and CLOSE push and close nothing.
+    static func modernizePrompt(
+        request: AutoRebaseModernizeRequest, codeBackend: CodeBackend,
+        prUpdateStrategy: PRUpdateStrategy, skillPath: String, now: Date = Date()
+    ) -> String {
+        let base = request.baseRefName
+        let days = max(0, Int(now.timeIntervalSince(request.baseBehindSince) / 86_400))
+        let since = AutoRebaseController.AutoRebaseVerdict.day(request.baseBehindSince)
+        let kind = codeBackend.provider == .gitlab ? "MR" : "PR"
+        let update: String
+        switch prUpdateStrategy {
+        case .rebase:
+            update = "On MODERNIZE, rebase onto `origin/\(base)`, read `git range-diff`, and push with `--force-with-lease` against the head you started from."
+        case .merge:
+            update = "On MODERNIZE, merge `origin/\(base)` into the branch and push normally. Do not rebase or force-push: this workspace doesn't allow rewriting a branch's history."
+        }
+        return "Crow didn't auto-update \(kind) #\(request.prNumber) (\(request.prURL)): it has gone without `\(base)`'s newer commits since \(since) (\(days) days, longer than Crow's \(request.afterDays)-day modernize limit), and a clean rebase doesn't prove it still belongs. "
+            + "Run `/crow-modernize \(request.prURL) --strategy \(prUpdateStrategy.rawValue)` before you update the branch. If this harness doesn't run `.claude/skills/` skills as slash commands, read `\(skillPath)` and follow it with the same arguments. "
+            + "Lead your report with MODERNIZE, REWORK or CLOSE and the reason. \(update) "
+            + "On REWORK or CLOSE, push nothing and close nothing: report, and wait for the operator.\n"
+    }
+
     static func build(
         action: QuickAction, codeBackend: CodeBackend, prURL: String, prNumber: Int?,
         lastReviewedHeadSha: String? = nil, reviewInstructions: String? = nil,

@@ -60,6 +60,10 @@ extension CrowDaemon {
                 forSessionID: sessionID, appState: appState, config: config(), devRoot: devRoot)
         }
         tracker.prUpdateStrategyProvider = { session in prUpdateStrategy(session.id) }
+        // Old PRs go to /crow-modernize instead of being updated (crow#1811).
+        tracker.modernizeAfterDaysProvider = {
+            config()?.autoRespond.modernizeAfterDays ?? AutoRespondSettings.defaultModernizeAfterDays
+        }
 
         // Auto re-request review (CROW-921). Needs no terminal at all — the
         // daemon calls the host API directly — which is the point: the PRs it
@@ -107,6 +111,40 @@ extension CrowDaemon {
                    title: "\(prUpdateStrategy(sessionID) == .merge ? "Merge" : "Rebase") conflicts — "
                        + sessionName(sessionID),
                    body: body)
+        }
+        // An old PR auto-rebase didn't update (crow#1811): ask the agent to run
+        // /crow-modernize, and tell auto-rebase what became of the prompt. It
+        // waits on a prompt that was sent or is held, and retries one that
+        // reached no agent, so a PR is never held for an agent nobody asked.
+        tracker.onAutoRebaseModernize = { request in
+            let result = autoRespond?.dispatchModernize(request)
+            let dispatch: AutoRebaseModernizeDispatch
+            if result?.isSent == true {
+                dispatch = .sent
+            } else if let result, result.isHeld {
+                dispatch = .held(why: result.skipReason ?? "held")
+            } else {
+                dispatch = .notSent(why: result?.skipReason ?? "no terminal automations on this daemon")
+            }
+            let outcome = switch dispatch {
+            case .sent: "sent"
+            case .held(let why): "held: \(why)"
+            case .notSent(let why): "not sent: \(why)"
+            }
+            CrowLog.automation("auto-rebase: #\(request.prNumber) modernize prompt \(outcome) (session \(request.sessionID))")
+            return dispatch
+        }
+        // Held prompts live in the coordinator's memory. Auto-rebase asks
+        // whether a held modernize prompt is still there, and hears when it
+        // reaches the agent, so a restart neither strands nor repeats it.
+        tracker.modernizePromptQueuedProvider = { sessionID, prURL in
+            autoRespond?.isPromptQueued(
+                sessionID: sessionID, key: QuickActionPrompts.modernizePromptKey(prURL: prURL)) ?? false
+        }
+        autoRespond?.onPromptDelivered = { [weak tracker] sessionID, key in
+            let prefix = QuickActionPrompts.modernizePromptKey(prURL: "")
+            guard key.hasPrefix(prefix) else { return }
+            tracker?.markModernizePromptDelivered(sessionID: sessionID, prURL: String(key.dropFirst(prefix.count)))
         }
         // The third auto-rebase outcome, and the one with no automated next
         // step: a dirty worktree, or a branch holding commits `origin` doesn't.

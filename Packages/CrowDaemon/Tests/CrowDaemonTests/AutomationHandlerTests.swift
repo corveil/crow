@@ -237,7 +237,7 @@ import CrowPersistence
     /// while silently dropping the field on the wire.
     ///
     /// This is the exact dictionary `AutomationSet.params` produces with every
-    /// flag passed — seventeen booleans, three integers, one strategy name, no lists — kept in step with
+    /// flag passed — seventeen booleans, four integers, one strategy name, no lists — kept in step with
     /// `AutomationCommandParsingTests.automationSetEmitsTheExpectedWireKeys`,
     /// which asserts the CLI emits precisely these keys and no others.
     @Test @MainActor func setAcceptsEveryWireKeyTheCLIEmits() async throws {
@@ -265,6 +265,7 @@ import CrowPersistence
             "auto_rebase_and_resolve_conflicts": .bool(true),
             "auto_re_request_review": .bool(false),
             "pr_update_strategy": .string("merge"),
+            "modernize_after_days": .int(14),
             "auto_compact": .bool(true),
             "auto_compact_min_context_tokens": .int(300_000),
             "auto_compact_idle_minutes": .int(40),
@@ -293,6 +294,7 @@ import CrowPersistence
         #expect(onDisk.autoRespond.autoRebaseAndResolveConflicts == true)
         #expect(onDisk.autoRespond.autoReRequestReview == false)
         #expect(onDisk.autoRespond.prUpdateStrategy == .merge)
+        #expect(onDisk.autoRespond.modernizeAfterDays == 14)
         #expect(onDisk.contextCompaction.autoCompact == true)
         #expect(onDisk.contextCompaction.minContextTokens == 300_000)
         #expect(onDisk.contextCompaction.idleMinutes == 40)
@@ -359,6 +361,23 @@ import CrowPersistence
         }
         let wrongType = await call("automation-set", ["auto_kickoff_enabled": .string("true")], devRoot: devRoot)
         #expect(wrongType.error?.code == RPCErrorCode.invalidParams)
+    }
+
+    /// crow#1811: 0 (off) and 365 are the ends; anything outside, or not an
+    /// integer, is refused rather than clamped on write.
+    @Test @MainActor func modernizeAfterDaysIsSetWithinItsRangeAndRefusedOutside() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        for days in [0, 365] {
+            let resp = await call("automation-set", ["modernize_after_days": .int(days)], devRoot: devRoot)
+            #expect(resp.error == nil, "\(days)")
+            #expect(ConfigStore.loadConfig(devRoot: devRoot)?.autoRespond.modernizeAfterDays == days)
+        }
+        for bad: JSONValue in [.int(-1), .int(366), .string("7")] {
+            let resp = await call("automation-set", ["modernize_after_days": bad], devRoot: devRoot)
+            #expect(resp.error?.code == RPCErrorCode.invalidParams, "\(bad)")
+        }
+        #expect(ConfigStore.loadConfig(devRoot: devRoot)?.autoRespond.modernizeAfterDays == 365)
     }
 
     // MARK: - Rejections

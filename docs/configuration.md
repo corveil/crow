@@ -54,6 +54,7 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/release-test/`                                     | Per-release run folder: scope, PRs, cases, page, db dumps, test-object state, findings |
 | `{devRoot}/.claude/skills/crow-record-decisions/SKILL.md`             | Records a decision page's acted decisions in Corveil; the brief, triage and release review run it after they act ([decision-page contract](decision-pages.md#recording-decisions-in-corveil)) |
 | `{devRoot}/.claude/skills/crow-record-decisions/record.sh`            | Plans each Corveil Decision, its links and the card's `corveil` write-back |
+| `{devRoot}/.claude/skills/crow-modernize/SKILL.md`                    | Modernize skill invoked via `/crow-modernize`: MODERNIZE, REWORK or CLOSE an old PR before updating it; auto-rebase hands it old PRs ([docs](automation.md#old-prs-go-to-crow-modernize-crow1811)) |
 | `{devRoot}/.claude/skills/my-follow-ups/SKILL.md`                     | Corveil follow-ups skill invoked via `/my-follow-ups` ([docs](my-follow-ups.md)) |
 | `{devRoot}/.claude/skills/my-follow-ups/page.html`                    | Page template that `intake.sh build` fills for `/my-follow-ups page` |
 | `{devRoot}/.claude/skills/my-follow-ups/intake.sh`                    | FollowUp collect, page build, decisions readback, job state   |
@@ -474,6 +475,7 @@ The settings behind **Settings → Automation**, editable there or from the CLI 
 | `autoRespond.autoRebaseAndResolveConflicts`  | `false` | Behind or conflicted PRs (updated per `prUpdateStrategy`)        |
 | `autoRespond.autoReRequestReview`            | `true`  | Changes-requested PRs whose fix has landed (re-adds the reviewers) |
 | `autoRespond.prUpdateStrategy`               | `"rebase"` | How auto-rebase and the conflict prompt update a PR: `"rebase"` (rebase + `--force-with-lease`) or `"merge"` (never rewrites history) |
+| `autoRespond.modernizeAfterDays`             | `7`     | PRs that have gone more than this many days without their base's newer commits go to `/crow-modernize` instead of being updated; `0` turns it off (0–365) |
 | `contextCompaction.autoCompact`              | `false` | Idle, large Claude Code sessions (types `/compact` before the prompt cache expires) |
 | `contextCompaction.minContextTokens`         | `200000` | Which sessions count as large (compaction, the sidebar's debug-mode context badge, and `crow:auto` routing away from a cold primary Manager) |
 | `contextCompaction.idleMinutes`              | `50`    | How long after its last model call a session is compacted          |
@@ -483,6 +485,8 @@ The settings behind **Settings → Automation**, editable there or from the CLI 
 Seven of the booleans default to **on**, which is why `crow automation set` takes explicit `true`/`false` values rather than bare flags: a bare-flag design could never turn one off.
 
 **PR update strategy (CROW-1544).** `autoRespond.prUpdateStrategy` is `"rebase"` unless set, so an existing config behaves exactly as before. `"merge"` is for teams that don't allow a reviewed branch's history to be rewritten: a PR GitHub reports as BEHIND with no conflicts is updated with `gh pr update-branch` (a server-side merge commit) and no prompt; any other PR gets `git merge origin/<base>` and a plain push; a conflicting merge is aborted and handed to the agent with instructions to merge, resolve and push normally, never rebase or force-push. A workspace's `prUpdateStrategy` overrides it (see [Workspace Configuration](#workspace-configuration)). An unknown value reads as unset rather than failing to load the file; `crow automation set` and `crow workspace edit` reject it.
+
+**Modernize old PRs (crow#1811).** While `autoRebaseAndResolveConflicts` is on, a Crow PR that has gone more than `autoRespond.modernizeAfterDays` days without its base's newer commits isn't rebased or merged. Crow asks the session's agent, once per PR, to run `/crow-modernize`, which decides MODERNIZE, REWORK or CLOSE before anything is pushed; the branch's next commit resumes auto-rebase. Fork PRs are updated as before. `0` turns the check off, and auto-rebase then behaves as it did before. A missing or non-integer value reads as `7`, and a value outside 0–365 reads as the nearest end; `crow automation set` rejects both. See [Automation](automation.md#old-prs-go-to-crow-modernize-crow1811).
 
 **Hand-editing note.** `autoRebaseAndResolveConflicts` replaced a pre-CROW-551 top-level `autoRebaseWatcherEnabled`. That legacy key is still honored on read as a one-way opt-in (a stored `true` forces the new field on) but is dropped on the next write, so an opt-out through Settings or the CLI sticks. If you are editing the file by hand, delete the legacy key rather than setting it to `false`.
 
