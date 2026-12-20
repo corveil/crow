@@ -645,10 +645,11 @@ and add `mcp_origin`, and crowd runs the guards in the MCP mode of `create-manag
 It returns `{session_id, name, workspace_name, seeded, marked_as, warning?}`. It
 never sends `from_session`, so a caller can't borrow another Manager's workspace tag,
 and crowd refuses one that arrives anyway. Over `crow mcp serve` run inside a Crow
-session, that session is still recorded as the new Manager's parent (see
-[Lineage](#the-guards)), and never used to pick its workspace. The prompt rides the launch as argv, like
-`crow create-manager --prompt`: it is never pasted. Crow's workspace brief comes
-first, then a `---` line, then the prompt behind `[via MCP: <label> <id>] `.
+session, that session is still recorded as the new Manager's parent (see the
+spawn tools' [Lineage](#the-guards-1) guard), and never used to pick its workspace.
+The prompt rides the launch as argv, like `crow create-manager --prompt`: it is
+never pasted. Crow's workspace brief comes first, then a `---` line, then the prompt
+behind `[via MCP: <label> <id>] `.
 
 ### `start_work`
 
