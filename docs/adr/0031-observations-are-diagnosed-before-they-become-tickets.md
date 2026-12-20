@@ -1,6 +1,6 @@
 # 0031 — Observations are diagnosed in Crow before they become tickets
 
-- **Status:** Accepted
+- **Status:** Accepted; scoped by [0039](./0039-a-thread-needs-no-ticket.md) (a thread needs no ticket)
 - **Date:** 2026-11-09
 - **Deciders:** @dhilgaertner, @dgershman
 

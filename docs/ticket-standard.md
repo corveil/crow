@@ -4,6 +4,8 @@ What a **diagnosed ticket** contains, and the outcomes that aren't tickets.
 
 An observation (a meeting remark captured as a Corveil FollowUp, a Slack thread, or a Scratch item) stays raw at its source. A Crow session that can read the code diagnoses it and either files a ticket that meets this standard or reports one of the non-ticket outcomes. [ADR 0031](adr/0031-observations-are-diagnosed-before-they-become-tickets.md) records why.
 
+A thread, a work session started from a prompt with no ticket, is not an observation, and it needs no ticket until rule 4 of [ADR 0039](adr/0039-a-thread-needs-no-ticket.md) says so.
+
 This standard is for the session doing the diagnosis, whether that is [`/crow-diagnose`](../skills/crow-diagnose/SKILL.md), the Scratch **Ticket** brief, [`/my-follow-ups`](my-follow-ups.md#triage) Triage, or someone filing by hand with `/crow-create-ticket`. `/crow-diagnose` checks its own drafts against it with `diagnose.sh check` before filing. Nothing enforces it on a ticket filed any other way.
 
 - [Outcomes](#outcomes)

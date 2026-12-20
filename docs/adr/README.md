@@ -67,7 +67,7 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0028 | [Manager cold-start resume is by harness conversation id](./0028-manager-resume-by-id.md) | Accepted | 2026-09-21 |
 | 0029 | [Scratch Ticket opens a Manager](./0029-scratch-ticket-opens-a-manager.md) | Accepted | 2026-09-22 |
 | 0030 | [Codex routes through the workspace gateway, opt-in per gateway](./0030-codex-through-the-workspace-gateway.md) | Accepted | 2026-11-04 |
-| 0031 | [Observations are diagnosed in Crow before they become tickets](./0031-observations-are-diagnosed-before-they-become-tickets.md) | Accepted | 2026-11-09 |
+| 0031 | [Observations are diagnosed in Crow before they become tickets](./0031-observations-are-diagnosed-before-they-become-tickets.md) | Accepted (scoped by 0039) | 2026-11-09 |
 | 0032 | [The Manager context is a slim core; the CLI reference loads on demand](./0032-slim-manager-context-on-demand-cli-reference.md) | Accepted | 2026-11-11 |
 | 0033 | [Crow chat on the Claude Agent SDK runs in a TypeScript sidecar that crowd supervises](./0033-agent-sdk-chat-typescript-sidecar.md) | Superseded in part by 0035 | 2026-11-25 |
 | 0034 | [Terminals are bound to a tagged tmux window, not a window index](./0034-tagged-tmux-window-identity.md) | Accepted | 2026-12-01 |
@@ -75,3 +75,4 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0036 | [Shared jobs: one definition both operators see, fired once per period](./0036-shared-jobs-fire-once-per-period.md) | Accepted | 2026-12-08 |
 | 0037 | [Decision pages publish their items as data next to the page](./0037-decision-pages-publish-items-as-data.md) | Accepted | 2026-12-11 |
 | 0038 | [Decisions made on a decision page are recorded in Corveil](./0038-decisions-recorded-in-corveil.md) | Accepted | 2026-12-11 |
+| 0039 | [A thread needs no ticket, and a ticket still needs a diagnosis](./0039-a-thread-needs-no-ticket.md) | Accepted | 2026-12-20 |
