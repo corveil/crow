@@ -81,17 +81,19 @@ extension IssueTracker {
         }
         let config = mergeWithoutReviewConfigProvider()
         let flagOn = config.map { ExperimentFlags.isOn(.sessionAutonomy, session: session, in: $0) } ?? false
-        let autonomy = session.flatMap { autonomy(for: $0) }
+        // Named apart from `autonomy(for:)`: a local `autonomy` would shadow
+        // the method inside its own initializer, which some compilers reject.
+        let resolution: SessionAutonomy.Resolution? = session.flatMap { self.autonomy(for: $0) }
         let slug = snapshot.repoNameWithOwner.isEmpty ? repo : snapshot.repoNameWithOwner
         let rules = flagOn || snapshot.repoAutoMergeAllowed == false
             ? MergeGateRules.forRepo(slug, config: config) : .approvedOnly
         let facts = MergeGateFacts(snapshot)
         let verdict = MergeGate.evaluate(
-            facts, rules: rules, requireMergeLabel: true, fullStop: autonomy?.mode == .stop)
+            facts, rules: rules, requireMergeLabel: true, fullStop: resolution?.mode == .stop)
         return MergeGateReport(
             prURL: snapshot.url.isEmpty ? url : snapshot.url, number: snapshot.number, repo: slug,
             facts: facts, rules: rules, verdict: verdict, sessionID: session?.id, sessionName: session?.name,
-            autonomy: autonomy, flagOn: flagOn, watcherEnabled: autoMergeWatcherEnabledProvider(),
+            autonomy: resolution, flagOn: flagOn, watcherEnabled: autoMergeWatcherEnabledProvider(),
             repoAutoMergeAllowed: snapshot.repoAutoMergeAllowed)
     }
 
