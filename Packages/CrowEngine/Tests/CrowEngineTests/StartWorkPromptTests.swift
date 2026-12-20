@@ -129,7 +129,6 @@ struct StartWorkPromptGoldenTests {
             .replacingOccurrences(of: "{owner}/{repo}", with: "acme/api")
             .replacingOccurrences(of: "{number}", with: "45")
             .replacingOccurrences(of: "{base_branch}", with: "main")
-            .replacingOccurrences(of: "{{CROW_AGENT_DISPLAY_NAME}}", with: "Claude Code")
             .replacingOccurrences(of: "{custom_instructions}", with: "Always run `npm test`.")
             .replacingOccurrences(of: "{pr_title}", with: "JWT validation")
             .replacingOccurrences(of: "{pr_url}", with: "https://github.com/acme/api/pull/46")

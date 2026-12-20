@@ -1,14 +1,16 @@
 ---
 name: crow-workspace
 description: >-
-  Orchestrate a Crow work session — set up a git worktree, create a crow
-  session with auto-launched Claude Code, and capture ticket metadata. Supports
-  multiple organizations/workspaces with different Git providers. Use when the
-  user invokes /crow-workspace or asks to "set up a crow workspace" or "start
-  working on" a feature in Crow.
+  Set up a Crow work session: a git worktree, a Crow session with an
+  auto-launched coding agent, and the ticket's metadata, across workspaces
+  with different Git providers. Use when the user asks to set up a Crow
+  workspace, or to start working on a ticket, an issue URL or a feature in
+  Crow.
 ---
 
 # Crow Workspace Setup Skill
+
+> **Needs Crow.** This skill drives the `crow` CLI and the Crow daemon behind it. If `crow` isn't installed, or a `crow` command fails because it can't reach the daemon (`connection failed`), say in one sentence that Crow isn't running here, and stop.
 
 ## Purpose
 
@@ -484,7 +486,7 @@ PROMPT
 `setup.sh` resolves the coding agent automatically from `{devRoot}/.claude/config.json`: it prefers `agentsByKind["work"]`, falls back to `defaultAgentKind`, and finally to `claude-code`. Pass `--agent-kind <claude-code|cursor|codex>` only if you need to override the configured choice for a single invocation (e.g. for testing). The binary is looked up on PATH and in the standard install locations for the selected agent — pass `--agent-binary <path>` to pin it explicitly. Pass `--runtime sdk` or `--runtime terminal` only when the invocation had one (see **Runtime**).
 
 ```bash
-.claude/skills/crow-workspace/setup.sh \
+${CLAUDE_SKILL_DIR}/setup.sh \
   --dev-root "{devRoot}" \
   --workspace "{workspace}" \
   --repo "{repo}" \
@@ -568,7 +570,7 @@ Detect each secondary repo's default branch with the same `gh repo view --json d
 
 ```bash
 # Secondary repo (no launch, attach to existing session):
-.claude/skills/crow-workspace/setup.sh \
+${CLAUDE_SKILL_DIR}/setup.sh \
   --session-id "{session_id_from_first_call}" \
   --dev-root "{devRoot}" \
   --workspace "{other_workspace}" \
@@ -640,7 +642,7 @@ gh pr create --title "<summary>" --body-file "$TMPDIR/pr-body-$CROW_SESSION_ID.m
 If `crow attribution` fails, or doesn't print one line that starts with `[🐦‍⬛ Created with Crow via ` and ends with `](https://github.com/corveil/crow)`, end the body with this line instead:
 
 ```
-[🐦‍⬛ Created with Crow via {{CROW_AGENT_DISPLAY_NAME}}](https://github.com/corveil/crow)
+[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)
 ```
 
 7. Register that PR with the Crow session **once**. `add-link --type pr` is idempotent (skips if a `.pr` link already exists, or if this URL is already linked — do not stack extras; automation uses the first `.pr`):

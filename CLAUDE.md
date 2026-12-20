@@ -14,7 +14,7 @@ Crow scaffolds `{devRoot}/.claude/CLAUDE.md` on every launch, and every Crow ses
 | `{devRoot}/.claude/skills/crow-cli/SKILL.md` | `…/ManagerContext/crow-cli/SKILL.md` |
 | `{devRoot}/.claude/skills/crow-cli/reference.md` | `…/ManagerContext/crow-cli/reference.md`, the per-verb CLI reference, read on demand |
 
-The other bundled skills live in `skills/<name>/`, each with a twin in `Resources/<name>-SKILL.md.template` that release builds scaffold from (`make parity` checks the twins).
+The other bundled skills live in `skills/<name>/`, each with a twin in `Resources/<name>-SKILL.md.template` that release builds scaffold from (`make parity` checks the twins). The same `skills/` tree is also the `corveil-stack` Claude Code plugin (`.claude-plugin/marketplace.json`, [ADR 0040](docs/adr/0040-judgment-in-skills-mechanics-in-crowd.md)), so a `SKILL.md` must read correctly with nothing filled in: it names its own files as `${CLAUDE_SKILL_DIR}/…` and a sibling's as `${CLAUDE_SKILL_DIR}/../<name>/…` (Crow's scaffold turns both into `.claude/skills/<name>/…`), carries no `{{…}}` placeholder, and its `description:` names no slash command.
 
 ## Architecture Decision Records
 

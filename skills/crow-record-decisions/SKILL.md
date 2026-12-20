@@ -1,13 +1,11 @@
 ---
 name: crow-record-decisions
 description: >-
-  Record the decisions made on a decision page in Corveil, after Claude has
-  acted on them: one Corveil Decision per decided item, with the page, the
-  item, the choice, the note, who decided and what Claude did, linked to the
-  ticket or PR. Idempotent per page and item, and skipped (and said so on the
-  card) when the Corveil MCP server is missing. /crow-backlog-brief,
-  /crow-triage and /crow-release-review run it after they act. Use it too when
-  the user asks to record a decision page's decisions in Corveil.
+  Record the decisions made on a decision page in Corveil after they were
+  acted on: one Corveil Decision per decided item, linked to its ticket or PR,
+  idempotent per page and item. The backlog brief, triage and release review
+  skills run it after they act. Use when the user asks to record a decision
+  page's decisions in Corveil.
 ---
 
 # Crow Record Decisions Skill
@@ -34,7 +32,7 @@ It is one shared step. Each page skill calls it after it acts, with its own file
 
 ## Files
 
-Below, `X` is `bash .claude/skills/crow-record-decisions/record.sh`, run from `{devRoot}`. It is pre-approved (`Bash(bash .claude/skills/crow-record-decisions/record.sh *)`), only reads files, and prints one JSON object: exit 0 on success, 1 when the input can't be used (`errors` says why), 2 on a usage error.
+Below, `X` is `bash ${CLAUDE_SKILL_DIR}/record.sh`, run from `{devRoot}`. In a Crow dev root it is pre-approved (`Bash(bash ${CLAUDE_SKILL_DIR}/record.sh *)`), only reads files, and prints one JSON object: exit 0 on success, 1 when the input can't be used (`errors` says why), 2 on a usage error.
 
 `K` is the calling page's record folder, and the inputs come from the calling skill:
 

@@ -1,6 +1,6 @@
 # 0032 — The Manager context is a slim core; the CLI reference loads on demand
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0040](./0040-judgment-in-skills-mechanics-in-crowd.md) (the bundled-skills section)
 - **Date:** 2026-11-11
 - **Deciders:** @dhilgaertner
 
@@ -21,7 +21,7 @@ Two more problems came with using the repo-root file as the source:
 
 **The Manager context holds only what every session needs, capped at 12KB. The per-verb `crow` reference ships as the `crow-cli` skill, which agents read on demand.**
 
-- The Manager context comes from `Packages/CrowEngine/Sources/CrowEngine/Resources/ManagerContext/manager-context.md`, a SwiftPM resource of CrowEngine, so dev builds and the app scaffold from the same file. It keeps the Manager naming rule, the sandbox requirement, the most-used verbs, Important Notes, the worktree rules, one line per bundled skill, the ticket/PR fetch and Bash conventions, and the operator's preserved `## Known Issues / Corrections` tail. It says in one line where to look for any other verb.
+- The Manager context comes from `Packages/CrowEngine/Sources/CrowEngine/Resources/ManagerContext/manager-context.md`, a SwiftPM resource of CrowEngine, so dev builds and the app scaffold from the same file. It keeps the Manager naming rule, the sandbox requirement, the most-used verbs, Important Notes, the worktree rules, one sentence naming the bundled skills (one line per skill until [ADR 0040](./0040-judgment-in-skills-mechanics-in-crowd.md): each skill's description now says when to use it), the ticket/PR fetch and Bash conventions, and the operator's preserved `## Known Issues / Corrections` tail. It says in one line where to look for any other verb.
 - The `crow-cli` skill (`…/ManagerContext/crow-cli/SKILL.md` and `reference.md`) is scaffolded to `{devRoot}/.claude/skills/crow-cli/`. Its description lists the command groups, so Claude Code knows when to load it. Agents without skills read `reference.md` directly, and `crow <verb> --help` stays the exact flag list.
 - The crow repo's root `CLAUDE.md` is repo documentation again and is never scaffolded. `Resources/CLAUDE.md.template` is deleted.
 - This replaces ADR 0016's "The Manager's context" row. The per-verb documentation requirement now targets the `crow-cli` reference, not always-loaded context. `CLIDocsTests` enforces it (`cliSkillReferenceDocumentsEveryUserFacingVerb`, same exemptions as before), caps the Manager context at 12KB (`managerContextStaysUnderSizeCap`), and checks that every verb the context names is real (`managerContextNamesOnlyRealVerbs`). `ScaffolderManagerContextTests` in CrowEngine checks that the resource actually loads from the bundle and that an upgrade keeps the operator's corrections.

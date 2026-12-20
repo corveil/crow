@@ -134,10 +134,25 @@ struct ReviewWorkspaceInstructionsTests {
 
     // MARK: - The bundled skill
 
-    /// On the real skill: the placeholder sits on its own line at the end of
+    /// CROW-1814: the shipped skill carries an HTML-comment marker, which a
+    /// plugin install reads as an inert line. It expands exactly as the
+    /// `{{…}}` placeholder does.
+    @Test func theMarkerExpandsLikeThePlaceholder() {
+        let body = "Step 3.\n\n\(ReviewWorkspaceInstructions.marker)\n### Step 4: Run Static Analysis\n"
+        let legacy = body.replacingOccurrences(
+            of: ReviewWorkspaceInstructions.marker, with: ReviewWorkspaceInstructions.placeholder)
+        for instructions in [nil, "Check RLS on every new table."] {
+            let expanded = ReviewWorkspaceInstructions.expand(body, instructions: instructions)
+            #expect(expanded == ReviewWorkspaceInstructions.expand(legacy, instructions: instructions))
+            #expect(!expanded.contains(ReviewWorkspaceInstructions.marker))
+        }
+        #expect(!ReviewWorkspaceInstructions.marker.contains("{{"))
+    }
+
+    /// On the real skill: the marker sits on its own line at the end of
     /// Step 3, once, in both halves; and an unset field renders exactly the text
     /// the file carried before CROW-1340 (the same skill minus that one line).
-    @Test func theRealSkillCarriesThePlaceholderOnceAndUnsetLeavesItUnchanged() throws {
+    @Test func theRealSkillCarriesTheMarkerOnceAndUnsetLeavesItUnchanged() throws {
         var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         var root: URL?
         for _ in 0..<10 {
@@ -152,13 +167,14 @@ struct ReviewWorkspaceInstructionsTests {
 
         for path in ["skills/crow-review-pr/SKILL.md", "Resources/crow-review-pr-SKILL.md.template"] {
             let skill = try String(contentsOf: repoRoot.appendingPathComponent(path), encoding: .utf8)
-            let line = ReviewWorkspaceInstructions.placeholder + "\n"
-            #expect(skill.components(separatedBy: ReviewWorkspaceInstructions.placeholder).count == 2,
-                    "\(path) must carry the placeholder exactly once")
+            let line = ReviewWorkspaceInstructions.marker + "\n"
+            #expect(skill.components(separatedBy: ReviewWorkspaceInstructions.marker).count == 2,
+                    "\(path) must carry the marker exactly once")
+            #expect(!skill.contains(ReviewWorkspaceInstructions.placeholder))
             // CROW-1511 added the findings-not-fixes and re-review guidance to
-            // Step 3; the placeholder still closes the step, after all of it.
+            // Step 3; the marker still closes the step, after all of it.
             #expect(skill.contains("Do not copy your earlier review and add \"fixed in <sha>\".\n\n" + line + "### Step 4:"),
-                    "\(path): the placeholder belongs on its own line at the end of Step 3")
+                    "\(path): the marker belongs on its own line at the end of Step 3")
 
             let unset = ReviewWorkspaceInstructions.expand(skill, instructions: nil)
             #expect(unset == skill.replacingOccurrences(of: line, with: ""))

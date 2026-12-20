@@ -1,19 +1,18 @@
 ---
 name: crow-diagnose
 description: >-
-  Turn one observation into a diagnosed ticket or epic that meets Crow's ticket
-  standard, or into an outcome that isn't a ticket (duplicate, commitment,
-  needs info, won't do). The observation can be a Corveil FollowUp, a meeting
-  and a time, a Slack permalink, a Scratch item, an issue to re-diagnose, or
-  plain text. Reads the source in full, stops at a gate when it isn't
-  engineering work, shortlists the workspace's repos, reads the code at
-  origin/main, checks for duplicates, files with a `triaged` label (never
-  `crow:auto`) and links the source back to the ticket. Use when the user
-  invokes /crow-diagnose, or asks to diagnose, triage or ticket a follow-up,
-  a Slack thread, a Scratch item or a remark.
+  Turn one observation (a Corveil FollowUp, a meeting remark, a Slack
+  permalink, a Scratch item, an issue to re-diagnose, or plain text) into a
+  diagnosed ticket or epic that meets Crow's ticket standard, or into an
+  outcome that isn't a ticket. Reads the source in full and the code at
+  origin/main, and checks for duplicates before it files. Use when the user
+  asks to diagnose, triage or ticket a follow-up, a Slack thread, a Scratch
+  item or a remark.
 ---
 
 # Crow Diagnose Skill
+
+> **Needs Crow.** This skill drives the `crow` CLI and the Crow daemon behind it. If `crow` isn't installed, or a `crow` command fails because it can't reach the daemon (`connection failed`), say in one sentence that Crow isn't running here, and stop.
 
 ## Purpose
 
@@ -45,7 +44,7 @@ It never starts the work. Prioritising is `/crow-backlog-brief`, and working is 
 | Manager | How to run it | What differs |
 |---|---|---|
 | Claude Code | `/crow-diagnose <observation> [flags]` | Can fan the investigation out to `Agent` subagents (Step 4). |
-| Cursor, Codex, OpenCode | If the harness doesn't load `.claude/skills/` as slash commands, ask it to "read `.claude/skills/crow-diagnose/SKILL.md` and follow it for `<observation>`". | No subagents: investigate one repo at a time. The FollowUp write-back needs the Corveil MCP server in that harness. Without it, Step 8 reports the pending write instead. |
+| Cursor, Codex, OpenCode | If the harness doesn't load `.claude/skills/` as slash commands, ask it to "read `${CLAUDE_SKILL_DIR}/SKILL.md` and follow it for `<observation>`". | No subagents: investigate one repo at a time. The FollowUp write-back needs the Corveil MCP server in that harness. Without it, Step 8 reports the pending write instead. |
 
 Every other step is `bash`, `gh`, `git`, `crow` and `corveil`, which every harness runs.
 
@@ -81,7 +80,7 @@ A bare UUID is either a Scratch item or a Corveil entity. `D source --id` works 
 
 | Path | What |
 |---|---|
-| `{devRoot}/.claude/skills/crow-diagnose/diagnose.sh` | The deterministic helper: workspace, repos, scratch clones, source resolution, duplicate search, the standard check, filing. |
+| `${CLAUDE_SKILL_DIR}/diagnose.sh` | The deterministic helper: workspace, repos, scratch clones, source resolution, duplicate search, the standard check, filing. |
 | `{devRoot}/.claude/diagnose/{run}/source.json` | The resolved observation. `D source` writes it. |
 | `{devRoot}/.claude/diagnose/{run}/thread.md` | A Slack thread you read (Slack only). |
 | `{devRoot}/.claude/diagnose/{run}/repos.json` | The workspace's repos. |
@@ -93,7 +92,7 @@ A bare UUID is either a Scratch item or a Corveil entity. `D source --id` works 
 
 `{run}` comes from the source, such as `followup-05d9dcd9`, `scratch-4b7d0c52`, `issue-corveil-crow-1413` or `text-20261109-141500`. If that folder's run already filed issues, `D source` starts `{run}-2` (then `-3`, …) and its warning lists what the earlier run filed. A second diagnosis of the same source, such as a regression, therefore never resumes the first one's filing. To finish a filing that stopped partway, run `D file` on the original plan again; don't run `D source`.
 
-Below, `D` is `bash .claude/skills/crow-diagnose/diagnose.sh`, and `R` is the run folder. Run from `{devRoot}`. `diagnose.sh` is pre-approved (`Bash(bash .claude/skills/crow-diagnose/diagnose.sh *)`). Every subcommand except `check` calls `gh`, `crow`, `git` or `corveil`, so it needs `dangerouslyDisableSandbox: true`. Every subcommand prints one JSON object. Exit 1 lists `errors`, and exit 2 is a usage or environment error.
+Below, `D` is `bash ${CLAUDE_SKILL_DIR}/diagnose.sh`, and `R` is the run folder. Run from `{devRoot}`. In a Crow dev root, `diagnose.sh` is pre-approved (`Bash(bash ${CLAUDE_SKILL_DIR}/diagnose.sh *)`). Every subcommand except `check` calls `gh`, `crow`, `git` or `corveil`, so it needs `dangerouslyDisableSandbox: true`. Every subcommand prints one JSON object. Exit 1 lists `errors`, and exit 2 is a usage or environment error.
 
 ## Rules
 
@@ -361,10 +360,10 @@ Every body ends with these lines, the attribution line last:
 ---
 Provenance: Corveil FollowUp `05d9dcd9-e6a3-4450-a3be-34665e204be7` · meeting `3e695928-34ef-49fd-8e12-2e442ef43058` (2026-11-06, 15:59)
 
-[🐦‍⬛ Created with Crow via {{CROW_AGENT_DISPLAY_NAME}}](https://github.com/corveil/crow)
+[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)
 ```
 
-Use the line `crow attribution --kind created` prints as the attribution line (run it with `dangerouslyDisableSandbox: true`). It adds the model when Crow knows it, e.g. `… via {{CROW_AGENT_DISPLAY_NAME}} · claude-opus-5-5](…)`. If the command fails, copy the line above as it is: Crow filled in the agent name when it installed this skill. Never edit or guess the model.
+Use the line `crow attribution --kind created` prints as the attribution line (run it with `dangerouslyDisableSandbox: true`). It adds the model when Crow knows it, e.g. `… via Claude Code · claude-opus-5-5](…)`. If the command fails, copy the line above as it is. When Crow installed this skill it already names this session's agent; from a plugin install it names Claude Code. Never edit or guess the model.
 
 ## Examples
 

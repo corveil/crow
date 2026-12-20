@@ -156,7 +156,7 @@ public struct Scaffolder {
         // Always overwrite the skill with the latest version from the app
         let skillPath = (skillsDir as NSString).appendingPathComponent("SKILL.md")
         let skillTemplate = Self.bundledSkill()
-        try CrowAttribution.expandSkillBody(skillTemplate, agentKind: managerAgentKind)
+        try Self.renderSkill(skillTemplate, skill: "crow-workspace", agentKind: managerAgentKind)
             .write(toFile: skillPath, atomically: true, encoding: .utf8)
 
         // Always overwrite setup.sh with the latest version and make executable
@@ -168,26 +168,26 @@ public struct Scaffolder {
         // Always overwrite the review-pr skill with the latest version
         let reviewSkillPath = (reviewSkillsDir as NSString).appendingPathComponent("SKILL.md")
         let reviewSkillTemplate = Self.bundledReviewSkill()
-        try CrowAttribution.expandSkillBody(reviewSkillTemplate, agentKind: managerAgentKind)
+        try Self.renderSkill(reviewSkillTemplate, skill: "crow-review-pr", agentKind: managerAgentKind)
             .write(toFile: reviewSkillPath, atomically: true, encoding: .utf8)
 
         // Always overwrite the batch-workspace skill with the latest version
         let batchSkillPath = (batchSkillsDir as NSString).appendingPathComponent("SKILL.md")
         let batchSkillTemplate = Self.bundledBatchSkill()
-        try CrowAttribution.expandSkillBody(batchSkillTemplate, agentKind: managerAgentKind)
+        try Self.renderSkill(batchSkillTemplate, skill: "crow-batch-workspace", agentKind: managerAgentKind)
             .write(toFile: batchSkillPath, atomically: true, encoding: .utf8)
 
         // Always overwrite the create-ticket skill with the latest version
         let createTicketSkillPath = (createTicketSkillsDir as NSString).appendingPathComponent("SKILL.md")
         let createTicketSkillTemplate = Self.bundledCreateTicketSkill()
-        try CrowAttribution.expandSkillBody(createTicketSkillTemplate, agentKind: managerAgentKind)
+        try Self.renderSkill(createTicketSkillTemplate, skill: "crow-create-ticket", agentKind: managerAgentKind)
             .write(toFile: createTicketSkillPath, atomically: true, encoding: .utf8)
 
         // Always overwrite the cascade-epic skill and its helper script
         // (CROW-1312). The skill orchestrates crow-workspace/setup.sh; the
         // script is its deterministic half (wave layering, merge-gate watch).
         let cascadeSkillPath = (cascadeSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        try CrowAttribution.expandSkillBody(Self.bundledCascadeSkill(), agentKind: managerAgentKind)
+        try Self.renderSkill(Self.bundledCascadeSkill(), skill: "crow-cascade-epic", agentKind: managerAgentKind)
             .write(toFile: cascadeSkillPath, atomically: true, encoding: .utf8)
         let cascadeScriptPath = (cascadeSkillsDir as NSString).appendingPathComponent("cascade.sh")
         try Self.bundledCascadeScript().write(toFile: cascadeScriptPath, atomically: true, encoding: .utf8)
@@ -197,7 +197,7 @@ public struct Scaffolder {
         // script (CROW-1325). The script builds the page from items.json and
         // joins the decisions read back from the published artifact.
         let triageSkillPath = (triageSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        try CrowAttribution.expandSkillBody(Self.bundledTriageSkill(), agentKind: managerAgentKind)
+        try Self.renderSkill(Self.bundledTriageSkill(), skill: "crow-triage", agentKind: managerAgentKind)
             .write(toFile: triageSkillPath, atomically: true, encoding: .utf8)
         let triagePagePath = (triageSkillsDir as NSString).appendingPathComponent("page.html")
         try Self.bundledTriagePage().write(toFile: triagePagePath, atomically: true, encoding: .utf8)
@@ -209,7 +209,7 @@ public struct Scaffolder {
         // (CROW-1365). The script reads the queue, strips and adds ci:full,
         // updates branches, and runs the background watcher.
         let ciQueueSkillPath = (ciQueueSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        try CrowAttribution.expandSkillBody(Self.bundledCIQueueSkill(), agentKind: managerAgentKind)
+        try Self.renderSkill(Self.bundledCIQueueSkill(), skill: "crow-ci-queue", agentKind: managerAgentKind)
             .write(toFile: ciQueueSkillPath, atomically: true, encoding: .utf8)
         let ciQueueScriptPath = (ciQueueSkillsDir as NSString).appendingPathComponent("queue.sh")
         try Self.bundledCIQueueScript().write(toFile: ciQueueScriptPath, atomically: true, encoding: .utf8)
@@ -220,7 +220,7 @@ public struct Scaffolder {
         // validates each round's cards, guards every publish, and reads the
         // decisions back from the published artifact.
         let backlogBriefSkillPath = (backlogBriefSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        try CrowAttribution.expandSkillBody(Self.bundledBacklogBriefSkill(), agentKind: managerAgentKind)
+        try Self.renderSkill(Self.bundledBacklogBriefSkill(), skill: "crow-backlog-brief", agentKind: managerAgentKind)
             .write(toFile: backlogBriefSkillPath, atomically: true, encoding: .utf8)
         let backlogBriefPagePath = (backlogBriefSkillsDir as NSString).appendingPathComponent("page.html")
         try Self.bundledBacklogBriefPage().write(toFile: backlogBriefPagePath, atomically: true, encoding: .utf8)
@@ -233,7 +233,7 @@ public struct Scaffolder {
         // validates and builds the page, and reads the notes, decisions, step
         // results and runbook ticks back from the published artifact.
         let releaseReviewSkillPath = (releaseReviewSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        try CrowAttribution.expandSkillBody(Self.bundledReleaseReviewSkill(), agentKind: managerAgentKind)
+        try Self.renderSkill(Self.bundledReleaseReviewSkill(), skill: "crow-release-review", agentKind: managerAgentKind)
             .write(toFile: releaseReviewSkillPath, atomically: true, encoding: .utf8)
         let releaseReviewPagePath = (releaseReviewSkillsDir as NSString).appendingPathComponent("page.html")
         try Self.bundledReleaseReviewPage().write(toFile: releaseReviewPagePath, atomically: true, encoding: .utf8)
@@ -245,7 +245,7 @@ public struct Scaffolder {
         // helper script (CROW-1712). The script reads `crow page list` (the
         // decision-page registry) and builds the one page that lists them.
         let controlRoomSkillPath = (controlRoomSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        try CrowAttribution.expandSkillBody(Self.bundledControlRoomSkill(), agentKind: managerAgentKind)
+        try Self.renderSkill(Self.bundledControlRoomSkill(), skill: "crow-control-room", agentKind: managerAgentKind)
             .write(toFile: controlRoomSkillPath, atomically: true, encoding: .utf8)
         let controlRoomPagePath = (controlRoomSkillsDir as NSString).appendingPathComponent("page.html")
         try Self.bundledControlRoomPage().write(toFile: controlRoomPagePath, atomically: true, encoding: .utf8)
@@ -258,7 +258,7 @@ public struct Scaffolder {
         // the workspace's repos, searches for duplicates, checks the draft
         // against docs/ticket-standard.md, and files it.
         let diagnoseSkillPath = (diagnoseSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        try CrowAttribution.expandSkillBody(Self.bundledDiagnoseSkill(), agentKind: managerAgentKind)
+        try Self.renderSkill(Self.bundledDiagnoseSkill(), skill: "crow-diagnose", agentKind: managerAgentKind)
             .write(toFile: diagnoseSkillPath, atomically: true, encoding: .utf8)
         let diagnoseScriptPath = (diagnoseSkillsDir as NSString).appendingPathComponent("diagnose.sh")
         try Self.bundledDiagnoseScript().write(toFile: diagnoseScriptPath, atomically: true, encoding: .utf8)
@@ -274,7 +274,7 @@ public struct Scaffolder {
                 atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
             var content = Self.bundledReleaseTestFile(file.path)
             if file.path == "SKILL.md" {
-                content = CrowAttribution.expandSkillBody(content, agentKind: managerAgentKind)
+                content = Self.renderSkill(content, skill: "crow-release-test", agentKind: managerAgentKind)
             }
             try content.write(toFile: path, atomically: true, encoding: .utf8)
             if file.executable {
@@ -289,7 +289,7 @@ public struct Scaffolder {
             let path = (recordDecisionsSkillsDir as NSString).appendingPathComponent(file.path)
             var content = Self.bundledRecordDecisionsFile(file.path)
             if file.path == "SKILL.md" {
-                content = CrowAttribution.expandSkillBody(content, agentKind: managerAgentKind)
+                content = Self.renderSkill(content, skill: "crow-record-decisions", agentKind: managerAgentKind)
             }
             try content.write(toFile: path, atomically: true, encoding: .utf8)
             if file.executable {
@@ -306,7 +306,7 @@ public struct Scaffolder {
         // script that reads the FollowUps, builds the page and reads the
         // decisions back.
         let myFollowUpsSkillPath = (myFollowUpsSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        try CrowAttribution.expandSkillBody(Self.bundledMyFollowUpsSkill(), agentKind: managerAgentKind)
+        try Self.renderSkill(Self.bundledMyFollowUpsSkill(), skill: "my-follow-ups", agentKind: managerAgentKind)
             .write(toFile: myFollowUpsSkillPath, atomically: true, encoding: .utf8)
         let myFollowUpsPagePath = (myFollowUpsSkillsDir as NSString).appendingPathComponent("page.html")
         try Self.bundledMyFollowUpsPage().write(toFile: myFollowUpsPagePath, atomically: true, encoding: .utf8)
@@ -736,6 +736,16 @@ public struct Scaffolder {
 
     // MARK: - Bundled Templates
 
+    /// A bundled `SKILL.md` as Crow installs it under `{devRoot}/.claude/skills/<skill>/`:
+    /// the agent name, the review policy and the workspace review instructions
+    /// rendered (`CrowAttribution.expandSkillBody`), and every
+    /// `${CLAUDE_SKILL_DIR}` turned into the dev-root path the permission
+    /// allowlist pre-approves (`SkillDirectory`, CROW-1814). The repo copy keeps
+    /// the variable so the same file also loads as a Claude Code plugin.
+    static func renderSkill(_ body: String, skill: String, agentKind: AgentKind) -> String {
+        SkillDirectory.expand(CrowAttribution.expandSkillBody(body, agentKind: agentKind), skill: skill)
+    }
+
     /// The Manager context scaffolded to `{devRoot}/.claude/CLAUDE.md`. One
     /// source for dev builds and the app — never the crow repo's own root
     /// `CLAUDE.md`, which is repo documentation (CROW-1443).
@@ -780,14 +790,17 @@ public struct Scaffolder {
         """
     }
 
-    /// The crow-review-pr SKILL.md template bundled with the app.
+    /// The crow-review-pr SKILL.md template bundled with the app, with its
+    /// `${CLAUDE_SKILL_DIR}` paths already turned into dev-root paths
+    /// (`SkillDirectory`, CROW-1814): the review launch path copies or inlines
+    /// this body without going through `renderSkill`.
     public static func bundledReviewSkill() -> String {
         if let content = loadFromRepo("skills/crow-review-pr/SKILL.md") {
-            return content
+            return SkillDirectory.expand(content, skill: "crow-review-pr")
         }
         if let url = Bundle.main.url(forResource: "crow-review-pr-SKILL.md", withExtension: "template"),
            let content = try? String(contentsOf: url) {
-            return content
+            return SkillDirectory.expand(content, skill: "crow-review-pr")
         }
         return """
         # Crow Review PR Skill

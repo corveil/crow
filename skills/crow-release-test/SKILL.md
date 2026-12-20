@@ -1,26 +1,18 @@
 ---
 name: crow-release-test
 description: >-
-  Run a shipped release's manual test pass on production. Scope every PR in the
-  release from its notes, fan out agents to write test cases from the code at
-  the tag, publish a checklist page (a private claude.ai Artifact) with a shared
-  results database, then automate every check an agent can, tier by tier with
-  one approval list asked once (public HTTP, headless browser, authenticated reads,
-  temporary scoped prod writes, logged-in UI read headless with sign-ins the
-  operator saved, a Claude in Chrome Manager as the fallback),
-  survey the operator for the rest, clean up, keep a findings list, and file
-  the findings as an epic plus sub-tickets only on the operator's go. Cases
-  that need a test org run on a throwaway local build of the tag when the
-  profile has a local stack, and a carry-over pass ({slug} gaps) re-runs a
-  previous pass's open, blocked and failed cases on a newer release. Product
-  knowledge (domains, auth, test-object recipes) comes from a product profile.
-  Use when the user invokes /crow-release-test, or asks to test, QA, verify or
-  smoke-test a release or tag that has already shipped ("test v0.5.26", "run
-  the release tests again"), to resume or finish such a pass, or to pick up
-  what an earlier pass left open ("run the v0.5.25 gaps on v0.5.26").
+  Run a shipped release's manual test pass on production: scope its PRs from
+  the notes, write test cases from the code at the tag, publish a checklist
+  page, automate every check an agent can tier by tier, survey the operator
+  for the rest, and file findings only on their go. Use when the user asks to
+  test, QA, verify or smoke-test a release or tag that already shipped ("test
+  v0.5.26"), to resume or finish such a pass, or to re-run an earlier pass's
+  gaps on a newer release.
 ---
 
 # Crow Release Test Skill
+
+> **Needs Crow.** This skill drives the `crow` CLI and the Crow daemon behind it. If `crow` isn't installed, or a `crow` command fails because it can't reach the daemon (`connection failed`), say in one sentence that Crow isn't running here, and stop.
 
 ## Purpose
 
@@ -96,7 +88,7 @@ This skill activates when:
 | `D/chrome/`, `D/file/` | The Chrome Manager's brief and cases; ticket drafts. Its results go to `D/auto/chrome.json`. |
 | `D/local/` | The local stack, when one runs: the tag's build, logs, generated secrets (mode 600, never printed), sessions, `stack.json`. |
 
-Below, `S` is `.claude/skills/crow-release-test`, `D` is `{devRoot}/.claude/release-test/{slug}` with `slug` = `{repo name}-{tag}` (for example `corveil-v0.5.26`), and `R` is `bash .claude/skills/crow-release-test/release-test.sh`. Run from `{devRoot}`. `D` outlasts the session; never use the scratchpad for it. `release-test.sh` is pre-approved (`Bash(bash .claude/skills/crow-release-test/release-test.sh *)`). Every subcommand prints one JSON object and exits 0 on success, 1 with an `errors` list (or `missing` PRs), or 2 on a usage error. `scope` calls `git fetch` and `gh`, so it needs `dangerouslyDisableSandbox: true`, and so do `sign-in` (a headed Chromium), `loopback-probe` (it binds a local port), `ops-baseline` and `ops-run` (they call the profile's ops runner, which reads the cloud profile the sandbox hides), and `ops-job` and `ops-finish` (they call `crow`); the rest only read and write files under `D`. If the sandbox refuses a write under `.claude/`, re-run the same command with `dangerouslyDisableSandbox: true`.
+Below, `S` is this skill's directory, `${CLAUDE_SKILL_DIR}` (write it as an absolute path inside a script), `D` is `{devRoot}/.claude/release-test/{slug}` with `slug` = `{repo name}-{tag}` (for example `corveil-v0.5.26`), and `R` is `bash ${CLAUDE_SKILL_DIR}/release-test.sh`. Run from `{devRoot}`. `D` outlasts the session; never use the scratchpad for it. In a Crow dev root, `release-test.sh` is pre-approved (`Bash(bash ${CLAUDE_SKILL_DIR}/release-test.sh *)`). Every subcommand prints one JSON object and exits 0 on success, 1 with an `errors` list (or `missing` PRs), or 2 on a usage error. `scope` calls `git fetch` and `gh`, so it needs `dangerouslyDisableSandbox: true`, and so do `sign-in` (a headed Chromium), `loopback-probe` (it binds a local port), `ops-baseline` and `ops-run` (they call the profile's ops runner, which reads the cloud profile the sandbox hides), and `ops-job` and `ops-finish` (they call `crow`); the rest only read and write files under `D`. If the sandbox refuses a write under `.claude/`, re-run the same command with `dangerouslyDisableSandbox: true`.
 
 ## Product profiles
 
@@ -377,7 +369,7 @@ Long jobs (slow polls, backfills, builds, local migrations) go to background age
 **Tier 6, signed-in UI.** `browser-auth` and `member` cases run here, headless, on the sign-ins the operator saved in Phase 0 (`R sign-in`). Run it with `dangerouslyDisableSandbox: true`, from a script under `D/pw/`:
 
 ```js
-const H = await require('{devRoot}/.claude/skills/crow-release-test/scripts/pw_harness.cjs').start('D/pw/ui', { run: 'D' });
+const H = await require('S/scripts/pw_harness.cjs').start('D/pw/ui', { run: 'D' });
 const s = await H.newCtx({ identity: 'member' });   // loads D/state/auth/member.json
 if (!s.ok) { /* s.waiting: record every case of this identity open with it */ }
 ```
@@ -490,7 +482,7 @@ For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `wa
 3. Review the drafts, then show the operator the list (titles, labels, duplicates, already fixed) and wait for their go, unless the filing line of `D/approvals.md` already says to file without asking again.
 4. File the epic first: title `{tag} test pass findings`, a task list `- [ ] T1 — #N title`, labels `epic` and `triaged`. Then each sub-ticket with `#EPIC` replaced:
    - `gh issue create -R {owner/repo} --title … --body-file … --label …` (needs `dangerouslyDisableSandbox: true`);
-   - end each body with `[🐦‍⬛ Created with Crow via {{CROW_AGENT_DISPLAY_NAME}}](https://github.com/corveil/crow)`;
+   - end each body with `[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)`;
    - **never `crow:auto`**;
    - assign the epic and every sub-ticket to the operator: `gh issue edit {url} --add-assignee @me`;
    - edit the epic's task list with the real numbers.

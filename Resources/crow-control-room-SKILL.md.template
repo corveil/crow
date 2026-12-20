@@ -1,15 +1,15 @@
 ---
 name: crow-control-room
 description: >-
-  Publish the control room: one private claude.ai Artifact, at one stable URL,
-  that lists every decision page this machine registered (crow page list),
-  each with its last run and how many items wait on a person, and links to
-  every page. Republish it on a schedule so it stays current. Use when the
-  user invokes /crow-control-room, asks for the control room, or asks which
-  decision pages exist or what is waiting on them.
+  Publish the control room: one private claude.ai Artifact at one stable URL
+  that lists every decision page registered with Crow, each with its last run
+  and how many items wait on a person. Use when the user asks for the control
+  room, which decision pages exist, or what is waiting on them.
 ---
 
 # Crow Control Room Skill
+
+> **Needs Crow.** This skill drives the `crow` CLI and the Crow daemon behind it. If `crow` isn't installed, or a `crow` command fails because it can't reach the daemon (`connection failed`), say in one sentence that Crow isn't running here, and stop.
 
 ## Purpose
 
@@ -39,14 +39,14 @@ This skill activates when:
 
 | Path | What |
 |---|---|
-| `{devRoot}/.claude/skills/crow-control-room/control-room.sh` | The deterministic helper: `build` reads `crow page list` and writes the page. |
-| `{devRoot}/.claude/skills/crow-control-room/page.html` | The page template. Never edit it or a built page by hand: build again. |
+| `${CLAUDE_SKILL_DIR}/control-room.sh` | The deterministic helper: `build` reads `crow page list` and writes the page. |
+| `${CLAUDE_SKILL_DIR}/page.html` | The page template. Never edit it or a built page by hand: build again. |
 | `{devRoot}/.claude/pages.json` | The registry. Written only by `crowd` (`crow page register`, `crow page remove`); never edit it by hand. |
 | `{devRoot}/.claude/control-room/page.html` | The built page. You publish this exact file path. |
 | `{devRoot}/.claude/control-room/pages.json` | The `crow page list` output the last build read. |
 | `{devRoot}/.claude/control-room/artifact-url` | The published URL, one line. Every later run republishes it. |
 
-`control-room.sh` runs `crow page list`, which talks to `crowd`'s socket, so run it with `dangerouslyDisableSandbox: true`. It only writes under `.claude/control-room/`. It is pre-approved (`Bash(bash .claude/skills/crow-control-room/control-room.sh *)`).
+`control-room.sh` runs `crow page list`, which talks to `crowd`'s socket, so run it with `dangerouslyDisableSandbox: true`. It only writes under `.claude/control-room/`. In a Crow dev root it is pre-approved (`Bash(bash ${CLAUDE_SKILL_DIR}/control-room.sh *)`).
 
 ## What the registry holds
 
@@ -71,7 +71,7 @@ crow page register --surface my-skill --url https://claude.ai/artifact/… --ite
 Run from `{devRoot}`, with `dangerouslyDisableSandbox: true`:
 
 ```bash
-bash .claude/skills/crow-control-room/control-room.sh build
+bash ${CLAUDE_SKILL_DIR}/control-room.sh build
 ```
 
 It runs `crow page list`, saves the output as `.claude/control-room/pages.json`, and writes `.claude/control-room/page.html`. It prints one JSON object:

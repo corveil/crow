@@ -66,6 +66,18 @@ To start `crowd` automatically at login, see `crow autostart install` in the [CL
 
 The password and the AI gateways are **local-only** surfaces: they're settable from a local browser or the `crow` CLI (which talks over the Unix socket), and refused for remote web clients — a remote session must not be able to change the password gating remote access, or read gateway credentials. See [CLI Reference → Gateway Commands](docs/cli-reference.md#gateway-commands).
 
+### The skills as a Claude Code plugin
+
+Crow's skills (diagnose, triage, epic cascade, work sessions, PR review, CI queue, backlog brief, release review and release test) also ship as one Claude Code plugin, the **Corveil stack**. In Claude Code 2.1.275 or later:
+
+```text
+/plugin install corveil-stack --marketplace corveil/crow
+```
+
+On an older Claude Code, add the marketplace first: `/plugin marketplace add corveil/crow`, then `/plugin install corveil-stack@crow`. The skills load as `corveil-stack:<skill>`, for example `corveil-stack:crow-diagnose`.
+
+**Don't install the plugin inside a Crow dev root.** Crow already installs the same skills in `{devRoot}/.claude/skills/` on every launch, with its permissions, so a session there would load each skill twice. Most of the skills drive the `crow` CLI: without a running Crow daemon they say so and stop. Why the skills ship this way: [ADR 0040](docs/adr/0040-judgment-in-skills-mechanics-in-crowd.md).
+
 ## Prerequisites
 
 ### System Requirements

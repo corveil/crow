@@ -47,7 +47,11 @@ let attributionPRSeedSkills = [
     AttributionSkillPair(name: "crow-cascade-epic", kind: .created),
 ]
 
-private let placeholder = CrowAttribution.skillAgentPlaceholder
+/// The agent the skill files name in their static fallback line. They used
+/// to carry `{{CROW_AGENT_DISPLAY_NAME}}`; since CROW-1814 they name the
+/// default agent, so the same file reads correctly as a Claude Code plugin,
+/// and Crow's scaffold rewrites `via Claude Code` to the session's agent.
+private let placeholder = CrowAttribution.defaultAgentDisplayName
 
 @Test(arguments: attributionPostingSkills + attributionPRSeedSkills)
 func skillMatchesItsTemplate(_ pair: AttributionSkillPair) throws {
@@ -108,4 +112,25 @@ func postingSkillExampleMatchesTheVerbFormat(_ pair: AttributionSkillPair) throw
     #expect(footer.contains("--attribution-model false"))
     #expect(footer.contains("--no-model"))
     #expect(try footer == read("Resources/crow-attribution-FOOTER.md.template"))
+}
+
+/// CROW-1814: Crow still fills in the session's agent when it installs a
+/// skill. The `via Claude Code` fallback is rewritten for every other harness,
+/// exactly as the old placeholder was.
+@Test(arguments: attributionPostingSkills + attributionPRSeedSkills)
+func scaffoldNamesTheSessionsAgentInTheFallback(_ pair: AttributionSkillPair) throws {
+    let rendered = CrowAttribution.expandSkillBody(try read(pair.skill), agentKind: .cursor)
+    #expect(rendered.contains(CrowAttribution.footer(kind: pair.kind, agentDisplayName: "Cursor")))
+    #expect(!rendered.contains(CrowAttribution.footer(kind: pair.kind, agentDisplayName: placeholder)))
+}
+
+/// CROW-1814: no skill carries the agent-name placeholder, which a plugin
+/// install would show raw.
+@Test func noSkillCarriesTheAgentPlaceholder() throws {
+    let skills = try repoRoot().appendingPathComponent("skills")
+    for name in try FileManager.default.contentsOfDirectory(atPath: skills.path) {
+        let file = skills.appendingPathComponent(name).appendingPathComponent("SKILL.md")
+        guard let body = try? String(contentsOf: file, encoding: .utf8) else { continue }
+        #expect(!body.contains(CrowAttribution.skillAgentPlaceholder), "\(name)/SKILL.md")
+    }
 }
