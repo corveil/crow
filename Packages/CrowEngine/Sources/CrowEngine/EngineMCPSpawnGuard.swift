@@ -195,6 +195,50 @@ extension EngineMCPGuard {
         }
     }
 
+    /// `start_work` while deterministic dispatch is on (crow#1804): the same
+    /// budget (counted first), URL rules, primary opt-out and one audit line
+    /// as ``startWork``, but the canonical URL goes to `dispatch`, crowd's
+    /// `start-work`, and nothing is typed into the primary. The primary need
+    /// not be running, and its pane isn't checked: nothing reaches it.
+    ///
+    /// The audit outcome is `dispatched` (or `already_dispatching`), not
+    /// `typed`: the setup runs after the answer, and its own result goes to
+    /// `crowd-automation.log`.
+    public static func startWorkDispatched(
+        origin: MCPWriteOrigin,
+        params: [String: JSONValue],
+        config: AppConfig,
+        appState: AppState,
+        limiter: MCPRateLimiter,
+        dispatch: (_ url: String, _ explore: Bool) async -> DispatchAck
+    ) async throws -> [String: JSONValue] {
+        let explore = params["explore"]?.boolValue == true
+        var canonical: String?
+        do {
+            try admitSpawn(origin, limiter: limiter)
+            let url = try spawnURL(params, expecting: .issue, config: config).canonical
+            canonical = url
+            // The operator's "no MCP writes" choice on the primary still stops
+            // start_work, as it did when the line was typed there.
+            if appState.sessions.first(where: { $0.id == AppState.managerSessionID })?.mcpWritesBlocked == true {
+                throw Refusal(message:
+                    "The operator has blocked MCP writes to the primary Manager, which also stops start_work. "
+                    + "They can unblock it in Crow.")
+            }
+            let ack = await dispatch(url, explore)
+            audit(origin, sessionID: nil, text: nil, outcome: ack.rawValue,
+                  extra: [("url", url), ("explore", explore ? "true" : "false")])
+            return [
+                "ok": .bool(true), "url": .string(url), "explore": .bool(explore),
+                "route": .string("start-work"), "status": .string(ack.rawValue),
+            ]
+        } catch {
+            audit(origin, sessionID: nil, text: nil, outcome: refusedOutcome(error),
+                  extra: canonical.map { [("url", $0)] } ?? [])
+            throw error
+        }
+    }
+
     // MARK: - explore_todo / ticket_todo
 
     /// `todo-explore` or `todo-ticket` in its MCP mode (`explore_todo`,

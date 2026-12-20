@@ -1731,6 +1731,16 @@ crow automation set --auto-compact true --auto-compact-idle-minutes 45
 crow automation set --auto-kickoff-enabled true --auto-kickoff-daily-limit 3
 ```
 
+**Experimental** (crow#1804) — deterministic dispatch. While on, ticket URL dispatches (the board, Scratch Work, MCP `start_work`, the `crow:auto` / `crow:explore` watcher) run [`crow start-work`](#crow-start-work) instead of typing `/crow-workspace` into the primary Manager. See [Deterministic dispatch](automation.md#deterministic-dispatch-experimental).
+
+| Flag                          | Default | Description                                                          |
+| ----------------------------- | ------- | -------------------------------------------------------------------- |
+| `--deterministic-dispatch`    | `false` | Set up sessions for ticket URLs with `start-work`, not the Manager    |
+
+```bash
+crow automation set --deterministic-dispatch true
+```
+
 At least one flag from any group is required.
 
 Returns:
@@ -1747,6 +1757,7 @@ Returns:
     "attribution_model": true,
     "auto_create_watcher_enabled": false,
     "auto_merge_watcher_enabled": true,
+    "deterministic_dispatch": false,
     "auto_respond": {
       "respond_to_changes_requested": true,
       "respond_to_failed_checks": false,
@@ -3056,7 +3067,7 @@ Unlike `work-on-issue`, the URL is only checked for non-emptiness: it goes to `g
 
 ### `crow start-work`
 
-Set up a work session for one ticket URL in `crowd`, with no LLM ([crow#1803](https://github.com/corveil/crow/issues/1803), part of [#1802](https://github.com/corveil/crow/issues/1802)). It does what `/crow-workspace <url>` does, as code: parse the GitHub, GitLab or Jira URL; find the workspace and clone (the workspace that claims the repo, else the one folder holding a clone of it, else `defaults.managerWorkspace` among several); fetch the ticket, its comments, the default branch and any open PR; render the skill's prompt to `{devRoot}/.claude/prompts/crow-prompt-{session}.md`; and run the `crow-workspace` `setup.sh`. Nothing routes here yet: the board's Start Working still types `/crow-workspace` into the Manager.
+Set up a work session for one ticket URL in `crowd`, with no LLM ([crow#1803](https://github.com/corveil/crow/issues/1803), part of [#1802](https://github.com/corveil/crow/issues/1802)). It does what `/crow-workspace <url>` does, as code: parse the GitHub, GitLab or Jira URL; find the workspace and clone (the workspace that claims the repo, else the one folder holding a clone of it, else `defaults.managerWorkspace` among several); fetch the ticket, its comments, the default branch and any open PR; render the skill's prompt to `{devRoot}/.claude/prompts/crow-prompt-{session}.md`; and run the `crow-workspace` `setup.sh`. With [deterministic dispatch](automation.md#deterministic-dispatch-experimental) on (`crow automation set --deterministic-dispatch true`, experimental), the board, Scratch, MCP and label entry points run it instead of typing `/crow-workspace` into the Manager.
 
 ```bash
 crow start-work --url "https://github.com/corveil/crow/issues/1803"

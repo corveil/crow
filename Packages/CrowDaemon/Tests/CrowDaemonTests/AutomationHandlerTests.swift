@@ -237,7 +237,7 @@ import CrowPersistence
     /// while silently dropping the field on the wire.
     ///
     /// This is the exact dictionary `AutomationSet.params` produces with every
-    /// flag passed — sixteen booleans, three integers, one strategy name, no lists — kept in step with
+    /// flag passed — seventeen booleans, three integers, one strategy name, no lists — kept in step with
     /// `AutomationCommandParsingTests.automationSetEmitsTheExpectedWireKeys`,
     /// which asserts the CLI emits precisely these keys and no others.
     @Test @MainActor func setAcceptsEveryWireKeyTheCLIEmits() async throws {
@@ -270,6 +270,7 @@ import CrowPersistence
             "auto_compact_idle_minutes": .int(40),
             "auto_kickoff_enabled": .bool(true),
             "auto_kickoff_daily_limit": .int(5),
+            "deterministic_dispatch": .bool(true),
         ], devRoot: devRoot)
 
         #expect(resp.error == nil)
@@ -297,6 +298,7 @@ import CrowPersistence
         #expect(onDisk.contextCompaction.idleMinutes == 40)
         #expect(onDisk.autoKickoff.enabled == true)
         #expect(onDisk.autoKickoff.dailyLimit == 5)
+        #expect(onDisk.deterministicDispatch.enabled == true)
         // The board-filter lists are `crow defaults`' to write; a stray key here
         // must not touch them.
         #expect(onDisk.defaults.excludeReviewRepos == ["old/one"])

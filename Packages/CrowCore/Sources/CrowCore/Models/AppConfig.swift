@@ -118,6 +118,12 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// status`, written by `crow ci-queue set --enabled`. See
     /// ``CIQueueSettings``.
     public var ciQueue: CIQueueSettings
+    /// Deterministic dispatch (crow#1802, experimental): URL dispatches run
+    /// `crowd`'s `start-work` instead of typing `/crow-workspace` into the
+    /// primary Manager. Off by default. Read by `crow automation get`, written
+    /// by `crow automation set --deterministic-dispatch`. See
+    /// ``DeterministicDispatchSettings``.
+    public var deterministicDispatch: DeterministicDispatchSettings
     /// Optional AI gateway for the Manager session's `claude` launch. The
     /// Manager sits at `devRoot` and isn't bound to a single workspace, so it
     /// has its own gateway rather than inheriting any one workspace's. When nil,
@@ -297,6 +303,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         agentsByKind: [String: AgentKind] = [:],
         sdkRuntime: SDKRuntimeSettings = SDKRuntimeSettings(),
         ciQueue: CIQueueSettings = CIQueueSettings(),
+        deterministicDispatch: DeterministicDispatchSettings = DeterministicDispatchSettings(),
         managerGateway: WorkspaceGateway? = nil,
         jiraCredential: JiraCredential? = nil,
         webAuth: WebAuthConfig? = nil,
@@ -337,6 +344,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.agentsByKind = agentsByKind
         self.sdkRuntime = sdkRuntime
         self.ciQueue = ciQueue
+        self.deterministicDispatch = deterministicDispatch
         self.managerGateway = managerGateway
         self.jiraCredential = jiraCredential
         self.webAuth = webAuth
@@ -399,6 +407,9 @@ public struct AppConfig: Codable, Sendable, Equatable {
         // Same tolerance: a bad block reads as "off", never a failed config.
         ciQueue = (try? container.decodeIfPresent(CIQueueSettings.self, forKey: .ciQueue))
             ?? CIQueueSettings()
+        deterministicDispatch = (try? container.decodeIfPresent(
+            DeterministicDispatchSettings.self, forKey: .deterministicDispatch))
+            ?? DeterministicDispatchSettings()
         managerGateway = try container.decodeIfPresent(WorkspaceGateway.self, forKey: .managerGateway)
         if let cred = try container.decodeIfPresent(JiraCredential.self, forKey: .jiraCredential) {
             jiraCredential = cred
@@ -445,7 +456,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, ciQueue, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin, publicURL
+        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, ciQueue, deterministicDispatch, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin, publicURL
     }
 
     /// Resolve the agent that should drive a newly-created session of the

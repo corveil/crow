@@ -211,7 +211,8 @@ func makeSettingsHandlers(
         // `RPCWebSocketHandler.localOnlyDenial`.
         //
         // Writes the automation booleans, the `contextCompaction` knobs
-        // (CROW-1493) and the backlog brief's `autoKickoff` (#1608) only. The Automation tab also renders three
+        // (CROW-1493), the backlog brief's `autoKickoff` (#1608) and the
+        // experimental `deterministicDispatch` flag (crow#1804) only. The Automation tab also renders three
         // board-filter lists, but those are `AppConfig.defaults` fields owned by
         // `defaults-set` (CROW-810) — two writers for one field with two sets of
         // list semantics is exactly the drift the parity work exists to prevent.
@@ -259,12 +260,13 @@ func makeSettingsHandlers(
                 let autoKickoff = try SettingsRPC.patchBool(params, "auto_kickoff_enabled")
                 let autoKickoffLimit = try SettingsRPC.patchInt(
                     params, "auto_kickoff_daily_limit", in: AutoKickoffSettings.dailyLimitRange)
+                let deterministicDispatch = try SettingsRPC.patchBool(params, "deterministic_dispatch")
 
                 let booleans = [
                     remoteControl, managerMode, reviewMode, coderViewMode, jobsMode, trailers,
                     attributionModel,
                     autoCreate, autoMerge, reviewInProgress, changesRequested, failedChecks,
-                    autoRebase, autoReRequest, autoKickoff,
+                    autoRebase, autoReRequest, autoKickoff, deterministicDispatch,
                 ]
                 let numbers = [compactMinTokens, compactIdleMinutes, autoKickoffLimit]
                 guard booleans.contains(where: { $0 != nil }) || autoCompact != nil
@@ -303,6 +305,7 @@ func makeSettingsHandlers(
                     if let compactIdleMinutes { config.contextCompaction.idleMinutes = compactIdleMinutes }
                     if let autoKickoff { config.autoKickoff.enabled = autoKickoff }
                     if let autoKickoffLimit { config.autoKickoff.dailyLimit = autoKickoffLimit }
+                    if let deterministicDispatch { config.deterministicDispatch.enabled = deterministicDispatch }
                     return (config, managerModeBefore != config.managerAutoPermissionMode)
                 }
                 return [

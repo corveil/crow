@@ -12,7 +12,8 @@ func makeBoardHandlers(
     tracker: IssueTracker?,
     sessionService: SessionService?,
     reviewSerializer: ReviewKickoffSerializer,
-    devRoot: String
+    devRoot: String,
+    dispatcher: DeterministicDispatcher? = nil
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -97,6 +98,12 @@ func makeBoardHandlers(
                 throw DaemonRPCError.applicationError(
                     "Working on an issue requires tmux on the daemon host")
             }
+            // Deterministic dispatch (crow#1804): with the flag on, the URL
+            // goes to crowd's `start-work` and nothing reaches the primary.
+            if deterministicDispatchEnabled(devRoot: devRoot) {
+                return try await dispatchWorkOnIssue(
+                    params, appState: appState, dispatcher: try requireDispatcher(dispatcher), devRoot: devRoot)
+            }
             // MCP `start_work` (CROW-1563): only a tracked issue's canonical
             // URL, and only into a primary whose agent owns its pane and
             // whose operator hasn't blocked MCP writes. See
@@ -162,6 +169,13 @@ func makeBoardHandlers(
                 throw DaemonRPCError.invalidParams("urls must be well-formed http(s) URLs with no control characters")
             }
             let explore = params["explore"]?.boolValue == true
+            // Deterministic dispatch (crow#1804): each URL runs its own
+            // `start-work`, in parallel up to the dispatcher's cap.
+            if deterministicDispatchEnabled(devRoot: devRoot) {
+                let acks = try await requireDispatcher(dispatcher).start(
+                    valid.map { DispatchRequest(url: $0, explore: explore, origin: .board) })
+                return batchDispatchResult(urls: valid, acks: acks, rejected: rejected)
+            }
             var result = try await sendToPrimaryManager(
                 workspaceLaunchCommand(urls: valid, explore: explore), appState: appState,
                 sessionService: sessionService)
@@ -313,6 +327,53 @@ func ticketEpicFields(_ issue: AssignedIssue) -> [String: JSONValue] {
         "parent_progress": progress(issue.parentProgress),
         "sub_issues": progress(issue.subIssueProgress),
         "is_epic": .bool(issue.isEpic),
+    ]
+}
+
+/// `work-on-issue` while deterministic dispatch is on (crow#1804). An MCP
+/// call keeps `start_work`'s budget, URL rules and audit
+/// (``EngineMCPGuard/startWorkDispatched(origin:params:config:appState:limiter:dispatch:)``);
+/// a local one gets the board's URL check. Either way the answer comes once
+/// the dispatch is started: `status` is `dispatched` or `already_dispatching`,
+/// and the setup's own result goes to `crowd-automation.log`.
+func dispatchWorkOnIssue(
+    _ params: [String: JSONValue], appState: AppState, dispatcher: DeterministicDispatcher, devRoot: String
+) async throws -> [String: JSONValue] {
+    if let origin = try daemonMCPOrigin(params) {
+        let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
+        return try await EngineMCPGuard.startWorkDispatched(
+            origin: origin, params: params, config: config, appState: appState, limiter: .shared
+        ) { url, explore in
+            await dispatcher.start([DispatchRequest(url: url, explore: explore, origin: .mcp)]).first ?? .dispatched
+        }
+    }
+    guard let url = params["url"]?.stringValue, !url.isEmpty else {
+        throw DaemonRPCError.invalidParams("url required")
+    }
+    guard isSafeIssueURL(url) else {
+        throw DaemonRPCError.invalidParams("url must be a well-formed http(s) URL with no control characters")
+    }
+    let explore = params["explore"]?.boolValue == true
+    let ack = await dispatcher.start([DispatchRequest(url: url, explore: explore, origin: .board)]).first ?? .dispatched
+    return [
+        "ok": .bool(true), "route": .string("start-work"), "url": .string(url),
+        "explore": .bool(explore), "status": .string(ack.rawValue),
+    ]
+}
+
+/// `batch-work-on-issues`' answer while deterministic dispatch is on: one
+/// `results` row per accepted URL, plus the `sent` / `rejected` keys the board
+/// already reads.
+func batchDispatchResult(urls: [String], acks: [DispatchAck], rejected: [String]) -> [String: JSONValue] {
+    let results: [JSONValue] = zip(urls, acks).map { url, ack in
+        .object(["url": .string(url), "status": .string(ack.rawValue)])
+    }
+    return [
+        "ok": .bool(true),
+        "route": .string("start-work"),
+        "results": .array(results),
+        "sent": .int(acks.filter { $0 == .dispatched }.count),
+        "rejected": .array(rejected.map { .string($0) }),
     ]
 }
 

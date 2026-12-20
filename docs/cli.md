@@ -537,7 +537,7 @@ config_readable is false when config.json exists but could not be decoded — th
 Change the automation settings.
 
 ```
-crow automation set [--remote-control-enabled <remote-control-enabled>] [--manager-auto-permission-mode <manager-auto-permission-mode>] [--review-auto-permission-mode <review-auto-permission-mode>] [--coder-view-auto-permission-mode <coder-view-auto-permission-mode>] [--jobs-auto-permission-mode <jobs-auto-permission-mode>] [--attribution-trailers <attribution-trailers>] [--attribution-model <attribution-model>] [--auto-create-watcher-enabled <auto-create-watcher-enabled>] [--auto-merge-watcher-enabled <auto-merge-watcher-enabled>] [--review-in-progress-label <review-in-progress-label>] [--respond-to-changes-requested <respond-to-changes-requested>] [--respond-to-failed-checks <respond-to-failed-checks>] [--auto-rebase-and-resolve-conflicts <auto-rebase-and-resolve-conflicts>] [--auto-re-request-review <auto-re-request-review>] [--pr-update-strategy <pr-update-strategy>] [--auto-compact <auto-compact>] [--auto-compact-min-context-tokens <auto-compact-min-context-tokens>] [--auto-compact-idle-minutes <auto-compact-idle-minutes>] [--auto-kickoff-enabled <auto-kickoff-enabled>] [--auto-kickoff-daily-limit <auto-kickoff-daily-limit>]
+crow automation set [--remote-control-enabled <remote-control-enabled>] [--manager-auto-permission-mode <manager-auto-permission-mode>] [--review-auto-permission-mode <review-auto-permission-mode>] [--coder-view-auto-permission-mode <coder-view-auto-permission-mode>] [--jobs-auto-permission-mode <jobs-auto-permission-mode>] [--attribution-trailers <attribution-trailers>] [--attribution-model <attribution-model>] [--auto-create-watcher-enabled <auto-create-watcher-enabled>] [--auto-merge-watcher-enabled <auto-merge-watcher-enabled>] [--review-in-progress-label <review-in-progress-label>] [--respond-to-changes-requested <respond-to-changes-requested>] [--respond-to-failed-checks <respond-to-failed-checks>] [--auto-rebase-and-resolve-conflicts <auto-rebase-and-resolve-conflicts>] [--auto-re-request-review <auto-re-request-review>] [--pr-update-strategy <pr-update-strategy>] [--auto-compact <auto-compact>] [--auto-compact-min-context-tokens <auto-compact-min-context-tokens>] [--auto-compact-idle-minutes <auto-compact-idle-minutes>] [--auto-kickoff-enabled <auto-kickoff-enabled>] [--auto-kickoff-daily-limit <auto-kickoff-daily-limit>] [--deterministic-dispatch <deterministic-dispatch>]
 ```
 
 Only the flags you pass change; at least one is required.
@@ -549,6 +549,8 @@ Everything here is live within about one board poll (~60s) — the daemon re-rea
 --auto-compact sends /compact into idle Claude Code sessions whose context is at least --auto-compact-min-context-tokens, once they have been idle --auto-compact-idle-minutes and while their prompt cache is still warm. Compaction keeps a summary, not the conversation: the agent loses detail. See docs/context-compaction.md.
 
 --auto-kickoff-enabled lets a /crow-backlog-brief round label crow:auto on up to --auto-kickoff-daily-limit tickets in any 24 hours that pass the brief's written litmus. The crow:auto watcher (--auto-create-watcher-enabled) starts their work sessions; while it is off the brief labels nothing. Off by default. See docs/automation.md.
+
+--deterministic-dispatch is experimental and off by default. While it is on, every ticket URL dispatch (the board's Start Working and Start Exploring, single and batch; Scratch Work; MCP start_work; the crow:auto and crow:explore watcher) runs crowd's `crow start-work` instead of typing /crow-workspace into the primary Manager. The call answers once the dispatch has started; each one writes a line to crowd-automation.log, and a created session sends the Auto-Workspace Created notification. Label dispatches run --unattended.
 
 The tab's three board-filter lists (excluded review repos, ignored review labels, excluded ticket repos) are `AppConfig.defaults` fields, so they belong to `crow defaults set` — one writer, one set of semantics. `crow automation get` echoes them read-only for context.
 
@@ -574,6 +576,7 @@ The tab's three board-filter lists (excluded review repos, ignored review labels
 | `--auto-compact-idle-minutes` | `<auto-compact-idle-minutes>` | no | Minutes since the session's last model call before it is compacted (1-1440) |
 | `--auto-kickoff-enabled` | `<auto-kickoff-enabled>` | no | Let /crow-backlog-brief label crow:auto on tickets that pass its litmus. Needs --auto-create-watcher-enabled to start them (true or false) |
 | `--auto-kickoff-daily-limit` | `<auto-kickoff-daily-limit>` | no | Most tickets the brief labels crow:auto in any 24 hours, across every brief (1-25) |
+| `--deterministic-dispatch` | `<deterministic-dispatch>` | no | Experimental. Set up work sessions for ticket URLs with crowd's start-work, not by typing /crow-workspace into the primary Manager (true or false) |
 
 ---
 
@@ -709,6 +712,8 @@ crow batch-explore-issues [--url <url> ...] [--urls-file <urls-file>]
 
 URLs are sent in order: every --url first, then the lines of --urls-file. Malformed URLs are not rejected locally — the daemon drops them into the `rejected` array and starts the rest, so one bad ticket can't block the batch.
 
+With `crow automation set --deterministic-dispatch true` (experimental), crowd runs `crow start-work` for each URL instead of typing into the Manager, and answers once the dispatch has started: "route":"start-work" and a status of dispatched or already_dispatching. The setup's result goes to crowd-automation.log. A batch gets one `results` row per URL; at most three run at once.
+
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--url` | `<url>` _(repeatable)_ | no | Ticket / issue URL (repeatable) |
@@ -725,6 +730,8 @@ crow batch-work-on-issues [--url <url> ...] [--urls-file <urls-file>]
 ```
 
 URLs are sent in order: every --url first, then the lines of --urls-file. Malformed URLs are not rejected locally — the daemon drops them into the `rejected` array and starts the rest, so one bad ticket can't block the batch.
+
+With `crow automation set --deterministic-dispatch true` (experimental), crowd runs `crow start-work` for each URL instead of typing into the Manager, and answers once the dispatch has started: "route":"start-work" and a status of dispatched or already_dispatching. The setup's result goes to crowd-automation.log. A batch gets one `results` row per URL; at most three run at once.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1350,6 +1357,8 @@ Start exploring a ticket (types /crow-workspace --explore into the Manager).
 ```
 crow explore-issue --url <url>
 ```
+
+With `crow automation set --deterministic-dispatch true` (experimental), crowd runs `crow start-work` for each URL instead of typing into the Manager, and answers once the dispatch has started: "route":"start-work" and a status of dispatched or already_dispatching. The setup's result goes to crowd-automation.log.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3986,6 +3995,8 @@ Start working on a ticket (types /crow-workspace into the Manager).
 ```
 crow work-on-issue --url <url>
 ```
+
+With `crow automation set --deterministic-dispatch true` (experimental), crowd runs `crow start-work` for each URL instead of typing into the Manager, and answers once the dispatch has started: "route":"start-work" and a status of dispatched or already_dispatching. The setup's result goes to crowd-automation.log.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

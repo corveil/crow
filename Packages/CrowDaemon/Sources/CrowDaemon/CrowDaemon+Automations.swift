@@ -198,7 +198,8 @@ extension CrowDaemon {
         autoRespond: AutoRespondCoordinator?,
         devRoot: String,
         reviewSerializer: ReviewKickoffSerializer,
-        eventHub: EventHub
+        eventHub: EventHub,
+        dispatcher: DeterministicDispatcher
     ) {
         func config() -> AppConfig? { ConfigStore.loadConfig(devRoot: devRoot) }
         // The tracker's hooks are synchronous; the hub is an actor. Hop off in a
@@ -290,6 +291,18 @@ extension CrowDaemon {
                 }
             })
         tracker.onAutoCreateRequest = { issue, kind in
+            // Deterministic dispatch (crow#1804): with the flag on, the label
+            // runs `start-work --unattended` and CROW-1501's routing above is
+            // bypassed; nothing is typed into any Manager. The dispatcher logs
+            // the line and sends the notification once the session exists.
+            if config()?.deterministicDispatch.enabled == true {
+                let request = DispatchRequest(
+                    url: issue.url, explore: kind == .explore, unattended: true,
+                    origin: kind == .explore ? .explore : .auto,
+                    label: "#\(issue.number): \(issue.title)")
+                Task { await dispatcher.start([request]) }
+                return
+            }
             autoDispatch.enqueue(.init(
                 url: issue.url, repo: issue.repo, number: issue.number, title: issue.title,
                 explore: kind == .explore))

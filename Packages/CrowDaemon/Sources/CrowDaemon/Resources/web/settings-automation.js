@@ -89,6 +89,18 @@
     body.appendChild(S.toggleField('Auto-launch workspaces for crow:auto / crow:explore labeled issues', S.cfg, 'autoCreateWatcherEnabled',
       'The Manager detects assigned issues tagged crow:auto or crow:explore and runs /crow-workspace (or --explore) automatically. Off by default.'));
 
+    // Deterministic dispatch (crow#1804, experimental): the same
+    // `deterministicDispatch.enabled` key `crow automation set
+    // --deterministic-dispatch` writes.
+    S.cfg.deterministicDispatch = S.cfg.deterministicDispatch || { enabled: false };
+    const dd = S.toggleField('Deterministic dispatch (experimental): set up sessions without the Manager', S.cfg.deterministicDispatch, 'enabled',
+      'Start Working, Start Exploring (single and batch), Scratch Work, MCP start_work and the crow:auto / crow:explore labels '
+      + 'run crowd\'s start-work instead of typing /crow-workspace into the primary Manager. No LLM sets the session up. '
+      + 'Each dispatch is logged to crowd-automation.log, and a created session sends Auto-Workspace Created. '
+      + 'Experimental, off by default. CLI: crow automation set --deterministic-dispatch true|false.');
+    dd.querySelector('input').classList.add('st-deterministic-dispatch-toggle');
+    body.appendChild(dd);
+
     // The backlog brief's auto kick-off (#1608).
     S.cfg.autoKickoff = S.cfg.autoKickoff || {};
     const ak = S.cfg.autoKickoff;

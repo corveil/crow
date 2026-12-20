@@ -10,7 +10,8 @@ func makeTodoHandlers(
     appState: AppState,
     store: JSONStore,
     sessionService: SessionService?,
-    devRoot: String
+    devRoot: String,
+    dispatcher: DeterministicDispatcher? = nil
 ) -> [String: CommandRouter.Handler] {
     let repo = TodoRepository(store: store)
     let handlers: [String: CommandRouter.Handler] = [
@@ -140,7 +141,7 @@ func makeTodoHandlers(
             try await mapRPCError {
                 try await workTodo(
                     params: params, repo: repo, appState: appState,
-                    sessionService: sessionService)
+                    sessionService: sessionService, devRoot: devRoot, dispatcher: dispatcher)
             }
         },
         "todo-talk": { params in
@@ -314,7 +315,9 @@ private func workTodo(
     params: [String: JSONValue],
     repo: TodoRepository,
     appState: AppState,
-    sessionService: SessionService?
+    sessionService: SessionService?,
+    devRoot: String,
+    dispatcher: DeterministicDispatcher?
 ) async throws -> [String: JSONValue] {
     var item = try requireTodo(id: try TodoRPC.decodeID(params), repo: repo)
     guard let url = item.linkedTicketURL else {
@@ -327,13 +330,24 @@ private func workTodo(
     guard isSafeIssueURL(url) else {
         throw RPCError.invalidParams("linked ticket url is not a well-formed http(s) URL")
     }
-    _ = try await sendToPrimaryManager(
-        workspaceLaunchCommand(urls: [url], explore: false), appState: appState,
-        sessionService: sessionService, origin: .scratch)
+    var result: [String: JSONValue] = ["ok": .bool(true)]
+    if deterministicDispatchEnabled(devRoot: devRoot) {
+        // crow#1804: `start-work` sets the session up; nothing reaches the primary.
+        let label = item.text.split(separator: "\n").first.map { String($0.prefix(120)) }
+        let ack = try await requireDispatcher(dispatcher).start(
+            [DispatchRequest(url: url, origin: .scratch, label: label)]).first ?? .dispatched
+        result["route"] = .string("start-work")
+        result["status"] = .string(ack.rawValue)
+    } else {
+        _ = try await sendToPrimaryManager(
+            workspaceLaunchCommand(urls: [url], explore: false), appState: appState,
+            sessionService: sessionService, origin: .scratch)
+    }
     item.state = .working
     item.updatedAt = Date()
     repo.save(item)
-    return ["todo": TodoRPC.todoJSON(item), "ok": .bool(true)]
+    result["todo"] = TodoRPC.todoJSON(item)
+    return result
 }
 
 private func talkTodo(

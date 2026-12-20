@@ -1187,6 +1187,8 @@ public enum ParityLedger {
         // The backlog brief's auto kick-off (#1608), the same tab and verbs.
         .field("autoKickoff.enabled", read: "automation get", write: "automation set"),
         .field("autoKickoff.dailyLimit", read: "automation get", write: "automation set"),
+        // Deterministic dispatch (crow#1804, experimental), the same tab and verbs.
+        .field("deterministicDispatch.enabled", read: "automation get", write: "automation set"),
 
         // Terminal wheel-scroll tuning (CROW-835), CLI-covered since CROW-1085.
         .field("terminal.wheelScrollLines", read: "terminal get", write: "terminal set"),

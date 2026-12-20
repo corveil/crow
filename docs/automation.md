@@ -277,6 +277,19 @@ PR #312 gated the existing `crow:auto` label automation behind a single opt-in t
 
 Backed by `AppConfig.autoCreateWatcherEnabled`. Issues in `excludeTicketRepos` are filtered before the toggle is consulted, so they remain ignored regardless of the setting.
 
+### Deterministic dispatch (experimental)
+
+Off by default (crow#1804, epic #1802). While it is on, every ticket URL dispatch runs `crowd`'s deterministic [`crow start-work`](cli-reference.md#crow-start-work) instead of typing `/crow-workspace` into the primary Manager. No LLM sets the session up, and nothing new reaches the primary's conversation. The entry points:
+
+- the Ticket board's **Start Working** and **Start Exploring**, single and batch, and their verbs (`crow work-on-issue`, `explore-issue`, `batch-work-on-issues`, `batch-explore-issues`);
+- Scratch **Work** (`crow todo work`);
+- MCP `start_work`, which keeps its rate limit (3 an hour per grant) and its audit line, whose outcome is `dispatched` instead of `typed`;
+- the `crow:auto` / `crow:explore` watcher above, always `--unattended`. The cold-primary routing to `auto-dispatch` Managers (#211 below) is skipped.
+
+Each call answers once its dispatch has started, because `setup.sh` can take longer than a client waits: `"route":"start-work"` and a `status` of `dispatched` (or `already_dispatching` when the same URL is already being set up). A batch answers with one `results` row per URL. At most three `start-work` runs go at once, across every entry point. Each dispatch writes one `crowd-automation.log` line (`dispatch <origin> <url>: ok <session> (<name>)` or `: error <step>: <message>`), and a created session sends **Auto-Workspace Created**, naming it. A failure is only logged for now; the fallback Manager for it is #1806.
+
+Backed by `AppConfig.deterministicDispatch.enabled`. Set it in **Settings → Automation** or with `crow automation set --deterministic-dispatch true|false`. Turning it off restores the Manager path at once.
+
 ### Auto kick-off
 
 Off by default (#1608). When on, each round of the [backlog brief](../skills/crow-backlog-brief/SKILL.md) labels `crow:auto` on up to `dailyLimit` tickets in any 24 hours that pass the brief's written litmus, and the watcher above starts their work sessions. Every other ticket still goes to the operator as a card. The litmus, approved by the founders, is in the skill under **Phase 2b → The litmus**. In short: a diagnosed ticket that meets the [ticket standard](ticket-standard.md), labelled `triaged`, at `high` confidence, shaped as one ticket or a wave-1 sub-ticket, with no `security`, `migration` or `breaking` label, not assigned to someone else, written and commented on only by the operator or the repo's owners, members and collaborators, nothing in flight, and a study that agrees. A ticket filed from outside never starts on its own, even once it is triaged, because its author can still rewrite it.
@@ -333,7 +346,7 @@ watcher acts:
 
 | Event                    | Fires when                                                              |
 | ------------------------ | ----------------------------------------------------------------------- |
-| Auto-Workspace Created   | A `crow:auto`-labeled assigned issue triggered `/crow-workspace`         |
+| Auto-Workspace Created   | A `crow:auto`-labeled assigned issue triggered `/crow-workspace`, or, with [deterministic dispatch](#deterministic-dispatch-experimental) on, any dispatch created its session (named in the title) |
 | Auto-Merge Enabled       | Crow enabled auto-merge on a `crow:merge`-labeled PR                     |
 | Auto-Merge Blocked       | Crow gave up on a `crow:merge` PR (needs attention — a permanent skip latches, so nothing re-announces it) |
 | Branch Rebased           | An auto-rebase succeeded and force-pushed                               |

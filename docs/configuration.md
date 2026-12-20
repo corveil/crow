@@ -526,6 +526,12 @@ Three top-level blocks in `{devRoot}/.claude/config.json`, editable from **Setti
 | --------- | ------- | ------- | --------------------------------------------------------------------------- |
 | `enabled` | `false` | boolean | Runs the queue. Off: no queue reads or writes; every PR is left as it is     |
 
+**`deterministicDispatch`** — experimental [deterministic dispatch](automation.md#deterministic-dispatch-experimental) (crow#1804): `{"enabled": true}` sends ticket URL dispatches (the board, Scratch Work, MCP `start_work`, the `crow:auto` / `crow:explore` watcher) through `crowd`'s `start-work` instead of typing `/crow-workspace` into the primary Manager. Off by default, and a malformed block reads as off. Written with `crow automation set --deterministic-dispatch true|false` or Settings → Automation. Read fresh on every dispatch; no restart.
+
+| Key       | Default | Range   | Description                                                                 |
+| --------- | ------- | ------- | --------------------------------------------------------------------------- |
+| `enabled` | `false` | boolean | Runs ticket URL dispatches through `start-work`. Off: they type into the primary Manager, as before |
+
 **`chatView`** — the experimental [web Chat view](web-chat-view.md) (`crow ui set --chat-view`, Settings → Experimental).
 
 | Key       | Default | Range   | Description                                                                 |

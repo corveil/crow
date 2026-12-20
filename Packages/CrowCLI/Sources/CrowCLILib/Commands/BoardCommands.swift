@@ -19,13 +19,23 @@ import Foundation
 // explicit 60s floor below, and longer where the handler does real work.
 private let boardTimeout = 60
 
+/// The help line the four dispatch verbs share (crow#1804).
+private let deterministicDispatchNote = """
+With `crow automation set --deterministic-dispatch true` (experimental), crowd \
+runs `crow start-work` for each URL instead of typing into the Manager, and \
+answers once the dispatch has started: "route":"start-work" and a status of \
+dispatched or already_dispatching. The setup's result goes to \
+crowd-automation.log.
+"""
+
 /// `crow work-on-issue` — types `/crow-workspace <url>` into the primary
 /// Manager terminal and lets that agent do the worktree/session setup. Same
 /// behavior as the board's "Start Working" button.
 public struct WorkOnIssue: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "work-on-issue",
-        abstract: "Start working on a ticket (types /crow-workspace into the Manager)"
+        abstract: "Start working on a ticket (types /crow-workspace into the Manager)",
+        discussion: deterministicDispatchNote
     )
 
     @Option(name: .long, help: "Ticket / issue URL") var url: String
@@ -54,6 +64,9 @@ public struct BatchWorkOnIssues: ParsableCommand {
         URLs are sent in order: every --url first, then the lines of --urls-file. \
         Malformed URLs are not rejected locally — the daemon drops them into the \
         `rejected` array and starts the rest, so one bad ticket can't block the batch.
+
+        \(deterministicDispatchNote) A batch gets one `results` row per URL; at \
+        most three run at once.
         """
     )
 
@@ -96,7 +109,8 @@ public struct BatchWorkOnIssues: ParsableCommand {
 public struct ExploreIssue: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "explore-issue",
-        abstract: "Start exploring a ticket (types /crow-workspace --explore into the Manager)"
+        abstract: "Start exploring a ticket (types /crow-workspace --explore into the Manager)",
+        discussion: deterministicDispatchNote
     )
 
     @Option(name: .long, help: "Ticket / issue URL") var url: String
@@ -127,6 +141,9 @@ public struct BatchExploreIssues: ParsableCommand {
         URLs are sent in order: every --url first, then the lines of --urls-file. \
         Malformed URLs are not rejected locally — the daemon drops them into the \
         `rejected` array and starts the rest, so one bad ticket can't block the batch.
+
+        \(deterministicDispatchNote) A batch gets one `results` row per URL; at \
+        most three run at once.
         """
     )
 
