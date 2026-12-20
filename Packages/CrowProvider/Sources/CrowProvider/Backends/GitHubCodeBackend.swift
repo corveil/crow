@@ -31,6 +31,7 @@ public struct GitHubCodeBackend: CodeBackend {
         .updateBranch,
         .directMerge,
         .requestReviewers,
+        .prModeMechanics,
         .reviewInProgressLabel
     ]
 
@@ -681,6 +682,49 @@ public struct GitHubCodeBackend: CodeBackend {
         // Direct argv, never a shell: the body goes to `gh` as one argument.
         _ = try await shellRunner.run(
             args: ["gh", "pr", "comment", prURL, "--body", body],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+    }
+
+    // MARK: - Session merge modes (crow#1817)
+
+    /// Direct argv from `$TMPDIR`, like `addLabel`. A label the repo doesn't
+    /// have can't be on the PR, so gh's "not found" is success.
+    public func removeLabel(prURL: String, name: String) async throws {
+        do {
+            _ = try await shellRunner.run(
+                args: ["gh", "pr", "edit", prURL, "--remove-label", name],
+                env: [:],
+                cwd: NSTemporaryDirectory()
+            )
+        } catch ShellRunnerError.nonZeroExit(_, let output) where output.localizedCaseInsensitiveContains("not found") {
+            return
+        }
+    }
+
+    public func disableAutoMerge(prURL: String) async throws {
+        _ = try await shellRunner.run(
+            args: ["gh", "pr", "merge", prURL, "--disable-auto"],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+    }
+
+    /// `gh pr ready --undo`: back to a draft.
+    public func convertToDraft(prURL: String) async throws {
+        _ = try await shellRunner.run(
+            args: ["gh", "pr", "ready", prURL, "--undo"],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+    }
+
+    /// `--title=<title>` as one argument, so a title that starts with `-`
+    /// can't read as a flag.
+    public func setPRTitle(prURL: String, title: String) async throws {
+        _ = try await shellRunner.run(
+            args: ["gh", "pr", "edit", prURL, "--title=\(title)"],
             env: [:],
             cwd: NSTemporaryDirectory()
         )

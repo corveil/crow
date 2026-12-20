@@ -1036,6 +1036,11 @@ public final class IssueTracker {
         guard !session.isManager else {
             throw SessionActionError.managerSession("add-merge-label")
         }
+        // Full-stop (crow#1817, `session.autonomy`): the label is how Crow
+        // would merge it, so crowd says no here rather than skipping it later.
+        if autonomy(for: session)?.mode == .stop {
+            throw SessionActionError.fullStop(verb: "add-merge-label", sessionID: sessionID)
+        }
         guard let prLink = appState.links(for: sessionID).first(where: { $0.linkType == .pr }) else {
             throw SessionActionError.noPRLink("add-merge-label")
         }

@@ -275,6 +275,26 @@ struct WorkspaceRPCSupportTests {
         #expect(WorkspaceRPC.hasAnyField(["clear_self_review_repos": .bool(true)]))
     }
 
+    /// crow#1817: the full-send list, same replace-and-clear semantics.
+    @Test func applyPatchReplacesAndClearsFullSendRepos() throws {
+        var target = WorkspaceInfo(name: "Acme", fullSendRepos: ["acme/old"])
+        #expect(try WorkspaceRPC.applyPatch(
+            ["full_send_repos": .array([.string(" acme/docs "), .string("acme/docs"), .string("tools/*")])],
+            to: &target))
+        #expect(target.fullSendRepos == ["acme/docs", "tools/*"])
+        #expect(try WorkspaceRPC.applyPatch(["clear_full_send_repos": .bool(true)], to: &target))
+        #expect(target.fullSendRepos.isEmpty)
+        #expect(throws: RPCError.self) {
+            _ = try WorkspaceRPC.applyPatch(["full_send_repos": .string("acme/docs")], to: &target)
+        }
+        #expect(WorkspaceRPC.hasAnyField(["full_send_repos": .array([.string("a/b")])]))
+        #expect(WorkspaceRPC.hasAnyField(["clear_full_send_repos": .bool(true)]))
+        let echoed = try #require(WorkspaceRPC.workspaceJSON(
+            WorkspaceInfo(name: "Acme", fullSendRepos: ["acme/docs"])).objectValue)
+        #expect(echoed["full_send_repos"] == .array([.string("acme/docs")]))
+        #expect(try #require(WorkspaceRPC.workspaceJSON(workspace()).objectValue)["full_send_repos"] == .array([]))
+    }
+
     @Test func workspaceJSONEchoesSelfReviewRepos() throws {
         let unset = try #require(WorkspaceRPC.workspaceJSON(workspace()).objectValue)
         // An empty list until it's set, never a missing key or null.

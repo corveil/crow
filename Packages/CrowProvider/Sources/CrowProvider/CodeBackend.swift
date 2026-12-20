@@ -174,6 +174,20 @@ public protocol CodeBackend: Sendable {
     /// Post `body` as a comment on the PR at `prURL` (crow#1816).
     func commentOnPR(prURL: String, body: String) async throws
 
+    /// Remove the label `name` from the PR at `prURL`. A label the PR doesn't
+    /// carry is success. Used when a session turns full-stop (crow#1817).
+    func removeLabel(prURL: String, name: String) async throws
+
+    /// Turn off the host's auto-merge on the PR at `prURL`, so nothing merges
+    /// it on its own. Used when a session turns full-stop (crow#1817).
+    func disableAutoMerge(prURL: String) async throws
+
+    /// Turn the PR at `prURL` back into a draft (crow#1817, `crow mark-wip`).
+    func convertToDraft(prURL: String) async throws
+
+    /// Set the PR's title (crow#1817, `crow mark-wip`).
+    func setPRTitle(prURL: String, title: String) async throws
+
     /// Resolve `slug` ("owner/repo") to the host's *canonical* slug, following
     /// any org/repo rename the host redirects. Returns the canonical
     /// "owner/repo", `nil` when the repo can't be resolved (no such repo, or a
@@ -278,6 +292,22 @@ public extension CodeBackend {
     func commentOnPR(prURL: String, body: String) async throws {
         throw ProviderError.unimplemented("commentOnPR not supported by \(provider)")
     }
+
+    func removeLabel(prURL: String, name: String) async throws {
+        throw ProviderError.unimplemented("removeLabel not supported by \(provider)")
+    }
+
+    func disableAutoMerge(prURL: String) async throws {
+        throw ProviderError.unimplemented("disableAutoMerge not supported by \(provider)")
+    }
+
+    func convertToDraft(prURL: String) async throws {
+        throw ProviderError.unimplemented("convertToDraft not supported by \(provider)")
+    }
+
+    func setPRTitle(prURL: String, title: String) async throws {
+        throw ProviderError.unimplemented("setPRTitle not supported by \(provider)")
+    }
 }
 
 /// Optional capabilities a `CodeBackend` may declare.
@@ -319,6 +349,11 @@ public enum CodeCapability: Sendable, Hashable {
     /// add it, remove it, and read the latest `LabeledEvent` actor. GitHub
     /// declares this; GitLab does not.
     case reviewInProgressLabel
+
+    /// Can turn a PR back into a draft, retitle it, remove a label and turn
+    /// off its auto-merge (crow#1817): the session merge modes' mechanics
+    /// (`crow mark-wip`, a session turning full-stop). GitHub declares this.
+    case prModeMechanics
 }
 
 /// Who last added `crow:reviewing` on one PR, plus whether the label is there

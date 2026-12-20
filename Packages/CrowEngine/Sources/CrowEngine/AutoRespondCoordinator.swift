@@ -627,6 +627,14 @@ public final class AutoRespondCoordinator {
     /// Where those lines go: crowd.log. Tests count them.
     var logStillHeld: @MainActor (String) -> Void = { CrowLog.info("[AutoRespond] \($0)") }
 
+    /// The review rule **Merge PR** applies for a session's PR in a repo
+    /// (crow#1817): the board's approval rule, nothing relaxed, unless crowd
+    /// wires this to the shared merge gate's rules while `session.autonomy`
+    /// is on for the session.
+    public var manualMergeRulesProvider: @MainActor (_ sessionID: UUID, _ repoSlug: String) -> MergeGateRules = { _, _ in
+        MergeGateRules(approval: .board)
+    }
+
     private func noteStillHeld(_ sessionID: UUID, _ line: String) {
         guard stillHeldLogged[sessionID] != line else { return }
         stillHeldLogged[sessionID] = line

@@ -72,6 +72,13 @@ extension AutoMergeController {
         /// The repo forbids the host's auto-merge queue and Crow's direct-merge
         /// fallback also failed. New with #888.
         case directMergeFailed = "direct-merge-failed"
+        /// The session is full-stop (crow#1817, `session.autonomy`): Crow
+        /// never merges its PR, whatever its label says.
+        case fullStop = "full-stop"
+        /// The session is full-send (crow#1817) and the PR doesn't pass the
+        /// merge gate yet, so Crow doesn't arm or attempt its merge. Re-checked
+        /// every poll.
+        case mergeGateHold = "merge-gate-hold"
 
         /// Whether retrying could change the outcome. Drives whether the UI
         /// warns loudly and whether a notification fires at all.
@@ -82,7 +89,8 @@ extension AutoMergeController {
                 true
             case .alreadyEnabled, .notOpen, .draft, .noMergeLabel, .conflicting,
                  .changesRequested, .inFlight, .notInViewerPRs,
-                 .updateBranchAlreadyAttempted, .watcherOff, .repoDisallowsAutoMergePending:
+                 .updateBranchAlreadyAttempted, .watcherOff, .repoDisallowsAutoMergePending,
+                 .fullStop, .mergeGateHold:
                 false
             }
         }
@@ -103,11 +111,28 @@ extension AutoMergeController {
         /// command that opts the repo in. `selfReviewHold` (CROW-1767, set only
         /// on that path, for a repo that also self-reviews) names the
         /// `crow/review` state holding the merge.
+        ///
+        /// `gateReasons` (crow#1817) is the merge gate's sentence for
+        /// `.mergeGateHold`: what still holds a full-send session's merge.
         func state(
             repo: String, mergesWithoutReview: Bool = false, optInCommand: String? = nil,
-            selfReviewHold: SelfReviewState? = nil
+            selfReviewHold: SelfReviewState? = nil, gateReasons: String? = nil
         ) -> AutoMergeState? {
             switch self {
+            case .fullStop:
+                // A setting the operator chose, like `watcherOff`: said on the
+                // session, never pushed as a notification.
+                return AutoMergeState(
+                    phase: .off, reason: rawValue,
+                    message: "This session is full-stop, so Crow won't merge its PR, even with "
+                        + "crow:merge. Merge it yourself, or switch the session to full-send.",
+                    permanent: false)
+            case .mergeGateHold:
+                return AutoMergeState(
+                    phase: .stalled, reason: rawValue,
+                    message: "Full-send: Crow merges this PR once the merge gate passes. Waiting on: "
+                        + (gateReasons ?? "the merge gate") + ".",
+                    permanent: false)
             case .notOpen, .draft, .noMergeLabel, .conflicting, .changesRequested:
                 return nil
             case .alreadyEnabled:
@@ -260,12 +285,12 @@ extension AutoMergeController {
     /// `MERGEABLE`, checks `SUCCESS`. Split out so the pending verdict can tell
     /// "green, only the review is missing" apart from "still waiting on CI"
     /// (CROW-1763).
+    ///
+    /// The green-state gates are ``MergeGate/stateReasons(_:requireMergeLabel:)``
+    /// since crow#1817, the half of the one merge gate that isn't the review.
     nonisolated static func greenApartFromReview(pr: ViewerPR, session: Session) -> Bool {
         guard shouldAttemptAutoMerge(pr: pr, session: session) else { return false }
-        guard pr.mergeStateStatus == "CLEAN" else { return false }
-        guard pr.mergeable == "MERGEABLE" else { return false }
-        guard pr.checksState == "SUCCESS" else { return false }
-        return true
+        return MergeGate.stateReasons(MergeGateFacts(pr), requireMergeLabel: true).isEmpty
     }
 
     /// The review half of ``directMergeGatesPass(pr:session:mergeWithoutReview:selfReview:)``.
@@ -299,15 +324,16 @@ extension AutoMergeController {
     ///     status, but not a missing one: a PR whose review hasn't started has
     ///     no `crow/review` at all, and would merge unreviewed the moment CI
     ///     went green. See ``selfReviewHold(pr:)``.
+    ///
+    /// Since crow#1817 this is ``MergeGate/reviewReasons(_:rules:)`` with the
+    /// watcher's rules (`reviewDecision == "APPROVED"` as the approval), the
+    /// review half the Merge PR action and the CI queue share.
     nonisolated static func reviewGatePasses(
         pr: ViewerPR, mergeWithoutReview: Bool, selfReview: Bool = false
     ) -> Bool {
-        if pr.reviewDecision == "APPROVED" { return true }
-        guard mergeWithoutReview else { return false }
-        guard pr.reviewDecision.isEmpty else { return false }
-        guard atLeastOneCheckRan(pr: pr) else { return false }
-        guard !selfReview || selfReviewHold(pr: pr) == nil else { return false }
-        return noStandingChangeRequest(pr: pr)
+        MergeGate.reviewPasses(
+            MergeGateFacts(pr),
+            rules: MergeGateRules(approval: .decision, mergeWithoutReview: mergeWithoutReview, selfReview: selfReview))
     }
 
     /// The `crow/review` state holding `pr`'s merge in a self-review repo, or

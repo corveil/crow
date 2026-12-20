@@ -232,6 +232,22 @@ contains "human gate: crow:merge before approval is drift" "$(field o/r#3 '.drif
 contains "missing reviewer request is drift" "$(field o/r#3 '.drift | join("|")')" "no review request for @dgershman"
 check "compliant PR has no drift" "0" "$(field o/r#5 '.drift | length')"
 check "a merged PR a human approved has no drift" "0" "$(field o/r#1 '.drift | length')"
+check "a session with no merge mode reports none" "null" "$(field o/r#5 .session.autonomy)"
+
+# crow#1817: a full-stop session's crow:merge merges nothing (crowd skips the
+# session), so the human gate stops watching for it. The rest still applies.
+cp "$FIX/sessions.json" "$TMP/sessions.saved.json"
+jq '.sessions += [{"id": "S3", "name": "r-3-three", "kind": "work", "status": "active", "is_explore": false,
+                   "ticket_url": "'"$U"'/3", "autonomy": "stop"}]' "$TMP/sessions.saved.json" > "$FIX/sessions.json"
+echo '{"links": [{"type": "ticket", "url": "'"$U"'/3"}]}' > "$FIX/links-S3.json"
+st=$(cascade status --plan-file "$PLAN")
+check "a full-stop session's mode is reported" "stop" "$(field o/r#3 .session.autonomy)"
+check "full-stop: crow:merge before approval is not drift" "" \
+  "$(field o/r#3 '.drift | map(select(contains("carries crow:merge"))) | join("|")')"
+contains "full-stop: a missing reviewer request still is" "$(field o/r#3 '.drift | join("|")')" "no review request for @dgershman"
+cp "$TMP/sessions.saved.json" "$FIX/sessions.json"
+rm -f "$FIX/links-S3.json"
+st=$(cascade status --plan-file "$PLAN")
 
 check "wave 1 complete (merged + closed + external)" "true" "$(jq -r '.waves[0].complete' <<< "$st")"
 check "current wave is 2" "2" "$(jq -r .current_wave <<< "$st")"

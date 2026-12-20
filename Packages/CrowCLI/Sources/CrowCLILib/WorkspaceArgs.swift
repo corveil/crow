@@ -106,6 +106,12 @@ struct WorkspaceFieldArgs: ParsableArguments {
     @Flag(name: .customLong("clear-self-review-repos"), help: "Empty the self-review list")
     var clearSelfReviewRepos: Bool = false
 
+    @Option(name: .customLong("full-send-repo"), parsing: .singleValue,
+            help: "Repo whose ticketless sessions default to full-send while the session.autonomy flag is on (repeatable; replaces the whole list)")
+    var fullSendRepos: [String] = []
+    @Flag(name: .customLong("clear-full-send-repos"), help: "Empty the full-send list")
+    var clearFullSendRepos: Bool = false
+
     @Option(name: .customLong("cross-model-review"),
             help: "Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): true or false")
     var crossModelReview: Bool?
@@ -154,12 +160,12 @@ struct WorkspaceFieldArgs: ParsableArguments {
             || customInstructions != nil || customInstructionsFile != nil
             || reviewInstructions != nil || reviewInstructionsFile != nil
             || !alwaysInclude.isEmpty || !autoReviewRepos.isEmpty || !excludeReviewRepos.isEmpty
-            || !mergeWithoutReviewRepos.isEmpty || !selfReviewRepos.isEmpty
+            || !mergeWithoutReviewRepos.isEmpty || !selfReviewRepos.isEmpty || !fullSendRepos.isEmpty
             || !sessionEnv.isEmpty || !reviewBlockingSeverities.isEmpty
             || uploadSessionLogs != nil || crossModelReview != nil || prUpdateStrategy != nil
             || jiraStatusFlags.contains { $0.value != nil }
             || clearAlwaysInclude || clearAutoReviewRepos || clearExcludeReviewRepos
-            || clearMergeWithoutReviewRepos || clearSelfReviewRepos
+            || clearMergeWithoutReviewRepos || clearSelfReviewRepos || clearFullSendRepos
             || clearJiraStatusMap || clearSessionEnv || clearReviewBlockingSeverities
             || clearPRUpdateStrategy
     }
@@ -226,6 +232,10 @@ struct WorkspaceFieldArgs: ParsableArguments {
             params["self_review_repos"] = .array(selfReviewRepos.map { .string($0) })
         }
         if clearSelfReviewRepos { params["clear_self_review_repos"] = .bool(true) }
+        if !fullSendRepos.isEmpty {
+            params["full_send_repos"] = .array(fullSendRepos.map { .string($0) })
+        }
+        if clearFullSendRepos { params["clear_full_send_repos"] = .bool(true) }
 
         let statusMap = jiraStatusFlags.reduce(into: [String: JSONValue]()) { map, flag in
             if let value = flag.value { map[flag.status.rawValue] = .string(value) }

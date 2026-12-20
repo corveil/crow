@@ -96,6 +96,9 @@ func makeSessionHandlers(
             let requestedAgentKind = params["agent_kind"]?.stringValue
                 .flatMap { $0.isEmpty ? nil : AgentKind(rawValue: $0) }
             let isExplore = params["explore"]?.boolValue == true
+            // The merge mode at creation (crow#1817): `send` or `stop`.
+            // Absent: none of its own, so `SessionAutonomy.resolve` derives it.
+            let autonomy = try parseAutonomyParam(params["autonomy"])
             // Read once, off the main actor, as `list-sessions` does.
             let sdkRuntime = ConfigStore.loadConfig(devRoot: devRoot)?.sdkRuntime ?? SDKRuntimeSettings()
             return try await MainActor.run {
@@ -114,15 +117,21 @@ func makeSessionHandlers(
                     throw DaemonRPCError.applicationError(error.localizedDescription)
                 }
                 let session = Session(name: name, kind: .work, agentKind: agentKind,
-                                      agentRuntime: runtime, isExplore: isExplore)
+                                      agentRuntime: runtime, isExplore: isExplore, autonomy: autonomy)
                 appState.sessions.append(session)
                 store.mutate { $0.sessions.append(session) }
-                return [
+                var body: [String: JSONValue] = [
                     "session_id": .string(session.id.uuidString),
                     "name": .string(session.name),
                     "agent_kind": .string(session.agentKind.rawValue),
                     "agent_runtime": .string(session.agentRuntime.rawValue),
                 ]
+                if let autonomy {
+                    body["autonomy"] = .string(autonomy.rawValue)
+                    // The contract to give the session's agent for its mode.
+                    body["seed"] = .string(autonomy.seed)
+                }
+                return body
             }
         },
 
@@ -225,6 +234,11 @@ func makeSessionHandlers(
                     // org names and text only — `list-sessions` is remote-readable
                     // (see the ⚠️ REDACTION note on `RecordingStatusJSON`).
                     if let recording { object["recording"] = recording.row(for: session, appState: appState) }
+                    // The merge mode (crow#1817): the web session menu's
+                    // "Merge mode" items read these.
+                    object.merge(
+                        SessionAutonomyJSON.fields(for: session, appState: appState, config: config),
+                        uniquingKeysWith: { _, new in new })
                     if let worktree = appState.primaryWorktree(for: session.id) {
                         object["repo"] = .string(worktree.repoName)
                         object["branch"] = .string(worktree.branch)

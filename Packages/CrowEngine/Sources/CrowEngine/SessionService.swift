@@ -776,6 +776,23 @@ public final class SessionService {
         }
     }
 
+    /// Set or clear (nil) the session's merge mode (crow#1817). Stored
+    /// whatever the `session.autonomy` flag says; it applies only while the
+    /// flag is on for the session (`SessionAutonomy.resolve`).
+    public func setAutonomy(id: UUID, autonomy: SessionAutonomy?) {
+        let now = Date()
+        if let idx = appState.sessions.firstIndex(where: { $0.id == id }) {
+            appState.sessions[idx].autonomy = autonomy
+            appState.sessions[idx].updatedAt = now
+        }
+        store.mutate { data in
+            if let idx = data.sessions.firstIndex(where: { $0.id == id }) {
+                data.sessions[idx].autonomy = autonomy
+                data.sessions[idx].updatedAt = now
+            }
+        }
+    }
+
     /// Set or clear the session's org-goal tag (#696, ADR 0008 follow-up 8).
     /// `nil` clears the tag back to untagged/neutral. The tag feeds
     /// `Session.alignmentWeight`, which is copied onto the analytics snapshot

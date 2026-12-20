@@ -111,11 +111,11 @@ Each PR carries `number`, `title`, `session` (`{id, name, status}`), `ready`, `r
 
 Every queued PR carries `crow:merge` (see the policy above). It is **ready** when all of the following hold:
 - open, and not a draft
-- `reviewDecision == APPROVED`
+- its review passes the merge gate's review rule: `crow merge-gate --pr <url>`, its `review` half (crow#1817). That is `reviewDecision == APPROVED` while the `session.autonomy` trial flag is off; with it on for the PR's session, a repo on a workspace's merge-without-review list also passes unreviewed, on the same conditions as Crow's auto-merge watcher. Don't restate the rule: ask the verb.
 - `mergeable != CONFLICTING`
 - not held
 
-Otherwise `reasons` says why, for example `draft`, `not approved yet`, `changes requested`, `merge conflict`, or `held by the operator`. Not-ready PRs are re-checked on every advance.
+Otherwise `reasons` says why, for example `draft`, `not approved yet`, `changes requested`, `merge conflict`, or `held by the operator`, or the merge gate's own words for its review half. Not-ready PRs are re-checked on every advance.
 
 `run.state`, for a PR that carries `ci:full`:
 

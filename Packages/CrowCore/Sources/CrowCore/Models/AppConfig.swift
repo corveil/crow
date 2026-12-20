@@ -235,6 +235,28 @@ public struct AppConfig: Codable, Sendable, Equatable {
             repoSlug: repoSlug, patterns: workspaces.flatMap(\.selfReviewRepos))
     }
 
+    /// Whether a ticketless session working in one of these repos defaults to
+    /// full-send (crow#1817): any workspace's ``WorkspaceInfo/fullSendRepos``
+    /// matches. `repoSlugs` are `owner/repo` slugs (the session's PR repos),
+    /// matched with ``repoMatchesPatterns``. `repoNames` are bare worktree repo
+    /// names, for a session that has no PR yet: one matches a pattern whose
+    /// repo half is that name exactly (`acme/tools` matches `tools`). Globs
+    /// never match a bare name, so `acme/*` can't make an unrelated `tools`
+    /// full-send.
+    public func defaultsToFullSend(repoSlugs: [String], repoNames: [String] = []) -> Bool {
+        let patterns = workspaces.flatMap(\.fullSendRepos)
+        guard !patterns.isEmpty else { return false }
+        if repoSlugs.contains(where: { !$0.isEmpty && repoMatchesPatterns($0, patterns: patterns) }) {
+            return true
+        }
+        let names = Set(repoNames.map { $0.lowercased() }.filter { !$0.isEmpty })
+        guard !names.isEmpty else { return false }
+        return patterns.contains { pattern in
+            guard !pattern.contains("*"), let name = pattern.split(separator: "/").last else { return false }
+            return names.contains(name.lowercased())
+        }
+    }
+
     /// The PR update strategy for a session in the workspace named `name`
     /// (CROW-1544): that workspace's ``WorkspaceInfo/prUpdateStrategy`` when it
     /// sets one, else the global ``AutoRespondSettings/prUpdateStrategy``.

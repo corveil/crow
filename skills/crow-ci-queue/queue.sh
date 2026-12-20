@@ -264,11 +264,40 @@ fetch_pr() { # fetch_pr <owner/name> <number> → facts (exit 0), or {"error": �
      && jq_true '.data.repository.pullRequest != null' <<< "$resp" \
      && out=$(jq -c "$QUEUE_DEFS $FACTS_JQ" <<< "$resp" 2>&1) \
      && jq_true '.number != null' <<< "$out"; then
-    printf '%s\n' "$out"
+    gate_review "$out"
     return 0
   fi
   jq -cn --arg e "$(head -c 300 <<< "${out:-$resp}")" --arg pr "$repo#$n" '{error: "could not read \($pr): \($e)"}'
   return 1
+}
+
+# The review rule is the merge gate's (crow#1817): `crow merge-gate --pr <url>`
+# answers it for the watcher, Merge PR and crowd's own CI queue alike, and its
+# `review` is the half that applies here (a PR waiting for ci:full can't be
+# green yet). The rule above, `reviewDecision == APPROVED`, is what the gate
+# answers while the session.autonomy trial flag is off. With it on for the PR's
+# session, the gate's review answer replaces it, so a repo on a workspace's
+# merge-without-review list is ready without an approval, as crowd's watcher
+# and queue controller treat it. A crowd without the verb, or one we can't
+# reach, leaves the facts as they are.
+gate_review() { # gate_review <facts> → facts
+  local facts="$1" gate
+  if jq_true '.state == "OPEN" and .review != "APPROVED"' <<< "$facts" \
+     && gate=$("$CROW_BIN" merge-gate --pr "$(jq -r .url <<< "$facts")" 2>/dev/null) \
+     && jq_true '.autonomy_enabled == true and (.review.pass | type == "boolean")
+                 and (.review.reasons | type == "array")' <<< "$gate"; then
+    # shellcheck disable=SC2016
+    jq -c --argjson g "$gate" '
+      def review_reason: . == "changes requested" or . == "not approved yet" or startswith("review decision is ");
+      if $g.review.pass then
+        .reasons |= map(select(review_reason | not)) | .gate_review_pass = true
+      elif $g.review.rule != "approved" and ((.review // "") == "") then
+        .reasons |= (map(select(review_reason | not)) + $g.review.reasons) | .gate_review_pass = false
+      else . end
+      | .ready = ((.reasons | length) == 0)' <<< "$facts"
+  else
+    printf '%s\n' "$facts"
+  fi
 }
 
 labeled_open() { # labeled_open <owner/name> → JSON array of the open PRs carrying ci:full, or fail
@@ -676,7 +705,7 @@ try_advance() { # try_advance <pr>
     # corveil/corveil keeps approvals across a push (dismiss_stale_reviews_on_push
     # is off), but another repo's ruleset may dismiss them. Check anyway.
     review=$(jq -r '.review // "none"' <<< "$FACTS")
-    if [[ "$review" != "APPROVED" ]]; then
+    if [[ "$review" != "APPROVED" ]] && ! jq_true '.gate_review_pass == true' <<< "$FACTS"; then
       attempt "$n" approval_lost "reviewDecision is $review after the update"; return 1
     fi
     if jq_true '.mergeable == "CONFLICTING"' <<< "$FACTS"; then

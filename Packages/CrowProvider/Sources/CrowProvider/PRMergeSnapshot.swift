@@ -1,4 +1,5 @@
 import Foundation
+import CrowCore
 
 /// A repository merge method, as the host names it (CROW-1598).
 public enum PRMergeMethod: String, Sendable, Equatable, CaseIterable {
@@ -46,6 +47,24 @@ public struct PRMergeSnapshot: Sendable, Equatable {
     /// The merge methods the repository allows. Empty when not reported.
     public var allowedMergeMethods: Set<PRMergeMethod>
 
+    // What the shared merge gate reads beyond the manual merge's own gates
+    // (crow#1817, `crow merge-gate`), the same fields and meanings as on
+    // ``PRRecord``. Defaults read as "not fetched".
+    public var title: String
+    /// The base repo's `owner/name`.
+    public var repoNameWithOwner: String
+    public var labels: [String]
+    public var changesRequestedReviewerLogins: [String]
+    public var pendingReviewerLogins: [String]
+    public var hasPendingReviewRequest: Bool
+    /// Both `latestReviews` and `reviewRequests` came back, so the reviewer
+    /// lists above are authoritative.
+    public var reviewsFetched: Bool
+    /// The head's `crow/review` status (CROW-1767).
+    public var selfReviewState: SelfReviewState
+    /// The repo's "Allow auto-merge" setting; nil when not reported.
+    public var repoAutoMergeAllowed: Bool?
+
     public init(
         number: Int,
         url: String,
@@ -58,7 +77,16 @@ public struct PRMergeSnapshot: Sendable, Equatable {
         checksState: String = "",
         headRefOid: String = "",
         headRefName: String = "",
-        allowedMergeMethods: Set<PRMergeMethod> = []
+        allowedMergeMethods: Set<PRMergeMethod> = [],
+        title: String = "",
+        repoNameWithOwner: String = "",
+        labels: [String] = [],
+        changesRequestedReviewerLogins: [String] = [],
+        pendingReviewerLogins: [String] = [],
+        hasPendingReviewRequest: Bool = false,
+        reviewsFetched: Bool = false,
+        selfReviewState: SelfReviewState = .missing,
+        repoAutoMergeAllowed: Bool? = nil
     ) {
         self.number = number
         self.url = url
@@ -72,6 +100,15 @@ public struct PRMergeSnapshot: Sendable, Equatable {
         self.headRefOid = headRefOid
         self.headRefName = headRefName
         self.allowedMergeMethods = allowedMergeMethods
+        self.title = title
+        self.repoNameWithOwner = repoNameWithOwner
+        self.labels = labels
+        self.changesRequestedReviewerLogins = changesRequestedReviewerLogins
+        self.pendingReviewerLogins = pendingReviewerLogins
+        self.hasPendingReviewRequest = hasPendingReviewRequest
+        self.reviewsFetched = reviewsFetched
+        self.selfReviewState = selfReviewState
+        self.repoAutoMergeAllowed = repoAutoMergeAllowed
     }
 
     /// Whether `sha` looks like a commit SHA: 7–64 hex characters, full or

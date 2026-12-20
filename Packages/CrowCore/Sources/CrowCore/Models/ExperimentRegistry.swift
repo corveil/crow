@@ -53,6 +53,21 @@ public struct ExperimentSpec: Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
+extension ExperimentSpec {
+    /// Full-send / full-stop session merge modes, enforced by crowd against
+    /// one shared merge gate (crow#1817). See ``SessionAutonomy`` and
+    /// `MergeGate`.
+    public static let sessionAutonomy = ExperimentSpec(
+        key: "session.autonomy",
+        summary: "Give each session a full-send or full-stop merge mode, enforced by crowd against one "
+            + "shared merge gate; Merge PR and the CI queue follow the watcher's merge-without-review rule.",
+        owner: "dgershman",
+        metric: "Full-send PRs that merged without the operator reopening the session or reverting, and "
+            + "full-stop sessions with no automated merge (target: all of them).",
+        scope: .perSession,
+        issue: 1817)
+}
+
 /// Every trial flag this build of Crow knows (crow#1810).
 ///
 /// `crow flag list`, Settings → Experimental → Trials and the control room
@@ -61,7 +76,7 @@ public struct ExperimentSpec: Sendable, Equatable, Hashable, Identifiable {
 /// untouched and is ignored.
 public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
-    public static let all: [ExperimentSpec] = []
+    public static let all: [ExperimentSpec] = [.sessionAutonomy]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it
     /// on. Tests pass it (or ``testSpecs``) wherever a registry is injected.

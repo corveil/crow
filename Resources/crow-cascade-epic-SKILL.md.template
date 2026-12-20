@@ -69,6 +69,17 @@ Two gate variants — both keep the no-self-review rule:
 | **`human`** (human-merge-gated) | Requests `@reviewer`. Does **NOT** add `crow:merge`. Does **NOT** approve. | The reviewer merges by hand. | The default branch is unprotected — the human merge is the only thing keeping unreviewed changes off it. This is what the NAT-removal epic (corveil-cloud-terraform#618) used. |
 | **`auto`** (auto-merge-on-green) | Requests `@reviewer`, then adds `crow:merge` via `crow add-merge-label`. Does **NOT** approve. | Crow's auto-merge watcher arms GitHub auto-merge; GitHub lands it once checks (and any required review) pass. | The branch requires an approving review, so GitHub itself holds the merge for the human. Earlier epics (job-finder, launchpad) used this. |
 
+**Merge modes** (crow#1817). While the `session.autonomy` trial flag is on, each gate becomes the coder session's merge mode, and `crowd` enforces it instead of the coder's contract:
+
+| Gate | Session mode | What `crowd` does |
+|---|---|---|
+| `human` | **full-stop** | Refuses `crow add-merge-label` for the session and never merges its PR, even if someone labels it. @reviewer's merge lands it. On pushback the coder runs `crow mark-wip` (the PR becomes a draft titled `WIP: …`). |
+| `auto` | **full-send** | Adds `crow:merge` itself when the PR leaves draft, and merges it only when the merge gate passes. |
+
+The merge gate is `crow merge-gate --pr <url>`: one answer, `{pass, reasons}`, to whether Crow's automation may merge the PR now. Cite it; don't restate its rule. It requires an approval (unless the repo is on a workspace's merge-without-review list) even where the branch requires none, so under full-send the auto gate also waits for @reviewer.
+
+Whether the flag is on: `crow flag list` → the `session.autonomy` entry's `enabled`. Read it once per run, before composing prompts.
+
 ## Autonomous Execution
 
 `setup.sh` and `cascade.sh` are pre-approved in `{devRoot}/.claude/settings.local.json` (`Bash(bash ${CLAUDE_SKILL_DIR}/cascade.sh *)` and the `crow-workspace/setup.sh` entries), as are the `crow`, `gh issue view`, `gh api repos`, and `gh api graphql` calls below. Posting a ticket comment (`gh issue comment`) and editing a PR (`gh pr edit`) are **not** pre-approved — those write to GitHub, so they prompt.
@@ -136,7 +147,7 @@ If the reviewer **is** the account the coders push as, stop and ask for another 
 
 State the chosen gate **and why** in the report. Two warnings to surface, without silently changing the operator's choice:
 
-- `--gate auto` on a branch with no required review: auto-merge will land each PR on green with **no** human approval. The reviewer is requested, not enforced.
+- `--gate auto` on a branch with no required review: auto-merge will land each PR on green with **no** human approval. The reviewer is requested, not enforced. (Not while `session.autonomy` is on: full-send waits for the merge gate, which wants an approval.)
 - `--gate auto` with the auto-merge watcher off: `crow:merge` will never merge anything, so the cascade will stall. Offer `crow automation set --auto-merge-watcher-enabled true` or `--gate human`.
 
 ### Phase 3: Write the plan and layer the waves
@@ -182,7 +193,7 @@ bash ${CLAUDE_SKILL_DIR}/cascade.sh status --plan-file {devRoot}/.claude/cascade
 
 `status` reads GitHub and Crow — nothing in the plan file is trusted for progress. If it can't read Crow's session list, it returns an error instead of guessing, so a ticket already in flight is never offered for launch again. Otherwise it returns:
 
-- `tickets[]` — each with `state` (below), `satisfied`, `blocked`, `prs`, `session` (the work session whose `ticket_url` matches), `explore_session`, and `drift` (contract violations on its open PR).
+- `tickets[]` — each with `state` (below), `satisfied`, `blocked`, `prs`, `session` (the work session whose `ticket_url` matches, with its merge mode as `autonomy` when one is in force), `explore_session`, and `drift` (contract violations on its open PR).
 - `waves[]` — `{wave, total, satisfied, complete, skipped, blocked}`.
 - `current_wave` — the lowest wave that isn't complete, or `null` once `complete` is `true`.
 - `to_launch` — the tickets of `current_wave` with nothing in flight: no Crow session and no open PR. **This is the list Phase 5 launches.**
@@ -213,7 +224,14 @@ For each `id` in `to_launch`, in plan order, **finish one ticket before starting
 2. **Compose the prompt:** `/crow-workspace`'s **First Prompt Template**, with its `## Instructions` replaced by the **Cascade Instructions** below, and a **`## Cascade Contract`** section inserted before them. Keep the Workspace Context table, the embedded Ticket block, and the `## Custom Instructions` rule unchanged.
 3. **Write the prompt file** to `{devRoot}/.claude/prompts/crow-prompt-{session_name}.md`.
 4. **Run `setup.sh`** with the same flags as `/crow-workspace` Step 2 (`--primary`, `--base-branch`, `--ticket-*`, `--prompt-content`, …) in a **single** Bash call, and wait for its JSON before moving on.
-5. **Verify the worktree registration stuck:**
+5. **Set the session's merge mode**, only while `session.autonomy` is on: `stop` for the `human` gate, `send` for the `auto` gate.
+
+   ```bash
+   crow set-autonomy --session {session_id} stop
+   ```
+
+   Its JSON must show `"autonomy_enabled": true` and the mode you set. If it says the flag is off (a `warning`), the prompt you wrote is the mode's contract but nothing enforces it: tell the operator, and follow the label rules for this ticket.
+6. **Verify the worktree registration stuck:**
 
    ```bash
    crow list-worktrees --session {session_id}
@@ -222,7 +240,7 @@ For each `id` in `to_launch`, in plan order, **finish one ticket before starting
    It must list a worktree whose `branch` is the one you passed. Then `sleep 5` and check once more — the race below dropped a registration a beat *after* `add-worktree` returned.
    - Row missing **after** a successful `setup.sh`: the coder is already running, so don't delete anything. Re-register it with `crow add-worktree --session {session_id} --repo "{repo}" --repo-path "{repo_path}" --path "{worktree_path}" --branch "{branch}" --primary`, and check again.
    - `setup.sh` failed at `launch_agent` with *"session has no registered worktree"*: apply the recovery in CLAUDE.md → Known Issues (`crow delete-session --session {partial.session_id}`, `git -C {repo_path} worktree remove {worktree_path} --force`, `git -C {repo_path} branch -D {branch}`), then re-run `setup.sh` **once**. A second failure stops the wave — report it rather than looping.
-6. **Post the cascade comment** on the ticket, unless `--no-comment` (see **Ticket comment**).
+7. **Post the cascade comment** on the ticket, unless `--no-comment` (see **Ticket comment**).
 
 A setup failure for one ticket doesn't undo the others. Report it, and the next `/crow-cascade-epic` run offers the ticket in `to_launch` again (it has no session).
 
@@ -347,6 +365,24 @@ and `{gate_step}`:
 >
 > If it returns a `warning`, the label won't lead to a merge (watcher off, or the repo forbids auto-merge) — say so in your final message.
 
+**With `session.autonomy` on**, the gate is the session's merge mode, and the two slots are its contract (the cascade's wording of the `seed` that `crow set-autonomy` prints):
+
+**`human` gate, full-stop** — `{gate_rule}`:
+
+> This session is **full-stop**: Crow never merges its PR, and `crow add-merge-label` is refused. @{reviewer} reviews and merges it, and that merge releases the next wave. When someone pushes back on the PR (says it is wrong, asks for a different approach, or asks you to stop), run `crow mark-wip --session "$CROW_SESSION_ID"` once, then address the feedback. It turns the PR into a draft and prefixes its title with `WIP: `; running it again changes nothing. Leave the PR a draft: the person who pushed back marks it ready.
+
+and `{gate_step}`:
+
+> Stop here. Do **not** approve the PR and do **not** merge it: @{reviewer} does that.
+
+**`auto` gate, full-send** — `{gate_rule}`:
+
+> This session is **full-send**: once the PR is ready for review (not a draft), Crow adds `crow:merge` itself and merges it when the merge gate passes (`crow merge-gate --pr <url>` shows what still holds it). That merge releases the next wave. Don't add the label or approve the PR yourself. If the work isn't ready, open the PR as a draft.
+
+and `{gate_step}`:
+
+> Stop here. Crow labels and merges the PR once the merge gate passes; do **not** approve or merge it yourself. `crow merge-gate --pr <pr-url>` shows what it still waits on.
+
 GitLab tickets take the same substitutions as `/crow-workspace` (`glab mr create … --description "$(cat "$TMPDIR/pr-body-$CROW_SESSION_ID.md")" --target-branch {base_branch}`, "merge request"), and `glab mr update <iid> --reviewer {reviewer}` in step 7.
 
 ## Ticket comment
@@ -379,15 +415,23 @@ and for the **`auto`** gate:
 
 > Add the `crow:merge` label (`crow add-merge-label --session "$CROW_SESSION_ID"`) so Crow's auto-merge watcher merges it when checks pass, and do **NOT** approve your own PR.
 
+With `session.autonomy` on, the line for the **`human`** gate (full-stop):
+
+> Do **NOT** approve your own PR. The session is full-stop, so Crow never merges it: a human employee reviews and merges. On pushback, run `crow mark-wip --session "$CROW_SESSION_ID"` once.
+
+and for the **`auto`** gate (full-send):
+
+> Do **NOT** approve your own PR. The session is full-send: Crow adds `crow:merge` once the PR leaves draft and merges it when `crow merge-gate --pr <url>` passes.
+
 ## Contract drift
 
 `status` and `watch` report drift on **open** PRs, plus one check on merged ones. Fix what's yours to fix, and report the rest:
 
 | Drift | Response |
 |---|---|
-| `carries crow:merge before any human approval (human gate)` | Find who added it (**Who added `crow:merge`**, below). If it was the coder's account, remove it (`gh pr edit {pr} --repo {owner}/{repo} --remove-label crow:merge`) and tell the coder why. If the reviewer added it, leave it — that's the human's call. |
+| `carries crow:merge before any human approval (human gate)` | Find who added it (**Who added `crow:merge`**, below). If it was the coder's account, remove it (`gh pr edit {pr} --repo {owner}/{repo} --remove-label crow:merge`) and tell the coder why. If the reviewer added it, leave it — that's the human's call. Never reported for a full-stop session: `crowd` refuses the label and never merges its PR, so with `session.autonomy` on this watchdog is retired. |
 | `has no review request for @{reviewer}` | `gh pr edit {pr} --repo {owner}/{repo} --add-reviewer {reviewer}` |
-| `is missing the crow:merge label (auto gate)` | `crow add-merge-label --session {session_id}` (the ticket's session from `status`). |
+| `is missing the crow:merge label (auto gate)` | `crow add-merge-label --session {session_id}` (the ticket's session from `status`). A full-send session gets it from `crowd` on its next poll after the PR leaves draft, so give that a few minutes first. |
 | `is approved by its own author` | Report it to the operator. Don't dismiss reviews yourself. |
 | `N open PRs … exactly one PR per ticket` | Tell the coder, and let the operator pick which PR survives. |
 | `PR #X merged without an approval from anyone but its author (human gate)` | Tell the operator right away: unreviewed code is now on the default branch, and only they can decide whether to revert it. The ticket still counts as merged — its change has landed, and holding dependents wouldn't undo it. (Who clicked merge isn't checked: Crow's auto-merge runs as the author even after a human approves.) |

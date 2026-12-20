@@ -24,6 +24,12 @@ public enum SessionActionError: Error, LocalizedError, Equatable {
     case providerFailed(String)
     /// The action can't run right now; the message says why and when to retry.
     case busy(String)
+    /// The session is full-stop (crow#1817): the action would let Crow merge
+    /// its PR. Carries the verb and the session's id.
+    case fullStop(verb: String, sessionID: UUID)
+    /// The `session.autonomy` trial flag is off for the session, and the
+    /// action only exists behind it (crow#1817). Carries the verb.
+    case autonomyOff(String)
 
     public var errorDescription: String? {
         switch self {
@@ -47,6 +53,12 @@ public enum SessionActionError: Error, LocalizedError, Equatable {
             "Provider call failed: \(detail)"
         case .busy(let message):
             message
+        case .fullStop(let verb, let id):
+            "\(verb) refused: this session is full-stop, so Crow never merges its PR. A person merges it "
+                + "(Merge PR), or switch the session to full-send: crow set-autonomy --session \(id.uuidString) send"
+        case .autonomyOff(let verb):
+            "\(verb) needs the session.autonomy trial flag, which is off for this session: "
+                + "crow flag on session.autonomy (add --session <uuid> for one session)"
         }
     }
 }

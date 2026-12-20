@@ -169,6 +169,11 @@ extension CrowDaemon {
         // Per-repo merge-without-review opt-in (CROW-1763); read fresh so a
         // `crow workspace edit` takes effect on the next poll.
         tracker.mergeWithoutReviewConfigProvider = { config() }
+        // crow#1817: with `session.autonomy` on for the session, Merge PR
+        // follows the watcher's merge-without-review rule too.
+        autoRespond?.manualMergeRulesProvider = { sessionID, repo in
+            .forSession(sessionID, repoSlug: repo, approval: .board, appState: appState, config: config())
+        }
         tracker.onAutoMergeEnabled = { sessionID, _, number in
             notify(.autoMergeEnabled, key: sessionID.uuidString,
                    title: "Auto-merge enabled — \(sessionName(sessionID))",
@@ -207,6 +212,11 @@ extension CrowDaemon {
             store: CIQueueControlsStore(devRoot: devRoot),
             enabledProvider: { config()?.ciQueue.enabled ?? false })
         controller.autoMergeWatcherEnabledProvider = { config()?.autoMergeWatcherEnabled ?? false }
+        // crow#1817: with `session.autonomy` on for a PR's session, the queue
+        // follows the watcher's merge-without-review rule.
+        controller.mergeGateRulesProvider = { sessionID, repo in
+            .forSession(sessionID, repoSlug: repo, approval: .decision, appState: appState, config: config())
+        }
         controller.respondToFailedChecksProvider = { config()?.autoRespond.respondToFailedChecks ?? false }
         controller.dispatchFix = { sessionID in
             autoRespond?.dispatchManual(action: .fixChecks, sessionID: sessionID).isSent == true

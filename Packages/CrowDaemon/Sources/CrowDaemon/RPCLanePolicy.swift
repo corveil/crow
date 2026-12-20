@@ -68,6 +68,12 @@ enum RPCLanePolicy {
         "mark-issue-done": .on("session_id"),
         "add-merge-label": .on("session_id"),
         "retry-auto-merge": .on("session_id"),
+        // crow#1817: the merge mode, then (turning full-stop) provider calls
+        // that take the PR's label and auto-merge off; and full-stop's
+        // draft-and-retitle. A second write to the same session waits, so a
+        // `set-autonomy send` can't land between a `stop` and its disarm.
+        "set-autonomy": .on("session_id"),
+        "mark-wip": .on("session_id"),
 
         // MARK: Web diagnostics
         // One locked append to a capped file (crow#1801); batches from two

@@ -100,6 +100,11 @@ case "$1" in
     on="${FAKE_CROW_CI_QUEUE_ON:-}"
     if [[ -n "${FAKE_CROW_CI_QUEUE_ON_AFTER:-}" ]] && (( calls > FAKE_CROW_CI_QUEUE_ON_AFTER )); then on=1; fi
     if [[ -n "$on" ]]; then echo '{"enabled": true, "repos": []}'; else echo '{"enabled": false, "repos": []}'; fi ;;
+  # The merge gate (crow#1817): $FIX/merge-gate-<number>.json when the test
+  # wrote one, else a crowd without the verb.
+  merge-gate)
+    echo "$3" >> "$FIX/merge-gate.log"
+    f="$FIX/merge-gate-${3##*/}.json"; [[ -f "$f" ]] || exit 1; cat "$f" ;;
   *) exit 1 ;;
 esac
 SH
@@ -243,6 +248,28 @@ check "approved + crow:merge + mergeable is ready" "true" "$(pr 12 .ready)"
 check "no crow:merge" "no crow:merge" "$(r '.manual_merge[0].reasons | join(",")')"
 check "draft and unapproved" "draft,not approved yet" "$(pr 15 '.reasons | join(",")')"
 check "a conflict" "merge conflict" "$(pr 17 '.reasons | join(",")')"
+
+echo "status: the merge gate's review half (crow#1817)"
+lacks "an approved PR never asks the merge gate" "$(cat "$FIX/merge-gate.log" 2>/dev/null)" "pull/12"
+mkpr 16 '{"created": "2026-10-23T09:00:00Z", "review": ""}'
+st=$(q status)
+check "no gate answer: an unreviewed PR waits, as before" "review decision is " "$(pr 16 '.reasons | join(",")')"
+echo '{"autonomy_enabled": false, "review": {"pass": true, "rule": "merge-without-review", "reasons": []}}' > "$FIX/merge-gate-16.json"
+st=$(q status)
+check "session.autonomy off: the gate's answer doesn't apply" "false" "$(pr 16 .ready)"
+echo '{"autonomy_enabled": true, "review": {"pass": true, "rule": "merge-without-review", "reasons": []}}' > "$FIX/merge-gate-16.json"
+st=$(q status)
+check "session.autonomy on, a merge-without-review repo: ready without an approval" "true" "$(pr 16 .ready)"
+echo '{"autonomy_enabled": true, "review": {"pass": false, "rule": "merge-without-review+self-review",
+       "reasons": ["no self-review (crow/review) has reported on its head"]}}' > "$FIX/merge-gate-16.json"
+st=$(q status)
+check "and the gate says what holds it" "no self-review (crow/review) has reported on its head" "$(pr 16 '.reasons | join(",")')"
+echo '{"autonomy_enabled": true, "review": {"pass": false, "rule": "approved", "reasons": ["it is not approved (review decision none)"]}}' > "$FIX/merge-gate-16.json"
+st=$(q status)
+check "a repo off the lists keeps the queue's words" "review decision is " "$(pr 16 '.reasons | join(",")')"
+mkpr 16 '{"created": "2026-10-23T09:00:00Z"}'
+rm -f "$FIX/merge-gate-16.json" "$FIX/merge-gate.log"
+st=$(q status)
 
 echo "status: run classification"
 check "labeled, suite in flight → running" "running" "$(pr 11 .run.state)"

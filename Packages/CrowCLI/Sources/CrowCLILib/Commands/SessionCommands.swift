@@ -1,6 +1,7 @@
 import ArgumentParser
 import CrowIPC
 import Foundation
+import CrowCore
 
 // MARK: - Session Commands
 
@@ -25,12 +26,25 @@ public struct NewSession: ParsableCommand {
             + "an explicit sdk the session can't use is refused, and no session is created.",
         valueName: "terminal|sdk"))
     var runtime: String?
+    @Option(name: .long, help: ArgumentHelp(
+        "The session's merge mode (crow#1817): send (full-send) or stop (full-stop).",
+        discussion: "Applies while the session.autonomy trial flag is on. Without it, a session with no "
+            + "ticket defaults to stop (send in a repo its workspace lists with --full-send-repo), and one "
+            + "with a ticket keeps the crow:merge label rule.",
+        valueName: "send|stop"))
+    var autonomy: String?
 
     public init() {}
 
     public func validate() throws {
         if let kind, !["work", "manager"].contains(kind) {
             throw ValidationError("kind must be one of: work, manager")
+        }
+        if let autonomy, SessionAutonomy(argument: autonomy) == nil {
+            throw ValidationError("autonomy must be one of: send, stop")
+        }
+        if autonomy != nil, kind == "manager" {
+            throw ValidationError("--autonomy is only valid for work sessions")
         }
         if explore, kind == "manager" {
             throw ValidationError("--explore is only valid for work sessions")
@@ -51,6 +65,9 @@ public struct NewSession: ParsableCommand {
         }
         if explore { params["explore"] = .bool(true) }
         if let runtime { params["runtime"] = .string(runtime) }
+        if let mode = autonomy.flatMap(SessionAutonomy.init(argument:)) {
+            params["autonomy"] = .string(mode.rawValue)
+        }
         let result = try rpc("new-session", params: params)
         printJSON(result)
     }
