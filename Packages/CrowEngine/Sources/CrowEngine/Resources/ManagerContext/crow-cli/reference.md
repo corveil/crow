@@ -552,6 +552,17 @@ crow logsync set [--retention-days N] [--quiet-period-minutes N] [--max-upload-b
 - **Upload on delete** (CROW-1394): deleting a session (CLI, web UI, or the cleanup reaper) first uploads whatever it hasn't shipped — skipping the quiet period, before the worktree or Manager identity dir is removed. It is bounded at 10 s and never blocks the delete; a failure or timeout is recorded `failedTransient` and left for `crow backfill upload`. Every harness that wrote logs in a session's worktree uploads its own artifact, whatever the session's `agentKind` label says. The primary Manager is never uploaded.
 - **Migration**: a legacy `crow logsync set --add-workspace` opt-in is carried over to `--upload-session-logs` on first boot (only when the old master switch was on). Claude Code, Codex, Grok Build, Cursor, OpenCode, and Muse Code transcripts are collected today (CROW-1089 / CROW-1098 / CROW-1095 / CROW-1096 / CROW-1106); other harnesses are wired as their log paths are confirmed.
 
+## This Machine
+
+This install's machine id (crow#1821): minted once into `machine.json` in Application Support, re-minted if the file was copied from other hardware. While the `machines.identity` trial flag is on, crowd sends a heartbeat every 30 s to each Corveil destination of the workspaces that upload session logs, and uploads carry `machine_id`.
+
+```
+crow machine show                               → {machine_id, label, label_source: host_name|custom, flag:{key, on}, interval_seconds, destinations:[{base_url, workspaces, last_ok_at, last_attempt_at, last_error, consecutive_failures, next_attempt_at, paused: null|feature_disabled|conflict}]}
+crow machine label "<name>" | --clear           → same JSON; local-only; --clear goes back to the short host name
+```
+
+- `destinations` is `[]` while the flag is off. A `paused` destination waits until the flag or its own workspaces' config changes, or crowd restarts; `feature_disabled` is also checked hourly.
+
 ## Session Backfill
 
 The historical session backfill (CROW-1075) — reconcile the coding-session transcripts already on disk (predating the live path, or reaped from Crow's store) and upload the ones you choose as real, fully-linked Corveil session artifacts. Claude Code, Codex, Grok Build, Cursor, OpenCode, and Muse Code for v1 (CROW-1089 / CROW-1098 / CROW-1095 / CROW-1096 / CROW-1106).

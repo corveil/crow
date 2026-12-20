@@ -1145,6 +1145,22 @@ import CrowPersistence
         }
     }
 
+    @Test func settingTheMachineLabelIsLocalOnlyButReadingItIsNot() {
+        // crow#1821: the label goes into every heartbeat, to every org this
+        // machine reports to, so a remote peer must not rename the machine,
+        // like the Corveil connection verbs above. `machine-get` carries no
+        // secret (no key, no hardware hash) and stays open to a remote browser,
+        // which shows the label read-only.
+        let set = JSONRPCRequest(id: 1, method: "machine-set-label", params: ["label": .string("remote-rename")])
+        #expect(RPCWebSocketHandler.localOnlyDenial(for: set, devRoot: tempDevRoot())
+            == "setting the machine label is local-only")
+        let clear = JSONRPCRequest(id: 1, method: "machine-set-label", params: ["label": .null])
+        #expect(RPCWebSocketHandler.localOnlyDenial(for: clear, devRoot: tempDevRoot())
+            == "setting the machine label is local-only")
+        let get = JSONRPCRequest(id: 1, method: "machine-get")
+        #expect(RPCWebSocketHandler.localOnlyDenial(for: get, devRoot: tempDevRoot()) == nil)
+    }
+
     @Test func logsyncMethodsAreNotLocalOnly() {
         // CROW-1070 removed the credential + opt-in from the `logSync` block — it
         // now holds only behavior knobs (retention / quiet period / upload cap), and

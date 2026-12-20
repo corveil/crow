@@ -1749,6 +1749,44 @@ crow corveil link-gateway --manager --org org1 --org-name "Acme"
 
 ---
 
+### This machine (`crow machine`)
+
+Each install of Crow has a stable machine id (crow#1821), minted once into `machine.json` in Application Support and checked against a hash of this machine's hardware UUID on every start, so a copied folder gets a new id. While the `machines.identity` trial flag is on, crowd registers the machine with each Corveil destination of the workspaces that upload session logs (a heartbeat every 30 s), and every session-log upload carries `machine_id`. See [the session-log collector](session-log-collector.md#machine-identity-and-heartbeat-crow1821).
+
+#### `crow machine show`
+
+```bash
+crow machine show
+crow machine show | jq '.destinations[] | {base_url, last_ok_at, last_error, paused}'
+```
+
+```json
+{"machine_id": "6F1C2A3B-0D4E-4F50-8A61-7B82C93D0E1F",
+ "label": "Mac-mini", "label_source": "host_name",
+ "flag": {"key": "machines.identity", "on": true},
+ "interval_seconds": 30,
+ "destinations": [
+   {"base_url": "https://corveil.example", "workspaces": ["RadiusMethod"],
+    "last_ok_at": "2026-12-20T15:42:00Z", "last_attempt_at": "2026-12-20T15:42:00Z",
+    "last_error": null, "consecutive_failures": 0,
+    "next_attempt_at": "2026-12-20T15:42:30Z", "paused": null}]}
+```
+
+- `destinations` is empty while `machines.identity` is off: crowd sends nothing then.
+- `paused` is `feature_disabled` when Corveil's machine registry is off for the key's organization, or `conflict` when another member already registered this id. A paused destination waits until the flag or its own workspaces' config changes, or crowd restarts; a `feature_disabled` one is also checked once an hour (`next_attempt_at`), so it resumes on its own when the organization turns the registry on.
+- Failures back off from 60 s to 15 minutes; `consecutive_failures` and `next_attempt_at` show where it stands. No key is ever printed.
+
+#### `crow machine label`
+
+Name the machine in Corveil. It defaults to the short host name, and the next heartbeat carries the new name. Local-only.
+
+```bash
+crow machine label "Mac mini (reviews)"
+crow machine label --clear        # back to the host name
+```
+
+- At most 200 bytes, no control characters. Returns the same JSON as `crow machine show`.
+
 ## Automation Commands
 
 Settings → Automation: which sessions launch in auto permission mode, whether Crow watches for `crow:auto` / `crow:explore` / `crow:merge` labels, and whether it responds to changes-requested reviews and failed checks on your behalf.

@@ -231,6 +231,10 @@ enum RPCLanePolicy {
         // it shares the config lane. `corveil-detect-gateways` is a read and takes
         // no lane.
         "corveil-link-gateway": .fixed(.config),
+        // crow#1821: writes `machine.json` in Application Support, not
+        // config.json, under the identity store's own lock. Two label writes
+        // need no order beyond that: the last one wins either way.
+        "machine-set-label": .concurrent,
         "job-add": .fixed(.config),
         "job-edit": .fixed(.config),
         "job-enable": .fixed(.config),

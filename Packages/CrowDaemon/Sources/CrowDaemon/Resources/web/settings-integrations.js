@@ -345,6 +345,164 @@
       'Connect Crow to your Corveil account to provision AI-gateway keys and ship '
       + 'session transcripts to the organizational knowledge graph.'));
     renderCorveilCard(body);
+    renderMachineCard(body);
+  }
+
+  // ---- This machine (crow#1821) -------------------------------------------
+  //
+  // The machine id crowd minted for this install, the label Corveil shows for it,
+  // and how each heartbeat destination is doing. Read from `machine-get`, which is
+  // un-gated (no key: destinations are named by base URL and workspaces), so a
+  // remote browser sees it too. Renaming goes through `machine-set-label`, which
+  // is local-only like the Corveil connection verbs, so a remote browser gets a
+  // read-only note instead of an input. Neither is part of the Save flow: the
+  // identity lives in machine.json, not config.json.
+  //
+  // The last payload is kept module-level so a re-render (tab switch, Refresh)
+  // paints at once instead of flashing "Loading…"; every render still re-reads it.
+  let machineState = null;
+  let machineNote = '';  // the line under the label editor (saved / failed)
+
+  function renderMachineCard(body) {
+    // A note from a save belongs to the paint after it, not to every later render.
+    machineNote = '';
+    body.appendChild(S.group('This machine'));
+    body.appendChild(el('div', 'st-help',
+      'Crow names this machine with an id it mints once per install. While the '
+      + 'machines.identity trial is on, crowd registers the machine with each Corveil '
+      + 'destination your workspaces upload session logs to, and tags each upload with it.'));
+    const card = el('div', 'st-machine');
+    body.appendChild(card);
+    if (machineState) paintMachineCard(card, machineState);
+    else card.appendChild(el('div', 'st-perm-status', 'Loading…'));
+    loadMachine(card);
+  }
+
+  // Fetch machine-get without holding up the rest of the tab. A card a later
+  // render replaced is detached by the time the answer arrives: leave it alone.
+  async function loadMachine(card) {
+    let res;
+    try {
+      res = await rpc('machine-get');
+    } catch (e) {
+      if (!card.isConnected) return;
+      if (machineState) return;  // keep the last good paint over a transient error
+      card.replaceChildren(el('div', 'st-perm-status',
+        'Could not read this machine’s identity: ' + ((e && e.message) || e)));
+      return;
+    }
+    if (!res || !res.machine_id) {
+      if (card.isConnected && !machineState) {
+        card.replaceChildren(el('div', 'st-perm-status', 'This crowd doesn’t report a machine identity.'));
+      }
+      return;
+    }
+    machineState = res;
+    if (card.isConnected) paintMachineCard(card, res);
+  }
+
+  function paintMachineCard(card, m) {
+    card.replaceChildren();
+    card.appendChild(S.textField('Machine ID', { v: m.machine_id || '' }, 'v', {
+      readonly: true,
+      help: 'Kept in machine.json in Application Support and checked against this '
+        + 'machine’s hardware on every start: a copy on another machine gets a new id.',
+    }));
+    renderMachineLabel(card, m);
+
+    const on = !!(m.flag && m.flag.on);
+    const flagLine = el('div', 'st-perm-status');
+    if (on) {
+      flagLine.textContent = 'Heartbeat on: every ' + (m.interval_seconds || 30)
+        + ' s to each Corveil destination below.';
+    } else {
+      flagLine.appendChild(document.createTextNode(
+        'Heartbeat off: turn on the machines.identity trial (Settings → Experimental → Trials or '));
+      flagLine.appendChild(el('code', null, 'crow flag on machines.identity'));
+      flagLine.appendChild(document.createTextNode(').'));
+    }
+    card.appendChild(flagLine);
+    if (!on) return;
+
+    const dests = m.destinations || [];
+    if (!dests.length) {
+      card.appendChild(el('div', 'st-empty',
+        'No destinations: no workspace uploads session logs through a Corveil gateway.'));
+      return;
+    }
+    for (const d of dests) {
+      const row = el('div', 'st-row st-machine-dest');
+      const ok = !d.paused && !d.last_error && !!d.last_ok_at;
+      row.appendChild(el('span', 'st-corveil-dot' + (ok ? ' on' : '')));
+      const main = el('div', 'st-row-main');
+      main.appendChild(el('div', 'st-row-title', d.base_url || '(no base URL)'));
+      main.appendChild(el('div', 'st-row-sub', machineDestSub(d)));
+      row.appendChild(main);
+      card.appendChild(row);
+    }
+  }
+
+  // "Corveil, RadiusMethod · last OK 12/20/2026, 3:42 PM · paused: feature_disabled".
+  // A paused destination's last_error restates the pause, so it shows only the pause.
+  function machineDestSub(d) {
+    const parts = [];
+    const ws = (d.workspaces || []).join(', ');
+    if (ws) parts.push(ws);
+    const okAt = d.last_ok_at ? new Date(d.last_ok_at) : null;
+    parts.push(okAt && !isNaN(okAt.getTime()) ? 'last OK ' + okAt.toLocaleString() : 'never reached');
+    if (d.paused) {
+      parts.push('paused: ' + d.paused);
+    } else if (d.last_error) {
+      const n = d.consecutive_failures || 0;
+      parts.push(d.last_error + (n > 1 ? ' (' + n + ' in a row)' : ''));
+    }
+    return parts.join(' · ');
+  }
+
+  function renderMachineLabel(card, m) {
+    const custom = m.label_source === 'custom';
+    const help = 'What Corveil shows for this machine. It follows the short host name until you name it.';
+    if (!S.isLocal) {
+      card.appendChild(S.textField('Label', { v: m.label || '' }, 'v', { readonly: true, help }));
+      card.appendChild(S.readonlyNote(
+        'Renaming this machine is available only from a local browser (on the machine running crowd).'));
+      return;
+    }
+    const wrap = el('div', 'st-machine-label-row');
+    const input = el('input', 'st-input');
+    input.type = 'text';
+    input.value = custom ? (m.label || '') : '';
+    // Blank means the host name, so show it where the label would go.
+    input.placeholder = custom ? 'Short host name' : (m.label || 'Short host name');
+    const save = el('button', 'action-btn action-primary', 'Save');
+    save.type = 'button';
+    const reset = el('button', 'action-btn', 'Use host name');
+    reset.type = 'button';
+    reset.disabled = !custom;
+    wrap.appendChild(input);
+    wrap.appendChild(save);
+    wrap.appendChild(reset);
+    card.appendChild(S.field('Label', wrap, help));
+    const msg = el('div', 'st-perm-status', machineNote);
+    card.appendChild(msg);
+
+    async function send(label) {
+      save.disabled = true; reset.disabled = true;
+      msg.textContent = 'Saving…';
+      try {
+        const res = await rpc('machine-set-label', { label });
+        machineState = res;
+        machineNote = label == null ? 'Back to the host name.' : 'Saved.';
+        if (card.isConnected) paintMachineCard(card, res);
+      } catch (e) {
+        msg.textContent = 'Failed: ' + ((e && e.message) || e);
+        save.disabled = false; reset.disabled = !custom;
+      }
+    }
+    // Applies at once (the next heartbeat carries it); a blank label is the host name.
+    save.onclick = () => send(input.value.trim() || null);
+    reset.onclick = () => send(null);
+    input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); save.onclick(); } };
   }
 
   // Connected = the block is present with a non-empty client id. The block reaches

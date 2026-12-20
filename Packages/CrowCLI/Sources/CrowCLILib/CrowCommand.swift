@@ -72,6 +72,7 @@ public struct CrowCommand: ParsableCommand {
             AgentEvents.self,
             Workspace.self,
             Corveil.self,
+            Machine.self,
             Gateway.self,
             WebPassword.self,
             Logsync.self,

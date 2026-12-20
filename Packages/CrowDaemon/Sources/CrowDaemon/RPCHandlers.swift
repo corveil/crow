@@ -99,6 +99,9 @@ func makeCommandRouter(
     // Nil, the default: `list-dispatch-log` answers with an application error.
     // Production passes `.live`, the one the dispatcher records into.
     dispatchLog: DispatchLog? = nil,
+    // The machine heartbeat (crow#1821). Nil, the default: `machine-get`
+    // reports the id and label with no destinations.
+    machineHeartbeat: MachineHeartbeatService? = nil,
     fallback: CommandRouter? = nil
 ) -> CommandRouter {
     // First-wins on a key collision. Groups are disjoint today; the uniquing
@@ -171,6 +174,7 @@ func makeCommandRouter(
     handlers.merge(makeAgentEventsHandlers(store: agentEventStore, appState: appState)) { existing, _ in existing }
     handlers.merge(makeCIQueueHandlers(controller: ciQueue, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeFlagHandlers(appState: appState, store: store, devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makeMachineHandlers(heartbeat: machineHeartbeat, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeWebDiagHandlers(log: webDiag)) { existing, _ in existing }
     handlers.merge(makeStartWorkHandlers(devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeDispatchLogHandlers(log: dispatchLog, devRoot: devRoot)) { existing, _ in existing }
