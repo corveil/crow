@@ -877,6 +877,7 @@ public enum CrowDaemon {
             httpPort: options.httpPort,
             seenOrigin: .shared,
             ciQueue: ciQueue,
+            webDiag: .live,
             fallback: engineFallback)
 
         // Unix socket — lets the existing `crow` CLI talk to the daemon. By

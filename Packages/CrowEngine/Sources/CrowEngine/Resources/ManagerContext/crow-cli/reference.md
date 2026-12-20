@@ -655,3 +655,14 @@ crow ci-queue start    --repo owner/name        → resume a stopped repo
 
 Each action verb is one `ci-queue-control` call and prints `{"ok":true, "summary":...}`. Every `decisions[]` entry lists its buttons under `actions`, each with the `cli` that answers it. While `ciQueue.enabled` is on, `/crow-ci-queue` refuses to start a second queue. Controls persist in `{devRoot}/.claude/ci-queues/{owner}-{name}.json`. See `docs/ci-queue-controller.md`.
 
+## Web UI Diagnostics
+
+The web UI logs counts, ids and timings to `~/.local/share/crow/web-diag.jsonl` (crow#1801): a `snapshot` about every 60 s per open page, and `webgl_context_lost`, `visibility`, `pagehide` / `pageshow`, `online` / `offline`, `ws` and `conn_cover` events. Use it when the operator reports a web UI glitch on a device with no inspector (an iPad): ask when it happened, then read around that time.
+
+```
+crow web-diag tail [--client ID] [--since 10m|ISO] [--type T] [--limit N]
+                                                → {"file", "count", "matched", "truncated", "clients":[{client_id, ua, events, first_received_at, last_received_at}], "events":[{type, client_id, ua, ts, t, received_at, ...}]}
+```
+
+`--since` filters on `received_at` (crowd's clock); `t` is ms since that page loaded; `--client` takes an id prefix. A `snapshot` holds `dom`, `chat_log`, `agent_log`, `sidebar_rows`, `animations`, `canvases`, `brand_marks`, per-interval `sidebar_renders` / `chat_pages` / `chat_resets` / `chat_events` / `agent_renders`, `stalls` / `stall_max_ms` (rAF gaps over 250 ms), `memory` (Chromium only) and `view`. A `webgl_context_lost` carries `source` (`brand` + `host`, or `xterm`) and a `snapshot`; compare it with the snapshots before it.
+

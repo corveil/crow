@@ -20,7 +20,7 @@ enum StaticAssets {
     /// catch-all. Settings tab bodies load before the Settings shell;
     /// `settings.js` is last. `session-modals.js` precedes sidebar callers.
     static let uiJavaScriptFiles = [
-        "theme.js", "rpc.js", "notifications.js", "session-modals.js",
+        "theme.js", "rpc.js", "web-diag.js", "notifications.js", "session-modals.js",
         "brand-points.js", "brand-particles.js", "sidebar.js", "sidebar-chrome.js",
         "pr-glyphs.js", "recording-glyphs.js", "session-row.js", "session-menu.js", "switcher.js",
         "session.js", "session-header.js", "runtime-switch.js", "session-tabs.js", "grid.js", "boards.js", "scorecard-board.js",

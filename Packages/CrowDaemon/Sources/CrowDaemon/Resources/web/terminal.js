@@ -465,7 +465,11 @@ function ensureTerminal() {
   if (!skipWebgl) {
     try {
       const webglAddon = new WebglAddon.WebglAddon();
-      webglAddon.onContextLoss(() => webglAddon.dispose());
+      webglAddon.onContextLoss(() => {
+        // crow#1801: logged with a snapshot before the addon falls back.
+        if (window.crowDiag) window.crowDiag.contextLost('xterm', null);
+        webglAddon.dispose();
+      });
       term.loadAddon(webglAddon);
     } catch (_) { /* WebGL unavailable → canvas/DOM renderer */ }
   }

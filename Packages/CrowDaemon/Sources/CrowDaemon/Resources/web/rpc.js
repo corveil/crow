@@ -109,6 +109,8 @@ function setWsConnected(v) {
   if (!v) rpcResyncOnOpen = true;
   if (wsConnected === v) return;
   wsConnected = v;
+  // crow#1801: the diagnostic log records each /rpc open and drop.
+  if (window.crowDiag) window.crowDiag.wsChanged(v);
   renderStatusBar();
   // CROW-1460: the disconnected cover hid stale content; once /rpc is back,
   // repaint from live data at once instead of waiting out the 10s/20s polls.

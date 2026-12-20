@@ -232,6 +232,8 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow version get`](#crow-version-get) | Show version-update settings and the cached check result |
 | [`crow version set`](#crow-version-set) | Change version-update settings |
 | [`crow wait`](#crow-wait) | Wait until a session's agent reaches a state (idle, working, ...) |
+| [`crow web-diag`](#crow-web-diag) | Read the web UI's diagnostic log |
+| [`crow web-diag tail`](#crow-web-diag-tail) | Print the newest web UI diagnostic events, oldest first |
 | [`crow web-password`](#crow-web-password) | Manage the web-access password (local-only) |
 | [`crow web-password clear`](#crow-web-password-clear) | Remove the web-access password |
 | [`crow web-password set`](#crow-web-password-set) | Set or change the web-access password |
@@ -3863,6 +3865,41 @@ Polls the session's agent_state (see get-session) until it equals --until, then 
 | `--session` | `<session>` | yes | Session UUID |
 | `--until` | `<until>` | yes | State to wait for: starting, idle, working, waiting_permission, usage_limited, exited |
 | `--timeout` | `<timeout>` | no | Seconds to wait before failing (default 60, max 3600). Default: `60.0`. |
+
+---
+
+## `crow web-diag`
+
+Read the web UI's diagnostic log.
+
+```
+crow web-diag <tail>
+```
+
+Each open web UI page sends crowd a snapshot about every 60 s (DOM, chat and sidebar counts, running animations, canvases, main-thread stalls, the current view) and an event for each WebGL context loss, visibility change, pagehide/pageshow, online/offline and /rpc reconnect. Every event carries the page load's client_id, the browser's user agent (ua), ts (the browser's clock), t (ms since that page loaded) and received_at (crowd's clock). No prompts, transcript text or keys are logged.
+
+The log is ~/.local/share/crow/web-diag.jsonl, capped at 2 MiB with one rotated generation (web-diag.jsonl.1).
+
+Subcommands: [`tail`](#crow-web-diag-tail).
+
+---
+
+## `crow web-diag tail`
+
+Print the newest web UI diagnostic events, oldest first.
+
+```
+crow web-diag tail [--client <client>] [--since <since>] [--type <type>] [--limit <limit>]
+```
+
+clients lists one row per page load that matched (client_id, ua, events, first_received_at, last_received_at); events are the newest --limit of them. --since filters on received_at. Look for webgl_context_lost and compare the snapshots before it.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--client` | `<client>` | no | One page load's client_id (or a prefix of it) |
+| `--since` | `<since>` | no | Only events crowd received since then: 30s, 10m, 2h, 1d, or an ISO 8601 time |
+| `--type` | `<type>` | no | Only this event type (snapshot, webgl_context_lost, visibility, ...) |
+| `--limit` | `<limit>` | no | At most this many events (default 200, max 5000) |
 
 ---
 

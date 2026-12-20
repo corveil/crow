@@ -69,6 +69,11 @@ enum RPCLanePolicy {
         "add-merge-label": .on("session_id"),
         "retry-auto-merge": .on("session_id"),
 
+        // MARK: Web diagnostics
+        // One locked append to a capped file (crow#1801); batches from two
+        // tabs need no order between them.
+        "web-diag": .concurrent,
+
         // MARK: Metadata & links
         "set-ticket": .on("session_id"),
         "set-goal": .on("session_id"),
