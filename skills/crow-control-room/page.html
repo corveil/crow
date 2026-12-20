@@ -1,15 +1,16 @@
 <title>Control room</title>
 <!--
   /crow-control-room page template (CROW-1712). `control-room.sh build` fills
-  the #room-data block from `crow page list`. Never edit a built page by hand:
-  build again. The page holds no decisions and needs no capabilities: it only
-  lists the decision pages this machine registered and links to each.
+  the #room-data block from `crow page list` and `crow flag list`. Never edit
+  a built page by hand: build again. The page holds no decisions and needs no
+  capabilities: it only lists the decision pages this machine registered, and
+  the trial flags waiting on a verdict (#1810), and links to each.
 -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
-/* Layout: one column (max 960px). A summary bar, then one card per page in three groups: waiting on you, nothing waiting, not counted. */
+/* Layout: one column (max 960px). A summary bar, then the trial flags waiting on a verdict, then one card per page in three groups: waiting on you, nothing waiting, not counted. */
 :root {
   --bg: #f4f6f9;
   --surface: #ffffff;
@@ -87,6 +88,7 @@ header.mast { padding-top: 40px; display: grid; gap: 12px; }
 .card .open { font-size: .85rem; white-space: nowrap; }
 .meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: .86rem; color: var(--ink-2); }
 .meta .k { font-family: var(--f-mono); font-size: .7rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-right: 6px; }
+.summary { grid-column: 1 / -1; font-size: .92rem; color: var(--ink-2); }
 .problem { grid-column: 1 / -1; font-size: .86rem; color: var(--crit); background: var(--crit-wash); border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere; }
 
 .chip { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; font-weight: 600; line-height: 1; padding: 5px 9px; border-radius: 999px; white-space: nowrap; }
@@ -116,6 +118,7 @@ footer { font-size: .82rem; color: var(--muted); display: grid; gap: 6px; max-wi
   <footer>
     <p>Built from <code>crow page list</code>: each skill registers its page on every publish. A page's waiting count is as of its skill's last read-back of its decisions; until the first one, every item counts as waiting.</p>
     <p>Pages without published items (no <code>items.json</code> yet) are listed under <b>Not counted</b>.</p>
+    <p>Trial flags come from <code>crow flag list</code>. A flag past its expiry with no verdict, or within 2 days of it, waits on a person: give it one with <code>crow flag verdict &lt;key&gt; keep</code> or <code>kill</code>.</p>
   </footer>
 </main>
 
@@ -129,9 +132,12 @@ __CONTROL_ROOM_DATA__
   try {
     data = JSON.parse(document.getElementById("room-data").textContent);
   } catch (e) {
-    data = { generated_at: null, pages: [] };
+    data = { generated_at: null, pages: [], flags: [] };
   }
   var pages = Array.isArray(data.pages) ? data.pages : [];
+  var flags = (Array.isArray(data.flags) ? data.flags : []).filter(function (f) {
+    return f && typeof f === "object" && typeof f.key === "string";
+  });
 
   function el(tag, cls, text) {
     var node = document.createElement(tag);
@@ -185,14 +191,16 @@ __CONTROL_ROOM_DATA__
   var hot = pages.filter(function (p) { return typeof p.waiting === "number" && p.waiting > 0; });
   var clear = pages.filter(function (p) { return p.waiting === 0; });
   var none = pages.filter(function (p) { return typeof p.waiting !== "number"; });
-  var totalWaiting = hot.reduce(function (n, p) { return n + p.waiting; }, 0);
+  var totalWaiting = hot.reduce(function (n, p) { return n + p.waiting; }, 0) + flags.length;
 
   var figs = document.getElementById("figs");
-  [
+  var figList = [
     { value: pages.length, label: pages.length === 1 ? "page" : "pages" },
     { value: totalWaiting, label: totalWaiting === 1 ? "item waits on a person" : "items wait on a person", hot: totalWaiting > 0 },
     { value: hot.length, label: hot.length === 1 ? "page needs you" : "pages need you", hot: hot.length > 0 },
-  ].forEach(function (f) {
+  ];
+  if (flags.length) figList.push({ value: flags.length, label: flags.length === 1 ? "trial flag waiting on a verdict" : "trial flags waiting on a verdict", hot: true });
+  figList.forEach(function (f) {
     var box = el("div", "fig" + (f.hot ? " hot" : ""));
     box.appendChild(el("b", "num", f.value));
     box.appendChild(el("span", null, f.label));
@@ -248,7 +256,59 @@ __CONTROL_ROOM_DATA__
     return node;
   }
 
+  // A trial flag (#1810) past its expiry with no verdict, or within 2 days of it.
+  function flagCard(f) {
+    var node = el("article", "card hot");
+    var head = el("div");
+    var title = el("h3", "title");
+    if (isURL(f.issue_url)) {
+      var link = el("a", null, f.key);
+      link.href = f.issue_url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      title.appendChild(link);
+    } else {
+      title.textContent = f.key;
+    }
+    head.appendChild(title);
+    node.appendChild(head);
+
+    var label;
+    if (f.state === "needs_verdict") label = "Needs a verdict";
+    else if (typeof f.days_left === "number" && f.days_left > 0) label = "Expires in " + f.days_left + (f.days_left === 1 ? " day" : " days");
+    else label = "Expires today";
+    node.appendChild(el("span", "chip w-hot", label));
+
+    if (f.summary) node.appendChild(el("p", "summary", f.summary));
+    var row = el("div", "meta");
+    if (f.owner) row.appendChild(meta("Owner", f.owner));
+    if (f.metric) row.appendChild(meta("Metric", f.metric));
+    var started = when(f.started_at);
+    if (started) row.appendChild(meta("Started", started));
+    var expires = parseTime(f.expires_at);
+    if (expires) {
+      var t = el("time", null, expires.toLocaleDateString());
+      t.dateTime = expires.toISOString();
+      t.title = expires.toLocaleString();
+      row.appendChild(meta(f.state === "needs_verdict" ? "Expired" : "Expires", t));
+    }
+    row.appendChild(meta("Verdict", f.verdict || "none yet"));
+    node.appendChild(row);
+    return node;
+  }
+
   var groups = document.getElementById("groups");
+  if (flags.length) {
+    var flagSection = el("section", "group");
+    var flagHead = el("div", "group-head");
+    flagHead.appendChild(el("h2", null, "Trial flags (" + flags.length + ")"));
+    flagHead.appendChild(el("span", "muted", "Each needs a keep-or-kill verdict: crow flag verdict <key> keep or kill."));
+    flagSection.appendChild(flagHead);
+    var flagCards = el("div", "cards");
+    flags.forEach(function (f) { flagCards.appendChild(flagCard(f)); });
+    flagSection.appendChild(flagCards);
+    groups.appendChild(flagSection);
+  }
   if (pages.length === 0) {
     var empty = el("div", "empty");
     empty.appendChild(el("h2", null, "No pages registered yet"));

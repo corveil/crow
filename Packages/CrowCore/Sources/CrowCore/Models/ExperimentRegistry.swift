@@ -1,0 +1,132 @@
+import Foundation
+
+/// Whether a trial flag is one switch for the whole machine, or can also be
+/// set per session (crow#1810).
+public enum ExperimentScope: String, Codable, Sendable, CaseIterable {
+    /// One switch: `crow flag on|off <key>`. Sessions can't override it.
+    case global
+    /// The global switch, plus an override per session: `crow flag on|off
+    /// <key> --session <uuid>`. The session's override wins when it has one.
+    case perSession
+}
+
+/// One trial flag, defined in code (crow#1810).
+///
+/// A trial flag is a new behavior that runs for a week and then gets a
+/// keep-or-kill verdict. Its definition lives here, so a misspelled key can't
+/// be turned on and every gate reads a compile-checked constant; its state
+/// (on, when it started, when it expires, the verdict) lives in
+/// `AppConfig.experiments`, keyed by ``key``.
+///
+/// To add a flag, add a `static let` below and list it in
+/// ``ExperimentRegistry/all``, then gate the behavior on
+/// ``ExperimentFlags/isOn(_:session:in:)``. See `docs/trial-flags.md`.
+public struct ExperimentSpec: Sendable, Equatable, Hashable, Identifiable {
+    /// The flag's key, dotted by area: `threads.idlePark`. Never reused once
+    /// shipped: a new trial of the same idea gets a new key.
+    public let key: String
+    /// One sentence: what turning it on changes.
+    public let summary: String
+    /// The GitHub handle that owns the trial and gives its verdict.
+    public let owner: String
+    /// What the trial reports against: the metric whose movement decides
+    /// keep or kill (crow#1812 measures it).
+    public let metric: String
+    public let scope: ExperimentScope
+    /// The `corveil/crow` issue that added the flag.
+    public let issue: Int
+
+    public var id: String { key }
+
+    /// The issue that added the flag, as a URL.
+    public var issueURL: String { "https://github.com/corveil/crow/issues/\(issue)" }
+
+    public init(
+        key: String, summary: String, owner: String, metric: String, scope: ExperimentScope, issue: Int
+    ) {
+        self.key = key
+        self.summary = summary
+        self.owner = owner
+        self.metric = metric
+        self.scope = scope
+        self.issue = issue
+    }
+}
+
+/// Every trial flag this build of Crow knows (crow#1810).
+///
+/// `crow flag list`, Settings → Experimental → Trials and the control room
+/// list these, and `crow flag on|off|verdict` refuse any other key. State for a
+/// key not listed here (a flag a later build removed) stays in `config.json`
+/// untouched and is ignored.
+public enum ExperimentRegistry {
+    /// The shipped flags. Each epic ticket that adds one lists it here.
+    public static let all: [ExperimentSpec] = []
+
+    /// A flag for tests only: it is never in ``all``, so no build can turn it
+    /// on. Tests pass it (or ``testSpecs``) wherever a registry is injected.
+    public static let testSample = ExperimentSpec(
+        key: "sample.trial",
+        summary: "A test-only trial flag. It gates nothing.",
+        owner: "dgershman",
+        metric: "Nothing: it exists so tests have a registered flag.",
+        scope: .perSession,
+        issue: 1810)
+
+    /// A global-scope companion to ``testSample``, for tests of the scope rule.
+    public static let testGlobalSample = ExperimentSpec(
+        key: "sample.globalTrial",
+        summary: "A test-only global trial flag. It gates nothing.",
+        owner: "dgershman",
+        metric: "Nothing: it exists so tests have a global flag.",
+        scope: .global,
+        issue: 1810)
+
+    /// The registry tests inject.
+    public static let testSpecs: [ExperimentSpec] = [testSample, testGlobalSample]
+
+    /// The spec registered under `key` in `specs`, or nil.
+    public static func spec(_ key: String, in specs: [ExperimentSpec] = all) -> ExperimentSpec? {
+        specs.first { $0.key == key }
+    }
+
+    /// Problems with a registry: a spec missing a key, summary, owner or
+    /// metric, a key that isn't dotted words, a duplicate key, or an issue
+    /// number that can't be one. Empty when the registry is sound.
+    public static func problems(in specs: [ExperimentSpec]) -> [String] {
+        var problems: [String] = []
+        var seen: Set<String> = []
+        for spec in specs {
+            let name = spec.key.isEmpty ? "(no key)" : spec.key
+            for (field, value) in [("key", spec.key), ("summary", spec.summary),
+                                   ("owner", spec.owner), ("metric", spec.metric)]
+            where value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                problems.append("\(name): no \(field)")
+            }
+            if !spec.key.isEmpty, !isValidKey(spec.key) {
+                problems.append("\(name): the key must be dotted words, such as threads.idlePark")
+            }
+            if spec.owner.hasPrefix("@") {
+                problems.append("\(name): the owner is a bare GitHub handle, without @")
+            }
+            if spec.issue <= 0 {
+                problems.append("\(name): no issue")
+            }
+            if !seen.insert(spec.key).inserted {
+                problems.append("\(name): the key is registered twice")
+            }
+        }
+        return problems
+    }
+
+    /// `area.name` words: letters and digits, starting with a letter, joined
+    /// by single dots, at least two of them.
+    public static func isValidKey(_ key: String) -> Bool {
+        let parts = key.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count >= 2 else { return false }
+        return parts.allSatisfy { part in
+            guard let first = part.first, first.isASCII, first.isLetter else { return false }
+            return part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        }
+    }
+}

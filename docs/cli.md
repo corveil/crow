@@ -76,6 +76,12 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow edit-link`](#crow-edit-link) | Edit a link's label, URL, type, pin or visibility in place |
 | [`crow explore-issue`](#crow-explore-issue) | Start exploring a ticket (types /crow-workspace --explore into the Manager) |
 | [`crow find-session`](#crow-find-session) | Find the Crow session that ran an agent conversation |
+| [`crow flag`](#crow-flag) | Trial flags: one-week trials with an owner, a metric and a keep-or-kill verdict |
+| [`crow flag clear`](#crow-flag-clear) | Remove one session's override, so it follows the global state again |
+| [`crow flag list`](#crow-flag-list) | List every trial flag: owner, metric, scope, state, dates, days left, verdict |
+| [`crow flag off`](#crow-flag-off) | Turn a flag off and end its trial, or turn it off for one session |
+| [`crow flag on`](#crow-flag-on) | Start or restart a trial, or turn a flag on for one session |
+| [`crow flag verdict`](#crow-flag-verdict) | Record a trial's verdict: keep (leave it on) or kill (turn it off) |
 | [`crow gateway`](#crow-gateway) | Manage AI gateways (local-only) |
 | [`crow gateway clear`](#crow-gateway-clear) | Remove a gateway |
 | [`crow gateway get`](#crow-gateway-get) | Show a gateway's base URL and header names |
@@ -1379,6 +1385,101 @@ crow find-session --agent-session <agent-session>
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--agent-session` | `<agent-session>` | yes | Agent conversation id, unique prefix, or transcript path |
+
+---
+
+## `crow flag`
+
+Trial flags: one-week trials with an owner, a metric and a keep-or-kill verdict.
+
+```
+crow flag <list|on|off|clear|verdict>
+```
+
+Each trial flag is defined in Crow's code, with an owner (a GitHub handle), the metric the trial reports against, and a scope: global, or perSession (sessions can override it). crow flag on starts a trial (7 days unless --days says otherwise). Past its expiry with no verdict the flag stays on and shows as needs_verdict here, in Settings → Experimental → Trials and on the control room. crow flag verdict records keep (leave it on) or kill (turn it off); either one means a follow-up that deletes the flag. An unknown key is refused with the list of known keys. See docs/trial-flags.md.
+
+Subcommands: [`list`](#crow-flag-list), [`on`](#crow-flag-on), [`off`](#crow-flag-off), [`clear`](#crow-flag-clear), [`verdict`](#crow-flag-verdict).
+
+---
+
+## `crow flag clear`
+
+Remove one session's override, so it follows the global state again.
+
+```
+crow flag clear <key> --session <session>
+```
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<key>` | yes | The flag's key (crow flag list) |
+| `--session` | `<session>` | yes | The session whose override to remove (session UUID) |
+
+---
+
+## `crow flag list`
+
+List every trial flag: owner, metric, scope, state, dates, days left, verdict.
+
+```
+crow flag list
+```
+
+state is off, on, needs_verdict (past expiry with no verdict: still on), kept or killed. started_at and expires_at are null while off. days_left is whole days to expiry, 0 once past. waiting is true when the flag needs a person: it needs a verdict, or expires within 2 days. overrides lists the sessions that override a perSession flag. earlier_verdicts lists the verdicts on earlier trials that crow flag on or off replaced, oldest first: they never change whether the flag is on, and the control room still records them in Corveil.
+
+---
+
+## `crow flag off`
+
+Turn a flag off and end its trial, or turn it off for one session.
+
+```
+crow flag off <key> [--session <session>]
+```
+
+Without --session: off for every session that doesn't override it, and the trial ends; a verdict already given moves to earlier_verdicts. To end a trial with a record, use crow flag verdict <key> kill instead. With --session: that session overrides a perSession flag to off until crow flag clear.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<key>` | yes | The flag's key (crow flag list) |
+| `--session` | `<session>` | no | Turn it off for this session only (session UUID) |
+
+---
+
+## `crow flag on`
+
+Start or restart a trial, or turn a flag on for one session.
+
+```
+crow flag on <key> [--days <days>] [--session <session>]
+```
+
+Without --session: starts a trial now, for 7 days unless --days says otherwise (1 to 30). On a flag that already ran, this is a new trial with no verdict; a verdict the last trial had moves to earlier_verdicts. With --session: that session overrides a perSession flag to on, whatever the global state, until crow flag clear. A killed flag can't be turned on in a session.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<key>` | yes | The flag's key, such as threads.idlePark (crow flag list) |
+| `--days` | `<days>` | no | How long the trial runs, in days (1 to 30, default 7) |
+| `--session` | `<session>` | no | Turn it on for this session only (session UUID) |
+
+---
+
+## `crow flag verdict`
+
+Record a trial's verdict: keep (leave it on) or kill (turn it off).
+
+```
+crow flag verdict <key> <verdict> [--note <note>] [--by <by>]
+```
+
+The flag must have a trial (crow flag on). A later verdict on the same trial replaces this one. --by defaults to the connected Corveil user's name, else this machine's user. /crow-record-decisions copies each verdict into Corveil as a Decision (the control room runs it).
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<key>` | yes | The flag's key (crow flag list) |
+| _(positional)_ | `<verdict>` | yes | keep or kill. Values: `keep`, `kill`. |
+| `--note` | `<note>` | no | Why, in a sentence or two (recorded with the verdict) |
+| `--by` | `<by>` | no | Who decided, as a display name (default: the Corveil user, else you) |
 
 ---
 

@@ -167,6 +167,166 @@ check "a failing crow page list exits 2" "2" "$rc"
 contains "and names the step" "$out" '"step":"pages"'
 contains "and passes the CLI's error on" "$out" "crowd is not running"
 
+echo "== trial flags (#1810) =="
+# `crow flag list` output: one past expiry with no verdict, one within 2 days
+# of it, one off, one kept and one killed.
+FLAGS="$TMP/flags.json"
+cat > "$FLAGS" <<'JSON'
+{
+  "now": "2026-12-11T14:00:00Z", "waiting": 2, "needs_verdict": 1,
+  "flags": [
+    {"key": "threads.lineage", "summary": "Show a thread's <lineage>", "owner": "dhilgaertner", "metric": "Threads reopened",
+     "scope": "perSession", "issue": 1820, "issue_url": "https://github.com/corveil/crow/issues/1820",
+     "state": "on", "enabled": true, "started_at": "2026-12-05T09:00:00Z", "expires_at": "2026-12-12T09:00:00Z",
+     "days_left": 1, "expiring_soon": true, "waiting": true, "verdict": null, "verdict_at": null, "verdict_by": null, "note": null,
+     "overrides": [{"session_id": "9A9A9A9A-0000-4000-8000-000000000009", "session_name": "probe", "on": true}]},
+    {"key": "threads.idlePark", "summary": "Park idle threads", "owner": "dgershman", "metric": "Manager turns per merged PR",
+     "scope": "global", "issue": 1818, "issue_url": "https://github.com/corveil/crow/issues/1818",
+     "state": "needs_verdict", "enabled": true, "started_at": "2026-12-01T09:00:00Z", "expires_at": "2026-12-08T09:00:00Z",
+     "days_left": 0, "expiring_soon": false, "waiting": true, "verdict": null, "verdict_at": null, "verdict_by": null, "note": null,
+     "overrides": []},
+    {"key": "session.autonomy", "summary": "Off", "owner": "dgershman", "metric": "m", "scope": "global", "issue": 1817,
+     "issue_url": "https://github.com/corveil/crow/issues/1817", "state": "off", "enabled": false, "started_at": null,
+     "expires_at": null, "days_left": null, "expiring_soon": false, "waiting": false, "verdict": null, "verdict_at": null,
+     "verdict_by": null, "note": null, "overrides": []},
+    {"key": "threads.inbox", "summary": "Kept", "owner": "dgershman", "metric": "m", "scope": "global", "issue": 1819,
+     "issue_url": "https://github.com/corveil/crow/issues/1819", "state": "kept", "enabled": true,
+     "started_at": "2026-11-20T09:00:00Z", "expires_at": "2026-11-27T09:00:00Z", "days_left": null, "expiring_soon": false,
+     "waiting": false, "verdict": "keep", "verdict_at": "2026-11-28T10:00:00Z", "verdict_by": "Dana Smith", "note": "Ship it",
+     "overrides": []},
+    {"key": "machines.identity", "summary": "Killed", "owner": "dgershman", "metric": "m", "scope": "global", "issue": 1830,
+     "issue_url": "https://github.com/corveil/crow/issues/1830", "state": "killed", "enabled": false,
+     "started_at": "2026-11-10T09:00:00Z", "expires_at": "2026-11-17T09:00:00Z", "days_left": null, "expiring_soon": false,
+     "waiting": false, "verdict": "kill", "verdict_at": "2026-11-18T10:00:00Z", "verdict_by": null, "note": null,
+     "overrides": []}
+  ]
+}
+JSON
+REC="$TMP/recorded.json"
+echo '{"machines.identity:2026-11-10T09:00:00Z": {"id": "e-9", "verdict": "kill", "verdict_at": "2026-11-18T10:00:00Z", "since": "2026-11-18T11:00:00Z", "recorded_at": "2026-11-18T11:00:00Z", "pending": []}}' > "$REC"
+FDIR="$TMP/flag-room"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$REC" --now 2026-12-11T14:00:00Z); rc=$?
+check "build with flags exits 0" "0" "$rc"
+check "five flags registered" "5" "$(jq -r .flags <<<"$out")"
+check "the expired and the expiring flag wait; the off, kept and killed don't" "2" "$(jq -r .flags_waiting <<<"$out")"
+check "they count as waiting on a person (8 page items + 2 flags)" "10" "$(jq -r .waiting <<<"$out")"
+check "needs a verdict first, then soonest to expire" '[["threads.idlePark","needs_verdict"],["threads.lineage","on"]]' \
+  "$(jq -c '[.waiting_flags[] | [.key, .state]]' <<<"$out")"
+check "only the kept verdict has no mark" "1" "$(jq -r .flags_to_record <<<"$out")"
+check "no flags problem" "null" "$(jq -r .flags_problem <<<"$out")"
+check "--flags writes no snapshot" "no" "$([[ -f "$FDIR/flags.json" ]] && echo yes || echo no)"
+fhtml=$(cat "$FDIR/page.html")
+fdata=$(awk '/id="room-data"/{getline; print; exit}' "$FDIR/page.html")
+check "the page data holds the two waiting flags" '["threads.idlePark","threads.lineage"]' "$(jq -c '[.flags[].key]' <<<"$fdata")"
+check "with the fields the page shows" '{"key":"threads.lineage","owner":"dhilgaertner","metric":"Threads reopened","state":"on","days_left":1,"expires_at":"2026-12-12T09:00:00Z","verdict":null,"issue_url":"https://github.com/corveil/crow/issues/1820"}' \
+  "$(jq -c '.flags[1] | {key, owner, metric, state, days_left, expires_at, verdict, issue_url}' <<<"$fdata")"
+lacks "a flag's session overrides stay out of the page" "$fhtml" "9A9A9A9A"
+lacks "the off flag is not on the page" "$fhtml" "session.autonomy"
+# They include flags only expiring soon, so the summary says waiting, not "need".
+contains "the summary figure counts them as waiting on a verdict" "$fhtml" '"trial flags waiting on a verdict"'
+lacks "and never says they all need one" "$fhtml" "trial flags need a verdict"
+# The backslash is built here, so no tool that reads this file turns the escape into the character.
+bs=$'\\'
+check "a < in a flag summary is escaped in the data" "1" "$(command grep -cF "Show a thread's ${bs}u003clineage>" "$FDIR/page.html")"
+
+echo '{"machines.identity:2026-11-10T09:00:00Z": {"id": "e-9", "verdict": "keep", "verdict_at": "2026-11-17T10:00:00Z"}}' > "$TMP/recorded-old.json"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-old.json")
+check "a mark for an earlier verdict doesn't count as recorded" "2" "$(jq -r .flags_to_record <<<"$out")"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/no-such-file.json")
+check "with no mark file, every verdict is to record" "2" "$(jq -r .flags_to_record <<<"$out")"
+printf 'not json\n' > "$TMP/recorded-junk.json"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-junk.json"); rc=$?
+check "a damaged mark file still builds, counting every verdict" "0:2" "$rc:$(jq -r .flags_to_record <<<"$out")"
+# session.autonomy is off now, but two earlier trials had verdicts (a later
+# `crow flag on` or `off` replaced them): the marked one is recorded, the
+# other still counts, and a junk entry doesn't.
+jq '(.flags[] | select(.key == "session.autonomy")).earlier_verdicts = [
+      {"started_at": "2026-11-01T09:00:00Z", "verdict": "kill", "verdict_at": "2026-11-08T10:00:00Z"},
+      {"started_at": "2026-11-12T09:00:00Z", "verdict": "keep", "verdict_at": "2026-11-19T10:00:00Z"},
+      "junk", {"started_at": "2026-11-20T09:00:00Z", "verdict": "maybe"}]' "$FLAGS" > "$TMP/flags-earlier.json"
+jq '. + {"session.autonomy:2026-11-01T09:00:00Z": {"id": "e-7", "verdict": "kill", "verdict_at": "2026-11-08T10:00:00Z"}}' "$REC" > "$TMP/recorded-earlier.json"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$TMP/flags-earlier.json" --recorded "$TMP/recorded-earlier.json"); rc=$?
+check "an earlier verdict a later on or off replaced still counts until it is recorded" "0:2" "$rc:$(jq -r .flags_to_record <<<"$out")"
+check "and an off flag with earlier verdicts doesn't wait on a person" "2" "$(jq -r .flags_waiting <<<"$out")"
+# A verdict recorded with a link still pending (its issue wasn't in the graph
+# yet) counts while /crow-record-decisions would retry it: 7 days from the
+# mark's since, else its recorded_at. Otherwise Phase 4 never runs to retry it.
+MK="machines.identity:2026-11-10T09:00:00Z"
+jq --arg mk "$MK" '.[$mk] += {"pending": ["REFERENCES Issue corveil/crow#1830"], "since": "2026-12-10T12:00:00Z"}' "$REC" > "$TMP/recorded-pending.json"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending.json" --now 2026-12-11T14:00:00Z)
+check "a verdict with a link pending inside 7 days counts, so Phase 4 retries it" "2" "$(jq -r .flags_to_record <<<"$out")"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending.json" --now 2026-12-17T11:59:59Z)
+check "…up to the last second of the 7 days" "2" "$(jq -r .flags_to_record <<<"$out")"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending.json" --now 2026-12-17T12:00:00Z)
+check "…and not once they are over" "1" "$(jq -r .flags_to_record <<<"$out")"
+jq --arg mk "$MK" '.[$mk] |= (del(.since) + {"pending": ["REFERENCES Issue corveil/crow#1830"], "recorded_at": "2026-12-10T12:00:00Z"})' "$REC" > "$TMP/recorded-pending-old.json"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending-old.json" --now 2026-12-11T14:00:00Z)
+check "a mark with no since starts the 7 days at recorded_at" "2" "$(jq -r .flags_to_record <<<"$out")"
+jq --arg mk "$MK" '.[$mk] += {"pending": ["REFERENCES Issue corveil/crow#1830"], "since": "2026-12-12T12:00:00Z"}' "$REC" > "$TMP/recorded-pending-future.json"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending-future.json" --now 2026-12-11T14:00:00Z)
+check "a since in the future doesn't count, as in record.sh" "1" "$(jq -r .flags_to_record <<<"$out")"
+# The control room counts exactly what record.sh flags-plan would record.
+RECORD_SH="$SCRIPT_DIR/../crow-record-decisions/record.sh"
+if [[ -f "$RECORD_SH" ]]; then
+  for t in 2026-12-11T14:00:00Z 2026-12-17T12:00:00Z; do
+    room_n=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-pending.json" --now "$t" | jq -r .flags_to_record)
+    plan_n=$(bash "$RECORD_SH" flags-plan --flags "$FLAGS" --recorded "$TMP/recorded-pending.json" --corveil yes --now "$t" | jq -r .counts.to_record)
+    check "at $t the control room and flags-plan agree" "$plan_n" "$room_n"
+  done
+fi
+
+if command -v node >/dev/null 2>&1; then
+  rt=$(node -e '
+    const fs = require("fs");
+    const html = fs.readFileSync(process.argv[1], "utf8");
+    const m = html.match(/<script type="application\/json" id="room-data">\n([\s\S]*?)\n<\/script>/);
+    const d = JSON.parse(m[1]);
+    const code = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(x => x[1]);
+    new Function(code[0]);
+    console.log(d.flags.length + " " + d.flags[1].summary);
+  ' "$FDIR/page.html" 2>&1)
+  check "flag data parses and the page script parses (node)" "2 Show a thread's <lineage>" "$rt"
+fi
+
+printf '{"hello": 1}\n' > "$TMP/flags-wrong.json"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$TMP/flags-wrong.json"); rc=$?
+check "flags that aren't crow flag list output still build" "0" "$rc"
+contains "and say so in flags_problem" "$(jq -r .flags_problem <<<"$out")" "no flags array"
+check "with no flags counted" "0:0:8" "$(jq -r '"\(.flags):\(.flags_waiting):\(.waiting)"' <<<"$out")"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$TMP/no-flags-file.json"); rc=$?
+check "a missing --flags file exits 2" "2" "$rc"
+out=$(room build --dir "$FDIR" --pages "$PAGES")
+check "a build from --pages alone reads no flags" "0:null" "$(jq -r '"\(.flags):\(.flags_problem)"' <<<"$out")"
+
+echo "== trial flags from the CLI =="
+cat > "$FAKE/crow-flags" <<SH
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "page list") cat "$PAGES" ;;
+  "flag list") cat "$FLAGS" ;;
+  *) echo "unexpected: \$*" >&2; exit 64 ;;
+esac
+SH
+chmod +x "$FAKE/crow-flags"
+out=$(CROW_BIN="$FAKE/crow-flags" room build --dir "$FDIR" --recorded "$REC" --now 2026-12-11T14:00:00Z); rc=$?
+check "build from the CLI runs crow flag list too" "0:5:2:1" "$rc:$(jq -r '"\(.flags):\(.flags_waiting):\(.flags_to_record)"' <<<"$out")"
+check "and saves it as flags.json" "5" "$(jq -r '.flags | length' "$FDIR/flags.json")"
+cat > "$FAKE/old-crowd" <<SH
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "page list") cat "$PAGES" ;;
+  *) echo '{"error":"unknown method: flag-list"}' >&2; exit 1 ;;
+esac
+SH
+chmod +x "$FAKE/old-crowd"
+out=$(CROW_BIN="$FAKE/old-crowd" room build --dir "$FDIR" --now 2026-12-11T14:00:00Z); rc=$?
+check "a failing crow flag list still builds" "0" "$rc"
+contains "with flags_problem saying why" "$(jq -r .flags_problem <<<"$out")" "crow flag list failed"
+contains "and passing the CLI's error on" "$(jq -r .flags_problem <<<"$out")" "unknown method: flag-list"
+check "the pages are all there, no flags counted" "5:0:8" "$(jq -r '"\(.pages):\(.flags):\(.waiting)"' <<<"$out")"
+check "and a stale flags.json is removed" "no" "$([[ -f "$FDIR/flags.json" ]] && echo yes || echo no)"
+lacks "the page has no flags" "$(awk '/id="room-data"/{getline; print; exit}' "$FDIR/page.html")" "threads."
+
 echo "== no pages =="
 printf '{"pages": [], "registry": "/x/.claude/pages.json"}\n' > "$TMP/empty.json"
 out=$(room build --dir "$TMP/empty" --pages "$TMP/empty.json"); rc=$?

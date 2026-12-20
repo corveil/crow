@@ -7,7 +7,8 @@
 // "Suggest your next message" (was General → Agent), and the Agent SDK host
 // check (was About). Debug mode stays in About: it is a diagnostic switch, not
 // an unfinished feature (operator decision on #1786). The CI queue controller's
-// toggle and its per-repo queue view joined them in crow#1787.
+// toggle and its per-repo queue view joined them in crow#1787, and the trial
+// flags (one-week trials with a keep-or-kill verdict) in crow#1810.
 (function () {
   const T = window.CrowSettingsTabs = window.CrowSettingsTabs || {};
   const S = new Proxy({}, {
@@ -36,6 +37,9 @@
 
     body.appendChild(S.group('CI queue'));
     renderCIQueue(body);
+
+    body.appendChild(S.group('Trials'));
+    renderTrials(body);
   }
 
   // ---- SDK runtime flag (#1614) --------------------------------------------
@@ -377,6 +381,139 @@
         for (const q of repos) list.appendChild(renderRepo(q));
       }, (e) => {
         state.textContent = 'Queue unavailable: ' + ((e && e.message) || e);
+      });
+    }
+    load();
+  }
+
+  // ---- Trial flags (crow#1810) ----------------------------------------------
+  //
+  // Every registered trial flag as `flag-list` reports it: its toggle, owner,
+  // metric, start, days left and verdict, and a "Needs a verdict" badge once a
+  // trial passes its expiry with no verdict (the flag stays on until someone
+  // decides). The toggle and the Keep / Kill buttons call `flag-set` and
+  // `flag-verdict` at once, the RPCs behind `crow flag on|off|verdict`: the
+  // server stamps the dates, and a Settings save never writes `experiments`.
+  const TRIAL_STATE = {
+    off: 'Off', on: 'On', needs_verdict: 'Needs a verdict', kept: 'Kept', killed: 'Killed',
+  };
+
+  function trialDate(iso) {
+    return typeof iso === 'string' && iso.length >= 10 ? iso.slice(0, 10) : '';
+  }
+
+  function renderTrials(body) {
+    body.appendChild(el('div', 'st-help st-section-intro',
+      'Each trial flag runs for a week (or the days given), then its owner records keep or kill. '
+      + 'Past its expiry with no verdict a flag stays on and shows "Needs a verdict" here and on the control room. '
+      + 'Turning one on starts a new trial; turning it off ends the trial. A verdict already given stays on record '
+      + '(under Earlier verdicts) and is still recorded in Corveil. Either verdict means a follow-up that deletes the flag. '
+      + 'CLI: crow flag list; crow flag on|off <key> [--days N] [--session <uuid>]; crow flag verdict <key> keep|kill --note "…".'));
+    const state = el('div', 'st-help st-trials-state', 'Loading the trial flags…');
+    const list = el('div', 'st-trials');
+    body.append(state, list);
+
+    // On a failure, `revert` puts the control back the way the server still
+    // has it (a toggle the server didn't flip shows its old state again).
+    function act(method, params, control, revert) {
+      if (control) control.disabled = true;
+      return rpc(method, params).then(load, (e) => {
+        state.textContent = 'Failed: ' + ((e && e.message) || e);
+        if (revert) revert();
+        if (control) control.disabled = false;
+      });
+    }
+
+    function renderFlag(f) {
+      const box = el('div', 'st-trial st-trial-' + f.state);
+      box.dataset.key = f.key;
+      const head = el('label', 'st-switch-row st-trial-head');
+      const input = el('input', 'st-switch st-trial-toggle');
+      input.type = 'checkbox';
+      input.checked = !!f.enabled;
+      input.title = 'On starts a new trial, off ends it. A verdict already given stays on record.';
+      input.onchange = () => act('flag-set', { key: f.key, enabled: input.checked }, input,
+        () => { input.checked = !!f.enabled; });
+      head.appendChild(input);
+      head.appendChild(el('span', 'st-switch-label st-trial-key', f.key));
+      if (f.state === 'needs_verdict') head.appendChild(el('span', 'st-trial-badge', 'Needs a verdict'));
+      else if (f.expiring_soon) head.appendChild(el('span', 'st-trial-badge st-trial-badge-soon', 'Expires soon'));
+      box.appendChild(head);
+      box.appendChild(el('div', 'st-help st-trial-summary', f.summary || ''));
+
+      const facts = [
+        ['Owner', f.owner ? '@' + f.owner : ''],
+        ['Metric', f.metric || ''],
+        ['Scope', f.scope === 'perSession' ? 'per session' : 'global'],
+        ['State', TRIAL_STATE[f.state] || f.state],
+      ];
+      if (f.started_at) facts.push(['Started', trialDate(f.started_at)]);
+      if (f.state === 'on' || f.state === 'needs_verdict') {
+        facts.push(['Days left', f.days_left == null ? '—' : String(f.days_left)
+          + (f.expires_at ? ' (expires ' + trialDate(f.expires_at) + ')' : '')]);
+      }
+      if (f.verdict) {
+        facts.push(['Verdict', (f.verdict === 'keep' ? 'Keep' : 'Kill')
+          + (f.verdict_by ? ' by ' + f.verdict_by : '') + (f.verdict_at ? ' on ' + trialDate(f.verdict_at) : '')
+          + (f.note ? ': ' + f.note : '')]);
+      } else {
+        facts.push(['Verdict', 'none yet']);
+      }
+      // Verdicts on trials a restart or `off` replaced, newest first. They
+      // stay on record until the control room copies them into Corveil.
+      const earlier = Array.isArray(f.earlier_verdicts) ? f.earlier_verdicts : [];
+      if (earlier.length) {
+        facts.push(['Earlier verdicts', earlier.slice().reverse().map((v) => (v.verdict === 'keep' ? 'Keep' : 'Kill')
+          + ' (trial from ' + trialDate(v.started_at) + ')' + (v.verdict_by ? ' by ' + v.verdict_by : '')
+          + (v.verdict_at ? ' on ' + trialDate(v.verdict_at) : '')).join('; ')]);
+      }
+      const overrides = Array.isArray(f.overrides) ? f.overrides : [];
+      if (overrides.length) {
+        facts.push(['Sessions', overrides.map((o) => (o.session_name || o.session_id) + ': ' + (o.on ? 'on' : 'off')).join(', ')]);
+      }
+      const dl = el('dl', 'st-trial-facts');
+      for (const [k, v] of facts) { dl.appendChild(el('dt', null, k)); dl.appendChild(el('dd', null, v)); }
+      box.appendChild(dl);
+
+      // Keep / Kill on a running trial (and to change a verdict already given).
+      if (f.state !== 'off') {
+        const acts = el('div', 'notif-actions st-trial-actions');
+        const note = el('input', 'st-input st-trial-note');
+        note.type = 'text';
+        note.placeholder = 'Why (optional note)';
+        note.maxLength = 2000;
+        acts.appendChild(note);
+        for (const [label, verdict] of [['Keep', 'keep'], ['Kill', 'kill']]) {
+          const b = el('button', 'notif-action st-trial-' + verdict, label);
+          b.type = 'button';
+          b.title = verdict === 'keep' ? 'Leave it on, and make it the default in a follow-up'
+            : 'Turn it off, and remove its code in a follow-up';
+          b.onclick = (ev) => {
+            ev.stopPropagation();
+            const params = { key: f.key, verdict };
+            if (note.value.trim()) params.note = note.value.trim();
+            act('flag-verdict', params, b);
+          };
+          acts.appendChild(b);
+        }
+        box.appendChild(acts);
+      }
+      return box;
+    }
+
+    function load() {
+      return rpc('flag-list', {}).then((r) => {
+        list.textContent = '';
+        const flags = (r && Array.isArray(r.flags)) ? r.flags : [];
+        if (!flags.length) {
+          state.textContent = 'No trial flags are registered in this build. Each one arrives with its own ticket.';
+          return;
+        }
+        const waiting = flags.filter((f) => f.state === 'needs_verdict').length;
+        state.textContent = waiting ? waiting + (waiting === 1 ? ' trial needs' : ' trials need') + ' a verdict.' : '';
+        for (const f of flags) list.appendChild(renderFlag(f));
+      }, (e) => {
+        state.textContent = 'Trial flags unavailable: ' + ((e && e.message) || e);
       });
     }
     load();

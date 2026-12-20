@@ -1817,6 +1817,28 @@ crow ci-queue start --repo corveil/corveil
 
 The decisions only you can make arrive as `ciQueueDecision` notifications with buttons, and each button is one of these verbs (`status` lists them under `decisions[].actions[].cli`). Turning it off with `crow ci-queue set --enabled false` stops every queue write at once and leaves each PR as it is.
 
+### `crow flag list | on | off | clear | verdict`
+
+Trial flags (crow#1810), Settings → Experimental → Trials. Each new behavior that might not stay ships behind a flag defined in Crow's code, with an owner, the metric the trial reports against, and a scope (`global`, or `perSession`). Turning one on starts a one-week trial. When it ends, its owner records **keep** (leave it on) or **kill** (turn it off); either verdict means a follow-up that deletes the flag. Past its expiry with no verdict the flag stays on, and shows as `needs_verdict` here, in Settings and on the control room. The lifecycle and how to add a flag are in [`docs/trial-flags.md`](trial-flags.md).
+
+```bash
+crow flag list                                   # every registered flag: owner, metric, state, dates, days left, verdict
+crow flag on threads.idlePark                    # start a 7-day trial
+crow flag on threads.idlePark --days 3           # 1 to 30 days
+crow flag off threads.inbox --session 6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11   # this session only (perSession flags)
+crow flag clear threads.inbox --session 6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11 # back to the global state
+crow flag verdict threads.idlePark kill --note "Manager turns per PR didn't move"
+crow flag off threads.idlePark                   # off, and the trial ends without a verdict
+```
+
+Notes:
+
+- **`state`** is `off`, `on`, `needs_verdict`, `kept` or `killed`. `started_at` and `expires_at` are ISO 8601 UTC, and null while off. `days_left` is whole days to expiry, rounded up, and 0 once past. `waiting` is true for `needs_verdict`, and for a trial within 2 days of expiry.
+- **Order of resolution:** a killed flag is off everywhere. Otherwise a `perSession` flag's session override wins, then the global state. A `global` flag has no session override, and `--session` on one is refused.
+- **`crow flag on`** on a flag that already ran starts a new trial, with a new `started_at` and no verdict. **`crow flag off`** ends the trial; to end it with a record, give the verdict first. Either way a verdict the replaced trial had moves to `earlier_verdicts` (oldest first, the last 20), so the control room still records it in Corveil even when the flag changed before its next run. Earlier verdicts never change whether the flag is on.
+- **`--by`** defaults to the connected Corveil user's name, else this machine's user, so `/crow-record-decisions` can link the Decision to their Person.
+- An unknown key is refused with the list of known keys. A Settings save never writes the `experiments` block.
+
 ### `crow web-diag tail`
 
 The web UI's diagnostic log (crow#1801). Every open web UI page sends `crowd` a snapshot about every 60 s and an event for each WebGL context loss, visibility change, `pagehide` / `pageshow`, `online` / `offline` and `/rpc` connect or drop. `crowd` appends them to `~/.local/share/crow/web-diag.jsonl` (2 MiB, one rotated generation in `web-diag.jsonl.1`). It exists for a browser with no inspector attached, such as an iPad: when the operator says "it just happened", read what led up to it.

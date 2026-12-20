@@ -10,6 +10,15 @@
 #                         which decided items are acted on and not yet in
 #                         Corveil, and the exact Decision write, links and
 #                         page write-back for each
+#   flags-plan --flags F --recorded R --corveil yes|no [--now T]
+#                         the crow-flags surface (#1810): which trial-flag
+#                         verdicts in `crow flag list` output are not yet in
+#                         Corveil, and the exact Decision write and links
+#   flags-mark --recorded R --key K --started-at T --verdict keep|kill
+#        --verdict-at T --id ID [--since T] [--pending KEY ...] [--now T]
+#                         record that one verdict reached Corveil: merges one
+#                         mark into R. The only subcommand that writes, and R
+#                         is the only file it writes.
 #
 # Prints one JSON object. Exits 0 on success, 1 when the input can't be used
 # (an `errors` list says why), 2 on a usage or environment error. Needs jq 1.6+.
@@ -30,6 +39,11 @@
 # --results is an {item id: "one line"} map of what Claude did, for a surface
 # whose docs carry no `result` (the release review). --result is the line for
 # every other decided item, limited to --repo.
+#
+# --flags is `crow flag list` output saved to a file. --recorded is the
+# surface's mark file, .claude/crow-flags/recorded.json: one mark per
+# recorded verdict, keyed "<flag key>:<started_at>". A missing file means
+# nothing is recorded yet.
 
 set -uo pipefail
 
@@ -51,7 +65,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,46p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -139,17 +153,9 @@ load_docs() {
   fi
 }
 
-# The plan. One Decision per decided item whose action is done, keyed by the
-# page and the item's doc id, so recording it again merges into the same
-# entity. `corveil` on the item's decision doc says what was recorded:
-#   {id, of, at, since, pending}  recorded; `of` is the doc's `at` it recorded,
-#                                 `since` when that version was first recorded,
-#                                 and `pending` the links whose target wasn't
-#                                 in the graph, retried for 7 days from `since`
-#   {skipped, of, at}             not recorded, and why
-# The page shows the marker; the plan reads it only to decide whether to write.
+# jq definitions both plans share: text, dates, links.
 # shellcheck disable=SC2016  # $vars below are jq's, not the shell's
-PLAN='
+DEFS='
 def text: if type == "string" and (gsub("\\s"; "") | length) > 0 then . else null end;
 def member($xs): . as $v | $xs | map(. == $v) | any;
 def is_url: type == "string" and test("^https?://[^[:space:]]+$");
@@ -184,7 +190,19 @@ def sentence: if test("[.!?]$") then . else . + "." end;
 def gh_ref: (capture("^https?://github\\.com/(?<o>[^/]+)/(?<r>[^/]+)/(?<k>issues|pull)/(?<n>[0-9]+)") // null)
             | if . == null then null
               else {type: (if .k == "pull" then "PullRequest" else "Issue" end), name: "\(.o)/\(.r)#\(.n)"} end;
+'
 
+# The plan. One Decision per decided item whose action is done, keyed by the
+# page and the item's doc id, so recording it again merges into the same
+# entity. `corveil` on the item's decision doc says what was recorded:
+#   {id, of, at, since, pending}  recorded; `of` is the doc's `at` it recorded,
+#                                 `since` when that version was first recorded,
+#                                 and `pending` the links whose target wasn't
+#                                 in the graph, retried for 7 days from `since`
+#   {skipped, of, at}             not recorded, and why
+# The page shows the marker; the plan reads it only to decide whether to write.
+# shellcheck disable=SC2016  # $vars below are jq's, not the shell's
+PLAN='
 def BRIEF_LABELS: {go: "Kick off now", later: "Deprioritize", drop: "Close ticket"};
 def BRIEF_REC: {kickoff: "go", defer: "later", close: "drop"};
 def RELEASE_CHOICES: [{value: "ship", "label": "OK to ship"}, {value: "question", "label": "Question"}, {value: "hold", "label": "Hold"}];
@@ -458,16 +476,260 @@ cmd_plan() {
   out=$(jq -cn --slurpfile files "$files" --slurpfile docsw "$WORK/docs.json" --slurpfile notesw "$WORK/notes.json" \
           --slurpfile profw "$WORK/profiles.json" --slurpfile resw "$WORK/results.json" \
           --arg url "$PAGE_URL" --arg default "$RESULT" --arg repo "$REPO" --arg corveil "$CORVEIL" --arg now "$(now_iso)" \
-          '($files) as $files | ($docsw[0]) as $docs | ($notesw[0]) as $notes | ($profw[0]) as $profiles | ($resw[0]) as $results | '"$PLAN" 2>&1) \
+          '($files) as $files | ($docsw[0]) as $docs | ($notesw[0]) as $notes | ($profw[0]) as $profiles | ($resw[0]) as $results | '"$DEFS$PLAN" 2>&1) \
     || die "plan" "plan filter failed: $out"
   printf '%s\n' "$out"
   [[ "$(jq -r .status <<<"$out")" == "ok" ]] || exit 1
+}
+
+# ─── The crow-flags surface (#1810) ─────────────────────────────────────────
+# A trial flag's keep-or-kill verdict (`crow flag verdict`) becomes one
+# Decision, keyed by the flag and the start of its trial, so recording it
+# again merges into the same entity and a restarted trial is a new one. There
+# is no page: the mark lives in the mark file, written only by flags-mark:
+#   {"<key>:<started_at>": {id, verdict, verdict_at, since, recorded_at, pending}}
+# `pending` lists the links whose target wasn't in the graph, retried for 7
+# days from `since`, as the page surfaces do.
+
+FLAGS=""
+RECORDED=""
+M_KEY=""
+M_STARTED=""
+M_VERDICT=""
+M_VERDICT_AT=""
+M_ID=""
+M_SINCE=""
+M_PENDING=()
+
+FLAG_KEY_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+ISO_Z_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$'
+
+parse_flags_plan_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --flags)    FLAGS="${2:-}"; shift 2 ;;
+      --recorded) RECORDED="${2:-}"; shift 2 ;;
+      --corveil)  CORVEIL="${2:-}"; shift 2 ;;
+      --now)      NOW="${2:-}"; shift 2 ;;
+      --help|-h)  usage ;;
+      *) die "parse_args" "unknown argument: $1" ;;
+    esac
+  done
+  require_jq_16
+  [[ -z "$NOW" || "$NOW" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+    || die "parse_args" "--now must be an ISO 8601 UTC time such as 2026-10-12T09:00:00Z (got $NOW)"
+  [[ "$CORVEIL" == "yes" || "$CORVEIL" == "no" ]] \
+    || die "parse_args" "--corveil must be yes (the Corveil MCP server's ontology tools are loaded) or no (got ${CORVEIL:-nothing})"
+  [[ -n "$FLAGS" ]] || die "parse_args" "--flags is required: a file holding \`crow flag list\` output"
+  [[ -f "$FLAGS" ]] || die "parse_args" "flags file not found: $FLAGS"
+  [[ -n "$RECORDED" ]] || die "parse_args" "--recorded is required: the mark file, .claude/crow-flags/recorded.json"
+}
+
+parse_flags_mark_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --recorded)   RECORDED="${2:-}"; shift 2 ;;
+      --key)        M_KEY="${2:-}"; shift 2 ;;
+      --started-at) M_STARTED="${2:-}"; shift 2 ;;
+      --verdict)    M_VERDICT="${2:-}"; shift 2 ;;
+      --verdict-at) M_VERDICT_AT="${2:-}"; shift 2 ;;
+      --id)         M_ID="${2:-}"; shift 2 ;;
+      --since)      M_SINCE="${2:-}"; shift 2 ;;
+      --pending)    M_PENDING+=("${2:-}"); shift 2 ;;
+      --now)        NOW="${2:-}"; shift 2 ;;
+      --help|-h)    usage ;;
+      *) die "parse_args" "unknown argument: $1" ;;
+    esac
+  done
+  require_jq_16
+  [[ -z "$NOW" || "$NOW" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+    || die "parse_args" "--now must be an ISO 8601 UTC time such as 2026-10-12T09:00:00Z (got $NOW)"
+  [[ -n "$RECORDED" ]] || die "parse_args" "--recorded is required: the mark file, .claude/crow-flags/recorded.json"
+  [[ "$M_KEY" =~ $FLAG_KEY_RE ]] || die "parse_args" "--key must be a flag key such as threads.idlePark (got ${M_KEY:-nothing})"
+  [[ "$M_STARTED" =~ $ISO_Z_RE ]] || die "parse_args" "--started-at must be the trial's started_at, an ISO 8601 UTC time (got ${M_STARTED:-nothing})"
+  [[ "$M_VERDICT" == "keep" || "$M_VERDICT" == "kill" ]] || die "parse_args" "--verdict must be keep or kill (got ${M_VERDICT:-nothing})"
+  [[ "$M_VERDICT_AT" =~ $ISO_Z_RE ]] || die "parse_args" "--verdict-at must be the verdict's verdict_at, an ISO 8601 UTC time (got ${M_VERDICT_AT:-nothing})"
+  [[ "$M_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$ ]] || die "parse_args" "--id must be the entity id Corveil returned (got ${M_ID:-nothing})"
+  [[ -z "$M_SINCE" || "$M_SINCE" =~ $ISO_Z_RE ]] || die "parse_args" "--since must be an ISO 8601 UTC time (got $M_SINCE)"
+  local p
+  for p in ${M_PENDING[@]+"${M_PENDING[@]}"}; do
+    [[ -n "$p" && "$p" != *$'\n'* ]] || die "parse_args" "--pending must be a link key from the plan, on one line"
+  done
+}
+
+# read_recorded <file>: the mark file as one JSON object, {} when it doesn't
+# exist yet. Anything else fails, so a damaged file is never written over.
+read_recorded() {
+  [[ -e "$1" ]] || { printf '{}'; return 0; }
+  jq -ce 'if type == "object" then . else error("not an object") end' "$1" 2>/dev/null
+}
+
+# shellcheck disable=SC2016  # $vars below are jq's, not the shell's
+FLAGS_PLAN='
+def str: if type == "string" then . else null end;
+def FLAG_KEY: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$";
+def ISO_Z: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$";
+def ok($re): type == "string" and test($re);
+def verdict_label: if .verdict == "keep" then "Keep" else "Kill" end;
+# The fields that describe the verdict itself: always sent, "" when empty, so
+# a changed verdict clears what the earlier one set (Corveil merges).
+def CLEARABLE_FLAG: ["choice", "note", "decided_by", "decided_at"];
+def verdict_of: if . == "keep" or . == "kill" then . else null end;
+# One trial: the fields a verdict carries, from the flag itself (its current
+# trial) or from one of its earlier_verdicts.
+def trial: { started_at: (.started_at | str), expires_at: (.expires_at | str), verdict: (.verdict | verdict_of),
+             verdict_at: (.verdict_at | str), verdict_by: (.verdict_by | text), note: (.note | text) };
+($in | type == "object" and (.flags | type) == "array") as $usable
+| ($now | epoch) as $t
+| [ (if $usable then $in.flags else [] end)[] | select(type == "object")
+    | { key: (.key | str), summary: (.summary | text), owner: (.owner | text), metric: (.metric | text),
+        scope: (.scope | text), issue_url: (.issue_url | if is_url then . else null end),
+        state: (.state | str) } + trial
+      + { earlier: [ .earlier_verdicts | if type == "array" then .[] else empty end | select(type == "object") | trial ] } ] as $flags
+# Every verdict: the ones on earlier trials that a new trial or `crow flag
+# off` replaced (oldest first), then the one on the current trial. Each is its
+# own Decision, keyed by the started_at of its trial.
+| [ $flags[] | del(.earlier) as $flag | (.earlier[] | $flag + .), $flag | select(.verdict != null) ] as $decided
+| [ $decided[] | select((.key | ok(FLAG_KEY)) and (.started_at | ok(ISO_Z)) and (.verdict_at | ok(ISO_Z)) | not)
+    | {key, problem: (if (.key | ok(FLAG_KEY)) | not then "not a flag key"
+                      elif (.started_at | ok(ISO_Z)) | not then "a verdict with no started_at"
+                      else "a verdict with no verdict_at" end)} ] as $invalid
+| ( [ $decided[] | select((.key | ok(FLAG_KEY)) and (.started_at | ok(ISO_Z)) and (.verdict_at | ok(ISO_Z)))
+      | "\(.key):\(.started_at)" as $mk
+      | . + {mk: $mk, marker: ($recorded[$mk] | if type == "object" then . else null end)} ]
+    # Two verdicts on one trial (a hand-edited config) would write one
+    # Decision twice: keep the later one, in order.
+    | reduce reverse[] as $r ([]; if any(.[]; .mk == $r.mk) then . else [$r] + . end) ) as $rows
+| def first_recorded($m): (($m.since | epoch) // ($m.recorded_at | epoch)) as $s | if $s != null and $s <= $t then $s else null end;
+  def need:
+    .marker as $m
+    | if $m == null then "new"
+      elif ($m.verdict // null) != .verdict or ($m.verdict_at // null) != .verdict_at then "changed"
+      elif ($m.id | text) == null then "new"
+      elif ($m.pending | type) == "array" and ($m.pending | length) > 0
+           and (first_recorded($m) | . != null and . + 7 * 86400 > $t) then "pending"
+      else null end;
+  [ $rows[] | . + {need: need} ] as $rows
+| def links:
+    ( (.issue_url | if type == "string" then gh_ref else null end) as $about
+      | if $about then [ {link_type: "REFERENCES", source: "decision", target_entity_type: $about.type, target_name: $about.name, retry: true,
+                           key: "REFERENCES \($about.type) \($about.name)"} ] else [] end )
+    + ( if .verdict_by then [ {link_type: "DECIDED_ON", source_entity_type: "Person", source_name: .verdict_by, target: "decision", retry: false,
+                               key: "DECIDED_ON Person \(.verdict_by)"} ] else [] end );
+  def entry:
+    (.started_at[0:10]) as $day
+    | verdict_label as $verdict_word
+    | {
+        entity_type: "Decision",
+        name: "\($verdict_word): \(.key) (trial from \($day))",
+        external_id: "crow:flag:\(.key):\(.started_at)",
+        properties: ({
+          description: ("\($verdict_word): the Crow trial flag \(.key)"
+                        + (if .summary then " (\"\(.summary | plain | clip(200))\")" else "" end)
+                        + ", on trial from \($day)" + (if .expires_at then " to \(.expires_at[0:10])" else "" end)
+                        + (if .owner then ", owned by \(.owner)" else "" end)
+                        + (if .metric then ", measured by \"\(.metric | plain | clip(200))\"" else "" end) + "."
+                        + " The verdict was given" + (if .verdict_by then " by \(.verdict_by)" else "" end)
+                        + " on \(.verdict_at[0:10])."
+                        + (if .note then " Note: \"\(.note | plain | clip(600))\"" else "" end)),
+          surface: "crow-flags",
+          flag_key: .key,
+          flag_summary: (.summary | if . then plain else null end),
+          owner: .owner,
+          metric: (.metric | if . then plain else null end),
+          scope: .scope,
+          issue_url: .issue_url,
+          started_at: .started_at,
+          expires_at: .expires_at,
+          choice: .verdict,
+          choice_label: $verdict_word,
+          note: .note,
+          decided_by: .verdict_by,
+          decided_at: .verdict_at,
+          recorded_by: "crow-record-decisions"
+        } | with_entries(if .value != null then . elif (.key | member(CLEARABLE_FLAG)) then .value = "" else empty end)),
+        reason: "Records the keep-or-kill verdict a person gave the Crow trial flag \(.key) (trial from \($day))."
+      };
+  # Nothing read from a mark is a write target: the Decision is found by its
+  # external_id, and the id flags-mark stores comes back from Corveil.
+  (if $corveil == "yes" then
+     [ $rows[] | select(.need != null)
+       | (.marker // {}) as $m
+       | links as $ls
+       | { key, started_at, verdict, why: .need,
+           create: entry,
+           links: (if .need == "pending" then [ $ls[] | select(.key | member($m.pending // [])) ] else $ls end),
+           prune: (if .need == "pending" then [] else [ {link_type: "DECIDED_ON", decision_end: "target"} ] end),
+           mark: {key, started_at, verdict, verdict_at,
+                  since: (if .need == "pending" then ($m.since | if epoch != null then . else $m.recorded_at end) else $now end),
+                  id: null, pending: []} } ]
+   else [] end) as $record
+| (if $corveil == "no" then
+     [ $rows[] | select(.need == "new" or .need == "changed") | {key, started_at, verdict, why: .need} ]
+   else [] end) as $skip
+| ((if $usable then [] else ["not `crow flag list` output: no flags array"] end)
+   + (if ($recorded | type) == "object" then [] else ["the mark file is not a JSON object"] end)) as $errors
+| {
+    status: (if ($errors | length) > 0 then "error" else "ok" end),
+    errors: $errors,
+    surface: "crow-flags",
+    corveil: $corveil,
+    counts: {
+      flags: ($flags | length),
+      decided: ($decided | length),
+      to_record: ($record | length),
+      to_skip: ($skip | length),
+      up_to_date: ([ $rows[] | select(.need == null) ] | length),
+      invalid: ($invalid | length)
+    },
+    record: $record,
+    skip: $skip,
+    up_to_date: [ $rows[] | select(.need == null) | {key, started_at, verdict} ],
+    invalid: $invalid
+  }
+'
+
+cmd_flags_plan() {
+  local listing recorded out
+  listing=$(jq -c . "$FLAGS" 2>/dev/null) || {
+    jq -cn --arg f "$FLAGS" '{status: "error", errors: ["flags file is not JSON: \($f)"], surface: "crow-flags"}'
+    exit 1
+  }
+  recorded=$(read_recorded "$RECORDED") || {
+    jq -cn --arg f "$RECORDED" '{status: "error", surface: "crow-flags",
+      errors: ["the mark file is not a JSON object: \($f). Move it aside: the next run records every verdict again, onto the same Decisions."]}'
+    exit 1
+  }
+  out=$(jq -cn --argjson in "$listing" --argjson recorded "$recorded" --arg corveil "$CORVEIL" --arg now "$(now_iso)" \
+          "$DEFS$FLAGS_PLAN" 2>&1) || die "plan" "flags plan filter failed: $out"
+  printf '%s\n' "$out"
+  [[ "$(jq -r .status <<<"$out")" == "ok" ]] || exit 1
+}
+
+cmd_flags_mark() {
+  local recorded dir tmp pending now out
+  recorded=$(read_recorded "$RECORDED") \
+    || die "mark" "the mark file is not a JSON object, so it is not written over: $RECORDED"
+  dir=$(dirname "$RECORDED")
+  mkdir -p "$dir" || die "mark" "cannot create $dir"
+  now=$(now_iso)
+  pending=$(printf '%s\n' ${M_PENDING[@]+"${M_PENDING[@]}"} | jq -Rsc 'split("\n") | map(select(length > 0)) | unique')
+  tmp=$(mktemp "$dir/.recorded.XXXXXX") || die "mark" "cannot write to $dir"
+  jq -n --argjson rec "$recorded" --arg mk "$M_KEY:$M_STARTED" --arg id "$M_ID" --arg verdict "$M_VERDICT" \
+     --arg verdict_at "$M_VERDICT_AT" --arg since "${M_SINCE:-$now}" --arg now "$now" --argjson pending "$pending" '
+     $rec + {($mk): {id: $id, verdict: $verdict, verdict_at: $verdict_at, since: $since, recorded_at: $now, pending: $pending}}' \
+     > "$tmp" 2>/dev/null && mv -f "$tmp" "$RECORDED" \
+    || { rm -f "$tmp"; die "mark" "could not write $RECORDED"; }
+  out=$(jq -c --arg mk "$M_KEY:$M_STARTED" --arg f "$RECORDED" '{status: "ok", recorded: $f, mark_key: $mk, mark: .[$mk]}' "$RECORDED")
+  printf '%s\n' "$out"
 }
 
 sub="${1:-}"
 [[ $# -gt 0 ]] && shift
 case "$sub" in
   plan) parse_args "$@"; cmd_plan ;;
+  flags-plan) parse_flags_plan_args "$@"; cmd_flags_plan ;;
+  flags-mark) parse_flags_mark_args "$@"; cmd_flags_mark ;;
   --help|-h|"") usage ;;
-  *) die "parse_args" "unknown subcommand: $sub (expected plan)" ;;
+  *) die "parse_args" "unknown subcommand: $sub (expected plan, flags-plan or flags-mark)" ;;
 esac

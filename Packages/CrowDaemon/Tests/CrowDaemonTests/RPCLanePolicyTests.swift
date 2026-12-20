@@ -106,6 +106,14 @@ import Testing
         #expect(RPCLanePolicy.lane(for: request("ci-queue-control", ["action": .string("hold")])) == nil)
     }
 
+    @Test func flagWritesTakeTheConfigLane() {
+        // A trial's state is `experiments` in config.json (crow#1810); a
+        // session override is one quick MainActor write behind it.
+        #expect(RPCLanePolicy.lane(for: request("flag-set", ["key": .string("a.b")])) == .config)
+        #expect(RPCLanePolicy.lane(for: request("flag-verdict", ["key": .string("a.b")])) == .config)
+        #expect(RPCLanePolicy.lane(for: request("flag-list")) == nil, "reads take no lane")
+    }
+
     @Test func selfGuardingMethodsAreDeliberatelyConcurrent() {
         // `IssueTracker.refresh()` early-returns on `isRefreshing` and
         // `ScorecardRebuilder` coalesces, so laning either would turn an
