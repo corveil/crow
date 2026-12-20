@@ -352,6 +352,16 @@ The row shows a failed dispatch until the next dispatch of the same URL or a `cr
 
 `/crow-workspace` with one ticket URL is a thin wrapper over the same code: it runs `crow start-work`, reports the result, and on success makes no `gh` call of its own. It runs its full LLM flow only when `start-work` fails, or when a fallback Manager's brief says it already did. `/crow-batch-workspace` runs one `start-work` per ticket URL. Natural-language and multi-repo asks keep the full flow.
 
+**The primary Manager is locked while it is on** (crow#1805). Its tab in the web UI (the **Manager** pill, or a link to `#/sessions/<primary>`) doesn't open its terminal: it shows a read-only **dispatch log**, newest first, with each URL, when it finished, where it came from (board, `crow:auto`, `crow:explore`, Scratch, MCP), and the session it created (linked) or the step that failed, with the fallback Manager it was handed to (#1806) or why there is none. A note says the flag is on and how to turn it off. The same log is `crow dispatch-log`; crowd keeps the last 200 entries in `~/.local/share/crow/dispatch-log.json`, across restarts. Nothing automated reaches the primary, and each of these is refused with an error that names the flag:
+
+- `crow send` and MCP `send_prompt` to it;
+- Manager jobs aimed at it: refused when saved (`crow job add` / `edit --manager`), and an existing job's run, scheduled or manual, is skipped with a run record saying why;
+- Scratch `todo link` to it, and `todo talk`, Explore or Ticket on an item linked to it;
+- auto-compact's `/compact` paste (it is left out);
+- `crow launch-agent`, `restart-manager`, `recreate-terminal` and `handoff-agent` on it.
+
+The agent itself keeps running: nothing stops, compacts or deletes its conversation. Turn the flag off and the tab opens its terminal again, with the conversation intact.
+
 Backed by `AppConfig.deterministicDispatch.enabled`. Set it in **Settings → Automation** or with `crow automation set --deterministic-dispatch true|false`. Turning it off restores the Manager path at once.
 
 ### Auto kick-off

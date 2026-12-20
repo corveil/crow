@@ -135,6 +135,13 @@ public enum ScratchManagerOpen {
                 appState.sessions.first { $0.id == existing && $0.kind == .manager }
             }
         }
+        // crow#1805: an item linked to the primary Manager types nothing into
+        // it while deterministic dispatch locks it. Checked before anything is
+        // written or stamped.
+        if let manager = liveManager, PrimaryManagerLock.isPrimary(manager.id), PrimaryManagerLock.isOn(loadConfig()) {
+            throw RPCError.applicationError(PrimaryManagerLock.message(
+                "\(mode == .explore ? "Explore" : "Ticket") on an item linked to the primary Manager"))
+        }
         // MCP mode checks the live Manager before anything is written or
         // stamped, so a refusal leaves the item as it was.
         if let mcp, let manager = liveManager {

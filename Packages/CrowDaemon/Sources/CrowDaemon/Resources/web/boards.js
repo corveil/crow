@@ -40,6 +40,7 @@ async function refreshBoard(key) {
   const method = key === 'tickets' ? 'list-tickets'
     : key === 'reviews' ? 'list-reviews'
     : key === 'scratch' ? 'todo-list'
+    : key === 'dispatch-log' ? 'list-dispatch-log'
     : 'get-scorecard';
   let data;
   try { data = await rpc(method); } catch (_) {
@@ -78,6 +79,7 @@ function renderBoard() {
   else if (selectedBoard === 'reviews') renderReviewBoard(root);
   else if (selectedBoard === 'scorecard') renderScorecard(root);
   else if (selectedBoard === 'scratch') renderScratchBoard(root);
+  else if (selectedBoard === 'dispatch-log') renderDispatchLogBoard(root);
 }
 
 // -- shared card helpers --

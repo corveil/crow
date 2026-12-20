@@ -44,14 +44,23 @@ struct ManagerJobSchedulerTests {
         let root: URL
     }
 
-    private func fixture() throws -> Fixture {
+    /// `primary`: the Manager is the primary (crow#1805). `lockFlag`: write
+    /// a config.json with `deterministicDispatch.enabled` set so.
+    private func fixture(primary: Bool = false, lockFlag: Bool? = nil) throws -> Fixture {
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("crow-1606-manager-jobs-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        if let lockFlag {
+            var config = AppConfig()
+            config.deterministicDispatch.enabled = lockFlag
+            try ConfigStore.saveConfig(config, devRoot: root.path)
+        }
         let appState = AppState()
         let store = JSONStore(directory: root.appendingPathComponent("store"))
         let service = SessionService(store: store, appState: appState)
-        let manager = Session(name: "brief", status: .active, kind: .manager, agentKind: .claudeCode)
+        let manager = Session(
+            id: primary ? AppState.managerSessionID : UUID(),
+            name: "brief", status: .active, kind: .manager, agentKind: .claudeCode)
         // A Manager's agent pane: unmanaged, with the agent as its command.
         let terminal = SessionTerminal(sessionID: manager.id, cwd: root.path, command: "claude", isManaged: false)
         appState.sessions = [manager]
@@ -106,6 +115,50 @@ struct ManagerJobSchedulerTests {
     /// Let detached follow-up deliveries run (their sleeps are stubbed out).
     private func settle(until done: () -> Bool) async {
         for _ in 0..<200 where !done() { await Task.yield() }
+    }
+
+    // MARK: - The locked primary (crow#1805)
+
+    @Test func aScheduledRunIntoTheLockedPrimaryIsSkippedWithARecord() async throws {
+        let f = try fixture(primary: true, lockFlag: true)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let job = dueJob(.manager(sessionID: AppState.managerSessionID))
+
+        await tickAndWait(f, jobs: [job])
+
+        #expect(f.recorder.sent.isEmpty)
+        let run = try #require(f.recorder.runs.first)
+        #expect(run.record.outcome == .skipped)
+        #expect(run.record.detail?.contains("deterministicDispatch.enabled") == true)
+        #expect(run.record.sessionID == AppState.managerSessionID)
+    }
+
+    @Test func aManualRunIntoTheLockedPrimaryIsRefused() async throws {
+        let f = try fixture(primary: true, lockFlag: true)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let job = dueJob(.manager(sessionID: AppState.managerSessionID))
+        f.scheduler.jobsProvider = { [job] }
+
+        await #expect(throws: JobScheduler.RunNowError.primaryManagerLocked) {
+            _ = try await f.scheduler.runNowReporting(job.id)
+        }
+        #expect(f.recorder.sent.isEmpty)
+        #expect(f.recorder.runs.first?.record.outcome == .skipped)
+    }
+
+    @Test func aRunIntoThePrimaryGoesInWithTheFlagOff() async throws {
+        let f = try fixture(primary: true, lockFlag: false)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        await tickAndWait(f, jobs: [dueJob(.manager(sessionID: AppState.managerSessionID))])
+        #expect(f.recorder.sent.map(\.terminal) == [f.terminal.id])
+        #expect(f.recorder.runs.first?.record.outcome == .sent)
+    }
+
+    @Test func theLockLeavesAnExtraManagersJobsAlone() async throws {
+        let f = try fixture(primary: false, lockFlag: true)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        await tickAndWait(f, jobs: [dueJob(.manager(sessionID: f.manager.id))])
+        #expect(f.recorder.sent.map(\.terminal) == [f.terminal.id])
     }
 
     // MARK: - Firing on schedule

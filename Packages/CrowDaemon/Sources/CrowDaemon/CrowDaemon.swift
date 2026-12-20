@@ -726,8 +726,12 @@ public enum CrowDaemon {
         // Deterministic dispatch (crow#1804): one dispatcher for the label
         // watchers and the board / Scratch / MCP RPCs, so its concurrency cap
         // covers every entry point. Idle while the flag is off.
+        // Each finished dispatch lands in the dispatch log the locked primary
+        // Manager's view reads (crow#1805).
+        let dispatchLog = DispatchLog.live
         let dispatcher = makeLiveDispatcher(
-            appState: appState, devRoot: options.devRoot, eventHub: eventHub, sessionService: sessionService)
+            appState: appState, devRoot: options.devRoot, eventHub: eventHub, sessionService: sessionService,
+            log: dispatchLog)
         if let sessionService {
             await MainActor.run {
                 wireTerminalAutomations(
@@ -820,7 +824,9 @@ public enum CrowDaemon {
                     settingsProvider: {
                         ConfigStore.loadConfig(devRoot: options.devRoot)?.contextCompaction
                             ?? ContextCompactionSettings()
-                    })
+                    },
+                    // crow#1805: no `/compact` paste into the locked primary.
+                    primaryLocked: { PrimaryManagerLock.isOn(devRoot: options.devRoot) })
             }
             startAutoCompactPoll(controller: autoCompact)
         }
@@ -904,6 +910,7 @@ public enum CrowDaemon {
             ciQueue: ciQueue,
             webDiag: .live,
             dispatcher: dispatcher,
+            dispatchLog: dispatchLog,
             fallback: engineFallback)
 
         // Unix socket — lets the existing `crow` CLI talk to the daemon. By

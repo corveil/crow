@@ -20,7 +20,7 @@ let liveById = {};
 // Boards (Ticket Board / Reviews), mirroring the desktop's full-pane boards.
 // Served by `crowd` off its own IssueTracker (CROW-581 M-C), so they populate
 // whether or not the desktop app is running.
-let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'grid' | 'scratch' | 'inbox' | null
+let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'grid' | 'scratch' | 'inbox' | 'dispatch-log' | null
 const boardData = { tickets: null, reviews: null, scorecard: null, scratch: null };
 
 // Session grid (CROW-1153): an ordered per-browser pin list. Pinned ids lead

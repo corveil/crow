@@ -59,6 +59,9 @@ public final class AutoCompactController {
 
     private let appState: AppState
     private let settingsProvider: () -> ContextCompactionSettings
+    /// Whether deterministic dispatch locks the primary Manager (crow#1805).
+    /// While it does, the primary is left out: nothing types into it.
+    private let primaryLocked: () -> Bool
     private let io: IO
     private let snapshotProvider: @Sendable ([SessionContextReport.Source]) async
         -> [UUID: (ContextSnapshot, SessionContextReport.Located)]
@@ -73,12 +76,14 @@ public final class AutoCompactController {
     public init(
         appState: AppState,
         settingsProvider: @escaping () -> ContextCompactionSettings,
+        primaryLocked: @escaping () -> Bool = { false },
         io: IO = .live,
         snapshotProvider: (@Sendable ([SessionContextReport.Source]) async
             -> [UUID: (ContextSnapshot, SessionContextReport.Located)])? = nil
     ) {
         self.appState = appState
         self.settingsProvider = settingsProvider
+        self.primaryLocked = primaryLocked
         self.io = io
         // Off the MainActor: file reads wedge the RPC surface otherwise (#892).
         self.snapshotProvider = snapshotProvider ?? { sources in
@@ -92,9 +97,12 @@ public final class AutoCompactController {
         let settings = settingsProvider()
         guard settings.autoCompact else { return [] }
         // An SDK session (crow#1623) compacts on its own, and has no pane to
-        // type `/compact` into.
+        // type `/compact` into. The primary Manager is left alone while
+        // deterministic dispatch locks it (crow#1805).
+        let skipPrimary = primaryLocked()
         let sources = appState.sessions
             .filter { $0.agentKind == .claudeCode && $0.agentRuntime != .sdk }
+            .filter { !(skipPrimary && PrimaryManagerLock.isPrimary($0.id)) }
             .compactMap { SessionContextReport.source(for: $0, appState: appState) }
         guard !sources.isEmpty else { return [] }
         let snapshots = await snapshotProvider(sources)

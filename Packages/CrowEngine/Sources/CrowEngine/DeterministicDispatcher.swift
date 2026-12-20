@@ -3,7 +3,7 @@ import CrowIPC
 import Foundation
 
 /// Where a deterministic dispatch came from (crow#1804). Written on its
-/// `crowd-automation.log` line, and the dispatch log of #1805 reads it.
+/// `crowd-automation.log` line and its ``DispatchLogEntry`` (#1805).
 public enum DispatchOrigin: String, Sendable, CaseIterable {
     /// The Ticket board's Start Working / Start Exploring, single or batch,
     /// and their `crow` verbs.
@@ -72,7 +72,8 @@ public enum DispatchAck: String, Equatable, Sendable {
 ///   point, so a batch runs in parallel but can't start a dozen `setup.sh`s.
 /// - A URL already in flight is not started twice (``DispatchAck/alreadyDispatching``).
 ///   `start-work`'s own path claim covers other spellings of the same ticket.
-/// - Each dispatch writes one line to `crowd-automation.log`, and a success
+/// - Each dispatch writes one line to `crowd-automation.log` and one entry to
+///   the dispatch log (crow#1805), and a success
 ///   sends the Auto-Workspace Created notification naming the new session.
 /// - A failure (anything `start-work` didn't retry its way past) opens a
 ///   fresh extra Manager tagged with the ticket's workspace to finish the
@@ -95,6 +96,10 @@ public actor DeterministicDispatcher {
         /// Open an extra Manager tagged with `workspaceID`, with `prompt` as
         /// its first message, under `name` made unique. Nil when none could be.
         public var createManager: @Sendable (_ name: String, _ prompt: String, _ workspaceID: UUID) async -> DispatchFallbackManager?
+        /// Add the finished dispatch to the dispatch log the primary
+        /// Manager's locked view reads (crow#1805). Production writes a
+        /// ``DispatchLog``; the default keeps nothing.
+        public var record: @Sendable (DispatchOutcome) -> Void
 
         public init(
             run: @escaping @Sendable (StartWorkRequest) async -> [String: JSONValue],
@@ -102,7 +107,8 @@ public actor DeterministicDispatcher {
             notify: @escaping @Sendable (String, String, String) async -> Void,
             config: @escaping @Sendable () -> AppConfig? = { nil },
             createManager: @escaping @Sendable (String, String, UUID) async -> DispatchFallbackManager? = { _, _, _ in nil },
-            log: @escaping @Sendable (String) -> Void = { CrowLog.automation($0) }
+            log: @escaping @Sendable (String) -> Void = { CrowLog.automation($0) },
+            record: @escaping @Sendable (DispatchOutcome) -> Void = { _ in }
         ) {
             self.run = run
             self.sessionName = sessionName
@@ -110,6 +116,7 @@ public actor DeterministicDispatcher {
             self.config = config
             self.createManager = createManager
             self.log = log
+            self.record = record
         }
     }
 
@@ -206,6 +213,7 @@ public actor DeterministicDispatcher {
         }
         if outcome.ok {
             io.log(Self.logLine(outcome))
+            io.record(outcome)
             let name = outcome.sessionName ?? "session"
             await io.notify(
                 request.url,
@@ -215,6 +223,9 @@ public actor DeterministicDispatcher {
         }
         await handOff(&outcome)
         io.log(Self.logLine(outcome))
+        // Recorded once the fallback Manager (or why there is none) is known,
+        // so the locked view can link it (crow#1805).
+        io.record(outcome)
         let step = result["step"]?.stringValue ?? "?"
         let message = result["message"]?.stringValue ?? ""
         failures[key] = DispatchFailureNote(

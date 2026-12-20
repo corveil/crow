@@ -2739,3 +2739,25 @@ select.text-prompt-input { cursor: pointer; }
 .chat-meter.open .chat-meter-detail { display: block; }
 @media (hover: hover) { .chat-meter:hover .chat-meter-detail { display: block; } }
 @media (prefers-reduced-motion: reduce) { .chat-meter-ring .fill { transition: none; } }
+
+/* The locked primary Manager's dispatch log (crow#1805, dispatch-log.js). */
+.dispatch-log { display: flex; flex-direction: column; gap: 8px; }
+.dispatch-entry {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--green);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  min-width: 0;
+}
+.dispatch-entry.error { border-left-color: var(--red); }
+.dispatch-entry-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.dispatch-status { font-weight: 700; flex: 0 0 auto; }
+.dispatch-entry.ok .dispatch-status { color: var(--green); }
+.dispatch-entry.error .dispatch-status { color: var(--red); }
+.dispatch-url { color: var(--text-secondary); overflow-wrap: anywhere; min-width: 0; }
+.dispatch-entry-meta { display: flex; gap: 10px; color: var(--text-muted); font-size: 12px; margin-top: 2px; }
+.dispatch-entry-detail { margin-top: 4px; color: var(--text-secondary); }
+.dispatch-message { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.dispatch-session-link { color: var(--accent); }

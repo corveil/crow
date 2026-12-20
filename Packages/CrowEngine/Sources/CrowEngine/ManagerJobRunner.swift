@@ -115,6 +115,10 @@ final class ManagerJobRunner {
     /// The scheduler wires it to its `jobsProvider`; unwired, every job reads
     /// as deleted, so a run fails closed and types nothing.
     var currentJob: (UUID) -> JobConfig? = { _ in nil }
+    /// Whether deterministic dispatch locks the primary Manager (crow#1805),
+    /// read before every paste. The scheduler wires it to the config; unwired,
+    /// the primary is open.
+    var primaryLocked: () -> Bool = { false }
 
     /// The run that holds each Manager (see the type's doc).
     private struct Claim {
@@ -298,6 +302,12 @@ final class ManagerJobRunner {
         // Whether the Manager has had its settle poll since it last read busy.
         var settled = false
         while true {
+            // crow#1805: a run aimed at the locked primary types nothing.
+            if let why = lockRefusal(sessionID) {
+                CrowLog.info("[JobScheduler] Job '\(job.name)': the primary Manager is locked; nothing was sent")
+                throw notRun(.skipped, why, .primaryManagerLocked, startedAt, manual,
+                             sessionID: sessionID, waited: waited)
+            }
             // Re-read the session every poll: it can be deleted, or its
             // agent relaunched on a new pane, while the run waits.
             if let why = withdrawal(of: job, manual: manual) {
@@ -414,7 +424,7 @@ final class ManagerJobRunner {
             switch await waitForReady(sessionID, job: job, manual: manual, holding: claim) {
             case .ready(let terminal):
                 // Checked again in the same main-actor turn as the paste.
-                if let withdrawn = withdrawal(of: job, manual: manual) {
+                if let withdrawn = lockRefusal(sessionID) ?? withdrawal(of: job, manual: manual) {
                     why = withdrawn
                     outcome = .skipped
                     break
@@ -457,7 +467,7 @@ final class ManagerJobRunner {
         var settled = false
         var busy = "busy"
         while waited <= Self.followUpWaitLimit {
-            if let why = withdrawal(of: job, manual: manual) { return .withdrawn(why) }
+            if let why = lockRefusal(sessionID) ?? withdrawal(of: job, manual: manual) { return .withdrawn(why) }
             guard let session = appState.sessions.first(where: { $0.id == sessionID && $0.isManager }) else {
                 return .gaveUp("The Manager session no longer exists")
             }
@@ -797,6 +807,18 @@ final class ManagerJobRunner {
     private func withdrawal(of job: JobConfig, manual: Bool) -> String? {
         Self.withdrawal(original: job, current: currentJob(job.id), manual: manual)
     }
+
+    /// Why nothing may be typed into `sessionID`: it is the primary Manager,
+    /// locked while deterministic dispatch is on (crow#1805). The run record's
+    /// detail, naming the flag.
+    private func lockRefusal(_ sessionID: UUID) -> String? {
+        guard PrimaryManagerLock.isPrimary(sessionID), primaryLocked() else { return nil }
+        return Self.primaryLockedDetail
+    }
+
+    /// A run's detail when the primary is locked (crow#1805).
+    nonisolated static let primaryLockedDetail =
+        PrimaryManagerLock.message("Typing this job's prompt into the primary Manager") + " Nothing was sent."
 
     private func agentState(of session: Session) -> AgentReadinessState? {
         AgentReadiness.state(

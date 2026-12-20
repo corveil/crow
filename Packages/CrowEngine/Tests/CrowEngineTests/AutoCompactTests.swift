@@ -195,10 +195,11 @@ struct AutoCompactControllerTests {
     let now = Date(timeIntervalSince1970: 2_000_000_000)
 
     func fixture(
-        tokens: Int = 500_000, idleMinutes: Double = 55, autoCompact: Bool = true
+        tokens: Int = 500_000, idleMinutes: Double = 55, autoCompact: Bool = true,
+        id: UUID = UUID(), primaryLocked: Bool = false
     ) -> (AppState, Session, AutoCompactController, Recorder) {
         let appState = AppState()
-        var session = Session(name: "big", agentKind: .claudeCode)
+        var session = Session(id: id, name: "big", agentKind: .claudeCode)
         session.harnessConversationID = "conv"
         appState.sessions.append(session)
         let terminal = SessionTerminal(sessionID: session.id, name: "Claude Code", cwd: "/work", isManaged: true)
@@ -212,6 +213,7 @@ struct AutoCompactControllerTests {
         let controller = AutoCompactController(
             appState: appState,
             settingsProvider: { ContextCompactionSettings(autoCompact: autoCompact) },
+            primaryLocked: { primaryLocked },
             io: AutoCompactController.IO(
                 captureComposer: { _ in recorder.composer },
                 send: { terminal, text in
@@ -234,6 +236,23 @@ struct AutoCompactControllerTests {
         // Same last call next minute: no second send.
         await controller.tick(now: now.addingTimeInterval(60))
         #expect(recorder.sent.count == 1)
+    }
+
+    /// crow#1805: no `/compact` paste into the primary while deterministic
+    /// dispatch locks it; with the flag off it is compacted like any session.
+    @Test func theLockedPrimaryIsLeftOut() async {
+        let (_, _, locked, lockedRecorder) = fixture(id: AppState.managerSessionID, primaryLocked: true)
+        #expect(await locked.tick(now: now).isEmpty)
+        #expect(lockedRecorder.sent.isEmpty)
+
+        let (_, _, open, openRecorder) = fixture(id: AppState.managerSessionID, primaryLocked: false)
+        #expect(await open.tick(now: now).map(\.sent) == [true])
+        #expect(openRecorder.sent.map(\.1) == ["/compact\n"])
+
+        // The lock is the primary's only: another session is still compacted.
+        let (_, _, other, otherRecorder) = fixture(primaryLocked: true)
+        #expect(await other.tick(now: now).map(\.sent) == [true])
+        #expect(otherRecorder.sent.count == 1)
     }
 
     @Test func aDraftInTheComposerBlocksTheSend() async {
