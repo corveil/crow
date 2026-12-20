@@ -82,7 +82,7 @@ crow flag verdict <key> keep --note "why"
 crow flag verdict <key> kill --note "why"
 ```
 
-`kill` also turns the flag off. A `kept` or `killed` flag whose verdict has no mark in `.claude/crow-flags/recorded.json` counts in `flags_to_record`.
+`kill` also turns the flag off. Each verdict with no mark in `.claude/crow-flags/recorded.json` counts in `flags_to_record`: a `kept` or `killed` flag's, and each one in a flag's `earlier_verdicts` (a trial that a new `crow flag on` or `crow flag off` replaced before it was recorded).
 
 ## Phase 1: Build
 
@@ -107,7 +107,7 @@ It runs `crow page list`, saves the output as `.claude/control-room/pages.json`,
 | `flags` | How many trial flags are registered. 0 when they couldn't be read. |
 | `flags_waiting` | Trial flags waiting on a person: past expiry with no verdict, or within 2 days of it. |
 | `waiting_flags` | `{key, state, days_left, expires_at, owner}` for each of them, needs a verdict first. |
-| `flags_to_record` | Kept or killed flags whose verdict isn't recorded in Corveil yet (**Phase 4**). |
+| `flags_to_record` | Verdicts not recorded in Corveil yet, on a flag's current trial or an earlier one (**Phase 4**). |
 | `flags_problem` | Why no trial flags were read, such as an older `crowd` with no `crow flag`, or `null`. It never fails the build. |
 
 The page shows each page's title (linked), surface, last run, item count, waiting count, when its decisions were last read, and its session's name. Pages are grouped **Waiting on you** (most waiting first), **Nothing waiting**, and **Not counted**. The trial flags waiting on a person come first, under **Trial flags**. Local paths and session ids are left out of the page.

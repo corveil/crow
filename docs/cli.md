@@ -1425,7 +1425,7 @@ List every trial flag: owner, metric, scope, state, dates, days left, verdict.
 crow flag list
 ```
 
-state is off, on, needs_verdict (past expiry with no verdict: still on), kept or killed. started_at and expires_at are null while off. days_left is whole days to expiry, 0 once past. waiting is true when the flag needs a person: it needs a verdict, or expires within 2 days. overrides lists the sessions that override a perSession flag.
+state is off, on, needs_verdict (past expiry with no verdict: still on), kept or killed. started_at and expires_at are null while off. days_left is whole days to expiry, 0 once past. waiting is true when the flag needs a person: it needs a verdict, or expires within 2 days. overrides lists the sessions that override a perSession flag. earlier_verdicts lists the verdicts on earlier trials that crow flag on or off replaced, oldest first: they never change whether the flag is on, and the control room still records them in Corveil.
 
 ---
 
@@ -1437,7 +1437,7 @@ Turn a flag off and end its trial, or turn it off for one session.
 crow flag off <key> [--session <session>]
 ```
 
-Without --session: off for every session that doesn't override it, and the trial ends, so a verdict already given is cleared. To end a trial with a record, use crow flag verdict <key> kill instead. With --session: that session overrides a perSession flag to off until crow flag clear.
+Without --session: off for every session that doesn't override it, and the trial ends; a verdict already given moves to earlier_verdicts. To end a trial with a record, use crow flag verdict <key> kill instead. With --session: that session overrides a perSession flag to off until crow flag clear.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1454,7 +1454,7 @@ Start or restart a trial, or turn a flag on for one session.
 crow flag on <key> [--days <days>] [--session <session>]
 ```
 
-Without --session: starts a trial now, for 7 days unless --days says otherwise (1 to 30). On a flag that already ran, this is a new trial: the earlier verdict and note are cleared. With --session: that session overrides a perSession flag to on, whatever the global state, until crow flag clear. A killed flag can't be turned on in a session.
+Without --session: starts a trial now, for 7 days unless --days says otherwise (1 to 30). On a flag that already ran, this is a new trial with no verdict; a verdict the last trial had moves to earlier_verdicts. With --session: that session overrides a perSession flag to on, whatever the global state, until crow flag clear. A killed flag can't be turned on in a session.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

@@ -20,12 +20,12 @@ crow flag list                                # where every flag stands
 crow flag verdict threads.idlePark kill --note "Manager turns per PR didn't move"
 ```
 
-`crow flag on` on a flag that already ran starts a **new** trial: a new `started_at`, and the earlier verdict cleared. `crow flag off` ends a trial with no verdict. To end one with a record, give the verdict. The full verb reference is in [`cli-reference.md`](cli-reference.md#crow-flag-list--on--off--clear--verdict).
+`crow flag on` on a flag that already ran starts a **new** trial: a new `started_at`, and no verdict yet. `crow flag off` ends a trial. To end one with a record, give the verdict first. Neither loses a verdict already given: it moves to the flag's `earlier_verdicts`, which never change whether the flag is on, so the control room still records it in Corveil. The full verb reference is in [`cli-reference.md`](cli-reference.md#crow-flag-list--on--off--clear--verdict).
 
 ## Where things live
 
 - **Definitions are code.** `ExperimentRegistry.all` in `Packages/CrowCore/Sources/CrowCore/Models/ExperimentRegistry.swift` lists every flag as an `ExperimentSpec`: `key` (dotted words, such as `threads.idlePark`), `summary`, `owner` (a GitHub handle, without `@`), `metric`, `scope` and the `issue` that added it. A key that isn't registered can't be turned on: `crow flag` refuses it and lists the known keys.
-- **State is config.** `experiments` in `{devRoot}/.claude/config.json`, keyed by flag, holds `enabled`, `startedAt`, `expiresAt`, `verdict`, `verdictAt`, `verdictBy` and `note` ([configuration](configuration.md)). Only `crow flag` and the Trials group write it; a Settings save keeps the stored block.
+- **State is config.** `experiments` in `{devRoot}/.claude/config.json`, keyed by flag, holds `enabled`, `startedAt`, `expiresAt`, `verdict`, `verdictAt`, `verdictBy` and `note` for the current trial, and `earlierVerdicts` for trials a restart or `off` replaced ([configuration](configuration.md)). Only `crow flag` and the Trials group write it; a Settings save keeps the stored block.
 - **Per-session overrides are on the session.** `Session.experimentOverrides`, set by `crow flag on|off <key> --session <uuid>` and cleared by `crow flag clear`. Only `perSession` flags read it.
 
 ## Adding a flag
@@ -60,4 +60,4 @@ crow flag verdict threads.idlePark kill --note "Manager turns per PR didn't move
 
 ## Verdicts in Corveil
 
-The control room (`/crow-control-room`) reads `crow flag list` on every run. When a flag has a verdict that isn't recorded yet, it runs the `crow-flags` surface of `/crow-record-decisions`, which writes one Corveil **Decision** per verdict: the flag key, the verdict, the note, who decided and when, and the metric, linked to the issue that added the flag. Its external id is `crow:flag:<key>:<started_at>`, so a changed verdict updates the same Decision, and a restarted trial gets a new one. The recorded marks live in `{devRoot}/.claude/crow-flags/recorded.json`, so a second run writes nothing new. With no Corveil MCP server, the step skips and says so; the next run records them.
+The control room (`/crow-control-room`) reads `crow flag list` on every run. When a verdict isn't recorded yet, on the current trial or in `earlier_verdicts`, it runs the `crow-flags` surface of `/crow-record-decisions`, which writes one Corveil **Decision** per verdict: the flag key, the verdict, the note, who decided and when, and the metric, linked to the issue that added the flag. Its external id is `crow:flag:<key>:<started_at>`, so a changed verdict updates the same Decision, and a restarted trial gets a new one. The recorded marks live in `{devRoot}/.claude/crow-flags/recorded.json`, so a second run writes nothing new. With no Corveil MCP server, the step skips and says so; the next run records them.

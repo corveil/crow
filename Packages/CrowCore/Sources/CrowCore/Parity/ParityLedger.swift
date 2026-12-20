@@ -1112,6 +1112,14 @@ public enum ParityLedger {
         .field("experiments[].verdictAt", read: "flag list", write: "flag verdict"),
         .field("experiments[].verdictBy", read: "flag list", write: "flag verdict"),
         .field("experiments[].note", read: "flag list", write: "flag verdict"),
+        // A new trial or `flag off` moves the current verdict here, so it is
+        // still recorded in Corveil.
+        .field("experiments[].earlierVerdicts[].startedAt", read: "flag list", write: "flag on"),
+        .field("experiments[].earlierVerdicts[].expiresAt", read: "flag list", write: "flag on"),
+        .field("experiments[].earlierVerdicts[].verdict", read: "flag list", write: "flag verdict"),
+        .field("experiments[].earlierVerdicts[].verdictAt", read: "flag list", write: "flag verdict"),
+        .field("experiments[].earlierVerdicts[].verdictBy", read: "flag list", write: "flag verdict"),
+        .field("experiments[].earlierVerdicts[].note", read: "flag list", write: "flag verdict"),
         .field("sdkRuntime.enabled", read: "agents list", write: "agents set"),
         .field("sdkRuntime.byKind", read: "agents list", write: "agents set"),
         // Restart recovery (#1625): `agents set --sdk-continue-after-restart`.

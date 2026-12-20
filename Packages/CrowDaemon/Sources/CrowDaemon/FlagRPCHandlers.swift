@@ -202,5 +202,17 @@ func flagJSON(_ status: ExperimentFlags.Status) -> JSONValue {
                 "on": .bool(override.on),
             ])
         }),
+        // Verdicts on earlier trials that a restart or `off` replaced, oldest
+        // first: /crow-record-decisions records each one like the current one.
+        "earlier_verdicts": .array(state.earlierVerdicts.map { past in
+            .object([
+                "started_at": .string(ExperimentFlags.isoString(past.startedAt)),
+                "expires_at": past.expiresAt.map { .string(ExperimentFlags.isoString($0)) } ?? .null,
+                "verdict": .string(past.verdict.rawValue),
+                "verdict_at": .string(ExperimentFlags.isoString(past.verdictAt)),
+                "verdict_by": text(past.verdictBy),
+                "note": text(past.note),
+            ])
+        }),
     ])
 }

@@ -199,7 +199,7 @@ __CONTROL_ROOM_DATA__
     { value: totalWaiting, label: totalWaiting === 1 ? "item waits on a person" : "items wait on a person", hot: totalWaiting > 0 },
     { value: hot.length, label: hot.length === 1 ? "page needs you" : "pages need you", hot: hot.length > 0 },
   ];
-  if (flags.length) figList.push({ value: flags.length, label: flags.length === 1 ? "trial flag needs a verdict" : "trial flags need a verdict", hot: true });
+  if (flags.length) figList.push({ value: flags.length, label: flags.length === 1 ? "trial flag waiting on a verdict" : "trial flags waiting on a verdict", hot: true });
   figList.forEach(function (f) {
     var box = el("div", "fig" + (f.hot ? " hot" : ""));
     box.appendChild(el("b", "num", f.value));

@@ -543,6 +543,7 @@ Three top-level blocks in `{devRoot}/.claude/config.json`, editable from **Setti
 | `verdictAt`    | —       | ISO 8601 UTC          | When the verdict was given                                                                        |
 | `verdictBy`    | —       | string                | Who gave it, as a display name                                                                    |
 | `note`         | —       | string (≤ 2000 chars) | Why                                                                                               |
+| `earlierVerdicts` | `[]` | array (≤ 20)         | Verdicts on earlier trials that `crow flag on` (a new trial) or `crow flag off` replaced, oldest first, each with `startedAt`, `expiresAt`, `verdict`, `verdictAt`, `verdictBy` and `note`. Kept so the control room still records them in Corveil; they never change whether the flag is on. An entry with no `startedAt`, `verdict` or `verdictAt` is dropped |
 
 **`chatView`** — the experimental [web Chat view](web-chat-view.md) (`crow ui set --chat-view`, Settings → Experimental).
 

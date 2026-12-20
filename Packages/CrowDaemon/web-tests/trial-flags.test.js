@@ -53,7 +53,12 @@ const flag = (over) => Object.assign({
 const LIST = {
   now: '2026-12-20T15:00:00Z', waiting: 2, needs_verdict: 1,
   flags: [
-    flag({}),
+    flag({ earlier_verdicts: [
+      { started_at: '2026-12-01T09:00:00Z', expires_at: '2026-12-08T09:00:00Z', verdict: 'kill',
+        verdict_at: '2026-12-08T10:00:00Z', verdict_by: 'Ada', note: null },
+      { started_at: '2026-12-10T09:00:00Z', expires_at: '2026-12-17T09:00:00Z', verdict: 'keep',
+        verdict_at: '2026-12-17T10:00:00Z', verdict_by: null, note: 'kept' },
+    ] }),
     flag({ key: 'threads.inbox', summary: 'One inbox.', owner: 'dhilgaertner', scope: 'perSession',
       state: 'needs_verdict', enabled: true, started_at: '2026-12-10T09:00:00Z', expires_at: '2026-12-17T09:00:00Z',
       days_left: 0, waiting: true,
@@ -100,6 +105,11 @@ function load(listing) {
       // The server's answer: the trial starts (or ends), and the list moves.
       state.list = JSON.parse(JSON.stringify(state.list));
       const f = state.list.flags.find((x) => x.key === params.key);
+      if (f.verdict) {
+        f.earlier_verdicts = (f.earlier_verdicts || []).concat([{ started_at: f.started_at, expires_at: f.expires_at,
+          verdict: f.verdict, verdict_at: f.verdict_at, verdict_by: f.verdict_by, note: f.note }]);
+        Object.assign(f, { verdict_at: null, verdict_by: null, note: null });
+      }
       if (params.enabled) Object.assign(f, { state: 'on', enabled: true, started_at: '2026-12-20T15:00:00Z',
         expires_at: '2026-12-27T15:00:00Z', days_left: 7, verdict: null });
       else Object.assign(f, { state: 'off', enabled: false, started_at: null, expires_at: null, days_left: null, verdict: null });
@@ -147,6 +157,10 @@ const facts = (box) => {
       && offFacts.Metric === 'Manager turns per merged PR' && offFacts.Verdict === 'none yet' && offFacts.State === 'Off');
     check('an off flag offers no Keep / Kill', !button(off, 'Keep') && !button(off, 'Kill'));
     check('an off flag has no badge', !off.querySelector('.st-trial-badge'));
+    check('earlier verdicts are listed, newest first',
+      offFacts['Earlier verdicts'] === 'Keep (trial from 2026-12-10) on 2026-12-17; Kill (trial from 2026-12-01) by Ada on 2026-12-08');
+    check('…and the toggle says a verdict stays on record',
+      /A verdict already given stays on record/.test(off.querySelector('.st-trial-toggle').title));
 
     const due = trial(doc, 'threads.inbox');
     const dueFacts = facts(due);
@@ -155,6 +169,7 @@ const facts = (box) => {
     check('…the toggle is still on', due.querySelector('.st-trial-toggle').checked);
     check('…its start and days left', dueFacts.Started === '2026-12-10' && /^0 \(expires 2026-12-17\)$/.test(dueFacts['Days left']));
     check('…its session overrides', dueFacts.Sessions === 'crow-1819: off' && dueFacts.Scope === 'per session');
+    check('…and no Earlier verdicts row when there are none', !('Earlier verdicts' in dueFacts));
     check('…and Keep / Kill', !!button(due, 'Keep') && !!button(due, 'Kill'));
     check('the state line counts it', /1 trial needs a verdict/.test(doc.querySelector('.st-trials-state').textContent));
 
@@ -195,6 +210,15 @@ const facts = (box) => {
     check('turning it off calls flag-set enabled false',
       state.calls.some(([m, p]) => m === 'flag-set' && p.key === 'threads.idlePark' && p.enabled === false));
     check('…and it reads off again', facts(trial(doc, 'threads.idlePark')).State === 'Off');
+
+    // Turning a killed flag back on starts a new trial; the kill stays on record.
+    const killedToggle = trial(doc, 'threads.lineage').querySelector('.st-trial-toggle');
+    killedToggle.checked = true;
+    killedToggle.onchange();
+    await settle(); await settle();
+    const revived = facts(trial(doc, 'threads.lineage'));
+    check('a killed flag turned on starts a new trial', revived.State === 'On' && revived.Verdict === 'none yet');
+    check('…and its kill is still listed', revived['Earlier verdicts'] === 'Kill (trial from 2026-12-01) by Ada Lovelace on 2026-12-09');
 
     // A Settings save never carries the trial state.
     const chat = doc.querySelector('.st-chat-view-toggle');

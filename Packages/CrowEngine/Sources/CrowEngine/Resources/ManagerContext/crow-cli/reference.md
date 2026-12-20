@@ -671,15 +671,15 @@ Each action verb is one `ci-queue-control` call and prints `{"ok":true, "summary
 Trial flags (crow#1810): a new behavior runs for a week behind a flag defined in Crow's code, with an owner (GitHub handle) and a metric, then gets a keep-or-kill verdict. Past expiry with no verdict a flag **stays on** and reads `needs_verdict`. Gate code only through `ExperimentFlags.isOn(.someFlag, session:, in: config)`.
 
 ```
-crow flag list                                  → {"now", "waiting", "needs_verdict", "config_readable", "flags":[{key, summary, owner, metric, scope: global|perSession, issue, issue_url, state: off|on|needs_verdict|kept|killed, enabled, started_at, expires_at, days_left, expiring_soon, waiting, verdict, verdict_at, verdict_by, note, overrides:[{session_id, session_name, on}]}]}
-crow flag on <key> [--days 1-30]                → start or restart a trial (7 days by default; clears an earlier verdict)
+crow flag list                                  → {"now", "waiting", "needs_verdict", "config_readable", "flags":[{key, summary, owner, metric, scope: global|perSession, issue, issue_url, state: off|on|needs_verdict|kept|killed, enabled, started_at, expires_at, days_left, expiring_soon, waiting, verdict, verdict_at, verdict_by, note, overrides:[{session_id, session_name, on}], earlier_verdicts:[{started_at, expires_at, verdict, verdict_at, verdict_by, note}]}]}
+crow flag on <key> [--days 1-30]                → start or restart a trial (7 days by default; an earlier verdict moves to earlier_verdicts)
 crow flag on|off <key> --session <uuid>         → per-session override of a perSession flag
 crow flag clear <key> --session <uuid>          → drop that session's override: it follows the global state again
-crow flag off <key>                             → off, and the trial ends (a verdict already given is cleared)
+crow flag off <key>                             → off, and the trial ends (a verdict already given moves to earlier_verdicts)
 crow flag verdict <key> keep|kill [--note "…"] [--by "name"]  → kill turns it off; keep leaves it on
 ```
 
-Each write prints `{"flag": {…}}`, the flag as `list` shows it. An unknown key is refused with the known keys. Dates are ISO 8601 UTC and null while off. `waiting` is true past expiry with no verdict, or within 2 days of expiry; the control room lists those as waiting on a person and runs `/crow-record-decisions` (`crow-flags` surface) to copy each verdict into Corveil. See `docs/trial-flags.md`.
+Each write prints `{"flag": {…}}`, the flag as `list` shows it. An unknown key is refused with the known keys. Dates are ISO 8601 UTC and null while off. `earlier_verdicts` (oldest first, up to 20) are verdicts on trials a restart or `off` replaced; they never change whether the flag is on, and they are still recorded in Corveil. `waiting` is true past expiry with no verdict, or within 2 days of expiry; the control room lists those as waiting on a person and runs `/crow-record-decisions` (`crow-flags` surface) to copy each verdict into Corveil. See `docs/trial-flags.md`.
 
 ## Web UI Diagnostics
 

@@ -207,7 +207,12 @@ struct ParityGateTests {
             experiments: [
                 "sample.trial": ExperimentState(
                     enabled: true, startedAt: Date(), expiresAt: Date(), verdict: .keep,
-                    verdictAt: Date(), verdictBy: "probe", note: "probe")
+                    verdictAt: Date(), verdictBy: "probe", note: "probe",
+                    earlierVerdicts: [
+                        ExperimentPastVerdict(
+                            startedAt: Date(), expiresAt: Date(), verdict: .kill, verdictAt: Date(),
+                            verdictBy: "probe", note: "probe")
+                    ])
             ],
             managerGateway: gateway,
             jiraCredential: JiraCredential(username: "probe", tokenRef: "op://probe/token"),

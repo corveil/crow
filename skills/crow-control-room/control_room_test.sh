@@ -222,6 +222,9 @@ check "with the fields the page shows" '{"key":"threads.lineage","owner":"dhilga
   "$(jq -c '.flags[1] | {key, owner, metric, state, days_left, expires_at, verdict, issue_url}' <<<"$fdata")"
 lacks "a flag's session overrides stay out of the page" "$fhtml" "9A9A9A9A"
 lacks "the off flag is not on the page" "$fhtml" "session.autonomy"
+# They include flags only expiring soon, so the summary says waiting, not "need".
+contains "the summary figure counts them as waiting on a verdict" "$fhtml" '"trial flags waiting on a verdict"'
+lacks "and never says they all need one" "$fhtml" "trial flags need a verdict"
 # The backslash is built here, so no tool that reads this file turns the escape into the character.
 bs=$'\\'
 check "a < in a flag summary is escaped in the data" "1" "$(command grep -cF "Show a thread's ${bs}u003clineage>" "$FDIR/page.html")"
@@ -234,6 +237,17 @@ check "with no mark file, every verdict is to record" "2" "$(jq -r .flags_to_rec
 printf 'not json\n' > "$TMP/recorded-junk.json"
 out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$FLAGS" --recorded "$TMP/recorded-junk.json"); rc=$?
 check "a damaged mark file still builds, counting every verdict" "0:2" "$rc:$(jq -r .flags_to_record <<<"$out")"
+# session.autonomy is off now, but two earlier trials had verdicts (a later
+# `crow flag on` or `off` replaced them): the marked one is recorded, the
+# other still counts, and a junk entry doesn't.
+jq '(.flags[] | select(.key == "session.autonomy")).earlier_verdicts = [
+      {"started_at": "2026-11-01T09:00:00Z", "verdict": "kill", "verdict_at": "2026-11-08T10:00:00Z"},
+      {"started_at": "2026-11-12T09:00:00Z", "verdict": "keep", "verdict_at": "2026-11-19T10:00:00Z"},
+      "junk", {"started_at": "2026-11-20T09:00:00Z", "verdict": "maybe"}]' "$FLAGS" > "$TMP/flags-earlier.json"
+jq '. + {"session.autonomy:2026-11-01T09:00:00Z": {"id": "e-7", "verdict": "kill", "verdict_at": "2026-11-08T10:00:00Z"}}' "$REC" > "$TMP/recorded-earlier.json"
+out=$(room build --dir "$FDIR" --pages "$PAGES" --flags "$TMP/flags-earlier.json" --recorded "$TMP/recorded-earlier.json"); rc=$?
+check "an earlier verdict a later on or off replaced still counts until it is recorded" "0:2" "$rc:$(jq -r .flags_to_record <<<"$out")"
+check "and an off flag with earlier verdicts doesn't wait on a person" "2" "$(jq -r .flags_waiting <<<"$out")"
 
 if command -v node >/dev/null 2>&1; then
   rt=$(node -e '

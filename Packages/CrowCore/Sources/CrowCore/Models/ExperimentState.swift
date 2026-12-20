@@ -45,11 +45,18 @@ public struct ExperimentState: Codable, Sendable, Equatable {
     public var verdictBy: String?
     /// Why, in the words of whoever gave the verdict.
     public var note: String?
+    /// The verdicts given on earlier trials, oldest first: a new trial or
+    /// `crow flag off` moves the current verdict here instead of dropping it,
+    /// so /crow-record-decisions still records it as a Corveil Decision even
+    /// when the flag changed before the control room's next run. At most
+    /// ``ExperimentFlags/earlierVerdictLimit``; the oldest goes first. They
+    /// never change whether the flag is on.
+    public var earlierVerdicts: [ExperimentPastVerdict]
 
     public init(
         enabled: Bool = false, startedAt: Date? = nil, expiresAt: Date? = nil,
         verdict: ExperimentVerdict? = nil, verdictAt: Date? = nil, verdictBy: String? = nil,
-        note: String? = nil
+        note: String? = nil, earlierVerdicts: [ExperimentPastVerdict] = []
     ) {
         self.enabled = enabled
         self.startedAt = startedAt
@@ -58,20 +65,21 @@ public struct ExperimentState: Codable, Sendable, Equatable {
         self.verdictAt = verdictAt
         self.verdictBy = verdictBy
         self.note = note
+        self.earlierVerdicts = earlierVerdicts
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
-        startedAt = Self.decodeDate(c, .startedAt)
+        startedAt = ExperimentCoding.date(c, .startedAt)
         // A hand-written trial with a start and no expiry gets the default length.
-        expiresAt = Self.decodeDate(c, .expiresAt)
+        expiresAt = ExperimentCoding.date(c, .expiresAt)
             ?? startedAt.map { $0.addingTimeInterval(ExperimentFlags.day * Double(ExperimentFlags.defaultDays)) }
-        verdict = (try? c.decodeIfPresent(String.self, forKey: .verdict)).flatMap { $0 }
-            .flatMap(ExperimentVerdict.init(rawValue:))
-        verdictAt = Self.decodeDate(c, .verdictAt)
-        verdictBy = Self.decodeText(c, .verdictBy)
-        note = Self.decodeText(c, .note)
+        verdict = ExperimentCoding.verdict(c, .verdict)
+        verdictAt = ExperimentCoding.date(c, .verdictAt)
+        verdictBy = ExperimentCoding.text(c, .verdictBy)
+        note = ExperimentCoding.text(c, .note)
+        earlierVerdicts = ExperimentCoding.pastVerdicts(c, .earlierVerdicts)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -83,26 +91,11 @@ public struct ExperimentState: Codable, Sendable, Equatable {
         try c.encodeIfPresent(verdictAt.map(ExperimentFlags.isoString), forKey: .verdictAt)
         try c.encodeIfPresent(verdictBy, forKey: .verdictBy)
         try c.encodeIfPresent(note, forKey: .note)
+        if !earlierVerdicts.isEmpty { try c.encode(earlierVerdicts, forKey: .earlierVerdicts) }
     }
 
-    enum CodingKeys: String, CodingKey { case enabled, startedAt, expiresAt, verdict, verdictAt, verdictBy, note }
-
-    /// An ISO 8601 string, or a number of seconds since 2001 (`JSONEncoder`'s
-    /// default date form). Anything else reads as unset.
-    private static func decodeDate(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> Date? {
-        if let raw = (try? c.decodeIfPresent(String.self, forKey: key)).flatMap({ $0 }) {
-            return ExperimentFlags.parseISO(raw)
-        }
-        if let seconds = (try? c.decodeIfPresent(Double.self, forKey: key)).flatMap({ $0 }), seconds.isFinite {
-            return Date(timeIntervalSinceReferenceDate: seconds)
-        }
-        return nil
-    }
-
-    private static func decodeText(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> String? {
-        guard let raw = (try? c.decodeIfPresent(String.self, forKey: key)).flatMap({ $0 }) else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+    enum CodingKeys: String, CodingKey {
+        case enabled, startedAt, expiresAt, verdict, verdictAt, verdictBy, note, earlierVerdicts
     }
 
     /// Where this state stands at `now`. A verdict wins over `enabled`, so a
@@ -135,6 +128,113 @@ public struct ExperimentState: Codable, Sendable, Equatable {
         }
         return result
     }
+}
+
+/// A verdict given on an earlier trial of a flag, kept in
+/// ``ExperimentState/earlierVerdicts`` after a new trial or `crow flag off`
+/// replaced that trial (crow#1810). It has everything the Corveil Decision
+/// needs; its trial's `startedAt` keeps the Decision's external id.
+public struct ExperimentPastVerdict: Codable, Sendable, Equatable {
+    public var startedAt: Date
+    public var expiresAt: Date?
+    public var verdict: ExperimentVerdict
+    public var verdictAt: Date
+    public var verdictBy: String?
+    public var note: String?
+
+    public init(
+        startedAt: Date, expiresAt: Date? = nil, verdict: ExperimentVerdict, verdictAt: Date,
+        verdictBy: String? = nil, note: String? = nil
+    ) {
+        self.startedAt = startedAt
+        self.expiresAt = expiresAt
+        self.verdict = verdict
+        self.verdictAt = verdictAt
+        self.verdictBy = verdictBy
+        self.note = note
+    }
+
+    /// The verdict `state` holds on its current trial, if it has one.
+    init?(of state: ExperimentState) {
+        guard let startedAt = state.startedAt, let verdict = state.verdict, let verdictAt = state.verdictAt
+        else { return nil }
+        self.init(
+            startedAt: startedAt, expiresAt: state.expiresAt, verdict: verdict, verdictAt: verdictAt,
+            verdictBy: state.verdictBy, note: state.note)
+    }
+
+    /// Tolerant like ``ExperimentState``, but an entry with no trial start,
+    /// verdict or verdict time can't become a Decision, so it fails and
+    /// ``ExperimentState`` drops it.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let startedAt = ExperimentCoding.date(c, .startedAt),
+              let verdict = ExperimentCoding.verdict(c, .verdict),
+              let verdictAt = ExperimentCoding.date(c, .verdictAt)
+        else {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: decoder.codingPath, debugDescription: "an earlier verdict needs startedAt, verdict and verdictAt"))
+        }
+        self.init(
+            startedAt: startedAt, expiresAt: ExperimentCoding.date(c, .expiresAt), verdict: verdict,
+            verdictAt: verdictAt, verdictBy: ExperimentCoding.text(c, .verdictBy), note: ExperimentCoding.text(c, .note))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(ExperimentFlags.isoString(startedAt), forKey: .startedAt)
+        try c.encodeIfPresent(expiresAt.map(ExperimentFlags.isoString), forKey: .expiresAt)
+        try c.encode(verdict.rawValue, forKey: .verdict)
+        try c.encode(ExperimentFlags.isoString(verdictAt), forKey: .verdictAt)
+        try c.encodeIfPresent(verdictBy, forKey: .verdictBy)
+        try c.encodeIfPresent(note, forKey: .note)
+    }
+
+    enum CodingKeys: String, CodingKey { case startedAt, expiresAt, verdict, verdictAt, verdictBy, note }
+}
+
+/// The tolerant field readers ``ExperimentState`` and
+/// ``ExperimentPastVerdict`` share: a wrong-typed field reads as unset.
+private enum ExperimentCoding {
+    /// An ISO 8601 string, or a number of seconds since 2001 (`JSONEncoder`'s
+    /// default date form). Anything else reads as unset.
+    static func date<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K) -> Date? {
+        if let raw = (try? c.decodeIfPresent(String.self, forKey: key)).flatMap({ $0 }) {
+            return ExperimentFlags.parseISO(raw)
+        }
+        if let seconds = (try? c.decodeIfPresent(Double.self, forKey: key)).flatMap({ $0 }), seconds.isFinite {
+            return Date(timeIntervalSinceReferenceDate: seconds)
+        }
+        return nil
+    }
+
+    static func text<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K) -> String? {
+        guard let raw = (try? c.decodeIfPresent(String.self, forKey: key)).flatMap({ $0 }) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func verdict<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K) -> ExperimentVerdict? {
+        (try? c.decodeIfPresent(String.self, forKey: key)).flatMap { $0 }.flatMap(ExperimentVerdict.init(rawValue:))
+    }
+
+    /// An array of earlier verdicts, dropping each entry that doesn't decode.
+    /// Anything but an array reads as none.
+    static func pastVerdicts<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K) -> [ExperimentPastVerdict] {
+        guard var list = try? c.nestedUnkeyedContainer(forKey: key) else { return [] }
+        var result: [ExperimentPastVerdict] = []
+        while !list.isAtEnd {
+            if let past = try? list.decode(ExperimentPastVerdict.self) {
+                result.append(past)
+            } else if (try? list.decode(Skip.self)) == nil {
+                break
+            }
+        }
+        return result
+    }
+
+    /// Decodes any value, so a bad array entry can be stepped over.
+    private struct Skip: Decodable { init(from decoder: Decoder) throws {} }
 }
 
 private struct AnyExperimentKey: CodingKey {
@@ -203,21 +303,43 @@ public enum ExperimentFlags {
         return phase == .on || phase == .needsVerdict || phase == .kept
     }
 
+    /// How many earlier verdicts a flag keeps in
+    /// ``ExperimentState/earlierVerdicts``. A flag gets a new trial at most
+    /// every few days, so the oldest one dropped was recorded long before.
+    public static let earlierVerdictLimit = 20
+
     /// Start (or restart) a trial of `spec`: on, from `now`, for `days`. A
-    /// restart is a new trial, so an earlier verdict and note are cleared.
+    /// restart is a new trial: the current verdict, if any, moves to
+    /// ``ExperimentState/earlierVerdicts`` so it can still be recorded.
     public static func startTrial(
         _ spec: ExperimentSpec, days: Int = defaultDays, now: Date, in config: inout AppConfig
     ) throws {
         guard dayRange.contains(days) else { throw ExperimentChangeError.daysOutOfRange(days) }
-        let start = wholeSecond(now)
+        let earlier = earlierVerdicts(keeping: config.experiments[spec.key])
+        var start = wholeSecond(now)
+        // A trial's start is its Decision's external id, so a new one never
+        // reuses an earlier trial's (a restart in the same second, a clock
+        // set back).
+        if let latest = earlier.map(\.startedAt).max(), start <= latest { start = latest.addingTimeInterval(1) }
         config.experiments[spec.key] = ExperimentState(
-            enabled: true, startedAt: start, expiresAt: start.addingTimeInterval(day * Double(days)))
+            enabled: true, startedAt: start, expiresAt: start.addingTimeInterval(day * Double(days)),
+            earlierVerdicts: earlier)
     }
 
-    /// Turn `spec` off globally and end its trial. A verdict already given
-    /// goes with it, so `crow flag list` shows plain `off`.
+    /// Turn `spec` off globally and end its trial, so `crow flag list` shows
+    /// plain `off`. A verdict already given moves to
+    /// ``ExperimentState/earlierVerdicts``, so it can still be recorded.
     public static func turnOff(_ spec: ExperimentSpec, in config: inout AppConfig) {
-        config.experiments[spec.key] = ExperimentState()
+        config.experiments[spec.key] = ExperimentState(earlierVerdicts: earlierVerdicts(keeping: config.experiments[spec.key]))
+    }
+
+    /// `state`'s earlier verdicts plus the one on its current trial, if any,
+    /// oldest first and at most ``earlierVerdictLimit``.
+    static func earlierVerdicts(keeping state: ExperimentState?) -> [ExperimentPastVerdict] {
+        guard let state else { return [] }
+        var earlier = state.earlierVerdicts
+        if let current = ExperimentPastVerdict(of: state) { earlier.append(current) }
+        return Array(earlier.suffix(earlierVerdictLimit))
     }
 
     /// Record a verdict on `spec`'s trial. `kill` also turns it off; `keep`

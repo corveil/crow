@@ -406,7 +406,8 @@
     body.appendChild(el('div', 'st-help st-section-intro',
       'Each trial flag runs for a week (or the days given), then its owner records keep or kill. '
       + 'Past its expiry with no verdict a flag stays on and shows "Needs a verdict" here and on the control room. '
-      + 'Turning one on starts a new trial. Either verdict means a follow-up that deletes the flag. '
+      + 'Turning one on starts a new trial; turning it off ends the trial. A verdict already given stays on record '
+      + '(under Earlier verdicts) and is still recorded in Corveil. Either verdict means a follow-up that deletes the flag. '
       + 'CLI: crow flag list; crow flag on|off <key> [--days N] [--session <uuid>]; crow flag verdict <key> keep|kill --note "…".'));
     const state = el('div', 'st-help st-trials-state', 'Loading the trial flags…');
     const list = el('div', 'st-trials');
@@ -427,6 +428,7 @@
       const input = el('input', 'st-switch st-trial-toggle');
       input.type = 'checkbox';
       input.checked = !!f.enabled;
+      input.title = 'On starts a new trial, off ends it. A verdict already given stays on record.';
       input.onchange = () => act('flag-set', { key: f.key, enabled: input.checked }, input);
       head.appendChild(input);
       head.appendChild(el('span', 'st-switch-label st-trial-key', f.key));
@@ -452,6 +454,14 @@
           + (f.note ? ': ' + f.note : '')]);
       } else {
         facts.push(['Verdict', 'none yet']);
+      }
+      // Verdicts on trials a restart or `off` replaced, newest first. They
+      // stay on record until the control room copies them into Corveil.
+      const earlier = Array.isArray(f.earlier_verdicts) ? f.earlier_verdicts : [];
+      if (earlier.length) {
+        facts.push(['Earlier verdicts', earlier.slice().reverse().map((v) => (v.verdict === 'keep' ? 'Keep' : 'Kill')
+          + ' (trial from ' + trialDate(v.started_at) + ')' + (v.verdict_by ? ' by ' + v.verdict_by : '')
+          + (v.verdict_at ? ' on ' + trialDate(v.verdict_at) : '')).join('; ')]);
       }
       const overrides = Array.isArray(f.overrides) ? f.overrides : [];
       if (overrides.length) {

@@ -22,8 +22,9 @@
 # build: it reports flags_problem and the page has no flags. Flags past their
 # expiry with no verdict, or within 2 days of it, show on the page and count
 # as waiting on a person. --recorded is /crow-record-decisions' mark file for
-# trial-flag verdicts (default .claude/crow-flags/recorded.json): a kept or
-# killed flag whose verdict has no mark there counts in flags_to_record.
+# trial-flag verdicts (default .claude/crow-flags/recorded.json): each verdict
+# with no mark there, on a flag's current trial or in its earlier_verdicts (a
+# trial a restart or `crow flag off` replaced), counts in flags_to_record.
 #
 # The built page carries each page's url, surface, title, last run, run id,
 # item and waiting counts, when the decisions were last read, its session's
@@ -134,8 +135,9 @@ else . end
 # The trial flags (#1810), from `crow flag list` output: how many are
 # registered, the ones waiting on a person (past expiry with no verdict, or
 # within 2 days of it) with only the fields the page shows, needs a verdict
-# first and then soonest to expire, and the kept or killed flags whose verdict
-# has no mark in $rec, /crow-record-decisions' mark file.
+# first and then soonest to expire, and each verdict (current trial or
+# earlier_verdicts) with no mark in $rec, /crow-record-decisions' mark file,
+# as <key>:<started_at>.
 # shellcheck disable=SC2016  # $vars below are jq's, not the shell's
 FLAGS_ROOM='
 def str: if type == "string" then . else null end;
@@ -148,12 +150,16 @@ def waiting_flag: .waiting == true or .state == "needs_verdict" or (.state == "o
         state: (.state | str), started_at: (.started_at | str), expires_at: (.expires_at | str),
         days_left: (.days_left | count), verdict: (.verdict | str), issue_url: (.issue_url | url) } ]
   | sort_by((if .state == "needs_verdict" then 0 else 1 end), (.expires_at // "")) as $shown
-| [ $all[] | select((.verdict == "keep" or .verdict == "kill") and (.started_at | type) == "string")
-    | . as $f
-    | ($rec["\($f.key):\($f.started_at)"] // null) as $m
-    | select(($m | type) != "object" or $m.verdict != $f.verdict or $m.verdict_at != $f.verdict_at
+| ( [ $all[] | . as $f
+    # Each verdict: the current trial and every earlier one that a new trial
+    # or `crow flag off` replaced, which /crow-record-decisions records too.
+    | ($f, ($f.earlier_verdicts | if type == "array" then .[] else empty end))
+    | select(type == "object" and (.verdict == "keep" or .verdict == "kill") and (.started_at | type) == "string")
+    | . as $v
+    | ($rec["\($f.key):\($v.started_at)"] // null) as $m
+    | select(($m | type) != "object" or $m.verdict != $v.verdict or $m.verdict_at != $v.verdict_at
              or ($m.id | type) != "string" or $m.id == "")
-    | $f.key ] as $to_record
+    | "\($f.key):\($v.started_at)" ] | unique ) as $to_record
 | { count: ($all | length), shown: $shown, to_record: $to_record }
 '
 

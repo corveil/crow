@@ -1835,7 +1835,7 @@ Notes:
 
 - **`state`** is `off`, `on`, `needs_verdict`, `kept` or `killed`. `started_at` and `expires_at` are ISO 8601 UTC, and null while off. `days_left` is whole days to expiry, rounded up, and 0 once past. `waiting` is true for `needs_verdict`, and for a trial within 2 days of expiry.
 - **Order of resolution:** a killed flag is off everywhere. Otherwise a `perSession` flag's session override wins, then the global state. A `global` flag has no session override, and `--session` on one is refused.
-- **`crow flag on`** on a flag that already ran starts a new trial: the earlier verdict and note are cleared (the Decision already in Corveil stays). **`crow flag off`** ends the trial with no verdict; to end it with a record, give the verdict instead.
+- **`crow flag on`** on a flag that already ran starts a new trial, with a new `started_at` and no verdict. **`crow flag off`** ends the trial; to end it with a record, give the verdict first. Either way a verdict the replaced trial had moves to `earlier_verdicts` (oldest first, the last 20), so the control room still records it in Corveil even when the flag changed before its next run. Earlier verdicts never change whether the flag is on.
 - **`--by`** defaults to the connected Corveil user's name, else this machine's user, so `/crow-record-decisions` can link the Decision to their Person.
 - An unknown key is refused with the list of known keys. A Settings save never writes the `experiments` block.
 

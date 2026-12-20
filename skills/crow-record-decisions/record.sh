@@ -574,22 +574,32 @@ def verdict_label: if .verdict == "keep" then "Keep" else "Kill" end;
 # The fields that describe the verdict itself: always sent, "" when empty, so
 # a changed verdict clears what the earlier one set (Corveil merges).
 def CLEARABLE_FLAG: ["choice", "note", "decided_by", "decided_at"];
+def verdict_of: if . == "keep" or . == "kill" then . else null end;
+# One trial: the fields a verdict carries, from the flag itself (its current
+# trial) or from one of its earlier_verdicts.
+def trial: { started_at: (.started_at | str), expires_at: (.expires_at | str), verdict: (.verdict | verdict_of),
+             verdict_at: (.verdict_at | str), verdict_by: (.verdict_by | text), note: (.note | text) };
 ($in | type == "object" and (.flags | type) == "array") as $usable
 | ($now | epoch) as $t
 | [ (if $usable then $in.flags else [] end)[] | select(type == "object")
     | { key: (.key | str), summary: (.summary | text), owner: (.owner | text), metric: (.metric | text),
         scope: (.scope | text), issue_url: (.issue_url | if is_url then . else null end),
-        state: (.state | str), started_at: (.started_at | str), expires_at: (.expires_at | str),
-        verdict: (.verdict | if . == "keep" or . == "kill" then . else null end),
-        verdict_at: (.verdict_at | str), verdict_by: (.verdict_by | text), note: (.note | text) } ] as $flags
-| [ $flags[] | select(.verdict != null) ] as $decided
+        state: (.state | str) } + trial
+      + { earlier: [ .earlier_verdicts | if type == "array" then .[] else empty end | select(type == "object") | trial ] } ] as $flags
+# Every verdict: the ones on earlier trials that a new trial or `crow flag
+# off` replaced (oldest first), then the one on the current trial. Each is its
+# own Decision, keyed by the started_at of its trial.
+| [ $flags[] | del(.earlier) as $flag | (.earlier[] | $flag + .), $flag | select(.verdict != null) ] as $decided
 | [ $decided[] | select((.key | ok(FLAG_KEY)) and (.started_at | ok(ISO_Z)) and (.verdict_at | ok(ISO_Z)) | not)
     | {key, problem: (if (.key | ok(FLAG_KEY)) | not then "not a flag key"
                       elif (.started_at | ok(ISO_Z)) | not then "a verdict with no started_at"
                       else "a verdict with no verdict_at" end)} ] as $invalid
-| [ $decided[] | select((.key | ok(FLAG_KEY)) and (.started_at | ok(ISO_Z)) and (.verdict_at | ok(ISO_Z)))
-    | "\(.key):\(.started_at)" as $mk
-    | . + {mk: $mk, marker: ($recorded[$mk] | if type == "object" then . else null end)} ] as $rows
+| ( [ $decided[] | select((.key | ok(FLAG_KEY)) and (.started_at | ok(ISO_Z)) and (.verdict_at | ok(ISO_Z)))
+      | "\(.key):\(.started_at)" as $mk
+      | . + {mk: $mk, marker: ($recorded[$mk] | if type == "object" then . else null end)} ]
+    # Two verdicts on one trial (a hand-edited config) would write one
+    # Decision twice: keep the later one, in order.
+    | reduce reverse[] as $r ([]; if any(.[]; .mk == $r.mk) then . else [$r] + . end) ) as $rows
 | def first_recorded($m): (($m.since | epoch) // ($m.recorded_at | epoch)) as $s | if $s != null and $s <= $t then $s else null end;
   def need:
     .marker as $m

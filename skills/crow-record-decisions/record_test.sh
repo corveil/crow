@@ -428,6 +428,49 @@ check "a pending link is retried alone, keeping since" '["pending",["REFERENCES 
 out=$(FNOW=2026-12-28T15:00:00Z fplan --flags "$FL/flags.json" --recorded "$REC" --corveil yes)
 check "after 7 days it is up to date" '["threads.idlePark","threads.inbox"]' "$(jq -c '[.up_to_date[].key]' <<<"$out")"
 
+echo "crow-flags: a verdict that a later off or on replaced is still recorded"
+# idlePark's kill (marked above), then a keep on a second trial, then `crow
+# flag off`: the flag is off and both verdicts are in earlier_verdicts.
+# inbox's keep (marked above), then a new trial: it runs, its keep is earlier.
+idle_off=$(jq -c '. + {earlier_verdicts: [
+    {started_at: "2026-12-13T15:00:00Z", expires_at: "2026-12-20T15:00:00Z", verdict: "kill", verdict_at: "2026-12-20T14:00:00Z", verdict_by: "Dana Smith", note: "Turns went **up**."},
+    {started_at: "2026-12-20T14:30:00Z", expires_at: "2026-12-27T14:30:00Z", verdict: "keep", verdict_at: "2026-12-21T08:00:00Z", verdict_by: null, note: "Back up."},
+    "junk", {verdict: "maybe"}]}' <<<"$(flag_row threads.idlePark off null null null null)")
+inbox_on=$(jq -c '. + {earlier_verdicts: [
+    {started_at: "2026-12-12T09:30:00Z", expires_at: "2026-12-19T09:30:00Z", verdict: "keep", verdict_at: "2026-12-19T10:00:00Z", verdict_by: null, note: null}]}' \
+  <<<"$(flag_row threads.inbox on '"2026-12-22T09:00:00Z"' null null null)")
+write_flags "$idle_off" "$inbox_on" "$running" "$off"
+out=$(FNOW=2026-12-28T15:00:00Z fplan --flags "$FL/flags.json" --recorded "$REC" --corveil yes); rc=$?
+check "earlier verdicts plan exits 0" "0" "$rc"
+check "every verdict counts, the ones a later trial or off replaced too" '{"flags":4,"decided":3}' "$(jq -c '.counts | {flags, decided}' <<<"$out")"
+check "only the one never recorded is to record" '[["threads.idlePark","2026-12-20T14:30:00Z","keep","new"]]' \
+  "$(jq -c '[.record[] | [.key, .started_at, .verdict, .why]]' <<<"$out")"
+check "the ones already marked are up to date, oldest first" '[["threads.idlePark","2026-12-13T15:00:00Z"],["threads.inbox","2026-12-12T09:30:00Z"]]' \
+  "$(jq -c '[.up_to_date[] | [.key, .started_at]]' <<<"$out")"
+ek=$(jq -c '.record[0]' <<<"$out")
+check "its own Decision, on its own trial's start" '["Keep: threads.idlePark (trial from 2026-12-20)","crow:flag:threads.idlePark:2026-12-20T14:30:00Z"]' \
+  "$(jq -c '[.create.name, .create.external_id]' <<<"$ek")"
+check "with the flag's metric and owner, and its own trial's dates and note" \
+  '{"metric":"Manager turns per merged PR","owner":"dgershman","expires_at":"2026-12-27T14:30:00Z","decided_at":"2026-12-21T08:00:00Z","note":"Back up.","decided_by":""}' \
+  "$(jq -c '.create.properties | {metric, owner, expires_at, decided_at, note, decided_by}' <<<"$ek")"
+check "and the mark for that trial" '{"key":"threads.idlePark","started_at":"2026-12-20T14:30:00Z","verdict":"keep","verdict_at":"2026-12-21T08:00:00Z"}' \
+  "$(jq -c '.mark | {key, started_at, verdict, verdict_at}' <<<"$ek")"
+out=$(FNOW=2026-12-28T15:00:00Z fplan --flags "$FL/flags.json" --recorded "$REC" --corveil no)
+check "with no Corveil, it is the one skipped" '[["threads.idlePark","2026-12-20T14:30:00Z"]]' "$(jq -c '[.skip[] | [.key, .started_at]]' <<<"$out")"
+fmark --key threads.idlePark --started-at 2026-12-20T14:30:00Z --verdict keep --verdict-at 2026-12-21T08:00:00Z --id e-flag-3 >/dev/null
+out=$(FNOW=2026-12-28T15:00:00Z fplan --flags "$FL/flags.json" --recorded "$REC" --corveil yes)
+check "once marked, nothing is left to record" "[]:3" "$(jq -c '[.record[].key]' <<<"$out"):$(jq -r '.up_to_date | length' <<<"$out")"
+# A hand-edited config with two verdicts on one trial plans one Decision: the
+# current trial's, which comes last.
+twice=$(jq -c '. + {earlier_verdicts: [
+    {started_at: "2026-12-13T15:00:00Z", verdict: "kill", verdict_at: "2026-12-20T14:00:00Z"}]}' \
+  <<<"$(flag_row threads.idlePark kept '"2026-12-13T15:00:00Z"' '"keep"' '"2026-12-20T16:00:00Z"' null)")
+write_flags "$twice"
+out=$(FNOW=2026-12-28T15:00:00Z fplan --flags "$FL/flags.json" --recorded "$REC" --corveil yes)
+check "two verdicts on one trial plan one Decision, the later one" '[["threads.idlePark","keep","changed"]]' \
+  "$(jq -c '[.record[] | [.key, .verdict, .why]]' <<<"$out")"
+write_flags "$killed" "$kept" "$running" "$off"
+
 echo "crow-flags: bad input"
 printf '{"sessions": []}\n' > "$FL/wrong.json"
 out=$(fplan --flags "$FL/wrong.json" --recorded "$REC" --corveil yes); rc=$?
@@ -464,7 +507,7 @@ for bad in "--key bad;key" "--started-at yesterday" "--verdict maybe" "--verdict
 done
 out=$(bash "$RECORD_SH" flags-mark "${good[@]}"); rc=$?
 check "flags-mark needs --recorded" "2" "$rc"
-check "refused marks wrote nothing" '["threads.idlePark:2026-12-13T15:00:00Z","threads.inbox:2026-12-12T09:30:00Z"]' "$(jq -c 'keys_unsorted' "$REC")"
+check "refused marks wrote nothing" '["threads.idlePark:2026-12-13T15:00:00Z","threads.inbox:2026-12-12T09:30:00Z","threads.idlePark:2026-12-20T14:30:00Z"]' "$(jq -c 'keys_unsorted' "$REC")"
 out=$(bash "$RECORD_SH" bogus); rc=$?
 check "an unknown subcommand names the three" "2" "$rc"
 contains "and lists them" "$out" "plan, flags-plan or flags-mark"

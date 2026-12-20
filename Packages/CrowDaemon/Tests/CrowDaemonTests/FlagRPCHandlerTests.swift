@@ -231,6 +231,34 @@ struct FlagRPCHandlerTests {
         #expect(flag["note"] == .null, "a new verdict replaces the note")
     }
 
+    @Test func aVerdictOutlivesALaterOffOrOnUntilItIsRecorded() async throws {
+        // The control room records verdicts on its next run, so one given
+        // before an `off` or a new `on` must still be listed then.
+        let f = try fixture()
+        #expect(try await f.flag(sample)["earlier_verdicts"] == .array([]))
+        _ = try await f.call("flag-set", ["key": .string(sample), "enabled": .bool(true)])
+        f.clock.advance(days: 1)
+        _ = try await f.call("flag-verdict", [
+            "key": .string(sample), "verdict": .string("keep"), "note": .string("moved it"), "by": .string("Ada"),
+        ])
+        f.clock.advance(days: 1)
+        _ = try await f.call("flag-set", ["key": .string(sample), "enabled": .bool(false)])
+        f.clock.advance(days: 1)
+        let result = try await f.call("flag-set", ["key": .string(sample), "enabled": .bool(true)])
+        let flag = try #require(result["flag"]?.objectValue)
+        #expect(flag["state"] == .string("on"))
+        #expect(flag["verdict"] == .null, "the new trial has no verdict yet")
+        #expect(flag["started_at"] == .string("2026-12-14T14:40:00Z"))
+        #expect(flag["earlier_verdicts"] == .array([.object([
+            "started_at": .string("2026-12-11T14:40:00Z"),
+            "expires_at": .string("2026-12-18T14:40:00Z"),
+            "verdict": .string("keep"),
+            "verdict_at": .string("2026-12-12T14:40:00Z"),
+            "verdict_by": .string("Ada"),
+            "note": .string("moved it"),
+        ])]))
+    }
+
     @Test func aVerdictNeedsATrialAndAKnownVerdict() async throws {
         let f = try fixture()
         await expectRefusal("'sample.trial' has no trial to judge: start one with crow flag on sample.trial.") {

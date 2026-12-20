@@ -248,17 +248,84 @@ struct ExperimentFlagsTests {
         #expect(cfg.experiments[sample.key]?.expiresAt == t0 + 7 * day, "7 days by default")
     }
 
-    @Test func restartingClearsTheVerdictAndOffClearsTheTrial() throws {
+    @Test func restartingOrTurningOffEndsTheTrialButKeepsItsVerdict() throws {
         var cfg = config()
         try ExperimentFlags.startTrial(sample, now: t0, in: &cfg)
-        try ExperimentFlags.recordVerdict(.kill, on: sample, by: "Ada", note: "no", now: t0, in: &cfg)
+        try ExperimentFlags.recordVerdict(.kill, on: sample, by: "Ada", note: "no", now: t0 + 60, in: &cfg)
+        let killed = ExperimentPastVerdict(
+            startedAt: t0, expiresAt: t0 + 7 * day, verdict: .kill, verdictAt: t0 + 60, verdictBy: "Ada", note: "no")
+
+        // A new trial starts clean, and the kill waits in earlierVerdicts.
         try ExperimentFlags.startTrial(sample, now: t0 + day, in: &cfg)
-        #expect(cfg.experiments[sample.key] == ExperimentState(enabled: true, startedAt: t0 + day, expiresAt: t0 + 8 * day))
+        #expect(cfg.experiments[sample.key] == ExperimentState(
+            enabled: true, startedAt: t0 + day, expiresAt: t0 + 8 * day, earlierVerdicts: [killed]))
+        #expect(ExperimentFlags.isOn(sample, in: cfg), "an earlier kill never turns the new trial off")
+
+        // Keep it, then turn it off: both verdicts stay, oldest first.
+        try ExperimentFlags.recordVerdict(.keep, on: sample, by: nil, note: nil, now: t0 + 2 * day, in: &cfg)
         ExperimentFlags.turnOff(sample, in: &cfg)
-        #expect(cfg.experiments[sample.key] == ExperimentState())
+        let kept = ExperimentPastVerdict(startedAt: t0 + day, expiresAt: t0 + 8 * day, verdict: .keep, verdictAt: t0 + 2 * day)
+        #expect(cfg.experiments[sample.key] == ExperimentState(earlierVerdicts: [killed, kept]))
         let status = ExperimentFlags.status(of: sample, in: cfg, sessions: [], now: t0)
         #expect(status.phase == .off)
         #expect(status.state.expiresAt == nil, "expires_at is null while off")
+
+        // Off again, or a trial with no verdict ended: nothing more to keep.
+        ExperimentFlags.turnOff(sample, in: &cfg)
+        try ExperimentFlags.startTrial(sample, now: t0 + 3 * day, in: &cfg)
+        try ExperimentFlags.startTrial(sample, now: t0 + 4 * day, in: &cfg)
+        #expect(cfg.experiments[sample.key]?.earlierVerdicts == [killed, kept])
+    }
+
+    @Test func earlierVerdictsKeepTheNewestTwenty() throws {
+        var cfg = config()
+        for n in 0..<(ExperimentFlags.earlierVerdictLimit + 3) {
+            try ExperimentFlags.startTrial(sample, now: t0 + Double(n) * day, in: &cfg)
+            try ExperimentFlags.recordVerdict(.keep, on: sample, by: nil, note: "\(n)", now: t0 + Double(n) * day + 60, in: &cfg)
+        }
+        ExperimentFlags.turnOff(sample, in: &cfg)
+        let earlier = try #require(cfg.experiments[sample.key]?.earlierVerdicts)
+        #expect(earlier.count == ExperimentFlags.earlierVerdictLimit)
+        #expect(earlier.first?.note == "3", "the oldest go first")
+        #expect(earlier.last?.note == "22")
+    }
+
+    @Test func aRestartNeverReusesAnEarlierTrialsStart() throws {
+        // The start is the Decision's external id: a restart in the same
+        // second as a judged trial (or with the clock set back) moves past it.
+        var cfg = config()
+        try ExperimentFlags.startTrial(sample, now: t0, in: &cfg)
+        try ExperimentFlags.recordVerdict(.kill, on: sample, by: nil, note: nil, now: t0, in: &cfg)
+        try ExperimentFlags.startTrial(sample, now: t0 + 0.4, in: &cfg)
+        #expect(cfg.experiments[sample.key]?.startedAt == t0 + 1)
+        #expect(cfg.experiments[sample.key]?.earlierVerdicts.map(\.startedAt) == [t0])
+    }
+
+    @Test func earlierVerdictsRoundTripAndABadEntryIsDropped() throws {
+        var cfg = config()
+        try ExperimentFlags.startTrial(sample, now: t0, in: &cfg)
+        try ExperimentFlags.recordVerdict(.kill, on: sample, by: "Ada", note: "no", now: t0 + 60, in: &cfg)
+        ExperimentFlags.turnOff(sample, in: &cfg)
+        let data = try JSONEncoder().encode(cfg)
+        let json = try #require(String(data: data, encoding: .utf8))
+        #expect(json.contains(#""earlierVerdicts":[{"#), "\(json)")
+        #expect(try JSONDecoder().decode(AppConfig.self, from: data).experiments == cfg.experiments)
+
+        let hand = #"""
+        {"experiments": {"sample.trial": {"enabled": false, "earlierVerdicts": [
+          {"startedAt": "2026-12-01T00:00:00Z", "verdict": "keep", "verdictAt": "2026-12-08T00:00:00Z"},
+          {"startedAt": "2026-12-09T00:00:00Z", "verdict": "maybe", "verdictAt": "2026-12-10T00:00:00Z"},
+          {"verdict": "kill", "verdictAt": "2026-12-10T00:00:00Z"},
+          7,
+          {"startedAt": "2026-12-11T00:00:00Z", "verdict": "kill", "verdictAt": "2026-12-12T00:00:00Z", "note": "  "}
+        ]}, "other.flag": {"enabled": true, "earlierVerdicts": "none"}}}
+        """#
+        let decoded = try JSONDecoder().decode(AppConfig.self, from: Data(hand.utf8)).experiments
+        let earlier = try #require(decoded["sample.trial"]?.earlierVerdicts)
+        #expect(earlier.map(\.verdict) == [.keep, .kill], "entries with no start or verdict are dropped")
+        #expect(earlier.last?.note == nil)
+        #expect(decoded["other.flag"]?.enabled == true, "a bad list reads as none, and the flag still reads")
+        #expect(decoded["other.flag"]?.earlierVerdicts == [])
     }
 
     @Test func aVerdictNeedsATrial() {

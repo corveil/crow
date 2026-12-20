@@ -138,7 +138,7 @@ A trial flag's verdict (`crow flag verdict <key> keep` or `kill`) becomes one Co
    X flags-plan --flags F --recorded .claude/crow-flags/recorded.json --corveil C
    ```
 
-   It lists `record` (each verdict to write now, with `why`: `new`, `changed` or `pending`), `skip` (with `C` = `no`), `up_to_date` and `invalid`. Flags with no verdict are left out.
+   It lists `record` (each verdict to write now, with `why`: `new`, `changed` or `pending`), `skip` (with `C` = `no`), `up_to_date` and `invalid`. Each verdict is one entry, keyed by its trial's `started_at`: the flag's current trial, and each trial in its `earlier_verdicts` (one that a new `crow flag on` or `crow flag off` replaced, so a verdict is never lost to a later change). Flags with no verdict are left out.
 4. **Write to Corveil** (`C` = `yes`). For each `record` entry, in order, follow step 4 above: the Decision with `create` exactly as given (and `ontology_update_entity` unless the result shows it already named `create.name`), then its `links` (`REFERENCES` to the flag's issue, retried as `pending` when the issue isn't in the graph yet; `DECIDED_ON` from the Person named in the verdict, found by `ontology_search`, never guessed), then the stale edges in `prune`. Then write the mark, with the entity id from the Decision write and every link key left `pending`:
 
    ```bash
@@ -152,7 +152,7 @@ A trial flag's verdict (`crow flag verdict <key> keep` or `kill`) becomes one Co
 **What a verdict records:**
 
 - **Name:** the verdict, the flag key and when its trial started: `Kill: threads.idlePark (trial from 2026-12-13)`.
-- **`external_id`:** `crow:flag:{key}:{started_at}`, with `started_at` exactly as `crow flag list` prints it. A changed verdict (`keep` to `kill`, or a new one at a later time) goes to the same Decision, renamed. A restarted trial has a new `started_at`, so it is a new Decision; the earlier trial's stays.
+- **`external_id`:** `crow:flag:{key}:{started_at}`, with `started_at` exactly as `crow flag list` prints it. A changed verdict (`keep` to `kill`, or a new one at a later time) goes to the same Decision, renamed. A restarted trial has a new `started_at`, so it is a new Decision; the earlier trial's verdict, listed in `earlier_verdicts`, keeps its own.
 - **Properties:** `description`, `surface: "crow-flags"`, `flag_key`, `flag_summary`, `owner`, `metric`, `scope`, `issue_url`, `started_at`, `expires_at`, `choice` (`keep` or `kill`), `choice_label`, `note`, `decided_by` (the verdict's `verdict_by`), `decided_at` (its `verdict_at`) and `recorded_by: "crow-record-decisions"`. `choice`, `note`, `decided_by` and `decided_at` are always sent, as `""` when empty.
 - **Links:** `REFERENCES` from the Decision to the GitHub issue that added the flag, and `DECIDED_ON` from the Person who gave the verdict, when it names one.
 - **Idempotent:** after `flags-mark`, the next plan lists the verdict under `up_to_date` and writes nothing new. Links left `pending` are retried for 7 days from `since`.
